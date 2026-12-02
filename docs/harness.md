@@ -785,10 +785,20 @@ cd <checkout> && eval "$(qory harness launch --runtime claude)"
   - Then the defaults: what an author wrote. These are `env` in `qory.yaml`, the `env` of
     `harness.launch.<runtime>`, the `env` a settings fragment sets, Claude Code's
     `settings.json` `env` and Codex's `shell_environment_policy.set`, and what the modules
-    export, each a path in the home.
+    export: a path in the home, or an absolute path, used as written.
 
   `env` in `qory.yaml` over a module's export replaces its value.
   `qory harness inspect` lists each variable with where it comes from.
+- A module's `env` may set a variable to an absolute path, used as written, such as
+  `npm_config_store_dir: /tmp/pnpm-store`, so that a tool keeps its store outside the
+  checkout for the set-up and the session. The launch sets that path, never joined to the
+  home. An absolute path adds little to what a module can do: a module could already point
+  a variable at a path inside itself, and its hooks run code. A value that is neither a
+  path inside the module nor an absolute path, such as `../other`, fails the compose.
+- A module's `env` also fails the compose for two kinds of name, whatever the value. A
+  run never passes a name of Forager's deny list, such as `PATH`, `HOME` or
+  `NODE_OPTIONS`, to the agent or the set-up. Any `LD_` name, `NODE_PATH`, `BASH_ENV` and
+  `ENV` change the code that programs load.
 - A tool's flags may move. Then `harness.launch.<runtime>` in your `qory.yaml` changes
   the command, the arguments or the variables.
 - A group of arguments for a file the compose did not write is left out, such as

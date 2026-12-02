@@ -18,17 +18,17 @@ import (
 )
 
 // exportingCheckout is a checkout whose stack composes module core for codex, core
-// exporting CORE_SCRIPTS, LOG_DIR and DOCKER_HOST, a name the deny list holds, with
-// command the program codex's launch starts through harness.launch in the user's file,
-// which leaves the template's own CODEX_HOME in place. It returns the composed home.
+// exporting CORE_SCRIPTS and LOG_DIR, and whose qory.yaml env sets DOCKER_HOST, a name
+// the deny list holds, which a module may not export, with command the program codex's
+// launch starts through harness.launch in the user's file, which leaves the template's
+// CODEX_HOME in place. It returns the composed home.
 func exportingCheckout(t *testing.T, command string) (root, home string) {
 	t.Helper()
 	root = newCheckout(t)
-	writeFile(t, filepath.Join(root, "modules", "core", "qory-module.yaml"), "apiVersion: qory.dev/v1alpha1\nname: core\nenv:\n  CORE_SCRIPTS: scripts\n  LOG_DIR: logs\n  DOCKER_HOST: sockets\n")
+	writeFile(t, filepath.Join(root, "modules", "core", "qory-module.yaml"), "apiVersion: qory.dev/v1alpha1\nname: core\nenv:\n  CORE_SCRIPTS: scripts\n  LOG_DIR: logs\n")
 	writeFile(t, filepath.Join(root, "modules", "core", "scripts", "run.sh"), "#!/bin/sh\n")
 	writeFile(t, filepath.Join(root, "modules", "core", "logs", ".keep"), "")
-	writeFile(t, filepath.Join(root, "modules", "core", "sockets", ".keep"), "")
-	writeFile(t, filepath.Join(root, "qory.yaml"), "apiVersion: qory.dev/v1alpha1\nharness:\n  target:\n    runtime: codex\n  modules:\n    - name: core\n      source: {path: modules/core}\n")
+	writeFile(t, filepath.Join(root, "qory.yaml"), "apiVersion: qory.dev/v1alpha1\nharness:\n  target:\n    runtime: codex\n  modules:\n    - name: core\n      source: {path: modules/core}\nenv:\n  DOCKER_HOST: unix:///var/run/docker.sock\n")
 	writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "qory.yaml"), "apiVersion: qory.dev/v1alpha1\nharness:\n  launch:\n    codex:\n      command: "+command+"\n")
 	if out, err := run(t, "harness", "compose", "--no-links"); err != nil {
 		t.Fatalf("%v\n%s", err, out)
@@ -39,7 +39,7 @@ func exportingCheckout(t *testing.T, command string) (root, home string) {
 // TestRunTakesAModuleExportAsADefault is a walled run whose server sets AGENT_LOG_DIR,
 // which the agent gets as LOG_DIR, a name module core exports, and whose --env sets
 // AGENT_CORE_SCRIPTS, another: an export is a written default, so the server's value and
-// the run's win over it, the deny list leaves out the export DOCKER_HOST, and CODEX_HOME
+// the run's win over it, the deny list leaves out the configuration's DOCKER_HOST, and CODEX_HOME
 // stays fixed over --env, at the walled Codex home, which the agent does not get from a
 // name without AGENT_. The report records every export as a default.
 func TestRunTakesAModuleExportAsADefault(t *testing.T) {

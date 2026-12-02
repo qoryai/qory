@@ -172,6 +172,15 @@ func TestFixtures(t *testing.T) {
 			if _, err := os.Stat("expected/egress.txt"); err == nil || declared {
 				expectText(t, "expected/egress.txt", b.String())
 			}
+			// expected/env.txt is each variable a module exports, sorted by name, with its
+			// module and its value as the compose writes it, when any module exports one.
+			b.Reset()
+			for _, name := range slices.Sorted(maps.Keys(res.Exported)) {
+				fmt.Fprintf(&b, "%s %s %s\n", name, res.Exported[name], res.Env[name])
+			}
+			if _, err := os.Stat("expected/env.txt"); err == nil || b.Len() > 0 {
+				expectText(t, "expected/env.txt", b.String())
+			}
 			// expected/push-checks.txt is each push check, sorted by type, with its module,
 			// its command and the types it reads, when any module declares one.
 			b.Reset()

@@ -440,19 +440,21 @@ func TestReadManifestRefuses(t *testing.T) {
 }
 
 // TestReadManifestReadsEnv reads the variables a manifest exports: each value comes back
-// cleaned, and the module root is ".".
+// cleaned, the module root is ".", and an absolute path outside the module stays
+// absolute.
 func TestReadManifestReadsEnv(t *testing.T) {
 	dir := tree(t, map[string]string{ManifestName: "apiVersion: qory.dev/v1alpha1\n" +
 		"name: core\n" +
 		"env:\n" +
 		"  CORE_HOME: .\n" +
 		"  CORE_SCRIPTS: ./scripts/\n" +
-		"  _core_lib: lib/../lib/py\n"})
+		"  _core_lib: lib/../lib/py\n" +
+		"  PNPM_STORE: /tmp//pnpm-store/\n"})
 	m, err := ReadManifest(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"CORE_HOME": ".", "CORE_SCRIPTS": "scripts", "_core_lib": filepath.Join("lib", "py")}
+	want := map[string]string{"CORE_HOME": ".", "CORE_SCRIPTS": "scripts", "_core_lib": filepath.Join("lib", "py"), "PNPM_STORE": "/tmp/pnpm-store"}
 	if len(m.Env) != len(want) {
 		t.Fatalf("env %v, want %v", m.Env, want)
 	}
@@ -473,8 +475,9 @@ func TestReadManifestReadsEnv(t *testing.T) {
 }
 
 // TestReadManifestRefusesEnv covers every env the manifest reader turns down: a key that is
-// not an environment variable name, qory's own variable, and a value that is not a path
-// inside the module. The message starts with the manifest path.
+// not an environment variable name, qory's variable, a name of Forager's deny list, of
+// qory's list of names that load code, or with LD_, in any case, whatever its value, and a value that is neither a path inside the module nor an
+// absolute path. The message contains the manifest path.
 func TestReadManifestRefusesEnv(t *testing.T) {
 	head := "apiVersion: qory.dev/v1alpha1\nname: core\nenv:\n"
 	cases := []struct {
@@ -486,10 +489,24 @@ func TestReadManifestRefusesEnv(t *testing.T) {
 		{"a key starting with a digit", "  1CORE: scripts\n", "Rename the key 1CORE in env of the manifest.\n  1CORE is not an environment variable name."},
 		{"an empty key", `  "": scripts` + "\n", "Rename the key  in env of the manifest.\n   is not an environment variable name."},
 		{"a variable that qory sets", "  QORY_HARNESS_HOME: .\n", "Remove env.QORY_HARNESS_HOME from the manifest.\n  qory sets QORY_HARNESS_HOME, so a module exports another name."},
-		{"an empty value", `  CORE_HOME: ""` + "\n", "Set env.CORE_HOME to a path inside the module.\n   is not a path inside the module."},
-		{"an absolute value", "  CORE_HOME: /etc\n", "Set env.CORE_HOME to a path inside the module.\n  /etc is not a path inside the module."},
-		{"the parent", "  CORE_HOME: ..\n", "Set env.CORE_HOME to a path inside the module.\n  .. is not a path inside the module."},
-		{"a path leaving the module", "  CORE_HOME: scripts/../../other\n", "Set env.CORE_HOME to a path inside the module.\n  scripts/../../other is not a path inside the module."},
+		{"PATH", "  PATH: /usr/local/bin\n", denied("PATH")},
+		{"HOME", "  HOME: .\n", denied("HOME")},
+		{"LD_PRELOAD", "  LD_PRELOAD: lib/x.so\n", denied("LD_PRELOAD")},
+		{"NODE_OPTIONS", "  NODE_OPTIONS: /tmp/x.js\n", denied("NODE_OPTIONS")},
+		{"LD_AUDIT", "  LD_AUDIT: lib/audit.so\n", loads("LD_AUDIT")},
+		{"LD_LIBRARY_PATH", "  LD_LIBRARY_PATH: /opt/lib\n", loads("LD_LIBRARY_PATH")},
+		{"NODE_PATH", "  NODE_PATH: node_modules\n", loads("NODE_PATH")},
+		{"ENV", "  ENV: shrc\n", loads("ENV")},
+		{"a made-up LD_ name", "  LD_FOO: lib\n", loads("LD_FOO")},
+		{"an LD_ name in lower case", "  ld_foo: lib\n", loads("ld_foo")},
+		{"a name in lower case", "  path: bin\n", denied("path")},
+		{"a name of a pattern", "  HTTPS_PROXY: /tmp/proxy\n", denied("HTTPS_PROXY")},
+		{"a QORY_ name", "  QORY_TOOLS: tools\n", denied("QORY_TOOLS")},
+		{"a forge token", "  GH_TOKEN: tokens\n", denied("GH_TOKEN")},
+		{"a model key", "  ANTHROPIC_API_KEY: keys\n", denied("ANTHROPIC_API_KEY")},
+		{"an empty value", `  CORE_HOME: ""` + "\n", "Set env.CORE_HOME to a path inside the module or an absolute path.\n   is neither a path inside the module nor an absolute path."},
+		{"the parent", "  CORE_HOME: ..\n", "Set env.CORE_HOME to a path inside the module or an absolute path.\n  .. is neither a path inside the module nor an absolute path."},
+		{"a path leaving the module", "  CORE_HOME: scripts/../../other\n", "Set env.CORE_HOME to a path inside the module or an absolute path.\n  scripts/../../other is neither a path inside the module nor an absolute path."},
 		{"a value that is not a string", "  CORE_HOME: [a]\n", "cannot unmarshal"},
 	}
 	for _, c := range cases {
@@ -508,6 +525,17 @@ func TestReadManifestRefusesEnv(t *testing.T) {
 			}
 		})
 	}
+}
+
+// denied is the refusal of name in env when Forager's deny list matches it.
+func denied(name string) string {
+	return "Remove env." + name + " from the manifest.\n  A run never passes " + name + " to the agent or the set-up, so a module cannot set it."
+}
+
+// loads is the refusal of name in env when it changes the code programs load and
+// Forager's deny list does not match it.
+func loads(name string) string {
+	return "Remove env." + name + " from the manifest.\n  " + name + " changes the code that programs load, so a module cannot set it."
 }
 
 // TestReadManifestPropagatesAReadError returns the operating system's error for a manifest

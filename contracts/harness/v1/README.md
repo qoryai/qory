@@ -1296,6 +1296,7 @@ variants:
 env:
   HARNESS_HOME: .                # exported as the module's root in the composed tree
   HARNESS_TOOLS: scripts/tools   # a path inside the module
+  PNPM_STORE: /tmp/pnpm-store    # an absolute path outside the module, used as written
 requires:
   - skill: deploy                # this module's deploy skill needs these composed beside it
     commands: [ship]
@@ -1325,13 +1326,25 @@ scope_checks:                    # optional: the checks of the plan of one artif
 `description`, optional, describes what the module is for; the report contains it and `qory harness
 inspect` prints it beside the module. `name` is the module's identity: the stack refers to the module by it, the composed tree
 contains the module at `modules/<name>`, and the report and every message use it. The
-directory the module is stored under is not consulted. `env` lists the variables the module exports, each the path of a file or directory inside
-the module, `.` for its root. The compose writes each as
+directory the module is stored under is not consulted. `env` lists the variables the module exports. Each value is a path: a relative path is a
+file or directory inside the module, `.` for its root, and an absolute path is used as written,
+such as a tool's store outside the checkout. The compose writes a relative path as
 `$QORY_HARNESS_HOME/modules/<name>/<path>` and every launch sets it as the module's
-absolute path in the home, a default (§Launching), so a script the module ships reads the
-module's location from the same variable wherever the home is; a value a run sets for the name
-over the defaults wins. Two modules exporting one name with different values
+absolute path in the home, so a script the module ships reads the module's location from
+the same variable wherever the home is. The compose writes an absolute path cleaned and
+otherwise as written, never joined to the module's folder. Both are defaults (§Launching);
+a value a run sets for the name over the defaults wins. A value that is neither, such as
+`../other` or an empty value, fails the compose with `Set env.<name> to a path inside the
+module or an absolute path.` A plain word such as `fast` is a relative path inside the
+module. Two modules exporting one name with different values
 fail the compose unless the configuration's `env` sets it; `QORY_HARNESS_HOME` is qory's.
+Two kinds of name fail the compose with `Remove env.<name> from the manifest.`, in any case
+and whatever the value. A name of Forager's deny list, `denied-variables.json` of its
+`forager/v1` contract, is one a run never passes to the agent or the set-up: such as
+`PATH`, `HOME`, `NODE_OPTIONS`, every `QORY_` and `*_PROXY` name, and the forge tokens and
+model keys, such as `GH_TOKEN` and `ANTHROPIC_API_KEY`. A name that starts with `LD_`, such
+as `LD_LIBRARY_PATH`, and `NODE_PATH`, `BASH_ENV` and `ENV` change the code that programs
+load.
 `requires`, optional, is one item per entry of the module that needs other entries
 composed beside it: the entry by its singular kind, `skill`, `agent`, `command`,
 `output-style`, `hook`, `mcp` or `file`, and what it needs under the plural kinds an
@@ -2480,7 +2493,8 @@ The line sets the launch's environment through `env`, in three parts with no nam
 3. The defaults, what an author wrote: the configuration's `env`, the `env` of
    `harness.launch.<runtime>`, which stands in for the template's whole and is a default
    with its placeholders replaced, the variables a settings fragment sets (§Runtimes), and
-   what the modules export, each the module's path in the home.
+   what the modules export, each the module's path in the home or an absolute path, as
+   written.
 
 The variables of the runtime's template are fixed: a variable of the harness with the
 same name, the configuration's, a fragment's or a module's export, does not replace one,

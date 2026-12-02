@@ -1,0 +1,3 @@
+Remove env.NODE_OPTIONS from the manifest.
+  A run never passes NODE_OPTIONS to the agent or the set-up, so a module cannot set it.
+  The manifest is modules/core/qory-module.yaml.

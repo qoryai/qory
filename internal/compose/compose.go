@@ -215,7 +215,8 @@ type Result struct {
 	Roles []Role
 	// Env are the variables the harness exports, name to value, with every
 	// $QORY_HARNESS_HOME as written, before substitution: what the module manifests
-	// export, as $QORY_HARNESS_HOME/modules/<name>/<path>, and the configuration's
+	// export, as $QORY_HARNESS_HOME/modules/<name>/<path> or an absolute path outside
+	// the module as it is, and the configuration's
 	// variables over them. [Result.EnvFor] renders it for a home.
 	Env map[string]string
 	// Exported is, for each name in Env whose value a module's manifest exports, that
@@ -996,8 +997,9 @@ func workflowsShipped(p *stack.Stack, composed map[string]bool, base *Base, as s
 	return errors.New(exports.Fit(strings.Join(lines, "\n")))
 }
 
-// exportEnv adds a module's exported variables to the result, each as
-// $QORY_HARNESS_HOME/modules/<module>/<path>, the path left out for ".". Two modules
+// exportEnv adds a module's exported variables to the result, a path inside the module
+// as $QORY_HARNESS_HOME/modules/<module>/<path>, the path left out for ".", and an
+// absolute path as it is, never joined to the module's folder. Two modules
 // exporting one name with different values is an error, since neither is the one to
 // keep, unless the configuration's env, decided, names it. The same value twice is fine.
 func exportEnv(res *Result, exporters map[string]string, module string, env, decided map[string]string) error {
@@ -1007,9 +1009,12 @@ func exportEnv(res *Result, exporters map[string]string, module string, env, dec
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		value := "$QORY_HARNESS_HOME/modules/" + module
-		if env[name] != "." {
-			value += "/" + filepath.ToSlash(env[name])
+		value := env[name]
+		if !filepath.IsAbs(value) {
+			value = "$QORY_HARNESS_HOME/modules/" + module
+			if env[name] != "." {
+				value += "/" + filepath.ToSlash(env[name])
+			}
 		}
 		if _, settled := decided[name]; settled {
 			continue

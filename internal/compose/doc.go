@@ -34,7 +34,7 @@
 //     so a module that stops shipping an entry is noticed.
 //  6. Merges the module's settings fragments into the result, appends its AGENTS.md, and
 //     adds the variables its manifest exports, each as
-//     $QORY_HARNESS_HOME/modules/<name>/<path>. Two modules exporting one name with
+//     $QORY_HARNESS_HOME/modules/<name>/<path>, or an absolute path, as written. Two modules exporting one name with
 //     different values fail the compose, unless [Options.Env] lists it; the
 //     configuration's variables are written over the modules' at the end.
 //

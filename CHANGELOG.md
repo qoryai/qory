@@ -1312,6 +1312,16 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
+- A module's `env` in `qory-module.yaml` may set a variable to an absolute path outside
+  the module, such as `npm_config_store_dir: /tmp/pnpm-store`. The launch, the set-up and
+  the session get the path cleaned, never joined to the module's folder. Until this
+  change, the compose refused any value that was not a path inside the module. A value
+  that leaves the module, such as `../other`, fails with `Set env.<name> to a path inside
+  the module or an absolute path.` A name fails with `Remove env.<name> from the
+  manifest.`, whatever the value, when it is on Forager's deny list, such as `PATH`,
+  `HOME`, `NODE_OPTIONS` or a `QORY_` name, starts with `LD_`, or is `NODE_PATH`,
+  `BASH_ENV` or `ENV`, in any case. Until this change, the compose refused only
+  `QORY_HARNESS_HOME` of these.
 - `previous_findings`, the file of the findings that a review session reads, has the
   findings that a person closed, each with `"closed_by": "person"` and the `state`
   `accepted` or `dismissed`. The file left them out until this change, so a reviewer could

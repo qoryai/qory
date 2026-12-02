@@ -76,8 +76,6 @@ func TestAManifestNameWithASecretIsLeftOutOfItsRefusal(t *testing.T) {
 	head := "apiVersion: qory.dev/v1alpha1\nname: core\n"
 	for _, c := range []struct{ body, want string }{
 		{head + "env:\n  qak_x-y: bin\n", "Rename the key " + accessKeyPhrase + " in env of the manifest.\n  " + accessKeyPhrase + " is not an environment variable name."},
-		{head + "env:\n  QAK_X: /bin\n", "Set env." + accessKeyPhrase + " to a path inside the module.\n  /bin is not a path inside the module."},
-		{head + "env:\n  QRK_X: ../bin\n", "Set env." + runKeyPhrase + " to a path inside the module.\n  ../bin is not a path inside the module."},
 		{head + "variants:\n  qak_v: [x]\n", "Set variants." + accessKeyPhrase + " to a map of a kind to a directory.\n  "},
 		{head + "variants:\n  claude: {skills: s}\n  default: qrk_v\n", "Set variants.default to a variant the manifest declares, or `fail`.\n  variants.default is " + runKeyPhrase + ", which is not a variant."},
 		{head + "requires:\n  - skill: deploy\n    qak_x: [a]\n", "Remove the key " + accessKeyPhrase + " from requires[0].\n  An item selects its entry as skill, agent, command, output-style, hook, mcp, or file, and lists what it needs under skills, agents, commands, output-styles, hooks, mcp, and files."},
@@ -90,6 +88,20 @@ func TestAManifestNameWithASecretIsLeftOutOfItsRefusal(t *testing.T) {
 		}
 		if err != nil && (strings.Contains(strings.ToLower(err.Error()), "qak_") || strings.Contains(strings.ToLower(err.Error()), "qrk_")) {
 			t.Errorf("%q: the error contains the secret: %v", c.body, err)
+		}
+	}
+	// The env value's refusal with the access key phrase is too long for one line: the
+	// first line has "a hidden name" in its place, and the phrase follows the manifest's
+	// line. The run key phrase is shorter and fits.
+	for _, c := range []struct{ body, name, value, after string }{
+		{head + "env:\n  QAK_X: ../lib\n", "a hidden name", "../lib", "\n  The hidden name is " + accessKeyPhrase + "."},
+		{head + "env:\n  QRK_X: ../bin\n", runKeyPhrase, "../bin", ""},
+	} {
+		dir := tree(t, map[string]string{ManifestName: c.body})
+		_, err := ReadManifest(dir)
+		want := "Set env." + c.name + " to a path inside the module or an absolute path.\n  " + c.value + " is neither a path inside the module nor an absolute path.\n  The manifest is " + filepath.Join(dir, ManifestName) + "." + c.after
+		if err == nil || err.Error() != want {
+			t.Errorf("%q: %v, want %q", c.body, err, want)
 		}
 	}
 }

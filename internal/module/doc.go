@@ -12,9 +12,10 @@
 // so the harness reads nothing the report does not show. The manifest, qory-module.yaml,
 // declares the module's name and its variants, the per-runtime alternatives, each one
 // reading some kinds from another directory inside the module. The manifest may also
-// export environment variables, env, each set to a path inside the module; the compose
-// turns them into $QORY_HARNESS_HOME/modules/<name>/<path> and the runtimes with a place
-// for environment write them. A directory without a manifest is not a module; one whose
+// export environment variables, env, each set to a path inside the module or an absolute
+// path outside it; the compose turns a path inside into
+// $QORY_HARNESS_HOME/modules/<name>/<path>, keeps an absolute one as it is, and the
+// runtimes with a place for environment write them. A directory without a manifest is not a module; one whose
 // manifest declares no variants is read from its root.
 //
 // A caller reads the manifest, picks the variant for the target runtime, then scans the

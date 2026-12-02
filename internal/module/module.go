@@ -17,6 +17,8 @@ import (
 	"github.com/qoryai/forager/accesskey"
 	"gopkg.in/yaml.v3"
 
+	"github.com/qoryai/qory/internal/agentenv"
+	"github.com/qoryai/qory/internal/denylist"
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/runapi"
 	"github.com/qoryai/qory/internal/stack"
@@ -51,11 +53,14 @@ type Manifest struct {
 	// Default is the variant a runtime without its own gets, or "fail" to refuse the
 	// compose. It comes from the default key among the variants.
 	Default string
-	// Env are the environment variables the module exports, name to a path inside the
-	// module relative to its root, cleaned, "." for the root itself. The compose turns
-	// each into $QORY_HARNESS_HOME/modules/<name>/<path> and the runtimes with a place
-	// for environment write them. A key is a POSIX environment variable name other than
-	// QORY_HARNESS_HOME.
+	// Env are the environment variables the module exports, name to a path, cleaned: a
+	// relative path is inside the module, relative to its root, "." for the root itself,
+	// and an absolute path is outside the module, such as a tool's store. The compose
+	// turns a relative path into $QORY_HARNESS_HOME/modules/<name>/<path> and keeps an
+	// absolute one as it is, and the runtimes with a place for environment write them. A
+	// key is a POSIX environment variable name other than QORY_HARNESS_HOME, and not one
+	// that Forager's deny list matches, see [denylist], one of [agentenv.Names], or an
+	// LD_ name.
 	Env map[string]string
 	// Requires is what the module's entries need composed beside them: per entry this
 	// module ships, keyed <kind>/<name>, the entries it needs as <kind>/<name>, sorted.
@@ -353,7 +358,8 @@ var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // These are errors: an unknown field, an apiVersion other than [stack.APIVersion] or a
 // retired spelling of it, a missing name, a default that selects something other than
 // a declared variant or "fail", an env key that is not an environment variable name or
-// is QORY_HARNESS_HOME, an env value that is not a relative path inside the module,
+// is QORY_HARNESS_HOME or a name [deniedEnv] reports, an env value that is neither a relative path inside the
+// module nor an absolute path,
 // roles or provides for which [stack.ReadRoles] returns an error, and a push_checks item whose type is not an artifact type or repeats one,
 // or whose command is empty or does not start with a relative path inside the module
 // with no .. part, or whose reads lists a value that is not an artifact type, or one
@@ -362,7 +368,7 @@ var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // key secret or a run key, a key of env, of variants or of a requires item, an entry a
 // requires item lists, and the variant default selects, is printed as
 // [accesskey.ShownName] prints it, and a value it writes as [exports.Value] prints it.
-// The env values come back cleaned, "." for the root.
+// The env values come back cleaned, "." for the root, an absolute path as absolute.
 //
 // An agents role under roles may be a map, {fill: one, contract: <path>}, which reads as
 // its fill, one or many, with the contract's path in [Manifest.Contracts]. A map with
@@ -426,6 +432,26 @@ func Prefixed(prefix string, err error) error {
 	return exports.Prefixed(prefix, err)
 }
 
+// deniedEnv is why a module's env may not set name, shown as shown, regardless of case;
+// "" when it may. A name or a pattern of Forager's deny list, its forge tokens and model
+// keys included, never reaches the agent or the set-up. One of [agentenv.Names], or a
+// name that starts with LD_, the dynamic linker's, changes the code programs load.
+func deniedEnv(name, shown string) (string, error) {
+	denied, err := denylist.Denied(name)
+	if err == nil && !denied {
+		denied, err = denylist.Credential(name)
+	}
+	switch {
+	case err != nil:
+		return "", err
+	case denied:
+		return fmt.Sprintf("A run never passes %s to the agent or the set-up, so a module cannot set it.", shown), nil
+	case strings.HasPrefix(strings.ToUpper(name), "LD_") || slices.ContainsFunc(agentenv.Names, func(n string) bool { return strings.EqualFold(n, name) }):
+		return fmt.Sprintf("%s changes the code that programs load, so a module cannot set it.", shown), nil
+	}
+	return "", nil
+}
+
 // parseManifest is the manifest of the module directory dir in data, the bytes a read of
 // its qory-module.yaml returned, or the refusal of err, that read's error.
 func parseManifest(dir string, data []byte, err error) (*Manifest, error) {
@@ -473,10 +499,20 @@ func parseManifest(dir string, data []byte, err error) (*Manifest, error) {
 			return nil, refuse(fmt.Sprintf("Rename the key %s in env of the manifest.", accesskey.ShownName(key, false)),
 				fmt.Sprintf("%s is not an environment variable name.", accesskey.ShownName(key, false)))
 		}
+		cause, err := deniedEnv(key, accesskey.ShownName(key, false))
+		if err != nil {
+			return nil, err
+		}
+		if cause != "" {
+			return nil, refuse(fmt.Sprintf("Remove env.%s from the manifest.", accesskey.ShownName(key, false)), cause)
+		}
 		clean, ok := InsideModule(value)
+		if !ok && filepath.IsAbs(value) {
+			clean, ok = filepath.Clean(value), true
+		}
 		if !ok {
-			return nil, refuse(fmt.Sprintf("Set env.%s to a path inside the module.", accesskey.ShownName(key, false)),
-				fmt.Sprintf("%s is not a path inside the module.", exports.Value(value, false)))
+			return nil, refuse(fmt.Sprintf("Set env.%s to a path inside the module or an absolute path.", accesskey.ShownName(key, false)),
+				fmt.Sprintf("%s is neither a path inside the module nor an absolute path.", exports.Value(value, false)))
 		}
 		if m.Env == nil {
 			m.Env = map[string]string{}

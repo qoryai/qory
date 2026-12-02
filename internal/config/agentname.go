@@ -4,11 +4,10 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/qoryai/forager/accesskey"
-	"github.com/qoryai/forager/contracts"
 
+	"github.com/qoryai/qory/internal/denylist"
 	"github.com/qoryai/qory/internal/exports"
 )
 
@@ -51,21 +50,10 @@ const (
 	TextModelKeyPlace   = "Without a run key, define a model key under gateway.credentials in " + ForagerFileName + "."
 )
 
-// deniedList is Forager's deny list, the contract's denied-variables.json, read once.
-var deniedList = sync.OnceValues(contracts.DeniedVariables)
-
 // Denied reports whether a name or a pattern of Forager's deny list, in which * matches
-// any run of characters, matches the whole of name, regardless of case. Its forge tokens
-// and model keys are not matched here.
-func Denied(name string) (bool, error) {
-	d, err := deniedList()
-	if err != nil {
-		return false, err
-	}
-	upper := strings.ToUpper(name)
-	return slices.ContainsFunc(d.Names, func(n string) bool { return strings.ToUpper(n) == upper }) ||
-		slices.ContainsFunc(d.Patterns, func(p string) bool { return glob(strings.ToUpper(p), upper) }), nil
-}
+// any run of characters, matches the whole of name, regardless of case, as
+// [denylist.Denied] does. Its forge tokens and model keys are not matched here.
+func Denied(name string) (bool, error) { return denylist.Denied(name) }
 
 // CheckAgentName is the name a walled run's variable, name, has in the agent's
 // container, and why the run refuses it. A name without [AgentPrefix] in exact case is
@@ -85,7 +73,7 @@ func CheckAgentName(name string) (string, AgentFault, error) {
 	case ForagersOwn(rest):
 		return rest, AgentNameForagers, nil
 	}
-	d, err := deniedList()
+	d, err := denylist.List()
 	if err != nil {
 		return rest, AgentNameFine, err
 	}
@@ -146,26 +134,4 @@ func credentialInWallEnv(i int, shown string, fault AgentFault, where string) er
 		return exports.Refuse(fmt.Sprintf("Remove wall.env[%d].", i), "It is "+shown+", and "+TextModelKeyWay+".", TextModelKeyPlace, where)
 	}
 	return nil
-}
-
-// glob reports whether pattern, in which * matches any run of characters, the empty run
-// included, matches the whole of name.
-func glob(pattern, name string) bool {
-	parts := strings.Split(pattern, "*")
-	if len(parts) == 1 {
-		return pattern == name
-	}
-	if !strings.HasPrefix(name, parts[0]) {
-		return false
-	}
-	name = name[len(parts[0]):]
-	last := parts[len(parts)-1]
-	for _, part := range parts[1 : len(parts)-1] {
-		i := strings.Index(name, part)
-		if i < 0 {
-			return false
-		}
-		name = name[i+len(part):]
-	}
-	return len(name) >= len(last) && strings.HasSuffix(name, last)
 }

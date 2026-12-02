@@ -259,7 +259,7 @@ func TestAManifestValueWithASecretIsLeftOutOfItsRefusal(t *testing.T) {
 	for _, c := range []struct{ body, want string }{
 		{"apiVersion: qak_v1\nname: core\n", "Set apiVersion to qory.dev/v1alpha1.\n  This qory reads qory.dev/v1alpha1, and apiVersion is " + accessKeyValuePhrase + ".\n  apiVersion is in {path}."},
 		{"apiVersion: v1\nname: core\n", "Set apiVersion to qory.dev/v1alpha1.\n  This qory reads qory.dev/v1alpha1, and apiVersion is \"v1\".\n  apiVersion is in {path}."},
-		{head + "env:\n  BIN: /opt/qak_x\n", "Set env.BIN to a path inside the module.\n  " + accessKeyValuePhrase + " is not a path inside the module."},
+		{head + "env:\n  BIN: ../qak_x\n", "Set env.BIN to a path inside the module or an absolute path.\n  " + accessKeyValuePhrase + " is neither a path inside the module nor an absolute path."},
 		{head + "egress: [QRK_x.example]\n", "Set each egress entry to a lower-case host name or a *. suffix.\n  " + runKeyValuePhrase + " is not one, and an entry has no port, path, or scheme."},
 		{head + "egress: [Git.example]\n", "Set each egress entry to a lower-case host name or a *. suffix.\n  \"Git.example\" is not one, and an entry has no port, path, or scheme."},
 		{head + "variants:\n  v: qak_x\n", "Set variants.v to a map of a kind to a directory.\n  yaml: unmarshal errors:\n  line 4: cannot unmarshal !!str " + accessKeyValuePhrase + " into module.Variant"},
