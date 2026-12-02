@@ -3,6 +3,7 @@ package cmd
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -784,6 +785,133 @@ func TestStartCommitReturnsANoStartOnlyForAVersionThatConfirmsNothing(t *testing
 				t.Errorf("the failed read %v wraps no error", err)
 			}
 		})
+	}
+}
+
+// TestDeliveredIndexLeavesOutATypeThatTheDocumentsDoNotDeliver is a work item whose stage
+// stored a version of pull-request and then, under the same name, a newer version of notes,
+// a type that the documents do not deliver: the start is the version of pull-request, and
+// the version of notes confirms no commit of its run. Documents with no deliver count both.
+func TestDeliveredIndexLeavesOutATypeThatTheDocumentsDoNotDeliver(t *testing.T) {
+	stage := "st_b"
+	version := func(id, at string) runapi.Version {
+		return runapi.Version{ID: id, Number: 1, At: at, StageID: &stage, Writer: runapi.Writer{Kind: "run", RunID: "run_1"}}
+	}
+	index := &runapi.Index{Artifacts: []runapi.Artifact{
+		{Type: "pull-request", Name: startName, Versions: []runapi.Version{version("av_pr", "2026-11-02T10:00:00Z")}},
+		{Type: "notes", Name: startName, Versions: []runapi.Version{version("av_notes", "2026-11-02T11:00:00Z")}},
+	}}
+	deliver := []contracts.Deliver{{Type: "pull-request", Send: "after_gate"}}
+
+	delivered := deliveredIndex(index, deliver)
+	got, artifact, _ := startVersion(stageSnapshot(), delivered, startTarget)
+	if got == nil || got.ID != "av_pr" || artifact != "pull-request" {
+		t.Errorf("with deliver the start is %+v of %q, want av_pr of pull-request", got, artifact)
+	}
+	if others := sameRunVersions(delivered, startTarget, got); len(others) != 0 {
+		t.Errorf("with deliver the other versions are %+v, want none", others)
+	}
+
+	if all := deliveredIndex(index, nil); all != index {
+		t.Errorf("with no deliver the index is %+v, want the index as it is", all)
+	}
+	if got, _, _ := startVersion(stageSnapshot(), index, startTarget); got == nil || got.ID != "av_notes" {
+		t.Errorf("with no deliver the start is %+v, want av_notes", got)
+	}
+}
+
+// TestStartCommitStopsOnAnotherVersionThatCannotBeDownloaded is one run that pushed the commits
+// A and B and stored notes, which confirms A, and pull-request, whose download fails. The
+// file that is not read may confirm B, so the start is not A: startCommit returns the error
+// of the download, which is no [noStart].
+func TestStartCommitStopsOnAnotherVersionThatCannotBeDownloaded(t *testing.T) {
+	a, b := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	notes := `{"head":{"collection":"R_1001","address":{"system":"git.example.com","path":"` + a + `"}}}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/v1/runs/r/artifacts/av_notes/files/") {
+			io.WriteString(w, notes)
+			return
+		}
+		http.Error(w, "unreadable", http.StatusBadRequest)
+	}))
+	t.Cleanup(server.Close)
+	client, err := runapi.New(server.URL+"/v1/runs/r", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	version := func(id, content string) *runapi.Version {
+		sum := sha256.Sum256([]byte(content))
+		return &runapi.Version{ID: id, Number: 1, Writer: runapi.Writer{Kind: "run", RunID: "run_1"},
+			Files: []runapi.File{{Filename: "f.json", Size: int64(len(content)), SHA256: hex.EncodeToString(sum[:])}}}
+	}
+	pushed := []runapi.PushedEntry{
+		{System: "git.example.com", Path: "acme/shop", Commit: a, RunID: "run_1"},
+		{System: "git.example.com", Path: "acme/shop", Commit: b, RunID: "run_1"},
+	}
+	others := []startVersionOf{{version("av_pr", strings.Replace(notes, a, b, 1)), "pull-request"}}
+	commit, _, err := startCommit(t.Context(), client, version("av_notes", notes), "notes", others, pushed, startTarget)
+	if err == nil || errors.As(err, new(noStart)) || errors.Unwrap(err) == nil || !strings.HasSuffix(err.Error(), codeUsed) {
+		t.Fatalf("startCommit returned %q, %T %v, want the error of the download", commit, err, err)
+	}
+	// With no other version, the same run starts at A.
+	if commit, skipped, err := startCommit(t.Context(), client, version("av_notes", notes), "notes", nil, pushed, startTarget); err != nil || commit != a || len(skipped) != 1 {
+		t.Errorf("with no other version: %q, %v, %v, want %s with one skipped", commit, skipped, err, a)
+	}
+}
+
+// TestStartsOfRunStopsOnAnotherVersionThatCannotBeDownloaded is the start that Verify reads
+// for a writer run after one run that pushed the commits A and B and stored notes, which
+// confirms A, and pull-request, whose download fails: startsOfRun returns the error of the
+// download and no earlier start, where a version that confirms no commit gives none without
+// an error. With the notes alone, the earlier start is A.
+func TestStartsOfRunStopsOnAnotherVersionThatCannotBeDownloaded(t *testing.T) {
+	a, b, c := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	notes := `{"head":{"collection":"R_1001","address":{"system":"git.example.com","path":"` + a + `"}}}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/v1/runs/r/artifacts/av_notes/files/") {
+			io.WriteString(w, notes)
+			return
+		}
+		http.Error(w, "unreadable", http.StatusBadRequest)
+	}))
+	t.Cleanup(server.Close)
+	client, err := runapi.New(server.URL+"/v1/runs/r", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stage := "st_b"
+	artifact := func(typ, id, at, content string) runapi.Artifact {
+		sum := sha256.Sum256([]byte(content))
+		return runapi.Artifact{Type: typ, Name: startName, NewestVersion: 1, Versions: []runapi.Version{{
+			ID: id, Number: 1, StageID: &stage, At: at, Writer: runapi.Writer{Kind: "run", RunID: "run_1"},
+			Files: []runapi.File{{Filename: "f.json", Size: int64(len(content)), SHA256: hex.EncodeToString(sum[:])}},
+		}}}
+	}
+	schema := json.RawMessage(`{"type":"object","required":["head"]}`)
+	types := []exports.ProcessType{
+		{Name: "notes", Send: "after_gate", Schema: schema, Marks: map[string]string{"head": fillCommits}},
+		{Name: "pull-request", Send: "after_gate", Schema: schema, Marks: map[string]string{"head": fillCommits}},
+	}
+	snapshot := stageSnapshot()
+	snapshot.PushedCommits = []runapi.PushedEntry{
+		{System: "git.example.com", Path: "acme/shop", Commit: a, RunID: "run_1"},
+		{System: "git.example.com", Path: "acme/shop", Commit: b, RunID: "run_1"},
+		{System: "git.example.com", Path: "acme/shop", Commit: c, RunID: "run_2"},
+	}
+	written := &runapi.Version{ID: "av_written", StageID: &stage, Writer: runapi.Writer{Kind: "run", RunID: "run_2"}}
+	target := strings.Repeat("d", 40)
+	stored := artifact("notes", "av_notes", "2026-11-02T10:00:01Z", notes)
+	failing := artifact("pull-request", "av_pr", "2026-11-02T10:00:00Z", strings.Replace(notes, a, b, 1))
+
+	both := &runapi.Index{Artifacts: []runapi.Artifact{stored, failing}}
+	_, earlier, err := startsOfRun(t.Context(), client, snapshot, both, startTarget, types, target, written)
+	if err == nil || errors.As(err, new(noStart)) || earlier != "" || !strings.HasSuffix(err.Error(), codeUsed) {
+		t.Fatalf("startsOfRun returned %q, %T %v, want the error of the download", earlier, err, err)
+	}
+	alone := &runapi.Index{Artifacts: []runapi.Artifact{stored}}
+	fromTarget, earlier, err := startsOfRun(t.Context(), client, snapshot, alone, startTarget, types, target, written)
+	if err != nil || earlier != a || fromTarget != target {
+		t.Errorf("with the notes alone: %q, %q, %v, want %s and %s", fromTarget, earlier, err, target, a)
 	}
 }
 

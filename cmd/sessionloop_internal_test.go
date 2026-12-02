@@ -143,6 +143,68 @@ func TestALaterSessionOnARuntimeQoryDoesNotRunStops(t *testing.T) {
 	}
 }
 
+// TestALaterSessionForAnotherWorkItemStops is a run of the work item wi_one whose
+// next-session answer has inputs for wi_two, for no work item, and for a member WORK_ITEM in
+// another letter case: each stops the session with a line and no end code, as Qory Apiary
+// answered the request, and the run's session stays as it was. Inputs for wi_one start the session. A run whose subject is
+// not a work item takes any inputs.
+func TestALaterSessionForAnotherWorkItemStops(t *testing.T) {
+	documents := func(kind string) contracts.Documents {
+		return contracts.Documents{
+			Inputs: json.RawMessage(`{"version":1}`), Workflow: "example", SharedRun: true,
+			Subject:     &contracts.Subject{Kind: kind, ID: "wi_one"},
+			RunSettings: &contracts.RunSettings{Runtime: "claude"},
+		}
+	}
+	answer := func(inputs string) contracts.NextSessionAnswer {
+		a := nextAnswerFixture(t, "session-runtime-only.json")
+		a.Inputs = json.RawMessage(inputs)
+		return a
+	}
+	for name, c := range map[string]struct{ inputs, shown string }{
+		"another work item": {`{"version":1,"work_item":{"id":"wi_two"}}`, "has the work item wi_two in inputs.work_item.id"},
+		"no work item":      {`{"version":1}`, "has no work item in inputs.work_item.id"},
+		"another case":      {`{"version":1,"WORK_ITEM":{"id":"wi_one"}}`, "has no work item in inputs.work_item.id"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, err := codeRunOf(documents(provisioner.SubjectWorkItem))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = r.next(answer(c.inputs))
+			var coded interface{ EndCode() contracts.EndCode }
+			if err == nil || errors.As(err, &coded) {
+				t.Fatalf("next: %T %v, want an error with no end code", err, err)
+			}
+			want := "Report this run to your Qory Apiary admin: its next step belongs to a different work item.\n" +
+				"  The answer to the next-session request " + c.shown + ", and the run is for the work item wi_one; the code is used"
+			if err.Error() != want {
+				t.Errorf("the line is %q, want %q", err, want)
+			}
+			if line, _, _ := strings.Cut("qory run: "+err.Error(), "\n"); len(line) > 100 {
+				t.Errorf("line 1 has %d characters, want at most 100: %s", len(line), line)
+			}
+			if r.workflow != "example" || string(r.inputs) != `{"version":1}` {
+				t.Errorf("after the error the run has the workflow %q and the inputs %s", r.workflow, r.inputs)
+			}
+		})
+	}
+	r, err := codeRunOf(documents(provisioner.SubjectWorkItem))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.next(answer(`{"version":2,"work_item":{"id":"wi_one"}}`)); err != nil || string(r.inputs) != `{"version":2,"work_item":{"id":"wi_one"}}` {
+		t.Errorf("the run's work item: %v, inputs %s", err, r.inputs)
+	}
+	other, err := codeRunOf(documents("ticket"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := other.next(answer(`{"version":1,"work_item":{"id":"wi_two"}}`)); err != nil {
+		t.Errorf("a run whose subject is a ticket: %v", err)
+	}
+}
+
 // TestAPushBetweenSessionsNeedsProofThatTheAgentStopped is the proof before a push of a
 // run of several sessions: a walled run with no container left passes; a run with no
 // wall and a run with a container kept get the line that starts with their fix.

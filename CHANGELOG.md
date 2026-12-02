@@ -51,7 +51,21 @@ release may change what an existing document does, and states it under Upgrading
   the run's time limit.
 - qory removes the setup container before such a session starts, and empties the
   session's artifact folder.
+- The installs of a step before a session and the step's command share one home folder,
+  `/home/qory-step`, which is `HOME` in each of them. The folder is empty when the step
+  starts and removed when it ends, and it has what an install writes to its home folder.
+  See "The steps before the session" in docs/run.md.
 - New contract: `step-manifest.schema.json`.
+- A step manifest may have `install`: at most one command for each repository, such as a
+  project's dependency install from its lockfile. Before each step's command, qory runs
+  each install in the folder of its repository in the step's clone. Each install runs in a
+  separate step container, with the step's `read_only` places, the run's allow list and
+  the install's `minutes`. An install's `minutes` do not shorten the step's. An install
+  gets no credential, except a package source marked `steps: read`. When an install fails,
+  the later installs and the step's command do not run. Each step's `result.json` has
+  `install`, the record of each install that ran. `install.log` beside `result.json` has
+  the output of the installs, at most 1 MiB. See "The install commands of the step
+  manifest" in contracts/harness/v1/README.md.
 - `qory.start_commits` in `inputs.json` has an entry for each read target too, at the commit
   the run fetched, with `"read_only": true`.
 - `session.run.inactivity` in `forager.yaml`, such as `90m`, stops an agent's session that
@@ -89,6 +103,18 @@ release may change what an existing document does, and states it under Upgrading
   tree id. qory computes it once at the start of the run. After a failed read of the
   commit, or a read of the history that takes longer than 60 seconds, `branch_base` is
   absent, qory prints a line with the cause, and the run goes on.
+- Before a review after Verify, qory writes `second/put-back.json` into the step results
+  when the step manifest has a `put_back`: for each repository of `put_back.base`, its
+  base, its commit, its check folders, the folders above them, and each changed file in
+  them with `status`, `where`, `binary` and `put_back`, and with `unread` and
+  `tree_config` when they hold. The review session also gets a read-only copy of each
+  further repository of `put_back.base`, at `review_copy`. On Claude Code its settings
+  allow it to read the step results and these copies, and each agent file that the change
+  of such a repository adds, changes or removes gets a finding that a member approves.
+  When qory cannot write the file, the review does not start: `Start the stage again from
+  the work item in Qory Apiary.` with `qory could not list the changed check files for
+  the reviewers, so the review did not start: <cause>`. See [The list of changed check
+  files](docs/run.md#the-list-of-changed-check-files).
 - Verify's reviewers run in a review session after the Verify session, as the reviewers
   of a write run do. In a run at `write-no-push`, a later session whose workflow declares
   `access: read` and a `review_group` joins read-only, in an empty working folder, with a
@@ -357,7 +383,8 @@ release may change what an existing document does, and states it under Upgrading
   approves, for each agent file that the change from the project base (from the base of
   the diff, in the review after Verify) adds, changes or removes: a `.claude` folder or anything under it,
   a `.mcp.json`, and the instruction files `CLAUDE.md`, `CLAUDE.local.md` and `AGENTS.md`,
-  at any depth and in any case. On another runtime the copy step posts none. By Claude
+  at any depth and in any case, as Unicode case folding compares letters, so `AGENTſ.md`
+  with a long s counts. On another runtime the copy step posts none. By Claude
   Code's docs, read at 2.1.332, a review session loads no such file, `AGENTS.md` aside, which
   the docs do not cover; qory checks no version of Claude Code. The reviewers do not judge
   such a file. The finding has the severity `needs-approval` and the source check
@@ -561,8 +588,9 @@ release may change what an existing document does, and states it under Upgrading
   - a `paths` value that is no string or list of strings.
   Note `paths` use the glob form of agent `paths`. The home has `role-notes.json`, always
   written, with one row per note: `name`, `roles`, `paths`, `module` and `layer` (0 for a
-  module of the checkout's `qory.yaml`, 1 for a module of its base stack). With no note it
-  is `{"notes": []}`. It is not the `notes.json` of a push check. See "Notes" in
+  module of the checkout's `qory.yaml`, 1 for a module of its base stack). Rows are sorted
+  by `layer`, 0 first, then by module in stack order, then by `name`. With no note it is
+  `{"notes": []}`. It is not the `notes.json` of a push check. See "Notes" in
   `docs/harness.md`.
 - `qory artifact push --decision <note id>` sends the id of the person's note that asked
   for the version, such as a request for changes, a move or an escalation, as `decision`
@@ -1284,6 +1312,15 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
+- `previous_findings`, the file of the findings that a review session reads, has the
+  findings that a person closed, each with `"closed_by": "person"` and the `state`
+  `accepted` or `dismissed`. The file left them out until this change, so a reviewer could
+  raise the same problem again as a new finding. A report that repeats such a finding
+  leaves it closed. A finding that a member approves stays out once a person closed it.
+  When `previous_findings` would be over 64 MiB, line 1 of the stop is `Take the work
+  item in again in Qory Apiary`: closing findings no longer makes that file smaller.
+  For `open-findings.json`, line 1 stays `Close findings of the work item in Qory Apiary,
+  then start the stage again`.
 - `qory run pool` accepts a claim whose `max_lifetime_minutes` is up to 10080 (7 days), up
   from 1470.
 - `qory image check`, and the `Check tools` step of a write run in a copy, need git 2.32 or
@@ -2726,6 +2763,27 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- A run whose step manifest has a `put_back.base`, such as Verify's second run, now has
+  the history from each checkout's head down to each `put_back.base` commit, and in the
+  run's repository down to the lock document's `commit`. Before, every checkout had its
+  head commit alone, so the checks' `git merge-base --is-ancestor` failed. qory fetches it
+  before the setup, 100 generations at a time and at most 2000 commits deep below a head.
+  A commit not among them stops the run with `qory run: Run the workflow <pushed_by> again
+  on the work item's branch, then take the work item in again.`, or for a further
+  repository `qory run: Run the workflow <pushed_by> again, then take the work item in
+  again.`, then `Version <n> of <artifact> was written at commit <id> of <path>. That
+  commit is not among the 2000 commits below commit <head>`. See "The steps before the
+  session" in docs/run.md.
+- A walled run that holds the lock of its home, with `--home` or `harness.home`, now writes its
+  id to `<home>.run` beside the lock file and removes the file when it ends. After `qory
+  run` is killed, the next `qory run` of that home, walled or not, removes the containers
+  and networks that the killed run left, and prints `qory run: removed <n> containers and
+  networks that the earlier run <run-id> left`. It removes them with the wall of that next
+  run, else with `wall` in `forager.yaml`; a run with neither keeps the file for a later
+  run. A removal that fails is printed with the label to look for and does not stop the
+  run. While another run with that id is running, nothing is removed.
+  A run with a home for that run alone writes no such file. See "What `qory run` does" in
+  docs/run.md.
 - A push that replaces a cancelled run's head no longer drops a commit of a run that nobody
   cancelled when that commit is on a side branch that the head merged. The push stops with
   `push_head_changed` instead, as it does for such a commit above the start commit.
@@ -2883,6 +2941,37 @@ release may change what an existing document does, and states it under Upgrading
 - `qory worktree remove` stops when `git status` fails in the worktree, and says to check
   the worktree with `git status` or remove it with `--force`, followed by git's error. It
   no longer removes the worktree with `--force` as if it had no changes.
+- A run of a work item no longer starts at an older commit when the file of another
+  version of the same run cannot be downloaded. The run stops before the fetch with the
+  download's error, as it does for the file of the version it starts from.
+- A run whose documents have `deliver` picks its start from the versions of the types that
+  `deliver` lists. A version of another type that a session stored under the name of a
+  delivered artifact is no longer the start, and no longer stops the next run with `no
+  start found`.
+- `qory run end --reason` refuses six reasons that a starter cannot set: `image_missing`,
+  `image_access_denied`, `image_rate_limited`, `image_registry_unreachable`, `released`
+  and `cancelled_by_member`. Qory Apiary dropped such a reason from the outcome with no
+  message. qory now stops with exit 2 and `Give --reason another code: a starter cannot set
+  <reason>.`
+- A run from a run code checks the `process.yaml` of each fetched module that its
+  repository lists under `exports.modules`, as a command that reads a checkout's
+  `qory.yaml` does. Before, the run read the artifact types of a file that nothing had
+  checked. A file that does not pass stops the run after the compose, exit 2.
+- A run with no run code whose harness has a submit program starts its session with no
+  `.qory/outbox` in its copy. A text that a commit of the checkout had there no longer
+  opens a draft. When qory cannot remove the outbox of such a run, the line no longer says
+  `The run code is used up.`
+- A next-session answer whose `inputs.work_item.id` is not the id of the run's work item
+  stops the run before the session starts, as the documents of session 1 do. The run closes
+  `failed`, exit 1, with `qory run: Report this run to your Qory Apiary admin: its next step
+  belongs to a different work item.` Before, the session started with the inputs of the
+  other work item on the run's branch.
+- A run from a run code that writes and pushes, with a subject that is not a work item,
+  went on with no branch: the agent wrote, and qory pushed nothing and stored no output.
+  It now stops in the compose step, before the image, the setup and the session, with
+  exit 2 and `qory run: Start the workflow <name> from a work item in Qory Apiary.`, then
+  `This run is for a <kind>, and the workflow writes only for a work item.` A run at `read`
+  or `write-no-push` goes on for a subject of any kind.
 
 ### Security
 

@@ -26,7 +26,6 @@ import (
 	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/reviewcopy"
 	"github.com/qoryai/qory/internal/runapi"
-	"github.com/qoryai/qory/internal/runcopy"
 	"github.com/qoryai/qory/internal/secretmask"
 )
 
@@ -162,6 +161,11 @@ type reviewJoinPlan struct {
 	stepResults  string
 	stepIDs      []string
 	verification []byte
+	// steps is the plan of the steps before session 1, whose manifest and private git
+	// sources the list of changed check files is made from, and further the copy of each
+	// further repository of put_back.base, see [reviewJoinPlan.writePutBack].
+	steps   *stepsPlan
+	further []furtherCopy
 }
 
 // workspace is the folders of the join, for [reviewJoinSpec].
@@ -169,6 +173,9 @@ func (p *reviewJoinPlan) workspace() reviewWorkspace {
 	ws := reviewWorkspace{work: p.work, commit: p.copy.Commit(), reports: p.reportsMount}
 	if p.stepResults != "" {
 		ws.readOnly = []wall.Mount{stepsMount(p.stepResults)}
+	}
+	for _, f := range p.further {
+		ws.readOnly = append(ws.readOnly, wall.Mount{Path: f.folder.Commit(), ReadOnly: true})
 	}
 	return ws
 }
@@ -253,14 +260,21 @@ func (p *reviewJoinPlan) folders(s reviewJoinSetup, work bool) error {
 // until [reviewJoinPlan.remove]. qory reads the reports when the round ends, before this
 // call.
 func (p *reviewJoinPlan) removeCopy() {
-	if p.copy.Root() != "" {
-		_ = filepath.WalkDir(p.copy.Root(), func(path string, d fs.DirEntry, err error) error {
+	roots := []string{p.copy.Root()}
+	for _, f := range p.further {
+		roots = append(roots, f.folder.Root())
+	}
+	for _, root := range roots {
+		if root == "" {
+			continue
+		}
+		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 			if err == nil && d.IsDir() {
 				err = os.Chmod(path, 0o700)
 			}
 			return err
 		})
-		_ = os.RemoveAll(p.copy.Root())
+		_ = os.RemoveAll(root)
 	}
 	if p.work != "" {
 		_ = os.RemoveAll(p.work)
@@ -508,30 +522,11 @@ func (p *reviewJoinPlan) makeCopy(ctx context.Context, run openedRun, spec *runS
 	if err != nil {
 		return reviewCopyStop(err)
 	}
-	c := gitContainerFor(run, spec, spec.RunID, runcopy.GitSession{Command: s.Command, Args: s.Args, Env: s.Env, Dir: s.Dir},
-		[]wall.Mount{{Path: p.source, ReadOnly: true}, {Path: p.copy.Root()}}, out)
-	c.Name = "qory-review-copy-" + spec.RunID
-	limited, cancel := context.WithTimeout(ctx, runcopy.SessionMax)
-	defer cancel()
-	code, err := runGitContainer(limited, c)
-	switch {
-	case ctx.Err() != nil:
-		return ctx.Err()
-	case limited.Err() != nil:
-		return reviewStop(fmt.Sprintf("The session that copies the commit passed its limit of %s, so the review did not start", runcopy.SessionMax), "")
-	case err != nil:
-		return reviewStop("The container that copies the commit did not start, so the review did not start", shownError(err))
+	left, err := copyInContainer(ctx, run, spec, s, p.source, p.copy, "", out)
+	if err != nil {
+		return err
 	}
-	left, rerr := p.copy.Result()
-	switch {
-	case code != 0 && rerr != nil:
-		return reviewStop(fmt.Sprintf("The session that copies the commit exited with %d, so the review did not start", code), shownError(rerr))
-	case code != 0:
-		return reviewStop(fmt.Sprintf("The session that copies the commit exited with %d, so the review did not start", code), "")
-	case rerr != nil:
-		return reviewCopyStop(rerr)
-	}
-	changed, err := p.copy.Changed()
+	changed, err := p.copy.Changed(p.project)
 	if err != nil {
 		return reviewCopyStop(err)
 	}
@@ -554,6 +549,13 @@ func (p *reviewJoinPlan) makeCopy(ctx context.Context, run openedRun, spec *runS
 			return reviewStop("The checkout's HEAD is not the commit the review reads, so the review did not start",
 				fmt.Sprintf("The checkout's HEAD is %s, and the review reads %s", strconv.Quote(head), p.commit))
 		}
+		// The reviewers get the list of the changed check files and the copy of each
+		// further repository, from the commits that the steps ran on.
+		further, err := p.writePutBack(ctx, run, spec, out)
+		if err != nil {
+			return err
+		}
+		files = append(files, further...)
 	}
 	if err := p.postAgentFiles(ctx, files); err != nil {
 		return err
@@ -773,6 +775,13 @@ func (p *reviewJoinPlan) check(join session.SessionSpec) error {
 	if readOnly[p.copy.Commit()] != 1 {
 		return reviewStop("The review has no copy of the commit or no writable reports folder, so it did not start",
 			fmt.Sprintf("The copy is %s and the reports folder is %s", strconv.Quote(p.copy.Commit()), strconv.Quote(p.reports)))
+	}
+	for _, f := range p.further {
+		if readOnly[f.folder.Commit()] != 1 {
+			// A review join is a session of a run from a run code.
+			return fmt.Errorf(textStepBug+"the review has no read-only copy of a further repository.\n"+
+				"  The copy is %s, so the review did not start%s", strconv.Quote(f.folder.Commit()), codeUsed)
+		}
 	}
 	if p.stepResults != "" {
 		// The step results keep the rules that the Verify session's join checked, on this

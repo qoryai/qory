@@ -30,7 +30,8 @@ const stopLine = "qory made no copy and ran no second run."
 // it. The stops compare so, which stops more, rather than less.
 func fold(p string) string { return strings.ToLower(norm.NFC.String(p)) }
 
-// within reports whether p is place or lies under it, both folded.
+// within reports whether p is place or lies under it. It compares the two as the caller
+// gives them: as written, or both folded with [fold].
 func within(p, place string) bool { return p == place || strings.HasPrefix(p, place+"/") }
 
 // folders are the put_back folders of each repository, by index.

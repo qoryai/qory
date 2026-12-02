@@ -163,6 +163,8 @@ type fileFinding struct {
 	Proof    string                  `json:"proof"`
 	Disputed bool                    `json:"disputed"`
 	Replies  []fileReply             `json:"replies"`
+	// ClosedBy is "person" for a finding that a person closed, and absent otherwise.
+	ClosedBy string `json:"closed_by,omitempty"`
 }
 
 // fileReply is a reply of the builder to a finding: kind is "fixed" or "disputed".
@@ -179,8 +181,40 @@ func runClosed(f contracts.Finding) bool {
 		switch e.Kind {
 		case storedClosedFixed, storedClosedDismiss:
 			return true
-		case "dismissed_by_person", "accepted":
+		case storedDismissedByPerson, storedAccepted:
 			return false
+		}
+	}
+	return false
+}
+
+// The events of a person that close a finding, the state that only a person sets, and the
+// value of closed_by in previous_findings for such a finding.
+const (
+	storedDismissedByPerson = "dismissed_by_person"
+	storedAccepted          = "accepted"
+	stateAccepted           = "accepted"
+	closedByPerson          = "person"
+)
+
+// personClosed reports whether a person closed f: its state is accepted, or it is
+// dismissed and its last close is a person's (dismissed_by_person). The state fixed with a
+// person's close last is read the same way, although the run contract gives no such
+// finding. A closed finding whose listed events have no close is neither this nor
+// [runClosed].
+func personClosed(f contracts.Finding) bool {
+	if f.State == stateAccepted {
+		return true
+	}
+	if f.State != stateFixed && f.State != stateDismissed {
+		return false
+	}
+	for _, e := range slices.Backward(f.Events) {
+		switch e.Kind {
+		case storedClosedFixed, storedClosedDismiss:
+			return false
+		case storedDismissedByPerson, storedAccepted:
+			return true
 		}
 	}
 	return false
@@ -216,12 +250,18 @@ func (e *findingsTooLarge) Error() string {
 
 // findingsFileStop is the stop of a session that gets no file of the findings: for a file
 // over [maxFindingsFile], the fix on line 1 and the size of file, the file's name, on
-// line 2 (a finding that a person closed is in neither file), and otherwise the findings that do not pass qory's checks. tail is the end of
+// line 2, and otherwise the findings that do not pass qory's checks. tail is the end of
 // the stop, such as "the review did not start".
 func findingsFileStop(err error, file, tail string) error {
 	var large *findingsTooLarge
 	if errors.As(err, &large) {
-		return reviewStop("Close findings of the work item in Qory Apiary, then start the stage again",
+		// previous_findings has the closed findings too, so only a new take in, which
+		// starts with no finding, makes it smaller.
+		fix := "Close findings of the work item in Qory Apiary, then start the stage again"
+		if file == "previous_findings" {
+			fix = "Take the work item in again in Qory Apiary"
+		}
+		return reviewStop(fix,
 			fmt.Sprintf("%s would have %d bytes, over the 64 MiB that a session reads, so %s", file, large.bytes, tail))
 	}
 	return reviewStop("The findings of the work item do not pass qory's checks, so "+tail, shownError(err))
@@ -255,9 +295,11 @@ func fileJSONWithin(round int, findings []fileFinding, limit int) ([]byte, error
 }
 
 // previousFindings is previous_findings for the reviewers of a group, one file for all
-// roles: each finding of the stage that a role of roles raised, open or closed by a run,
-// with its replies, in the order of got. A finding that a person closed stays out. round
-// is the number of the round that starts.
+// roles: each finding of the stage that a role of roles raised, open or closed, with its
+// replies, in the order of got. A finding that a person closed has closed_by "person", so
+// the reviewer reads its id and raises no new finding for it; one that a member approves
+// (see [memberApproves]) stays out when a person closed it. round is the number of the round
+// that starts.
 func previousFindings(round int, stage string, roles []string, got contracts.Findings) ([]byte, error) {
 	if err := got.Check(); err != nil {
 		return nil, err
@@ -267,8 +309,13 @@ func previousFindings(round int, stage string, roles []string, got contracts.Fin
 		if f.Stage != stage || f.Source.Kind != sourceReviewer || !slices.Contains(roles, f.Source.Name) {
 			continue
 		}
-		if f.State == stateOpen || (f.State == stateFixed || f.State == stateDismissed) && runClosed(f) {
+		switch {
+		case f.State == stateOpen, (f.State == stateFixed || f.State == stateDismissed) && runClosed(f):
 			out = append(out, fileOf(f))
+		case personClosed(f) && !memberApproves(f):
+			closed := fileOf(f)
+			closed.ClosedBy = closedByPerson
+			out = append(out, closed)
 		}
 	}
 	return fileJSON(round, out)

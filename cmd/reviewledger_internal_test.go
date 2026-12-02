@@ -115,6 +115,8 @@ func TestReviewLedgerPreviousFindings(t *testing.T) {
 	replied.Disputed = true
 	verify := apiaryFinding("f7", "reviewer", "code-reviewer", "open")
 	verify.Stage = "verify"
+	approval := apiaryFinding("f15", "reviewer", "code-reviewer", "accepted", person("accepted"))
+	approval.Severity = severityNeedsApproval
 	got := listing(
 		replied,
 		apiaryFinding("f2", "reviewer", "code-reviewer", "fixed", stored("closed_fixed", "code-reviewer", 2, "Now fixed.")),
@@ -130,6 +132,11 @@ func TestReviewLedgerPreviousFindings(t *testing.T) {
 		apiaryFinding("f12", "reviewer", "code-reviewer", "fixed", stored("closed_fixed", "code-reviewer", 2, "Fixed."), person("accepted")),
 		apiaryFinding("f13", "reviewer", "code-reviewer", "dismissed", stored("closed_dismissed", "code-reviewer", 2, "No."), person("dismissed_by_person")),
 		apiaryFinding("f14", "check", "code-reviewer", "open"),
+		approval,
+		apiaryFinding("f16", "reviewer", "code-reviewer", "fixed"),
+		apiaryFinding("f17", "reviewer", "docs-reviewer", "accepted", person("accepted")),
+		// What a GET lists after a reviewer's report closed a finding that a person accepted.
+		apiaryFinding("f18", "reviewer", "code-reviewer", "accepted", person("accepted"), stored("closed_fixed", "code-reviewer", 2, "Fixed.")),
 	)
 	data, err := previousFindings(4, "build", []string{"code-reviewer", "security-reviewer"}, got)
 	if err != nil {
@@ -139,8 +146,22 @@ func TestReviewLedgerPreviousFindings(t *testing.T) {
 	if round != 4 {
 		t.Errorf("the round is %d", round)
 	}
-	if want := []string{"f1", "f2", "f3", "f6", "f10", "f11"}; !slices.Equal(ids(findings), want) {
-		t.Errorf("the findings are %v, want %v: the roles' open findings and findings that a run closed, of the stage", ids(findings), want)
+	if want := []string{"f1", "f2", "f3", "f4", "f5", "f6", "f10", "f11", "f12", "f13", "f18"}; !slices.Equal(ids(findings), want) {
+		t.Errorf("the findings are %v, want %v: the roles' open and closed findings of the stage; none that a member approves and a person closed, none whose events have no close, none of another role", ids(findings), want)
+	}
+	// Only a finding that a person closed has closed_by: f4, f5, f12 and f13, whose last
+	// close is a person's, and f18, whose state is accepted. f11, which a run closed last,
+	// is as a finding that a run closed. f12 is a defensive case: the run contract gives no
+	// finding that a person closed the state fixed.
+	marked := map[string]string{"f4": "dismissed", "f5": "accepted", "f12": "fixed", "f13": "dismissed", "f18": "accepted"}
+	for _, f := range findings {
+		id := f["id"].(string)
+		by, has := f["closed_by"]
+		if state, person := marked[id]; person && (by != "person" || f["state"] != state) {
+			t.Errorf("%s, which a person closed, has closed_by %v and the state %v, want person and %s", id, by, f["state"], state)
+		} else if !person && has {
+			t.Errorf("%s, which no person closed, has closed_by %v, want no such member", id, by)
+		}
 	}
 	one := findings[0]
 	wantOne := `{"id":"f1","stage":"build","source":{"kind":"reviewer","name":"code-reviewer"},"severity":"blocking","state":"open",` +
@@ -269,8 +290,15 @@ func TestFindingsFileHasALimit(t *testing.T) {
 	}
 	stop := findingsFileStop(err, "previous_findings", "the review did not start").Error()
 	first, second, _ := strings.Cut(stop, "\n")
-	if first != "Close findings of the work item in Qory Apiary, then start the stage again" ||
+	if first != "Take the work item in again in Qory Apiary" ||
 		!strings.Contains(second, fmt.Sprintf("previous_findings would have %d bytes, over the 64 MiB that a session reads, so the review did not start", len(data))) {
+		t.Errorf("the stop is %q", stop)
+	}
+	// Only open findings are in open-findings.json, so closing findings makes it smaller.
+	stop = findingsFileStop(err, openFindingsFile, "the session did not start").Error()
+	first, second, _ = strings.Cut(stop, "\n")
+	if first != "Close findings of the work item in Qory Apiary, then start the stage again" ||
+		!strings.Contains(second, fmt.Sprintf("%s would have %d bytes, over the 64 MiB that a session reads, so the session did not start", openFindingsFile, len(data))) {
 		t.Errorf("the stop is %q", stop)
 	}
 	other := findingsFileStop(errors.New("The finding f1 has no stage."), openFindingsFile, "the session did not start").Error()
@@ -393,6 +421,8 @@ func TestReviewLedgerAReportIsCheckedAgainstTheFindingsOfItsRole(t *testing.T) {
 		apiaryFinding("f1", "reviewer", "code-reviewer", "open"),
 		apiaryFinding("f2", "reviewer", "code-reviewer", "fixed"),
 		apiaryFinding("f3", "reviewer", "security-reviewer", "open"),
+		apiaryFinding("f4", "reviewer", "code-reviewer", "dismissed", person("dismissed_by_person")),
+		apiaryFinding("f5", "reviewer", "code-reviewer", "accepted", person("accepted")),
 	)
 	repeat := func(id string) *reviewround.Report {
 		f := newFinding("p")
@@ -408,6 +438,8 @@ func TestReviewLedgerAReportIsCheckedAgainstTheFindingsOfItsRole(t *testing.T) {
 	}{
 		{"its open finding", repeat("f1"), nil, true, ""},
 		{"its closed finding", repeat("f2"), nil, true, ""},
+		{"a repeat of its finding that a person closed", repeat("f4"), nil, true, ""},
+		{"a close of its finding that a person closed", ledgerReport(nil, reviewround.Close{ID: "f5", State: "fixed", Reason: "r"}), nil, true, ""},
 		{"another role's finding", repeat("f3"), nil, false, "Reviewer code-reviewer's report repeats f3, which is no finding of that reviewer."},
 		{"a finding that is not there", ledgerReport(nil, reviewround.Close{ID: "f9", State: "fixed", Reason: "r"}), nil, false,
 			"Reviewer code-reviewer's report closes f9, which is no finding of that reviewer."},
@@ -1291,5 +1323,30 @@ func TestReviewLedgerStaleReportCloses(t *testing.T) {
 				t.Errorf("the events are %+v, want %+v", got, c.want)
 			}
 		})
+	}
+}
+
+// TestReviewLedgerAReportOnAFindingThatAPersonClosed: a report that repeats or closes a
+// finding that a person closed is posted as for any finding of the role. The run contract
+// keeps the finding closed after the repeat, and the run API has no event that reopens it.
+// The test holds rules that qory had before previous_findings listed such a finding.
+func TestReviewLedgerAReportOnAFindingThatAPersonClosed(t *testing.T) {
+	found := listing(
+		apiaryFinding("f1", "reviewer", "code-reviewer", "dismissed", person("dismissed_by_person")),
+		apiaryFinding("f2", "reviewer", "code-reviewer", "accepted", person("accepted")),
+	)
+	repeat := newFinding("p")
+	repeat.ID = "f1"
+	report := ledgerReport([]reviewround.Finding{repeat}, reviewround.Close{ID: "f2", State: reviewround.Fixed, Reason: "Fixed."})
+	rr := readRoleReport("code-reviewer", *report, nil, found, "build")
+	if rr.Report == nil {
+		t.Fatalf("the report is not valid: %s", rr.Why)
+	}
+	var kinds []string
+	for _, e := range ledgerWhere.reportEvents(&refs{}, rr, found) {
+		kinds = append(kinds, e.Kind+" "+e.ID)
+	}
+	if want := []string{eventRepeat + " f1", eventCloseFixed + " f2"}; !slices.Equal(kinds, want) {
+		t.Errorf("the events are %v, want %v", kinds, want)
 	}
 }

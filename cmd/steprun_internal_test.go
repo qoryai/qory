@@ -194,14 +194,15 @@ func TestRunStepsRunsEachStepInItsClone(t *testing.T) {
 		t.Errorf("folder %s, want step-results-1 in %s", folder, c.s.under)
 	}
 	clones, _ := filepath.EvalSymlinks(c.s.clonesDir)
-	want := session.StepSpec{Name: "step first/a", Command: []string{"/bin/sh", "-c", "make test"},
+	want := session.StepSpec{Name: "step first/a", Command: []string{"/bin/sh", "-c", installInFolder, "sh", stepHome, ".", "make test"},
 		Dir: filepath.Join(clones, "first-a"), Timeout: 3 * time.Minute,
-		Mounts: []wall.Mount{{Path: filepath.Join(clones, "first-a", "tests", "a.sh"), ReadOnly: true}}}
+		Mounts: []wall.Mount{{Path: filepath.Join(clones, "first-a", "tests", "a.sh"), ReadOnly: true},
+			{Path: filepath.Join(clones, "first-a"+stepHomeSuffix), Target: stepHome}}}
 	if len(c.run.specs) != 1 || !reflect.DeepEqual(c.run.specs[0], want) {
 		t.Errorf("specs %+v, want %+v", c.run.specs, want)
 	}
 	for _, m := range c.run.specs[0].Mounts {
-		if !strings.HasPrefix(m.Path, c.run.specs[0].Dir+string(filepath.Separator)) {
+		if m.Target != stepHome && !strings.HasPrefix(m.Path, c.run.specs[0].Dir+string(filepath.Separator)) {
 			t.Errorf("bind %s lies outside the step's folder %s", m.Path, c.run.specs[0].Dir)
 		}
 	}
@@ -1086,12 +1087,13 @@ func TestTheInstallsRunBeforeTheCommandInEachClone(t *testing.T) {
 	}
 	// first/b: each install has the step's folder and binds, and the install's minutes.
 	specs := sc.run.specs[3:6]
-	wantCommands := [][]string{{"/bin/sh", "-c", "sh install.sh"},
-		{"/bin/sh", "-c", installInFolder, "sh", "lib/web", "make deps"}, {"/bin/sh", "-c", "b"}}
+	wantCommands := [][]string{{"/bin/sh", "-c", installInFolder, "sh", stepHome, ".", "sh install.sh"},
+		{"/bin/sh", "-c", installInFolder, "sh", stepHome, "lib/web", "make deps"},
+		{"/bin/sh", "-c", installInFolder, "sh", stepHome, ".", "b"}}
 	for i, minutes := range []time.Duration{4, 5, 2} {
 		got := specs[i]
 		if !slices.Equal(got.Command, wantCommands[i]) || got.Timeout != minutes*time.Minute ||
-			got.Dir != specs[2].Dir || len(got.Mounts) != 1 || !reflect.DeepEqual(got.Mounts, specs[2].Mounts) ||
+			got.Dir != specs[2].Dir || len(got.Mounts) != 2 || !reflect.DeepEqual(got.Mounts, specs[2].Mounts) ||
 			!got.Mounts[0].ReadOnly || got.Image != "" {
 			t.Errorf("spec %+v, want %q for %d minutes with the step's folder and binds", got, wantCommands[i], minutes)
 		}
@@ -1298,7 +1300,7 @@ func TestAStepOfAFurtherRepositoryRunsInItsFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	sc.run.do = func(_ context.Context, spec session.StepSpec) (*session.StepResult, error) {
-		want := []string{"/bin/sh", "-c", installInFolder, "sh", "lib/web", m.Steps[0].Command}
+		want := []string{"/bin/sh", "-c", installInFolder, "sh", stepHome, "lib/web", m.Steps[0].Command}
 		if !slices.Equal(spec.Command, want) || spec.Dir != filepath.Join(clones, "first-a") {
 			t.Errorf("command %q in %s, want %q in the clone's top", spec.Command, spec.Dir, want)
 		}
@@ -1340,8 +1342,8 @@ func TestAStepOfTheRunsRepositoryByNameRunsAtTheTop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(sc.run.specs) != 1 || !slices.Equal(sc.run.specs[0].Command, []string{"/bin/sh", "-c", "make test"}) {
-		t.Errorf("specs %+v, want make test with /bin/sh -c alone", sc.run.specs)
+	if len(sc.run.specs) != 1 || !slices.Equal(sc.run.specs[0].Command, []string{"/bin/sh", "-c", installInFolder, "sh", stepHome, ".", "make test"}) {
+		t.Errorf("specs %+v, want make test at the clone's top", sc.run.specs)
 	}
 	if got, _ := readFile(t, folder, "first/a/result"); got != "<testsuite/>" {
 		t.Errorf("result %q, want the file at the clone's top", got)

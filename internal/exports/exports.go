@@ -285,17 +285,22 @@ func (e *Exports) Verify() error {
 				fmt.Sprintf("exports.modules lists %s, and %s contains no %s.", accesskey.ShownName(name, false), HidePath(dir), ModuleFileName),
 				"exports.modules is in "+HidePath(e.File)+".")
 		}
-		data, file, err := e.readProcess(dir)
-		if err != nil {
+		if err := e.VerifyProcess(dir); err != nil {
 			return err
-		}
-		if data != nil {
-			if err := e.checkProcess(file, data); err != nil {
-				return err
-			}
 		}
 	}
 	return nil
+}
+
+// VerifyProcess checks the process.yaml at the root of the module folder dir, relative to
+// [Exports.Root], as [Exports.Verify] checks that of each exported module: nil for a folder
+// with no such file.
+func (e *Exports) VerifyProcess(dir string) error {
+	data, file, err := e.readProcess(dir)
+	if err != nil || data == nil {
+		return err
+	}
+	return e.checkProcess(file, data)
 }
 
 // document is what [Read] decodes: the apiVersion and the exports section, with every

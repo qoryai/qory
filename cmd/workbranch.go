@@ -108,6 +108,8 @@ func (r *codeRun) readBranch(ctx context.Context, run openedRun, deadline time.T
 		return nil, fmt.Errorf("%w%s", err, codeUsed)
 	}
 
+	index = deliveredIndex(index, r.deliver)
+
 	branch := &preparation.WorkBranch{Ref: preparation.WorkItemRef(r.workItem)}
 	pushed := snapshot.PushedCommits
 
@@ -160,6 +162,27 @@ func pushedStarts(branch *preparation.WorkBranch, pushed []runapi.PushedEntry) e
 	}
 
 	return nil
+}
+
+// deliveredIndex is index with the artifacts of the types that deliver lists alone, where
+// deliver is the documents' deliver: a session can store a version of any other type under the
+// name of a delivered artifact, and such a version is no start and confirms none, as for
+// Verify's reading in [startsOfRun]. It is index itself for documents with no deliver.
+// shortcut: documents with an access other than write have no deliver, so their run counts
+// every type, and a delivered type with no member that qory fills with the pushed commits
+// counts too, as the harness is composed after the fetch; replace it when the run API names
+// the version a run starts from.
+func deliveredIndex(index *runapi.Index, deliver []contracts.Deliver) *runapi.Index {
+	if len(deliver) == 0 {
+		return index
+	}
+	out := &runapi.Index{}
+	for _, a := range index.Artifacts {
+		if slices.ContainsFunc(deliver, func(d contracts.Deliver) bool { return d.Type == a.Type }) {
+			out.Artifacts = append(out.Artifacts, a)
+		}
+	}
+	return out
 }
 
 // featureOff reports whether err is a 404 with no error code, the error page of a server
@@ -302,7 +325,8 @@ type noStart struct{ error }
 // order. skipped is the index in pushed of each entry of that run for the target's address
 // that is newer than the start: a session of the run pushed it and stored no version that
 // confirms it. typ is the version's artifact type. With no confirmed commit the error
-// is a [noStart] about the newest one.
+// is a [noStart] about the newest one. A download that fails, of version's file or of a
+// file of others, is the error of [references], and no start.
 func startCommit(ctx context.Context, client *runapi.Client, version *runapi.Version, typ string, others []startVersionOf, pushed []runapi.PushedEntry, target *contracts.Target) (commit string, skipped []int, err error) {
 	shown := shownText(typ)
 	repository := shownText(target.Address.System + "/" + target.Address.Path)
@@ -319,28 +343,33 @@ func startCommit(ctx context.Context, client *runapi.Client, version *runapi.Ver
 	if err != nil {
 		return "", nil, err
 	}
-	// The files of others are read once each, and only when version does not confirm a commit;
-	// a version whose download fails confirms nothing.
+	// The files of others are read once each, and only when version does not confirm a commit.
+	// A download that fails is a failed read, as that of version is: with it unread, an older
+	// commit could count as the start while this file confirms a newer one.
 	var read []referenceCount
-	confirmed := func(commit string) bool {
+	confirmed := func(commit string) (bool, error) {
 		if counts.count(commit) == 1 {
-			return true
+			return true, nil
 		}
 		if read == nil {
 			read = make([]referenceCount, 0, len(others))
 			for _, o := range others {
 				refs, err := references(ctx, client, o.version, target)
 				if err != nil {
-					refs = nil
+					return false, err
 				}
 				read = append(read, refs)
 			}
 		}
-		return slices.ContainsFunc(read, func(refs referenceCount) bool { return refs.count(commit) == 1 })
+		return slices.ContainsFunc(read, func(refs referenceCount) bool { return refs.count(commit) == 1 }), nil
 	}
 	for k := len(entries) - 1; k >= 0; k-- {
 		commit = pushed[entries[k]].Commit
-		if !confirmed(commit) {
+		ok, err := confirmed(commit)
+		if err != nil {
+			return "", nil, err
+		}
+		if !ok {
 			continue
 		}
 		return commit, entries[k+1:], nil

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"github.com/qoryai/forager/wall"
 
 	"github.com/qoryai/qory/internal/preparation"
+	"github.com/qoryai/qory/internal/proxygit"
 	"github.com/qoryai/qory/internal/runapi"
 	"github.com/qoryai/qory/internal/runcopy"
 	"github.com/qoryai/qory/internal/secretmask"
@@ -106,7 +108,9 @@ type stepsSetup struct {
 // the commit under review and the repository's put_back.base, and the clones of the
 // manifest's steps, see [stepclone.New]. Each source is made right after the fetch and the
 // branch's checkout, before the setup or a session can write a checkout's .git. A commit
-// that a checkout lacks is fetched by its id through the run's host proxy.
+// that a checkout lacks is fetched by its id through the run's host proxy. Before each
+// source, the checkout gets the history down to its put_back.base and, in the run's
+// repository, the lock's commit, see [fetchBaseHistory].
 func planSteps(ctx context.Context, s stepsSetup) (*stepsPlan, error) {
 	var client *runapi.Client
 	if hasRunAPI(s.run) {
@@ -138,6 +142,9 @@ func planSteps(ctx context.Context, s stepsSetup) (*stepsPlan, error) {
 	defer h.close()
 	var repos []stepclone.Repository
 	for i, r := range s.branch.Repositories {
+		if err := fetchBaseHistory(ctx, s, m, src, r, h.proxy); err != nil {
+			return nil, err
+		}
 		source := filepath.Join(sources, strconv.Itoa(i))
 		if err := preparation.GitSource(ctx, s.cwd, os.Environ(), s.branch, r, h.proxy, source, putBackBases(m, r)...); err != nil {
 			return nil, fmt.Errorf("%w%s", err, codeUsed)
@@ -181,6 +188,61 @@ var newStepClones = func(m *stepmanifest.Manifest, repos []stepclone.Repository)
 		return nil, err
 	}
 	return c, nil
+}
+
+// historyStep and historyLimit are the commits that each fetch of [fetchBaseHistory] adds
+// below the head of a checkout, and the most that it fetches below it in all; docs/run.md
+// states the limit. Variables for the tests.
+var historyStep, historyLimit = 100, 2000
+
+// The stops of a run whose checkout does not have, below its head, a commit that the lock
+// version was written at, see [fetchBaseHistory]: in the run's repository, a put_back.base
+// commit or the document's commit; in a further repository, its put_back.base commit.
+const (
+	textNotOnBranch = "Run the workflow %s again on the work item's branch, then take the work item in again.\n" +
+		"  Version %d of %s was written at commit %s of %s. That commit is not among the %d commits below commit %s, " +
+		"which this run checks out" + codeUsed
+	textNotOnDefault = "Run the workflow %s again, then take the work item in again.\n" +
+		"  Version %d of %s was written at commit %s of %s. That commit is not among the %d commits below commit %s, " +
+		"the head of the default branch of %s" + codeUsed
+)
+
+// fetchBaseHistory fetches into the checkout of r, through read, the history from its head
+// down to each of its put_back.base commits of m, see [preparation.FetchHistory]. When m has
+// any put_back.base, the run's repository also gets the history down to the member commit
+// of the lock document src, which the harness's checks look for there whichever repository
+// the bases are of. The checks find each commit as an ancestor of the head with git. A
+// checkout with none of these commits fetches nothing. A commit that is no ancestor within
+// [historyLimit] commits stops the run with [textNotOnBranch] or, in a further repository,
+// whose checkout is its default branch's head, [textNotOnDefault].
+func fetchBaseHistory(ctx context.Context, s stepsSetup, m *stepmanifest.Manifest, src stepSource,
+	r preparation.WorkRepository, read proxygit.Proxy) error {
+	commits := putBackBases(m, r)
+	if r.Dir == "." && m.PutBack != nil && len(m.PutBack.Base) > 0 {
+		var doc struct {
+			Commit string `json:"commit"`
+		}
+		if json.Unmarshal(src.Data, &doc) == nil && doc.Commit != "" {
+			commits = append(commits, doc.Commit)
+		}
+	}
+	if len(commits) == 0 {
+		return nil
+	}
+	missing, err := preparation.FetchHistory(ctx, s.cwd, os.Environ(), s.branch, r, read, historyStep, historyLimit, commits...)
+	if err != nil {
+		return fmt.Errorf("%w%s", err, codeUsed)
+	}
+	if missing == "" {
+		return nil
+	}
+	path := preparation.ShownPath(r.Path)
+	if r.Dir != "." {
+		return fmt.Errorf(textNotOnDefault, s.before.PushedBy, src.Version, src.Artifact, shortCommit(missing), path,
+			historyLimit, shortCommit(r.Commit), path)
+	}
+	return fmt.Errorf(textNotOnBranch, s.before.PushedBy, src.Version, src.Artifact, shortCommit(missing), path,
+		historyLimit, shortCommit(r.Commit))
 }
 
 // putBackBases are the commits of put_back.base of m for the repository r: an entry with

@@ -497,6 +497,13 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				}
 				defer homeLock.Release()
 			}
+			// A walled run that holds its home writes its id beside the lock, and removes it
+			// as it ends: an id found here is of a run that was killed, whose containers
+			// and networks go before this run starts any.
+			left := leftRunOf(homeLock, at.home)
+			left.reap(ctx, leftReaper(spec.Wall, conf.Forager), machine, func(line string) { fmt.Fprintln(stderr, "qory run:", line) })
+			defer left.forget()
+			left.note(spec.RunID, spec.Wall != nil)
 			// A run from a run code takes its harness, runtime, compose flags, inputs and
 			// time limit from the documents of the answer to the code.
 			var fromCode *codeRun
@@ -510,6 +517,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if spec.RunID == "" {
 					spec.RunID = key.key.RunID
 					homeLock.SetText(homeLockText(spec.RunID))
+					left.note(spec.RunID, spec.Wall != nil)
 				}
 				var doc contracts.Documents
 				if doc, err = codeDocumentsOf(documents); err != nil {
@@ -956,6 +964,19 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if !later {
 					composing.launched, composing.launchedConf = &rep, &c.conf
 				}
+				// A run from a run code reads the artifact types of a fetched process.yaml, which
+				// the compose did not check.
+				if fromCode != nil {
+					err := checkFetchedProcess(c.res)
+					if err != nil && composing.git != nil && composing.git.Named != nil {
+						return false, namedComposeError(input(err), composing.git.Named)
+					}
+					// A shown harness's line starts and ends as a hidden one's does, see
+					// [hiddenComposeError].
+					if err != nil {
+						return false, input(fmt.Errorf("correct %s, then take the work item in again in Qory Apiary: %s%s", fromCode.phrase(), strings.TrimSuffix(err.Error(), "."), codeUsed))
+					}
+				}
 				// types are the artifact types of the composed process.yaml, which inputs.json
 				// and the submit step read; the send of each comes from the documents' deliver.
 				types, _ := harnessTypes(rep)
@@ -1059,7 +1080,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					}
 					// Each session starts with an empty outbox: an output that a session before
 					// left, such as one that failed, is never stored after this session.
-					if err := clearOutbox(at.root); err != nil {
+					if err := clearOutbox(at.root, true); err != nil {
 						return false, err
 					}
 					delivered, err := fromCode.deliveredTypes(types)
@@ -1129,6 +1150,10 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					readOnly = readsOnly(fromCode, workflows)
 					if fromCode != nil && verifiesAsReview(workflows, fromCode.workflow, level) {
 						return false, &runLineError{&reasonError{code: string(contracts.EndCodeHarnessInvalid), text: fmt.Sprintf(textReviewersWrite, fromCode.workflow)}}
+					}
+					// A run that writes is for a work item, or stops here too.
+					if err := fromCode.writesOnWorkItem(level); err != nil {
+						return false, &runLineError{err}
 					}
 				}
 				switch {
@@ -1212,7 +1237,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					if !ok {
 						return false, noReviewGuard(name)
 					}
-					folders = &reviewFolders{inputs: filepath.Join(in, reviewInputsDir), reports: review.reports, guard: guard}
+					folders = &reviewFolders{inputs: filepath.Join(in, reviewInputsDir), reports: review.reports, read: review.readPlaces(), guard: guard}
 				}
 				// The session of a workflow that a before_session.pushed_by names writes the
 				// locked checks, in every session of the run: its settings allow only its
@@ -1596,6 +1621,12 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if program != nil && !readOnly && !copied.plain {
 					if err := copied.dir.Exclude(outboxExclude); err != nil {
 						return &runLineError{codeLine(err)}
+					}
+					// The copy has the commits of the checkout, and a commit can have a file in the
+					// outbox. The session starts with no outbox, as a session of a run from a run
+					// code does, so the submit step never reads a text that this session did not write.
+					if err := clearOutbox(copied.dir.Work(), false); err != nil {
+						return &runLineError{err}
 					}
 					inputsPending.Outbox = outboxPath(copied.dir.Work())
 					copied.submits = true

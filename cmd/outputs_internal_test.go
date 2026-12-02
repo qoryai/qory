@@ -283,7 +283,8 @@ func TestTheRecordMatchesARepositoryOnGitHubInAnyCase(t *testing.T) {
 // TestClearOutboxRemovesTheOutboxAlone is a checkout whose outbox has a file and a link to a
 // folder outside, beside a file in .qory: the outbox goes, and the file beside it and the
 // folder outside stay. An outbox that is a link goes as the link. A checkout with no .qory
-// has nothing to clear, and a .qory that is a link is an error that removes nothing.
+// has nothing to clear, and a .qory that is a link is an error that removes nothing: its line
+// ends with the used run code only in a run from a run code.
 func TestClearOutboxRemovesTheOutboxAlone(t *testing.T) {
 	outside := t.TempDir()
 	if err := os.WriteFile(filepath.Join(outside, "keep.txt"), []byte("keep"), 0o600); err != nil {
@@ -314,7 +315,7 @@ func TestClearOutboxRemovesTheOutboxAlone(t *testing.T) {
 	write(filepath.Join(root, ".qory", "outbox", "reply", "reply.json"))
 	link(outside, filepath.Join(root, ".qory", "outbox", "out"))
 	write(filepath.Join(root, ".qory", "kept.txt"))
-	if err := clearOutbox(root); err != nil || exists(filepath.Join(root, ".qory", "outbox")) {
+	if err := clearOutbox(root, true); err != nil || exists(filepath.Join(root, ".qory", "outbox")) {
 		t.Errorf("the outbox: %v, still there: %v", err, exists(filepath.Join(root, ".qory", "outbox")))
 	}
 	if !exists(filepath.Join(root, ".qory", "kept.txt")) || !exists(filepath.Join(outside, "keep.txt")) {
@@ -324,11 +325,11 @@ func TestClearOutboxRemovesTheOutboxAlone(t *testing.T) {
 	linked := t.TempDir()
 	mkdir(filepath.Join(linked, ".qory"))
 	link(outside, filepath.Join(linked, ".qory", "outbox"))
-	if err := clearOutbox(linked); err != nil || exists(filepath.Join(linked, ".qory", "outbox")) || !exists(filepath.Join(outside, "keep.txt")) {
+	if err := clearOutbox(linked, true); err != nil || exists(filepath.Join(linked, ".qory", "outbox")) || !exists(filepath.Join(outside, "keep.txt")) {
 		t.Errorf("an outbox that is a link: %v", err)
 	}
 
-	if err := clearOutbox(t.TempDir()); err != nil {
+	if err := clearOutbox(t.TempDir(), true); err != nil {
 		t.Errorf("no .qory: %v", err)
 	}
 
@@ -336,9 +337,16 @@ func TestClearOutboxRemovesTheOutboxAlone(t *testing.T) {
 	mkdir(filepath.Join(outside, "outbox"))
 	write(filepath.Join(outside, "outbox", "reply.json"))
 	link(outside, filepath.Join(qoryLink, ".qory"))
-	err := clearOutbox(qoryLink)
+	err := clearOutbox(qoryLink, true)
 	if err == nil || !strings.HasPrefix(err.Error(), "Remove .qory/outbox, then start the run again: ") || !exists(filepath.Join(outside, "outbox", "reply.json")) {
 		t.Errorf("a .qory that is a link: %v", err)
+	}
+	// Only a run from a run code has a run code to use up.
+	if err == nil || !strings.HasSuffix(err.Error(), " failed: .qory is not a folder. The run code is used up.") {
+		t.Errorf("the line of a run from a run code: %v", err)
+	}
+	if err := clearOutbox(qoryLink, false); err == nil || !strings.HasSuffix(err.Error(), " failed: .qory is not a folder.") {
+		t.Errorf("the line of a person's run: %v", err)
 	}
 }
 

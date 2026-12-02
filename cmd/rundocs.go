@@ -17,6 +17,7 @@ import (
 	"github.com/qoryai/integrations/contracts"
 	"github.com/spf13/cobra"
 
+	"github.com/qoryai/qory/internal/compose"
 	"github.com/qoryai/qory/internal/config"
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/integration"
@@ -100,10 +101,11 @@ func fromAnswerOnly(cmd *cobra.Command, runtime string, extra []string) error {
 // uses for the target's repository, and empty for a target with no address, with the
 // address of each read target that has one, see [preparation.Target.Reads]. workItem is
 // the id of the documents' subject when the subject is a work item, and "" for a subject
-// of another kind or none.
+// of another kind or none; subjectKind is the subject's kind.
 type codeRun struct {
-	runtime  string
-	settings []provisioner.Setting
+	subjectKind string
+	runtime     string
+	settings    []provisioner.Setting
 	// harness is the documents' harness document as JSON, which qory composes in place of
 	// the checkout's file; nil when the documents contain none, and the run composes the
 	// checkout's qory.yaml or harness.yaml.
@@ -240,6 +242,9 @@ func codeRunOf(doc contracts.Documents) (*codeRun, error) {
 		}
 	}
 	r := &codeRun{targetRef: doc.Target, runtime: runtime, settings: settings, harness: harness, harnessDoc: doc.Harness, runSettings: doc.RunSettings, shared: doc.SharedRun, workflow: doc.Workflow, inputs: doc.Inputs, minutes: doc.TimeLimitMinutes, fullSuite: fullSuiteIn(doc.TypeSettings), hidden: hidden, target: target, access: doc.Access}
+	if doc.Subject != nil {
+		r.subjectKind = doc.Subject.Kind
+	}
 	if doc.Subject != nil && doc.Subject.Kind == provisioner.SubjectWorkItem {
 		r.workItem = doc.Subject.ID
 	}
@@ -286,14 +291,18 @@ func harnessFor(h *contracts.HarnessDocument, runtime string) ([]byte, error) {
 // starts: its runtime and compose flags, from a's model choice, else the runtime of the
 // documents' run settings, see [provisioner.SettingsOf]; its model key, workflow,
 // inputs, time limit and the full_suite of its type_settings; and the harness document
-// written for its runtime. A runtime that a run code does not run on, and inputs that
-// [checkInputs] stops, stop the session before anything of it starts.
+// written for its runtime. A runtime that a run code does not run on, inputs that
+// [checkInputs] stops, and inputs for another work item, see [codeRun.sameWorkItem], stop
+// the session before anything of it starts.
 func (r *codeRun) next(a contracts.NextSessionAnswer) error {
 	runtime, settings := provisioner.SettingsOf(a.ModelChoice, r.runSettings)
 	if !slices.Contains(runRuntimes(), runtime) {
 		return notRunRuntime(runtime)
 	}
 	if err := checkInputs(a.Inputs); err != nil {
+		return err
+	}
+	if err := r.sameWorkItem(a.Inputs); err != nil {
 		return err
 	}
 	harness, err := harnessFor(r.harnessDoc, runtime)
@@ -305,12 +314,63 @@ func (r *codeRun) next(a contracts.NextSessionAnswer) error {
 	return nil
 }
 
+// textNextWorkItem is the line of a next-session answer whose inputs are for another work
+// item than the run's: the answer's work item, or [textNoWorkItem], the run's, and [codeUsed].
+const (
+	textNextWorkItem = "Report this run to your Qory Apiary admin: its next step belongs to a different work item.\n  The answer to the next-session request has %s in inputs.work_item.id, and the run is for the work item %s%s"
+	textNoWorkItem   = "no work item"
+)
+
+// sameWorkItem stops a later session whose inputs, those of a next-session answer, are for
+// another work item than r's run: inputs.work_item.id is not the id of the documents'
+// subject, the rule that [provisioner.ReadDocuments] checks for session 1. Every session of
+// a run works on the run's branch and stores to the run's work item, so inputs for another
+// one would have the agent work on one item under the other's name. nil for a run whose
+// subject is not a work item. The error has no end code, as for an answer that qory cannot
+// read: Qory Apiary answered the request.
+func (r *codeRun) sameWorkItem(inputs json.RawMessage) error {
+	if r.workItem == "" {
+		return nil
+	}
+	// case:strict: inputs may contain members beside these, so a decode that ignores letter
+	// case would read a later WORK_ITEM in place of work_item.
+	var in struct {
+		WorkItem *struct {
+			ID string `json:"id,case:strict"`
+		} `json:"work_item,case:strict"`
+	}
+	got := textNoWorkItem
+	if json.Unmarshal(inputs, &in) == nil && in.WorkItem != nil {
+		if in.WorkItem.ID == r.workItem {
+			return nil
+		}
+		got = "the work item " + shownText(in.WorkItem.ID)
+	}
+	return fmt.Errorf(textNextWorkItem, got, shownText(r.workItem), codeUsed)
+}
+
 // writes reports whether the documents of the run r give it the access to write and push
 // to its target: its access is [stack.AccessWrite]. The workflow's access can lower it,
 // see [accessOf]. A run not from a run code has no access, and neither does a run
 // whose documents have no target.
 func (r *codeRun) writes() bool {
 	return r != nil && r.access == stack.AccessWrite
+}
+
+// textWritesOnWorkItem is the stop of a run at the level write whose subject is no work
+// item, with the workflow and the subject's kind.
+const textWritesOnWorkItem = "Start the workflow %s from a work item in Qory Apiary.\n  This run is for a %s, and the workflow writes only for a work item."
+
+// writesOnWorkItem is nil unless the run r is at the level write, [accessOf] as level,
+// with documents that give write access, and its subject is no work item. Only a work item
+// has a branch and stored outputs, so such a run would push and store nothing of what its
+// agent wrote. A run at read or write-no-push goes on for any subject, and so does a run
+// with no target, whose documents have no access.
+func (r *codeRun) writesOnWorkItem(level string) error {
+	if !r.writes() || level != stack.AccessWrite || r.workItem != "" {
+		return nil
+	}
+	return input(fmt.Errorf(textWritesOnWorkItem, r.workflow, r.subjectKind))
 }
 
 // definedHarness is a harness document whose section defines a stack, as qory writes it
@@ -921,6 +981,70 @@ func (r *codeRun) deliveredTypes(types []exports.ProcessType) ([]exports.Process
 		out[i].Send = d.Send
 	}
 	return out, nil
+}
+
+// checkFetchedProcess checks the process.yaml of each module of res, the compose of a run
+// from a run code, that the compose fetched into its cache and that the qory.yaml of the
+// module's repository exports, as [exports.Exports.Verify] checks it when qory reads a
+// checkout's qory.yaml. The compose of a fetched source reads the exports only to find a
+// folder, so without this check the run reads the artifact types of a process.yaml that
+// nothing checked. A module in no repository with an exports section that lists it is no
+// factory, and is not checked; a module in the checkout is checked when its qory.yaml is
+// read. The repository is the nearest folder above the module, inside the cache, that
+// has a qory.yaml.
+func checkFetchedProcess(res *compose.Result) error {
+	if res == nil || res.Cache == "" {
+		return nil
+	}
+	cache, err := filepath.EvalSymlinks(res.Cache)
+	if err != nil {
+		return nil
+	}
+	for _, m := range res.Modules {
+		dir, err := filepath.EvalSymlinks(m.Dir)
+		if err != nil {
+			continue
+		}
+		for repo := dir; ; repo = filepath.Dir(repo) {
+			if rel, err := filepath.Rel(cache, repo); err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				break
+			}
+			if file, err := exports.File(repo); err != nil || file == "" {
+				continue
+			}
+			e, err := exports.Read(repo)
+			if err != nil || e == nil {
+				break
+			}
+			for _, name := range e.Modules {
+				exported, _ := e.Module(name)
+				if real, err := filepath.EvalSymlinks(filepath.Join(repo, exported)); err != nil || real != dir {
+					continue
+				}
+				if err := e.VerifyProcess(exported); err != nil {
+					return fetchedProcessError(err, filepath.Join(repo, exported), m.Name)
+				}
+			}
+			break
+		}
+	}
+	return nil
+}
+
+// fetchedProcessError is err, the refusal of the process.yaml of the module name in folder,
+// a folder of the compose's cache, with the module in place of each path: the person
+// cannot open or edit a file in the cache, as [source.Named.Hide] shows such a file.
+func fetchedProcessError(err error, folder, name string) error {
+	module := "the module " + accesskey.ShownName(name, false)
+	text := err.Error()
+	for _, p := range []struct{ path, shown string }{
+		{filepath.Join(folder, exports.ProcessFileName), exports.ProcessFileName + " in " + module},
+		{folder, module},
+	} {
+		text = strings.ReplaceAll(text, exports.HidePath(p.path), p.shown)
+		text = strings.ReplaceAll(text, p.path, p.shown)
+	}
+	return errors.New(text)
 }
 
 // harnessTypes is the artifact types of the composed harness rep: those of the process.yaml

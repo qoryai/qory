@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -9,7 +10,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/qoryai/forager/session"
+	"github.com/qoryai/forager/wall"
+
 	"github.com/qoryai/qory/internal/checkout"
+	"github.com/qoryai/qory/internal/config"
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/foragerdir"
 	"github.com/qoryai/qory/internal/integration"
@@ -97,4 +102,109 @@ func lockHome(home, runID string) (*foragerdir.Lock, error) {
 		return nil, fmt.Errorf(textHomeLockFailed, exports.Value(home, false), shownError(err))
 	}
 	return lock, nil
+}
+
+// homeRunSuffix is appended to a home's path for the file that contains the id of the walled
+// run that holds the home, beside the home's lock file.
+const homeRunSuffix = ".run"
+
+// The lines of a run that found the id of an earlier run of its home: what it removed, and
+// the fix first when the removal failed, with that run's id in the label to look for.
+const (
+	textLeftReaped = "removed %d containers and networks that the earlier run %s left"
+	textLeftFailed = "remove the containers and networks with the label dev.qory.run=%s: the removal of what that earlier run left failed: %s"
+)
+
+// leftRun is the file <home>.run of a home whose lock the run holds. A walled run writes
+// its id there once the id is known and removes the file when it ends, so a file that the
+// next run of the home finds is of a run that was killed. A nil leftRun, of a run that
+// holds no lock, reads and writes nothing.
+type leftRun struct {
+	path string
+	// wrote is true once note wrote this run's id, which forget removes.
+	wrote bool
+}
+
+// leftRunOf is the leftRun of home for the run that holds lock, nil when lock is nil.
+func leftRunOf(lock *foragerdir.Lock, home string) *leftRun {
+	if lock == nil {
+		return nil
+	}
+	return &leftRun{path: home + homeRunSuffix}
+}
+
+// leftReaper is what removes the containers and networks an earlier run left: the wall
+// of this run when it has one that can, else a Docker wall with the command of the wall
+// section of r, as [reapWall] uses. It is nil for a run with neither.
+func leftReaper(w wall.Wall, r *config.Forager) wall.Reaper {
+	if reaper, ok := w.(wall.Reaper); ok {
+		return reaper
+	}
+	if r != nil && r.Wall != nil {
+		return &wall.Docker{Command: r.Wall.Command}
+	}
+	return nil
+}
+
+// reap removes the containers and networks of the run whose id the file contains, with
+// reaper, and then the file. It prints [textLeftReaped] when it removed any and
+// [textLeftFailed] when the removal failed; the run goes on after a failure, as qory run
+// resend does. A file that is not a run id alone, or that cannot be read, is removed with
+// nothing reaped. The file stays, and nothing is reaped, when reaper is nil, so that a
+// later run with a wall reaps, and when the run lock of that id in dir cannot be taken:
+// a run with that id is running, in another home, and has the same label.
+func (l *leftRun) reap(ctx context.Context, reaper wall.Reaper, dir foragerdir.Dir, report func(string)) {
+	if l == nil {
+		return
+	}
+	id := strings.TrimSpace(foragerdir.LockText(l.path))
+	if session.CheckRunID(id) != nil {
+		os.Remove(l.path)
+		return
+	}
+	if reaper == nil {
+		return
+	}
+	if dir != "" {
+		// The lock is held for the removal, so no run with the id starts during it. A
+		// directory that takes no lock is one whose runs take none either.
+		lock, err := dir.LockRun(id, true)
+		if errors.Is(err, foragerdir.ErrLocked) {
+			return
+		}
+		defer lock.Release()
+	}
+	n, err := reaper.Reap(ctx, id)
+	if err != nil {
+		report(fmt.Sprintf(textLeftFailed, id, shownError(err)))
+	}
+	if n > 0 {
+		report(fmt.Sprintf(textLeftReaped, n, id))
+	}
+	os.Remove(l.path)
+}
+
+// note writes the id of a walled run into the file, mode 0600, in place of what is there
+// and never through a link. An unwalled run starts no container, so it writes nothing,
+// and so does a run whose id is not known yet. A file that cannot be written does not
+// stop the run: the run then leaves nothing for the next run to reap.
+func (l *leftRun) note(runID string, walled bool) {
+	if l == nil || runID == "" || !walled {
+		return
+	}
+	os.Remove(l.path)
+	f, err := os.OpenFile(l.path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return
+	}
+	l.wrote = true
+	f.WriteString(runID + "\n")
+	f.Close()
+}
+
+// forget removes the file that note wrote, as the run ends. A file that reap kept stays.
+func (l *leftRun) forget() {
+	if l != nil && l.wrote {
+		os.Remove(l.path)
+	}
 }

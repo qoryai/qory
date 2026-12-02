@@ -8,12 +8,14 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
+	"slices"
 	"syscall"
 	"time"
 
 	"github.com/qoryai/forager/accesskey"
 	"github.com/qoryai/forager/event"
 	"github.com/qoryai/forager/gateway"
+	"github.com/qoryai/forager/refusal"
 	"github.com/qoryai/forager/runkey"
 	"github.com/qoryai/forager/server"
 	"github.com/qoryai/forager/session"
@@ -416,9 +418,25 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md#how-a-run-ends-there`
 	return c
 }
 
+// reservedReasons are the reasons that a starter cannot set, beside Forager's of
+// [event.StarterReason]: the four that a run closes with after a failed image fetch,
+// released, for a run that its starter released, and cancelled_by_member, for a member's
+// cancel. Qory Apiary drops each from a starter's outcome and keeps the outcome, so the
+// starter's reason would be lost with no message.
+// shortcut: the list is a copy of Qory Apiary's, as the run contract has none; replace it
+// when the contract package exports the list.
+var reservedReasons = []string{
+	refusal.ImageMissing, refusal.ImageAccessDenied, refusal.ImageRateLimited, refusal.ImageRegistryUnreachable,
+	"released", "cancelled_by_member",
+}
+
+// textReservedReason is the refusal of a --reason of [reservedReasons].
+const textReservedReason = "Give --reason another code: a starter cannot set %s."
+
 // endOutcome is the outcome qory run end sends for --outcome, word, and --reason: none
-// for no word, else the word's state and the reason, a code of the starter's own. Each
-// refusal is input, and prints the flag's value as [exports.Value] prints it.
+// for no word, else the word's state and the reason, a code of the starter's that is none
+// of Forager's reasons and none of [reservedReasons]. Each refusal is input, and prints the
+// flag's value as [exports.Value] prints it.
 func endOutcome(word, reason string) (server.Outcome, error) {
 	var o server.Outcome
 	if word != "" {
@@ -439,6 +457,9 @@ func endOutcome(word, reason string) (server.Outcome, error) {
 	}
 	if !event.StarterReason(reason) {
 		return o, input(fmt.Errorf("--reason %s is one of Forager's reasons; give one of yours", reason))
+	}
+	if slices.Contains(reservedReasons, reason) {
+		return o, input(fmt.Errorf(textReservedReason, reason))
 	}
 	o.Reason = reason
 	return o, nil

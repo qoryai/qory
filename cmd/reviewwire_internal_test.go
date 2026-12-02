@@ -1180,8 +1180,8 @@ func TestMakeCopyOfAVerifySessionComparesTheHeadOfTheCheckoutWithTheCommit(t *te
 			return 0, nil
 		}
 		err := p.makeCopy(t.Context(), copyRun{}, spec, &bytes.Buffer{})
-		if got := args[len(args)-1] == "head"; got != verify {
-			t.Errorf("verify %v: the copy session's last argument is %q", verify, args[len(args)-1])
+		if got := slices.Contains(args, "head"); got != verify {
+			t.Errorf("verify %v: the copy session's arguments are %q", verify, args)
 		}
 		return err
 	}

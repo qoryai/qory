@@ -30,12 +30,13 @@ import (
 )
 
 // laterAnswer is a next-session answer that starts the workflow hello on runtime with the
-// model key credential, for minutes, with no model and no full suite.
+// model key credential, for minutes, with no model and no full suite, and inputs for the
+// work item [workItem], the subject of [codeDocuments].
 func laterAnswer(n int, runtime, credential string, minutes int) string {
 	b, _ := json.Marshal(map[string]any{
 		"next": "session", "session": n, "workflow": "hello",
 		"model_choice": map[string]any{"runtime": runtime}, "model_provider_credential_name": credential,
-		"time_limit_minutes": minutes, "type_settings": map[string]any{"full_suite": false}, "inputs": map[string]any{"version": 1},
+		"time_limit_minutes": minutes, "type_settings": map[string]any{"full_suite": false}, "inputs": map[string]any{"version": 1, "work_item": map[string]any{"id": workItem}},
 	})
 	return string(b)
 }
@@ -210,7 +211,7 @@ func routeStatus(route http.Handler, n int) int {
 // exit 0.
 func TestARunOfSeveralSessionsJoinsOncePerSession(t *testing.T) {
 	second := strings.Replace(laterAnswer(2, "codex", "example-provider-2", 60), `"workflow":"hello"`, `"workflow":"edit"`, 1)
-	second = strings.Replace(second, `"inputs":{"version":1}`, `"inputs":{"run":{"attempt":2},"version":1}`, 1)
+	second = strings.Replace(second, `"inputs":{"version":1,`, `"inputs":{"run":{"attempt":2},"version":1,`, 1)
 	r := runLoop(t, loopSetup{answers: []string{second, laterAnswer(3, "claude", "example-provider-3", 30)}})
 	if r.err != nil || len(r.joins) != 3 {
 		t.Fatalf("%d joins, %v (exit %d)\n%s", len(r.joins), r.err, cmd.ExitCode(r.err), r.out)
@@ -465,7 +466,8 @@ func TestARunOfSeveralSessionsEndsAsItsAnswersAndSessionsSay(t *testing.T) {
 //   - Qory Apiary's refusal not_found: the end code next_session_failed;
 //   - no answer within the request's limit, here 300 ms: next_session_failed;
 //   - an answer outside next-session-answer.schema.json: no end code, since Qory Apiary
-//     answered.
+//     answered;
+//   - an answer with inputs for another work item than the run's: no end code either.
 func TestAFailedNextSessionRequestClosesWithItsEndCode(t *testing.T) {
 	for name, c := range map[string]struct {
 		send   func(context.Context, []byte) ([]byte, error)
@@ -481,6 +483,10 @@ func TestAFailedNextSessionRequestClosesWithItsEndCode(t *testing.T) {
 		"unread answer": {send: func(context.Context, []byte) ([]byte, error) {
 			return []byte(`{"next":"example"}`), nil
 		}, line: "qory run: Update qory.\n  The answer to the next-session request after session 1 does not pass qory's checks.\n"},
+		"another work item": {send: func(context.Context, []byte) ([]byte, error) {
+			return []byte(strings.Replace(laterAnswer(2, "claude", "example-provider-2", 30), workItem, "wi_other", 1)), nil
+		}, line: "qory run: Report this run to your Qory Apiary admin: its next step belongs to a different work item.\n" +
+			"  The answer to the next-session request has the work item wi_other in inputs.work_item.id, and the run is for the work item " + workItem + "; the code is used\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Cleanup(cmd.SetNextSessionLimit(300 * time.Millisecond))

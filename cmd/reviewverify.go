@@ -54,7 +54,7 @@ func planVerifyReview(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, 
 	p := &reviewJoinPlan{
 		home: s.home, artifacts: filepath.Join(checkout.QoryDir(s.root), artifactsDir), res: s.res,
 		workflow: s.workflow, project: guard.ProjectPaths(), verify: true,
-		stepResults: s.stepResults, stepIDs: firstPassSteps(s.steps),
+		stepResults: s.stepResults, stepIDs: firstPassSteps(s.steps), steps: s.steps,
 	}
 	var err error
 	if p.commit, _, p.source, err = reviewTarget(s.branch, s.cwd); err != nil {
@@ -84,6 +84,10 @@ func planVerifyReview(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, 
 	// of the change are listed from the base of the diff.
 	p.projectBase = p.base
 	if err := p.folders(s, true); err != nil {
+		return nil, err
+	}
+	if err := p.planFurtherCopies(filepath.Dir(s.in), s.number); err != nil {
+		p.remove()
 		return nil, err
 	}
 	return p, nil

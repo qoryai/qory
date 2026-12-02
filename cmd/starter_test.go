@@ -347,6 +347,12 @@ func TestEndRefusesItsInput(t *testing.T) {
 		{[]string{id, "--reason", "checks_failed"}, "--reason needs --outcome: without one, the run is cancelled, with no outcome given"},
 		{[]string{id, "--outcome", "failed", "--reason", "Checks failed"}, "--reason Checks failed is not a code: a lower-case letter, then lower-case letters, digits and _, at most 64"},
 		{[]string{id, "--outcome", "failed", "--reason", "timeout"}, "--reason timeout is one of Forager's reasons; give one of yours"},
+		{[]string{id, "--outcome", "failed", "--reason", "image_missing"}, "Give --reason another code: a starter cannot set image_missing."},
+		{[]string{id, "--outcome", "failed", "--reason", "image_access_denied"}, "Give --reason another code: a starter cannot set image_access_denied."},
+		{[]string{id, "--outcome", "failed", "--reason", "image_rate_limited"}, "Give --reason another code: a starter cannot set image_rate_limited."},
+		{[]string{id, "--outcome", "failed", "--reason", "image_registry_unreachable"}, "Give --reason another code: a starter cannot set image_registry_unreachable."},
+		{[]string{id, "--outcome", "cancelled", "--reason", "released"}, "Give --reason another code: a starter cannot set released."},
+		{[]string{id, "--outcome", "cancelled", "--reason", "cancelled_by_member"}, "Give --reason another code: a starter cannot set cancelled_by_member."},
 	} {
 		_, stderr, err := runSplit(t, "", append([]string{"run", "end"}, c.args...)...)
 		if err == nil || !strings.HasPrefix(err.Error(), c.want) || cmd.ExitCode(err) != cmd.ExitInput {

@@ -103,7 +103,8 @@ const (
 
 // LockRun creates locks/<run id>.lock, naming whether the run is walled, and holds it
 // exclusively for the run's life. A run takes it while it holds the key lock shared,
-// so no key command sees a run lock file half written.
+// so no key command sees a run lock file half written. The lock of a run that is running
+// is [ErrLocked].
 func (d Dir) LockRun(runID string, walled bool) (*Lock, error) {
 	dir, err := d.locks()
 	if err != nil {
@@ -116,7 +117,7 @@ func (d Dir) LockRun(runID string, walled bool) (*Lock, error) {
 	if err := flock(f, true, true); err != nil {
 		f.Close()
 		if errors.Is(err, errWouldBlock) {
-			return nil, fmt.Errorf("a run with the id %s is running", runID)
+			return nil, runningError(runID)
 		}
 		return nil, fmt.Errorf("lock %s: %w", f.Name(), err)
 	}
@@ -134,6 +135,17 @@ func (d Dir) LockRun(runID string, walled bool) (*Lock, error) {
 	}
 	return &Lock{f: f}, nil
 }
+
+// runningError is the error of [Dir.LockRun] for the id of a run that holds its lock; it
+// is [ErrLocked].
+type runningError string
+
+func (e runningError) Error() string {
+	return fmt.Sprintf("a run with the id %s is running", string(e))
+}
+
+// Is reports whether target is [ErrLocked].
+func (e runningError) Is(target error) bool { return target == ErrLocked }
 
 // Sweep is for a key command that holds the key lock exclusively: it removes every run
 // lock file whose lock it can take, since that run has ended, and returns the ids of

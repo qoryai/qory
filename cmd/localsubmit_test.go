@@ -343,6 +343,32 @@ func TestALocalRunWithNoHandoffPushesAndRunsTheProgramWithNoDraft(t *testing.T) 
 	}
 }
 
+// TestALocalRunStartsWithNoOutbox is a checkout whose commit has a hand-off text in the outbox,
+// and an agent that wrote none: the session starts with no outbox, so the agent finds no file
+// there, qory pushes the branch, and the program gets the draft none.
+func TestALocalRunStartsWithNoOutbox(t *testing.T) {
+	root, _, started := localProgramCheckout(t)
+	writeFile(t, filepath.Join(root, ".qory", "outbox", "pull-request", "pull-request.json"), `{"title":"An earlier text","text":"Stale."}`)
+	runGit(t, root, "add", "-f", ".qory/outbox/pull-request/pull-request.json")
+	runGit(t, root, "commit", "--quiet", "-m", "Commit an output")
+	passingCheck(t)
+	atStart := true
+	out := runLocal(t, func(spec session.SessionSpec) {
+		makeProgramRunnable(t)
+		_, err := os.Lstat(filepath.Join(spec.Dir, ".qory", "outbox"))
+		atStart = !errors.Is(err, os.ErrNotExist)
+		writeFile(t, filepath.Join(spec.Dir, "committed.txt"), "committed\n")
+		gitOutput(t, spec.Dir, "add", "committed.txt")
+		gitOutput(t, spec.Dir, "-c", "user.name=agent", "-c", "user.email=agent@example.com", "commit", "--quiet", "-m", "Add a file")
+	})
+	if atStart {
+		t.Errorf("the session started with an outbox\n%s", out)
+	}
+	if got := strings.TrimSpace(readText(t, started)); got != "acme/app "+runBranchOf(t, out)+" none 1" {
+		t.Errorf("the program got %q, want the draft none and 1 pushed repository\n%s", got, out)
+	}
+}
+
 // TestALocalRunThatDidNotPassPushesAndRunsTheProgramWithNoDraft is a local run whose session
 // ended with exit 7 after it wrote a hand-off text: as a run from a run code does, qory pushes the
 // branch and starts the program once, with the draft none.

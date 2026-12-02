@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -159,6 +160,12 @@ const (
 	textStepDisk = "Check this machine's disk, then run again: "
 )
 
+// Lines of a step's home folder that qory could not make or remove.
+const (
+	textStepHomeMake   = textStepDisk + "qory could not make a step's home folder.\nThe step is %s/%s.\n%w"
+	textStepHomeRemove = textStepDisk + "qory could not remove a step's home folder.\nThe step is %s/%s.\n%w"
+)
+
 // Refusals of a Result file; each %s is the result_file of the manifest, cut.
 const (
 	textResultLink   = "Make %s a regular file on a path with no link: qory copies no link."
@@ -186,7 +193,9 @@ const textInstallLogCut = "[qory] The installs wrote more than 1 MiB of output: 
 // clone with the clone's binds and the step's minutes, hashes the places again, copies the
 // Result file from that folder, and removes the clone. Each install runs in a separate
 // step container, with the same binds and the install's minutes; after a failed install
-// the step's command does not run. It opens no host step: Forager refuses a step while
+// the step's command does not run. The installs and the command of one step share one
+// home folder, see [stepHome], which is empty when the step starts and removed with the
+// clone. It opens no host step: Forager refuses a step while
 // one is open. A
 // [*stepclone.Stop] gives the step its line, and the step does not run. Once ctx's
 // deadline, the run's time limit, has passed, the step that runs and each step left get
@@ -284,7 +293,8 @@ func (s stepsRun) step(id string) (stepmanifest.Step, bool) {
 }
 
 // runOne runs step in pass, writes its log and its Result file to out, and returns its
-// result.json. The clone is made in clonesDir and removed before runOne returns.
+// result.json. The clone and the step's home folder are made in clonesDir and removed
+// before runOne returns.
 func (s stepsRun) runOne(ctx context.Context, pass string, step stepmanifest.Step, out, clonesDir string) (rec stepRecord, err error) {
 	repo, ok := s.repoDir(step.Repository)
 	if !ok {
@@ -294,7 +304,8 @@ func (s stepsRun) runOne(ctx context.Context, pass string, step stepmanifest.Ste
 	if pass == passSecond {
 		makeClone = s.clones.Second
 	}
-	clone, err := makeClone(ctx, step.ID, filepath.Join(clonesDir, pass+"-"+step.ID))
+	dir := filepath.Join(clonesDir, pass+"-"+step.ID)
+	clone, err := makeClone(ctx, step.ID, dir)
 	var stop *stepclone.Stop
 	if errors.As(err, &stop) {
 		return stoppedRecord(step.ID, pass, stop.Line), nil
@@ -308,12 +319,21 @@ func (s stepsRun) runOne(ctx context.Context, pass string, step stepmanifest.Ste
 	if err != nil {
 		return stepRecord{}, err
 	}
+	// The home folder lies beside the clone: a step id has no dot, so no clone has its name.
+	// qory writes nothing to it, reads nothing from it and follows no link in it.
+	home := dir + stepHomeSuffix
 	defer func() {
 		if rmErr := runcopy.RemoveFolder(clone.Dir); rmErr != nil && err == nil {
 			err = fmt.Errorf(textStepDisk+"qory could not remove the copy of a step.\nThe step is %s/%s.\n%w",
 				pass, stepText(step.ID), rmErr)
 		}
+		if rmErr := runcopy.RemoveFolder(home); rmErr != nil && err == nil {
+			err = fmt.Errorf(textStepHomeRemove, pass, stepText(step.ID), rmErr)
+		}
 	}()
+	if err := os.Mkdir(home, 0o700); err != nil {
+		return stepRecord{}, fmt.Errorf(textStepHomeMake, pass, stepText(step.ID), err)
+	}
 	// shortcut: the before hashes are not compared with each file's blob id at the commit,
 	// so a checkout filter that rewrites a locked file goes unseen until the harness compares
 	// the hash with the lock; replace if a filter in a change must stop the step itself.
@@ -321,7 +341,7 @@ func (s stepsRun) runOne(ctx context.Context, pass string, step stepmanifest.Ste
 	if err != nil {
 		return stepRecord{}, err
 	}
-	installs, failed, stopLine, err := s.runInstalls(ctx, pass, step.ID, clone, out)
+	installs, failed, stopLine, err := s.runInstalls(ctx, pass, step.ID, clone, home, out)
 	if err != nil {
 		return stepRecord{}, err
 	}
@@ -331,7 +351,7 @@ func (s stepsRun) runOne(ctx context.Context, pass string, step stepmanifest.Ste
 	rec = stepRecord{ID: step.ID, Pass: pass, State: "ran", Install: installs,
 		ReadOnly: make([]stepPlaceHash, len(step.ReadOnly))}
 	if !failed {
-		res, runErr := s.run.RunStep(ctx, s.stepSpec(pass+"/"+step.ID, inFolder(repo, step.Command), clone, step.Minutes))
+		res, runErr := s.run.RunStep(ctx, s.stepSpec(pass+"/"+step.ID, inFolder(repo, step.Command), clone, home, step.Minutes))
 		if res != nil {
 			if err := writeStepLog(filepath.Join(out, "log"), res.Output, res.OutputCut, textStepLogCut); err != nil {
 				return stepRecord{}, err
@@ -371,15 +391,31 @@ func (s stepsRun) runOne(ctx context.Context, pass string, step stepmanifest.Ste
 	return rec, nil
 }
 
+// stepHome is where every step container has the home folder of its step, and the HOME
+// that [inFolder] sets for each install and each command. The path is the same in every
+// step and every run, so a path that an install records is the same in the step's command.
+// It is a path of qory, not the home that the image has for the container's user: a bind
+// over that home would hide the image's files in it.
+const stepHome = "/home/qory-step"
+
+// stepHomeSuffix is the end of the name of a step's home folder, after the name of the
+// step's clone, in the clones' folder.
+const stepHomeSuffix = ".home"
+
 // stepSpec is the step container named "step <what>", which runs command in clone, with
-// the clone's binds, for at most minutes, with the Forager files, the written places and
-// the limits of s.
-func (s stepsRun) stepSpec(what string, command []string, clone *stepclone.Clone, minutes int) session.StepSpec {
+// the clone's binds and home, the step's home folder, writable at [stepHome], for at most
+// minutes, with the Forager files, the written places and the limits of s.
+func (s stepsRun) stepSpec(what string, command []string, clone *stepclone.Clone, home string, minutes int) session.StepSpec {
+	// The home folder is never trusted, and it gives the scripts of the change no new power:
+	// an install already writes the clone that the step's command runs from. qory writes the
+	// install record and result.json outside the containers, and copies the Result file from
+	// the clone alone.
+	mounts := append(slices.Clone(clone.Binds), wall.Mount{Path: home, Target: stepHome})
 	return session.StepSpec{
 		Name:         "step " + what,
 		Command:      command,
 		Dir:          clone.Dir,
-		Mounts:       clone.Binds,
+		Mounts:       mounts,
 		Timeout:      time.Duration(minutes) * time.Minute,
 		ForagerFiles: s.foragerFiles,
 		Written:      s.written,
@@ -387,31 +423,29 @@ func (s stepsRun) stepSpec(what string, command []string, clone *stepclone.Clone
 	}
 }
 
-// installInFolder is the shell text of an install or a step in a further repository: it
-// enters the folder $1 and runs the command $2 there, so neither is part of the shell
-// text. The "./" keeps cd from reading a folder named - as $OLDPWD, and from searching
-// $CDPATH.
-const installInFolder = `cd -- "./$1" && exec /bin/sh -c "$2"`
+// installInFolder is the shell text of every install and every step: it sets HOME to $1,
+// enters the folder $2 and runs the command $3 there, so none of the three is part of the
+// shell text. Forager's StepSpec takes no variable, so the shell sets HOME, for the command
+// and each process that it starts. The "./" keeps cd from reading a folder named - as
+// $OLDPWD, and from searching $CDPATH.
+const installInFolder = `export HOME="$1" && cd -- "./$2" && exec /bin/sh -c "$3"`
 
 // inFolder is the command of a step container that runs command with /bin/sh -c in repo,
-// a repository's folder in the clone: in the clone's top for the run's repository, ".",
-// and through [installInFolder] for a further one. The container's Dir stays the clone's
-// top, which Forager checks the binds against.
+// a repository's folder in the clone, "." for the run's repository at the clone's top,
+// with HOME set to [stepHome], through [installInFolder]. The container's Dir stays the
+// clone's top, which Forager checks the binds against.
 func inFolder(repo, command string) []string {
-	if repo == "." {
-		return []string{"/bin/sh", "-c", command}
-	}
-	return []string{"/bin/sh", "-c", installInFolder, "sh", repo, command}
+	return []string{"/bin/sh", "-c", installInFolder, "sh", stepHome, repo, command}
 }
 
 // runInstalls runs the manifest's installs in order in clone, the clone of step id in
 // pass, each with /bin/sh -c in its repository's folder, in a step container with the
-// clone's binds and the install's minutes. It writes their output, at most 1 MiB, to
+// clone's binds, home, the step's home folder, and the install's minutes. It writes their output, at most 1 MiB, to
 // install.log in out, and returns the record of each install that ran. failed is true when
 // the last of them exited other than 0, ended on a signal or ran past its minutes; the
 // later installs do not run then. stopLine is the time stop when the run's time limit
 // ended an install, which then has no record.
-func (s stepsRun) runInstalls(ctx context.Context, pass, id string, clone *stepclone.Clone, out string) (ran []installRecord, failed bool, stopLine string, err error) {
+func (s stepsRun) runInstalls(ctx context.Context, pass, id string, clone *stepclone.Clone, home, out string) (ran []installRecord, failed bool, stopLine string, err error) {
 	ran = []installRecord{}
 	var log []byte
 	logged, cut := false, false
@@ -425,7 +459,7 @@ func (s stepsRun) runInstalls(ctx context.Context, pass, id string, clone *stepc
 		if !ok {
 			return nil, false, "", fmt.Errorf(textStepBug+"an install has no repository.\nThe repository is %s.", stepText(in.Repository))
 		}
-		res, runErr := s.run.RunStep(ctx, s.stepSpec(fmt.Sprintf("%s/%s, install[%d]", pass, id, i), inFolder(repo, in.Command), clone, in.Minutes))
+		res, runErr := s.run.RunStep(ctx, s.stepSpec(fmt.Sprintf("%s/%s, install[%d]", pass, id, i), inFolder(repo, in.Command), clone, home, in.Minutes))
 		if res != nil {
 			logged = true
 			room := maxInstallLog - len(log)

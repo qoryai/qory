@@ -45,12 +45,16 @@ func composeFixtureNamed(t *testing.T, name string, runtimes ...string) (*compos
 }
 
 // hermetic points git, and everything under test that runs git, at an empty home and
-// configuration, so no test reads the developer's global config or ignore file.
+// configuration, and the XDG folders into that home, so no test reads the developer's
+// global config or ignore file, or writes state, cache or data outside the home.
 func hermetic(t *testing.T) {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, ".gitconfig"))
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 }

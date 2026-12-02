@@ -425,8 +425,9 @@ func TestARunCodeStartsItsWorkflow(t *testing.T) {
 // TestARunCodeOfAnySubjectStartsItsWorkflow is a run from a run code of the step
 // workflow, for the workflow hello: once with a subject of the kind work_item and the
 // trigger take_in, as the contract's fixture has them, and once with a subject of the
-// kind ticket, whose inputs have no work item. Each starts the workflow hello, so qory
-// starts the workflow that the documents name, whatever the subject.
+// kind ticket, whose inputs have no work item, in documents with access read: a run that
+// writes is for a work item. Each starts the workflow hello, so qory starts the workflow
+// that the documents name, whatever the subject.
 func TestARunCodeOfAnySubjectStartsItsWorkflow(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -441,6 +442,7 @@ func TestARunCodeOfAnySubjectStartsItsWorkflow(t *testing.T) {
 		{"a ticket", func(d map[string]any) {
 			d["subject"] = map[string]any{"kind": "ticket", "id": "TRK-1", "title": "Checkout fails on an empty cart"}
 			delete(d["inputs"].(map[string]any), "work_item")
+			lowered(d)
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {

@@ -39,6 +39,10 @@ type startAPI struct {
 	approved bool
 	// newer is the stage of a newer version, av_2, that the later run r2 wrote: "" for none.
 	newer string
+	// notes adds an artifact of the type notes under the name of pull-request's, with one
+	// version, av_n, that another run, r2, wrote in the work item's stage after av_1, with no
+	// file.
+	notes bool
 }
 
 // branchAPI serves a run API whose work item has one version of pull-request, with file as
@@ -66,6 +70,10 @@ func (a startAPI) serve(t *testing.T) string {
 		artifacts = fmt.Sprintf(`[{"type":"pull-request","name":%q,"newest_version":%d%s,"versions":[{"id":"av_1","number":1,"writer":{"kind":"run","run_id":"r"},"stage_id":"st_a","at":"2026-11-02T09:00:00Z",`+
 			`"files":[{"filename":"pull-request.json","content_type":"application/json","size":%d,"sha256":%q}],"approvals":[]}%s]}]`,
 			pullRequestName, number, approved, len(a.file), hex.EncodeToString(sum[:]), newer)
+		if a.notes {
+			artifacts = strings.TrimSuffix(artifacts, "]") + fmt.Sprintf(`,{"type":"notes","name":%q,"newest_version":1,"versions":[{"id":"av_n","number":1,"writer":{"kind":"run","run_id":"r2"},"stage_id":%q,"at":"2026-11-02T10:00:00Z","files":[],"approvals":[]}]}]`,
+				pullRequestName, cmp.Or(a.stage, "st_a"))
+		}
 	}
 	entries := []map[string]any{}
 	for _, p := range a.pushed {
@@ -99,6 +107,12 @@ func (a startAPI) serve(t *testing.T) string {
 // runOnBranch is [runAtVersion] with the run API at api, and the steps of the run.
 func runOnBranch(t *testing.T, h *hostFetch, version, api string, flags ...string) (string, error, keyRun, []cmd.StepEvent) {
 	t.Helper()
+	return runOnBranchWith(t, h, version, api, nil, flags...)
+}
+
+// runOnBranchWith is [runOnBranch] with change applied to the documents, when it is not nil.
+func runOnBranchWith(t *testing.T, h *hostFetch, version, api string, change func(map[string]any), flags ...string) (string, error, keyRun, []cmd.StepEvent) {
+	t.Helper()
 	g := newCodeRelay(t)
 	g.documents = codeDocuments(t, func(d map[string]any) {
 		target := map[string]any{"collection": "R_1001", "address": map[string]any{"system": proxygittest.Host, "path": "acme/site"}}
@@ -106,6 +120,9 @@ func runOnBranch(t *testing.T, h *hostFetch, version, api string, flags ...strin
 		d["target_version"] = version
 		d["harness_hidden"] = false
 		d["run_settings"] = map[string]any{"runtime": "claude"}
+		if change != nil {
+			change(d)
+		}
 	})
 	t.Cleanup(cmd.SetJoinSession(func(session.SessionSpec) {}))
 	t.Setenv("QORY_RUN_KEY", "")
@@ -227,6 +244,24 @@ func TestARunStartsAtTheTargetsEntryOfTheVersionsRun(t *testing.T) {
 				t.Errorf("the working folder is at %s, want %s", got, head)
 			}
 		})
+	}
+}
+
+// TestARunStartsAtAVersionOfADeliveredTypeAlone is a work item whose stage stored a version
+// of pull-request and then, under the same name, a newer version of notes from a run that
+// pushed nothing. The documents deliver pull-request alone, so the version of notes is no
+// start, and the run fetches the commit of pull-request.
+func TestARunStartsAtAVersionOfADeliveredTypeAlone(t *testing.T) {
+	h, first, head, _ := versionRepository(t)
+	api := startAPI{file: branchDocument(t, head), pushed: []string{head}, notes: true}
+	out, _, _, steps := runOnBranchWith(t, h, first, api.serve(t), func(d map[string]any) {
+		d["deliver"] = []any{map[string]any{"type": "pull-request", "send": "after_gate"}}
+	})
+	// The harness of the fixture defines no type pull-request, so the run stops after the
+	// compose: the fetch step before it shows the start.
+	lacks(t, out, "no start found")
+	if want := "fetch " + proxygittest.Host + "/acme/site at qory/" + workItem + " " + head[:7]; !stepNamed(steps, "fetch", want) {
+		t.Errorf("no fetch step %q in %+v\n%s", want, steps, out)
 	}
 }
 

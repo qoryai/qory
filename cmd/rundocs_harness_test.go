@@ -1053,6 +1053,8 @@ func TestAHiddenHarnessShowsNoFolderOfASourceOrAnExport(t *testing.T) {
 			"Correct the YAML syntax of the file.\n  Line 1: did not find expected node content.\n  The file is qory-module.yaml in the module tools; the code is used"},
 		{"an exported module without a manifest", tools("secret-folder-8", map[string]string{"AGENTS.md": "# Tools\n"}),
 			"the module tools has no qory-module.yaml"},
+		{"an exported module with a process.yaml that is not one", tools("secret-folder-8", map[string]string{"qory-module.yaml": "apiVersion: qory.dev/v1alpha1\nname: tools\n", "AGENTS.md": "# Tools\n", "process.yaml": "name: Tools\n"}),
+			"Add apiVersion: qory.dev/v1alpha1 to process.yaml.\n  The file has no apiVersion.\n  The file is process.yaml in the module tools; the code is used"},
 		{"an exports.dir that leads out", tools("../secret-folder-6", nil),
 			"Check the source of module tools.\n  Set the stacks directory of exports.dir to a path inside the repository.\n  exports.dir stacks is not a directory inside the repository; the code is used"},
 	} {
@@ -1072,6 +1074,52 @@ func TestAHiddenHarnessShowsNoFolderOfASourceOrAnExport(t *testing.T) {
 				if strings.Contains(text, "secret-folder") {
 					t.Errorf("a text shows a folder of the repository:\n%s", text)
 				}
+			}
+		})
+	}
+}
+
+// TestARunChecksTheProcessOfAFetchedExportedModule is a run from a run code whose harness
+// document lists the module tools as an export of another repository, with a process.yaml.
+// A file that the check passes lets the run join. One that is no process stops the run
+// before the join, exit 2, with one line for a shown and a hidden harness: the fix of the
+// workspace's harness first, then the refusal, with the module in place of the file's
+// folder in the cache, and the used code.
+func TestARunChecksTheProcessOfAFetchedExportedModule(t *testing.T) {
+	const valid = "apiVersion: qory.dev/v1alpha1\nname: Support desk\nsummary: Agents draft answers to support tickets.\n" +
+		"description: An agent drafts each answer, and a person checks it.\ntype: customer-care\nstack: support\n" +
+		"process:\n  schema: qory.process/v1\n  stages:\n    - name: Answer\n      sequence:\n        - workflow: draft-an-answer\n"
+	exported := func(process string, shown bool) codeHarness {
+		return codeHarness{
+			shown:   shown,
+			modules: []map[string]any{{"name": "tools", "source": map[string]any{"git": toolsURL, "ref": toolsRef, "module": "tools"}}},
+			tools: map[string]string{
+				"qory.yaml":                      "apiVersion: qory.dev/v1alpha1\nexports:\n  stacks: [support]\n  modules: [tools]\n",
+				"stacks/support/qory-stack.yaml": "apiVersion: qory.dev/v1alpha1\nmodules: [{name: tools}]\nworkflows:\n  draft-an-answer: {access: read}\n",
+				"modules/tools/qory-module.yaml": "apiVersion: qory.dev/v1alpha1\nname: tools\n",
+				"modules/tools/AGENTS.md":        "# Tools\n",
+				"modules/tools/process.yaml":     process,
+			},
+		}
+	}
+	for _, shown := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a process.yaml that passes, shown %v", shown), func(t *testing.T) {
+			r := exported(valid, shown).run(t)
+			if !r.joined || !errors.Is(r.err, cmd.ErrJoinedNowhere) {
+				t.Fatalf("%v (exit %d), want the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
+			}
+		})
+	}
+	for _, shown := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a process.yaml that is not one, shown %v", shown), func(t *testing.T) {
+			r := exported("name: Tools\n", shown).run(t)
+			if r.joined || cmd.ExitCode(r.err) != cmd.ExitInput {
+				t.Fatalf("%v (exit %d), want exit 2 before the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
+			}
+			const want = "correct " + workspaceHarness + ", then take the work item in again in Qory Apiary: Add apiVersion: qory.dev/v1alpha1 to process.yaml.\n" +
+				"  The file has no apiVersion.\n  The file is process.yaml in the module tools; the code is used"
+			if got := strings.TrimPrefix(r.err.Error(), "qory run: "); got != want {
+				t.Errorf("the line is\n%s\nwant\n%s", got, want)
 			}
 		})
 	}

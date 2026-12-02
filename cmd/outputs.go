@@ -58,8 +58,11 @@ const (
 	textSchemaUnread    = "Report the run to the instance admin of Qory Apiary: an output's schema does not convert.\n  The json_schema of artifact type %s is not a JSON Schema that qory can read: %s. The run code is used up."
 	textDeliverNoType   = "Define %s in the harness's process.yaml: the run documents deliver it.\n  The composed harness defines no artifact type %s, so qory cannot check or fill its output. The run code is used up."
 	textOutputTooBig    = "Cut the %s output to at most %d bytes: the next run starts from it.\n  With target and the members that qory fills, %s has %d bytes."
-	textOutboxNotEmpty  = "Remove .qory/outbox, then start the run again: a session starts with no outbox.\n  Emptying the outbox in %s failed: %s. The run code is used up."
+	textOutboxNotEmpty  = "Remove .qory/outbox, then start the run again: a session starts with no outbox.\n  Emptying the outbox in %s failed: %s."
 )
+
+// textCodeUsedUp ends the line of [clearOutbox] in a run from a run code.
+const textCodeUsedUp = " The run code is used up."
 
 // maxShownPlace is the most characters of a place in a schema that a line shows: with a type
 // of 19 characters and "qory run: ", line 1 of [textOutputBroken] has at most 100.
@@ -71,9 +74,17 @@ func outboxPath(root string) string { return filepath.Join(root, filepath.FromSl
 // clearOutbox removes the outbox under root, the checkout or working folder, before a
 // session starts, so that no output which an earlier session left is stored after this one.
 // It removes nothing else: the removal stays inside root, .qory has to be a folder and no
-// link, and an outbox that is a link is removed as the link. An error is [textOutboxNotEmpty].
-func clearOutbox(root string) error {
-	failed := func(err error) error { return fmt.Errorf(textOutboxNotEmpty, shownText(root), shownError(err)) }
+// link, and an outbox that is a link is removed as the link. An error is [textOutboxNotEmpty],
+// followed by [textCodeUsedUp] when fromCode is set, for a run from a run code: a person's run
+// has no run code.
+func clearOutbox(root string, fromCode bool) error {
+	failed := func(err error) error {
+		text := fmt.Sprintf(textOutboxNotEmpty, shownText(root), shownError(err))
+		if fromCode {
+			text += textCodeUsedUp
+		}
+		return errors.New(text)
+	}
 	dir, err := os.OpenRoot(root)
 	if err != nil {
 		return failed(err)

@@ -461,7 +461,9 @@ compose again. Each row is:
 - `layer` is 0 for a module of your `qory.yaml`, or of the stack you compose when it extends
   none, and 1 for a module of the base stack it extends.
 
-Rows come in the order of the compose report's entries.
+Rows are sorted by `layer`, 0 first, then by module, then by `name` within a module. Layer 0
+modules come in the order your `qory.yaml`, or the stack you compose, lists them; layer 1
+modules in the base stack's order. A harness picks the notes for a file in this order.
 
 These stop the compose with exit 2:
 

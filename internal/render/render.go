@@ -1190,7 +1190,9 @@ func writeRoles(res *compose.Result, stage string) error {
 
 // RoleNotesFile is the file at the root of a home with the notes of the composed harness,
 // for a script that attaches them to the start of an agent. It is always written, with an
-// empty list when the harness has no note. It is not the notes.json of a push check.
+// empty list when the harness has no note. It lists the notes by layer, 0 first, then by
+// module in stack order, then by name within a module, the order in which the script
+// picks the notes for a file. It is not the notes.json of a push check.
 const RoleNotesFile = "role-notes.json"
 
 // RoleNotes is the content of [RoleNotesFile].
@@ -1215,8 +1217,8 @@ type RoleNoteRow struct {
 	Layer int `json:"layer"`
 }
 
-// writeRoleNotes writes [RoleNotesFile] into stage: one row per note, in the order of the
-// composed entries, and {"notes": []} when there is none.
+// writeRoleNotes writes [RoleNotesFile] into stage: one row per note, in the order of
+// [compose.Result.RoleNotes], and {"notes": []} when there is none.
 func writeRoleNotes(res *compose.Result, stage string) error {
 	rows := []RoleNoteRow{}
 	for _, n := range res.RoleNotes() {

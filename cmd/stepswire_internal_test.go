@@ -147,10 +147,13 @@ func TestStepClonesInAFolderWithASpace(t *testing.T) {
 	if filepath.Dir(step.Dir) != clones {
 		t.Errorf("the step ran in %q, want a clone in %q", step.Dir, clones)
 	}
-	if len(step.Mounts) == 0 {
-		t.Error("the step binds nothing, want its clone's read_only place")
+	if len(step.Mounts) != 2 {
+		t.Errorf("the step binds %+v, want its clone's read_only place and its home", step.Mounts)
 	}
 	for _, m := range step.Mounts {
+		if m.Target == stepHome && filepath.Dir(m.Path) == clones {
+			continue
+		}
 		if !strings.HasPrefix(m.Path, step.Dir+string(filepath.Separator)) {
 			t.Errorf("the step binds %q, outside its clone %q", m.Path, step.Dir)
 		}

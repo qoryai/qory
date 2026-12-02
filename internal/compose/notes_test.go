@@ -1,9 +1,11 @@
 package compose_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -34,8 +36,8 @@ func notesTree(t *testing.T, front string) string {
 
 // TestANoteOfABaseModuleAndOneOfTheCheckoutAreListedWithTheirLayers is a technology module
 // of the base stack with a note and a module of the checkout's qory.yaml with another: both
-// are in RoleNotes, in the order of the entries, with their module and layer 1 and 0, the
-// roles written agents/<role>; a skill with paths and no notes_for is no note.
+// are in RoleNotes, layer 0 first, with their module and layer 0 and 1, the roles written
+// agents/<role>; a skill with paths and no notes_for is no note.
 func TestANoteOfABaseModuleAndOneOfTheCheckoutAreListedWithTheirLayers(t *testing.T) {
 	res, err := composeExtending(t, notesTree(t, "notes_for: [developer, reviewers]\npaths: src/**\n"))
 	if err != nil {
@@ -47,6 +49,41 @@ func TestANoteOfABaseModuleAndOneOfTheCheckoutAreListedWithTheirLayers(t *testin
 	}
 	if got := res.RoleNotes(); !reflect.DeepEqual(got, want) {
 		t.Errorf("RoleNotes = %+v\nwant %+v", got, want)
+	}
+}
+
+// TestNotesAreListedByLayerThenModuleOrderThenName is a checkout whose qory.yaml lists the
+// module zeta before alpha, and a base stack that lists tools before core, each module
+// with notes whose names sort the other way: RoleNotes lists the checkout's notes first,
+// zeta's before alpha's, each module's by name, then the base's, tools' before core's.
+func TestNotesAreListedByLayerThenModuleOrderThenName(t *testing.T) {
+	note := func(name string) string {
+		return "---\nname: " + name + "\ndescription: n\nnotes_for: developer\npaths: [\"src/**\"]\n---\n\nNotes.\n"
+	}
+	res, err := composeExtending(t, writeTree(t, map[string]string{
+		"base/" + stack.FileName:                     "apiVersion: qory.dev/v1alpha1\nname: base\nextending:\n  kinds: [skills]\nmodules:\n  - name: tools\n    source:\n      path: modules/tools\n  - name: core\n    source:\n      path: modules/core\n",
+		"base/modules/core/qory-module.yaml":         "apiVersion: qory.dev/v1alpha1\nname: core\nprovides:\n  agents:\n    developer: base-developer\n",
+		"base/modules/core/agents/base-developer.md": "---\nname: base-developer\ndescription: d\n---\n\nWrites.\n",
+		"base/modules/core/skills/a-style/SKILL.md":  note("a-style"),
+		"base/modules/tools/qory-module.yaml":        "apiVersion: qory.dev/v1alpha1\nname: tools\n",
+		"base/modules/tools/skills/e-style/SKILL.md": note("e-style"),
+		"app/" + config.FileName:                     "apiVersion: qory.dev/v1alpha1\nharness:\n  extends: {path: ../base}\n  target: {runtime: claude}\n  modules:\n    - name: zeta\n    - name: alpha\n",
+		"app/modules/zeta/qory-module.yaml":          "apiVersion: qory.dev/v1alpha1\nname: zeta\n",
+		"app/modules/zeta/skills/y-style/SKILL.md":   note("y-style"),
+		"app/modules/zeta/skills/x-style/SKILL.md":   note("x-style"),
+		"app/modules/alpha/qory-module.yaml":         "apiVersion: qory.dev/v1alpha1\nname: alpha\n",
+		"app/modules/alpha/skills/b-style/SKILL.md":  note("b-style"),
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, n := range res.RoleNotes() {
+		got = append(got, fmt.Sprintf("%s %s %d", n.Name, n.Module, n.Layer))
+	}
+	want := []string{"x-style zeta 0", "y-style zeta 0", "b-style alpha 0", "e-style tools 1", "a-style core 1"}
+	if !slices.Equal(got, want) {
+		t.Errorf("RoleNotes = %q\nwant %q", got, want)
 	}
 }
 

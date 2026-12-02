@@ -8140,3 +8140,108 @@ func TestATagInASubmoduleAtItsCommitComesBack(t *testing.T) {
 		t.Errorf("the tag is at %s, want %s", got, at)
 	}
 }
+
+// probeGit puts a git first on the session's PATH, in the folder it returns, that runs the
+// shell lines text and then this machine's git.
+func probeGit(t *testing.T, text string) string {
+	t.Helper()
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\n"+text+"exec '"+real+"' \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := sessionPath
+	sessionPath = bin + ":" + old
+	t.Cleanup(func() { sessionPath = old })
+	return bin
+}
+
+// TestEachGitOfTheSessionRunsNoRemoteHelper: with the environment of each git that the git
+// session runs, git ls-remote ::x and none::x run neither git-remote- nor git-remote-none,
+// which are on the PATH. An empty GIT_ALLOW_PROTOCOL allows the first, and none the second.
+// Each git has the same name, none- and 26 letters and digits, and another session has
+// another name.
+func TestEachGitOfTheSessionRunsNoRemoteHelper(t *testing.T) {
+	d, repos, out := setupWith(t, func(t *testing.T, w string) {
+		write(t, w, "setup.txt", "setup\n")
+	})
+	write(t, d.Work(), "work.txt", "agent\n")
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := t.TempDir()
+	log, ran := filepath.Join(logs, "log"), filepath.Join(logs, "ran")
+	bin := probeGit(t, "printf '%s\\n' \"${GIT_ALLOW_PROTOCOL-unset}\" >> '"+log+"'\n"+
+		"(unset GIT_DIR GIT_WORK_TREE; cd / && '"+real+"' ls-remote '::x'; '"+real+"' ls-remote 'none::x') > /dev/null 2>&1\n")
+	for _, helper := range []string{"git-remote-", "git-remote-none"} {
+		if err := os.WriteFile(filepath.Join(bin, helper), []byte("#!/bin/sh\necho \"$0\" >> '"+ran+"'\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	printed := sessionOutput(t, d, repos, out)
+	if data, err := os.ReadFile(ran); err == nil {
+		t.Errorf("a remote helper ran:\n%s", data)
+	}
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, printed)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	if len(lines) < 5 {
+		t.Fatalf("the session ran git %d times, want each call in the log:\n%s", len(lines), printed)
+	}
+	for i, v := range lines {
+		if !strings.HasPrefix(v, "none-") || len(v) != len("none-")+26 || v != lines[0] {
+			t.Errorf("git call %d has GIT_ALLOW_PROTOCOL=%q, want none- and 26 characters, as call 1 has", i+1, v)
+		}
+	}
+	if err := os.RemoveAll(d.Bundle()); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := d.GitSession(context.Background(), branch, "", repos, out); err != nil || slices.Contains(s.Args, lines[0]) {
+		t.Errorf("another session has the name %s too: %q, %v", lines[0], s.Args, err)
+	}
+}
+
+// TestAPromisorRemoteOfTheCopyRunsNoAlias is a copy set up as a partial clone with the
+// branch at a missing commit, whose promisor remote has vcs set to the empty name or to
+// none, with an alias remote- or remote-none that writes a marker. Each git of the session
+// runs with GIT_NO_LAZY_FETCH unset, as a git that does not read it, such as 2.38, so the
+// read of the branch fetches the commit: GIT_ALLOW_PROTOCOL alone keeps the alias from
+// running.
+func TestAPromisorRemoteOfTheCopyRunsNoAlias(t *testing.T) {
+	isolate(t)
+	sessionGit(t)
+	probeGit(t, "unset GIT_NO_LAZY_FETCH\n")
+	for _, vcs := range []string{"", "none"} {
+		t.Run("vcs="+vcs, func(t *testing.T) {
+			src, _ := person(t)
+			d, repos := cloneRun(t, src)
+			ran := filepath.Join(t.TempDir(), "ran")
+			for _, kv := range [][2]string{
+				{"extensions.partialClone", "origin"},
+				{"remote.origin.promisor", "true"},
+				{"remote.origin.vcs", vcs},
+				{"alias.remote-" + vcs, "!touch '" + ran + "'"},
+			} {
+				testGit(t, d.Work(), "config", kv[0], kv[1])
+			}
+			write(t, d.Work(), ".git/refs/heads/"+branch, strings.Repeat("a", 40)+"\n")
+			s, err := d.GitSession(context.Background(), branch, "", repos, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := boundedSession(t, s)
+			if err == nil {
+				t.Errorf("the session passed:\n%s", out)
+			}
+			if _, err := os.Stat(ran); err == nil {
+				t.Errorf("the alias of the promisor remote ran:\n%s", out)
+			}
+		})
+	}
+}

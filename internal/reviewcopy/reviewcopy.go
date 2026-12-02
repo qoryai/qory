@@ -13,13 +13,16 @@
 // bytes and the mode that the list has. It checks the bytes and the file list of the base
 // commit and of the project base the same way, and that each file that the diff reads from
 // an object, of the base or a link of the commit, has the bytes of its object id. It lists
-// the paths of the runtime's project files that the change from the project base adds,
-// changes or removes, see [Folder.Changed]. A link or a submodule of the commit stays out
-// of the copy, so no read of the copy follows a link; [Folder.Result] lists them. After
-// the session, [Folder.Result] reads what the script wrote.
+// the paths that the change from the project base adds, changes or removes, and
+// [Folder.Changed] finds the runtime's project files among them. A link or a submodule of
+// the commit stays out of the copy, so no read of the copy follows a link;
+// [Folder.Result] lists them. After the session, [Folder.Result] reads what the script
+// wrote.
 package reviewcopy
 
 import (
+	"bufio"
+	"bytes"
 	"errors"
 	"io/fs"
 	"os"
@@ -30,6 +33,10 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
+
+	"github.com/qoryai/qory/internal/hostgit"
 	"github.com/qoryai/qory/internal/reportfile"
 )
 
@@ -136,7 +143,7 @@ type Session struct {
 // files starts at, "" for none: the list then has each project file of the commit. Each id
 // is a full commit id, and all have one length. project are the paths of the runtime's
 // project files, see [render.CommandGuard.ProjectPaths]: each a clean, relative path with
-// forward slashes on one line, with no * ? [ or \.
+// forward slashes on one line.
 func (f Folder) Session(source, commit, base, projectBase string, project []string) (Session, error) {
 	return f.session(source, commit, base, projectBase, project, "")
 }
@@ -163,16 +170,14 @@ func (f Folder) session(source, commit, base, projectBase string, project []stri
 	if err := checkSource(source); err != nil {
 		return Session{}, err
 	}
-	args := []string{"", sessionPath, source, f.root, commit, base, projectBase, head}
+	args := []string{"", sessionPath, source, f.root, commit, base, projectBase, head, hostgit.NoProtocolName()}
 	for _, p := range project {
 		if p == "" || p == "." || path.IsAbs(p) || path.Clean(p) != p || p == ".." || strings.HasPrefix(p, "../") ||
-			strings.ContainsAny(p, "*?[\\\n\r\x00") {
+			strings.ContainsAny(p, "\n\r\x00") {
 			return Session{}, &Stop{Cause: "A path of the runtime's project files is not a clean, relative path", Detail: "The path is " + strconv.Quote(p)}
 		}
-		// The path at the root or in any folder below it, the file or link at it and
-		// everything under the folder at it; icase: a path in another case matches too, as
-		// on a file system that ignores case. The check above leaves no wildcard in p.
-		args = append(args, ":(glob,icase)**/"+p, ":(glob,icase)**/"+p+"/**")
+		// The script counts the paths alone: [Folder.Changed] compares them.
+		args = append(args, p)
 	}
 	args[0] = filepath.Join(f.root, ScriptName)
 	file, err := os.OpenFile(args[0], os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
@@ -292,22 +297,84 @@ func (f Folder) DiffPaths() ([]string, error) {
 }
 
 // Changed reads the paths that the session listed in state/changed, once [Folder.Result]
-// returned no error: each path of the runtime's project files, as Session got them, that
-// the change from the project base adds, changes or removes, none when the change has
-// none. With no project base, each such path of the commit is in the list. The error is a
-// [*Stop].
-func (f Folder) Changed() ([]string, error) {
-	data, err := reportfile.Read(f.root, filepath.Join(stateName, changedName), maxStateFile)
+// returned no error, and returns each that is a project file of the runtime, in git's
+// order: a path that the change from the project base adds, changes or removes, none when
+// the change has none. With no project base, each such path of the commit is in the list.
+// project are the paths that Session got. A changed path is a project file when one of
+// project is at its root or in any folder below it: the file or link there, or anything
+// under the folder there. Names are compared as a file system that ignores letter case
+// and normalization compares them, see [folded]. The error is a [*Stop], also when the
+// paths returned pass [maxStateFile] bytes.
+func (f Folder) Changed(project []string) ([]string, error) {
+	const cause = "The list of the project files that the change touches could not be read"
+	file, err := reportfile.Open(f.root, filepath.Join(stateName, changedName))
 	if err != nil {
-		return nil, stop("The list of the project files that the change touches could not be read", err)
+		return nil, stop(cause, err)
 	}
-	var out []string
-	for p := range strings.SplitSeq(string(data), "\x00") {
-		if p != "" {
-			out = append(out, p)
+	defer file.Close()
+	fold := cases.Fold()
+	want := make([][]string, len(project))
+	for i, p := range project {
+		want[i] = folded(fold, p)
+	}
+	// The list has every changed path, so it is read path by path, with no limit of its
+	// size. A path of maxStateFile bytes needs one byte more, for its NUL.
+	lines := bufio.NewScanner(file)
+	lines.Buffer(nil, maxStateFile+1)
+	lines.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		if i := bytes.IndexByte(data, 0); i >= 0 {
+			return i + 1, data[:i], nil
 		}
+		if atEOF && len(data) > 0 {
+			return len(data), data, nil
+		}
+		return 0, nil, nil
+	})
+	var out []string
+	size := 0
+	for lines.Scan() {
+		p := lines.Text()
+		if p == "" {
+			continue
+		}
+		names := folded(fold, p)
+		if !slices.ContainsFunc(want, func(w []string) bool { return within(names, w) }) {
+			continue
+		}
+		if size += len(p) + 1; size > maxStateFile {
+			return nil, &Stop{Cause: cause, Detail: "The project files in the list take more than " + strconv.Itoa(maxStateFile) + " bytes"}
+		}
+		out = append(out, p)
+	}
+	if err := lines.Err(); errors.Is(err, bufio.ErrTooLong) {
+		return nil, &Stop{Cause: cause, Detail: "A path in the list has more than " + strconv.Itoa(maxStateFile) + " bytes", Err: err}
+	} else if err != nil {
+		return nil, stop(cause, err)
 	}
 	return out, nil
+}
+
+// folded is the names of the path p, split at each slash, as a file system that ignores
+// letter case and normalization compares them: case-folded by Unicode, so U+017F is s
+// and the Kelvin sign is k, and in NFD. git's icase pathspec folds ASCII letters alone. A
+// byte that is no UTF-8 stays or becomes U+FFFD, so it matches no letter of a project
+// file's name.
+func folded(fold cases.Caser, p string) []string {
+	names := strings.Split(p, "/")
+	for i, name := range names {
+		names[i] = norm.NFD.String(fold.String(name))
+	}
+	return names
+}
+
+// within reports whether the names of want follow each other somewhere in names.
+func within(names, want []string) bool {
+	for i := 0; i+len(want) <= len(names); i++ {
+		if slices.Equal(names[i:i+len(want)], want) {
+			return true
+		}
+	}
+	return false
 }
 
 // FreshObjects is POSIX shell text that defines two functions for a script that reads
@@ -323,8 +390,9 @@ func (f Folder) Changed() ([]string, error) {
 //     pack-objects packs them, and git index-pack, which hashes every object, writes them
 //     into TARGET. An object whose bytes do not have its id so lands under another id. It
 //     returns non-zero when a git fails, or when TARGET lacks a listed object under its id
-//     or an ID as a commit. IDs of 64 characters make a SHA-256 folder. It needs git 2.25
-//     or later, for rev-list --no-object-names.
+//     or an ID as a commit. IDs of 64 characters make a SHA-256 folder. It needs git 2.32
+//     or later: 2.25 for rev-list --no-object-names, and 2.32, the first git that reads
+//     the GIT_CONFIG_GLOBAL that a caller sets.
 //
 // A caller sets GIT_DIR to the folder to read, runs fresh_objects, then sets GIT_DIR to
 // TARGET for every later read. The script of [Folder.Session] uses it so.
@@ -365,10 +433,12 @@ fresh_objects() (
 	# Each listed object is in TARGET under its id: an object whose bytes have another id
 	# is not. A commit among them has its parents' ids, which are not listed.
 	GIT_DIR=$target g cat-file --batch-check='%(objectname) %(objecttype)' < "$target/list" > "$target/found" || exit 1
-	# The list has ids alone, so only a missing object ends a line with " missing".
-	if grep -q ' missing$' "$target/found"; then
-		exit 1
-	fi
+	# As many objects are found as the list has ids: a missing object has the line
+	# "<id> missing". A grep that fails, or that counts no line, prints no count that
+	# passes.
+	listed=$(grep -c '' "$target/list") || exit 1
+	found=$(grep -c -e ' commit$' -e ' tree$' -e ' blob$' -e ' tag$' "$target/found") || exit 1
+	[ -n "$listed" ] && [ "$listed" = "$found" ] || exit 1
 	for id in "$@"; do
 		[ "$(GIT_DIR=$target g cat-file -t "$id" 2>/dev/null)" = commit ] || exit 1
 	done
@@ -381,20 +451,22 @@ var FreshObjectsFiles = []string{"ids", "list", "found", "pack"}
 
 // script is the session's script. Its arguments are the PATH, the source's git folder, the
 // copy's folder, the commit, the base commit, "" for none, the project base, "" for none,
-// "head" to read the source's HEAD, "" for no read, and the pathspecs of the paths of the
-// runtime's project files. With "head" it writes state/head, the commit that HEAD points
-// to, see [headRead]. It writes the files of the commit to commit, the diff to
+// "head" to read the source's HEAD, "" for no read, the one protocol that its git allows,
+// a name of [hostgit.NoProtocolName], and the paths of the runtime's project files, which
+// it counts alone. With "head" it writes state/head, the commit that HEAD
+// points to, see [headRead]. It writes the files of the commit to commit, the diff to
 // commit.diff, and in state: failed, with the reason, when it stops at a check; left-out,
 // the list of the links and submodules of the commit as ls-tree lists them; diff-paths,
-// the paths of the diff, each ended by a NUL; changed, the paths that the pathspecs match
-// and the change from the project base adds, changes or removes, each followed by a NUL;
-// and done, last. The tools it runs besides git are the git session's.
+// the paths of the diff, each ended by a NUL; changed, every path that the change from
+// the project base adds, changes or removes, each followed by a NUL, and no path when the
+// runtime has no project files; and done, last. The tools it runs besides git are the git
+// session's.
 var script = scriptStart + "if [ -n \"$readhead\" ]; then\n" + headRead + "fi\n" + scriptEnd
 
 // scriptStart is the script up to the read of HEAD.
 const scriptStart = `set -eu
-PATH=$1 S=$2 R=$3 commit=$4 base=$5 pbase=$6 readhead=$7
-shift 7
+PATH=$1 S=$2 R=$3 commit=$4 base=$5 pbase=$6 readhead=$7 proto=$8
+shift 8
 export PATH
 unset XDG_CONFIG_HOME GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_CONFIG_SYSTEM \
 	GIT_EXEC_PATH GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
@@ -406,9 +478,12 @@ unset XDG_CONFIG_HOME GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_CONF
 T=$R/state
 G=$T/git
 W=$R/commit
+# GIT_ALLOW_PROTOCOL allows one protocol, whose name qory makes for this session, so no
+# helper or alias of the source's configuration has it. An empty value allows the protocol
+# with the empty name, and none the protocol none.
 export HOME="$T/home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
 	GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0 GIT_OPTIONAL_LOCKS=0 \
-	GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=none LC_ALL=C
+	GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL="$proto" LC_ALL=C
 umask 022
 mkdir "$T" "$HOME"
 # fail writes the reason to state/failed and stops.
@@ -681,13 +756,13 @@ done < "$T/raw"
 # The paths of the diff above, each ended by a NUL, so a path with a line break stays one
 # path. A rename is its old path and its new path.
 g diff --name-only -z --no-renames "$from" "$commit" > "$T/diff-paths"
-# The paths of the project files that the change from the project base adds, changes or
-# removes, or none when the runtime has no project files: a diff with no pathspec would
-# list every path.
+# Every path that the change from the project base adds, changes or removes, or none when
+# the runtime has no project files. qory finds the project files among them: git's icase
+# pathspec folds ASCII letters alone.
 # --no-renames lists both paths of a move.
 : > "$T/changed"
 if [ $# -gt 0 ]; then
-	g diff --name-only -z --no-renames "$pfrom" "$commit" -- "$@" > "$T/changed"
+	g diff --name-only -z --no-renames "$pfrom" "$commit" > "$T/changed"
 fi
 # --text: no attribute marks a file binary and leaves its change out of the diff, also in git
 # before 2.40, which does not read GIT_ATTR_SOURCE.

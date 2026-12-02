@@ -1890,6 +1890,55 @@ func TestOnlyAWriteRunHasAnOutbox(t *testing.T) {
 	}
 }
 
+// TestAWriteRunOnASubjectThatIsNoWorkItemStops is a run from a run code whose subject is a
+// ticket. At the level write it stops in the compose step, exit 2, before the image, the
+// setup and the session, with the fix first. A workflow that declares write-no-push and
+// documents with access read go on, as before, and so does a write run of a work item.
+func TestAWriteRunOnASubjectThatIsNoWorkItemStops(t *testing.T) {
+	ticket := func(d map[string]any) { d["subject"] = map[string]any{"kind": "ticket", "id": "TRK-1"} }
+	for name, c := range map[string]struct {
+		declared string
+		change   func(map[string]any)
+		stops    bool
+	}{
+		"write":                          {"write", ticket, true},
+		"a workflow at write-no-push":    {"write-no-push", ticket, false},
+		"access read in the documents":   {"write", func(d map[string]any) { ticket(d); lowered(d) }, false},
+		"a workflow declared read":       {"read", ticket, false},
+		"write, the subject a work item": {"write", nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPushRepo(t, c.declared)
+			p.change = c.change
+			ran := false
+			r := p.run(t, func(string) { ran = true }, nil)
+			if !c.stops {
+				r.wantsClose(t, event.StateSucceeded, 0)
+				if !ran {
+					t.Errorf("no session ran\n%s", r.out)
+				}
+				return
+			}
+			if ran || cmd.ExitCode(r.err) != cmd.ExitInput {
+				t.Fatalf("%v (exit %d, session %v), want exit 2 with no session\n%s", r.err, cmd.ExitCode(r.err), ran, r.out)
+			}
+			wants(t, r.err.Error()+"\n", "Start the workflow hello from a work item in Qory Apiary.\n"+
+				"  This run is for a ticket, and the workflow writes only for a work item.\n")
+			for _, e := range r.steps {
+				if slices.Contains([]string{event.StepImage, event.StepSetup, event.StepJoin, event.StepWall, event.StepContainer, event.StepPush}, e.Kind) {
+					t.Errorf("the run has the step %s %q", e.Kind, e.Name)
+				}
+			}
+			if len(r.closes) != 1 || r.closes[0].State != event.StateFailed || r.closes[0].Reason != "" {
+				t.Errorf("the run closed with %+v, want failed with no end code", r.closes)
+			}
+			if head := p.branchHead(t); head != "" {
+				t.Errorf("the forge has the branch at %s", head)
+			}
+		})
+	}
+}
+
 // gitHead is the commit of HEAD in dir.
 func gitHead(t *testing.T, dir string) string {
 	t.Helper()

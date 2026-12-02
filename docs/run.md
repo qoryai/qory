@@ -83,7 +83,36 @@ Wait for the run that uses this home to end, or set another --home or harness.ho
 Run 0192f0c1-7d4e-7a2b-8c3d-4e5f6a7b8c9d, pid 4242, started 2026-11-16T10:00:00Z uses the home /work/app/.qory/harness
 ```
 
-A run with a home for that run alone takes no lock.
+A walled run that holds the lock writes its id to the file `<home>.run` beside the lock file,
+such as `<name>-<hash>.run` in the folder that `--home` sets, once the id is known: at once, or
+after a run code is redeemed. The run removes the file when it ends. If `qory run` is killed,
+the file stays, and so do the containers and networks of the run's wall. The next `qory run`
+of that home, walled or not, takes the lock, then removes the containers and networks with
+the label `dev.qory.run=<run-id>` of the id in the file, as `qory run resend` does, and
+removes the file. It removes them with the wall of that next run, else with the command of
+`wall` in `forager.yaml`. When it removed any, it prints one line:
+
+```text
+qory run: removed 3 containers and networks that the earlier run 0192f0c1-7d4e-7a2b-8c3d-4e5f6a7b8c9d left
+```
+
+If the removal fails, the run prints the line below, removes the file and goes on:
+
+```text
+qory run: remove the containers and networks with the label dev.qory.run=<run-id>: the removal of what that earlier run left failed: <error>
+```
+
+The next run removes nothing and keeps the file in two cases. With no wall and no `wall` in
+`forager.yaml`, it has no command to remove them with, so a later run with a wall removes
+them. While another run with the same id is running, in another home, the containers of that
+run have the same label; a walled next run then replaces the file with its id. A file that
+does not contain one run id, a folder or a link at its path is removed, and the run removes
+no container for it.
+
+A run with a home for that run alone takes no lock and writes no such file. After such a run
+is killed, its containers and networks stay until you remove those that
+`docker ps --all --filter label=dev.qory.run=<run-id>` and
+`docker network ls --filter label=dev.qory.run=<run-id>` list.
 
 A walled run gets no link in the folder, whatever `harness.links` sets, so
 `harness.links: checkout` does not stop it. A run with no wall keeps its links. Without the
@@ -210,7 +239,8 @@ run code takes them from its documents: the repository of `target`, then the rep
 each entry of `read_targets`, see [What the run takes from the
 response](#what-the-run-takes-from-the-response). Any other run takes them from
 `QORY_RUN_REPOSITORIES` of the run configuration.
-Each fetch is at depth one, over https only, through the run's host
+Each fetch is at depth one (a step manifest with a `put_back.base` adds history, see [The
+steps before the session](#the-steps-before-the-session)), over https only, through the run's host
 proxy on the run's gateway, which adds the credential the run configuration has for the
 host, with git's hooks off and no credential helper, so no token is on this machine. qory
 closes the host proxy once the repositories are fetched. The compose then fetches the harness's git
@@ -2279,7 +2309,13 @@ match the domain and the subject's `id`. qory does not read a member that the sc
 does not define, and matches each member's name by exact case, so `Workflow` is not
 `workflow`. When the documents' `must_understand` lists a member that qory does not read,
 the run stops as it does for documents that break the schema. Only a run whose subject has the kind
-`work_item` works on the branch `qory/<work item id>`. Then a run of the step `workflow`:
+`work_item` works on the branch `qory/<work item id>`. A run that writes and pushes is
+for a work item: with a subject of another kind, a run whose documents and workflow both
+have the access `write` stops in the compose step, before the image, the setup and the
+session, with exit 2 and `qory run: Start the workflow <name> from a work item in Qory
+Apiary.`, then `This run is for a <kind>, and the workflow writes only for a work item.`
+indented by two spaces. A run at `read` or `write-no-push` goes on for a subject of any
+kind. Then a run of the step `workflow`:
 
 - composes the harness that the documents contain, or, when they contain none, the
   checkout's `qory.yaml` or `harness.yaml`, through the run's stack proxy (see [The run's
@@ -2528,7 +2564,10 @@ and the first 32 lower-case hexadecimal digits of the SHA-256 of the target's `c
 
 A version with a later withdrawal of its artifact that is not cancelled does not count.
 
-Each step reads the artifacts of all types that have that name, and step 1 comes first: a
+When the documents have `deliver`, each step reads the artifacts that have that name and a
+type that `deliver` lists: a version of another type that a session stored under that name is
+no start and confirms no commit. With no `deliver`, each step reads the artifacts of all types
+that have that name. Step 1 comes first: a
 version of the stage in one type wins over an approved version in another type, whatever their
 times. The newest version in step 1 is the one with the highest number among the versions of
 the stage that the artifact index does not mark `cancelled`: a version that a cancelled run
@@ -2541,7 +2580,9 @@ target's repository, from `pushed_commits` in the response to `GET /work-item`, 
 version of that run confirms: the version's file, or the file of another version of the same
 run, has exactly one top-level `reference` whose `collection` is the target's and whose
 `address.path` is that commit. A version with a later withdrawal of its artifact that is not
-cancelled confirms no commit. qory checks the run's commits newest first. A newer commit of
+cancelled confirms no commit. A file that qory cannot download stops the run before the
+fetch: qory does not start at an older commit while a file that may confirm a newer one is
+unread. qory checks the run's commits newest first. A newer commit of
 that run that no version confirms, such as one that a later session of a shared run pushed
 before it failed, counts as a cancelled run's commit: the run does not move to it, and the
 push replaces it with a lease, unless a commit of a run that nobody cancelled lies between the
@@ -3284,7 +3325,13 @@ doubles. Then:
   or no answer after 10 minutes: the run closes `failed`, exit 1, with the end code
   `next_session_failed` as the reason. An answer outside `next-session-answer.schema.json`,
   or an answer whose `must_understand` lists a member that qory does not read: the run
-  closes `failed`, exit 1, with no end code as the reason, since Qory Apiary answered. A
+  closes `failed`, exit 1, with no end code as the reason, since Qory Apiary answered. So
+  does an answer whose `inputs.work_item.id` is not the id of the run's work item, in a run
+  whose subject has the kind `work_item`: `qory run: Report this run to your Qory Apiary
+  admin: its next step belongs to a different work item.`, then `The answer to the next-session
+  request has the work item <id in the answer> in inputs.work_item.id, and the run is for
+  the work item <id of the run's work item>; the code is used`, with `no work item` in place
+  of `the work item <id in the answer>` for an answer that has none. A
   refusal of Qory Apiary's, and a status below 500 other than 429 with no refusal, print the
   cause alone: `qory run: The next-session request after session <n> failed.`, then `Qory
   Apiary returned <status>: <message or code>` or `The gateway returned <status>: <message
@@ -3782,6 +3829,16 @@ run before its session:
 then `The stage lists the output type <type>, not a name of a-z, 0-9 and single hyphens that
 starts with a letter and has at most 64 characters; the code is used` indented by two spaces.
 
+A run from a run code checks the `process.yaml` of each module that it fetched and that the
+`qory.yaml` of the module's repository lists under `exports.modules`, as every command that
+reads a checkout's `qory.yaml` checks it (see [A factory's
+process.yaml](../contracts/harness/v1/README.md#a-factorys-processyaml)). A file that does not
+pass stops the run after the compose, exit 2, with `qory run: correct <harness>, then take the
+work item in again in Qory Apiary: <refusal>; the code is used`, where `<harness>` is the
+workspace's harness or the checkout's harness. The refusal shows the file as `process.yaml in
+the module <module>`, for a shown harness too. A fetched module that no `exports.modules`
+lists is not checked.
+
 A type that the stage's outputs or `deliver` of the run documents list, and whose
 `json_schema` in the composed `process.yaml` is not a JSON value, stops a run from a run code
 before its session, exit 1: `qory run: Report the run to the instance admin of Qory Apiary: an
@@ -3802,7 +3859,10 @@ the outbox, `.qory/outbox` with all it has, and nothing else: an output that an 
 session or run left there is never stored. A `.qory` that is a link, or an outbox that qory
 cannot remove, stops the run before the session, exit 1: `qory run: Remove .qory/outbox,
 then start the run again: a session starts with no outbox.`, then `Emptying the outbox in
-<folder> failed: <cause>. The run code is used up.` indented by two spaces.
+<folder> failed: <cause>. The run code is used up.` indented by two spaces. A run that you
+start with no run code, whose harness has a submit program, removes the outbox of its copy
+the same way before the session: a text that a commit of the checkout has under
+`.qory/outbox` opens no draft. Its second line ends after `<cause>.`
 
 A type has `deliver` when `deliver` of the run documents lists it, with the `send` from
 there. The composed `process.yaml` sets no `deliver` of a run from a run code: where it
@@ -4564,7 +4624,11 @@ qory run end "$run_id"                                   # cancelled, with no ou
 
 `--outcome` is `completed`, `failed` or `cancelled`. `--reason` is a code of yours, such as
 `checks_failed`: a lower-case letter, then lower-case letters, digits and `_`, at most 64,
-and none of Forager's reasons. It needs `--outcome`. The request is signed with the
+and none of Forager's reasons. A starter cannot set six more reasons, which Qory Apiary
+drops from a starter's outcome, so qory refuses them too: `image_missing`,
+`image_access_denied`, `image_rate_limited`, `image_registry_unreachable`, `released` and
+`cancelled_by_member`.
+`--reason` needs `--outcome`. The request is signed with the
 access key of the node pool that registered the run, read as `qory run register` reads it,
 and goes through `gateway.server.via` when that is set. The server records the outcome, and
 a run that is still running ends: its runtime is stopped. A run has one outcome: the same
@@ -5669,8 +5733,9 @@ gateway:
 
 ### A package source for checks
 
-A check that installs packages, such as Verify's, runs with no credential. To let it
-download from a private package source, add `steps: read` to the source's credential:
+A check that installs packages, such as Verify's, and each `install` command of a step
+manifest run with no credential. To let them download from a private package source, add
+`steps: read` to the source's credential:
 
 ```yaml
 # ~/.config/qory/forager.yaml
@@ -5685,15 +5750,16 @@ gateway:
 ```
 
 - Use a token that can only read packages. With `steps: read`, the gateway adds the key to
-  a check's `GET` and `HEAD` requests to these hosts and paths. Leave the auth and token
-  addresses out of `paths`.
-- A check's requests to these hosts with another method, such as `POST`, get 403. For
-  example, `npm audit` warns and the install goes on. A check's `GET` outside `paths` goes
-  through without the key.
-- The check never gets the token. The agent's session uses the credential as without
-  `steps`.
+  a check's or an install's `GET` and `HEAD` requests to these hosts and paths. Leave the
+  auth and token addresses out of `paths`.
+- A check's or an install's requests to these hosts with another method, such as `POST`,
+  get 403. For example, `npm audit` warns and the install goes on. A check's or an
+  install's `GET` outside `paths` goes through without the key.
+- The check or the install never gets the token. The agent's session uses the credential
+  as without `steps`.
 - Maven and Gradle read certificates from Java's certificate store, not from the run's
-  certificate bundle, so a private Maven or Gradle source does not work in checks.
+  certificate bundle, so a private Maven or Gradle source does not work in checks or
+  installs.
 - `qory run` and `qory gateway` stop, exit 2, on `steps` with a value other than `read`, on
   `steps` without `paths`, and on `steps` on a model key: `Fix the credential <name> in
   forager.yaml.`, then the fix, such as `credential <name>: add paths`, and its reason.
@@ -6272,7 +6338,9 @@ What to know:
   that run's, and a writable place that holds one of that run's,
   `mount_shared_with_run`; a place that is the same path as one of that run's is not
   refused. The refusal names the other run: once it has ended, remove the containers
-  `docker ps --all --filter label=dev.qory.run=<id>` lists, and it no longer counts. While both are going, each agent sees what the
+  `docker ps --all --filter label=dev.qory.run=<id>` lists, and it no longer counts. If that
+  run was killed while it held the lock of its home (`--home` or `harness.home`), the next
+  `qory run` of that home removes them. While both are going, each agent sees what the
   other writes there, and changes it where its place is writable: the two can clash
   on data, but neither gets a way out of its wall. A read-only mount of a path another
   run has writable is accepted too, so what it shows can change during the run.
@@ -7275,7 +7343,8 @@ reads a fresh copy of the commit that the run pushed, not the checkout:
   files in a change](#agent-files-in-a-change). On Claude Code the agent files are a `.claude` folder
   or anything under it, a `.mcp.json`, and the instruction files `CLAUDE.md`,
   `CLAUDE.local.md` and `AGENTS.md`, at the root of the repository or in any folder below
-  it, in any case, such as `sub/.claude/agents/a.md`; `.claude-notes` is no agent file. The
+  it, in any case, such as `sub/.claude/agents/a.md` or `sub/AGENTſ.md`, whose long s
+  Unicode case folding reads as an s; `.claude-notes` is no agent file. The
   project base is the merge base of the pushed head with the head of the repository's
   default branch at the forge: the commit that a pull request into the default branch
   shows its change from. The push step reads it after each push, once it has reported the
@@ -7380,7 +7449,13 @@ qory sends no verdict after a post that failed.
   the checkout lacks is fetched by its id, at depth 1, through the run's host proxy, before
   the copy step. `qory.review_session.previous_findings` is the file of the findings that
   the group's reviewers raised in the rounds before, with their replies; it is left out
-  when there are none.
+  when there are none. The file has the open findings, the findings that a run closed and
+  the findings that a person closed. A finding that a person closed has `"closed_by":
+  "person"`, and its `state` is `accepted` or `dismissed`; any other finding has no
+  `closed_by`. With the id in the file, a reviewer raises no new finding for a problem
+  that a person closed. A report that repeats such a finding leaves it closed: a run
+  cannot open it again. A closed finding that a member approves (see
+  [Agent files in a change](#agent-files-in-a-change)) is not in the file.
 - After a review session that succeeded, qory reads `<reports>/<role>.json` of each
   expected role: each member of the review group whose `paths` match a file of the change,
   and each member with an open finding of the stage. A finding with no `id` is raised, one
@@ -7414,11 +7489,14 @@ qory sends no verdict after a post that failed.
   is green. qory posts it where it posts the verdict of the suite, so a session that did
   not succeed posts none.
 - `open-findings.json` and `previous_findings` are each at most 64 MiB. A larger file is
-  not written, and the run stops before the session: `Close findings of the work item in
-  Qory Apiary, then start the stage again` on line 1 and `<file> would have <n> bytes,
-  over the 64 MiB that a session reads, so the review did not start` on line 2, or `so
-  the session did not start` for `open-findings.json`. A finding that a person closed is
-  in neither file.
+  not written, and the run stops before the session. For `open-findings.json`, line 1 is
+  `Close findings of the work item in Qory Apiary, then start the stage again` and line 2
+  is `open-findings.json would have <n> bytes, over the 64 MiB that a session reads, so
+  the session did not start`. A finding that a person closed is not in that file. For
+  `previous_findings`, which has the closed findings too, line 1 is `Take the work item
+  in again in Qory Apiary` and line 2 is `previous_findings would have <n> bytes, over
+  the 64 MiB that a session reads, so the review did not start`. A new take in starts
+  with no finding.
 - A GET lists at most 500 findings. When it lists 500, the work item may have more, so qory
   stops the run with `The GET of the findings lists 500, its limit, so <what qory did not
   do>` on line 1, before it writes `open-findings.json` or `previous_findings`, decides to
@@ -7550,6 +7628,19 @@ The review after Verify differs from the review of a write run in what it reads:
   of session 1 in the harness, then start the stage again.` on line 1 and `The review
   after Verify reads the results of the steps before session 1, and this run ran none, so
   the review did not start` on line 2.
+- **The changed check files.** When the step manifest has a `put_back`, qory writes
+  `second/put-back.json` into the step results before the review session starts, see
+  [The list of changed check files](#the-list-of-changed-check-files). The review session
+  cannot write it. For each further repository of `put_back.base`, the session also gets a
+  read-only copy of the repository at the commit that the steps ran on, with no git
+  folder, at the path `review_copy` of the file. qory makes the list and each such copy
+  from the commits that it copied before the setup ran, and reads nothing of a checkout.
+  On Claude Code, the settings of the review session allow it to read the step results
+  and each such copy, and deny it an edit of both. Each agent file that the change of a
+  further repository adds, changes or removes from its `put_back.base` gets a finding
+  before the review session starts, as one of the run's repository does, see [Agent files
+  in a change](#agent-files-in-a-change). The path of the finding starts with the
+  repository's folder in the checkout, and the finding's problem has the repository's name.
 - **Findings are required.** A run that reads no findings of the work item stops before
   the review with `The run reads no findings of the work item, so the review did not
   start`.
@@ -7652,6 +7743,58 @@ the stage is open, `changes-requested` otherwise, and none when the review sessi
 recorded one. A review session that recorded a verdict and left no report gets no round:
 qory posts none of the findings above for it, and none closes.
 
+#### The list of changed check files
+
+`<qory.step_results>/second/put-back.json` lists what the change does to the check
+folders. It is a JSON object with one member, `repositories`: one object for
+each entry of `put_back.base` of the step manifest, in that order.
+
+| Member | What it has |
+|---|---|
+| `repository` | the repository, as written in `put_back.base`; absent for the run's repository |
+| `base` | the repository's `put_back.base` commit, a full id |
+| `commit` | the commit that the steps ran on, a full id |
+| `review_copy` | the absolute path of the read-only copy of a further repository at `commit`; absent for the run's repository, whose copy is `qory.review_session.commit_folder` |
+| `check_folders` | the repository's `put_back.folders`, sorted; `.` is the top folder |
+| `folders_above` | the top folder and each folder between it and a check folder, without the check folders, sorted; empty when the top folder is a check folder |
+| `files` | the files that differ between `base` and `commit`, in the order of their paths |
+
+`files` has a file when it is in a check folder, or directly in a folder above. A file in
+a `read_only` place of a step is left out, and so is every other file. Each entry has:
+
+| Member | What it has |
+|---|---|
+| `path` | the path from the repository's top folder |
+| `status` | `A` for an added file, `M` for a changed one, `D` for a removed one, `T` for one whose type changed, such as a file that became a link. A renamed file is one `D` and one `A` |
+| `where` | `check` for a file in a check folder, `above` for a file directly in a folder above |
+| `binary` | `true` when the file at `commit` has a NUL byte in its first 8000 bytes, and for a submodule; `false` for a removed file |
+| `put_back` | `true` when `where` is `check` and the file is in no `put_back.keep` place: the second pass ran with the file as `base` has it |
+| `tree_config` | `true` for a `.gitattributes` in any folder and for `.gitmodules` in the top folder, in any case of letters; absent otherwise |
+| `unread` | `true` for each changed link and submodule at `commit`, in the run's repository too: the copies for the reviewers leave both out; absent otherwise |
+
+```json
+{"repositories": [
+  {"base": "<full id>", "commit": "<full id>",
+   "check_folders": ["tests/export"], "folders_above": [".", "tests"],
+   "files": [{"path": "tests/export/clock.ts", "status": "M", "where": "check",
+              "binary": false, "put_back": true}]},
+  {"repository": "example/billing", "base": "<full id>", "commit": "<full id>",
+   "review_copy": "/tmp/qory-run-1/review-copy-2-1/commit",
+   "check_folders": ["."], "folders_above": [], "files": []}]}
+```
+
+A step manifest with no `put_back` has no folder `second` and no such file. A session
+before the review does not have the file. When qory cannot make the list or write the
+file, the review does not start and the run closes `failed`: `Start the stage again from
+the work item in Qory Apiary.` on line 1 and `qory could not list the changed check files
+for the reviewers, so the review did not start: <cause>` on line 2, where the cause is
+what failed, such as `Repository <name>: git diff failed: ...`. A review that reads
+another commit than the steps ran on stops with the same line 1 and `The steps before
+session 1 ran on commit <id>, and the review reads <id>, so the review did not start`. A
+copy of a further repository that fails stops the review as the copy of the run's
+repository does, for example with `The session that copies the commit exited with <n>, so
+the review did not start`.
+
 #### Step copies on a Mac
 
 qory runs each step before a session (see [The steps before the
@@ -7663,9 +7806,10 @@ unless you formatted it otherwise.
 On such a Mac, qory keeps the step copies on a case-sensitive disk image,
 `~/Library/Caches/qory/step-volume.sparsebundle`. The first run creates the image and
 mounts it under `/Volumes`, as `qory-steps-<your user id>`. The image stays mounted for the
-next run, and macOS unmounts it at a restart. qory removes each copy after its step, but the
-image keeps the disk space that the copies used: it grows with each run, up to 64 GB. To get
-the space back, delete the image while no run is going; the next run creates it again.
+next run, and macOS unmounts it at a restart. After each step, qory removes the step's copy
+and home folder, which are both on the image, but the image keeps the disk space that the
+copies and the home folders used: it grows with each run, up to 64 GB. To get the space
+back, delete the image while no run is going; the next run creates it again.
 
 If qory cannot make the image, each step stops with `Run on Linux, or put the run folder on
 a case-sensitive volume, then run again.` on line 1. The last line of the stop is `qory
@@ -7916,13 +8060,43 @@ is the step manifest ([step-manifest.schema.json](../contracts/harness/v1/step-m
    repository of the run: the commit under work and each `put_back.base` commit. A commit
    that the checkout lacks is fetched by its id through the run's host proxy. Nothing that
    runs later can write these folders.
+
+   When the manifest has a `put_back.base`, as in Verify's second run, qory first fetches
+   history into each checkout that has a `put_back.base` commit, and into the run's
+   repository for the lock's commit, through the run's host proxy. It fetches the history below the checkout's
+   head, 100 generations on each shallow line at a time, until git finds each of that
+   checkout's `put_back.base` commits as an ancestor of the head. In the run's repository,
+   it fetches until git also finds the top-level `commit` of the lock version's document,
+   when the document has one, also when every `put_back.base` is of a further repository.
+   The checks of the session can then run `git merge-base --is-ancestor <commit> HEAD` in
+   the checkout. qory fetches history at most 2000 commits deep below a head, and no tag;
+   it writes no ref. Each fetch asks the forge for the checkout's head by its id. The
+   checkout stays shallow: it has at most 100 generations below the deepest commit that
+   git needed, on each shallow line. A further repository's checkout is the head of its
+   default branch. A run with no `put_back.base` fetches no history, and each checkout has
+   its head commit alone.
+
+   A commit that is not among the 2000 commits below the head stops the run before the
+   setup. For the run's repository, the line is `Run the workflow <pushed_by> again on the
+   work item's branch, then take the work item in again.`, then `Version <n> of <artifact>
+   was written at commit <id> of <path>. That commit is not among the 2000 commits below
+   commit <head>, which this run checks out`. For a further repository, it is `Run the
+   workflow <pushed_by> again, then take the work item in again.`, then the same sentences
+   with `the head of the default branch of <path>` in place of `which this run checks
+   out`. A fetch that fails stops the run with `Take the work item in again: the fetch of
+   the history of repository <path> failed.` and git's line. A forge that speaks only git
+   protocol version 0, and serves a commit by its id only at a branch tip, refuses the
+   fetch of a head that is no longer a tip: when a further repository's default branch
+   moved after the run fetched it, the run stops with that line, and git's line is `Server
+   does not allow request for unadvertised object`.
 2. The setup container starts with no credential and no run API, and runs the setup
    commands.
 3. The steps run beside it, each in a fresh clone outside the checkout and every folder of
    the session. No step reaches the checkout, the harness home, `inputs.json` or the
    session's artifact folder. On a Mac whose disk ignores letter case, the clones are on a
    case-sensitive disk image, so the steps run there too (see [Step copies on a
-   Mac](#step-copies-on-a-mac)).
+   Mac](#step-copies-on-a-mac)). Before each step's command, qory runs the manifest's
+   installs in the step's clone (see **Installs** in this section).
 4. qory removes the setup container, once, also in a read run, and empties
    `.qory/artifacts` of the session's checkout, so nothing that the setup wrote there
    reaches the session.
@@ -7936,10 +8110,49 @@ ends as a session at its time limit does: `cancelled` with `timeout`, exit 124, 
 The steps' time does not count in the 30 minutes of the setup's limit, which moves on by
 the time they took. The results and the clones go when the run ends.
 
+**Installs.** The manifest's `install` lists the commands that install what the steps
+need, such as a project's dependencies from its lockfile, at most one for each repository
+(see [The install commands of the step
+manifest](../contracts/harness/v1/README.md#the-install-commands-of-the-step-manifest)).
+Before each step's command, qory runs each install, in the order of the list, in the
+folder of its repository in the step's clone. Each install runs in a separate step
+container, with the step's read-only places, the run's allow list and the install's
+`minutes`. It gets no credential, except a package source marked `steps: read` (see [A
+package source for checks](#a-package-source-for-checks)). The installs run again for each
+step and in each put-back copy. What an install writes to its home folder, such as a tool
+or a download, reaches the step's command (see **The home folder of a step** in this
+section). What it writes to a system path, or anywhere else outside the clone and the home
+folder, is gone when the step's command starts: put such tools in the run's image. The
+installs' time counts in the run's time limit, and an install's `minutes` do not shorten
+the step's.
+
+When an install exits with a status other than 0, is stopped by a signal, or runs past its
+`minutes`, the later installs and the step's command do not run. The step's `result.json`
+then has `exit`, `signal`, `timed_out`, `limit` and `ms` set to `null`, `oom_killed` set
+to `false`, and no `result_file`, and its folder has no `log` and no `result`. `install`
+in `result.json` lists each install that ran, the failed one last. In [the review after
+Verify](#a-review-after-verify), a locked check of the first pass whose install failed
+gets the finding
+`An install before locked check <id> failed, so the check did not run.`
+
+**The home folder of a step.** A step's installs and its command share one home folder,
+`/home/qory-step`, which is `HOME` in each of their containers. The folder is empty at the
+step's start and removed at its end, and it has what an install writes to its home folder,
+such as a tool or a download. It is not root's home: every step container runs as the
+wall user. System paths are not covered: what an install writes to a system path, such
+as `/usr/local`, does not reach the step's command. `HOME` is `/home/qory-step` in every
+step, also in a step with no install, so a check does not find what the run's image has in
+the image's home folder, such as a tool's settings file. Put such settings in the clone or
+under a system path of the image.
+
 **The results.** `step-results-1/source.json` names the version that the manifest came
 from, with the SHA-256 of its file. `first/<id>/` has each step's `result.json`, `log`,
-and `result`, a copy of its `result_file`; `second/<id>/` has each step of
-`put_back.steps`, run again on its put-back copy.
+`install.log`, the output of its installs when one ran, and `result`, a copy of its
+`result_file`; `second/<id>/` has each step of `put_back.steps`, run again on its put-back
+copy. When the installs wrote more than 1 MiB, `install.log` has the first 1 MiB, then the
+line `[qory] The installs wrote more than 1 MiB of output: the run's log has all of it.`
+Before a review after Verify, qory adds `second/put-back.json`, see [The list of changed
+check files](#the-list-of-changed-check-files).
 
 **A step that stops.** A step that qory did not run, or stopped, gets its stop line in its
 `result.json`; the run goes on, and qory prints:
@@ -8047,8 +8260,10 @@ with the program the launch starts in its `bin` folder, such as
 
 What each of them does:
 
-- **Any user.** The container runs as your user, whom the image does not know. `HOME`
-  is `/home/agent`, which every user may write.
+- **Any user.** The container runs as your user, whom the image does not know. In the
+  agent's session, `HOME` is `/home/agent`, which every user may write. In a step before
+  the session, `HOME` is `/home/qory-step` (see **The home folder of a step** in [The
+  steps before the session](#the-steps-before-the-session)).
 - **No setuid program.** None is needed, and none is there.
 - **Nothing runs by itself.** It has no entry point. `gh`, `git` and `npm` neither check
   for updates nor ask for input, which a run under `enforce` would otherwise show as

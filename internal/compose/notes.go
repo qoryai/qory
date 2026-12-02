@@ -1,6 +1,7 @@
 package compose
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -26,10 +27,17 @@ type RoleNote struct {
 	Layer int
 }
 
-// RoleNotes are the notes of the composed skills, in the order of [Result.Entries];
-// nil for none.
+// RoleNotes are the notes of the composed skills, by layer, 0 first, then by module in
+// the order of [Result.Modules], then by name within a module; nil for none. Layer 0
+// modules come in the order the checkout's qory.yaml, or the stack composed, lists them,
+// and layer 1 modules in the base stack's order. A harness picks the notes for a file in
+// this order.
 func (r *Result) RoleNotes() []RoleNote {
 	var out []RoleNote
+	order := map[string]int{}
+	for i, m := range r.Modules {
+		order[m.Name] = i
+	}
 	for _, e := range r.Entries {
 		if e.Kind != "skills" || e.Note == nil || e.Note.Err != nil {
 			continue
@@ -43,6 +51,9 @@ func (r *Result) RoleNotes() []RoleNote {
 		}
 		out = append(out, note)
 	}
+	slices.SortStableFunc(out, func(a, b RoleNote) int {
+		return cmp.Or(cmp.Compare(a.Layer, b.Layer), cmp.Compare(order[a.Module], order[b.Module]), strings.Compare(a.Name, b.Name))
+	})
 	return out
 }
 

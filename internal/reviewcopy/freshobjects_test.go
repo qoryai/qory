@@ -128,7 +128,7 @@ func TestTwoPacksWithOneIdStopTheReview(t *testing.T) {
 	// bytes, every read finds them, and the list has .claude/x, which stops the review.
 	f, out, err := copyFrom(t, "", source, head, start, pbase, []string{".claude"})
 	if err == nil {
-		if got, err := f.Changed(); err != nil || !slices.Equal(got, []string{".claude/x"}) {
+		if got, err := f.Changed([]string{".claude"}); err != nil || !slices.Equal(got, []string{".claude/x"}) {
 			t.Errorf("the copy session ended with no error, and listed %q, %v:\n%s", got, err, out)
 		}
 		return
@@ -206,6 +206,54 @@ func TestFreshObjectsHashesEachObject(t *testing.T) {
 	}
 	if !has(fake, strings.TrimSpace(string(other))) {
 		t.Error("the fresh folder lacks the false bytes under the id of those bytes")
+	}
+}
+
+// TestFreshObjectsCountsTheObjectsItFound: fresh_objects returns non-zero when its grep
+// fails, for a good source and for a blob whose bytes the source changed: the count of
+// the objects found is then not the count listed. An id that is a tree, alone or after a
+// commit, also returns non-zero: index-pack copies the tree, and only the check that each
+// id is a commit stops it.
+func TestFreshObjectsCountsTheObjectsItFound(t *testing.T) {
+	sessionGit(t)
+	dir := t.TempDir()
+	testGit(t, dir, "init", "-q", "--object-format=sha1", "-b", "main")
+	write(t, dir, "a.txt", "real\n", 0o644)
+	testGit(t, dir, "add", "-A")
+	testGit(t, dir, "commit", "-q", "-m", "c")
+	commit := testGit(t, dir, "rev-parse", "HEAD")
+	tree := testGit(t, dir, "rev-parse", "HEAD^{tree}")
+	blob := testGit(t, dir, "rev-parse", "HEAD:a.txt")
+	run := func(path string, ids ...string) error {
+		c := exec.Command("/bin/sh", append([]string{"-c", "set -eu\n" + FreshObjects + `t=$1
+shift
+fresh_objects "$t" "$@"`, "sh", filepath.Join(t.TempDir(), "target")}, ids...)...)
+		c.Env = []string{"PATH=" + path, "GIT_DIR=" + filepath.Join(dir, ".git"), "GIT_CONFIG_NOSYSTEM=1",
+			"GIT_CONFIG_GLOBAL=/dev/null", "HOME=" + t.TempDir(), "LC_ALL=C"}
+		out, err := c.CombinedOutput()
+		if err != nil {
+			t.Logf("fresh_objects: %v\n%s", err, out)
+		}
+		return err
+	}
+
+	if err := run(sessionPath, commit); err != nil {
+		t.Fatalf("fresh_objects returned %v for a commit", err)
+	}
+	for _, ids := range [][]string{{tree}, {commit, tree}} {
+		if err := run(sessionPath, ids...); err == nil {
+			t.Errorf("fresh_objects returned 0 for the ids %q, which are not all commits", ids)
+		}
+	}
+
+	stub := t.TempDir()
+	write(t, stub, "grep", "#!/bin/sh\nexit 2\n", 0o755)
+	if err := run(stub+":"+sessionPath, commit); err == nil {
+		t.Error("fresh_objects returned 0 when grep failed")
+	}
+	plant(t, filepath.Join(dir, ".git"), blob, "blob", []byte("fake\n"))
+	if err := run(stub+":"+sessionPath, commit); err == nil {
+		t.Error("fresh_objects returned 0 for a blob whose bytes have another id when grep failed")
 	}
 }
 

@@ -121,3 +121,11 @@ func (p plainClones) make(ctx context.Context, dir string) (*stepclone.Clone, er
 	}
 	return &stepclone.Clone{Dir: dir}, nil
 }
+
+// SetHistoryFetch makes each fetch of the history below a checkout's head add step
+// commits, up to limit in all, and returns what restores the defaults.
+func SetHistoryFetch(step, limit int) (restore func()) {
+	oldStep, oldLimit := historyStep, historyLimit
+	historyStep, historyLimit = step, limit
+	return func() { historyStep, historyLimit = oldStep, oldLimit }
+}

@@ -10,7 +10,10 @@ import (
 // [render.ReviewGuard].
 type reviewFolders struct {
 	inputs, reports string
-	guard           render.CommandGuard
+	// read are further folders that the session reads and never edits: the step results
+	// and the copy of each further repository of a review after Verify.
+	read  []string
+	guard render.CommandGuard
 	// writer is the settings of the session that writes the locked checks, whose settings
 	// get [checkWriterRules], see [checkWriterFoldersOf]; nil for any other session.
 	writer *checkWriter
@@ -18,15 +21,15 @@ type reviewFolders struct {
 
 // reviewRules is the settings of a review join, the JSON that the guard f.guard makes of
 // object, the runtime's settings, see [render.CommandGuard]: the session reads
-// [tempStoreDir], where artifact pull writes, the copy's commit folder root, f.inputs and
-// f.reports, in that order, writes f.reports alone, and edits neither root nor
-// [workspaceInWall]. The error of the guard stops the run.
+// [tempStoreDir], where artifact pull writes, the copy's commit folder root, f.inputs,
+// f.reports and f.read, in that order, writes f.reports alone, and edits neither root nor
+// [workspaceInWall] nor a folder of f.read. The error of the guard stops the run.
 func reviewRules(object map[string]any, shown, root, home string, f reviewFolders) ([]byte, error) {
 	data, err := f.guard.ReviewSettings(object, shown, render.ReviewPlaces{
 		Home:   home,
-		Read:   []string{tempStoreDir, root, f.inputs, f.reports},
+		Read:   append([]string{tempStoreDir, root, f.inputs, f.reports}, f.read...),
 		Write:  f.reports,
-		NoEdit: []string{root, workspaceInWall},
+		NoEdit: append([]string{root, workspaceInWall}, f.read...),
 	})
 	if err != nil {
 		return nil, input(err)

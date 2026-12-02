@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -156,6 +157,9 @@ type verifyReview struct {
 	answers []string
 	// stack is the workflows table of the run, "" for [verifyStack].
 	stack string
+	// lock, when set, is the document of check-lock of the run, for [stepsLock] of the
+	// step check.
+	lock func(p *pushRepo) string
 }
 
 // verifyReviewRun is a Verify run of two sessions with [verifyStack]: session 1 is hello,
@@ -182,7 +186,11 @@ func verifyReviewRun(t *testing.T, l *liveLedger, v verifyReview) (r pushed, joi
 			}
 		},
 		beforeRun: func(p *pushRepo) {
-			s = stepsOn(t, p, lockOf{stepsLock(3, "check"), "write-checks"})
+			lock := stepsLock(3, "check")
+			if v.lock != nil {
+				lock = v.lock(p)
+			}
+			s = stepsOn(t, p, lockOf{lock, "write-checks"})
 			p.runStep = func(_ context.Context, spec session.StepSpec) (*session.StepResult, error) {
 				s.mu.Lock()
 				s.specs = append(s.specs, spec)
@@ -521,6 +529,67 @@ func TestALaterSessionReadsTheStepsOfSession1(t *testing.T) {
 	if len(p.api.verdicts) != 1 || verdictOf(t, p.api.verdicts[0]) != "passed" {
 		t.Errorf("the verdicts are %v, want one passed", p.api.verdicts)
 	}
+}
+
+// TestTheReviewAfterVerifyReadsTheListOfChangedCheckFiles is a Verify run whose lock has
+// a put_back of the whole repository from the start commit: before the review session
+// joins, the step results have second/put-back.json with the file that the commit under
+// review adds, the review session reads it through the read-only mount of the step
+// results, and Verify's session, which joined before, did not have it.
+func TestTheReviewAfterVerifyReadsTheListOfChangedCheckFiles(t *testing.T) {
+	l := &liveLedger{}
+	var files []string
+	var modes []fs.FileMode
+	r, joins, p, head, _ := verifyReviewRun(t, l, verifyReview{verification: allMet,
+		lock: func(p *pushRepo) string {
+			return fmt.Sprintf(`{"criteria": {"version": 3}, "step_manifest": {"steps": [{"id": "check", "command": "sh run.sh", `+
+				`"result_file": "out/check.json", "minutes": 5, "read_only": []}], "put_back": {"base": [{"commit": %q}], `+
+				`"folders": [{"path": "."}], "keep": [], "steps": ["check"]}}}`, p.first)
+		},
+		joined: func(spec session.SessionSpec) {
+			for _, m := range spec.Mounts {
+				if filepath.Base(m.Path) != "step-results-1" || !m.ReadOnly || m.Target != "" {
+					continue
+				}
+				file := filepath.Join(m.Path, "second", "put-back.json")
+				data, _ := os.ReadFile(file)
+				files = append(files, string(data))
+				if info, err := os.Lstat(file); err == nil {
+					modes = append(modes, info.Mode(), dirMode(t, filepath.Dir(file)))
+				}
+			}
+		}})
+	r.wantsClose(t, event.StateSucceeded, 0)
+	if len(joins) != 2 || len(files) != 2 {
+		t.Fatalf("%d joins and %d reads of the step results, want 2 and 2\n%s", len(joins), len(files), r.out)
+	}
+	want := fmt.Sprintf(`{"repositories":[{"base":%q,"commit":%q,"check_folders":["."],"folders_above":[],"files":[`+
+		`{"path":"earlier.txt","status":"A","where":"check","binary":false,"put_back":true}]}]}`+"\n", p.first, head)
+	if files[0] != "" || files[1] != want {
+		t.Errorf("Verify's session read %q and the review %q, want no file and %q", files[0], files[1], want)
+	}
+	if !slices.Equal(modes, []fs.FileMode{0o444, 0o555}) {
+		t.Errorf("the file and its folder have the modes %v, want 0444 and 0555", modes)
+	}
+	// The settings of the review session allow it to read the step results.
+	results, _ := joins[1].qory["step_results"].(string)
+	if args := strings.Join(joins[1].spec.Args, "\n"); results == "" || !strings.Contains(args, "Read(/"+results+"/**)") {
+		t.Errorf("the review session's arguments have no Read rule for the step results %q:\n%s", results, args)
+	}
+	if len(p.api.verdicts) != 1 || verdictOf(t, p.api.verdicts[0]) != "passed" {
+		t.Errorf("the verdicts are %v, want one passed", p.api.verdicts)
+	}
+}
+
+// dirMode is the permission bits of the folder dir.
+func dirMode(t *testing.T, dir string) fs.FileMode {
+	t.Helper()
+	info, err := os.Lstat(dir)
+	if err != nil {
+		t.Error(err)
+		return 0
+	}
+	return info.Mode().Perm()
 }
 
 // TestALaterSessionWithAnotherBeforeSessionStopsTheRun is a Verify run whose session 2

@@ -610,8 +610,9 @@ a factory. The file is a process template: the texts, the workspace type, the st
 the process that a workspace made from it starts with
 ([process.schema.json](process.schema.json)). It may also list the artifact types its
 workspaces use and register the schema of a run's type settings. Every command that reads the
-configuration checks the file, once it finds each export. A module without the file is
-not checked for it.
+configuration checks the file, once it finds each export. A run from a run code checks it
+for each exported module that it fetched: the compose of a fetched source reads the
+exports only to find a folder. A module without the file is not checked for it.
 
 ```yaml
 # harness/modules/support-desk/process.yaml
@@ -1182,9 +1183,30 @@ read-only, with folders of mode 0555 and files of mode 0444:
 | `source.json` | `{"artifact", "version", "file", "sha256"}`: the version that the manifest came from, and the SHA-256 of its file |
 | `first/<id>/result.json` | how the step `<id>` ended on the commits under work |
 | `first/<id>/log` | the step's output, at most 1 MiB, then a line from qory when it was cut |
-| `first/<id>/install.log` | the output of the manifest's installs in the step's clone, when it has any |
+| `first/<id>/install.log` | the output of the manifest's installs in the step's clone, at most 1 MiB, then a line from qory when it was cut, when an install ran |
 | `first/<id>/result` | a copy of the step's `result_file`, a regular file of at most the size qory copies, when the step wrote one |
 | `second/<id>/…` | the same for each step of `put_back.steps`, run again on its put-back copy |
+| `second/put-back.json` | the list of changed check files. qory writes it before a review session that follows Verify starts; an earlier session does not have it |
+
+`second/put-back.json` lists what the change does to the check folders. It is
+`{"repositories": [...]}`, one object for each entry of `put_back.base`, in that order
+(docs/run.md, §The list of changed check files):
+
+| Member | Type | What it has |
+|---|---|---|
+| `repository` | string | the repository, as written in `put_back.base`; absent for the run's repository |
+| `base`, `commit` | string | the `put_back.base` commit and the commit that the steps ran on, full ids |
+| `review_copy` | string | the absolute path of the read-only copy of a further repository at `commit`, with no git folder; absent for the run's repository, whose copy is `qory.review_session.commit_folder` |
+| `check_folders` | array of strings | the repository's `put_back.folders`, sorted; `.` is the top folder |
+| `folders_above` | array of strings | the top folder and each folder between it and a check folder, without the check folders |
+| `files` | array | each file that differs between `base` and `commit` in a check folder or directly in a folder above, outside every `read_only` place |
+| `files[].path` | string | the path from the repository's top folder |
+| `files[].status` | string | `A`, `M`, `D` or `T`, with no rename detection |
+| `files[].where` | string | `check` or `above` |
+| `files[].binary` | boolean | a NUL byte in the first 8000 bytes of the file at `commit`; `true` for a submodule, `false` for a removed file |
+| `files[].put_back` | boolean | `where` is `check` and the file is in no `put_back.keep` place |
+| `files[].tree_config` | boolean | `true` for a `.gitattributes` in any folder and `.gitmodules` in the top folder; absent otherwise |
+| `files[].unread` | boolean | `true` for each changed link and submodule at `commit`, in the run's repository too: the copies for the reviewers leave both out; absent otherwise |
 
 No step, setup command or hook can write the results. The session's artifact folder is
 empty when the session starts.
@@ -1214,8 +1236,24 @@ dependencies, at most 50 and at most one for each repository:
   does not shorten the step's `minutes`. The sum of both counts against the run's time
   limit.
 - When an install fails (it exits with a status other than 0, is stopped by a signal, or
-  runs past its `minutes`), the later installs and the step's command do not run, and the
-  step's `result.json` has no `result`.
+  runs past its `minutes`), the later installs and the step's command do not run. The
+  step's `result.json` has `exit`, `signal`, `timed_out`, `limit` and `ms` set to `null`,
+  `oom_killed` set to `false`, and no `result_file`, and the step's folder has no `log`
+  and no `result`.
+- Each install runs in a separate step container, with the step's read-only places, the
+  run's allow list and no credential, except a package source marked `steps: read`
+  (docs/run.md, §A package source for checks). A step's installs and its command share one
+  home folder, which is empty when the step starts: what an install writes to its home
+  folder reaches the step's command. What it writes to a system path, or anywhere else
+  outside the clone and the home folder, is gone when the step's command starts.
+- The step's `result.json` has `install`: one entry for each install that ran in the
+  step's clone, in the order of the list, the failed one last, and `[]` when none ran or
+  the step stopped. An entry is `{"repository", "exit", "signal", "timed_out", "ms"}`:
+  `repository` as the manifest has it, left out for the run's repository; `exit` the
+  exit status, or `null` after a signal or when the install has no exit status; `signal`
+  the signal's number, or `null`; `timed_out` `true` when the install ran past its
+  `minutes`; `ms` how long it ran. An install that used more memory than the run allows
+  has `signal` set to 9.
 - A step's `command` runs in the folder of the step's `repository`, as an install does,
   and its `result_file` is relative to that folder. qory copies no `result_file` that
   leads out of that folder, by `..` or by a link.
@@ -1504,11 +1542,16 @@ folder of the session's launch snapshot, read-only, and `qory.outbox` the sessio
 (§Outputs). A session whose workflow declares `before_session` also has `qory.step_results`,
 the folder of the results of the steps before the session, read-only (docs/run.md, §The
 steps before the session). The review session after such a session, in a run at
-`write-no-push`, has the same `qory.step_results`, and `qory.review_session.verification`,
+`write-no-push`, has the same `qory.step_results`, with `second/put-back.json` when the
+step manifest has a `put_back` (§The step manifest), and `qory.review_session.verification`,
 the path of the newest verification that the stage wrote (docs/run.md, §A review after
 Verify). The files of the findings that a session reads, `open-findings.json` of the
 inputs folder and `qory.review_session.previous_findings`, are each at most 64 MiB: qory
-writes no larger file, and stops the run before the session. `qory.branch_base` is `{"commit": <id>, "tree": <id>}`:
+writes no larger file, and stops the run before the session. In `previous_findings`, a
+finding that a person closed has `"closed_by": "person"`, and its `state` is `accepted`
+or `dismissed`; any other finding has no `closed_by`. A reviewer raises no new
+finding for the problem of such a finding: a run cannot open it again
+(docs/run.md, §The findings of a run). `qory.branch_base` is `{"commit": <id>, "tree": <id>}`:
 the commit where the work branch was cut from the target's history, and its tree id. qory computes
 it once, before any session. It is absent for a run with no branch and with no or several merge
 bases. The file of a run
@@ -1640,13 +1683,16 @@ leaves out is not checked. Each refusal has the fix as line 1, then the cause:
   python to a role or roles.`
 
 The home contains `role-notes.json`, always written, and not the `notes.json` of a push
-check: `{"notes": [...]}`, one row per note in the order of the report's entries, each
-`{name, roles, paths, module, layer}`: `name` is the skill's name, so its body is
-`skills/<name>/SKILL.md` in the home; `roles` is `notes_for` as a list, each role as
-`roles.json` writes it, `agents/<role>`; `paths` is the globs as written; `module` is the
-module that ships the skill; `layer` is the number 0 for a module of the checkout's
-`qory.yaml`, or of the stack composed when it extends none, and 1 for a module of the base
-stack it extends. With no note the file is `{"notes": []}`. A home that an earlier qory
+check: `{"notes": [...]}`, one row per note, each `{name, roles, paths, module, layer}`:
+`name` is the skill's name, so its body is `skills/<name>/SKILL.md` in the home; `roles`
+is `notes_for` as a list, each role as `roles.json` writes it, `agents/<role>`; `paths` is
+the globs as written; `module` is the module that ships the skill; `layer` is the number 0
+for a module of the checkout's `qory.yaml`, or of the stack composed when it extends none,
+and 1 for a module of the base stack it extends. The rows are sorted by `layer`, 0 first,
+then by module in stack order, then by `name` within a module. In stack order, layer 0
+modules come in the order the checkout's `qory.yaml`, or the stack composed, lists them, and
+layer 1 modules in the base stack's order. A harness picks the notes for a file in this
+order. With no note the file is `{"notes": []}`. A home that an earlier qory
 composed has no `role-notes.json`, and `--check` reports it until the next compose.
 
 Below `skills`, a folder with `SKILL.md` is a skill, and everything below it is that skill's

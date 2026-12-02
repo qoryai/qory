@@ -85,6 +85,10 @@ type agentFile struct {
 	path    string
 	removed bool
 	key     string
+	// repository is the further repository that has the file, "" for the run's
+	// repository. The path of such a file starts with the repository's folder in the
+	// checkout, so its key differs from the key of each file of another repository.
+	repository string
 }
 
 // agentFileKey is the key of the finding of the agent file at path whose content is mark:
@@ -136,6 +140,19 @@ func placeFile(path string) string {
 // mark of its mode, and any other path is removed. A file that qory cannot read stops the
 // review.
 func agentFilesOf(dir string, changed []string, left []reviewcopy.Entry) ([]agentFile, error) {
+	return agentFilesIn(dir, "", "", changed, left)
+}
+
+// agentFilesIn is [agentFilesOf] for the copy of a further repository: repository is its
+// name and folder its folder in the checkout, with forward slashes, which each path
+// starts with. Both are "" for the run's repository.
+func agentFilesIn(dir, repository, folder string, changed []string, left []reviewcopy.Entry) ([]agentFile, error) {
+	in := func(p string) string {
+		if folder == "" {
+			return p
+		}
+		return folder + "/" + p
+	}
 	leftOut := make(map[string]reviewcopy.Entry, len(left))
 	for _, e := range left {
 		leftOut[e.Path] = e
@@ -147,19 +164,19 @@ func agentFilesOf(dir string, changed []string, left []reviewcopy.Entry) ([]agen
 			if e.Mode == "120000" {
 				mark = markLink + e.ID
 			}
-			files = append(files, agentFile{path: p, key: agentFileKey(p, mark)})
+			files = append(files, agentFile{path: in(p), key: agentFileKey(in(p), mark), repository: repository})
 			continue
 		}
 		sum, found, err := fileSHA256(dir, p)
 		if err != nil {
 			return nil, reviewStop(fmt.Sprintf("Start the stage again from the work item in Qory Apiary: qory could not read %s in the copy of the commit, so the review did not start",
-				strconv.Quote(integration.PrintableWithin(p, maxShownProjectPath))), shownError(err))
+				strconv.Quote(integration.PrintableWithin(in(p), maxShownProjectPath))), shownError(err))
 		}
 		if !found {
-			files = append(files, agentFile{path: p, removed: true, key: agentFileKey(p, markRemoved)})
+			files = append(files, agentFile{path: in(p), removed: true, key: agentFileKey(in(p), markRemoved), repository: repository})
 			continue
 		}
-		files = append(files, agentFile{path: p, key: agentFileKey(p, sum)})
+		files = append(files, agentFile{path: in(p), key: agentFileKey(in(p), sum), repository: repository})
 	}
 	return files, nil
 }
@@ -237,6 +254,9 @@ func agentFileText(file agentFile, baseRead bool) checkText {
 		why = "qory could not read the base of the change, so it counts " + shown + " in the commit as changed."
 	case file.removed:
 		why = "The change removes " + shown + "."
+	}
+	if file.repository != "" {
+		why += " The file is in the repository " + strconv.Quote(integration.PrintableWithin(file.repository, maxShownProjectPath)) + ", which the reviewers also read."
 	}
 	return checkText{
 		point: "Check the change to " + shown + " before you approve: a file at this path sets what an agent may do in the repository, and the review did not judge it.",

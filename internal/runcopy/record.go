@@ -14,6 +14,8 @@ import (
 	"strings"
 
 	"github.com/qoryai/forager/wall"
+
+	"github.com/qoryai/qory/internal/hostgit"
 )
 
 // StateRepo is the state that [Dir.SetupStates] sets for a repository that the setup made, a
@@ -97,7 +99,8 @@ func (d Dir) RecordSession(ctx context.Context, repos []Repository, out map[stri
 	}
 	return GitSession{
 		Command: "/bin/sh",
-		Args:    []string{script, sessionPath, d.Work(), d.SetupRecord(), recordBranch, "", strconv.Itoa(len(repos)), ""},
+		Args: []string{script, sessionPath, d.Work(), d.SetupRecord(), recordBranch, "", strconv.Itoa(len(repos)), "",
+			hostgit.NoProtocolName()},
 		Env: []string{
 			"PATH=" + sessionPath, "HOME=" + d.SetupRecord() + "/home",
 			"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
@@ -216,7 +219,7 @@ func (d Dir) recordFile(name string) ([]byte, bool) {
 
 // recordScript is the record session's script, [scriptFunctions] with the same arguments as
 // [sessionScript]: the PATH, the copy, [Dir.SetupRecord], a branch, an empty message, the number of
-// repositories and an empty prefix. It first writes setup-end. For the repository number n it
+// repositories, an empty prefix and a name of [hostgit.NoProtocolName]. It first writes setup-end. For the repository number n it
 // sources list-n: its folder, its base commit, whether the copy ignores case, and the paths of the
 // repositories the setup made. For each such path number i it writes n-i.state with what
 // repo_state prints, when the path is still a folder with a .git folder, and git status there,

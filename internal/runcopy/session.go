@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	"github.com/qoryai/forager/wall"
+
+	"github.com/qoryai/qory/internal/hostgit"
 )
 
 // sessionPath is the PATH of the git session's script: folders of the run's image,
@@ -155,7 +157,8 @@ func (d Dir) GitSession(ctx context.Context, branch, message string, repos []Rep
 	if err := checkRef(ctx, prefix); err != nil {
 		return GitSession{}, err
 	}
-	args := []string{script, sessionPath, d.Work(), d.Bundle(), branch, message, strconv.Itoa(len(repos)), prefix}
+	args := []string{script, sessionPath, d.Work(), d.Bundle(), branch, message, strconv.Itoa(len(repos)), prefix,
+		hostgit.NoProtocolName()}
 	lists := make([]string, len(repos))
 	for n, r := range repos {
 		list, err := sessionList(r, out[r.Path])
@@ -303,7 +306,8 @@ const SessionScriptName = "qory-git-session.sh"
 // sessionScript is the git session's script, run with sh from a file, so that the session's
 // line and its record have the file's path and no script text. Its arguments are the
 // PATH, the copy, the bundle folder, the branch, the commit's message, the number of
-// repositories and [Dir.RefPrefix]. For the repository number n it sources list-n, see
+// repositories, [Dir.RefPrefix] and the one protocol that its git allows, a name of
+// [hostgit.NoProtocolName]. For the repository number n it sources list-n, see
 // [sessionList], reads refs-n, see [Repository], sub-n, see [submoduleList], subs-n, see
 // [clonedList], and subrefs-n-k for its submodule number k, and uses exclude-n when there is
 // one. It writes n.bundle, or n.none when nothing is past the base commit, and n-k.bundle or
@@ -317,7 +321,7 @@ const sessionScript = scriptFunctions + sessionMain
 // scriptFunctions is the start of [sessionScript] and of [recordScript]: their settings and
 // functions, with the same arguments.
 const scriptFunctions = `set -eu
-PATH=$1 W=$2 B=$3 branch=$4 message=$5 count=$6 prefix=$7
+PATH=$1 W=$2 B=$3 branch=$4 message=$5 count=$6 prefix=$7 proto=$8
 export PATH
 unset XDG_CONFIG_HOME GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_CONFIG_SYSTEM \
 	GIT_EXEC_PATH GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
@@ -326,10 +330,13 @@ unset XDG_CONFIG_HOME GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_CONF
 	GIT_REPLACE_REF_BASE GIT_PROXY_COMMAND GIT_ATTR_SOURCE \
 	GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 # GIT_ALLOW_PROTOCOL beats protocol.ext.allow in the copy's configuration, which beats -c
-# protocol.allow=never. GIT_NO_LAZY_FETCH keeps git from fetching a missing object.
+# protocol.allow=never. It allows one protocol, whose name qory makes for this session, so
+# no helper or alias of the copy's configuration has it. An empty value allows the protocol
+# with the empty name, and none the protocol none. GIT_NO_LAZY_FETCH keeps git from
+# fetching a missing object.
 export HOME="$B/home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
 	GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0 GIT_OPTIONAL_LOCKS=0 \
-	GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=none LC_ALL=C
+	GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL="$proto" LC_ALL=C
 mkdir "$HOME"
 # g is git with settings that beat the copy's configuration and a submodule's, which the agent
 # wrote: no pager, fsmonitor, replace ref, signature check, signing program or hook in a hooks
