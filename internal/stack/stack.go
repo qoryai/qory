@@ -464,7 +464,7 @@ type Workflow struct {
 	// dispatched run of the workflow works on: read, write-no-push, or write, "" when the
 	// workflow sets none. [Stack.AccessOf] reads "" as read.
 	Access string `yaml:"access,omitempty"`
-	// Judges is judges as written: false when a later workflow in the loop judges the
+	// Judges is judges as written: false when a later workflow of the stage judges the
 	// work of a session of this workflow, true or nil otherwise. nil is the same as true.
 	Judges *bool `yaml:"judges,omitempty"`
 	// ReviewGroup is review_group as written: the name of the group role, such as

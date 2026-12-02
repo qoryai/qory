@@ -23,11 +23,11 @@ import (
 
 // Agent files are the project files of the runtime, see [render.CommandGuard.ProjectPaths],
 // such as .claude/settings.json, .mcp.json and CLAUDE.md. Only Claude Code lists them. A
-// change that adds, changes or removes one does not stop a review join or a Verify session:
+// change that adds, changes or removes one does not stop a review join:
 // qory raises one finding for each such file, with the severity needs-approval, which a
 // member accepts when they approve the stage. The session that writes does not get these
 // findings, and a run posts no reply to one and no close of one (see [memberApproves]).
-// On Claude Code, neither session loads these files from the change, by its docs read at
+// On Claude Code, a review session loads none of these files from the change, by its docs read at
 // 2.1.332; its changelog has fixes in this area up to 2.1.314, and qory checks no version:
 //   - A review session reads the copy through permissions.additionalDirectories, which
 //     grants file access and loads none of the folder's configuration:
@@ -250,7 +250,7 @@ func agentFileText(file agentFile, baseRead bool) checkText {
 // postAgentFiles posts the raises for files, see [where.agentFileEvents], before the
 // session starts, under an occasion of their own, so a session that records its verdict
 // and leaves no report still has them. A review join sends the bases as its round does; a
-// Verify session sends none, as its round does. A run that posts no findings stops the
+// review after Verify sends none, as its round does. A run that posts no findings stops the
 // review, since no member could approve the files.
 func (p *reviewJoinPlan) postAgentFiles(ctx context.Context, files []agentFile) error {
 	if len(files) == 0 {

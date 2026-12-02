@@ -390,6 +390,66 @@ func TestAStepWhoseCloneStopsGivesTheSessionItsLine(t *testing.T) {
 	}
 }
 
+// TestTheStepClonesGoInTheFolderForTheirVolume is a run whose step clones go in another
+// folder, as on a Mac whose disk ignores letter case they go on a disk image: qory asks for
+// the folder once, with the setup's deadline, for the default folder step-clones; the step
+// runs in its clone in the folder, whose name has a space as an image's mount point can; and
+// the folder's removal runs once, after the step, as the run ends.
+func TestTheStepClonesGoInTheFolderForTheirVolume(t *testing.T) {
+	s := newStepsRepo(t, nil, lockOf{stepsLock(3, "check"), "write-checks"})
+	folder := filepath.Join(t.TempDir(), "qory-steps-501 1", "runs", "run-1")
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	removed, stepsThen := 0, -1
+	calls, restore := cmd.SetStepClonesDir(folder, func() error {
+		removed++
+		stepsThen = len(s.specs)
+		return nil
+	})
+	t.Cleanup(restore)
+	r := s.run(t, nil, nil)
+	if r.err != nil || s.session == nil {
+		t.Fatalf("%v, the session joined: %v\n%s", r.err, s.session != nil, r.out)
+	}
+	if len(*calls) != 1 || !(*calls)[0].Deadline || filepath.Base((*calls)[0].Dir) != "step-clones" {
+		t.Errorf("calls %+v, want one for step-clones with a deadline", *calls)
+	}
+	real, err := filepath.EvalSymlinks(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.specs) != 1 || filepath.Dir(s.specs[0].Dir) != real {
+		t.Errorf("the steps ran in %+v, want one clone in %q", s.specs, real)
+	}
+	if removed != 1 || stepsThen != 1 {
+		t.Errorf("the folder was removed %d times, after %d steps, want once after 1", removed, stepsThen)
+	}
+}
+
+// TestARunWhoseSetupFailsRemovesTheStepFolder is a run whose setup fails after qory chose the
+// folder of the step clones: no step runs, the session does not join, and the folder's
+// removal runs once, after the run's close.
+func TestARunWhoseSetupFailsRemovesTheStepFolder(t *testing.T) {
+	s := newStepsRepo(t, nil, lockOf{stepsLock(3, "check"), "write-checks"})
+	s.setupErr = errors.New("setup failed")
+	closed, removed, afterClose := false, 0, false
+	s.onClose = func(session.Outcome) { closed = true }
+	calls, restore := cmd.SetStepClonesDir(t.TempDir(), func() error {
+		removed++
+		afterClose = closed
+		return nil
+	})
+	t.Cleanup(restore)
+	r := s.run(t, nil, nil)
+	if s.session != nil || len(s.specs) != 0 || len(r.closes) != 1 {
+		t.Errorf("the session joined: %v, %d steps ran, closes %+v, want none, none, one\n%s", s.session != nil, len(s.specs), r.closes, r.out)
+	}
+	if len(*calls) != 1 || removed != 1 || !afterClose {
+		t.Errorf("%d calls, the folder removed %d times, after the close: %v, want one, once, true\n%s", len(*calls), removed, afterClose, r.out)
+	}
+}
+
 // TestARunWhoseRunAPIFailsStopsBeforeTheSetup is a run of a workflow with steps before its
 // session whose run API cannot be reached: it stops before the setup with the line that
 // starts with its fix, so nothing empties the artifact folder, and no step or session runs.
@@ -482,36 +542,6 @@ func TestAStartHookRunsBeforeTheSetupAndBindsNoStepFolder(t *testing.T) {
 	}
 }
 
-// TestAVerifySessionWithStepsRunsThemBesideItsReview is a Verify run, write-no-push with the
-// review group reviewers, whose workflow declares before_session in the stack that the
-// harness extends: the base of the review is read, the steps run beside the setup, the setup
-// goes, and the session gets the copy for the reviewers and the step results read-only, and
-// its reports folder and checkout writable.
-func TestAVerifySessionWithStepsRunsThemBesideItsReview(t *testing.T) {
-	l := &ledger{}
-	var s *stepsRepo
-	r, joins, _ := verifyRun(t, reviewCfg{
-		findings: l.get, postFindings: l.post,
-		stack:     "workflows:\n  hello:\n    access: write-no-push\n    review_group: reviewers\n" + stepsBefore + "\n",
-		setup:     func(p *pushRepo) { verifyWork(t, p, true) },
-		beforeRun: func(p *pushRepo) { s = stepsOn(t, p, lockOf{stepsLock(3, "check"), "write-checks"}) },
-	})
-	r.wantsClose(t, event.StateSucceeded, 0)
-	if want := []string{"setup", "run step first/check", "remove setup"}; !slices.Equal(stepsOrder(r.calls), want) {
-		t.Errorf("calls %q, want %q", stepsOrder(r.calls), want)
-	}
-	if len(joins) != 1 || joins[0].seen == nil || s.session == nil || s.session.results == "" {
-		t.Fatalf("%d joins; the session has no review_session or no step results\n%s", len(joins), r.out)
-	}
-	seen, results := joins[0].seen, s.session.results
-	want := map[string]bool{results: true, seen.commitFolder: true, seen.reports: false, joins[0].spec.Dir: false}
-	for path, readOnly := range want {
-		if !slices.Contains(joins[0].spec.Mounts, wall.Mount{Path: path, ReadOnly: readOnly}) {
-			t.Errorf("the mounts %+v have no mount of %s with read-only %v", joins[0].spec.Mounts, path, readOnly)
-		}
-	}
-}
-
 // TestTheSessionGetsTheTimeTheStepsLeft is a run with a time limit of 15 minutes whose steps
 // take 4m0.3s: the session's limit is what the steps left, in whole seconds, 10m59s.
 func TestTheSessionGetsTheTimeTheStepsLeft(t *testing.T) {
@@ -542,7 +572,7 @@ func TestStepsThatUseTheLimitEndTheRun(t *testing.T) {
 	if s.session != nil {
 		t.Error("the session joined")
 	}
-	wants(t, r.out, "the run was cancelled: the steps before the session used the time limit of 15m0s; the code is used\n")
+	wants(t, r.out, "Give the run a longer time limit: its checks before the agent used all of 15m0s.\n")
 	if len(r.closes) != 1 || r.closes[0].State != event.StateCancelled || r.closes[0].Reason != event.ReasonTimeout {
 		t.Errorf("the run closed with %+v\n%s", r.closes, r.out)
 	}

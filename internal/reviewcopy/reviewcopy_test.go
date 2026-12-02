@@ -1053,62 +1053,10 @@ func TestTheHeadOfTheSourceStopsTheCopyWhenItsFilesAreNotPlainFiles(t *testing.T
 	}
 }
 
-// runHeadSession runs the session of [Folder.HeadSession] of f with sh, in place of the
-// copy container, and returns its output.
-func runHeadSession(t *testing.T, f Folder, source string) (string, error) {
-	t.Helper()
-	s, err := f.HeadSession(source)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	c := exec.CommandContext(ctx, s.Command, s.Args...)
-	c.Dir, c.Env = s.Dir, s.Env
-	var out bytes.Buffer
-	c.Stdout, c.Stderr = &out, &out
-	err = c.Run()
-	return out.String(), err
-}
-
-// TestTheHeadOfTheSourceIsReadAgainAfterTheCopy: the session of HeadSession reads the HEAD
-// of the source a second time and replaces state/head, so Head shows the commit that HEAD
-// points to now, and it changes nothing else of the copy.
-func TestTheHeadOfTheSourceIsReadAgainAfterTheCopy(t *testing.T) {
-	sessionGit(t)
-	c := newCheckout(t, "sha1")
-	git := filepath.Join(c.dir, ".git")
-	f, out, err := headCopy(t, git, c.head, c.base)
-	if err != nil {
-		t.Fatalf("the copy session: %v\n%s", err, out)
-	}
-	before := files(t, f.Commit())
-	if out, err := runHeadSession(t, f, git); err != nil {
-		t.Fatalf("the session that reads HEAD again: %v\n%s", err, out)
-	}
-	if head, err := f.Head(); err != nil || head != c.head {
-		t.Errorf("Head after the second read is %q (%v), want %s", head, err, c.head)
-	}
-	// The branch moves to the base commit: the second read shows it.
-	testGit(t, c.dir, "update-ref", "refs/heads/main", c.base)
-	if out, err := runHeadSession(t, f, git); err != nil {
-		t.Fatalf("the session that reads HEAD again: %v\n%s", err, out)
-	}
-	if head, err := f.Head(); err != nil || head != c.base {
-		t.Errorf("Head after the branch moved is %q (%v), want %s", head, err, c.base)
-	}
-	if after := files(t, f.Commit()); !mapsEqual(before, after) {
-		t.Errorf("the copy changed: %v, want %v", after, before)
-	}
-	if _, err := (Folder{}).HeadSession("relative/.git"); err == nil {
-		t.Error("a relative git folder returned no error")
-	}
-}
-
 // TestTheHeadOfTheSourceStopsWhenItsRefsAreNotInItsFiles: a source with a commondir file,
 // a reftable folder, or a configuration that sets refStorage or worktreeConfig, in any
-// case of letters, stops the read of HEAD, in the copy session and in the session of
-// HeadSession, with the reason, and the copy session leaves no result. The read does not
+// case of letters, stops the read of HEAD in the copy session, with the reason, and the
+// copy session leaves no result. The read does not
 // run git on the source: the configuration is searched as text.
 func TestTheHeadOfTheSourceStopsWhenItsRefsAreNotInItsFiles(t *testing.T) {
 	sessionGit(t)
@@ -1196,18 +1144,6 @@ func TestTheHeadOfTheSourceStopsWhenItsRefsAreNotInItsFiles(t *testing.T) {
 			if _, rerr := f.Result(); rerr == nil {
 				t.Error("the copy has a result")
 			}
-			// The change comes after the copy session, before the second read.
-			ck = newCheckout(t, "sha1")
-			git = filepath.Join(ck.dir, ".git")
-			f, out, err = headCopy(t, git, ck.head, ck.base)
-			if err != nil {
-				t.Fatalf("the copy session: %v\n%s", err, out)
-			}
-			c.change(t, git)
-			out, err = runHeadSession(t, f, git)
-			if err == nil || !strings.Contains(out, c.want) {
-				t.Errorf("the second read returned %v with the output %q, want a stop with %q", err, out, c.want)
-			}
 		})
 	}
 }
@@ -1226,8 +1162,7 @@ func appendTo(t *testing.T, path, text string) {
 
 // TestTheHeadOfTheSourceIsReadWhenItsConfigurationHasNoKeyOfAnotherRefStorage: a
 // configuration with refStorage or worktreeConfig in a branch name, a value or a comment,
-// and no key of those names, does not stop the read, in the copy session and in the
-// session of HeadSession. A key of that name, in any case of letters, still stops it.
+// and no key of those names, does not stop the read in the copy session. A key of that name, in any case of letters, still stops it.
 func TestTheHeadOfTheSourceIsReadWhenItsConfigurationHasNoKeyOfAnotherRefStorage(t *testing.T) {
 	sessionGit(t)
 	ck := newCheckout(t, "sha1")
@@ -1241,54 +1176,20 @@ func TestTheHeadOfTheSourceIsReadWhenItsConfigurationHasNoKeyOfAnotherRefStorage
 	if head, err := f.Head(); err != nil || head != ck.head {
 		t.Errorf("Head is %q (%v), want %s", head, err, ck.head)
 	}
-	if out, err := runHeadSession(t, f, git); err != nil {
-		t.Fatalf("the session that reads HEAD again: %v\n%s", err, out)
-	}
-	if head, err := f.Head(); err != nil || head != ck.head {
-		t.Errorf("Head after the second read is %q (%v), want %s", head, err, ck.head)
-	}
 }
 
 // TestTheHeadOfTheSourceStopsWhenTheSourceIsALink: a git folder that is a link to a folder
-// stops the read, in the session of HeadSession with the reason of the read and in the
-// copy session with the reason of its check of the source.
+// stops the copy session, with the reason of its check of the source.
 func TestTheHeadOfTheSourceStopsWhenTheSourceIsALink(t *testing.T) {
 	sessionGit(t)
 	ck := newCheckout(t, "sha1")
 	git := filepath.Join(ck.dir, ".git")
-	f, out, err := headCopy(t, git, ck.head, ck.base)
-	if err != nil {
-		t.Fatalf("the copy session: %v\n%s", err, out)
-	}
 	link := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(git, link); err != nil {
 		t.Fatal(err)
 	}
-	out, err = runHeadSession(t, f, link)
-	if err == nil || !strings.Contains(out, "the checkout's .git is a link") {
-		t.Errorf("the second read returned %v with the output %q, want a stop with the link", err, out)
-	}
 	if _, _, err := headCopy(t, link, ck.head, ck.base); err == nil {
 		t.Error("the copy session of a link returned no error")
-	}
-}
-
-// TestRemoveHeadLeavesNoHead: after the copy session, RemoveHead makes Head return an
-// error, and a second call, with no file, is no error.
-func TestRemoveHeadLeavesNoHead(t *testing.T) {
-	sessionGit(t)
-	ck := newCheckout(t, "sha1")
-	f, out, err := headCopy(t, filepath.Join(ck.dir, ".git"), ck.head, ck.base)
-	if err != nil {
-		t.Fatalf("the copy session: %v\n%s", err, out)
-	}
-	for range 2 {
-		if err := f.RemoveHead(); err != nil {
-			t.Fatalf("RemoveHead returned %v", err)
-		}
-	}
-	if head, err := f.Head(); err == nil {
-		t.Errorf("Head is %q after RemoveHead, want an error", head)
 	}
 }
 

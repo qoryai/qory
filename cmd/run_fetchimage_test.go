@@ -100,7 +100,9 @@ func TestAWalledRunFetchesItsImageBeforeTheSetup(t *testing.T) {
 			if !errors.Is(r.err, cmd.ErrJoinedNowhere) || len(r.opens) != 1 || len(r.joins) != 1 {
 				t.Fatalf("%d opens, %d joins, %v (exit %d)\n%s", len(r.opens), len(r.joins), r.err, cmd.ExitCode(r.err), r.out)
 			}
-			if want := []string{"host proxy", "host proxy closed", "stack proxy", "stack proxy closed", "fetch image", "setup env", "setup", "join"}; !slices.Equal(r.calls, want) {
+			// A run with a run key sets the run API check before its image, so the setup stores
+			// nothing before the session's inputs.
+			if want := []string{"host proxy", "host proxy closed", "stack proxy", "stack proxy closed", "set run API check", "fetch image", "setup env", "setup", "join"}; !slices.Equal(r.calls, want) {
 				t.Errorf("the calls: %v, want %v", r.calls, want)
 			}
 			o := r.opens[0]

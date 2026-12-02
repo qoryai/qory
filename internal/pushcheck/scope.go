@@ -121,6 +121,21 @@ func ScopeUser() string { return fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()) 
 // path is the checkout it runs in. Every other member and entry keeps its value. Data that is
 // not an inputs.json with those members comes back unchanged, and the check refuses it.
 func ScopeInputs(data []byte, folder, commit, work, files string) []byte {
+	return withPaths(data, folder, commit, work, files)
+}
+
+// CloneInputs returns data, the run's inputs.json, as a push check with the clone of
+// [Checker.Clone] reads it in its container: the path of the entry of qory.start_commits for
+// folder is clone, where the container has the clone. Every other member and entry keeps
+// its value, qory.start_artifacts too, and no entry is added. Data that is not an inputs.json
+// with those members comes back unchanged.
+func CloneInputs(data []byte, folder, clone string) []byte {
+	return withPaths(data, folder, "", clone, "")
+}
+
+// withPaths is [ScopeInputs], with qory.start_artifacts as it is when files is "", and with no
+// entry added when commit is "".
+func withPaths(data []byte, folder, commit, work, files string) []byte {
 	var top, qory map[string]json.RawMessage
 	var entries []map[string]json.RawMessage
 	if json.Unmarshal(data, &top) != nil || json.Unmarshal(top["qory"], &qory) != nil || json.Unmarshal(qory["start_commits"], &entries) != nil {
@@ -134,13 +149,13 @@ func ScopeInputs(data []byte, folder, commit, work, files string) []byte {
 			found = true
 		}
 	}
-	if !found {
+	if !found && commit != "" {
 		path, _ := json.Marshal(work)
 		start, _ := json.Marshal(commit)
 		entries = append(entries, map[string]json.RawMessage{"path": path, "commit": start})
 	}
 	var artifacts string
-	if json.Unmarshal(qory["start_artifacts"], &artifacts) == nil && artifacts != "" {
+	if json.Unmarshal(qory["start_artifacts"], &artifacts) == nil && artifacts != "" && files != "" {
 		qory["start_artifacts"], _ = json.Marshal(files)
 	}
 	var err error

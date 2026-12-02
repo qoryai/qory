@@ -54,12 +54,6 @@ func noReviewGuard(runtime string) error {
 	return reviewStop(fmt.Sprintf("qory has no argument that limits a review session's tools on %s, so the review did not start", runtime), "")
 }
 
-// noVerifyGuard is the stop of a Verify session on runtime, a [render.SettingsInliner]
-// with no [render.VerifyGuard], see [verifyFoldersOf].
-func noVerifyGuard(runtime string) error {
-	return reviewStop(fmt.Sprintf("Run this workflow on another runtime: qory has no Verify settings for %s, so the review did not start", runtime), "")
-}
-
 // reviewWorkspace is the folders that a review join reads and writes in place of the
 // run's checkout: work, the empty folder that is the session's working folder, commit,
 // the commit folder of the fresh copy, and reports, the writable mount of the session's
@@ -69,6 +63,9 @@ func noVerifyGuard(runtime string) error {
 type reviewWorkspace struct {
 	work, commit string
 	reports      wall.Mount
+	// readOnly are further folders that the join reads, each bound read-only at its path
+	// on the machine: the step results of the review join after Verify.
+	readOnly []wall.Mount
 }
 
 // readOnlyJoin is spec, a copy, for a review join: the workspace and the checkout's mount
@@ -132,6 +129,13 @@ func reviewJoinSpec(spec runSpec, root, workflow, runtime string, img session.Im
 		default:
 			kept = append(kept, m)
 		}
+	}
+	for _, m := range ws.readOnly {
+		if !cleanAbs(m.Path) || !m.ReadOnly || m.Target != "" {
+			return session.SessionSpec{}, reviewStop("A folder that the review reads is not bound read-only at its path, so the review did not start",
+				fmt.Sprintf("The folder is %s", strconv.Quote(m.Path)))
+		}
+		kept = append(kept, m)
 	}
 	spec.Mounts = append(kept, wall.Mount{Path: ws.work, ReadOnly: true}, wall.Mount{Path: ws.commit, ReadOnly: true}, ws.reports)
 	spec.Dir = ws.work

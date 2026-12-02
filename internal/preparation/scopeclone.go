@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -59,6 +62,63 @@ func ScopeClone(ctx context.Context, base []string, folder, clone string, r Work
 		return cloneFailed("the check that commit "+shortCommit(head)+" descends from commit "+shortCommit(r.Commit), err)
 	}
 	return nil
+}
+
+// SessionClone is [ScopeClone] of the head of r, the repository in folder, while its session
+// runs: the check of folder's .git that [Push] runs comes first, as before every fetch from
+// the folder, then git reads the head. base is the environment git starts from. An error is
+// the cause alone.
+//
+// shortcut: the session can still write folder, so the check holds at the moment of the
+// check alone; the agent's file tools cannot write a git folder, and the code that its
+// checks script runs can. Replace it when those tries run in step containers.
+func SessionClone(ctx context.Context, base []string, folder, clone string, r WorkRepository) error {
+	ctx = hostgit.WithBase(ctx, proxygit.Env(base, nil))
+	if err := safeAfterRun(ctx, folder); err != nil {
+		return err
+	}
+	head, err := stepGit(noRemote, "")(ctx, folder, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return cloneFailed("the read of the head", err)
+	}
+	return ScopeClone(ctx, base, folder, clone, r, strings.TrimSpace(head))
+}
+
+// StartClone is [ScopeClone] of the start commit of r, [WorkRepository.Commit], the
+// repository in folder, at rel, a slash path in top, a clone that qory made and that no
+// other process writes: for a read target, which no push moves. The check of folder's
+// .git that [Push] runs comes first, as before every fetch from the folder. It makes the
+// folders of rel that top does not have; one that top has as a link or a file, such as one
+// that the clone's commit has, is an error, so the clone stays in top. base is the
+// environment git starts from. An error is the cause alone.
+func StartClone(ctx context.Context, base []string, folder, top, rel string, r WorkRepository) error {
+	ctx = hostgit.WithBase(ctx, proxygit.Env(base, nil))
+	if err := safeAfterRun(ctx, folder); err != nil {
+		return err
+	}
+	names := strings.Split(path.Clean(rel), "/")
+	if path.IsAbs(rel) || slices.Contains(names, "..") || slices.Contains(names, ".") {
+		return fmt.Errorf("the folder %s of repository %s is not in the clone", exports.Value(rel, false), ShownPath(r.Path))
+	}
+	at := top
+	for i := range len(names) - 1 {
+		at = filepath.Join(at, names[i])
+		info, err := os.Lstat(at)
+		if errors.Is(err, fs.ErrNotExist) {
+			if err := os.Mkdir(at, 0o700); err != nil {
+				return fmt.Errorf("making the folder of the clone failed: %w", exports.HideError(err))
+			}
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("reading the folder of the clone failed: %w", exports.HideError(err))
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("the commit has %s as a link or a file, where qory places repository %s",
+				exports.Value(path.Join(names[:i+1]...), false), ShownPath(r.Path))
+		}
+	}
+	return ScopeClone(ctx, base, folder, filepath.Join(top, filepath.FromSlash(path.Clean(rel))), r, r.Commit)
 }
 
 // cloneFailed is the cause of a step of [ScopeClone] that failed with err.

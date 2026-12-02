@@ -56,7 +56,7 @@
             "enum": ["read", "write-no-push", "write"]
           },
           "judges": {
-            "description": "The boolean that says whether a session of the workflow judges the work. false: a later workflow in the loop judges it, and the session may record the verdict escalate or no verdict. true, or left out: the session may record any verdict. qory reads only true and false, and refuses any other value, a quoted \"no\" included.",
+            "description": "Whether a session of the workflow judges the work. false: a later workflow of the stage judges it, and the session may record the verdict escalate or no verdict. true, or left out: the session may record any verdict. qory reads only true and false, and refuses any other value, a quoted \"no\" included.",
             "type": "boolean"
           },
           "review_group": {

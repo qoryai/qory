@@ -1,0 +1,263 @@
+package cmd
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/qoryai/qory/internal/preparation"
+	"github.com/qoryai/qory/internal/render"
+	"github.com/qoryai/qory/internal/stack"
+)
+
+// TestLockTypesAreTheArtifactsThatAPushedBySelects: a workflow that the pushed_by of one or
+// more workflows names gets each of their artifact types once, sorted; any other gets none.
+func TestLockTypesAreTheArtifactsThatAPushedBySelects(t *testing.T) {
+	before := func(artifact, by string) stack.Workflow {
+		return stack.Workflow{BeforeSession: &stack.BeforeSession{Artifact: artifact, Member: "step_manifest", PushedBy: by}}
+	}
+	workflows := map[string]stack.Workflow{
+		"write-checks": {Access: stack.AccessWrite},
+		"verify":       before("check-lock", "write-checks"),
+		"verify-again": before("check-lock", "write-checks"),
+		"replay":       before("a-replay", "write-checks"),
+		"fix-replay":   before("replay-lock", "fix"),
+		"fix":          {},
+	}
+	if got := lockTypes(workflows, "write-checks"); !slices.Equal(got, []string{"a-replay", "check-lock"}) {
+		t.Errorf("write-checks: %q", got)
+	}
+	if got := lockTypes(workflows, "fix"); !slices.Equal(got, []string{"replay-lock"}) {
+		t.Errorf("fix: %q", got)
+	}
+	for _, name := range []string{"verify", "nothing", ""} {
+		if got := lockTypes(workflows, name); got != nil {
+			t.Errorf("%s: %q, want none", name, got)
+		}
+	}
+}
+
+// TestACheckWriterSessionStopsOnARuntimeWithNoGuard: Codex, a runtime that inlines settings
+// with no check-writer guard, and one that inlines no settings stop the session before it
+// starts, with the line that names the runtime, exactly as qory run prints it. Claude Code
+// gets the folders, with the checkout on the machine and in the wall.
+func TestACheckWriterSessionStopsOnARuntimeWithNoGuard(t *testing.T) {
+	codexRT, err := render.Lookup("codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, rt := range map[string]render.Runtime{"codex": codexRT, "fake": inlinerOnly{}, "plain": guardOnly{}} {
+		folders, err := checkWriterFoldersOf(rt, name, []string{"check-lock"}, "/work", "/in", "write-checks")
+		want := "qory run: Use Claude Code for this workflow. Only on Claude Code can qory limit the commands of the session that writes the locked checks; " + name + " has no such limit."
+		if folders != nil || err == nil || "qory run: "+err.Error() != want {
+			t.Errorf("%s: folders %v and %v, want the line %q", name, folders, err, want)
+		}
+		if _, ok := err.(*runLineError); !ok {
+			t.Errorf("%s: %T is no line of qory run", name, err)
+		}
+	}
+	claudeRT, err := render.Lookup("claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	folders, err := checkWriterFoldersOf(claudeRT, "claude", []string{"check-lock"}, "/work", "/in", "write-checks")
+	if err != nil || folders == nil || folders.writer == nil || !slices.Equal(folders.writer.write, []string{"/work", workspaceInWall}) ||
+		!slices.Equal(folders.writer.locks, []string{"check-lock"}) || folders.writer.in != "/in" || folders.writer.workflow != "write-checks" {
+		t.Errorf("claude: %+v, %v", folders, err)
+	}
+	if folders, _ := checkWriterFoldersOf(claudeRT, "claude", nil, workspaceInWall, "/in", "write-checks"); !slices.Equal(folders.writer.write, []string{workspaceInWall}) {
+		t.Errorf("a checkout at %s: %q", workspaceInWall, folders.writer.write)
+	}
+}
+
+// checkWriterFolders are the folders of the session that writes the locked checks of
+// check-lock on Claude Code, of the workflow write-checks, with the checkout at /work and
+// the inputs folder at /in.
+func checkWriterFolders(t *testing.T) *reviewFolders {
+	t.Helper()
+	rt, err := render.Lookup("claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	folders, err := checkWriterFoldersOf(rt, "claude", []string{"check-lock"}, "/work", "/in", "write-checks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return folders
+}
+
+// TestInlineSettingsOfACheckWriterSession: the file's settings lose their Bash rules and get
+// the session's rules and dontAsk; settings that the launch passes as JSON get the same; a
+// launch with no settings gets --settings with the rules alone. A write session that writes
+// no locked checks keeps the file's bytes.
+func TestInlineSettingsOfACheckWriterSession(t *testing.T) {
+	content := `{"permissions": {"allow": ["Skill(a)", "Bash($QORY_HARNESS_HOME/claude/plugin/skills/running-a-workflow/checks.cjs *)"]}}`
+	home, file := settingsHome(t, content)
+	checks := "Bash(" + filepath.Join(home, "claude", "plugin", "skills", "running-a-workflow", "checks.cjs") +
+		" step begin checks write-checks --inputs /in/inputs.json *)"
+	check := func(name, settings string) {
+		t.Helper()
+		p := permissionsOf(t, settings)
+		allow := p["allow"].([]any)
+		if p["defaultMode"] != "dontAsk" || !slices.Contains(allow, any(checks)) || !slices.Contains(allow, any("Bash(/qory/qory artifact pull check-lock)")) ||
+			!slices.Contains(p["deny"].([]any), any("Edit(//work/**/.git/**)")) || strings.Contains(settings, "$QORY_HARNESS_HOME") {
+			t.Errorf("%s: settings %s", name, settings)
+		}
+	}
+	got, err := inlineSettings("--settings", []string{"--settings", file}, []string{"-p", "hi"}, home, "", checkWriterFolders(t))
+	if err != nil || len(got) != 4 || !slices.Equal(got[2:], []string{"-p", "hi"}) {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	check("the file", got[1])
+	if !slices.Contains(permissionsOf(t, got[1])["allow"].([]any), any("Skill(a)")) {
+		t.Errorf("the file's other rule is gone: %s", got[1])
+	}
+	got, err = inlineSettings("--settings", []string{"--settings=" + content}, nil, home, "", checkWriterFolders(t))
+	if err != nil || len(got) != 1 {
+		t.Fatalf("JSON of the launch: %q, %v", got, err)
+	}
+	check("JSON of the launch", strings.TrimPrefix(got[0], "--settings="))
+	got, err = inlineSettings("--settings", []string{"--verbose"}, nil, home, "", checkWriterFolders(t))
+	if err != nil || len(got) != 3 || got[1] != "--settings" {
+		t.Fatalf("no settings: %q, %v", got, err)
+	}
+	check("no settings", got[2])
+	_, err = inlineSettings("--settings", []string{"--settings", `{"permissions": []}`}, nil, home, "", checkWriterFolders(t))
+	if want := "set permissions in the Claude Code settings of the launch to a JSON object: the session that writes the locked checks adds rules to it, so the run does not start"; err == nil || err.Error() != want || ExitCode(err) != ExitInput {
+		t.Errorf("permissions that is no object: %v (exit %d), want %q", err, ExitCode(err), want)
+	}
+}
+
+// gitIn runs git with args in dir, with a test identity and no configuration of
+// this machine, and returns its output.
+func gitIn(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com", "-C", dir}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// newRepo is a git repository at dir with one commit of file with content, and that
+// commit.
+func newRepo(t *testing.T, dir, file, content string) string {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, dir, "init", "--quiet")
+	writeTestFile(t, filepath.Join(dir, filepath.FromSlash(file)), content)
+	gitIn(t, dir, "add", "-A")
+	gitIn(t, dir, "commit", "--quiet", "-m", "start")
+	return gitIn(t, dir, "rev-parse", "HEAD")
+}
+
+// TestTheLockCloneIsTheSessionsHead: for a push of a lock type of the session, lockClone
+// clones the head of the target in the working folder, past the session's start, and each
+// further repository at its start commit, in its folder under .qory/repositories, and
+// returns the target's folder; a push of another type, a session with no lock types and a
+// read target get no clone, and a head that does not descend from the start is an error.
+func TestTheLockCloneIsTheSessionsHead(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	repo := filepath.Join(t.TempDir(), "repo")
+	start := newRepo(t, repo, "tests/a.check.cjs", "start\n")
+	writeTestFile(t, filepath.Join(repo, "tests", "a.check.cjs"), "locked\n")
+	gitIn(t, repo, "commit", "--quiet", "-am", "freeze")
+	// Two further repositories, one in the folder of the other's owner; a commit past the
+	// start of one, which no push of the run makes and the clone leaves out.
+	lib := filepath.Join(repo, ".qory", "repositories", "org", "lib")
+	libStart := newRepo(t, lib, "tests/lib.check.cjs", "lib start\n")
+	writeTestFile(t, filepath.Join(lib, "tests", "lib.check.cjs"), "lib later\n")
+	gitIn(t, lib, "commit", "--quiet", "-am", "later")
+	tools := filepath.Join(repo, ".qory", "repositories", "org", "tools")
+	toolsStart := newRepo(t, tools, "README", "tools\n")
+
+	branch := &preparation.WorkBranch{Repositories: []preparation.WorkRepository{{Path: "org/repo", Dir: ".", Commit: start},
+		{Path: "org/tools", Dir: ".qory/repositories/org/tools", Commit: toolsStart, ReadOnly: true},
+		{Path: "org/lib", Dir: ".qory/repositories/org/lib", Commit: libStart, ReadOnly: true}}}
+	p := &runPushChecks{}
+	p.setLocks([]string{"check-lock"}, branch, repo)
+	at := filepath.Join(t.TempDir(), "clone")
+	folder, err := p.lockClone(context.Background(), "check-lock", at)
+	if err != nil || folder != repo {
+		t.Fatalf("lockClone = %q, %v, want %q", folder, err, repo)
+	}
+	for file, want := range map[string]string{"tests/a.check.cjs": "locked\n", ".qory/repositories/org/lib/tests/lib.check.cjs": "lib start\n",
+		".qory/repositories/org/tools/README": "tools\n"} {
+		if b, err := os.ReadFile(filepath.Join(at, filepath.FromSlash(file))); err != nil || string(b) != want {
+			t.Errorf("the clone has %q, %v at %s, want %q", b, err, file, want)
+		}
+	}
+	if head := gitIn(t, filepath.Join(at, ".qory", "repositories", "org", "lib"), "rev-parse", "HEAD"); head != libStart {
+		t.Errorf("the clone of org/lib is at %s, want its start %s", head, libStart)
+	}
+	for name, c := range map[string]struct {
+		types []string
+		typ   string
+		read  bool
+	}{
+		"another type":  {[]string{"check-lock"}, "spec", false},
+		"no lock types": {nil, "check-lock", false},
+		"a read target": {[]string{"check-lock"}, "check-lock", true},
+	} {
+		b := &preparation.WorkBranch{Repositories: []preparation.WorkRepository{{Path: "org/repo", Dir: ".", Commit: start, ReadOnly: c.read}}}
+		p.setLocks(c.types, b, repo)
+		other := filepath.Join(t.TempDir(), "clone")
+		if folder, err := p.lockClone(context.Background(), c.typ, other); folder != "" || err != nil {
+			t.Errorf("%s: %q, %v, want no clone", name, folder, err)
+		}
+		if _, err := os.Stat(other); !os.IsNotExist(err) {
+			t.Errorf("%s: a clone was made: %v", name, err)
+		}
+	}
+	gitIn(t, repo, "checkout", "--quiet", "--orphan", "other")
+	gitIn(t, repo, "commit", "--quiet", "-m", "unrelated")
+	p.setLocks([]string{"check-lock"}, branch, repo)
+	if _, err := p.lockClone(context.Background(), "check-lock", filepath.Join(t.TempDir(), "clone")); err == nil || !strings.Contains(err.Error(), "where the session started") {
+		t.Errorf("a head that does not descend from the start: %v", err)
+	}
+}
+
+// TestTheLockCloneKeepsFurtherRepositoriesInTheClone: a session's commit that has .qory as
+// a link, to a folder outside the clone, stops the clone of a further repository before it
+// writes there.
+func TestTheLockCloneKeepsFurtherRepositoriesInTheClone(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	repo := filepath.Join(t.TempDir(), "repo")
+	start := newRepo(t, repo, "README", "x\n")
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(repo, ".qory")); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, repo, "add", ".qory")
+	gitIn(t, repo, "commit", "--quiet", "-m", "link")
+	// The further repository's working folder is outside the session's checkout here, so the
+	// link in the commit does not stand in its way on the machine.
+	lib := filepath.Join(t.TempDir(), "lib")
+	libStart := newRepo(t, lib, "README", "lib\n")
+	p := &runPushChecks{}
+	p.setLocks([]string{"check-lock"}, &preparation.WorkBranch{Repositories: []preparation.WorkRepository{{Path: "org/repo", Dir: ".", Commit: start},
+		{Path: "org/lib", Dir: ".qory/repositories/org/lib", Commit: libStart, ReadOnly: true}}}, repo)
+	startClone = func(ctx context.Context, base []string, _, top, rel string, r preparation.WorkRepository) error {
+		return preparation.StartClone(ctx, base, lib, top, rel, r)
+	}
+	t.Cleanup(func() { startClone = preparation.StartClone })
+	_, err := p.lockClone(context.Background(), "check-lock", filepath.Join(t.TempDir(), "clone"))
+	if want := "the commit has .qory as a link or a file, where qory places repository org/lib"; err == nil || err.Error() != want {
+		t.Errorf("got %v, want %q", err, want)
+	}
+	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+		t.Errorf("the clone wrote %v outside it", entries)
+	}
+}

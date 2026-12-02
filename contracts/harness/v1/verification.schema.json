@@ -2,9 +2,9 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://qory.dev/contracts/harness/v1/verification.schema.json",
   "title": "The verification format, version 1",
-  "description": "The result of checking a work item's acceptance criteria against one version of its work: the file of a version of a structured artifact type. matrix has one row for each criterion that was checked, and not_verified lists each criterion that was not, with the reason. A criterion is in matrix or in not_verified, never in both, which a JSON Schema cannot check. The ids are the criterion ids of acceptance-criteria.schema.json, and each is one of the ids in the newest version of the acceptance criteria, which a JSON Schema cannot check either. The file's size limit is the artifact type's, which a JSON Schema cannot check. No object has a member this schema does not define.",
+  "description": "The result of checking a work item's acceptance criteria against one version of its work: the file of a version of a structured artifact type. matrix has one row for each criterion that was checked, and not_verified lists each criterion that was not, with the reason. failed_scenarios lists each demo scenario that failed, with the cause: empty when none failed. A criterion is in matrix or in not_verified, never in both, which a JSON Schema cannot check. The ids are the criterion ids of acceptance-criteria.schema.json, and each is one of the ids in the newest version of the acceptance criteria, which a JSON Schema cannot check either. The file's size limit is the artifact type's, which a JSON Schema cannot check. No object has a member this schema does not define.",
   "type": "object",
-  "required": ["target_version", "matrix", "not_verified", "model_families"],
+  "required": ["target_version", "matrix", "not_verified", "failed_scenarios", "model_families"],
   "additionalProperties": false,
   "properties": {
     "target_version": {"description": "The exact version of the target that the verification checked, never a name that can later point to another version. For a repository, a commit. The grammar is generic, because a target in another system has another kind of version: 1 to 255 letters, digits and the characters ._/-.", "type": "string", "pattern": "^[A-Za-z0-9._/-]{1,255}$"},
@@ -17,6 +17,11 @@
       "description": "Each criterion that was not checked, with the reason: empty when every criterion was checked.",
       "type": "array",
       "items": {"$ref": "#/$defs/not_verified"}
+    },
+    "failed_scenarios": {
+      "description": "Each demo scenario that failed, with the cause: empty when none failed.",
+      "type": "array",
+      "items": {"$ref": "#/$defs/failed_scenario"}
     },
     "model_families": {
       "description": "The families of the models that checked the criteria, such as the names of their makers: at least one, each 1 to 64 characters on one line, none twice.",
@@ -46,6 +51,16 @@
       "properties": {
         "criterion": {"description": "The id of the criterion: ac- and a number from 1 to 9999 with no leading zero, such as ac-3.", "$ref": "#/$defs/criterion_id"},
         "reason": {"description": "Why the criterion was not checked, in plain text.", "$ref": "#/$defs/short_text"}
+      }
+    },
+    "failed_scenario": {
+      "description": "A demo scenario that failed, and the cause.",
+      "type": "object",
+      "required": ["scenario", "cause"],
+      "additionalProperties": false,
+      "properties": {
+        "scenario": {"description": "The id of the scenario: scenario- and a number from 1 to 99 with no leading zero, such as scenario-2.", "type": "string", "pattern": "^scenario-[1-9][0-9]?$"},
+        "cause": {"description": "Why the scenario failed, in plain text.", "$ref": "#/$defs/short_text"}
       }
     },
     "criterion_id": {

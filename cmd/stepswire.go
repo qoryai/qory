@@ -20,12 +20,13 @@ import (
 	"github.com/qoryai/qory/internal/stack"
 	"github.com/qoryai/qory/internal/stepclone"
 	"github.com/qoryai/qory/internal/stepmanifest"
+	"github.com/qoryai/qory/internal/stepvolume"
 )
 
 // The folders of the steps before a session, beside the run's in/, which no mount
 // reaches and which goes when the run ends: stepSourcesDir holds the private git source
 // of each repository, by its place in the run's list, and stepClonesDir the clone of each
-// step while it runs.
+// step while it runs, unless the clones go on a disk image, see [stepClonesDirOf].
 const (
 	stepSourcesDir = "step-sources"
 	stepClonesDir  = "step-clones"
@@ -45,6 +46,10 @@ const (
 		"  The steps before the session run in that folder, outside every folder of the session, and the run binds %s, which %s it" + codeUsed
 )
 
+// textStepsUsedTheLimit is the line of a run whose steps before session 1 used the whole of
+// its time limit, with the limit.
+const textStepsUsedTheLimit = "Give the run a longer time limit: its checks before the agent used all of %s."
+
 // errStepsUsedTheLimit is the end of the steps before session 1 that used the whole of the
 // run's time limit, which they share with the session: the session does not join.
 var errStepsUsedTheLimit = errors.New("the steps before the session used the run's time limit")
@@ -56,7 +61,9 @@ var stepsSince = time.Since
 // stepsPlan is what the steps before session 1 of a workflow that declares before_session
 // run from, made in the run's setup once the branch is checked out and before the setup
 // commands: the step manifest and the lock version it came from, the run's repositories
-// with their private git sources, the clones, and the folders.
+// with their private git sources, the clones, and the folders. clonesDir is the folder
+// that [stepClonesDirOf] returned, and done removes it once the run ends, see
+// [stepsPlan.removeClones].
 type stepsPlan struct {
 	workflow  string
 	manifest  *stepmanifest.Manifest
@@ -65,6 +72,16 @@ type stepsPlan struct {
 	clones    stepClones
 	under     string
 	clonesDir string
+	done      func() error
+}
+
+// removeClones removes the folder of the clones on a disk image, see [stepvolume.ClonesDir].
+// qory run calls it as the run ends, after the run's close has stopped every step container.
+// The default folder goes with the run's folder.
+func (p *stepsPlan) removeClones() {
+	if p.done != nil {
+		_ = p.done()
+	}
 }
 
 // stepsSetup is what [planSteps] reads.
@@ -135,12 +152,24 @@ func planSteps(ctx context.Context, s stepsSetup) (*stepsPlan, error) {
 	if err := os.Mkdir(clonesDir, 0o700); err != nil {
 		return nil, fmt.Errorf(textStepDisk+"qory could not make the folder of the step copies.\n%w", err)
 	}
-	return &stepsPlan{workflow: s.workflow, manifest: m, source: src, repos: repos, clones: clones, under: under, clonesDir: clonesDir}, nil
+	// The one call, before the first clone: it may set the cause of each clone's stop. ctx
+	// has the setup's deadline, the only limit on hdiutil.
+	folder, done := stepClonesDirOf(ctx, clonesDir, clones)
+	return &stepsPlan{workflow: s.workflow, manifest: m, source: src, repos: repos, clones: clones,
+		under: under, clonesDir: folder, done: done}, nil
 }
 
-// stepClonesFolder is the folder that the clones of the steps are made in, under the
-// folder above the run's in/: the one place where the run chooses it. It does not exist
-// yet, and no mount reaches it.
+// stepClonesDirOf is the folder for the clones in dir that c makes, and what removes it,
+// see [stepvolume.ClonesDir]: on a Mac whose disk ignores letter case, a folder on a
+// case-sensitive disk image. A variable for the tests, so that no test attaches an image.
+var stepClonesDirOf = func(ctx context.Context, dir string, c stepClones) (string, func() error) {
+	return stepvolume.ClonesDir(ctx, dir, c)
+}
+
+// stepClonesFolder is the default folder of the clones of the steps, under the folder
+// above the run's in/: the one place where the run chooses it. It does not exist yet, and
+// no mount reaches it. On a Mac whose disk ignores letter case, [stepClonesDirOf] puts the
+// clones on a disk image instead.
 func stepClonesFolder(under string) string { return filepath.Join(under, stepClonesDir) }
 
 // newStepClones makes the clones of the steps of m, see [stepclone.New]. A variable for

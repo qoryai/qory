@@ -12,6 +12,39 @@ import (
 	"github.com/qoryai/qory/internal/stepmanifest"
 )
 
+// stepvolumeClonesDir is the value that qory run gives stepClonesDirOf, kept before init
+// replaces it.
+var stepvolumeClonesDir = stepClonesDirOf
+
+// No test of cmd attaches a disk image for the step clones: they stay in the run's
+// folder, unless a test sets [SetStepClonesDir].
+func init() {
+	stepClonesDirOf = func(_ context.Context, dir string, _ stepClones) (string, func() error) {
+		return dir, func() error { return nil }
+	}
+}
+
+// StepClonesDirCall is one call of the step clones' folder that [SetStepClonesDir] saw:
+// the default folder, and whether the call's context had a deadline.
+type StepClonesDirCall struct {
+	Dir      string
+	Deadline bool
+}
+
+// SetStepClonesDir makes folder the folder of the step clones, as a disk image's folder
+// is, with done as what removes it, and returns each call it saw and what restores the
+// default of the tests.
+func SetStepClonesDir(folder string, done func() error) (calls *[]StepClonesDirCall, restore func()) {
+	old := stepClonesDirOf
+	calls = new([]StepClonesDirCall)
+	stepClonesDirOf = func(ctx context.Context, dir string, _ stepClones) (string, func() error) {
+		_, deadline := ctx.Deadline()
+		*calls = append(*calls, StepClonesDirCall{Dir: dir, Deadline: deadline})
+		return folder, done
+	}
+	return calls, func() { stepClonesDirOf = old }
+}
+
 // SetPlainStepClones makes each step's clone a plain checkout of each repository's commit
 // from its private git source, with no bind and none of stepclone's checks, and returns
 // what restores [stepclone.New]. A session-loop test runs it: its temporary folder may lie
@@ -53,6 +86,8 @@ func (s stopClones) Second(context.Context, string, string) (*stepclone.Clone, e
 	return nil, &stepclone.Stop{Line: string(s)}
 }
 
+func (stopClones) SetCaseCause(string) {}
+
 // plainClones are the clones of [SetPlainStepClones].
 type plainClones []stepclone.Repository
 
@@ -63,6 +98,8 @@ func (p plainClones) First(ctx context.Context, _, dir string) (*stepclone.Clone
 func (p plainClones) Second(ctx context.Context, _, dir string) (*stepclone.Clone, error) {
 	return p.make(ctx, dir)
 }
+
+func (plainClones) SetCaseCause(string) {}
 
 // make checks out each repository's commit into its folder in dir, with an index file
 // beside dir, so the git source stays as it is.

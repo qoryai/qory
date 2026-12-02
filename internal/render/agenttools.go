@@ -76,8 +76,8 @@ type CommandGuard interface {
 	// project's configuration, such as its settings, skills, agents, commands and
 	// servers, at the root of a folder that it reads and in any folder below it. A path
 	// covers the file at it and everything under the folder at it, at any depth and in
-	// any case: .claude covers sub/.claude/x and not .claude-notes. A review join and a
-	// Verify session raise a finding, which a member approves, for each file at one of
+	// any case: .claude covers sub/.claude/x and not .claude-notes. A review join raises
+	// a finding, which a member approves, for each file at one of
 	// them that the change adds, changes or removes.
 	ProjectPaths() []string
 }
@@ -108,27 +108,46 @@ func ReviewGuard(rt Runtime) (CommandGuard, bool) {
 	return guard, true
 }
 
-// VerifyGuard is a runtime that writes the settings of a Verify session: a session that
-// writes its checkout and writes its reports in a folder outside it. A [SettingsInliner]
-// with no VerifyGuard stops a Verify session before it starts, since its settings would
-// get no rules for the reports folder. A runtime that is no SettingsInliner, which
-// passes no settings with a flag, runs the session with no added rules. A run applies
-// the settings only for a guard that is a SettingsInliner too, see [VerifyGuardOf]. A
-// runtime adds its guard by implementing the method in its package, with no change to
-// shared code.
-type VerifyGuard interface {
-	// VerifySettings returns settings, the settings of the harness as one JSON object, as
-	// the JSON of the settings of a Verify session whose reports folder is reports: its
-	// agents may read and edit reports beside the checkout. Every other key of settings
-	// stays as it is. shown is the settings file as an error shows it, "" for none. The
-	// error starts with the fix.
-	VerifySettings(settings map[string]any, shown, reports string) ([]byte, error)
+// CheckWriterGuard is a runtime that writes the settings of the session that writes the
+// locked checks: the session of a workflow that the before_session.pushed_by of a workflow
+// of the stack names. Its settings allow only the commands of that session, so a command
+// cannot change the harness's home, push a lock past the checks script, or run tests past
+// it. A runtime with no CheckWriterGuard, or with no [SettingsInliner], stops that session
+// before it starts, see [CheckWriterGuardOf]. A runtime adds its guard by implementing the
+// method in its package, with no change to shared code.
+type CheckWriterGuard interface {
+	// CheckWriterSettings returns settings, the settings of the harness as one JSON object,
+	// as the JSON of the settings of the session at p: the runtime denies, with no prompt,
+	// every command that is not one of the session, and every edit of a git folder. Every
+	// other key of settings stays as it is. shown is the settings file as an error shows
+	// it, "" for none. The error starts with the fix.
+	CheckWriterSettings(settings map[string]any, shown string, p CheckWriterPlaces) ([]byte, error)
 }
 
-// VerifyGuardOf returns rt as the [VerifyGuard] of a Verify session, or false when rt is
-// no VerifyGuard or no [SettingsInliner], as [ReviewGuard] does.
-func VerifyGuardOf(rt Runtime) (VerifyGuard, bool) {
-	guard, ok := rt.(VerifyGuard)
+// CheckWriterPlaces are the places of the session that writes the locked checks, which
+// [CheckWriterGuard.CheckWriterSettings] limits its agents to.
+type CheckWriterPlaces struct {
+	// Home is the harness's home.
+	Home string
+	// Artifacts is the folder of the run's artifact files, where artifact pull writes.
+	Artifacts string
+	// Locks are the artifact types whose versions the session pushes, each the
+	// before_session.artifact of a workflow whose pushed_by is the session's workflow.
+	Locks []string
+	// Write are the folders of the checkout that the session edits, in this order.
+	Write []string
+	// Inputs is the run's inputs folder, with inputs.json and open-findings.json, at the
+	// same path in the wall.
+	Inputs string
+	// Workflow is the name of the session's workflow.
+	Workflow string
+}
+
+// CheckWriterGuardOf returns rt as the [CheckWriterGuard] of the session that writes the
+// locked checks, or false when rt is no CheckWriterGuard or no [SettingsInliner], as
+// [ReviewGuard] does.
+func CheckWriterGuardOf(rt Runtime) (CheckWriterGuard, bool) {
+	guard, ok := rt.(CheckWriterGuard)
 	if _, inlines := rt.(SettingsInliner); !ok || !inlines {
 		return nil, false
 	}

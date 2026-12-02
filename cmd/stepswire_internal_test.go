@@ -118,6 +118,93 @@ func TestStepFoldersOutsideEveryBoundFolder(t *testing.T) {
 	}
 }
 
+// TestStepClonesInAFolderWithASpace runs the steps in a clones folder whose name has a space,
+// as the mount point of a disk image can, "/Volumes/qory-steps-501 1": the checks of the
+// bound folders pass, the step runs in its clone in that folder, and it binds places of its
+// clone only, never the clones' folder or a folder above it. A mount that holds the folder
+// stops the run before any step, with the folder quoted.
+func TestStepClonesInAFolderWithASpace(t *testing.T) {
+	sc := newStepCase(t, oneStep())
+	sc.clones.files["tests/a.txt"] = "a"
+	sc.clones.readOnly = []string{"tests/a.txt"}
+	sc.s.clonesDir = filepath.Join(t.TempDir(), "qory-steps-501 1", "runs", "run-1")
+	if err := os.MkdirAll(sc.s.clonesDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	clones, err := filepath.EvalSymlinks(sc.s.clonesDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := &runSpec{}
+	spec.Dir = t.TempDir()
+	if _, err := runPlannedSteps(context.Background(), stepsPlanOf(sc), sc.run, spec, 1, func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	if len(sc.run.specs) != 1 {
+		t.Fatalf("%d steps ran, want 1", len(sc.run.specs))
+	}
+	step := sc.run.specs[0]
+	if filepath.Dir(step.Dir) != clones {
+		t.Errorf("the step ran in %q, want a clone in %q", step.Dir, clones)
+	}
+	if len(step.Mounts) == 0 {
+		t.Error("the step binds nothing, want its clone's read_only place")
+	}
+	for _, m := range step.Mounts {
+		if !strings.HasPrefix(m.Path, step.Dir+string(filepath.Separator)) {
+			t.Errorf("the step binds %q, outside its clone %q", m.Path, step.Dir)
+		}
+	}
+
+	sc = newStepCase(t, oneStep())
+	sc.s.clonesDir = filepath.Join(t.TempDir(), "qory-steps-501 1")
+	if err := os.Mkdir(sc.s.clonesDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	spec = &runSpec{}
+	spec.Dir = t.TempDir()
+	spec.Mounts = []wall.Mount{{Path: filepath.Dir(sc.s.clonesDir), ReadOnly: true}}
+	_, err = runPlannedSteps(context.Background(), stepsPlanOf(sc), sc.run, spec, 1, func(string) {})
+	if err == nil || !strings.HasPrefix(err.Error(), "Bind no folder that holds \""+sc.s.clonesDir+"\"") || len(sc.run.specs) != 0 {
+		t.Errorf("a mount above the clones: %v after %d steps, want the stop before any", err, len(sc.run.specs))
+	}
+}
+
+// causeClones records the cause that SetCaseCause sets.
+type causeClones struct {
+	fakeClones
+	cause []string
+}
+
+func (c *causeClones) SetCaseCause(line string) { c.cause = append(c.cause, line) }
+
+// TestTheStepClonesFolderComesFromStepvolume calls the value that qory run gives
+// stepClonesDirOf on a folder whose disk ignores letter case, with $HOME and
+// $XDG_CACHE_HOME empty: as stepvolume.ClonesDir does, it finds no cache folder for the
+// disk image, so it attaches none, returns the folder, and sets the cause of each clone's
+// stop. On a disk that tells case apart, as on Linux, the test is skipped.
+func TestTheStepClonesFolderComesFromStepvolume(t *testing.T) {
+	folds, err := stepclone.FoldsCase(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !folds {
+		t.Skip("the temporary folder is on a disk that tells letter case apart")
+	}
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_CACHE_HOME", "")
+	dir := t.TempDir()
+	c := &causeClones{}
+	folder, done := stepvolumeClonesDir(context.Background(), dir, c)
+	if folder != dir || done == nil || done() != nil {
+		t.Errorf("folder %q, want %q, and a done that does nothing", folder, dir)
+	}
+	const want = "qory could not make a case-sensitive disk image for the step copies: "
+	if len(c.cause) != 1 || !strings.HasPrefix(c.cause[0], want) {
+		t.Errorf("causes %q, want one that starts with %q", c.cause, want)
+	}
+}
+
 // TestPutBackBasesBelongToTheirRepository gives each repository the put_back.base commits
 // that name it, and the run's repository those that name none.
 func TestPutBackBasesBelongToTheirRepository(t *testing.T) {

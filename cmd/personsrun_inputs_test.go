@@ -416,6 +416,64 @@ func personsWalledRunsPushCheck(t *testing.T, program bool) {
 	}
 }
 
+// TestAPersonsRunThroughViaStoresFromItsSession is a walled run with neither a run code nor
+// a run key on a machine whose forager.yaml sets gateway.server.via, whose harness declares
+// a push check for spec: the run registers itself through via, which gives it a run key, but
+// it is a person's run, so it writes no session inputs for the checks and gets no rule
+// before them. Its session's push of spec, and its verdict, pass the run API check.
+func TestAPersonsRunThroughViaStoresFromItsSession(t *testing.T) {
+	const id = "0192f0c1-7d4e-7a2b-8c3d-777777777777"
+	checksCheckout(t, "    judges: false\n")
+	t.Cleanup(func() { config.SetServerVariables(config.ServerVariables{}) })
+	kept := filepath.Join(string(configDir()), foragerdir.RunKeysDir, id)
+	g := newKeptKeyGateway(t, func() string { return kept })
+	srv := newFakeServer(t, "")
+	srv.choose(receiver.Default, g.url(), newKey(t))
+	via := newViaGateway(t, srv.URL)
+	docker, log := checkDocker(t, 0, "")
+	serverFile(t, srv, via.via()+"wall:\n  adapter: docker\n  image: example.com/agent:1\n  command: "+docker+"\n  helper: "+staticELF(t)+"\n  user: \"1000:1000\"\n")
+	t.Setenv("QORY_RUN_KEY", "")
+	var check func(context.Context, session.RunAPIRequest) (*session.RunAPIRefusal, error)
+	api := newPushAPI(t)
+	_, _, restore := cmd.OpenNowhereWith(cmd.Nowhere{
+		RunAPI: api.base(),
+		OnOpen: func(spec session.OpenSpec) {
+			api.mu.Lock()
+			defer api.mu.Unlock()
+			api.runID = spec.RunID
+		},
+		SetRunAPICheck: func(c func(context.Context, session.RunAPIRequest) (*session.RunAPIRefusal, error)) error {
+			check = c
+			return nil
+		},
+	})
+	defer restore()
+	var push, verdict *session.RunAPIRefusal
+	var pushErr, verdictErr error
+	agentInCopy(t, func(session.SessionSpec) {
+		if check == nil {
+			t.Error("the walled run's open has no RunAPICheck")
+			return
+		}
+		push, pushErr = check(context.Background(), session.RunAPIRequest{Path: "/artifacts", Body: specPush(t)})
+		verdict, verdictErr = check(context.Background(), session.RunAPIRequest{Path: "/verdict", Body: []byte(`{"verdict":"passed"}`)})
+	})
+	out, err := run(t, "run", "claude", "--run-id", id, "--", "-p", "hi")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	wants(t, out, "qory run: through the gateway "+g.host()+", run "+id+"\n")
+	if relayed := via.relayed(); len(relayed) == 0 {
+		t.Fatalf("the run registered nothing through via:\n%s", out)
+	}
+	if push != nil || pushErr != nil {
+		t.Errorf("the session's push of spec got %+v, %v, want it to pass\n%s", push, pushErr, checkLog(t, log))
+	}
+	if verdict != nil || verdictErr != nil {
+		t.Errorf("the session's verdict got %+v, %v, want it to pass", verdict, verdictErr)
+	}
+}
+
 // checksCheckout is a committed git checkout, made the working directory, whose harness has
 // the module hello and [checksModule], which declares push checks for branch and spec, and
 // whose stack has the extra lines given, such as an extensions block.

@@ -209,17 +209,10 @@ type reviewCfg struct {
 	// review, when set, is called with what the review session of each review join sees,
 	// after its agent ran, to write the session's reports and record its verdict.
 	review func(p *pushRepo, seen *reviewSeen)
-	// verify makes session 1 a Verify session: the workflow hello has the access
-	// write-no-push and the review group reviewers. files and workflows are added to the
-	// files of the module and to the workflows of such a run.
-	verify    bool
-	files     map[string]string
-	workflows map[string]any
-	// checkoutStack, with verify, has the run compose the stack from the checkout's
-	// qory.yaml, and no harness document.
-	checkoutStack bool
-	findings      func(ctx context.Context) ([]byte, error)
-	postFindings  func(ctx context.Context, body []byte) ([]byte, error)
+	// files are added to the files of the module.
+	files        map[string]string
+	findings     func(ctx context.Context) ([]byte, error)
+	postFindings func(ctx context.Context, body []byte) ([]byte, error)
 	// failed, when not 0, is the number of the session whose agent exits 7.
 	failed int
 	// joined, when set, gets the spec of each session as it joins, before its agent runs.
@@ -272,19 +265,7 @@ func reviewRunWith(t *testing.T, cfg reviewCfg, answers ...string) (r pushed, jo
 				files["modules/hello/agents/code-reviewer.md"] = cfg.agent
 			}
 		}
-		workflows := reviewWorkflows
-		if cfg.verify {
-			workflows = map[string]any{"hello": map[string]any{"access": "write-no-push", "review_group": "reviewers"}}
-			maps.Copy(workflows, cfg.workflows)
-		}
-		if cfg.checkoutStack {
-			files = maps.Clone(files)
-			files["qory.yaml"] = ownStack("apiVersion: qory.dev/v1alpha1\ntarget:\n  runtime: claude\nmodules:\n  - name: hello\n    source: {path: modules/hello}\n" +
-				"workflows:\n  hello:\n    access: write-no-push\n    review_group: reviewers\n")
-			p = newPushRepoWith(t, "write-no-push", files)
-		} else {
-			p, _ = sharedPushRepoWith(t, files, workflows, answers...)
-		}
+		p, _ = sharedPushRepoWith(t, files, reviewWorkflows, answers...)
 	}
 	p.onSetCheck = cfg.onSetCheck
 	p.findings, p.postFindings = cfg.findings, cfg.postFindings

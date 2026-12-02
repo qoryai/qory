@@ -247,6 +247,38 @@ func newFinding(point string) reviewround.Finding {
 		Proof: "failing check: " + point, Point: point}
 }
 
+// TestFindingsFileHasALimit: a findings file over the limit is not written, and the stop
+// has the fix on line 1 and the file with its size on line 2. The limit is 64 MiB, which
+// the harness contract states.
+func TestFindingsFileHasALimit(t *testing.T) {
+	if maxFindingsFile != 64<<20 {
+		t.Errorf("the limit is %d bytes, want 64 MiB", maxFindingsFile)
+	}
+	findings := []fileFinding{{ID: "f1", Point: strings.Repeat("a", 200)}}
+	data, err := fileJSONWithin(1, findings, 1<<20)
+	if err != nil || len(data) == 0 {
+		t.Fatalf("a small file: %d bytes, %v", len(data), err)
+	}
+	if _, err := fileJSONWithin(1, findings, len(data)); err != nil {
+		t.Errorf("a file at the limit: %v", err)
+	}
+	_, err = fileJSONWithin(1, findings, len(data)-1)
+	var large *findingsTooLarge
+	if !errors.As(err, &large) || large.bytes != len(data) {
+		t.Fatalf("a file over the limit: %v", err)
+	}
+	stop := findingsFileStop(err, "previous_findings", "the review did not start").Error()
+	first, second, _ := strings.Cut(stop, "\n")
+	if first != "Close findings of the work item in Qory Apiary, then start the stage again" ||
+		!strings.Contains(second, fmt.Sprintf("previous_findings would have %d bytes, over the 64 MiB that a session reads, so the review did not start", len(data))) {
+		t.Errorf("the stop is %q", stop)
+	}
+	other := findingsFileStop(errors.New("The finding f1 has no stage."), openFindingsFile, "the session did not start").Error()
+	if !strings.HasPrefix(other, "The findings of the work item do not pass qory's checks, so the session did not start") {
+		t.Errorf("the stop of findings that do not pass is %q", other)
+	}
+}
+
 func TestReviewLedgerReportEvents(t *testing.T) {
 	repeat := newFinding("again")
 	repeat.ID = "f4"

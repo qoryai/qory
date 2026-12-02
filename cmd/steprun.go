@@ -30,9 +30,11 @@ type stepRunner interface {
 }
 
 // stepClones makes the folder that one step runs in, as [*stepclone.Clones] does.
+// SetCaseCause is called once, before the first clone.
 type stepClones interface {
 	First(ctx context.Context, id, dir string) (*stepclone.Clone, error)
 	Second(ctx context.Context, id, dir string) (*stepclone.Clone, error)
+	SetCaseCause(line string)
 }
 
 var _ stepClones = (*stepclone.Clones)(nil)

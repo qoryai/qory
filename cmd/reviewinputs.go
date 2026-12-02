@@ -35,8 +35,8 @@ type reviewSession struct {
 	// writes its report, as <agent>.json.
 	Reports string `json:"reports"`
 	// SuiteResult is the absolute path of the suite result file, see suite.WriteResult,
-	// left out for a session at write-no-push access, such as verify-a-ticket, which runs
-	// no full suite.
+	// left out for the review after a session at write-no-push access, whose run has no
+	// full suite.
 	SuiteResult string `json:"suite_result,omitempty"`
 	// PreviousFindings is the absolute path of the file with the findings that the group's
 	// reviewers raised in the rounds before, left out when the work item has none.
@@ -44,6 +44,10 @@ type reviewSession struct {
 	// BuildReport is the absolute path of the report of the implement-changes session,
 	// left out when there is none.
 	BuildReport string `json:"build_report,omitempty"`
+	// Verification is the absolute path of the newest verification that the stage wrote,
+	// for the review join after Verify; left out for any other session and when the stage
+	// wrote none.
+	Verification string `json:"verification,omitempty"`
 }
 
 // reviewSessionInputs is the members of qory that the inputs.json of the review-changes

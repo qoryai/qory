@@ -11,10 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/forager/wall"
@@ -84,17 +81,19 @@ type reviewJoinSetup struct {
 	// of the session, which lists the reviewers of its group.
 	findings *findingsRun
 	res      *compose.Result
-	// For the first session of a Verify run, see [verifiesAsReview], which [planVerify]
-	// plans: the session keeps its checkout, so no suite, no working folder and no
-	// read-only join. access is the access that the composed stack declares for the
-	// workflow, target the run's target, snapshot the work item as the run read it at its
-	// start, and types the artifact types of the composed process.
-	access   string
+	// For the review join after Verify, which [planVerifyReview] plans: target is the run's
+	// target, snapshot the work item as the run read it at its start, and types the
+	// artifact types of the composed process, with the send of each from the run
+	// documents, see [codeRun.deliveredTypes].
 	target   *contracts.Target
 	snapshot *runapi.Snapshot
 	types    []exports.ProcessType
 	// targetVersion is the target version of the run's documents, a commit of the target.
 	targetVersion string
+	// steps is the plan of the steps before a session of the run, nil for none, and
+	// stepResults the folder of their results, "" for none.
+	steps       *stepsPlan
+	stepResults string
 }
 
 // reviewJoinPlan is what one review join reads and writes, made before the join: the fresh
@@ -151,49 +150,27 @@ type reviewJoinPlan struct {
 	changedErr error
 	// verdictBefore is the id of the newest verdict of the run before the session joins.
 	verdictBefore string
-	// verify is true for the plan of a Verify session, see [planVerify]. root is its
-	// checkout, the one writable mount beside the reports folder, access the access that
-	// the composed stack declares for its workflow, pushedBase whether its base is the
-	// base of a pull-request version, occasion the number that its round is posted under,
-	// see [findingsPoster.round], and missingOccasion the number of the round that has
-	// the finding of each missing report alone, see [findingsRun.postVerify].
-	verify          bool
-	root            string
-	access          string
-	pushedBase      bool
-	occasion        int
-	missingOccasion int
-	// copyRun and copySpec are the run and its spec, which the copy session used, kept for
-	// [reviewJoinPlan.checkHead] of a Verify session. headLock lets one read of HEAD run at
-	// a time, since the container has a fixed name and the read replaces state/head.
-	copyRun  openedRun
-	copySpec *runSpec
-	headLock headLock
+	// verify is true for the plan of the review join after Verify, see [planVerifyReview],
+	// and pushedBase whether its base is the base of a pull-request version.
+	verify     bool
+	pushedBase bool
+	// stepResults is the folder of the results of the steps before the Verify session,
+	// which the join reads read-only, and stepIDs the ids of the steps of its first pass,
+	// in the manifest's order. verification is the bytes of the newest verification of
+	// the stage, nil when the stage stored none that qory could read, see
+	// [reviewJoinPlan.inputs].
+	stepResults  string
+	stepIDs      []string
+	verification []byte
 }
-
-// headLock lets one holder at a time through, and lets a caller that waits stop when its
-// context ends. Its zero value is ready to use.
-type headLock struct {
-	once  sync.Once
-	slots chan struct{}
-}
-
-// acquire waits for the lock, or for the end of ctx, and returns the error of ctx then.
-func (l *headLock) acquire(ctx context.Context) error {
-	l.once.Do(func() { l.slots = make(chan struct{}, 1) })
-	select {
-	case l.slots <- struct{}{}:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-func (l *headLock) release() { <-l.slots }
 
 // workspace is the folders of the join, for [reviewJoinSpec].
 func (p *reviewJoinPlan) workspace() reviewWorkspace {
-	return reviewWorkspace{work: p.work, commit: p.copy.Commit(), reports: p.reportsMount}
+	ws := reviewWorkspace{work: p.work, commit: p.copy.Commit(), reports: p.reportsMount}
+	if p.stepResults != "" {
+		ws.readOnly = []wall.Mount{stepsMount(p.stepResults)}
+	}
+	return ws
 }
 
 // planReviewJoin makes the plan of a review join and its folders, and returns the first
@@ -566,8 +543,9 @@ func (p *reviewJoinPlan) makeCopy(ctx context.Context, run openedRun, spec *runS
 		fmt.Fprintf(out, "the copy for the reviewers leaves out %d links and submodules of the commit\n", len(left))
 	}
 	if p.verify {
-		// The session writes the checkout, so the commit that its HEAD points to, as the copy
-		// session read it, must be the commit of the copy and the diff.
+		// The Verify session wrote the checkout and pushed nothing, so the commit that its
+		// HEAD points to, as the copy session read it, must be the commit of the copy and
+		// the diff. No process of the run writes the checkout while the copy is made.
 		head, err := p.copy.Head()
 		if err != nil {
 			return reviewCopyStop(err)
@@ -576,100 +554,12 @@ func (p *reviewJoinPlan) makeCopy(ctx context.Context, run openedRun, spec *runS
 			return reviewStop("The checkout's HEAD is not the commit the review reads, so the review did not start",
 				fmt.Sprintf("The checkout's HEAD is %s, and the review reads %s", strconv.Quote(head), p.commit))
 		}
-		p.copyRun, p.copySpec = run, spec
 	}
 	if err := p.postAgentFiles(ctx, files); err != nil {
 		return err
 	}
 	p.changed, p.changedErr = p.copy.DiffPaths()
 	return nil
-}
-
-// headCheckLimit is how long [reviewJoinPlan.checkHead] lets its container run. The check
-// of a verdict has 90 seconds in all, see [runPushChecks.runAPICheck].
-var headCheckLimit = 30 * time.Second
-
-// headMoved is the error of [reviewJoinPlan.checkHead] for a checkout whose HEAD is not
-// the commit that the review read. Its text is the form of [reviewStop].
-type headMoved struct{ error }
-
-func (e headMoved) Unwrap() error { return e.error }
-
-// checkHead reads the HEAD of the Verify session's checkout again, in a container of the
-// run's image from the files of the git folder with no git, as the copy session read it,
-// and stops with a [headMoved] when it is not the commit of the review. Any other failure
-// to read it is a stop too. what is the end of the first line: what the caller did not do.
-//
-// shortcut: after the last read, HEAD stays unchanged only if no process writes the
-// checkout, and the git folder may change between the check of its type and the mount;
-// replace it when no process writes the checkout after the session. A verdict recorded at
-// a check binds the HEAD that was read then, and a later move does not change that
-// verdict; the end of the session reads HEAD again only when it posts the round.
-func (p *reviewJoinPlan) checkHead(ctx context.Context, what string) error {
-	if err := p.headLock.acquire(ctx); err != nil {
-		return err
-	}
-	defer p.headLock.release()
-	// The session writes the checkout: a git folder that it replaced with a link is never
-	// mounted.
-	if info, err := os.Lstat(p.source); err != nil || !info.IsDir() {
-		return reviewStop("The checkout's .git is not a folder any more, so "+what,
-			fmt.Sprintf("The review reads the HEAD from %s", strconv.Quote(p.source)))
-	}
-	s, err := p.copy.HeadSession(p.source)
-	if err != nil {
-		return reviewCopyStopAt(err, what)
-	}
-	// The read replaces state/head, so a read that writes none leaves no earlier commit.
-	if err := p.copy.RemoveHead(); err != nil {
-		var stopped *reviewcopy.Stop
-		if errors.As(err, &stopped) {
-			return reviewStop(stopped.Cause+", so "+what, shownErrorText(stopped.Detail))
-		}
-		return err
-	}
-	var out lastLine
-	c := gitContainerFor(p.copyRun, p.copySpec, p.copySpec.RunID, runcopy.GitSession{Command: s.Command, Args: s.Args, Env: s.Env, Dir: s.Dir},
-		[]wall.Mount{{Path: p.source, ReadOnly: true}, {Path: p.copy.Root()}}, &out)
-	c.Name = "qory-review-head-" + p.copySpec.RunID
-	limited, cancel := context.WithTimeout(ctx, headCheckLimit)
-	defer cancel()
-	code, err := runGitContainer(limited, c)
-	switch {
-	case ctx.Err() != nil:
-		return ctx.Err()
-	case limited.Err() != nil:
-		return reviewStop(fmt.Sprintf("Reading the checkout's HEAD passed its limit of %s, so %s", headCheckLimit, what), "")
-	case err != nil:
-		return reviewStop("The container that reads the checkout's HEAD did not start, so "+what, shownError(err))
-	case code != 0:
-		return headReadStop(code, out.text(), what)
-	}
-	head, err := p.copy.Head()
-	if err != nil {
-		return reviewCopyStopAt(err, what)
-	}
-	if head != p.commit {
-		return headMoved{reviewStop("The checkout's HEAD is not the commit the review read, so "+what,
-			fmt.Sprintf("The checkout's HEAD is %s, and the review read %s", strconv.Quote(head), p.commit))}
-	}
-	return nil
-}
-
-// headReadStop is the stop for a read of the checkout's HEAD that exited with code and
-// whose last line was text. A line of the script, "qory review copy: <reason>", is the
-// cause on line 1, and the exit code is line 2; any other last line follows the exit code.
-func headReadStop(code int, text, what string) error {
-	exited := fmt.Sprintf("Reading the checkout's HEAD exited with %d", code)
-	reason, ok := strings.CutPrefix(text, "qory review copy: ")
-	if ok {
-		reason = shownErrorText(reason)
-	}
-	if !ok || reason == "" {
-		return reviewStop(exited+", so "+what, shownErrorText(text))
-	}
-	first, size := utf8.DecodeRuneInString(reason)
-	return reviewStop(string(unicode.ToUpper(first))+reason[size:]+", so "+what, exited)
 }
 
 // maxShownProjectFiles is the most paths that [shownProjectFiles] shows, and
@@ -716,7 +606,7 @@ func (p *reviewJoinPlan) inputs(ctx context.Context, in string) (reviewSessionIn
 	diff := filepath.Join(dir, "commit.diff")
 	files := []struct{ from, to string }{{p.suiteFile, suite}, {p.copy.Diff(), diff}}
 	if p.verify {
-		// A Verify session runs no full suite and writes no build report.
+		// The run of the review after Verify ran no full suite and wrote no build report.
 		suite, files = "", files[1:]
 	}
 	for _, c := range files {
@@ -729,9 +619,24 @@ func (p *reviewJoinPlan) inputs(ctx context.Context, in string) (reviewSessionIn
 		return reviewSessionInputs{}, err
 	}
 	if p.verify {
-		return newReviewSessionInputs(p.commit, p.copy.Commit(), diff, p.reports, "", previous, "")
+		verification, err := p.stageFile(ctx, filepath.Join(dir, verificationType), verificationType, "verification")
+		if err != nil {
+			return reviewSessionInputs{}, err
+		}
+		if verification != "" {
+			// qory reads the bytes that the reviewers read, for the findings of the round. A
+			// file that it cannot read counts as no verification.
+			if data, err := os.ReadFile(verification); err == nil {
+				p.verification = data
+			}
+		}
+		r, err := newReviewSessionInputs(p.commit, p.copy.Commit(), diff, p.reports, "", previous, "")
+		if err == nil && verification != "" {
+			r.ReviewSession.Verification = verification
+		}
+		return r, err
 	}
-	report, err := p.buildReport(ctx, filepath.Join(dir, "build-report"))
+	report, err := p.stageFile(ctx, filepath.Join(dir, "build-report"), "build-report", "build report")
 	if err != nil {
 		return reviewSessionInputs{}, err
 	}
@@ -746,7 +651,7 @@ func (p *reviewJoinPlan) previousFile(dir string) (string, error) {
 	}
 	data, err := previousFindings(p.round, p.stageSlug, p.roles, p.found)
 	if err != nil {
-		return "", reviewStop("The findings of the work item do not pass qory's checks, so the review did not start", shownError(err))
+		return "", findingsFileStop(err, "previous_findings", "the review did not start")
 	}
 	var file findingsFile
 	if err := json.Unmarshal(data, &file); err != nil {
@@ -780,26 +685,29 @@ func copyReadOnly(src, dst string) error {
 	return os.Chmod(dst, 0o444)
 }
 
-// buildReport fetches the newest version of the artifact type build-report that the stage
-// wrote, a version that is neither cancelled nor a withdrawal, into the new folder dir, as
-// one read-only file, and returns its path; "" when no version qualifies. The newest is
-// the one with the latest time, then the highest number. A version with another number of
-// files than one is an error: the member is one file.
-func (p *reviewJoinPlan) buildReport(ctx context.Context, dir string) (string, error) {
+// stageFile fetches the newest version of the artifact type typ that the stage wrote, a
+// version that is neither cancelled nor a withdrawal, into the new folder dir, as one
+// read-only file, and returns its path; "" when no version qualifies. The newest is the
+// one with the latest time, then the highest number. A version with another number of
+// files than one is an error: the member is one file. what names the type in a stop,
+// such as "build report". The type is a parameter because the start artifacts of a
+// session hold only the plan types that a gate approved, never a type that the stage
+// writes, such as build-report or verification.
+func (p *reviewJoinPlan) stageFile(ctx context.Context, dir, typ, what string) (string, error) {
 	index, err := p.client.Artifacts(ctx)
 	if featureOff(err) {
 		return "", nil
 	}
 	if err != nil {
-		return "", withCause(reviewStop("Reading the build report failed, so the review did not start", shownError(err)), err)
+		return "", withCause(reviewStop("Reading the "+what+" failed, so the review did not start", shownError(err)), err)
 	}
-	found := newestOfType(index, "build-report", p.stage)
+	found := newestOfType(index, typ, p.stage)
 	if found == nil {
 		return "", nil
 	}
 	if len(found.Files) != 1 || !runapi.LocalFilename(found.Files[0].Filename) {
-		return "", reviewStop(fmt.Sprintf("The newest build report has %d files, so the review did not start", len(found.Files)),
-			fmt.Sprintf("A build report is one file with a plain name, and the version is %s", found.ID))
+		return "", reviewStop(fmt.Sprintf("Store the %s as one file with a plain name, then start the stage again", what),
+			fmt.Sprintf("The newest %s, the version %s, has %d files, so the review did not start", what, found.ID, len(found.Files)))
 	}
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		return "", reviewStop(fmt.Sprintf("Making %s in the inputs folder failed, so the review did not start", strconv.Quote(dir)), shownError(err))
@@ -821,7 +729,7 @@ func (p *reviewJoinPlan) buildReport(ctx context.Context, dir string) (string, e
 				detail = inner
 			}
 		}
-		return "", withCause(reviewStop("Fetching the build report failed, so the review did not start", shownError(detail)), err)
+		return "", withCause(reviewStop("Fetching the "+what+" failed, so the review did not start", shownError(detail)), err)
 	}
 	if err := os.Chmod(path, 0o444); err != nil {
 		return "", reviewModesStop(err)
@@ -837,14 +745,11 @@ func (p *reviewJoinPlan) buildReport(ctx context.Context, dir string) (string, e
 // reports folder keeps the rules of [checkReviewReports] against the mounts and against
 // Written.
 func (p *reviewJoinPlan) check(join session.SessionSpec) error {
-	if p.verify {
-		return p.checkVerify(join)
-	}
 	if !join.WorkspaceReadOnly || join.Dir != p.work {
 		return reviewStop("The review's working folder is not the empty folder qory made, so the review did not start",
 			fmt.Sprintf("The working folder is %s", strconv.Quote(join.Dir)))
 	}
-	if err := checkReviewReports(p.reports, p.work, p.artifacts, p.home, join.Mounts, os.Geteuid(), p.access); err != nil {
+	if err := checkReviewReports(p.reports, p.work, p.artifacts, p.home, join.Mounts, os.Geteuid()); err != nil {
 		return err
 	}
 	if err := p.checkWritten(join.Written); err != nil {
@@ -868,6 +773,14 @@ func (p *reviewJoinPlan) check(join session.SessionSpec) error {
 	if readOnly[p.copy.Commit()] != 1 {
 		return reviewStop("The review has no copy of the commit or no writable reports folder, so it did not start",
 			fmt.Sprintf("The copy is %s and the reports folder is %s", strconv.Quote(p.copy.Commit()), strconv.Quote(p.reports)))
+	}
+	if p.stepResults != "" {
+		// The step results keep the rules that the Verify session's join checked, on this
+		// join's final mounts: the reviewers read what qory wrote, and nothing writes it.
+		if err := checkStepResults(p.stepResults, p.work, p.artifacts, p.home, join.Mounts, os.Geteuid()); err != nil {
+			// A review join is a session of a run from a run code.
+			return fmt.Errorf("%w%s", err, codeUsed)
+		}
 	}
 	return nil
 }

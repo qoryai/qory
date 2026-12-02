@@ -78,8 +78,8 @@ func TestStartsReviewers(t *testing.T) {
 }
 
 // TestJoinsAsReview is the table of later sessions: a read session with a review group
-// joins a run at write, and nothing else that differs from the run's level does. A run at
-// write-no-push pushes no commit, so no suite of a commit exists for a review to read.
+// joins a run at write or at write-no-push, and nothing else that differs from the run's
+// level does.
 func TestJoinsAsReview(t *testing.T) {
 	table := map[string]stack.Workflow{
 		"review": {Access: stack.AccessRead, ReviewGroup: "reviewers"},
@@ -91,9 +91,10 @@ func TestJoinsAsReview(t *testing.T) {
 		want             bool
 	}{
 		{"review", stack.AccessRead, stack.AccessWrite, true},
-		{"review", stack.AccessRead, stack.AccessWriteNoPush, false},
+		{"review", stack.AccessRead, stack.AccessWriteNoPush, true},
 		{"review", stack.AccessRead, stack.AccessRead, false}, // equal: not a review join
 		{"plain", stack.AccessRead, stack.AccessWrite, false},
+		{"plain", stack.AccessRead, stack.AccessWriteNoPush, false},
 		{"fix", stack.AccessWrite, stack.AccessRead, false},
 		{"fix", stack.AccessWrite, stack.AccessWriteNoPush, false},
 		{"review", stack.AccessWrite, stack.AccessRead, false},
@@ -105,8 +106,9 @@ func TestJoinsAsReview(t *testing.T) {
 	}
 }
 
-// A session is a Verify session only when the run is at write-no-push, the entry of its
-// workflow declares write-no-push too, and the entry has a review_group.
+// A session would start reviewers where its agent writes only when the run is at
+// write-no-push, the entry of its workflow declares write-no-push too, and the entry has
+// a review_group: the run stops such a session.
 func TestVerifiesAsReview(t *testing.T) {
 	workflows := map[string]stack.Workflow{
 		"verify-a-ticket":   {Access: stack.AccessWriteNoPush, ReviewGroup: "verify-reviewers"},
@@ -118,7 +120,7 @@ func TestVerifiesAsReview(t *testing.T) {
 		name, workflow, level string
 		want                  bool
 	}{
-		{"a Verify session", "verify-a-ticket", stack.AccessWriteNoPush, true},
+		{"reviewers in a session that writes", "verify-a-ticket", stack.AccessWriteNoPush, true},
 		{"no review group", "plan", stack.AccessWriteNoPush, false},
 		{"a read entry in a run at write-no-push", "review-changes", stack.AccessWriteNoPush, false},
 		{"a write entry in a run at write-no-push", "implement-changes", stack.AccessWriteNoPush, false},
@@ -131,6 +133,6 @@ func TestVerifiesAsReview(t *testing.T) {
 		}
 	}
 	if verifiesAsReview(nil, "verify-a-ticket", stack.AccessWriteNoPush) {
-		t.Error("a nil table is a Verify session")
+		t.Error("a nil table starts reviewers in a session that writes")
 	}
 }

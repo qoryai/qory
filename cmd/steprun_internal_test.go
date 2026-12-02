@@ -51,6 +51,8 @@ func (f *fakeClones) Second(_ context.Context, id, dir string) (*stepclone.Clone
 	return f.make(passSecond, id, dir)
 }
 
+func (f *fakeClones) SetCaseCause(string) {}
+
 func (f *fakeClones) make(pass, id, dir string) (*stepclone.Clone, error) {
 	if line, ok := f.stop[pass+"/"+id]; ok {
 		return nil, &stepclone.Stop{Line: line}

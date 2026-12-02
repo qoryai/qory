@@ -524,7 +524,9 @@ type Nowhere struct {
 	NoPushProxy             bool
 	PushProxyErr            func() error
 	// OnCall, when not nil, gets each call [OpenNowhereWith] lists, as the call is made.
-	OnCall    func(call string)
+	OnCall func(call string)
+	// OnClose, when not nil, gets the outcome of each Close, as the close is made.
+	OnClose   func(session.Outcome)
 	AtGateway bool
 	// GatewayServer, when not nil, is the control plane the gateway of AtGateway reports
 	// each run to and takes each run's configuration from; nil starts it with none.
@@ -637,8 +639,11 @@ func OpenNowhereWith(n Nowhere) (outcomes func() []session.Outcome, calls func()
 		}
 		return &nowhere{id: spec.RunID, dir: dir, values: n, image: answeredImage(spec, n.PolicyImage), note: note, at: at, closed: func(o session.Outcome) {
 			mu.Lock()
-			defer mu.Unlock()
 			got = append(got, o)
+			mu.Unlock()
+			if n.OnClose != nil {
+				n.OnClose(o)
+			}
 		}}, nil
 	}
 	outcomes = func() []session.Outcome {

@@ -11,6 +11,7 @@ import (
 	"github.com/qoryai/integrations/contracts"
 
 	"github.com/qoryai/qory/internal/config"
+	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/runapi"
 	"github.com/qoryai/qory/internal/stack"
 )
@@ -82,22 +83,64 @@ func TestABeforeSessionWorkflowNeedsAWallWithTheSetupOutside(t *testing.T) {
 	}
 }
 
-// TestABeforeSessionWorkflowStartsOnlyAsSession1 is session 1, 2 and 3 of a run: verify
-// passes as session 1 and stops as a later session, with the fix first, the session's
-// number, [codeUsed] and harness_invalid; fix passes as any session.
-func TestABeforeSessionWorkflowStartsOnlyAsSession1(t *testing.T) {
-	if err := beforeSessionLater(beforeSessionWorkflows, "verify", 1); err != nil {
+// TestALaterBeforeSessionWorkflowReadsTheStepsOfSession1 is session 1, 2 and 3 of a run.
+// verify passes as session 1. As a later session it passes when the run has the results
+// of steps that ran from the same before_session on the commit that the branch is at. It
+// stops, with the fix first, the session's number and [codeUsed], when the run has no
+// results or they ran from another before_session (harness_invalid), and when a
+// repository is at another commit than the steps ran on (no end code). fix passes as any
+// session.
+func TestALaterBeforeSessionWorkflowReadsTheStepsOfSession1(t *testing.T) {
+	const ranAt, movedTo = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+	same := beforeCheckLock
+	ran := stepsRan{before: &same, results: "/run/step-results-1", commits: map[string]string{".": ranAt, "lib": ranAt}}
+	branch := &preparation.WorkBranch{Repositories: []preparation.WorkRepository{{Dir: ".", Commit: ranAt}, {Dir: "lib", Commit: ranAt}}}
+	if err := beforeSessionLater(beforeSessionWorkflows, "verify", 1, stepsRan{}, nil); err != nil {
 		t.Errorf("session 1 stops: %v", err)
 	}
+	other := beforeCheckLock
+	other.PushedBy = "write-other-checks"
+	moved := &preparation.WorkBranch{Repositories: []preparation.WorkRepository{{Dir: ".", Commit: ranAt}, {Dir: "lib", Commit: movedTo}}}
 	for _, n := range []int{2, 3} {
-		err := beforeSessionLater(beforeSessionWorkflows, "verify", n)
-		want := "Put the workflow first in its stage's sequence, outside any loop.\n" +
-			"  The workflow verify has steps before its session, and the process starts it as session " + strconv.Itoa(n) + " of the run, where those steps cannot run" + codeUsed
-		if err == nil || err.Error() != want || !endCodeIs(err, contracts.EndCodeHarnessInvalid) {
-			t.Errorf("session %d: the stop is %#v, want %q with harness_invalid", n, err, want)
+		number := strconv.Itoa(n)
+		if err := beforeSessionLater(beforeSessionWorkflows, "verify", n, ran, branch); err != nil {
+			t.Errorf("session %d with the results of the same before_session stops: %v", n, err)
+		}
+		for _, c := range []struct {
+			name   string
+			ran    stepsRan
+			branch *preparation.WorkBranch
+			want   string
+			code   contracts.EndCode
+		}{
+			{"no steps before session 1", stepsRan{}, branch,
+				"Declare this workflow's before_session on the workflow of session 1 too.\n" +
+					"  The workflow verify has steps before its session and starts as session " + number + ", and the steps run before session 1 only, where this run ran none" + codeUsed,
+				contracts.EndCodeHarnessInvalid},
+			{"a declaration and no results", stepsRan{before: &same}, branch,
+				"Declare this workflow's before_session on the workflow of session 1 too.\n" +
+					"  The workflow verify has steps before its session and starts as session " + number + ", and the steps run before session 1 only, where this run ran none" + codeUsed,
+				contracts.EndCodeHarnessInvalid},
+			{"another before_session", stepsRan{before: &other, results: ran.results, commits: ran.commits}, branch,
+				"Declare the same before_session on this workflow as on the workflow of session 1.\n" +
+					"  The workflow verify starts as session " + number + " and reads the results of the steps before session 1, which ran from another before_session" + codeUsed,
+				contracts.EndCodeHarnessInvalid},
+			{"a repository at another commit", ran, moved,
+				"Start the stage again from the work item in Qory Apiary.\n" +
+					"  The steps before session 1 ran on commit " + ranAt + " of the repository in \"lib\", and session " + number + " starts on commit " + movedTo +
+					", so the workflow verify would read results of another commit" + codeUsed, ""},
+			{"no branch", ran, nil,
+				"Start the stage again from the work item in Qory Apiary.\n" +
+					"  The steps before session 1 ran on commit " + ranAt + " of the run's repository, and session " + number + " starts on commit none" +
+					", so the workflow verify would read results of another commit" + codeUsed, ""},
+		} {
+			err := beforeSessionLater(beforeSessionWorkflows, "verify", n, c.ran, c.branch)
+			if err == nil || err.Error() != c.want || (c.code != "") != endCodeIs(err, contracts.EndCodeHarnessInvalid) {
+				t.Errorf("session %d, %s: the stop is %#v, want %q with the end code %q", n, c.name, err, c.want, c.code)
+			}
 		}
 		for _, name := range []string{"fix", "undeclared"} {
-			if err := beforeSessionLater(beforeSessionWorkflows, name, n); err != nil {
+			if err := beforeSessionLater(beforeSessionWorkflows, name, n, stepsRan{}, nil); err != nil {
 				t.Errorf("%s, session %d stops: %v", name, n, err)
 			}
 		}
@@ -124,7 +167,9 @@ func TestTheBeforeSessionStopsFitWithTheLongestName(t *testing.T) {
 		beforeSessionWall(&runSpec{}, workflows, name, true),
 		beforeSessionWall(inside, workflows, name, false),
 		beforeSessionWall(inside, workflows, name, true),
-		beforeSessionLater(workflows, name, 2),
+		beforeSessionLater(workflows, name, 2, stepsRan{}, nil),
+		beforeSessionLater(workflows, name, 2, stepsRan{before: &stack.BeforeSession{}, results: "/r"}, nil),
+		beforeSessionLater(workflows, name, 2, stepsRan{before: workflows[name].BeforeSession, results: "/r", commits: map[string]string{".": "1"}}, nil),
 	}
 	for _, fromCode := range []bool{false, true} {
 		_, _, written := beforeSessionVersion(nil, []string{pin}, []string{pin}, name, before, fromCode)

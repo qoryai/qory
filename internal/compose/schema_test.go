@@ -1554,14 +1554,15 @@ func TestAcceptanceCriteriaSchema(t *testing.T) {
 }
 
 // verificationDocument is a document of verification.schema.json that passes: a row that
-// is met, a row that is not met, a criterion that was not verified and two model
-// families.
+// is met, a row that is not met, a criterion that was not verified, a scenario that
+// failed and two model families.
 const verificationDocument = `{"target_version": "5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e",
  "matrix": [
   {"criterion": "ac-1", "state": "met", "evidence": "The price page shows 12.50."},
   {"criterion": "ac-2", "state": "not_met", "evidence": "The page still shows 10.00 in the footer."}
  ],
  "not_verified": [{"criterion": "ac-3", "reason": "The payment sandbox was down."}],
+ "failed_scenarios": [{"scenario": "scenario-2", "cause": "The checkout page showed an error."}],
  "model_families": ["anthropic", "openai"]}`
 
 // TestVerificationSchema is each document that verification.schema.json passes or fails.
@@ -1593,7 +1594,18 @@ func TestVerificationSchema(t *testing.T) {
 		{verificationDocument, true},
 		{`{}`, false},
 		{`[]`, false},
-		{`{"target_version": ` + version + `, "matrix": [], "not_verified": [], "model_families": ["anthropic"]}`, true},
+		{`{"target_version": ` + version + `, "matrix": [], "not_verified": [], "failed_scenarios": [], "model_families": ["anthropic"]}`, true},
+		{`{"target_version": ` + version + `, "matrix": [], "not_verified": [], "model_families": ["anthropic"]}`, false},
+		// failed_scenarios: scenario- and a number from 1 to 99, and a cause
+		{replace(`"scenario-2"`, `"scenario-99"`), true},
+		{replace(`"scenario-2"`, `"scenario-100"`), false},
+		{replace(`"scenario-2"`, `"scenario-0"`), false},
+		{replace(`"scenario-2"`, `"demo"`), false},
+		{replace(`"cause": "The checkout page showed an error."`, `"cause": ""`), false},
+		{replace(`, "cause": "The checkout page showed an error."`, ``), false},
+		{replace(`"scenario": "scenario-2", `, ``), false},
+		{replace(`"cause": "The checkout page showed an error."`, `"cause": "x", "state": "failed"`), false},
+		{replace(`"failed_scenarios": [{"scenario": "scenario-2", "cause": "The checkout page showed an error."}]`, `"failed_scenarios": {}`), false},
 		{replace(`"target_version": `+version+`,`, ``), false},
 		{replace(matrix+`,`, ``), false},
 		{replace(notVer+`,`, ``), false},

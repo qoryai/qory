@@ -211,23 +211,6 @@ func (f Folder) env() []string {
 	}
 }
 
-// HeadSession is the bare session that reads the HEAD of source again, after the copy
-// session ran with [Folder.SessionWithHead]: it replaces the file that [Folder.Head] reads
-// and makes no copy. The script is the same read of files with no git. It needs no file of
-// the copy's folder, and it stops, with its reason on standard error, where the first read
-// stops.
-func (f Folder) HeadSession(source string) (Session, error) {
-	if err := checkSource(source); err != nil {
-		return Session{}, err
-	}
-	return Session{
-		Command: "/bin/sh",
-		Args:    []string{"-c", headScript, "qory-review-head", sessionPath, source, f.root},
-		Env:     f.env(),
-		Dir:     f.root,
-	}, nil
-}
-
 // Entry is a path of the commit that the copy leaves out, with its mode, 120000 for a link
 // and 160000 for a submodule, and its object id as the commit's file list has it: the blob
 // of the link's target, or the submodule's commit.
@@ -273,18 +256,8 @@ func (f Folder) Result() ([]Entry, error) {
 	return out, nil
 }
 
-// RemoveHead removes the file that [Folder.Head] reads, so that a session of
-// [Folder.HeadSession] that writes none leaves no commit of an earlier read. It is no
-// error when the file is not there. The error is a [*Stop].
-func (f Folder) RemoveHead() error {
-	if err := os.Remove(filepath.Join(f.root, stateName, "head")); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return stop("The file of the checkout's HEAD could not be removed", err)
-	}
-	return nil
-}
-
 // Head is the commit that the source's HEAD points to, as the script of
-// [Folder.SessionWithHead] or of [Folder.HeadSession] read it, once the session ended. The
+// [Folder.SessionWithHead] read it, once the session ended. The
 // error is a [*Stop] when the script wrote none.
 func (f Folder) Head() (string, error) {
 	data, err := reportfile.Read(f.root, filepath.Join(stateName, "head"), maxStateFile)
@@ -540,21 +513,6 @@ case $line in
 esac
 printf '%s\n' "$now" > "$T/head"
 `
-
-// headScript is the script of [Folder.HeadSession]. Its arguments are the PATH, the
-// source's git folder and the copy's folder.
-var headScript = `set -eu
-PATH=$1 S=$2 R=$3
-export PATH
-export LC_ALL=C
-T=$R/state
-umask 022
-# fail writes the reason to standard error and stops.
-fail() {
-	printf 'qory review copy: %s\n' "$1" >&2
-	exit 1
-}
-` + headRead
 
 // scriptEnd is the script after the read of HEAD.
 const scriptEnd = `# A view of the source: a new git folder with an empty configuration, no hooks, no

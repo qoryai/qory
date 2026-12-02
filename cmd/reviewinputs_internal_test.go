@@ -40,8 +40,12 @@ func TestNewReviewSessionInputsJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(data), "suite_result") {
-		t.Errorf("write-no-push session json = %s, want no suite_result", data)
+	if strings.Contains(string(data), "suite_result") || strings.Contains(string(data), "verification") {
+		t.Errorf("write-no-push session json = %s, want no suite_result and no verification", data)
+	}
+	verify.ReviewSession.Verification = "/r/verification/verification.json"
+	if data, err = json.Marshal(verify); err != nil || !strings.Contains(string(data), `"verification":"/r/verification/verification.json"`) {
+		t.Errorf("json = %s (%v), want the member verification", data, err)
 	}
 	if in.ReviewSession.Commit != head {
 		t.Errorf("commit = %q, want the fresh copy's head %q", in.ReviewSession.Commit, head)

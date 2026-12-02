@@ -33,11 +33,7 @@ const textNotChecked = "the version did not pass the check for %s"
 
 // The texts of qory run for its push checks. The load's errors start with their fix, alone
 // in the first line, and the cause follows on an indented line;
-// textCheckNotFinished is the status line of a push whose check returned an error,
-// textRoundNotPosted that of a verdict whose round the check could not post, and
-// textHeadMoved that of a verdict whose check found the checkout's HEAD at another commit
-// than the one the review read. The last two have no cause: the end of a session that
-// succeeds shows it only when the failure is the same then, see [findingsRun.postVerify].
+// textCheckNotFinished is the status line of a push whose check returned an error.
 const (
 	textChecksNoWall     = "Set wall.adapter to docker, and run again.\n  The push checks of %s run in containers of the docker wall alone."
 	textChecksNoRunAPI   = "Open the run through a gateway that sends the run API address, and run again.\n  The push checks read the artifacts through the run API, which failed: %s."
@@ -50,8 +46,6 @@ const (
 	textChecksBadRuntime = "Fix the runtime name in wall.images, and run again.\n  The push checks' container runs under the runtime %s, and Docker accepts no runtime name with a \"/\"."
 	textChecksNotSet     = "Run again.\n  Turning on the push checks for the POSTs from behind the wall failed, so the run stopped before the setup: %s."
 	textCheckNotFinished = "the check before a push did not finish, and the push was not stored (503 " + runapi.CodePushCheckUnavailable + "): %s"
-	textRoundNotPosted   = "the round was not posted, so the verdict was not stored (503 " + runapi.CodePushCheckUnavailable + ")"
-	textHeadMoved        = "the checkout's HEAD moved, so the verdict was not stored (503 " + runapi.CodePushCheckUnavailable + ")"
 )
 
 // The errors of [runPushChecks.load] and [runPushChecks.set] for a run from a run code.
@@ -109,10 +103,15 @@ type runPushChecks struct {
 	// lines of [checksStop] for such a run.
 	fromCode bool
 	// inputs is the path of the run's inputs.json, which the check gets, see
-	// [pushcheck.Checker.Inputs]; "" for a run with none. inputsData is the bytes qory
-	// wrote there.
+	// [pushcheck.Checker.Inputs]; "" for a run with none, and until
+	// [runPushChecks.setInputs]. inputsData is the bytes qory wrote there.
 	inputs     string
 	inputsData []byte
+	// dispatched is whether the run was given a run code or a run key, and not a person's
+	// run that got its run key through via: such a run hands its session 1's inputs to the
+	// checks with [runPushChecks.setInputs], and until then [runPushChecks.runAPICheck]
+	// refuses every POST.
+	dispatched bool
 	// scope is the push step's scope check, see [runPushChecks.scopeCheck].
 	scope runScope
 	// verdicts is whether the check limits the verdicts of each session, see
@@ -122,13 +121,16 @@ type runPushChecks struct {
 	// three.
 	verdicts, running bool
 	mode              joinMode
-	// round posts the findings of the round of a Verify session, see
-	// [findingsRun.postVerify]; nil for any other session. Its second argument is whether
-	// the POST records the verdict passed. mu guards it.
-	round func(ctx context.Context, passed bool) error
 	// types are the artifact types of the latest session's composed process.yaml, which
 	// [pushcheck.FilledMember] reads the members that qory fills from. mu guards it.
 	types []exports.ProcessType
+	// locks is the session whose lock types the push check reads a clone of the commit
+	// for, see [runPushChecks.lockClone]. mu guards it.
+	locks lockSession
+	// withheld are the types that the session that joins next may not push, see
+	// [withheldTypes], and withholdsAny is [withholdsAny] of its stack. mu guards them.
+	withheld     []pushcheck.Withheld
+	withholdsAny bool
 }
 
 // setTypes sets the artifact types of the session that the next POST follows, see
@@ -147,15 +149,6 @@ func (p *runPushChecks) marksFill() bool {
 	return slices.ContainsFunc(p.types, func(t exports.ProcessType) bool { return len(t.Marks) > 0 })
 }
 
-// setRound sets the post of a Verify session's round, which [runPushChecks.runAPICheck]
-// runs in the check of the session's POST of /verdict, with whether the POST records
-// passed, see [pushcheck.RecordsPassed]; nil clears it.
-func (p *runPushChecks) setRound(post func(ctx context.Context, passed bool) error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.round = post
-}
-
 // limitVerdicts makes [runPushChecks.runAPICheck] apply [pushcheck.SessionVerdict] or
 // [pushcheck.ReviewVerdict] to each POST, by the mode of the session that is running, and
 // [pushcheck.NoSessionVerdict] while no session runs. Call it before [runPushChecks.set],
@@ -171,7 +164,7 @@ type joinMode int
 
 const (
 	// joinNone is a session whose workflow does not judge: it records escalate or no
-	// verdict, since a later workflow in the loop judges the work. It is the zero value.
+	// verdict, since a later workflow of the stage judges the work. It is the zero value.
 	joinNone joinMode = iota
 	// joinJudges is a session that judges the work: it records any verdict.
 	joinJudges
@@ -223,10 +216,6 @@ func (p *runPushChecks) verdictRefusal(req session.RunAPIRequest) *session.RunAP
 	case mode == joinReviews:
 		return pushcheck.ReviewVerdict(req)
 	}
-	// shortcut: a session that is no review join, such as Verify, records its verdict itself,
-	// and qory compares it with the reviewers' reports only for a passed with no report,
-	// see [findingsRun.postVerify]; Qory Apiary returns 409 for any passed while a blocking
-	// finding is open. Replace when qory sends the verdict of such a session from its round.
 	return pushcheck.SessionVerdict(mode == joinJudges, req)
 }
 
@@ -241,9 +230,11 @@ func (p *runPushChecks) current() *pushcheck.Checker {
 // [runPushChecks.runAPICheck], when the load found push checks or always is true; with
 // neither, it sets no check. Forager sets no check once a join passed its checks, so a run
 // of several sessions with a run API, see [hasRunAPI], sets it with always, and a later
-// session's checks turn on in [runPushChecks.next]; until then the check passes every
-// POST. Forager's SetRunAPICheck fails for a run with no run API, so such a run sets no
-// check without push checks. Call it after the load and before the run's setup and join.
+// session's checks turn on in [runPushChecks.next]; until then the check applies only its
+// other rules, and in a dispatched run it refuses every POST before session 1's inputs, see
+// [runPushChecks.runAPICheck]. Forager's SetRunAPICheck fails for a run with no run API,
+// so such a run sets no check without push checks. Call it after the load and before the
+// run's setup, its first step and its join.
 func (p *runPushChecks) set(run openedRun, always bool) error {
 	if p.current() == nil && !always {
 		return nil
@@ -254,45 +245,37 @@ func (p *runPushChecks) set(run openedRun, always bool) error {
 	return nil
 }
 
-// runAPICheck is the check of each POST for [session.Run.SetRunAPICheck]: the verdict
-// rule, see [runPushChecks.limitVerdicts], the rule of the members that qory fills, see
+// runAPICheck is the check of each POST for [session.Run.SetRunAPICheck]: the refusal of
+// [pushcheck.BeforeInputs] for every POST of a dispatched run before its session 1's
+// inputs are handed to the checks, the verdict rule, see [runPushChecks.limitVerdicts],
+// the rule of the types that the session may not
+// push, see [withheldTypes], the rule of the members that qory fills, see
 // [pushcheck.FilledMember], which applies in every run, then
 // [pushcheck.Checker.RunAPICheck] of the run's checker, which a run with no checker
 // lacks. Forager writes no line for the checker's error, so qory run writes it as a
 // status line.
 func (p *runPushChecks) runAPICheck(ctx context.Context, req session.RunAPIRequest) (*session.RunAPIRefusal, error) {
+	// A dispatched run's checks read the session's inputs, which qory writes after session
+	// 1's setup: a POST of its setup commands or of the hooks at its start, before then,
+	// stores nothing. Only setInputs sets p.inputs, and it is never "" again, so the rule
+	// ends with session 1's inputs; a person's run gets no inputs and no such rule.
+	p.mu.Lock()
+	waiting := p.dispatched && p.inputs == ""
+	p.mu.Unlock()
+	if waiting {
+		return pushcheck.BeforeInputs(), nil
+	}
 	if refusal := p.verdictRefusal(req); refusal != nil {
 		return refusal, nil
 	}
 	p.mu.Lock()
-	types := p.types
+	types, withheld := p.types, p.withheld
 	p.mu.Unlock()
-	if refusal := pushcheck.FilledMember(types, req); refusal != nil {
+	if refusal := pushcheck.WithheldPush(withheld, req); refusal != nil {
 		return refusal, nil
 	}
-	// A Verify session's round is posted before its verdict reaches Qory Apiary, so a
-	// finding that the round closes no longer blocks the verdict passed.
-	p.mu.Lock()
-	round := p.round
-	p.mu.Unlock()
-	if round != nil {
-		// Qory Apiary reads the last of a member that a body sends twice, so a POST that qory
-		// cannot read in one way may be a verdict: it stops before the round.
-		if refusal := pushcheck.UnreadablePost(req); refusal != nil {
-			return refusal, nil
-		}
-	}
-	if round != nil && pushcheck.IsVerdict(req) {
-		if err := round(ctx, pushcheck.RecordsPassed(req)); err != nil {
-			if p.report != nil {
-				line := textRoundNotPosted
-				if errors.As(err, new(headMoved)) {
-					line = textHeadMoved
-				}
-				p.report(line)
-			}
-			return nil, err
-		}
+	if refusal := pushcheck.FilledMember(types, req); refusal != nil {
+		return refusal, nil
 	}
 	c := p.current()
 	if c == nil {
@@ -306,8 +289,15 @@ func (p *runPushChecks) runAPICheck(ctx context.Context, req session.RunAPIReque
 	return refusal, err
 }
 
-// check is [pushcheck.Checker.Check] of the run's checker.
+// check is [pushcheck.Checker.Check] of the run's checker, after the rule of the types
+// that the session may not push, see [withheldTypes], which applies with no checker too.
 func (p *runPushChecks) check(ctx context.Context, artifactType string, files []pushcheck.File) (*pushcheck.Failure, error) {
+	p.mu.Lock()
+	withheld := p.withheld
+	p.mu.Unlock()
+	if f := pushcheck.WithheldType(withheld, artifactType); f != nil {
+		return f, nil
+	}
 	c := p.current()
 	if c == nil {
 		return nil, nil
@@ -330,6 +320,7 @@ func (p *runPushChecks) load(ctx context.Context, run openedRun, home, runID str
 		return func() {}, err
 	}
 	checker.Inputs, checker.InputsData = p.inputs, p.inputsData
+	checker.Clone = p.lockClone
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.checker = checker

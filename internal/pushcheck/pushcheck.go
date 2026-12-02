@@ -66,11 +66,13 @@ const (
 	maxFinding  = 1000
 )
 
-// The paths inside the check's container: the working folder, with the artifacts, and
-// the folder of the pushed files.
+// The paths inside the check's container: the working folder, with the artifacts, the
+// folder of the pushed files, and the read-only clone of the session's commit, see
+// [Checker.Clone].
 const (
 	WorkDir  = "/qory-push-check/artifacts"
 	FilesDir = "/qory-push-check/files"
+	CloneDir = "/qory-push-check/clone"
 )
 
 // The texts of a check that did not pass. The program that pushed gets the fix alone in
@@ -199,6 +201,13 @@ type Checker struct {
 	// --inputs <path> after the command's arguments, before the pushed files' paths.
 	Inputs     string
 	InputsData []byte
+	// Clone, when set, makes a fresh clone of the session's commit at the path at, a path
+	// that does not exist yet, for the check of artifactType, and returns the working folder
+	// that it cloned, as an entry of qory.start_commits has its path; "" when the type gets
+	// no clone. [Checker.Check] mounts the clone read-only at [CloneDir], and the program
+	// gets --clone <CloneDir> after --inputs, before the pushed files' paths. An error stops
+	// the check.
+	Clone func(ctx context.Context, artifactType, at string) (string, error)
 	// Limit, when set, replaces [Limit]. Tests set it.
 	Limit time.Duration
 }
@@ -339,10 +348,7 @@ func (c *Checker) Check(ctx context.Context, artifactType string, files []File) 
 		return nil, err
 	}
 	defer os.RemoveAll(pushed)
-	args := slices.Clone(check.Command[1:])
-	if c.Inputs != "" {
-		args = append(args, "--inputs", c.Inputs)
-	}
+	var paths []string
 	for i, f := range files {
 		err := writeNew(filepath.Join(pushed, f.Name), f.Content)
 		if errors.Is(err, fs.ErrExist) {
@@ -351,13 +357,31 @@ func (c *Checker) Check(ctx context.Context, artifactType string, files []File) 
 		if err != nil {
 			return nil, fmt.Errorf("writing the pushed file %s for the check failed: %w", exports.Value(f.Name, true), exports.HideError(err))
 		}
-		args = append(args, path.Join(FilesDir, f.Name))
+		paths = append(paths, path.Join(FilesDir, f.Name))
 	}
 	fetchCtx, cancelFetch := context.WithTimeout(ctx, fetchWait)
 	err = c.Fetch(fetchCtx, pulled, append([]string{artifactType}, check.Reads...))
 	cancelFetch()
 	if err != nil {
 		return nil, fmt.Errorf("the fetch of the artifacts for the check of %s failed: %w", artifactType, err)
+	}
+	// A clone of the session's commit is read-only: the check reads the commit, and the
+	// copy of the inputs points the entry of the cloned folder at it.
+	inputsData, clone := c.InputsData, ""
+	if c.Clone != nil {
+		dir, err := c.tempFolder()
+		if err != nil {
+			return nil, err
+		}
+		defer os.RemoveAll(dir)
+		at := filepath.Join(dir, "clone")
+		folder, err := c.Clone(ctx, artifactType, at)
+		if err != nil {
+			return nil, fmt.Errorf("the clone of the session's commit for the check of %s failed: %w", artifactType, err)
+		}
+		if folder != "" {
+			clone, inputsData = at, CloneInputs(inputsData, folder, CloneDir)
+		}
 	}
 	inputs := ""
 	if c.Inputs != "" {
@@ -366,12 +390,21 @@ func (c *Checker) Check(ctx context.Context, artifactType string, files []File) 
 			return nil, err
 		}
 		defer os.RemoveAll(dir)
-		if inputs, err = copyInputs(c.Inputs, c.InputsData, dir); err != nil {
+		if inputs, err = copyInputs(c.Inputs, inputsData, dir); err != nil {
 			return nil, err
 		}
 	}
+	args := slices.Clone(check.Command[1:])
+	if c.Inputs != "" {
+		args = append(args, "--inputs", c.Inputs)
+	}
 	binds := []bind{{src: c.Home, dst: c.Home}, {src: pulled, dst: WorkDir},
 		{src: pushed, dst: FilesDir}}
+	if clone != "" {
+		args = append(args, "--clone", CloneDir)
+		binds = append(binds, bind{src: clone, dst: CloneDir})
+	}
+	args = append(args, paths...)
 	if inputs != "" {
 		binds = append(binds, bind{src: inputs, dst: c.Inputs})
 	}

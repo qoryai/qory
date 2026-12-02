@@ -18,6 +18,16 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Added
 
+- A session that writes locked checks, of a workflow that another workflow's
+  `before_session.pushed_by` names, runs only on Claude Code. On another runtime the run
+  stops before the session with `qory run: Use Claude Code for this workflow.` On Claude
+  Code the session runs in `dontAsk` mode. It may run only the forms of the checks script,
+  qory, git and find that its skills write, each allowed by a rule: `git stash` and `git
+  reset` only as `step begin` prints them. Its file tools write no `.git` folder. See "The
+  session that writes the locked checks" in docs/run.md.
+- The push check of a lock type gets a read-only clone of the session's commit, with each
+  further repository at its start commit, as `--clone /qory-push-check/clone`. In its copy
+  of `inputs.json`, the checkout's entry of `qory.start_commits` has that path.
 - A later session of a run whose documents set `shared_run` and contain no harness
   document composes the checkout's `qory.yaml` or `harness.yaml` and its path modules at
   `target_version`, the commit that session 1 composed, in place of stopping. It does not
@@ -79,99 +89,68 @@ release may change what an existing document does, and states it under Upgrading
   tree id. qory computes it once at the start of the run. After a failed read of the
   commit, or a read of the history that takes longer than 60 seconds, `branch_base` is
   absent, qory prints a line with the cause, and the run goes on.
-- Session 1 of a run at `write-no-push` whose workflow, in a stack from the run's
-  documents, declares `access: write-no-push` and a `review_group` is a Verify session. It
-  gets `qory.review_session` with `commit`, `commit_folder`, `diff` and `reports`, a new
-  reports folder beside its writable checkout, and `previous_findings` as a review join
-  has it, the findings of the session's stage only. It gets no suite result or build
-  report. `commit_folder` is mounted read-only. The run stops before the session,
-  `failed`, when the checkout's `HEAD` is another commit than the branch's
-  (`The checkout's HEAD is not the commit the review reads, so the review did not start`),
-  when the copy container finds that the git folder keeps its refs outside the files that
-  it reads (a `commondir` file, a `reftable` folder, or a `config` that sets `refStorage`
-  or `worktreeConfig`), when the run reads no findings of the work item
-  (`The run reads no findings of the work item, so the review did not start`), or when
-  neither Qory Apiary nor a stage input's pull-request version that a run wrote has a base
-  (`The run has no base commit for the diff, so the review did not start`). A Verify run
-  whose run has no run API stops before the session with
-  `The run has no run API, so the review did not start` on line 1; it sets no check of the
-  run API. A version that a person wrote is not read as a base. A pull-request version's
-  base counts only when it is the target version or the start that a write run takes from
-  the versions before the version's run: the newest commit of a run before that a version
-  which a person did not cancel confirms, found as the start of a run is. Only a version
-  of a type that has a `deliver` entry in `process.yaml` and a required member that qory
-  fills with the pushed commits (`x-qory-fill` set to `pushed-commits`, and listed in the
-  root `required` of the schema) confirms a commit, since a session can store a version
-  of another type under the name of the delivered artifact with `--name`, write the file
-  of a type that has no such member, and leave out a member that is optional. A pushed
-  commit that no such version confirms is no start. A session of an earlier run could set
-  `pushed-base` in a direct push and cut the diff short, so any other base stops the run,
-  `failed`, with
-  `The base of the pull request is not the start of its run, so the review did not start`
-  on line 1 and the version, its run, the base and the commits that the run could have
-  started at on line 2. A failed read of the file of the pull request version stops the
-  run with `Fetching the pull request version failed, so the review did not start`, and a
-  failed read of the file of a version of an earlier run stops it with
-  `Reading a version of an earlier run failed, so the review did not start`. If the target
-  version moves between Build and Verify, Verify stops. qory posts the round of the
-  session once, in the check of its verdict, a `POST /verdict` or a push of an artifact of
-  the type `verdict`, or at its end. Before
-  the check of each verdict and before the post at the end, qory reads the checkout's
-  `HEAD` again from files in the copy container; when the session moved it, qory posts
-  nothing and stores no verdict: the verdict gets 503 `push_check_unavailable` with the
-  status line
-  `the checkout's HEAD moved, so the verdict was not stored (503 push_check_unavailable)`,
-  and the end of the session stops the run, `failed`, with
-  `The checkout's HEAD is not the commit the review read, so the review did not end`. When
-  the post fails, the verdict gets 503 `push_check_unavailable` with the status line
-  `the round was not posted, so the verdict was not stored (503 push_check_unavailable)`.
-  A review session with a writable mount other than its reports folder stops as before;
-  only a Verify session may also write its checkout. On Claude Code, the session's
-  settings get a `Read` rule and an `Edit` rule for the reports folder in
-  `permissions.allow`, and the folder in `permissions.additionalDirectories`. Nothing else
-  in them changes. On another runtime that takes settings with a flag, for which qory has
-  no such settings, the run stops before the session starts: `Run this workflow on
-  another runtime: qory has no Verify settings for <runtime>, so the review did not
-  start`. On a runtime that takes no settings with a flag, the session runs with no added
-  rules, as before. A session after session 1 whose workflow starts reviewers at
-  `write-no-push` stops the run before it starts, `failed`:
-  `Session <n> starts reviewers, and only session 1 of a run does, so the review did not start`,
-  with the workflow on line 2.
-- The read of a Verify session's checkout `HEAD` in the copy container stops, as for a
-  `commondir` file, when the git folder, `refs`, `HEAD`, `packed-refs`, `config` or a part
-  of the path of the ref that `HEAD` points to is a link, or when `packed-refs` has a ref
-  name twice, since git may read the ref from another place than the container. A `config`
-  stops it only for a `refStorage` or `worktreeConfig` key: a branch named
-  `fix-worktreeConfig` no longer does.
-- When the read of a Verify session's checkout `HEAD` exits with a code, line 1 of the
-  stop is the cause that the script wrote, such as
-  `The checkout's .git has a commondir file, so the review did not end`, and line 2 is
-  `Reading the checkout's HEAD exited with <code>`. Line 1 has a capital first letter also
-  when the reason of the script starts with a letter of more than one byte. Two reads of
-  `HEAD` never run at the same time, and a read that writes no commit shows no commit of
-  an earlier read. A check of a verdict that waits for another read of the checkout's
-  `HEAD` stops waiting when its call ends.
-- In a Verify run, a POST of `/verdict` or `/artifacts` that qory cannot read in one way,
-  such as a verdict with a member twice or in another case, or a push with its `type`
-  twice, gets 422 `push_check_failed` before the round is posted. Qory Apiary reads the
-  last of a member that a body has twice, so such a verdict stored nothing that qory had
-  checked. A verdict that a setup command POSTs, before the session joins, gets 422 too,
-  `escalate` included. A POST of `/verdict` that qory cannot read in one way gets the texts
-  of a verdict body: line 1 is
-  `Post the verdict as one JSON object with each member once.`, and line 2 is
-  `The verdict has a member twice, or one that differs only in case.` or
-  `The body is no verdict: <why>.` A POST of `/artifacts` gets the texts of a push: line 1
-  is `Send each member of the push once, in lower case, and push again.` or
-  `Send the push as qory artifact push sends it, and push again.`, and line 2 is
-  `The body is not a push: <why>.` for a body that is no JSON object.
-- A Verify session that records `passed` and leaves no report gets the blocking finding
-  `report-<role>` of each expected role, as a review join does, so Qory Apiary returns 409
-  `open_blocking_findings` for the verdict while they are open. qory posts them in the
-  check of a `POST /verdict` or a push of the type `verdict`, before the POST goes on, and
-  at the end of a session whose newest verdict is `passed`. A verdict value that qory
-  cannot read counts as `passed`. A session that records `changes-requested` or `escalate`
-  and leaves no report still posts nothing. Before, a `passed` with no report posted no
-  finding.
+- Verify's reviewers run in a review session after the Verify session, as the reviewers
+  of a write run do. In a run at `write-no-push`, a later session whose workflow declares
+  `access: read` and a `review_group` joins read-only, in an empty working folder, with a
+  copy of the commit that the checkout is at and a new reports folder, which the Verify
+  session's agent cannot write. `qory.review_session` has `commit`, `commit_folder`,
+  `diff`, `reports`, `previous_findings` and the new member `verification`, the newest
+  verification that the stage wrote, and no `suite_result` or `build_report`. The join
+  also reads `qory.step_results`, the results of the steps that qory ran before the Verify
+  session. The run stops before the review, `failed`, when the checkout's `HEAD` is
+  another commit than the branch's (`The checkout's HEAD is not the commit the review
+  reads, so the review did not start`), when the git folder keeps its refs outside the
+  files that the copy container reads, when session 1 of the run ran no steps (`Declare
+  before_session on the workflow of session 1 in the harness, then start the stage
+  again.`), when it reads no
+  findings of the work item (`The run reads no findings of the work item, so the review
+  did not start`), or when neither Qory Apiary nor a pull-request version of the stage's
+  input has a base (`The run has no base commit for the diff, so the review did not
+  start`). A pull-request version's base counts only when it is a start of the run that
+  wrote the version: that run's target version, `writer.target_version` in the run API,
+  or the start that a write run takes from the versions before it; any other base stops
+  the run with `The base of the pull request is not the start of its run, so the review
+  did not start`. See [A review after Verify](docs/run.md#a-review-after-verify).
+- After the review after Verify, qory posts the round and sends the verdict: `passed`
+  when no blocking finding of the stage is open, `changes-requested` otherwise. The round
+  has one blocking finding for each cause in Verify's result: `Verify stored no
+  verification for this commit.`, or `The stage has no verification of this commit that
+  qory can read.` with the cause, `Acceptance criterion <id> is not met.`, `Acceptance
+  criterion <id> was not verified.`, `Demo <id> failed.`, and one for each locked check of
+  the first pass that did not succeed, such as `Locked check <id> failed with exit status
+  <n>.` or `Locked check <id> was stopped by signal <name>.`. A verification whose
+  `matrix` and `not_verified` are both empty counts as one that qory cannot read. A
+  finding of a criterion closes only when `matrix` has the criterion as `met`; the others
+  close as fixed in a later round that no longer has their cause. A review session that
+  recorded a verdict and left no report gets no round and none of these findings.
+- `contracts/harness/v1/verification.schema.json` requires `failed_scenarios`: each demo
+  scenario that failed, with the cause, and an empty array when none failed.
+- A later session whose workflow declares `before_session` starts when the run has the
+  results of the steps before session 1, the workflow's `before_session` is that of
+  session 1's workflow, and each repository is at the commit that the steps ran on. It
+  reads the same `qory.step_results` as session 1. Before, such a session stopped the run
+  with `Put the workflow first in its stage's sequence, outside any loop.` The steps still
+  run before session 1 only. A run with no such results stops with `Declare this
+  workflow's before_session on the workflow of session 1 too.`, one whose `before_session`
+  differs with `Declare the same before_session on this workflow as on the workflow of
+  session 1.`, and one at another commit with `Start the stage again from the work item in
+  Qory Apiary.` See [A later session of a workflow with
+  steps](docs/run.md#a-later-session-of-a-workflow-with-steps).
+- qory writes no `open-findings.json` and no `previous_findings` over 64 MiB. The run
+  stops before the session with `Close findings of the work item in Qory Apiary, then
+  start the stage again` on line 1 and the file with its size on line 2.
+- A session whose workflow has `judges: false` proposes no track: a verdict `escalate`
+  with a `track`, in a POST of `/verdict` or in a push of the type `verdict`, gets 422
+  `push_check_failed` with `Record the verdict with no track: a later workflow of the stage
+  judges this work.` on line 1 and `The session sent a track, and only a session that
+  judges proposes one.` on line 2. A `track` of `null` is no track.
+- In a run at `write-no-push`, a workflow that declares `access: write-no-push` and a
+  `review_group` stops the run before its session starts, `failed` with
+  `harness_invalid`: `Remove review_group from this workflow, and start its reviewers
+  from a later workflow at read.` on line 1 and `The workflow <name> starts
+  reviewers in a write-no-push session, so the session did not start` on line 2. Give Verify's
+  workflow `judges: false` and no `review_group`, and start the reviewers from a workflow
+  with `access: read` and the `review_group`.
 - `qory run verdict changes-requested` takes `--points <file>`, a file in the form of
   escalate's: a JSON array of 1 to 20 points, each with the action `run_again`. A point with
   another action exits 2 with `Set the action of each point of --points to run_again:
@@ -277,14 +256,14 @@ release may change what an existing document does, and states it under Upgrading
   map, stops the build with `Set <key> to a string in the skill <path>, then run again`.
   A command gets `command` in place of `skill`.
 - A workflow entry of a stack takes `judges`, a boolean: `workflows: {implement-changes:
-  {judges: false}}`. `false` says that a later workflow in the loop judges the work of
+  {judges: false}}`. `false` means that a later workflow of the stage judges the work of
   the workflow's session; a value other than `true` or `false`, a quoted `"no"` included,
   stops the compose with exit 2.
 - A walled run from a run code checks the verdicts that a program behind the wall posts,
   when a workflow of the run has `judges: false` and in every run of several sessions. A
   session with `judges: false` that posts `passed` or `changes-requested`, to `/verdict`
   or in a push of the type `verdict`, gets 422 `push_check_failed` with `Record escalate or
-  no verdict: the next workflow in the loop judges this work.`; `escalate` passes. While no
+  no verdict: a later workflow of the stage judges this work.`; `escalate` passes. While no
   session runs, such as in a setup command or between two sessions, every verdict gets
   422 with `Post the verdict from a session of the run.`, `escalate` too. For such a
   session and in that state, a push body that has a member twice or is no push gets 422,
@@ -374,12 +353,12 @@ release may change what an existing document does, and states it under Upgrading
   an image with nested Docker end with `so the review did not start` in a review join, and
   with `so the run did not start` in a read run. See docs/run.md, §A review session in a
   run that writes.
-- On Claude Code, a review join and a Verify session post a finding, which a member
+- On Claude Code, a review join posts a finding, which a member
   approves, for each agent file that the change from the project base (from the base of
-  the diff, in Verify) adds, changes or removes: a `.claude` folder or anything under it,
+  the diff, in the review after Verify) adds, changes or removes: a `.claude` folder or anything under it,
   a `.mcp.json`, and the instruction files `CLAUDE.md`, `CLAUDE.local.md` and `AGENTS.md`,
   at any depth and in any case. On another runtime the copy step posts none. By Claude
-  Code's docs, read at 2.1.332, neither session loads such a file, `AGENTS.md` aside, which
+  Code's docs, read at 2.1.332, a review session loads no such file, `AGENTS.md` aside, which
   the docs do not cover; qory checks no version of Claude Code. The reviewers do not judge
   such a file. The finding has the severity `needs-approval` and the source check
   `agent-files`; its proof is the key `agent-file:<path>:<SHA-256 of the content>`, or
@@ -1410,7 +1389,7 @@ release may change what an existing document does, and states it under Upgrading
   may have more findings:
   `The GET of the findings lists 500, its limit, so <what qory did not do>` on line 1.
   This covers the read of the findings at the start, the replies,
-  the finding of the suite, the round of a review and of a Verify session, a post with no
+  the finding of the suite, the round of a review, a post with no
   events and the GET after a post whose response was lost. qory stops before it writes
   `open-findings.json` or `previous_findings`, decides to repeat or close a finding,
   posts, or sends a verdict.
@@ -2786,10 +2765,6 @@ release may change what an existing document does, and states it under Upgrading
 - The finding `suite` masks the point and the proof before it cuts them to 500 and 4,000
   characters. It cut first, so a cut that fell inside a secret or a signed URL left a part
   of it that the masker did not match.
-- A stop of the read of a Verify session's checkout `HEAD` that has no commit to read
-  (`The commit of the checkout's HEAD could not be read`) ends with `so the review did not
-  end` at a check of a verdict and at the end of a session. It ended with `so the review
-  did not start`, the words for the start of the run.
 - The push step commits a tracked folder that the agent turned into a file or a link. Until
   now, such a change that the agent did not commit failed the step.
 - The push step commits a tracked file that the agent turned into a folder with a repository
@@ -2911,6 +2886,20 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Security
 
+- Only a session of the workflow that a `before_session.pushed_by` names may push or
+  withdraw a version of that entry's `artifact`. Any other session, and a run with no
+  workflow, gets `Leave <artifact> to a session of <pushed_by>.`, from the run API and from
+  the push step alike.
+- In a run given a run code or a run key, a setup command or a hook at session 1's start
+  stores nothing in Qory Apiary: each POST to the run API before session 1's `inputs.json`
+  exists is refused with `Run this from the session, not from a setup command or a hook at
+  its start.` Before, such a push reached the push checks without `--inputs`. A person's run
+  has no such rule, also when it registers itself through `gateway.server.via`. A walled
+  run given a run code or a run key now has the run API check also when its harness
+  declares no push check, so each connection from behind the wall carries one request, a
+  POST to the run API needs HTTP/1.1 with one `Content-Length` and no `Transfer-Encoding`
+  or gets 400, a body over the limit gets 413, and a run whose check cannot be set stops
+  before its setup.
 - Every session of a run reads a hook's program from `target_version`, the commit the
   harness comes from, and no longer from the work item's branch: an agent of an earlier
   stage could push a commit that rewrote a check program, such as one that exits 0, and

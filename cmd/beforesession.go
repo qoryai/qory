@@ -2,11 +2,14 @@ package cmd
 
 import (
 	"fmt"
+	"maps"
 	"slices"
+	"strconv"
 
 	"github.com/qoryai/integrations/contracts"
 
 	"github.com/qoryai/qory/internal/config"
+	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/runapi"
 	"github.com/qoryai/qory/internal/stack"
 )
@@ -14,15 +17,17 @@ import (
 // The stops of a workflow that declares before_session, see [stack.BeforeSession]. Each
 // starts with its fix. The FromCode texts are those of a run from a run code, which ends
 // with [codeUsed]: the run starts again only from the new run code that taking the work
-// item in again makes. textBeforeSessionLater and textBeforeSessionPinWritten end with
-// [codeUsed] too: only a run from a run code has a later session or a stage that writes
-// types.
+// item in again makes. The three stops of a later session, see [beforeSessionLater], and
+// textBeforeSessionPinWritten end with [codeUsed] too: only a run from a run code has a
+// later session or a stage that writes types.
 const (
 	textBeforeSessionNoWall                 = "Run again with --wall docker, or set wall.adapter to docker in forager.yaml.\n  The workflow %s has steps before its session, which need the docker wall, and this run has no wall."
 	textBeforeSessionNoWallFromCode         = "Set wall.adapter to docker, then take the work item in again in Qory Apiary.\n  wall.adapter is in forager.yaml on this machine. The workflow %s has steps before its session, which need the docker wall" + codeUsed
 	textBeforeSessionSetupInside            = "Set wall.setup to outside in forager.yaml, or remove it, and run again.\n  The workflow %s has steps before its session, and they cannot run while wall.setup is inside."
 	textBeforeSessionSetupInsideFromCode    = "Set wall.setup to outside, then take the work item in again in Qory Apiary.\n  wall.setup is in forager.yaml on this machine. The workflow %s has steps before its session, and they cannot run while wall.setup is inside" + codeUsed
-	textBeforeSessionLater                  = "Put the workflow first in its stage's sequence, outside any loop.\n  The workflow %s has steps before its session, and the process starts it as session %d of the run, where those steps cannot run" + codeUsed
+	textBeforeSessionLater                  = "Declare this workflow's before_session on the workflow of session 1 too.\n  The workflow %s has steps before its session and starts as session %d, and the steps run before session 1 only, where this run ran none" + codeUsed
+	textBeforeSessionOther                  = "Declare the same before_session on this workflow as on the workflow of session 1.\n  The workflow %s starts as session %d and reads the results of the steps before session 1, which ran from another before_session" + codeUsed
+	textBeforeSessionCommit                 = "Start the stage again from the work item in Qory Apiary.\n  The steps before session 1 ran on commit %s of %s, and session %d starts on commit %s, so the workflow %s would read results of another commit" + codeUsed
 	textBeforeSessionPinWritten             = "Remove the type of before_session.pinned_by from this stage's outputs in the process.\n  The workflow %s needs the approved version of %s, and this stage writes %s, so the workflow would read its newest version" + codeUsed
 	textBeforeSessionPinNotApproved         = "Approve a version of the artifact that this workflow needs, then run again.\n  The workflow %s needs an approved version of %s, and the work item has none."
 	textBeforeSessionPinNotApprovedFromCode = "Approve a version of the artifact this workflow needs, then take the work item in again.\n  The workflow %s needs an approved version of %s in Qory Apiary, and the work item has none" + codeUsed
@@ -53,15 +58,71 @@ func beforeSessionWall(spec *runSpec, workflows map[string]stack.Workflow, name 
 	return nil
 }
 
-// beforeSessionLater stops session n of a run when its workflow, name, declares
-// before_session in workflows and n is past 1: the steps belong before session 1 alone.
-// It closes harness_invalid, since the harness's process starts the workflow there. A
-// workflow with no before_session, or session 1, passes.
-func beforeSessionLater(workflows map[string]stack.Workflow, name string, n int) error {
-	if n <= 1 || workflows[name].BeforeSession == nil {
+// stepsRan is the steps that ran before session 1 of a run: before, the before_session of
+// session 1's workflow, nil for none; results, the folder of their results, "" when none
+// ran; and commits, the commit that the steps ran on in each repository of the run's
+// branch, by [preparation.WorkRepository.Dir], see [planSteps].
+type stepsRan struct {
+	before  *stack.BeforeSession
+	results string
+	commits map[string]string
+}
+
+// commitsOf is the commit of each repository of the steps' plan p, by its folder; nil for
+// no plan.
+func commitsOf(p *stepsPlan) map[string]string {
+	if p == nil {
 		return nil
 	}
-	return &reasonError{code: string(contracts.EndCodeHarnessInvalid), text: fmt.Sprintf(textBeforeSessionLater, name, n)}
+	commits := map[string]string{}
+	for _, r := range p.repos {
+		commits[r.Dir] = r.Commit
+	}
+	return commits
+}
+
+// beforeSessionLater checks session n of a run when its workflow, name, declares
+// before_session in workflows and n is past 1. The steps run before session 1 alone, so
+// the session reads the results of ran, and passes only when they are the results that
+// the workflow would get as session 1: ran has results, they come from the same
+// before_session, which selects the same version of the step manifest in the same run,
+// and each repository of branch is at the commit that the steps ran on. A session that
+// pushed since moves the branch's commit, and the results are then of another commit.
+// The first two stops close harness_invalid, since the harness's process starts the
+// workflow there; the stop for a commit has no end code, as no end code names it. A
+// workflow with no before_session, or session 1, passes.
+func beforeSessionLater(workflows map[string]stack.Workflow, name string, n int, ran stepsRan, branch *preparation.WorkBranch) error {
+	before := workflows[name].BeforeSession
+	if n <= 1 || before == nil {
+		return nil
+	}
+	invalid := func(text string) error {
+		return &reasonError{code: string(contracts.EndCodeHarnessInvalid), text: fmt.Sprintf(text, name, n)}
+	}
+	switch {
+	case ran.before == nil || ran.results == "":
+		return invalid(textBeforeSessionLater)
+	case *ran.before != *before:
+		return invalid(textBeforeSessionOther)
+	}
+	var now []preparation.WorkRepository
+	if branch != nil {
+		now = branch.Repositories
+	}
+	for _, dir := range slices.Sorted(maps.Keys(ran.commits)) {
+		at := "none"
+		if i := slices.IndexFunc(now, func(r preparation.WorkRepository) bool { return r.Dir == dir }); i >= 0 {
+			at = now[i].Commit
+		}
+		if at != ran.commits[dir] {
+			repository := "the run's repository"
+			if dir != "." {
+				repository = "the repository in " + strconv.Quote(dir)
+			}
+			return fmt.Errorf(textBeforeSessionCommit, ran.commits[dir], repository, n, at, name)
+		}
+	}
+	return nil
 }
 
 // beforeSessionVersion is the artifact of type before.PinnedBy.Artifact and the version of

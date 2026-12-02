@@ -202,8 +202,39 @@ func fileOf(f contracts.Finding) fileFinding {
 	return out
 }
 
-// fileJSON is the file with the findings, indented, with <, > and & as they are.
+// maxFindingsFile is the most bytes of previous_findings and of open-findings.json: a
+// harness reads neither file beyond it, see contracts/harness/v1/README.md.
+const maxFindingsFile = 64 << 20
+
+// findingsTooLarge is the error of [fileJSON] for a file of more than the limit: bytes
+// is the size of the file.
+type findingsTooLarge struct{ bytes int }
+
+func (e *findingsTooLarge) Error() string {
+	return fmt.Sprintf("The file of the findings would have %d bytes.", e.bytes)
+}
+
+// findingsFileStop is the stop of a session that gets no file of the findings: for a file
+// over [maxFindingsFile], the fix on line 1 and the size of file, the file's name, on
+// line 2 (a finding that a person closed is in neither file), and otherwise the findings that do not pass qory's checks. tail is the end of
+// the stop, such as "the review did not start".
+func findingsFileStop(err error, file, tail string) error {
+	var large *findingsTooLarge
+	if errors.As(err, &large) {
+		return reviewStop("Close findings of the work item in Qory Apiary, then start the stage again",
+			fmt.Sprintf("%s would have %d bytes, over the 64 MiB that a session reads, so %s", file, large.bytes, tail))
+	}
+	return reviewStop("The findings of the work item do not pass qory's checks, so "+tail, shownError(err))
+}
+
+// fileJSON is the file with the findings, indented, with <, > and & as they are. A file
+// over [maxFindingsFile] is a [*findingsTooLarge].
 func fileJSON(round int, findings []fileFinding) ([]byte, error) {
+	return fileJSONWithin(round, findings, maxFindingsFile)
+}
+
+// fileJSONWithin is [fileJSON] with limit as the most bytes of the file.
+func fileJSONWithin(round int, findings []fileFinding, limit int) ([]byte, error) {
 	if round < 1 {
 		return nil, fmt.Errorf("Number the round from 1: the round of the findings file is %d.", round)
 	}
@@ -216,6 +247,9 @@ func fileJSON(round int, findings []fileFinding) ([]byte, error) {
 	encoder.SetIndent("", "  ")
 	if err := encoder.Encode(findingsFile{Round: round, Findings: findings}); err != nil {
 		return nil, err
+	}
+	if b.Len() > limit {
+		return nil, &findingsTooLarge{bytes: b.Len()}
 	}
 	return b.Bytes(), nil
 }
@@ -623,7 +657,7 @@ func sameTarget(a, b contracts.Target) bool {
 // the commit that the diff of the round starts at, when no base is stored for the target
 // (had, the bases of the GET), the run started with neither a version nor a pushed commit
 // in the target's repository (version and pushed, as the run read them at its start,
-// before the push of the run), and base is not "". A Verify round passes "" and sends
+// before the push of the run), and base is not "". The round of a review after Verify passes "" and sends
 // none.
 //
 // shortcut: a version or a pushed commit of an earlier take in of the work item hides the

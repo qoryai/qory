@@ -13,11 +13,10 @@ import (
 )
 
 const (
-	fixText          = "Record escalate or no verdict: the next workflow in the loop judges this work."
+	fixText          = "Record escalate or no verdict: a later workflow of the stage judges this work."
 	reviewFixText    = "Record changes-requested, escalate or no verdict: qory sends passed after the round."
 	noSessionFixText = "Post the verdict from a session of the run."
 	pathFix          = "Send the POST to the run's /verdict or /artifacts path."
-	bodyFixText      = "Post the verdict as one JSON object with each member once."
 )
 
 // wantRefusal checks that r is the 422 refusal of a push check with text in its message,
@@ -70,6 +69,28 @@ func TestSessionVerdict(t *testing.T) {
 		r := SessionVerdict(false, session.RunAPIRequest{Path: c.path, Body: []byte(c.body)})
 		wantRefusal(t, c.name, r, fixText, c.refused)
 	}
+}
+
+// TestSessionVerdictRefusesATrack: a session that does not judge proposes no track, also
+// with escalate, in a POST and in a pushed file. A track of null is none, and a session
+// that judges and a review session keep theirs.
+func TestSessionVerdictRefusesATrack(t *testing.T) {
+	const (
+		trackFix = "Record the verdict with no track: a later workflow of the stage judges this work."
+		why      = "The session sent a track, and only a session that judges proposes one."
+		track    = `{"verdict":"escalate","track":{"id":"small-change","reason":"One file."}}`
+	)
+	post := session.RunAPIRequest{Path: "/verdict", Body: []byte(track)}
+	wantRefusal(t, "a POST with a track", SessionVerdict(false, post), trackFix, why)
+	push := session.RunAPIRequest{Path: "/artifacts", Body: []byte(`{"type":"verdict","name":"main","files":[{"filename":"v.json","content_base64":"` +
+		base64.StdEncoding.EncodeToString([]byte(track)) + `"}]}`)}
+	wantRefusal(t, "a push with a track", SessionVerdict(false, push), trackFix, why)
+	null := session.RunAPIRequest{Path: "/verdict", Body: []byte(`{"verdict":"escalate","track":null}`)}
+	wantRefusal(t, "a track of null", SessionVerdict(false, null), "", "")
+	wantRefusal(t, "a session that judges", SessionVerdict(true, post), "", "")
+	wantRefusal(t, "a review session", ReviewVerdict(post), "", "")
+	passed := session.RunAPIRequest{Path: "/verdict", Body: []byte(`{"verdict":"passed","track":{"id":"small-change","reason":"One file."}}`)}
+	wantRefusal(t, "passed with a track", SessionVerdict(false, passed), fixText, `The session sent the verdict "passed".`)
 }
 
 func TestSessionVerdictCutsALongVerdict(t *testing.T) {
@@ -328,117 +349,5 @@ func TestReviewVerdictStopsWhatASessionThatDoesNotJudgeIsStopped(t *testing.T) {
 	}
 	for _, path := range []string{"/Verdict", "/verdicts", "/verdict/x", "/%zz"} {
 		wantRefusal(t, path, ReviewVerdict(session.RunAPIRequest{Path: path, Body: passed}), "", "")
-	}
-}
-
-// TestIsVerdictIsTrueForAPostThatRecordsAVerdict: a POST of /verdict is a verdict,
-// whatever its body or its verdict, and so is a push of the type verdict with files that
-// reads in one way; a withdrawal of the type, a push of another type or in another case of
-// letters, a push that cannot be read in one way, and another path are not.
-func TestIsVerdictIsTrueForAPostThatRecordsAVerdict(t *testing.T) {
-	for _, c := range []struct {
-		name, path, body string
-		want             bool
-	}{
-		{"passed", "/verdict", `{"verdict":"passed"}`, true},
-		{"escalate", "/verdict", `{"verdict":"escalate"}`, true},
-		{"a verdict twice", "/verdict", `{"verdict":"passed","verdict":"passed"}`, true},
-		{"a verdict in another case", "/verdict", `{"Verdict":"passed"}`, true},
-		{"no JSON", "/verdict", `nope`, true},
-		{"a verdict on a path with a slash", "/verdict/", `{"verdict":"passed"}`, true},
-		{"a push of the type twice", "/artifacts", `{"type":"verdict","type":"note","files":[]}`, false},
-		{"a push of the type verdict", "/artifacts", string(verdictPush(t, "verdict", `{"verdict":"passed"}`)), true},
-		{"a push of another type", "/artifacts", string(verdictPush(t, "pull-request", `{"verdict":"passed"}`)), false},
-		{"a push of the type in capitals", "/artifacts", string(verdictPush(t, "Verdict", `{"verdict":"passed"}`)), false},
-		{"a withdrawal of the type verdict", "/artifacts", `{"type":"verdict","withdraw":true,"files":[]}`, false},
-		{"a push that is no push", "/artifacts", `nope`, false},
-		{"a push on a path with a slash", "/artifacts/", string(verdictPush(t, "verdict", `{"verdict":"passed"}`)), false},
-		{"another path", "/pushed-commits", `{"verdict":"passed"}`, false},
-	} {
-		if got := IsVerdict(session.RunAPIRequest{Path: c.path, Body: []byte(c.body)}); got != c.want {
-			t.Errorf("%s: IsVerdict is %v, want %v", c.name, got, c.want)
-		}
-	}
-}
-
-// TestUnreadablePostStopsAPostThatIsNotReadInOneWay: a POST of /verdict or /artifacts that
-// cannot be read in one way is stopped: a POST of /verdict with the texts of a verdict
-// body that cannot be read, a push and a path in another spelling with the texts of the
-// push check; a POST that reads in one way and a POST of another path are not.
-func TestUnreadablePostStopsAPostThatIsNotReadInOneWay(t *testing.T) {
-	file := `[{"filename":"v.json","content_base64":"eyJ2ZXJkaWN0IjoicGFzc2VkIn0="}]`
-	for _, c := range []struct {
-		name, path, body, fix, text string
-	}{
-		{"a verdict twice", "/verdict", `{"verdict":"passed","verdict":"passed"}`, bodyFixText, "The verdict has a member twice, or one that differs only in case."},
-		{"a verdict in another case", "/verdict", `{"Verdict":"passed","verdict":"passed"}`, bodyFixText, "The verdict has a member twice, or one that differs only in case."},
-		{"no JSON", "/verdict", `nope`, bodyFixText, "The body is no verdict: it is not a JSON object."},
-		{"a push with its type twice", "/artifacts", `{"type":"verdict","type":"note","files":` + file + `}`, "", "Send each member of the push once"},
-		{"a push with its type twice, the other order", "/artifacts", `{"type":"note","type":"verdict","files":` + file + `}`, "", "Send each member of the push once"},
-		{"a push that is no push", "/artifacts", `nope`, "", "Send the push as qory artifact push sends it"},
-		{"a path with a slash", "/verdict/", `{"verdict":"passed"}`, pathFix, "The path of the POST is another spelling of it."},
-		{"a verdict that reads in one way", "/verdict", `{"verdict":"passed"}`, "", ""},
-		{"a push that reads in one way", "/artifacts", string(verdictPush(t, "verdict", `{"verdict":"passed"}`)), "", ""},
-		{"another path", "/pushed-commits", `{"verdict":"passed","verdict":"passed"}`, "", ""},
-	} {
-		wantRefusal(t, c.name, UnreadablePost(session.RunAPIRequest{Path: c.path, Body: []byte(c.body)}), c.fix, c.text)
-	}
-}
-
-// TestRecordsPassedReadsTheVerdictOfAPost: a POST of /verdict records passed when its
-// verdict is passed or cannot be read, and a push of the type verdict when any file does
-// or it has no file; any other value of the verdict is not passed.
-func TestRecordsPassedReadsTheVerdictOfAPost(t *testing.T) {
-	two := func(first, second string) string {
-		body, err := json.Marshal(map[string]any{"type": "verdict", "name": "main", "files": []map[string]any{
-			{"filename": "a.json", "content_base64": base64.StdEncoding.EncodeToString([]byte(first))},
-			{"filename": "b.json", "content_base64": base64.StdEncoding.EncodeToString([]byte(second))},
-		}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(body)
-	}
-	for _, c := range []struct {
-		name, path, body string
-		want             bool
-	}{
-		{"passed", "/verdict", `{"verdict":"passed"}`, true},
-		{"changes-requested", "/verdict", `{"verdict":"changes-requested"}`, false},
-		{"escalate", "/verdict", `{"verdict":"escalate"}`, false},
-		{"another value", "/verdict", `{"verdict":"Passed"}`, false},
-		{"no verdict member", "/verdict", `{"points":[]}`, true},
-		{"a verdict that is no string", "/verdict", `{"verdict":5}`, true},
-		{"a verdict that is null", "/verdict", `{"verdict":null}`, true},
-		{"no JSON", "/verdict", `nope`, true},
-		{"a verdict twice", "/verdict", `{"verdict":"escalate","verdict":"passed"}`, true},
-		{"a push of passed", "/artifacts", string(verdictPush(t, "verdict", `{"verdict":"passed"}`)), true},
-		{"a push of changes-requested", "/artifacts", string(verdictPush(t, "verdict", `{"verdict":"changes-requested"}`)), false},
-		{"a push with a file that is no JSON", "/artifacts", string(verdictPush(t, "verdict", `nope`)), true},
-		{"a push with no file", "/artifacts", `{"type":"verdict","name":"main","files":[]}`, true},
-		{"a push whose second file is passed", "/artifacts", two(`{"verdict":"escalate"}`, `{"verdict":"passed"}`), true},
-		{"a push whose files are not passed", "/artifacts", two(`{"verdict":"escalate"}`, `{"verdict":"changes-requested"}`), false},
-	} {
-		if got := RecordsPassed(session.RunAPIRequest{Path: c.path, Body: []byte(c.body)}); got != c.want {
-			t.Errorf("%s: RecordsPassed is %v, want %v", c.name, got, c.want)
-		}
-	}
-}
-
-// TestFilePassedReadsTheFileOfAVerdictVersion: a file records passed when its verdict is
-// passed or the file cannot be read as a verdict.
-func TestFilePassedReadsTheFileOfAVerdictVersion(t *testing.T) {
-	for content, want := range map[string]bool{
-		`{"verdict":"passed"}`:            true,
-		`{"verdict":"escalate"}`:          false,
-		`{"verdict":"changes-requested"}`: false,
-		`{}`:                              true,
-		`{"verdict":null}`:                true,
-		`[]`:                              true,
-		``:                                true,
-	} {
-		if got := FilePassed([]byte(content)); got != want {
-			t.Errorf("FilePassed(%q) is %v, want %v", content, got, want)
-		}
 	}
 }

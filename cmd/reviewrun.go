@@ -355,7 +355,7 @@ func (f *findingsRun) writeOpen(ctx context.Context, in string, w io.Writer) err
 	}
 	data, err := builderFindings(stage.round, found)
 	if err != nil {
-		return reviewStop("The findings of the work item do not pass qory's checks, so the session did not start", shownError(err))
+		return findingsFileStop(err, openFindingsFile, "the session did not start")
 	}
 	var file findingsFile
 	if err := json.Unmarshal(data, &file); err != nil {
@@ -515,11 +515,10 @@ const codeOpenBlocking = "open_blocking_findings"
 
 // roundEvents are the events of the review round of p, from found, the findings of the
 // work item: the report of each expected role, read from the reports folder, and the
-// closing of the missing-report finding of a role that is no longer expected. With
-// missing, the round is the one of a session that left no report: it does not read the
-// reports folder, so a report that a later check finds there is not posted in this round,
-// and it is the raise or repeat of the report-<role> finding of each expected role only.
-func (f *findingsRun) roundEvents(p *reviewJoinPlan, found contracts.Findings, missing bool) ([]contracts.FindingsPostEvent, error) {
+// closing of the missing-report finding of a role that is no longer expected. The round
+// of the review join after Verify also has the findings from the verification and from
+// the step results, see [where.verificationEvents] and [where.stepEvents].
+func (f *findingsRun) roundEvents(p *reviewJoinPlan, found contracts.Findings) ([]contracts.FindingsPostEvent, error) {
 	w := where{f.target, p.stageSlug}
 	// A changed-files list that was not read makes every role of the group expected.
 	byPath := p.roles
@@ -529,28 +528,28 @@ func (f *findingsRun) roundEvents(p *reviewJoinPlan, found contracts.Findings, m
 	roles := expectedRoles(p.roles, byPath, found, p.stageSlug)
 	var reports []roleReport
 	for _, role := range roles {
-		if missing {
-			reports = append(reports, roleReport{Role: role, Why: reviewround.NoReport(role).Error()})
-			continue
-		}
 		report, err := reviewround.Read(p.reports, role+".json", role, maskText)
 		reports = append(reports, readRoleReport(role, report, err, found, p.stageSlug))
 	}
-	events, err := w.reportsEvents(&refs{}, reports, found)
+	r := &refs{}
+	events, err := w.reportsEvents(r, reports, found)
 	if err != nil {
 		return nil, reviewStop("The findings of the work item do not pass qory's checks, so the review did not end", shownError(err))
 	}
-	if missing {
-		return events, nil
+	events = append(events, w.staleReportCloses(p.roles, byPath, found, p.fromLedger, p.changedErr == nil)...)
+	if p.verify {
+		events = append(events, w.verificationEvents(r, found, p.verification, p.commit)...)
+		events = append(events, w.stepEvents(r, found, p.stepResults, p.stepIDs)...)
 	}
-	return append(events, w.staleReportCloses(p.roles, byPath, found, p.fromLedger, p.changedErr == nil)...), nil
+	return events, nil
 }
 
 // finishReview posts the findings of the review round and sends its verdict, after the
 // review session ended and succeeded. It reads the report of each expected role and posts
 // the events. If the session recorded a verdict, qory sends none, and when the session
 // also left no report, qory posts nothing. Otherwise the verdict is passed when no open
-// blocking finding of the stage is left, and changes-requested when one is.
+// blocking finding of the stage is left, and changes-requested when one is. The round of
+// the review join after Verify sends no base, since its run pushed nothing.
 func (f *findingsRun) finishReview(ctx context.Context, p *reviewJoinPlan) error {
 	if f == nil || p.findings == nil {
 		return nil
@@ -564,7 +563,10 @@ func (f *findingsRun) finishReview(ctx context.Context, p *reviewJoinPlan) error
 		return nil
 	}
 	answer, after, err := f.poster.round(ctx, f.occasion(), "the review did not end", func(found contracts.Findings) ([]contracts.FindingBase, []contracts.FindingsPostEvent, error) {
-		events, err := f.roundEvents(p, found, false)
+		events, err := f.roundEvents(p, found)
+		if p.verify {
+			return nil, events, err
+		}
 		return f.bases(found, p.base), events, err
 	})
 	if err != nil || recorded {

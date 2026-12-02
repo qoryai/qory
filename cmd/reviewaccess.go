@@ -34,24 +34,37 @@ func startsReviewers(workflows map[string]stack.Workflow, name string) bool {
 }
 
 // joinsAsReview reports whether a later session of the workflow name joins a run at level
-// as a review join: the run is at level write, the session's level, got, is read, and its
-// entry in workflows declares access: read and a review_group. A run at write-no-push has
-// no pushed commit, so no suite of a commit and no review join. Any other session whose
-// level differs from level stops the run, so no later session raises the access of the
-// run. A review join reads a read-only copy of the pushed commit, not the checkout, and
+// as a review join: the run is at level write or write-no-push, the session's level, got,
+// is read, and its entry in workflows declares access: read and a review_group. In a run
+// at write, the join reviews the pushed commit with its suite, see [planReviewJoin]. In a
+// run at write-no-push, it reviews the commit that the checkout is at, with the results
+// of the steps before the session and no suite, see [planVerifyReview]. Any other session
+// whose level differs from level stops the run, so no later session raises the access of
+// the run. A review join reads a read-only copy of the commit, not the checkout, and
 // pushes nothing, see [reviewJoinSpec].
 func joinsAsReview(workflows map[string]stack.Workflow, name, got, level string) bool {
-	return level == stack.AccessWrite && got == stack.AccessRead &&
+	return (level == stack.AccessWrite || level == stack.AccessWriteNoPush) && got == stack.AccessRead &&
 		workflowReadsOnly(workflows, name) && startsReviewers(workflows, name)
 }
 
-// verifiesAsReview reports whether session 1 of a run at level is a Verify session: the
-// run is at level write-no-push, and the entry of the workflow name in workflows, the
-// composed stack's table, declares access: write-no-push and a review_group. The access
-// of the entry counts, not the level alone, which the run documents can lower. Such a
-// session writes the checkout, pushes nothing, and starts reviewers, so it joins as it is
-// beside a copy of the commit that its checkout is at, see [reviewJoinPlan].
+// verifiesAsReview reports whether a session of the workflow name, in a run at level,
+// would start reviewers in a session that writes the checkout: the run is at level
+// write-no-push, and the entry of the workflow in workflows, the composed stack's table,
+// declares access: write-no-push and a review_group. qory starts no such session, see
+// [textReviewersWrite]: reviewers run in a review join, see [joinsAsReview], whose
+// reports folder no session that writes the checkout can reach.
 func verifiesAsReview(workflows map[string]stack.Workflow, name, level string) bool {
 	return level == stack.AccessWriteNoPush &&
 		(&stack.Stack{Workflows: workflows}).AccessOf(name) == stack.AccessWriteNoPush && startsReviewers(workflows, name)
 }
+
+// textReviewersWrite is the stop of a session whose workflow, %s, starts reviewers at
+// access write-no-push, see [verifiesAsReview].
+const textReviewersWrite = "Remove review_group from this workflow, and start its reviewers from a later workflow at read.\n" +
+	"  The workflow %s starts reviewers in a write-no-push session, so the session did not start" + codeUsed
+
+// textReviewNoSteps is the stop of a review after Verify in a run whose session 1 ran no
+// steps, see [planVerifyReview]: the steps run before session 1 alone, see
+// [beforeSessionLater].
+const textReviewNoSteps = "Declare before_session on the workflow of session 1 in the harness, then start the stage again.\n" +
+	"  The review after Verify reads the results of the steps before session 1, and this run ran none, so the review did not start" + codeUsed

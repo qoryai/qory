@@ -63,20 +63,20 @@ func setsSettings(flag string, args []string) bool {
 // flag gets the flag with those rules alone. With review, the folders of a review
 // session, the settings get [reviewRules] of home and review, which the runtime's review
 // guard writes, in place of [readRules], also with no readRoot, which the guard stops.
-// With review.verify, the folders of a Verify session, which writes its checkout, the
-// settings, or the flag with these alone, get [verifyRules], which the runtime's Verify
-// guard writes, and nothing else.
+// With review.writer, the folders of the session that writes the locked checks, the
+// settings, or the flag with these alone, get [checkWriterRules] of home, which the
+// runtime's check-writer guard writes.
 func inlineSettings(flag string, launch, extra []string, home, readRoot string, review *reviewFolders) ([]string, error) {
 	// limited is whether the settings get rules: those of a read run, of a review session,
-	// or of a Verify session, which writes its checkout and its reports folder.
+	// or of the session that writes the locked checks.
 	limited, who := readRoot != "" || review != nil, "a run of a read workflow"
-	if review != nil && review.verify != nil {
-		who = "a Verify session"
+	if review != nil && review.writer != nil {
+		who = "the session that writes the locked checks"
 	}
 	rules := func(object map[string]any, shown string) ([]byte, error) {
 		switch {
-		case review != nil && review.verify != nil:
-			return verifyRules(object, shown, *review)
+		case review != nil && review.writer != nil:
+			return checkWriterRules(object, shown, home, *review)
 		case review != nil:
 			return reviewRules(object, shown, readRoot, home, *review)
 		}

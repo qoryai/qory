@@ -557,9 +557,10 @@ func TestAMissingDefaultImageStopsARunWithPushChecks(t *testing.T) {
 	}
 }
 
-// TestAWalledRunWithoutPushChecksChecksNothing is a walled run whose harness declares no
-// push check and whose types mark no member that qory fills: it sets no run API check,
-// and no container of a check starts.
+// TestAWalledRunWithoutPushChecksChecksNothing is a walled run from a run code whose harness
+// declares no push check and whose types mark no member that qory fills: it sets the run API
+// check once, so its setup stores nothing before the session's inputs, and no container of
+// a check starts.
 func TestAWalledRunWithoutPushChecksChecksNothing(t *testing.T) {
 	docker, log := checkDocker(t, 1, "a finding\n")
 	unmarked := strings.NewReplacer(", x-qory-fill: pushed-commits", "", ", x-qory-fill: pushed-head", "",
@@ -573,8 +574,8 @@ func TestAWalledRunWithoutPushChecksChecksNothing(t *testing.T) {
 	p.flags = []string{"--home", filepath.Join(tempDir(t), "home")}
 	r := p.run(t, func(dir string) { writeFile(t, filepath.Join(dir, "left.txt"), "left\n") }, nil)
 	r.wantsClose(t, event.StateSucceeded, 0)
-	if slices.Contains(r.calls, "set run API check") {
-		t.Errorf("the run set a run API check: %v", r.calls)
+	if set := slices.Index(r.calls, "set run API check"); set < 0 || slices.Index(r.calls[set+1:], "set run API check") >= 0 {
+		t.Errorf("the run API check was set %v, want once", r.calls)
 	}
 	if got := checkLog(t, log); got != "" {
 		t.Errorf("a check's container ran:\n%s", got)
@@ -599,10 +600,11 @@ func TestAnUnwalledRunSetsNoCheck(t *testing.T) {
 	}
 }
 
-// TestTheCheckIsSetBeforeTheSetupAndTheJoin is a walled run whose harness declares a
-// check for spec: the run sets its run API check once, before the image, the setup and
-// the join, and a push of spec from the setup container, which the check gets as the
-// run's forwarder gives it, gets 422 with the check's finding.
+// TestTheCheckIsSetBeforeTheSetupAndTheJoin is a walled run from a run code whose harness
+// declares a check for spec: the run sets its run API check once, before the image, the
+// setup and the join. A push of spec from the setup container, which the check gets as the
+// run's forwarder gives it, gets 422 before the session's inputs, with no container of the
+// check; the same push from the session gets 422 with the check's finding.
 func TestTheCheckIsSetBeforeTheSetupAndTheJoin(t *testing.T) {
 	docker, _ := checkDocker(t, 1, "spec.md: a finding\n")
 	p, _ := newCheckedRepo(t, docker)
@@ -621,17 +623,25 @@ func TestTheCheckIsSetBeforeTheSetupAndTheJoin(t *testing.T) {
 		fromSetup, setupErr = check(context.Background(), session.RunAPIRequest{Path: "/artifacts", Body: specPush(t)})
 	}
 	joined := false
+	var fromSession *session.RunAPIRefusal
+	var sessionErr error
 	r := p.run(t, func(string) {
 		joined = true
 		if check == nil {
 			t.Error("the session joined with no run API check set")
+			return
 		}
+		fromSession, sessionErr = check(context.Background(), session.RunAPIRequest{Path: "/artifacts", Body: specPush(t)})
 	}, func() (*session.Result, error) { return &session.Result{State: event.StateFailed, ExitCode: 3}, nil })
 	if !joined {
 		t.Error("the session did not join")
 	}
-	if setupErr != nil || fromSetup == nil || fromSetup.Status != 422 || !slices.Equal(fromSetup.Findings, []string{"spec.md: a finding"}) {
-		t.Errorf("the setup container's push got %+v, %v, want 422 with the finding", fromSetup, setupErr)
+	if setupErr != nil || fromSetup == nil || fromSetup.Status != 422 || len(fromSetup.Findings) != 0 ||
+		!strings.HasPrefix(fromSetup.Message, "Run this from the session, not from a setup command or a hook at its start.\n") {
+		t.Errorf("the setup container's push got %+v, %v, want 422 before the inputs", fromSetup, setupErr)
+	}
+	if sessionErr != nil || fromSession == nil || fromSession.Status != 422 || !slices.Equal(fromSession.Findings, []string{"spec.md: a finding"}) {
+		t.Errorf("the session's push got %+v, %v, want 422 with the finding", fromSession, sessionErr)
 	}
 	set := slices.Index(r.calls, "set run API check")
 	if set < 0 || slices.Index(r.calls[set+1:], "set run API check") >= 0 {
@@ -935,9 +945,9 @@ func pullRequestPush(t *testing.T, content string) []byte {
 
 // TestASessionCannotSetAMemberThatQoryFills is a walled write run whose harness declares
 // no push check and whose workflow has no verdict limit: the run still sets its run API
-// check. A push of pull-request that sets base, a member that qory fills, from the setup
-// container and from the session gets 422 with the line of the outbox, and a push that
-// sets none passes. The session's outbox, a push that does not reach the check, is stored
+// check. A push of pull-request that sets base, a member that qory fills, from the session
+// gets 422 with the line of the outbox, and a push that sets none passes; from the setup
+// container, before the session's inputs, a push and a verdict are refused. The session's outbox, a push that does not reach the check, is stored
 // with base filled from the push.
 func TestASessionCannotSetAMemberThatQoryFills(t *testing.T) {
 	const line = "Remove base from the pull-request output: qory fills it at the push."
@@ -961,14 +971,19 @@ func TestASessionCannotSetAMemberThatQoryFills(t *testing.T) {
 			t.Errorf("%s: the push of base got %+v, %v, want 422 with %q", where, refusal, err, line)
 		}
 	}
+	// Before the session's inputs, the setup container stores nothing: the push and the
+	// verdict get the line of that rule.
+	const beforeInputs = "Run this from the session, not from a setup command or a hook at its start.\n" +
+		"  qory checks what a run stores once the session's inputs.json exists, and it does not yet."
 	p.setup = func(string) {
 		refusal, err := post(`{"title":"Add a file","base":{"collection":"R_1001"}}`)
-		wantLine("the setup container", refusal, err)
-		// No verdict limit applies to the run: a verdict is not stopped.
+		if err != nil || refusal == nil || refusal.Message != beforeInputs {
+			t.Errorf("the setup container: the push of base got %+v, %v, want %q", refusal, err, beforeInputs)
+		}
 		if check != nil {
 			verdict, err := check(context.Background(), session.RunAPIRequest{Path: "/verdict", Body: []byte(`{"verdict":"passed"}`)})
-			if verdict != nil || err != nil {
-				t.Errorf("the verdict got %+v, %v, want nil, nil: the run has a verdict limit", verdict, err)
+			if err != nil || verdict == nil || verdict.Message != beforeInputs {
+				t.Errorf("the verdict got %+v, %v, want %q", verdict, err, beforeInputs)
 			}
 		}
 	}

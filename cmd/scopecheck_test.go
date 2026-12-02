@@ -166,7 +166,8 @@ func TestAWorkflowWithNoPlanPushesNoChangedFile(t *testing.T) {
 // TestAReadTargetsCommitPassesTheScopeCheck is a run with no plan and the read target
 // acme/lib, in which the agent commits a change of lib.txt: the scope check skips acme/lib, so
 // the target's commit, which changes only .qory/, is pushed, and acme/lib gets no branch.
-// inputs.json lists the target alone in start_commits.
+// inputs.json has two entries in start_commits: the working folder, and the read target's
+// folder with read_only true.
 func TestAReadTargetsCommitPassesTheScopeCheck(t *testing.T) {
 	docker, _ := scopeDocker(t, "exit 0", "")
 	p := scopedRepo(t, docker)
@@ -175,7 +176,11 @@ func TestAReadTargetsCommitPassesTheScopeCheck(t *testing.T) {
 	libBare := filepath.Join(p.h.server.Root, "acme", "lib.git")
 	proxygittest.Git(t, libBare, "config", "http.receivepack", "true")
 	p.repositories = "acme/site,acme/lib"
-	var starts []string
+	type start struct {
+		Path     string
+		ReadOnly bool `json:"read_only"`
+	}
+	var starts []start
 	p.mountsOf = func(spec session.SessionSpec) {
 		for _, m := range spec.Mounts {
 			data, err := os.ReadFile(filepath.Join(m.Path, "inputs.json"))
@@ -184,15 +189,13 @@ func TestAReadTargetsCommitPassesTheScopeCheck(t *testing.T) {
 			}
 			var inputs struct {
 				Qory struct {
-					StartCommits []struct{ Path string } `json:"start_commits"`
+					StartCommits []start `json:"start_commits"`
 				}
 			}
 			if err := json.Unmarshal(data, &inputs); err != nil {
 				t.Fatal(err)
 			}
-			for _, c := range inputs.Qory.StartCommits {
-				starts = append(starts, c.Path)
-			}
+			starts = append(starts, inputs.Qory.StartCommits...)
 		}
 	}
 	r := p.run(t, func(dir string) {
@@ -210,8 +213,10 @@ func TestAReadTargetsCommitPassesTheScopeCheck(t *testing.T) {
 	if got := proxygittest.Git(t, libBare, "for-each-ref", "refs/heads/qory/"); got != "" {
 		t.Errorf("acme/lib has %s", got)
 	}
-	if len(starts) != 1 || filepath.Base(starts[0]) != filepath.Base(p.h.dir) {
-		t.Errorf("start_commits has %q, want the working folder %s alone", starts, p.h.dir)
+	lib := filepath.Join(".qory", "repositories", "acme", "lib")
+	if len(starts) != 2 || filepath.Base(starts[0].Path) != filepath.Base(p.h.dir) || starts[0].ReadOnly ||
+		starts[1].Path != filepath.Join(starts[0].Path, lib) || !starts[1].ReadOnly {
+		t.Errorf("start_commits has %+v, want the working folder %s, then its %s with read_only true", starts, p.h.dir, lib)
 	}
 }
 

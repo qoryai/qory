@@ -467,7 +467,11 @@ type pushRepo struct {
 	waits        []time.Duration
 	setup        func(dir string)
 	onSetup      func(session.SetupSpec)
-	mask         string
+	// setupErr, when not nil, is the error of the run's setup. onClose, when set, gets the
+	// outcome of the run's close, as it is made.
+	setupErr error
+	onClose  func(session.Outcome)
+	mask     string
 	// pushStarted, when set, runs as the push step starts. removeSetup, when set, is the
 	// run's RemoveSetup, and proxyErr the error of the run's HostProxy and PushProxy.
 	pushStarted func()
@@ -708,8 +712,9 @@ func (p *pushRepo) run(t *testing.T, agent func(dir string), result func() (*ses
 			if p.onSetup != nil {
 				p.onSetup(spec)
 			}
-			return nil
+			return p.setupErr
 		},
+		OnClose: p.onClose,
 		OnStep: func(e cmd.StepEvent) {
 			got.steps = append(got.steps, e)
 			if e.Type == "step_started" && e.Kind == event.StepPush && p.pushStarted != nil {

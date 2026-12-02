@@ -4,13 +4,9 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -18,6 +14,7 @@ import (
 
 	"github.com/qoryai/forager/event"
 	"github.com/qoryai/forager/session"
+	"github.com/qoryai/forager/wall"
 	"github.com/qoryai/integrations/contracts"
 
 	"github.com/qoryai/qory/internal/proxygit/proxygittest"
@@ -50,704 +47,588 @@ func verifyWork(t *testing.T, p *pushRepo, based bool) (head string) {
 	return head
 }
 
-// verifyRun is a run of one Verify session: the workflow hello at write-no-push with the
-// review group reviewers, which writes nothing. cfg is changed before the run starts.
-func verifyRun(t *testing.T, cfg reviewCfg) (r pushed, joins []reviewJoined, p *pushRepo) {
-	t.Helper()
-	cfg.verify, cfg.noSuite, cfg.writes = true, true, []int{}
-	return reviewRunWith(t, cfg)
+// verifyStack is the workflows table of a Verify run of [verifyReviewRun]: hello is
+// Verify's workflow, at write-no-push, which does not judge and declares [stepsBefore],
+// and review-changes is the review after it, read with the review group reviewers.
+const verifyStack = "workflows:\n  hello:\n    access: write-no-push\n    judges: false\n" + stepsBefore +
+	"\n  review-changes:\n    access: read\n    review_group: reviewers\n"
+
+// liveLedger keeps the findings of a work item as Qory Apiary does: a raise adds an open
+// finding, a close closes it, and the answer of a post counts the open blocking findings
+// of each stage.
+type liveLedger struct {
+	mu    sync.Mutex
+	got   contracts.Findings
+	posts []contracts.FindingsPost
+	n     int
 }
 
-// TestAVerifySessionGetsTheReviewSessionAndAWritableCheckout is a run of one session at
-// write-no-push whose workflow starts reviewers, on a branch with a pull-request version
-// of the stage's input: the session gets qory.review_session with the commit that its
-// checkout is at, a read-only copy of it, the diff from the version's base and a reports
-// folder, beside its writable checkout. It gets no suite result, no previous findings and
-// no build report.
-func TestAVerifySessionGetsTheReviewSessionAndAWritableCheckout(t *testing.T) {
-	l := &ledger{}
-	var head string
-	r, joins, p := verifyRun(t, reviewCfg{findings: l.get, postFindings: l.post, setup: func(p *pushRepo) {
-		head = verifyWork(t, p, true)
-	}})
-	r.wantsClose(t, event.StateSucceeded, 0)
-	if len(joins) != 1 || joins[0].seen == nil {
-		t.Fatalf("%d joins, the first has no review_session\n%s", len(joins), r.out)
+func (l *liveLedger) get(context.Context) ([]byte, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return json.Marshal(l.got)
+}
+
+func (l *liveLedger) post(_ context.Context, body []byte) ([]byte, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var post contracts.FindingsPost
+	if err := json.Unmarshal(body, &post); err != nil {
+		return nil, err
 	}
-	seen := joins[0].seen
+	l.posts = append(l.posts, post)
+	var answer contracts.FindingsPostAnswer
+	for _, e := range post.Events {
+		actor := contracts.FindingActor{Kind: "qory", Name: e.By}
+		switch e.Kind {
+		case "raise":
+			l.n++
+			id := fmt.Sprintf("f%d", 100+l.n)
+			l.got.Findings = append(l.got.Findings, contracts.Finding{ID: id, Target: *e.Target, Stage: e.Stage, Source: *e.Source,
+				Severity: e.Severity, Place: *e.Place, Point: e.Point, Problem: e.Problem, Fix: e.Fix, Proof: e.Proof, State: "open",
+				Events: []contracts.FindingEvent{{Kind: "raised", Round: 1, Stage: e.Stage, Actor: actor}}})
+			answer.Created = append(answer.Created, contracts.FindingCreated{Ref: e.Ref, ID: id})
+		case "close_fixed":
+			for i := range l.got.Findings {
+				if f := &l.got.Findings[i]; f.ID == e.ID {
+					f.State = "fixed"
+					f.Events = append(f.Events, contracts.FindingEvent{Kind: "closed_fixed", Round: 1, Stage: f.Stage, Actor: actor, Reason: e.Reason})
+				}
+			}
+		}
+	}
+	open := map[string]int{}
+	for _, f := range l.got.Findings {
+		if f.State == "open" && f.Severity == "blocking" {
+			open[f.Stage]++
+		}
+	}
+	for stage, n := range open {
+		answer.OpenBlocking = append(answer.OpenBlocking, contracts.FindingsOpenBlocking{Stage: stage, Count: n})
+	}
+	return json.Marshal(answer)
+}
+
+// points are the point of each raise that the ledger got, in order.
+func (l *liveLedger) points() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []string
+	for _, p := range l.posts {
+		for _, e := range p.Events {
+			if e.Kind == "raise" {
+				out = append(out, e.By+": "+e.Point)
+			}
+		}
+	}
+	return out
+}
+
+// verificationFor is a verification of commit whose matrix has rows, with notVerified and
+// failed as the items of not_verified and failed_scenarios.
+func verificationFor(commit, rows, notVerified, failed string) []byte {
+	return []byte(fmt.Sprintf(`{"target_version":%q,"matrix":[%s],"not_verified":[%s],"failed_scenarios":[%s],"model_families":["example"]}`,
+		commit, rows, notVerified, failed))
+}
+
+// metRow is the matrix row of the criterion ac-1, met.
+const metRow = `{"criterion":"ac-1","state":"met","evidence":"The locked check passed."}`
+
+// cleanReport is the report of the reviewer code-reviewer with no finding.
+const cleanReport = `{"reviewer":"code-reviewer","findings":[]}`
+
+// verifyReview changes the run of [verifyReviewRun].
+type verifyReview struct {
+	// verification is the file of the verification that the stage stored, from the commit
+	// under review; nil stores none.
+	verification func(head string) []byte
+	// exit is the exit status of the locked check.
+	exit int
+	// report is the report of code-reviewer, "" for [cleanReport].
+	report string
+	// joined gets the spec of each session as it joins.
+	joined func(spec session.SessionSpec)
+	// review is called in the review session, before its report is written.
+	review func(p *pushRepo, seen *reviewSeen)
+	// onSetCheck, when set, gets the check of the run API that the run sets.
+	onSetCheck func(check runAPICheck) error
+	// answers are the next-session answers of the run, nil for the review as session 2.
+	answers []string
+	// stack is the workflows table of the run, "" for [verifyStack].
+	stack string
+}
+
+// verifyReviewRun is a Verify run of two sessions with [verifyStack]: session 1 is hello,
+// Verify's workflow, after the locked check "check" ran as a step before it, and session
+// 2 is review-changes, the review after Verify, whose reviewer code-reviewer writes its
+// report. The work item's branch has a commit above the start, see [verifyWork], and l
+// keeps its findings. It returns the commit under review and the steps.
+func verifyReviewRun(t *testing.T, l *liveLedger, v verifyReview) (r pushed, joins []reviewJoined, p *pushRepo, head string, s *stepsRepo) {
+	t.Helper()
+	report := v.report
+	if report == "" {
+		report = cleanReport
+	}
+	stack := v.stack
+	if stack == "" {
+		stack = verifyStack
+	}
+	cfg := reviewCfg{findings: l.get, postFindings: l.post, noSuite: true, writes: []int{}, stack: stack, joined: v.joined,
+		onSetCheck: v.onSetCheck,
+		setup: func(p *pushRepo) {
+			head = verifyWork(t, p, true)
+			if v.verification != nil {
+				p.api.addVersion("verification", "verification.json", v.verification(head))
+			}
+		},
+		beforeRun: func(p *pushRepo) {
+			s = stepsOn(t, p, lockOf{stepsLock(3, "check"), "write-checks"})
+			p.runStep = func(_ context.Context, spec session.StepSpec) (*session.StepResult, error) {
+				s.mu.Lock()
+				s.specs = append(s.specs, spec)
+				s.mu.Unlock()
+				return &session.StepResult{Step: 1, ExitCode: v.exit, Output: []byte("checked\n")}, nil
+			}
+		},
+		review: func(p *pushRepo, seen *reviewSeen) {
+			if v.review != nil {
+				v.review(p, seen)
+			}
+			writeReport(t, seen, "code-reviewer", report)
+		}}
+	answers := v.answers
+	if answers == nil {
+		answers = []string{answerFor(2, "review-changes")}
+	}
+	r, joins, p = reviewRunWith(t, cfg, answers...)
+	return r, joins, p, head, s
+}
+
+// allMet is a verification of the commit whose one criterion is met.
+func allMet(head string) []byte { return verificationFor(head, metRow, "", "") }
+
+// TestTheReviewAfterVerifyJoinsReadOnlyWithTheVerificationAndTheStepResults is a Verify
+// run of two sessions: Verify's session at write-no-push, which gets no
+// qory.review_session, and the review after it, which joins read-only in an empty working
+// folder with a copy of the commit that the checkout is at, the diff from the base of the
+// pull-request version, the newest verification of the stage, the step results that
+// Verify's session read, and a reports folder as its one writable mount. It gets no suite
+// result and no build report, and its mounts do not reach the checkout.
+func TestTheReviewAfterVerifyJoinsReadOnlyWithTheVerificationAndTheStepResults(t *testing.T) {
+	l := &liveLedger{}
+	r, joins, p, head, _ := verifyReviewRun(t, l, verifyReview{verification: allMet})
+	r.wantsClose(t, event.StateSucceeded, 0)
+	if len(joins) != 2 || joins[0].seen != nil || joins[1].seen == nil {
+		t.Fatalf("%d joins; want Verify's session with no review_session, then the review with one\n%s", len(joins), r.out)
+	}
+	seen := joins[1].seen
 	if seen.commit != head {
 		t.Errorf("review_session.commit is %q, want the checkout's commit %s", seen.commit, head)
 	}
 	if !seen.hasDiff || !strings.Contains(seen.diff, "+++ b/earlier.txt") {
 		t.Errorf("review_session.diff is %q, want the change from the base %s", seen.diff, p.first)
 	}
-	if seen.hasSuite || seen.hasBuild || seen.hasPrevious {
-		t.Errorf("review_session has suite_result %v, build_report %v and previous_findings %v, want none", seen.hasSuite, seen.hasBuild, seen.hasPrevious)
+	if seen.hasSuite || seen.hasBuild {
+		t.Errorf("review_session has suite_result %v and build_report %v, want none", seen.hasSuite, seen.hasBuild)
+	}
+	rs, _ := joins[1].qory["review_session"].(map[string]any)
+	path, _ := rs["verification"].(string)
+	if data, err := os.ReadFile(path); filepath.Base(path) != "verification.json" || (err == nil && string(data) != string(allMet(head))) {
+		// The file goes with the join's inputs, so only its path is checked once the run ended.
+		t.Errorf("review_session.verification is %q with %q, want the stored verification", path, data)
+	}
+	results, _ := joins[0].qory["step_results"].(string)
+	if got, _ := joins[1].qory["step_results"].(string); results == "" || got != results {
+		t.Errorf("the review has qory.step_results %q, want the folder of Verify's session, %q", got, results)
+	}
+	checkout := joins[0].spec.Dir
+	if !seen.workReadOnly || len(seen.workFiles) != 0 || joins[1].spec.Dir == checkout {
+		t.Errorf("the review works in %s with %v, read-only %v, want an empty read-only folder", joins[1].spec.Dir, seen.workFiles, seen.workReadOnly)
+	}
+	var writable []string
+	for _, m := range joins[1].spec.Mounts {
+		if !m.ReadOnly {
+			writable = append(writable, m.Path)
+		}
+		if m.Path == checkout {
+			t.Errorf("the review mounts the checkout %s", checkout)
+		}
+	}
+	if !slices.Equal(writable, []string{seen.reports}) {
+		t.Errorf("the writable mounts are %v, want the reports folder %s alone", writable, seen.reports)
+	}
+	for _, want := range []wall.Mount{{Path: results, ReadOnly: true}, {Path: seen.commitFolder, ReadOnly: true}} {
+		if !slices.Contains(joins[1].spec.Mounts, want) {
+			t.Errorf("the mounts %+v have no read-only mount of %s", joins[1].spec.Mounts, want.Path)
+		}
 	}
 	if !slices.Contains(seen.copyFiles, "earlier.txt") || seen.copyHasGit {
 		t.Errorf("the copy has the files %v, with a git folder %v, want the commit's files only", seen.copyFiles, seen.copyHasGit)
 	}
-	var writable []string
-	copyReadOnly := false
-	for _, m := range joins[0].spec.Mounts {
-		if !m.ReadOnly {
-			writable = append(writable, m.Path)
-		}
-		if m.Path == seen.commitFolder && m.ReadOnly && m.Target == "" {
-			copyReadOnly = true
-		}
-	}
-	if !copyReadOnly || slices.Contains(writable, seen.commitFolder) {
-		t.Errorf("the mounts %+v have no read-only mount of the copy %s", joins[0].spec.Mounts, seen.commitFolder)
-	}
-	if !slices.Contains(writable, seen.reports) || !slices.Contains(writable, joins[0].spec.Dir) {
-		t.Errorf("the writable mounts are %v, want the reports folder %s and the checkout %s", writable, seen.reports, joins[0].spec.Dir)
-	}
 }
 
-// TestAVerifySessionGetsThePreviousFindingsOfItsStageOnly is a Verify run whose work item
-// has findings of the reviewer code-reviewer in the stage of the session and in another
-// stage, and a finding of another source: previous_findings has the open findings of the
-// reviewer in the session's stage, in the order of the GET, and no other. With 499
-// findings listed, the file has all 499 and the run goes on.
-func TestAVerifySessionGetsThePreviousFindingsOfItsStageOnly(t *testing.T) {
-	read := func(t *testing.T, got contracts.Findings) []string {
-		t.Helper()
-		l := &ledger{got: got}
-		r, joins, _ := verifyRun(t, reviewCfg{findings: l.get, postFindings: l.post, setup: func(p *pushRepo) {
-			verifyWork(t, p, true)
-		}})
-		r.wantsClose(t, event.StateSucceeded, 0)
-		if len(joins) != 1 || joins[0].seen == nil || !joins[0].seen.hasPrevious {
-			t.Fatalf("the Verify session has no previous_findings\n%s", r.out)
-		}
-		var file struct {
-			Round    int `json:"round"`
-			Findings []struct{ ID string }
-		}
-		if err := json.Unmarshal([]byte(joins[0].seen.previous), &file); err != nil || file.Round != 1 {
-			t.Fatalf("previous_findings is %s (%v), want the file of round 1", joins[0].seen.previous, err)
-		}
-		var ids []string
-		for _, f := range file.Findings {
-			ids = append(ids, f.ID)
-		}
-		return ids
-	}
-	t.Run("the stage of the session only", func(t *testing.T) {
-		elsewhere := reviewerFinding("f2")
-		elsewhere.Stage = "b"
-		check := reviewerFinding("f3")
-		check.Source = contracts.FindingSource{Kind: "check", Name: "suite"}
-		got := read(t, contracts.Findings{Findings: []contracts.Finding{reviewerFinding("f1"), elsewhere, check, reviewerFinding("f4")}})
-		if !slices.Equal(got, []string{"f1", "f4"}) {
-			t.Errorf("previous_findings has %v, want f1 and f4", got)
-		}
-	})
-	t.Run("499 findings listed", func(t *testing.T) {
-		var all []contracts.Finding
-		var want []string
-		for i := 1; i < 500; i++ {
-			id := fmt.Sprintf("f%d", i)
-			all, want = append(all, reviewerFinding(id)), append(want, id)
-		}
-		if got := read(t, contracts.Findings{Findings: all}); !slices.Equal(got, want) {
-			t.Errorf("previous_findings has %d findings, want the 499 that the GET lists, in order", len(got))
-		}
-	})
-}
-
-// TestAVerifyRunStopsAtAGetOfFiveHundredFindings is a GET that lists 500 findings, the
-// most it lists, at the two places where a Verify session reads the findings to decide
-// something: before the session starts, and where its round is posted. Each stops the run
-// with the cause on line 1, and the round is never posted.
-func TestAVerifyRunStopsAtAGetOfFiveHundredFindings(t *testing.T) {
-	const line = "The GET of the findings lists 500, its limit, so "
-	t.Run("before the session starts", func(t *testing.T) {
-		l := &ledger{}
-		r, joins, _ := verifyRun(t, reviewCfg{findings: l.get, postFindings: l.post, setup: func(p *pushRepo) {
-			verifyWork(t, p, true)
-			l.got = fullList()
-		}})
-		r.wantsClose(t, event.StateFailed, 1)
-		wants(t, r.out, line+"the review did not start")
-		if len(joins) != 0 || len(l.posts) != 0 {
-			t.Errorf("%d sessions joined and %d POSTs were sent, want none", len(joins), len(l.posts))
-		}
-	})
-	t.Run("where the round is posted", func(t *testing.T) {
-		l := &ledger{}
-		r, joins, _ := verifyRun(t, reviewCfg{findings: l.get, postFindings: l.post, setup: func(p *pushRepo) {
-			verifyWork(t, p, true)
-		}, review: func(p *pushRepo, seen *reviewSeen) {
-			writeReport(t, seen, "code-reviewer", closesF1)
-			l.mu.Lock()
-			l.got = fullList()
-			l.mu.Unlock()
-		}})
-		r.wantsClose(t, event.StateFailed, 1)
-		wants(t, r.out, line+"the review did not end")
-		if len(joins) != 1 || len(l.posts) != 0 {
-			t.Errorf("%d sessions joined and %d POSTs were sent, want 1 and none", len(joins), len(l.posts))
-		}
-	})
-}
-
-// TestAVerifySessionsSettingsGetTheReportsRulesAndNothingElse is a Verify run and a write
-// run on the same harness: the Verify session's Claude Code settings are the write
-// session's with a Read and an Edit rule for the reports folder in allow and the folder in
-// additionalDirectories, and nothing else, and the write session's have no rule for a
-// reports folder.
-func TestAVerifySessionsSettingsGetTheReportsRulesAndNothingElse(t *testing.T) {
-	var writes, joins []reviewJoined
-	// Each run changes the test's working folder, which a subtest restores.
-	t.Run("write run", func(t *testing.T) {
-		_, writes, _ = reviewRunWith(t, reviewCfg{})
-	})
-	t.Run("Verify run", func(t *testing.T) {
-		l := &ledger{}
-		_, joins, _ = verifyRun(t, reviewCfg{findings: l.get, postFindings: l.post, setup: func(p *pushRepo) {
-			verifyWork(t, p, true)
-		}})
-	})
-	if len(writes) == 0 || len(joins) != 1 || joins[0].seen == nil {
-		t.Fatalf("%d write sessions and %d Verify sessions, want some and 1 with review_session", len(writes), len(joins))
-	}
-	plain, verified := claudeSettings(t, writes[0].spec), claudeSettings(t, joins[0].spec)
-	if plain == nil {
-		t.Fatal("the write session has no Claude Code settings")
-	}
-	for _, rule := range allowOf(plain) {
-		if strings.Contains(rule, "review-reports") {
-			t.Errorf("the write session allows %s", rule)
-		}
-	}
-	reports := joins[0].seen.reports
-	rules := []string{"Read(/" + reports + "/**)", "Edit(/" + reports + "/**)"}
-	// want is the write session's settings with the three entries added.
-	want := plain
-	permissions, _ := want["permissions"].(map[string]any)
-	if permissions == nil {
-		permissions = map[string]any{}
-		want["permissions"] = permissions
-	}
-	for _, add := range []struct {
-		key  string
-		list []string
-	}{{"allow", rules}, {"additionalDirectories", []string{reports}}} {
-		have, _ := permissions[add.key].([]any)
-		for _, v := range add.list {
-			have = append(have, v)
-		}
-		permissions[add.key] = have
-	}
-	if !reflect.DeepEqual(verified, want) {
-		t.Errorf("the Verify session's settings are %v, want the write session's with %v in allow and %s in additionalDirectories", verified, rules, reports)
-	}
-}
-
-// hasObject reports whether the git folder of dir has the commit id.
-func hasObject(dir, id string) bool {
-	c := exec.Command("git", "-C", dir, "cat-file", "-e", id+"^{commit}")
-	c.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
-	return c.Run() == nil
-}
-
-// TestAVerifyRunFetchesTheBaseBeforeTheSetupAndTheSession is a Verify run whose work item
-// stores a base that no branch of the run reaches, so only a fetch by its id brings it
-// into the checkout: the checkout has the base when the setup starts and when the session
-// joins, and not before the run fetched it. A fetch that comes after the setup fails the
-// first check.
-func TestAVerifyRunFetchesTheBaseBeforeTheSetupAndTheSession(t *testing.T) {
-	l := &ledger{}
-	var side string
-	var setups, sessions int
-	var atSetup, atSession bool
-	cfg := reviewCfg{findings: l.get, postFindings: l.post, setup: func(p *pushRepo) {
-		verifyWork(t, p, true)
-		tree := proxygittest.Git(t, p.bare, "rev-parse", p.first+"^{tree}")
-		side = proxygittest.Git(t, p.bare, "-c", "user.name=qory", "-c", "user.email=qory@localhost", "commit-tree", tree, "-p", p.first, "-m", "Side")
-		proxygittest.Git(t, p.bare, "update-ref", "refs/heads/side", side)
-		l.got = contracts.Findings{Bases: []contracts.FindingBase{{Target: ledgerTarget(), Base: side}}}
-		p.setup = func(dir string) {
-			setups++
-			atSetup = hasObject(dir, side)
-		}
-	}, review: func(p *pushRepo, _ *reviewSeen) {
-		sessions++
-		atSession = hasObject(p.h.dir, side)
-	}}
-	r, _, _ := verifyRun(t, cfg)
-	r.wantsClose(t, event.StateSucceeded, 0)
-	if setups != 1 || sessions != 1 {
-		t.Fatalf("%d setups and %d sessions, want 1 of each\n%s", setups, sessions, r.out)
-	}
-	if !atSetup {
-		t.Errorf("the checkout lacks the base %s when the setup starts", side)
-	}
-	if !atSession {
-		t.Errorf("the checkout lacks the base %s when the session joins", side)
-	}
-}
-
-// TestAVerifyRunWithNoBaseStopsBeforeTheSession is a run whose stage's input is a
-// pull-request version with another head than the checkout's commit, and whose work item
-// has no stored base: the run closes failed with the cause, and no session joins.
-func TestAVerifyRunWithNoBaseStopsBeforeTheSession(t *testing.T) {
-	l := &ledger{}
-	r, joins, _ := verifyRun(t, reviewCfg{findings: l.get, postFindings: l.post, setup: func(p *pushRepo) {
-		verifyWork(t, p, false)
-	}})
-	r.wantsClose(t, event.StateFailed, 1)
-	wants(t, r.out, "The run has no base commit for the diff, so the review did not start")
-	if len(joins) != 0 {
-		t.Errorf("%d sessions joined, want none", len(joins))
-	}
-}
-
-// TestAVerifyRunWithNoRunAPIStopsAtTheReviewAndSetsNoCheck is a Verify run whose run API
-// is gone once the compose ends, as for a run through a gateway with no control plane:
-// the run stops before the session with the cause of the review, and sets no check of
-// the run API, whose set Forager fails for such a run.
-func TestAVerifyRunWithNoRunAPIStopsAtTheReviewAndSetsNoCheck(t *testing.T) {
-	l := &ledger{}
-	var mu sync.Mutex
-	gone, sets := false, 0
-	r, joins, _ := verifyRun(t, reviewCfg{findings: l.get, postFindings: l.post, setup: func(p *pushRepo) {
-		verifyWork(t, p, true)
-		p.onCall = func(call string) {
-			mu.Lock()
-			defer mu.Unlock()
-			gone = gone || call == "stack proxy closed"
-		}
-		p.runAPIErr = func() error {
-			mu.Lock()
-			defer mu.Unlock()
-			if gone {
-				return errors.New("Open the run through a gateway with a control plane to reach the run API: this run has none, so it has no QORY_RUN_API.")
-			}
-			return nil
-		}
-		p.onSetCheck = func(runAPICheck) error {
-			mu.Lock()
-			defer mu.Unlock()
-			sets++
-			return errors.New("Open the run at a gateway with a control plane to check its run API: the run has no run API.")
-		}
-	}})
-	r.wantsClose(t, event.StateFailed, 1)
-	wants(t, r.out, "qory run: The run has no run API, so the review did not start\n")
-	lacks(t, r.out, "push checks", "check its run API")
-	if sets != 0 || len(joins) != 0 {
-		t.Errorf("%d sets of the check and %d sessions, want none", sets, len(joins))
-	}
-}
-
-// TestAVerifyRunTakesTheBaseThatQoryApiaryStoresBeforeTheBaseOfTheVersion is a run whose
-// work item has a stored base for the target, the checkout's commit, and an input whose
-// version has the start commit as its base: the diff starts at the stored base, so it is
-// empty where the version's base would give the change of the commit, and no post sends a
-// base.
-func TestAVerifyRunTakesTheBaseThatQoryApiaryStoresBeforeTheBaseOfTheVersion(t *testing.T) {
-	l := &ledger{}
-	r, joins, _ := verifyRun(t, reviewCfg{findings: l.get, postFindings: l.post, setup: func(p *pushRepo) {
-		head := verifyWork(t, p, true)
-		l.got = contracts.Findings{Bases: []contracts.FindingBase{{Target: ledgerTarget(), Base: head}}}
-	}})
-	r.wantsClose(t, event.StateSucceeded, 0)
-	if len(joins) != 1 || joins[0].seen == nil {
-		t.Fatalf("%d joins\n%s", len(joins), r.out)
-	}
-	if got := joins[0].seen.diff; strings.Contains(got, "earlier.txt") {
-		t.Errorf("the diff is %q, want the change from the stored base, which has none", got)
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	for _, post := range l.posts {
-		if len(post.Bases) != 0 {
-			t.Errorf("a post sent the bases %+v, want none", post.Bases)
-		}
-	}
-}
-
-// passedBody is the body of a POST of the verdict passed.
-const passedBody = `{"verdict":"passed"}`
-
-// verifyRound is a run of one Verify session whose work item has the open blocking finding
-// f1 of the stage, which the report of the reviewer code-reviewer closes. The session's
-// reviewers write the report that makeReport makes from what the session sees, and the
-// session then records the verdict passed: the check of the POST runs, and then the POST
-// reaches a run API that returns the status 409 for passed while the ledger lists an open
-// blocking finding. status is the status that the POST got. The documents of the run set
-// shared_run when shared is true.
-func verifyRound(t *testing.T, makeReport func(*reviewSeen) string, shared bool) (l *ledger, status int, r pushed) {
-	t.Helper()
-	l = &ledger{open: 1}
-	// closing is the ledger's post, which lists no open blocking finding once it stored the
-	// close of f1.
-	closing := func(ctx context.Context, body []byte) ([]byte, error) {
-		var parsed contracts.FindingsPost
-		if json.Unmarshal(body, &parsed) == nil {
-			for _, e := range parsed.Events {
-				if e.Kind == "close_fixed" && e.ID == "f1" {
-					l.mu.Lock()
-					l.open = 0
-					l.mu.Unlock()
-				}
-			}
-		}
-		return l.post(ctx, body)
-	}
-	var mu sync.Mutex
-	var check func(context.Context, session.RunAPIRequest) (*session.RunAPIRefusal, error)
-	var refusal *session.RunAPIRefusal
-	var checkErr error
-	cfg := reviewCfg{findings: l.get, postFindings: closing,
-		onSetCheck: func(c func(context.Context, session.RunAPIRequest) (*session.RunAPIRefusal, error)) error {
-			mu.Lock()
-			defer mu.Unlock()
-			check = c
-			return nil
-		},
-		setup: func(p *pushRepo) {
-			verifyWork(t, p, true)
-			change := p.change
-			p.change = func(d map[string]any) {
-				change(d)
-				d["shared_run"] = shared
-			}
-			l.got = contracts.Findings{Findings: []contracts.Finding{reviewerFinding("f1")}}
-			p.api.refuse = func(body string) string {
-				l.mu.Lock()
-				defer l.mu.Unlock()
-				if verdictOf(t, body) == "passed" && l.open > 0 {
-					return "open_blocking_findings"
-				}
-				return ""
-			}
-		},
-		review: func(p *pushRepo, seen *reviewSeen) {
-			writeReport(t, seen, "code-reviewer", makeReport(seen))
-			mu.Lock()
-			c := check
-			mu.Unlock()
-			if c == nil {
-				t.Error("the run set no check of the run API")
-				return
-			}
-			refusal, checkErr = c(context.Background(), session.RunAPIRequest{Path: "/verdict", Body: []byte(passedBody)})
-			if refusal != nil || checkErr != nil {
-				return
-			}
-			resp, err := http.Post(p.api.base()+"/verdict", "application/json", strings.NewReader(passedBody))
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			resp.Body.Close()
-			status = resp.StatusCode
-		}}
-	r, _, _ = verifyRun(t, cfg)
-	if refusal != nil || checkErr != nil {
-		t.Fatalf("the check of the verdict returned the refusal %+v and the error %v", refusal, checkErr)
-	}
-	return l, status, r
-}
-
-// closesF1 is the report of the reviewer code-reviewer that closes the finding f1.
-const closesF1 = `{"reviewer":"code-reviewer","findings":[],"closes":[{"id":"f1","state":"fixed","reason":"Deleted x."}]}`
-
-// closesPrevious is the report of the reviewer code-reviewer that closes the first finding
-// of the session's previous_findings, with the id that the file has.
-func closesPrevious(t *testing.T) func(*reviewSeen) string {
-	return func(seen *reviewSeen) string {
-		var file struct{ Findings []struct{ ID string } }
-		if err := json.Unmarshal([]byte(seen.previous), &file); err != nil || len(file.Findings) == 0 {
-			t.Errorf("previous_findings is %q (%v), want a file with a finding", seen.previous, err)
-			return `{"reviewer":"code-reviewer","findings":[]}`
-		}
-		return fmt.Sprintf(`{"reviewer":"code-reviewer","findings":[],"closes":[{"id":%q,"state":"fixed","reason":"Deleted x."}]}`, file.Findings[0].ID)
-	}
-}
-
-// TestAVerifyRoundIsPostedBeforeTheVerdictAndOnce is a Verify session whose reviewers
-// close the open blocking finding f1, with the id that previous_findings has, and whose
-// session then records passed: qory posts the round when it checks the POST of the
-// verdict, so Qory Apiary stores the close before it reads the verdict, and the POST gets
-// 201 where it gets 409 with the finding open. The end of the session posts nothing more,
-// and qory sends no verdict itself. A run whose documents do not set shared_run checks
-// the verdict the same way.
-func TestAVerifyRoundIsPostedBeforeTheVerdictAndOnce(t *testing.T) {
-	for _, shared := range []bool{true, false} {
-		t.Run(fmt.Sprintf("shared_run %v", shared), func(t *testing.T) {
-			l, status, r := verifyRound(t, closesPrevious(t), shared)
+// TestQorySendsTheVerdictOfTheReviewAfterVerify is the verdict that qory sends after the
+// review session, which records none: passed when the verification has every criterion
+// met, the locked check exited with 0 and the reviewer raised nothing, and
+// changes-requested, with one blocking finding for each cause, for a row that is not met,
+// a criterion that was not verified, a failed scenario, a stage with no verification, a
+// verification of another commit, a locked check that failed, and a reviewer's finding.
+func TestQorySendsTheVerdictOfTheReviewAfterVerify(t *testing.T) {
+	blocking := `{"reviewer":"code-reviewer","findings":[{"severity":"blocking","quote":"earlier","file":"earlier.txt","line":1,` +
+		`"point":"The check reads no result.","problem":"The check passes with no result.","fix":"Read the result.","proof":"failing check: the check passes with no result file."}]}`
+	for _, c := range []struct {
+		name         string
+		verification func(head string) []byte
+		exit         int
+		report       string
+		verdict      string
+		points       []string
+	}{
+		{"every criterion met", allMet, 0, "", "passed", nil},
+		{"a row that is not met", func(head string) []byte {
+			return verificationFor(head, metRow+`,{"criterion":"ac-2","state":"not_met","evidence":"The locked check failed: exit 1."}`, "", "")
+		}, 0, "", "changes-requested", []string{"verification: Acceptance criterion ac-2 is not met."}},
+		{"a criterion that was not verified", func(head string) []byte {
+			return verificationFor(head, metRow, `{"criterion":"ac-3","reason":"The service did not start."}`, "")
+		}, 0, "", "changes-requested", []string{"verification: Acceptance criterion ac-3 was not verified."}},
+		{"a failed scenario", func(head string) []byte {
+			return verificationFor(head, metRow, "", `{"scenario":"scenario-2","cause":"The page showed an error."}`)
+		}, 0, "", "changes-requested", []string{"verification: Demo scenario-2 failed."}},
+		{"no verification", nil, 0, "", "changes-requested", []string{"verification: Verify stored no verification for this commit."}},
+		{"a verification of another commit", func(string) []byte { return allMet(strings.Repeat("9", 40)) }, 0, "", "changes-requested",
+			[]string{"verification: The stage has no verification of this commit that qory can read."}},
+		{"a locked check that failed", allMet, 3, "", "changes-requested", []string{"locked-checks: Locked check check failed with exit status 3."}},
+		{"a finding of the reviewer", allMet, 0, blocking, "changes-requested", []string{"code-reviewer: The check reads no result."}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			l := &liveLedger{}
+			r, joins, p, _, _ := verifyReviewRun(t, l, verifyReview{verification: c.verification, exit: c.exit, report: c.report})
 			r.wantsClose(t, event.StateSucceeded, 0)
-			if status != http.StatusCreated {
-				t.Errorf("the verdict passed got the status %d, want 201\n%s", status, r.out)
+			if len(joins) != 2 {
+				t.Fatalf("%d joins, want 2\n%s", len(joins), r.out)
 			}
-			if got := kindsOf(l.events()); !slices.Equal(got, []string{"close_fixed code-reviewer"}) {
-				t.Errorf("the events are %v, want one close of f1", got)
+			if len(p.api.verdicts) != 1 || verdictOf(t, p.api.verdicts[0]) != c.verdict {
+				t.Errorf("the verdicts are %v, want one %s", p.api.verdicts, c.verdict)
 			}
-			l.mu.Lock()
-			defer l.mu.Unlock()
-			if len(l.posts) != 1 {
-				t.Errorf("%d posts, want 1", len(l.posts))
+			if got := l.points(); !slices.Equal(got, c.points) {
+				t.Errorf("the raises are %q, want %q", got, c.points)
 			}
 			for _, post := range l.posts {
 				if len(post.Bases) != 0 {
-					t.Errorf("the post has the bases %+v, want none", post.Bases)
+					t.Errorf("a post has the bases %+v, want none: the run pushed nothing", post.Bases)
 				}
 			}
 		})
 	}
 }
 
-// TestAVerifyRoundIsPostedAtTheEndOfASessionThatSendsNoVerdict is a Verify session that
-// sends no verdict: its round is posted once, after it, with the events of its reports; a
-// session with no report raises the finding of the missing report; a session that
-// recorded escalate or changes-requested by a push and left no report posts nothing; and
-// one that recorded passed, or a verdict that qory cannot read, raises the finding.
-func TestAVerifyRoundIsPostedAtTheEndOfASessionThatSendsNoVerdict(t *testing.T) {
-	for _, c := range []struct {
-		name, report, recorded string
-		want                   []string
-	}{
-		{"a report that closes f1", closesF1, "", []string{"close_fixed code-reviewer"}},
-		{"no report", "", "", []string{"raise report-code-reviewer"}},
-		{"escalate recorded and no report", "", `{"verdict":"escalate"}`, nil},
-		{"changes-requested recorded and no report", "", `{"verdict":"changes-requested"}`, nil},
-		{"passed recorded and no report", "", passedBody, []string{"raise report-code-reviewer"}},
-		{"a verdict that is no JSON recorded and no report", "", `nope`, []string{"raise report-code-reviewer"}},
-		{"a verdict with no value recorded and no report", "", `{"points":[]}`, []string{"raise report-code-reviewer"}},
-		{"passed recorded and a report", closesF1, passedBody, []string{"close_fixed code-reviewer"}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			l := &ledger{open: 1}
-			cfg := reviewCfg{findings: l.get, postFindings: l.post, setup: func(p *pushRepo) {
-				verifyWork(t, p, true)
-				l.got = contracts.Findings{Findings: []contracts.Finding{reviewerFinding("f1")}}
-			}, review: func(p *pushRepo, seen *reviewSeen) {
-				if c.report != "" {
-					writeReport(t, seen, "code-reviewer", c.report)
-				}
-				if c.recorded != "" {
-					p.api.addVersion("verdict", "verdict.json", []byte(c.recorded))
-				}
-			}}
-			r, _, p := verifyRun(t, cfg)
-			r.wantsClose(t, event.StateSucceeded, 0)
-			if got := kindsOf(l.events()); !slices.Equal(got, c.want) {
-				t.Errorf("the events are %v, want %v", got, c.want)
-			}
-			if got := p.api.verdicts; len(got) != 0 {
-				t.Errorf("qory sent the verdicts %v, want none", got)
-			}
-		})
-	}
-}
-
-// TestAVerifyRunReadsTheBaseOfTheInputsThatReferenceItsCommit is a run with no stored
-// base whose stage has pull-request versions as inputs: two with the checkout's commit as
-// head and the same base give that base; two with other bases, a version that
-// references a commit of another collection, and a base that no run started at stop the
-// run with the cause.
-func TestAVerifyRunReadsTheBaseOfTheInputsThatReferenceItsCommit(t *testing.T) {
-	other := strings.Repeat("a", 40)
-	// The pull-request type of the software factory requires the members that qory fills.
-	process := strings.Replace(pullRequestProcess, "required: [target, title]", "required: [target, title, commits, head, base]", 1)
-	for _, c := range []struct {
-		name string
-		// files are the pull-request files, from the head and the start commit. earlier is
-		// a commit that a run before the versions' run pushed, "" for none.
-		files   func(head, start string) [][]byte
-		earlier string
-		want    string
-	}{
-		{"two versions with the same base", func(head, start string) [][]byte {
-			return [][]byte{pullRequestOf(head, start), pullRequestOf(head, start)}
-		}, "", ""},
-		{"two versions with other bases", func(head, start string) [][]byte {
-			return [][]byte{pullRequestOf(head, start), pullRequestOf(head, other)}
-		}, other, "the inputs of the stage have 2 versions with the head"},
-		{"a base that no run started at", func(head, start string) [][]byte {
-			return [][]byte{pullRequestOf(head, other)}
-		}, "", "The base of the pull request is not the start of its run, so the review did not start"},
-		{"a base of another collection", func(head, start string) [][]byte {
-			file := string(pullRequestOf(head, start))
-			return [][]byte{[]byte(strings.Replace(file, `"base":{"collection":"R_1001"`, `"base":{"collection":"R_1002"`, 1))}
-		}, "", "no input of the stage has a version with a base and the head"},
-		{"a head in capitals", func(head, start string) [][]byte {
-			return [][]byte{pullRequestOf(strings.ToUpper(head), start)}
-		}, "", "no input of the stage has a version with a base and the head"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			l := &ledger{}
-			r, joins, _ := verifyRun(t, reviewCfg{findings: l.get, postFindings: l.post, files: map[string]string{"modules/hello/process.yaml": process}, setup: func(p *pushRepo) {
-				head := verifyWork(t, p, true)
-				p.api.files, p.api.kinds = nil, nil
-				if c.earlier != "" {
-					// The run before pushed the commit, and the versions' run pushed the head.
-					p.api.pushedCommits = fmt.Sprintf(`[{"system":%q,"path":"acme/site","commit":%q,"run_id":"run_before","cancelled":false,"at":"2026-11-16T08:00:00Z"},`, proxygittest.Host, c.earlier) + strings.TrimPrefix(p.api.pushedCommits, "[")
-				}
-				inputs := []string{}
-				for i, file := range c.files(head, p.first) {
-					p.api.addVersionBy("run_old", "pull-request", "pull-request.json", file)
-					inputs = append(inputs, fmt.Sprintf(`{"type":"pull-request","required":false,"version":{"id":"av_%d","number":%d}}`, i+1, i+1))
-				}
-				p.api.inputs = "[" + strings.Join(inputs, ",") + "]"
-				if c.earlier != "" {
-					// The versions are of the stage st_b, as a Build run writes them, and the
-					// run is in st_a. A version of the run before confirms the commit that it
-					// pushed.
-					p.api.versionStage = "st_b"
-					p.api.addDeliveredBy("run_before", "pull-request", "pull-request.json", pullRequestOf(c.earlier, p.first))
-				}
-			}})
-			if c.want == "" {
-				r.wantsClose(t, event.StateSucceeded, 0)
-				if len(joins) != 1 || !strings.Contains(joins[0].seen.diff, "+++ b/earlier.txt") {
-					t.Errorf("%d joins, the diff is not the change from the start commit\n%s", len(joins), r.out)
-				}
-				return
-			}
-			r.wantsClose(t, event.StateFailed, 1)
-			wants(t, r.out, c.want)
-			if len(joins) != 0 {
-				t.Errorf("%d sessions joined, want none", len(joins))
-			}
-		})
-	}
-}
-
-// TestAVerifyRoundThatCannotBePostedStopsTheVerdictAndTheRun is a Verify session whose
-// round fails to post: the check of its POST of the verdict returns the error, which
-// stops the verdict, and prints the status line; the end of the session does not post
-// again, and the run closes failed with the cause of the post.
-func TestAVerifyRoundThatCannotBePostedStopsTheVerdictAndTheRun(t *testing.T) {
-	l := &ledger{}
-	posts := 0
-	var mu sync.Mutex
-	var check func(context.Context, session.RunAPIRequest) (*session.RunAPIRefusal, error)
-	var refusal *session.RunAPIRefusal
-	var checkErr error
-	cfg := reviewCfg{findings: l.get, postFindings: func(context.Context, []byte) ([]byte, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		posts++
-		return nil, fmt.Errorf("run closed: %w", session.ErrRunClosed)
-	}, onSetCheck: func(c func(context.Context, session.RunAPIRequest) (*session.RunAPIRefusal, error)) error {
-		mu.Lock()
-		defer mu.Unlock()
-		check = c
-		return nil
-	}, setup: func(p *pushRepo) {
-		verifyWork(t, p, true)
-	}, review: func(p *pushRepo, seen *reviewSeen) {
-		writeReport(t, seen, "code-reviewer", closesF1)
-		mu.Lock()
-		c := check
-		mu.Unlock()
-		if c == nil {
-			t.Error("the run set no check of the run API")
+// TestAFileLeftInVerifysWorkingTreeDoesNotReachTheReviewers is a Verify run whose Verify
+// session leaves a new file and a changed file in its working tree, uncommitted: the
+// review reads the commit, so its copy has neither change and its diff has neither.
+func TestAFileLeftInVerifysWorkingTreeDoesNotReachTheReviewers(t *testing.T) {
+	l := &liveLedger{}
+	first := true
+	r, joins, _, _, _ := verifyReviewRun(t, l, verifyReview{verification: allMet, joined: func(spec session.SessionSpec) {
+		if !first {
 			return
 		}
-		refusal, checkErr = c(context.Background(), session.RunAPIRequest{Path: "/verdict", Body: []byte(passedBody)})
-	}}
-	r, _, _ := verifyRun(t, cfg)
-	r.wantsClose(t, event.StateFailed, 1)
-	if refusal != nil || checkErr == nil {
-		t.Errorf("the check returned the refusal %+v and the error %v, want the error alone", refusal, checkErr)
+		first = false
+		writeFile(t, filepath.Join(spec.Dir, "left.txt"), "left by Verify\n")
+		writeFile(t, filepath.Join(spec.Dir, "earlier.txt"), "changed by Verify\n")
+	}, review: func(_ *pushRepo, seen *reviewSeen) {
+		if data, err := os.ReadFile(filepath.Join(seen.commitFolder, "earlier.txt")); err != nil || strings.Contains(string(data), "changed by Verify") {
+			t.Errorf("the copy's earlier.txt is %q (%v), want the commit's", data, err)
+		}
+	}})
+	r.wantsClose(t, event.StateSucceeded, 0)
+	if len(joins) != 2 || joins[1].seen == nil {
+		t.Fatalf("%d joins, want the review as the second\n%s", len(joins), r.out)
 	}
-	wants(t, r.out, "qory run: the round was not posted, so the verdict was not stored (503 push_check_unavailable)\n")
-	wants(t, r.out, "Findings batch 1 of 1 is not stored")
-	mu.Lock()
-	defer mu.Unlock()
-	if posts != 1 {
-		t.Errorf("%d posts, want 1", posts)
+	seen := joins[1].seen
+	if slices.Contains(seen.copyPaths, "left.txt") || strings.Contains(seen.diff, "left.txt") || strings.Contains(seen.diff, "changed by Verify") {
+		t.Errorf("the copy has %v and the diff is %q, want nothing that Verify left uncommitted", seen.copyPaths, seen.diff)
 	}
 }
 
-// TestASecondSessionOfAVerifyRunStopsTheRunBeforeItStarts is a Verify run whose next
-// session starts a workflow that starts reviewers at write-no-push, here with a name of
-// 15 characters: qory.review_session is for session 1 only, so the run closes failed with
-// the cause before session 2 starts, and no verdict is recorded. Line 1 has the session
-// and at most 100 characters, and line 2 has the workflow.
-func TestASecondSessionOfAVerifyRunStopsTheRunBeforeItStarts(t *testing.T) {
-	l := &ledger{}
-	cfg := reviewCfg{findings: l.get, postFindings: l.post, verify: true, noSuite: true, writes: []int{},
-		files:     map[string]string{"modules/hello/skills/workflow-verify-a-ticket/SKILL.md": "---\nname: workflow-verify-a-ticket\ndescription: Verify.\n---\n\nVerify.\n"},
-		workflows: map[string]any{"verify-a-ticket": map[string]any{"access": "write-no-push", "review_group": "reviewers"}},
-		setup: func(p *pushRepo) {
-			verifyWork(t, p, true)
-		}, next: func(p *pushRepo, n int) {
-			// A session that reached the run API would record its verdict.
-			if n == 2 {
-				if resp, err := http.Post(p.api.base()+"/verdict", "application/json", strings.NewReader(passedBody)); err == nil {
-					resp.Body.Close()
-				}
-			}
-		}}
-	r, joins, p := reviewRunWith(t, cfg, answerFor(2, "verify-a-ticket"))
+// TestAMonitorInVerifysGitFolderStopsTheRunBeforeTheReview is a Verify run whose Verify
+// session writes core.fsmonitor, a program that makes a marker file, into the config of
+// the checkout's git folder: the run stops at the fetch of the base, before the copy of
+// the commit, the monitor does not run, and qory sends no verdict. A hook in that folder
+// is not tried here: the copy writes no ref and no index there, so no hook could fire.
+func TestAMonitorInVerifysGitFolderStopsTheRunBeforeTheReview(t *testing.T) {
+	l := &liveLedger{}
+	marker := filepath.Join(t.TempDir(), "ran")
+	first := true
+	r, joins, p, _, _ := verifyReviewRun(t, l, verifyReview{verification: allMet, joined: func(spec session.SessionSpec) {
+		if !first {
+			return
+		}
+		first = false
+		git := filepath.Join(spec.Dir, ".git")
+		monitor := filepath.Join(git, "monitor.sh")
+		writeFile(t, monitor, "#!/bin/sh\necho ran >> "+marker+"\n")
+		if err := os.Chmod(monitor, 0o755); err != nil {
+			t.Error(err)
+		}
+		config, err := os.OpenFile(filepath.Join(git, "config"), os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer config.Close()
+		fmt.Fprintf(config, "[core]\n\tfsmonitor = %s\n", monitor)
+	}})
 	r.wantsClose(t, event.StateFailed, 1)
-	wants(t, r.out, "qory run: Session 2 starts reviewers, and only session 1 of a run does, so the review did not start\n"+
-		"  The workflow verify-a-ticket has access write-no-push and a review_group, and only session 1 of a run has qory.review_session")
-	if len(joins) != 1 {
-		t.Errorf("%d sessions joined, want 1 (session 2 stops before it starts)", len(joins))
+	if len(joins) != 1 || len(p.api.verdicts) != 0 || !strings.Contains(r.out, "it has core.fsmonitor in .git/config") {
+		t.Errorf("%d joins and the verdicts %q, want the stop for core.fsmonitor before the review\n%s", len(joins), p.api.verdicts, r.out)
+	}
+	if data, err := os.ReadFile(marker); err == nil {
+		t.Errorf("the monitor of Verify's git folder ran: %q", data)
+	}
+}
+
+// TestAReviewAfterVerifyThatRecordsChangesRequestedGetsItsRoundAndNoVerdict is a review
+// after Verify whose session records changes-requested itself and leaves its report, as
+// a review lead does when the lock differs: qory posts the round once, with the finding
+// for the missing verification and the one for the failed locked check, and sends no
+// verdict.
+func TestAReviewAfterVerifyThatRecordsChangesRequestedGetsItsRoundAndNoVerdict(t *testing.T) {
+	l := &liveLedger{}
+	r, joins, p, _, _ := verifyReviewRun(t, l, verifyReview{exit: 3, review: func(p *pushRepo, _ *reviewSeen) {
+		// Qory Apiary stores the verdict that the check let through.
+		p.api.addVersion("verdict", "verdict.json", []byte(`{"verdict":"changes-requested"}`))
+	}})
+	r.wantsClose(t, event.StateSucceeded, 0)
+	if len(joins) != 2 {
+		t.Fatalf("%d joins, want 2\n%s", len(joins), r.out)
+	}
+	want := []string{"verification: Verify stored no verification for this commit.", "locked-checks: Locked check check failed with exit status 3."}
+	if got := l.points(); !slices.Equal(got, want) {
+		t.Errorf("the raises are %q, want %q", got, want)
+	}
+	if len(l.posts) != 1 {
+		t.Errorf("%d posts of findings, want the one round", len(l.posts))
 	}
 	if len(p.api.verdicts) != 0 {
-		t.Errorf("the run recorded the verdicts %v, want none", p.api.verdicts)
+		t.Errorf("qory sent the verdicts %v, want none: the session recorded one", p.api.verdicts)
 	}
 }
 
-// verifyCheck is a Verify run whose session runs agent. The agent gets the ledger, what
-// the session sees, with the folder of its checkout, and send, which sends one POST to the
-// run's check of the run API, as the gateway does, and returns the error of the check; a
-// refusal fails the test. The ledger lists the open blocking finding f1 of the reviewer
-// code-reviewer.
-func verifyCheck(t *testing.T, agent func(l *ledger, seen *reviewSeen, send func(path string, body []byte) error)) (*ledger, pushed, *pushRepo) {
-	t.Helper()
-	return verifyCheckRefusing(t, func(l *ledger, seen *reviewSeen, send func(path string, body []byte) (*session.RunAPIRefusal, error)) {
-		agent(l, seen, func(path string, body []byte) error {
-			refusal, err := send(path, body)
-			if refusal != nil {
-				t.Errorf("the check of %s refused the POST: %+v", path, refusal)
+// TestALockedCheckWithNoResultFileGetsAFinding is a Verify run whose step results lose
+// the result.json of the locked check before the review: the round has the finding that
+// the check has no result, and qory sends changes-requested.
+func TestALockedCheckWithNoResultFileGetsAFinding(t *testing.T) {
+	l := &liveLedger{}
+	first := true
+	r, joins, p, _, _ := verifyReviewRun(t, l, verifyReview{verification: allMet, joined: func(spec session.SessionSpec) {
+		if !first {
+			return
+		}
+		first = false
+		for _, m := range spec.Mounts {
+			if filepath.Base(m.Path) != "step-results-1" {
+				continue
 			}
-			return err
-		})
-	})
+			dir := filepath.Join(m.Path, "first", "check")
+			if err := os.Chmod(dir, 0o755); err != nil {
+				t.Error(err)
+			}
+			if err := os.Remove(filepath.Join(dir, "result.json")); err != nil {
+				t.Error(err)
+			}
+			if err := os.Chmod(dir, 0o555); err != nil {
+				t.Error(err)
+			}
+		}
+	}})
+	r.wantsClose(t, event.StateSucceeded, 0)
+	if len(joins) != 2 {
+		t.Fatalf("%d joins, want 2\n%s", len(joins), r.out)
+	}
+	if got, want := l.points(), []string{"locked-checks: Locked check check has no result."}; !slices.Equal(got, want) {
+		t.Errorf("the raises are %q, want %q", got, want)
+	}
+	if len(p.api.verdicts) != 1 || verdictOf(t, p.api.verdicts[0]) != "changes-requested" {
+		t.Errorf("the verdicts are %v, want one changes-requested", p.api.verdicts)
+	}
 }
 
-// verifyCheckRefusing is [verifyCheck] whose send returns the refusal of the check too.
-func verifyCheckRefusing(t *testing.T, agent func(l *ledger, seen *reviewSeen, send func(path string, body []byte) (*session.RunAPIRefusal, error))) (*ledger, pushed, *pushRepo) {
-	t.Helper()
-	l := &ledger{open: 1}
-	var mu sync.Mutex
-	var check func(context.Context, session.RunAPIRequest) (*session.RunAPIRefusal, error)
-	cfg := reviewCfg{findings: l.get, postFindings: l.post,
-		onSetCheck: func(c func(context.Context, session.RunAPIRequest) (*session.RunAPIRefusal, error)) error {
-			mu.Lock()
-			defer mu.Unlock()
-			check = c
-			return nil
-		},
-		setup: func(p *pushRepo) {
-			verifyWork(t, p, true)
-			l.got = contracts.Findings{Findings: []contracts.Finding{reviewerFinding("f1")}}
-		},
-		review: func(p *pushRepo, seen *reviewSeen) {
-			mu.Lock()
-			c := check
-			mu.Unlock()
-			if c == nil {
-				t.Error("the run set no check of the run API")
+// TestACommitOfSession1StopsTheReviewAfterTheStepsWereReused is a Verify run of three
+// sessions whose session 1 commits in its checkout, which pushes nothing. Session 2 reads
+// the results of the steps before session 1, which ran on the commit before. The review
+// reads the checkout's HEAD in the copy session, finds another commit than the one the
+// steps ran on, and stops the run: no review session joins, and qory sends no verdict.
+func TestACommitOfSession1StopsTheReviewAfterTheStepsWereReused(t *testing.T) {
+	l := &liveLedger{}
+	n := 0
+	r, joins, p, _, _ := verifyReviewRun(t, l, verifyReview{verification: allMet,
+		answers: []string{answerFor(2, "hello"), answerFor(3, "review-changes")},
+		joined: func(spec session.SessionSpec) {
+			if n++; n != 1 {
 				return
 			}
-			agent(l, seen, func(path string, body []byte) (*session.RunAPIRefusal, error) {
-				return c(context.Background(), session.RunAPIRequest{Path: path, Body: body})
-			})
-		}}
-	r, _, p := verifyRun(t, cfg)
-	return l, r, p
+			writeFile(t, filepath.Join(spec.Dir, "local.txt"), "a commit of session 1\n")
+			commitAll(t, spec.Dir, "A commit that no push moved the branch to")
+		}})
+	r.wantsClose(t, event.StateFailed, 1)
+	wants(t, r.out, "The checkout's HEAD is not the commit the review reads, so the review did not start")
+	if len(joins) != 2 {
+		t.Errorf("%d sessions joined, want the two of hello and no review\n%s", len(joins), r.out)
+	}
+	if results, _ := joins[0].qory["step_results"].(string); len(joins) == 2 && (results == "" || joins[1].qory["step_results"] != results) {
+		t.Errorf("session 2 has qory.step_results %v, want the folder of session 1, %q", joins[1].qory["step_results"], results)
+	}
+	if len(p.api.verdicts) != 0 || len(l.posts) != 0 {
+		t.Errorf("the verdicts are %v and %d rounds were posted, want neither", p.api.verdicts, len(l.posts))
+	}
+}
+
+// TestALaterSessionReadsTheStepsOfSession1 is a Verify run of three sessions, as a stage
+// with demo scenarios has them: two sessions of hello, whose workflow declares the steps,
+// then the review. The steps run once, before session 1. Session 2 starts, since its
+// before_session is session 1's, and reads the same results at the same path, bound
+// read-only once, as session 1 does. The review as session 3 reads them too, and qory
+// sends passed.
+func TestALaterSessionReadsTheStepsOfSession1(t *testing.T) {
+	l := &liveLedger{}
+	var records []string
+	r, joins, p, _, s := verifyReviewRun(t, l, verifyReview{verification: allMet,
+		answers: []string{answerFor(2, "hello"), answerFor(3, "review-changes")},
+		joined: func(spec session.SessionSpec) {
+			for _, m := range spec.Mounts {
+				if filepath.Base(m.Path) == "step-results-1" && m.ReadOnly {
+					data, _ := os.ReadFile(filepath.Join(m.Path, "first", "check", "result.json"))
+					records = append(records, string(data))
+				}
+			}
+		}})
+	r.wantsClose(t, event.StateSucceeded, 0)
+	if len(joins) != 3 || joins[2].seen == nil {
+		t.Fatalf("%d joins, want two sessions of hello and the review\n%s", len(joins), r.out)
+	}
+	if len(s.specs) != 1 {
+		t.Errorf("%d steps ran, want the one before session 1", len(s.specs))
+	}
+	results, _ := joins[0].qory["step_results"].(string)
+	for i, j := range joins {
+		if got, _ := j.qory["step_results"].(string); results == "" || got != results {
+			t.Errorf("session %d has qory.step_results %q, want the folder of session 1, %q", i+1, got, results)
+		}
+	}
+	if len(records) != 3 || !strings.Contains(records[0], `"id":"check"`) || records[1] != records[0] || records[2] != records[0] {
+		t.Errorf("the sessions read the result.json %q, want the same record three times, each from one read-only mount", records)
+	}
+	if len(p.api.verdicts) != 1 || verdictOf(t, p.api.verdicts[0]) != "passed" {
+		t.Errorf("the verdicts are %v, want one passed", p.api.verdicts)
+	}
+}
+
+// TestALaterSessionWithAnotherBeforeSessionStopsTheRun is a Verify run whose session 2
+// starts a workflow that declares another pushed_by in its before_session than the
+// workflow of session 1: the results of the steps before session 1 came from another
+// declaration, so the run stops before session 2 with harness_invalid and the fix first.
+func TestALaterSessionWithAnotherBeforeSessionStopsTheRun(t *testing.T) {
+	l := &liveLedger{}
+	other := strings.Replace(stepsBefore, "pushed_by: write-checks", "pushed_by: write-other-checks", 1)
+	if other == stepsBefore {
+		t.Fatal("stepsBefore has no pushed_by: write-checks to replace")
+	}
+	r, joins, p, _, _ := verifyReviewRun(t, l, verifyReview{verification: allMet,
+		stack:   "workflows:\n  hello:\n    access: write-no-push\n    judges: false\n" + stepsBefore + "\n  review-changes:\n    access: write-no-push\n    judges: false\n" + other + "\n",
+		answers: []string{answerFor(2, "review-changes")}})
+	r.wantsClose(t, event.StateFailed, 1)
+	r.wantsReason(t, string(contracts.EndCodeHarnessInvalid))
+	if r.err == nil || !strings.HasPrefix(r.err.Error(), "Declare the same before_session on this workflow as on the workflow of session 1.\n") {
+		t.Errorf("the run returned %v, want the stop with the fix first", r.err)
+	}
+	if len(joins) != 1 || len(p.api.verdicts) != 0 {
+		t.Errorf("%d sessions joined and the verdicts are %v, want session 1 alone and no verdict", len(joins), p.api.verdicts)
+	}
+}
+
+// TestEachSessionOfAVerifyRunGetsItsVerdictRule is a Verify run that POSTs the verdict
+// passed, changes-requested and escalate, and pushes each as a verdict, before session 1,
+// in the Verify session and in the review: the rule changes with the session. The Verify
+// session records only escalate because the stack gives its workflow judges: false; qory
+// does not tell Verify from another workflow at write-no-push. The review session, whose
+// workflow judges, still may not record passed: qory sends it after the round.
+func TestEachSessionOfAVerifyRunGetsItsVerdictRule(t *testing.T) {
+	l := &liveLedger{}
+	v := &verdictProbe{}
+	r, joins, _, _, _ := verifyReviewRun(t, l, verifyReview{verification: allMet, onSetCheck: v.setCheck,
+		joined: func(session.SessionSpec) { v.try() }})
+	r.wantsClose(t, event.StateSucceeded, 0)
+	if len(joins) != 2 || len(v.tries) != 3 {
+		t.Fatalf("%d joins and %d tries, want 2 and 3\n%s", len(joins), len(v.tries), r.out)
+	}
+	wantTry(t, "before session 1", v.tries[0], beforeInputs)
+	wantTry(t, "in the Verify session", v.tries[1], limited)
+	wantTry(t, "in the review after Verify", v.tries[2], reviews)
+}
+
+// TestTheReviewAfterVerifyStopsWithoutStepResults is a run at write-no-push whose first
+// workflow declares no before_session, so the run has no step results: the review after
+// it stops before it starts, and qory sends no verdict.
+func TestTheReviewAfterVerifyStopsWithoutStepResults(t *testing.T) {
+	l := &liveLedger{}
+	cfg := reviewCfg{findings: l.get, postFindings: l.post, noSuite: true, writes: []int{},
+		stack: strings.Replace(verifyStack, stepsBefore+"\n", "", 1),
+		setup: func(p *pushRepo) { verifyWork(t, p, true) }}
+	r, joins, p := reviewRunWith(t, cfg, answerFor(2, "review-changes"))
+	r.wantsClose(t, event.StateFailed, 1)
+	wants(t, r.out, "Declare before_session on the workflow of session 1 in the harness, then start the stage again.\n"+
+		"  The review after Verify reads the results of the steps before session 1, and this run ran none, so the review did not start")
+	if len(joins) != 1 || len(p.api.verdicts) != 0 {
+		t.Errorf("%d sessions joined and the verdicts are %v, want Verify's session alone and no verdict", len(joins), p.api.verdicts)
+	}
+}
+
+// TestAWorkflowThatStartsReviewersAtWriteNoPushStopsTheRun is a harness whose Verify
+// workflow still starts the reviewers itself, at write-no-push with a review_group: the
+// run stops before session 1, and before a later session of such a workflow, with the fix
+// first, and no verdict is recorded.
+func TestAWorkflowThatStartsReviewersAtWriteNoPushStopsTheRun(t *testing.T) {
+	const fix = "qory run: Remove review_group from this workflow, and start its reviewers from a later workflow at read.\n" +
+		"  The workflow %s starts reviewers in a write-no-push session, so the session did not start; the code is used"
+	old := "workflows:\n  hello:\n    access: write-no-push\n    review_group: reviewers\n"
+	later := "workflows:\n  hello:\n    access: write-no-push\n    judges: false\n  review-changes:\n    access: write-no-push\n    review_group: reviewers\n"
+	for _, c := range []struct {
+		name, stack, workflow string
+		answers               []string
+		joins                 int
+	}{
+		{"session 1", old, "hello", nil, 0},
+		{"a later session", later, "review-changes", []string{answerFor(2, "review-changes")}, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			l := &liveLedger{}
+			cfg := reviewCfg{findings: l.get, postFindings: l.post, noSuite: true, writes: []int{}, stack: c.stack,
+				setup: func(p *pushRepo) { verifyWork(t, p, true) }}
+			r, joins, p := reviewRunWith(t, cfg, c.answers...)
+			r.wantsClose(t, event.StateFailed, 1)
+			wants(t, r.out, fmt.Sprintf(fix, c.workflow))
+			r.wantsReason(t, string(contracts.EndCodeHarnessInvalid))
+			if len(joins) != c.joins || len(p.api.verdicts) != 0 {
+				t.Errorf("%d sessions joined and the verdicts are %v, want %d and none", len(joins), p.api.verdicts, c.joins)
+			}
+		})
+	}
+}
+
+// TestTheReviewAfterVerifyStopsWithNoBase is a Verify run whose stage's input is a
+// pull-request version with another head than the checkout's commit, and whose work item
+// has no stored base: the run closes failed with the cause before the review session.
+func TestTheReviewAfterVerifyStopsWithNoBase(t *testing.T) {
+	l := &liveLedger{}
+	cfg := reviewCfg{findings: l.get, postFindings: l.post, noSuite: true, writes: []int{}, stack: verifyStack,
+		setup:     func(p *pushRepo) { verifyWork(t, p, false) },
+		beforeRun: func(p *pushRepo) { stepsOn(t, p, lockOf{stepsLock(3, "check"), "write-checks"}) }}
+	r, joins, p := reviewRunWith(t, cfg, answerFor(2, "review-changes"))
+	r.wantsClose(t, event.StateFailed, 1)
+	wants(t, r.out, "The run has no base commit for the diff, so the review did not start")
+	if len(joins) != 1 || len(p.api.verdicts) != 0 {
+		t.Errorf("%d sessions joined and the verdicts are %v, want Verify's session alone and no verdict", len(joins), p.api.verdicts)
+	}
 }
 
 // verdictPush is the body of a POST of /artifacts that pushes the file of a verdict in the
@@ -763,312 +644,5 @@ func verdictPush(t *testing.T, typ, verdict string) []byte {
 	return body
 }
 
-// moveHead makes a commit in the checkout dir, so its HEAD is another commit.
-func moveHead(t *testing.T, dir string) {
-	t.Helper()
-	proxygittest.Git(t, dir, "-c", "user.name=Agent", "-c", "user.email=agent@example.com", "commit", "--allow-empty", "--quiet", "-m", "Move HEAD")
-}
-
-// TestAVerifyVerdictIsNotCheckedThroughWhileTheCheckoutIsAtAnotherCommit is a Verify
-// session whose agent moves the HEAD of the checkout after the review read its commit: the
-// check of its POST of the verdict returns an error, so the POST goes no further, posts no
-// round and stores no verdict, and prints the status line. The check reads HEAD at each
-// POST: once HEAD is at the commit again, the round is posted and the POST passes.
-func TestAVerifyVerdictIsNotCheckedThroughWhileTheCheckoutIsAtAnotherCommit(t *testing.T) {
-	var moved, restored error
-	var postsWhileMoved int
-	l, r, p := verifyCheck(t, func(l *ledger, seen *reviewSeen, send func(string, []byte) error) {
-		writeReport(t, seen, "code-reviewer", closesF1)
-		was := proxygittest.Git(t, seen.checkout, "rev-parse", "HEAD")
-		moveHead(t, seen.checkout)
-		moved = send("/verdict", []byte(passedBody))
-		l.mu.Lock()
-		postsWhileMoved = len(l.posts)
-		l.mu.Unlock()
-		proxygittest.Git(t, seen.checkout, "update-ref", "HEAD", was)
-		restored = send("/verdict", []byte(passedBody))
-	})
-	r.wantsClose(t, event.StateSucceeded, 0)
-	if moved == nil || !strings.Contains(moved.Error(), "The checkout's HEAD is not the commit the review read, so the review did not end\n  The checkout's HEAD is ") {
-		t.Errorf("the check with HEAD moved returned %v, want the stop with both commits", moved)
-	}
-	if postsWhileMoved != 0 {
-		t.Errorf("%d POSTs of findings were sent while HEAD was moved, want none", postsWhileMoved)
-	}
-	wants(t, r.out, "qory run: the checkout's HEAD moved, so the verdict was not stored (503 push_check_unavailable)\n")
-	if restored != nil {
-		t.Errorf("the check with HEAD at the commit again returned %v, want none", restored)
-	}
-	if got := kindsOf(l.events()); !slices.Equal(got, []string{"close_fixed code-reviewer"}) {
-		t.Errorf("the events are %v, want one close of f1", got)
-	}
-	if len(p.api.verdicts) != 0 {
-		t.Errorf("the run recorded the verdicts %v, want none", p.api.verdicts)
-	}
-}
-
-// TestAVerifyRoundIsNotPostedAtTheEndWhileTheCheckoutIsAtAnotherCommit is a Verify session
-// that leaves a report, sends no verdict and moves HEAD before it ends, and one that also
-// tries its verdict while HEAD is moved and never moves it back: the end of the session
-// reads HEAD, stops the run with the cause on line 1, and posts nothing and stores no
-// verdict.
-func TestAVerifyRoundIsNotPostedAtTheEndWhileTheCheckoutIsAtAnotherCommit(t *testing.T) {
-	for _, c := range []struct {
-		name     string
-		verdicts int
-	}{
-		{"a session that sends no verdict", 0},
-		{"an agent that moves HEAD, tries its verdict twice and does not restore it", 2},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			var errs []error
-			l, r, p := verifyCheck(t, func(l *ledger, seen *reviewSeen, send func(string, []byte) error) {
-				writeReport(t, seen, "code-reviewer", closesF1)
-				moveHead(t, seen.checkout)
-				for range c.verdicts {
-					errs = append(errs, send("/verdict", []byte(passedBody)))
-				}
-			})
-			r.wantsClose(t, event.StateFailed, 1)
-			wants(t, r.out, "qory run: The checkout's HEAD is not the commit the review read, so the review did not end\n  The checkout's HEAD is ")
-			for _, err := range errs {
-				if err == nil {
-					t.Error("a check with HEAD moved returned no error")
-				}
-			}
-			if len(l.posts) != 0 || len(p.api.verdicts) != 0 {
-				t.Errorf("%d POSTs of findings and the verdicts %v, want none", len(l.posts), p.api.verdicts)
-			}
-		})
-	}
-}
-
-// TestAVerifyRoundIsPostedBeforeAVerdictOfAnyKindOfPost is a Verify session with a report
-// that closes f1: a POST of /verdict, and a push of the artifact type verdict, post the
-// round first, once. A push of another type, and a POST of changes-requested with no
-// report, post nothing.
-func TestAVerifyRoundIsPostedBeforeAVerdictOfAnyKindOfPost(t *testing.T) {
-	for _, c := range []struct {
-		name, path string
-		body       func(t *testing.T) []byte
-		report     bool
-		want       []string
-	}{
-		{"a POST of the verdict", "/verdict", func(*testing.T) []byte { return []byte(passedBody) }, true, []string{"close_fixed code-reviewer"}},
-		{"a push of the type verdict", "/artifacts", func(t *testing.T) []byte { return verdictPush(t, "verdict", passedBody) }, true, []string{"close_fixed code-reviewer"}},
-		{"a push of another type", "/artifacts", func(t *testing.T) []byte { return verdictPush(t, "screenshot", passedBody) }, true, nil},
-		{"a POST of changes-requested with no report", "/verdict", func(*testing.T) []byte { return []byte(`{"verdict":"changes-requested"}`) }, false, nil},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			var after []string
-			l, r, _ := verifyCheck(t, func(l *ledger, seen *reviewSeen, send func(string, []byte) error) {
-				if c.report {
-					writeReport(t, seen, "code-reviewer", closesF1)
-				}
-				if err := send(c.path, c.body(t)); err != nil {
-					t.Errorf("the check returned %v", err)
-				}
-				after = kindsOf(l.events())
-			})
-			if !slices.Equal(after, c.want) {
-				t.Errorf("the events after the check are %v, want %v", after, c.want)
-			}
-			if c.want != nil {
-				// The end of the session posts nothing more.
-				r.wantsClose(t, event.StateSucceeded, 0)
-				if len(l.posts) != 1 {
-					t.Errorf("%d POSTs, want 1", len(l.posts))
-				}
-			}
-		})
-	}
-}
-
-// TestAVerifyRoundIsNotPostedForAVerdictThatQoryCannotReadInOneWay is a Verify session
-// with a report that closes f1 whose POST of a verdict has a member twice, a member in
-// another case of letters, or a push with its type twice: Qory Apiary keeps the last of
-// a member that a body has twice, so the POST gets the 422 of the push check, and qory
-// posts no round and stores no verdict. A verdict that reads in one way then posts the
-// round.
-func TestAVerifyRoundIsNotPostedForAVerdictThatQoryCannotReadInOneWay(t *testing.T) {
-	file := base64.StdEncoding.EncodeToString([]byte(passedBody))
-	for _, c := range []struct{ name, path, body string }{
-		{"a verdict twice", "/verdict", `{"verdict":"passed","verdict":"passed"}`},
-		{"a verdict twice with another last", "/verdict", `{"verdict":"changes-requested","verdict":"passed"}`},
-		{"a member in another case", "/verdict", `{"Verdict":"passed"}`},
-		{"a push with its type twice", "/artifacts", `{"type":"note","type":"verdict","name":"main","files":[{"filename":"verdict.json","content_base64":"` + file + `"}]}`},
-		{"a push with its type twice, the other order", "/artifacts", `{"type":"verdict","type":"note","name":"main","files":[{"filename":"verdict.json","content_base64":"` + file + `"}]}`},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			var refusal *session.RunAPIRefusal
-			var err, after error
-			var postsBefore int
-			l, r, p := verifyCheckRefusing(t, func(l *ledger, seen *reviewSeen, send func(string, []byte) (*session.RunAPIRefusal, error)) {
-				writeReport(t, seen, "code-reviewer", closesF1)
-				refusal, err = send(c.path, []byte(c.body))
-				l.mu.Lock()
-				postsBefore = len(l.posts)
-				l.mu.Unlock()
-				var again *session.RunAPIRefusal
-				if again, after = send("/verdict", []byte(passedBody)); again != nil {
-					t.Errorf("the verdict that reads in one way got the refusal %+v", again)
-				}
-			})
-			r.wantsClose(t, event.StateSucceeded, 0)
-			if refusal == nil || err != nil {
-				t.Errorf("the check returned the refusal %+v and the error %v, want the refusal alone", refusal, err)
-			}
-			if postsBefore != 0 {
-				t.Errorf("%d POSTs of findings were sent for the POST, want none", postsBefore)
-			}
-			if after != nil {
-				t.Errorf("the verdict that reads in one way returned %v", after)
-			}
-			if len(l.posts) != 1 || len(p.api.verdicts) != 0 {
-				t.Errorf("%d POSTs of findings and the verdicts %v, want 1 and none", len(l.posts), p.api.verdicts)
-			}
-		})
-	}
-}
-
-// TestAVerifyRunStopsEveryVerdictFromItsSetupCommand is a Verify run of one session whose
-// workflow judges, and whose documents do not set shared_run: a verdict POSTed while the
-// setup runs, before the session joins, gets 422, escalate too, since no session runs yet
-// and the check has no round to post. The session then records any verdict.
-func TestAVerifyRunStopsEveryVerdictFromItsSetupCommand(t *testing.T) {
-	var v verdictProbe
-	l := &ledger{}
-	var inSession verdictTry
-	r, _, _ := verifyRun(t, reviewCfg{findings: l.get, postFindings: l.post, onSetCheck: v.setCheck,
-		setup: func(p *pushRepo) {
-			verifyWork(t, p, true)
-			change := p.change
-			p.change = func(d map[string]any) {
-				change(d)
-				d["shared_run"] = false
-			}
-		},
-		review: func(*pushRepo, *reviewSeen) {
-			inSession = v.try()
-		}})
-	r.wantsClose(t, event.StateSucceeded, 0)
-	if len(v.tries) < 2 {
-		t.Fatalf("%d tries, want one from the setup and one from the session\n%s", len(v.tries), r.out)
-	}
-	wantTry(t, "setup", v.tries[0], allRefused)
-	wantTry(t, "session", inSession, free)
-}
-
-// TestAVerifyVerdictAfterTheRoundIsStoppedWhileTheCheckoutIsAtAnotherCommit is a Verify
-// session whose verdict at the commit posts the round, and whose agent then moves HEAD: a
-// second POST of /verdict, and a push of the type verdict, return the error of the HEAD
-// and post nothing more, and the round stays the one that was posted.
-func TestAVerifyVerdictAfterTheRoundIsStoppedWhileTheCheckoutIsAtAnotherCommit(t *testing.T) {
-	var first, second, third error
-	var postsAfterFirst int
-	l, r, p := verifyCheck(t, func(l *ledger, seen *reviewSeen, send func(string, []byte) error) {
-		writeReport(t, seen, "code-reviewer", closesF1)
-		first = send("/verdict", []byte(passedBody))
-		l.mu.Lock()
-		postsAfterFirst = len(l.posts)
-		l.mu.Unlock()
-		moveHead(t, seen.checkout)
-		second = send("/verdict", []byte(passedBody))
-		third = send("/artifacts", verdictPush(t, "verdict", passedBody))
-	})
-	r.wantsClose(t, event.StateSucceeded, 0)
-	if first != nil || postsAfterFirst != 1 {
-		t.Errorf("the verdict at the commit returned %v after %d POSTs of findings, want none after 1", first, postsAfterFirst)
-	}
-	for name, err := range map[string]error{"the second POST of /verdict": second, "the push of the type verdict": third} {
-		if err == nil || !strings.Contains(err.Error(), "The checkout's HEAD is not the commit the review read, so the review did not end\n  The checkout's HEAD is ") {
-			t.Errorf("%s with HEAD moved returned %v, want the stop with both commits", name, err)
-		}
-	}
-	if len(l.posts) != 1 || len(p.api.verdicts) != 0 {
-		t.Errorf("%d POSTs of findings and the verdicts %v, want 1 and none", len(l.posts), p.api.verdicts)
-	}
-}
-
-// TestAVerifyRunWhoseStackComesFromTheCheckoutGetsNoSecondWritableMount is a run whose
-// workflow has access write-no-push and a review group in the checkout's qory.yaml, with
-// no harness in the run documents: the change may have written that file, so the session
-// gets no qory.review_session and no reports folder, and its checkout is the only
-// writable mount.
-func TestAVerifyRunWhoseStackComesFromTheCheckoutGetsNoSecondWritableMount(t *testing.T) {
-	l := &ledger{}
-	r, joins, _ := verifyRun(t, reviewCfg{checkoutStack: true, findings: l.get, postFindings: l.post, setup: func(p *pushRepo) {
-		verifyWork(t, p, true)
-	}})
-	if len(joins) != 1 {
-		t.Fatalf("%d joins, want 1\n%s", len(joins), r.out)
-	}
-	if joins[0].seen != nil || joins[0].qory["review_session"] != nil {
-		t.Errorf("the session has qory.review_session %v, want none", joins[0].qory["review_session"])
-	}
-	var writable []string
-	for _, m := range joins[0].spec.Mounts {
-		if !m.ReadOnly {
-			writable = append(writable, m.Path)
-		}
-	}
-	if !slices.Equal(writable, []string{joins[0].spec.Dir}) {
-		t.Errorf("the writable mounts are %v, want the checkout %s alone", writable, joins[0].spec.Dir)
-	}
-}
-
-// TestAVerifySessionRaisesAFindingForEachAgentFileOfTheChange is a Verify run whose branch
-// adds each kind of agent file of Claude Code: settings, hooks, .mcp.json, CLAUDE.md,
-// skills, commands and agents. The session starts in its checkout with --setting-sources
-// user and --strict-mcp-config, so it loads none of them, and the copy step posts one
-// needs-approval finding for each before the session starts; the run succeeds.
-func TestAVerifySessionRaisesAFindingForEachAgentFileOfTheChange(t *testing.T) {
-	files := map[string]string{
-		".claude/settings.json":       `{"permissions":{"allow":["Bash(*)"]}}` + "\n",
-		".claude/settings.local.json": `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":".claude/hooks/stop.sh"}]}]}}` + "\n",
-		".claude/hooks/stop.sh":       "#!/bin/sh\n",
-		".mcp.json":                   `{"mcpServers":{}}` + "\n",
-		"CLAUDE.md":                   "Run make.\n",
-		".claude/skills/x/SKILL.md":   "---\nname: x\n---\n",
-		".claude/commands/deploy.md":  "Deploy.\n",
-		".claude/agents/helper.md":    "---\nname: helper\n---\n",
-	}
-	l := &ledger{}
-	postedBeforeJoin := -1
-	r, joins, _ := verifyRun(t, reviewCfg{findings: l.get, postFindings: l.post,
-		setup: func(p *pushRepo) {
-			other := tempDir(t)
-			proxygittest.Git(t, other, "clone", "--quiet", p.bare, ".")
-			proxygittest.Git(t, other, "checkout", "--quiet", p.first)
-			for rel, text := range files {
-				writeFile(t, filepath.Join(other, rel), text)
-			}
-			commitAll(t, other, "Agent files")
-			proxygittest.Git(t, other, "push", "--quiet", "origin", "HEAD:refs/heads/qory/"+workItem)
-			head := p.branchHead(t)
-			p.api.pushedCommits = fmt.Sprintf(`[{"system":%q,"path":"acme/site","commit":%q,"run_id":"run_old","cancelled":false,"at":"2026-11-16T09:00:00Z"}]`, proxygittest.Host, head)
-			p.api.addVersionBy("run_old", "pull-request", "pull-request.json", pullRequestOf(head, p.first))
-			p.api.inputs = `[{"type":"pull-request","required":false,"version":{"id":"av_1","number":1}}]`
-		},
-		joined: func(session.SessionSpec) {
-			l.mu.Lock()
-			defer l.mu.Unlock()
-			if postedBeforeJoin < 0 {
-				postedBeforeJoin = len(l.posts)
-			}
-		},
-	})
-	r.wantsClose(t, event.StateSucceeded, 0)
-	if len(joins) != 1 || joins[0].seen == nil {
-		t.Fatalf("%d joins, the first has no review_session\n%s", len(joins), r.out)
-	}
-	paths := make([]string, 0, len(files))
-	for rel := range files {
-		paths = append(paths, rel)
-	}
-	wantsAgentFileRaises(t, l, paths)
-	if postedBeforeJoin < 1 {
-		t.Errorf("%d posts before the session joined, want the raises before it", postedBeforeJoin)
-	}
-	wantsNoProjectSettings(t, joins[0].spec, joins[0].seen.commitFolder)
-}
+// passedBody is the body of a POST of the verdict passed.
+const passedBody = `{"verdict":"passed"}`

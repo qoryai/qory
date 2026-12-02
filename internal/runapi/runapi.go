@@ -238,12 +238,15 @@ type Version struct {
 // Writer is who wrote a version: Kind `run` with RunID, or `person` with Name. Workflow is
 // the workflow of the run that pushed the version: nil when the server sends null, as for a
 // run with no workflow or a version stored before the server recorded workflows, and when
-// it sends no member, as for a version that a person wrote.
+// it sends no member, as for a version that a person wrote. TargetVersion is the target
+// version that the run had, a commit for a repository: nil when the server sends null or
+// no member, as a server that does not record it yet does.
 type Writer struct {
-	Kind     string  `json:"kind,case:strict"`
-	RunID    string  `json:"run_id,omitempty,case:strict"`
-	Name     string  `json:"name,omitempty,case:strict"`
-	Workflow *string `json:"workflow,omitempty,case:strict"`
+	Kind          string  `json:"kind,case:strict"`
+	RunID         string  `json:"run_id,omitempty,case:strict"`
+	Name          string  `json:"name,omitempty,case:strict"`
+	Workflow      *string `json:"workflow,omitempty,case:strict"`
+	TargetVersion *string `json:"target_version,omitempty,case:strict"`
 }
 
 // File is one file of a version, as the index lists it. Filename comes from the server:

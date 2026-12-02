@@ -74,7 +74,7 @@ func TestRunTakesAModuleExportAsADefault(t *testing.T) {
 	lacks(t, string(data), "DOCKER_HOST=", "/not-the-template", "LOG_DIR="+home)
 	_, evs := events(t, root)
 	got, _ := json.Marshal(sessionApplied(t, evs)["variables"])
-	if want := `[{"from":"fixed","lost":[{"from":"run","why":"not_agent"}],"name":"CODEX_HOME"},{"from":"run","given":"AGENT_CORE_SCRIPTS","lost":[{"from":"harness","why":"overridden"}],"name":"CORE_SCRIPTS"},{"lost":[{"from":"harness","why":"denied"}],"name":"DOCKER_HOST"},{"from":"apiary","given":"AGENT_LOG_DIR","lost":[{"from":"harness","why":"overridden"}],"name":"LOG_DIR"}]`; string(got) != want {
+	if want := `[{"from":"fixed","lost":[{"from":"run","why":"not_agent","with_prefix":"denied"}],"name":"CODEX_HOME"},{"from":"run","given":"AGENT_CORE_SCRIPTS","lost":[{"from":"harness","why":"overridden"}],"name":"CORE_SCRIPTS"},{"lost":[{"from":"harness","why":"denied"}],"name":"DOCKER_HOST"},{"from":"apiary","given":"AGENT_LOG_DIR","lost":[{"from":"harness","why":"overridden"}],"name":"LOG_DIR"}]`; string(got) != want {
 		t.Errorf("run.policy_applied variables %s, want %s", got, want)
 	}
 }

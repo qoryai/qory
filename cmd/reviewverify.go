@@ -6,39 +6,55 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 
-	"github.com/qoryai/forager/session"
 	"github.com/qoryai/integrations/contracts"
 
 	"github.com/qoryai/qory/internal/checkout"
 	"github.com/qoryai/qory/internal/exports"
-	"github.com/qoryai/qory/internal/pushcheck"
 	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/runapi"
 )
 
-// A Verify session is the first session of a run at write-no-push whose workflow starts
-// reviewers, see [verifiesAsReview]. It writes its checkout and pushes nothing, so it
-// keeps the checkout and joins beside what a review join has: a copy of the commit that
-// the checkout is at, the diff from the base of the change to that commit, and a new
-// reports folder, which are in qory.review_session. It has no suite, so no suite result
-// and no finding of the suite.
+// The review after Verify is a review join in a run at write-no-push, see [joinsAsReview]:
+// a session after the Verify session, at access read, that starts Verify's reviewers. It
+// gets what a review join has: a read-only copy of the commit, the diff from the base of
+// the change to that commit, and a new reports folder, which are in qory.review_session.
+// The Verify session pushed nothing, so the commit is the one that the checkout's HEAD is
+// at, and the join has no suite and no build report. In their place it reads the newest
+// verification of the stage, qory.review_session.verification, and the results of the
+// steps before the session, qory.step_results.
 
-// planVerify makes the plan of a Verify session, before its setup: the commit, the stage
-// and the base of the diff. The base is the base that Qory Apiary stores for the target,
-// else the base of the pull-request version that the stage's input has, see
-// [pushedBaseOf], else the plan is an error: the checkout's start is the commit itself,
-// and a run never takes it as the base. Nothing that the session writes is read here, and
-// the plan makes no folder, see [reviewJoinPlan.folders]. Every error is a [reviewStop].
-func planVerify(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, error) {
+// planVerifyReview makes the plan of the review join after Verify and its folders, and
+// returns the first error. It stops as [planReviewJoin] does for a run that cannot join a
+// review session and for a run that works in a copy, and also for a run that reads no
+// findings and one whose steps before the session left no results: the round of the
+// review and its verdict rest on both. The base of the diff is the base that Qory Apiary
+// stores for the target, else the base of the pull-request version that the stage's input
+// has, see [pushedBaseOf]: the checkout's start is the commit itself, and a run never
+// takes it as the base. Every error is a [reviewStop].
+func planVerifyReview(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, error) {
+	if _, err := readOnlyJoin(*s.spec, s.root, s.workflow, s.runtime, s.img); err != nil {
+		return nil, err
+	}
+	rt, _ := render.Lookup(s.runtime)
+	guard, ok := render.ReviewGuard(rt)
+	if !ok {
+		return nil, noReviewGuard(s.runtime)
+	}
+	if s.copied {
+		return nil, reviewStop("The run works in a copy of the checkout, so the review did not start", "The review reads the commit from the checkout's git folder")
+	}
+	if s.steps == nil || s.stepResults == "" {
+		return nil, errors.New(textReviewNoSteps)
+	}
 	p := &reviewJoinPlan{
 		home: s.home, artifacts: filepath.Join(checkout.QoryDir(s.root), artifactsDir), res: s.res,
-		workflow: s.workflow, verify: true, root: s.root, access: s.access,
+		workflow: s.workflow, project: guard.ProjectPaths(), verify: true,
+		stepResults: s.stepResults, stepIDs: firstPassSteps(s.steps),
 	}
 	var err error
 	if p.commit, _, p.source, err = reviewTarget(s.branch, s.cwd); err != nil {
@@ -56,7 +72,7 @@ func planVerify(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, error)
 		return nil, err
 	}
 	if p.findings == nil {
-		return nil, reviewStop("The run reads no findings of the work item, so the review did not start", "Verify posts its round to the findings of the work item")
+		return nil, reviewStop("The run reads no findings of the work item, so the review did not start", "The review after Verify posts its round to the findings of the work item")
 	}
 	if !p.fromLedger {
 		if p.base, err = pushedBaseOf(ctx, p.client, s.snapshot, s.types, s.target, s.targetVersion, p.commit); err != nil {
@@ -64,40 +80,13 @@ func planVerify(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, error)
 		}
 		p.pushedBase = true
 	}
-	p.occasion, p.missingOccasion = p.findings.occasion(), p.findings.occasion()
-	// A Verify session pushes nothing, so it reads no project base: the project files of
-	// the change are listed from the base of the diff.
-	p.project, p.projectBase = verifyProjectPaths(s), p.base
+	// The Verify session pushed nothing, so the run read no project base: the project files
+	// of the change are listed from the base of the diff.
+	p.projectBase = p.base
+	if err := p.folders(s, true); err != nil {
+		return nil, err
+	}
 	return p, nil
-}
-
-// verifyProjectPaths are the paths of the project files of the session's runtime, see
-// [render.CommandGuard.ProjectPaths], whose changes the copy lists for their findings: the
-// runtime is the setup's, else the one that the spec starts. A runtime that names none has
-// none.
-func verifyProjectPaths(s reviewJoinSetup) []string {
-	name := s.runtime
-	if name == "" && s.spec != nil && s.spec.Runtime != nil {
-		name = s.spec.Runtime.Name()
-	}
-	rt, err := render.Lookup(name)
-	if err != nil {
-		return nil
-	}
-	if guard, ok := rt.(render.CommandGuard); ok {
-		return guard.ProjectPaths()
-	}
-	return nil
-}
-
-// checkVerify is the last check of a Verify session's join, on the final bind list and the
-// places that the session may write: the reports folder keeps the rules of
-// [checkReviewReports], with the checkout as the second writable mount.
-func (p *reviewJoinPlan) checkVerify(join session.SessionSpec) error {
-	if err := checkReviewReports(p.reports, p.root, p.artifacts, p.home, join.Mounts, os.Geteuid(), p.access); err != nil {
-		return err
-	}
-	return p.checkWritten(join.Written)
 }
 
 // markedMember is the member of t whose x-qory-fill mark is mark, "" for none.
@@ -240,12 +229,20 @@ func pushedBaseOf(ctx context.Context, client *runapi.Client, snapshot *runapi.S
 // [exports.ProcessType] and [requiresCommits], confirms an earlier start. An error is that
 // of a read, and ends with [codeUsed].
 //
-// shortcut: cancelled is read when the work item is read, not when the writer started, so
-// a cancel after the start moves earlier to an older commit. If the target version moves
-// between Build and Verify, Verify stops; replace it when the run API lists each run's
-// start.
+// fromTarget is the target version that the writer run had, written.Writer.TargetVersion,
+// when the run API serves it. A server that does not serve it yet leaves the target
+// version of this run's documents, targetVersion.
+//
+// shortcut: with no writer.target_version, a target version that moves between Build and
+// Verify stops Verify; the fallback goes when every control plane serves the member.
+// cancelled is read when the work item is read, not when the writer started, so a cancel
+// after the start moves earlier to an older commit; replace it when the run API lists
+// each run's start.
 func startsOfRun(ctx context.Context, client *runapi.Client, snapshot *runapi.Snapshot, index *runapi.Index, target *contracts.Target, types []exports.ProcessType, targetVersion string, written *runapi.Version) (fromTarget, earlier string, err error) {
 	fromTarget = strings.ToLower(targetVersion)
+	if v := written.Writer.TargetVersion; v != nil {
+		fromTarget = strings.ToLower(*v)
+	}
 	writer := written.Writer.RunID
 	first := slices.IndexFunc(snapshot.PushedCommits, func(e runapi.PushedEntry) bool { return e.RunID == writer })
 	if first < 0 {
@@ -299,85 +296,4 @@ func startsText(fromTarget, earlier string) string {
 		return "the commit " + shownText(earlier) + " of an earlier run"
 	}
 	return text + " or the commit " + shownText(earlier) + " of an earlier run"
-}
-
-// postVerify posts the findings of a Verify session's round once, and sends no verdict and
-// no base: the session records the verdict itself. The check of the session's verdict
-// calls it with atEnd false, so the round is stored before Qory Apiary reads the verdict,
-// and the end of the session calls it with atEnd true. A round with reports posts under
-// the one occasion of the plan, so the second call returns the result of the first. Each
-// check of a verdict, and the end of a session whose round is not posted yet, read the
-// checkout's HEAD first, see [reviewJoinPlan.checkHead]: a HEAD that is not the commit of
-// the review posts nothing and stores no verdict.
-//
-// With no report in the reports folder, the round has the finding of the missing report of
-// each expected role, as the round of a review join has, when the session records the
-// verdict passed: passed is whether the POST at the check records it, and at the end the
-// verdict that the session recorded is read. Qory Apiary then returns 409 for the verdict
-// while that finding is open. Such a round has a separate occasion, see
-// [reviewJoinPlan.missingOccasion], so the round of the reports that the session writes
-// afterwards is still posted. That round does not read the reports folder, so a report
-// that appears after the check is posted once, in the round of the one occasion. A round
-// with no report posts nothing when the session records any other verdict, since a session
-// may record changes-requested or escalate with no reviewer on purpose. At the end, a
-// session that recorded no verdict raises the same finding.
-func (f *findingsRun) postVerify(ctx context.Context, p *reviewJoinPlan, atEnd, passed bool) error {
-	const what = "the review did not end"
-	if !atEnd {
-		if err := p.checkHead(ctx, what); err != nil {
-			return err
-		}
-	}
-	if done, err := f.poster.posted(ctx, p.occasion); done {
-		return err
-	}
-	occasion, missing := p.occasion, false
-	switch {
-	case !atEnd && !hasReports(p.reports):
-		if !passed {
-			return nil
-		}
-		occasion, missing = p.missingOccasion, true
-	case atEnd:
-		version, err := newestVerdictVersion(ctx, p.client, f.runID)
-		if err != nil {
-			return withCause(reviewStop("Reading the run's verdict failed, so the review did not end", shownError(err)), err)
-		}
-		if version != nil && version.ID != p.verdictBefore && !hasReports(p.reports) {
-			if passed, err = versionRecordsPassed(ctx, p.client, version); err != nil {
-				return withCause(reviewStop("Reading the run's verdict failed, so the review did not end", shownError(err)), err)
-			}
-			if !passed {
-				return nil
-			}
-			occasion, missing = p.missingOccasion, true
-		}
-		if err := p.checkHead(ctx, what); err != nil {
-			return err
-		}
-	}
-	_, _, err := f.poster.round(ctx, occasion, what, func(found contracts.Findings) ([]contracts.FindingBase, []contracts.FindingsPostEvent, error) {
-		events, err := f.roundEvents(p, found, missing)
-		return nil, events, err
-	})
-	return err
-}
-
-// versionRecordsPassed reports whether the verdict version of the run records passed: it
-// downloads the files of the version and reads them as [pushcheck.FilePassed] does, so a
-// version with no file or a file that cannot be read counts as passed.
-func versionRecordsPassed(ctx context.Context, client *runapi.Client, version *runapi.Version) (bool, error) {
-	for _, file := range version.Files {
-		if file.Size > maxStartFile {
-			return true, nil
-		}
-		var content bytes.Buffer
-		if err := client.Download(ctx, version.ID, file, &content); err != nil {
-			return false, err
-		}
-		if pushcheck.FilePassed(content.Bytes()) {
-			return true, nil
-		}
-	}
-	return len(version.Files) == 0, nil
 }

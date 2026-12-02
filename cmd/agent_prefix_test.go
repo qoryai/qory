@@ -66,8 +66,8 @@ func TestTheSetupAndTheAgentSplitTheVariables(t *testing.T) {
 	if !errors.Is(err, cmd.ErrJoinedNowhere) || len(setups) != 1 || agentErr != nil {
 		t.Fatalf("%d setups, the agent's environment's error %v, %v (exit %d)\n%s", len(setups), agentErr, err, cmd.ExitCode(err), out)
 	}
-	wants(t, out, "qory run: OPENAI_API_KEY from --env is not used: no source may set it\n", "Move OPENAI_API_KEY to the gateway's credentials in forager.yaml")
-	lacks(t, out, "remove OPENAI_API_KEY from --env", "fake-model-key-for-a-test")
+	wants(t, out, "qory run: OPENAI_API_KEY from --env is not used: no source may set it\n", "qory run: Remove OPENAI_API_KEY from --env: the gateway gives the agent its model key.\nWithout a run key, define the key under gateway.credentials in forager.yaml.\n")
+	lacks(t, out, "define a model key under gateway.credentials", "fake-model-key-for-a-test")
 	for _, env := range [][]string{setups[0].Env, agent} {
 		for _, kv := range env {
 			if strings.HasPrefix(kv, "OPENAI_API_KEY=") {

@@ -52,6 +52,14 @@ func TestReadSessionSpecRefusesNestedDockerAndOtherRuntimes(t *testing.T) {
 	}
 }
 
+// inlinerOnly is a review guard that passes settings with a flag and has no other guard.
+type inlinerOnly struct{ guardOnly }
+
+func (inlinerOnly) SettingsFlag() string { return "--settings" }
+
+// inlinerOnly must stay a SettingsInliner, or a test that uses it passes for another reason.
+var _ render.SettingsInliner = inlinerOnly{}
+
 // guardOnly is a runtime with a review guard and no settings flag, so a run cannot apply
 // the guard's settings to a session.
 type guardOnly struct{ render.Runtime }

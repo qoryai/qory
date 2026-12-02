@@ -126,35 +126,17 @@ func (claude) ReviewSettings(settings map[string]any, shown string, p render.Rev
 	settings["disableSkillShellExecution"] = true
 	settings["disableBundledSkills"] = true
 	settings["disableAutoMode"] = "disable"
-	return withRules(settings, shown, deny, allow, p.Read)
-}
-
-// VerifySettings is settings, Claude Code's settings, as JSON with a Read rule and an Edit
-// rule for reports added to permissions.allow, and reports to
-// permissions.additionalDirectories, each once, with < > & unescaped. An Edit rule covers
-// the Write tool too. Nothing else changes: the session writes its checkout, so it sets no
-// defaultMode and no deny. An empty reports, a permissions that is no object, and an
-// allow or an additionalDirectories that is no array, stop it.
-func (claude) VerifySettings(settings map[string]any, shown, reports string) ([]byte, error) {
-	if reports == "" {
-		return nil, errors.New("set the Verify reports path: an empty one covers all files, so the run does not start")
-	}
-	if _, err := addRules(settings, shown, "a Verify session", []ruleList{
-		{"allow", []string{pathRule("Read", reports), pathRule("Edit", reports)}},
-		{"additionalDirectories", []string{reports}},
-	}); err != nil {
-		return nil, err
-	}
-	return encode(settings)
+	return withRules(settings, shown, "a run of a read workflow", deny, allow, p.Read)
 }
 
 // withRules is object, Claude Code's settings, as JSON with deny, allow and dirs added to
 // permissions.deny, permissions.allow and permissions.additionalDirectories, each rule
 // once, permissions.defaultMode set to dontAsk and
 // permissions.disableBypassPermissionsMode to disable. shown is the settings file as an
-// error shows it, "" for none.
-func withRules(object map[string]any, shown string, deny, allow, dirs []string) ([]byte, error) {
-	permissions, err := addRules(object, shown, "a run of a read workflow",
+// error shows it, "" for none, and who the session that adds the rules, as an error shows
+// it.
+func withRules(object map[string]any, shown, who string, deny, allow, dirs []string) ([]byte, error) {
+	permissions, err := addRules(object, shown, who,
 		[]ruleList{{"deny", deny}, {"allow", allow}, {"additionalDirectories", dirs}})
 	if err != nil {
 		return nil, err

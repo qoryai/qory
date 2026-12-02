@@ -250,7 +250,7 @@ func TestSeveralLocksNoneMainStopTheRun(t *testing.T) {
 func TestARefusedManifestStopsTheRun(t *testing.T) {
 	api := newLockAPI(t, 3, []lockVersion{{n: 4, writer: byChecks, content: lockDoc(3, "a")}})
 	_, _, err := readStepManifest(t.Context(), api.client, lockSnapshot(t, 3), nil, nil, "verify", lockBefore, 2*time.Minute)
-	want := "Set minutes of steps[0] to at most 2, the run's time limit.\n  The step has 5.\n" +
+	want := "Set minutes of step a to at most 2, the run's time limit.\n  The step has 5.\n" +
 		"  The steps are in version 4 of check-lock, which the workflow write-checks pushed, so none of them ran; the code is used"
 	if err == nil || err.Error() != want || !endCodeIs(err, contracts.EndCodeHarnessInvalid) {
 		t.Errorf("%v, want\n%s", err, want)

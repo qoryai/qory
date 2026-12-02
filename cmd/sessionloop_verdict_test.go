@@ -73,8 +73,12 @@ func (v *verdictProbe) try() verdictTry {
 	return got
 }
 
-// The three states of the verdict rule that a try shows.
+// The states of the verdict rule that a try shows, and the state of a run from a run
+// code before its session 1's inputs.
 const (
+	// beforeInputs is the setup of a run from a run code, before qory hands its session 1's
+	// inputs to the checks: every POST is stopped, whatever it stores.
+	beforeInputs = "every POST is refused"
 	// allRefused is no session running: each verdict is stopped, escalate too.
 	allRefused = "every verdict is refused"
 	// limited is a session that does not judge: escalate passes, the other verdicts do not.
@@ -99,6 +103,8 @@ func wantTry(t *testing.T, when string, got verdictTry, state string) {
 		verdict := strings.HasPrefix(name, "post ") || strings.HasPrefix(name, "push ")
 		refused := false
 		switch state {
+		case beforeInputs:
+			refused = true
 		case allRefused:
 			refused = verdict
 		case limited:
@@ -114,8 +120,10 @@ func wantTry(t *testing.T, when string, got verdictTry, state string) {
 			continue
 		}
 		first, _, _ := strings.Cut(refusal.Message, "\n")
-		fix := "Record escalate or no verdict: the next workflow in the loop judges this work."
+		fix := "Record escalate or no verdict: a later workflow of the stage judges this work."
 		switch state {
+		case beforeInputs:
+			fix = "Run this from the session, not from a setup command or a hook at its start."
 		case allRefused:
 			fix = "Post the verdict from a session of the run."
 		case reviews:
@@ -192,7 +200,7 @@ func TestTheVerdictRuleFollowsTheSessionThatRuns(t *testing.T) {
 	if len(v.tries) < 1 || len(inside) != 3 || len(between) != 3 {
 		t.Fatalf("tries: %d at the setup, %d in sessions, %d between", len(v.tries), len(inside), len(between))
 	}
-	wantTry(t, "setup", v.tries[0], allRefused)
+	wantTry(t, "setup", v.tries[0], beforeInputs)
 	wantTry(t, "session 1, hello, judges false", inside[0], limited)
 	wantTry(t, "between sessions 1 and 2", between[0], allRefused)
 	wantTry(t, "session 2, review-changes", inside[1], reviews)
@@ -260,7 +268,7 @@ func TestARunOfOneSessionThatDoesNotJudgeIsLimited(t *testing.T) {
 	p.onSetCheck = v.setCheck
 	r := p.run(t, func(string) { inside = v.try() }, nil)
 	r.wantsClose(t, event.StateSucceeded, 0)
-	wantTry(t, "setup", v.tries[0], allRefused)
+	wantTry(t, "setup", v.tries[0], beforeInputs)
 	wantTry(t, "the session", inside, limited)
 }
 
@@ -283,7 +291,7 @@ func TestARunWhoseWorkflowsAllJudgeIsNotLimited(t *testing.T) {
 		if len(v.tries) != 1 {
 			t.Fatalf("the check was set %d times, want once", len(v.tries))
 		}
-		wantTry(t, "setup", v.tries[0], free)
+		wantTry(t, "setup", v.tries[0], beforeInputs)
 	})
 	t.Run("a shared run", func(t *testing.T) {
 		var v verdictProbe
