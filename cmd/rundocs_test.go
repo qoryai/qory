@@ -110,7 +110,7 @@ func TestARunCodeTakesNoStackRuntimeOrArguments(t *testing.T) {
 // with its fix and ends "; the code is used", on line 1 for no runtime: exit 2 for an
 // answer with no documents, which Forager refuses, and exit 1 for the rest.
 func TestARunCodeWhoseAnswerQoryDoesNotRunStops(t *testing.T) {
-	const checks = "update qory, or ask Qory Apiary's instance admin: the response to the run code does not pass qory's checks: "
+	const checks = "update qory, or ask an instance admin of Qory Apiary:\n  the response to the run code does not pass qory's checks: "
 	const broken = checks + "it breaks documents.schema.json; the code is used"
 	preDocs, err := fs.ReadFile(contracts.RunFS, "fixtures/documents/prebuild.json")
 	if err != nil {
@@ -378,7 +378,7 @@ func runFromCodeGiven(t *testing.T, before func(code string) []string, args []st
 // which harness starts, and starts the
 // command hello, by the name Claude Code registers it under, with the path of
 // inputs.json, which contains the documents' inputs as they came and the member qory that
-// qory adds, with no harness extensions, mode 0600 in a folder
+// qory adds, with the run's id and no harness extensions, mode 0600 in a folder
 // of mode 0700, which the agent may read and qory removes once the run ends. The
 // documents' time_limit_minutes, 420, is the session's time limit.
 func TestARunCodeStartsItsWorkflow(t *testing.T) {
@@ -407,7 +407,7 @@ func TestARunCodeStartsItsWorkflow(t *testing.T) {
 	if !slices.Contains(r.spec.Args, "--strict-mcp-config") {
 		t.Errorf("not a dispatched run's arguments: %q", r.spec.Args)
 	}
-	inputs := strings.TrimSuffix(string(doc.Inputs), "}") + `,"qory":{"harness_extensions":{},"outputs":[],"start_commits":[],"start_artifacts":"` + filepath.Join(r.inputDir, "start-artifacts") + `","workflow":{"judges":true,"name":"hello"}}}` + "\n"
+	inputs := strings.TrimSuffix(string(doc.Inputs), "}") + `,"qory":{"run_id":"` + keyRunID + `","harness_extensions":{},"outputs":[],"start_commits":[],"start_artifacts":"` + filepath.Join(r.inputDir, "start-artifacts") + `","workflow":{"judges":true,"name":"hello"}}}` + "\n"
 	if r.inputs != inputs || r.modes != [2]fs.FileMode{0o700, 0o600} {
 		t.Errorf("inputs.json %q, modes %v", r.inputs, r.modes)
 	}
@@ -506,6 +506,28 @@ func TestARunCodeWithoutATimeLimitHasNone(t *testing.T) {
 	}
 	if r.spec.Timeout != 0 {
 		t.Errorf("the time limit is %v, want none", r.spec.Timeout)
+	}
+}
+
+// TestARunCodeTakesTheInactivityLimitOfForagerYAML is a run from a run code on a machine
+// whose forager.yaml sets session.run.inactivity: unlike session.run.timeout, the limit
+// applies, and the session joins with it beside the documents' time limit.
+func TestARunCodeTakesTheInactivityLimitOfForagerYAML(t *testing.T) {
+	r := runFromCodeWith(t, func(code string) []string {
+		args := behindAWall(t)(code)
+		file := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml")
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, file, string(data)+"session:\n  run:\n    inactivity: 90m\n")
+		return args
+	}, nil, writesHello, func(d map[string]any) { d["time_limit_minutes"] = 45 })
+	if !r.joined {
+		t.Fatalf("%v (exit %d), want the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
+	}
+	if r.spec.Inactivity != 90*time.Minute || r.spec.Timeout != 45*time.Minute {
+		t.Errorf("the session joined with the inactivity limit %v and the time limit %v, want 1h30m and 45m", r.spec.Inactivity, r.spec.Timeout)
 	}
 }
 

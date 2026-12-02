@@ -70,7 +70,7 @@ func runFetching(t *testing.T, more string, fetch func(context.Context) error) f
 			r.setups = append(r.setups, s)
 			return nil
 		},
-		AgentEnv: func(session.SessionSpec) ([]string, error) {
+		SetupEnv: func(session.SessionSpec) ([]string, error) {
 			return []string{"QORY_RUN_REPOSITORIES=acme/shop", "QORY_RUN_SYSTEM=" + proxygittest.Host}, nil
 		},
 		OnOpen:     func(s session.OpenSpec) { r.opens = append(r.opens, s) },
@@ -100,7 +100,7 @@ func TestAWalledRunFetchesItsImageBeforeTheSetup(t *testing.T) {
 			if !errors.Is(r.err, cmd.ErrJoinedNowhere) || len(r.opens) != 1 || len(r.joins) != 1 {
 				t.Fatalf("%d opens, %d joins, %v (exit %d)\n%s", len(r.opens), len(r.joins), r.err, cmd.ExitCode(r.err), r.out)
 			}
-			if want := []string{"host proxy", "host proxy closed", "stack proxy", "stack proxy closed", "fetch image", "agent env", "setup", "join"}; !slices.Equal(r.calls, want) {
+			if want := []string{"host proxy", "host proxy closed", "stack proxy", "stack proxy closed", "fetch image", "setup env", "setup", "join"}; !slices.Equal(r.calls, want) {
 				t.Errorf("the calls: %v, want %v", r.calls, want)
 			}
 			o := r.opens[0]

@@ -94,13 +94,14 @@ func shortened(names []string) map[string]string {
 	}
 }
 
-// longName matches, in a refusal's first line, a short quoted value, which stays as it is
-// and is matched first so that its closing quote does not open the next match; a quoted
-// value of more than 24 characters between its quotes, whole from its opening quote to its closing quote,
-// spaces included; or a run of letters, digits, dots, hyphens and underscores that does
-// not end with a dot, so the full stop of a sentence stays. A slash or a space ends a
-// run, so "agents/" in front of a role name stays.
-var longName = regexp.MustCompile(`"[^"\n]{0,24}"|"(?:[^"\\\n]|\\.){25,}"|[\p{L}\p{N}._-]{24,}[\p{L}\p{N}_-]`)
+// longName matches, in a refusal's first line, a quoted value of at most 24 characters
+// between its quotes, matched first so that its closing quote does not open the next
+// match; a longer quoted value, whole from its opening quote to its closing quote, spaces
+// and escapes such as \n included; or a run of letters, digits, dots, hyphens and
+// underscores that does not end with a dot, so the full stop of a sentence stays. A slash
+// or a space ends a run, so "agents/" in front of a role name stays. [long] decides which
+// matches [Fit] shortens.
+var longName = regexp.MustCompile(`"[^"\n]{0,24}"|"(?:[^"\\\n]|\\.)+"|[\p{L}\p{N}._-]{24,}[\p{L}\p{N}_-]`)
 
 // keyPath matches the keys that start a dotted name in a refusal, such as the "bind." and
 // "agents." of bind.agents.<role>, or the "gateway.credentials." of
@@ -205,13 +206,10 @@ func movePhrases(line, after string) (string, []string) {
 }
 
 // long reports whether name, a match of [longName] without its leading keys, has more than
-// [NameMax] characters, not counting the quotes of a quoted value.
+// [NameMax] characters as it is printed: a quoted value with its quotes, and each escape
+// in it, such as \x1b, by its characters.
 func long(name string) bool {
-	n := utf8.RuneCountInString(name)
-	if strings.HasPrefix(name, `"`) {
-		n -= 2
-	}
-	return n > NameMax
+	return utf8.RuneCountInString(name) > NameMax
 }
 
 // nameChar reports whether r can be a character of a name that [longName] matches.

@@ -24,7 +24,8 @@ import (
 
 // suitePlan is a build plan with a full row whose command writes the variable SUITE_RESULT to
 // its result file junit.xml and exits with SUITE_EXIT.
-const suitePlan = "## Commands\n\n| Kind | Command | Result file | Source |\n|---|---|---|---|\n| full | `printf '%s' \"$SUITE_RESULT\" > junit.xml; exit ${SUITE_EXIT:-0}` | `junit.xml` | s |\n"
+const suitePlan = "## Commands\n\n| Kind | Command | Test files | Result file | Result format | Source |\n|---|---|---|---|---|---|\n" +
+	"| full | `printf '%s' \"$SUITE_RESULT\" > junit.xml; exit ${SUITE_EXIT:-0}` | none | `junit.xml` | junit | s |\n"
 
 // suiteAPI is a run API for a work item with the build plan suitePlan and no verdict: it
 // answers the artifact index and the plan's file, and POST verdict with status, and keeps each
@@ -498,7 +499,8 @@ func TestACustomPlanTypesFullRowRunsAsTheSuite(t *testing.T) {
 // approved version, so the verdict is escalate and the fix points to the stage that writes
 // the type.
 func TestAPlanTypeWithNoFullCommandStartsNoSuite(t *testing.T) {
-	const noTable, noFull = "# Plan\n", "## Commands\n\n| Kind | Command | Result file | Source |\n|---|---|---|---|\n| fast | `a` | none | s |\n"
+	const noTable, noFull = "# Plan\n", "## Commands\n\n| Kind | Command | Test files | Result file | Result format | Source |\n" +
+		"|---|---|---|---|---|---|\n| fast | `a` | none | none | none | s |\n"
 	const gate = "Move the work item back to the stage that writes the change-plan, and run that stage."
 	for name, c := range map[string]struct {
 		text, cause, fix, verdict string
@@ -506,7 +508,7 @@ func TestAPlanTypeWithNoFullCommandStartsNoSuite(t *testing.T) {
 	}{
 		"no table":                    {noTable, "change-plan has no Commands table.", gate, "escalate", false},
 		"no full row":                 {noFull, "change-plan has no full command.", gate, "escalate", false},
-		"no table, a written type":    {noTable, "change-plan has no Commands table.", "Add the table Commands with the columns Kind, Command, Result file and Source.", "changes-requested", true},
+		"no table, a written type":    {noTable, "change-plan has no Commands table.", "Add the table Commands with the columns Kind, Command and Result file.", "changes-requested", true},
 		"no full row, a written type": {noFull, "change-plan has no full command.", "Add a row of kind full to Commands in change-plan.", "changes-requested", true},
 	} {
 		t.Run(name, func(t *testing.T) {

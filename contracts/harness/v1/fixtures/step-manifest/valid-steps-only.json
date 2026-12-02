@@ -1,0 +1,11 @@
+{
+  "steps": [
+    {
+      "id": "a",
+      "command": "sh run.sh",
+      "result_file": "result.json",
+      "minutes": 1,
+      "read_only": []
+    }
+  ]
+}

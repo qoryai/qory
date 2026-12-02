@@ -1,6 +1,7 @@
 package exports_test
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -206,17 +207,27 @@ func TestFitMatchesTheWholeNameOnALaterLine(t *testing.T) {
 	}
 }
 
-// TestFitCountsAQuotedValueWithoutItsQuotes is a quoted value of 24 characters between its
-// quotes, which stays whole, and one of 25, which is shortened.
-func TestFitCountsAQuotedValueWithoutItsQuotes(t *testing.T) {
+// TestFitCountsAQuotedValueAsItPrints is a quoted value counted as it prints, with its
+// quotes: one of 22 characters between its quotes, 24 printed, stays whole, and one of 23,
+// 25 printed, is shortened. A value with escapes, such as \x1b and \n, counts each escape
+// by its characters: AGENT_, 3 escape bytes, 2 newlines and a letter print as 23
+// characters between the quotes, 25 with them, so the value is shortened in the first
+// line, and a last line gives it whole.
+func TestFitCountsAQuotedValueAsItPrints(t *testing.T) {
 	pad := " is not one of the values that the file may set here, and nothing else is allowed.\n  The cause."
-	a := `Set "` + strings.Repeat("a", 24) + `"` + pad
+	a := `Set "` + strings.Repeat("a", 22) + `"` + pad
 	if got := exports.Fit(a); got != a {
-		t.Errorf("a quoted value of 24 characters changed:\n%s", got)
+		t.Errorf("a quoted value of 24 printed characters changed:\n%s", got)
 	}
-	b := `Set "` + strings.Repeat("b", 25) + `"` + pad
+	b := `Set "` + strings.Repeat("b", 23) + `"` + pad
 	if got := exports.Fit(b); !strings.Contains(got, "…") {
-		t.Errorf("a quoted value of 25 characters stayed whole:\n%s", got)
+		t.Errorf("a quoted value of 25 printed characters stayed whole:\n%s", got)
+	}
+	quoted := strconv.Quote("AGENT_" + strings.Repeat("\x1b", 3) + "\n\nX")
+	c := "Set " + quoted + pad
+	got := exports.Fit(c)
+	if first := strings.SplitN(got, "\n", 2)[0]; strings.Contains(first, quoted) || !strings.Contains(got, " is "+quoted+".") {
+		t.Errorf("a quoted value with escapes, %d printed characters:\n%s", len(quoted), got)
 	}
 }
 

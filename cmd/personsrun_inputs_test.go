@@ -2,6 +2,8 @@ package cmd_test
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,40 +11,184 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/qoryai/forager/event"
+	"github.com/qoryai/forager/receiver"
 	"github.com/qoryai/forager/session"
 
 	"github.com/qoryai/qory/cmd"
+	"github.com/qoryai/qory/internal/config"
+	"github.com/qoryai/qory/internal/foragerdir"
 )
 
-// TestAPersonsUnwalledRunGetsNoInputs is a run with no run key and no run code, and no wall:
-// it composes into the checkout's .qory/harness, as before the copy of inputs.json, and the
-// home has no inputs.json while the agent runs and after.
-func TestAPersonsUnwalledRunGetsNoInputs(t *testing.T) {
-	root, _ := committedFixture(t)
-	home := filepath.Join(root, ".qory", "harness")
-	var at string
-	var copied error
-	agentInCopy(t, func(s session.SessionSpec) {
-		at = s.HarnessHome
-		_, copied = os.Lstat(filepath.Join(s.HarnessHome, "inputs.json"))
-	})
-	if out, err := run(t, "run", "claude", "--wall", "none", "--", "-p", "hi"); err != nil {
-		t.Fatalf("%v\n%s", err, out)
+// personsInputs checks inputs, the bytes of the inputs.json in the home of a person's run:
+// the file has the member qory alone, whose run_id is runID, the run's id, and whose
+// start_artifacts is "", which a harness reads as a run with no launch snapshot.
+func personsInputs(t *testing.T, inputs []byte, runID string) {
+	t.Helper()
+	var file map[string]json.RawMessage
+	if err := json.Unmarshal(inputs, &file); err != nil || len(file) != 1 || file["qory"] == nil {
+		t.Fatalf("inputs.json is\n%s\nwant the member qory alone", inputs)
 	}
-	sameFolder(t, "the home", at, home)
-	if !os.IsNotExist(copied) {
-		t.Errorf("the home had inputs.json while the agent ran: %v", copied)
+	var qory map[string]json.RawMessage
+	if err := json.Unmarshal(file["qory"], &qory); err != nil {
+		t.Fatalf("qory in inputs.json is not an object:\n%s", inputs)
 	}
-	if _, err := os.Lstat(filepath.Join(home, "inputs.json")); !os.IsNotExist(err) {
-		t.Errorf("the home has inputs.json after the run: %v", err)
+	if got := string(qory["run_id"]); runID == "" || got != `"`+runID+`"` {
+		t.Errorf("qory.run_id is %s, want the run's id, %q", got, runID)
+	}
+	if got, ok := qory["start_artifacts"]; !ok || string(got) != `""` {
+		t.Errorf("qory.start_artifacts is %s, want the member with an empty string\n%s", got, inputs)
+	}
+}
+
+// TestAPersonsUnwalledRunGetsInputsWithTheRunsID is a run with no run key and no run code,
+// no wall and no submit program: the checkout's .qory/harness has inputs.json while the agent
+// runs, with the member qory alone, the run's id as run_id and "" as start_artifacts, and no
+// inputs.json after the run, also when the agent fails. An inputs.json that was in the home
+// before the run, as a killed run leaves one, goes with the home, which the compose replaces.
+// While the run is open, qory harness compose --check reports inputs.json extra and exits 6,
+// and it passes after the run.
+func TestAPersonsUnwalledRunGetsInputsWithTheRunsID(t *testing.T) {
+	const id = "0192f0c1-7d4e-7a2b-8c3d-555555555555"
+	for name, exit := range map[string]int{"the agent exits 0": 0, "the agent exits 7": 7} {
+		t.Run(name, func(t *testing.T) {
+			root, _ := committedFixture(t)
+			home := filepath.Join(root, ".qory", "harness")
+			writeFile(t, filepath.Join(home, "inputs.json"), "{}\n")
+			var at, checked string
+			var data []byte
+			var readErr, checkErr error
+			t.Cleanup(cmd.SetJoinResult(func(s session.SessionSpec) (*session.Result, error) {
+				if s.OnVariables != nil {
+					s.OnVariables(session.Applied{})
+				}
+				at = s.HarnessHome
+				data, readErr = os.ReadFile(filepath.Join(s.HarnessHome, "inputs.json"))
+				checked, checkErr = run(t, "harness", "compose", "--check")
+				if exit != 0 {
+					return &session.Result{State: event.StateFailed, ExitCode: exit}, nil
+				}
+				return &session.Result{}, nil
+			}))
+			out, err := run(t, "run", "claude", "--wall", "none", "--run-id", id, "--", "-p", "hi")
+			if cmd.ExitCode(err) != exit {
+				t.Fatalf("%v (exit %d), want exit %d\n%s", err, cmd.ExitCode(err), exit, out)
+			}
+			sameFolder(t, "the home", at, home)
+			if readErr != nil {
+				t.Fatalf("the home has no inputs.json while the agent runs: %v", readErr)
+			}
+			if want := `{"qory":{"run_id":"` + id + `","harness_extensions":{},"outputs":[],"start_commits":[],"start_artifacts":""}}` + "\n"; string(data) != want {
+				t.Errorf("inputs.json is\n%s\nwant\n%s", data, want)
+			}
+			personsInputs(t, data, id)
+			if cmd.ExitCode(checkErr) != 6 || !regexp.MustCompile(`(?m)^\s*inputs\.json\s+extra$`).MatchString(checked) {
+				t.Errorf("the check while the run was open: %v (exit %d), want exit 6 and inputs.json extra\n%s", checkErr, cmd.ExitCode(checkErr), checked)
+			}
+			if _, err := os.Lstat(filepath.Join(home, "inputs.json")); !os.IsNotExist(err) {
+				t.Errorf("the home has inputs.json after the run: %v", err)
+			}
+			if out, err := run(t, "harness", "compose", "--check"); err != nil {
+				t.Errorf("the check after the run: %v\n%s", err, out)
+			}
+		})
+	}
+}
+
+// TestAPersonsRunThroughViaGetsInputsWithTheRunsID is a walled run with neither a run code
+// nor a run key on a machine whose forager.yaml sets gateway.server.via, with a harness that
+// has a submit program and with one that has none: the run registers itself through via,
+// which gives it a run key, and its home has inputs.json with the member qory alone, the
+// run's id as run_id, "" as start_artifacts and no outbox.
+func TestAPersonsRunThroughViaGetsInputsWithTheRunsID(t *testing.T) {
+	const id = "0192f0c1-7d4e-7a2b-8c3d-666666666666"
+	for name, checkout := range map[string]func(t *testing.T){
+		"no submit program": func(t *testing.T) { committedFixture(t) },
+		"a submit program":  func(t *testing.T) { localProgramCheckout(t) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			checkout(t)
+			t.Cleanup(func() { config.SetServerVariables(config.ServerVariables{}) })
+			kept := filepath.Join(string(configDir()), foragerdir.RunKeysDir, id)
+			g := newKeptKeyGateway(t, func() string { return kept })
+			srv := newFakeServer(t, "")
+			srv.choose(receiver.Default, g.url(), newKey(t))
+			via := newViaGateway(t, srv.URL)
+			docker, _ := fakeDocker(t)
+			serverFile(t, srv, via.via()+"wall:\n  adapter: docker\n  image: example.com/agent:1\n  command: "+docker+"\n  helper: "+staticELF(t)+"\n  user: \"1000:1000\"\n")
+			_, _, restore := cmd.OpenNowhereWith(cmd.Nowhere{})
+			defer restore()
+			var data []byte
+			var readErr error
+			agentInCopy(t, func(s session.SessionSpec) {
+				data, readErr = os.ReadFile(filepath.Join(s.HarnessHome, "inputs.json"))
+			})
+			out, err := run(t, "run", "claude", "--run-id", id, "--", "-p", "hi")
+			if err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			wants(t, out, "qory run: through the gateway "+g.host()+", run "+id+"\n")
+			if relayed := via.relayed(); len(relayed) == 0 {
+				t.Fatalf("the run registered nothing through via:\n%s", out)
+			}
+			if readErr != nil {
+				t.Fatalf("the home has no inputs.json while the agent runs: %v", readErr)
+			}
+			personsInputs(t, data, id)
+			// A run through via has a run key, so it runs no submit program and has no outbox.
+			if q := qoryMember(t, string(data)); strings.Contains(q, `"outbox"`) {
+				t.Errorf("qory has outbox in a run through via:\n%s", data)
+			}
+		})
+	}
+}
+
+// TestAPersonsUnwalledRunWithNoWorkflowCommandGetsNoWorkflow is a run with no run key and no
+// run code, and no wall, whose prompt does not start with the command of a workflow of the
+// composed table: a prompt with no command, a command that is no workflow's, and a
+// workflow's command after the first word. It composes into the checkout's .qory/harness,
+// whose inputs.json has no qory.workflow while the agent runs, and the home has no
+// inputs.json after the run.
+func TestAPersonsUnwalledRunWithNoWorkflowCommandGetsNoWorkflow(t *testing.T) {
+	for name, prompt := range map[string][]string{
+		"no command":                 {"-p", "hi"},
+		"a command of no workflow":   {"/ship", "1"},
+		"a workflow after the start": {"review /workflow-write-acceptance-checks"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, _ := committedFixture(t)
+			workflowCheckout(t, root)
+			home := filepath.Join(root, ".qory", "harness")
+			var at string
+			var data []byte
+			var readErr error
+			agentInCopy(t, func(s session.SessionSpec) {
+				at = s.HarnessHome
+				data, readErr = os.ReadFile(filepath.Join(s.HarnessHome, "inputs.json"))
+			})
+			if out, err := run(t, append([]string{"run", "claude", "--wall", "none", "--"}, prompt...)...); err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			sameFolder(t, "the home", at, home)
+			if readErr != nil {
+				t.Fatalf("the home has no inputs.json while the agent runs: %v", readErr)
+			}
+			var qory map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(qoryMember(t, string(data))), &qory); err != nil || qory["workflow"] != nil {
+				t.Errorf("inputs.json is\n%s\nwant the member qory with no workflow", data)
+			}
+			if _, err := os.Lstat(filepath.Join(home, "inputs.json")); !os.IsNotExist(err) {
+				t.Errorf("the home has inputs.json after the run: %v", err)
+			}
+		})
 	}
 }
 
 // TestAPersonsUnwalledRunWithASubmitProgramGetsInputsWithNoOutbox is a run with no run key, no
 // run code and no wall, whose harness has a submit program: the checkout's .qory/harness has
-// inputs.json with the member qory and no outbox while the agent runs, since the run has no
-// copy, and no inputs.json after the run. An inputs.json that was in the home before the run
-// goes with the home, which the compose replaces.
+// inputs.json with the member qory, with the run's id and no outbox, while the agent runs,
+// since the run has no copy, and no inputs.json after the run. An inputs.json that was in the
+// home before the run goes with the home, which the compose replaces.
 func TestAPersonsUnwalledRunWithASubmitProgramGetsInputsWithNoOutbox(t *testing.T) {
 	root, _, _ := localProgramCheckout(t)
 	home := filepath.Join(root, ".qory", "harness")
@@ -62,8 +208,8 @@ func TestAPersonsUnwalledRunWithASubmitProgramGetsInputsWithNoOutbox(t *testing.
 	if readErr != nil {
 		t.Fatalf("the home has no inputs.json while the agent runs: %v", readErr)
 	}
-	want := `{"qory":{"harness_extensions":{},"outputs":[],"start_commits":[],"start_artifacts":""}}` + "\n"
-	if string(data) != want {
+	want := regexp.MustCompile(`^\{"qory":\{"run_id":"[0-9a-f-]{36}","harness_extensions":\{\},"outputs":\[\],"start_commits":\[\],"start_artifacts":""\}\}\n$`)
+	if !want.Match(data) {
 		t.Errorf("inputs.json is\n%s\nwant\n%s", data, want)
 	}
 	if len(variables) != 0 {
@@ -72,6 +218,35 @@ func TestAPersonsUnwalledRunWithASubmitProgramGetsInputsWithNoOutbox(t *testing.
 	if _, err := os.Lstat(filepath.Join(home, "inputs.json")); !os.IsNotExist(err) {
 		t.Errorf("the home has inputs.json after the run: %v", err)
 	}
+}
+
+// TestAPersonsLocalRunWithASubmitProgramGetsTheRunsID is a person's walled run with a submit
+// program on a machine whose forager.yaml names a server, run with --local: the run has no
+// control plane, and the member qory of its inputs.json still has run_id, the id the run
+// opened with, which the session gets as QORY_RUN_ID.
+func TestAPersonsLocalRunWithASubmitProgramGetsTheRunsID(t *testing.T) {
+	localProgramCheckout(t)
+	docker, _ := fakeDocker(t)
+	serverFile(t, newFakeServer(t, `{"version":1,"egress":{"mode":"observe"}}`), "wall:\n  adapter: docker\n  image: example.com/agent:1\n  command: "+docker+"\n  helper: "+staticELF(t)+"\n  user: \"1000:1000\"\n")
+	t.Setenv("QORY_RUN_KEY", "")
+	var opened string
+	_, _, restore := cmd.OpenNowhereWith(cmd.Nowhere{OnOpen: func(spec session.OpenSpec) { opened = spec.RunID }})
+	defer restore()
+	var data []byte
+	var readErr error
+	agentInCopy(t, func(s session.SessionSpec) {
+		data, readErr = os.ReadFile(filepath.Join(s.HarnessHome, "inputs.json"))
+	})
+	if out, err := run(t, "run", "claude", "--local", "--", "-p", "hi"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if readErr != nil {
+		t.Fatalf("the home has no inputs.json while the agent runs: %v", readErr)
+	}
+	if got := inputsRunID(t, data); opened == "" || got != opened {
+		t.Errorf("qory.run_id is %q, want the id the run opened with, %q", got, opened)
+	}
+	personsInputs(t, data, opened)
 }
 
 // TestAPersonsRunThatCannotWriteItsInputsStops is a person's run with a submit program that
@@ -145,9 +320,9 @@ func TestAPersonsWalledRunThatCannotWriteItsInputsStops(t *testing.T) {
 // TestAPersonsWalledRunsPushChecksGetNoInputs is a walled run against a server with no run
 // key and no run code, which has a control plane, whose harness declares a push check for spec: it composes into a home for that run
 // under qory/homes in the cache, and its check's container starts with the pushed files and
-// no --inputs, and mounts no inputs.json. The home has no inputs.json, unless the harness has
-// a submit program: then it has the file with the member qory alone, and the check still gets
-// no --inputs.
+// no --inputs, and mounts no inputs.json. The home has inputs.json with the member qory alone,
+// whose run_id is the id the run opened with and whose start_artifacts is "", with a submit
+// program in the harness and with none, and the check still gets no --inputs.
 func TestAPersonsWalledRunsPushChecksGetNoInputs(t *testing.T) {
 	for _, program := range []bool{false, true} {
 		t.Run(fmt.Sprintf("submit program %v", program), func(t *testing.T) {
@@ -190,12 +365,13 @@ func personsWalledRunsPushCheck(t *testing.T, program bool) {
 	defer restore()
 	var home string
 	var copied error
+	var inputs []byte
 	var refusal *session.RunAPIRefusal
 	var checkErr, verdictErr error
 	var verdict *session.RunAPIRefusal
 	agentInCopy(t, func(s session.SessionSpec) {
 		home = s.HarnessHome
-		_, copied = os.Lstat(filepath.Join(s.HarnessHome, "inputs.json"))
+		inputs, copied = os.ReadFile(filepath.Join(s.HarnessHome, "inputs.json"))
 		if check == nil {
 			t.Error("the walled run's open has no RunAPICheck")
 			return
@@ -214,12 +390,13 @@ func personsWalledRunsPushCheck(t *testing.T, program bool) {
 		t.Errorf("the verdict got %+v, %v, want it to pass", verdict, verdictErr)
 	}
 	sameFolder(t, "the home's folder", filepath.Dir(home), runHomesFolder(t, root))
-	if program && copied != nil {
-		t.Errorf("the home had no inputs.json while the agent ran: %v", copied)
+	if copied != nil {
+		t.Fatalf("the home had no inputs.json while the agent ran: %v", copied)
 	}
-	if !program && !os.IsNotExist(copied) {
-		t.Errorf("the home had inputs.json while the agent ran: %v", copied)
+	if want := `{"qory":{"run_id":"` + api.runID + `","harness_extensions":{},"outputs":[],`; api.runID == "" || !strings.HasPrefix(string(inputs), want) {
+		t.Errorf("inputs.json is\n%s\nwant it to start\n%s", inputs, want)
 	}
+	personsInputs(t, inputs, api.runID)
 	created := ""
 	for _, line := range strings.Split(checkLog(t, log), "\n") {
 		if strings.HasPrefix(line, "create ") {
@@ -259,4 +436,105 @@ func checksCheckout(t *testing.T, extra string) string {
 	runGit(t, root, "add", "-A")
 	runGit(t, root, "commit", "--quiet", "-m", "second")
 	return root
+}
+
+// workflowInputsWant matches the inputs.json of a run with no run code whose prompt starts
+// with the command of write-acceptance-checks in the checkout of [workflowCheckout].
+var workflowInputsWant = regexp.MustCompile(`^\{"qory":\{"run_id":"[0-9a-f-]{36}","harness_extensions":\{"software-factory":\{"command_limits_minutes":\{"test":10\}\}\},"outputs":\[\],"start_commits":\[\],"start_artifacts":"","workflow":\{"judges":false,"name":"write-acceptance-checks"\}\}\}\n$`)
+
+// workflowCheckout adds to root, a checkout of the two-modules fixture, the skill
+// workflow-write-acceptance-checks, the workflow write-acceptance-checks with judges false
+// and an extension, and commits them.
+func workflowCheckout(t *testing.T, root string) {
+	t.Helper()
+	writeFile(t, filepath.Join(root, "modules", "core", "skills", "workflow-write-acceptance-checks", "SKILL.md"),
+		"---\nname: workflow-write-acceptance-checks\ndescription: Write the acceptance checks.\n---\n\nSteps.\n")
+	stack := filepath.Join(root, "qory.yaml")
+	writeFile(t, stack, readText(t, stack)+"  workflows:\n    write-acceptance-checks:\n      judges: false\n"+
+		"  extensions:\n    software-factory:\n      command_limits_minutes: {test: 10}\n")
+	runGit(t, root, "add", "-A")
+	runGit(t, root, "commit", "--quiet", "-m", "workflow")
+}
+
+// TestAPersonsRunWhosePromptStartsAWorkflowGetsItsInputs is a run with no run key, no run
+// code and no submit program, whose prompt starts with the command of the workflow
+// write-acceptance-checks of the composed table, as a person types it at a terminal: with
+// no wall and behind one, on Claude Code, and behind one on Codex, whose wall mentions the
+// skill by its path. While the agent runs, the home has inputs.json with the member qory
+// alone, with the run's id, the stack's extensions, [] as start_commits, "" as
+// start_artifacts and qory.workflow; the agent's arguments have no path of inputs.json. An
+// unwalled run's home has no inputs.json after the run.
+func TestAPersonsRunWhosePromptStartsAWorkflowGetsItsInputs(t *testing.T) {
+	for _, c := range []struct {
+		name, last string
+		args       []string
+	}{
+		{"claude no wall", "123", []string{"claude", "--wall", "none", "--", "/workflow-write-acceptance-checks", "123"}},
+		{"claude walled", "123", []string{"claude", "--", "/workflow-write-acceptance-checks", "123"}},
+		{"codex walled", "[$workflow-write-acceptance-checks](/var/lib/qory-codex-home/skills/workflow-write-acceptance-checks/SKILL.md) 123",
+			[]string{"codex", "--", "exec", "$workflow-write-acceptance-checks 123"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root, _ := committedFixture(t)
+			workflowCheckout(t, root)
+			var home string
+			var data []byte
+			var readErr error
+			var args []string
+			agentInCopy(t, func(s session.SessionSpec) {
+				home, args = s.HarnessHome, s.Args
+				data, readErr = os.ReadFile(filepath.Join(s.HarnessHome, "inputs.json"))
+			})
+			if out, err := run(t, append([]string{"run"}, c.args...)...); err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			if readErr != nil {
+				t.Fatalf("the home has no inputs.json while the agent runs: %v", readErr)
+			}
+			if !workflowInputsWant.Match(data) {
+				t.Errorf("inputs.json is\n%s\nwant\n%s", data, workflowInputsWant)
+			}
+			if len(args) == 0 || args[len(args)-1] != c.last {
+				t.Errorf("the agent's arguments are %q, want the last %q", args, c.last)
+			}
+			for _, a := range args {
+				if strings.Contains(a, "inputs.json") {
+					t.Errorf("the agent's arguments have a path of inputs.json: %q", args)
+				}
+			}
+			if _, err := os.Lstat(filepath.Join(home, "inputs.json")); !os.IsNotExist(err) {
+				t.Errorf("the home has inputs.json after the run: %v", err)
+			}
+		})
+	}
+}
+
+// TestARunKeysPromptThatStartsAWorkflowGetsItsInputs is a run given a run key and no run
+// code, whose prompt starts with the command of the workflow write-acceptance-checks of
+// the composed table: inputs.json in the home has qory.workflow, beside the member qory of
+// a run key.
+func TestARunKeysPromptThatStartsAWorkflowGetsItsInputs(t *testing.T) {
+	root := keyedFolder(t, true)
+	workflowCheckout(t, root)
+	gw := newKeyedGateway(t)
+	key := mintRunKey(t, keyRunID, gw.url())
+	t.Setenv("QORY_RUN_KEY", "")
+	_, restore := cmd.OpenNowhere()
+	defer restore()
+	var data []byte
+	var readErr error
+	t.Cleanup(cmd.SetJoinSession(func(s session.SessionSpec) {
+		data, readErr = os.ReadFile(filepath.Join(s.HarnessHome, "inputs.json"))
+	}))
+	out, err := run(t, "run", "claude", "--run-key-fd", descriptor(t, key), "--", "/workflow-write-acceptance-checks", "123")
+	if !errors.Is(err, cmd.ErrJoinedNowhere) {
+		t.Fatalf("%v (exit %d), want the join\n%s", err, cmd.ExitCode(err), out)
+	}
+	if readErr != nil {
+		t.Fatalf("the home has no inputs.json at the join: %v", readErr)
+	}
+	want := `,"workflow":{"judges":false,"name":"write-acceptance-checks"}}}` + "\n"
+	if !strings.HasPrefix(string(data), `{"qory":{"run_id":"`+keyRunID+`","harness_extensions":{"software-factory":`) || !strings.HasSuffix(string(data), want) {
+		t.Errorf("inputs.json is\n%s\nwant it to end with\n%s", data, want)
+	}
 }

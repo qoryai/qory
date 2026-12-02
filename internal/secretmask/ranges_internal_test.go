@@ -95,3 +95,42 @@ func TestTheRangesAreWhatReplaceReplaces(t *testing.T) {
 		}
 	}
 }
+
+// TestTheScanFindsTheShapesTheMaskerFinds is texts with a key shape whose alphabet has
+// ranges, and with a shape that counts only at a word start, sk-: in each, the scan's ranges
+// replaced give the masker's Replace, so the ranges are the scan's, not the fallback. sk- in
+// task-runner is no find: the masker leaves that text as it is and the scan finds no range.
+// sk- after a space, \n, %3D or \042 is a find.
+func TestTheScanFindsTheShapesTheMaskerFinds(t *testing.T) {
+	const token = "Ab0_Cd1-Ef2_Gh3-Ij4_Kl5"
+	for _, c := range []struct {
+		text string
+		find bool
+	}{
+		{"x Bearer  7B2JBY4U05SJZbCOQF1IQCXX91Y3OGW0NLE52HRbBax y", true},
+		{"key AKIAABCDEFGHIJKLMNOP end", true},
+		{"run task-runner" + token + " now", false},
+		{"run sk-" + token + " now", true},
+		{`line\nsk-` + token, true},
+		{"a=%3Dsk-" + token, true},
+		{`say \042sk-` + token, true},
+		{"ask-" + token + " sk-" + token, true},
+	} {
+		m := New().Masker()
+		text := []byte(c.text)
+		out := []byte(m.Replace(c.text))
+		ranges := scanRanges(m.Finds(), text)
+		if !c.find {
+			if !bytes.Equal(text, out) || len(ranges) != 0 {
+				t.Errorf("%q: the masker made %q and the scan found %v, want the text as it is and no range", text, out, ranges)
+			}
+			continue
+		}
+		if bytes.Equal(text, out) {
+			t.Errorf("%q: the masker replaces nothing", text)
+		}
+		if _, ok := withPuts(text, out, ranges); !ok {
+			t.Errorf("%q: with the scan's ranges replaced the text differs from the masker's %q", text, out)
+		}
+	}
+}

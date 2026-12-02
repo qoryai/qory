@@ -90,14 +90,90 @@ type shapeFind struct {
 var shapeFinds = func() []shapeFind {
 	var out []shapeFind
 	for _, s := range mask.Shapes() {
-		f := shapeFind{Shape: s}
-		for i := 0; i < len(s.Alphabet); i++ {
-			f.alpha[s.Alphabet[i]] = true
-		}
-		out = append(out, f)
+		out = append(out, shapeFind{Shape: s, alpha: alphabet(s.Alphabet)})
 	}
 	return out
 }()
+
+// alphabet is the characters of a shape's Alphabet, as Forager's masker reads it: a - between
+// two characters is the range from the first up to the second, and any other character is
+// itself. Forager checked the shapes of [mask.Shapes], so a is never malformed.
+func alphabet(a string) (set [256]bool) {
+	for i := 0; i < len(a); {
+		if i+2 < len(a) && a[i+1] == '-' {
+			for b := int(a[i]); b <= int(a[i+2]); b++ {
+				set[b] = true
+			}
+			i += 3
+			continue
+		}
+		set[a[i]] = true
+		i++
+	}
+	return set
+}
+
+// maxBefore is how many bytes before a prefix [wordStart] reads: the longest escape, \u and
+// four hex digits.
+const maxBefore = 6
+
+// wordStart reports whether a prefix after p, the last bytes of the text before it, starts a
+// word, as a shape with WordStart requires: p is empty, its last byte is no ASCII letter,
+// digit or _, or p ends in an escape: \ and one letter, \ and one to four octal digits, \u and
+// four hex digits, \x and two hex digits, or % and two hex digits. Forager's masker reads it
+// so.
+func wordStart(p []byte) bool {
+	n := len(p)
+	if n == 0 {
+		return true
+	}
+	c := p[n-1]
+	switch {
+	case !wordByte(c):
+		return true
+	case n >= 2 && p[n-2] == '\\' && letterByte(c):
+		return true
+	case octalEscape(p):
+		return true
+	case n >= 3 && p[n-3] == '%' && hexDigits(p[n-2:]):
+		return true
+	case n >= 4 && p[n-4] == '\\' && p[n-3] == 'x' && hexDigits(p[n-2:]):
+		return true
+	case n >= 6 && p[n-6] == '\\' && p[n-5] == 'u' && hexDigits(p[n-4:]):
+		return true
+	}
+	return false
+}
+
+// hexDigits reports whether every byte of b is a hex digit.
+func hexDigits(b []byte) bool {
+	for _, c := range b {
+		if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F') {
+			return false
+		}
+	}
+	return true
+}
+
+// octalEscape reports whether p ends in \ and one to four octal digits.
+func octalEscape(p []byte) bool {
+	n := len(p)
+	for k := 1; k <= 4 && k < n; k++ {
+		if c := p[n-k]; c < '0' || c > '7' {
+			return false
+		}
+		if p[n-k-1] == '\\' {
+			return true
+		}
+	}
+	return false
+}
+
+// letterByte reports whether c is an ASCII letter.
+func letterByte(c byte) bool { return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' }
+
+// wordByte reports whether c is an ASCII letter, a digit or _.
+func wordByte(c byte) bool { return letterByte(c) || '0' <= c && c <= '9' || c == '_' }
 
 // index is the first place in in where the shape's prefix starts, -1 for none.
 func (f *shapeFind) index(in []byte) int {
@@ -138,6 +214,12 @@ func (f *shapeFind) at(in []byte) int {
 	return p + t
 }
 
+// startsAt reports whether a find of the shape may start at j of in: with WordStart, only at
+// a [wordStart].
+func (f *shapeFind) startsAt(in []byte, j int) bool {
+	return !f.WordStart || wordStart(in[max(j-maxBefore, 0):j])
+}
+
 // next is the start and the length of the shape's first find at or after from, start -1 for
 // none.
 func (f *shapeFind) next(in []byte, from int) (start, n int) {
@@ -147,7 +229,7 @@ func (f *shapeFind) next(in []byte, from int) (start, n int) {
 			break
 		}
 		j += from
-		if n := f.at(in[j:]); n > 0 {
+		if n := f.at(in[j:]); n > 0 && f.startsAt(in, j) {
 			return j, n
 		}
 		from = j + 1
@@ -249,6 +331,9 @@ func widen(finds [][]byte, in []byte, start, end int) int {
 				}
 				j += snext[k]
 				snext[k] = j + 1
+				if !sh.startsAt(in, j) {
+					continue
+				}
 				if f := sh.at(in[j:]); f > 0 && j+f > end {
 					end, grown = j+f, true
 				}

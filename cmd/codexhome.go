@@ -11,6 +11,7 @@ import (
 	"github.com/qoryai/forager/wall"
 
 	"github.com/qoryai/qory/internal/exports"
+	"github.com/qoryai/qory/internal/hostgit"
 	"github.com/qoryai/qory/internal/render/codex"
 	"github.com/qoryai/qory/internal/runcopy"
 	"github.com/qoryai/qory/internal/stack"
@@ -55,6 +56,27 @@ func withCodexHome(fixed, defaults []string) ([]string, []string) {
 // path and under /workspace, as given and with its links resolved, see
 // [startDirsInWall] and [codex.WalledRun.WorkDirs]. A run whose
 // access is read, readOnly, gets parts.readRules in rules/read-access.rules.
+//
+// The path in qory-harness-home, see [codex.WalledRun.HarnessHome], is harnessHome as it
+// is: the session sees the home at that path and gets it as QORY_HARNESS_HOME. A walled
+// run binds its home at the home's path on this machine, see [enclose]. Forager gives
+// the session another path for two folders only, and no walled run has its home in
+// either.
+//
+// The first is the outermost mount that contains the folder the run runs in, in a run
+// whose policy names its image by its reference. The home is not there, for three
+// reasons:
+//   - [homeInFolders] stops a home in the checkout or in the working folder, and a copy
+//     is a new folder under qory/runs in the user's cache.
+//   - In a run that writes, a mount around that folder and the home would be writable
+//     around the home, which is bound read-only, and Forager refuses such a mount.
+//   - A run that only reads is a run from a run code, and [codeRun.reportExposed] stops
+//     a mount that contains the harness report, which is beside the home, or that
+//     overlaps qory's folder in the user's cache.
+//
+// The second is the folder of the installed runtime, see [useInstalledRuntime]. The
+// home is one of the run's mounts, and Forager refuses a mount that is, contains or
+// lies inside that folder.
 func walledCodexHome(root, harnessHome, checkout, workDir string, args []string, readOnly bool, parts codexParts) ([]wall.Mount, error) {
 	home := filepath.Join(root, codexHomeName)
 	if err := os.Mkdir(home, 0o700); err != nil {
@@ -71,13 +93,14 @@ func walledCodexHome(root, harnessHome, checkout, workDir string, args []string,
 	// The working folder gets the entries of -C . beside those of the arguments.
 	workDirs := startDirsInWall(checkout, workDir, append([]string{"."}, codex.StartDirs(args)...))
 	binds, err := writeWalledHome(filepath.Join(harnessHome, codex.Runtime), filepath.Join(root, codexFixedName), codex.WalledRun{
-		Projects:  projects,
-		Checkouts: []string{checkout},
-		WorkDirs:  workDirs,
-		Skills:    parts.skills,
-		Access:    access,
-		ReadRules: parts.readRules,
-		LinkRoots: parts.sourceDirs,
+		Projects:    projects,
+		Checkouts:   []string{checkout},
+		WorkDirs:    workDirs,
+		Skills:      parts.skills,
+		Access:      access,
+		ReadRules:   parts.readRules,
+		LinkRoots:   parts.sourceDirs,
+		HarnessHome: harnessHome,
 	})
 	if err != nil {
 		return nil, err
@@ -194,6 +217,8 @@ func belowInWall(dir, p string) (string, bool) {
 // run's copy, when the run ends, also when the copy stays, and before each later Codex
 // session of a run. report prints a line of qory run for each folder it could not remove;
 // stayed and err are the first such folder and its error, "" and nil when every folder went.
+// The error can name a file inside the folder, which an agent could write, so the line has
+// it quoted, see [shownRemoval].
 func removeCodexHome(root string, report func(string)) (stayed string, err error) {
 	for _, name := range []string{codexHomeName, codexFixedName} {
 		path := filepath.Join(root, name)
@@ -201,11 +226,28 @@ func removeCodexHome(root string, report func(string)) (stayed string, err error
 			continue
 		}
 		if removeErr := runcopy.RemoveFolder(path); removeErr != nil {
-			report(fmt.Sprintf(textCopyNoRemove, exports.Value(path, false), exports.HideError(removeErr)))
+			report(removalLine(path, removeErr))
 			if err == nil {
 				stayed, err = path, removeErr
 			}
 		}
 	}
 	return stayed, err
+}
+
+// shownRemoval is the error of a removal of a folder that an agent could write, such as a
+// Codex home, for a line: quoted when it has a newline, an escape byte or another byte that
+// is not printable, which a name in the folder can bring.
+func shownRemoval(err error) string { return hostgit.Shown(exports.HideError(err).Error()) }
+
+// removalLine is the line of qory run for the folder at path, which an agent could write,
+// that qory could not remove, with the removal's error err, see [shownRemoval].
+func removalLine(path string, err error) string {
+	return fmt.Sprintf(textCopyNoRemove, exports.Value(path, false), shownRemoval(err))
+}
+
+// laterCodexHomeStop is the stop of session n of a run whose Codex home of the session
+// before, the folder stayed, could not be removed, with the removal's error err.
+func laterCodexHomeStop(n int, stayed string, err error) error {
+	return &runLineError{fmt.Errorf(textLaterCodexHome, n-1, hostgit.Shown(exports.Value(stayed, false)), n, shownRemoval(err), codeUsed)}
 }

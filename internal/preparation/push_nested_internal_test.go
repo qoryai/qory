@@ -214,7 +214,8 @@ var nestedLayouts = []nestedLayout{
 		}
 		return []string{"real"}
 	}},
-	{name: "a gitlink below .qory", make: linkLayout(".qory/sub", nil)},
+	// The first push takes the agent's gitlink out of .qory, so the second has no line to print.
+	{name: "a gitlink below .qory", told: []string{}, make: linkLayout(".qory/sub", nil)},
 }
 
 // TestPushRunsNoProgramOfANestedRepository: no filter of a repository in the checkout runs in a
@@ -562,8 +563,9 @@ func TestPushPrintsTheTopmostFolderWithAGitEntry(t *testing.T) {
 			nestedRepo(t, dir, "a/b/c", filepath.Join(t.TempDir(), "ran"))
 			write(t, filepath.Join(dir, "a", "x.txt"), "x\n")
 		}},
-		// git lists l/f.txt as deleted, and the link l, which leads to a .git entry, as new.
-		{name: "a link on the way to it", files: []string{"l/f.txt"}, at: []string{"l", "real"}, told: []string{"l", "real"}, left: func(t *testing.T, dir string) {
+		// git lists l/f.txt as deleted, and the link l, which leads to a .git entry, as new: the
+		// commit has the link, as git commits it, and no read goes through it.
+		{name: "a link on the way to it", want: "120000 l", files: []string{"l/f.txt"}, at: []string{"l", "real"}, told: []string{"real"}, left: func(t *testing.T, dir string) {
 			write(t, filepath.Join(dir, "real", ".git"), "no gitdir\n")
 			write(t, filepath.Join(dir, "real", "f.txt"), "f\n")
 			replace(t, dir, "l", func(at string) error { return os.Symlink("real", at) })

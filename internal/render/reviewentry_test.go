@@ -60,7 +60,8 @@ func reviewStackWith(t *testing.T, files map[string]string) *compose.Result {
 // and spaces, or lines of - and one tool, an explicit key with ?, a flow mapping, or an
 // allowed-tools that the parse reads from no plain line, such as a key with an escape.
 // name and description are strings, and argument-hint, paths and notes_for strings or
-// lists of strings: a map as a value stops the build too. A line that starts with ...,
+// lists of strings: a map as a value stops the build too. An argument-hint on the line of
+// its key is text, so [file] [--verbose] builds. A line that starts with ...,
 // which ends the YAML document, stops it, with LF and CRLF line ends, and so does a line
 // break other than a line feed: a lone CR, U+0085, U+2028 or U+2029. So do a byte order
 // mark inside the frontmatter, a format character such as U+200B, a byte that is not UTF-8
@@ -122,7 +123,9 @@ func TestASkillOrCommandOfAReviewStackSetsOnlyTheAllowedKeys(t *testing.T) {
 		"a list as the name":        {skill, "name: [a]\n", "Set name to a string in the skill "},
 		"a list as the description": {skill, "name: probe\ndescription: [a]\n", "Set description to a string in the skill "},
 		"argument-hint in brackets": {command, "argument-hint: [message]\n", ""},
-		"argument-hint with a map":  {command, "argument-hint: [{a: b}]\n", "Set argument-hint to a string or a list of strings in the command "},
+		"argument-hint as text":     {command, "argument-hint: [file] [--verbose]\n", ""},
+		"argument-hint with a map": {command, "argument-hint:\n  - {a: b}\n",
+			"Set argument-hint to a string or a list of strings in the command "},
 		"paths as a list":           {skill, "name: probe\npaths: [\"**/*.go\"]\n", ""},
 		"paths with a map":          {skill, "name: probe\npaths: [{a: b}]\n", "Set paths to a string or a list of strings in the skill "},
 		"a key after ...":           {skill, "name: probe\n...\n\"allowed\\x2dtools\": Bash\n", "Remove the ... from line 3 of the skill "},

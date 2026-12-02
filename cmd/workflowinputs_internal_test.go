@@ -2,9 +2,14 @@ package cmd
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/qoryai/qory/internal/render"
+	"github.com/qoryai/qory/internal/render/codex"
+	"github.com/qoryai/qory/internal/report"
 	"github.com/qoryai/qory/internal/stack"
 )
 
@@ -57,5 +62,73 @@ func TestQoryInputsHaveTheWorkflowOfARunCode(t *testing.T) {
 	}
 	if strings.Contains(string(data), `"workflow"`) {
 		t.Errorf("a run with no run code: qory = %s, want no workflow member", data)
+	}
+}
+
+// TestARunsPromptGetsOnlyAWorkflowOfTheTable is promptWorkflow for a run with no run code:
+// a prompt with no command, a command of no entry, an entry of a workflow that the table
+// lacks, a runtime with no reader, a kind the runtime does not place, and a kind it does
+// not start from a headless start have no workflow; of two commands, the first one counts;
+// a walled Codex run's prompt reads back before the wall's rewrite, and not after it.
+func TestARunsPromptGetsOnlyAWorkflowOfTheTable(t *testing.T) {
+	workflows := map[string]stack.Workflow{"write-acceptance-checks": {}, "plan-the-build": {}}
+	skills := report.Report{Entries: []report.Entry{
+		{Kind: "skills", Name: "workflow-write-acceptance-checks"},
+		{Kind: "skills", Name: "plan-the-build"},
+		{Kind: "skills", Name: "workflow-other"},
+	}}
+	commands := report.Report{Entries: []report.Entry{{Kind: "commands", Name: "workflow-write-acceptance-checks"}}}
+	for _, c := range []struct {
+		name, runtime string
+		rep           report.Report
+		args          []string
+		want          string
+	}{
+		{"no prompt", "claude", skills, nil, ""},
+		{"no command", "claude", skills, []string{"-p", "fix the build"}, ""},
+		{"a command later in the prompt", "claude", skills, []string{"-p", "run /workflow-write-acceptance-checks"}, ""},
+		{"a command of no entry", "claude", skills, []string{"/workflow-unknown"}, ""},
+		{"an entry of no workflow in the table", "claude", skills, []string{"/workflow-other"}, ""},
+		{"two commands in one argument", "claude", skills, []string{"/plan-the-build /workflow-write-acceptance-checks"}, "plan-the-build"},
+		{"two commands as arguments", "claude", skills, []string{"/workflow-write-acceptance-checks", "/plan-the-build"}, "write-acceptance-checks"},
+		{"a runtime with no reader", "amp", skills, []string{"/workflow-write-acceptance-checks"}, ""},
+		{"a kind the runtime does not place", "codex", commands, []string{"exec", "$workflow-write-acceptance-checks"}, ""},
+		{"a skill on a runtime that starts commands", "gemini", skills, []string{"-p", "/workflow-write-acceptance-checks"}, ""},
+		{"a skill on OpenCode", "opencode", skills, []string{"run", "--command", "workflow-write-acceptance-checks"}, ""},
+		{"a command on a runtime that starts skills", "cursor", commands, []string{"/workflow-write-acceptance-checks"}, ""},
+		{"a command on a runtime that starts commands", "gemini", commands, []string{"-p", "/workflow-write-acceptance-checks"}, "write-acceptance-checks"},
+		{"a Codex skill", "codex", skills, []string{"exec", "$workflow-write-acceptance-checks 123"}, "write-acceptance-checks"},
+	} {
+		rt, err := render.Lookup(c.runtime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, ok := promptWorkflow(rt, c.rep, workflows, c.args)
+		if got != c.want || ok != (c.want != "") {
+			t.Errorf("%s: got %q, %v, want %q", c.name, got, ok, c.want)
+		}
+	}
+	rt, err := render.Lookup(codex.Runtime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	skill := filepath.Join(home, codex.Runtime, "skills", "workflow-write-acceptance-checks")
+	if err := os.MkdirAll(skill, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skill, "SKILL.md"), []byte("Write the checks.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	extra := []string{"exec", "$workflow-write-acceptance-checks 123"}
+	walled, err := rt.(render.Walled).WalledArgs(extra, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := promptWorkflow(rt, skills, workflows, walled); ok {
+		t.Errorf("the walled arguments %q read back as %q", walled, got)
+	}
+	if got, ok := promptWorkflow(rt, skills, workflows, extra); got != "write-acceptance-checks" || !ok {
+		t.Errorf("the arguments before the wall %q read back as %q, %v", extra, got, ok)
 	}
 }

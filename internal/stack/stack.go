@@ -484,10 +484,134 @@ type Workflow struct {
 	// HookPoints are the points of the workflow where a checkout extending the stack
 	// may add workflow hooks, by the point's name; nil for none.
 	HookPoints map[string]HookPoint `yaml:"hook_points,omitempty"`
+	// BeforeSession is before_session as written, nil when the workflow sets none.
+	BeforeSession *BeforeSession `yaml:"before_session,omitempty"`
+}
+
+// BeforeSession is before_session of a workflow entry: the step manifest of the workflow's
+// steps before its session. The manifest is the member Member of one version of the artifact
+// type Artifact. PinnedBy and PushedBy select the version.
+type BeforeSession struct {
+	// Artifact is the artifact type, in the form of [runapi.ArtifactName].
+	Artifact string `yaml:"artifact"`
+	// Member is the member of the version's document that has the step manifest, one name
+	// in the form of [memberName].
+	Member string `yaml:"member"`
+	// PinnedBy is the artifact type whose approved version selects the version of Artifact,
+	// and the member of that version that is compared with it.
+	PinnedBy PinnedBy `yaml:"pinned_by"`
+	// PushedBy is the workflow whose push of a version of Artifact counts, a workflow name.
+	PushedBy string `yaml:"pushed_by"`
+}
+
+// PinnedBy is pinned_by of before_session.
+type PinnedBy struct {
+	// Artifact is the artifact type, in the form of [runapi.ArtifactName].
+	Artifact string `yaml:"artifact"`
+	// Member is the member of a version of [BeforeSession.Artifact] whose value is compared
+	// with the approved version of Artifact, a path in the form of [memberPath]: each name
+	// after a dot is a member of the object that the names before it select.
+	Member string `yaml:"member"`
+}
+
+// The forms of [BeforeSession.Member], one name, and of [PinnedBy.Member], names joined by
+// dots.
+var (
+	memberName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+	memberPath = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$`)
+)
+
+// UnmarshalYAML reads before_session: a mapping whose keys are artifact, member and
+// pushed_by, each a string, and pinned_by, a mapping. See [decodeStrings].
+func (b *BeforeSession) UnmarshalYAML(n *yaml.Node) error {
+	type plain BeforeSession
+	var p plain
+	if err := decodeStrings(n, &p, "stack.BeforeSession", []string{"artifact", "member", "pushed_by"}, "pinned_by"); err != nil {
+		return err
+	}
+	*b = BeforeSession(p)
+	return nil
+}
+
+// UnmarshalYAML reads pinned_by: a mapping whose keys are artifact and member, each a
+// string. See [decodeStrings].
+func (b *PinnedBy) UnmarshalYAML(n *yaml.Node) error {
+	type plain PinnedBy
+	var p plain
+	if err := decodeStrings(n, &p, "stack.PinnedBy", []string{"artifact", "member"}); err != nil {
+		return err
+	}
+	*b = PinnedBy(p)
+	return nil
+}
+
+// decodeStrings decodes n into out, a pointer to a plain copy of the type typ, whose keys
+// are scalars, each a string, and mappings, each a mapping. n is a mapping: each caller is
+// reached only for one, since the decoder resolves an alias before it calls UnmarshalYAML.
+// The decoder reads a number or a boolean into a string field, and qory does not; it leaves
+// a field unset for null, which qory refuses for a mapping. A key that typ does not have is
+// reported as the decoder reports an unknown field: the decode into out runs without the
+// decoder's check of keys. Once those checks pass, the decode has no type error to report.
+func decodeStrings(n *yaml.Node, out any, typ string, scalars []string, mappings ...string) error {
+	var problems []string
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		key, value := n.Content[i], n.Content[i+1]
+		if value.Kind == yaml.AliasNode {
+			value = value.Alias
+		}
+		switch {
+		case slices.Contains(mappings, key.Value):
+			if value.Kind != yaml.MappingNode {
+				problems = append(problems, fmt.Sprintf("line %d: cannot unmarshal %s into a mapping", value.Line, value.ShortTag()))
+			}
+		case !slices.Contains(scalars, key.Value):
+			problems = append(problems, fmt.Sprintf("line %d: field %s not found in type %s", key.Line, key.Value, typ))
+		case value.Kind != yaml.ScalarNode || value.ShortTag() != "!!str":
+			problems = append(problems, fmt.Sprintf("line %d: cannot unmarshal %s into string", value.Line, value.ShortTag()))
+		}
+	}
+	if len(problems) > 0 {
+		return &yaml.TypeError{Errors: problems}
+	}
+	return n.Decode(out)
+}
+
+// validate refuses a before_session of the workflow name with a value that has not its
+// form, in the order of the keys. Each fix line names no workflow, so it fits in 100
+// characters with the longest name; the last line names it. A nil b is valid.
+func (b *BeforeSession) validate(name string) error {
+	if b == nil {
+		return nil
+	}
+	const (
+		artifactForm = "An artifact type is lowercase letters and digits in groups joined by single hyphens, starting with a letter, at most 64 bytes."
+		nameForm     = "lowercase letters, digits, and underscores, starting with a letter"
+	)
+	refuse := func(fix, form, value string) error {
+		return exports.Refuse(fix, form,
+			fmt.Sprintf("The value is %s.", exports.Value(value, true)),
+			fmt.Sprintf("workflows.%s is in %s.", name, exports.FilePlace))
+	}
+	switch {
+	case !runapi.ArtifactName(b.Artifact):
+		return refuse("Set before_session.artifact to an artifact type.", artifactForm, b.Artifact)
+	case !memberName.MatchString(b.Member):
+		return refuse("Set before_session.member to the member that has the step manifest, such as step_manifest.",
+			"A member is one name of "+nameForm+".", b.Member)
+	case !runapi.ArtifactName(b.PinnedBy.Artifact):
+		return refuse("Set before_session.pinned_by.artifact to an artifact type.", artifactForm, b.PinnedBy.Artifact)
+	case !memberPath.MatchString(b.PinnedBy.Member):
+		return refuse("Set before_session.pinned_by.member to a member path, such as criteria.version.",
+			"A member path is one name, or names joined by dots, each of "+nameForm+".", b.PinnedBy.Member)
+	case !workflowName.MatchString(b.PushedBy):
+		return refuse("Set before_session.pushed_by to a workflow name.",
+			"A workflow name is a lower-case letter, then up to 54 lower-case letters, digits, and hyphens, 55 characters at most.", b.PushedBy)
+	}
+	return nil
 }
 
 // workflowKeys are the keys of a workflow entry.
-var workflowKeys = []string{"access", "judges", "review_group", "tier", "plan", "hook_points"}
+var workflowKeys = []string{"access", "judges", "review_group", "tier", "plan", "hook_points", "before_session"}
 
 // UnmarshalYAML reads an entry of workflows. judges is read only as true or false: the
 // decoder reads a quoted y, yes, on, n, no or off as a boolean, and qory does not.
@@ -511,6 +635,10 @@ func (w *Workflow) UnmarshalYAML(n *yaml.Node) error {
 				problems = append(problems, fmt.Sprintf("line %d: cannot unmarshal %s into bool", value.Line, value.ShortTag()))
 			case key.Value == "review_group" && (value.Kind != yaml.ScalarNode || value.ShortTag() != "!!str" || value.Value == ""):
 				problems = append(problems, fmt.Sprintf("line %d: cannot unmarshal %s into string", value.Line, value.ShortTag()))
+			// The decoder leaves the pointer nil for before_session: null, which the schema
+			// refuses, and so does qory.
+			case key.Value == "before_session" && value.Kind != yaml.MappingNode:
+				problems = append(problems, fmt.Sprintf("line %d: cannot unmarshal %s into a mapping", value.Line, value.ShortTag()))
 			}
 		}
 	}
@@ -922,6 +1050,9 @@ func (p *Stack) validate(compose bool) error {
 					fmt.Sprintf("Only a workflow with access write has a plan, and the access of %s is %s.", name, p.AccessOf(name)),
 					fmt.Sprintf("workflows.%s is in %s.", name, exports.FilePlace))
 			}
+		}
+		if err := w.BeforeSession.validate(name); err != nil {
+			return err
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(p.RuntimePins)) {

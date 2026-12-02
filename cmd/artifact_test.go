@@ -417,18 +417,18 @@ func TestArtifactPullOfAVersion(t *testing.T) {
 }
 
 func TestArtifactPullWritesNothingOutsideItsDirectory(t *testing.T) {
-	for name, entry := range map[string]string{
-		"a filename": artifactEntry("demo", "main", "av_1", 1, versionEntry("av_1", 1, fileEntry("../../../../x", "bytes"))),
-		"a type":     artifactEntry("../demo", "main", "av_1", 1, versionEntry("av_1", 1, fileEntry("a", "bytes"))),
-		"a name":     artifactEntry("demo", "../../x", "av_1", 1, versionEntry("av_1", 1, fileEntry("a", "bytes"))),
+	for name, c := range map[string]struct{ entry, want string }{
+		"a filename": {artifactEntry("demo", "main", "av_1", 1, versionEntry("av_1", 1, fileEntry("../../../../x", "bytes"))), "Check the artifact index of this run. "},
+		"a type":     {artifactEntry("../demo", "main", "av_1", 1, versionEntry("av_1", 1, fileEntry("a", "bytes"))), "Check the artifact index of this run.\n  Set type to "},
+		"a name":     {artifactEntry("demo", "../../x", "av_1", 1, versionEntry("av_1", 1, fileEntry("a", "bytes"))), "Check the artifact index of this run.\n  Set name to "},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := inCheckout(t)
 			server := startRunAPI(t)
-			server.index = indexOf(entry)
+			server.index = indexOf(c.entry)
 
 			_, err := run(t, "artifact", "pull")
-			wantExit(t, err, 1, "Check the artifact index of this run.")
+			wantExit(t, err, 1, c.want)
 
 			_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, _ error) error {
 				if entry.Name() == "x" || entry.Name() == "a" {

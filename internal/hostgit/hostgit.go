@@ -23,7 +23,9 @@
 // [Unchecked] makes git for a command that reads no repository, such as git config
 // --file, with the same flags and the same rules for the environment, applied to an
 // environment its caller gives. Both run the first git on the PATH, by its path with its
-// symbolic links resolved.
+// symbolic links resolved. [Isolated] makes git that reads no configuration or attribute
+// file outside the repository, and [IsolatedEnv] returns that environment for a script
+// that runs git by its name, with the folder of that git first on the PATH.
 package hostgit
 
 import (
@@ -53,6 +55,20 @@ var flags = []string{
 // Flags returns the -c flags that every git command gets, for a git that this package
 // does not start, such as each git of the suite's script.
 func Flags() []string { return slices.Clone(flags) }
+
+// pinnedCore are the flags of [PinnedCore].
+var pinnedCore = []string{
+	"-c", "core.filemode=true", "-c", "core.symlinks=true", "-c", "core.ignorecase=false",
+	"-c", "core.precomposeunicode=false", "-c", "core.excludesFile=/dev/null",
+}
+
+// PinnedCore returns the -c flags of the core keys of a file system with case, modes and
+// symlinks, and of no excludes file, for a git that stages what an agent left: with the
+// values that a .git/config may set instead, git add records no change of a file's mode, a
+// link that a file replaced, or a name that differs in case alone. The restore of a hook's
+// changes takes them. The push step takes them too, with core.ignorecase as the disk of the
+// checkout needs it.
+func PinnedCore() []string { return slices.Clone(pinnedCore) }
 
 // noProtocol are the variables of every git but the ones of [Remote] and [LazyFetch]. A
 // read of an object that a repository with a promisor remote does not have starts git

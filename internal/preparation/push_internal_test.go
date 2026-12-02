@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -722,6 +723,148 @@ func TestACommitOfTheAgentWithQoryIsUndone(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, ".qory", "mine.txt")); err != nil {
 		t.Errorf("the file on disk is gone: %v", err)
 	}
+}
+
+// TestAFileNamedAsTheStartCommitIsPushed is an agent that committed a file in .qory and a file
+// whose name is the full id of the commit the run started at: the push goes on, .qory goes
+// back, and the file stays in the branch.
+func TestAFileNamedAsTheStartCommitIsPushed(t *testing.T) {
+	dir, b := onBranch(t, "acme/shop")
+	before := run(t, dir, "ls-tree", "-r", "HEAD", "--", ".qory")
+	start := b.Repositories[0].Commit
+	write(t, filepath.Join(dir, ".qory", "mine.txt"), "mine\n")
+	write(t, filepath.Join(dir, start), "named\n")
+	run(t, dir, "add", "-f", ".qory/mine.txt", start)
+	run(t, dir, "commit", "--quiet", "-m", "the agent")
+	if _, _, err := pushOf(dir, b); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(t, dir, "ls-tree", "-r", "HEAD", "--", ".qory"); got != before {
+		t.Errorf(".qory on the branch is %q, want %q", got, before)
+	}
+	if got := run(t, dir, "show", "HEAD:"+start); got != "named" {
+		t.Errorf("the file named %s is %q", start, got)
+	}
+}
+
+// TestAGitlinkThatTheAgentCommittedInQoryIsUndone is an agent that committed a gitlink in .qory,
+// with no .gitmodules: the run's commit takes it out again, since a later run of the work item
+// stops on another .qory.
+func TestAGitlinkThatTheAgentCommittedInQoryIsUndone(t *testing.T) {
+	dir, b := onBranch(t, "acme/shop")
+	before := run(t, dir, "ls-tree", "-r", "HEAD", "--", ".qory")
+	run(t, dir, "update-index", "--add", "--cacheinfo", "160000,"+strings.Repeat("12", 20)+",.qory/sub")
+	write(t, filepath.Join(dir, "kept.txt"), "kept\n")
+	run(t, dir, "add", "kept.txt")
+	run(t, dir, "commit", "--quiet", "-m", "the agent")
+	if _, _, err := pushOf(dir, b); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(t, dir, "ls-tree", "-r", "HEAD", "--", ".qory"); got != before {
+		t.Errorf(".qory on the branch is %q, want %q", got, before)
+	}
+	if got := run(t, dir, "show", "HEAD:kept.txt"); got != "kept" {
+		t.Errorf("kept.txt is %q", got)
+	}
+}
+
+// TestALinkToARepositoryIsPushedAsALink is a link that the agent left, to a repository outside
+// the checkout: the push commits the link, as git does, and prints no line for a repository,
+// since it reads nothing through the link.
+func TestALinkToARepositoryIsPushedAsALink(t *testing.T) {
+	dir, b := onBranch(t, "acme/shop")
+	outside := filepath.Join(t.TempDir(), "repo")
+	if err := os.Mkdir(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run(t, outside, "init", "--quiet", "-b", "main")
+	if err := os.Symlink(outside, filepath.Join(dir, "lnk")); err != nil {
+		t.Fatal(err)
+	}
+	_, lines, err := pushOf(dir, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(lines, "have the agent leave plain files") {
+		t.Errorf("the push printed a line for a repository: %q", lines)
+	}
+	if got := run(t, dir, "ls-tree", "HEAD", "--", "lnk"); !strings.HasPrefix(got, "120000 ") {
+		t.Errorf("the commit has %q for lnk, want a link", got)
+	}
+}
+
+// caseInsensitive reports whether the disk of dir finds a file by a name in other letter case.
+func caseInsensitive(t *testing.T, dir string) bool {
+	t.Helper()
+	write(t, filepath.Join(dir, "Case-Probe"), "")
+	_, err := os.Lstat(filepath.Join(dir, "case-probe"))
+	if err := os.Remove(filepath.Join(dir, "Case-Probe")); err != nil {
+		t.Fatal(err)
+	}
+	return err == nil
+}
+
+// TestOneRepositoryInTwoLetterCasesPrintsOneLine is a gitlink Sub that the agent committed and a
+// repository in the folder sub, on a disk that ignores letter case, where both are one folder,
+// with core.ignorecase false in .git/config: the push's git ignores case as the disk does, and
+// prints one line for the folder.
+func TestOneRepositoryInTwoLetterCasesPrintsOneLine(t *testing.T) {
+	dir, b := onBranch(t, "acme/shop")
+	if !caseInsensitive(t, dir) {
+		t.Skip("the disk tells letter cases apart, so Sub and sub are two folders")
+	}
+	id := nestedRepo(t, dir, "sub", filepath.Join(t.TempDir(), "ran"))
+	run(t, dir, "update-index", "--add", "--cacheinfo", "160000,"+id+",Sub")
+	run(t, dir, "commit", "--quiet", "-m", "the agent")
+	run(t, dir, "config", "core.ignorecase", "false")
+	_, lines, err := pushOf(dir, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(lines, "have the agent leave plain files"); n != 1 {
+		t.Errorf("%d lines for the repository, want 1: %q", n, lines)
+	}
+}
+
+// TestThePushRecordsModesAndNamesWhateverTheGitConfigSays is a .git/config with core.filemode
+// false: the push records a file that the agent made executable, as the restore of a hook's
+// changes does. A file that the agent renamed in letter case alone is one file in the commit,
+// whatever core.ignorecase .git/config sets: by its new name on a disk that tells letter cases
+// apart, and by one name on a disk that ignores case, where the two names are one file.
+func TestThePushRecordsModesAndNamesWhateverTheGitConfigSays(t *testing.T) {
+	t.Run("core.filemode false", func(t *testing.T) {
+		dir, b := onBranch(t, "acme/shop")
+		run(t, dir, "config", "core.filemode", "false")
+		if err := os.Chmod(filepath.Join(dir, "first.txt"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := pushOf(dir, b); err != nil {
+			t.Fatal(err)
+		}
+		if got := run(t, dir, "ls-tree", "HEAD", "--", "first.txt"); !strings.HasPrefix(got, "100755 ") {
+			t.Errorf("the commit has %q, want first.txt executable", got)
+		}
+	})
+	t.Run("a rename in letter case alone", func(t *testing.T) {
+		dir, b := onBranch(t, "acme/shop")
+		// The value that git would not choose for the disk.
+		insensitive := caseInsensitive(t, dir)
+		run(t, dir, "config", "core.ignorecase", strconv.FormatBool(!insensitive))
+		write(t, filepath.Join(dir, "other.txt"), "other\n")
+		if err := os.Rename(filepath.Join(dir, "first.txt"), filepath.Join(dir, "FIRST.txt")); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := pushOf(dir, b); err != nil {
+			t.Fatal(err)
+		}
+		got := run(t, dir, "ls-tree", "--name-only", "HEAD", "--", "first.txt", "FIRST.txt")
+		if want := "FIRST.txt"; !insensitive && got != want {
+			t.Errorf("the commit has %q, want %q alone", got, want)
+		}
+		if insensitive && strings.Count(got, "\n") != 0 {
+			t.Errorf("the commit has %q, want one name", got)
+		}
+	})
 }
 
 // TestAFailedPushPrintsTheForgeAndTheCommits is a push that failed: each remote: line and

@@ -326,3 +326,85 @@ func TestPlanVersionOfATypeTheStageDoesNotWriteIsTheApprovedOneAlone(t *testing.
 		})
 	}
 }
+
+// TestABeforeSessionPinNeedsItsApprovedVersionInTheSnapshot is the pinned_by artifact type
+// of a workflow's before_session, check-criteria, in the artifacts of a launch snapshot.
+// The check takes the approved version of the one artifact of the type, and of the one
+// named main among several, as readPlan does. It stops, with the fix first, when the stage
+// writes the type, when no artifact of the type has an approved version, when the approved
+// one was withdrawn, when main's approved version is withdrawn while another artifact has
+// one, and when several artifacts have an approved version and none is named main. A
+// withdrawn artifact does not count, nor a type the stage writes that is no plan type. Each
+// stop is checked for a run with a run key and a run from a run code; only the stop for a
+// type the stage writes has an end code, harness_invalid.
+func TestABeforeSessionPinNeedsItsApprovedVersionInTheSnapshot(t *testing.T) {
+	id := func(s string) *string { return &s }
+	before := stack.BeforeSession{Artifact: "check-lock", Member: "step_manifest",
+		PinnedBy: stack.PinnedBy{Artifact: "check-criteria", Member: "criteria.version"}, PushedBy: "write-checks"}
+	criteria := func(name string, approved *string, versions ...runapi.Version) runapi.Artifact {
+		return runapi.Artifact{Type: "check-criteria", Name: name, ApprovedVersion: approved, Versions: versions}
+	}
+	v1, v2 := runapi.Version{ID: "c1", Number: 1}, runapi.Version{ID: "c2", Number: 2}
+	gone := runapi.Version{ID: "c3", Number: 3, Withdrawn: true}
+	// The lock itself has no approved version: only pinned_by's type needs one.
+	lock := runapi.Artifact{Type: "check-lock", Name: "main", Versions: []runapi.Version{{ID: "l1", Number: 1}}}
+	// Each stop as a run with a run key and as a run from a run code gives it.
+	notApproved := [2]string{
+		"Approve a version of the artifact that this workflow needs, then run again.\n" +
+			"  The workflow verify needs an approved version of check-criteria, and the work item has none.",
+		"Approve a version of the artifact this workflow needs, then take the work item in again.\n" +
+			"  The workflow verify needs an approved version of check-criteria in Qory Apiary, and the work item has none" + codeUsed,
+	}
+	written := "Remove the type of before_session.pinned_by from this stage's outputs in the process.\n" +
+		"  The workflow verify needs the approved version of check-criteria, and this stage writes check-criteria, so the workflow would read its newest version" + codeUsed
+	for _, c := range []struct {
+		name             string
+		artifacts        []runapi.Artifact
+		plans, written   []string
+		wantName, wantID string
+		wantErr          [2]string
+		wantCode         contracts.EndCode
+	}{
+		{name: "the approved version", artifacts: []runapi.Artifact{lock, criteria("main", id("c1"), v1, v2)}, wantName: "main", wantID: "c1"},
+		{name: "one artifact not named main", artifacts: []runapi.Artifact{criteria("spec", id("c2"), v1, v2)}, wantName: "spec", wantID: "c2"},
+		{name: "main among several", artifacts: []runapi.Artifact{criteria("a", id("c1"), v1), criteria("main", id("c2"), v2)}, wantName: "main", wantID: "c2"},
+		{name: "one approved among several", artifacts: []runapi.Artifact{criteria("a", nil, v1), criteria("b", id("c2"), v2)}, wantName: "b", wantID: "c2"},
+		{name: "a withdrawn artifact beside one", artifacts: []runapi.Artifact{criteria("a", id("c1"), v1, gone), criteria("b", id("c2"), v2)}, wantName: "b", wantID: "c2"},
+		{name: "a plan type the stage does not write", artifacts: []runapi.Artifact{criteria("main", id("c1"), v1, v2)}, plans: []string{"check-criteria"}, written: []string{"verdict"}, wantName: "main", wantID: "c1"},
+		{name: "a type the stage writes that is no plan type", artifacts: []runapi.Artifact{criteria("main", id("c1"), v1, v2)}, written: []string{"check-criteria"}, wantName: "main", wantID: "c1"},
+		{name: "none approved", artifacts: []runapi.Artifact{lock, criteria("main", nil, v1, v2)}, wantErr: notApproved},
+		{name: "no artifact of the type", artifacts: []runapi.Artifact{lock}, wantErr: notApproved},
+		{name: "no artifact", wantErr: notApproved},
+		{name: "the approved one withdrawn", artifacts: []runapi.Artifact{criteria("main", id("c3"), v1, gone)}, wantErr: notApproved},
+		{name: "the approved version not listed", artifacts: []runapi.Artifact{criteria("main", id("c9"), v1)}, wantErr: notApproved},
+		{name: "main's approved version does not qualify", artifacts: []runapi.Artifact{criteria("main", id("c3"), v1, gone, runapi.Version{ID: "c4", Number: 4}), criteria("b", id("c2"), v2)}, wantErr: notApproved},
+		{name: "the stage writes the type", artifacts: []runapi.Artifact{criteria("main", id("c1"), v1, v2)}, plans: []string{"check-criteria"}, written: []string{"check-criteria"},
+			wantErr: [2]string{written, written}, wantCode: contracts.EndCodeHarnessInvalid},
+		{name: "several and none named main", artifacts: []runapi.Artifact{criteria("a", id("c1"), v1), criteria("b", id("c2"), v2)},
+			wantErr: [2]string{
+				"Withdraw all but one of the artifacts that this workflow needs, or approve one named main.\n" +
+					"  The workflow verify needs one approved version of check-criteria, and the work item has approved versions of 2 such artifacts, none named main.",
+				"Withdraw all but one of the artifacts that this workflow needs, or approve one named main.\n" +
+					"  Then take the work item in again in Qory Apiary. The workflow verify needs one approved version of check-criteria, and the work item has approved versions of 2 such artifacts, none named main" + codeUsed,
+			}},
+	} {
+		for i, fromCode := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, from a run code %t", c.name, fromCode), func(t *testing.T) {
+				artifact, version, err := beforeSessionVersion(c.artifacts, c.plans, c.written, "verify", before, fromCode)
+				if want := c.wantErr[i]; want != "" {
+					if err == nil || err.Error() != want {
+						t.Errorf("the stop is %v, want:\n%s", err, want)
+					}
+					var reason *reasonError
+					if got := errors.As(err, &reason); got != (c.wantCode != "") || got && reason.code != string(c.wantCode) {
+						t.Errorf("the stop %#v, want the end code %q", err, c.wantCode)
+					}
+					return
+				}
+				if err != nil || artifact.Name != c.wantName || version.ID != c.wantID {
+					t.Errorf("got %s %s, %v; want %s %s", artifact.Name, version.ID, err, c.wantName, c.wantID)
+				}
+			})
+		}
+	}
+}

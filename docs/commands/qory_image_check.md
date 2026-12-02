@@ -17,7 +17,7 @@ network, and qory's Linux build checks from inside:
   - HOME is a directory that user writes in
   - the system's authorities are where the wall reads them
   - /bin/sh is there, for the runtime's hooks and the session's API-key approval
-  - git and gh run, and git 2.25 or later, cat, chmod, comm, cp, find, grep, mkdir, mv,
+  - git and gh run, and git 2.32 or later, cat, chmod, comm, cp, find, grep, mkdir, mv,
     readlink, sleep, sort, stat and tr are in /usr/local/bin, /usr/bin or /bin, for the git
     session of a walled run that may write
   - dockerd, for nested Docker, and what it runs

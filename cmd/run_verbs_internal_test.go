@@ -15,11 +15,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/qoryai/forager/contracts"
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/forager/wall"
 	"github.com/spf13/cobra"
 
 	"github.com/qoryai/qory/internal/config"
+	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/foragerdir"
 	"github.com/qoryai/qory/internal/render"
 )
@@ -63,7 +65,7 @@ func TestNoRuntimeIsNamedAfterAVerbTheWallRuns(t *testing.T) {
 // the deny list, the harness's fixed value, and Forager's own reason otherwise.
 func TestUnusedEnvSaysWhy(t *testing.T) {
 	var out strings.Builder
-	unusedEnv(&out, "https://apiary.example.com/base")(session.Applied{
+	unusedEnv(&out, "https://apiary.example.com/base", runWallEnv{})(session.Applied{
 		{Name: "LOG_LEVEL", From: session.FromApiary, Lost: []session.Loss{{From: session.FromRun, Why: session.WhyOverridden}}},
 		{Name: "PATH", From: session.FromShell, Lost: []session.Loss{{From: session.FromRun, Why: session.WhyDenied}}},
 		{Name: "CODEX_HOME", From: session.FromFixed, Lost: []session.Loss{{From: session.FromRun, Why: session.WhyFixed}}},
@@ -78,9 +80,145 @@ func TestUnusedEnvSaysWhy(t *testing.T) {
 		t.Errorf("lines\n%s\nwant\n%s", out.String(), want)
 	}
 	out.Reset()
-	unusedEnv(&out, "")(session.Applied{{Name: "LOG_LEVEL", From: session.FromApiary, Lost: []session.Loss{{From: session.FromRun, Why: session.WhyOverridden}}}})
+	unusedEnv(&out, "", runWallEnv{})(session.Applied{{Name: "LOG_LEVEL", From: session.FromApiary, Lost: []session.Loss{{From: session.FromRun, Why: session.WhyOverridden}}}})
 	if got := out.String(); got != "qory run: LOG_LEVEL from --env is not used: the server sets it\n" {
 		t.Errorf("no server: %q", got)
+	}
+	// The server's AGENT_MAPS_KEY wins over --env's: the line has the name --env gives.
+	out.Reset()
+	unusedEnv(&out, "https://apiary.example.com", runWallEnv{})(session.Applied{{Name: "MAPS_KEY", Given: "AGENT_MAPS_KEY", From: session.FromApiary, Lost: []session.Loss{{From: session.FromRun, Why: session.WhyOverridden, Given: "AGENT_MAPS_KEY"}}}})
+	if got := out.String(); got != "qory run: AGENT_MAPS_KEY from --env is not used: apiary.example.com sets it\n" {
+		t.Errorf("an AGENT_ name: %q", got)
+	}
+}
+
+// TestUnusedEnvSaysWhatTheAgentDoesNotGet is the notice for a value of --env or wall.env
+// that Forager left out of a walled agent's container as not_agent, over two sessions'
+// records: once per name for the run, --env's when both pass it. No notice is printed
+// for a name the agent gets from an AGENT_ name, or for the server's values, such as
+// AGENT_9X, whose rest after AGENT_ is not a variable's name. A name the AGENT_ name would
+// not bring in gets the line of why from --env, every session, and none from wall.env:
+// the deny list's reason first, for PATH and for NO_PROXY, which Forager sets too, and
+// the harness's for CODEX_HOME, which the deny list does not list.
+func TestUnusedEnvSaysWhatTheAgentDoesNotGet(t *testing.T) {
+	notAgent := func(from string) session.Loss { return session.Loss{From: from, Why: session.WhyNotAgent} }
+	applied := session.Applied{
+		{Name: "AGENT_9X", Lost: []session.Loss{{From: session.FromApiary, Why: session.WhyNotAgent}}},
+		{Name: "CODEX_HOME", From: session.FromFixed, Lost: []session.Loss{notAgent(session.FromRun)}},
+		{Name: "DEPLOY_TARGET", Lost: []session.Loss{notAgent(session.FromRun), notAgent(session.FromMachine)}},
+		{Name: "LOG_DIR", Lost: []session.Loss{notAgent(session.FromMachine)}},
+		{Name: "NO_PROXY", From: session.FromFixed, Lost: []session.Loss{notAgent(session.FromRun)}},
+		{Name: "PATH", From: session.FromShell, Lost: []session.Loss{notAgent(session.FromRun), notAgent(session.FromMachine)}},
+		{Name: "PLAIN_SERVER", Lost: []session.Loss{notAgent(session.FromApiary)}},
+		{Name: "SHARED", Given: "AGENT_SHARED", From: session.FromRun, Lost: []session.Loss{notAgent(session.FromRun)}},
+	}
+	var out strings.Builder
+	report := unusedEnv(&out, "", runWallEnv{})
+	report(applied)
+	report(applied)
+	want := "qory run: CODEX_HOME from --env is not used: the harness sets it\n" +
+		"qory run: use AGENT_DEPLOY_TARGET in --env: the agent gets only AGENT_ names\n" +
+		"qory run: use AGENT_LOG_DIR in wall.env: the agent gets only AGENT_ names\n" +
+		"qory run: NO_PROXY from --env is not used: no source may set it\n" +
+		"qory run: PATH from --env is not used: no source may set it\n" +
+		"qory run: CODEX_HOME from --env is not used: the harness sets it\n" +
+		"qory run: NO_PROXY from --env is not used: no source may set it\n" +
+		"qory run: PATH from --env is not used: no source may set it\n"
+	if out.String() != want {
+		t.Errorf("lines\n%s\nwant\n%s", out.String(), want)
+	}
+}
+
+// TestTheNoticeFitsALine is the notice for a plain name of each length from 1 to 80
+// characters, from --env and from wall.env: its first line, with qory run's prefix, has
+// at most 100 characters. A 24-character name, the longest that exports.Fit leaves
+// whole, is in the line as it is. A longer AGENT_ name that would make the line longer
+// is shortened in it, and a line after it gives the full name.
+func TestTheNoticeFitsALine(t *testing.T) {
+	for from, source := range map[string]string{session.FromRun: "--env", session.FromMachine: "wall.env"} {
+		for n := 1; n <= 80; n++ {
+			name := strings.Repeat("N", n)
+			var out strings.Builder
+			unusedEnv(&out, "", runWallEnv{})(session.Applied{{Name: name, Lost: []session.Loss{{From: from, Why: session.WhyNotAgent}}}})
+			first, rest, _ := strings.Cut(strings.TrimSuffix(out.String(), "\n"), "\n")
+			if c := len([]rune(first)); c > 100 || !strings.HasPrefix(first, "qory run: use AGENT_") || !strings.HasSuffix(first, " in "+source+": the agent gets only AGENT_ names") {
+				t.Errorf("%d characters from %s: the first line, %d characters:\n%s", n, source, c, first)
+			}
+			if n == exports.NameMax && first != "qory run: use AGENT_"+name+" in "+source+": the agent gets only AGENT_ names" {
+				t.Errorf("a %d-character name from %s: %s", n, source, first)
+			}
+			if !strings.Contains(first, config.AgentPrefix+name+" ") && !strings.Contains(rest, " is "+config.AgentPrefix+name+".") {
+				t.Errorf("%d characters from %s: no line gives the full name:\n%s", n, source, out.String())
+			}
+		}
+	}
+}
+
+// TestACredentialLineFitsALine is, for every forge token and model key of the deny list,
+// the first line of each line that names it: the refusal of its AGENT_ name in --env,
+// which qory run prints after "✗ ", and, passed without AGENT_ in a run with no setup
+// container, the lines from --env and from wall.env, which it prints after "qory run: ".
+// Each has at most 100 characters with its prefix.
+func TestACredentialLineFitsALine(t *testing.T) {
+	file := filepath.Join(t.TempDir(), config.ForagerFileName)
+	for _, name := range slices.Concat(contracts.ForgeTokenNames(), contracts.ModelKeyNames()) {
+		_, err := passedVariables([]string{config.AgentPrefix + name}, true)
+		if err == nil {
+			t.Fatalf("%s: no refusal", name)
+		}
+		firsts := []string{"✗ " + strings.SplitN(err.Error(), "\n", 2)[0]}
+		for _, from := range []string{session.FromRun, session.FromMachine} {
+			var out strings.Builder
+			unusedEnv(&out, "", runWallEnv{file: file, names: []string{name}})(session.Applied{{Name: name, Lost: []session.Loss{{From: from, Why: session.WhyNotAgent}}}})
+			firsts = append(firsts, strings.SplitN(out.String(), "\n", 2)[0])
+		}
+		for _, first := range firsts {
+			if c := len([]rune(first)); c > 100 || !strings.Contains(first, name) && !strings.HasPrefix(first, "qory run: Remove wall.env[0].") {
+				t.Errorf("%s: the first line, %d characters:\n%s", name, c, first)
+			}
+		}
+	}
+}
+
+// TestAForgeTokenOrAModelKeyWithoutAgentSaysWhere is a walled run's line for a forge
+// token or a model key passed without AGENT_: GH_TOKEN and OPENAI_API_KEY from --env,
+// GITLAB_TOKEN and ANTHROPIC_API_KEY from wall.env. A run whose setup container got the
+// variables has Forager's line for them, and qory run says only that --env's are not used.
+// A run with no setup container, as one with its setup inside, gets the refusal a walled
+// run gives the AGENT_ name, citing the name as passed, for --env and for wall.env, with
+// wall.env's index and file, every session as the line it replaces.
+func TestAForgeTokenOrAModelKeyWithoutAgentSaysWhere(t *testing.T) {
+	notAgent := func(from string) session.Loss { return session.Loss{From: from, Why: session.WhyNotAgent} }
+	applied := session.Applied{
+		{Name: "ANTHROPIC_API_KEY", Lost: []session.Loss{notAgent(session.FromMachine)}},
+		{Name: "GH_TOKEN", Lost: []session.Loss{notAgent(session.FromRun)}},
+		{Name: "GITLAB_TOKEN", Lost: []session.Loss{notAgent(session.FromMachine)}},
+		{Name: "OPENAI_API_KEY", Lost: []session.Loss{notAgent(session.FromRun)}},
+	}
+	file := filepath.Join(t.TempDir(), config.ForagerFileName)
+	for _, setup := range []bool{false, true} {
+		var out strings.Builder
+		report := unusedEnv(&out, "", runWallEnv{file: file, names: []string{"LOG_DIR", "GITLAB_TOKEN", "ANTHROPIC_API_KEY"}, setupContainer: func() bool { return setup }})
+		report(applied)
+		report(applied)
+		want := "qory run: GH_TOKEN from --env is not used: no source may set it\n" +
+			"qory run: OPENAI_API_KEY from --env is not used: no source may set it\n"
+		if !setup {
+			where := "  wall.env is in " + exports.HidePath(file) + ".\n"
+			want = "qory run: Remove wall.env[2].\n" +
+				"  It is ANTHROPIC_API_KEY, and the gateway gives the agent its model key.\n" +
+				"  Without a run key, define a model key under gateway.credentials in forager.yaml.\n" + where +
+				"qory run: remove GH_TOKEN from --env: the gateway gives the agent its forge token\n" +
+				"  Without a run key, define the token under gateway.credentials in forager.yaml.\n" +
+				"qory run: Remove wall.env[1].\n" +
+				"  It is GITLAB_TOKEN, and the gateway gives the agent its forge token.\n" +
+				"  Without a run key, define the token under gateway.credentials in forager.yaml.\n" + where +
+				"qory run: remove OPENAI_API_KEY from --env: the gateway gives the agent its model key\n" +
+				"  Without a run key, define a model key under gateway.credentials in forager.yaml.\n"
+		}
+		if out.String() != want+want {
+			t.Errorf("with a setup container %v, lines\n%s\nwant\n%s", setup, out.String(), want+want)
+		}
 	}
 }
 

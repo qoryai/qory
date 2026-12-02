@@ -35,6 +35,11 @@ ARG FETCH_IMAGE=public.ecr.aws/docker/library/debian:trixie-20260918-slim@sha256
 # images/agent-docker/Dockerfile, which has a copy of it; a test in internal/image fails
 # when the two differ.
 ARG DEBIAN_SNAPSHOT=20260918T000000Z
+# The version of Debian's git package: the one in the snapshot's
+# dists/trixie/main Packages.xz for amd64 and arm64, since trixie-updates and trixie-security
+# there have no git. qory image check needs git 2.32 or later. Change it with the
+# snapshot; apt-get stops the build when the snapshot has no such version.
+ARG GIT_VERSION=1:2.47.3-0+deb13u1
 # The GitHub command; the sums are those of gh_<version>_checksums.txt.
 ARG GH_VERSION=2.101.0
 ARG GH_SHA256_AMD64=9bca2d1c16825f109907a23307628a2f0698fbf99662b73a5cf0b020293072b8
@@ -74,6 +79,7 @@ RUN cd /opt/qory/parsers \
 FROM ${NODE_IMAGE}
 ARG NODE_IMAGE
 ARG DEBIAN_SNAPSHOT
+ARG GIT_VERSION
 
 # From the snapshot, through a copy of the base's sources that names it; the image keeps
 # the base's apt sources, so what is built FROM it installs from Debian as usual. Retries
@@ -103,7 +109,7 @@ RUN apt="-o Dir::Etc::SourceList=/tmp/snapshot.sources -o Dir::Etc::SourceParts=
       fonts-noto-color-emoji \
       fonts-noto-core \
       gettext-base \
-      git \
+      "git=${GIT_VERSION}" \
       graphviz \
       imagemagick \
       jq \

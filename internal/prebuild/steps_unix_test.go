@@ -4,7 +4,6 @@ package prebuild_test
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -193,8 +192,8 @@ func TestBuildStartsFromAStandardImage(t *testing.T) {
 }
 
 // TestBuildStartsFromAnEnvironmentImage is a build given an environment image: no
-// environment step and no rewrite, the target step from that image with the wall user set
-// there, no environment image kept and no base.
+// environment step, the target step from that image with the wall user set there, no
+// environment image kept and no base.
 func TestBuildStartsFromAnEnvironmentImage(t *testing.T) {
 	f := newFakes(t)
 	env := testRegistry + "/acme/environments/0123456789abcdef@" + pinnedDigest
@@ -217,7 +216,7 @@ func TestBuildStartsFromAnEnvironmentImage(t *testing.T) {
 	if !strings.HasPrefix(f.read("dockerfiles"), prebuild.ToolsDockerfile(env, "debian", "1234:2345", false)+"FROM "+testName+":tools\nUSER 1234:2345\n") {
 		t.Errorf("the Dockerfiles are\n%s", f.read("dockerfiles"))
 	}
-	if want := "prebuild: pulled the environment image " + env + " in "; !strings.Contains(out.String(), want) || strings.Contains(out.String(), "rewrote") {
+	if want := "prebuild: pulled the environment image " + env + " in "; !strings.Contains(out.String(), want) {
 		t.Errorf("printed\n%s\nwant %q", out.String(), want)
 	}
 }
@@ -254,7 +253,6 @@ func TestBuildRefusesAPulledImage(t *testing.T) {
 func TestBuildRefusesTheOptionsOfTheSteps(t *testing.T) {
 	for want, set := range map[string]func(o *prebuild.Options){
 		`give the build the registry's address as a host name, with a port or none: "https://registry.example.com" is not one`: func(o *prebuild.Options) { o.Registry = "https://registry.example.com" },
-		`give the build each host that has a credential as a host name: "ghcr.io/acme" is not one`:                             func(o *prebuild.Options) { o.CredentialHosts = []string{"ghcr.io/acme"} },
 		`give the environment image as name@sha256:<64 hexadecimal digits>: "` + testRegistry + `/acme/environments/0123456789abcdef:1" is not in that form`: func(o *prebuild.Options) {
 			o.EnvironmentImage = testRegistry + "/acme/environments/0123456789abcdef:1"
 		},
@@ -276,47 +274,25 @@ func TestBuildRefusesTheOptionsOfTheSteps(t *testing.T) {
 	}
 }
 
-// TestBuildRewritesToTheRegistrysCopy is a definition with an image or a Dockerfile, and
-// features: the devcontainer command reads a copy in which each public image on a host
-// with no credential is the registry's copy, tag and digest kept, and each Feature ID
-// stays as written, in features and overrideFeatureInstallOrder; the repository's files
-// stay as they are; the base is pulled from the copy.
-func TestBuildRewritesToTheRegistrysCopy(t *testing.T) {
-	const copied = testRegistry + "/upstream/"
+// TestBuildReadsImagesAsWritten is a definition with an image, or a Dockerfile, and
+// features, with the instance's registry set: the devcontainer command reads the
+// repository's configuration as written, and the base is pulled from its registry. A
+// base by digest is not pulled.
+func TestBuildReadsImagesAsWritten(t *testing.T) {
 	t.Run("image", func(t *testing.T) {
 		f := newFakes(t)
-		config := `{"image": "debian:12", "features": {"ghcr.io/devcontainers/features/git:1": {}, "./local": {}},
-			"overrideFeatureInstallOrder": ["./local", "ghcr.io/devcontainers/features/git"]}`
-		repo := repository(t, config)
+		config := `{"image": "debian:12", "features": {"ghcr.io/devcontainers/features/git:1": {}}}`
 		var out bytes.Buffer
-		o := options(t, repo, &out, io.Discard)
+		o := options(t, repository(t, config), &out, io.Discard)
 		o.Registry = testRegistry
 		res, err := prebuild.Build(t.Context(), o)
 		if err != nil {
 			t.Fatalf("Build: %v\n%s", err, out.String())
 		}
-		var read struct {
-			Image    string                     `json:"image"`
-			Features map[string]json.RawMessage `json:"features"`
-			Order    []string                   `json:"overrideFeatureInstallOrder"`
+		if got := f.read("build.config"); got != config {
+			t.Errorf("the devcontainer command read %s", got)
 		}
-		if err := json.Unmarshal([]byte(f.read("build.config")), &read); err != nil {
-			t.Fatalf("the devcontainer command read %q: %v", f.read("build.config"), err)
-		}
-		if read.Image != copied+"docker.io/library/debian:12" || read.Features["ghcr.io/devcontainers/features/git:1"] == nil || len(read.Features) != 2 {
-			t.Errorf("the devcontainer command read %s", f.read("build.config"))
-		}
-		// The local feature is moved; the one in a registry stays as written.
-		if len(read.Order) != 2 || !strings.HasSuffix(read.Order[0], "/.devcontainer/local") || read.Order[1] != "ghcr.io/devcontainers/features/git" {
-			t.Errorf("the install order is %q", read.Order)
-		}
-		if data, _ := os.ReadFile(filepath.Join(repo, ".devcontainer", "devcontainer.json")); string(data) != config {
-			t.Errorf("the repository's configuration changed:\n%s", data)
-		}
-		if want := "prebuild: rewrote debian:12 to the registry's copy, " + copied + "docker.io/library/debian:12\n"; !strings.Contains(out.String(), want) || strings.Count(out.String(), "rewrote") != 1 {
-			t.Errorf("printed\n%s\nwant\n%s", out.String(), want)
-		}
-		if !f.called("docker", "pull "+copied+"docker.io/library/debian:12") || res.Base != copied+"docker.io/library/debian@sha256:"+baseDigest {
+		if !f.called("docker", "pull debian:12") || res.Base != "debian@sha256:"+baseDigest {
 			t.Errorf("the base is %q; docker ran\n%s", res.Base, f.read("docker.log"))
 		}
 	})
@@ -328,82 +304,28 @@ func TestBuildRewritesToTheRegistrysCopy(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Build: %v", err)
 		}
-		if res.Base != copied+"docker.io/library/alpine@"+pinnedDigest || f.called("docker", "pull") {
+		if res.Base != "alpine@"+pinnedDigest || f.called("docker", "pull") {
 			t.Errorf("the base is %q; docker ran\n%s", res.Base, f.read("docker.log"))
-		}
-		if !strings.Contains(f.read("build.config"), `"image":"`+copied+`docker.io/library/alpine:3.20@`+pinnedDigest+`"`) {
-			t.Errorf("the devcontainer command read %s", f.read("build.config"))
 		}
 	})
 	t.Run("Dockerfile", func(t *testing.T) {
 		f := newFakes(t)
-		dockerfile := "ARG V=11\nFROM mcr.microsoft.com/devcontainers/base:${V} AS base\n" +
-			"FROM base\nCOPY --from=ghcr.io/acme/private:1 /p /p\nCOPY --from=quay.io/acme/tool@" + pinnedDigest + " /t /t\n"
+		dockerfile := "ARG V=11\nFROM mcr.microsoft.com/devcontainers/base:${V} AS base\nFROM base\n"
 		config := `{"build": {"dockerfile": "Dockerfile", "args": {"V": "12"}}, "features": {"ghcr.io/devcontainers/features/node:1": {}}}`
 		repo := repository(t, config)
-		writeFiles(t, repo, map[string]string{".devcontainer/Dockerfile": dockerfile, ".devcontainer/Dockerfile.dockerignore": "secret\n"})
-		// The fake keeps the Dockerfile's copy, which the build removes after.
-		f.set(t, "build.sh", `cp -R "$(dirname "$config")/../dockerfile" `+f.path("dockerfile-copy")+"\n")
-		var out bytes.Buffer
-		o := options(t, repo, &out, io.Discard)
-		o.Registry, o.CredentialHosts = testRegistry, []string{"GHCR.io"}
-		res, err := prebuild.Build(t.Context(), o)
-		if err != nil {
-			t.Fatalf("Build: %v\n%s", err, out.String())
-		}
-		var read struct {
-			Build struct {
-				Dockerfile, Context string
-			} `json:"build"`
-			Features map[string]json.RawMessage `json:"features"`
-		}
-		if err := json.Unmarshal([]byte(f.read("build.config")), &read); err != nil {
-			t.Fatalf("the devcontainer command read %q: %v", f.read("build.config"), err)
-		}
-		if !filepath.IsAbs(read.Build.Dockerfile) || filepath.Base(read.Build.Dockerfile) != "Dockerfile" || read.Features["ghcr.io/devcontainers/features/node:1"] == nil {
-			t.Errorf("the devcontainer command read %s", f.read("build.config"))
-		}
-		// The context is the original Dockerfile's folder, from the copy's folder.
-		if filepath.Clean(filepath.Join(filepath.Dir(read.Build.Dockerfile), "..", "devcontainer", read.Build.Context)) != filepath.Join(repo, ".devcontainer") {
-			t.Errorf("the context is %q", read.Build.Context)
-		}
-		want := "ARG V=11\nFROM " + copied + "mcr.microsoft.com/devcontainers/base:${V} AS base\n" +
-			"FROM base\nCOPY --from=ghcr.io/acme/private:1 /p /p\nCOPY --from=" + copied + "quay.io/acme/tool@" + pinnedDigest + " /t /t\n"
-		if got := f.read("dockerfile-copy/Dockerfile"); got != want {
-			t.Errorf("the Dockerfile's copy is\n%s\nwant\n%s", got, want)
-		}
-		if got := f.read("dockerfile-copy/Dockerfile.dockerignore"); got != "secret\n" {
-			t.Errorf("the .dockerignore's copy is %q", got)
-		}
-		if data, _ := os.ReadFile(filepath.Join(repo, ".devcontainer", "Dockerfile")); string(data) != dockerfile {
-			t.Errorf("the repository's Dockerfile changed:\n%s", data)
-		}
-		if data, _ := os.ReadFile(filepath.Join(repo, ".devcontainer", "devcontainer.json")); string(data) != config {
-			t.Errorf("the repository's configuration changed:\n%s", data)
-		}
-		if !f.called("docker", "pull "+copied+"mcr.microsoft.com/devcontainers/base:12") || res.Base != copied+"mcr.microsoft.com/devcontainers/base@sha256:"+baseDigest {
-			t.Errorf("the base is %q; docker ran\n%s", res.Base, f.read("docker.log"))
-		}
-		if strings.Contains(out.String(), "ghcr.io/acme/private") || strings.Count(out.String(), "rewrote") != 2 {
-			t.Errorf("printed\n%s", out.String())
-		}
-	})
-	t.Run("no base to report", func(t *testing.T) {
-		f := newFakes(t)
-		repo := repository(t, `{"build": {"dockerfile": "Dockerfile"}}`)
-		writeFiles(t, repo, map[string]string{".devcontainer/Dockerfile": "ARG IMAGE\nFROM ${IMAGE}\n"})
+		writeFiles(t, repo, map[string]string{".devcontainer/Dockerfile": dockerfile})
 		var out bytes.Buffer
 		o := options(t, repo, &out, io.Discard)
 		o.Registry = testRegistry
 		res, err := prebuild.Build(t.Context(), o)
 		if err != nil {
-			t.Fatalf("Build: %v", err)
+			t.Fatalf("Build: %v\n%s", err, out.String())
 		}
-		if res.Base != "" || f.called("docker", "pull") || f.read("build.config") != f.read("read-configuration.config") {
+		if got := f.read("build.config"); got != config {
+			t.Errorf("the devcontainer command read %s", got)
+		}
+		if !f.called("docker", "pull mcr.microsoft.com/devcontainers/base:12") || res.Base != "mcr.microsoft.com/devcontainers/base@sha256:"+baseDigest {
 			t.Errorf("the base is %q; docker ran\n%s", res.Base, f.read("docker.log"))
-		}
-		if !strings.Contains(out.String(), "prebuild: no base image to report: the Dockerfile starts FROM scratch, or from an image whose name or platform is known only during the build\n") {
-			t.Errorf("printed\n%s", out.String())
 		}
 	})
 }

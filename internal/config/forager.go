@@ -63,6 +63,10 @@ type Forager struct {
 	Timeout    time.Duration
 	StopSignal string
 	StopGrace  time.Duration
+	// Inactivity is session.run.inactivity: how long an agent's session may run with no
+	// progress before Forager stops it, zero for no limit. It applies to every session
+	// on this machine, also to a run from a run code.
+	Inactivity time.Duration
 	// Credentials are the credentials this machine defines, in the file's order. A
 	// run's policy selects among them by name; Forager keeps each outside the
 	// container and its proxy sets it on the requests to the hosts it is for. The ones
@@ -296,6 +300,9 @@ type ForagerCredential struct {
 	Format, Endpoint string
 	OAuth            bool
 	KeyPrefixes      []string
+	// Steps is "read" for a credential that the gateway also sets on a step's GET and
+	// HEAD to Hosts and Paths, empty for none. Forager checks the value.
+	Steps string
 	// Integration is the key of the integration the definition was expanded from,
 	// empty for one of the file's credentials section.
 	Integration string
@@ -569,6 +576,7 @@ type sessionSection struct {
 		Timeout    *string `yaml:"timeout"`
 		StopSignal *string `yaml:"stop_signal"`
 		StopGrace  *string `yaml:"stop_grace"`
+		Inactivity *string `yaml:"inactivity"`
 	} `yaml:"run,omitempty"`
 }
 
@@ -683,13 +691,20 @@ func LoadForagerIn(dir string) (*Forager, error) {
 			key string
 			in  *string
 			out *time.Duration
-		}{{"session.run.timeout", run.Timeout, &r.Timeout}, {"session.run.stop_grace", run.StopGrace, &r.StopGrace}} {
+			// quoted is whether the refusal of a bad value quotes a value that
+			// [durationLike] takes.
+			quoted bool
+		}{{"session.run.timeout", run.Timeout, &r.Timeout, false}, {"session.run.stop_grace", run.StopGrace, &r.StopGrace, false}, {"session.run.inactivity", run.Inactivity, &r.Inactivity, true}} {
 			if d.in == nil {
 				continue
 			}
 			v, err := time.ParseDuration(*d.in)
 			if err != nil || v <= 0 {
-				return nil, exports.Refuse(fmt.Sprintf("Set %s to a duration above zero, such as 5h30m or 30s.", d.key), "The value is not one.", d.key+" is in "+exports.HidePath(path)+".")
+				cause := "The value is not one."
+				if d.quoted && durationLike(*d.in) {
+					cause = strconv.Quote(*d.in) + " is not a duration above zero."
+				}
+				return nil, exports.Refuse(fmt.Sprintf("Set %s to a duration above zero, such as 5h30m or 30s.", d.key), cause, d.key+" is in "+exports.HidePath(path)+".")
 			}
 			*d.out = v
 		}
@@ -865,6 +880,9 @@ func LoadForagerIn(dir string) (*Forager, error) {
 			}
 			if !envName.MatchString(name) {
 				return nil, notEnv(i, 0)
+			}
+			if err := agentNameRefused(path, i, name); err != nil {
+				return nil, err
 			}
 			r.Wall.Env = append(r.Wall.Env, name)
 		}
@@ -1462,6 +1480,7 @@ type credentialFile struct {
 	Format       *string   `yaml:"format"`
 	Endpoint     *string   `yaml:"endpoint"`
 	KeyPrefixes  yaml.Node `yaml:"key_prefixes,omitempty"`
+	Steps        *string   `yaml:"steps"`
 }
 
 // readCredentials reads the credentials section, a mapping from name to entry, in the
@@ -1481,7 +1500,7 @@ func readCredentials(path string, node *yaml.Node) ([]ForagerCredential, error) 
 		if entry := node.Content[i+1]; entry.Kind == yaml.MappingNode {
 			for k := 0; k+1 < len(entry.Content); k += 2 {
 				switch key := entry.Content[k].Value; key {
-				case "env", "file", "adapter", "argument", "hosts", "paths", "auth", "placeholders", "format", "endpoint", "key_prefixes":
+				case "env", "file", "adapter", "argument", "hosts", "paths", "auth", "placeholders", "format", "endpoint", "key_prefixes", "steps":
 				default:
 					return nil, keyNotOne(path, at, entry.Content[k], "")
 				}
@@ -1542,6 +1561,9 @@ func readCredentials(path string, node *yaml.Node) ([]ForagerCredential, error) 
 		}
 		if f.Endpoint != nil {
 			c.Endpoint = *f.Endpoint
+		}
+		if f.Steps != nil {
+			c.Steps = *f.Steps
 		}
 		out = append(out, c)
 	}
@@ -1904,6 +1926,11 @@ func (r *Forager) Rows() []Row {
 	} else {
 		rows = append(rows, Row{"session.run.timeout", "(none)", Default})
 	}
+	if r != nil && r.Inactivity > 0 {
+		rows = append(rows, Row{"session.run.inactivity", r.Inactivity.String(), origin})
+	} else {
+		rows = append(rows, Row{"session.run.inactivity", "(none)", Default})
+	}
 	if r != nil && r.StopSignal != "" {
 		rows = append(rows, Row{"session.run.stop_signal", r.StopSignal, origin})
 	} else {
@@ -2041,4 +2068,19 @@ func viaRows(v *ForagerVia, origin string) []Row {
 		rows = append(rows, Row{"gateway.server.via.certificate_sha256", "(none)", Default})
 	}
 	return rows
+}
+
+// durationLike reports whether v may be printed in a refusal: 1 to 32 characters, each a
+// digit, '.', '-', '+' or a letter of a unit, n, s, u, m or h. A refusal quotes no other
+// value, so a token pasted in place of a duration never reaches a line.
+func durationLike(v string) bool {
+	if v == "" || len(v) > 32 {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		if !strings.ContainsRune("0123456789.-+nsumh", rune(v[i])) {
+			return false
+		}
+	}
+	return true
 }

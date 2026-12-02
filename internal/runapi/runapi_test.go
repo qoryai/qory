@@ -528,6 +528,33 @@ func TestArtifactsReadsAWithdrawnVersion(t *testing.T) {
 	}
 }
 
+// TestArtifactsReadsTheWritersWorkflow reads writer.workflow of each version: a string for
+// a run with a workflow, nil for null and for a version with no member, as a person's.
+func TestArtifactsReadsTheWritersWorkflow(t *testing.T) {
+	index := `{"version":1,"artifacts":[{"type":"check-lock","name":"main","stage_id":null,"approved_version":null,` +
+		`"newest_version":3,"changed_after_approval":false,"versions":[` +
+		`{"id":"av_1","number":1,"writer":{"kind":"run","run_id":"r","workflow":"write-checks"},"cancelled":false,"withdrawn":false,"files":[],"approvals":[]},` +
+		`{"id":"av_2","number":2,"writer":{"kind":"run","run_id":"r","workflow":null},"cancelled":false,"withdrawn":false,"files":[],"approvals":[]},` +
+		`{"id":"av_3","number":3,"writer":{"kind":"person","name":"Ada"},"cancelled":false,"withdrawn":false,"files":[],"approvals":[]}]}]}`
+
+	client := serve(t, respond(http.StatusOK, index))
+
+	got, err := client.Artifacts(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	versions := got.Artifacts[0].Versions
+	if w := versions[0].Writer.Workflow; w == nil || *w != "write-checks" {
+		t.Errorf("version 1 has the workflow %v, want write-checks", w)
+	}
+	for _, v := range versions[1:] {
+		if v.Writer.Workflow != nil {
+			t.Errorf("version %d has the workflow %q, want none", v.Number, *v.Writer.Workflow)
+		}
+	}
+}
+
 func TestPushArtifactSendsNothingOverTheLimit(t *testing.T) {
 	client := serve(t, func(_ http.ResponseWriter, r *http.Request) {
 		t.Errorf("request sent: %s", r.RequestURI)

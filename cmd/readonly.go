@@ -18,8 +18,9 @@ import (
 // inside the agent's container, and one has an image that runs nested Docker, whose detail
 // has the image's name or, with none, its reference. The first three end with "so
 // <subject> did not start": the subject is [startedRun] for a read run and [startedReview]
-// for a review join. The last stop is that of a read run whose setup container was not
-// removed, with the error of the removal.
+// for a review join. The last stop is that of a run whose setup container was not removed:
+// a read run, a review join, or a run that [closeSetup] closes, with the error of the
+// removal.
 const (
 	textReadNeedsWall                 = "The workflow %s only reads the checkout and the run has no wall, so %s did not start"
 	textReadNeedsWallDetail           = "A run with no wall mounts nothing read-only"
@@ -27,7 +28,7 @@ const (
 	textReadNeedsSetupOutsideDetail   = "A setup inside runs in the agent's container, which sees the checkout read-only"
 	textReadNeedsNoNestedDocker       = "The workflow %s only reads the checkout, so %s did not start"
 	textReadNeedsNoNestedDockerDetail = "The image %s runs nested Docker, and beside it the checkout cannot be made read-only"
-	textReadNeedsSetupRemoved         = "The setup container of this read run was not removed, so the session did not start"
+	textReadNeedsSetupRemoved         = "The setup container of this run was not removed, so the session did not start"
 	textReadNeedsSetupRemovedDetail   = "A process in the container could write the checkout: %s"
 )
 
@@ -48,8 +49,8 @@ const (
 // its documents and the access of its workflow in workflows, the composed stack's, in
 // the order [stack.AccessRead], [stack.AccessWriteNoPush], [stack.AccessWrite]. A
 // workflow the stack does not declare is read. Documents with no target have no access,
-// and the workflow's access applies alone. A run with no run code starts no workflow, and
-// its level is "".
+// and the workflow's access applies alone. A run with no run code has the level "", also
+// one whose prompt starts with the command of a workflow.
 func accessOf(r *codeRun, workflows map[string]stack.Workflow) string {
 	if r == nil {
 		return ""

@@ -165,9 +165,10 @@ const inSettings = "of the harness in the workspace's settings in Qory Apiary"
 // document to, mode 0600, and composes as -f does.
 const harnessFile = "harness.yaml"
 
-// textDocumentsBroken is the line of documents that do not pass qory's checks, with the
-// cause and [codeUsed]; a [*provisioner.BrokenRule] adds its detail on line 2.
-const textDocumentsBroken = "update qory, or ask Qory Apiary's instance admin: the response to the run code does not pass qory's checks: %v%s"
+// textDocumentsBroken is the line of documents that do not pass qory's checks: the fix on
+// line 1, then the cause and [codeUsed] on line 2; a [*provisioner.BrokenRule] adds its
+// detail on line 3.
+const textDocumentsBroken = "update qory, or ask an instance admin of Qory Apiary:\n  the response to the run code does not pass qory's checks: %v%s"
 
 // codeDocumentsOf reads documents, the documents of the answer to a run code, for a
 // step qory runs: workflow, which [codeRunOf] reads further, or prebuild, which
@@ -264,7 +265,7 @@ func fullSuiteIn(settings json.RawMessage) bool {
 }
 
 // harnessFor is h, the documents' harness document, as qory writes it for a session of
-// runtime, nil for no document: each workflow with its access, plan and tier, and, for a
+// runtime, nil for no document: each workflow as the documents have it, and, for a
 // section that defines a stack, target.runtime set to runtime.
 func harnessFor(h *contracts.HarnessDocument, runtime string) ([]byte, error) {
 	if h == nil {
@@ -733,9 +734,11 @@ const inputsMember = "qory"
 
 // qoryInputs is the value of [inputsMember]: what qory adds to the inputs of a run from
 // a run code, and all that inputs.json has for a run with a run key and no run code, or
-// for a person's run whose harness has a submit program. Each field is one member, always
-// written, except BranchBase, Workflow, ReviewSession and Outbox.
+// for a person's run. Each field is one member, always written, except BranchBase,
+// Workflow, ReviewSession, StepResults, Outbox, RuntimeLimits and PreviousSession.
 type qoryInputs struct {
+	// RunID is the id of the run, the same as the session's QORY_RUN_ID.
+	RunID string `json:"run_id"`
 	// HarnessExtensions is the harness report's extensions, {} for none.
 	HarnessExtensions map[string]any `json:"harness_extensions"`
 	// Outputs is the outputs of the run's stage, in the stage's order, [] for none, as
@@ -744,8 +747,8 @@ type qoryInputs struct {
 	// Outbox is the absolute path of the session's outbox, see [outboxPath], and no member
 	// for a run with no outbox.
 	Outbox string `json:"outbox,omitempty"`
-	// StartCommits is the commit each repository the run may push is at when the session
-	// starts, [] for a run with no branch, and StartArtifacts the folder of the session's launch
+	// StartCommits is the commit each repository of the run's branch is at when the session
+	// starts, a read target marked read-only, [] for a run with no branch, and StartArtifacts the folder of the session's launch
 	// snapshot, see [startArtifacts]. The push step's scope check reads the same values.
 	StartCommits   []inputCommit `json:"start_commits"`
 	StartArtifacts string        `json:"start_artifacts"`
@@ -754,19 +757,45 @@ type qoryInputs struct {
 	// branch and for one with no or several merge bases, see [preparation.WorkBranch.Base].
 	BranchBase *inputBase `json:"branch_base,omitempty"`
 	// Workflow is the values of the session's workflow that the harness reads, see
-	// [workflowInputs]; nil, and no member, for a run with no run code, which has no
-	// workflow.
+	// [workflowInputs]; nil, and no member, for a run with no run code whose prompt does
+	// not start with the command of a workflow of the composed table.
 	Workflow *workflowInputs `json:"workflow,omitempty"`
 	// ReviewSession is the files and folders of a review-changes session, see
 	// [reviewSession]; nil, and no member, for any other session.
 	ReviewSession *reviewSession `json:"review_session,omitempty"`
+	// StepResults is the absolute path of the session's step results, which the session
+	// reads read-only, see [runSteps]; "", and no member, for a session with no steps.
+	StepResults string `json:"step_results,omitempty"`
+	// RuntimeLimits is the limits of the session's runtime that the harness reads, see
+	// [runtimeLimits]; nil, and no member, when no limit is set.
+	RuntimeLimits *runtimeLimits `json:"runtime_limits,omitempty"`
+	// PreviousSession is how the session before this one ended, see [previousSession];
+	// nil, and no member, for session 1.
+	PreviousSession *previousSession `json:"previous_session,omitempty"`
+}
+
+// runtimeLimits is [qoryInputs.RuntimeLimits]: InactivityMS is session.run.inactivity of
+// forager.yaml in milliseconds, after which Forager stops a session with no progress.
+type runtimeLimits struct {
+	InactivityMS int64 `json:"inactivity_ms"`
+}
+
+// runtimeLimitsOf is the [qoryInputs.RuntimeLimits] of the inactivity limit d; nil for no
+// limit.
+func runtimeLimitsOf(d time.Duration) *runtimeLimits {
+	if d <= 0 {
+		return nil
+	}
+	return &runtimeLimits{InactivityMS: d.Milliseconds()}
 }
 
 // inputCommit is one entry of [qoryInputs.StartCommits]: the repository's folder, as an
-// absolute path, and its [preparation.WorkRepository.Commit].
+// absolute path, its [preparation.WorkRepository.Commit], and ReadOnly for a read target,
+// which the run does not push; an entry of any other repository has no member read_only.
 type inputCommit struct {
-	Path   string `json:"path"`
-	Commit string `json:"commit"`
+	Path     string `json:"path"`
+	Commit   string `json:"commit"`
+	ReadOnly bool   `json:"read_only,omitempty"`
 }
 
 // inputBase is [qoryInputs.BranchBase]: a commit and the id of its tree.
@@ -786,16 +815,15 @@ func branchBase(branch *preparation.WorkBranch) *inputBase {
 
 // startCommits is the [qoryInputs.StartCommits] of branch, whose repositories are in the
 // working folder cwd, an absolute path; nil for no branch. A read target,
-// [preparation.WorkRepository.ReadOnly], has no entry: the push and its checks skip it.
+// [preparation.WorkRepository.ReadOnly], has its entry too, at the commit the run fetched,
+// with ReadOnly set: the push and its checks skip it.
 func startCommits(branch *preparation.WorkBranch, cwd string) []inputCommit {
 	if branch == nil {
 		return nil
 	}
 	out := []inputCommit{}
 	for _, r := range branch.Repositories {
-		if !r.ReadOnly {
-			out = append(out, inputCommit{Path: filepath.Join(cwd, filepath.FromSlash(r.Dir)), Commit: r.Commit})
-		}
+		out = append(out, inputCommit{Path: filepath.Join(cwd, filepath.FromSlash(r.Dir)), Commit: r.Commit, ReadOnly: r.ReadOnly})
 	}
 	return out
 }

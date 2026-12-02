@@ -93,6 +93,7 @@ func wrapAgentEnv(spec *runSpec, runAPI bool, link transcriptLink, report func(s
 			before(a)
 		}
 		resolved := slices.Clone(always)
+		// A name is as the agent's container gets it: X for a value passed as AGENT_X.
 		for _, v := range a {
 			if v.From != "" {
 				resolved = append(resolved, v.Name)

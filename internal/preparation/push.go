@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -90,12 +91,34 @@ var noRemote = &proxygit.Proxy{}
 // start maintenance in the background on this machine, which outlives the step.
 var noMaintenance = []string{"-c", "gc.auto=0", "-c", "maintenance.auto=false"}
 
-// stepGit runs a git of the push step, as [hostRunnerWith] does, with [noMaintenance] and
+// stepOptions are the options of a git of the push step in the repository at dir: [noMaintenance]
+// and [hostgit.PinnedCore], over a .git/config that the agent could write, so git status and git
+// add see a change of a file's mode, as the restore of a hook's changes does. core.ignorecase,
+// the last -c, which wins, is what the disk of dir needs instead of the pin's false: true on a
+// disk that ignores letter case, where false would commit a file renamed in letter case alone
+// under both names.
+func stepOptions(dir string) []string {
+	return slices.Concat(noMaintenance, hostgit.PinnedCore(), []string{"-c", "core.ignorecase=" + strconv.FormatBool(ignoresCase(dir))})
+}
+
+// ignoresCase reports whether the disk of the repository at dir finds an entry by a name in
+// another letter case: .git and .GIT there are one entry. A .GIT that the agent made beside .git
+// on a disk that tells cases apart is another entry, so it does not count.
+func ignoresCase(dir string) bool {
+	lower, err := os.Lstat(filepath.Join(dir, ".git"))
+	if err != nil {
+		return false
+	}
+	upper, err := os.Lstat(filepath.Join(dir, ".GIT"))
+	return err == nil && os.SameFile(lower, upper)
+}
+
+// stepGit runs a git of the push step, as [hostRunnerWith] does, with [stepOptions] and
 // with GIT_CEILING_DIRECTORIES at the parent of the repository's folder, so git takes no
 // folder above it for the repository.
 func stepGit(p *proxygit.Proxy, input string, env ...string) gitRunner {
 	return func(ctx context.Context, dir string, args ...string) (string, error) {
-		return hostRunnerOf(p, hasRemote(p), noMaintenance, input, append(slices.Clone(env), ceiling(dir)))(ctx, dir, args...)
+		return hostRunnerOf(p, hasRemote(p), stepOptions(dir), input, append(slices.Clone(env), ceiling(dir)))(ctx, dir, args...)
 	}
 }
 
@@ -453,7 +476,7 @@ func addLeft(ctx context.Context, dir string, paths []string) ([]string, error) 
 	call, cancel := context.WithTimeoutCause(ctx, limit, errLimit)
 	defer cancel()
 	command := func(ctx context.Context, dir string, env []string, args ...string) (*exec.Cmd, error) {
-		return hostCommand(ctx, noRemote, false, dir, noMaintenance, append(slices.Clone(env), ceiling(dir)), args)
+		return hostCommand(ctx, noRemote, false, dir, stepOptions(dir), append(slices.Clone(env), ceiling(dir)), args)
 	}
 	added, err := hostgit.AddAll(call, command, dir, nil, paths)
 	if err == nil {
@@ -484,7 +507,8 @@ func pathspecs(paths []string) string {
 // repositoryOf is the topmost of path and the folders above it, relative to the repository at
 // dir, that has an entry named .git of any kind, a link too, and "" for none. The walk goes from
 // the top and stops at the first folder above path that is missing or is not a folder, such as a
-// link, since git has no entry below it; at path itself, a link is followed. git status lists the
+// link, since git has no entry below it. A link at path itself is no repository either: git
+// commits it as a link, and no read goes through it. git status lists the
 // files below a folder whose .git git does not read as a repository, such as a .git file with no
 // gitdir line or an empty .git folder.
 func repositoryOf(dir, path string) (string, error) {
@@ -508,6 +532,9 @@ func repositoryOf(dir, path string) (string, error) {
 		case hasGit(path[:i]):
 			return path[:i], nil
 		}
+	}
+	if info, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(path))); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+		return "", nil
 	}
 	if hasGit(path) {
 		return path, nil
@@ -577,9 +604,11 @@ func reportGitlinks(ctx context.Context, git gitRunner, dir string, report func(
 
 // restoreLeftOut sets each path of [leftOut] in the index of the repository at dir to what
 // the commit start has, when it differs there, so the next commit undoes a commit of the
-// agent. The file on disk stays.
+// agent. The file on disk stays. The diff lists a gitlink too, which hostgit's
+// diff.ignoreSubmodules=all would hide, and reads only the index and the commit, so no git runs
+// in the repository of a gitlink. The -- keeps a file named as start from being read as start.
 func restoreLeftOut(ctx context.Context, git gitRunner, dir, start string) error {
-	differs, err := git(ctx, dir, "diff", "--cached", "--name-only", "-z", "--no-renames", start)
+	differs, err := git(ctx, dir, "diff", "--cached", "--name-only", "-z", "--no-renames", "--ignore-submodules=none", start, "--")
 	if err != nil {
 		return err
 	}

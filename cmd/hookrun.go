@@ -22,7 +22,6 @@ import (
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/hookrun"
 	"github.com/qoryai/qory/internal/integration"
-	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/reviewround"
 	"github.com/qoryai/qory/internal/runapi"
 	"github.com/qoryai/qory/internal/runcopy"
@@ -75,8 +74,8 @@ const (
 	// causeNoQory is the cause of the hooks of a checkout whose .qory is no folder: a hook could
 	// write to the outbox there.
 	causeNoQory = ".qory in the checkout is not a folder"
-	// causeNoHead is the cause of the program hooks of a run with no work branch whose checkout's
-	// HEAD qory could not read before session 1, see [hookCommits].
+	// causeNoHead is the cause of the program hooks of a run whose checkout's HEAD qory could not
+	// read before session 1, see [hookPin].
 	causeNoHead = "qory could not read the checkout's HEAD before session 1"
 	// causeLater is the cause of a hook at the start of a later session of a shared run.
 	causeLater = "a later session's setup container is already running, and Forager has no pause for it"
@@ -131,12 +130,11 @@ type hookSetup struct {
 	// workflow is the session's workflow, and number the session's number.
 	workflow string
 	number   int
-	// commit is the commit that the programs of the hooks at the end of the session are read
-	// at, the session's start commit, and start the one for the hooks at session 1's start, the
-	// run's start commit.
-	commit, start string
-	stderr        io.Writer
-	said          func(string)
+	// commit is the commit that the programs of the session's hooks are read at, see
+	// [hookPin].
+	commit string
+	stderr io.Writer
+	said   func(string)
 	// again ends at a second stop of qory run, which ends a restore; nil for none.
 	again context.Context
 	// starting, when not nil, is called before the hooks at session 1's start run, when it has
@@ -175,42 +173,35 @@ type hookProgram struct {
 	refused, line string
 }
 
-// hookPin is HEAD of the checkout of a run with no work branch, as [hookCommits] read it once.
+// hookPin is the commit that every session of a run reads the hooks' programs from, as
+// [hookPin.head] read it once: HEAD of the checkout at session 1's compose, the commit that
+// the run's fetch checked out and the harness came from, target_version when the documents
+// give one. The switch to the work branch comes after that compose, so no commit of the
+// branch, which an agent of an earlier stage or session of the work item may have written,
+// is the hooks'. A change to a program reaches a run once it is in that commit.
 type hookPin struct {
 	read   bool
 	commit string
 }
 
-// hookCommits is the commit of the programs of a session's hooks at its end and the commit
-// of those at its start: the target repository's commit of the work branch, the session's
-// start, and the run's start. The hooks at the end of a review session take the run's
-// start too, as the hooks at the start do: the sessions before it may have changed a
-// program on the work branch. A run with no work branch takes HEAD of the checkout, read
-// once before its first join, before any agent ran, into *pinned. When that read failed,
-// both are "" in every session, and the hooks are red: a later read would see what an
-// agent committed.
-func hookCommits(branch *preparation.WorkBranch, checkout string, pinned *hookPin, review bool) (commit, start string) {
-	if branch != nil && len(branch.Repositories) > 0 {
-		r := branch.Repositories[0]
-		if review {
-			return r.Start, r.Start
-		}
-		return r.Commit, r.Start
+// head is HEAD of the checkout at checkout, read with no git on the first call and kept; ""
+// after a failed read, when every program hook of the run is red: a later read would see
+// what an agent committed. Session 1's compose makes the first call, see
+// [compose.Options.HooksAt].
+func (p *hookPin) head(checkout string) string {
+	if !p.read {
+		p.read = true
+		p.commit, _ = hookrun.Head(checkout) // "" after an error
 	}
-	if !pinned.read {
-		pinned.read = true
-		pinned.commit, _ = hookrun.Head(checkout) // "" after an error
-	}
-	return pinned.commit, pinned.commit
+	return p.commit
 }
 
 // openHooks reads the hooks of the session's workflow from hooks.json in its home: it reads the
-// program of each program hook from git, at the session's start commit for a hook at the end and
-// at the run's start commit for one at the start, into a file in the run directory that no agent
-// writes. In session 1 it runs the hooks at the start, before the setup commands start their
-// container; in a later session each of them is red. It returns nil for a session with no hook,
-// and an error for a hooks.json it cannot read and for a restore after a hook at the start that
-// failed: then the session does not join.
+// program of each program hook from git, at the commit of [hookPin], into a file in the run
+// directory that no agent writes. In session 1 it runs the hooks at the start, before the
+// setup commands start their container; in a later session each of them is red. It returns
+// nil for a session with no hook, and an error for a hooks.json it cannot read and for a
+// restore after a hook at the start that failed: then the session does not join.
 func openHooks(ctx context.Context, s hookSetup) (*sessionHooks, error) {
 	all, err := readHooks(s.home)
 	if err != nil {
@@ -246,7 +237,7 @@ func openHooks(ctx context.Context, s hookSetup) (*sessionHooks, error) {
 	if len(start) > 0 && s.starting != nil {
 		s.starting()
 	}
-	h.records = h.runAll(ctx, h.programs(ctx, start, s.start), false)
+	h.records = h.runAll(ctx, h.programs(ctx, start, s.commit), false)
 	switch {
 	case h.kept != "":
 		// The hook's container may still write the checkout, so the session does not join.

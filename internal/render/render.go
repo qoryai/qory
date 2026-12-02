@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/BurntSushi/toml"
 	"github.com/qoryai/forager/accesskey"
@@ -343,6 +344,137 @@ type Headless interface {
 	HeadlessArgs(kind, name, arg, in string) ([]string, bool)
 }
 
+// PromptReader is a [Headless] runtime that reads back the command at the start of the
+// prompt of a run's arguments, in the form of its [Headless.HeadlessArgs]: how a run with
+// no run code finds its workflow. A runtime that does not implement it has no such read.
+type PromptReader interface {
+	// PromptAddress is the registered name of the skill or command at the start of the
+	// prompt in args, a run's arguments after --, in the form HeadlessArgs writes, also
+	// with the prompt's words as separate arguments. False when the prompt starts with
+	// no command.
+	PromptAddress(args []string) (addr string, ok bool)
+}
+
+// Arity is how a runtime's CLI reads the words after a flag that takes a value, see
+// [Flags]. The zero Arity is a flag that takes no value.
+type Arity int
+
+const (
+	// One is a flag whose value is the next word, also a word that starts with -.
+	One Arity = iota + 1
+	// Many is a flag whose values are the next words up to the first flag, a word that
+	// starts with - and is longer than -, so a prompt right after its values is one of them.
+	Many
+	// Optional is a flag whose value is the next word unless that word is a flag.
+	Optional
+	// Prompt is a flag whose value is the prompt.
+	Prompt
+)
+
+// Flags is the flags of a runtime's CLI that take a value, each with its [Arity], so that
+// qory reads a run's arguments as the CLI does. A flag that is not in Flags takes no
+// value. A word is read as a flag of Flags in three forms:
+//   - the whole word, such as --model or -m, with its values in the next words;
+//   - --flag=value, with no value in the next words;
+//   - a group of short flags, such as -abc: the first letter whose flag is in Flags
+//     decides. As the last letter, it takes its values from the next words; before the
+//     last letter, the rest of the word, after any =, is its value, as in -mx or -m=x.
+//
+// A Prompt flag with its value in the word has that value as the prompt.
+type Flags map[string]Arity
+
+// flagOf is the arity of the flag of f in word, in a form of [Flags], with inline true
+// and the value when the value is in the word. Zero for a word with no flag of f.
+func (f Flags) flagOf(word string) (arity Arity, value string, inline bool) {
+	if a, ok := f[word]; ok {
+		return a, "", false
+	}
+	if name, value, ok := strings.Cut(word, "="); ok && strings.HasPrefix(name, "--") {
+		return f[name], value, f[name] != 0
+	}
+	if len(word) < 3 || word[0] != '-' || word[1] == '-' {
+		return 0, "", false
+	}
+	for k := 1; k < len(word) && word[k] != '='; k++ {
+		a, ok := f["-"+word[k:k+1]]
+		switch {
+		case !ok:
+			continue
+		case k == len(word)-1:
+			return a, "", false
+		}
+		return a, strings.TrimPrefix(word[k+1:], "="), true
+	}
+	return 0, "", false
+}
+
+// isFlag is whether word is read as a flag: it starts with - and is longer than -.
+func isFlag(word string) bool {
+	return len(word) > 1 && word[0] == '-'
+}
+
+// After is the index of the word after args[i] and the values that the CLI reads for it,
+// at most len(args): i+1 for a word that is no flag of f or has its value in it.
+func (f Flags) After(args []string, i int) int {
+	j := i + 1
+	arity, _, inline := f.flagOf(args[i])
+	if inline {
+		return j
+	}
+	switch arity {
+	case One, Prompt:
+		j = i + 2
+	case Optional:
+		if j < len(args) && !isFlag(args[j]) {
+			j++
+		}
+	case Many:
+		for j < len(args) && !isFlag(args[j]) {
+			j++
+		}
+	}
+	return min(j, len(args))
+}
+
+// PromptCommand is the name after mark, such as / or $, in the first word of the prompt
+// in args, read with the flags of a runtime's CLI: the value of a Prompt flag, the first
+// argument that is no flag and no value of a flag, or the argument after --. The word
+// ends at the first white space, such as a space, a tab or a line break. False when that
+// word does not start with mark followed by a name, and when args have no prompt; a later
+// word or argument is never read, so of two commands the first one counts.
+func PromptCommand(args []string, mark string, flags Flags) (string, bool) {
+	for i := 0; i < len(args); i = flags.After(args, i) {
+		a := args[i]
+		arity, value, inline := flags.flagOf(a)
+		switch {
+		case arity == Prompt && inline:
+			return promptName(value, mark)
+		case a == "--", arity == Prompt:
+			if i+1 == len(args) {
+				return "", false
+			}
+			return promptName(args[i+1], mark)
+		case strings.HasPrefix(a, "-"):
+			continue
+		}
+		return promptName(a, mark)
+	}
+	return "", false
+}
+
+// promptName is the name after mark in the first word of prompt, which ends at the first
+// white space. False when that word does not start with mark followed by a name.
+func promptName(prompt, mark string) (string, bool) {
+	word := prompt
+	if end := strings.IndexFunc(prompt, unicode.IsSpace); end >= 0 {
+		word = prompt[:end]
+	}
+	if name, ok := strings.CutPrefix(word, mark); ok && name != "" {
+		return name, true
+	}
+	return "", false
+}
+
 // Dispatcher is a [Launcher] whose launch arguments differ on a dispatched run, one
 // given a run key, which works on a repository this machine does not trust. A runtime
 // that does not implement it starts a dispatched run with the launch's arguments.
@@ -396,6 +528,49 @@ type TranscriptLinker interface {
 	// TranscriptFolder is the folder, relative to the configuration directory and with
 	// no .. name, such as projects.
 	TranscriptFolder() string
+}
+
+// HarnessHomeFile is the name of the file that has the path of the harness home, for a
+// walled run of a runtime whose skills the run copies out of the harness home, as a
+// walled Codex run does. The harness looks for its home in the folders above its skills,
+// and finds none above a copy, so it reads the path in this file, which the run binds
+// read-only beside the skills folder: the session can neither change nor replace it.
+// [WriteHarnessHomeFile] writes the file.
+const HarnessHomeFile = "qory-harness-home"
+
+// WriteHarnessHomeFile writes [HarnessHomeFile] as a new file in dir, a folder on this
+// machine that the session cannot write, and returns the file's path, which the run binds
+// read-only at the name [HarnessHomeFile] beside the skills folder in the wall. The
+// content is home and one line break: home is the path of the harness home as the
+// session sees it, the value the session gets as QORY_HARNESS_HOME. The file has mode
+// 0644 whatever the umask, so a session of any user reads it. A home that is no absolute
+// path, or that has a line break, fails, and so does a write where anything is at the
+// file's path already, a link included: the open follows no link.
+func WriteHarnessHomeFile(dir, home string) (string, error) {
+	if !filepath.IsAbs(home) || strings.ContainsAny(home, "\r\n") {
+		// The fix has each place a line break comes from: --home, which also replaces
+		// harness.home and the cache folder, and the name of the checkout's folder, which
+		// is in the path of every home outside the checkout.
+		return "", exports.Refuse("Give --home an absolute path, with no line break in it or in the checkout folder's name.",
+			"A walled run writes the path of the harness home in one line of a file, and "+exports.Value(home, true)+" is not such a path.")
+	}
+	p := filepath.Join(dir, HarnessHomeFile)
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL|openFlags, 0o644)
+	if err == nil {
+		_, err = f.WriteString(home + "\n")
+		// OpenFile takes the umask off the mode. The first failure is the cause.
+		if modeErr := f.Chmod(0o644); err == nil {
+			err = modeErr
+		}
+		if closeErr := f.Close(); err == nil {
+			err = closeErr
+		}
+	}
+	if err != nil {
+		return "", exports.Refuse("Check the disk of the file in the next line, then start the run again.",
+			"The write of the file with the path of the harness home failed: "+strings.TrimSuffix(exports.HideError(err).Error(), ".")+".")
+	}
+	return p, nil
 }
 
 // LaunchEnv is the variables the harness sets when the runtime's program starts, beside
@@ -713,12 +888,8 @@ func Build(res *compose.Result, home string, runtimes ...Runtime) (err error) {
 	if len(runtimes) == 0 {
 		return errors.New("build needs at least one runtime")
 	}
-	// The qory directory and the home are qory's own, and a symlink at either, which a
-	// repository can commit, would carry the tree and the remove wherever it points.
-	for _, path := range []string{filepath.Dir(home), home} {
-		if err := realDir(path); err != nil {
-			return err
-		}
+	if err := CheckHome(home); err != nil {
+		return err
 	}
 	tmp := home + ".tmp"
 	if err := os.RemoveAll(tmp); err != nil {
@@ -736,6 +907,20 @@ func Build(res *compose.Result, home string, runtimes ...Runtime) (err error) {
 		return err
 	}
 	return os.Rename(tmp, home)
+}
+
+// CheckHome refuses a home that [Build] does not write: a link, or anything that is not a
+// folder, at the home or at the folder that holds it, as a [*ForeignPathError]. The qory
+// directory and the home are qory's own, and a symlink at either, which a repository can
+// commit, would carry the tree and the remove wherever it points. A path that does not
+// exist yet is fine. CheckHome only reads, so a dry run calls it too.
+func CheckHome(home string) error {
+	for _, path := range []string{filepath.Dir(home), home} {
+		if err := realDir(path); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // BuildAt writes the composed tree into stage, addressed as home: the paths written into
@@ -2103,8 +2288,12 @@ func removeOwnLink(root, path string) error {
 }
 
 // exclude appends one line to the checkout's clone-local exclude file, once. A checkout
-// outside git has no such file, and then there is nothing to exclude and no error.
+// outside git has no such file, and then there is nothing to exclude and no error. For a
+// checkout of [WithNoGit] it is [ExcludeWithNoGit].
 func exclude(root, line string) error {
+	if gitless(root) {
+		return ExcludeWithNoGit(root, line)
+	}
 	file, err := checkout.ExcludeFile(root)
 	if file == "" || err != nil {
 		return err
@@ -2203,8 +2392,14 @@ func Exclude(root, line string) error { return exclude(root, line) }
 // for every worktree of it, so the line stays while another worktree still has something
 // at the path it names: that worktree composed it, and its own remove takes the line in
 // turn. A file without the line, no file, or a checkout outside git is nothing to change
-// and no error.
+// and no error. A checkout of [WithNoGit] keeps the line, since whether another worktree
+// holds the path is git's answer. The line then still hides the path: a file made there
+// later is ignored by git, and a run's push leaves it out, until a compose that runs git
+// removes the line.
 func unexclude(root, line string) error {
+	if gitless(root) {
+		return nil
+	}
 	file, err := checkout.ExcludeFile(root)
 	if file == "" || err != nil {
 		return err

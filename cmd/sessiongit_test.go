@@ -68,8 +68,9 @@ func runReport(t *testing.T) report.Report {
 
 // TestALaterSessionReadsNoObjectOfTheCheckout: before session 2 of a write-no-push run, which has
 // no push step and so no check of the checkout's .git, qory runs no git in the checkout that
-// reads an object, and no program of the checkout's configuration runs. The report of session 2
-// has the worktree section of session 1, whatever the agent left in .git.
+// reads an object, and no program of the checkout's configuration runs. Neither session's report
+// has a worktree section: a run given a run key reads no base branch, whatever the agent left
+// in .git.
 func TestALaterSessionReadsNoObjectOfTheCheckout(t *testing.T) {
 	for name, config := range lazyFetches {
 		t.Run(name, func(t *testing.T) {
@@ -126,8 +127,8 @@ func TestALaterSessionReadsNoObjectOfTheCheckout(t *testing.T) {
 			if _, err := os.Lstat(marker); err == nil {
 				t.Error("the program ran")
 			}
-			if first.Worktree == nil || second.Worktree == nil || *first.Worktree.Base != *second.Worktree.Base {
-				t.Errorf("the worktree section of session 1 is %+v and of session 2 %+v, want the same one", first.Worktree, second.Worktree)
+			if first.Worktree != nil || second.Worktree != nil {
+				t.Errorf("the worktree section of session 1 is %+v and of session 2 %+v, want none", first.Worktree, second.Worktree)
 			}
 		})
 	}

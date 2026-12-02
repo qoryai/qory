@@ -173,7 +173,7 @@ func TestWriteWalledHomeKeepsRulesAndAgentsToTheLimit(t *testing.T) {
 				return l
 			}
 			files := filepath.Join(t.TempDir(), "fixed")
-			_, err := WriteWalledHome(dir, files, WalledRun{})
+			_, err := WriteWalledHome(dir, files, WalledRun{HarnessHome: filepath.Dir(dir)})
 			if c.want != "" {
 				if err == nil || err.Error() != c.want {
 					t.Errorf("WriteWalledHome: %v, want %q", err, c.want)

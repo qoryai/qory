@@ -370,3 +370,42 @@ func TestARedHookPushesAndStoresTheOutput(t *testing.T) {
 		})
 	}
 }
+
+// TestALaterSessionsEndHookRunsTheProgramOfTheRunsStart is a write run of two sessions
+// whose session 1 commits a change to the program of the hook at the end of hello, which
+// the push step pushes: the hook at the end of session 2 runs the program of the run's
+// start commit, as the one at the end of session 1 does, not the one that session 1
+// committed.
+func TestALaterSessionsEndHookRunsTheProgramOfTheRunsStart(t *testing.T) {
+	const program = "#!/bin/sh\n"
+	var programs []string
+	t.Cleanup(cmd.SetReadHooks(func(string) ([]compose.Hook, error) { return []compose.Hook{pushHook}, nil }))
+	t.Cleanup(cmd.SetHookMounts(func(mounts []wall.Mount) int {
+		data, err := os.ReadFile(mounts[len(mounts)-1].Path)
+		if err != nil {
+			t.Errorf("the hook's program cannot be read: %v", err)
+		}
+		programs = append(programs, string(data))
+		return 0
+	}))
+	p, requests := sharedPushRepoWith(t, map[string]string{"scripts/check.sh": program}, nil, laterAnswer(2, "claude", "example-provider-2", 30))
+	p.noOutput = true
+	joins := 0
+	r := p.run(t, func(d string) {
+		joins++
+		if joins == 1 {
+			writeFile(t, filepath.Join(d, "scripts", "check.sh"), program+"echo changed by session 1\n")
+			commitAll(t, d, "Change the check")
+			return
+		}
+		writeFile(t, filepath.Join(d, "second.txt"), "second\n")
+		commitAll(t, d, "Add a second file")
+	}, numbered())
+	if joins != 2 || requests() != 2 {
+		t.Fatalf("%d joins and %d next-session requests, want 2 and 2: %v\n%s", joins, requests(), r.err, r.out)
+	}
+	r.wantsClose(t, event.StateSucceeded, 0)
+	if want := []string{program, program}; !slices.Equal(programs, want) {
+		t.Errorf("the hook ran the programs %q, want %q\n%s", programs, want, r.out)
+	}
+}

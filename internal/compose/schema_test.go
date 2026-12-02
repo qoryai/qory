@@ -47,6 +47,9 @@ func TestSchemas(t *testing.T) {
 	}
 	dirs, _ := filepath.Glob(filepath.Join(fixtures, "*"))
 	for _, dir := range dirs {
+		if filepath.Base(dir) == stepManifests {
+			continue
+		}
 		errText, _ := os.ReadFile(filepath.Join(dir, "expected", "error.txt"))
 		// fix is the fix line of the first refusal; a later line names the file to edit.
 		fix, _, _ := strings.Cut(string(errText), "\n")
@@ -54,7 +57,7 @@ func TestSchemas(t *testing.T) {
 		// knows the kinds and not the base stack's points.
 		badKind := strings.Contains(string(errText), "kind ") && !strings.Contains(string(errText), "hooks[")
 		wantInvalid := strings.Contains(string(errText), "apiVersion") || badKind || strings.HasPrefix(fix, "Set qory to ") ||
-			strings.Contains(string(errText), " in qory.yaml.") && (strings.Contains(fix, " workflows.") || strings.HasPrefix(fix, "Remove workflows ")) ||
+			strings.Contains(string(errText), " in qory.yaml.") && (strings.Contains(fix, " workflows.") || strings.HasPrefix(fix, "Remove workflows ") || strings.HasPrefix(fix, "Set before_session.")) ||
 			strings.Contains(string(errText), "bind.") && strings.Contains(string(errText), " in qory.yaml") && !strings.Contains(string(errText), " as many, ")
 		// A runtime's pin that is not an exact version, or of a runtime qory does not
 		// install, fails the schema of the file that sets it.
@@ -75,7 +78,10 @@ func TestSchemas(t *testing.T) {
 			t.Errorf("%s: the document failed the schema: %v", dir, err)
 		}
 		if f := filepath.Join(dir, "stack", "qory-stack.yaml"); fileExists(f) {
-			wantBadStack := (strings.HasPrefix(fix, "Set workflows.") || pinRefused) && strings.Contains(string(errText), " is in stack/qory-stack.yaml.") ||
+			// A before_session refusal's fix line has no workflows.<name>, so that it fits in
+			// 100 characters with the longest workflow name.
+			wantBadStack := (strings.HasPrefix(fix, "Set workflows.") || strings.HasPrefix(fix, "Set before_session.") || pinRefused) &&
+				strings.Contains(string(errText), " is in stack/qory-stack.yaml.") ||
 				planOnNoWrite && fileHas(f, "plan:") ||
 				fix == "Remove the key, or rename it to one qory-stack.yaml reads." && strings.Contains(string(errText), " of stack/qory-stack.yaml.")
 			err := stackSchema.Validate(document(t, f))
@@ -610,6 +616,76 @@ func TestSchemasKnowTheThreeWorkflowAccessLevels(t *testing.T) {
 	}
 }
 
+// TestSchemasKnowBeforeSession is the config schema and the stack schema with a workflow
+// that declares before_session: artifact and pinned_by.artifact take an artifact type,
+// member one name, pinned_by.member one name or names joined by dots, and pushed_by a
+// workflow name. A missing, empty or ill-formed value, a key that before_session or
+// pinned_by does not have, and a value that is not a mapping fail.
+func TestSchemasKnowBeforeSession(t *testing.T) {
+	c := jsonschema.NewCompiler()
+	composeSchema, err := c.Compile("../../contracts/harness/v1/config.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stackSchema, err := c.Compile("../../contracts/harness/v1/stack.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		before string
+		valid  bool
+	}{
+		{`{"artifact": "check-lock", "member": "step_manifest", "pinned_by": {"artifact": "check-criteria", "member": "criteria.version"}, "pushed_by": "write-checks"}`, true},
+		{`{"artifact": "a1", "member": "m_2", "pinned_by": {"artifact": "c", "member": "a.b_2.c3"}, "pushed_by": "w"}`, true},
+		{`{"artifact": "` + strings.Repeat("a", 64) + `", "member": "m", "pinned_by": {"artifact": "check-criteria", "member": "criteria.version"}, "pushed_by": "write-checks"}`, true},
+		{`{"artifact": "c", "member": "m", "pinned_by": {"artifact": "c", "member": "v"}, "pushed_by": "a` + strings.Repeat("b", 54) + `"}`, true},
+		{`{"artifact": "` + strings.Repeat("a", 65) + `", "member": "m", "pinned_by": {"artifact": "check-criteria", "member": "criteria.version"}, "pushed_by": "write-checks"}`, false},
+		{`{"artifact": "Check_Lock", "member": "m", "pinned_by": {"artifact": "check-criteria", "member": "criteria.version"}, "pushed_by": "write-checks"}`, false},
+		{`{"artifact": "", "member": "m", "pinned_by": {"artifact": "check-criteria", "member": "criteria.version"}, "pushed_by": "write-checks"}`, false},
+		{`{"artifact": "check-lock", "member": "", "pinned_by": {"artifact": "check-criteria", "member": "criteria.version"}, "pushed_by": "write-checks"}`, false},
+		{`{"artifact": "check-lock", "member": "step-manifest", "pinned_by": {"artifact": "check-criteria", "member": "criteria.version"}, "pushed_by": "write-checks"}`, false},
+		{`{"artifact": "check-lock", "member": "steps.m", "pinned_by": {"artifact": "check-criteria", "member": "criteria.version"}, "pushed_by": "write-checks"}`, false},
+		{`{"artifact": "check-lock", "member": 3, "pinned_by": {"artifact": "check-criteria", "member": "criteria.version"}, "pushed_by": "write-checks"}`, false},
+		{`{"artifact": "check-lock", "pinned_by": {"artifact": "check-criteria", "member": "criteria.version"}, "pushed_by": "write-checks"}`, false},
+		{`{"member": "m", "pinned_by": {"artifact": "check-criteria", "member": "criteria.version"}, "pushed_by": "write-checks"}`, false},
+		{`{"artifact": "check-lock", "member": "m", "pushed_by": "w"}`, false},
+		{`{"artifact": "check-lock", "member": "m", "pinned_by": {"artifact": "c", "member": "v"}}`, false},
+		{`{"artifact": "check-lock", "member": "m", "pinned_by": {"artifact": "c"}, "pushed_by": "w"}`, false},
+		{`{"artifact": "check-lock", "member": "m", "pinned_by": {"member": "v"}, "pushed_by": "w"}`, false},
+		{`{"artifact": "check-lock", "member": "m", "pinned_by": {"artifact": "C", "member": "v"}, "pushed_by": "w"}`, false},
+		{`{"artifact": "check-lock", "member": "m", "pinned_by": {"artifact": "c", "member": "a..b"}, "pushed_by": "w"}`, false},
+		{`{"artifact": "check-lock", "member": "m", "pinned_by": {"artifact": "c", "member": ".a"}, "pushed_by": "w"}`, false},
+		{`{"artifact": "check-lock", "member": "m", "pinned_by": {"artifact": "c", "member": "a."}, "pushed_by": "w"}`, false},
+		{`{"artifact": "check-lock", "member": "m", "pinned_by": {"artifact": "c", "member": "v", "x": "y"}, "pushed_by": "w"}`, false},
+		{`{"artifact": "check-lock", "member": "m", "pinned_by": null, "pushed_by": "w"}`, false},
+		{`{"artifact": "check-lock", "member": "m", "pinned_by": {"artifact": "c", "member": "v"}, "pushed_by": "Write"}`, false},
+		{`{"artifact": "check-lock", "member": "m", "pinned_by": {"artifact": "c", "member": "v"}, "pushed_by": "a` + strings.Repeat("b", 55) + `"}`, false},
+		{`{"artifact": "check-lock", "member": "m", "pinned_by": {"artifact": "check-criteria", "member": "criteria.version"}, "pushed_by": "write-checks", "pin": "x"}`, false},
+		{`null`, false},
+		{`"check-lock"`, false},
+	} {
+		in := `"workflows": {"verify": {"before_session": ` + c.before + `}}`
+		for name, schema := range map[string]struct {
+			schema *jsonschema.Schema
+			body   string
+		}{
+			"config": {composeSchema, `{"apiVersion": "qory.dev/v1alpha1", ` +
+				`"harness": {"target": {"runtime": "claude"}, ` +
+				`"modules": [{"name": "app"}], ` + in + `}}`},
+			"stack": {stackSchema, `{"apiVersion": "qory.dev/v1alpha1", ` +
+				`"modules": [{"name": "app"}], ` + in + `}`},
+		} {
+			var doc any
+			if err := json.Unmarshal([]byte(schema.body), &doc); err != nil {
+				t.Fatal(err)
+			}
+			if err := schema.schema.Validate(doc); (err == nil) != c.valid {
+				t.Errorf("%s schema, before_session %s: %v, want valid %t", name, c.before, err, c.valid)
+			}
+		}
+	}
+}
+
 // TestSchemasKnowWorkflowHooks takes harness.hooks with a program or an agent, and hook
 // points and extending.hooks in a stack, and refuses a hook with both or neither, a
 // review with a program, an unknown kind or key, a point outside end, start and inside,
@@ -934,14 +1010,17 @@ func TestQuestionsSchema(t *testing.T) {
 		{withItem(`""`), false},
 		{withItem(`"a\nb"`), false},
 		{withItem(`"a\u200bb"`), false},
-		// an option's proposal, only on a question that is about an entry
+		// an option's proposal, only on a question about an output: the new wording of
+		// the entry in about.item, or with no item the wording of a new entry
 		{proposalOn(withItem(`"ac-3"`), `"Use PostgreSQL 16."`), true},
 		{proposalOn(withItem(`"login"`), `"Use PostgreSQL 16."`), true},
 		{proposalOn(withItem(`"ac-3"`), `"`+strings.Repeat("a", 2000)+`"`), true},
 		{proposalOn(withItem(`"ac-3"`), `"Use PostgreSQL\n16."`), true},
 		{proposalOn(questionsDocument, `"Use PostgreSQL 16."`), false},
-		{proposalOn(replace(workItem, `"about": {"type": "proposal", "name": "main"}`), `"Use PostgreSQL 16."`), false},
-		{replace(`{"title": "None", "explanation": "Every read goes to the database."}`, `{"title": "None", "explanation": "Every read goes to the database.", "proposal": "Use no cache."}`), false},
+		{proposalOn(replace(workItem, `"about": {"type": "proposal", "name": "main"}`), `"Use PostgreSQL 16."`), true},
+		{proposalOn(replace(workItem, `"about": {"type": "acceptance-criteria", "name": "main"}`), `"The service answers in 200 ms."`), true},
+		{replace(`{"title": "None", "explanation": "Every read goes to the database."}`, `{"title": "None", "explanation": "Every read goes to the database.", "proposal": "Use no cache."}`), true},
+		{replace(option, option+`, {"title": "MySQL", "explanation": "The database of the reports.", "proposal": "Use MySQL 8."}`), false},
 		{strings.Replace(replace(redis, redis+`, "proposal": "Use Redis."`), `"about": {"type": "proposal", "name": "main"}`, `"about": {"type": "proposal", "name": "main", "item": "ac-3"}`, 1), true},
 		{proposalOn(withItem(`"ac-3"`), `""`), false},
 		{proposalOn(withItem(`"ac-3"`), `"`+strings.Repeat("a", 2001)+`"`), false},

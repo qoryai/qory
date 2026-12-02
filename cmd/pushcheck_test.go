@@ -679,7 +679,7 @@ func TestThePushStepChecksItsVersion(t *testing.T) {
 		t.Errorf("the push step ended %s, want failed\n%s", state, r.out)
 	}
 	wants(t, r.log(),
-		"qory run: "+deleteBranch+", then take the work item in again: qory pushed qory/"+workItem+", and the version of the artifact pull-request was not stored: the version did not pass the check for pull-request; the code is used\n"+
+		"qory run: "+notStoredFix+deleteBranch+"; qory pushed qory/"+workItem+", and the version of the artifact pull-request was not stored: the version did not pass the check for pull-request; the code is used\n"+
 			"qory run: The check for pull-request failed:\nqory run: pull-request.json: the title is not the work item's\n")
 	if strings.Contains(r.log(), "push again") || strings.Count(r.out, "The check for pull-request failed:") != 1 {
 		t.Errorf("the step's lines have \"push again\", or the check's line not once:\n%s", r.out)

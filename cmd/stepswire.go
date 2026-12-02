@@ -1,0 +1,226 @@
+package cmd
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/qoryai/forager/session"
+	"github.com/qoryai/forager/wall"
+
+	"github.com/qoryai/qory/internal/preparation"
+	"github.com/qoryai/qory/internal/runapi"
+	"github.com/qoryai/qory/internal/runcopy"
+	"github.com/qoryai/qory/internal/secretmask"
+	"github.com/qoryai/qory/internal/stack"
+	"github.com/qoryai/qory/internal/stepclone"
+	"github.com/qoryai/qory/internal/stepmanifest"
+)
+
+// The folders of the steps before a session, beside the run's in/, which no mount
+// reaches and which goes when the run ends: stepSourcesDir holds the private git source
+// of each repository, by its place in the run's list, and stepClonesDir the clone of each
+// step while it runs.
+const (
+	stepSourcesDir = "step-sources"
+	stepClonesDir  = "step-clones"
+)
+
+// Lines of the steps before a session. textStepsNoRepository is the stop of a run that
+// fetches no repository, and textStepStopped is the line of a step that did not run, or
+// that qory stopped: its stop line, then the step, and textSessionStarts after it when the
+// session starts. textStepsBeside stops a run whose step copies would lie in a place that a
+// container of the run binds.
+const (
+	textStepsNoRepository = "Give the work item a repository to work on, then take the work item in again.\n" +
+		"  The workflow %s runs steps before its session in copies of the run's repositories, and this run fetches none" + codeUsed
+	textStepStopped   = "%s\n  Step %s stopped, and its result has this line."
+	textSessionStarts = " The session starts with the results of every step."
+	textStepsBeside   = "Bind no folder that holds %s, then take the work item in again.\n" +
+		"  The steps before the session run in that folder, outside every folder of the session, and the run binds %s, which %s it" + codeUsed
+)
+
+// errStepsUsedTheLimit is the end of the steps before session 1 that used the whole of the
+// run's time limit, which they share with the session: the session does not join.
+var errStepsUsedTheLimit = errors.New("the steps before the session used the run's time limit")
+
+// stepsSince is the time the steps before session 1 took since they started at start. A
+// variable for the tests: a step's minutes are whole minutes, which a test does not wait.
+var stepsSince = time.Since
+
+// stepsPlan is what the steps before session 1 of a workflow that declares before_session
+// run from, made in the run's setup once the branch is checked out and before the setup
+// commands: the step manifest and the lock version it came from, the run's repositories
+// with their private git sources, the clones, and the folders.
+type stepsPlan struct {
+	workflow  string
+	manifest  *stepmanifest.Manifest
+	source    stepSource
+	repos     []stepclone.Repository
+	clones    stepClones
+	under     string
+	clonesDir string
+}
+
+// stepsSetup is what [planSteps] reads.
+type stepsSetup struct {
+	run    openedRun
+	branch *preparation.WorkBranch
+	// cwd is the working folder, which has the run's checkouts; in the run's inputs
+	// folder, whose parent no mount reaches.
+	cwd, in string
+	// snapshot, plans and written are the session's launch snapshot and the types that
+	// [startArtifacts] took.
+	snapshot       string
+	plans, written []string
+	workflow       string
+	before         stack.BeforeSession
+	// runLimit is the run's time limit, 0 for none.
+	runLimit time.Duration
+}
+
+// planSteps reads the step manifest of the session, see [readStepManifest], then makes the
+// private git source of each repository of s.branch, see [preparation.GitSource], with
+// the commit under review and the repository's put_back.base, and the clones of the
+// manifest's steps, see [stepclone.New]. Each source is made right after the fetch and the
+// branch's checkout, before the setup or a session can write a checkout's .git. A commit
+// that a checkout lacks is fetched by its id through the run's host proxy.
+func planSteps(ctx context.Context, s stepsSetup) (*stepsPlan, error) {
+	var client *runapi.Client
+	if hasRunAPI(s.run) {
+		httpClient, base, err := s.run.RunAPI()
+		if err == nil {
+			client, err = runapi.New(base, httpClient)
+		}
+		if err != nil {
+			return nil, lockReadFailed(s.before, s.workflow, err)
+		}
+	}
+	m, src, err := readStepManifest(ctx, client, s.snapshot, s.plans, s.written, s.workflow, s.before, s.runLimit)
+	if err != nil {
+		return nil, err
+	}
+	if s.branch == nil || len(s.branch.Repositories) == 0 {
+		return nil, fmt.Errorf(textStepsNoRepository, s.workflow)
+	}
+	under := filepath.Dir(s.in)
+	sources := filepath.Join(under, stepSourcesDir)
+	if err := os.Mkdir(sources, 0o700); err != nil {
+		return nil, fmt.Errorf(textStepDisk+"qory could not make the folder of the git sources.\n%w", err)
+	}
+	h, err := s.run.HostProxy()
+	if err != nil {
+		return nil, noHostProxy(err, true)
+	}
+	secretmask.Default().AddURLPassword(h.proxy.URL)
+	defer h.close()
+	var repos []stepclone.Repository
+	for i, r := range s.branch.Repositories {
+		source := filepath.Join(sources, strconv.Itoa(i))
+		if err := preparation.GitSource(ctx, s.cwd, os.Environ(), s.branch, r, h.proxy, source, putBackBases(m, r)...); err != nil {
+			return nil, fmt.Errorf("%w%s", err, codeUsed)
+		}
+		repos = append(repos, stepclone.Repository{Name: r.Path, Dir: r.Dir, Commit: r.Commit, Source: source})
+	}
+	clones, err := newStepClones(m, repos)
+	if err != nil {
+		return nil, fmt.Errorf("%w%s", err, codeUsed)
+	}
+	clonesDir := stepClonesFolder(under)
+	if err := os.Mkdir(clonesDir, 0o700); err != nil {
+		return nil, fmt.Errorf(textStepDisk+"qory could not make the folder of the step copies.\n%w", err)
+	}
+	return &stepsPlan{workflow: s.workflow, manifest: m, source: src, repos: repos, clones: clones, under: under, clonesDir: clonesDir}, nil
+}
+
+// stepClonesFolder is the folder that the clones of the steps are made in, under the
+// folder above the run's in/: the one place where the run chooses it. It does not exist
+// yet, and no mount reaches it.
+func stepClonesFolder(under string) string { return filepath.Join(under, stepClonesDir) }
+
+// newStepClones makes the clones of the steps of m, see [stepclone.New]. A variable for
+// the tests, whose temporary folder may be on a volume that ignores letter case, where
+// stepclone makes no clone.
+var newStepClones = func(m *stepmanifest.Manifest, repos []stepclone.Repository) (stepClones, error) {
+	c, err := stepclone.New(m, repos)
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// putBackBases are the commits of put_back.base of m for the repository r: an entry with
+// no repository is the run's repository, the one at ".".
+func putBackBases(m *stepmanifest.Manifest, r preparation.WorkRepository) []string {
+	if m.PutBack == nil {
+		return nil
+	}
+	var out []string
+	for _, b := range m.PutBack.Base {
+		if b.Repository == r.Path || b.Repository == "" && r.Dir == "." {
+			out = append(out, b.Commit)
+		}
+	}
+	return out
+}
+
+// runPlannedSteps runs the steps of p in run, see [runSteps], as session number, with the
+// Forager files, the written places and the limits of spec, on ctx, whose deadline is the
+// run's time limit. Each step that stopped gets its line through said; once the deadline
+// has passed the run ends, so the line does not say that the session starts. It returns
+// the folder of the step results.
+//
+// Before the first step, the folders of the clones and of the results must lie outside
+// the checkout, spec.Dir, which the setup container writes, and outside every mount of
+// the session: no other container of the run reaches a clone or a result. A cancel of ctx
+// returns ctx's error, never the line of the step that it cut short, so the run shows the
+// cancel.
+func runPlannedSteps(ctx context.Context, p *stepsPlan, run stepRunner, spec *runSpec, number int, said func(string)) (string, error) {
+	places := []string{spec.Dir}
+	for _, m := range spec.Mounts {
+		places = append(places, m.Path)
+	}
+	for _, dir := range []string{p.clonesDir, stepResultsDir(p.under, number)} {
+		for _, place := range places {
+			if how := session.Overlap(place, dir); how != "" {
+				return "", fmt.Errorf(textStepsBeside, strconv.Quote(dir), strconv.Quote(place), how)
+			}
+		}
+	}
+	folder, stops, err := runSteps(ctx, stepsRun{
+		run: run, clones: p.clones, manifest: p.manifest, repos: p.repos, source: p.source,
+		under: p.under, number: number, clonesDir: p.clonesDir,
+		foragerFiles: spec.ForagerFiles, written: spec.Written, limits: spec.Limits,
+	})
+	if ctx.Err() != nil && !pastDeadline(ctx) {
+		if folder != "" {
+			_ = runcopy.RemoveFolder(folder)
+		}
+		return "", ctx.Err()
+	}
+	if err != nil {
+		return "", err
+	}
+	for _, s := range stops {
+		said(stepStopLine(s, !pastDeadline(ctx)))
+	}
+	return folder, nil
+}
+
+// stepStopLine is [textStepStopped] for s: its stop line, each line after the first
+// indented by two spaces, and the step, with [textSessionStarts] when starts is true.
+func stepStopLine(s stepStop, starts bool) string {
+	line := fmt.Sprintf(textStepStopped, strings.ReplaceAll(s.line, "\n", "\n  "), stepText(s.step))
+	if starts {
+		line += textSessionStarts
+	}
+	return line
+}
+
+// stepsMount is the read-only mount of the step results at folder that the session gets.
+func stepsMount(folder string) wall.Mount { return wall.Mount{Path: folder, ReadOnly: true} }

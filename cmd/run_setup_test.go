@@ -17,7 +17,7 @@ import (
 )
 
 // setupRun is what a walled run from a control plane that lists repositories came to:
-// the specs its AgentEnv, its Setup and its session's join got, its output, its error,
+// the specs its SetupEnv, its Setup and its session's join got, its output, its error,
 // the outcomes its close got and the calls the run got.
 type setupRun struct {
 	agents []session.SessionSpec
@@ -38,7 +38,7 @@ func runSetUp(t *testing.T, h *hostFetch, where, repositories string, setupErr e
 	return runSetUpWith(t, h, where, repositories, setupErr, nil)
 }
 
-// runSetUpWith is [runSetUp] with agentEnv as the result of the run's AgentEnv, nil for
+// runSetUpWith is [runSetUp] with agentEnv as the result of the run's SetupEnv, nil for
 // the fake's: the server's system and repositories.
 func runSetUpWith(t *testing.T, h *hostFetch, where, repositories string, setupErr error, agentEnv func() ([]string, error)) setupRun {
 	t.Helper()
@@ -61,7 +61,7 @@ func runSetUpWith(t *testing.T, h *hostFetch, where, repositories string, setupE
 			r.setups = append(r.setups, s)
 			return setupErr
 		},
-		AgentEnv: func(s session.SessionSpec) ([]string, error) {
+		SetupEnv: func(s session.SessionSpec) ([]string, error) {
 			r.agents = append(r.agents, s)
 			if agentEnv != nil {
 				return agentEnv()
@@ -89,9 +89,9 @@ var prepareCommand = []session.SetupCommand{
 
 // TestAWalledRunSetsUpOutsideWithTheJoinsPlaces is a walled run from a control plane
 // that lists acme/shop, with wall.setup absent and set to outside: once qory run fetched
-// the repository and composed the harness, AgentEnv gets the session's spec as the join
+// the repository and composed the harness, SetupEnv gets the session's spec as the join
 // gets it, and the run's Setup gets one command, prepare, which runs qory run prepare
-// from the qory inside, AgentEnv's result as its variables, and the session's working
+// from the qory inside, SetupEnv's result as its variables, and the session's working
 // folder, ForagerFiles, Written and Limits as the join gets them, so the setup
 // container is checked and limited as the agent's container is. The session that
 // joins has no setup commands.
@@ -101,9 +101,9 @@ func TestAWalledRunSetsUpOutsideWithTheJoinsPlaces(t *testing.T) {
 			h := newHostFetch(t, "", "main")
 			r := runSetUp(t, h, where, "acme/shop", nil)
 			if !errors.Is(r.err, cmd.ErrJoinedNowhere) || len(r.agents) != 1 || len(r.setups) != 1 || len(r.joins) != 1 {
-				t.Fatalf("%d AgentEnvs, %d setups, %d joins, %v (exit %d)\n%s", len(r.agents), len(r.setups), len(r.joins), r.err, cmd.ExitCode(r.err), r.out)
+				t.Fatalf("%d SetupEnvs, %d setups, %d joins, %v (exit %d)\n%s", len(r.agents), len(r.setups), len(r.joins), r.err, cmd.ExitCode(r.err), r.out)
 			}
-			if want := []string{"host proxy", "host proxy closed", "stack proxy", "stack proxy closed", "fetch image", "agent env", "setup", "join"}; !slices.Equal(r.calls, want) {
+			if want := []string{"host proxy", "host proxy closed", "stack proxy", "stack proxy closed", "fetch image", "setup env", "setup", "join"}; !slices.Equal(r.calls, want) {
 				t.Errorf("the calls: %v, want %v", r.calls, want)
 			}
 			s, j := r.setups[0], r.joins[0]
@@ -114,7 +114,7 @@ func TestAWalledRunSetsUpOutsideWithTheJoinsPlaces(t *testing.T) {
 				t.Errorf("the setup's variables: %q, want %q", s.Env, want)
 			}
 			if a := r.agents[0]; a.Dir != j.Dir || a.Runtime != j.Runtime || !slices.Equal(a.LaunchFixed, j.LaunchFixed) || !slices.Equal(a.LaunchDefaults, j.LaunchDefaults) || !slices.Equal(a.Variables.Machine, j.Variables.Machine) || !slices.Equal(a.Variables.Run, j.Variables.Run) {
-				t.Errorf("AgentEnv got a spec other than the join's:\n%+v\n%+v", a, j)
+				t.Errorf("SetupEnv got a spec other than the join's:\n%+v\n%+v", a, j)
 			}
 			if s.Dir == "" || s.Dir != j.Dir {
 				t.Errorf("the setup's working folder is %q, the join's %q", s.Dir, j.Dir)
@@ -197,10 +197,10 @@ func TestAFailedSetupCommandFailsTheRun(t *testing.T) {
 	}
 }
 
-// TestAnAgentEnvErrorFailsTheRunBeforeTheSetup is AgentEnv's error for a setup
+// TestASetupEnvErrorFailsTheRunBeforeTheSetup is SetupEnv's error for a setup
 // outside: qory run prints its line, the fix first, closes the run as failed with no
 // session, and exits 1. Neither the setup nor a session runs.
-func TestAnAgentEnvErrorFailsTheRunBeforeTheSetup(t *testing.T) {
+func TestASetupEnvErrorFailsTheRunBeforeTheSetup(t *testing.T) {
 	h := newHostFetch(t, "", "main")
 	const line = "open a new run for the agent's environment: the run is closed"
 	r := runSetUpWith(t, h, "", "acme/shop", nil, func() ([]string, error) { return nil, errors.New(line) })
@@ -215,8 +215,8 @@ func TestAnAgentEnvErrorFailsTheRunBeforeTheSetup(t *testing.T) {
 	}
 }
 
-// TestASetupVariableRefusalFailsTheRun is Setup's refusal of a variable of AgentEnv's
-// result, from a fake AgentEnv: Setup's refusal reaches the user unchanged, as qory
+// TestASetupVariableRefusalFailsTheRun is Setup's refusal of a variable of SetupEnv's
+// result, from a fake SetupEnv: Setup's refusal reaches the user unchanged, as qory
 // run's error, the fix first; the run closes as failed with no session, and no session
 // joins.
 func TestASetupVariableRefusalFailsTheRun(t *testing.T) {

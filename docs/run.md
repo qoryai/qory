@@ -455,6 +455,7 @@ When the run ends, qory says how, and its exit status goes with it:
   | the setup commands | `move slow work of the lifecycle commands in devcontainer.json into the run's image` |
   | the removal of the setup container | `check that this machine's container engine responds, then start the run again` |
   | the record of what the setup changed | `make the setup commands change fewer files in the checkout, then start the run again` |
+  | the copy of the commits for the steps | `check the gateway's connection to the repositories' host, then start the run again` |
 
   The line contains `the agent` in place of `<runtime>` when the limit came during the
   read of the work item's branch or the fetch of the run's repositories, and when the
@@ -862,6 +863,7 @@ session:
     timeout: 5h30m         # stop the agent this long after it starts
     stop_signal: SIGINT    # requests it to stop; the runtime's descriptor's, else SIGTERM
     stop_grace: 30s        # between that signal and SIGKILL; 10s
+    inactivity: 90m        # stop a session that shows no progress this long; no limit unless set
 wall:                      # start the runtime in a container; optional
   adapter: docker
   image: example.com/agent@sha256:…     # the runtime and your toolchain, FROM Qory's
@@ -1296,10 +1298,10 @@ the runtime reaches.
 
 ## Time limits
 
-A denied connection is recorded, and the session goes on. Only a time limit you set ends
-a session.
+A denied connection is recorded, and the session goes on. Only a time limit or an
+inactivity limit you set ends a session (see [The inactivity limit](#the-inactivity-limit)).
 
-Set it with `--timeout 5h30m`, or with `session.run.timeout`. The limit counts from the
+Set the time limit with `--timeout 5h30m`, or with `session.run.timeout`. The limit counts from the
 agent's start, so it covers the agent's session alone: not the steps before the agent's
 start, which have a separate limit of 30 minutes, and not the full suite's after step (see [The full
 suite](#the-full-suite)). When the limit is reached:
@@ -1326,7 +1328,10 @@ its files take on disk, at most 60 minutes.
 `--timeout 0` lifts the limit `forager.yaml` sets.
 
 A run from a run code takes the time limit of its session only from `time_limit_minutes`
-in the run's documents, counted from the agent's start as for any run. A later session of
+in the run's documents, counted from the agent's start as for any run. When the workflow
+declares `before_session`, the limit counts from the first step before the session, and the
+session gets what the steps left (see [The steps before the
+session](#the-steps-before-the-session)). A later session of
 a run of several sessions takes it from its next-session answer (see [A run of several
 sessions](#a-run-of-several-sessions)). Qory Apiary writes it
 from the Time limit of the run's workflow on the Workflows page, and writes 180 minutes for
@@ -1338,9 +1343,49 @@ suite's after step (see [The full suite](#the-full-suite)) and the push step of 
 run with exit 2, and `session.run.timeout` does not apply to it (see [The run key from a run
 code](#the-run-key-from-a-run-code)).
 
+### The inactivity limit
+
+Set `session.run.inactivity` in `forager.yaml`, such as `90m`, to stop a session that shows
+no progress for that long. Without it, a session has no inactivity limit. The limit applies
+to every session on the machine, a run from a run code included, and no flag sets it.
+`qory config` lists it, or `(none)`.
+
+Progress is any of these:
+
+- a transcript of the session grows, the main one or a subagent's;
+- the runtime writes output, or a setup command writes a line;
+- a hook's event reaches the run.
+
+Set the limit longer than the longest single shell call of your harness. During one shell
+call, such as a test suite that runs for 40 minutes, nothing shows progress, so a shorter
+limit stops the session.
+
+When the limit is reached:
+
+- the runtime is stopped, as at the time limit;
+- the run closes `failed`, with no reason, or, in a run of several sessions, the
+  next-session request says `failed`. The session's exit event in `events.jsonl` keeps how
+  the runtime exited, so it says `succeeded` when the runtime exits 0 at the stop signal;
+- `qory run` prints `Find what the agent waited for in output.log of the run's record, or
+  raise session.run.inactivity in forager.yaml. qory stopped the session because no agent
+  made progress for <limit>.` qory names the run's record as the run ends (see [The
+  record](#the-record)).
+
+A value of `session.run.inactivity` that is no duration above zero stops `qory run`, exit 2,
+before anything starts: `Set session.run.inactivity to a duration above zero, such as 5h30m
+or 30s.`, then, for the value `90`, `"90" is not a duration above zero.` qory prints the
+value only when it has at most 32 characters, each a digit, `.`, `-`, `+` or a letter of a
+unit (`n`, `s`, `u`, `m`, `h`); for any other value the line is `The value is not one.`
+
+In a run of one session, `qory run` prints the line as the run ends, and exits with the
+runtime's exit status, or 1 when a signal ended the runtime or it exited 0. In a run of
+several sessions, the next-session request says `failed`, and the line comes before the
+next session starts, or as the run's last line when no session follows, with the same exit
+status (see [A run of several sessions](#a-run-of-several-sessions)).
+
 ### How the runtime is stopped
 
-The runtime is stopped at the limit, or when `qory run` gets a signal. Then:
+The runtime is stopped at a limit, or when `qory run` gets a signal. Then:
 
 1. The runtime gets the stop signal: `--stop-signal` or `session.run.stop_signal`, else the one
    its descriptor sets, else `SIGTERM`.
@@ -1438,7 +1483,9 @@ gets `403`.
 ## A run's variables
 
 Several sources may set a variable of the agent's process. For each name, the run takes
-the value of the highest source that sets it:
+the value of the highest source that sets it. In a walled run, sources 2 to 4 reach the
+agent only under a name that starts with `AGENT_`: see [The agent's variables and the
+setup's](#the-agents-variables-and-the-setups).
 
 1. The values qory and the runtime fix: Forager's names, `QORY_HARNESS_HOME`, and the
    variables of the runtime's launch template, such as Codex's `CODEX_HOME`. No
@@ -1463,16 +1510,110 @@ wall, since the machine holds an access key: see [An access key needs a
 wall](#an-access-key-needs-a-wall).
 
 A value that loses is left out, and the run starts. When a value of `--env` loses, `qory
-run` prints a line that says why:
+run` prints a line that says why, with the name as `--env` gives it, such as
+`AGENT_LOG_LEVEL`:
 
 ```
-qory run: LOG_LEVEL from --env is not used: apiary.example.com sets it
+qory run: AGENT_LOG_LEVEL from --env is not used: apiary.example.com sets it
 qory run: LOG_LEVEL from --env is not used: no source may set it
 qory run: LOG_LEVEL from --env is not used: the harness sets it
 ```
 
 `dev.qory.run.policy_applied` lists every variable by name, never a value: the source
 whose value applies, and each value that lost, with its source and why.
+
+### The agent's variables and the setup's
+
+In a walled run, only a variable whose name starts with `AGENT_`, in exact case, reaches
+the agent's container. It arrives there with the prefix removed once: `AGENT_MAPS_KEY`
+arrives as `MAPS_KEY`, and `AGENT_AGENT_X` as `AGENT_X`. A name in another case, such as
+`agent_maps_key`, is an ordinary name.
+
+The rule covers the values of sources 2 to 4: the server's, `--env` and `wall.env`.
+
+- Every other variable of those sources reaches only the setup container, under its name,
+  unless Forager's deny list, `denied-variables.json`, lists it: then it reaches no
+  container. A program that the setup starts holds these values, and the agent can reach
+  that program over the run's network.
+- `AGENT_X` reaches the setup container too, as `X`, unless an unprefixed `X` is set, which
+  then wins there. Each container has one value per name.
+- A setup in the agent's container, with `wall.setup: inside`, gets only the agent's
+  variables.
+- The values of source 1, Forager's names among them, and the harness's defaults, source
+  5, are exempt: they keep their names. So are the server's `QORY_RUN_SYSTEM` and
+  `QORY_RUN_REPOSITORIES`.
+
+The rule covers walled runs only. An unwalled run passes each variable under the name it is
+given.
+
+When a value of `--env` or `wall.env` does not reach the agent because its name has no
+`AGENT_`, `qory run` prints a line once per name for the run, with the name that brings
+the value in:
+
+```
+qory run: use AGENT_DEPLOY_TARGET in --env: the agent gets only AGENT_ names
+qory run: use AGENT_DEPLOY_TARGET in wall.env: the agent gets only AGENT_ names
+```
+
+- Every walled run prints the line: with a setup container, with a setup in the agent's
+  container (`wall.setup: inside`), and with no setup. With setup commands in the agent's
+  container, Forager also prints `Prefix DEPLOY_TARGET with AGENT_ for the setup in the
+  agent's container.`
+- A long name is shortened in the line, and a line after it gives the full name.
+- A name in both `--env` and `wall.env` gets the `--env` line.
+- No line is printed when an `AGENT_` name already gives the agent that name.
+- When the `AGENT_` name would not bring the value in either, because Forager's deny
+  list, `denied-variables.json`, lists the name or the run fixes it, a value of `--env`
+  gets the line of why it is not used, such as `qory run: PATH from --env is not used: no
+  source may set it`, and a value of `wall.env` gets none.
+- A forge token or a model key of that list, such as `GH_TOKEN`, is the exception when no
+  setup container gets it: with no setup, or with `wall.setup: inside`. Then `qory run`
+  prints, at each session, how to pass it instead:
+
+  ```
+  qory run: remove GH_TOKEN from --env: the gateway gives the agent its forge token
+    Without a run key, define the token under gateway.credentials in forager.yaml.
+  qory run: Remove wall.env[2].
+    It is GH_TOKEN, and the gateway gives the agent its forge token.
+    Without a run key, define the token under gateway.credentials in forager.yaml.
+    wall.env is in ~/.config/qory/forager.yaml.
+  ```
+
+  With a setup container, Forager prints the line for it.
+- A name that only the runtime's deny list or model overrides list, such as
+  `CLAUDE_CONFIG_DIR` or `ANTHROPIC_MODEL` for Claude Code, still gets the line, and its
+  `AGENT_` name is then not used either.
+
+The rest of the name after `AGENT_` must be a variable's name: a letter or `_`, then
+letters, digits or `_`. The rest is then checked like any name, in any case, as the agent's
+container would get it: `AGENT_QORY_X` is checked as `QORY_X`. Before a walled run starts,
+qory refuses an `--env` name that the agent's container could not get:
+
+- `remove AGENT_ from --env, or add a name after it, such as AGENT_MAPS_KEY`
+- `rename "AGENT_9X" in --env: after AGENT_ use A-Z, a-z, 0-9 and _, not a digit first`,
+  with the name quoted, so a control byte in it is printed escaped
+- `remove AGENT_PATH from --env: --env never sets PATH in a walled run`, for a rest that is
+  Forager's or that Forager's deny list, `denied-variables.json`, lists, such as `HOME`,
+  `PATH`, `SSL_CERT_FILE`, a name that ends with `_PROXY`, or a name that starts with
+  `QORY_`
+- `remove AGENT_GH_TOKEN from --env: the gateway gives the agent its forge token`, then
+  `Without a run key, define the token under gateway.credentials in forager.yaml.`, for a
+  rest that the deny list lists as a forge token. See [Credentials the agent never
+  has](#credentials-the-agent-never-has).
+- `remove AGENT_ANTHROPIC_API_KEY from --env: the gateway gives the agent its model key`,
+  then `Without a run key, define a model key under gateway.credentials in forager.yaml.`,
+  for a rest that the deny list lists as a model key. See [The model key](#the-model-key).
+
+qory refuses such a name in `wall.env` as it reads `forager.yaml`, whatever the wall. The
+refusal has the same fix, with `wall.env[<n>]` in place of the name, then a line that
+contains the entry as written and the cause, then, for a forge token or a model key, the
+`Without a run key` line, then the file:
+
+```
+Remove wall.env[1].
+  It is AGENT_PATH, and wall.env never sets PATH.
+  wall.env is in ~/.config/qory/forager.yaml.
+```
 
 ## The server
 
@@ -1556,7 +1697,8 @@ register` and `qory run end` send nothing. Without a pin, neither does any of th
 Forager's, and so does `QORY_RUN_KEY`, the run key a starter gives a job. Every qory
 command reads them into memory when it starts, and removes them from its environment
 before it starts anything. So no session, worktree command, tool or integration it starts
-inherits them. A `wall.env` or `--env` that names one is refused. An unwalled agent can
+inherits them. A `wall.env` or `--env` that names one is refused, and in a walled run so is
+one that names it after `AGENT_`, such as `AGENT_QORY_RUN_KEY`. An unwalled agent can
 still read the environment qory started with on macOS, and on Linux the starting
 environment of the program that started qory, so a run while `QORY_ACCESS_KEY_SECRET` or
 `QORY_RUN_KEY` is set needs a wall: see [An access key needs a
@@ -1916,8 +2058,8 @@ code for it ([The run key from a run code](#the-run-key-from-a-run-code)):
   and closes it before anything starts, so nothing it starts inherits it. With 0, the
   agent's stdin is empty.
 - `QORY_RUN_KEY`: qory takes it out of its environment when it starts, as it does the access
-  key's variables, so no program it starts receives it. `--env` and `wall.env` refuse it.
-  Only a walled run takes it.
+  key's variables, so no program it starts receives it. `--env` and `wall.env` refuse it,
+  and `AGENT_QORY_RUN_KEY` too. Only a walled run takes it.
 
 Giving it both ways is refused: `--run-key-fd and QORY_RUN_KEY both give a run key; give it
 one way`. White space around the key is left out.
@@ -1966,7 +2108,10 @@ your `qory.yaml` and the files above the checkout set those. Without a wall, Cla
 reads the settings, `CLAUDE.md`, plugins and memory of the user running qory, as
 `--setting-sources user` reads them. Behind a wall, Claude Code starts on an empty
 configuration folder, as on every walled run of Claude Code: see [Claude Code behind a
-wall](#claude-code-behind-a-wall).
+wall](#claude-code-behind-a-wall). A run through `gateway.server.via` goes through the
+gateway that its run key names, and keeps the checkout rules of a run you start yourself:
+it gets none of these flags, and qory reads the checkout's `qory.yaml` as for a run
+without a run key.
 
 These checks guard against what the run's image and the repository's files leave in place: a
 configuration folder, managed settings or variables that change what Claude Code does. A
@@ -2149,15 +2294,21 @@ the run stops as it does for documents that break the schema. Only a run whose s
   temporary folder, which qory removes when the run ends. Behind a wall, `in/` is mounted
   read-only at the same path. The file has the inputs' members as they came, then one
   member that qory adds once the harness is composed, `qory`:
-  `{"harness_extensions": {…}, "outputs": […], "outbox": "…", "start_commits": […],
-  "start_artifacts": "…", "branch_base": {…}, "workflow": {"judges": true, "name": "…"}}`.
-  `harness_extensions` is the harness report's `extensions`, or `{}` when the harness has
-  none. `outputs` is the outputs of the work item's stage, or `[]` for none and for a run
-  with no run API, and `outbox` the absolute path of the session's outbox, left out for a
-  run with no outbox (see [The outputs of a session](#the-outputs-of-a-session)).
+  `{"run_id": "…", "harness_extensions": {…}, "outputs": […], "outbox": "…",
+  "start_commits": […], "start_artifacts": "…", "branch_base": {…}, "workflow": {"judges":
+  true, "name": "…"}}`. `run_id` is the id of the run, the same as `QORY_RUN_ID`, the
+  variable that Forager gives each session with the run's id. `harness_extensions` is the
+  harness report's `extensions`, or `{}` when the harness has none. `outputs` is the outputs
+  of the work item's stage, or `[]` for none and for a run with no run API, and `outbox` the
+  absolute path of the session's outbox, left out for a run with no outbox (see [The outputs
+  of a session](#the-outputs-of-a-session)).
   `start_commits` has, for each repository of the run's branch that the run may push,
   `{"path": <the repository's folder, absolute>, "commit": <the commit the session starts
-  at>}`, `[]` for a run with no branch; and `start_artifacts` is the folder of the session's
+  at>}`, and for each read target `{"path": …, "commit": <the commit the run fetched>,
+  "read_only": true}`, which the push and its checks skip; it is `[]` for a run with no
+  branch. A session of a workflow with steps before it also has `step_results`, the folder
+  of their results (see [The steps before the
+  session](#the-steps-before-the-session)). `start_artifacts` is the folder of the session's
   launch snapshot, `<in>/start-artifacts` (see [The scope check before the
   push](#the-scope-check-before-the-push)). `branch_base` is `{"commit": <id>, "tree": <id>}`:
   the commit where the work branch was cut from the target's history, and its tree id. qory
@@ -2171,14 +2322,41 @@ the run stops as it does for documents that break the schema. Only a run whose s
   values of its entry in the composed stack's `workflows` table that the harness reads:
   `name` is the workflow of the session, and `judges` is `false` when the entry has `judges:
   false`, and `true` when the entry has `judges: true`, has no `judges`, or is missing. A
-  run with no run code has no `workflow` member. Session 1 writes the file after the branch
-  switch and the setup, so its start commits are those the agent starts at; a later session
-  writes it before it starts, with the commits that the last push landed. A walled session
-  whose `--mount` or `wall.mounts` is at or inside `in/` stops before its setup: for a run
-  from a run code with `machine_setup_invalid` and `qory run: A wall mount is at or inside
-  the read-only inputs folder, so the session did not start.`, for a run with a run key with
-  `qory run: Remove the mount at or inside the read-only inputs folder from wall.mounts or
-  --mount.`; the mount and `in/` follow on two lines. A launch snapshot whose fetch fails
+  run with no run code has a `workflow` member only when its prompt, the arguments after
+  `--`, starts with the skill or command `workflow-<name>` or `<name>` of a workflow
+  `<name>` in the composed stack's `workflows` table, in the form of the runtime's headless
+  start or as a person types it, with or without Claude Code's plugin prefix. For example,
+  `qory run -- /workflow-write-acceptance-checks 123` gets `{"judges": …, "name":
+  "write-acceptance-checks"}`. Only the first command of the prompt counts. qory also reads
+  the command after the runtime's flags, such as `qory run -- --model opus /workflow-x 123`.
+  Still, put the command first after `--` (after `exec` for Codex; for
+  OpenCode, pass `--command <name>`) and the runtime's flags after it, such as
+  `qory run -- /workflow-x 123 --model opus`. Three kinds of flag before the command
+  leave the run with no `workflow` member: a flag that takes several words, such
+  as `--add-dir a b` for Claude Code, also takes a command right after them; a
+  flag whose value is optional, such as `--resume` for Claude Code, takes a command
+  right after it as its value; and qory reads a flag that it does not know as a
+  flag with no value, so the flag's value counts as the prompt. A run on a runtime
+  with no headless start, or whose prompt starts with no command or with a command
+  of no workflow in the table, has no `workflow` member, and goes on.
+  `runtime_limits` is `{"inactivity_ms": <n>}`, `session.run.inactivity` of `forager.yaml` in
+  milliseconds (see [The inactivity limit](#the-inactivity-limit)); it is absent when that
+  key is not set. A later session of a run of several sessions has `previous_session`, how
+  the session before it ended, such as `{"number": 1,
+  "workflow": "verify-a-ticket", "state": "ran", "stop": null, "exit": null, "signal": 15,
+  "timed_out": true, "limit": "inactivity", "ms": 1834000}`. `exit` is the runtime's exit
+  status, or `null` when a signal ended it, and `signal` that signal's number on this
+  machine. `timed_out` is `true` when a limit stopped the session, and `limit` says which:
+  `inactivity`, `run` for the session's time limit, or `null`. `ms` is how long the session
+  ran. Session 1 has no `previous_session`. Session 1
+  writes the file after the branch switch and the setup, so its start commits are those the
+  agent starts at; a later session writes it before it starts, with the commits that the
+  last push landed. A walled session whose `--mount` or `wall.mounts` is at or inside
+  `in/` stops before its setup: for a run from a run code with `machine_setup_invalid`
+  and `qory run: A wall mount is at or inside the read-only inputs folder, so the
+  session did not start.`, for a run with a run key with `qory run: Remove the
+  mount at or inside the read-only inputs folder from wall.mounts or --mount.`;
+  the mount and `in/` follow on two lines. A launch snapshot whose fetch fails
   stops the session with `run_api_failed` and `qory run: The fetch of the session's start
   artifacts failed, so the agent did not start.`, with the cause on the next line. A launch
   snapshot whose folders on this machine cannot be removed, made or copied stops the session
@@ -2190,22 +2368,24 @@ the run stops as it does for documents that break the schema. Only a run whose s
   harness's hooks read them as `$QORY_HARNESS_HOME/inputs.json`. In a home from `--home` or
   `harness.home`, and in an unwalled run's `.qory/harness`, qory removes that copy when the
   run ends, also after a failure or a stop; a home for that run alone goes as a whole. While
-  a person's run without a wall is open and its harness has a submit program, `qory harness
-  compose --check` reports `inputs.json extra` and exits 6. It passes again when the run
-  ends. After a run that was killed, it reports the file until the next `qory harness
+  a person's run without a wall, or one with `--home` or `harness.home`, is open, `qory
+  harness compose --check` reports `inputs.json extra` and exits 6. It passes again when the
+  run ends. After a run that was killed, it reports the file until the next `qory harness
   compose` or `qory harness remove`. A run with a run key and no run code gets the same
-  files, with the member `qory` alone, since it has no inputs: `{"qory":
-  {"harness_extensions": {…}, "outputs": [], "start_commits": […], "start_artifacts": "…"}}`
+  files, with the member `qory` alone, since it has no inputs: `{"qory": {"run_id": "…",
+  "harness_extensions": {…}, "outputs": [], "start_commits": […], "start_artifacts": "…"}}`
   in `in/` (read-only behind a wall), in the composed home, and after `--inputs` of its push
-  checks. A run with neither a run code nor a run key, whose composed harness has a submit
-  program (see [The submit program](#the-submit-program)), gets the file with the member
-  `qory` alone in the composed home only, `[]` as its `start_commits`, `""` as its
-  `start_artifacts`, and `qory.outbox` when it has an outbox; its push checks get no
-  `--inputs`. The compose replaces the home, so it deletes an `inputs.json` that is already
-  there. Inputs that have a member `qory` stop the run before it opens, with exit 1:
-  `remove the input qory: qory adds that member to inputs.json; the code is used`, and so do
-  inputs that are not a JSON object: `ask Qory Apiary's instance admin: the run code's
-  inputs are not a JSON object; the code is used`;
+  checks. A run with neither a run code nor a run key, also one that registers itself
+  through `gateway.server.via`, gets the file with the member `qory` alone in the composed
+  home only, the run's id as its `run_id`, `[]` as its `start_commits`, `""` as its
+  `start_artifacts`, `qory.outbox` when its harness has a submit program (see [The submit
+  program](#the-submit-program)) and the run has an outbox, and `qory.workflow` when its
+  prompt starts with the command of a workflow of the table; qory adds no path of the file
+  to its prompt, and its push checks get no `--inputs`. The compose replaces the home, so it
+  deletes an `inputs.json` that is already there. Inputs that have a member `qory` stop the
+  run before it opens, with exit 1: `remove the input qory: qory adds that member to
+  inputs.json; the code is used`, and so do inputs that are not a JSON object: `ask Qory
+  Apiary's instance admin: the run code's inputs are not a JSON object; the code is used`;
 - starts the runtime with its headless start: the arguments that run one prompt with no
   terminal, write the session's output to stdout and exit. The prompt invokes the
   first of these that the runtime can start: the skill `workflow-<workflow>`, the command
@@ -2387,10 +2567,9 @@ at that version does not move to it. Its push fails with the end code `push_head
 because the branch at the forge is at the later commit. The push replaces a head with a lease
 only when a person cancelled the run that pushed it, or when the run which wrote the approved
 version pushed it and no version confirms it. The lease push never drops a commit of a run
-that nobody cancelled that is above the start commit, except the commits that count as a
-cancelled run's. It does not check a commit that does not descend from the start commit, such
-as one on a side branch that the head merged: the push can drop it from the branch. See [The
-head check](#the-head-check).
+that nobody cancelled, except the commits that count as a cancelled run's: neither one above
+the start commit nor one on a side branch that the head merged. See [The head
+check](#the-head-check).
 
 qory composes the harness at `target_version`, with the read targets at the heads of their
 default branches, before it checks out the work item's branch. A read target whose version
@@ -2403,6 +2582,37 @@ work item's branch, such as one that a run pushed, changes none of these for the
 of the work item. The commit reaches a run's harness after you merge the branch into the
 target's default branch, the branch that its `HEAD` points to. Qory Apiary reads
 `target_version` there, so the next run's `target_version` contains the commit.
+
+A later session of a run whose documents set `shared_run` reads the same commit, never the
+checkout, which the sessions before could change, `.git` included. When the documents contain
+no harness document, qory copies `target_version` from the checkout into the run directory
+in the fetch step, before any process of the run starts: a git folder with that commit, its
+tree and its files alone, each object hashed again. Before session 2, qory checks the commit
+out from that copy into a folder of the run directory, which no mount of a walled run
+reaches, and every later session composes the checkout's `qory.yaml` or `harness.yaml` and
+its path modules from that folder. It does not check the hooks' programs again: session 1
+composed the same file and checked them in `target_version`, the commit that every session's
+hooks read them from. qory
+copies each read target that the fetch cloned under `.qory/repositories` the same way, at
+the commit that the fetch cloned, and checks it out at the same place in that folder. A path
+module in a read target's folder, such as `.qory/repositories/acme/lib/modules/lib`, is then
+found by every later session at that commit, and a change that a session made there reaches
+no later session. qory copies every read target, with a module in it or not, in the fetch
+step, so each copy takes time from the 30 minutes of session 1's setup limit and space in
+the run directory. A read target with no commit, an empty repository, has no file to copy.
+The rules of a run given a run key hold for that folder: a module or a link of the commit
+that points outside it is refused, and so is a harness file in a folder above the
+repository.
+The git modules come from the run's sources at the commits of session 1's compose, and a
+change that a session made to `qory.yaml` or to a module on the branch reaches no later
+session of the run. Every git of the copy and the checkout runs with no system or global
+configuration, no hook, no attribute file outside the repository, and no fetch of a missing
+object. The checkout uses the `.gitattributes` of the commit with an empty git
+configuration: line-end attributes such as `eol=crlf` apply, and no filter runs. A file
+that Git LFS or another filter stores gets the bytes that git stores. Session 1 reads the
+files that the fetch checked out with this machine's git configuration, so a filter or
+`core.autocrlf` set there can make a harness file of session 1 differ from the later
+sessions'.
 
 The fetch step also fetches each repository's commit by id, at depth 1. After the compose,
 qory checks out the branch with no request to a remote: at the commit in the version, or
@@ -2647,6 +2857,24 @@ steps fail behind the wall:
 - a pull of a base image, or of the `docker/dockerfile` frontend, from a host that is not
   in the run's egress.
 
+The build pulls each image and each feature of the development container configuration
+from its registry: Docker Hub for a name with no host, such as `debian:12`. Add the
+hosts of each of those registries to each allow list that is under `enforce`: the one of
+the workspace's run configuration in Qory Apiary, and `gateway.egress.allow` of the
+gateway's `forager.yaml`. A pull from these registries needs these hosts:
+
+- Docker Hub: `registry-1.docker.io`, `auth.docker.io` and
+  `production.cloudfront.docker.com`;
+- GitHub's registry, which serves the features under `ghcr.io/devcontainers/features`:
+  `ghcr.io` and `pkg-containers.githubusercontent.com`;
+- Microsoft's registry: `mcr.microsoft.com` and `*.data.mcr.microsoft.com`;
+- Quay: `quay.io` and `*.quay.io`.
+
+Allowing a registry's hosts lets every run of the workspace, the runs of agents included,
+reach that registry and upload to it. Docker Hub, GitHub's registry and Quay accept
+uploads from anyone with an account. So allow only the registries that your builds read
+from.
+
 After the redemption, qory prints `qory run: through the gateway <host>, run <run id>`,
 with `:<port>` after the host when the gateway's URL has a port. Then it prints each line
 of the fetch, and of the session behind the wall, after `qory run: <run id>: `. When the
@@ -2675,20 +2903,21 @@ Each of these errors stops the run before the code is sent, exit 2:
 
 These stop it after the redemption, exit 1. The code is used, so each needs a new one:
 
-- `update qory, or ask Qory Apiary's instance admin: the response to the run code does not
-  pass qory's checks: <reason>; the code is used`, where `<reason>` is a check that failed,
-  such as `it breaks documents.schema.json`, and contains no value of the response
-  but a member's name, an id, a revision or a byte count. Documents with a step other
-  than `workflow` and `prebuild`, documents of the step `workflow` with no `workflow`,
-  and documents whose `must_understand` lists a member that the schema does not define,
-  stop with `it breaks documents.schema.json`. Documents that pass the schema and break
-  one of its rules that the schema cannot state stop with the same line, then the rule on
-  a second line indented by two spaces: `deliver lists <type> twice`, with `<type>` cut to
-  19 characters, or `read_targets or the destinations list one entry twice`
+- `update qory, or ask an instance admin of Qory Apiary:` and the next line `the response
+  to the run code does not pass qory's checks: <reason>; the code is used`, where
+  `<reason>` is a check that failed, such as `it breaks documents.schema.json`, and
+  contains no value of the response but a member's name, an id, a revision or a byte
+  count. Documents with a step other than `workflow` and `prebuild`, documents of the step
+  `workflow` with no `workflow`, and documents whose `must_understand` lists a member that
+  the schema does not define, stop with `it breaks documents.schema.json`. Documents that
+  pass the schema and break one of its rules that the schema cannot state stop with the
+  same lines, then the rule on a third line indented by two spaces: `deliver lists <type>
+  twice`, with `<type>` cut to 19 characters, or `read_targets or the destinations list
+  one entry twice`
 - `set wall.image, pinned by its digest, wall.user and wall.prebuild_image in
   forager.yaml: a prebuild from a run code builds with them; the code is used`
-- `qory and the wall user are not one ordinary user, so the run did not start; the code is
-  used` and the next line `qory runs as uid <uid> and the wall user is uid <uid>; a walled
+- `qory and the wall user are not one ordinary user, so the run stopped; the code is used`
+  and the next line `qory runs as uid <uid> and the wall user is uid <uid>; a walled
   run needs one ordinary user for both.`, where a `wall.user` that is not `<uid>` or
   `<uid>:<gid>` prints, cleaned, in place of the second `uid <uid>`: see
   [The wall](#the-wall)
@@ -2727,7 +2956,7 @@ These stop it after the redemption, exit 1. The code is used, so each needs a ne
   read-only`, after the compose, for a read run on an image with `docker: true`, which
   closes the run with the reason `read_needs_no_nested_docker`; see [Read
   workflows](#read-workflows)
-- `The setup container of this read run was not removed, so the session did not start`,
+- `The setup container of this run was not removed, so the session did not start`,
   after the setup, for a read run whose setup container was not removed, which closes the
   run with the reason `read_needs_setup_removed`; see [Read workflows](#read-workflows)
 - `add a skill workflow-<workflow> to <harness>, or set another runtime in Qory Apiary:
@@ -2749,7 +2978,7 @@ defines for the run's runtime, `run_settings.runtime`. Its `extends` and the sou
 each of its modules are git sources, which `documents.schema.json` requires. A source with no `git` address, a
 harness with no `extends` and no module, or `workflows` beside `extends` fails that
 schema, and the run stops after the redemption with exit 1 and the line `update qory, or
-ask Qory Apiary's instance admin: …`.
+ask an instance admin of Qory Apiary:`.
 
 When the documents contain a harness, qory writes it to `harness.yaml`, mode 0600, in
 the run's folder, and composes that file in place of the checkout's `qory.yaml` or
@@ -3008,10 +3237,13 @@ run ends` and closes the run as the last session ended. For a session, qory prin
 
 1. composes the workspace's harness for the session's runtime and model settings in a
    compose step, from the run's sources at the commits of session 1's compose: qory fetches
-   nothing, and opens no stack proxy. qory composes the home that the run made for itself
-   for the session's runtime alone. A home from `--home` or `harness.home` keeps the tree
-   of every runtime composed in it, so a later Codex session there gets no tier models
-   when the home also has another runtime's tree (see [Tiers](harness.md#tiers));
+   nothing, and opens no stack proxy. With no harness document, it composes the checkout's
+   `qory.yaml` or `harness.yaml` from a copy of `target_version`, never from the checkout (see
+   [What the run takes from the response](#what-the-run-takes-from-the-response)). qory
+   composes the home that the run made for itself for the session's runtime alone. A home
+   from `--home` or `harness.home` keeps the tree of every runtime composed in it, so a
+   later Codex session there gets no tier models when the home also has another runtime's
+   tree (see [Tiers](harness.md#tiers));
 2. installs the session's runtime, if no session of the run ran it yet, as session 1's
    install does: at the version that the stack pins (see [A pinned
    version](#a-pinned-version)), else the newest, with [npm's
@@ -3066,13 +3298,40 @@ doubles. Then:
   run was cancelled: qory run got <signal> before session <n> started`.
 - A runtime qory does not run, a workflow whose access differs from session 1's, except a
   review join (see [A review session in a run that
-  writes](#a-review-session-in-a-run-that-writes)), a harness
-  that is the checkout's file, which the branch may have changed, or a step before the
+  writes](#a-review-session-in-a-run-that-writes)), or a step before the
   session that fails, such as the runtime's install: the run closes `failed`, exit 1, with
   the step's line, and the session does not join. A Codex home of the session before that
   qory cannot remove ends the run so, with `qory run: Remove the Codex home of session <n-1>
   by hand, then take the work item in again.`, then `qory could not remove <folder> before
   session <n>: <error>`.
+- A harness that is the checkout's file ends the run so too when the session cannot
+  compose it at `target_version`:
+  - with no `target_version` that the fetch used: `qory run: Set the workspace's harness in
+    Qory Apiary, then take the work item in again.`, then `Session <n> needs the commit that
+    session 1 used, and this run has none; the code is used`;
+  - when the copy of the target or of a read target failed, at the fetch or before the
+    session: `qory run: Take the work item in again in Qory Apiary.`, then `Later sessions
+    need a copy of <repository> as this run fetched it.` and `qory could not make the copy;
+    the code is used`. A repository path too long for its line is shortened there, and the
+    line after it has the full name. The step in which the copy failed, the fetch or the
+    compose, has the cause as one more line: `qory run: the copy of <repository> for later
+    sessions failed: <cause>`;
+  - when an absolute link or path of the commit points into the checkout, which session 1
+    read and a later session does not: `qory run: Change an absolute link or path of the
+    harness to a relative one inside the repository.`, then `Later sessions read the harness
+    from the commit that session 1 used, and the link <path> points outside it, to <place>;
+    the code is used`. For an absolute path of a module, the line has `the path of module
+    <name>` in place of `the link <path>`, and for the path of a stack that a file extends,
+    `the path that <file> extends`;
+  - when the compose finds a harness file in a folder above the copy of the commit, outside
+    the repository: `qory run: Move the harness section into the repository's qory.yaml.`,
+    then `Later sessions read only the files of the commit that session 1 used; the code is
+    used`.
+
+  If session 1 found its harness file in a folder above the checkout, a later session does
+  not read it: move the harness section into the repository's qory.yaml. The later session
+  stops with the line of the last item, or, when no folder above qory's state directory has
+  a harness file, with `Add a qory-stack.yaml, or a harness section to qory.yaml or harness.yaml.`
 
 Each push step stores a version of each output that the session before it wrote to the
 outbox, and removes that output from the outbox (see [The outputs of a
@@ -3090,8 +3349,8 @@ session that runs when the POST arrives, which is the value of `workflow.judges`
 session's `inputs.json`: `false` for a workflow with `judges: false`, and `true` for a
 workflow with `judges: true`, with no `judges`, or with no entry in the table. A run with
 no run code has no such check.
-A harness document that Qory Apiary sends reads no `judges` member, so a workflow that the
-document defines judges: set `judges` in a stack that the document extends.
+Set `judges` in a workflow of the harness document that Qory Apiary sends, or in the
+stack that the document extends.
 
 - A session with `judges: true` records any verdict.
 - A session with `judges: false` records the verdict `escalate` or no verdict. A POST to
@@ -3208,18 +3467,29 @@ each read target's checkout as the agent left it: no check, commit or push.
    the commit unless git ignores it through `.gitignore` or `.git/info/exclude`. The commit
    has a file or a link that took the place of a folder, and a folder that took the place of
    a file. `.qory` and the links into it stay out, also when the agent staged them. When a
-   commit of the agent has them, qory's commit puts them back as they were at the start of
+   commit of the agent has them, a gitlink in `.qory` too, qory's commit puts them back as they were at the start of
    the run, and the file stays in the working folder. A repository inside a repository stays
    out, as its files and as a gitlink, and qory prints `have the agent leave plain files in
    <folder> of <path> to push them: that folder is a repository, so qory left it out of the
-   commit, and what it has stays in the working folder`. A folder with a `.git` entry
+   commit, and what it has stays in the working folder`, once for each folder. On a disk that
+   ignores case, a folder that the branch and the working folder spell in two letter cases
+   can get one line for each spelling. A folder with a `.git` entry
    counts as such a repository also when git does not read it as one, such as a `.git` file
    with no `gitdir:` line or an empty `.git` folder; the commit has what `HEAD` has at the
-   folder's path. A path that the setup changed stays out while it is as the setup left it:
+   folder's path. A link to a repository is no such folder: the commit has the link, and qory
+   reads nothing through it. A link that took the place of the folder of a gitlink stays out
+   with no line: the commit keeps the gitlink. A path that the setup changed stays out while it is as the setup left it:
    after a setup outside the agent's container, qory records each changed path and its
    content, and commits a path only if the agent changed it again. With
    `wall.setup: inside`, the setup runs in the agent's container, so what it changed counts
-   as what the agent left. No hook in `.git` runs. A failed commit pushes nothing.
+   as what the agent left. No hook in `.git` runs. The git of the commit runs with
+   `core.filemode` and `core.symlinks` on and `core.precomposeunicode` off, whatever
+   `.git/config` sets, as the restore of a hook's changes does, so the commit has a change of
+   a file's mode. It sets `core.ignorecase` as the disk needs it, whatever `.git/config` sets:
+   on a disk that tells letter cases apart, the commit has a file renamed in letter case alone
+   by its new name; on a disk that ignores case, such as macOS's, it keeps the file by its
+   name in the branch, so the push carries no rename in letter case alone. A failed commit
+   pushes nothing.
 4. qory checks each commit from the start commit to `HEAD`, merges included. A commit that
    has a path under `.qory/outbox/`, in any letter case such as `.QORY/Outbox/`, as `git add
    -f` makes one, stops the step before the push, and the run closes `failed`. qory prints
@@ -3244,8 +3514,9 @@ each read target's checkout as the agent left it: no check, commit or push.
    `qory run: pushed qory/<work item id> to <path> at <commit>`, where `<commit>` is the
    commit's first 12 characters. With no new commit, it prints `qory run: no new commits to
    push`, and pushes nothing.
-   After the push, its [report](#the-report-of-a-push) and the store of step 7, qory reads
-   the project base of the target for a review join, as the step's last work. After a
+   After the push and its [report](#the-report-of-a-push), and before the store of step 7,
+   qory reads the project base of the target for a review join, then closes the read proxy.
+   A store that fails drops the project base that this read found. After a
    session with no new commit, qory reads it only when no earlier push of the run read one.
    qory reads the head of the default branch on the forge through the read proxy, fetches
    the history of that head and of the target's head, with no trees, into a scratch
@@ -3406,14 +3677,16 @@ Each of these lines fails the step. `<commit>` is the commit's first 12 characte
 - `Define <type> in the workspace's Artifact types, then run the round again.`, when the
   workspace has no artifact type of an output. After a push, a line indented by two spaces
   follows: `Before the round, delete branch qory/<work item id> of <path> on <system>.`
-- `delete branch qory/<work item id> of <path> on <system>, then take the work item in
-  again: qory pushed <branch>, and the version of the artifact <type> was not stored:
-  <error>; the code is used`. With no push, the text is `take the work item in again: output
-  <type> was not stored; the code is used`, then `<error>` indented by two spaces
-- `check the artifact <type> of the work item in Qory Apiary; with no version of this run,
-  delete branch qory/<work item id> of <path> on <system>; then take the work item in
-  again: qory pushed <branch>, and the request that stores its version ended with no
-  response, so the version may or may not be stored: <error>; the code is used`. With no
+- `delete the pushed branch, then take the work item in again:`, then a line indented by
+  two spaces: `delete branch qory/<work item id> of <path> on <system>; qory pushed
+  <branch>, and the version of the artifact <type> was not stored: <error>; the code is
+  used`. With no push, the text is `take the work item in again: output <type> was not
+  stored; the code is used`, then `<error>` indented by two spaces
+- `check the artifact <type> of the work item in Qory Apiary;`, then a line indented by two
+  spaces: `with no version of this run, delete branch qory/<work item id> of <path> on
+  <system>; then take the work item in again: qory pushed <branch>, and the request that
+  stores its version ended with no response, so the version may or may not be stored:
+  <error>; the code is used`. With no
   push, the text is `check output <type> in Qory Apiary: it may or may not be stored.`,
   then a line indented by two spaces: `With no version of this run, take the work item in
   again. The store had no response: <error>; the code is used`
@@ -3436,22 +3709,25 @@ credential alone. The result is one of these:
   run which a person cancelled pushed, as the work item's record lists it (one head for each
   push), or one that the run which wrote the start's version pushed after the start, with no
   version of that run to confirm it, and it descends from the start commit, and no kept commit
-  is above the start commit and is that head or below it. A kept commit is a commit that
+  is that head or below it without being the start commit or below it, as a commit on a side
+  branch that the head merged is. A kept commit is a commit that
   `pushed_commits` lists for a run that a person did not cancel, other than the expected
   commit and except the commits that count as a cancelled run's. qory fetches the history of
-  the branch head only when the record lists that head as one of these. It then lists the
-  commits above the start commit that are the head or below it, with one `git rev-list
-  --ancestry-path` on that history and no further request to the forge, and checks that no
-  kept commit is among them. A kept commit that the forge does not have is not among them. A
+  the branch head only when the record lists that head as one of these. It then checks that
+  the head descends from the start commit, lists the commits that the head has and the start
+  commit does not, with one `git rev-list` on that history and no further request to the
+  forge, and checks that no kept commit is among them. A kept commit that the forge does not
+  have is not among them. A
   span of more than 10000 commits is refused, as a head that changed. A head below, above or
   beside a recorded head, or one that the record does not list, is any other head, and the
   push stops with no fetch. qory pushes with `--force-with-lease=refs/heads/qory/<work item
   id>:<head>`, so the push replaces those commits only while the branch is still at the head
   qory read.
 - Any other head (an unrecorded head, a recorded head after the run's first push, a recorded
-  head that does not descend from the start commit, a recorded head with a kept commit above
-  the start commit and at the head or below it, or a recorded head more than 10000 commits
-  above the start commit) or the branch missing where the run did not start at the checkout:
+  head that does not descend from the start commit, a recorded head with a kept commit at the
+  head or below it and not at the start commit or below it, or a recorded head with more than
+  10000 commits that the start commit does not have) or the branch missing where the run did
+  not start at the checkout:
   qory pushes nothing, and the step fails with the line in the list above, which starts with
   `Set the branch to the expected commit or delete it`, or with `Create the branch at the
   expected commit on the forge` for a missing branch.
@@ -4256,6 +4532,11 @@ Before the agent starts, `qory run` given a run key stops the run with one of th
   through the gateway`, or `remove <variable> from wall.env in forager.yaml: ...`, for a
   forge token's variable of Forager's deny list, such as `GH_TOKEN`, `GITHUB_TOKEN`,
   `GITLAB_TOKEN` or `BITBUCKET_TOKEN`
+- each of these two also for the variable after `AGENT_`, such as `AGENT_GH_TOKEN`, with the
+  name as given in the line. When Forager's deny list lists the variable, as it lists
+  `GH_TOKEN` and `ANTHROPIC_API_KEY`, any walled run refuses the name first, with the line
+  of [The agent's variables and the
+  setup's](#the-agents-variables-and-the-setups)
 - `--run-key-fd <n>: the standard output and error carry no run key; name 0 for stdin, or
   a descriptor of 3 or above`, `--run-key-fd <n>: more than a run key`, and `--run-key-fd
   <n>: <err>` for a descriptor qory cannot read
@@ -4720,11 +5001,34 @@ the type is `build-plan`, and the file is `build-plan.md`. qory reads no other p
 `build-plan` is not read when the workflow sets another plan type. qory reads the plan once, after
 the setup commands of `wall.setup: outside` (the default) and before the session joins, with one
 request for the artifact index and one to download the plan. A plan that the agent pushes during the
-session changes nothing. The row's `Result file` is a path below the repository, or `none`. A work
-item with no usable version of the plan type, or one with no `Commands` table or no `full` row, gets
-the line of the cause, such as `The full suite did not start: <type> has no full command.`
-(`<type> has no Commands table.` for a plan with no `Commands` table) and, for
-a cause that the agent can fix, the fix on the next line, and no after step. A plan type that
+session changes nothing. The table needs the columns `Kind`, `Command` and `Result file`, and may
+have `Result format`. qory finds them by their names in the table's header, in any order and
+beside other columns, such as `Source`. The row's `Result file` is a path below the repository,
+or `none`. Its `Result format` is the format of that file: `junit`, the one format qory reads, or
+`none` when the `Result file` is `none`. A table with no `Result format` column is read as JUnit,
+and a row of it with the `Result file` `none` is judged by the exit status alone. A work item with
+no usable version of the plan type, or one with no `Commands` table or no `full` row, gets the
+line of the cause, such as `The full suite did not start: <type> has no full command.`
+(`<type> has no Commands table.` for a plan with no `Commands` table) and, for a cause that the
+agent can fix, the fix on the next line, and no after step. A header that qory does not read gets
+the fix `Add the table Commands with the columns Kind, Command and Result file.` and a cause that
+says what is wrong with it:
+
+- `The plan's Commands table has no column <name>.` for a table without `Kind`, `Command` or
+  `Result file`;
+- `The plan's Commands table has the column <name> twice.` for one of the four columns twice;
+- `The plan's Commands table spells <name> as <cell>.` for one of the four columns in other
+  letter cases or in backticks, such as `Result Format`;
+- `The plan's Commands table has a hidden character in <cell>.` for a column name with a
+  character that a line does not show, such as a zero-width space.
+
+A `full` row with a `Result file` whose `Result format` is empty, `none` or another format gets
+the fix `Set the Result format of the full row in the plan to a format qory reads: junit.` A `full`
+row with the `Result file` `none` and a `Result format` other than `none` gets the fix `Set the
+Result format of the full row in the plan to none: the row has no Result file.` Each has the cause
+`The plan's full row has the Result format <value>.` on the next line (`The plan's full row has no
+Result format.` for an empty cell, and for `none` beside a `Result file`). A cause shows at most 30 characters of a value, after it
+quotes a value with a character that a line does not show. A plan type that
 the stage does not write and that no gate approved prints the line `The full suite did not
 start: no gate approved a <type>.`, with the fix `Approve a <type> at its gate, then run again.`,
 which the agent cannot fix. For such a type, any other cause in the plan, such as a missing
@@ -4754,8 +5058,10 @@ image with the workspace mounted for writing, on the run's network, with the run
 egress policy, none of the run's variables and no route to qory. The container runs a script
 of qory:
 
-1. It deletes `.git/qory-suite` in the workspace and makes it again.
-2. When git cannot read HEAD, or HEAD has no commit but the session started at one, it exits 72.
+1. It deletes `.git/qory-suite` in the workspace and makes it again, with an empty file
+   `git-error` in it. When it cannot, it exits 70.
+2. When git cannot read HEAD, or HEAD has no commit but the session started at one, it prints
+   `qory: git could not read HEAD of the workspace.` and git's error, then exits 72.
 3. When HEAD is the tested commit (or has no commit and the session started at none), it
    writes `skipped` to `.git/qory-suite/status` and exits 0. The tested commit is the commit
    of the marker line of the run's last suite, when that suite has a suite result file, and
@@ -4781,10 +5087,16 @@ of qory:
    and so do git's security releases of 2024-05-14 of the lines before: 2.39.4, 2.40.2,
    2.41.1, 2.42.2, 2.43.4 and 2.44.1. Another git, such as 2.44.0, does not. The clone sets
    `GIT_ALLOW_PROTOCOL=file`, since it clones the workspace by its path, and its
-   `git-upload-pack`, which reads the workspace's objects, gets the random name. The read
-   of HEAD sends its standard error to `/dev/null`, and the script keeps its standard
-   output, the commit. The clone and the checkout send both streams to `/dev/null`. So no
-   file name or attribute of the commit reaches the step's output. A failure exits 71.
+   `git-upload-pack`, which reads the workspace's objects, gets the random name. The script
+   keeps the standard output of the read of HEAD, the commit, and the clone and the checkout
+   send theirs to `/dev/null`. Each sends its standard error to `.git/qory-suite/git-error`.
+   So no file name or attribute of the commit reaches the step's standard output. A failure
+   prints `qory: could not clone the commit '<commit>' of the workspace.` and git's error,
+   then exits 71.
+
+   On exit 71 or 72, the script prints the first 20 lines of `.git/qory-suite/git-error` to
+   standard error after its line, so you see why git failed in the suite's output. Nothing
+   follows on standard output, so a marker in git's error does not count.
 5. It deletes the result file in the clone, prints the line `qory-suite-head <commit>` to
    its standard output, writes `ran <commit>` to the status file, and runs `sh -c <command>`
    in the clone with a home folder that the command can write, and with `GIT_CONFIG_COUNT`
@@ -4794,7 +5106,7 @@ of qory:
 6. It copies the result file of the clone, when the command wrote a regular file there, to
    `.git/qory-suite`, and exits with the command's exit status.
 
-The image needs `sh`, `git`, `mktemp` and `cp`. The command and the result
+The image needs `sh`, `git` 2.32 or later, `mktemp` and `cp`. The command and the result
 file are arguments of the script, not part of its text. The suite's code runs with the workspace
 mounted for writing, so it can write the files of `.git/qory-suite`, or move HEAD or a ref in the
 workspace. qory reads the files with a read that stays below the workspace, and removes the folder
@@ -4818,7 +5130,8 @@ script had written `ran <commit>`, the suite ends `timeout` and is red. When it 
 example because a clone hung, the command never started, and the suite did not start.
 
 **Result file.** qory reads the copy of the result file only when the command wrote it. It reads a
-regular file of at most 16 MiB, with no link on the way. The format is JUnit XML, the form that
+regular file of at most 16 MiB, with no link on the way, in the row's `Result format`, or as JUnit
+when the table has no `Result format` column. The format `junit` is JUnit XML, the form that
 most test runners write and that the harness's checks read: each `testcase` element is a test; a
 `testcase` with a `failure` or `error` element failed; one with a `skipped` element, and no
 failure, was skipped. The file needs a `testsuite` or `testsuites` element. A `testsuite` that
@@ -4924,6 +5237,10 @@ order of preference:
 - For a session that moved HEAD and whose workflow has no plan type, `Set workflows.<name>.plan in
   the stack: the workflow has no plan.`, printed as it is, with no `The full suite did not start:`
   lead.
+- For a `full` row whose `Result format` does not fit its `Result file`, or a `Commands` header
+  that qory does not read, the cause as [The full suite](#the-full-suite) lists it, such as `The
+  plan's full row has the Result format <value>.` or `The plan's Commands table has no column
+  <name>.`, with its `fix` and no `The full suite did not start:` lead.
 - For an after step whose container did not start or exited before the script (-1, 125 or another
   status, including a status file that is missing or garbled), the text is the cause alone. On a
   machine that runs macOS it is `The full suite needs a Linux machine, and this run's machine runs
@@ -5006,8 +5323,9 @@ of the session's workflow:
   does not run: `A later session's start hooks are red: its setup container is already
   running.`, with `Forager has no pause for it.` on the next line.
 
-A run with no run code has no workflow and runs no hook. When qory cannot read `hooks.json`, or
-the file is not valid, the session does not join and the run closes `failed` with the reason
+A run with no run code runs no hook, also one whose `inputs.json` has `qory.workflow`. When qory
+cannot read `hooks.json`, or the file is not valid, the session does not join and the run closes
+`failed` with the reason
 `harness_invalid` and the line `qory could not read the run's hooks.`, with the cause on the next
 line. The hooks at a session's end run after a
 session that succeeded, in a run with or without a work branch, and after a failed session whose
@@ -5024,14 +5342,21 @@ the join. A stop while a hook at the end runs, or while qory removes the setup c
 the programs or takes the snapshot before the hooks, closes the run cancelled, and qory posts no
 verdict.
 
-**The program.** qory reads each hook's program from git at the session's start commit, the work
-branch's commit before the session, into a file in the run's folder, `hooks/<session>/<index>`,
-which no agent writes. A run with no work branch, such as a read run, takes the checkout's HEAD
-from before session 1 instead; when qory cannot read that HEAD, every program hook of the run is
-red and does not run. A hook at the start takes the run's start commit, and so does a hook
-at the end of a review session: a session before the review may have changed the program on
-the work branch, and that version does not run. In session 1,
-qory reads the programs before the setup commands. In a later session of a shared run, it reads
+**The program.** In every session, qory reads each hook's program from git at `target_version`,
+the commit that the run's fetch checks out and that the harness comes from, into a file in the
+run's folder, `hooks/<session>/<index>`, which no agent writes. A run whose fetch takes no
+`target_version` reads the programs from the commit that the fetch checked out. qory reads
+that commit's id from the checkout once, before session 1's compose and before the switch to
+the work branch; when it cannot read it, every program hook of the run is red and does not
+run. So no commit of the work branch runs as a hook's program: not one that an agent of the
+run wrote, and not one that an earlier stage of the work item pushed.
+
+A work item that changes a check program runs the old program until the change merges: the
+hook takes the program from `target_version`, not from the work item's branch. Only the named
+program file comes from that commit. The files it calls, such as a package script or a lint
+configuration, are the work tree's, and the reviewers see those in the change.
+
+In session 1, qory reads the programs before the setup commands. In a later session of a shared run, it reads
 the programs of the hooks at the end after the session, once it has removed the setup container,
 which could write `.git` until then. qory checks the bytes of the commit, of each folder on the
 path and of the file against their ids, so a change that an agent makes to the program during the
@@ -5257,13 +5582,15 @@ variables, chosen by how the key is set:
 | `{scheme: bearer}`                    | `ANTHROPIC_AUTH_TOKEN`                                       |
 | `{scheme: bearer, oauth: true}`       | `CLAUDE_CODE_OAUTH_TOKEN`, a token from `claude setup-token` |
 
-A walled run gets it one of two ways:
+`wall.env` and `--env` do not pass the variable to the agent. Forager's deny list,
+`denied-variables.json`, lists it, so the run leaves its value out, and qory refuses it
+after `AGENT_`, such as `AGENT_ANTHROPIC_API_KEY` (see [The agent's variables and the
+setup's](#the-agents-variables-and-the-setups)). A run given a run key refuses the variable
+under either name: it takes the credential only through the gateway its run key names. See
+[What is refused](#what-is-refused).
 
-- **Passed in.** `wall.env` or `--env` names the variable, and the agent holds the
-  credential inside the container. A run given a run key refuses this: it takes the
-  credential only through the gateway its run key names. See [What is
-  refused](#what-is-refused).
-- **Kept outside.** A model key in `forager.yaml`, which the run's policy selects:
+On this machine, keep the model key outside the container: define it in `forager.yaml`, and
+the run's policy selects it:
 
 ```yaml
 # ~/.config/qory/forager.yaml
@@ -5329,6 +5656,37 @@ gateway:
 - `env` and `file` take no argument; an argument is an adapter's.
 - A walled run that passes into the container the variable an `env` credential reads does
   not start, `variable_reserved`.
+
+### A package source for checks
+
+A check that installs packages, such as Verify's, runs with no credential. To let it
+download from a private package source, add `steps: read` to the source's credential:
+
+```yaml
+# ~/.config/qory/forager.yaml
+gateway:
+  credentials:
+    packages:
+      env: PACKAGES_TOKEN
+      hosts: [npm.example.com]
+      auth: {scheme: bearer}
+      paths: [/npm/*]                       # required with steps
+      steps: read
+```
+
+- Use a token that can only read packages. With `steps: read`, the gateway adds the key to
+  a check's `GET` and `HEAD` requests to these hosts and paths. Leave the auth and token
+  addresses out of `paths`.
+- A check's requests to these hosts with another method, such as `POST`, get 403. For
+  example, `npm audit` warns and the install goes on. A check's `GET` outside `paths` goes
+  through without the key.
+- The check never gets the token. The agent's session uses the credential as without
+  `steps`.
+- Maven and Gradle read certificates from Java's certificate store, not from the run's
+  certificate bundle, so a private Maven or Gradle source does not work in checks.
+- `qory run` and `qory gateway` stop, exit 2, on `steps` with a value other than `read`, on
+  `steps` without `paths`, and on `steps` on a model key: `Fix the credential <name> in
+  forager.yaml.`, then the fix, such as `credential <name>: add paths`, and its reason.
 
 ### Keep the gateway's memory out of swap
 
@@ -5784,9 +6142,11 @@ With a wall:
   sees nothing else of your machine.
 - The composed home contains copies of the module files that the stack selects, in place
   of links: a module's folder outside the checkout is not mounted in the container.
-- Of your environment, the container gets the ones `wall.env` or `--env` lists, and
-  nothing else. The harness's launch variables, fixed and defaults, reach the agent in
-  the container as they do outside it. See [A run's variables](#a-runs-variables).
+- Of your environment, the container gets the ones `wall.env` or `--env` lists with a name
+  that starts with `AGENT_`, each with the prefix removed once, and nothing else. The
+  others reach only the setup container. The harness's launch variables, fixed and
+  defaults, reach the agent in the container as they do outside it. See [The agent's
+  variables and the setup's](#the-agents-variables-and-the-setups).
 - Forager, the policy, the record, the access key's secret and the run key stay outside.
 
 A walled run needs qory to run as an ordinary user whose uid is the wall user's uid. Run
@@ -5803,8 +6163,10 @@ images](#the-agents-images).
 
 What to know:
 
-- **The model key.** `wall.env` or `--env` passes it in, and the agent holds it.
-  With a run key, such a run does not start: see [What is refused](#what-is-refused).
+- **The model key.** `wall.env` and `--env` do not pass it to the agent: Forager's deny
+  list leaves out the value of its variable, and qory refuses the variable after `AGENT_`.
+  With a run key, a run that passes it does not start: see [What is
+  refused](#what-is-refused).
   A model key in `forager.yaml` keeps it outside: see [The model key](#the-model-key). A
   run that then passes a value for its variable does not start: `variable_reserved` when
   the key's `env` reads that variable, and `placeholder_conflict` otherwise.
@@ -5973,7 +6335,7 @@ its transcripts into that folder of the run directory, Forager sends them to the
 plane, and a continuation of a paused run resumes from them. Without the bind, qory makes
 no link, and the transcripts stay in the container.
 
-The empty folder holds no login, so pass the model key as a variable: see [The model
+The empty folder holds no login, so keep the model key outside: see [The model
 key](#the-model-key). `HOME` stays the image's, and Claude Code reads nothing from
 `~/.claude` or `~/.claude.json` there. Claude Code starts through qory, which removes the
 image's values of the variables named `ANTHROPIC_*`, `CLAUDE_*`, `QORY_*`, `MCP_*` and
@@ -6006,10 +6368,33 @@ run's copy, or, for a run with no copy, a new folder at that path:
   hook or MCP server of the same run finds for a name such as `git`.
 - `codex-fixed`, with the parts of the home the agent may not change: `config.toml` with
   qory's additions, `hooks.json` with no hook, an empty `.env`, an empty
-  `environments.toml`, an empty `AGENTS.override.md`, the harness's `AGENTS.md`, and
-  copies of the harness's `rules/`, `skills/` and `agents/`. qory binds each one
-  read-only at its path under `/var/lib/qory-codex-home`, so a write into it fails, and
-  so does a move or a removal of one of them.
+  `environments.toml`, an empty `AGENTS.override.md`, the harness's `AGENTS.md`,
+  `qory-harness-home`, and copies of the harness's `rules/`, `skills/` and `agents/`. qory
+  binds each one read-only at its path under `/var/lib/qory-codex-home`, so a write into
+  it fails, and so does a move or a removal of one of them.
+
+The skills in `/var/lib/qory-codex-home/skills` are a copy outside the harness home, so a
+script of a skill finds no harness home in the folders above it. Such a script reads the
+path in `/var/lib/qory-codex-home/qory-harness-home`: one line, the absolute path of the
+harness home in the container, which is the value of `QORY_HARNESS_HOME`, and a line
+break. The file is a regular file of mode 0644, bound read-only, so the agent cannot
+change it or put another file at its path. When qory cannot write the file, the run
+stops before Codex starts, and qory run exits with 1 and prints:
+
+```text
+qory run: Check the disk of the file in the next line, then start the run again.
+  The write of the file with the path of the harness home failed: open <user cache>/qory/runs/<run id>/codex-fixed/qory-harness-home: <cause>.
+```
+
+The run stops in the same way when the path of the harness home has a line break, with
+`Give --home an absolute path, with no line break in it or in the checkout folder's name.`
+on line 1. The name of the checkout's folder is in the path of every home outside the
+checkout, so a line break in that name stays with any `--home`: rename the folder.
+
+A Codex run without a wall and a run of another runtime have no `qory-harness-home`:
+their skills are in the harness home. A module ships no file of that name for Codex: the
+compose stops with ``Remove `files/codex/qory-harness-home` from module <name>.`` and the
+next line ``qory writes it for every walled Codex run.``
 
 The harness's Codex hooks are in neither folder's `config.toml` or `hooks.json`. qory writes
 them, the hooks of `settings/codex/hooks.json` and then those of `settings/codex/config.toml`,
@@ -6240,7 +6625,7 @@ what the setup wrote out of the commit with no line too: each `.gitignore` as th
 where the setup wrote or changed one, also one that ignores its folder, such as `.venv/.gitignore`
 with `*`, and the `.gitignore` files of a repository that the setup made. A file that the agent
 writes or changes under the setup's rules, or under a `.gitignore` that the agent wrote or changed,
-stays in the copy, as the list below describes. The image needs git 2.25 or later, `cat`, `chmod`, `comm`, `cp`, `find`, `grep`, `mkdir`, `mv`,
+stays in the copy, as the list below describes. The image needs git 2.32 or later, `cat`, `chmod`, `comm`, `cp`, `find`, `grep`, `mkdir`, `mv`,
 `readlink`, `sh`, `sleep`, `sort`, `stat` and `tr` in `/usr/local/bin`,
 `/usr/bin` or `/bin`: `qory image check` tests them. A write run in a copy that lists repositories
 tests them too, in a first setup step named `Check tools`, in the setup container or, with `wall.setup: inside`,
@@ -6689,7 +7074,10 @@ declared `read` with `access: write`. A read run sees the checkout read-only:
   when the agent starts. A read run's agent cannot reach a service that the setup started:
   the name `qory-setup` does not resolve, so a connection to `qory-setup:5432` fails. A run
   that gets the push step keeps the setup container until its session ended, and qory
-  removes it before the step. Any other run keeps it until the run closes. If a workflow's
+  removes it before the step. Any other run keeps it until the run closes. A workflow with
+  steps before its session is the exception, read or write: qory removes the setup container
+  once, after the steps (see [The steps before the session](#the-steps-before-the-session)).
+  If a workflow's
   agent needs such a service, declare the workflow `write`, and check that `access` in the
   run's documents is not `read`.
 
@@ -6735,7 +7123,7 @@ because a process in the container can still write the checkout. qory closes the
 `failed` with the reason `read_needs_setup_removed`:
 
 ```
-The setup container of this read run was not removed, so the session did not start
+The setup container of this run was not removed, so the session did not start
   A process in the container could write the checkout: <error>; the code is used
 ```
 
@@ -6805,7 +7193,7 @@ that fails one of them stops before qory makes any folder or runs the copy conta
 removes the setup container, if the run still has one, as for a read run, so no service or
 process that the setup started is there while the session reads. An error of the removal
 stops the run before the join, with `read_needs_setup_removed` and the line `The setup
-container of this read run was not removed, so the session did not start`, and on the next
+container of this run was not removed, so the session did not start`, and on the next
 line `A process in the container could write the checkout: <error>`. The review session
 reads a fresh copy of the commit that the run pushed, not the checkout:
 
@@ -6871,35 +7259,25 @@ reads a fresh copy of the commit that the run pushed, not the checkout:
   review reads that one.
 - The diff starts at the base commit of the review, and `previous_findings` is the file of
   the findings of the earlier rounds, see [The findings of a run](#the-findings-of-a-run).
-- A change from the project base that adds, changes or removes a project file of the
-  runtime stops the run before the join: on Claude Code, a `.claude` folder or anything
-  under it, a `.mcp.json`, and the instruction files `CLAUDE.md`, `CLAUDE.local.md` and
-  `AGENTS.md`, at the root of the repository or in any folder below it, in any case, such
-  as `sub/.claude/agents/a.md`; `.claude-notes` is no project file. The session could load
-  such a file with the settings and tools that it sets. Claude Code 2.1.332 loads
-  `CLAUDE.md` and `CLAUDE.local.md` as project instructions, and `AGENTS.md` by default
-  where the project has no `CLAUDE.md`; the stop counts all three in every case. The
+- A change from the project base that adds, changes or removes an agent file, a project
+  file of the runtime, gets a finding that a member approves on Claude Code, see [Agent
+  files in a change](#agent-files-in-a-change). On Claude Code the agent files are a `.claude` folder
+  or anything under it, a `.mcp.json`, and the instruction files `CLAUDE.md`,
+  `CLAUDE.local.md` and `AGENTS.md`, at the root of the repository or in any folder below
+  it, in any case, such as `sub/.claude/agents/a.md`; `.claude-notes` is no agent file. The
   project base is the merge base of the pushed head with the head of the repository's
   default branch at the forge: the commit that a pull request into the default branch
   shows its change from. The push step reads it after each push, once it has reported the
   push, and after a session with no new commit when no earlier push of the run read one.
   It fetches the project base into the checkout by its id. The copy checks the project
   base's commit, and that its file list builds its tree, as it checks the base commit. A
-  rerun does not move the project base, so a project file that an earlier run of the work
-  item added still stops the join. A file that is the same at the project base does not
-  stop the join. With no default branch, or when no read of the run found a base, the join
-  counts each such file of the commit, and a commit with none goes on to the join. qory
-  reads no target branch of a pull request: the default branch is the one that `git
-  ls-remote --symref` shows for the repository's `HEAD` when the run fetches it. The error
-  is `Move the change to project files out of the reviewed change in the Build session`,
-  then `The review did not start, since the session could load the settings and tools of
-  "<path>", ..., which the change adds, changes or removes. The run code is used: start
-  the stage again from the work item in Qory Apiary.` With no project base, line 2 is `The
-  review did not start: qory could not read the change's base, so it treats these files in
-  the commit as changed: "<path>", "<path>". The run code is used: start the stage again
-  from the work item in Qory Apiary.` Line 2 shows at most five paths, each cut at 200
-  characters with `...`, and the count of the others. The git that lists the paths runs
-  with `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS` and
+  rerun does not move the project base, so an agent file that an earlier run of the work
+  item added is still listed. A file that is the same at the project base is not listed.
+  With no default branch, or when no read of the run found a base, the join counts each
+  agent file of the commit as changed. qory reads no target branch of a pull request: the
+  default branch is the one that `git ls-remote --symref` shows for the repository's
+  `HEAD` when the run fetches it. The git that lists the paths runs with
+  `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS` and
   `GIT_ICASE_PATHSPECS` unset, so the run's image cannot change which paths match.
 - The agent's arguments end with `--tools Read,Grep,Glob,Skill,Write,Agent,Bash`, so the
   session has no edit tool. On Claude Code, the settings of the session deny `NotebookEdit`
@@ -6954,8 +7332,10 @@ go one at a time. A call that fails stops the run with the cause on the first li
 qory sends no verdict after a post that failed.
 
 - A session that writes starts with `open-findings.json` in its inputs folder, read-only:
-  each open finding of the work item, with the replies to it. The session gets no file when
-  the work item has no open finding, and qory removes the file of the session before.
+  each open finding of the work item, with the replies to it, except the findings that a
+  member approves (see [Agent files in a change](#agent-files-in-a-change)). The session
+  gets no file when the work item has no other open finding, and qory removes the file of
+  the session before.
 - When a session that writes starts, qory reads the highest pass of each `fix:f<n>` row in
   the newest `build-ledger` version of the stage, from any writer. The ledger is
   cumulative, so a row of a pass (1 for the first run of a step, one more for each later
@@ -7032,6 +7412,63 @@ qory sends no verdict after a post that failed.
   500, its limit, and the work item may have more findings`.
 - A Verify session posts its round once, see [A Verify session](#a-verify-session).
 
+#### Agent files in a change
+
+An agent file sets what an agent may do in a repository, such as `.claude/settings.json`,
+a skill, a hook, `.mcp.json` or `CLAUDE.md`. The reviewers do not judge such a file, so
+a member approves each change to one. Only Claude Code lists agent files: on Claude Code,
+before a review session or a Verify session starts, the copy step posts one finding for
+each agent file that the change adds, changes or removes, then the session starts. On
+another runtime the copy step posts none:
+
+- The severity is `needs-approval`: by the run contract, it never refuses the verdict
+  `passed`, and a member accepts it when they approve the stage.
+- The session that writes does not get these findings: its `open-findings.json` leaves
+  out each finding of the check `agent-files` and each `needs-approval` finding, and qory
+  posts no reply from the build ledger to one. qory posts no reviewer's close of one
+  either, since Qory Apiary refuses a run's close of a `needs-approval` finding.
+- The source is the check `agent-files`. `place.file` is the path, quoted as Go quotes a
+  string and cut at 300 characters when it has a character that is not printable or is
+  longer.
+- The point is `Check the change to "<path>" before you approve: a file at this path sets
+  what an agent may do in the repository, and the review did not judge it.` The fix is
+  `Read the change to "<path>" and check what it lets an agent run, read or send. If you
+  agree with it, approve the stage, which accepts this finding. If you do not, request
+  changes.` The path in both is cut at 200 characters with `...`, with each character
+  that is not printable as `?`.
+- The proof is the file's key, `agent-file:<path>:<content>`. `<content>` is the SHA-256
+  of the file's bytes at the reviewed commit, in lower-case hex; `link-<object id>` for a
+  link and `submodule-<commit>` for a submodule; and `deleted` for a removed file, also
+  for a file or a link that the change replaces by a folder, whose files get findings of
+  their own. A path that is not printable UTF-8, or that starts with `"`, is quoted as Go
+  quotes a string, and a path longer than 3,000 bytes is `sha256-path-<SHA-256 of the
+  path>`. A change of the file's mode alone keeps the key.
+- A finding of the check with the same key on the target, in any stage and any state of
+  the findings that the work item's GET lists, raises no second one: the same content
+  raises one finding, also after a member accepted it. Changed content has a new key and
+  gets a new finding. qory closes none of these findings. A key that qory's mask changes
+  never matches, so its file gets a new finding in each round.
+- A file that qory cannot read in the copy stops the run before the session: `Start the
+  stage again from the work item in Qory Apiary: qory could not read "<path>" in the copy
+  of the commit, so the review did not start`, then the cause.
+- A review join sends the base of the target with the first batch, as its round does; a
+  Verify session sends none.
+- A run that posts no findings stops before the session: `Move the change to agent files
+  out of the reviewed change in the Build session`, then `The review did not start: a
+  member approves the change to "<path>", ... through a finding, and this run posts no
+  findings. The run code is used: start the stage again from the work item in Qory
+  Apiary.`, with at most five paths.
+
+On Claude Code, by its docs read at version 2.1.332, neither session loads an agent file
+of the change. A review session reads the copy through
+`permissions.additionalDirectories`, which grants file access only. Every Claude Code
+session of a dispatched run starts with `--setting-sources user` and
+`--strict-mcp-config`, so Claude Code reads no settings, hooks, `.mcp.json`, `CLAUDE.md`,
+rules, skills, commands or agents of the project, also in the checkout of a Verify
+session. Its changelog has fixes in this area up to 2.1.314, and qory checks no version
+of Claude Code. The docs say nothing about `AGENTS.md`, which the checkout of a Verify
+session holds, so this does not cover it.
+
 ### A Verify session
 
 Session 1 is a Verify session when the run is at `write-no-push`, its workflow's entry in
@@ -7050,10 +7487,9 @@ not start` on line 1 and `Verify posts its round to the findings of the work ite
 line 2.
 
 Before the session starts, qory runs the copy step of a review join on the commit that
-the branch of the work item is at. The copy of a Verify session has no project-file stop:
-a change to a project file of the runtime, which stops a review join (see [A review
-session in a run that writes](#a-review-session-in-a-run-that-writes)), does not stop a
-Verify session. In the copy step, qory:
+the branch of the work item is at. On Claude Code, each agent file that the change from
+the base of the diff adds, changes or removes gets a finding, as in a review join, see
+[Agent files in a change](#agent-files-in-a-change). In the copy step, qory:
 
 - compares the commit that the copy container reads from the checkout's `HEAD` file with
   that commit, by the full id. The container reads the `HEAD` file and the file of the
@@ -7191,6 +7627,31 @@ line 1. Otherwise the end reads `HEAD` again: when `HEAD` is still not the commi
 review, the stop has that cause on line 1, and when `HEAD` is back at the commit, or the
 read works the second time, the status line is the only text of the failure.
 
+#### Step copies on a Mac
+
+qory runs each step of a Verify session in a copy of the change. The copy must be on a
+disk that tells letter case apart: on a disk that ignores case, a step could write a file
+that it may only read through the same name in another case. A Mac's disk ignores case
+unless you formatted it otherwise.
+
+On such a Mac, qory keeps the step copies on a case-sensitive disk image,
+`~/Library/Caches/qory/step-volume.sparsebundle`. The first run creates the image and
+mounts it under `/Volumes`, as `qory-steps-<your user id>`. The image stays mounted for the
+next run, and macOS unmounts it at a restart. qory removes each copy after its step, but the
+image keeps the disk space that the copies used: it grows with each run, up to 64 GB. To get
+the space back, delete the image while no run is going; the next run creates it again.
+
+If qory cannot make the image, each step stops with `Run on Linux, or put the run folder on
+a case-sensitive volume, then run again.` on line 1. The last line of the stop is `qory
+could not make a case-sensitive disk image for the step copies: <cause>.`, where `<cause>`
+is the error of `hdiutil`. If the image exists and only its mount fails, as after a run
+that stopped while it created the image, delete the image while no run is going, then run
+again.
+
+The container engine must share `/Volumes` with its containers. This was checked with
+OrbStack on macOS 26.7.1, which shares it with no setting. It was not checked with Docker
+Desktop.
+
 ### The plan of a write workflow
 
 A workflow of a stack with `access: write` may name a plan type, `workflows.<name>.plan`,
@@ -7244,10 +7705,12 @@ failure stops the push, and the commits stay local.
 3. Otherwise qory runs the scope check of the plan type, from `scope-checks.json` in the
    home, as `<command> --inputs <inputs.json> --base <session start> --artifacts
    /qory-push-check/files`, where `inputs.json` is read-only, a copy of the bytes qory wrote
-   for the session; a run with no `inputs.json` gets no `--inputs`. In that copy,
+   for the session; a run with neither a run code nor a run key gets no `--inputs`. In that copy,
    `qory.start_artifacts` is `/qory-push-check/files`, and the entry of `qory.start_commits` for
    the checked repository has the path `/qory-push-check/artifacts`, the paths in the check's
-   container; every other member and entry is as written, and so is a member `track` beside `qory`, when the
+   container. When the inputs have no entry for the checked repository, the copy gets one,
+   with that path and the session start as `commit`. Every other member and entry is as
+   written, and so is a member `track` beside `qory`, when the
    run's inputs have one. qory mounts the
    file read-only at the path after `--inputs`; the session's home has another copy that qory
    does not mount for the check. It
@@ -7286,6 +7749,105 @@ Line 2 has the repository: for exit 1 also the plan type and the commits, follow
 most 50 lines of the check; for a workflow with no `plan` the workflow, the commit and the
 file; for an error, `  Cause: ` and the cause. A run with no control plane has no run API
 and runs no scope check.
+
+### The steps before the session
+
+A workflow whose entry declares `before_session` (contracts/harness/v1/README.md) runs the
+steps of a step manifest before its session, each in a step container, and the session reads
+their results, read-only. Only a run from a run code has a workflow, and the steps run before
+session 1 alone. The run needs the docker wall with the setup outside: a run with no wall, or
+with `wall.setup: inside`, stops before the setup and closes `failed` with
+`machine_setup_invalid`.
+
+**Which manifest runs.** qory reads the work item's artifacts through the run API. The
+version of `pinned_by.artifact` is the approved version in the session's launch snapshot.
+Of the artifacts of type `artifact`, qory reads the one named `main`, or the only one, and
+runs the manifest of its earliest version, by number, that:
+
+- is neither withdrawn nor a version of a cancelled run;
+- a run of the workflow `pushed_by` wrote: its `writer.workflow` is that name. A version of a
+  person, of a run with no workflow, or of another workflow never counts;
+- has the member `pinned_by.member`, a whole number, equal to the number of that approved
+  version.
+
+A newer version for the same approved version, such as a lock made again, never runs. The
+version has one file, `<type>.json`, a JSON object of at most 16 MiB, whose member `member`
+is the step manifest ([step-manifest.schema.json](../contracts/harness/v1/step-manifest.schema.json)).
+
+**The order in the run's setup.**
+
+1. Right after the fetch and the switch to the work item's branch, qory reads the manifest
+   and copies the commits that the steps run on into a private git folder for each
+   repository of the run: the commit under work and each `put_back.base` commit. A commit
+   that the checkout lacks is fetched by its id through the run's host proxy. Nothing that
+   runs later can write these folders.
+2. The setup container starts with no credential and no run API, and runs the setup
+   commands.
+3. The steps run beside it, each in a fresh clone outside the checkout and every folder of
+   the session. No step reaches the checkout, the harness home, `inputs.json` or the
+   session's artifact folder.
+4. qory removes the setup container, once, also in a read run, and empties
+   `.qory/artifacts` of the session's checkout, so nothing that the setup wrote there
+   reaches the session.
+5. `inputs.json` gets `qory.step_results`, the absolute path of the results, and the session
+   gets that folder mounted read-only. Its folders have mode 0555 and its files 0444.
+
+The steps and the session share the run's time limit, counted from the first step: the
+session gets what the steps left. Steps that use the whole limit end at it, and the run
+ends as a session at its time limit does: `cancelled` with `timeout`, exit 124, with
+`the run was cancelled: the steps before the session used the time limit of <limit>`.
+The steps' time does not count in the 30 minutes of the setup's limit, which moves on by
+the time they took. The results and the clones go when the run ends.
+
+**The results.** `step-results-1/source.json` names the version that the manifest came
+from, with the SHA-256 of its file. `first/<id>/` has each step's `result.json`, `log`,
+and `result`, a copy of its `result_file`; `second/<id>/` has each step of
+`put_back.steps`, run again on its put-back copy.
+
+**A step that stops.** A step that qory did not run, or stopped, gets its stop line in its
+`result.json`; the run goes on, and qory prints:
+
+```
+qory run: <the stop line>
+  Step <pass>/<id> stopped, and its result has this line. The session starts with the results of every step.
+```
+
+A step that the run's time limit stopped ends the run instead, and its line leaves out the
+last sentence (see the shared time limit above).
+
+**What stops the run.** Each stop comes before the session joins and closes the run
+`failed`. A stop marked `harness_invalid` closes with that end code, since the harness can
+fix it; a failed read through the run API closes with `run_api_failed`, a failed read of
+the launch snapshot with `machine_setup_invalid`, and the others with `no_session`.
+
+- No version qualifies:
+  `Run the workflow <pushed_by> so that it pushes <artifact> for version <n> of <pinned_by.artifact>, then take the work item in again.`
+  with `The workflow <name> runs the steps of that version before its session, and the
+  work item has no such version` on line 2.
+- Several artifacts of the type and none named main:
+  `Have the workflow <pushed_by> push <artifact> under the name main, then take the work item in again.`
+- A version of the workflow whose file qory cannot read, `harness_invalid`:
+  `Have the workflow <pushed_by> push a version of <artifact> that has its steps, then take the work item in again.`
+  with `Version <n> of <artifact> <what is wrong>, so the steps of <name> did not run` on line 2.
+- A manifest that breaks a rule of the schema, `harness_invalid`: the rule's fix line, with
+  `The steps are in version <n> of <artifact>, which the workflow <pushed_by> pushed, so none
+  of them ran` on the last line.
+- A run that cannot read the work item's artifacts:
+  `Run this workflow from a Qory Apiary that serves the work item's artifacts, then take the work item in again.`
+- A read of the versions through the run API that fails, `run_api_failed`:
+  `Take the work item in again in Qory Apiary: reading the versions of <artifact> failed, so the steps of <name> did not run.`
+  with `Cause: ` and the cause on line 2.
+- A run with no repository:
+  `Give the work item a repository to work on, then take the work item in again.`
+- A host proxy that does not open:
+  `take the work item in again in Qory Apiary: the run's host proxy, through which qory fetches the run's repositories, did not open: <error>`.
+- A private git source that qory cannot make: `Fetch the repository again: the private
+  git source of its steps failed.`, with the repository and the failed git step on line 2,
+  or a line about the repository's `.git` folder.
+- A folder of the steps that a mount of the run holds:
+  `Bind no folder that holds <folder>, then take the work item in again.`
+  with `The steps before the session run in that folder, outside every folder of the
+  session, and the run binds <path>, which is, contains or lies inside it` on line 2.
 
 ### Qory's images
 
@@ -7384,7 +7946,8 @@ one fails.
   does not know, with no capability and no network. `qory`'s Linux build then checks
   that `HOME` takes a file from that user, the authorities are where the wall reads
   them, `/bin/sh` is there for the runtime's hooks and the session's API-key approval,
-  and `git` and `gh` run. It reports whether `dockerd` is in a system directory, and
+  `git` and `gh` run, and `git` is 2.32 or later, the first git that reads
+  `GIT_CONFIG_GLOBAL`. It reports whether `dockerd` is in a system directory, and
   checks that what the daemon runs is there too.
 
 `qory image check` checks no runtime, such as Claude Code, and prints no line for one:

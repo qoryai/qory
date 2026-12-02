@@ -6,8 +6,8 @@ require (
 	github.com/BurntSushi/toml v1.6.0
 	github.com/charmbracelet/lipgloss v1.1.0
 	github.com/charmbracelet/x/term v0.2.1
-	github.com/qoryai/forager v0.7.1-0.20261125194023-1a363ec2485b
-	github.com/qoryai/integrations v0.3.1-0.20261125005846-699a22cf96ee
+	github.com/qoryai/forager v0.7.1-0.20261130180216-a4712ed19ebc
+	github.com/qoryai/integrations v0.3.1-0.20261130173804-0a54b2004dd3
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.9

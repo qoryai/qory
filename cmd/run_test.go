@@ -1081,13 +1081,14 @@ func TestRunBehindAWall(t *testing.T) {
 	docker, log := fakeDocker(t)
 	helper := staticELF(t)
 	foragerFile := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml")
-	writeFile(t, foragerFile, "wall:\n  adapter: docker\n  image: example.com/agent:1\n  command: "+docker+"\n  helper: "+helper+"\n  env: [MODEL_KEY, NOT_SET_HERE]\n  user: \"1000:1000\"\n  cpus: \"2\"\n  memory: 4g\n  pids_limit: 4096\n")
-	t.Setenv("MODEL_KEY", "not-a-real-key")
+	writeFile(t, foragerFile, "wall:\n  adapter: docker\n  image: example.com/agent:1\n  command: "+docker+"\n  helper: "+helper+"\n  env: [AGENT_MODEL_KEY, NOT_SET_HERE]\n  user: \"1000:1000\"\n  cpus: \"2\"\n  memory: 4g\n  pids_limit: 4096\n")
+	// The agent gets AGENT_MODEL_KEY and AGENT_FLAG_NAMED without the prefix.
+	t.Setenv("AGENT_MODEL_KEY", "not-a-real-key")
 	t.Setenv("HOST_ONLY", "stays outside")
-	t.Setenv("FLAG_NAMED", "goes in")
+	t.Setenv("AGENT_FLAG_NAMED", "goes in")
 
 	sibling := t.TempDir()
-	out, err := run(t, "run", "claude", "--image", "example.com/agent:2", "--env", "FLAG_NAMED", "--mount", sibling+":ro", "--memory", "8g", "--shm-size", "2g", "--", "-p", "hi")
+	out, err := run(t, "run", "claude", "--image", "example.com/agent:2", "--env", "AGENT_FLAG_NAMED", "--mount", sibling+":ro", "--memory", "8g", "--shm-size", "2g", "--", "-p", "hi")
 	if err == nil || cmd.ExitCode(err) != 4 {
 		t.Fatalf("run returned %v (exit %d)\n%s", err, cmd.ExitCode(err), out)
 	}
@@ -1112,7 +1113,7 @@ func TestRunBehindAWall(t *testing.T) {
 		"env: MODEL_KEY=not-a-real-key", "env: FLAG_NAMED=goes in", "env: HTTPS_PROXY=http://qory:", "@qory-proxy:3128\n", "env: QORY_HOST_URL=http://host.qory.invalid\n", "env: NO_PROXY=localhost,127.0.0.1,::1\n",
 		"network rm",
 	)
-	lacks(t, lines, "HOST_ONLY", "NOT_SET_HERE", "env: PATH=", "env: HOME=", ".qory/runs")
+	lacks(t, lines, "HOST_ONLY", "NOT_SET_HERE", "env: PATH=", "env: HOME=", ".qory/runs", "env: AGENT_")
 	// The record is bound read-only from the state directory, outside the checkout.
 	wants(t, lines, "--mount type=bind,src="+runsDir(t, root)+string(filepath.Separator))
 	// With a transcript bind the agent's container is created with the arguments of its
@@ -1159,7 +1160,8 @@ func TestRunBehindAWall(t *testing.T) {
 }
 
 // TestTheServersVariableWinsOverALaunchDefault is a walled run whose server's run
-// configuration sets a variable of the name harness.launch sets too, a default its
+// configuration sets AGENT_ variables, which the agent gets without the prefix, one of
+// the name harness.launch sets too, a default its
 // author wrote: the agent gets the server's value, the launch's is left out and reported
 // as overridden in dev.qory.run.policy_applied, and a server variable of another name
 // reaches the agent; the fragment's A and B are the harness's own defaults. A value of
@@ -1181,15 +1183,15 @@ harness:
 	}
 	docker, log := fakeDocker(t)
 	srv := newFakeServer(t, `{"version":1,"egress":{"mode":"observe"}}`)
-	srv.variables = `{"SHARED_NAME":{"value":"from-server"},"SERVER_ONLY":{"value":"from-server"},"LOG_LEVEL":{"value":"debug"}}`
-	t.Setenv("LOG_LEVEL", "info")
+	srv.variables = `{"AGENT_SHARED_NAME":{"value":"from-server"},"AGENT_SERVER_ONLY":{"value":"from-server"},"AGENT_LOG_LEVEL":{"value":"debug"}}`
+	t.Setenv("AGENT_LOG_LEVEL", "info")
 	serverFile(t, srv, "wall:\n  adapter: docker\n  image: example.com/agent:1\n  command: "+docker+"\n  helper: "+staticELF(t)+"\n  user: \"1000:1000\"\n")
-	out, err := run(t, "run", "claude", "--env", "LOG_LEVEL")
+	out, err := run(t, "run", "claude", "--env", "AGENT_LOG_LEVEL")
 	if cmd.ExitCode(err) != 4 {
 		t.Fatalf("run returned %v (exit %d)\n%s", err, cmd.ExitCode(err), out)
 	}
 	host := strings.TrimPrefix(srv.URL, "http://")
-	wants(t, out, "qory run: LOG_LEVEL from --env is not used: "+host+" sets it\n")
+	wants(t, out, "qory run: AGENT_LOG_LEVEL from --env is not used: "+host+" sets it\n")
 	data, err := os.ReadFile(log)
 	if err != nil {
 		t.Fatal(err)
@@ -1202,7 +1204,7 @@ harness:
 			t.Fatalf("run.policy_applied %v, want the open's and the session's", applied)
 		}
 		got, _ := json.Marshal(applied[1]["variables"])
-		if want := `[{"from":"harness","lost":[],"name":"A"},{"from":"harness","lost":[],"name":"B"},{"from":"apiary","lost":[{"from":"run","why":"overridden"}],"name":"LOG_LEVEL"},{"from":"apiary","lost":[],"name":"SERVER_ONLY"},{"from":"apiary","lost":[{"from":"harness","why":"overridden"}],"name":"SHARED_NAME"}]`; string(got) != want {
+		if want := `[{"from":"harness","lost":[],"name":"A"},{"from":"harness","lost":[],"name":"B"},{"from":"apiary","given":"AGENT_LOG_LEVEL","lost":[{"from":"run","given":"AGENT_LOG_LEVEL","why":"overridden"}],"name":"LOG_LEVEL"},{"from":"apiary","given":"AGENT_SERVER_ONLY","lost":[],"name":"SERVER_ONLY"},{"from":"apiary","given":"AGENT_SHARED_NAME","lost":[{"from":"harness","why":"overridden"}],"name":"SHARED_NAME"}]`; string(got) != want {
 			t.Errorf("run.policy_applied variables %s, want %s", got, want)
 		}
 	}
@@ -1611,6 +1613,8 @@ func TestRunRefusesAWallItCannotBuild(t *testing.T) {
 		{[]string{"run", "--wall", "docker", "--image", "i", "--env", "QORY_SERVER_SECRET"}, "--env QORY_SERVER_SECRET: the variable is Forager's and never the agent's"},
 		{[]string{"run", "--wall", "docker", "--image", "i", "--env", "QORY_RUN_KEY"}, "--env QORY_RUN_KEY: the variable is Forager's and never the agent's"},
 		{[]string{"run", "--env", "QORY_RUN_KEY"}, "--env QORY_RUN_KEY: the variable is Forager's and never the agent's"},
+		{[]string{"run", "--wall", "docker", "--image", "i", "--env", "AGENT_"}, "remove AGENT_ from --env, or add a name after it, such as AGENT_MAPS_KEY"},
+		{[]string{"run", "--wall", "docker", "--image", "i", "--env", "AGENT_PATH"}, "remove AGENT_PATH from --env: --env never sets PATH in a walled run"},
 		{[]string{"run", "--label", "issue"}, "not key=value"},
 		{[]string{"run", "--label", "Issue=1"}, "label key"},
 		{[]string{"run", "--run-id", "../x"}, "not a UUID"},

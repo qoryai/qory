@@ -156,7 +156,10 @@ pull request's branch.
 path, or the name it was added as beside `--branch` or `--pr`.
 
 `worktree.run.remove` runs in the worktree first. A worktree with uncommitted changes to
-tracked files is refused, unless `--force`.
+tracked files is refused, unless `--force`. When `git status` fails in the worktree, the
+remove stops, keeps the worktree, and prints git's error after the fix: check the worktree
+with `git status`, or remove it with `--force`. `--force` skips this check, so `git status`
+does not run.
 
 ### The branch
 

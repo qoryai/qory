@@ -76,9 +76,9 @@ type CommandGuard interface {
 	// project's configuration, such as its settings, skills, agents, commands and
 	// servers, at the root of a folder that it reads and in any folder below it. A path
 	// covers the file at it and everything under the folder at it, at any depth and in
-	// any case: .claude covers sub/.claude/x and not .claude-notes. A review session
-	// stops when the change that it reviews adds, changes or removes a file at one of
-	// them, since the session could load the file.
+	// any case: .claude covers sub/.claude/x and not .claude-notes. A review join and a
+	// Verify session raise a finding, which a member approves, for each file at one of
+	// them that the change adds, changes or removes.
 	ProjectPaths() []string
 }
 

@@ -92,8 +92,10 @@ const textReadRulesFile = "Remove `files/codex/rules/" + ReadRulesName + "` from
 
 // walledFiles are the paths under .codex that qory writes in the home of every walled
 // Codex run, see [WriteWalledHome]: the hooks file, the variables Codex sets, the
-// environments Codex starts, and the instructions Codex reads ahead of AGENTS.md.
-var walledFiles = []string{"hooks.json", ".env", "environments.toml", "AGENTS.override.md"}
+// environments Codex starts, the instructions Codex reads ahead of AGENTS.md, and the
+// file with the path of the harness home, which the harness reads in the folder above
+// its skills, in a home without a wall too.
+var walledFiles = []string{"hooks.json", ".env", "environments.toml", "AGENTS.override.md", render.HarnessHomeFile}
 
 // Reserved are config.toml and the agents directory, which Render writes, the skills and
 // AGENTS.md, which qory places for a launch, auth.json, Codex's login file, which no
@@ -295,7 +297,12 @@ const textReservedKey = "Remove the reserved key from `settings/codex/config.tom
 // (codex-rs/config/src/config_toml.rs). A fragment may set the other keys of hooks, such
 // as hooks.Stop. The Codex arguments of a walled run may not set the keys of
 // [reservedKeys] either, and the arguments of every run may not set a key of
-// [trustKeys], such as hooks.Stop; see [checkArgs].
+// [trustKeys], such as hooks.Stop; see [checkArgs]. In every Codex run, walled or not,
+// Forager refuses more of the arguments itself, before qory's list applies: --search,
+// -p and --profile, --oss, --local-provider, --remote, and a --config or -c pair that sets
+// a setting the session passes, web_search among them, or one of its reserved settings,
+// profile and profiles among them. Forager's list is checkArgs and reserved in
+// github.com/qoryai/forager/session/runtimes/codex; qory does not repeat its keys here.
 var reservedKeys = []reservedKey{
 	{"model_provider"},
 	{"model_providers"},

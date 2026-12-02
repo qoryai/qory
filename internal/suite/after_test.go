@@ -2,6 +2,7 @@ package suite_test
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -217,7 +218,7 @@ func TestTheSuiteRunsInAFreshCloneOfHead(t *testing.T) {
 
 	out := filepath.Join(t.TempDir(), "seen")
 	command := "{ git rev-parse HEAD; ls -A; pwd; } > " + out
-	exit, log := runScript(t, dir, first, "", suite.Full{Command: command, ResultFile: "junit.xml"})
+	exit, log := runScript(t, dir, first, "", suite.Full{Command: command, ResultFile: "junit.xml", Format: "junit"})
 	if exit != 0 {
 		t.Fatalf("exit %d\n%s", exit, log)
 	}
@@ -245,7 +246,7 @@ func TestTheSuiteRunsInAFreshCloneOfHead(t *testing.T) {
 	if exists(filepath.Join(dir, suite.StateFolder, "result")) {
 		t.Error("a result file of the planted folder or of the commit stays")
 	}
-	got := suite.Judge(dir, suite.Full{ResultFile: "junit.xml"}, suite.End{Succeeded: true})
+	got := suite.Judge(dir, suite.Full{ResultFile: "junit.xml", Format: "junit"}, suite.End{Succeeded: true})
 	if got.State != suite.Passed || got.Counts != nil || got.Commit != head {
 		t.Errorf("Judge = %+v, want passed with no counts on %s", got, head)
 	}
@@ -470,6 +471,7 @@ func TestTheCommandExitStatusIsTheScriptsAndItsResultFileIsCopied(t *testing.T) 
 	full := suite.Full{
 		Command:    `printf '%s' '<testsuite><testcase name="a"/><testcase name="b"><failure/></testcase></testsuite>' > reports/junit.xml; exit 3`,
 		ResultFile: "reports/junit.xml",
+		Format:     "junit",
 	}
 	full.Command = "mkdir reports && " + full.Command
 	exit, log := runScript(t, dir, first, "", full)
@@ -479,6 +481,12 @@ func TestTheCommandExitStatusIsTheScriptsAndItsResultFileIsCopied(t *testing.T) 
 	got := suite.Judge(dir, full, suite.End{ExitCode: 3})
 	if got.State != suite.Failed || !got.Started || got.Counts == nil || *got.Counts != (suite.Counts{Tests: 2, Failed: 1}) {
 		t.Errorf("Judge = %+v", got)
+	}
+	// A format with no reader, which FullRow refuses, gets no counts and fails a suite that
+	// exited 0.
+	full.Format = "tap"
+	if got := suite.Judge(dir, full, suite.End{Succeeded: true}); got.State != suite.Failed || got.Counts != nil {
+		t.Errorf("Judge with the format tap = %+v, want failed with no counts", got)
 	}
 }
 
@@ -552,7 +560,7 @@ func TestCommandRefusesWhatTheScriptCannotTake(t *testing.T) {
 // TestJudge is the table of ends the script and the step can have.
 func TestJudge(t *testing.T) {
 	const sha = "0123456789abcdef0123456789abcdef01234567"
-	full := suite.Full{Command: "x", ResultFile: "junit.xml"}
+	full := suite.Full{Command: "x", ResultFile: "junit.xml", Format: "junit"}
 	red := `<testsuite><testcase name="a"/><testcase name="b"><failure/></testcase></testsuite>`
 	green := `<testsuite><testcase name="a"/><testcase name="b"/></testsuite>`
 	skippedOnly := `<testsuite><testcase name="a"><skipped/></testcase><testcase name="b"><skipped/></testcase></testsuite>`
@@ -673,7 +681,7 @@ func TestAStateFolderThatIsALinkOutOfTheWorkspaceIsNotRead(t *testing.T) {
 	if err := os.Symlink(elsewhere, filepath.Join(dir, suite.StateFolder)); err != nil {
 		t.Fatal(err)
 	}
-	got := suite.Judge(dir, suite.Full{ResultFile: "junit.xml"}, suite.End{Succeeded: true})
+	got := suite.Judge(dir, suite.Full{ResultFile: "junit.xml", Format: "junit"}, suite.End{Succeeded: true})
 	if got.State != suite.Failed || got.Started || got.Counts != nil {
 		t.Errorf("Judge = %+v, want failed and not started, with no counts", got)
 	}
@@ -711,11 +719,102 @@ func TestAnUnreadableHeadStopsTheScript(t *testing.T) {
 				if !strings.Contains(log, "qory: git could not read HEAD of the workspace.") {
 					t.Errorf("the log has no line about HEAD:\n%s", log)
 				}
+				if strings.Contains(c.name, "garbage") && !strings.Contains(log, "not a git repository") {
+					t.Errorf("the log has no reason of git:\n%s", log)
+				}
 				if got := suite.Judge(dir, full, suite.End{ExitCode: exit}); got.State != suite.Failed || got.Started {
 					t.Errorf("Judge = %+v, want failed and not started", got)
 				}
 			}
 		})
+	}
+}
+
+// failingGit is a folder with a git first on the PATH that, for the git command command,
+// writes text to standard error and exits 128, and runs git for every other command.
+func failingGit(t *testing.T, command, text string) string {
+	t.Helper()
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	stderr := filepath.Join(bin, "stderr")
+	write(t, stderr, text)
+	shim := filepath.Join(bin, "git")
+	write(t, shim, "#!/bin/sh\ncase \" $* \" in *' "+command+" '*) cat '"+stderr+"' >&2; exit 128 ;; esac\nexec '"+real+"' \"$@\"\n")
+	if err := os.Chmod(shim, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+// TestTheExitLinesHaveGitsReason: when the read of HEAD fails (72) or the clone or the
+// checkout fails (71), the script's line on standard error is followed by what git wrote
+// to standard error, at most its first 20 lines, and a last line with no line break gets
+// one. A marker line in git's error never reaches standard output, where qory reads the
+// marker.
+func TestTheExitLinesHaveGitsReason(t *testing.T) {
+	forged := suite.HeadMarker + strings.Repeat("ab", 20) + "\n"
+	var long strings.Builder
+	long.WriteString(forged + "fatal: an example reason\n")
+	for i := 3; i <= 30; i++ {
+		fmt.Fprintf(&long, "line %d\n", i)
+	}
+	first20 := strings.Join(strings.SplitAfter(long.String(), "\n")[:20], "")
+	for _, c := range []struct {
+		command, line string
+		exit          int
+	}{
+		{"rev-parse", "qory: git could not read HEAD of the workspace.\n", suite.ExitNoHead},
+		{"clone", "qory: could not clone the commit '%s' of the workspace.\n", suite.ExitNoClone},
+		{"checkout", "qory: could not clone the commit '%s' of the workspace.\n", suite.ExitNoClone},
+	} {
+		for name, text := range map[string][2]string{
+			"30 lines":         {long.String(), first20},
+			"no last line end": {forged + "fatal: no line break", forged + "fatal: no line break\n"},
+		} {
+			t.Run(c.command+", "+name, func(t *testing.T) {
+				dir, first := workspace(t)
+				head := commit(t, dir, "second.txt", "second\n")
+				bin := failingGit(t, c.command, text[0])
+				cmd := scriptCommand(t, dir, first, "", suite.Full{Command: "true"}, true, "PATH="+bin+":"+os.Getenv("PATH"))
+				var stdout, stderr bytes.Buffer
+				cmd.Stdout, cmd.Stderr = &stdout, &stderr
+				err := cmd.Run()
+				ee, ok := err.(*exec.ExitError)
+				if !ok || ee.ExitCode() != c.exit {
+					t.Fatalf("%v, want exit %d\n%s", err, c.exit, stderr.String())
+				}
+				if stdout.Len() != 0 {
+					t.Errorf("standard output %q, want none", stdout.String())
+				}
+				want := strings.Replace(c.line, "%s", head, 1) + text[1]
+				if stderr.String() != want {
+					t.Errorf("standard error %q, want %q", stderr.String(), want)
+				}
+			})
+		}
+	}
+}
+
+// TestASuccessfulScriptPrintsNoGitError: what the script's git writes to standard error
+// when it works reaches no output.
+func TestASuccessfulScriptPrintsNoGitError(t *testing.T) {
+	dir, first := workspace(t)
+	head := commit(t, dir, "second.txt", "second\n")
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	write(t, filepath.Join(bin, "git"), "#!/bin/sh\necho 'warning: an example' >&2\nexec '"+real+"' \"$@\"\n")
+	if err := os.Chmod(filepath.Join(bin, "git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	exit, out := runScript(t, dir, first, "", suite.Full{Command: "true"}, "PATH="+bin+":"+os.Getenv("PATH"))
+	if exit != 0 || out != suite.HeadMarker+head+"\n" {
+		t.Errorf("exit %d, output %q, want only the marker of %s", exit, out, head)
 	}
 }
 

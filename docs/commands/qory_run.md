@@ -10,9 +10,10 @@ Every connection goes through a proxy on this machine and is recorded. The recor
 events.jsonl and output.log, goes to a folder of the checkout's under
 ~/.local/state/qory/runs ($XDG_STATE_HOME/qory/runs when that is set; qory refuses a
 relative XDG_STATE_HOME), and qory names it when the run ends. The exit status is the
-agent's when it exits by itself. When the run ends in another way, or its starter says
-it went otherwise, the exit status is 0 if the run completed, 124 at the time limit,
-and 1 otherwise.
+agent's when it exits by itself, and when session.run.inactivity stops it, with 1 for a
+signal or an exit 0 there. When the run ends in another way, or its starter says it went
+otherwise, the exit status is 0 if the run completed, 124 at the time limit, and 1
+otherwise.
 
 qory run opens the run, then composes the harness, as qory harness compose does, into
 the same home, and prints the result on stderr. -f, --model, --effort, --tier and
@@ -23,9 +24,11 @@ key or a run code, and a walled run, with no --home or harness.home, gets a home
 run alone, which qory removes when the run ends: runs/<name>-<hash>/<run id> under
 qory/homes. The harness report stays per checkout, as runs/<name>-<hash>-report.json
 there. A run from Qory Apiary, with a run code or a run key, finds its inputs in
-$QORY_HARNESS_HOME/inputs.json. A run key's file has the member qory alone. A person's run
-whose harness has a submit program has the file too, with the member qory alone. Any other
-person's run has none, also one that registers itself through gateway.server.via.
+$QORY_HARNESS_HOME/inputs.json. A run key's file has the member qory alone. A run with
+neither a run code nor a run key has the file too, with the member qory alone: qory.run_id
+there is the run's id. A run with no run code whose prompt starts with the command of a
+workflow of the composed stack, such as qory run -- /workflow-write-acceptance-checks 123,
+also has qory.workflow set to that workflow.
 
 The agent is the runtime of the stack's target. Name another first, and the run composes
 for it instead; name one when the target has several. Arguments after -- go to the
@@ -40,7 +43,7 @@ cannot set it:
   gateway.credentials   tokens the proxy sets on requests; behind a wall the agent never has them
   gateway.integrations  programs that supply such tokens, such as qory-github
   gateway.server        the server every run reports to; --local skips it
-  session.run           a time limit, and how the agent is stopped
+  session.run           a time limit, an inactivity limit, and how the agent is stopped
 
 --verbose adds nothing here.
 
@@ -70,7 +73,7 @@ qory run [runtime] [-- argument...] [flags]
       --cpus string                how many CPUs the container gets, such as 1.5 (forager.yaml: wall.cpus)
       --details string             a JSON object of the run's details, read from this file, or - for stdin when stdin is not a terminal; at most 8192 bytes compacted, 4 levels deep
       --effort string              run the main agent at this effort value, one of the values the runtime's descriptor lists, such as high (qory.yaml: harness.effort)
-      --env stringArray            a variable of this shell to pass to the agent, by name, with a wall or without; it wins over wall.env of forager.yaml; repeatable
+      --env stringArray            a variable of this shell to pass, by name; in a walled run the agent gets only AGENT_<name>, as <name>; a value wins over wall.env of forager.yaml; repeatable
   -f, --file string                the qory-stack.yaml, qory.yaml or harness.yaml to compose instead of the one found, or a stack's folder in a git repository as <https URL>#<ref>:<folder>; when the checkout's document extends a stack, this one is its base
       --gateway string             the gateway that --run-code-file redeems the code through; the run key must be for this gateway
       --headless                   run on pipes even at a terminal; -p for claude implies it

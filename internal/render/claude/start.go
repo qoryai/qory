@@ -1,6 +1,10 @@
 package claude
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/qoryai/qory/internal/render"
+)
 
 // emptyMCP is the MCP list a dispatched run of Claude Code is given when the harness has
 // none: no server.
@@ -11,6 +15,78 @@ const emptyMCP = `{"mcpServers":{}}`
 // form of a skill and a command alike.
 func (claude) HeadlessArgs(kind, name, arg, in string) ([]string, bool) {
 	return []string{"--output-format", "stream-json", "--verbose", "--add-dir", in, "-p", "/" + name + " " + arg}, true
+}
+
+// flags is Claude Code's flags that take a value. -p, --print takes none, and --debug and
+// --tmux take one only after =. --teleport is left out: the reference does not show its
+// form. --betas is listed as One; if it took several words, a command right after it
+// would be read where Claude Code reads none.
+// Source: https://code.claude.com/docs/en/cli-reference, read on 2026-11-27.
+var flags = render.Flags{
+	"--advisor":                            render.One,
+	"--agent":                              render.One,
+	"--agents":                             render.One,
+	"--append-subagent-system-prompt":      render.One,
+	"--append-subagent-system-prompt-file": render.One,
+	"--append-system-prompt":               render.One,
+	"--append-system-prompt-file":          render.One,
+	"--autocompact":                        render.One,
+	"--betas":                              render.One,
+	"--correlation-id":                     render.One,
+	"--debug-file":                         render.One,
+	"--effort":                             render.One,
+	"--environment":                        render.One,
+	"--exec":                               render.One,
+	"--fallback-model":                     render.One,
+	"--input-format":                       render.One,
+	"--json-schema":                        render.One,
+	"--max-budget-usd":                     render.One,
+	"--max-turns":                          render.One,
+	"--metadata":                           render.One,
+	"--model":                              render.One,
+	"-n":                                   render.One,
+	"--name":                               render.One,
+	"--output-format":                      render.One,
+	"--permission-mode":                    render.One,
+	"--permission-prompt-tool":             render.One,
+	"--permission-prompts":                 render.One,
+	"--plugin-dir":                         render.One,
+	"--plugin-url":                         render.One,
+	"--ref":                                render.One,
+	"--remote-control-session-name-prefix": render.One,
+	"--session-id":                         render.One,
+	"--setting-sources":                    render.One,
+	"--settings":                           render.One,
+	"--system-prompt":                      render.One,
+	"--system-prompt-file":                 render.One,
+	"--system-prompt-snapshot":             render.One,
+	"--teammate-mode":                      render.One,
+	"--tools":                              render.One,
+
+	"--add-dir":       render.Many,
+	"--allowedTools":  render.Many,
+	"--allowed-tools": render.Many,
+	"--channels":      render.Many,
+	"--dangerously-load-development-channels": render.Many,
+	"--disallowedTools":                       render.Many,
+	"--disallowed-tools":                      render.Many,
+	"--mcp-config":                            render.Many,
+
+	"--cloud":          render.Optional,
+	"--from-pr":        render.Optional,
+	"--rc":             render.Optional,
+	"--remote":         render.Optional,
+	"--remote-control": render.Optional,
+	"-r":               render.Optional,
+	"--resume":         render.Optional,
+	"-w":               render.Optional,
+	"--worktree":       render.Optional,
+}
+
+// PromptAddress is the name of /<name> at the start of the prompt of [HeadlessArgs], or of
+// a prompt that a person types, with the values of the flags before it skipped.
+func (claude) PromptAddress(args []string) (string, bool) {
+	return render.PromptCommand(args, "/", flags)
 }
 
 // DispatchedArgs are args with --strict-mcp-config, so Claude Code loads no MCP server

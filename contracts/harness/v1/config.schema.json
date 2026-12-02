@@ -162,6 +162,49 @@
                 "type": "string",
                 "maxLength": 64,
                 "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"
+              },
+              "before_session": {
+                "description": "The step manifest of the workflow's steps before its session: the member member of one version of the artifact type artifact. Left out, the workflow has none.",
+                "type": "object",
+                "required": ["artifact", "member", "pinned_by", "pushed_by"],
+                "additionalProperties": false,
+                "properties": {
+                  "artifact": {
+                    "description": "The artifact type whose version has the step manifest: lowercase letters and digits in groups joined by single hyphens, starting with a letter, 1 to 64 bytes.",
+                    "type": "string",
+                    "maxLength": 64,
+                    "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"
+                  },
+                  "member": {
+                    "description": "The member of the version's document that has the step manifest, such as step_manifest: one name of lowercase letters, digits, and underscores, starting with a letter.",
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_]*$"
+                  },
+                  "pinned_by": {
+                    "description": "The artifact type whose approved version selects the version of artifact, and the member of that version that is compared with it.",
+                    "type": "object",
+                    "required": ["artifact", "member"],
+                    "additionalProperties": false,
+                    "properties": {
+                      "artifact": {
+                        "description": "The artifact type whose approved version selects the version: lowercase letters and digits in groups joined by single hyphens, starting with a letter, 1 to 64 bytes.",
+                        "type": "string",
+                        "maxLength": 64,
+                        "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"
+                      },
+                      "member": {
+                        "description": "The member of a version of artifact that is compared with the approved version, such as criteria.version: one name, or names joined by dots, each of lowercase letters, digits, and underscores, starting with a letter. Each name after a dot is a member of the object that the names before it select.",
+                        "type": "string",
+                        "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"
+                      }
+                    }
+                  },
+                  "pushed_by": {
+                    "description": "The workflow whose pushes of a version of artifact count: a workflow name.",
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9-]{0,54}$"
+                  }
+                }
               }
             }
           }

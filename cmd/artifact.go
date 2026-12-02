@@ -1394,7 +1394,7 @@ func (s *artifactStore) keep(artifactType, name string, number int, sources []pu
 func (s *artifactStore) fetch(ctx context.Context, client *runapi.Client, artifact runapi.Artifact, version runapi.Version) error {
 	for what, value := range map[string]string{"type": artifact.Type, "name": artifact.Name} {
 		if err := artifactNameError(what, value); err != nil {
-			return fmt.Errorf("Check the artifact index of this run. %w", err)
+			return fmt.Errorf("Check the artifact index of this run.\n  %w", err)
 		}
 	}
 

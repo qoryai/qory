@@ -309,8 +309,9 @@ const SessionScriptName = "qory-git-session.sh"
 // one. It writes n.bundle, or n.none when nothing is past the base commit, and n-k.bundle or
 // n-k.none for each submodule in subs-n, n.large for files it leaves out by their size, n.ignored for
 // changes under the setup's ignore rules, and n.known or n-k.known for the run's refs at a commit the
-// person has. Its
-// find takes a size in bytes, with c, which busybox and GNU find both read: [MaxFile] bytes. It needs git 2.25 or later, for --pathspec-from-file.
+// person has. Its find takes a size in bytes, with c, which busybox and GNU find both
+// read: [MaxFile] bytes. It needs git 2.32 or later: 2.25 for --pathspec-from-file, and
+// 2.32, the first git that reads the GIT_CONFIG_GLOBAL of [scriptFunctions].
 const sessionScript = scriptFunctions + sessionMain
 
 // scriptFunctions is the start of [sessionScript] and of [recordScript]: their settings and

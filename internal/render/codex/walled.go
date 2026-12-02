@@ -46,7 +46,8 @@ const SystemDir = "etc-codex"
 // Bound is one file or folder that a walled Codex run binds read-only at Target: a part
 // of the run's Codex home, or the folder of Codex's system settings.
 type Bound struct {
-	// Path is the path under the home, such as config.toml or rules, or [SystemDir].
+	// Path is the path under the home, such as config.toml, [render.HarnessHomeFile] or
+	// rules, or [SystemDir].
 	Path string
 	// Source is the file or folder on this machine, in the folder [WriteWalledHome]
 	// writes, which shares no path with any other mount of the run.
@@ -107,6 +108,10 @@ type WalledRun struct {
 	// compose read a module from and qory's module cache, compose.Result.SourceDirs. A
 	// link to anywhere else fails [WriteWalledHome].
 	LinkRoots []string
+	// HarnessHome is the path of the harness home as the session sees it, the value the
+	// session gets as QORY_HARNESS_HOME, for [render.HarnessHomeFile]. With none,
+	// [WriteWalledHome] fails.
+	HarnessHome string
 }
 
 // ReadRulesName is the file in the rules folder of a walled read run's home that
@@ -129,8 +134,12 @@ const ReadRulesName = "read-access.rules"
 // with the hooks of dir's hooks.json and config.toml in its hooks.json, mode 0644, see
 // [WalledHooks]. A mount with a target may share no path on this machine with another
 // mount, so nothing is bound from dir itself, which the run mounts as the harness home.
-// It writes no auth.json. It returns the binds, files first, then the folders of the
-// home, then [SystemDir] at [SystemInWall], in a fixed order.
+// The skills are a copy outside the harness home, so the harness finds no home in the
+// folders above them: WriteWalledHome also writes [render.HarnessHomeFile] with
+// run.HarnessHome, see [render.WriteHarnessHomeFile], and fails when that fails.
+// It writes no auth.json. It returns the binds, files first, [render.HarnessHomeFile]
+// the last of them, then the folders of the home, then [SystemDir] at [SystemInWall], in
+// a fixed order.
 //
 // The skills disabled are every name, other than run.Skills, of a skill in the copy of
 // dir's skills and in run.Checkouts, by [skillNames], and every skill of run.Checkouts
@@ -237,6 +246,13 @@ func WriteWalledHome(dir, files string, run WalledRun) ([]Bound, error) {
 		}
 		out = append(out, Bound{Path: name, Source: p, Target: path.Join(HomeInWall, name)})
 	}
+	// The file is bound alone, as each file of boundFiles is: the session writes the home
+	// around it, and can neither change the file nor put another in its place.
+	homeFile, err := render.WriteHarnessHomeFile(files, run.HarnessHome)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, Bound{Path: render.HarnessHomeFile, Source: homeFile, Target: path.Join(HomeInWall, render.HarnessHomeFile)})
 	system := filepath.Join(files, SystemDir)
 	if err := os.Mkdir(system, 0o755); err != nil {
 		return nil, err

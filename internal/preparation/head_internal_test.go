@@ -390,10 +390,11 @@ func TestAnApprovedStartThatCommitsAfterALaterPushFailsAtPush(t *testing.T) {
 // TestALeaseNeverDropsACommitOfARunNobodyCancelled is a run that starts at S, the commit of its
 // version, whose branch at the forge has a cancelled run's head Y. The push replaces Y with a lease
 // when only cancelled commits are between S and Y, also when a commit of [WorkBranch.Pushed] is
-// below S or is not at the forge. It stops with [*HeadChanged] and leaves the branch when a commit
-// X of a run that nobody cancelled is above S and is Y or below it: with one cancelled commit on
-// X, with several, and when a later commit Z of another run that does not descend from S follows X
-// in Pushed, with or without an approval.
+// below S or is not at the forge, and when Y merged a side branch that no such commit is on. It
+// stops with [*HeadChanged] and leaves the branch when a commit X of a run that nobody cancelled
+// is Y or below it and is not S or below S: with one cancelled commit on X, with several, when a
+// later commit Z of another run that does not descend from S follows X in Pushed, and when X is on
+// a side branch that Y merged, with or without an approval.
 func TestALeaseNeverDropsACommitOfARunNobodyCancelled(t *testing.T) {
 	needGit(t)
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
@@ -436,12 +437,19 @@ func TestALeaseNeverDropsACommitOfARunNobodyCancelled(t *testing.T) {
 		}, func(head string) []string { return []string{head} }, true, ""},
 		{"a commit of another repository above the start", []bool{true, false}, onTop,
 			func(head string) []string { return []string{head} }, false, "acme/lib"},
-		{"a commit below the head that is not above the start", []bool{true, false}, func(t *testing.T, bare, s, first string) (string, []string, []string) {
+		{"a commit of a side branch that the head merged", []bool{true, false}, func(t *testing.T, bare, s, first string) (string, []string, []string) {
 			w := bareCommit(t, bare, "other", first, "a side branch")
 			tree := run(t, bare, "rev-parse", s+"^{tree}")
 			merge := run(t, bare, "commit-tree", tree, "-p", s, "-p", w, "-m", "cancelled merge")
 			run(t, bare, "update-ref", "refs/heads/"+testRef, merge)
 			return merge, []string{w}, nil
+		}, func(head string) []string { return []string{head} }, true, ""},
+		{"a side branch that the head merged with no kept commit", []bool{true, false}, func(t *testing.T, bare, s, first string) (string, []string, []string) {
+			w := bareCommit(t, bare, "other", first, "a side branch")
+			tree := run(t, bare, "rev-parse", s+"^{tree}")
+			merge := run(t, bare, "commit-tree", tree, "-p", s, "-p", w, "-m", "cancelled merge")
+			run(t, bare, "update-ref", "refs/heads/"+testRef, merge)
+			return merge, nil, nil
 		}, func(head string) []string { return []string{head} }, false, ""},
 		{"a commit below the start", []bool{true, false}, func(t *testing.T, bare, s, first string) (string, []string, []string) {
 			return bareCommit(t, bare, testRef, s, "cancelled"), []string{first}, nil

@@ -1589,16 +1589,22 @@ func TestVerifyChecksOutputs(t *testing.T) {
 }
 
 // TestVerifyKeepsTheFirstLineShort is a failure whose message could have a long name of
-// the file on line 1: the size limit of a type with a 64-byte name, and an unknown key of
-// 300 characters in an output. Line 1 has the fix only, at most 100 characters.
+// the file on line 1: the size limit, withdrawable and max_files of a type with a 64-byte
+// name, and an unknown key of 300 characters in an output. Line 1 has the fix, at most 100
+// characters, with a long type name shortened, and a later line has the whole name.
 func TestVerifyKeepsTheFirstLineShort(t *testing.T) {
 	const reference = "https://qory.dev/contracts/harness/v1/primitives.schema.json#/$defs/reference"
 	name := strings.Repeat("a", 64)
-	size := strings.Replace(custom("structured", "size_limit: 786433, max_files: 1, json_schema: {required: [target], properties: {target: {$ref: '"+reference+"'}}}, deliver: {send: after_gate}"), "a-type", name, 1)
+	named := func(entry string) string { return withTypes(strings.Replace(entry, "a-type", name, 1)) }
+	size := named(custom("structured", "size_limit: 786433, max_files: 1, json_schema: {required: [target], properties: {target: {$ref: '"+reference+"'}}}, deliver: {send: after_gate}"))
 	key := strings.Repeat("k", 300)
 	body := strings.Replace(process, "    - name: Check\n", "    - name: Check\n      outputs: [{type: mockup, "+key+": 1}]\n", 1) + "artifact_types:\n  - name: mockup\n"
+	short, full := "artifact type "+exports.Short(name), "The full name of "+exports.Short(name)+" is "+name+"."
 	for _, c := range []struct{ name, body, want, cause string }{
-		{"size_limit", withTypes(size), "Set size_limit to at most 786432.", "size_limit of artifact type " + name + " is 786433."},
+		{"size_limit", size, "Set size_limit to at most 786432.", "size_limit of artifact type " + name + " is 786433."},
+		{"withdrawable", named(custom("file", `size_limit: 1, max_files: 1, withdrawable: "no"`)), "Set withdrawable of " + short + " to true or false.", full},
+		{"max_files of structured", named(custom("structured", "size_limit: 1, max_files: 2, json_schema: {}")), "Set max_files of " + short + " to 1.", full},
+		{"max_files too many", named(custom("file", "size_limit: 1, max_files: 21")), "Set max_files of " + short + " to a whole number from 1 to 20.", full},
 		{"an unknown key", body, "Remove the unknown key from the entry of outputs.", "has the key \"" + key + "\""},
 	} {
 		err := factory(t, c.body).Verify()

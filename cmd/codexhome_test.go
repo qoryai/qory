@@ -18,14 +18,19 @@ import (
 
 // codexHomeParts are the parts of a walled Codex run's home, by their targets, that the
 // run binds read-only, in the order qory mounts them.
-var codexHomeParts = []string{"config.toml", "hooks.json", ".env", "environments.toml", "AGENTS.override.md", "AGENTS.md", "rules", "skills", "agents"}
+var codexHomeParts = []string{"config.toml", "hooks.json", ".env", "environments.toml", "AGENTS.override.md", "AGENTS.md", "qory-harness-home", "rules", "skills", "agents"}
 
 // seenHome is what a join saw of the Codex home of a walled Codex run while the session
-// ran: the session's spec, the config.toml bound at the home, and the names in rules/.
+// ran: the session's spec, the config.toml bound at the home, the names in rules/, and
+// the text of qory-harness-home.
 type seenHome struct {
-	spec   session.SessionSpec
-	config string
-	rules  []string
+	spec     session.SessionSpec
+	config   string
+	rules    []string
+	homeFile string
+	// named are the paths named qory-harness-home that the session has: each one in the
+	// harness home, and the path on this machine of each mount with that name.
+	named []string
 }
 
 // homeMounts are the mounts of spec whose target is the Codex home or lies in it.
@@ -40,12 +45,27 @@ func homeMounts(spec session.SessionSpec) []wall.Mount {
 }
 
 // sawHome reads, into seen, the Codex home that spec mounts, while the join runs: the
-// files go when the run ends.
+// files go when the run ends. It fails the test unless the mount at qory-harness-home is
+// read-only and from a regular file of mode 0644 with the session's path of the harness
+// home and one line break.
 func sawHome(t *testing.T, spec session.SessionSpec) seenHome {
 	t.Helper()
 	seen := seenHome{spec: spec}
 	for _, m := range homeMounts(spec) {
 		switch m.Target {
+		case codex.HomeInWall + "/qory-harness-home":
+			info, err := os.Lstat(m.Path)
+			if err != nil || info.Mode() != 0o644 || !m.ReadOnly {
+				t.Errorf("the bound qory-harness-home: %v, %v, read-only %v, want a regular file of mode 0644 bound read-only", info, err, m.ReadOnly)
+			}
+			data, err := os.ReadFile(m.Path)
+			// The session gets the path of the harness home as QORY_HARNESS_HOME from
+			// spec.HarnessHome, also in a run from a run code, which gets its home once the
+			// code is redeemed.
+			if err != nil || string(data) != spec.HarnessHome+"\n" || !filepath.IsAbs(spec.HarnessHome) {
+				t.Errorf("the bound qory-harness-home has %q, %v, want the home %q and one line break", data, err, spec.HarnessHome)
+			}
+			seen.homeFile = string(data)
 		case codex.HomeInWall + "/config.toml":
 			data, err := os.ReadFile(m.Path)
 			if err != nil {
@@ -60,6 +80,22 @@ func sawHome(t *testing.T, spec session.SessionSpec) seenHome {
 			for _, e := range entries {
 				seen.rules = append(seen.rules, e.Name())
 			}
+		}
+	}
+	for _, m := range spec.Mounts {
+		if filepath.Base(m.Path) == "qory-harness-home" || filepath.Base(m.Target) == "qory-harness-home" {
+			seen.named = append(seen.named, m.Path)
+		}
+	}
+	if spec.HarnessHome != "" {
+		err := filepath.WalkDir(spec.HarnessHome, func(p string, _ os.DirEntry, err error) error {
+			if err == nil && filepath.Base(p) == "qory-harness-home" {
+				seen.named = append(seen.named, p)
+			}
+			return err
+		})
+		if err != nil {
+			t.Errorf("the walk of the harness home: %v", err)
 		}
 	}
 	return seen
@@ -117,7 +153,8 @@ func checkHomeMounts(t *testing.T, spec session.SessionSpec) string {
 // the home read-only at its target, with CODEX_HOME fixed at the home. config.toml marks
 // the copy untrusted and turns web search off, a write run's rules/ has no
 // read-access.rules, the two runs get different homes, and each run's folders are gone
-// once it ends.
+// once it ends. qory-harness-home, bound read-only beside skills/, has the path the
+// session gets as QORY_HARNESS_HOME and one line break.
 func TestAWalledCodexRunMountsAFreshCodexHome(t *testing.T) {
 	exportingCheckout(t, fakeRuntime(t))
 	walledForager(t)
@@ -136,6 +173,10 @@ func TestAWalledCodexRunMountsAFreshCodexHome(t *testing.T) {
 	for _, s := range seen {
 		home := checkHomeMounts(t, s.spec)
 		homes = append(homes, home)
+		// The session gets the harness home's path as QORY_HARNESS_HOME from the same value.
+		if want := filepath.Join(filepath.Dir(home), "codex-fixed", "qory-harness-home"); s.homeFile != s.spec.HarnessHome+"\n" || !filepath.IsAbs(s.spec.HarnessHome) || !slices.Equal(s.named, []string{want}) {
+			t.Errorf("qory-harness-home has %q, in %q, want the home %q and one line break, in %s alone", s.homeFile, s.named, s.spec.HarnessHome, want)
+		}
 		work := filepath.Join(filepath.Dir(home), "work")
 		wants(t, s.config, "[projects.\""+work+"\"]\n    trust_level = \"untrusted\"\n", "[projects.\"/workspace\"]\n    trust_level = \"untrusted\"\n")
 		if got := webSearch(t, s.config); got != "disabled" {
@@ -157,7 +198,9 @@ func TestAWalledCodexRunMountsAFreshCodexHome(t *testing.T) {
 
 // TestOnlyAWalledCodexRunMountsACodexHome is an unwalled Codex run and a walled Claude
 // Code run: neither mounts anything at the Codex home, and the unwalled run keeps
-// CODEX_HOME at the runtime's directory of the composed home.
+// CODEX_HOME at the runtime's directory of the composed home. Neither has a file
+// qory-harness-home, in its harness home or as a mount: the skills of both are in the
+// harness home.
 func TestOnlyAWalledCodexRunMountsACodexHome(t *testing.T) {
 	root, home := exportingCheckout(t, fakeRuntime(t))
 	t.Setenv("QORY_RUN_KEY", "")
@@ -187,6 +230,11 @@ func TestOnlyAWalledCodexRunMountsACodexHome(t *testing.T) {
 	for _, kv := range seen[1].spec.LaunchFixed {
 		if strings.HasPrefix(kv, "CODEX_HOME=") {
 			t.Errorf("a walled Claude Code run's fixed variables: %q", seen[1].spec.LaunchFixed)
+		}
+	}
+	for i, name := range []string{"an unwalled Codex run", "a walled Claude Code run"} {
+		if seen[i].spec.HarnessHome == "" || len(seen[i].named) != 0 {
+			t.Errorf("%s with the home %q has %q, want no qory-harness-home", name, seen[i].spec.HarnessHome, seen[i].named)
 		}
 	}
 }
@@ -383,6 +431,29 @@ func TestAWalledCodexRunThatFailsPartwayLeavesNoRunFolder(t *testing.T) {
 		wants(t, r.out+r.err.Error(), "the write failed")
 		runsLeft(t)
 	})
+}
+
+// TestAWalledCodexRunStopsWithoutTheHarnessHomeFile is a walled Codex run whose write of
+// qory-harness-home fails, here on a path of the harness home that is not absolute: the
+// run stops before the join with the fix first, exits 1, and nothing is left in the
+// folder of the runs' copies.
+func TestAWalledCodexRunStopsWithoutTheHarnessHomeFile(t *testing.T) {
+	exportingCheckout(t, fakeRuntime(t))
+	walledForager(t)
+	t.Setenv("QORY_RUN_KEY", "")
+	var seen []seenHome
+	joinsSeeingHome(t, &seen)
+	t.Cleanup(cmd.SetWriteWalledHome(func(dir, files string, run codex.WalledRun) ([]codex.Bound, error) {
+		run.HarnessHome = "harness"
+		return codex.WriteWalledHome(dir, files, run)
+	}))
+	out, err := run(t, "run", "codex", "--", "hi")
+	if cmd.ExitCode(err) != 1 || len(seen) != 0 {
+		t.Fatalf("%v (exit %d), %d joins, want exit 1 before the join\n%s", err, cmd.ExitCode(err), len(seen), out)
+	}
+	t.Logf("qory run:\n%s%v", out, err)
+	wants(t, out+err.Error(), "Give --home an absolute path, with no line break in it or in the checkout folder's name.\n  A walled run writes the path of the harness home in one line of a file, and \"harness\" is not such a path.")
+	runsLeft(t)
 }
 
 // TestTheCodexHomeGoesWhileTheCopyStays is a walled Codex run in a copy whose agent

@@ -229,12 +229,13 @@ func noSessionTool(name, why string) string {
 
 // sessionGitFailed is the fix for an image whose git at the path at fails with cause.
 func sessionGitFailed(at, cause string) string {
-	return "install git 2.25 or later in " + strings.Join(gitSessionDirs, ", ") + ": " + at + " --version failed: " + cause
+	return "install git 2.32 or later in " + strings.Join(gitSessionDirs, ", ") + ": " + at + " --version failed: " + cause
 }
 
-// sessionGitOld is the fix for an image whose git at the path at prints line, older than 2.25.
+// sessionGitOld is the fix for an image whose git at the path at prints line, older than
+// 2.32.
 func sessionGitOld(at, line string) string {
-	return "install git 2.25 or later in " + strings.Join(gitSessionDirs, ", ") + ": the git session of a walled run needs it, and " + at + " prints " + line
+	return "install git 2.32 or later in " + strings.Join(gitSessionDirs, ", ") + ": the git session of a walled run needs it, and " + at + " prints " + line
 }
 
 // SessionShellFix is the line for a setup step that could not start /bin/sh. Any setup
@@ -244,11 +245,12 @@ func SessionShellFix() string {
 	return "install sh in " + strings.Join(gitSessionDirs, ", ") + ": the setup of a walled run runs sh from these folders, to run its script"
 }
 
-// SessionCheckScript is the sh script of a walled write run's setup step that checks, before the
-// agent, what [Probe.git] checks of the image: each of [sessionTools] and git 2.25 or later, on
-// the PATH of the git session. It prints nothing and exits 0 when all of it is there. Otherwise it
-// prints the line of [Probe.git] for each failure on stderr, the fix first, and exits 1. It runs
-// only the shell's builtins and git, under dash and busybox ash as well.
+// SessionCheckScript is the sh script of a walled write run's setup step that checks,
+// before the agent, what [Probe.git] checks of the image: each of [sessionTools] and git
+// 2.32 or later, on the PATH of the git session. It prints nothing and exits 0 when all of
+// it is there. Otherwise it prints the line of [Probe.git] for each failure on stderr, the
+// fix first, and exits 1. It runs only the shell's builtins and git, under dash and
+// busybox ash as well.
 func SessionCheckScript() string {
 	return sessionCheckScript(strings.Join(gitSessionDirs, ":"))
 }
@@ -265,7 +267,7 @@ func sessionCheckScript(path string) string {
 	b.WriteString("\tline=$(\"$at\" --version 2>/dev/null)\n\tstatus=$?\n\tline=${line%%\n*}\n")
 	b.WriteString("\tif test \"$status\" -ne 0; then\n")
 	b.WriteString("\t\tfail " + shellQuoted(sessionGitFailed("@AT@", "exit status @STATUS@")) + "\n")
-	b.WriteString("\telif ! at_least_225 \"$line\"; then\n")
+	b.WriteString("\telif ! at_least_232 \"$line\"; then\n")
 	b.WriteString("\t\tfail " + shellQuoted(sessionGitOld("@AT@", "@LINE@")) + "\n")
 	b.WriteString("\tfi\nelse\n")
 	b.WriteString("\tfail " + shellQuoted(noSessionGit()) + "\n")
@@ -277,9 +279,8 @@ func sessionCheckScript(path string) string {
 // sessionCheckFunctions are the functions of [SessionCheckScript]. found sets at to the first
 // executable file with that name in a folder of the PATH, where dash's command -v returns the
 // first file, executable or not. A builtin of /bin/sh counts as well, since the session's script
-// runs under the same shell. fail
-// prints a line with what git's run gave in place of @AT@, @STATUS@ and @LINE@. at_least_225 is
-// [gitAtLeast225].
+// runs under the same shell. fail prints a line with what git's run gave in place of @AT@,
+// @STATUS@ and @LINE@. at_least_232 is [gitAtLeast232].
 const sessionCheckFunctions = `found() {
 	dirs=$PATH:
 	while test -n "$dirs"; do
@@ -305,7 +306,7 @@ fail() {
 need() {
 	found "$1" || fail "$2"
 }
-at_least_225() {
+at_least_232() {
 	case $1 in
 	'git version '[0-9]*.[0-9]*) ;;
 	*) return 1 ;;
@@ -316,7 +317,7 @@ at_least_225() {
 	minor=${rest#*.}
 	minor=${minor%%[!0-9]*}
 	case $minor in '') return 1 ;; esac
-	test "$major" -gt 2 || { test "$major" -eq 2 && test "$minor" -ge 25; }
+	test "$major" -gt 2 || { test "$major" -eq 2 && test "$minor" -ge 32; }
 }
 `
 
@@ -326,7 +327,7 @@ func shellQuoted(s string) string {
 }
 
 // maxSessionGitLine is the longest line about git that [SessionCheckLine] takes, in bytes. The
-// line for git version 2.24.0 in /usr/local/bin has 151 bytes.
+// line for git version 2.31.0 in /usr/local/bin has 151 bytes.
 const maxSessionGitLine = 200
 
 // SessionCheckLine is line, one line of what [SessionCheckScript] printed, as qory prints it,
@@ -385,8 +386,11 @@ func isStatus(s string) bool {
 	return strings.Trim(s, "0123456789") == ""
 }
 
-// git checks that git runs, and what the git session of a walled run that may write needs of
-// it: git 2.25 or later, for --pathspec-from-file, and [sessionTools], in [gitSessionDirs].
+// git checks that git runs, and what the git session of a walled run that may write needs
+// of it: [sessionTools] in [gitSessionDirs], and git 2.32 or later. Git 2.25 has
+// --pathspec-from-file, and 2.32 is the first git that reads GIT_CONFIG_GLOBAL. The git
+// session and the full suite's after step set GIT_CONFIG_GLOBAL to /dev/null, so that the
+// agent's ~/.gitconfig does not apply; an older git reads that file.
 func (p Probe) git(ctx context.Context) Check {
 	line, at, err := p.run(ctx, "git", "--version")
 	if err != nil {
@@ -415,19 +419,19 @@ func (p Probe) git(ctx context.Context) Check {
 		shown, _, _ = strings.Cut(strings.TrimSpace(string(out)), "\n")
 		shown = exports.HideValues(shown)
 	}
-	if !gitAtLeast225(shown) {
+	if !gitAtLeast232(shown) {
 		return Check{"git", Fail, sessionGitOld(exports.Value(session, false), shown)}
 	}
 	return Check{"git", Pass, line}
 }
 
-// gitAtLeast225 reports whether line, as git --version prints it, has git 2.25 or later.
-func gitAtLeast225(line string) bool {
+// gitAtLeast232 reports whether line, as git --version prints it, has git 2.32 or later.
+func gitAtLeast232(line string) bool {
 	var major, minor int
 	if _, err := fmt.Sscanf(line, "git version %d.%d", &major, &minor); err != nil {
 		return false
 	}
-	return major > 2 || major == 2 && minor >= 25
+	return major > 2 || major == 2 && minor >= 32
 }
 
 // run finds a program on the image's PATH and runs it, returning the first line it

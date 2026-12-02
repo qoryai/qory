@@ -103,7 +103,9 @@ func TestThePushProxyOpensAfterTheSetupContainerIsRemoved(t *testing.T) {
 
 // TestThePushProxyEndsWhenThePushReturns is a write run whose run API reads the calls the
 // run made when it gets the POST that stores the version: the push proxy was opened and
-// closed by then, so the check and the store hold no proxy that reaches the forge.
+// closed by then, so the check and the store hold no proxy that reaches the forge. The host
+// proxy that reads the head and the project base was opened after the push proxy and closed
+// by then too.
 func TestThePushProxyEndsWhenThePushReturns(t *testing.T) {
 	p := walledPush(t)
 	var mu sync.Mutex
@@ -125,5 +127,9 @@ func TestThePushProxyEndsWhenThePushReturns(t *testing.T) {
 	open, closed := slices.Index(atPost, "push proxy"), slices.Index(atPost, "push proxy closed")
 	if open < 0 || closed < open {
 		t.Errorf("the calls at the POST were %q, want push proxy, then push proxy closed", atPost)
+	}
+	read := open + slices.Index(atPost[max(open, 0):], "host proxy")
+	if read < open || !slices.Contains(atPost[read:], "host proxy closed") {
+		t.Errorf("the calls at the POST were %q, want host proxy after push proxy, then host proxy closed", atPost)
 	}
 }

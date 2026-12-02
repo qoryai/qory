@@ -10,21 +10,19 @@
 //
 // It builds in two steps. The environment step builds the definition, image or the
 // Dockerfile and the features, with the reference devcontainer command at
-// [CLIVersion], into the environment image. With [Options.Registry] set, the command
-// reads a copy of the definition in which each image on one of [PublicHosts] with no
-// credential in the build's run configuration is the registry's copy,
-// <registry>/upstream/<host>/<path>: devcontainer.json's image, and FROM and COPY
-// --from in a copy of the Dockerfile. Feature IDs stay as written. The step is skipped when [Options.EnvironmentImage] is
-// set, and when the definition is a standard image, <registry>/shared/<name>, with no
-// feature and no Dockerfile. The build keeps the environment image apart, for other
-// targets with the same definition, only when it depends on the definition's bytes
-// alone, as [build.chooseSource] has it. The target step first adds Chromium, ffmpeg and
-// the Node parsers to the image, [build.addTools]: apt installs the programs, so the base
-// image must be Debian. It then makes the wall user the image's user, copies the target's files to [Workspace], runs onCreateCommand and
-// updateContentCommand there in a container of the image as the wall user, moves the
-// tree to [SeedPath] and commits the container as the target image. The programs it
-// runs see only [AllowedEnv] of this process's environment, and the commands only the
-// image's environment and the configuration's.
+// [CLIVersion], into the environment image. The command reads the definition's images
+// and features as written, from their registries. The step is skipped when
+// [Options.EnvironmentImage] is set, and when the definition is a standard image,
+// shared/<name> under [Options.Registry], with no feature and no Dockerfile. The build
+// keeps the environment image apart, for other targets with the same definition, only
+// when it depends on the definition's bytes alone, as [build.chooseSource] has it. The
+// target step first adds Chromium, ffmpeg and the Node parsers to the image,
+// [build.addTools]: apt installs the programs, so the base image must be Debian. It then
+// makes the wall user the image's user, copies the target's files to [Workspace], runs
+// onCreateCommand and updateContentCommand there in a container of the image as the
+// wall user, moves the tree to [SeedPath] and commits the container as the target
+// image. The programs it runs see only [AllowedEnv] of this process's environment, and
+// the commands only the image's environment and the configuration's.
 //
 // At run time Forager starts the image as the wall user, mounts the run's working
 // folder at [Workspace], the hook socket's folder at [HooksPath] and the qory helper at
@@ -249,14 +247,9 @@ type Options struct {
 	Name string
 
 	// Registry is the address of the instance's registry, a host and a port or none,
-	// under which upstream/<host>/<path> are the copies of public images and
-	// shared/<name> the standard images. "" rewrites no reference and takes no image as
-	// a standard one.
+	// under which shared/<name> are the standard images. "" takes no image as a
+	// standard one.
 	Registry string
-	// CredentialHosts are the hosts that have a credential in the build's run
-	// configuration. A reference on one of them is not rewritten: the registry makes
-	// its copies with no credential.
-	CredentialHosts []string
 	// EnvironmentImage, when it is set, is the environment image the target image
 	// starts from, name@sha256:digest: the environment step is skipped.
 	EnvironmentImage string
@@ -355,8 +348,6 @@ type build struct {
 	buildEnv []string
 	proxyDir string
 
-	// up rewrites the definition's images, [upstream].
-	up upstream
 	// source is what the target step starts from.
 	source source
 	// share is whether the build keeps the environment image apart; notShared is why
@@ -364,15 +355,10 @@ type build struct {
 	share     bool
 	notShared string
 	// dockerfile is the Dockerfile's path relative to the repository, with slashes, as
-	// [confine] resolved it, "" for none; dockerfileData is its copy as rewritten.
-	dockerfile     string
-	dockerfileData []byte
+	// [confine] resolved it, "" for none.
+	dockerfile string
 	// engine is the platform of the Docker engine, os/arch, which the build runs on.
 	engine string
-	// edit is the definition's copy as [build.rewrite] set it, and rewritten is whether
-	// it changes a reference.
-	edit      devcontainer.Edit
-	rewritten bool
 	// environment is the environment image the build tagged, removed unless the build
 	// succeeds.
 	environment string
@@ -456,11 +442,6 @@ func (b *build) run(ctx context.Context) error {
 		return err
 	}
 	b.chooseSource()
-	if b.source == fromBuild {
-		if err := b.rewrite(); err != nil {
-			return err
-		}
-	}
 	if err := b.writeConfig(); err != nil {
 		return err
 	}
@@ -730,25 +711,23 @@ func (b *build) configPath() string {
 }
 
 // writeConfig writes, when the configuration has initializeCommand, whatever its value,
-// or [build.rewrite] rewrote a reference, a copy of it to a folder of the temporary
-// folder, under the same name, for the devcontainer command to read in its place: without
-// initializeCommand, which prints a line, and with the references rewritten. The
-// command is given the repository as its workspace folder still, and the copy's paths
-// name what the configuration's do: [devcontainer.Config.RelocateEdited].
+// a copy of it to a folder of the temporary folder, under the same name, for the
+// devcontainer command to read in its place: without initializeCommand, which prints a
+// line. The command is given the repository as its workspace folder still, and the
+// copy's paths name what the configuration's do: [devcontainer.Config.Relocate].
 // initializeCommand runs on the host. devcontainer build at [CLIVersion] does not run
 // it: only up does (spec-node/configContainer.ts, resolveWithLocalFolder), and build
 // reads the configuration and builds (spec-node/devContainersSpecCLI.ts, doBuild). With
 // the copy, no version of the command can.
 func (b *build) writeConfig() error {
-	initialize := b.cfg.Has(initializeMember)
-	if !initialize && !b.rewritten {
+	if !b.cfg.Has(initializeMember) {
 		return nil
 	}
 	dir := filepath.Join(b.tmp, "devcontainer")
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		return err
 	}
-	data, err := b.cfg.RelocateEdited(b.repo, dir, b.edits())
+	data, err := b.cfg.Relocate(b.repo, dir, initializeMember)
 	if err != nil {
 		return err
 	}
@@ -757,9 +736,7 @@ func (b *build) writeConfig() error {
 		return err
 	}
 	b.config = copied
-	if initialize {
-		b.initializeLine()
-	}
+	b.initializeLine()
 	return nil
 }
 

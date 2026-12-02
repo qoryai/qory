@@ -719,22 +719,14 @@ func gitError(ctx context.Context, subcommand, dir, stderr string, err error) er
 	return fmt.Errorf("git %s in %s failed: %s", subcommand, dir, integration.Printable(line))
 }
 
-// pinnedCore are the core keys of a file system with case, modes and symlinks, over the copy of
-// .git/config, which may set them: with others, git add records no change of a file's mode, a
-// link that a file replaced, or a name that differs in case alone. The excludes file is the one of
-// the push step, which has none.
-var pinnedCore = []string{
-	"-c", "core.filemode=true", "-c", "core.symlinks=true", "-c", "core.ignorecase=false",
-	"-c", "core.precomposeunicode=false", "-c", "core.excludesFile=/dev/null",
-}
-
 // gitCommand is git with args in dir, on this machine: [hostgit.Command] with the options
-// [proxygit.Hardened] and [pinnedCore], the environment [proxygit.Env] makes, which reads no
-// global or system configuration, git's search for a repository stopped above dir, and env
-// added. git reaches no remote, and its lines are in English, see [runGit].
+// [proxygit.Hardened] and [hostgit.PinnedCore], over the copy of .git/config, which may set
+// those keys, the environment [proxygit.Env] makes, which reads no global or system
+// configuration, git's search for a repository stopped above dir, and env added. git reaches no
+// remote, and its lines are in English, see [runGit].
 func gitCommand(ctx context.Context, dir string, env []string, args ...string) (*exec.Cmd, error) {
 	ctx = hostgit.WithBase(ctx, proxygit.Env(hostgit.Base(ctx), nil))
-	cmd, err := hostgit.Command(ctx, dir, slices.Concat(proxygit.Hardened, pinnedCore, args)...)
+	cmd, err := hostgit.Command(ctx, dir, slices.Concat(proxygit.Hardened, hostgit.PinnedCore(), args)...)
 	if err != nil {
 		return nil, err
 	}
@@ -801,7 +793,7 @@ func headOf(gitDir string) (string, error) {
 	}
 	name := "HEAD"
 	for range 5 {
-		data, err := readRef(filepath.Join(gitDir, filepath.FromSlash(name)))
+		data, err := readRef(gitDir, name)
 		if name != "HEAD" && (errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.EISDIR)) {
 			return packedRef(gitDir, name)
 		}
@@ -871,7 +863,7 @@ func filesRefs(gitDir string) error {
 			return err
 		}
 	}
-	data, err := readRef(filepath.Join(gitDir, "config"))
+	data, err := readRef(gitDir, "config")
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
@@ -920,10 +912,24 @@ func refName(name string) bool {
 	return true
 }
 
-// readRef is the file at path, a regular file of at most [maxRefFile] bytes. A folder is the
-// error [syscall.EISDIR]. The open follows no link at the last part of path; a link at a folder above it, such as refs/heads, is
-// followed.
-func readRef(path string) ([]byte, error) {
+// readRef is the file name, a path with / between names, in the git directory gitDir: a regular
+// file of at most [maxRefFile] bytes. A folder is the error [syscall.EISDIR]. A link at any part
+// of name, such as refs/heads, is an error, so the read never leaves gitDir.
+func readRef(gitDir, name string) ([]byte, error) {
+	path := filepath.Join(gitDir, filepath.FromSlash(name))
+	folder := gitDir
+	parts := strings.Split(name, "/")
+	for i, part := range parts[:len(parts)-1] {
+		folder = filepath.Join(folder, part)
+		info, err := os.Lstat(folder)
+		if err != nil {
+			// The open below fails on the same missing part, with the error that the caller reads.
+			break
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			return nil, fmt.Errorf("%s in .git is a link", strings.Join(parts[:i+1], "/"))
+		}
+	}
 	f, err := os.OpenFile(path, os.O_RDONLY|render.OpenFlags, 0)
 	if err != nil {
 		return nil, err
@@ -949,7 +955,7 @@ func readRef(path string) ([]byte, error) {
 // packedRef is the id of the ref name in packed-refs of gitDir, when packed-refs has the form
 // that git writes, see [parsePackedRefs].
 func packedRef(gitDir, name string) (string, error) {
-	data, err := readRef(filepath.Join(gitDir, "packed-refs"))
+	data, err := readRef(gitDir, "packed-refs")
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}

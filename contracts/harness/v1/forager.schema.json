@@ -255,6 +255,13 @@
                   "type": "string",
                   "pattern": "^[!-~]{1,32}$"
                 }
+              },
+              "steps": {
+                "description": "read: the gateway also sets the token on a check's GET and HEAD requests to the credential's hosts and paths, such as a download from a private package source, and refuses the check's requests to those hosts with another method, such as POST, with 403; a GET outside paths goes through without the token. The check never gets the token. It needs paths, and a model key takes none. Use a token that can only read packages.",
+                "type": "string",
+                "enum": [
+                  "read"
+                ]
               }
             }
           }
@@ -433,6 +440,11 @@
             },
             "stop_grace": {
               "description": "How long a runtime gets between the stop signal and SIGKILL when Forager stops it, at the limit or on a signal to qory run: the time a session needs to close what it has open. Default the runtime's descriptor's, and 10s when it defines none. --stop-grace sets another for one run.",
+              "type": "string",
+              "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))+$"
+            },
+            "inactivity": {
+              "description": "How long an agent's session may run with no progress, as a duration: 1h30m. Progress is a transcript of the session that grows, output of the runtime or of a setup command, or a hook's record. At the limit Forager stops the runtime, and the session fails. It applies to every session on this machine, a run from a run code too. Set it longer than the longest single shell call of the harness: during one shell call nothing shows progress. Default no limit.",
               "type": "string",
               "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))+$"
             }

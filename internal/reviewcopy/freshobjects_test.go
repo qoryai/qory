@@ -139,7 +139,8 @@ func TestTwoPacksWithOneIdStopTheReview(t *testing.T) {
 }
 
 // TestFreshObjectsHashesEachObject runs FreshObjects alone: a commit's objects land in a
-// new git folder with no alternates, and a blob whose bytes the source changed lands under
+// new git folder with no alternates and no file but those of git and FreshObjectsFiles,
+// and a blob whose bytes the source changed lands under
 // the id of its bytes, so the copy returns non-zero and the folder lacks the blob's id.
 func TestFreshObjectsHashesEachObject(t *testing.T) {
 	sessionGit(t)
@@ -174,6 +175,20 @@ func TestFreshObjectsHashesEachObject(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(good, "objects", "info", "alternates")); err == nil {
 		t.Error("the fresh folder has alternates")
 	}
+	entries, err := os.ReadDir(good)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range entries {
+		got = append(got, e.Name())
+	}
+	want := append([]string{"HEAD", "config", "info", "objects", "refs"}, FreshObjectsFiles...)
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("the fresh folder has %q, want %q", got, want)
+	}
 
 	plant(t, filepath.Join(dir, ".git"), blob, "blob", []byte("fake\n"))
 	fake := filepath.Join(t.TempDir(), "fake")
@@ -191,5 +206,56 @@ func TestFreshObjectsHashesEachObject(t *testing.T) {
 	}
 	if !has(fake, strings.TrimSpace(string(other))) {
 		t.Error("the fresh folder lacks the false bytes under the id of those bytes")
+	}
+}
+
+// TestCopyObjectsOnThisMachine runs CopyObjects, the host's call of FreshObjects: the
+// commit and its blob land in a new git folder with no alternates, and a blob whose bytes
+// the source changed stops the copy, which then lacks the blob's id. An id that is not a
+// full commit id is refused before any git runs.
+func TestCopyObjectsOnThisMachine(t *testing.T) {
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	dir := t.TempDir()
+	testGit(t, dir, "init", "-q", "--object-format=sha1", "-b", "main")
+	write(t, dir, "a.txt", "real\n", 0o644)
+	testGit(t, dir, "add", "-A")
+	testGit(t, dir, "commit", "-q", "-m", "c")
+	commit := testGit(t, dir, "rev-parse", "HEAD")
+	blob := testGit(t, dir, "rev-parse", "HEAD:a.txt")
+	source := filepath.Join(dir, ".git")
+	has := func(target, id string) bool {
+		return gitCommand(t, target, "--git-dir="+target, "cat-file", "-e", id).Run() == nil
+	}
+
+	good := filepath.Join(t.TempDir(), "good")
+	if err := CopyObjects(t.Context(), source, good, commit); err != nil {
+		t.Fatal(err)
+	}
+	if !has(good, commit) || !has(good, blob) {
+		t.Error("the copy lacks the commit or its blob")
+	}
+	if _, err := os.Stat(filepath.Join(good, "objects", "info", "alternates")); err == nil {
+		t.Error("the copy has alternates")
+	}
+	for _, name := range []string{"ids", "list", "found", "pack"} {
+		if _, err := os.Lstat(filepath.Join(good, name)); !os.IsNotExist(err) {
+			t.Errorf("the copy has the script's file %s: %v", name, err)
+		}
+	}
+
+	for _, bad := range [][]string{{"HEAD"}, {commit, commit[:12]}, {}} {
+		if err := CopyObjects(t.Context(), source, filepath.Join(t.TempDir(), "x"), bad...); err == nil {
+			t.Errorf("the ids %q are copied", bad)
+		}
+	}
+
+	plant(t, source, blob, "blob", []byte("fake\n"))
+	fake := filepath.Join(t.TempDir(), "fake")
+	if err := CopyObjects(t.Context(), source, fake, commit); err == nil {
+		t.Error("CopyObjects returned no error for a blob whose bytes have another id")
+	}
+	if has(fake, blob) {
+		t.Error("the copy has the blob's id with the false bytes")
 	}
 }

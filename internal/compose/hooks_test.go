@@ -36,6 +36,13 @@ func copyFixture(t *testing.T, name, dir string) {
 // composeHooks composes the document at doc for the checkout at checkout.
 func composeHooks(t *testing.T, doc, checkout string) (*compose.Result, error) {
 	t.Helper()
+	return composeHooksAt(t, doc, checkout, "")
+}
+
+// composeHooksAt is [composeHooks] with the hooks' programs checked in the commit at, ""
+// for HEAD.
+func composeHooksAt(t *testing.T, doc, checkout, at string) (*compose.Result, error) {
+	t.Helper()
 	p, err := config.Compose(doc)
 	if err != nil {
 		return nil, err
@@ -44,7 +51,7 @@ func composeHooks(t *testing.T, doc, checkout string) (*compose.Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	res, err := compose.ComposeWith(merged, compose.Options{Base: base, Checkout: checkout})
+	res, err := compose.ComposeWith(merged, compose.Options{Base: base, Checkout: checkout, HooksAt: at})
 	if err == nil {
 		t.Cleanup(res.Close)
 	}
@@ -207,6 +214,54 @@ func TestHookProgramsNeedACommit(t *testing.T) {
 		if want := tc.want(dir); err == nil || !strings.HasPrefix(err.Error(), want) {
 			t.Errorf("%s: err = %v, want %q", tc.name, err, want)
 		}
+	}
+}
+
+// TestHookProgramsAtTheCommitARunReadsThemFrom is a run that reads the hooks' programs from
+// a commit other than HEAD of the checkout, as a run on a work item's branch does: the
+// compose checks each program in that commit, so a program that HEAD lacks passes, one that
+// only HEAD has is refused, and a commit the checkout does not have stops the compose.
+func TestHookProgramsAtTheCommitARunReadsThemFrom(t *testing.T) {
+	dir := realTemp(t)
+	copyHooksFixture(t, dir)
+	commitAll(t, dir)
+	start := gitIn(t, dir, "rev-parse", "HEAD")
+	gitIn(t, dir, "rm", "-q", "scripts/check-licences.sh")
+	if err := os.WriteFile(filepath.Join(dir, "scripts", "later.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, dir, "add", "-A")
+	gitIn(t, dir, "commit", "-q", "-m", "later")
+	doc := filepath.Join(dir, "qory.yaml")
+	check := func(run, at string) (*compose.Result, error) {
+		t.Helper()
+		if err := os.WriteFile(doc, []byte(hooksDoc("stack", "    - {at: after-review-round, kind: check, run: "+run+"}\n")), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return composeHooksAt(t, doc, dir, at)
+	}
+	res, err := check("scripts/check-licences.sh", start)
+	if err != nil {
+		t.Fatalf("a program of the run's commit that HEAD lacks: %v", err)
+	}
+	if got := strings.Join(res.Hooks[0].Run, " "); got != "scripts/check-licences.sh" {
+		t.Errorf("run %s, want scripts/check-licences.sh", got)
+	}
+	_, err = check("scripts/later.sh", start)
+	want := "Commit the program of hooks[0].run: a hook runs the file as committed in git.\n" +
+		"  hooks[0].run, scripts/later.sh, has no file in the commit " + start[:12] + ", which the run reads the hooks' programs from."
+	if err == nil || err.Error() != want {
+		t.Errorf("a program that only HEAD has:\nerr = %v\nwant %s", err, want)
+	}
+	missing := strings.Repeat("0", len(start)-1) + "1"
+	_, err = check("scripts/later.sh", missing)
+	want = "Take the work item in again: a hook runs the file as committed in git.\n" +
+		"  The checkout " + dir + " does not have the commit " + missing[:12] + ", which the run reads the hooks' programs from."
+	if err == nil || err.Error() != want {
+		t.Errorf("a commit the checkout lacks:\nerr = %v\nwant %s", err, want)
+	}
+	if _, err := check("scripts/later.sh", ""); err != nil {
+		t.Errorf("a program at HEAD with no commit given: %v", err)
 	}
 }
 

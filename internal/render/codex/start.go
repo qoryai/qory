@@ -3,6 +3,7 @@ package codex
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"github.com/qoryai/forager/accesskey"
 
 	"github.com/qoryai/qory/internal/module"
+	"github.com/qoryai/qory/internal/render"
 )
 
 // HeadlessArgs are codex exec: the session's events as JSON lines on stdout, in added
@@ -23,6 +25,116 @@ func (codex) HeadlessArgs(kind, name, arg, in string) ([]string, bool) {
 		return nil, false
 	}
 	return []string{"exec", "--json", "--add-dir", in, "$" + name + " " + arg}, true
+}
+
+// flags is Codex's flags that take a value, before exec and after it. Codex parses its
+// arguments with clap, so a short flag also takes its value in the same word, as -mo3 or
+// -m=o3. The --base, --commit and --title of exec review are left out: Codex exits with
+// an error on a prompt beside them.
+// Source: openai/codex rust-v0.172.0, codex-rs/utils/cli/src/shared_options.rs,
+// codex-rs/exec/src/cli.rs, codex-rs/tui/src/cli.rs and codex-rs/cli/src/main.rs.
+var flags = render.Flags{
+	"-a":                      render.One,
+	"--add-dir":               render.One,
+	"--ask-for-approval":      render.One,
+	"-c":                      render.One,
+	"-C":                      render.One,
+	"--cd":                    render.One,
+	"--color":                 render.One,
+	"--config":                render.One,
+	"--cyber-access-program":  render.One,
+	"--disable":               render.One,
+	"--enable":                render.One,
+	"--local-provider":        render.One,
+	"-m":                      render.One,
+	"--model":                 render.One,
+	"-o":                      render.One,
+	"--output-last-message":   render.One,
+	"--output-schema":         render.One,
+	"-p":                      render.One,
+	"--profile":               render.One,
+	"--remote":                render.One,
+	"--remote-auth-token-env": render.One,
+	"-s":                      render.One,
+	"--sandbox":               render.One,
+	"--thread-source":         render.One,
+
+	"-i":      render.Many,
+	"--image": render.Many,
+}
+
+// sessionFlags is flags as exec resume and exec fork read them: there -i, --image takes
+// one word each time it is given.
+// Source: openai/codex rust-v0.172.0, codex-rs/exec/src/cli.rs, ResumeArgsRaw and
+// ForkArgs.
+var sessionFlags = func() render.Flags {
+	f := maps.Clone(flags)
+	f["-i"], f["--image"] = render.One, render.One
+	return f
+}()
+
+// PromptAddress is the name of $<name> at the start of the prompt of [HeadlessArgs], after
+// exec or its alias e, or of a prompt that a person types, with the values of the flags
+// skipped. After exec, review is skipped, and resume and fork are read by
+// [sessionPrompt]. A walled run's prompt after [codex.WalledArgs], which mentions the
+// skill by its path, has none.
+// Source: openai/codex rust-v0.172.0, codex-rs/exec/src/cli.rs, Command.
+func (codex) PromptAddress(args []string) (string, bool) {
+	i := operand(args, flags)
+	if i == len(args) || args[i] != "exec" && args[i] != "e" {
+		return render.PromptCommand(args, "$", flags)
+	}
+	args = args[i+1:]
+	i = operand(args, flags)
+	if i < len(args) {
+		switch args[i] {
+		case "review":
+			return render.PromptCommand(args[i+1:], "$", flags)
+		case "resume", "fork":
+			return sessionPrompt(args[i+1:], args[i] == "resume")
+		}
+	}
+	return render.PromptCommand(args, "$", flags)
+}
+
+// operand is the index in args of the first word that is no flag and no value of a flag
+// of f, or of --; len(args) when there is none.
+func operand(args []string, f render.Flags) int {
+	i := 0
+	for i < len(args) && args[i] != "--" && strings.HasPrefix(args[i], "-") {
+		i = f.After(args, i)
+	}
+	return i
+}
+
+// sessionPrompt is the name of $<name> at the start of the prompt of exec resume or exec
+// fork, with args the words after the subcommand: the positional word after the session
+// id. For resume --last with one positional word, Codex reads that word as the prompt.
+func sessionPrompt(args []string, resume bool) (string, bool) {
+	var words []int
+	last := false
+scan:
+	for i := 0; i < len(args); i = sessionFlags.After(args, i) {
+		switch a := args[i]; {
+		case a == "--":
+			for k := i + 1; k < len(args); k++ {
+				words = append(words, k)
+			}
+			break scan
+		case a == "--last":
+			last = resume
+		case len(a) < 2 || a[0] != '-':
+			words = append(words, i)
+		}
+	}
+	n := 1
+	if last && len(words) == 1 {
+		n = 0
+	}
+	if len(words) <= n {
+		return "", false
+	}
+	return render.PromptCommand(args[words[n]:words[n]+1], "$", sessionFlags)
 }
 
 // Install is Codex's npm package at version.

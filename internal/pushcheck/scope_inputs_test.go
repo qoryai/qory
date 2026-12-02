@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -29,7 +30,7 @@ func TestScopeInputsSetsOnlyThePathsOfTheChecksContainer(t *testing.T) {
 		} `json:"qory"`
 		Track string `json:"track"`
 	}
-	if err := json.Unmarshal(pushcheck.ScopeInputs([]byte(data), "/run/lib", "/in/artifacts", "/in/files"), &got); err != nil {
+	if err := json.Unmarshal(pushcheck.ScopeInputs([]byte(data), "/run/lib", "e", "/in/artifacts", "/in/files"), &got); err != nil {
 		t.Fatal(err)
 	}
 	q := got.Qory
@@ -38,7 +39,7 @@ func TestScopeInputsSetsOnlyThePathsOfTheChecksContainer(t *testing.T) {
 		t.Errorf("the copy is %+v, want the paths of the container for lib and the artifacts and the rest as it was", got)
 	}
 	for _, bad := range []string{``, `[]`, `{}`, `{"qory":{}}`, `{"qory":{"start_commits":{}}}`} {
-		if out := pushcheck.ScopeInputs([]byte(bad), "/run/lib", "/in/artifacts", "/in/files"); string(out) != bad {
+		if out := pushcheck.ScopeInputs([]byte(bad), "/run/lib", "e", "/in/artifacts", "/in/files"); string(out) != bad {
 			t.Errorf("pushcheck.ScopeInputs(%q) is %q, want it unchanged", bad, out)
 		}
 	}
@@ -67,7 +68,7 @@ func TestScopeInputsFindsTheCheckedFolderThroughALink(t *testing.T) {
 			StartCommits []struct{ Path, Commit string } `json:"start_commits"`
 		} `json:"qory"`
 	}
-	if err := json.Unmarshal(pushcheck.ScopeInputs([]byte(data), link, "/in/artifacts", "/in/files"), &got); err != nil {
+	if err := json.Unmarshal(pushcheck.ScopeInputs([]byte(data), link, "e", "/in/artifacts", "/in/files"), &got); err != nil {
 		t.Fatal(err)
 	}
 	if c := got.Qory.StartCommits; len(c) != 2 || c[0].Path != other || c[1].Path != "/in/artifacts" || c[1].Commit != "b" {
@@ -85,11 +86,41 @@ func TestScopeInputsKeepsAnEmptyStartArtifacts(t *testing.T) {
 			StartArtifacts *string                 `json:"start_artifacts"`
 		} `json:"qory"`
 	}
-	if err := json.Unmarshal(pushcheck.ScopeInputs([]byte(data), "/run/app", "/in/artifacts", "/in/files"), &got); err != nil {
+	if err := json.Unmarshal(pushcheck.ScopeInputs([]byte(data), "/run/app", "e", "/in/artifacts", "/in/files"), &got); err != nil {
 		t.Fatal(err)
 	}
 	if got.Qory.StartArtifacts == nil || *got.Qory.StartArtifacts != "" || len(got.Qory.StartCommits) != 1 || got.Qory.StartCommits[0].Path != "/in/artifacts" {
 		t.Errorf("the copy is %+v, want start_artifacts \"\" and the entry at /in/artifacts", got)
+	}
+}
+
+// TestScopeInputsAddsTheEntryOfTheCheckedFolder is an inputs.json whose start_commits has no
+// entry for the checked folder, with an entry of another folder and with none: the copy adds
+// the entry of the checked folder, with the work path and the commit the check starts from, and
+// keeps the other entry.
+func TestScopeInputsAddsTheEntryOfTheCheckedFolder(t *testing.T) {
+	for name, c := range map[string]struct {
+		data string
+		want []map[string]string
+	}{
+		"an entry of another folder": {`{"qory":{"start_commits":[{"path":"/run/app","commit":"a"}],"start_artifacts":"/run/s"}}`,
+			[]map[string]string{{"path": "/run/app", "commit": "a"}, {"path": "/in/artifacts", "commit": "e"}}},
+		"no entry": {`{"qory":{"start_commits":[],"start_artifacts":"/run/s"}}`,
+			[]map[string]string{{"path": "/in/artifacts", "commit": "e"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var got struct {
+				Qory struct {
+					StartCommits []map[string]string `json:"start_commits"`
+				} `json:"qory"`
+			}
+			if err := json.Unmarshal(pushcheck.ScopeInputs([]byte(c.data), "/run/lib", "e", "/in/artifacts", "/in/files"), &got); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got.Qory.StartCommits, c.want) {
+				t.Errorf("the entries are %v, want %v", got.Qory.StartCommits, c.want)
+			}
+		})
 	}
 }
 
@@ -173,7 +204,7 @@ func TestTheHarnessScopeVerbAcceptsTheCopyOfTheInputs(t *testing.T) {
 		data []byte
 		exit int
 	}{
-		{"the copy", pushcheck.ScopeInputs(original, work, clone, files), 0},
+		{"the copy", pushcheck.ScopeInputs(original, work, start, clone, files), 0},
 		{"the inputs as qory wrote them", original, 3},
 	} {
 		t.Run(c.name, func(t *testing.T) {

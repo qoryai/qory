@@ -67,7 +67,7 @@ type WorkBranch struct {
 	// item's record of pushed commits, oldest first; the run starts at the newest one of a
 	// repository instead of at Version when that commit descends from the commit of Version, or
 	// from the repository's target commit when Version has none. A push never drops a commit of
-	// Pushed that is above the start ([checkHead]). Cancelled is every commit that a
+	// Pushed that the start does not have ([checkHead]). Cancelled is every commit that a
 	// cancelled run pushed, and every commit that the run which wrote the start's version
 	// pushed after the start and that no version of that run confirms. The caller has
 	// checked each commit as a full commit id.

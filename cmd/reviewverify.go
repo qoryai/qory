@@ -18,6 +18,7 @@ import (
 	"github.com/qoryai/qory/internal/checkout"
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/pushcheck"
+	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/runapi"
 )
 
@@ -64,7 +65,29 @@ func planVerify(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, error)
 		p.pushedBase = true
 	}
 	p.occasion, p.missingOccasion = p.findings.occasion(), p.findings.occasion()
+	// A Verify session pushes nothing, so it reads no project base: the project files of
+	// the change are listed from the base of the diff.
+	p.project, p.projectBase = verifyProjectPaths(s), p.base
 	return p, nil
+}
+
+// verifyProjectPaths are the paths of the project files of the session's runtime, see
+// [render.CommandGuard.ProjectPaths], whose changes the copy lists for their findings: the
+// runtime is the setup's, else the one that the spec starts. A runtime that names none has
+// none.
+func verifyProjectPaths(s reviewJoinSetup) []string {
+	name := s.runtime
+	if name == "" && s.spec != nil && s.spec.Runtime != nil {
+		name = s.spec.Runtime.Name()
+	}
+	rt, err := render.Lookup(name)
+	if err != nil {
+		return nil
+	}
+	if guard, ok := rt.(render.CommandGuard); ok {
+		return guard.ProjectPaths()
+	}
+	return nil
 }
 
 // checkVerify is the last check of a Verify session's join, on the final bind list and the

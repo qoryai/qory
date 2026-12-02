@@ -22,16 +22,23 @@ import (
 
 const fixtures = "../../contracts/harness/v1/fixtures"
 
+// stepManifests is the folder of fixtures that holds the step manifests of
+// step-manifest.schema.json, which are no compose fixtures.
+const stepManifests = "step-manifest"
+
 // TestFixtures runs every fixture: the document in its qory.yaml, on the stack it
 // extends when it extends one, composes to the expected entries, settings, instructions,
-// push checks, scope checks, workflow plan types, workflow hooks, workflow access levels and
-// runtime pins, or fails with the expected error text.
+// push checks, scope checks, workflow plan types, before_session declarations, workflow
+// hooks, workflow access levels and runtime pins, or fails with the expected error text.
 func TestFixtures(t *testing.T) {
 	dirs, err := filepath.Glob(filepath.Join(fixtures, "*"))
 	if err != nil || len(dirs) == 0 {
 		t.Fatalf("no fixtures under %s: %v", fixtures, err)
 	}
 	for _, dir := range dirs {
+		if filepath.Base(dir) == stepManifests {
+			continue
+		}
 		dir, err := filepath.Abs(dir)
 		if err != nil {
 			t.Fatal(err)
@@ -205,6 +212,17 @@ func TestFixtures(t *testing.T) {
 			}
 			if _, err := os.Stat("expected/plans.txt"); err == nil || b.Len() > 0 {
 				expectText(t, "expected/plans.txt", b.String())
+			}
+			// expected/before-session.txt is each workflow that declares before_session, with
+			// its artifact type, member, pinned_by artifact type and member, and pushed_by.
+			b.Reset()
+			for _, name := range slices.Sorted(maps.Keys(res.Stack.Workflows)) {
+				if before := res.Stack.Workflows[name].BeforeSession; before != nil {
+					fmt.Fprintf(&b, "%s %s %s %s %s %s\n", name, before.Artifact, before.Member, before.PinnedBy.Artifact, before.PinnedBy.Member, before.PushedBy)
+				}
+			}
+			if _, err := os.Stat("expected/before-session.txt"); err == nil || b.Len() > 0 {
+				expectText(t, "expected/before-session.txt", b.String())
 			}
 			// expected/hooks.txt is each workflow hook, in the order of harness.hooks, with
 			// its workflow, point, place in the session, kind, name, what it runs, whether

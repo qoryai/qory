@@ -1,0 +1,310 @@
+package cmd
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/qoryai/integrations/contracts"
+
+	"github.com/qoryai/qory/internal/runapi"
+	"github.com/qoryai/qory/internal/stack"
+)
+
+// lockBefore is the before_session of the tests: the lock check-lock, its member
+// step_manifest, pinned by criteria.version to check-criteria, pushed by write-checks.
+var lockBefore = stack.BeforeSession{Artifact: "check-lock", Member: "step_manifest",
+	PinnedBy: stack.PinnedBy{Artifact: "check-criteria", Member: "criteria.version"}, PushedBy: "write-checks"}
+
+// lockStep is a step manifest with the one step id.
+func lockStep(id string) string {
+	return `{"steps": [{"id": "` + id + `", "command": "sh run.sh", "result_file": "out/` + id + `.json", "minutes": 5, "read_only": []}]}`
+}
+
+// lockVersion is a version of check-lock for its index: the number n, the writer, as the
+// JSON of writer, and the file check-lock.json with content. It is withdrawn or cancelled
+// as the flags say.
+type lockVersion struct {
+	n                   int
+	writer, content     string
+	withdrawn, canceled bool
+	filename            string
+}
+
+// lockAPI serves a run API whose index has the artifacts of [lockBefore]: check-criteria with
+// an approved version criteria, and the versions of check-lock under the name main, or
+// under names when it is not empty, one artifact for each. downloads counts the downloads.
+type lockAPI struct {
+	client    *runapi.Client
+	downloads int
+	files     map[string]string
+}
+
+func newLockAPI(t *testing.T, criteria int, versions []lockVersion, names ...string) *lockAPI {
+	t.Helper()
+	a := &lockAPI{files: map[string]string{}}
+	var entries []string
+	for _, v := range versions {
+		id := fmt.Sprintf("lk%d", v.n)
+		name := v.filename
+		if name == "" {
+			name = "check-lock.json"
+		}
+		a.files[id] = v.content
+		sum := sha256.Sum256([]byte(v.content))
+		entries = append(entries, fmt.Sprintf(`{"id":%q,"number":%d,"writer":%s,"cancelled":%v,"withdrawn":%v,"stage_id":null,"note":null,`+
+			`"at":"2026-11-27T10:00:00Z","files":[{"filename":%q,"content_type":"application/json","size":%d,"sha256":%q}],"approvals":[]}`,
+			id, v.n, v.writer, v.canceled, v.withdrawn, name, len(v.content), hex.EncodeToString(sum[:])))
+	}
+	var locks []string
+	if len(names) == 0 {
+		names = []string{"main"}
+	}
+	for _, name := range names {
+		locks = append(locks, fmt.Sprintf(`{"type":"check-lock","name":%q,"stage_id":null,"approved_version":null,"newest_version":%d,`+
+			`"changed_after_approval":false,"versions":[%s]}`, name, len(versions), strings.Join(entries, ",")))
+	}
+	criteriaEntry := fmt.Sprintf(`{"type":"check-criteria","name":"main","stage_id":null,"approved_version":"cr%d","newest_version":%d,`+
+		`"changed_after_approval":false,"versions":[{"id":"cr%d","number":%d,"writer":{"kind":"run","run_id":"r"},"cancelled":false,`+
+		`"withdrawn":false,"stage_id":null,"note":null,"at":"2026-11-27T09:00:00Z","files":[],"approvals":[]}]}`, criteria, criteria, criteria, criteria)
+	index := `{"version":1,"artifacts":[` + strings.Join(append([]string{criteriaEntry}, locks...), ",") + `]}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimPrefix(r.URL.Path, "/v1/runs/r")
+		if path == "/artifacts" {
+			io.WriteString(w, index)
+			return
+		}
+		rest, _ := strings.CutPrefix(path, "/artifacts/")
+		id, _, _ := strings.Cut(rest, "/")
+		content, ok := a.files[id]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		a.downloads++
+		io.WriteString(w, content)
+	}))
+	t.Cleanup(server.Close)
+	client, err := runapi.New(server.URL+"/v1/runs/r", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.client = client
+	return a
+}
+
+// lockSnapshot is the folder of a launch snapshot whose index.json has the version criteria
+// of check-criteria, approved.
+func lockSnapshot(t *testing.T, criteria int) string {
+	t.Helper()
+	dir := t.TempDir()
+	index := fmt.Sprintf(`{"version":1,"artifacts":[{"type":"check-criteria","name":"main","stage_id":null,"approved_version":"cr%d",`+
+		`"newest_version":%d,"changed_after_approval":false,"versions":[{"id":"cr%d","number":%d,"writer":{"kind":"run","run_id":"r"},`+
+		`"cancelled":false,"withdrawn":false,"stage_id":null,"note":null,"at":"2026-11-27T09:00:00Z","files":[],"approvals":[]}]}]}`,
+		criteria, criteria, criteria, criteria)
+	if err := os.WriteFile(filepath.Join(dir, indexFile), []byte(index), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// lockDoc is a lock document for criteria version criteria with the manifest of the one
+// step id.
+func lockDoc(criteria int, id string) string {
+	return fmt.Sprintf(`{"criteria": {"version": %d}, "step_manifest": %s}`, criteria, lockStep(id))
+}
+
+// Writers of a version of check-lock.
+const (
+	byChecks = `{"kind":"run","run_id":"r1","workflow":"write-checks"}`
+	byOther  = `{"kind":"run","run_id":"r2","workflow":"implement-changes"}`
+	byNull   = `{"kind":"run","run_id":"r3","workflow":null}`
+	byNoName = `{"kind":"run","run_id":"r4"}`
+	byPerson = `{"kind":"person","name":"Ada"}`
+)
+
+// TestTheEarliestLockOfThePushingWorkflowForTheApprovedCriteriaRuns reads the manifest of
+// the earliest version that write-checks pushed for criteria version 3: not the version
+// for criteria 2 before it, not a newer one for criteria 3 with a weaker manifest, and not
+// a version of another workflow, of a run with no workflow, or of a person, which come
+// first. A withdrawn and a cancelled version of the workflow do not count either.
+func TestTheEarliestLockOfThePushingWorkflowForTheApprovedCriteriaRuns(t *testing.T) {
+	versions := []lockVersion{
+		{n: 1, writer: byOther, content: lockDoc(3, "other")},
+		{n: 2, writer: byNull, content: lockDoc(3, "null")},
+		{n: 3, writer: byPerson, content: lockDoc(3, "person")},
+		{n: 4, writer: byNoName, content: lockDoc(3, "no-name")},
+		{n: 5, writer: byChecks, content: lockDoc(2, "older")},
+		{n: 6, writer: byChecks, content: lockDoc(3, "withdrawn"), withdrawn: true},
+		{n: 7, writer: byChecks, content: lockDoc(3, "cancelled"), canceled: true},
+		{n: 9, writer: byChecks, content: lockDoc(3, "relocked")},
+		{n: 8, writer: byChecks, content: lockDoc(3, "pinned")},
+		{n: 10, writer: byOther, content: lockDoc(3, "newer-other")},
+	}
+	api := newLockAPI(t, 3, versions)
+	m, src, err := readStepManifest(t.Context(), api.client, lockSnapshot(t, 3), nil, nil, "verify", lockBefore, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Steps) != 1 || m.Steps[0].ID != "pinned" {
+		t.Errorf("ran the manifest %+v, want the step pinned", m.Steps)
+	}
+	if src.Artifact != "check-lock" || src.Version != 8 || src.File != "check-lock.json" || string(src.Data) != lockDoc(3, "pinned") {
+		t.Errorf("source %+v %q, want version 8 and its file", src, src.Data)
+	}
+}
+
+// TestNoLockOfThePushingWorkflowStopsTheRun stops a run whose versions for the approved
+// criteria come from another workflow, a run with no workflow or a person, and a run whose
+// lock has no version at all, with the line that starts with its fix.
+func TestNoLockOfThePushingWorkflowStopsTheRun(t *testing.T) {
+	want := "Run the workflow write-checks so that it pushes check-lock for version 3 of check-criteria, then take the work item in again.\n" +
+		"  The workflow verify runs the steps of that version before its session, and the work item has no such version; the code is used"
+	for name, versions := range map[string][]lockVersion{
+		"other writers": {{n: 1, writer: byOther, content: lockDoc(3, "a")}, {n: 2, writer: byNull, content: lockDoc(3, "b")},
+			{n: 3, writer: byPerson, content: lockDoc(3, "c")}},
+		"another criteria": {{n: 1, writer: byChecks, content: lockDoc(2, "a")}},
+		"no version":       nil,
+	} {
+		api := newLockAPI(t, 3, versions)
+		_, _, err := readStepManifest(t.Context(), api.client, lockSnapshot(t, 3), nil, nil, "verify", lockBefore, time.Hour)
+		if err == nil || err.Error() != want {
+			t.Errorf("%s: %v, want\n%s", name, err, want)
+		}
+	}
+}
+
+// TestALockThatCannotBeReadStopsTheRun stops on a version of the pushing workflow whose
+// document qory cannot read, before a later version of the same criteria, and on a pinned
+// version with no step manifest: each closes harness_invalid.
+func TestALockThatCannotBeReadStopsTheRun(t *testing.T) {
+	for name, c := range map[string]struct {
+		v    lockVersion
+		what string
+	}{
+		"not JSON":     {lockVersion{n: 1, writer: byChecks, content: "not json"}, "is not one JSON object in check-lock.json"},
+		"a JSON array": {lockVersion{n: 1, writer: byChecks, content: "[]"}, "is not one JSON object in check-lock.json"},
+		"another file": {lockVersion{n: 1, writer: byChecks, content: lockDoc(3, "a"), filename: "lock.json"}, "has 1 files, and qory reads only the file check-lock.json"},
+		"no manifest":  {lockVersion{n: 1, writer: byChecks, content: `{"criteria": {"version": 3}}`}, "has no member step_manifest"},
+	} {
+		api := newLockAPI(t, 3, []lockVersion{c.v, {n: 2, writer: byChecks, content: lockDoc(3, "later")}})
+		_, _, err := readStepManifest(t.Context(), api.client, lockSnapshot(t, 3), nil, nil, "verify", lockBefore, time.Hour)
+		want := "Have the workflow write-checks push a version of check-lock that has its steps, then take the work item in again.\n" +
+			"  Version 1 of check-lock " + c.what + ", so the steps of verify did not run; the code is used"
+		if err == nil || err.Error() != want || !endCodeIs(err, contracts.EndCodeHarnessInvalid) {
+			t.Errorf("%s: %v, want\n%s", name, err, want)
+		}
+	}
+}
+
+// TestTheCriteriaMemberIsAWholeNumber pins a lock only by the digits of the approved
+// version: a string, a fraction, an exponent or a missing object never match.
+func TestTheCriteriaMemberIsAWholeNumber(t *testing.T) {
+	doc := func(criteria string) map[string]json.RawMessage {
+		var d map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(`{"criteria": `+criteria+`}`), &d); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	for criteria, want := range map[string]bool{
+		`{"version": 3}`: true, `{"version":  3 }`: true, `{"version": "3"}`: false, `{"version": 3.0}`: false,
+		`{"version": 3e0}`: false, `{"version": -3}`: false, `{}`: false, `[3]`: false, `3`: false,
+	} {
+		if got := pinnedTo(doc(criteria), "criteria.version", 3); got != want {
+			t.Errorf("%s: %v, want %v", criteria, got, want)
+		}
+	}
+}
+
+// TestSeveralLocksNoneMainStopTheRun stops when the work item has two artifacts of the
+// lock type and neither is named main; with one named main, that one is read.
+func TestSeveralLocksNoneMainStopTheRun(t *testing.T) {
+	versions := []lockVersion{{n: 1, writer: byChecks, content: lockDoc(3, "a")}}
+	api := newLockAPI(t, 3, versions, "first", "second")
+	_, _, err := readStepManifest(t.Context(), api.client, lockSnapshot(t, 3), nil, nil, "verify", lockBefore, time.Hour)
+	want := "Have the workflow write-checks push check-lock under the name main, then take the work item in again.\n" +
+		"  The work item has 2 artifacts of check-lock and none is named main, so qory cannot tell which one has the steps of verify; the code is used"
+	if err == nil || err.Error() != want {
+		t.Errorf("%v, want\n%s", err, want)
+	}
+	api = newLockAPI(t, 3, versions, "first", "main")
+	if _, src, err := readStepManifest(t.Context(), api.client, lockSnapshot(t, 3), nil, nil, "verify", lockBefore, time.Hour); err != nil || src.Version != 1 {
+		t.Errorf("with main: %+v, %v", src, err)
+	}
+}
+
+// TestARefusedManifestStopsTheRun stops on a manifest that the reader refuses, with the
+// reader's fix first and the version on the last line, harness_invalid; a step's minutes
+// over the run's time limit is refused too.
+func TestARefusedManifestStopsTheRun(t *testing.T) {
+	api := newLockAPI(t, 3, []lockVersion{{n: 4, writer: byChecks, content: lockDoc(3, "a")}})
+	_, _, err := readStepManifest(t.Context(), api.client, lockSnapshot(t, 3), nil, nil, "verify", lockBefore, 2*time.Minute)
+	want := "Set minutes of steps[0] to at most 2, the run's time limit.\n  The step has 5.\n" +
+		"  The steps are in version 4 of check-lock, which the workflow write-checks pushed, so none of them ran; the code is used"
+	if err == nil || err.Error() != want || !endCodeIs(err, contracts.EndCodeHarnessInvalid) {
+		t.Errorf("%v, want\n%s", err, want)
+	}
+}
+
+// TestARunThatCannotReadArtifactsStops stops a run with no run API, with no snapshot, and
+// one whose server has the artifacts off, with the line for such a run: no version can be
+// approved there.
+func TestARunThatCannotReadArtifactsStops(t *testing.T) {
+	want := "Run this workflow from a Qory Apiary that serves the work item's artifacts, then take the work item in again.\n" +
+		"  The workflow verify runs the steps of a version of check-lock before its session, and this run cannot read the work item's artifacts; the code is used"
+	off := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(off.Close)
+	offClient, err := runapi.New(off.URL+"/v1/runs/r", off.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := newLockAPI(t, 3, nil)
+	for name, c := range map[string]struct {
+		client   *runapi.Client
+		snapshot string
+	}{
+		"no run API":  {nil, lockSnapshot(t, 3)},
+		"no snapshot": {api.client, ""},
+		"feature off": {offClient, lockSnapshot(t, 3)},
+	} {
+		_, _, err := readStepManifest(t.Context(), c.client, c.snapshot, nil, nil, "verify", lockBefore, time.Hour)
+		if err == nil || err.Error() != want {
+			t.Errorf("%s: %v, want\n%s", name, err, want)
+		}
+	}
+}
+
+// TestTheCriteriaComeFromTheSnapshot pins the lock to the criteria version that the
+// session's snapshot has, not to a newer approval that the run API shows later.
+func TestTheCriteriaComeFromTheSnapshot(t *testing.T) {
+	api := newLockAPI(t, 4, []lockVersion{{n: 1, writer: byChecks, content: lockDoc(3, "three")},
+		{n: 2, writer: byChecks, content: lockDoc(4, "four")}})
+	m, _, err := readStepManifest(t.Context(), api.client, lockSnapshot(t, 3), nil, nil, "verify", lockBefore, time.Hour)
+	if err != nil || m.Steps[0].ID != "three" {
+		t.Fatalf("%+v, %v, want the lock of criteria 3", m, err)
+	}
+	// A snapshot with no approved criteria stops as beforeSessionVersion does.
+	empty := t.TempDir()
+	if err := os.WriteFile(filepath.Join(empty, indexFile), []byte(`{"artifacts":[]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = readStepManifest(t.Context(), api.client, empty, nil, nil, "verify", lockBefore, time.Hour)
+	if err == nil || !strings.HasPrefix(err.Error(), "Approve a version of the artifact this workflow needs") {
+		t.Errorf("%v, want the stop of no approved version", err)
+	}
+	var reason *reasonError
+	if errors.As(err, &reason) {
+		t.Errorf("the stop of no approved version has the end code %s", reason.code)
+	}
+}

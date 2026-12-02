@@ -330,6 +330,18 @@ func TestTheSchemaTakesTheWorkflows(t *testing.T) {
 		{"  hello:\n    access: read\n    plan: change-plan\n", false},
 		{"  hello:\n    access: write-no-push\n    plan: change-plan\n", false},
 		{"  hello:\n    prompt: x\n", false},
+		{"  hello:\n    before_session: {artifact: check-lock, member: step_manifest, pinned_by: {artifact: check-criteria, member: criteria.version}, pushed_by: write-checks}\n", true},
+		{"  hello:\n    before_session: {artifact: check-lock, member: step_manifest}\n", false},
+		{"  hello:\n    before_session: {artifact: check-lock, member: step_manifest, pushed_by: write-checks}\n", false},
+		{"  hello:\n    before_session: {artifact: check-lock, member: step_manifest, pinned_by: {artifact: check-criteria, member: criteria.version}}\n", false},
+		{"  hello:\n    before_session: {artifact: Check-Lock, member: m, pinned_by: {artifact: check-criteria, member: criteria.version}, pushed_by: write-checks}\n", false},
+		{"  hello:\n    before_session: {artifact: check-lock, member: a.b, pinned_by: {artifact: check-criteria, member: criteria.version}, pushed_by: write-checks}\n", false},
+		{"  hello:\n    before_session: {artifact: check-lock, member: m, pinned_by: {artifact: c, member: a-b}, pushed_by: w}\n", false},
+		{"  hello:\n    before_session: {artifact: check-lock, member: m, pinned_by: {artifact: c}, pushed_by: w}\n", false},
+		{"  hello:\n    before_session: {artifact: check-lock, member: m, pinned_by: {artifact: c, member: m, x: y}, pushed_by: w}\n", false},
+		{"  hello:\n    before_session: {artifact: check-lock, member: m, pinned_by: {artifact: c, member: m}, pushed_by: Write}\n", false},
+		{"  hello:\n    before_session: {artifact: check-lock, member: m, pinned_by: {artifact: check-criteria, member: criteria.version}, pushed_by: write-checks, pin: x}\n", false},
+		{"  hello:\n    before_session:\n", false},
 	} {
 		var doc any
 		if err := yaml.Unmarshal([]byte(withWorkflows(c.body)), &doc); err != nil {
@@ -441,5 +453,141 @@ func TestTheTierRefusalFirstLineFitsWithTheLongestName(t *testing.T) {
 	want := "Set workflows." + name + ".tier to a valid tier."
 	if first != want || len(first) > 100 {
 		t.Errorf("first line %q (%d characters), want %q within 100", first, len(first), want)
+	}
+}
+
+// beforeKeys are pinned_by and pushed_by of a valid before_session, as YAML flow keys.
+const beforeKeys = "pinned_by: {artifact: check-criteria, member: criteria.version}, pushed_by: write-checks"
+
+// TestLoadReadsBeforeSession reads before_session as written, in either YAML form, an
+// alias of a string and of pinned_by as the value its anchor names, and a workflow with
+// none as nil.
+func TestLoadReadsBeforeSession(t *testing.T) {
+	isolate(t)
+	p, err := Load(write(t, withWorkflows("  verify:\n    before_session: {artifact: check-lock, member: step_manifest, "+beforeKeys+"}\n"+
+		"  replay:\n    before_session:\n      artifact: &l a1\n      member: replay_2\n"+
+		"      pinned_by: &p\n        artifact: b2\n        member: c\n      pushed_by: verify\n"+
+		"  again:\n    before_session: {artifact: *l, member: step_manifest, pinned_by: *p, pushed_by: replay}\n  plain: {}\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]*BeforeSession{
+		"verify": {Artifact: "check-lock", Member: "step_manifest", PinnedBy: PinnedBy{Artifact: "check-criteria", Member: "criteria.version"}, PushedBy: "write-checks"},
+		"replay": {Artifact: "a1", Member: "replay_2", PinnedBy: PinnedBy{Artifact: "b2", Member: "c"}, PushedBy: "verify"},
+		"again":  {Artifact: "a1", Member: "step_manifest", PinnedBy: PinnedBy{Artifact: "b2", Member: "c"}, PushedBy: "replay"},
+		"plain":  nil,
+		"none":   nil,
+	} {
+		got := p.Workflows[name].BeforeSession
+		if (got == nil) != (want == nil) || got != nil && *got != *want {
+			t.Errorf("%s: before_session %+v, want %+v", name, got, want)
+		}
+	}
+}
+
+// TestLoadRefusesABeforeSessionValueOutsideItsForm refuses each key of before_session with a
+// value outside its form, a missing key included, with the fix first and the file last:
+// artifact and pinned_by.artifact take an artifact type, member one name, pinned_by.member
+// a dotted path, and pushed_by a workflow name. The error is compared whole.
+func TestLoadRefusesABeforeSessionValueOutsideItsForm(t *testing.T) {
+	isolate(t)
+	artifactForm := "  An artifact type is lowercase letters and digits in groups joined by single hyphens, starting with a letter, at most 64 bytes.\n"
+	artifact := "Set before_session.artifact to an artifact type.\n" + artifactForm
+	member := "Set before_session.member to the member that has the step manifest, such as step_manifest.\n" +
+		"  A member is one name of lowercase letters, digits, and underscores, starting with a letter.\n"
+	pinArtifact := "Set before_session.pinned_by.artifact to an artifact type.\n" + artifactForm
+	pinMember := "Set before_session.pinned_by.member to a member path, such as criteria.version.\n" +
+		"  A member path is one name, or names joined by dots, each of lowercase letters, digits, and underscores, starting with a letter.\n"
+	pushedBy := "Set before_session.pushed_by to a workflow name.\n" +
+		"  A workflow name is a lower-case letter, then up to 54 lower-case letters, digits, and hyphens, 55 characters at most.\n"
+	value := func(v string) string { return "  The value is \"" + v + "\".\n" }
+	for _, c := range []struct{ body, want string }{
+		{"artifact: Check-Lock, member: m, " + beforeKeys, artifact + value("Check-Lock")},
+		{"artifact: check_lock, member: m, " + beforeKeys, artifact + value("check_lock")},
+		{"artifact: a--b, member: m, " + beforeKeys, artifact + value("a--b")},
+		{"artifact: " + strings.Repeat("a", 65) + ", member: m, " + beforeKeys, artifact + value(strings.Repeat("a", 65))},
+		{"member: m, " + beforeKeys, artifact + value("")},
+		{"artifact: check-lock, " + beforeKeys, member + value("")},
+		{"artifact: check-lock, member: step-manifest, " + beforeKeys, member + value("step-manifest")},
+		{"artifact: check-lock, member: steps.m, " + beforeKeys, member + value("steps.m")},
+		{"artifact: check-lock, member: Step, " + beforeKeys, member + value("Step")},
+		{"artifact: check-lock, member: _a, " + beforeKeys, member + value("_a")},
+		{"artifact: check-lock, member: m, pushed_by: w", pinArtifact + value("")},
+		{"artifact: check-lock, member: m, pinned_by: {artifact: C, member: v}, pushed_by: w", pinArtifact + value("C")},
+		{"artifact: check-lock, member: m, pinned_by: {artifact: c}, pushed_by: w", pinMember + value("")},
+		{"artifact: check-lock, member: m, pinned_by: {artifact: c, member: a..b}, pushed_by: w", pinMember + value("a..b")},
+		{"artifact: check-lock, member: m, pinned_by: {artifact: c, member: a.}, pushed_by: w", pinMember + value("a.")},
+		{"artifact: check-lock, member: m, pinned_by: {artifact: c, member: .a}, pushed_by: w", pinMember + value(".a")},
+		{"artifact: check-lock, member: m, pinned_by: {artifact: c, member: A.b}, pushed_by: w", pinMember + value("A.b")},
+		{"artifact: check-lock, member: m, pinned_by: {artifact: c, member: v}", pushedBy + value("")},
+		{"artifact: check-lock, member: m, pinned_by: {artifact: c, member: v}, pushed_by: Write", pushedBy + value("Write")},
+		{"artifact: check-lock, member: m, pinned_by: {artifact: c, member: v}, pushed_by: a" + strings.Repeat("b", 55), pushedBy + value("a"+strings.Repeat("b", 55))},
+	} {
+		path := write(t, withWorkflows("  verify:\n    before_session: {"+c.body+"}\n"))
+		_, err := Load(path)
+		want := c.want + "  workflows.verify is in " + path + "."
+		if err == nil || err.Error() != want {
+			t.Errorf("%s:\n%v\nwant:\n%s", c.body, err, want)
+		}
+	}
+}
+
+// TestLoadAcceptsADottedPinnedByMember reads pinned_by.member with one name and with names
+// joined by dots.
+func TestLoadAcceptsADottedPinnedByMember(t *testing.T) {
+	isolate(t)
+	for _, m := range []string{"version", "criteria.version", "a.b_2.c3"} {
+		p, err := Load(write(t, withWorkflows("  verify:\n    before_session: {artifact: l, member: m, pinned_by: {artifact: c, member: "+m+"}, pushed_by: w}\n")))
+		if err != nil || p.Workflows["verify"].BeforeSession.PinnedBy.Member != m {
+			t.Errorf("%s: %+v, %v", m, p, err)
+		}
+	}
+}
+
+// TestLoadRefusesABrokenBeforeSession refuses a before_session or pinned_by with a key it
+// does not have, with a value that is not a string, and one that is not a mapping, null
+// included, as the schema does.
+func TestLoadRefusesABrokenBeforeSession(t *testing.T) {
+	isolate(t)
+	for _, c := range []struct{ body, want string }{
+		{"{artifact: check-lock, member: m, " + beforeKeys + ", pin: x}", `Key "pin" is not one qory-stack.yaml reads.`},
+		{"{artifact: check-lock, member: m, pinned_by: {artifact: c, member: v, x: y}, pushed_by: w}", `Key "x" is not one qory-stack.yaml reads.`},
+		{"{artifact: check-lock, member: 3, " + beforeKeys + "}", "cannot unmarshal !!int into string"},
+		{"{artifact: check-lock, member: true, " + beforeKeys + "}", "cannot unmarshal !!bool into string"},
+		{"{artifact: [a], member: m, " + beforeKeys + "}", "cannot unmarshal !!seq into string"},
+		{"{artifact: check-lock, member: m, pinned_by: {artifact: c, member: 2}, pushed_by: w}", "cannot unmarshal !!int into string"},
+		{"{artifact: check-lock, member: m, pinned_by: {artifact: c, member: v}, pushed_by: 7}", "cannot unmarshal !!int into string"},
+		{"{artifact: check-lock, member: m, pinned_by: null, pushed_by: w}", "cannot unmarshal !!null into a mapping"},
+		{"{artifact: check-lock, member: m, pinned_by: c, pushed_by: w}", "cannot unmarshal !!str into a mapping"},
+		{"null", "cannot unmarshal !!null into a mapping"},
+		{"", "cannot unmarshal !!null into a mapping"},
+		{"check-lock", "cannot unmarshal !!str into a mapping"},
+	} {
+		_, err := Load(write(t, withWorkflows("  verify:\n    before_session: "+c.body+"\n")))
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%q: %v, want %q", c.body, err, c.want)
+		}
+	}
+}
+
+// TestTheBeforeSessionRefusalFirstLinesFitWithTheLongestName is a workflow named with 55
+// characters: the first line of each before_session refusal has at most 100 characters.
+func TestTheBeforeSessionRefusalFirstLinesFitWithTheLongestName(t *testing.T) {
+	isolate(t)
+	name := "a" + strings.Repeat("b", 54)
+	for _, body := range []string{
+		"{artifact: X, member: m, " + beforeKeys + "}",
+		"{artifact: a, member: M, " + beforeKeys + "}",
+		"{artifact: a, member: m, pinned_by: {artifact: X, member: v}, pushed_by: w}",
+		"{artifact: a, member: m, pinned_by: {artifact: c, member: V}, pushed_by: w}",
+		"{artifact: a, member: m, pinned_by: {artifact: c, member: v}, pushed_by: W}",
+	} {
+		_, err := Load(write(t, withWorkflows("  "+name+":\n    before_session: "+body+"\n")))
+		if err == nil {
+			t.Fatalf("%s: no refusal", body)
+		}
+		if first, _, _ := strings.Cut(err.Error(), "\n"); len(first) > 100 || !strings.HasPrefix(first, "Set before_session.") {
+			t.Errorf("%s: first line %q (%d characters)", body, first, len(first))
+		}
 	}
 }

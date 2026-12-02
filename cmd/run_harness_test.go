@@ -36,12 +36,12 @@ func exportingCheckout(t *testing.T, command string) (root, home string) {
 	return root, filepath.Join(root, ".qory", "harness")
 }
 
-// TestRunTakesAModuleExportAsADefault is a walled run whose server sets LOG_DIR, a name
-// module core exports, and whose --env sets CORE_SCRIPTS, another: an export is a written
-// default, so the server's value and the run's win over it, the deny list leaves out the
-// export DOCKER_HOST, and CODEX_HOME stays fixed over --env, at the walled Codex home,
-// which Codex's deny list keeps from --env. The report records every export as a
-// default.
+// TestRunTakesAModuleExportAsADefault is a walled run whose server sets AGENT_LOG_DIR,
+// which the agent gets as LOG_DIR, a name module core exports, and whose --env sets
+// AGENT_CORE_SCRIPTS, another: an export is a written default, so the server's value and
+// the run's win over it, the deny list leaves out the export DOCKER_HOST, and CODEX_HOME
+// stays fixed over --env, at the walled Codex home, which the agent does not get from a
+// name without AGENT_. The report records every export as a default.
 func TestRunTakesAModuleExportAsADefault(t *testing.T) {
 	root, home := exportingCheckout(t, "codex")
 	rep, err := report.Read(filepath.Join(root, ".qory", "harness-report.json"))
@@ -55,16 +55,16 @@ func TestRunTakesAModuleExportAsADefault(t *testing.T) {
 	}
 	docker, log := fakeDocker(t)
 	srv := newFakeServer(t, `{"version":1,"egress":{"mode":"observe"}}`)
-	srv.variables = `{"LOG_DIR":{"value":"from-server"}}`
+	srv.variables = `{"AGENT_LOG_DIR":{"value":"from-server"}}`
 	serverFile(t, srv, "wall:\n  adapter: docker\n  image: example.com/agent:1\n  command: "+docker+"\n  helper: "+staticELF(t)+"\n  user: \"1000:1000\"\n")
-	t.Setenv("CORE_SCRIPTS", "/elsewhere")
+	t.Setenv("AGENT_CORE_SCRIPTS", "/elsewhere")
 	t.Setenv("CODEX_HOME", "/not-the-template")
-	out, err := run(t, "run", "codex", "--env", "CORE_SCRIPTS", "--env", "CODEX_HOME")
+	out, err := run(t, "run", "codex", "--env", "AGENT_CORE_SCRIPTS", "--env", "CODEX_HOME")
 	if cmd.ExitCode(err) != 4 {
 		t.Fatalf("run returned %v (exit %d)\n%s", err, cmd.ExitCode(err), out)
 	}
-	wants(t, out, "qory run: CODEX_HOME from --env is not used: no source may set it\n")
-	lacks(t, out, "CORE_SCRIPTS from --env")
+	wants(t, out, "qory run: CODEX_HOME from --env is not used: the harness sets it\n")
+	lacks(t, out, "CORE_SCRIPTS from --env", "CODEX_HOME from --env reaches")
 	data, err := os.ReadFile(log)
 	if err != nil {
 		t.Fatal(err)
@@ -74,7 +74,7 @@ func TestRunTakesAModuleExportAsADefault(t *testing.T) {
 	lacks(t, string(data), "DOCKER_HOST=", "/not-the-template", "LOG_DIR="+home)
 	_, evs := events(t, root)
 	got, _ := json.Marshal(sessionApplied(t, evs)["variables"])
-	if want := `[{"from":"fixed","lost":[{"from":"run","why":"denied"}],"name":"CODEX_HOME"},{"from":"run","lost":[{"from":"harness","why":"overridden"}],"name":"CORE_SCRIPTS"},{"lost":[{"from":"harness","why":"denied"}],"name":"DOCKER_HOST"},{"from":"apiary","lost":[{"from":"harness","why":"overridden"}],"name":"LOG_DIR"}]`; string(got) != want {
+	if want := `[{"from":"fixed","lost":[{"from":"run","why":"not_agent"}],"name":"CODEX_HOME"},{"from":"run","given":"AGENT_CORE_SCRIPTS","lost":[{"from":"harness","why":"overridden"}],"name":"CORE_SCRIPTS"},{"lost":[{"from":"harness","why":"denied"}],"name":"DOCKER_HOST"},{"from":"apiary","given":"AGENT_LOG_DIR","lost":[{"from":"harness","why":"overridden"}],"name":"LOG_DIR"}]`; string(got) != want {
 		t.Errorf("run.policy_applied variables %s, want %s", got, want)
 	}
 }
@@ -386,6 +386,36 @@ func TestACodexRunWithoutAWallStopsOnTheHookArguments(t *testing.T) {
 			t.Fatalf("%q: %v (exit %d), want the program's exit 3\n%s", args, err, cmd.ExitCode(err), out)
 		}
 		wants(t, out, " "+strings.Join(args, " ")+"\n")
+	}
+}
+
+// TestACodexRunWithoutAWallStopsOnWebSearchAndProfiles is a run of codex without a wall
+// given, after qory run's --, an argument that turns on web search or picks a profile:
+// Forager refuses each in every Codex run, walled or not, so each stops the run with
+// Forager's line and exit status 1, before the program starts.
+func TestACodexRunWithoutAWallStopsOnWebSearchAndProfiles(t *testing.T) {
+	exportingCheckout(t, fakeRuntime(t))
+	flag := func(f string) string {
+		return "remove " + f + " from the launch's arguments\nit changes the model provider, web search or other settings the session sets for Codex"
+	}
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--search"}, flag("--search")},
+		{[]string{"-p", "work"}, flag("-p")},
+		{[]string{"--profile", "work"}, flag("--profile")},
+		{[]string{"--profile=work"}, flag("--profile")},
+		{[]string{"-c", "web_search=live"}, "remove the -c that sets web_search from the launch's arguments\nthe session sets that setting for Codex, or the setting changes where Codex sends its requests"},
+		{[]string{"--config", "web_search=live"}, "remove the --config pair that sets web_search from the launch's arguments\nthe session sets web_search, and a later pair overrides the session's value"},
+	} {
+		out, err := run(t, append([]string{"run", "codex", "--"}, c.args...)...)
+		if cmd.ExitCode(err) != 1 || err == nil || err.Error() != c.want {
+			t.Errorf("%q: %v (exit %d), want %q\n%s", c.args, err, cmd.ExitCode(err), c.want, out)
+			continue
+		}
+		fix, _, _ := strings.Cut(c.want, "\n")
+		wants(t, out, "✗ "+fix+"\n")
 	}
 }
 

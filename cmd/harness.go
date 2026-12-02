@@ -393,15 +393,19 @@ func homeFlags(c *cobra.Command, o *homeOptions) {
 // links the stack names, and [report.Write] records what happened. The report is
 // written last, so a report on disk means a compose went through; the one exception is a
 // link step that failed after replacing a file, which writes the report so that remove
-// still knows what to restore. A --dry-run stops after the report is built and prints it
-// instead. A --check renders the tree again into a scratch directory, compares it with
-// the home and exits with [ExitStale] when they differ; the merged outputs are generated
-// copies, so an edit to a module's instructions or settings leaves the home behind until
-// the next compose, and a check is how a CI gate sees that. --force lets a link replace a
-// tracked, unmodified file of the checkout, and the report records every path it replaced
-// so remove can print how to get it back. --update fetches every git source again. Both
-// flags have their standing value in qory.yaml, and a flag set on the command line, such
-// as --force=false, wins over the file.
+// still knows what to restore. A --dry-run checks the home's path as [render.Build] does
+// and renders the home tree into a scratch directory, as a check does, so every refusal
+// of the build stops it as it stops a compose, then prints the report and writes nothing.
+// It skips the steps that hold the home and write the links, the exclude line and the
+// report, so what stops those steps, such as a run that uses the home or a file where a
+// link goes, stops only a compose. A --check renders the tree again into a scratch
+// directory, compares it with the home and exits with [ExitStale] when they differ; the
+// merged outputs are generated copies, so an edit to a module's instructions or settings
+// leaves the home behind until the next compose, and a check is how a CI gate sees that.
+// --force lets a link replace a tracked, unmodified file of the checkout, and the report
+// records every path it replaced so remove can print how to get it back. --update fetches
+// every git source again. Both flags have their standing value in qory.yaml, and a flag
+// set on the command line, such as --force=false, wins over the file.
 func newCompose(use string, aliases ...string) *cobra.Command {
 	var shared composeOptions
 	var runtime string
@@ -425,12 +429,12 @@ home. --no-links writes the tree to .qory/harness with no link; compose still wr
 --verbose prints each entry and the module it came from.
 
 While a qory run uses the home, compose stops with exit 1 and writes nothing: wait for
-that run to end, or set another --home or harness.home.
+that run to end, or set another --home or harness.home. --dry-run does not stop then.
 
 More: https://github.com/qoryai/qory/blob/main/docs/harness.md`,
 		Example: `  qory harness compose                   # build the harness here
   qory harness compose --runtime codex   # for Codex instead
-  qory harness compose --dry-run         # print the report, write nothing
+  qory harness compose --dry-run         # print the report a compose would write; write nothing
   qory harness compose --check           # in CI: exit 6 when the tree is behind`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -451,7 +455,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/harness.md`,
 	}
 	composeFlags(c, &shared)
 	c.Flags().StringVar(&runtime, "runtime", "", "render for these runtimes instead of target.runtime, comma separated ("+strings.Join(render.Names(), ", ")+"; qory.yaml: runtime)")
-	c.Flags().BoolVar(&dryRun, "dry-run", false, "print the report and write nothing")
+	c.Flags().BoolVar(&dryRun, "dry-run", false, "build the harness in a temporary folder, print the report, and write nothing")
 	c.Flags().BoolVar(&check, "check", false, "compare the home with the stack and modules, write nothing, and exit 6 when a file, a link or a launch variable differs; the checkout's links and the rest of the report are not compared")
 	c.Flags().BoolVar(&force, "force", false, "replace a tracked, unmodified file where a link goes; git checkout -- restores it (qory.yaml: force)")
 	c.Flags().BoolVar(&update, "update", false, "fetch every git source again, not the cached clone (qory.yaml: update)")
@@ -549,6 +553,15 @@ type composeOptions struct {
 	// run made for itself: the home holds the session's runtime alone, see
 	// [composeOptions.homeRuntimes].
 	alone bool
+	// root, when set, is the folder the compose reads the checkout's harness file and its
+	// path modules from, in place of the checkout: a later session's copy of the commit that
+	// session 1 composed, see [laterTarget]. The rules of inCheckout hold for it, the stack's
+	// name is the first compose's, and the hooks' programs are not checked again, see
+	// [compose.Options.HooksChecked].
+	root string
+	// hooksAt is the commit the compose checks the hooks' programs in, the one a run reads
+	// them from, see [compose.Options.HooksAt]; "" is HEAD.
+	hooksAt string
 }
 
 // homeRuntimes is every runtime the home holds after a compose for targets, see
@@ -603,17 +616,12 @@ func runCheck(out io.Writer, pr *prepared) error {
 	if _, err := os.Stat(pr.at.home); err != nil {
 		return &staleError{}
 	}
-	tmp, stage, err := checkStage()
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(tmp)
 	all := allRuntimes(pr.at.home, pr.targets)
-	if err := render.BuildAt(pr.res, stage, pr.at.home, all...); err != nil {
+	var differences []render.Difference
+	if err := buildInStage(pr.res, pr.at.home, all, func(stage string) (err error) {
+		differences, err = render.Diff(stage, pr.at.home, pr.cache)
 		return err
-	}
-	differences, err := render.Diff(stage, pr.at.home, pr.cache)
-	if err != nil {
+	}); err != nil {
 		return err
 	}
 	env, err := launchEnv(pr.res, all, pr.launch)
@@ -635,13 +643,33 @@ func runCheck(out io.Writer, pr *prepared) error {
 	return &staleError{Differences: differences}
 }
 
-// checkStage is [newCheckStage]; a test replaces it to see where a check builds.
+// buildInStage builds res for runtimes into a new temporary stage, addressed as home, see
+// [render.BuildAt], hands the stage to use, when use is not nil, and removes the stage's
+// folder after. A check compares the stage with the home; a dry run builds it so that the
+// build's refusals stop the dry run as they stop a compose.
+func buildInStage(res *compose.Result, home string, runtimes []render.Runtime, use func(stage string) error) error {
+	tmp, stage, err := checkStage()
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	if err := render.BuildAt(res, stage, home, runtimes...); err != nil {
+		return err
+	}
+	if use == nil {
+		return nil
+	}
+	return use(stage)
+}
+
+// checkStage is [newCheckStage]; a test replaces it to see where a check or a dry run
+// builds.
 var checkStage = newCheckStage
 
 // newCheckStage makes a new temporary directory, tmp, mode 0700, and returns it with stage,
-// the path in it where a check builds the home again, which does not exist yet. The build
-// gives stage mode 0755, and tmp keeps other users from listing it or reading the module
-// copies in it.
+// the path in it where a check or a dry run builds the home, which does not exist yet. The
+// build gives stage mode 0755, and tmp keeps other users from listing it or reading the
+// module copies in it.
 func newCheckStage() (tmp, stage string, err error) {
 	tmp, err = os.MkdirTemp("", "qory-check-")
 	if err != nil {
@@ -709,6 +737,8 @@ type prepared struct {
 	targets  []render.Runtime
 	launch   map[string]config.Launch // the configuration's harness.launch, which decides whether a template's variables are its own
 	force    bool
+	noGit    bool        // the link step runs no git in the checkout: a run given a run key that asks for force, see [render.WithNoGit]
+	forceAt  string      // the file that sets harness.force, shortened, for the refusal of [gitFolderInRun]; "" for --force
 	cache    string      // where git sources are fetched, so a check compares a link into a clone by what it holds
 	rows     [][2]string // the rows every outcome prints after its own: skipped keys, unchecked ranges
 	warnings []string    // the warnings printed, one per git source whose remote could not be reached
@@ -780,19 +810,11 @@ func composeHome(out, errOut io.Writer, o composeOptions) (*composed, error) {
 	}
 	at, res, rep, previous, targets, force, u := pr.at, pr.res, pr.rep, pr.previous, pr.targets, pr.force, pr.u
 	skippedConfig := pr.rows
-	if o.dryRun {
-		if err := rep.PrintBody(out); err != nil {
-			return nil, err
-		}
-		u.Blank()
-		u.Success("dry run: nothing written")
-		u.Fields(skippedConfig)
-		return nil, nil
-	}
 	// A verb's compose holds the home as a run does, so it neither replaces the home of a run
 	// that reads it nor is replaced by one. A worktree add composes the home of a worktree it
-	// just made, and qory run holds its own home before it composes.
-	if !o.run && o.at == nil {
+	// just made, and qory run holds its own home before it composes. A dry run writes nothing
+	// to the home, so it holds nothing.
+	if !o.dryRun && !o.run && o.at == nil {
 		lock, err := lockHomeAt(at, "")
 		if err != nil {
 			return nil, err
@@ -813,10 +835,29 @@ func composeHome(out, errOut io.Writer, o composeOptions) (*composed, error) {
 	if rep.LaunchEnv, err = launchEnv(res, all, pr.launch); err != nil {
 		return nil, input(err)
 	}
+	// A dry run checks the home's path as the build does and builds the home into a
+	// temporary stage, as a check does, so the build's refusals stop it as they stop a
+	// compose. It skips the hold on the home and the writes after the build, so what
+	// stops those steps stops only a compose.
+	if o.dryRun {
+		if err := render.CheckHome(at.home); err != nil {
+			return nil, err
+		}
+		if err := buildInStage(res, at.home, all, nil); err != nil {
+			return nil, err
+		}
+		if err := rep.PrintBody(out); err != nil {
+			return nil, err
+		}
+		u.Blank()
+		u.Success("dry run: nothing written")
+		u.Fields(skippedConfig)
+		return nil, nil
+	}
 	if err := render.Build(res, at.home, all...); err != nil {
 		return nil, err
 	}
-	if err := write(out, o, at, res, rep, previous, targets, all, force, skippedConfig, u); err != nil {
+	if err := write(out, o, at, res, rep, previous, targets, all, force, pr.noGit, pr.forceAt, skippedConfig, u); err != nil {
 		return nil, err
 	}
 	var workflows map[string]stack.Workflow
@@ -937,9 +978,12 @@ func prepare(out, errOut io.Writer, o composeOptions) (pr *prepared, err error) 
 			return nil, input(err)
 		}
 	}
+	if o.root != "" {
+		root = o.root
+	}
 	if o.inCheckout {
 		if err := configInCheckout(root); err != nil {
-			return nil, input(err)
+			return nil, input(o.outsideOf(err, at.root))
 		}
 	}
 	file := o.file
@@ -950,6 +994,11 @@ func prepare(out, errOut io.Writer, o composeOptions) (pr *prepared, err error) 
 	if file == "" {
 		if file, err = config.DiscoverStack(root); err != nil {
 			return nil, input(err)
+		}
+		// Discovery reads the folders above root too, and a later session reads only the
+		// files of its copy of a commit.
+		if o.root != "" && !within(realPath(o.root), realPath(file)) {
+			return nil, input(&runLineError{fmt.Errorf(textLaterAbove, o.used())})
 		}
 	}
 	retired := newRetiredRows(root)
@@ -1083,8 +1132,23 @@ func prepare(out, errOut io.Writer, o composeOptions) (pr *prepared, err error) 
 		return nil, err
 	}
 	force := conf.Force
+	// forceAt is the file that sets harness.force, shortened against the checkout, for a
+	// refusal that names it; "" when --force sets force.
+	forceAt := exports.HidePath(ui.Short(conf.Origin("harness.force"), at.root))
 	if o.force != nil {
-		force = *o.force
+		force, forceAt = *o.force, ""
+	}
+	// A run given a run key replaces nothing that qory did not write, force or not: whether
+	// git tracks a path, unchanged, comes from the checkout's .git, and a process of the run
+	// could write it. A link that finds a path in its way stops, see [foreignInRun]. No run
+	// with a run key writes a link today: its home is never inside the checkout, see
+	// [homeInFolders], so it never reaches the link step. This stays as a guard, so that a
+	// later change that lets such a run write links does not let it replace a path. Under
+	// the force it asks for, its link step runs no git in the checkout either, see
+	// [render.WithNoGit]; the compose before it still does.
+	noGit := o.inCheckout && force
+	if o.inCheckout {
+		force = false
 	}
 	// The last report pins each git module, and the base, to the commit it was
 	// composed from: a tag stays there, a branch takes the remote's commit and keeps
@@ -1103,7 +1167,13 @@ func prepare(out, errOut io.Writer, o composeOptions) (pr *prepared, err error) 
 			pins[l.Source] = l.Pin
 		}
 	}
-	opts := compose.Options{Update: update, Pins: pins, Cache: conf.Git.Cache, Timeout: conf.Git.Timeout, Context: o.ctx, Env: conf.Env, Memo: memo, Tiers: resolveTiers(flagTiers, conf), Copies: copies(at, o.walled || o.hidden), Walled: o.walled, Hidden: o.hidden, Checkout: at.root}
+	opts := compose.Options{Update: update, Pins: pins, Cache: conf.Git.Cache, Timeout: conf.Git.Timeout, Context: o.ctx, Env: conf.Env, Memo: memo, Tiers: resolveTiers(flagTiers, conf), Copies: copies(at, o.walled || o.hidden), Walled: o.walled, Hidden: o.hidden, Checkout: root, HooksAt: o.hooksAt}
+	// A later session that composes from the copy of target_version checks no program of a
+	// hook again, and runs no git for it: session 1 composed the same harness file, read from
+	// the checkout at target_version before the switch to the branch, and checked these hooks'
+	// programs in target_version, the commit that every session's hooks read them from, see
+	// [hookPin].
+	opts.HooksChecked = o.root != ""
 	if o.fromDocuments && o.checkedAs != "" {
 		opts.StackAs = o.checkedAs + " in Qory Apiary"
 	}
@@ -1125,7 +1195,7 @@ func prepare(out, errOut io.Writer, o composeOptions) (pr *prepared, err error) 
 	}
 	if o.inCheckout {
 		if docIn, err = extendsInCheckout(doc, base, root, o.file == "" || base != nil); err != nil {
-			return nil, input(err)
+			return nil, input(o.outsideOf(err, at.root))
 		}
 	}
 	if o.checkedAs != "" && base == nil {
@@ -1154,7 +1224,7 @@ func prepare(out, errOut io.Writer, o composeOptions) (pr *prepared, err error) 
 	// the fix of https before the fix of its user part.
 	if o.inCheckout {
 		if err := modulesInCheckout(p, doc, base, root, docIn); err != nil {
-			return nil, input(err)
+			return nil, input(o.outsideOf(err, at.root))
 		}
 	}
 	if o.checkedAs != "" {
@@ -1192,7 +1262,15 @@ func prepare(out, errOut io.Writer, o composeOptions) (pr *prepared, err error) 
 		return nil, input(err)
 	}
 	name := p.Name
-	if name == "" {
+	switch {
+	case name == "" && (o.root != "" || o.launched != nil):
+		// A later session takes session 1's name and reads no .git of the checkout, which a
+		// session before could write.
+		if o.launched == nil {
+			return nil, &runLineError{fmt.Errorf(textLaterNoName, o.used())}
+		}
+		name = o.launched.Stack
+	case name == "":
 		if name, err = checkout.RepoKey(at.root); err != nil {
 			return nil, err
 		}
@@ -1259,10 +1337,12 @@ func prepare(out, errOut io.Writer, o composeOptions) (pr *prepared, err error) 
 	if b := build(); b.Version != "" {
 		rep.Qory = &report.Build{Version: b.Version, Commit: b.Commit, Source: b.Source}
 	}
+	// A run given a run key reads no base branch for the report: no step of a run reads it
+	// there, and the read runs git in a checkout that the run can write.
 	var baseErr error
 	if o.launched != nil {
 		rep.Worktree = o.launched.Worktree
-	} else {
+	} else if !o.inCheckout {
 		rep.Worktree, baseErr = reportBase(at.root, conf)
 	}
 	// The machine harness settings of a qory.yaml at the checkout root are not read
@@ -1280,8 +1360,8 @@ func prepare(out, errOut io.Writer, o composeOptions) (pr *prepared, err error) 
 		}
 		skippedConfig = append(skippedConfig, [2]string{"base", from + "  " + what})
 	}
-	if own, _ := config.FileIn(at.root); extends && own != "" {
-		skippedConfig = append(skippedConfig, ownFileRows(own, doc, conf)...)
+	if own, _ := config.FileIn(root); extends && own != "" {
+		skippedConfig = append(skippedConfig, ownFileRows(own, doc, conf, o.inCheckout)...)
 	}
 	if baseErr != nil {
 		skippedConfig = append(skippedConfig, [2]string{"skipped", "worktree.base  (" + exports.HideValueError(baseErr, conf.Worktree.Base).Error() + "; the report lists no base)"})
@@ -1296,7 +1376,7 @@ func prepare(out, errOut io.Writer, o composeOptions) (pr *prepared, err error) 
 	if cache == "" {
 		cache, _ = source.CacheDir()
 	}
-	return &prepared{at: at, res: res, rep: rep, previous: previous, targets: targets, launch: conf.Launch, force: force, cache: cache, rows: skippedConfig, warnings: warnings, u: u, conf: conf}, nil
+	return &prepared{at: at, res: res, rep: rep, previous: previous, targets: targets, launch: conf.Launch, force: force, noGit: noGit, forceAt: forceAt, cache: cache, rows: skippedConfig, warnings: warnings, u: u, conf: conf}, nil
 }
 
 // copies decides, for the compose, whether the home contains copies of a module's files.
@@ -1373,8 +1453,9 @@ func resolvedRows(res *compose.Result, u *ui.UI) ([][2]string, []string) {
 // compose read from it, its document and its worktree keys, and the keys it sets that
 // the compose left out, which only the files of the machine set under extends. doc is
 // the document the compose read before the base was put under it; it is the own file's
-// when it was read from there.
-func ownFileRows(own string, doc *stack.Stack, conf config.Config) [][2]string {
+// when it was read from there. noBase leaves worktree.base out: a compose of a run given a
+// run key reads no base branch, see [composeOptions.inCheckout].
+func ownFileRows(own string, doc *stack.Stack, conf config.Config, noBase bool) [][2]string {
 	name := filepath.Base(own)
 	var read []string
 	if same(doc.File, own) {
@@ -1393,6 +1474,9 @@ func ownFileRows(own string, doc *stack.Stack, conf config.Config) [][2]string {
 	}
 	for _, key := range conf.SetBy(own, "worktree") {
 		if key == "worktree.base" {
+			if noBase {
+				continue
+			}
 			key += " " + exports.Value(conf.Worktree.Base, false)
 		}
 		read = append(read, key)
@@ -1444,8 +1528,10 @@ func reportBase(root string, conf config.Config) (*report.Worktree, error) {
 
 // write is the second half of a compose, after [render.Build] has replaced the home:
 // the links into the checkout, the module links, the report, and the rows. all is every
-// runtime the home now holds, the targets first.
-func write(out io.Writer, o composeOptions, at places, res *compose.Result, rep, previous report.Report, targets, all []render.Runtime, force bool, skippedConfig [][2]string, u *ui.UI) error {
+// runtime the home now holds, the targets first. With noGit set, the link step runs no git
+// in the checkout, see [render.WithNoGit], and forceAt is the file that sets harness.force,
+// which its refusal names.
+func write(out io.Writer, o composeOptions, at places, res *compose.Result, rep, previous report.Report, targets, all []render.Runtime, force, noGit bool, forceAt string, skippedConfig [][2]string, u *ui.UI) error {
 	// A path replaced by a previous compose stays replaced: the report keeps
 	// listing it until remove takes its link, so the restore hint is not lost to a
 	// second compose. A link step that fails has replaced what it replaced, so the
@@ -1469,23 +1555,39 @@ func write(out io.Writer, o composeOptions, at places, res *compose.Result, rep,
 	}
 	switch {
 	case at.links:
-		for _, rt := range all {
-			l, err := render.LinkInto(rt, res, at.root, at.home, force)
-			linked[rt.Name()] = l
-			if err := record(l, err); err != nil {
-				return explainForeign(err, at.root, o.file, rep.Replaced, force)
+		// The scope of noGit covers the link step alone and ends with it, on every return.
+		err := func() error {
+			if noGit {
+				defer render.WithNoGit(at.root)()
 			}
-		}
-		var previousLinks []string
-		for _, l := range previous.Modules {
-			if l.Link != "" {
-				previousLinks = append(previousLinks, l.Link)
+			for _, rt := range all {
+				l, err := render.LinkInto(rt, res, at.root, at.home, force)
+				linked[rt.Name()] = l
+				if err := record(l, err); err != nil {
+					if refused := gitFolderInRun(err, o.used(), forceAt); refused != nil {
+						return refused
+					}
+					return explainForeign(err, o, at.root, rep.Replaced, force)
+				}
 			}
-		}
-		var err error
-		moduleLinks, err = render.LinkModules(res, at.root, at.home, previousLinks, force)
-		if err := record(moduleLinks, err); err != nil {
-			return composeError(explainForeign(err, at.root, o.file, rep.Replaced, force))
+			var previousLinks []string
+			for _, l := range previous.Modules {
+				if l.Link != "" {
+					previousLinks = append(previousLinks, l.Link)
+				}
+			}
+			var err error
+			moduleLinks, err = render.LinkModules(res, at.root, at.home, previousLinks, force)
+			if err := record(moduleLinks, err); err != nil {
+				if refused := gitFolderInRun(err, o.used(), forceAt); refused != nil {
+					return refused
+				}
+				return composeError(explainForeign(err, o, at.root, rep.Replaced, force))
+			}
+			return nil
+		}()
+		if err != nil {
+			return err
 		}
 	case at.dir != "":
 		// The home is in the checkout and nothing links to it: the qory directory is
@@ -1767,15 +1869,18 @@ func ExitCode(err error) int {
 	}
 }
 
-// foreignError is a [*render.ForeignPathError] of the compose's link step, worded for
-// the person: what stands at the path, what a previous compose did there, and whether
-// --force replaces it. It unwraps to the refusal, so [ExitCode] and errors.As see it.
+// foreignError is a [*render.ForeignPathError] worded for the person. The compose's link
+// step words it as what stands at the path, what a previous compose did there, and
+// whether --force replaces it; remove --runtime words a folder where a run keeps its
+// copy of inputs.json as the fix, first. It unwraps to the refusal, so [ExitCode] and
+// errors.As see it.
 type foreignError struct {
 	err  *render.ForeignPathError
 	text string
 }
 
-// Error is the worded refusal, its first line the path and what stands there.
+// Error is the worded refusal: for the link step, its first line is the path and what
+// stands there; for remove --runtime, it is the fix.
 func (e *foreignError) Error() string { return e.text }
 
 // Unwrap returns the refusal it words.
@@ -1788,11 +1893,21 @@ const maxChanges = 5
 // root, and returns any other error as it is, and a symlinked directory above a link's path
 // too, which no flag replaces. It states only what qory knows: what git says of the
 // path, whether replaced, the paths the report lists as replaced by a previous compose,
-// names it, and whether --force replaces it. file is the stack -f
-// named, "" for none, so the command it prints composes the same stack.
-func explainForeign(err error, root, file string, replaced []string, force bool) error {
+// names it, and whether --force replaces it. o.file is the stack -f
+// named, "" for none, so the command it prints composes the same stack. A run given a run
+// key, o.inCheckout, runs no git in the checkout here, whose .git a process of the run could
+// write: its refusal says what stands at the path from the file system alone, see
+// [foreignInRun]. No such run reaches the link step today, see [composeOptions.inCheckout]'s
+// guard in prepare.
+func explainForeign(err error, o composeOptions, root string, replaced []string, force bool) error {
 	var foreign *render.ForeignPathError
-	if !errors.As(err, &foreign) || foreign.Above {
+	if !errors.As(err, &foreign) {
+		return err
+	}
+	if o.inCheckout {
+		return foreignInRun(foreign, root, o.used())
+	}
+	if foreign.Above {
 		return err
 	}
 	rel, relErr := filepath.Rel(root, foreign.Path)
@@ -1800,6 +1915,7 @@ func explainForeign(err error, root, file string, replaced []string, force bool)
 		return err
 	}
 	rel = filepath.ToSlash(rel)
+	file := o.file
 	reason, refused := checkout.Restorable(root, foreign.Path)
 	if refused != nil {
 		return refused
@@ -1862,6 +1978,84 @@ func explainForeign(err error, root, file string, replaced []string, force bool)
 		lines = append(lines, line+".", next+command)
 	}
 	return &foreignError{err: foreign, text: exports.HidePath(strings.Join(lines, "\n"))}
+}
+
+// The refusal of a run's link step for a path qory did not write: its fix, for a run from a
+// run code and for a run with a run key alone, and its second line, with the path, what
+// stands there and [codeUsed] for a run from a run code.
+const (
+	textForeignInRunCode = "Rename or remove the path in the repository, then take the work item in again."
+	textForeignInRunKey  = "Rename or remove the path in the repository."
+	textForeignInRunLine = "  %s is %s, where qory writes a link to the harness, and a run replaces nothing that qory did not write%s"
+)
+
+// foreignInRun words a run's refusal of its link step for foreign, in the checkout at root,
+// from the file system alone: a link and its target, a folder or a file, a path under a
+// folder that is a link, or "in the way" when qory cannot tell. used is [codeUsed] or
+// "". It runs no git, so it cannot say whether git tracks the path. The path, from root when
+// it is inside it, and a link's target are quoted when they hold a byte that a line cannot
+// show.
+func foreignInRun(foreign *render.ForeignPathError, root, used string) error {
+	shown := foreign.Path
+	if rel, err := filepath.Rel(root, foreign.Path); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		shown = filepath.ToSlash(rel)
+	}
+	what := "in the way"
+	if info, err := os.Lstat(foreign.Path); err == nil {
+		switch {
+		case info.Mode()&os.ModeSymlink != 0:
+			target := foreign.Target
+			if target == "" {
+				target, _ = os.Readlink(foreign.Path)
+			}
+			what = "a link to " + hostgit.Shown(exports.Value(target, false))
+		case info.IsDir():
+			what = "a folder"
+		default:
+			what = "a file"
+		}
+	}
+	if foreign.Above {
+		what = "under a folder that is a link"
+	}
+	fix := textForeignInRunKey
+	if used != "" {
+		fix = textForeignInRunCode
+	}
+	return &foreignError{err: foreign, text: exports.HidePath(fix + "\n" + fmt.Sprintf(textForeignInRunLine, hostgit.Shown(shown), what, used))}
+}
+
+// The refusal of a run's link step under force for a .git that is not a clone's plain
+// folder, see [render.ExcludeWithNoGit]: its fix, for a run with a run key alone and for a
+// run from a run code, its second line, with what stands in .git and [codeUsed] for a run
+// from a run code, and its third, with the file that sets harness.force. A run given a run
+// key never reads harness.force from the repository's own qory.yaml, so the third line
+// says which file to change.
+const (
+	textGitFolderInRunKey  = "Set harness.force: false or use a fresh clone of the repository."
+	textGitFolderInRunCode = "Set harness.force: false or use a fresh clone, then take the work item in again."
+	textGitFolderInRunLine = "  %s, and under force a run writes to .git only when it is the plain folder of a clone%s"
+	textGitFolderInRunAt   = "  harness.force is in %s."
+)
+
+// gitFolderInRun words err, the refusal of a run's link step to write the exclude file of
+// .git with no git, see [render.WithNoGit]: its fix first, then what stands in .git, then
+// forceAt, the file that sets harness.force, unless it is "". used is [codeUsed] or "". It
+// returns nil for any other error.
+func gitFolderInRun(err error, used, forceAt string) error {
+	var refused *render.GitFolderError
+	if !errors.As(err, &refused) {
+		return nil
+	}
+	fix := textGitFolderInRunKey
+	if used != "" {
+		fix = textGitFolderInRunCode
+	}
+	text := fix + "\n" + fmt.Sprintf(textGitFolderInRunLine, refused.Error(), used)
+	if forceAt != "" {
+		text += "\n" + fmt.Sprintf(textGitFolderInRunAt, forceAt)
+	}
+	return errors.New(text)
 }
 
 // flagRefuses opens the line that says --force does not replace a path: it refused, when
@@ -2217,7 +2411,7 @@ that run to end.`,
 			return unlinkErr
 		},
 	}
-	c.Flags().StringVar(&runtime, "runtime", "", "remove this runtime's links and directory only, and keep the rest composed; the last composed runtime removes the whole home")
+	c.Flags().StringVar(&runtime, "runtime", "", "remove this runtime's links and directory, and a run's inputs.json in the home, and keep the rest composed; the last composed runtime removes the whole home")
 	homeFlags(c, &h)
 	return c
 }
@@ -2265,11 +2459,17 @@ func removeOutside(u *ui.UI, at places) error {
 	return nil
 }
 
+// textInputsFolder stops a remove --runtime that finds a folder, %s, where a run keeps
+// its copy of inputs.json.
+const textInputsFolder = "Remove the folder %s, then run the command again.\n" +
+	"  A run keeps its inputs in a file there, and qory removes only that file."
+
 // removeRuntime takes one runtime out of a composed checkout: its links, except the ones
 // another runtime in the home shares, its directory in the home, and its name in the
-// report's target. When it was the last runtime in the home, the whole harness goes, the
-// way remove without --runtime takes it. A replaced file whose link went is named with
-// the git command that restores it, and drops out of the report.
+// report's target, and the copy of a run's inputs.json in the home. When it was the last
+// runtime in the home, the whole harness goes, the way remove without --runtime takes it.
+// A replaced file whose link went is named with the git command that restores it, and
+// drops out of the report.
 func removeRuntime(u *ui.UI, at places, rt render.Runtime) error {
 	// A link at the home would take the removal into the folder it leads to.
 	if info, err := os.Lstat(at.home); err == nil && info.Mode()&os.ModeSymlink != 0 {
@@ -2277,9 +2477,23 @@ func removeRuntime(u *ui.UI, at places, rt render.Runtime) error {
 		return &render.ForeignPathError{Path: at.home, Target: target}
 	}
 	var others []render.Runtime
+	composed := false
 	for _, o := range render.Composed(at.home) {
 		if o.Name() != rt.Name() {
 			others = append(others, o)
+		} else {
+			composed = true
+		}
+	}
+	// A folder where a run keeps its copy of inputs.json is not one qory wrote, so a
+	// remove that would take the copy stops before it removes anything, with
+	// [ExitForeign]: one that takes the whole home takes the folder with it, and one for
+	// a runtime the home does not hold removes nothing.
+	inputs := filepath.Join(at.home, inputsFile)
+	if info, err := os.Lstat(inputs); err == nil && info.IsDir() && composed && len(others) > 0 {
+		return &foreignError{
+			err:  &render.ForeignPathError{Path: inputs},
+			text: fmt.Sprintf(textInputsFolder, exports.Value(ui.Short(inputs, at.root), false)),
 		}
 	}
 	rep, _ := report.Read(at.report)
@@ -2334,20 +2548,34 @@ func removeRuntime(u *ui.UI, at places, rt render.Runtime) error {
 		return false
 	})
 	restoreHint(u, at.root, gone)
-	if rep.Version == 0 {
-		// No report to keep current; the home says what is composed.
-		return nil
-	}
-	rep.Target.Runtimes = nil
-	for _, o := range others {
-		rep.Target.Runtimes = append(rep.Target.Runtimes, o.Name())
-	}
-	for rt := range rep.LaunchEnv {
-		if !slices.Contains(rep.Target.Runtimes, rt) {
-			delete(rep.LaunchEnv, rt)
+	// With no report, there is none to keep current: the home says what is composed.
+	if rep.Version != 0 {
+		rep.Target.Runtimes = nil
+		for _, o := range others {
+			rep.Target.Runtimes = append(rep.Target.Runtimes, o.Name())
+		}
+		for rt := range rep.LaunchEnv {
+			if !slices.Contains(rep.Target.Runtimes, rt) {
+				delete(rep.LaunchEnv, rt)
+			}
+		}
+		if err := report.Write(at.report, rep); err != nil {
+			return err
 		}
 	}
-	return report.Write(at.report, rep)
+	// A copy of inputs.json that a run left in the home, such as a run that was killed,
+	// makes --check report the home as stale until the next compose, so it goes as it
+	// goes with the whole home. It goes after the report is written, so the report is
+	// right even when its removal fails. The remove holds the home's lock, so no run reads
+	// the copy while it goes. A folder there stays: qory did not write it, and the stop
+	// above names it whenever the runtime is in the home.
+	if info, err := os.Lstat(inputs); err == nil && !info.IsDir() {
+		if err := os.Remove(inputs); err != nil {
+			return err
+		}
+		u.Success("removed %s", exports.Value(ui.Short(inputs, at.root), false))
+	}
+	return nil
 }
 
 // had reports whether the qory directory has something to remove before a remove takes it,

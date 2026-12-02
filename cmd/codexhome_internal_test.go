@@ -1,14 +1,52 @@
 package cmd
 
 import (
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/BurntSushi/toml"
 )
+
+// TestALaterCodexHomeStopQuotesTheRemovalError is the stop of session 2 when the Codex
+// home of session 1 stayed, with a removal error that names a file in the home whose name
+// has a newline and an escape byte, as an agent could write it: the error is quoted, so
+// the stop is two lines with no escape byte.
+func TestALaterCodexHomeStopQuotesTheRemovalError(t *testing.T) {
+	const home = "/runs/r1/codex-home"
+	inner := &fs.PathError{Op: "unlinkat", Path: home + "/odd\n\x1b[31mname", Err: syscall.EACCES}
+	err := laterCodexHomeStop(2, home, fmt.Errorf("check that you can read and write %s: %w", home, inner))
+	want := "Remove the Codex home of session 1 by hand, then take the work item in again.\n" +
+		"  qory could not remove " + home + " before session 2: " +
+		strconv.Quote("check that you can read and write "+home+": unlinkat "+home+"/odd\n\x1b[31mname: permission denied") + codeUsed
+	if err.Error() != want {
+		t.Errorf("got %q\nwant %q", err, want)
+	}
+	if strings.Count(err.Error(), "\n") != 1 || strings.ContainsRune(err.Error(), '\x1b') {
+		t.Errorf("the stop %q is not two lines with no escape byte", err)
+	}
+}
+
+// TestTheRemovalLineQuotesTheError is the line of a Codex home that qory could not remove,
+// at the run's end, with a removal error that names a file whose name has
+// a newline and an escape byte, as an agent could write it: the error is quoted, so the line
+// is one line with no escape byte.
+func TestTheRemovalLineQuotesTheError(t *testing.T) {
+	const home = "/runs/r1/codex-home"
+	inner := &fs.PathError{Op: "unlinkat", Path: home + "/odd\n\x1b[31mname", Err: syscall.EACCES}
+	line := removalLine(home, fmt.Errorf("check that you can read and write %s: %w", home, inner))
+	want := "remove " + home + " by hand: " +
+		strconv.Quote("check that you can read and write "+home+": unlinkat "+home+"/odd\n\x1b[31mname: permission denied")
+	if line != want {
+		t.Errorf("got %q\nwant %q", line, want)
+	}
+}
 
 // TestWalledCodexHomeLeavesTheWorkingFolderUntrusted is a walled Codex run in a checkout
 // whose .git is a file, as a submodule's is, started in the checkout's folder sub: Codex

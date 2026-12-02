@@ -3,7 +3,9 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"strings"
 
+	"github.com/qoryai/qory/internal/hostgit"
 	"github.com/qoryai/qory/internal/runapi"
 	"github.com/qoryai/qory/internal/suite"
 )
@@ -58,7 +60,7 @@ const (
 	textFixTooBig        = "Cut the %s below 1 MiB, then push it."
 	textFaultNoTable     = "The full suite did not start: %s has no Commands table."
 	textFaultNoFull      = "The full suite did not start: %s has no full command."
-	textFixNoTable       = "Add the table Commands with the columns Kind, Command, Result file and Source."
+	textFixNoTable       = "Add the table Commands with the columns Kind, Command and Result file."
 	textFixNoFull        = "Add a row of kind full to Commands in %s."
 	textFaultNoCmd       = "The full suite did not start: the full row of the %s has no command."
 	textFixNoCmd         = "Write the command that runs the whole test suite in the full row."
@@ -75,6 +77,29 @@ const (
 	textPointNoAfter     = "The full suite did not run: the run closed before the after step."
 )
 
+// The point of a full row whose Result format does not fit its Result file. The fix for a
+// row with a file lists the formats of [suite.Formats], joined by ", "; with junit alone,
+// qory run prints it in 90 characters after "qory run: ". A value is shown by [cellText].
+const (
+	textFixFormat     = "Set the Result format of the full row in the plan to a format qory reads: %s."
+	textFixFormatNone = "Set the Result format of the full row in the plan to none: the row has no Result file."
+	textFaultFormat   = "The plan's full row has the Result format %s."
+	textFaultNoFormat = "The plan's full row has no Result format."
+)
+
+// The causes of a Commands table whose header qory does not read, with the fix
+// [textFixNoTable]. A column is one that qory reads; a cell is shown by [cellText], so that
+// each cause has at most 90 bytes.
+const (
+	textFaultNoColumn      = "The plan's Commands table has no column %s."
+	textFaultColumnTwice   = "The plan's Commands table has the column %s twice."
+	textFaultColumnSpelled = "The plan's Commands table spells %s as %s."
+	textFaultColumnHidden  = "The plan's Commands table has a hidden character in %s."
+)
+
+// maxCellText is the most characters of a cell of the plan that a cause shows.
+const maxCellText = 30
+
 // faultOf is the fault for err, an error of [launchFull] or of [suite.Command], for a
 // workflow whose plan type is plan, with written whether the run's stage writes the type.
 // A push does not change the version that a gate approved, which is the version qory reads
@@ -87,7 +112,15 @@ func faultOf(err error, plan string, written bool) *suiteFault {
 		}
 		return &suiteFault{point: runapi.Point{Text: text, Action: "run_again", Fix: fix}, fixable: written}
 	}
+	var format *suite.FormatError
+	var column *suite.ColumnError
 	switch {
+	case errors.As(err, &format) && format.NoFile:
+		return fixable(formatText(format.Format), textFixFormatNone)
+	case errors.As(err, &format):
+		return fixable(formatText(format.Format), fmt.Sprintf(textFixFormat, strings.Join(suite.Formats(), ", ")))
+	case errors.As(err, &column):
+		return fixable(columnText(column), textFixNoTable)
 	case errors.Is(err, suite.ErrNoCommands):
 		return fixable(fmt.Sprintf(textFaultNoTable, plan), textFixNoTable)
 	case errors.Is(err, suite.ErrNoFull):
@@ -108,6 +141,38 @@ func faultOf(err error, plan string, written bool) *suiteFault {
 		return &suiteFault{point: runapi.Point{Text: textFaultBadStart, Action: "run_again"}}
 	}
 	return &suiteFault{point: runapi.Point{Text: fmt.Sprintf(textFaultPlanRead, plan), Action: "run_again"}}
+}
+
+// formatText is the cause of a full row with the Result format value, "" for none, shown by
+// [cellText].
+func formatText(value string) string {
+	if value == "" {
+		return textFaultNoFormat
+	}
+	return fmt.Sprintf(textFaultFormat, cellText(value))
+}
+
+// columnText is the cause of a Commands table whose header has the problem of err.
+func columnText(err *suite.ColumnError) string {
+	switch err.Problem {
+	case suite.ColumnMissing:
+		return fmt.Sprintf(textFaultNoColumn, err.Column)
+	case suite.ColumnTwice:
+		return fmt.Sprintf(textFaultColumnTwice, err.Column)
+	case suite.ColumnSpelled:
+		return fmt.Sprintf(textFaultColumnSpelled, err.Column, cellText(err.Cell))
+	}
+	return fmt.Sprintf(textFaultColumnHidden, cellText(err.Cell))
+}
+
+// cellText is value, a cell of the plan, quoted when it has a character that a line does
+// not show, then cut to [maxCellText] characters, so that the cut bounds what a line shows.
+func cellText(value string) string {
+	value = hostgit.Shown(value)
+	if r := []rune(value); len(r) > maxCellText {
+		value = string(r[:maxCellText]) + "…"
+	}
+	return value
 }
 
 // line is the line of qory run for the fault: the fix first, then the cause on the next line; a

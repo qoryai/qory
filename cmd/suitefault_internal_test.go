@@ -53,7 +53,7 @@ var (
 	noFullFix  = fmt.Sprintf(textFixNoFull, "build-plan")
 )
 
-const planNoFull = "# Plan\n\n## Commands\n\n| Kind | Command | Result file | Source |\n|---|---|---|---|\n| fast | `a` | none | s |\n"
+const planNoFull = "# Plan\n\n## Commands\n\n" + commandsHeader + "| fast | `a` | none | none | none | s |\n"
 
 // TestACauseInThePlanPostsChangesRequestedWithTheFix: a plan with no full row, no table, no
 // command, or no plan at all stops the suite at the launch. After the session, qory posts
@@ -64,7 +64,21 @@ func TestACauseInThePlanPostsChangesRequestedWithTheFix(t *testing.T) {
 	}{
 		{"no full row", planNoFull, noFullText, noFullFix},
 		{"no table", "# Plan\n", fmt.Sprintf(textFaultNoTable, "build-plan"), textFixNoTable},
-		{"no command", "## Commands\n\n| Kind | Command | Result file | Source |\n|---|---|---|---|\n| full | none | none | s |\n", fmt.Sprintf(textFaultNoCmd, "build-plan"), textFixNoCmd},
+		{"no command", "## Commands\n\n" + commandsHeader + "| full | none | none | none | none | s |\n", fmt.Sprintf(textFaultNoCmd, "build-plan"), textFixNoCmd},
+		{"an unknown format", "## Commands\n\n" + commandsHeader + "| full | `make test` | none | `r.json` | tap | s |\n",
+			"The plan's full row has the Result format tap.", "Set the Result format of the full row in the plan to a format qory reads: junit."},
+		{"a long format", "## Commands\n\n" + commandsHeader + "| full | `make test` | none | `r.xml` | " + strings.Repeat("x", 40) + " | s |\n",
+			"The plan's full row has the Result format " + strings.Repeat("x", 30) + "….", "Set the Result format of the full row in the plan to a format qory reads: junit."},
+		{"an empty format", "## Commands\n\n" + commandsHeader + "| full | `make test` | none | `r.xml` | | s |\n",
+			"The plan's full row has no Result format.", "Set the Result format of the full row in the plan to a format qory reads: junit."},
+		{"a format and no result file", "## Commands\n\n" + commandsHeader + "| full | `make test` | none | none | junit | s |\n",
+			"The plan's full row has the Result format junit.", "Set the Result format of the full row in the plan to none: the row has no Result file."},
+		{"no Command column", "## Commands\n\n| Kind | Result file |\n|---|---|\n| full | none |\n",
+			"The plan's Commands table has no column Command.", textFixNoTable},
+		{"a column twice", "## Commands\n\n| Kind | Command | Result file | Command |\n|---|---|---|---|\n| full | `a` | none | `b` |\n",
+			"The plan's Commands table has the column Command twice.", textFixNoTable},
+		{"a column in another case", "## Commands\n\n| Kind | Command | Result file | result format |\n|---|---|---|---|\n| full | `a` | none | none |\n",
+			"The plan's Commands table spells Result format as result format.", textFixNoTable},
 		{"no plan", "", fmt.Sprintf(textFaultNoPlan, "build-plan"), fmt.Sprintf(textFixNoPlan, "build-plan")},
 		{"a plan over 1 MiB", "## Commands\n" + strings.Repeat("x", maxPlan), fmt.Sprintf(textFaultTooBig, "build-plan"), fmt.Sprintf(textFixTooBig, "build-plan")},
 	} {
@@ -375,6 +389,31 @@ func TestTheFullSuiteRefusalIsCauseFirstAsPrinted(t *testing.T) {
 				t.Errorf("line 2 as printed is %q, want %q", line2, want)
 			}
 		}
+	}
+}
+
+// TestACauseShowsACellOfThePlanInAShortLine: a format or a header cell of the plan is quoted
+// when it has a character that a line does not show, and then cut, so that the cause has at
+// most 90 bytes and shows no such character, however many the cell has.
+func TestACauseShowsACellOfThePlanInAShortLine(t *testing.T) {
+	for name, value := range map[string]string{
+		"visible":                  strings.Repeat("x", 40),
+		"bidi controls":            strings.Repeat("‮", 30),
+		"characters above U+FFFF":  strings.Repeat("\U000e0001", 30),
+		"a hidden character first": "​" + strings.Repeat("x", 40),
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, cause := range []string{formatText(value),
+				columnText(&suite.ColumnError{Problem: suite.ColumnSpelled, Column: "Result format", Cell: value}),
+				columnText(&suite.ColumnError{Problem: suite.ColumnHidden, Cell: value})} {
+				if n := len(cause); n > 90 {
+					t.Errorf("the cause %q has %d bytes, want at most 90", cause, n)
+				}
+				if strings.ContainsAny(cause, "‮​\U000e0001") {
+					t.Errorf("the cause %q shows a hidden character", cause)
+				}
+			}
+		})
 	}
 }
 

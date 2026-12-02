@@ -1,0 +1,4 @@
+Set before_session.pushed_by to a workflow name.
+  A workflow name is a lower-case letter, then up to 54 lower-case letters, digits, and hyphens, 55 characters at most.
+  The value is "Write-Checks".
+  workflows.verify is in qory.yaml.

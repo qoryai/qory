@@ -2322,6 +2322,21 @@ func TestHeadFailsOnRefsThatGitCanReadOtherwise(t *testing.T) {
 			t.Errorf("Head = %q, want an error", head)
 		}
 	})
+	t.Run("a link at the folder of a loose ref", func(t *testing.T) {
+		dir, first, _, branch := setup(t)
+		heads := filepath.Join(dir, ".git", filepath.Dir(filepath.FromSlash(branch)))
+		outside := filepath.Join(t.TempDir(), "heads")
+		if err := os.Rename(heads, outside); err != nil {
+			t.Fatal(err)
+		}
+		write(t, outside, filepath.Base(branch), first+"\n")
+		if err := os.Symlink(outside, heads); err != nil {
+			t.Fatal(err)
+		}
+		if head, err := hookrun.Head(dir); err == nil {
+			t.Errorf("Head = %q, want an error", head)
+		}
+	})
 	t.Run("a detached HEAD", func(t *testing.T) {
 		dir, _, commit, _ := setup(t)
 		git(t, dir, "checkout", "--quiet", "--detach")

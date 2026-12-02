@@ -82,8 +82,9 @@ exec `+docker+` "$@"
 	}
 	writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml"), "wall:\n  adapter: docker\n  image: example.com/agent:1\n  command: "+logging+"\n  helper: "+staticELF(t)+"\n  user: \"1000:1000\"\n")
 	t.Setenv("QORY_RUN_KEY", "")
-	t.Setenv("FLAG_NAMED", "goes in")
-	out, err := run(t, "run", "claude", "--env", "FLAG_NAMED", "--", "-p", "hi")
+	// The agent gets AGENT_FLAG_NAMED as FLAG_NAMED, the name the file keeps.
+	t.Setenv("AGENT_FLAG_NAMED", "goes in")
+	out, err := run(t, "run", "claude", "--env", "AGENT_FLAG_NAMED", "--", "-p", "hi")
 	if err == nil || cmd.ExitCode(err) != 4 {
 		t.Fatalf("run returned %v (exit %d)\n%s", err, cmd.ExitCode(err), out)
 	}
@@ -102,6 +103,7 @@ exec `+docker+` "$@"
 		"kept: FLAG_NAMED\n", "kept: ca SSL_CERT_FILE\n",
 		"kept: CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC\n", "kept: CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL\n",
 	)
+	lacks(t, lines, "kept: AGENT_")
 	var dir string
 	for _, f := range strings.Fields(lines) {
 		if strings.HasSuffix(f, "/kept") {

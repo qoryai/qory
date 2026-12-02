@@ -175,7 +175,7 @@ func TestDocumentsThatDeliverATypeTwiceStopAsBrokenDocuments(t *testing.T) {
 		}
 	}
 	_, err := cmd.DeliverOf(codeDocuments(t, change))
-	want := "update qory, or ask Qory Apiary's instance admin: the response to the run code does not pass qory's checks: it breaks documents.schema.json; the code is used\n  deliver lists pull-request twice"
+	want := "update qory, or ask an instance admin of Qory Apiary:\n  the response to the run code does not pass qory's checks: it breaks documents.schema.json; the code is used\n  deliver lists pull-request twice"
 	if err == nil || err.Error() != want {
 		t.Errorf("the error is %v, want %q", err, want)
 	}

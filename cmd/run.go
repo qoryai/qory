@@ -95,9 +95,10 @@ Every connection goes through a proxy on this machine and is recorded. The recor
 events.jsonl and output.log, goes to a folder of the checkout's under
 ~/.local/state/qory/runs ($XDG_STATE_HOME/qory/runs when that is set; qory refuses a
 relative XDG_STATE_HOME), and qory names it when the run ends. The exit status is the
-agent's when it exits by itself. When the run ends in another way, or its starter says
-it went otherwise, the exit status is 0 if the run completed, 124 at the time limit,
-and 1 otherwise.
+agent's when it exits by itself, and when session.run.inactivity stops it, with 1 for a
+signal or an exit 0 there. When the run ends in another way, or its starter says it went
+otherwise, the exit status is 0 if the run completed, 124 at the time limit, and 1
+otherwise.
 
 qory run opens the run, then composes the harness, as qory harness compose does, into
 the same home, and prints the result on stderr. -f, --model, --effort, --tier and
@@ -108,9 +109,11 @@ key or a run code, and a walled run, with no --home or harness.home, gets a home
 run alone, which qory removes when the run ends: runs/<name>-<hash>/<run id> under
 qory/homes. The harness report stays per checkout, as runs/<name>-<hash>-report.json
 there. A run from Qory Apiary, with a run code or a run key, finds its inputs in
-$QORY_HARNESS_HOME/inputs.json. A run key's file has the member qory alone. A person's run
-whose harness has a submit program has the file too, with the member qory alone. Any other
-person's run has none, also one that registers itself through gateway.server.via.
+$QORY_HARNESS_HOME/inputs.json. A run key's file has the member qory alone. A run with
+neither a run code nor a run key has the file too, with the member qory alone: qory.run_id
+there is the run's id. A run with no run code whose prompt starts with the command of a
+workflow of the composed stack, such as qory run -- /workflow-write-acceptance-checks 123,
+also has qory.workflow set to that workflow.
 
 The agent is the runtime of the stack's target. Name another first, and the run composes
 for it instead; name one when the target has several. Arguments after -- go to the
@@ -125,7 +128,7 @@ cannot set it:
   gateway.credentials   tokens the proxy sets on requests; behind a wall the agent never has them
   gateway.integrations  programs that supply such tokens, such as qory-github
   gateway.server        the server every run reports to; --local skips it
-  session.run           a time limit, and how the agent is stopped
+  session.run           a time limit, an inactivity limit, and how the agent is stopped
 
 --verbose adds nothing here.
 
@@ -331,7 +334,11 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			if timeout < 0 || grace < 0 {
 				return input(fmt.Errorf("--timeout and --stop-grace are not negative"))
 			}
+			// inactivity is session.run.inactivity, for every session of the run, a run from a
+			// run code too: no flag or document sets another.
+			var inactivity time.Duration
 			if r := conf.Forager; r != nil {
+				inactivity = r.Inactivity
 				if !cmd.Flags().Changed("timeout") {
 					timeout = r.Timeout
 				}
@@ -611,7 +618,11 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			if server != nil {
 				apiary = server.URL
 			}
-			spec.OnVariables = unusedEnv(stderr, apiary)
+			wallEnv := runWallEnv{setupContainer: func() bool { return spec.setupContainer }}
+			if conf.Forager != nil && conf.Forager.Wall != nil {
+				wallEnv.file, wallEnv.names = conf.Forager.File, conf.Forager.Wall.Env
+			}
+			spec.OnVariables = unusedEnv(stderr, apiary, wallEnv)
 			if !kept && keep != nil {
 				// Forager resolves the session's variables once the gateway's join answer
 				// came, and the gateway answers the run once the server accepted the run's
@@ -823,7 +834,8 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// workflows.<name>.plan for it, "" for none.
 			var planWorkflow, planType string
 			// sessionJudges is whether the session that prepareLaunch composed last judges the
-			// work, see [workflowJudges]; a run with no run code has no verdict rule.
+			// work, see [workflowJudges]; a run with no run code has no verdict rule, also one
+			// whose qory.workflow has judges false.
 			sessionJudges := true
 			// startSnapshot is the session's launch snapshot in the run directory, see
 			// [startArtifacts], "" for a run with no inputs folder.
@@ -838,6 +850,12 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// [transcriptLinkFor].
 			var link transcriptLink
 			var branch *preparation.WorkBranch
+			// hookHead is the commit of the hooks' programs in every session, see [hookPin].
+			var hookHead hookPin
+			// laterAt is the commit and the private git source of the target's repository
+			// that a later session of a shared run with no harness document composes from,
+			// see [laterTarget].
+			var laterAt laterTarget
 			// outputs is what the push step stores a session's outputs from, nil for none, and
 			// program the composed harness's submit program, nil for none.
 			var outputs *runOutputs
@@ -845,12 +863,26 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// codexFrom is what a walled Codex run writes its Codex home from, set by the
 			// compose, see [walledCodexHome].
 			var codexFrom codexParts
+			// stepsBefore is before_session of session 1's workflow, set by its compose, nil
+			// when it declares none; snapshotPlans are the plan types of session 1's launch
+			// snapshot. steps is the plan of the steps before session 1, see
+			// [planSteps], nil before hostWork made it, stepResults the folder of the steps'
+			// results, "" before stepsWork filled it, and stepsTook the time the steps took,
+			// which session 1's time limit leaves out.
+			var stepsBefore *stack.BeforeSession
+			var snapshotPlans []string
+			var steps *stepsPlan
+			var stepResults string
+			var stepsTook time.Duration
 			// inputsPending is what qory adds to the session's inputs.json, set by
 			// prepareLaunch, which writeSessionInputs writes with the session's start values.
 			var inputsPending qoryInputs
+			// previous is how the session before the next one ended, nil before session 2.
+			var previous *previousSession
 			writeSessionInputs := func() error {
-				// A person's run gets its inputs folder here: only a run with a run key or a run
-				// code has one from the start.
+				// A person's run gets its inputs folder here, also one that registers itself
+				// through gateway.server.via: only a run given a run key or a run code has one
+				// from the start.
 				if in == "" {
 					dir, remove, err := fromCode.inputsDir()
 					cleanups = append(cleanups, remove)
@@ -860,8 +892,12 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					in = dir
 				}
 				q := inputsPending
+				// The run's id is the one the session gets as QORY_RUN_ID.
+				q.RunID = spec.RunID
 				q.StartCommits = startCommits(branch, cwd)
 				q.BranchBase = branchBase(branch)
+				q.RuntimeLimits = runtimeLimitsOf(inactivity)
+				q.PreviousSession = previous
 				if startSnapshot != "" {
 					q.StartArtifacts = filepath.Join(in, startArtifactsDir)
 				}
@@ -936,11 +972,27 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					if err := fullSuiteNoPlan(fromCode, workflows, later); err != nil {
 						return false, err
 					}
+					// The steps before a session run before session 1 alone, behind the docker
+					// wall with the setup outside: anything else stops here, before the setup.
+					if err := beforeSessionLater(workflows, fromCode.workflow, n); err != nil {
+						return false, err
+					}
+					if !later {
+						if err := beforeSessionWall(&spec, workflows, fromCode.workflow, true); err != nil {
+							return false, err
+						}
+						stepsBefore = workflows[fromCode.workflow].BeforeSession
+						spec.unprivilegedSetup = stepsBefore != nil
+					}
 				}
 				// Each session reads the artifacts of its launch, never a version that its agent
 				// pushes later.
+				plans := snapshotPlanTypes(workflows, planWorkflow, planType)
+				if !later {
+					snapshotPlans = plans
+				}
 				if dispatched && in != "" {
-					if startSnapshot, err = launchSnapshot(stepCtx, run, in, snapshotPlanTypes(workflows, planWorkflow, planType), fromCode.writtenTypes()); err != nil {
+					if startSnapshot, err = launchSnapshot(stepCtx, run, in, plans, fromCode.writtenTypes()); err != nil {
 						return false, err
 					}
 				}
@@ -1018,11 +1070,24 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				// command line. A run with a run code or a run key has none: it is a dispatched run,
 				// and the forge's adapter opens its draft from the stored pull-request output.
 				// Everything of the local submit step follows from program: the outbox exclusion
-				// and qory.outbox of the copy, copied.submits and submitLocal. Such a run gets
-				// inputs.json with the member qory alone, as a run with a run key does.
+				// and qory.outbox of the copy, copied.submits and submitLocal.
 				if code == nil && key == nil && c.submitProgram != nil {
 					program = &submitProgram{command: c.submitProgram.Command, limit: submitLimit}
+				}
+				// A person's run, with or without a submit program, also one that registers
+				// itself through gateway.server.via, gets inputs.json with the member qory alone,
+				// as a run with a run key does: a hook of the harness reads the run's id there.
+				if !dispatched {
 					inputsPending = qoryInputs{HarnessExtensions: rep.Extensions}
+				}
+				// A run with no run code gets qory.workflow when its prompt starts with the
+				// command of a workflow in the composed table, read from extra, before a wall
+				// rewrites the arguments.
+				if fromCode == nil {
+					if workflow, ok := promptWorkflow(renderer, rep, workflows, extra); ok {
+						inputs := newWorkflowInputs(workflows, workflow)
+						inputsPending.Workflow = &inputs
+					}
 				}
 				// A review join writes its inputs.json once its copy exists, see
 				// [reviewJoinPlan], after the setup container is removed.
@@ -1315,7 +1380,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			verifyBaseWork := func() error {
 				plan, err := planVerify(setupCtx, reviewJoinSetup{
 					run: run, spec: &spec, workflow: fromCode.workflow, root: at.root, cwd: cwd, home: at.home,
-					branch: branch, in: in, number: 1, findings: findings, res: verifyRes,
+					branch: branch, in: in, number: 1, runtime: name, findings: findings, res: verifyRes,
 					access: stack.AccessWriteNoPush, target: fromCode.targetRef, snapshot: fromCode.snapshot, types: verifyTypes, targetVersion: fromCode.target.Version,
 				})
 				if err != nil {
@@ -1331,8 +1396,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// verifyCopyWork makes the folders of the Verify session, copies the commit that its
 			// checkout is at for the reviewers, writes qory.review_session, and binds the copy
 			// read-only and the reports folder writable, beside the checkout. It runs after the
-			// setup, and the setup container stays: the session uses what the setup started. It
-			// sets the post of the round for the check of the session's verdict, see
+			// setup. The setup container stays, and the session uses what the setup started,
+			// unless the workflow declares before_session: then qory removed it after the steps,
+			// see [closeSetup]. It sets the post of the round for the check of the session's verdict, see
 			// [findingsRun.postVerify].
 			verifyCopyWork := func() error {
 				plan := verified
@@ -1409,6 +1475,8 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						if _, err := preparation.RunAt(setupCtx, cwd, os.Environ(), runValues(run), target, h.proxy, w); err != nil {
 							return &runLineError{err}
 						}
+						// A failed capture stops a later session alone, see [laterTarget.ready].
+						laterAt.capture(setupCtx, fromCode, run, cwd, h.proxy, w)
 						return nil
 					})
 					if err != nil {
@@ -1453,6 +1521,11 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 							composing.git = namedGit(s, w, n)
 						}
 						composing.cache = filepath.Join(run.Dir(), runSources)
+					}
+					// The compose checks the hooks' programs in the commit that every session's hooks
+					// read them from, HEAD before the switch to the work branch, pinned here.
+					if fromCode != nil {
+						composing.hooksAt = hookHead.head(at.root)
 					}
 					var err error
 					freshHome, err = prepareLaunch(setupCtx, w, 1)
@@ -1515,6 +1588,20 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						return err
 					}
 				}
+				// The steps before session 1 read their manifest and copy the commits they run on
+				// now, before the setup or a session can write a checkout's .git.
+				if stepsBefore != nil {
+					enter(stepStepSources)
+					p, err := planSteps(setupCtx, stepsSetup{
+						run: run, branch: branch, cwd: cwd, in: in, snapshot: startSnapshot,
+						plans: snapshotPlans, written: fromCode.writtenTypes(), workflow: fromCode.workflow,
+						before: *stepsBefore, runLimit: timeout,
+					})
+					if err != nil {
+						return &runLineError{err}
+					}
+					steps = p
+				}
 				// A read run with no setup binds the person's checkout read-only. A setup can write
 				// what it binds, the .git too, so a read run with one gets a copy. A write run from a
 				// run code works in the checkout, and its push step pushes from there.
@@ -1574,7 +1661,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					}
 					cleanups = append(cleanups, func() {
 						if err := d.Remove(); err != nil {
-							said(fmt.Sprintf(textCopyNoRemove, exports.Value(d.Root(), false), exports.HideError(err)))
+							said(removalLine(d.Root(), err))
 						}
 					})
 					codexRoot = d.Root()
@@ -1591,7 +1678,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// setupWork runs the setup of a walled run whose run configuration lists
 			// repositories, see [runSetup], within the run's setup. A setup command that
 			// exits otherwise than 0 is the run's error line, and a mount refusal of the
-			// setup container's places, or of the places AgentEnv checks, gets the line a
+			// setup container's places, or of the places SetupEnv checks, gets the line a
 			// join's mount refusal gets.
 			setupWork := func() error {
 				enter(stepSetupCommands)
@@ -1621,6 +1708,57 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			removeSetupWork := func() error {
 				enter(stepSetupRemoval)
 				return removeSetup(setupCtx, run)
+			}
+			// sessionCheckout is the checkout that session 1 gets: the run's copy, or the
+			// working folder of a run with none, which for a run from a run code is the clone of
+			// the dispatched run, never a person's checkout.
+			sessionCheckout := func() string {
+				if copied != nil {
+					return copied.dir.Work()
+				}
+				return at.root
+			}
+			// stepsWork runs the steps before session 1, see [runPlannedSteps], once the setup
+			// commands are done and beside the setup container, and gives the session their
+			// results, read-only. The steps and the session share the run's one time limit,
+			// counted from the first step: the steps end at it, or when qory run is stopped, and
+			// the session gets what is left, see stepsTook. When nothing is left, it returns
+			// [errStepsUsedTheLimit]. The time the steps take does not count in the setup's
+			// limit, which moves on by it.
+			stepsWork := func() error {
+				started := time.Now()
+				var stepsCtx context.Context
+				var cancelSteps context.CancelFunc
+				if timeout > 0 {
+					stepsCtx, cancelSteps = context.WithDeadline(ctx, started.Add(timeout))
+				} else {
+					stepsCtx, cancelSteps = context.WithCancel(ctx)
+				}
+				defer cancelSteps()
+				folder, err := runPlannedSteps(stepsCtx, steps, run, &spec, 1, said)
+				cancelSetup()
+				setupDeadline = setupDeadline.Add(time.Since(started))
+				setupCtx, cancelSetup = context.WithDeadline(ctx, setupDeadline)
+				if err != nil {
+					return &runLineError{err}
+				}
+				// The folder and its files are read-only: the removal makes them writable first.
+				cleanups = append(cleanups, func() { _ = runcopy.RemoveFolder(folder) })
+				stepsTook = stepsSince(started)
+				if timeout > 0 && stepsTook >= timeout {
+					return errStepsUsedTheLimit
+				}
+				// Whole seconds, so the session's limit reads as 2h36m48s; with less than a
+				// second left, the session keeps it.
+				if up := (stepsTook + time.Second - 1).Truncate(time.Second); timeout <= 0 || up < timeout {
+					stepsTook = up
+				}
+				stepResults = folder
+				inputsPending.StepResults = folder
+				m := stepsMount(folder)
+				spec.Mounts = append(spec.Mounts, m)
+				sessionMounts = append(sessionMounts, m)
+				return nil
 			}
 			// imageWork fetches the image of a walled run, see [fetchImage], within the
 			// run's setup, once the harness is composed and before the setup commands, so
@@ -1707,20 +1845,25 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				said("the record is in " + record)
 				return reported(&exitError{code: exitTimeout})
 			}
-			// hookHead is the commit of the hooks' programs of a run with no work branch, see
-			// [hookCommits].
-			var hookHead hookPin
+			// stepsTimedOut closes a run whose steps before session 1 used its whole time limit,
+			// as a session at its time limit ends: cancelled with timeout, exit 124.
+			stepsTimedOut := func() error {
+				closeRun(session.Outcome{State: event.StateCancelled, Reason: event.ReasonTimeout, ExitCode: exitTimeout})
+				lines.done(nil)
+				u.Fail(codeLine(fmt.Errorf("the run was cancelled: the steps before the session used the time limit of %s", timeout)))
+				said("the record is in " + record)
+				return reported(&exitError{code: exitTimeout})
+			}
 			// hooksOf opens the hooks of session n, see [openHooks]. A run with no run code
 			// has none.
 			hooksOf := func(n int) (*sessionHooks, error) {
 				if fromCode == nil {
 					return nil, nil
 				}
-				commit, start := hookCommits(branch, at.root, &hookHead, reviewJoin)
 				// The hooks at session 1's start end at the setup's limit, as its other steps do.
 				return openHooks(setupCtx, hookSetup{
 					run: run, spec: &spec, runID: spec.RunID, walled: walled, home: at.home, checkout: at.root,
-					workflow: fromCode.workflow, number: n, commit: commit, start: start, stderr: streams.errOut, said: said,
+					workflow: fromCode.workflow, number: n, commit: hookHead.head(at.root), stderr: streams.errOut, said: said,
 					starting: func() { enter(stepStartHooks) }, again: again,
 				})
 			}
@@ -1756,8 +1899,18 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if prepErr == nil && walled && fetches {
 					prepErr = setupWork()
 				}
-				if prepErr == nil && readOnly {
+				// The steps before the session run beside the setup container, which goes after
+				// them, once, also in a read run; then the session's artifact folder is emptied.
+				// A run from a run code always has a control plane, so the emptied folder holds
+				// no person's artifacts to copy in again.
+				if prepErr == nil && steps != nil {
+					prepErr = stepsWork()
+				}
+				if prepErr == nil && readOnly && stepsBefore == nil {
 					prepErr = removeSetupWork()
+				}
+				if prepErr == nil {
+					prepErr = closeSetup(stepsBefore != nil, removeSetupWork, sessionCheckout())
 				}
 				if prepErr == nil && copied == nil && walled &&
 					spec.setupWhere != config.SetupInside && canPush(fromCode, level, branch) {
@@ -1771,8 +1924,15 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if prepErr == nil && verified != nil {
 					prepErr = verifyCopyWork()
 				}
-				if prepErr == nil && (dispatched || program != nil) {
+				if prepErr == nil {
 					prepErr = writeSessionInputs()
+				}
+				// The last check of the step results, on the session's final mounts.
+				if prepErr == nil && stepResults != "" {
+					root := sessionCheckout()
+					if err := checkStepResults(stepResults, root, filepath.Join(checkout.QoryDir(root), artifactsDir), at.home, spec.Mounts, os.Geteuid()); err != nil {
+						prepErr = &runLineError{codeLine(err)}
+					}
 				}
 				if beforeJoin != nil {
 					beforeJoin()
@@ -1786,6 +1946,8 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			switch {
 			case ctx.Err() != nil:
 				return stoppedBeforeJoin(1)
+			case errors.Is(prepErr, errStepsUsedTheLimit):
+				return stepsTimedOut()
 			case !time.Now().Before(setupDeadline):
 				return setupTimedOut()
 			case prepErr != nil:
@@ -1800,7 +1962,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// of session 1's compose: Forager closed the stack proxy at the run's first join, and
 			// the sealed memo fetches nothing, see [source.Memo.Seal]. A run whose documents
 			// contain no harness document composed the checkout's file for session 1, which the
-			// branch may have changed since, so it stops here. The steps before a later session
+			// branch may have changed since, so a later session composes the file and its path
+			// modules from a copy of the commit that session 1 composed, see [laterTarget]; a
+			// run with no such copy stops here. The steps before a later session
 			// have the setup's limit, setupBound, from their start, as session 1's have from the
 			// run's open: setupCtx and setupDeadline are the later session's from here on.
 			prepareLater := func(n int) error {
@@ -1809,7 +1973,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				setupCtx, cancelSetup = context.WithDeadline(ctx, setupDeadline)
 				laterCtx := setupCtx
 				if fromCode.harness == nil {
-					return &runLineError{errors.New(textLaterCheckoutHarness + codeUsed)}
+					if err := laterAt.ready(n); err != nil {
+						return err
+					}
 				}
 				runtime = fromCode.runtime
 				fromCode.applyTo(&composing)
@@ -1823,7 +1989,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				// the next join.
 				if codexRoot != "" {
 					if stayed, err := removeCodexHome(codexRoot, func(string) {}); err != nil {
-						return &runLineError{fmt.Errorf(textLaterCodexHome, n-1, exports.Value(stayed, false), n, exports.HideError(err), codeUsed)}
+						return laterCodexHomeStop(n, stayed, err)
 					}
 				}
 				// The session's inputs.json replaces the one before, in the inputs folder and in
@@ -1851,15 +2017,33 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						defer lines.flush()
 						w = lines
 					}
-					dir := filepath.Join(run.Dir(), fmt.Sprintf(laterHarnessDir, n))
-					if err := os.Mkdir(dir, 0o700); err != nil {
-						return fmt.Errorf("Check the run's folder.\n  qory run could not write the workspace's harness in %s: %w%s", exports.Value(run.Dir(), false), exports.HideError(err), codeUsed)
+					if fromCode.harness == nil {
+						root, err := laterAt.root(laterCtx, run, w)
+						if err != nil {
+							return err
+						}
+						// The copy is target_version, the commit of the hooks' programs, and session 1
+						// checked them there, so the compose checks none again, see [composeOptions.root].
+						composing.root, composing.hooksAt = root, ""
+					} else {
+						// The compose would check the hooks' programs in the commit that every
+						// session's hooks read them from. It runs no git for them: the document is
+						// in the run's folder, under qory's state directory, and a hook's run is a
+						// path from there with no "..", so the compose refuses it as outside the
+						// checkout first. A write run from a run code stops before session 1 when
+						// its checkout holds the state directory, see [bindsReserved], and a read
+						// run's sessions cannot write the checkout's .git.
+						composing.hooksAt = hookHead.head(at.root)
+						dir := filepath.Join(run.Dir(), fmt.Sprintf(laterHarnessDir, n))
+						if err := os.Mkdir(dir, 0o700); err != nil {
+							return fmt.Errorf("Check the run's folder.\n  qory run could not write the workspace's harness in %s: %w%s", exports.Value(run.Dir(), false), exports.HideError(err), codeUsed)
+						}
+						file, err := fromCode.writeHarness(dir)
+						if err != nil {
+							return err
+						}
+						composing.file, composing.fromDocuments = file, true
 					}
-					file, err := fromCode.writeHarness(dir)
-					if err != nil {
-						return err
-					}
-					composing.file, composing.fromDocuments = file, true
 					if composing.git != nil {
 						composing.git = &source.Git{Named: composing.git.Named}
 					}
@@ -1979,12 +2163,16 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			for {
 				cancelBack()
 				joined = false
-				// Forager's limit of the session is the whole of its time limit: the setup's
-				// time, and the steps between two sessions, are not in it.
+				// Forager's limit of the session is its time limit, less the time of the steps
+				// before session 1, which share it: the setup's time, and the steps between two
+				// sessions, are not in it.
+				left := timeout - stepsTook
+				stepsTook = 0
 				spec.Timeout = 0
 				if timeout > 0 {
-					spec.Timeout = timeout
+					spec.Timeout = left
 				}
+				spec.Inactivity = inactivity
 				spec.ModelProviderCredentialName = ""
 				if fromCode != nil {
 					spec.ModelProviderCredentialName = fromCode.modelCredential
@@ -2001,7 +2189,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				suites := openSuites(ctx, suiteSetup{findings: findings, run: run, spec: &spec, runID: spec.RunID, walled: walled, readOnly: readOnly || reviewJoin, fullSuite: fullSuiteOf(fromCode), workflow: planWorkflow, plan: planType, written: writtenOf(fromCode, planType), extensions: extensions, said: said, last: lastSuite, session: number})
 				closeRoute := route.open(number)
 				// The session's time limit counts from the agent's start, here, see [sessionDeadline].
-				deadline := sessionDeadline(time.Now(), timeout)
+				deadline := sessionDeadline(time.Now(), left)
 				// A review join gets the read-only spec, and the session after it gets spec again.
 				joinSpec, joinErr := spec.SessionSpec, error(nil)
 				if verified != nil {
@@ -2182,9 +2370,15 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if laterErr = agentStopProof(walled, run.ContainerKept(), fmt.Sprintf("session %d does not start", number)); laterErr != nil {
 					break
 				}
+				previous = previousSessionOf(res, fromCode.workflow)
 				if err := fromCode.next(a); err != nil {
 					laterErr = &runLineError{err}
 					break
+				}
+				// A session stopped at the inactivity limit is said here when a session follows
+				// it, and in the run's last line otherwise, see [runEnded].
+				if res.Inactive {
+					said(inactiveLine(inactivity).Error())
 				}
 				said(fmt.Sprintf(textLaterStarts, number, fromCode.workflow, fromCode.runtime))
 				laterErr = prepareLater(number)
@@ -2241,7 +2435,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				return failed(err)
 			}
 			defer fmt.Fprintln(stderr, "qory run: the record is in", record)
-			end := runEnd{runtime: name, timeout: timeout}
+			end := runEnd{runtime: name, timeout: timeout, inactivity: inactivity}
 			if res.Cancelled {
 				// qory run's context had ended when the session saw the runtime exit: the
 				// signal qory got stopped the run, and is named. A signal that came later,
@@ -2323,7 +2517,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 	c.Flags().DurationVar(&grace, "stop-grace", 0, "the time between the stop signal and SIGKILL (default 10s; "+config.ForagerFileName+": session.run.stop_grace)")
 	c.Flags().StringVar(&o.name, "wall", "", "run the agent in a container whose one way out is the proxy: "+config.WallDocker+", or none ("+config.ForagerFileName+": wall.adapter)")
 	c.Flags().StringVar(&o.image, "image", "", "the container's image unless the run's policy selects one: a name of wall.images, or a reference ("+config.ForagerFileName+": wall.image)")
-	c.Flags().StringArrayVar(&o.env, "env", nil, "a variable of this shell to pass to the agent, by name, with a wall or without; it wins over wall.env of "+config.ForagerFileName+"; repeatable")
+	c.Flags().StringArrayVar(&o.env, "env", nil, "a variable of this shell to pass, by name; in a walled run the agent gets only AGENT_<name>, as <name>; a value wins over wall.env of "+config.ForagerFileName+"; repeatable")
 	c.Flags().StringArrayVar(&o.mounts, "mount", nil, "a path of this machine the container sees too, :ro for read-only; repeatable ("+config.ForagerFileName+": wall.mounts)")
 	c.Flags().StringVar(&o.limits.CPUs, "cpus", "", "how many CPUs the container gets, such as 1.5 ("+config.ForagerFileName+": wall.cpus)")
 	c.Flags().StringVar(&o.limits.Memory, "memory", "", "the most memory the container gets, such as 8g ("+config.ForagerFileName+": wall.memory)")
@@ -2373,7 +2567,7 @@ func machineCredentials(ctx context.Context, r *config.Forager, e config.Expansi
 	var out []gateway.Credential
 	for _, c := range r.Credentials {
 		def := gateway.Credential{Name: c.Name, Env: c.Env, File: c.File, Adapter: c.Adapter, Argument: c.Argument, Hosts: c.Hosts, Scheme: c.Scheme, Username: c.Username, Header: c.Header, Paths: c.Paths, Placeholders: c.Placeholders,
-			Format: c.Format, Endpoint: c.Endpoint, OAuth: c.OAuth, KeyPrefixes: c.KeyPrefixes}
+			Format: c.Format, Endpoint: c.Endpoint, OAuth: c.OAuth, KeyPrefixes: c.KeyPrefixes, Steps: c.Steps}
 		if err := def.Check(); err != nil {
 			return nil, input(foragerRefusal("credential", c.Name, err))
 		}
@@ -2458,6 +2652,9 @@ type runSpec struct {
 	// setupWhere is where a walled run's setup commands run, wall.setup:
 	// [config.SetupOutside] or [config.SetupInside]; empty without a wall.
 	setupWhere string
+	// setupContainer is set once [setupEnv] has given the run's setup container its
+	// variables, and Forager has printed the fixes of what it left out of them.
+	setupContainer bool
 	// given are the mounts of a walled run that wall.mounts and --mount add, in
 	// spec.Mounts too; none without a wall.
 	given []givenMount
@@ -2467,6 +2664,10 @@ type runSpec struct {
 	// installed is the runtime qory run installed for the session, nil for none: see
 	// [useInstalledRuntime].
 	installed *runtimeinstall.Installed
+	// unprivilegedSetup starts the setup container as a step container starts, with no
+	// credential and no run API, for a run whose steps before the session run beside it:
+	// see [session.SetupSpec.Unprivileged].
+	unprivilegedSetup bool
 }
 
 // openedRun is a run open at its gateway, as qory run uses it: a [*session.Run], as
@@ -2478,6 +2679,9 @@ type openedRun interface {
 	// RemoveSetup removes the run's setup container, if it has one: before the first join
 	// of a read run, and after the session of a run that gets the push step or the copy step.
 	RemoveSetup(ctx context.Context) error
+	// RunStep runs one step of a step manifest in a step container, between joins and with
+	// no host step open; see [runSteps].
+	stepRunner
 	// ContainerKept is whether a container of the run that can write its binds may still run:
 	// a removal of the agent's container or of the setup container failed. See
 	// [session.Run.ContainerKept].
@@ -2501,9 +2705,11 @@ type openedRun interface {
 	// StackProxy starts the run's stack proxy, for the fetch of the run's harness on this
 	// machine, before the run's first Join.
 	StackProxy() (hostProxy, error)
-	// AgentEnv is the environment a session of spec gets, NAME=value sorted by name,
-	// resolved as Join resolves it; qory run gives it to the setup container outside.
-	AgentEnv(spec session.SessionSpec) ([]string, error)
+	// SetupEnv is the environment the setup container gets for a session of spec,
+	// NAME=value sorted by name, resolved as Join resolves the agent's but with the
+	// server's, --env's and wall.env's values under their names; see
+	// [session.Run.SetupEnv]. qory run gives it to the setup container outside.
+	SetupEnv(spec session.SessionSpec) ([]string, error)
 	// System and Repositories are the server's values of [preparation.EnvSystem] and
 	// [preparation.EnvRepositories], "" when it sets none; the fetch on this machine
 	// reads them.
@@ -2607,7 +2813,8 @@ var beforeJoin func()
 
 // sessionOutcome is the run's outcome qory closes the run with once its one session
 // ended with res, or did not start, err: the time limit's, cancelled with timeout and
-// 124; a stop from where the run was started, cancelled with interrupted and the
+// 124; the inactivity limit's, failed with no reason and the runtime's exit code, also
+// when the runtime exited 0 at its stop signal; a stop from where the run was started, cancelled with interrupted and the
 // runtime's exit code; a session paused after the model provider rejected its key while
 // another key is usable, paused with model_key_switch and the runtime's exit code; any
 // other paused session, at the model key limit, paused with model_key_limit and the
@@ -2620,6 +2827,8 @@ func sessionOutcome(res *session.Result, err error) session.Outcome {
 	switch {
 	case err != nil || res == nil || res.RunClosed:
 		return session.Outcome{State: event.StateFailed, ExitCode: -1}
+	case res.Inactive:
+		return session.Outcome{State: event.StateFailed, ExitCode: res.ExitCode}
 	case res.TimedOut:
 		return session.Outcome{State: event.StateCancelled, Reason: event.ReasonTimeout, ExitCode: exitTimeout}
 	case res.Cancelled:
@@ -2683,15 +2892,16 @@ func withRecord(stderr io.Writer, err error, record string) error {
 }
 
 // runEnd is what qory knows of a run besides its result: its runtime's name, its time
-// limit, the signal qory run got that ended the run, "" for none, and the run's end its
+// limit, its inactivity limit, the signal qory run got that ended the run, "" for none, and the run's end its
 // gateway recorded after the runtime exited by itself, nil when it recorded none: the
 // end the gateway qory run started recorded, or the end of a separate gateway that
 // closed the run before qory run closed it, such as the run's starter's outcome.
 type runEnd struct {
-	runtime string
-	timeout time.Duration
-	got     string
-	gateway *gatewayEnd
+	runtime    string
+	timeout    time.Duration
+	inactivity time.Duration
+	got        string
+	gateway    *gatewayEnd
 }
 
 // gatewayEnd is the end of a run its gateway recorded: the state and the reason of its
@@ -2725,7 +2935,7 @@ func (e runEnd) cancelled(res *session.Result) bool {
 // saysOutcome reports whether qory says the run's outcome in a line after the runtime's
 // own: the runtime exited by itself, and the outcome differs from what its exit says.
 func (e runEnd) saysOutcome(res *session.Result) bool {
-	if res.RunClosed || res.TimedOut || e.cancelled(res) {
+	if res.RunClosed || res.TimedOut || res.Inactive || e.cancelled(res) {
 		return false
 	}
 	o := e.exitOutcome(res)
@@ -2734,7 +2944,9 @@ func (e runEnd) saysOutcome(res *session.Result) bool {
 
 // runEnded says how a run that started ended, in one line, and returns qory run's exit
 // status. A run the gateway closed ends with its outcome and reason ([outcomeOf]): 0 when
-// it completed, else 1. A run stopped at its time limit was cancelled, exit 124;
+// it completed, else 1. A run stopped at its time limit was cancelled, exit 124; one
+// stopped at its inactivity limit failed, with the line [textInactive] and the runtime's
+// exit status, or 1 for a signal or a runtime that exited 0 at its stop signal;
 // one whose context a signal of qory run's had ended when the session saw the runtime
 // exit, res.Cancelled, was cancelled, exit 1. Otherwise the
 // runtime's own exit says it, with its status, or 1 for a signal; when the outcome
@@ -2754,6 +2966,13 @@ func runEnded(u *ui.UI, res *session.Result, e runEnd) error {
 		o := outcomeOf(res.State, res.Reason)
 		say(o, o.stopped(accesskey.ShownName(e.runtime, false)))
 		return reported(&exitError{code: o.exitCode()})
+	case res.Inactive:
+		u.Fail(inactiveLine(e.inactivity))
+		code := res.ExitCode
+		if res.Signal != "" || code <= 0 {
+			code = 1
+		}
+		return reported(&exitError{code: code})
 	case res.TimedOut:
 		u.Fail(fmt.Errorf("the run was cancelled: it reached the time limit of %s, and %s was stopped", e.timeout, accesskey.ShownName(e.runtime, false)))
 		return reported(&exitError{code: exitTimeout})
@@ -2947,6 +3166,15 @@ func wallNamed(r *config.Forager, o wallOptions) bool {
 	return name != "" && name != wallOff
 }
 
+// textInactive is the line of a session stopped at session.run.inactivity, with the
+// limit as [limitText] says it.
+const textInactive = "Find what the agent waited for in output.log of the run's record, or raise session.run.inactivity in " + config.ForagerFileName + ". qory stopped the session because no agent made progress for %s."
+
+// inactiveLine is [textInactive] for the limit d.
+func inactiveLine(d time.Duration) error {
+	return fmt.Errorf(textInactive, limitText(d))
+}
+
 // exitTimeout is the exit status of a run stopped at its --timeout, timeout(1)'s.
 const exitTimeout = 124
 
@@ -3007,15 +3235,16 @@ func withOrigin(labels map[string]string, origin foragerdir.Labels) map[string]s
 	return out
 }
 
-// inputsNotWritten is the error of a run from Qory Apiary whose inputs.json, or its
-// folder, could not be written in the system's temporary folder.
+// inputsNotWritten is the error of a run whose inputs.json, or its folder, could not be
+// written in the system's temporary folder. It ends with [codeUsed], which [keyedError]
+// takes off for a run with no run code.
 func inputsNotWritten(err error) error {
 	return fmt.Errorf("check the temporary folder %s: qory run could not write the run's inputs there: %w%s", exports.Value(os.TempDir(), false), exports.HideError(err), codeUsed)
 }
 
-// keyedError is err for a run with a run key and no run code, fromCode nil: without the
-// ending [codeUsed], which names a run code that this run was not given. A run from a run
-// code gets err as it is.
+// keyedError is err for a run with no run code, fromCode nil, which is a run with a run key
+// or a person's run: without the ending [codeUsed], which names a run code that this run
+// was not given. A run from a run code gets err as it is.
 func keyedError(fromCode *codeRun, err error) error {
 	if fromCode != nil || err == nil {
 		return err
@@ -3115,7 +3344,7 @@ func enclose(spec *runSpec, r *config.Forager, o wallOptions, selected string, f
 		spec.Machine = r.Machine
 	}
 	name := wallName(r, o)
-	run, err := passedVariables(o.env)
+	run, err := passedVariables(o.env, wallNamed(r, o))
 	if err != nil {
 		return err
 	}
@@ -3158,7 +3387,8 @@ func enclose(spec *runSpec, r *config.Forager, o wallOptions, selected string, f
 	for _, i := range section.Images {
 		spec.Images = append(spec.Images, i.Session())
 	}
-	machine, err := passedVariables(section.Env)
+	// wall.env's names that a walled run refuses are refused as forager.yaml is read.
+	machine, err := passedVariables(section.Env, false)
 	if err != nil {
 		return err
 	}
@@ -3228,23 +3458,108 @@ func enclose(spec *runSpec, r *config.Forager, o wallOptions, selected string, f
 
 // unusedEnv is what a run does once Forager has resolved its variables: it prints a
 // line for each --env value that another source's value or a rule left out, saying
-// which. serverURL is the server's, which names the host whose value won, empty for
-// none.
-func unusedEnv(report io.Writer, serverURL string) func(session.Applied) {
+// which, by the name --env passed it by, AGENT_X for a value the agent would get as X.
+// A value that Forager left out of a walled agent's container as not_agent, see
+// [notAgentLine], gets that line instead. serverURL is the server's, which names the
+// host whose value won, empty for none. wallEnv is the run's wall.env, which those
+// lines cite.
+func unusedEnv(report io.Writer, serverURL string, wallEnv runWallEnv) func(session.Applied) {
 	host := "the server"
 	if u, err := url.Parse(serverURL); err == nil && u.Host != "" {
 		host = u.Host
 	}
+	noticed := map[string]bool{}
 	return func(applied session.Applied) {
 		for _, v := range applied {
 			for _, l := range v.Lost {
+				if l.Why == session.WhyNotAgent {
+					if text := notAgentLine(v, l, noticed, wallEnv); text != "" {
+						fmt.Fprintln(report, text)
+					}
+					continue
+				}
 				if l.From != session.FromRun {
 					continue
 				}
-				fmt.Fprintf(report, "qory run: %s from --env is not used: %s\n", accesskey.ShownName(v.Name, false), whyUnused(v.From, l.Why, host))
+				given := l.Given
+				if given == "" {
+					given = v.Name
+				}
+				fmt.Fprintf(report, "qory run: %s from --env is not used: %s\n", accesskey.ShownName(given, false), whyUnused(v.From, l.Why, host))
 			}
 		}
 	}
+}
+
+// runWallEnv is what [unusedEnv] cites of a walled run's wall.env: file, the
+// forager.yaml it is in, and names, its names in order. setupContainer reports whether
+// the run's setup container got the run's variables: Forager then prints the fix for a
+// forge token or a model key passed without AGENT_ itself. Nil reports false.
+type runWallEnv struct {
+	file           string
+	names          []string
+	setupContainer func() bool
+}
+
+// notAgentLine is the text qory run prints for l, a value of v that Forager left out of
+// a walled agent's container as not_agent, empty for none. A value of --env or wall.env
+// passed by v's name, without AGENT_, gets the notice that names the AGENT_ name that
+// brings it in, as the agent gets only AGENT_ names, the first time for that name in noticed: once
+// per name for the run, naming the source Forager's record lists first, --env before
+// wall.env. The notice is true in every walled run, whether its setup runs in a setup
+// container, in the agent's container, or not at all. No notice is printed when the
+// agent gets v from an AGENT_ name already, nor when the AGENT_ name would not bring v
+// in either: Forager's deny list, denied-variables.json, matches v, so a walled run
+// refuses the AGENT_ name, or Forager's record has v fixed. Then a value of --env gets
+// the line of why it is not used, the deny list's reason first, as Forager checks it
+// first. The server's values get none.
+//
+// A forge token or a model key of the deny list passed without AGENT_ gets, in a run
+// whose setup container did not get it, the refusal a walled run gives its AGENT_ name,
+// citing the name as passed: [credentialInEnv] for --env, [config.WallEnvCredential] for
+// wall.env. A run whose setup container got it has Forager's line for it, and a value
+// of --env the line of why it is not used. The notice and these refusals have long
+// names shortened by [exports.Fit].
+//
+// shortcut: a name that only the runtime's deny list or model overrides match still gets
+// the notice: Forager's record gives not_agent alone for it, and the runtime's lists are
+// not checked here; replace it once the record gives the deny reason beside not_agent.
+func notAgentLine(v session.AppliedVariable, l session.Loss, noticed map[string]bool, wallEnv runWallEnv) string {
+	source := map[string]string{session.FromRun: "--env", session.FromMachine: "wall.env"}[l.From]
+	if source == "" || v.Given != "" {
+		return ""
+	}
+	shown := accesskey.ShownName(v.Name, false)
+	_, fault, err := config.CheckAgentName(config.AgentPrefix + v.Name)
+	denied := err != nil || fault != config.AgentNameFine
+	credential := err == nil && (fault == config.AgentNameForgeToken || fault == config.AgentNameModelKey)
+	switch {
+	case credential && (wallEnv.setupContainer == nil || !wallEnv.setupContainer()):
+		if l.From == session.FromRun {
+			return exports.Fit("qory run: " + credentialInEnv(shown, fault))
+		}
+		i := slices.Index(wallEnv.names, v.Name)
+		if i < 0 {
+			return ""
+		}
+		if refusal := config.WallEnvCredential(wallEnv.file, i, v.Name); refusal != nil {
+			return exports.Fit("qory run: " + refusal.Error())
+		}
+		return ""
+	case denied || v.From == session.FromFixed:
+		if l.From != session.FromRun {
+			return ""
+		}
+		why := session.WhyFixed
+		if denied {
+			why = session.WhyDenied
+		}
+		return fmt.Sprintf("qory run: %s from --env is not used: %s", shown, whyUnused(v.From, why, ""))
+	case noticed[v.Name]:
+		return ""
+	}
+	noticed[v.Name] = true
+	return exports.Fit(fmt.Sprintf("qory run: use %s in %s: the agent gets only %s names", accesskey.ShownName(config.AgentPrefix+v.Name, false), source, config.AgentPrefix))
 }
 
 // whyUnused says why a value of --env was left out: why is Forager's reason, and from
@@ -3874,18 +4189,65 @@ func makeRunsDir(state, runs string) error {
 
 // passedVariables is the variables named, by name, with their values in this process's
 // environment, NAME=value; a name the environment does not set passes nothing. A name
-// of Forager's own is refused.
-func passedVariables(names []string) ([]string, error) {
+// of Forager's own is refused. A walled run (walled true) also refuses a name that
+// [config.CheckAgentName] refuses, see [agentNamePassed].
+func passedVariables(names []string, walled bool) ([]string, error) {
 	var out []string
 	for _, n := range names {
 		if config.ForagersOwn(n) {
 			return nil, input(fmt.Errorf("--env %s: the variable is Forager's and never the agent's", n))
+		}
+		if walled {
+			if err := agentNamePassed(n); err != nil {
+				return nil, err
+			}
 		}
 		if v, ok := os.LookupEnv(n); ok {
 			out = withEnv(out, map[string]string{n: v})
 		}
 	}
 	return out, nil
+}
+
+// agentNamePassed is the input error of a name of --env, NAME or NAME=value, that
+// [config.CheckAgentName] refuses, else nil: its fix, with the words the refusal of
+// such a name in wall.env has. The text contains names, never a value. A name whose rest
+// after AGENT_ is not a variable's name may hold any byte, so it is quoted: no control
+// byte reaches the terminal or the status descriptor as it is.
+func agentNamePassed(entry string) error {
+	name, _, _ := strings.Cut(entry, "=")
+	rest, fault, err := config.CheckAgentName(name)
+	if err != nil {
+		return err
+	}
+	shown, rest := accesskey.ShownName(name, false), accesskey.ShownName(rest, false)
+	var text string
+	switch fault {
+	case config.AgentNameFine:
+		return nil
+	case config.AgentNameEmpty:
+		text = fmt.Sprintf("remove %s from --env, or add a name after it, %s", shown, config.TextAgentExample)
+	case config.AgentNameInvalid:
+		text = fmt.Sprintf("rename %s in --env: %s", accesskey.ShownName(name, true), config.TextAgentShape)
+	case config.AgentNameForagers:
+		text = fmt.Sprintf("remove %s from --env: --env never sets %s in a walled run", shown, rest)
+	default:
+		text = credentialInEnv(shown, fault)
+	}
+	return input(errors.New(exports.Fit(text)))
+}
+
+// credentialInEnv is the refusal's text of a value of --env passed by shown when fault is
+// [config.AgentNameForgeToken] or [config.AgentNameModelKey]: the gateway gives the agent its
+// forge token or its model key. Empty for another fault.
+func credentialInEnv(shown string, fault config.AgentFault) string {
+	switch fault {
+	case config.AgentNameForgeToken:
+		return exports.Refuse(fmt.Sprintf("remove %s from --env: %s", shown, config.TextForgeTokenWay), config.TextForgeTokenPlace).Error()
+	case config.AgentNameModelKey:
+		return exports.Refuse(fmt.Sprintf("remove %s from --env: %s", shown, config.TextModelKeyWay), config.TextModelKeyPlace).Error()
+	}
+	return ""
 }
 
 // wallHelper is the static Linux build of qory the wall mounts into its containers, as
@@ -4478,8 +4840,9 @@ func toolFixes(dir string, err error) []string {
 // the default, run.Setup runs them now in the setup container, a separate container of
 // the run's image on the wall's network, which runs until the run closes, or on a read
 // run until [removeSetup]. The setup container is checked and limited as the session is:
-// it gets the session's working folder, ForagerFiles, Written and Limits, and the agent's
-// variables, see [setupEnv]. Inside, the setup commands get the agent's environment.
+// it gets the session's working folder, ForagerFiles, Written and Limits, and the setup's
+// variables, see [setupEnv]. Inside, the setup commands get the agent's environment, in
+// which only the AGENT_ values of the server, --env and wall.env are.
 // gitSession is what [setupCommands] takes. list is the list the fetch took, as
 // [runList.setupValue] has it: outside, it is the setup container's
 // [preparation.EnvRepositories], so qory run prepare reads what was fetched, target first,
@@ -4497,6 +4860,7 @@ func runSetup(ctx context.Context, run openedRun, spec *runSpec, gitSession bool
 	if err != nil {
 		return err
 	}
+	spec.setupContainer = true
 	if list != run.Repositories() {
 		env = withEnv(env, map[string]string{preparation.EnvRepositories: list})
 	}
@@ -4507,21 +4871,25 @@ func runSetup(ctx context.Context, run openedRun, spec *runSpec, gitSession bool
 		ForagerFiles: spec.ForagerFiles,
 		Written:      spec.Written,
 		Limits:       spec.Limits,
+		Unprivileged: spec.unprivilegedSetup,
 	})
 }
 
 // setupEnv is the variables of the setup container outside, after the ones Forager puts
-// first, the wall's and the run's placeholders: the agent's, as [session.Run.AgentEnv]
+// first, the wall's and the run's placeholders: the setup's, as [session.Run.SetupEnv]
 // resolves them for the session's spec, with the deny lists and the placeholders of the
-// join applied. They contain the server's values of [preparation.EnvSystem] and
-// [preparation.EnvRepositories] when it sets them, which qory run prepare reads.
-// AgentEnv's error is the one the join would return. A variable_reserved or
-// placeholder_conflict refusal is [setupVariableError] when wall.env or --env passes
-// every refused name and neither LaunchFixed nor LaunchDefaults, the harness's values,
-// sets any of them. Any other error is AgentEnv's as it is: setupWork gives a mount
-// refusal the line a join's gets, and qory run prints every other one after its mark.
+// join applied. The server's, --env's and wall.env's values are in them under their
+// names, and a value of an AGENT_X name as X when no value of X is set. They contain the
+// server's values of [preparation.EnvSystem] and [preparation.EnvRepositories] when it
+// sets them, which qory run prepare reads. SetupEnv's error is the one the join would
+// return. A variable_reserved or placeholder_conflict refusal is [setupVariableError]
+// when wall.env or --env passes every refused name and neither LaunchFixed nor
+// LaunchDefaults, the harness's values, sets any of them. Forager's refusal cites each
+// name as it was passed, AGENT_X and not X, the form wall.env and --env have. Any other
+// error is SetupEnv's as it is: setupWork gives a mount refusal the line a join's gets,
+// and qory run prints every other one after its mark.
 func setupEnv(run openedRun, spec *runSpec) ([]string, error) {
-	env, err := run.AgentEnv(spec.SessionSpec)
+	env, err := run.SetupEnv(spec.SessionSpec)
 	if err == nil {
 		return env, nil
 	}
@@ -4549,7 +4917,7 @@ func envNames(env []string) []string {
 	return out
 }
 
-// setupVariableError is AgentEnv's refusal of variables of wall.env or --env, names,
+// setupVariableError is SetupEnv's refusal of variables of wall.env or --env, names,
 // as the setup of a walled run gets them: the fix first, then Forager's text. It
 // unwraps to the refusal.
 type setupVariableError struct {

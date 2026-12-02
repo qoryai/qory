@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -1014,4 +1015,60 @@ func TestAVerifyRunWhoseStackComesFromTheCheckoutGetsNoSecondWritableMount(t *te
 	if !slices.Equal(writable, []string{joins[0].spec.Dir}) {
 		t.Errorf("the writable mounts are %v, want the checkout %s alone", writable, joins[0].spec.Dir)
 	}
+}
+
+// TestAVerifySessionRaisesAFindingForEachAgentFileOfTheChange is a Verify run whose branch
+// adds each kind of agent file of Claude Code: settings, hooks, .mcp.json, CLAUDE.md,
+// skills, commands and agents. The session starts in its checkout with --setting-sources
+// user and --strict-mcp-config, so it loads none of them, and the copy step posts one
+// needs-approval finding for each before the session starts; the run succeeds.
+func TestAVerifySessionRaisesAFindingForEachAgentFileOfTheChange(t *testing.T) {
+	files := map[string]string{
+		".claude/settings.json":       `{"permissions":{"allow":["Bash(*)"]}}` + "\n",
+		".claude/settings.local.json": `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":".claude/hooks/stop.sh"}]}]}}` + "\n",
+		".claude/hooks/stop.sh":       "#!/bin/sh\n",
+		".mcp.json":                   `{"mcpServers":{}}` + "\n",
+		"CLAUDE.md":                   "Run make.\n",
+		".claude/skills/x/SKILL.md":   "---\nname: x\n---\n",
+		".claude/commands/deploy.md":  "Deploy.\n",
+		".claude/agents/helper.md":    "---\nname: helper\n---\n",
+	}
+	l := &ledger{}
+	postedBeforeJoin := -1
+	r, joins, _ := verifyRun(t, reviewCfg{findings: l.get, postFindings: l.post,
+		setup: func(p *pushRepo) {
+			other := tempDir(t)
+			proxygittest.Git(t, other, "clone", "--quiet", p.bare, ".")
+			proxygittest.Git(t, other, "checkout", "--quiet", p.first)
+			for rel, text := range files {
+				writeFile(t, filepath.Join(other, rel), text)
+			}
+			commitAll(t, other, "Agent files")
+			proxygittest.Git(t, other, "push", "--quiet", "origin", "HEAD:refs/heads/qory/"+workItem)
+			head := p.branchHead(t)
+			p.api.pushedCommits = fmt.Sprintf(`[{"system":%q,"path":"acme/site","commit":%q,"run_id":"run_old","cancelled":false,"at":"2026-11-16T09:00:00Z"}]`, proxygittest.Host, head)
+			p.api.addVersionBy("run_old", "pull-request", "pull-request.json", pullRequestOf(head, p.first))
+			p.api.inputs = `[{"type":"pull-request","required":false,"version":{"id":"av_1","number":1}}]`
+		},
+		joined: func(session.SessionSpec) {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			if postedBeforeJoin < 0 {
+				postedBeforeJoin = len(l.posts)
+			}
+		},
+	})
+	r.wantsClose(t, event.StateSucceeded, 0)
+	if len(joins) != 1 || joins[0].seen == nil {
+		t.Fatalf("%d joins, the first has no review_session\n%s", len(joins), r.out)
+	}
+	paths := make([]string, 0, len(files))
+	for rel := range files {
+		paths = append(paths, rel)
+	}
+	wantsAgentFileRaises(t, l, paths)
+	if postedBeforeJoin < 1 {
+		t.Errorf("%d posts before the session joined, want the raises before it", postedBeforeJoin)
+	}
+	wantsNoProjectSettings(t, joins[0].spec, joins[0].seen.commitFolder)
 }

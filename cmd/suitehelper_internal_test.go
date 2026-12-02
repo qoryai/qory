@@ -30,8 +30,11 @@ import (
 	"github.com/qoryai/qory/internal/verdictformat"
 )
 
-const buildPlanText = "# Build plan\n\n## Commands\n\n| Kind | Command | Result file | Source |\n|---|---|---|---|\n" +
-	"| targeted | `go test ./a` | `t.xml` | s |\n| full | `make test` | `junit.xml` | s |\n"
+// commandsHeader is the header of a Commands table with the Result format column.
+const commandsHeader = "| Kind | Command | Test files | Result file | Result format | Source |\n|---|---|---|---|---|---|\n"
+
+const buildPlanText = "# Build plan\n\n## Commands\n\n" + commandsHeader +
+	"| targeted | `go test ./a` | `a_test.go` | `t.xml` | junit | s |\n| full | `make test` | none | `junit.xml` | junit | s |\n"
 
 // fakeAPI is a run API for a run r1: the artifact index and the files of the versions it has,
 // and the verdicts that were posted to it.
@@ -220,7 +223,7 @@ func newHelper(t *testing.T) helperRun {
 	dir, runDir := t.TempDir(), t.TempDir()
 	r := &suiteRun{
 		run: apiRun{api: api, dir: runDir}, runID: "r1", minutes: 7, dir: dir,
-		full: suite.Full{Command: "make test", ResultFile: "junit.xml"},
+		full: suite.Full{Command: "make test", ResultFile: "junit.xml", Format: "junit"},
 		said: func(line string) { mu.Lock(); said = append(said, line); mu.Unlock() },
 	}
 	return helperRun{r, api, &said, dir, runDir}
@@ -984,7 +987,20 @@ func TestOpenSuitesSetsTheAfterStepOnlyWhereTheSessionRunsTheSuite(t *testing.T)
 		{"full_suite is false", false, true, false, buildPlanText, false, false, false, ""},
 		{"no wall", true, false, false, buildPlanText, false, false, false, ""},
 		{"a read run", true, true, true, buildPlanText, false, false, false, ""},
-		{"no full row", true, true, false, "# Plan\n\n## Commands\n\n| Kind | Command | Result file | Source |\n|---|---|---|---|\n| fast | `a` | none | s |\n", false, false, true, "Add a row of kind full to Commands in build-plan.\n  The full suite did not start: build-plan has no full command."},
+		{"no full row", true, true, false, "# Plan\n\n## Commands\n\n" + commandsHeader + "| fast | `a` | none | none | none | s |\n", false, false, true, "Add a row of kind full to Commands in build-plan.\n  The full suite did not start: build-plan has no full command."},
+		{"an unknown format", true, true, false, "# Plan\n\n## Commands\n\n" + commandsHeader + "| full | `make test` | none | `r.json` | tap | s |\n", false, false, true,
+			"Set the Result format of the full row in the plan to a format qory reads: junit.\n  The plan's full row has the Result format tap."},
+		{"no format", true, true, false, "# Plan\n\n## Commands\n\n" + commandsHeader + "| full | `make test` | none | `r.xml` | none | s |\n", false, false, true,
+			"Set the Result format of the full row in the plan to a format qory reads: junit.\n  The plan's full row has no Result format."},
+		{"no Result format column", true, true, false, "# Plan\n\n## Commands\n\n| Kind | Command | Result file | Source |\n|---|---|---|---|\n| full | `make test` | `junit.xml` | s |\n", false, true, false, ""},
+		{"an empty Result format", true, true, false, "# Plan\n\n## Commands\n\n" + commandsHeader + "| full | `make test` | none | `r.xml` | | s |\n", false, false, true,
+			"Set the Result format of the full row in the plan to a format qory reads: junit.\n  The plan's full row has no Result format."},
+		{"a format and no result file", true, true, false, "# Plan\n\n## Commands\n\n" + commandsHeader + "| full | `make test` | none | none | junit | s |\n", false, false, true,
+			"Set the Result format of the full row in the plan to none: the row has no Result file.\n  The plan's full row has the Result format junit."},
+		{"a column name with a hidden character", true, true, false, "# Plan\n\n## Commands\n\n| Kind | Command | Result file | Com‮mand |\n|---|---|---|---|\n| full | `make test` | `r.xml` | x |\n", false, false, true,
+			"Add the table Commands with the columns Kind, Command and Result file.\n  The plan's Commands table has a hidden character in \"Com\\u202emand\"."},
+		{"a format with a hidden character", true, true, false, "# Plan\n\n## Commands\n\n" + commandsHeader + "| full | `make test` | none | `r.xml` | jun‮it | s |\n", false, false, true,
+			"Set the Result format of the full row in the plan to a format qory reads: junit.\n  The plan's full row has the Result format \"jun\\u202eit\"."},
 		{"no plan", true, true, false, "", false, false, true, "Write a build-plan with a full row in Commands, then push it.\n  The full suite did not start: the work item has no usable build-plan."},
 		{"no git folder", true, true, false, buildPlanText, true, false, true, "The full suite did not start: the session's folder has no .git folder."},
 	} {
@@ -1285,6 +1301,12 @@ func allFaults() []*suiteFault {
 		faultOf(suite.ErrNoCommands, "build-plan", true), faultOf(suite.ErrNoFull, "build-plan", true), faultOf(suite.ErrNoCommand, "build-plan", true), faultOf(suite.ErrBadCommand, "build-plan", true),
 		faultOf(suite.ErrBadResultFile, "build-plan", true), faultOf(errNoPlan, "build-plan", true), faultOf(errPlanNotApproved, "build-plan", true), faultOf(errNoPlan, "acceptance-lock", false), faultOf(errPlanTooBig, "build-plan", true), faultOf(suite.ErrBadStart, "build-plan", true), faultOf(errors.New("x"), "build-plan", true),
 		noGitFault(), noAfterFault(), noRunAPIFault(), noPlanFault("fix"),
+		faultOf(&suite.FormatError{Format: strings.Repeat("‮", 40)}, "build-plan", true), faultOf(&suite.FormatError{}, "build-plan", true),
+		faultOf(&suite.FormatError{Format: "junit", NoFile: true}, "build-plan", true),
+		faultOf(&suite.ColumnError{Problem: suite.ColumnMissing, Column: "Result file"}, "build-plan", true),
+		faultOf(&suite.ColumnError{Problem: suite.ColumnTwice, Column: "Result format"}, "build-plan", true),
+		faultOf(&suite.ColumnError{Problem: suite.ColumnSpelled, Column: "Result format", Cell: strings.Repeat("‮", 40)}, "build-plan", true),
+		faultOf(&suite.ColumnError{Problem: suite.ColumnHidden, Cell: strings.Repeat("‮", 40)}, "build-plan", true),
 	}
 }
 

@@ -38,10 +38,12 @@ import (
 	"github.com/qoryai/qory/internal/secretmask"
 )
 
-// deleteBranch is the fix of a branch pushed with no version stored, and noType the line of
-// a workspace with no artifact type pull-request.
+// deleteBranch is the fix of a branch pushed with no version stored, notStoredFix line 1
+// of a version not stored after a push and the indent of line 2, and noType the line of a
+// workspace with no artifact type pull-request.
 const (
 	deleteBranch = "delete branch qory/" + workItem + " of acme/site on " + proxygittest.Host
+	notStoredFix = "delete the pushed branch, then take the work item in again:\n  "
 	noType       = "Define pull-request in the workspace's Artifact types, then run the round again.\n  Before the round, " + deleteBranch + "."
 )
 
@@ -511,6 +513,8 @@ type pushRepo struct {
 	noOutput bool
 	// noSystem gives the run configuration no QORY_RUN_SYSTEM.
 	noSystem bool
+	// runStep, when set, is the run's RunStep, see [cmd.Nowhere].
+	runStep func(ctx context.Context, spec session.StepSpec) (*session.StepResult, error)
 }
 
 // outboxOf is qory.outbox of the session's $QORY_HARNESS_HOME/inputs.json, "" with no file
@@ -727,6 +731,7 @@ func (p *pushRepo) run(t *testing.T, agent func(dir string), result func() (*ses
 		NextSession:  p.nextSession,
 		Findings:     p.findings,
 		PostFindings: p.postFindings,
+		RunStep:      p.runStep,
 	}
 	if p.stackProxy {
 		nowhere.StackProxy, nowhere.StackCABundle = p.h.server.Proxy.URL, p.h.server.Proxy.CABundle
@@ -1974,7 +1979,7 @@ func TestARateLimitIsBounded(t *testing.T) {
 	if len(p.waits) != 4 || p.waits[0] != time.Minute {
 		t.Errorf("the waits are %v, want 4 of a minute", p.waits)
 	}
-	wants(t, r.out, "qory run: "+deleteBranch+", then take the work item in again: qory pushed qory/"+workItem+", and the version of the artifact pull-request was not stored: ")
+	wants(t, r.out, "qory run: "+notStoredFix+deleteBranch+"; qory pushed qory/"+workItem+", and the version of the artifact pull-request was not stored: ")
 	lacks(t, r.out, "add a new version")
 }
 
@@ -2044,7 +2049,7 @@ func TestNoResponseThatTheIndexDoesNotSettleFails(t *testing.T) {
 	if posts, reads, _ := p.api.counts(); posts != 1 || reads != 7 {
 		t.Errorf("%d POST, %d reads, want 1, and the reads of the fetch, the launch snapshot and 5", posts, reads)
 	}
-	wants(t, r.out, "qory run: check the artifact pull-request of the work item in Qory Apiary; with no version of this run, "+deleteBranch+"; then take the work item in again: qory pushed qory/"+workItem+
+	wants(t, r.out, "qory run: check the artifact pull-request of the work item in Qory Apiary;\n  with no version of this run, "+deleteBranch+"; then take the work item in again: qory pushed qory/"+workItem+
 		", and the request that stores its version ended with no response, so the version may or may not be stored: ")
 }
 
@@ -2720,7 +2725,7 @@ func TestTheMessageOfAnUnverifiedAnswerIsPrintedAsItIs(t *testing.T) {
 	}
 	r := p.run(t, writesAndCommits(t), nil)
 	r.wantsClose(t, event.StateFailed, 1)
-	wants(t, r.out, "the version of the artifact pull-request was not stored: "+message+"; the code is used")
+	wants(t, r.out, "qory run: "+notStoredFix+deleteBranch+"; qory pushed qory/"+workItem+", and the version of the artifact pull-request was not stored: "+message+"; the code is used")
 }
 
 // hangingPost makes each POST of a version stay open with no response, as a run API that

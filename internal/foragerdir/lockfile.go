@@ -28,6 +28,19 @@ func LockFile(path string) (*Lock, error) {
 	return &Lock{f: f}, nil
 }
 
+// LockFileWait is [LockFile] that waits while another process holds the lock.
+func LockFileWait(path string) (*Lock, error) {
+	f, err := openLock(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := flock(f, true, false); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("lock %s: %w", path, err)
+	}
+	return &Lock{f: f}, nil
+}
+
 // LockFileText is [LockFile] that also writes text into the file, for the process that
 // finds the lock held to read, see [LockText]. The text replaces what an earlier holder
 // wrote, and Release empties the file, so no text outlives its holder.

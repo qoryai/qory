@@ -1013,8 +1013,9 @@ func cacheName(v string) string {
 //
 // With opts.Git set, git is the one [hostgit.Unchecked] finds, with the options of
 // [proxygit.Hardened] and [proxygit.HTTPSOnly] and the environment [proxygit.Env]
-// makes for the run's stack proxy, and with GIT_CEILING_DIRECTORIES set to dir's
-// parent; its folder is one of the run's cache, which nothing but this compose writes. The output has the proxy's password hidden.
+// makes for the run's stack proxy, for fetch and ls-remote alone, and with
+// GIT_CEILING_DIRECTORIES set to dir's parent; its folder is one of the run's cache, which
+// nothing but this compose writes. The output has the proxy's password hidden.
 func git(dir string, opts Options, args ...string) ([]byte, error) {
 	timeout := opts.Timeout
 	parent := opts.Context
@@ -1027,11 +1028,17 @@ func git(dir string, opts Options, args ...string) ([]byte, error) {
 	}
 	defer cancel()
 	command := hostgit.Unchecked
-	if args[0] == "fetch" || args[0] == "ls-remote" {
+	remote := args[0] == "fetch" || args[0] == "ls-remote"
+	if remote {
 		command = hostgit.Remote
 	}
 	if opts.Git != nil {
 		p := &opts.Git.Proxy
+		if !remote {
+			// A git with no protocol gets the environment of a git with an empty proxy: the
+			// password is only in the environment of a git that can use it.
+			p = &proxygit.Proxy{}
+		}
 		full := append(append(append([]string{}, proxygit.Hardened...), proxygit.HTTPSOnly...), args...)
 		cmd, err := command(ctx, dir, os.Environ(), full...)
 		if err != nil {

@@ -99,7 +99,7 @@ func checkHooks(res *Result, p *stack.Stack, opts Options) error {
 			agents[e.Name] = true
 		}
 	}
-	programs := &programs{doc: p.Dir(), checkout: opts.Checkout, file: file, timeout: opts.Timeout}
+	programs := &programs{doc: p.Dir(), checkout: opts.Checkout, file: file, timeout: opts.Timeout, at: opts.HooksAt, checked: opts.HooksChecked}
 	named := map[string]int{}
 	perPoint := map[string]int{}
 	perWorkflow := map[string]int{}
@@ -161,27 +161,46 @@ func checkHooks(res *Result, p *stack.Stack, opts Options) error {
 	return nil
 }
 
-// programs finds the program of a hook in the commit at HEAD of the checkout: doc is the
-// directory of the document, which a program's path is from, checkout the root of the
-// checkout that is composed, and file the document's name. Each git command runs at most
-// timeout, 0 for no limit.
+// programs finds the program of a hook in the commit at of the checkout, "" for HEAD: doc
+// is the directory of the document, which a program's path is from, checkout the root of
+// the checkout that is composed, and file the document's name. Each git command runs at
+// most timeout, 0 for no limit.
 type programs struct {
-	doc, checkout, file string
-	timeout             time.Duration
+	doc, checkout, file, at string
+	timeout                 time.Duration
 	// real is the checkout's path with every link resolved, "" until find sets it.
 	real string
 	// prefix is the checkout's path from the root of its git repository, "" or ending in
 	// a slash, set once read is true.
 	prefix string
 	read   bool
+	// checked is [Options.HooksChecked]: find runs no git.
+	checked bool
 }
 
-// find returns the path of program in the commit at HEAD of the checkout, from the root
+// commit is the commit the programs are found in, as git takes it: at, or HEAD.
+func (f *programs) commit() string {
+	if f.at != "" {
+		return f.at
+	}
+	return "HEAD"
+}
+
+// inCommit is the commit the programs are found in, for a message.
+func (f *programs) inCommit() string {
+	if f.at != "" {
+		return "the commit " + exports.Value(f.at[:min(len(f.at), 12)], false) + ", which the run reads the hooks' programs from"
+	}
+	return "the commit at HEAD of the checkout"
+}
+
+// find returns the path of program in the commit of [programs.commit], from the root
 // of the checkout, as git has it, or the refusal of hook i: a program outside the
 // checkout, the checkout itself, a checkout with no commit, a path with no entry in that
 // commit or one that git has in another letter case or Unicode form, a link or a path
 // through a linked folder, and an entry that is no file. The hook runner runs the file
-// as committed in git at the run's start commit, so each of these would fail every run.
+// as committed in git at the commit that a run reads the programs from, which a run gives
+// as at, so each of these would fail every run.
 func (f *programs) find(i int, program string) (string, error) {
 	if f.real == "" {
 		checkout := f.checkout
@@ -213,6 +232,9 @@ func (f *programs) find(i int, program string) (string, error) {
 	rel = filepath.ToSlash(rel)
 	if rel == "." {
 		return "", exports.Errorf("Set hooks[%d].run to a program file in the checkout.\n  hooks[%d].run, %s, is the checkout itself.", i, i, fromDoc(rel))
+	}
+	if f.checked {
+		return rel, nil
 	}
 	if !f.read {
 		if err := f.head(); err != nil {
@@ -259,14 +281,14 @@ func (f *programs) find(i int, program string) (string, error) {
 		}
 		return "", exports.Errorf("Write hooks[%d].run as committed in git.\n  hooks[%d].run is %s, and git has %s.%s", i, i, fromDoc(rel), fromDoc(committed), form)
 	}
-	return "", exports.Errorf("Commit the program of hooks[%d].run: a hook runs the file as committed in git.\n  hooks[%d].run, %s, has no file in the commit at HEAD of the checkout.", i, i, fromDoc(rel))
+	return "", exports.Errorf("Commit the program of hooks[%d].run: a hook runs the file as committed in git.\n  hooks[%d].run, %s, has no file in %s.", i, i, fromDoc(rel), f.inCommit())
 }
 
-// treeEntry is one entry of the commit at HEAD, as git ls-tree prints it: its mode and
+// treeEntry is one entry of the commit, as git ls-tree prints it: its mode and
 // its path, from the checkout's root or, in a listing of one folder, its name.
 type treeEntry struct{ mode, path string }
 
-// tree is the entries of the commit at HEAD of the checkout at the path rel, with
+// tree is the entries of the commit of [programs.commit] at the path rel, with
 // forward slashes, and at each folder on its way.
 func (f *programs) tree(rel string) ([]treeEntry, error) {
 	// Each folder on the way is a pathspec too: git ls-tree lists a link and stops there,
@@ -274,7 +296,7 @@ func (f *programs) tree(rel string) ([]treeEntry, error) {
 	// The paths are from the root of the repository, which the checkout may be a folder
 	// of.
 	parts := strings.Split(f.prefix+rel, "/")
-	args := []string{"ls-tree", "-t", "-z", "--full-tree", "HEAD", "--"}
+	args := []string{"ls-tree", "-t", "-z", "--full-tree", f.commit(), "--"}
 	asked := map[string]bool{}
 	for n := range parts {
 		path := strings.Join(parts[:n+1], "/")
@@ -299,10 +321,10 @@ func (f *programs) tree(rel string) ([]treeEntry, error) {
 	return entries, nil
 }
 
-// near is the path from the checkout's root of the entry in the commit at HEAD that rel,
-// with no entry of its own, differs from in letter case or Unicode form alone, or "" when
-// there is none. A file system that ignores case or Unicode form finds the file by rel,
-// and git does not.
+// near is the path from the checkout's root of the entry in the commit of
+// [programs.commit] that rel, which has no entry in that commit, differs from in letter
+// case or Unicode form alone, or "" when there is none. A file system that ignores case or
+// Unicode form finds the file by rel, and git does not.
 func (f *programs) near(rel string) (string, error) {
 	var found []string
 	mode := "040000"
@@ -312,7 +334,7 @@ func (f *programs) near(rel string) (string, error) {
 		}
 		// --full-tree lists the whole folder: in a checkout that is a folder of its
 		// repository, git ls-tree lists only the entries under that folder without it.
-		listed, err := f.list("ls-tree", "-z", "--full-tree", "HEAD:"+strings.TrimSuffix(f.prefix+strings.Join(found, "/"), "/"))
+		listed, err := f.list("ls-tree", "-z", "--full-tree", f.commit()+":"+strings.TrimSuffix(f.prefix+strings.Join(found, "/"), "/"))
 		if err != nil {
 			return "", err
 		}
@@ -366,7 +388,10 @@ func (f *programs) head() error {
 		return f.failed(err)
 	}
 	f.prefix = strings.TrimSuffix(out, "\n")
-	_, err = f.git("rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+	_, err = f.git("rev-parse", "--verify", "--quiet", f.commit()+"^{commit}")
+	if exit, ok := errors.AsType[*gitExit](err); ok && exit.code == 1 && f.at != "" {
+		return fmt.Errorf("Take the work item in again: a hook runs the file as committed in git.\n  The checkout %s does not have %s.", exports.HidePath(f.real), f.inCommit())
+	}
 	if exit, ok := errors.AsType[*gitExit](err); ok && exit.code == 1 {
 		return fmt.Errorf("%s\n  The checkout %s has no commit yet.", fix, exports.HidePath(f.real))
 	}

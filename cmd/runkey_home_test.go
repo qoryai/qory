@@ -168,7 +168,8 @@ func TestARunKeyComposesOutsideTheFolder(t *testing.T) {
 
 // TestARunKeyGetsInputsWithTheQoryMemberAlone is a walled run given a run key and no run
 // code, whose harness declares a push check for spec and sets extensions: the run has no
-// run documents, so inputs.json has the member qory alone, with the stack's
+// run documents, so inputs.json has the member qory alone, with the run key's run id, which
+// the run opens with and the session gets as QORY_RUN_ID, and the stack's
 // harness_extensions. The push check gets --inputs and that file, and the copy in the home
 // is there while the agent runs. With no --home the home is gone after the run, and with --home the
 // copy is.
@@ -225,8 +226,11 @@ func TestARunKeyGetsInputsWithTheQoryMemberAlone(t *testing.T) {
 			if checkErr != nil || refusal != nil {
 				t.Fatalf("the push of spec got %+v, %v, want it to pass\n%s", refusal, checkErr, checkLog(t, log))
 			}
+			if got := inputsRunID(t, in.written); got != api.runID {
+				t.Errorf("qory.run_id is %q, want the id the run opened with, %q", got, api.runID)
+			}
 			// The start artifacts are in the run's inputs folder, a new temporary folder.
-			want := regexp.MustCompile(`^\{"qory":\{"harness_extensions":\{"software-factory":\{"command_limits_minutes":\{"test":10\}\}\},"outputs":\[\],"start_commits":\[\],"start_artifacts":"/[^"]*/in/start-artifacts"\}\}\n$`)
+			want := regexp.MustCompile(`^\{"qory":\{"run_id":"` + keyRunID + `","harness_extensions":\{"software-factory":\{"command_limits_minutes":\{"test":10\}\}\},"outputs":\[\],"start_commits":\[\],"start_artifacts":"/[^"]*/in/start-artifacts"\}\}\n$`)
 			if !want.Match(in.written) || string(in.copied) != string(in.written) {
 				t.Errorf("inputs.json is %q and its copy in the home %q, want %q", in.written, in.copied, want)
 			}

@@ -1152,7 +1152,7 @@ func TestARunCodeWhoseHarnessBindsFlat(t *testing.T) {
 		if r.joined || cmd.ExitCode(r.err) != 1 {
 			t.Fatalf("%v (exit %d), want exit 1 before the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
 		}
-		wants(t, r.err.Error(), "the response to the run code does not pass qory's checks")
+		wants(t, r.err.Error(), "update qory, or ask an instance admin of Qory Apiary:\n  the response to the run code does not pass qory's checks")
 	})
 }
 

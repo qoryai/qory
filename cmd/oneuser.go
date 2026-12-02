@@ -22,7 +22,7 @@ import (
 // wall.user.
 const (
 	textOneUser         = "run qory as a dedicated user, and set wall.user in forager.yaml to its uid:gid"
-	textOneUserFromCode = "qory and the wall user are not one ordinary user, so the run did not start" + codeUsed
+	textOneUserFromCode = "qory and the wall user are not one ordinary user, so the run stopped" + codeUsed
 	textOneUserUIDs     = "\n  qory runs as uid %d and the wall user is %s; a walled run needs one ordinary user for both."
 )
 

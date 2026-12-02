@@ -1,10 +1,38 @@
 package worktree
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+// TestRemoveStopsWhenGitStatusFails is a worktree whose index git cannot read: the remove
+// stops with git status's error, the worktree is kept, and no git worktree remove runs.
+func TestRemoveStopsWhenGitStatusFails(t *testing.T) {
+	hermetic(t)
+	main := repository(t, "feature")
+	wt := filepath.Join(filepath.Dir(main), "wt-feature")
+	gitIn(t, main, "worktree", "add", "-q", wt, "feature")
+	index := filepath.Join(main, ".git", "worktrees", filepath.Base(wt), "index")
+	if err := os.WriteFile(index, []byte("not an index\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var ran []string
+	_, err := Remove(main, wt, Options{Offline: true, Trace: func(line string) { ran = append(ran, line) }})
+	if err == nil || !strings.HasPrefix(err.Error(), "Check the worktree at ") ||
+		!strings.Contains(err.Error(), " with git status, or remove it with --force: git status failed: ") {
+		t.Errorf("error %v, want the error of git status", err)
+	}
+	if _, err := os.Stat(wt); err != nil {
+		t.Errorf("the worktree is gone: %v", err)
+	}
+	for _, line := range ran {
+		if strings.HasPrefix(line, "git worktree remove") {
+			t.Errorf("ran %q", line)
+		}
+	}
+}
 
 // TestNetAloneReachesARemote: a git of [runner.git] fetches from no path, and one of [runner.net]
 // does.

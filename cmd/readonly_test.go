@@ -378,7 +378,7 @@ func checkStopped(t *testing.T, r codeRun, log, reason string) {
 	if want := []session.Outcome{{State: "failed", Reason: reason, ExitCode: -1}}; !slices.Equal(r.closes, want) {
 		t.Errorf("the run closed with %v, want %v", r.closes, want)
 	}
-	for _, call := range []string{"fetch image", "agent env", "setup", "join"} {
+	for _, call := range []string{"fetch image", "setup env", "setup", "join"} {
 		if slices.Contains(r.calls, call) {
 			t.Errorf("the calls %v contain %s", r.calls, call)
 		}
@@ -797,7 +797,7 @@ func TestAWriteRunKeepsTheSetupContainer(t *testing.T) {
 // stops before the join, exit 1, closes failed with read_needs_setup_removed and -1, and
 // its line has the error, with a phrase in place of an error that contains a secret.
 func TestAReadRunWhoseSetupContainerStaysStops(t *testing.T) {
-	const head = "The setup container of this read run was not removed, so the session did not start\n  A process in the container could write the checkout: "
+	const head = "The setup container of this run was not removed, so the session did not start\n  A process in the container could write the checkout: "
 	const tail = "; the code is used"
 	secret := "qak_" + strings.Repeat("a", 43)
 	for name, c := range map[string]struct {

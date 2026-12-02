@@ -1,0 +1,43 @@
+{
+  "steps": {
+    "build": {
+      "id": "build",
+      "command": "sh checks/build.sh",
+      "result_file": "out/build.json",
+      "minutes": 20,
+      "read_only": [
+        {
+          "path": "checks/build.sh"
+        }
+      ]
+    }
+  },
+  "put_back": {
+    "base": [
+      {
+        "commit": "0123456789abcdef0123456789abcdef01234567"
+      },
+      {
+        "repository": "example-org/api",
+        "commit": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      }
+    ],
+    "folders": [
+      {
+        "path": "checks"
+      },
+      {
+        "repository": "example-org/api",
+        "path": "."
+      }
+    ],
+    "keep": [
+      {
+        "path": "checks/fixtures/input.txt"
+      }
+    ],
+    "steps": [
+      "build"
+    ]
+  }
+}

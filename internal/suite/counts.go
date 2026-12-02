@@ -5,8 +5,10 @@ import (
 	"encoding/xml"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -28,6 +30,17 @@ var ErrMismatch = errors.New("the result file's totals do not match its testcase
 
 // ErrNotJUnit is the error of a result file that has no testsuite or testsuites element.
 var ErrNotJUnit = errors.New("the result file is not JUnit XML")
+
+// readers are the readers of a result file, by the Result format of the full row: [Judge]
+// reads the file with the reader of the row's format. A format is one more entry.
+var readers = map[string]func(data []byte) (Counts, error){formatJUnit: ParseJUnit}
+
+// formatJUnit is the Result format of JUnit XML, and of the result file of a plan whose
+// Commands table has no Result format column.
+const formatJUnit = "junit"
+
+// Formats are the Result formats that qory reads, sorted: the keys of the reader table.
+func Formats() []string { return slices.Sorted(maps.Keys(readers)) }
 
 // ParseJUnit reads the counts of text, a JUnit XML file, the form most test runners
 // write: each testcase element is a test; it failed when it has a failure or error

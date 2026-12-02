@@ -183,10 +183,11 @@ func TestALocalWriteRunWithAHandoffPushesThroughTheChecksThenRunsTheProgram(t *t
 
 // TestALocalRunWithASubmitProgramHasItsOutboxInItsInputs is a local walled run whose harness
 // has a submit program: the home has inputs.json with the member qory alone, as a run with a
-// run key has it, whose outbox is the copy's .qory/outbox, and the session gets no variable
-// QORY_OUTBOX. TestAPersonsUnwalledRunGetsNoInputs and
+// run key has it, whose run_id is the run's id and whose outbox is the copy's .qory/outbox,
+// and the session gets no variable
+// QORY_OUTBOX. TestAPersonsUnwalledRunGetsInputsWithTheRunsID and
 // TestAPersonsWalledRunsPushChecksGetNoInputs are local runs with no submit program, whose
-// home has no inputs.json.
+// inputs.json has no outbox.
 func TestALocalRunWithASubmitProgramHasItsOutboxInItsInputs(t *testing.T) {
 	localProgramCheckout(t)
 	bothChecks(t, func(context.Context, string, string) error { return nil })
@@ -211,12 +212,51 @@ func TestALocalRunWithASubmitProgramHasItsOutboxInItsInputs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"qory":{"harness_extensions":{},"outputs":[],"outbox":` + string(outbox) + `,"start_commits":[],"start_artifacts":""}}` + "\n"
+	// The copy is runs/<the run's id>/work.
+	runID := filepath.Base(filepath.Dir(dir))
+	want := `{"qory":{"run_id":"` + runID + `","harness_extensions":{},"outputs":[],"outbox":` + string(outbox) + `,"start_commits":[],"start_artifacts":""}}` + "\n"
 	if string(data) != want {
 		t.Errorf("inputs.json is\n%s\nwant\n%s", data, want)
 	}
 	if len(variables) != 0 {
 		t.Errorf("the session has the variables %q", variables)
+	}
+}
+
+// TestALocalRunWithASubmitProgramAndAWorkflowPromptHasBoth is a local walled run whose
+// harness has a submit program and whose prompt starts with the command of the workflow
+// write-acceptance-checks of the composed table: inputs.json in the home has the member
+// qory alone, with the run's id, the outbox of the copy and qory.workflow.
+func TestALocalRunWithASubmitProgramAndAWorkflowPromptHasBoth(t *testing.T) {
+	root, _, _ := localProgramCheckout(t)
+	workflowCheckout(t, root)
+	bothChecks(t, func(context.Context, string, string) error { return nil })
+	var data []byte
+	var readErr error
+	var dir string
+	hands := handsOffText(t)
+	agentInCopy(t, func(spec session.SessionSpec) {
+		data, readErr = os.ReadFile(filepath.Join(spec.HarnessHome, "inputs.json"))
+		dir = spec.Dir
+		hands(spec)
+	})
+	out, err := run(t, "run", "claude", "--", "/workflow-write-acceptance-checks", "123")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if readErr != nil {
+		t.Fatalf("the home has no inputs.json while the agent runs: %v", readErr)
+	}
+	outbox, err := json.Marshal(filepath.Join(dir, ".qory", "outbox"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The copy is runs/<the run's id>/work.
+	runID := filepath.Base(filepath.Dir(dir))
+	want := `{"qory":{"run_id":"` + runID + `","harness_extensions":{"software-factory":{"command_limits_minutes":{"test":10}}},"outputs":[],"outbox":` + string(outbox) +
+		`,"start_commits":[],"start_artifacts":"","workflow":{"judges":false,"name":"write-acceptance-checks"}}}` + "\n"
+	if string(data) != want {
+		t.Errorf("inputs.json is\n%s\nwant\n%s", data, want)
 	}
 }
 

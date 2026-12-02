@@ -129,8 +129,8 @@ func wantTry(t *testing.T, when string, got verdictTry, state string) {
 
 // loopWorkflows is the workflows table of the stack of [loopRepo], with hello that
 // writes and review-changes that reads and has a review group. judges is the line that
-// sets judges in hello's entry, "" for none: a run's harness document cannot set it, so
-// the stack that the document extends does.
+// sets judges in hello's entry, "" for none, in the stack that the run's harness document
+// extends.
 func loopWorkflows(judges string) string {
 	return "workflows:\n  hello:\n    access: write\n    plan: build-plan\n" + judges +
 		"  review-changes:\n    access: read\n    review_group: reviewers\n"

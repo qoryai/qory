@@ -191,7 +191,7 @@ func (s *runScope) check(ctx context.Context, checker *pushcheck.Checker, folder
 	// The check gets a copy of the inputs with the paths of its container. The harness's
 	// scope verb compares them with the folder it runs in and with --artifacts.
 	scoped := *checker
-	scoped.InputsData = pushcheck.ScopeInputs(scoped.InputsData, folder, pushcheck.WorkDir, pushcheck.FilesDir)
+	scoped.InputsData = pushcheck.ScopeInputs(scoped.InputsData, folder, r.Commit, pushcheck.WorkDir, pushcheck.FilesDir)
 	end, err := scoped.Scope(ctx, command, clone, snapshot, r.Commit, pushcheck.ScopeUser())
 	switch {
 	case err != nil:

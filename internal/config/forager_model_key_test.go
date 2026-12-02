@@ -206,7 +206,7 @@ func TestTheDocsModelKeysAndRunLimitsRead(t *testing.T) {
 				}
 				for _, c := range r.Credentials {
 					def := gateway.Credential{Name: c.Name, Env: c.Env, File: c.File, Adapter: c.Adapter, Argument: c.Argument, Hosts: c.Hosts, Scheme: c.Scheme, Username: c.Username, Header: c.Header, Paths: c.Paths, Placeholders: c.Placeholders,
-						Format: c.Format, Endpoint: c.Endpoint, OAuth: c.OAuth, KeyPrefixes: c.KeyPrefixes}
+						Format: c.Format, Endpoint: c.Endpoint, OAuth: c.OAuth, KeyPrefixes: c.KeyPrefixes, Steps: c.Steps}
 					if err := def.Check(); err != nil {
 						t.Errorf("%s: %s: %v", name, c.Name, err)
 					}

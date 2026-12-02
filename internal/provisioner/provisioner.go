@@ -144,7 +144,7 @@ type Client struct {
 // the run code the machine redeems, [Hidden]; the caller passes it to the machine it
 // starts for the dispatch alone, and clears it once passed, or once the dispatch is
 // dropped. GatewayURL is the gateway the code is bound to. MaxLifetimeMinutes is the
-// minutes after which the machine stops, counted from its start, 15 to 1470.
+// minutes after which the machine stops, counted from its start, 15 to 10080.
 type Claimed struct {
 	DispatchID string
 	PoolID     string

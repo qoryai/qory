@@ -742,7 +742,11 @@ func Remove(main, path string, o Options) (Removed, error) {
 		rm.Upstream = remote + "/" + branch
 	}
 	if !o.Force {
-		if status, _ := r.objects(path, "status", "--porcelain", "--untracked-files=no"); status != "" {
+		status, err := r.objects(path, "status", "--porcelain", "--untracked-files=no")
+		if err != nil {
+			return rm, fmt.Errorf("Check the worktree at %s with git status, or remove it with --force: git status failed: %w", value(path), err)
+		}
+		if status != "" {
 			return rm, fmt.Errorf("%s has uncommitted changes; commit or stash them, or remove with --force", value(path))
 		}
 	}

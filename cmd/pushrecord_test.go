@@ -130,9 +130,9 @@ func TestASessionThatPushedNothingMakesNoReport(t *testing.T) {
 
 // TestASlowProjectBaseReadNeverStopsThePushRecord is a read of the project base that lasts
 // until the push step ends, after a signal: the read comes after the report of pushed
-// commits, so Qory Apiary has the push. The read comes after the store of the outputs too,
-// and a signal ends it at once. A read that finds no base leaves the step's result as it
-// is. A signal during the report leaves no read.
+// commits, so Qory Apiary has the push. The read comes before the store of the outputs, a
+// signal ends it at once, and the store follows. A read that finds no base leaves the
+// step's result as it is. A signal during the report leaves no read.
 func TestASlowProjectBaseReadNeverStopsThePushRecord(t *testing.T) {
 	t.Run("a read until the step ends", func(t *testing.T) {
 		p := newPushRepo(t, "write")
@@ -172,8 +172,8 @@ func TestASlowProjectBaseReadNeverStopsThePushRecord(t *testing.T) {
 			waited = time.Since(began)
 		})()
 		r := p.run(t, writesAndCommits(t), nil)
-		if _, _, stored := p.api.counts(); storedAtRead != 1 || stored != 1 {
-			t.Errorf("%d versions stored when the read began and %d at the end, want 1 and 1\n%s", storedAtRead, stored, r.out)
+		if _, _, stored := p.api.counts(); storedAtRead != 0 || stored != 1 {
+			t.Errorf("%d versions stored when the read began and %d at the end, want 0 and 1\n%s", storedAtRead, stored, r.out)
 		}
 		if waited > 2*time.Second {
 			t.Errorf("the read went on %v after the signal, want it to end at the signal", waited)
@@ -209,6 +209,32 @@ func TestASlowProjectBaseReadNeverStopsThePushRecord(t *testing.T) {
 			t.Errorf("%d reports and %d rows, want 1 and 1\n%s", calls, len(rows), r.out)
 		}
 	})
+}
+
+// TestTheProjectBaseIsKeptOnlyWhenTheStoreSucceeds is a read of the project base that finds a
+// base before the store of the outputs: the run keeps it after a store that succeeds, and drops
+// it after a store that fails.
+func TestTheProjectBaseIsKeptOnlyWhenTheStoreSucceeds(t *testing.T) {
+	const base = "1234567890123456789012345678901234567890"
+	for _, fails := range []bool{false, true} {
+		t.Run(map[bool]string{false: "a store that succeeds", true: "a store that fails"}[fails], func(t *testing.T) {
+			p := newPushRepo(t, "write")
+			if fails {
+				p.api.post = func(_ int, w http.ResponseWriter) (bool, bool) {
+					failing(w, http.StatusBadRequest, "invalid_request", "")
+					return true, false
+				}
+			}
+			found, restore := cmd.SetProjectBaseFound(base)
+			defer restore()
+			r := p.run(t, writesAndCommits(t), nil)
+			got, read := found()
+			want := map[bool]string{false: base, true: ""}[fails]
+			if !read || got != want {
+				t.Errorf("the base was read: %v, and the run has %q, want true and %q\n%s", read, got, want, r.out)
+			}
+		})
+	}
 }
 
 func commitFirst(t *testing.T) func(string) {

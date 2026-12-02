@@ -1,0 +1,316 @@
+{
+  "steps": [
+    {
+      "id": "build",
+      "command": "sh checks/build.sh",
+      "result_file": "out/build.json",
+      "minutes": 20,
+      "read_only": [
+        {
+          "path": "checks/build.sh"
+        }
+      ]
+    },
+    {
+      "id": "api-check",
+      "repository": "example-org/api",
+      "command": "sh api/checks/run.sh",
+      "result_file": "out/api-check.json",
+      "minutes": 10,
+      "read_only": [
+        {
+          "repository": "example-org/api",
+          "path": "checks/run.sh"
+        },
+        {
+          "path": "checks/support files/data.txt"
+        }
+      ]
+    }
+  ],
+  "put_back": {
+    "base": [
+      {
+        "commit": "0123456789abcdef0123456789abcdef01234567"
+      },
+      {
+        "repository": "example-org/api",
+        "commit": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      }
+    ],
+    "folders": [
+      {
+        "path": "checks"
+      },
+      {
+        "repository": "example-org/api",
+        "path": "."
+      }
+    ],
+    "keep": [
+      {
+        "path": "checks/fixtures/input.txt"
+      }
+    ],
+    "steps": [
+      "build"
+    ]
+  },
+  "install": [
+    {
+      "repository": "example-org/r0",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r1",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r2",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r3",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r4",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r5",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r6",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r7",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r8",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r9",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r10",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r11",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r12",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r13",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r14",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r15",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r16",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r17",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r18",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r19",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r20",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r21",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r22",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r23",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r24",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r25",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r26",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r27",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r28",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r29",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r30",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r31",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r32",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r33",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r34",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r35",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r36",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r37",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r38",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r39",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r40",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r41",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r42",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r43",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r44",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r45",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r46",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r47",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r48",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r49",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    },
+    {
+      "repository": "example-org/r50",
+      "command": "sh checks/install.sh",
+      "minutes": 1
+    }
+  ]
+}

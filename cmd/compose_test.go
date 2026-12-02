@@ -91,16 +91,19 @@ func TestComposeWritesTheHomeAndLinksIt(t *testing.T) {
 }
 
 // TestComposeDryRunWritesNothing checks that --dry-run prints the report and leaves the
-// checkout exactly as it found it: no qory directory and no link.
+// checkout exactly as it found it: no qory directory and no link. The home is built in one
+// temporary stage, which is gone after.
 func TestComposeDryRunWritesNothing(t *testing.T) {
 	root := newCheckout(t)
 	copyFixture(t, "two-modules", root)
 	before := snapshot(t, root)
+	stages := watchStages(t)
 
 	out, err := run(t, "harness", "compose", "--dry-run")
 	if err != nil {
 		t.Fatal(err)
 	}
+	stagesGone(t, *stages, 1)
 	wants(t, out,
 		ui.Mark+" acme/app · claude opus",
 		"Modules",
@@ -119,6 +122,128 @@ func TestComposeDryRunWritesNothing(t *testing.T) {
 	if !maps.Equal(snapshot(t, root), before) {
 		t.Error("the dry run changed the checkout")
 	}
+}
+
+// watchStages makes every check and dry run of the test build in a new folder under the
+// test's temporary folder, and returns the list of those folders, in the order they were
+// made.
+func watchStages(t *testing.T) *[]string {
+	t.Helper()
+	var stages []string
+	t.Cleanup(cmd.SetCheckStage(func() (string, string, error) {
+		tmp, err := os.MkdirTemp(tempDir(t), "stage-")
+		stages = append(stages, tmp)
+		return tmp, filepath.Join(tmp, "home"), err
+	}))
+	return &stages
+}
+
+// stagesGone checks that the command took want stages and that none of their folders is
+// left.
+func stagesGone(t *testing.T, stages []string, want int) {
+	t.Helper()
+	if len(stages) != want {
+		t.Errorf("took %d stages, want %d", len(stages), want)
+	}
+	for _, s := range stages {
+		if _, err := os.Lstat(s); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("stage folder %s: %v, want it removed", s, err)
+		}
+	}
+}
+
+// TestComposeDryRunStopsWhereComposeStops sets up what the build of the home refuses: an
+// agent file whose frontmatter is not closed, a link where the home goes, and a file
+// where the home goes. The dry run checks the home's path and builds the home in a
+// temporary stage, so it stops with the error the compose stops with and leaves the
+// checkout as it was. A stage it took is gone after.
+func TestComposeDryRunStopsWhereComposeStops(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		setup  func(t *testing.T, root string)
+		prefix string // the start of the error
+		stages int    // the stages the dry run takes: none when the home's path stops it
+	}{
+		{"an agent file the build refuses", func(t *testing.T, root string) {
+			writeFile(t, filepath.Join(root, "modules", "core", "agents", "reviewer.md"), "---\nname: reviewer\ndescription: reviews\n")
+		}, "Fix the frontmatter of the agent ", 1},
+		{"a link where the home goes", func(t *testing.T, root string) {
+			elsewhere := filepath.Join(tempDir(t), "elsewhere")
+			if err := os.Mkdir(elsewhere, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(filepath.Join(root, ".qory"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(elsewhere, filepath.Join(root, ".qory", "harness")); err != nil {
+				t.Fatal(err)
+			}
+		}, filepath.Join(".qory", "harness") + " links to ", 0},
+		{"a file where the home goes", func(t *testing.T, root string) {
+			writeFile(t, filepath.Join(root, ".qory", "harness"), "a file\n")
+		}, filepath.Join(".qory", "harness") + " is not a link qory wrote", 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root := newCheckout(t)
+			copyFixture(t, "two-modules", root)
+			c.setup(t, root)
+			before := snapshot(t, root)
+			stages := watchStages(t)
+
+			out, dryErr := run(t, "harness", "compose", "--dry-run")
+			if dryErr == nil {
+				t.Fatalf("the dry run passed:\n%s", out)
+			}
+			if got := strings.TrimPrefix(dryErr.Error(), root+string(filepath.Separator)); !strings.HasPrefix(got, c.prefix) {
+				t.Errorf("dry run: %v, want it to start with %q", dryErr, c.prefix)
+			}
+			lacks(t, out, "dry run: nothing written")
+			stagesGone(t, *stages, c.stages)
+			if !maps.Equal(snapshot(t, root), before) {
+				t.Error("the dry run changed the checkout")
+			}
+
+			_, err := run(t, "harness", "compose")
+			if err == nil || err.Error() != dryErr.Error() {
+				t.Errorf("compose: %v\nwant the dry run's: %v", err, dryErr)
+			}
+		})
+	}
+}
+
+// TestComposeDryRunListsTheEnvOfEveryRuntime composes for claude, whose launch gets the
+// modules' variables, then dry runs for codex. The home will hold both runtimes, so the
+// dry run's Env table lists claude's variables, as the report of the compose does.
+func TestComposeDryRunListsTheEnvOfEveryRuntime(t *testing.T) {
+	root := newCheckout(t)
+	copyFixture(t, "two-modules", root)
+	if out, err := run(t, "harness", "compose"); err != nil {
+		t.Fatalf("compose: %v\n%s", err, out)
+	}
+	rows := []string{
+		"Env",
+		"A  core  default, module core, settings/claude/settings.json",
+		"B  1     default, module nextjs, settings/claude/settings.json",
+	}
+	before := snapshot(t, root)
+
+	out, err := run(t, "harness", "compose", "--runtime", "codex", "--dry-run")
+	if err != nil {
+		t.Fatalf("dry run: %v\n%s", err, out)
+	}
+	wants(t, out, append(rows, "dry run: nothing written")...)
+	if !maps.Equal(snapshot(t, root), before) {
+		t.Error("the dry run changed the checkout or the home")
+	}
+
+	if out, err := run(t, "harness", "compose", "--runtime", "codex"); err != nil {
+		t.Fatalf("compose for codex: %v\n%s", err, out)
+	}
+	out, err = run(t, "harness", "inspect")
+	if err != nil {
+		t.Fatalf("inspect: %v\n%s", err, out)
+	}
+	wants(t, out, rows...)
 }
 
 // TestComposeFlags covers the flags one at a time: a stack outside the discovery path,

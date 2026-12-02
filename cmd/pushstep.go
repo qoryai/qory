@@ -32,6 +32,8 @@ import (
 // The words of the push step of a write run. textChangesLeft is the message of the commit
 // of what the agent left, with the run's number. textNoOutputType has the fix of the workflow
 // model, with the fix of [preparation.WorkBranch.DeleteBranch] when the run pushed a branch.
+// textNotStored and textStoreUnknown have that fix on line 2: it names each pushed
+// repository, so line 1 cannot hold it.
 const (
 	textChangesLeft     = "Changes left by run %d"
 	textNoRunNumber     = "Check the run's gateway. The response to GET /work-item has no run number" + codeUsed
@@ -42,9 +44,9 @@ const (
 	textPushNoReadProxy = "Take the work item in again in Qory Apiary: the run's host proxy did not open.\n  qory could not read the head of the branch, so it pushed nothing.\n  Cause: %s" + codeUsed
 	textPushNoRunAPI    = "take the work item in again in Qory Apiary: the run API is not reachable" + codeUsed + "\n  %s"
 	textNoOutputType    = "Define %s in the workspace's Artifact types, then run the round again.%s"
-	textNotStored       = "%s, then take the work item in again: qory pushed %s, and the version of the artifact %s was not stored: %s" + codeUsed
+	textNotStored       = "delete the pushed branch, then take the work item in again:\n  %s; qory pushed %s, and the version of the artifact %s was not stored: %s" + codeUsed
 	textOutputNotStored = "take the work item in again: output %s was not stored" + codeUsed + "\n  %s"
-	textStoreUnknown    = "check the artifact %s of the work item in Qory Apiary; with no version of this run, %s; then take the work item in again: qory pushed %s, and the request that stores its version ended with no response, so the version may or may not be stored: %s" + codeUsed
+	textStoreUnknown    = "check the artifact %s of the work item in Qory Apiary;\n  with no version of this run, %s; then take the work item in again: qory pushed %s, and the request that stores its version ended with no response, so the version may or may not be stored: %s" + codeUsed
 	textOutputKept      = "take the work item in again: the outbox keeps %s" + codeUsed + "\n  qory stored the output and could not remove the file: %s"
 	textOutputUnknown   = "check output %s in Qory Apiary: it may or may not be stored.\n  With no version of this run, take the work item in again. The store had no response: %s" + codeUsed
 	textSetupStays      = "take the work item in again in Qory Apiary: the setup container of this run was not removed, so a process in it could write the working folder, and qory pushed nothing: %s" + codeUsed
@@ -318,9 +320,9 @@ func pushWork(ctx, signal context.Context, run openedRun, stderr io.Writer, bran
 // pushWorkBranch pushes what the agent left on branch, as [pushWork] has it, and reports what
 // the push moved. check is the check of [preparation.Push] before the first push, nil for
 // none. runEnded is the line of [runEndedLine] when the report found the run over. After
-// the report, unless the push or the report failed or the run is over, it calls store,
-// then reads the project base, see [preparation.ReadProjectBase], on a context that also
-// ends at signal: the read is the step's last work, so a slow forge delays nothing.
+// the report, unless the push or the report failed or the run is over, it reads the project
+// base, see [preparation.ReadProjectBase], on a context that also ends at signal, closes the
+// read proxy and calls store. A store that fails drops the base that the read found.
 func pushWorkBranch(ctx, signal context.Context, run openedRun, w io.Writer, branch *preparation.WorkBranch, dir string, runNumber int, end string, agentStopped bool, check func([]preparation.Repository) error, store func() error) (runEnded string, err error) {
 	h, err := run.PushProxy()
 	if err != nil {
@@ -343,7 +345,7 @@ func pushWorkBranch(ctx, signal context.Context, run openedRun, w io.Writer, bra
 	}
 	_, pushErr := preparation.Push(ctx, dir, os.Environ(), branch, message, read.proxy, h.proxy, agentStopped, check, w)
 	// The push proxy ends with the push. The read proxy stays open for the project base
-	// alone: the store does not use it.
+	// alone, and closes before the store, which does not use it.
 	h.close()
 	runEnded, recordErr := recordPushed(ctx, run, branch)
 	switch {
@@ -356,20 +358,41 @@ func pushWorkBranch(ctx, signal context.Context, run openedRun, w io.Writer, bra
 	case runEnded != "":
 		return runEnded, nil
 	}
-	if err := store(); err != nil {
-		return "", err
-	}
-	// The project base, which a review after the session reads, comes last, on a context
-	// that a signal ends too: after a signal no review follows, and the step's time after
-	// the signal stays with the record and the store.
+	// The project base, which a review after the session reads, comes before the store, on a
+	// context that a signal ends too: after a signal no review follows, and the step's time
+	// after the signal stays with the record and the store. The read proxy closes before the
+	// store starts, so the read credential is not open while the store waits.
+	before := projectBaseOf(branch)
 	readCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	stop := context.AfterFunc(signal, cancel)
-	defer stop()
 	if readCtx.Err() == nil && signal.Err() == nil {
 		readProjectBase(readCtx, dir, os.Environ(), branch, read.proxy)
 	}
+	stop()
+	cancel()
+	read.close()
+	if err := store(); err != nil {
+		// A base read for a version that was not stored is dropped, as when no read ran.
+		setProjectBase(branch, before)
+		return "", err
+	}
 	return "", nil
+}
+
+// projectBaseOf is the [preparation.WorkRepository.ProjectBase] of the run's target, the first
+// repository of branch, "" for none.
+func projectBaseOf(branch *preparation.WorkBranch) string {
+	if len(branch.Repositories) == 0 {
+		return ""
+	}
+	return branch.Repositories[0].ProjectBase
+}
+
+// setProjectBase sets the [preparation.WorkRepository.ProjectBase] of the run's target to base.
+func setProjectBase(branch *preparation.WorkBranch, base string) {
+	if len(branch.Repositories) > 0 {
+		branch.Repositories[0].ProjectBase = base
+	}
 }
 
 // readProjectBase is [preparation.ReadProjectBase]; a test replaces it with a slow one.

@@ -228,11 +228,13 @@ func (f Folder) HeadSession(source string) (Session, error) {
 	}, nil
 }
 
-// Entry is a path of the commit that the copy leaves out, with its mode: 120000 for a link
-// and 160000 for a submodule.
+// Entry is a path of the commit that the copy leaves out, with its mode, 120000 for a link
+// and 160000 for a submodule, and its object id as the commit's file list has it: the blob
+// of the link's target, or the submodule's commit.
 type Entry struct {
 	Mode string
 	Path string
+	ID   string
 }
 
 // Result reads what the session wrote, once it ended: the paths of the commit that the
@@ -262,8 +264,11 @@ func (f Folder) Result() ([]Entry, error) {
 		if !ok {
 			return nil, &Stop{Cause: "The list of paths that the copy left out has a line qory cannot read", Detail: strconv.Quote(line)}
 		}
-		mode, _, _ := strings.Cut(meta, " ")
-		out = append(out, Entry{Mode: mode, Path: path})
+		fields := strings.Fields(meta)
+		if len(fields) != 3 {
+			return nil, &Stop{Cause: "The list of paths that the copy left out has a line qory cannot read", Detail: strconv.Quote(line)}
+		}
+		out = append(out, Entry{Mode: fields[0], Path: path, ID: fields[2]})
 	}
 	return out, nil
 }
@@ -396,6 +401,10 @@ fresh_objects() (
 	done
 )
 `
+
+// FreshObjectsFiles are the files that fresh_objects of [FreshObjects] writes in TARGET,
+// besides those of a git folder, while it copies. A caller removes them after a copy.
+var FreshObjectsFiles = []string{"ids", "list", "found", "pack"}
 
 // script is the session's script. Its arguments are the PATH, the source's git folder, the
 // copy's folder, the commit, the base commit, "" for none, the project base, "" for none,

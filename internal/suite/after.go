@@ -6,6 +6,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/qoryai/qory/internal/hostgit"
@@ -19,8 +20,16 @@ const (
 	StateFolder = ".git/qory-suite"
 	statusFile  = StateFolder + "/status"
 	resultCopy  = StateFolder + "/result"
+	// gitError is the file of the standard error of the script's git commands. Judge does
+	// not read it: the script prints it only when it exits 71 or 72.
+	gitError = StateFolder + "/git-error"
 	// maxStatus is the most bytes of the status file that qory reads.
 	maxStatus = 256
+	// maxGitErrorLines is the most lines of [gitError] that the script prints. It prints
+	// them with the shell's read and printf, so the image needs no other program for them.
+	// shortcut: one line has no length cap; cap its bytes when a git error line is found
+	// that floods the suite's output.
+	maxGitErrorLines = 20
 )
 
 // HeadMarker is the start of the first line that the script prints to standard output once
@@ -37,8 +46,8 @@ const MaxCommandBytes = 64 << 10
 
 // The exit statuses of the script before the suite's command ran.
 const (
-	// ExitNoState is the exit status of a script that could not make [StateFolder] or a
-	// temporary folder.
+	// ExitNoState is the exit status of a script that could not make [StateFolder] with
+	// its file [gitError], or a temporary folder.
 	ExitNoState = 70
 	// ExitNoClone is the exit status of a script whose clone of the commit failed.
 	ExitNoClone = 71
@@ -59,22 +68,34 @@ const (
 // 0. Otherwise it clones HEAD into a new folder of the container with git, hooks off and
 // no hard link, so no file that the agent left untracked or ignored reaches the suite.
 // Each git of the script starts with [scriptGit]. The read of HEAD keeps its standard
-// output, the commit, and sends its standard error to /dev/null. The clone and the
-// checkout send both to /dev/null. So no filter, attribute or file name of the commit
-// reaches the step's output before the marker. In the clone the script deletes the result
-// file, prints the line "qory-suite-head <commit>" to its standard output, writes "ran
-// <commit>" to the status file and runs the command with a home folder that the command
-// can write. It copies the result file to the folder, and exits with the command's status.
+// output, the commit. The clone and the checkout send theirs to /dev/null. Each sends its
+// standard error to [gitError]. So no filter, attribute or file name of the commit reaches
+// the step's standard output before the marker. When the script exits 71 or 72, it prints
+// the first [maxGitErrorLines] lines of [gitError] to standard error after its line, so
+// the person sees why git failed; [ReadHead] reads only standard output. In the clone the
+// script deletes the result file, prints the line "qory-suite-head <commit>" to its
+// standard output, writes "ran <commit>" to the status file and runs the command with a
+// home folder that the command can write. It copies the result file to the folder, and
+// exits with the command's status.
 var script = `cmd=$1; file=$2; start=$3; tested=$4; proto=$5
 d=` + StateFolder + `
-if ! rm -rf "$d" || ! mkdir -m 700 "$d"; then
+err=` + gitError + `
+if ! rm -rf "$d" || ! mkdir -m 700 "$d" || ! true >"$err"; then
   echo "qory: could not make the folder $d in the workspace." >&2
   exit 70
 fi
-head=$(` + scriptGit(`"$proto"`) + ` rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)
+reason() {
+  n=0
+  while [ "$n" -lt ` + strconv.Itoa(maxGitErrorLines) + ` ] && { IFS= read -r line || [ -n "$line" ]; }; do
+    printf '%s\n' "$line" >&2
+    n=$((n + 1))
+  done <"$err"
+}
+head=$(` + scriptGit(`"$proto"`) + ` rev-parse --verify --quiet 'HEAD^{commit}' 2>"$err")
 st=$?
 if [ "$st" -gt 1 ] || { [ "$st" -eq 1 ] && [ -n "$start" ]; }; then
   echo "qory: git could not read HEAD of the workspace." >&2
+  reason
   exit 72
 fi
 if [ -z "$head" ] || [ "$head" = "$tested" ]; then
@@ -83,9 +104,10 @@ if [ -z "$head" ] || [ "$head" = "$tested" ]; then
 fi
 work=$(mktemp -d) || { echo "qory: could not make a temporary folder." >&2; exit 70; }
 src=$work/src
-if ! ` + scriptGit("file") + ` clone --upload-pack="GIT_ALLOW_PROTOCOL=$proto git-upload-pack" --quiet --no-local --no-hardlinks --no-checkout -- "$PWD" "$src" >/dev/null 2>&1 ||
-  ! ` + scriptGit(`"$proto"`) + ` -C "$src" checkout --quiet --detach "$head" >/dev/null 2>&1; then
+if ! ` + scriptGit("file") + ` clone --upload-pack="GIT_ALLOW_PROTOCOL=$proto git-upload-pack" --quiet --no-local --no-hardlinks --no-checkout -- "$PWD" "$src" >/dev/null 2>"$err" ||
+  ! ` + scriptGit(`"$proto"`) + ` -C "$src" checkout --quiet --detach "$head" >/dev/null 2>"$err"; then
   echo "qory: could not clone the commit '$head' of the workspace." >&2
+  reason
   exit 71
 fi
 if [ -n "$file" ]; then rm -f -- "$src/$file"; fi
@@ -221,8 +243,9 @@ func (o Outcome) NotStarted() bool { return (o.State == Failed || o.State == Tim
 // Skipped when the status file is "skipped" and the script exited 0; Timeout at the cap,
 // and Stopped when a stop from outside cut the step; Failed when the script did not get to
 // the command, when the command exited other than 0, when a test failed, or when it ran 0
-// tests. With exit status 0 and no readable result file the suite is Passed, with no
-// counts.
+// tests. It reads the result file with the reader of the row's format, see [Formats]. With
+// exit status 0 and no readable result file the suite is Passed, with no counts. A result
+// file whose format has no reader, a row that [FullRow] refuses, leaves the suite Failed.
 func Judge(workspace string, full Full, end End) Outcome {
 	kind, commit := readStatus(workspace)
 	out := Outcome{Commit: commit, Started: kind == "ran", ExitCode: end.ExitCode}
@@ -243,7 +266,11 @@ func Judge(workspace string, full Full, end End) Outcome {
 	}
 	out.State = Failed
 	if full.ResultFile != "" {
-		counts, err := ParseJUnit(ReadResult(workspace, resultCopy))
+		read, ok := readers[full.Format]
+		if !ok {
+			return out
+		}
+		counts, err := read(ReadResult(workspace, resultCopy))
 		switch {
 		case errors.Is(err, ErrMismatch):
 			out.Mismatch = true

@@ -182,7 +182,7 @@ func newHookCase(t *testing.T, files map[string]string, hooks ...compose.Hook) *
 	run := hookFakeRun{apiRun: apiRun{api: c.api, dir: t.TempDir()}, steps: &c.steps, removed: &c.removed}
 	c.setup = hookSetup{
 		run: run, spec: &runSpec{}, runID: "r1", walled: true, home: home, checkout: c.checkout,
-		workflow: "review-changes", number: 1, commit: c.commit, start: c.commit, stderr: &c.stderr,
+		workflow: "review-changes", number: 1, commit: c.commit, stderr: &c.stderr,
 		said: func(line string) { c.said = append(c.said, line) },
 	}
 	return c
@@ -1028,18 +1028,18 @@ func TestARunWithNoWallMakesEachHookRed(t *testing.T) {
 }
 
 // TestAHookAtTheStartRunsBeforeTheJoin: a hook at before-matrix, the start of verify-a-ticket,
-// runs at session 1's openHooks, before the join, with its program from the run's start commit, and its red
-// result changes the session's verdict once the session ended.
+// runs at session 1's openHooks, before the join, with its program from the hooks' commit, not
+// from a later commit at HEAD, and its red result changes the session's verdict once the
+// session ended.
 func TestAHookAtTheStartRunsBeforeTheJoin(t *testing.T) {
 	hook := compose.Hook{
 		Workflow: "verify-a-ticket", At: "before-matrix", PointAt: hookrun.PointStart, Kind: "check",
 		Name: "matrix.sh", Run: []string{"scripts/matrix.sh"}, Required: true, TimeoutSeconds: 600, Index: 0,
 	}
 	hc := newHookCase(t, map[string]string{"scripts/matrix.sh": "#!/bin/sh\necho start\nexit 3\n"}, hook)
-	start := hc.commit
 	hookFile(t, hc.checkout, "scripts/matrix.sh", "#!/bin/sh\necho later\nexit 0\n")
 	hookGit(t, hc.checkout, "commit", "--quiet", "-am", "a later session's change")
-	hc.setup.workflow, hc.setup.start, hc.setup.commit = "verify-a-ticket", start, hookGit(t, hc.checkout, "rev-parse", "HEAD")
+	hc.setup.workflow = "verify-a-ticket"
 	h := hc.open(t)
 	if len(hc.ran) != 1 {
 		t.Fatalf("%d hooks ran before the join, want 1", len(hc.ran))
@@ -1553,50 +1553,70 @@ func TestARedHookWithMoreFindingsThanAVerdictHasPointsStillPostsChangesRequested
 	}
 }
 
-// TestHookCommitsAreTheWorkBranchsOrHEADBeforeTheFirstJoin: with a work branch, the hooks
-// at the end take the target's commit, those at the end of a review session and those at
-// the start the run's; with none, both take HEAD as the first call read it.
-func TestHookCommitsAreTheWorkBranchsOrHEADBeforeTheFirstJoin(t *testing.T) {
-	branch := &preparation.WorkBranch{Repositories: []preparation.WorkRepository{{Dir: ".", Commit: "c2", Start: "c1"}}}
-	var pinned hookPin
-	if commit, start := hookCommits(branch, "", &pinned, false); commit != "c2" || start != "c1" {
-		t.Errorf("commits %s, %s", commit, start)
-	}
-	if commit, start := hookCommits(branch, "", &pinned, true); commit != "c1" || start != "c1" {
-		t.Errorf("a review session's commits %s, %s, want the run's start c1", commit, start)
-	}
+// TestTheHooksCommitIsHEADBeforeTheFirstCompose: the commit of the hooks' programs is HEAD as
+// the first call read it, before session 1's compose, in every session after it: neither the
+// switch to the work branch nor an agent's commit changes it. No git reads HEAD, so a
+// configuration that git cannot read changes nothing.
+func TestTheHooksCommitIsHEADBeforeTheFirstCompose(t *testing.T) {
 	repo := workspaceRepo(t)
 	head := hookGit(t, repo, "rev-parse", "HEAD")
-	if commit, start := hookCommits(nil, repo, &pinned, false); commit != head || start != head {
-		t.Errorf("commits %s, %s, want %s", commit, start, head)
+	var pinned hookPin
+	if got := pinned.head(repo); got != head {
+		t.Errorf("the commit %q, want HEAD %s", got, head)
 	}
+	hookGit(t, repo, "checkout", "--quiet", "-b", "qory/item")
 	hookGit(t, repo, "commit", "--quiet", "--allow-empty", "-m", "the agent's")
-	if commit, _ := hookCommits(nil, repo, &pinned, false); commit != head {
-		t.Errorf("a later session's commit %s, want %s", commit, head)
+	if got := pinned.head(repo); got != head {
+		t.Errorf("a later session's commit %q, want %s", got, head)
 	}
-	// No git reads HEAD, so a configuration that git cannot read changes nothing.
 	head = hookGit(t, repo, "rev-parse", "HEAD")
 	if err := os.WriteFile(filepath.Join(repo, ".git", "config"), []byte("[not a configuration\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if commit, _ := hookCommits(nil, repo, new(hookPin), false); commit != head {
-		t.Errorf("commit %q, want %s", commit, head)
+	if got := new(hookPin).head(repo); got != head {
+		t.Errorf("the commit %q, want %s", got, head)
 	}
 }
 
-// TestAHEADThatCouldNotBeReadMakesTheHooksRed: with no work branch and a checkout whose HEAD has
-// no commit before session 1, a later session takes no commit either, after an agent committed,
+// TestAnEarlierStagesCommitDoesNotReplaceAHooksProgram: target_version has a required hook's
+// program that exits 1. An earlier stage of the work item pushed a commit to the work branch
+// that rewrites it to exit 0, and the switch after session 1's compose checks that commit out.
+// The hook runs the program of target_version, is red, and the verdict changes.
+func TestAnEarlierStagesCommitDoesNotReplaceAHooksProgram(t *testing.T) {
+	hc := newHookCase(t, map[string]string{"scripts/check.sh": "#!/bin/sh\necho target\nexit 1\n"}, checkHook(0, "check.sh", "scripts/check.sh"))
+	var pinned hookPin
+	target := pinned.head(hc.checkout)
+	hookGit(t, hc.checkout, "checkout", "--quiet", "-b", "qory/item")
+	hookFile(t, hc.checkout, "scripts/check.sh", "#!/bin/sh\necho earlier stage\nexit 0\n")
+	hookGit(t, hc.checkout, "commit", "--quiet", "-am", "an earlier stage's push")
+	if hc.setup.commit = pinned.head(hc.checkout); hc.setup.commit != target {
+		t.Fatalf("the hooks read %s, want target_version %s", hc.setup.commit, target)
+	}
+	hc.end(t, hc.open(t))
+	if logged := hc.logged(); !strings.Contains(logged, "target\n") || strings.Contains(logged, "earlier stage") {
+		t.Errorf("the hook printed:\n%s", logged)
+	}
+	if r := hc.records(t); len(r) != 1 || r[0].Verdict != hookrun.Red {
+		t.Errorf("records %+v, want one red", r)
+	}
+	if posted := hc.api.verdicts(); len(posted) != 1 || !strings.HasPrefix(posted[0], `{"verdict":"changes-requested"`) {
+		t.Errorf("posted %q, want changes-requested", posted)
+	}
+}
+
+// TestAHEADThatCouldNotBeReadMakesTheHooksRed: a checkout whose HEAD has no commit before
+// session 1's compose gives no commit in a later session either, after an agent committed,
 // and each program hook is red with the cause and does not run.
 func TestAHEADThatCouldNotBeReadMakesTheHooksRed(t *testing.T) {
 	empty := t.TempDir()
 	hookGit(t, empty, "init", "--quiet")
 	var pinned hookPin
-	if commit, start := hookCommits(nil, empty, &pinned, false); commit != "" || start != "" {
-		t.Errorf("commits %q, %q, want none", commit, start)
+	if got := pinned.head(empty); got != "" {
+		t.Errorf("the commit %q, want none", got)
 	}
 	hookGit(t, empty, "commit", "--quiet", "--allow-empty", "-m", "the agent's")
-	if commit, _ := hookCommits(nil, empty, &pinned, false); commit != "" {
-		t.Errorf("a later session's commit %s, want none", commit)
+	if got := pinned.head(empty); got != "" {
+		t.Errorf("a later session's commit %s, want none", got)
 	}
 	hc := newHookCase(t, map[string]string{"scripts/check.sh": "#!/bin/sh\nexit 0\n"}, checkHook(0, "check.sh", "scripts/check.sh"))
 	hc.setup.commit = ""

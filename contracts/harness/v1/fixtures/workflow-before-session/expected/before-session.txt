@@ -1,0 +1,2 @@
+replay check-lock replay_manifest check-criteria version fix
+verify check-lock step_manifest check-criteria criteria.version write-checks

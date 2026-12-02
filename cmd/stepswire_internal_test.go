@@ -1,0 +1,142 @@
+package cmd
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/qoryai/forager/wall"
+
+	"github.com/qoryai/qory/internal/preparation"
+	"github.com/qoryai/qory/internal/stepclone"
+)
+
+// preparationRepo is a repository of the run's list with the path and the folder dir.
+func preparationRepo(path, dir string) preparation.WorkRepository {
+	return preparation.WorkRepository{Path: path, Dir: dir}
+}
+
+// stepsPlanOf is a plan of the steps of sc, with the clones folder of sc beside its results.
+func stepsPlanOf(sc *stepCase) *stepsPlan {
+	return &stepsPlan{workflow: "verify", manifest: sc.s.manifest, source: sc.s.source, repos: sc.s.repos,
+		clones: sc.clones, under: sc.s.under, clonesDir: sc.s.clonesDir}
+}
+
+// TestThePlannedStepsGetTheSpecsLimitsAndPrintEachStop runs the steps of a plan with the
+// Forager files, the written places and the limits of the session's spec, and prints the
+// line of each step that stopped, its second line indented, with the step.
+func TestThePlannedStepsGetTheSpecsLimitsAndPrintEachStop(t *testing.T) {
+	sc := newStepCase(t, putBackManifest())
+	sc.clones.stop = map[string]string{"second/b": "Restore tests/.gitattributes, then run Verify again.\nThe file changed."}
+	spec := &runSpec{}
+	spec.Dir = t.TempDir()
+	spec.ForagerFiles, spec.Written = []string{"/forager/files"}, []string{spec.Dir}
+	spec.Limits = wall.Limits{CPUs: "2", Memory: "4g", PIDs: 512}
+	var said []string
+	folder, err := runPlannedSteps(context.Background(), stepsPlanOf(sc), sc.run, spec, 1, func(line string) { said = append(said, line) })
+	if err != nil || folder != stepResultsDir(sc.s.under, 1) {
+		t.Fatalf("runPlannedSteps: %q, %v", folder, err)
+	}
+	for _, s := range sc.run.specs {
+		if !slices.Equal(s.ForagerFiles, spec.ForagerFiles) || !slices.Equal(s.Written, spec.Written) || s.Limits != spec.Limits {
+			t.Errorf("step %s got %v, %v, %+v, want the spec's", s.Name, s.ForagerFiles, s.Written, s.Limits)
+		}
+	}
+	want := []string{"Restore tests/.gitattributes, then run Verify again.\n  The file changed.\n" +
+		"  Step second/b stopped, and its result has this line. The session starts with the results of every step."}
+	if !slices.Equal(said, want) {
+		t.Errorf("said %q, want %q", said, want)
+	}
+}
+
+// TestAStepAtTheTimeLimitDoesNotSayTheSessionStarts runs the steps past the run's time limit:
+// the step does not run, and its line leaves out that the session starts, since the run ends.
+func TestAStepAtTheTimeLimitDoesNotSayTheSessionStarts(t *testing.T) {
+	sc := newStepCase(t, oneStep())
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	spec := &runSpec{}
+	spec.Dir = t.TempDir()
+	var said []string
+	if _, err := runPlannedSteps(ctx, stepsPlanOf(sc), sc.run, spec, 1, func(line string) { said = append(said, line) }); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{textStepTimeBefore + "\n  Step first/a stopped, and its result has this line."}
+	if !slices.Equal(said, want) || len(sc.run.specs) != 0 {
+		t.Errorf("said %q with %d steps run, want %q and none", said, len(sc.run.specs), want)
+	}
+}
+
+// TestACancelDuringACloneShowsTheCancel is a run stopped while the last step's clone is made:
+// the clone fails with its stop line, and the run returns the cancel, prints no line, and
+// leaves no results.
+func TestACancelDuringACloneShowsTheCancel(t *testing.T) {
+	sc := newStepCase(t, oneStep())
+	ctx, cancel := context.WithCancel(context.Background())
+	sc.clones.fail = func() error {
+		cancel()
+		return &stepclone.Stop{Line: "Fetch the repository again, then run again."}
+	}
+	var said []string
+	spec := &runSpec{}
+	spec.Dir = t.TempDir()
+	folder, err := runPlannedSteps(ctx, stepsPlanOf(sc), sc.run, spec, 1, func(line string) { said = append(said, line) })
+	if !errors.Is(err, context.Canceled) || folder != "" || said != nil {
+		t.Errorf("runPlannedSteps: %q, %v, said %q, want the cancel", folder, err, said)
+	}
+	if _, err := os.Lstat(stepResultsDir(sc.s.under, 1)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a cancelled run left its results: %v", err)
+	}
+}
+
+// TestStepFoldersOutsideEveryBoundFolder stops a run before its first step when the folder
+// of the clones or of the results lies in the checkout or in a mount of the session.
+func TestStepFoldersOutsideEveryBoundFolder(t *testing.T) {
+	for name, bound := range map[string]func(sc *stepCase, spec *runSpec){
+		"the checkout holds the results": func(sc *stepCase, spec *runSpec) { spec.Dir = sc.s.under },
+		"a mount holds the clones": func(sc *stepCase, spec *runSpec) {
+			spec.Mounts = []wall.Mount{{Path: filepath.Dir(sc.s.clonesDir), ReadOnly: true}}
+		},
+	} {
+		sc := newStepCase(t, oneStep())
+		spec := &runSpec{}
+		spec.Dir = t.TempDir()
+		bound(sc, spec)
+		_, err := runPlannedSteps(context.Background(), stepsPlanOf(sc), sc.run, spec, 1, func(string) {})
+		if err == nil || !strings.HasPrefix(err.Error(), "Bind no folder that holds ") || len(sc.run.specs) != 0 {
+			t.Errorf("%s: %v after %d steps, want the stop before any", name, err, len(sc.run.specs))
+			continue
+		}
+		if !strings.HasSuffix(err.Error(), ", which contains it; the code is used") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// TestPutBackBasesBelongToTheirRepository gives each repository the put_back.base commits
+// that name it, and the run's repository those that name none.
+func TestPutBackBasesBelongToTheirRepository(t *testing.T) {
+	m := putBackManifest()
+	if got := putBackBases(m, preparationRepo("acme/site", ".")); !slices.Equal(got, []string{m.PutBack.Base[0].Commit}) {
+		t.Errorf("the run's repository: %q", got)
+	}
+	if got := putBackBases(m, preparationRepo("acme/api", "api")); got != nil {
+		t.Errorf("another repository: %q", got)
+	}
+	m.PutBack = nil
+	if got := putBackBases(m, preparationRepo("acme/site", ".")); got != nil {
+		t.Errorf("no put_back: %q", got)
+	}
+}
+
+// TestTheStepsMountIsReadOnly is the session's mount of the step results.
+func TestTheStepsMountIsReadOnly(t *testing.T) {
+	if m := stepsMount("/x/step-results-1"); m != (wall.Mount{Path: "/x/step-results-1", ReadOnly: true}) {
+		t.Errorf("%+v", m)
+	}
+}

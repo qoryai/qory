@@ -115,21 +115,29 @@ func ScopeUser() string { return fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()) 
 // ScopeInputs returns data, the run's inputs.json, as the scope check of the repository in
 // folder reads it in its container: qory.start_artifacts is files, where the container has the
 // launch snapshot, and the path of the entry of qory.start_commits for folder is work, where
-// it has the clone. The harness's scope verb ends with exit 3 when --artifacts is not
-// qory.start_artifacts, or when no entry's path is the checkout it runs in. Every other member
-// and entry keeps its value. Data that is not an inputs.json with those members comes back
-// unchanged, and the check refuses it.
-func ScopeInputs(data []byte, folder, work, files string) []byte {
+// it has the clone. With no entry for folder, the copy gets one, with the path work and commit,
+// the commit the check starts from, as qory writes the entry of a checked folder. The harness's
+// scope verb ends with exit 3 when --artifacts is not qory.start_artifacts, or when no entry's
+// path is the checkout it runs in. Every other member and entry keeps its value. Data that is
+// not an inputs.json with those members comes back unchanged, and the check refuses it.
+func ScopeInputs(data []byte, folder, commit, work, files string) []byte {
 	var top, qory map[string]json.RawMessage
 	var entries []map[string]json.RawMessage
 	if json.Unmarshal(data, &top) != nil || json.Unmarshal(top["qory"], &qory) != nil || json.Unmarshal(qory["start_commits"], &entries) != nil {
 		return data
 	}
+	found := false
 	for _, e := range entries {
 		var path string
 		if json.Unmarshal(e["path"], &path) == nil && sameFolder(path, folder) {
 			e["path"], _ = json.Marshal(work)
+			found = true
 		}
+	}
+	if !found {
+		path, _ := json.Marshal(work)
+		start, _ := json.Marshal(commit)
+		entries = append(entries, map[string]json.RawMessage{"path": path, "commit": start})
 	}
 	var artifacts string
 	if json.Unmarshal(qory["start_artifacts"], &artifacts) == nil && artifacts != "" {

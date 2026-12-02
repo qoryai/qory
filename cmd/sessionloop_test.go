@@ -78,8 +78,9 @@ func homeReport(home string) report.Report {
 // checkout, by path, beside the module hello's. stack, when set, changes the base's
 // qory-stack.yaml of a harness document that extends it. perRun, when true, starts the run
 // with no --home, so it composes into a home that it makes for itself, and the joins'
-// reports are empty.
+// reports are empty. forager, when set, is lines added to the machine's forager.yaml.
 type loopSetup struct {
+	forager string
 	extends bool
 	perRun  bool
 	stack   func(string) string
@@ -149,6 +150,14 @@ func runLoop(t *testing.T, s loopSetup) loopRun {
 		},
 		perRunHome: s.perRun,
 		before: func() []string {
+			if s.forager != "" {
+				file := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml")
+				data, err := os.ReadFile(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeFile(t, file, string(data)+s.forager)
+			}
 			if s.perRun {
 				return nil
 			}
@@ -378,6 +387,8 @@ func TestARunOfClaudeCodexAndClaudeInstallsEachRuntimeOnce(t *testing.T) {
 // TestARunOfSeveralSessionsEndsAsItsAnswersAndSessionsSay is a run whose documents set
 // shared_run, in each way it ends after session 1:
 //   - an answer of end: one join, one request, the run closes succeeded, exit 0;
+//   - a session stopped at the inactivity limit, then an answer of end: one join, one
+//     request, the run closes failed, exit 1, with the inactivity line;
 //   - a session that paused: one join, no request, exit 1 as for one session;
 //   - a session the gateway numbered 2: one join, no request, the run closes failed,
 //     exit 1, with the fix first;
@@ -405,6 +416,10 @@ func TestARunOfSeveralSessionsEndsAsItsAnswersAndSessionsSay(t *testing.T) {
 		line     string
 	}{
 		"end": {s: loopSetup{answers: []string{`{"next":"end"}`}}, joins: 1, requests: 1, state: event.StateSucceeded, line: "qory run: Qory Apiary starts no session after session 1, so the run ends\n"},
+		"inactive, then end": {s: loopSetup{forager: "session:\n  run:\n    inactivity: 90m\n", answers: []string{`{"next":"end"}`}, result: func(n int) (*session.Result, error) {
+			return &session.Result{Inactive: true, State: event.StateFailed, ExitCode: -1, Signal: "SIGTERM", Session: n}, nil
+		}}, joins: 1, requests: 1, state: event.StateFailed, exit: 1,
+			line: "qory run: Qory Apiary starts no session after session 1, so the run ends\n✗ Find what the agent waited for in output.log of the run's record, or raise session.run.inactivity in forager.yaml. qory stopped the session because no agent made progress for 90 minutes.\n"},
 		"paused": {s: loopSetup{result: func(n int) (*session.Result, error) {
 			return &session.Result{State: event.StatePaused, Session: n}, nil
 		}}, joins: 1, state: event.StatePaused, exit: 1},
@@ -483,7 +498,8 @@ func TestAFailedNextSessionRequestClosesWithItsEndCode(t *testing.T) {
 
 // TestEachCodexSessionOfARunGetsANewHome is a walled run of two Codex sessions: each joins
 // with a Codex home in the wall, and the file that session 1 wrote in its home is gone when
-// session 2 joins.
+// session 2 joins. Each session's home has qory-harness-home, bound read-only, with the
+// session's path of the harness home and one line break.
 func TestEachCodexSessionOfARunGetsANewHome(t *testing.T) {
 	var homes []string
 	left := true
@@ -491,6 +507,11 @@ func TestEachCodexSessionOfARunGetsANewHome(t *testing.T) {
 		answers: []string{laterAnswer(2, "codex", "example-provider-2", 30)},
 		change:  func(d map[string]any) { d["run_settings"] = map[string]any{"runtime": "codex"} },
 		joined: func(n int, spec session.SessionSpec) {
+			// sawHome checks the mount and the mode of the file, which qory writes again
+			// for each session.
+			if got := sawHome(t, spec).homeFile; got == "" || got != spec.HarnessHome+"\n" {
+				t.Errorf("session %d joined with qory-harness-home %q, want the home %q and one line break", n, got, spec.HarnessHome)
+			}
 			for _, m := range spec.Mounts {
 				if m.Target == "/var/lib/qory-codex-home" {
 					homes = append(homes, m.Path)
@@ -981,5 +1002,91 @@ func TestALaterSessionWithFullSuiteAndAWorkflowThatCannotPlanStopsTheRun(t *test
 	wants(t, r.out+r.err.Error(), "The next-session answer asks for the full suite in a write-no-push workflow.\n  The session did not start: edit has write-no-push access, so it has no plan to read the full suite from; the code is used")
 	if len(r.closes) != 1 || r.closes[0].State != event.StateFailed {
 		t.Errorf("the run closed with %+v, want failed", r.closes)
+	}
+}
+
+// qoryMembers is the members of the member qory of the inputs.json text, nil when it has none.
+func qoryMembers(t *testing.T, inputs string) map[string]json.RawMessage {
+	t.Helper()
+	var doc struct {
+		Qory map[string]json.RawMessage `json:"qory"`
+	}
+	if err := json.Unmarshal([]byte(inputs), &doc); err != nil {
+		t.Fatalf("inputs.json %q: %v", inputs, err)
+	}
+	return doc.Qory
+}
+
+// TestASessionStoppedForNoProgressIsInTheNextSessionsInputs is a run of two sessions on a
+// machine whose forager.yaml sets session.run.inactivity to 90m, whose session 1 the limit
+// stops. Each session joins with the limit and has qory.runtime_limits in its inputs.json;
+// session 1 has no qory.previous_session, and session 2 has how session 1 ended, with
+// limit inactivity. The next-session request says failed, and the line of the limit comes
+// before session 2 starts.
+func TestASessionStoppedForNoProgressIsInTheNextSessionsInputs(t *testing.T) {
+	r := runLoop(t, loopSetup{
+		forager: "session:\n  run:\n    inactivity: 90m\n",
+		answers: []string{laterAnswer(2, "claude", "example-provider-2", 30)},
+		result: func(n int) (*session.Result, error) {
+			if n == 1 {
+				return &session.Result{Inactive: true, State: event.StateFailed, ExitCode: -1, Signal: "SIGTERM", Session: 1, Duration: 1834 * time.Second}, nil
+			}
+			return nil, nil
+		},
+	})
+	if r.err != nil || len(r.joins) != 2 {
+		t.Fatalf("%d joins, %v (exit %d)\n%s", len(r.joins), r.err, cmd.ExitCode(r.err), r.out)
+	}
+	for i, j := range r.joins {
+		if j.spec.Inactivity != 90*time.Minute {
+			t.Errorf("session %d joins with the inactivity limit %v, want 1h30m", i+1, j.spec.Inactivity)
+		}
+		if got := string(qoryMembers(t, j.inputs)["runtime_limits"]); got != `{"inactivity_ms":5400000}` {
+			t.Errorf("session %d: qory.runtime_limits is %s, want 5400000 ms", i+1, got)
+		}
+	}
+	if got, ok := qoryMembers(t, r.joins[0].inputs)["previous_session"]; ok {
+		t.Errorf("session 1 has qory.previous_session %s", got)
+	}
+	want := `{"number":1,"workflow":"hello","state":"ran","stop":null,"exit":null,"signal":15,"timed_out":true,"limit":"inactivity","ms":1834000}`
+	if got := string(qoryMembers(t, r.joins[1].inputs)["previous_session"]); got != want {
+		t.Errorf("session 2: qory.previous_session is %s, want %s", got, want)
+	}
+	if len(r.bodies) == 0 || r.bodies[0] != `{"session":1,"state":"failed","reason":null}` {
+		t.Errorf("the next-session requests are %q, want session 1 failed", r.bodies)
+	}
+	wants(t, r.out, "qory run: Find what the agent waited for in output.log of the run's record, or raise session.run.inactivity in forager.yaml. qory stopped the session because no agent made progress for 90 minutes.\nqory run: session 2 starts the workflow hello on claude\n")
+}
+
+// TestTheNextSessionsInputsSayHowTheSessionBeforeEnded is qory.previous_session of session 2
+// after a session 1 that exits 0 by itself, with no limit, and after one that the time
+// limit stopped, with limit run.
+func TestTheNextSessionsInputsSayHowTheSessionBeforeEnded(t *testing.T) {
+	for name, c := range map[string]struct {
+		res  *session.Result
+		want string
+	}{
+		"exit 0": {&session.Result{State: event.StateSucceeded, ExitCode: 0, Session: 1, Duration: 2500 * time.Millisecond},
+			`{"number":1,"workflow":"hello","state":"ran","stop":null,"exit":0,"signal":null,"timed_out":false,"limit":null,"ms":2500}`},
+		"time limit": {&session.Result{TimedOut: true, State: event.StateFailed, ExitCode: -1, Signal: "SIGTERM", Session: 1, Duration: 30 * time.Minute},
+			`{"number":1,"workflow":"hello","state":"ran","stop":null,"exit":null,"signal":15,"timed_out":true,"limit":"run","ms":1800000}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := runLoop(t, loopSetup{
+				answers: []string{laterAnswer(2, "claude", "example-provider-2", 30)},
+				result: func(n int) (*session.Result, error) {
+					if n == 1 {
+						return c.res, nil
+					}
+					return nil, nil
+				},
+			})
+			if r.err != nil || len(r.joins) != 2 {
+				t.Fatalf("%d joins, %v (exit %d)\n%s", len(r.joins), r.err, cmd.ExitCode(r.err), r.out)
+			}
+			if got := string(qoryMembers(t, r.joins[1].inputs)["previous_session"]); got != c.want {
+				t.Errorf("session 2: qory.previous_session is %s, want %s", got, c.want)
+			}
+		})
 	}
 }

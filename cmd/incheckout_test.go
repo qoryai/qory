@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -590,5 +591,78 @@ func TestARunKeyReadsNoStackThroughALink(t *testing.T) {
 			t.Errorf("the output or the error contains %q of the file outside the checkout:\n%s", part, shown)
 			break
 		}
+	}
+}
+
+// oddName is a name with a newline and an escape byte, which a process that writes a
+// checkout could give a file it links to.
+const oddName = "odd\n\x1b[31mname"
+
+// yamlPath is path as a YAML string in double quotes, with its newline and escape byte
+// written as escapes.
+func yamlPath(path string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\x1b", `\x1b`).Replace(path) + `"`
+}
+
+// TestARunKeyQuotesAPlaceOutsideTheCheckout is a checkout whose qory.yaml extends a stack,
+// or lists a module, by a path outside the checkout, and one whose qory.yaml is a link to a
+// file outside it, beside a qory-stack.yaml and alone, each place with a newline and an
+// escape byte in its name: a run given a run key stops with the place quoted, on one line.
+func TestARunKeyQuotesAPlaceOutsideTheCheckout(t *testing.T) {
+	const ownLink = "replace the link qory.yaml with a file inside the checkout "
+	for _, c := range []struct {
+		name  string
+		setup func(t *testing.T, root, odd string)
+		want  func(realRoot, odd string) string
+	}{
+		{"an extended stack", func(t *testing.T, root, odd string) {
+			if err := os.Mkdir(odd, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeOwnStack(t, root, "apiVersion: qory.dev/v1alpha1\nextends: {path: "+yamlPath(odd)+"}\ntarget:\n  runtime: claude\n")
+		}, func(realRoot, odd string) string {
+			return "move the stack that qory.yaml extends into the checkout " + realRoot + ", or extend a git source. A run given a run key reads a stack that a file of the checkout extends only from inside the checkout, and " + strconv.Quote(odd) + " is outside it"
+		}},
+		{"a module", func(t *testing.T, root, odd string) {
+			writeManifest(t, odd, "extra")
+			writeOwnStack(t, root, "apiVersion: qory.dev/v1alpha1\ntarget:\n  runtime: claude\nmodules:\n  - name: extra\n    source: {path: "+yamlPath(odd)+"}\n")
+		}, func(realRoot, odd string) string {
+			return moduleRefusal("extra", realRoot, "qory.yaml", strconv.Quote(odd))
+		}},
+		{"a configuration link", func(t *testing.T, root, odd string) {
+			writeFile(t, filepath.Join(root, "qory-stack.yaml"), "apiVersion: qory.dev/v1alpha1\nname: app\nextending:\n  kinds: [skills]\n")
+			writeFile(t, odd, "apiVersion: qory.dev/v1alpha1\n")
+			if err := os.Symlink(odd, filepath.Join(root, "qory.yaml")); err != nil {
+				t.Fatal(err)
+			}
+		}, func(realRoot, odd string) string {
+			return ownLink + realRoot + ". A run given a run key reads the configuration of the checkout only from inside the checkout, and qory.yaml links to " + strconv.Quote(odd) + ", which is outside it"
+		}},
+		{"a document link", func(t *testing.T, root, odd string) {
+			writeFile(t, odd, ownStack("apiVersion: qory.dev/v1alpha1\ntarget:\n  runtime: claude\n"))
+			if err := os.Symlink(odd, filepath.Join(root, "qory.yaml")); err != nil {
+				t.Fatal(err)
+			}
+		}, func(realRoot, odd string) string {
+			return ownLink + realRoot + ". A run given a run key reads the document of the checkout only from inside the checkout, and qory.yaml links to " + strconv.Quote(odd) + ", which is outside it"
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root := newCheckout(t)
+			realRoot, err := filepath.EvalSymlinks(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fakeLaunch(t, fakeRuntime(t))
+			odd := filepath.Join(tempDir(t), oddName)
+			c.setup(t, root, odd)
+			out, err, _ := inCheckoutRun(t, "claude")
+			if want := c.want(realRoot, odd); err == nil || err.Error() != want || cmd.ExitCode(err) != cmd.ExitInput {
+				t.Errorf("%v (exit %d), want %q\n%s", err, cmd.ExitCode(err), want, out)
+			}
+			if err != nil && (strings.Contains(err.Error(), "\n") || strings.ContainsRune(err.Error(), '\x1b')) {
+				t.Errorf("the stop %q is not one line with no escape byte", err)
+			}
+		})
 	}
 }

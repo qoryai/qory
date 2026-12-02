@@ -347,6 +347,24 @@ func SetProjectBaseRead(read func(ctx context.Context)) func() {
 	return func() { readProjectBase = before }
 }
 
+// SetProjectBaseFound makes the read of the project base find base for the run's target. It
+// returns what reports the target's project base when the run ended, and whether a read ran,
+// and what restores the read.
+func SetProjectBaseFound(base string) (found func() (string, bool), restore func()) {
+	before := readProjectBase
+	var branch *preparation.WorkBranch
+	readProjectBase = func(_ context.Context, _ string, _ []string, b *preparation.WorkBranch, _ proxygit.Proxy) {
+		branch = b
+		b.Repositories[0].ProjectBase = base
+	}
+	return func() (string, bool) {
+		if branch == nil {
+			return "", false
+		}
+		return branch.Repositories[0].ProjectBase, true
+	}, func() { readProjectBase = before }
+}
+
 // ArtifactsForCheck is the fetch of a push check through the run API at base.
 func ArtifactsForCheck(base string) (func(ctx context.Context, dir string, types []string) error, error) {
 	client, err := runapi.New(base, http.DefaultClient)
@@ -372,8 +390,8 @@ func SetQoryUID(uid int) func() {
 	return func() { qoryUID = before }
 }
 
-// SetCheckStage makes a check take its temporary folder and stage from f, and returns what
-// restores the function before.
+// SetCheckStage makes a check and a dry run take their temporary folder and stage from f,
+// and returns what restores the function before.
 func SetCheckStage(f func() (tmp, stage string, err error)) func() {
 	before := checkStage
 	checkStage = f
@@ -465,9 +483,9 @@ func OpenNowhere() (outcomes func() []session.Outcome, restore func()) {
 // Setup, which, when not nil, gets the spec of the run's Setup and returns its error,
 // OnOpen, which, when not nil, gets the spec of each open, FetchImage, which, when not
 // nil, is the run's FetchImage, RemoveSetup, which, when not nil, is the run's
-// RemoveSetup, and AgentEnv, which, when
-// not nil, gets the spec of the run's AgentEnv and returns its result. With AgentEnv
-// nil, AgentEnv returns System and Repositories, each when set, as QORY_RUN_SYSTEM and
+// RemoveSetup, and SetupEnv, which, when
+// not nil, gets the spec of the run's SetupEnv and returns its result. With SetupEnv
+// nil, SetupEnv returns System and Repositories, each when set, as QORY_RUN_SYSTEM and
 // QORY_RUN_REPOSITORIES, sorted by name. With AtGateway set, each open also opens the
 // run at a gateway of Forager's that starts in this process for it, over the
 // gateway's local link, and Close closes the run there with qory's outcome and then
@@ -489,7 +507,7 @@ type Nowhere struct {
 	StackProxyErr        error
 	OnStep               func(StepEvent)
 	Setup                func(session.SetupSpec) error
-	AgentEnv             func(session.SessionSpec) ([]string, error)
+	SetupEnv             func(session.SessionSpec) ([]string, error)
 	OnOpen               func(session.OpenSpec)
 	FetchImage           func(context.Context) error
 	RemoveSetup          func(context.Context) error
@@ -516,8 +534,12 @@ type Nowhere struct {
 	// private network address only when an entry of that list allows it.
 	GatewayAllow []string
 	Real         bool
-	PolicyImage  string
-	OnImage      func(session.Image)
+	// RealEnv, which needs AtGateway, makes SetupEnv the run's at that gateway, and
+	// OnAgentEnv, when not nil, gets what that run's AgentEnv returns for the same spec.
+	RealEnv     bool
+	OnAgentEnv  func([]string, error)
+	PolicyImage string
+	OnImage     func(session.Image)
 	// CloseErr, when not nil, is the error of the run's Close, which then returns no result.
 	CloseErr error
 	// WallKept is [session.Closed.WallKept] of the run's Close. A RemoveSetup that returns
@@ -556,6 +578,10 @@ type Nowhere struct {
 	// has no open blocking finding.
 	Findings     func(ctx context.Context) ([]byte, error)
 	PostFindings func(ctx context.Context, body []byte) ([]byte, error)
+	// RunStep, when not nil, is each RunStep of a run without Real, called after the
+	// refusals that Forager makes: an open host step, a join, a closed run, and a setup
+	// container that is up and started without Unprivileged.
+	RunStep func(ctx context.Context, spec session.StepSpec) (*session.StepResult, error)
 }
 
 // StepEvent is one event of a host step of a run [OpenNowhereWith] opened: Type is
@@ -653,7 +679,8 @@ type nowhere struct {
 	ended   bool
 	joining bool
 	// setupUp is whether the setup container is up: Setup starts it, RemoveSetup removes it.
-	setupUp bool
+	// unprivileged is whether the last Setup had Unprivileged.
+	setupUp, unprivileged bool
 }
 
 // startJoin checks a join of spec against Forager's rules of an open host step, and marks
@@ -928,7 +955,7 @@ func (n *nowhere) Setup(ctx context.Context, spec session.SetupSpec) error {
 		return fmt.Errorf("exit step %d before the setup", n.open.n)
 	}
 	n.note("setup")
-	n.setupUp = true
+	n.setupUp, n.unprivileged = true, spec.Unprivileged
 	if n.values.Real {
 		return n.at.run.Setup(ctx, spec)
 	}
@@ -960,6 +987,30 @@ func (n *nowhere) RemoveSetup(ctx context.Context) error {
 	return nil
 }
 
+// RunStep is Forager's for a run with Real. Any other run refuses a step as Forager does:
+// while a host step is open, during a join, after Close, and beside a setup container
+// started without Unprivileged. Then it is [Nowhere.RunStep], or, with none, an error.
+func (n *nowhere) RunStep(ctx context.Context, spec session.StepSpec) (*session.StepResult, error) {
+	if n.values.Real {
+		return n.at.run.RunStep(ctx, spec)
+	}
+	switch {
+	case n.open != nil:
+		return nil, fmt.Errorf("exit step %d before the step", n.open.n)
+	case n.joining:
+		return nil, errors.New("run the step between joins")
+	case n.ended:
+		return nil, errNowhereClosed
+	case n.setupUp && !n.unprivileged:
+		return nil, errors.New("Start the setup with Unprivileged to run steps beside it.")
+	}
+	n.note("run " + spec.Name)
+	if n.values.RunStep != nil {
+		return n.values.RunStep(ctx, spec)
+	}
+	return nil, errors.New("this test run runs no step")
+}
+
 // ContainerKept is [Nowhere.ContainerKept] until the close and [Nowhere.WallKept] after it, and
 // Forager's of a run with Real.
 func (n *nowhere) ContainerKept() bool {
@@ -983,13 +1034,19 @@ func (n *nowhere) FetchImage(ctx context.Context) error {
 	return nil
 }
 
-func (n *nowhere) AgentEnv(spec session.SessionSpec) ([]string, error) {
+func (n *nowhere) SetupEnv(spec session.SessionSpec) ([]string, error) {
 	if n.open != nil {
-		return nil, fmt.Errorf("exit step %d before the agent's environment", n.open.n)
+		return nil, fmt.Errorf("exit step %d before the setup's environment", n.open.n)
 	}
-	n.note("agent env")
-	if n.values.AgentEnv != nil {
-		return n.values.AgentEnv(spec)
+	n.note("setup env")
+	if n.values.RealEnv {
+		if n.values.OnAgentEnv != nil {
+			n.values.OnAgentEnv(n.at.run.AgentEnv(spec))
+		}
+		return n.at.run.SetupEnv(spec)
+	}
+	if n.values.SetupEnv != nil {
+		return n.values.SetupEnv(spec)
 	}
 	var env []string
 	if n.values.Repositories != "" {

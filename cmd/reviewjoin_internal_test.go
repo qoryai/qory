@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/forager/wall"
@@ -93,7 +94,8 @@ func TestReadSessionSpecStopsAGuardThatCannotApplyItsSettings(t *testing.T) {
 // writable mount of the checkout: the join binds an empty working folder read-only as its
 // workspace, the fresh copy read-only in place of the checkout, and the reports folder
 // writable, and the run's spec keeps its writable mount of the checkout, its variables
-// and its arguments for the session after. A setup inside the agent's container, an image
+// and its arguments for the session after. The join keeps the run's inactivity limit. A
+// setup inside the agent's container, an image
 // with nested Docker and a mount inside the checkout stop the join.
 func TestReviewJoinSpecLeavesTheRunsSpecWritable(t *testing.T) {
 	spec := runSpec{}
@@ -103,10 +105,14 @@ func TestReviewJoinSpecLeavesTheRunsSpecWritable(t *testing.T) {
 	spec.Mounts = []wall.Mount{{Path: "/checkout"}, {Path: "/cache", ReadOnly: true}}
 	spec.Written = []string{"/checkout"}
 	spec.Variables.Run = []string{"A=1", "B=2"}
+	spec.Inactivity = 90 * time.Minute
 	ws := reviewWorkspace{work: "/in/review-work-2", commit: "/in/review-copy-2/commit", reports: wall.Mount{Path: "/in/review-reports-2"}}
 	got, err := reviewJoinSpec(spec, "/checkout", "review-changes", "claude", session.Image{}, ws)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if got.Inactivity != 90*time.Minute {
+		t.Errorf("the join's inactivity limit is %v, want the run's 1h30m", got.Inactivity)
 	}
 	wantMounts := []wall.Mount{{Path: "/cache", ReadOnly: true}, {Path: ws.work, ReadOnly: true}, {Path: ws.commit, ReadOnly: true}, ws.reports}
 	if !got.WorkspaceReadOnly || got.Dir != ws.work || !slices.Equal(got.Mounts, wantMounts) || !slices.Contains(got.Args, "--tools") {

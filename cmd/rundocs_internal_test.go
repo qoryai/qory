@@ -16,7 +16,9 @@ import (
 	"github.com/qoryai/integrations/contracts"
 
 	"github.com/qoryai/qory/internal/config"
+	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/report"
+	"github.com/qoryai/qory/internal/stack"
 )
 
 // TestASetupPastItsLimitNamesItsStep is the line of a run whose setup passed its limit
@@ -30,7 +32,7 @@ func TestASetupPastItsLimitNamesItsStep(t *testing.T) {
 		t.Errorf("the setup's limit is %s, want 30m0s", setupLimit)
 	}
 	runtimes := map[string]string{"claude": "claude", "": "the agent", "a-runtime-with-a-name-of-forty-characters": "a-runtime-with-a-name-of-forty-characters"}
-	for step := stepNone; step <= stepSetupRecord; step++ {
+	for step := stepNone; step <= stepStepSources; step++ {
 		s, ok := setupSteps[step]
 		if !ok {
 			t.Fatalf("step %d has no name", step)
@@ -658,11 +660,50 @@ func TestAHarnessDocumentsBindIsWrittenInItsForm(t *testing.T) {
 	}
 }
 
+// TestAWorkflowsBeforeSessionIsWrittenToTheHarness is a harness document that defines a
+// stack whose workflow example has before_session and judges false: qory writes both to
+// harness.yaml as the documents have them.
+func TestAWorkflowsBeforeSessionIsWrittenToTheHarness(t *testing.T) {
+	const documents = `{"harness":{"modules":[{"name":"tools","source":{"git":"https://code.example.com/team/tools.git","ref":"main"}}],` +
+		`"workflows":{"example":{"access":"write","judges":false,"before_session":{"artifact":"check-lock","member":"step_manifest",` +
+		`"pinned_by":{"artifact":"check-criteria","member":"criteria.version"},"pushed_by":"write-checks"}}}}}`
+	var h contracts.HarnessDocument
+	if err := json.Unmarshal([]byte(documents), &h); err != nil {
+		t.Fatal(err)
+	}
+	r, err := codeRunOf(contracts.Documents{Inputs: json.RawMessage(`{}`), Harness: &h, Workflow: "example", RunSettings: &contracts.RunSettings{Runtime: "claude"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Harness struct {
+			Workflows map[string]map[string]any `json:"workflows"`
+		} `json:"harness"`
+	}
+	if err := json.Unmarshal(r.harness, &doc); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"artifact":  "check-lock",
+		"member":    "step_manifest",
+		"pinned_by": map[string]any{"artifact": "check-criteria", "member": "criteria.version"},
+		"pushed_by": "write-checks",
+	}
+	if got := doc.Harness.Workflows["example"]["before_session"]; !reflect.DeepEqual(got, want) {
+		t.Errorf("harness.yaml has:\n%s\nwant the before_session %v", r.harness, want)
+	}
+	if got, ok := doc.Harness.Workflows["example"]["judges"]; !ok || got != false {
+		t.Errorf("harness.yaml has:\n%s\nwant judges false", r.harness)
+	}
+}
+
 // TestARunCodesWorkflowStartsOnEachRuntimesHeadlessStart is workflowArgs for a harness
 // with the skill or the command example, on each runtime: the runtime's headless start,
 // with the prompt that invokes the entry by its registered name; a runtime that runs
 // that kind by no name, in either direction, one with no headless start, and one this
-// qory does not render, stop the run.
+// qory does not render, stop the run. promptWorkflow reads each headless start back as
+// the workflow, for the entry workflow-example and example, as it reads the command as a
+// person types it, with Claude Code's plugin prefix and without it.
 func TestARunCodesWorkflowStartsOnEachRuntimesHeadlessStart(t *testing.T) {
 	r, err := codeRunOf(contracts.Documents{Inputs: json.RawMessage(`{}`), Workflow: "example", RunSettings: &contracts.RunSettings{Runtime: "claude"}})
 	if err != nil {
@@ -687,6 +728,41 @@ func TestARunCodesWorkflowStartsOnEachRuntimesHeadlessStart(t *testing.T) {
 		got, err := r.workflowArgs(c.runtime, c.rep, in, "")
 		if err != nil || !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: got %q, %v\nwant %q", c.runtime, got, err, c.want)
+		}
+	}
+	// Each headless start reads back as the workflow, with either name of the entry, and so
+	// does the command as a person types it, the words also as separate arguments.
+	workflows := map[string]stack.Workflow{"example": {}}
+	for _, c := range []struct {
+		runtime, kind string
+		typed         [][]string
+	}{
+		{"claude", "skills", [][]string{{"/harness:workflow-example 1"}, {"/workflow-example", "1"}, {"-p", "/example"}}},
+		{"claude", "commands", [][]string{{"/harness:example", "1"}, {"--", "/workflow-example"}}},
+		{"codex", "skills", [][]string{{"$workflow-example 1"}, {"exec", "$example", "1"}}},
+		{"cursor", "skills", [][]string{{"/workflow-example 1"}, {"--print", "/example"}}},
+		{"gemini", "commands", [][]string{{"-p", "/workflow-example 1"}, {"/example"}}},
+		{"opencode", "commands", [][]string{{"run", "--command", "workflow-example", "1"}, {"run", "--command=example"}}},
+	} {
+		rt, err := render.Lookup(c.runtime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range stack.WorkflowEntries("example") {
+			rep := report.Report{Entries: []report.Entry{{Kind: c.kind, Name: entry}}}
+			args, err := r.workflowArgs(c.runtime, rep, in, "")
+			if err != nil {
+				t.Fatalf("%s %s %s: %v", c.runtime, c.kind, entry, err)
+			}
+			if got, ok := promptWorkflow(rt, rep, workflows, args); got != "example" || !ok {
+				t.Errorf("%s %s %s: %q reads back as %q, %v, want example", c.runtime, c.kind, entry, args, got, ok)
+			}
+		}
+		rep := report.Report{Entries: []report.Entry{{Kind: c.kind, Name: "workflow-example"}, {Kind: c.kind, Name: "example"}}}
+		for _, args := range c.typed {
+			if got, ok := promptWorkflow(rt, rep, workflows, args); got != "example" || !ok {
+				t.Errorf("%s %s: %q reads back as %q, %v, want example", c.runtime, c.kind, args, got, ok)
+			}
 		}
 	}
 	for _, c := range []struct {

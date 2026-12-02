@@ -152,6 +152,34 @@ func TestRunEndedSaysTheOutcome(t *testing.T) {
 	}
 }
 
+// TestRunEndedSaysTheInactivityLimit is the last line of a run whose session the
+// inactivity limit stopped: the fix first, then the limit, with no line of the runtime's
+// exit; the exit status is the runtime's, or 1 for a signal and for a runtime that exited
+// 0 at its stop signal. A run the gateway closed says the gateway's end.
+func TestRunEndedSaysTheInactivityLimit(t *testing.T) {
+	const line = "Find what the agent waited for in output.log of the run's record, or raise session.run.inactivity in forager.yaml. qory stopped the session because no agent made progress for 90 minutes.\n"
+	for _, c := range []struct {
+		name string
+		res  *session.Result
+		want string
+		code int
+	}{
+		{"killed", &session.Result{Inactive: true, State: "failed", ExitCode: -1, Signal: "SIGTERM"}, line, 1},
+		{"exit 143", &session.Result{Inactive: true, State: "failed", ExitCode: 143}, line, 143},
+		{"exit 0", &session.Result{Inactive: true, State: "succeeded"}, line, 1},
+		{"closed by the gateway", &session.Result{Inactive: true, RunClosed: true, ClosedReason: event.ReasonStopped, State: "cancelled", Reason: event.ReasonStopped, ExitCode: -1},
+			"the run was cancelled, with no outcome given, and claude was stopped\n", 1},
+	} {
+		said, code := endOf(c.res, runEnd{runtime: "claude", timeout: 5 * time.Hour, inactivity: 90 * time.Minute})
+		if said != c.want || code != c.code {
+			t.Errorf("%s: said %q, exit %d; want %q, exit %d", c.name, said, code, c.want, c.code)
+		}
+	}
+	if got := inactiveLine(90 * time.Second).Error(); !strings.HasSuffix(got, " for 1m30s.") {
+		t.Errorf("a limit of 90 seconds is said as %q", got)
+	}
+}
+
 // TestRunEndedMarksTheOutcome is the mark of each line: ✓ for a run that completed and
 // for a runtime's exit 0, ✗ for every other end.
 func TestRunEndedMarksTheOutcome(t *testing.T) {
@@ -702,9 +730,10 @@ func TestThePushHasTwoMinutesPastTheLimit(t *testing.T) {
 
 // TestSessionOutcome is the outcome qory closes a run with for each end of its one
 // session: a session paused at the model key limit closes the run paused with
-// model_key_limit, one paused at a rejected model key paused with model_key_switch, and
-// one failed at every model key rejected failed with model_key_unauthorized, each with the
-// runtime's exit code.
+// model_key_limit, one paused at a rejected model key paused with model_key_switch, one
+// failed at every model key rejected failed with model_key_unauthorized, and one stopped
+// at the inactivity limit failed with no reason, also when the runtime exited 0 at its
+// stop signal, each with the runtime's exit code.
 func TestSessionOutcome(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -719,6 +748,14 @@ func TestSessionOutcome(t *testing.T) {
 			session.Outcome{State: event.StateCancelled, Reason: event.ReasonTimeout, ExitCode: exitTimeout}},
 		{"interrupted", &session.Result{Cancelled: true, State: event.StateCancelled, Reason: event.ReasonInterrupted, ExitCode: 130}, nil,
 			session.Outcome{State: event.StateCancelled, Reason: event.ReasonInterrupted, ExitCode: 130}},
+		{"inactive, killed", &session.Result{Inactive: true, State: event.StateFailed, ExitCode: -1, Signal: "SIGTERM"}, nil,
+			session.Outcome{State: event.StateFailed, ExitCode: -1}},
+		{"inactive, exit 143", &session.Result{Inactive: true, State: event.StateFailed, ExitCode: 143}, nil,
+			session.Outcome{State: event.StateFailed, ExitCode: 143}},
+		{"inactive, exit 0", &session.Result{Inactive: true, State: event.StateSucceeded}, nil,
+			session.Outcome{State: event.StateFailed}},
+		{"inactive, closed by the gateway", &session.Result{Inactive: true, RunClosed: true, State: event.StateCancelled, Reason: event.ReasonStopped}, nil,
+			session.Outcome{State: event.StateFailed, ExitCode: -1}},
 		{"paused at the model key limit", &session.Result{State: event.StatePaused, Reason: event.ReasonModelKeyLimit, ExitCode: 143}, nil,
 			session.Outcome{State: event.StatePaused, Reason: event.ReasonModelKeyLimit, ExitCode: 143}},
 		{"paused, exit 0", &session.Result{State: event.StatePaused, Reason: event.ReasonModelKeyLimit}, nil,

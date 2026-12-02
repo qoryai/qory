@@ -101,7 +101,29 @@ func (e *Error) Unwrap() error { return e.Err }
 // [NotRegular], also when it turns into one between the check and the open, and the open
 // does not wait on a FIFO.
 func Read(root, rel string, limit int64) ([]byte, error) {
-	fail := func(c Cause, err error) ([]byte, error) {
+	f, err := open(root, rel, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, &Error{Path: root + string(filepath.Separator) + rel, Cause: Unreadable, Limit: limit, Err: err}
+	}
+	if int64(len(data)) > limit {
+		return nil, &Error{Path: root + string(filepath.Separator) + rel, Cause: TooLarge, Limit: limit}
+	}
+	return data, nil
+}
+
+// Open opens the file at rel below root for reading, with the checks of [Read] and no limit
+// on its size, so a caller can stream a large file. The caller closes the file. An error is
+// an [Error], whose Limit is -1.
+func Open(root, rel string) (*os.File, error) { return open(root, rel, -1) }
+
+// open is the open of [Read], with no check of the size when limit is below 0.
+func open(root, rel string, limit int64) (*os.File, error) {
+	fail := func(c Cause, err error) (*os.File, error) {
 		return nil, &Error{Path: root + string(filepath.Separator) + rel, Cause: c, Limit: limit, Err: err}
 	}
 	if root == "" || !filepath.IsAbs(root) || filepath.Clean(root) != root ||
@@ -138,7 +160,7 @@ func Read(root, rel string, limit int64) ([]byte, error) {
 		return fail(NotRegular, nil)
 	case hardLinks(info) != 1:
 		return fail(HardLink, nil)
-	case info.Size() > limit:
+	case limit >= 0 && info.Size() > limit:
 		return fail(TooLarge, nil)
 	}
 	f, err := r.OpenFile(rel, os.O_RDONLY|openFlags, 0)
@@ -151,25 +173,19 @@ func Read(root, rel string, limit int64) ([]byte, error) {
 		}
 		return fail(Unreadable, err)
 	}
-	defer f.Close()
 	opened, err := f.Stat()
-	if err != nil {
+	switch {
+	case err != nil:
+		f.Close()
 		return fail(Unreadable, err)
-	}
-	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+	case !opened.Mode().IsRegular() || !os.SameFile(info, opened):
+		f.Close()
 		return fail(NotRegular, nil)
-	}
-	if hardLinks(opened) != 1 {
+	case hardLinks(opened) != 1:
+		f.Close()
 		return fail(HardLink, nil)
 	}
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil {
-		return fail(Unreadable, err)
-	}
-	if int64(len(data)) > limit {
-		return fail(TooLarge, nil)
-	}
-	return data, nil
+	return f, nil
 }
 
 // firstLine is text up to its first line break.

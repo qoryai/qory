@@ -186,7 +186,7 @@ type reviewCfg struct {
 	// test; the default is "<uid>:<gid>".
 	wallUser func(uid, gid int) string
 	// stack, when set, is the workflows table of [loopRepo], whose stack the harness
-	// document extends in place of defining the workflows: a document cannot set judges.
+	// document extends in place of defining the workflows.
 	stack string
 	// onSetCheck, when set, gets the check of the run API that the run sets.
 	onSetCheck func(check func(context.Context, session.RunAPIRequest) (*session.RunAPIRefusal, error)) error
@@ -224,6 +224,9 @@ type reviewCfg struct {
 	failed int
 	// joined, when set, gets the spec of each session as it joins, before its agent runs.
 	joined func(spec session.SessionSpec)
+	// beforeRun, when set, is called with the run's repository once the run API and the
+	// session's hooks are in place, right before the run starts.
+	beforeRun func(p *pushRepo)
 }
 
 // walledAsThisUser makes the wall of the fake docker run as the uid of this process, with
@@ -333,6 +336,16 @@ func reviewRunWith(t *testing.T, cfg reviewCfg, answers ...string) (r pushed, jo
 		defer mu.Unlock()
 		current = spec
 		j := reviewJoined{spec: spec, removed: calls, qory: inputsOf(spec)}
+		// Every session of the run, a later session and a review join too, has session 1's
+		// run id in qory.run_id.
+		id, _ := j.qory["run_id"].(string)
+		want := id
+		if len(joins) > 0 {
+			want, _ = joins[0].qory["run_id"].(string)
+		}
+		if id == "" || id != want {
+			t.Errorf("join %d has qory.run_id %q, want session 1's, %q", len(joins)+1, id, want)
+		}
 		if rs, ok := j.qory["review_session"].(map[string]any); ok {
 			j.seen = seeReview(rs, spec)
 		}
@@ -374,6 +387,9 @@ func reviewRunWith(t *testing.T, cfg reviewCfg, answers ...string) (r pushed, jo
 			}
 			return res, err
 		}
+	}
+	if cfg.beforeRun != nil {
+		cfg.beforeRun(p)
 	}
 	r = p.run(t, func(d string) {
 		mu.Lock()
@@ -619,7 +635,7 @@ func TestAReviewJoinWhoseSetupRemovalFailsStopsTheRun(t *testing.T) {
 	}
 	r.wantsClose(t, event.StateFailed, 1)
 	r.wantsReason(t, event.ReasonReadNeedsSetupRemoved)
-	if r.err == nil || !strings.Contains(r.err.Error(), "The setup container of this read run was not removed, so the session did not start") {
+	if r.err == nil || !strings.Contains(r.err.Error(), "The setup container of this run was not removed, so the session did not start") {
 		t.Errorf("the error is %v, want the line of the removal\n%s", r.err, r.out)
 	}
 	if posts, _, stored := p.api.counts(); posts != 1 || stored != 1 {
@@ -778,16 +794,56 @@ func TestAReviewJoinWorksInAnEmptyFolderWhateverTheCommitHolds(t *testing.T) {
 	})
 	t.Run("project files", func(t *testing.T) {
 		files := []string{".claude/agents/helper.md", ".claude/settings.json", "CLAUDE.md", ".mcp.json"}
-		r, joins, _ := reviewRunWith(t, commits(files), answerFor(2, "review-changes"))
-		if len(joins) != 1 {
-			t.Fatalf("%d joins, want 1\n%s", len(joins), r.out)
-		}
-		r.wantsClose(t, event.StateFailed, 1)
-		want := "Move the change to project files out of the reviewed change in the Build session"
-		if r.err == nil || !strings.HasPrefix(r.err.Error(), want) || !strings.Contains(r.err.Error(), `"CLAUDE.md"`) {
-			t.Errorf("the error is %v, want the stop with CLAUDE.md\n%s", r.err, r.out)
-		}
+		l := &ledger{}
+		cfg := commits(files)
+		cfg.findings, cfg.postFindings = l.get, l.post
+		r, joins, _ := reviewRunWith(t, cfg, answerFor(2, "review-changes"), answerFor(3, "hello"))
+		r.wantsClose(t, event.StateSucceeded, 0)
+		wantsAgentFileRaises(t, l, files)
+		seen := reviewSessionOf(t, joins, 1)
+		wantsNoProjectSettings(t, joins[1].spec, seen.commitFolder)
 	})
+}
+
+// wantsAgentFileRaises checks that l has one needs-approval raise of the check agent-files
+// for each of files, in any order, and no other event of that check.
+func wantsAgentFileRaises(t *testing.T, l *ledger, files []string) {
+	t.Helper()
+	var got []string
+	for _, e := range l.events() {
+		if e.By != "agent-files" {
+			continue
+		}
+		if e.Kind != "raise" || e.Severity != "needs-approval" || e.Source == nil || e.Source.Kind != "check" || e.Source.Name != "agent-files" ||
+			e.Place == nil || !strings.HasPrefix(e.Proof, "agent-file:"+e.Place.File+":") {
+			t.Errorf("the event %+v is no needs-approval raise of an agent file", e)
+		}
+		if e.Place != nil {
+			got = append(got, e.Place.File)
+		}
+	}
+	slices.Sort(got)
+	want := slices.Sorted(slices.Values(files))
+	if !slices.Equal(got, want) {
+		t.Errorf("the agent-files raises are for %v, want %v", got, want)
+	}
+}
+
+// wantsNoProjectSettings checks that a session that reads the commit's agent files loads
+// none of them: it starts with --setting-sources user and --strict-mcp-config, and no
+// --add-dir names the copy of the commit, copy, which the session reads through its
+// settings' permissions alone.
+func wantsNoProjectSettings(t *testing.T, spec session.SessionSpec, copy string) {
+	t.Helper()
+	args := strings.Join(spec.Args, " ")
+	if !strings.Contains(args, "--strict-mcp-config --setting-sources user") {
+		t.Errorf("the session's arguments are %q, want --strict-mcp-config --setting-sources user", args)
+	}
+	for i, a := range spec.Args {
+		if a == "--add-dir" && i+1 < len(spec.Args) && copy != "" && strings.HasPrefix(spec.Args[i+1], copy) {
+			t.Errorf("the session adds the copy %s with --add-dir", spec.Args[i+1])
+		}
+	}
 }
 
 // TestAReviewJoinInRound2GetsANewEmptyReportsFolder is a run whose sessions 2 and 4

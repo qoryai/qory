@@ -17,11 +17,15 @@ func (e *programError) Error() string { return e.refusal.Error() }
 func (e *programError) Unwrap() error { return e.err }
 
 // refuseProgram is err, the error of [config.Program] for the program of the key at in
-// the file at file: the fix, then the cause, then the place. err's text is as the caller
-// hides it.
+// the file at file: the fix, then the cause, then the place. Each line of the cause, such as
+// a fix and its reason from Forager, is a separate line that ends with a period. err's
+// text is as the caller hides it.
 func refuseProgram(fix, at, file string, err error) error {
-	cause := strings.TrimSuffix(err.Error(), ".") + "."
-	return &programError{exports.Refuse(fix, cause, at+" is in "+file+"."), err}
+	var lines []string
+	for _, l := range strings.Split(err.Error(), "\n") {
+		lines = append(lines, strings.TrimSuffix(l, ".")+".")
+	}
+	return &programError{exports.Refuse(fix, append(lines, at+" is in "+file+".")...), err}
 }
 
 // refuseFlag is err, the refusal of the value of flag, with a last line that contains

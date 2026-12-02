@@ -397,8 +397,10 @@ such as U+2028 or a byte order mark, stops it with `Remove the character U+<hex>
 `allowed-tools` that qory reads from no plain `allowed-tools:` line, such as a quoted key
 with an escape, stops it with `Write allowed-tools: once, plain, at the start of a line
 in the skill <path>, then run again`. `name` and `description` are strings, and
-`argument-hint`, `paths` and `notes_for` strings or lists of strings, so
-`argument-hint: [message]` builds. A value of another type, such as a map, stops the build
+`argument-hint`, `paths` and `notes_for` strings or lists of strings. qory reads an
+`argument-hint` on the line of its key as text, so `argument-hint: [file] [--verbose]`
+builds; only an `argument-hint` on the lines after its key has a type. A value of another
+type, such as a map, stops the build
 with `Set <key> to a string in the skill <path>, then run again`, or `a string or a list
 of strings` for `argument-hint`, `paths` and `notes_for`.
 
@@ -590,6 +592,20 @@ harness:
     - {at: after-review-round, kind: review, agent: licence-reviewer, required: false}
 ```
 
+A run from a run code reads the programs from `target_version`, the commit its harness comes
+from, or, when the run has none, from the commit its fetch checked out. It never reads them
+from the work item's branch, and session 1's compose checks them in that same commit. Commit
+a program on the branch that `target_version` comes from: one that only the work item's
+branch has stops the run. The line then has that commit:
+
+```
+Commit the program of hooks[0].run: a hook runs the file as committed in git.
+  hooks[0].run, scripts/check-licences.sh, has no file in the commit 5d41402abc4b, which the run reads the hooks' programs from.
+```
+
+A later session that composes the harness file from `target_version` does not check the
+programs again: session 1 checked the same programs in the same commit.
+
 The stack you extend sets where a workflow hook may go. Each of its workflows lists its
 hook points under `hook_points`, with the kinds each point takes, and `extending.hooks`
 sets the limits: 3 workflow hooks per point, 10 per workflow and 10 minutes per hook when
@@ -600,8 +616,9 @@ Each workflow hook has:
 - `at`, a hook point of the stack you extend,
 - `kind`, `check`, `review` or `enrich`, one that the point takes,
 - `run`, a program in the checkout by its path from `qory.yaml`, with its arguments
-  after it. The program is a file in the commit at HEAD, and neither it nor a folder on
-  its way may be a link, since the hook runner runs the file as committed in git,
+  after it. The program is a file in the commit at HEAD, or, in a run from a run code,
+  in the commit the run reads the programs from. Neither it nor a folder on its way may
+  be a link, since the hook runner runs the file as committed in git,
 - or, in place of `run`, `agent`, an agent that a module of your harness ships; a
   `review` hook runs an agent,
 - optionally `name`, unique at its point; `required`, `true` when left out; and
@@ -798,7 +815,9 @@ uses it to build its first prompt from an entry point, such as `/harness:impleme
 | `-f <stack>`                    | Compose this `qory-stack.yaml`, `qory.yaml` or `harness.yaml` instead of the one found.      |
 |                                 | When the checkout's document extends a stack, this one is its base.                          |
 |                                 | `-f <https URL>#<ref>:<folder>` composes the stack in that folder of a git repository.       |
-| `--dry-run`                     | Print the report. Write nothing.                                                             |
+| `--dry-run`                     | Build the harness in a temporary folder and print the report. Write nothing.                 |
+|                                 | A dry run takes no hold on the home and writes nothing there. So it does not show what stops |
+|                                 | a compose at those steps, such as a file where a link would go or a run that uses the home.  |
 | `--runtime claude,codex`        | Render for these runtimes instead of the document's.                                         |
 | `--model opus`                  | Write this model instead of the document's.                                                  |
 | `--effort high`                 | Run the main agent at this effort value. The runtime's descriptor lists its place and the    |
@@ -902,8 +921,13 @@ in the checkout goes with the whole `.qory` directory, also `.qory/artifacts` an
 
 - A home outside the checkout is removed with its report. The checkout is not touched:
   nothing was written there.
-- `--runtime <name>` removes that runtime's links and directory only. The rest stays
-  composed. For the last composed runtime, it removes the whole home, as above.
+- `--runtime <name>` removes that runtime's links and directory, and `inputs.json` from
+  the home: a copy that a run left there, such as a run that was killed, makes
+  `qory harness compose --check` report the home as stale. The rest stays composed.
+  While other runtimes stay composed, a folder at the home's `inputs.json` stops the
+  remove before it removes anything, with exit 4 and
+  `Remove the folder <path>, then run the command again.` For the last composed runtime,
+  it removes the whole home, as above.
 
 ## The qory.yaml files
 

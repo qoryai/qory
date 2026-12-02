@@ -159,7 +159,7 @@ const maxLedger = 4 << 20
 
 // maxShownLedgerName is the most characters of a ledger's file name that a stop shows
 // on line 2, and maxCheckedLedgerName the most that the check of the warning for a
-// ledger of another writer shows, each with "..." after a cut, as [projectFilesStop]
+// ledger of another writer shows, each with "..." after a cut, as [shownProjectFiles]
 // cuts a path. The check is shown cut at 200 characters, so its name is cut at 100 and
 // the end of the check stays.
 const (

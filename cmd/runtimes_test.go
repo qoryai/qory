@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/qoryai/qory/cmd"
 	"github.com/qoryai/qory/internal/ui"
 )
 
@@ -151,6 +152,83 @@ func TestRemoveOneRuntimeKeepsTheOther(t *testing.T) {
 	if out, err := run(t, "hr", "--runtime", "nope"); err == nil || !strings.Contains(err.Error(), `runtime "nope" is not one this qory renders`) {
 		t.Errorf("remove --runtime nope: %v\n%s", err, out)
 	}
+}
+
+// TestRemoveOneRuntimeTakesTheInputsCopy leaves a run's copy of inputs.json in a home
+// composed for both runtimes, as a run that was killed does, so a check reports the home
+// as stale. remove --runtime codex takes the copy, the check is up to date again, and
+// Claude Code stays composed.
+func TestRemoveOneRuntimeTakesTheInputsCopy(t *testing.T) {
+	root := newCheckout(t)
+	copyFixture(t, "two-modules", root)
+	if out, err := run(t, "hc", "--runtime", "claude,codex"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	writeFile(t, filepath.Join(root, ".qory", "harness", "inputs.json"), `{"qory": {}}`+"\n")
+	out, err := run(t, "hc", "--check")
+	if cmd.ExitCode(err) != cmd.ExitStale {
+		t.Fatalf("check with the copy: exit %d, want %d\n%s", cmd.ExitCode(err), cmd.ExitStale, out)
+	}
+	wantsRow(t, out, "inputs.json", "extra")
+	out, err = run(t, "hr", "--runtime", "codex")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	wants(t, out, "removed .qory/harness/codex", "removed .qory/harness/inputs.json")
+	gone(t, root, ".qory/harness/inputs.json")
+	linkedFor(t, root, "claude")
+	if out, err := run(t, "hc", "--check"); err != nil {
+		t.Errorf("check after the remove: %v\n%s", err, out)
+	}
+}
+
+// TestRemoveOneRuntimeStopsAtAFolderForTheInputsCopy puts a folder with a file in it where
+// a run keeps its copy of inputs.json: remove --runtime codex stops with its fix and exit
+// 4 before it removes anything, so codex stays composed and the report still lists it.
+func TestRemoveOneRuntimeStopsAtAFolderForTheInputsCopy(t *testing.T) {
+	root := newCheckout(t)
+	copyFixture(t, "two-modules", root)
+	if out, err := run(t, "hc", "--runtime", "claude,codex"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	writeFile(t, filepath.Join(root, ".qory", "harness", "inputs.json", "kept"), "a file\n")
+	out, err := run(t, "hr", "--runtime", "codex")
+	want := "Remove the folder .qory/harness/inputs.json, then run the command again.\n" +
+		"  A run keeps its inputs in a file there, and qory removes only that file."
+	if err == nil || err.Error() != want || cmd.ExitCode(err) != cmd.ExitForeign {
+		t.Errorf("remove: %v (exit %d)\nwant: %s (exit %d)\n%s", err, cmd.ExitCode(err), want, cmd.ExitForeign, out)
+	}
+	lacks(t, out, "removed")
+	linkedFor(t, root, "claude", "codex")
+	if _, err := os.Stat(filepath.Join(root, ".qory", "harness", "inputs.json", "kept")); err != nil {
+		t.Errorf("the folder lost its file: %v", err)
+	}
+	if rep := readReport(t, root); !slices.Equal(rep.Target.Runtimes, []string{"claude", "codex"}) {
+		t.Errorf("report runtimes = %q, want claude and codex", rep.Target.Runtimes)
+	}
+}
+
+// TestRemoveARuntimeNotComposedPassesAFolderForTheInputsCopy puts a folder where a run
+// keeps its copy of inputs.json in a home that holds claude alone: remove --runtime codex
+// removes nothing, so it does not stop at the folder, says that nothing is composed for
+// codex, and leaves the folder.
+func TestRemoveARuntimeNotComposedPassesAFolderForTheInputsCopy(t *testing.T) {
+	root := newCheckout(t)
+	copyFixture(t, "two-modules", root)
+	if out, err := run(t, "hc", "--runtime", "claude"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	kept := filepath.Join(root, ".qory", "harness", "inputs.json", "kept")
+	writeFile(t, kept, "a file\n")
+	out, err := run(t, "hr", "--runtime", "codex")
+	if err != nil {
+		t.Fatalf("remove: %v\n%s", err, out)
+	}
+	wants(t, out, "nothing composed here for codex")
+	if _, err := os.Stat(kept); err != nil {
+		t.Errorf("the folder lost its file: %v", err)
+	}
+	linkedFor(t, root, "claude")
 }
 
 // TestRemoveTakesEveryRuntimesLinks pins that one remove cleans a checkout composed for

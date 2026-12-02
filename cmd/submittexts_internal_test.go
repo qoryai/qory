@@ -31,13 +31,18 @@ func TestTheTextsOfTheSubmitStepHaveAShortLineOne(t *testing.T) {
 		"textNoOutputType":      "Define ",
 		"textPushNoRunAPI":      "take ",
 		"textOutputNotStored":   "take ",
+		"textNotStored":         "delete ",
 		"textOutputKept":        "take ",
 		"textOutputUnknown":     "check ",
+		"textStoreUnknown":      "check ",
 		"textOutboxNotEmpty":    "Remove ",
 		"textSchemaUnread":      "Report ",
 		"textDeliverNoType":     "Define ",
 		"textOutputTooBig":      "Cut ",
 	}
+	// longDeleteBranch is the fix of a branch pushed to two repositories, which line 1 cannot
+	// hold.
+	longDeleteBranch := "delete branch qory/wi_01HZX of acme/shop and acme/shop-docs on git.example.com"
 	texts := map[string]string{
 		"textHandoffIgnored":     textHandoffIgnored,
 		"textHandoffDropped":     textHandoffDropped,
@@ -66,7 +71,9 @@ func TestTheTextsOfTheSubmitStepHaveAShortLineOne(t *testing.T) {
 		"textPushNoRunAPI":       "qory run: " + fmt.Sprintf(textPushNoRunAPI, "the run is closed"),
 		"textOutputNotStored":    "qory run: " + fmt.Sprintf(textOutputNotStored, "a-type-of-19-chars.", "the run is closed"),
 		"textOutputKept":         "qory run: " + fmt.Sprintf(textOutputKept, "a-type-of-19-chars.", "permission denied"),
+		"textNotStored":          "qory run: " + fmt.Sprintf(textNotStored, longDeleteBranch, "qory/wi_01HZX", "a-type-of-19-chars.", "the run is closed"),
 		"textOutputUnknown":      "qory run: " + fmt.Sprintf(textOutputUnknown, "a-type-of-19-chars.", "EOF"),
+		"textStoreUnknown":       "qory run: " + fmt.Sprintf(textStoreUnknown, "a-type-of-19-chars.", longDeleteBranch, "qory/wi_01HZX", "EOF"),
 		"textOutputNoPush":       fmt.Sprintf(textOutputNoPush, "a-type-of-19-chars."),
 		"textOutputHasMemberMax": "qory run: " + fmt.Sprintf(textOutputHasMember, "a-member-of-19-char", "a-type-of-19-chars."),
 		"textOutputNoCommitsMax": fmt.Sprintf(textOutputNoCommits, "a-type-of-19-chars.", "git.example.com/acme/shop"),

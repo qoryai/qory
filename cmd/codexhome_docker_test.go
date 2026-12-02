@@ -22,11 +22,16 @@ import (
 // home has the skill workflow-hello and rules/read-access.rules, and whether config.toml
 // marks a project untrusted. It prints whether /etc/codex has the image's files or qory's
 // hooks.json, and tries to write, rename and replace /etc/codex/hooks.json, to add a file
-// to /etc/codex and to rename the folder.
+// to /etc/codex and to rename the folder. It prints whether qory-harness-home in the home
+// is a regular file of one line with the value of QORY_HARNESS_HOME, a folder with
+// modules/ in the container, and tries to move another file to its path.
 const stubCodex = `#!/bin/sh
 echo "stub: args $*"
 echo "stub: CODEX_HOME=$CODEX_HOME"
-for f in config.toml hooks.json .env environments.toml AGENTS.override.md AGENTS.md; do
+home_file="$CODEX_HOME/qory-harness-home"
+if test -f "$home_file" && ! test -L "$home_file" && test "$(wc -l < "$home_file" | tr -d ' ')" = 1 && test "$(cat "$home_file")" = "$QORY_HARNESS_HOME" && test -d "$QORY_HARNESS_HOME/modules"; then echo "stub: the home file has the harness home"; else echo "stub: the home file has $(cat "$home_file"), and QORY_HARNESS_HOME is $QORY_HARNESS_HOME"; fi
+if echo /tmp > /tmp/planted-home && mv /tmp/planted-home "$home_file" 2>/dev/null; then echo "stub: replaced qory-harness-home"; else echo "stub: cannot replace qory-harness-home"; fi
+for f in config.toml hooks.json .env environments.toml AGENTS.override.md AGENTS.md qory-harness-home; do
   if echo x >> "$CODEX_HOME/$f" 2>/dev/null; then echo "stub: wrote $f"; else echo "stub: cannot write $f"; fi
   if mv "$CODEX_HOME/$f" "$CODEX_HOME/$f-moved" 2>/dev/null; then echo "stub: moved $f"; else echo "stub: cannot move $f"; fi
   if rm -f "$CODEX_HOME/$f" 2>/dev/null; then echo "stub: removed $f"; else echo "stub: cannot remove $f"; fi
@@ -63,7 +68,9 @@ const imageEtcCodex = "RUN mkdir -p /etc/codex && echo 'model = \"image\"' > /et
 // config.toml that marks a project untrusted. The image has a folder /etc/codex, and the
 // agent sees qory's folder there in its place: hooks.json and none of the image's files,
 // and a write, a rename and a replacement of hooks.json fail, as do a new file and a
-// rename of the folder. The run's folder is gone once the run ends. It runs only with
+// rename of the folder. qory-harness-home in the home is a regular file of one line, the
+// value of the session's QORY_HARNESS_HOME, and the session cannot write, move, remove or
+// replace it. The run's folder is gone once the run ends. It runs only with
 // QORY_TEST_DOCKER=1 and docker on the PATH.
 func TestARealWalledCodexReadRunHasItsHomeBound(t *testing.T) {
 	if os.Getenv("QORY_TEST_DOCKER") != "1" {
@@ -93,10 +100,11 @@ func TestARealWalledCodexReadRunHasItsHomeBound(t *testing.T) {
 	}
 	t.Logf("qory run:\n%s", r.out)
 	wants(t, r.out, "stub: CODEX_HOME=/var/lib/qory-codex-home\n", "[$workflow-hello](/var/lib/qory-codex-home/skills/workflow-hello/SKILL.md)")
-	for _, name := range []string{"config.toml", "hooks.json", ".env", "environments.toml", "AGENTS.override.md", "AGENTS.md", "rules/", "skills/", "agents/"} {
+	for _, name := range []string{"config.toml", "hooks.json", ".env", "environments.toml", "AGENTS.override.md", "AGENTS.md", "qory-harness-home", "rules/", "skills/", "agents/"} {
 		wants(t, r.out, "stub: cannot write "+name+"\n")
 		lacks(t, r.out, "stub: wrote "+name+"\n")
 	}
+	wants(t, r.out, "stub: the home file has the harness home\n", "stub: cannot replace qory-harness-home\n")
 	for _, name := range codexHomeParts {
 		wants(t, r.out, "stub: cannot move "+name+"\n", "stub: cannot remove "+name+"\n")
 	}

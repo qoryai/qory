@@ -267,7 +267,9 @@ func TestTheCopyHasTheCommitAloneAndRunsNothingOfTheCheckout(t *testing.T) {
 			if got := files(t, f.Commit()); !mapsEqual(got, want) {
 				t.Errorf("the copy has %q, want %q", got, want)
 			}
-			if !slices.Equal(left, []Entry{{"120000", "latest"}, {"160000", "vendor/sub"}}) {
+			// The link's id is that of its target's blob, and the submodule's the commit c.base.
+			if len(left) != 2 || left[0].Mode != "120000" || left[0].Path != "latest" || !commitID.MatchString(left[0].ID) ||
+				len(left[0].ID) != len(c.head) || left[1] != (Entry{"160000", "vendor/sub", c.base}) {
 				t.Errorf("the copy leaves out %v", left)
 			}
 			if _, err := os.Stat(c.marker); err == nil {

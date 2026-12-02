@@ -121,7 +121,7 @@ func TestAClaimOfAnotherRevisionIsRefused(t *testing.T) {
 		"revision 3":                 func(d map[string]any) { d["revision"] = 3 },
 		"no revision":                func(d map[string]any) { delete(d, "revision") },
 		"a lifetime of 14":           func(d map[string]any) { d["max_lifetime_minutes"] = 14 },
-		"a lifetime of 1471":         func(d map[string]any) { d["max_lifetime_minutes"] = 1471 },
+		"a lifetime of 10081":        func(d map[string]any) { d["max_lifetime_minutes"] = 10081 },
 		"a gateway over http":        func(d map[string]any) { d["gateway_url"] = "http://gateway.example" },
 		"a machine in capitals":      func(d map[string]any) { d["machine"] = "Small" },
 		"a machine without its spec": func(d map[string]any) { delete(d, "machine_spec") },

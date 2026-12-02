@@ -223,11 +223,16 @@ func TestProbeReportsEveryCheck(t *testing.T) {
 // folder of the git session's PATH: the line fails with the fix first.
 func TestTheGitLineChecksWhatTheGitSessionNeeds(t *testing.T) {
 	old := goodVersions()
-	old.lines["git"] = "git version 2.24.4"
+	old.lines["git"] = "git version 2.31.8"
 	root := imageRoot(t, sessionFiles())
 	p := image.Probe{Root: root, Env: env(map[string]string{"PATH": "/usr/bin"}), Exec: old.exec}
 	checks := byName(p.Report(context.Background()))
-	want(t, checks, "git", image.Fail, "install git 2.25 or later in /usr/local/bin, /usr/bin, /bin: ", "git version 2.24.4")
+	want(t, checks, "git", image.Fail, "install git 2.32 or later in /usr/local/bin, /usr/bin, /bin: ", "git version 2.31.8")
+
+	floor := goodVersions()
+	floor.lines["git"] = "git version 2.32.0"
+	p = image.Probe{Root: root, Env: env(map[string]string{"PATH": "/usr/bin"}), Exec: floor.exec}
+	want(t, byName(p.Report(context.Background())), "git", image.Pass, "git version 2.32.0")
 
 	root = imageRoot(t, map[string]string{"opt/git/bin/git": ""})
 	p = image.Probe{Root: root, Env: env(map[string]string{"PATH": "/opt/git/bin"}), Exec: goodVersions().exec}

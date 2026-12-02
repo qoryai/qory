@@ -356,7 +356,7 @@ func (p *reviewJoinPlan) fetchBase(ctx context.Context, run openedRun) error {
 // A write run has one pushable repository, the target, so the review reads that one: this
 // is the model, not a shortcut. The base is the commit the run started at;
 // [planReviewJoin] replaces it with the base that Qory Apiary stores for the target. The
-// stop on project files starts at [targetProjectBase] instead.
+// list of changed project files starts at [targetProjectBase] instead.
 func reviewTarget(branch *preparation.WorkBranch, cwd string) (commit, base, source string, err error) {
 	if branch == nil {
 		return "", "", "", reviewStop("The run has no branch, so it has no pushed commit and the review did not start", "")
@@ -504,7 +504,7 @@ func reviewCopyStopAt(err error, what string) error {
 // targetProjectBase is the [preparation.WorkRepository.ProjectBase] of the repository of
 // branch at ".", the target: the merge base of the pushed head with the default branch, or
 // "" for none. A rerun does not move it, so a project file that an earlier run of the work
-// item added still stops the review.
+// item added is still in the list of changed project files.
 func targetProjectBase(branch *preparation.WorkBranch) string {
 	if branch == nil {
 		return ""
@@ -519,9 +519,9 @@ func targetProjectBase(branch *preparation.WorkBranch) string {
 
 // makeCopy runs the copy session in a container of the run's image, as the git session of
 // [runCopy.inContainer] runs, with the checkout's git folder read-only and the copy's
-// folder writable, and no other bind. Its lines go to out. A change from the project base
-// that adds, changes or removes a project file of the runtime stops the review, see
-// [projectFilesStop], before the session starts.
+// folder writable, and no other bind. Its lines go to out. Each project file of the runtime
+// that the change from the project base adds, changes or removes gets a finding, posted
+// before the session starts, see [reviewJoinPlan.postAgentFiles].
 func (p *reviewJoinPlan) makeCopy(ctx context.Context, run openedRun, spec *runSpec, out io.Writer) error {
 	start := p.copy.Session
 	if p.verify {
@@ -558,8 +558,9 @@ func (p *reviewJoinPlan) makeCopy(ctx context.Context, run openedRun, spec *runS
 	if err != nil {
 		return reviewCopyStop(err)
 	}
-	if len(changed) > 0 {
-		return projectFilesStop(changed, p.projectBase != "")
+	files, err := agentFilesOf(p.copy.Commit(), changed, left)
+	if err != nil {
+		return err
 	}
 	if len(left) > 0 {
 		fmt.Fprintf(out, "the copy for the reviewers leaves out %d links and submodules of the commit\n", len(left))
@@ -576,6 +577,9 @@ func (p *reviewJoinPlan) makeCopy(ctx context.Context, run openedRun, spec *runS
 				fmt.Sprintf("The checkout's HEAD is %s, and the review reads %s", strconv.Quote(head), p.commit))
 		}
 		p.copyRun, p.copySpec = run, spec
+	}
+	if err := p.postAgentFiles(ctx, files); err != nil {
+		return err
 	}
 	p.changed, p.changedErr = p.copy.DiffPaths()
 	return nil
@@ -668,24 +672,18 @@ func headReadStop(code int, text, what string) error {
 	return reviewStop(string(unicode.ToUpper(first))+reason[size:]+", so "+what, exited)
 }
 
-// maxShownProjectFiles is the most paths that [projectFilesStop] shows, and
+// maxShownProjectFiles is the most paths that [shownProjectFiles] shows, and
 // maxShownProjectPath the most characters of each.
 const (
 	maxShownProjectFiles = 5
 	maxShownProjectPath  = 200
 )
 
-// projectFilesStop is the stop of a review whose change from the project base adds,
-// changes or removes changed, paths of the runtime's project files, such as
-// .claude/skills/x/SKILL.md. The session could load such a file, with the tools and
-// settings that it sets. Line 1 is the fix. Line 2 says why the review did not start,
-// with the paths, each cut at [maxShownProjectPath] characters with "...", its
-// characters that are not printable as ?, and quoted, at most [maxShownProjectFiles] of
-// them; and that the stage starts again from the work item, since the run code is used.
-// A file that is the same at the project base is not in changed. With baseRead false, the
-// run has no project base, changed has each project file of the commit, and line 2 says
-// that qory treats them as changed, and that the stage starts again.
-func projectFilesStop(changed []string, baseRead bool) error {
+// shownProjectFiles is changed as a stop of project files shows it: each path cut at
+// [maxShownProjectPath] characters with "...", its characters that are not printable as
+// ?, and quoted, at most [maxShownProjectFiles] of them, joined by commas, with the count
+// of the rest.
+func shownProjectFiles(changed []string) string {
 	shown := make([]string, 0, maxShownProjectFiles)
 	for _, p := range changed[:min(len(changed), maxShownProjectFiles)] {
 		shown = append(shown, strconv.Quote(integration.PrintableWithin(p, maxShownProjectPath)))
@@ -694,14 +692,7 @@ func projectFilesStop(changed []string, baseRead bool) error {
 	if more := len(changed) - len(shown); more > 0 {
 		list += fmt.Sprintf(" and %d more", more)
 	}
-	if !baseRead {
-		return errors.New("Move the change to project files out of the reviewed change in the Build session\n" +
-			"  The review did not start: qory could not read the change's base, so it treats these files in the commit as changed: " + list +
-			". The run code is used: start the stage again from the work item in Qory Apiary.")
-	}
-	return errors.New("Move the change to project files out of the reviewed change in the Build session\n" +
-		"  The review did not start, since the session could load the settings and tools of " + list +
-		", which the change adds, changes or removes. The run code is used: start the stage again from the work item in Qory Apiary.")
+	return list
 }
 
 // inputs writes the files of qory.review_session into in/review-session, read-only, and

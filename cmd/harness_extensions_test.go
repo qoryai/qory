@@ -29,7 +29,8 @@ func qoryMember(t *testing.T, inputs string) string {
 }
 
 // TestARunCodesInputsHaveTheHarnessExtensions is a run from a run code: inputs.json has
-// the member qory, whose harness_extensions is the report's extensions, the base stack's
+// the member qory, whose run_id is the id the run opened with, which the session gets as
+// QORY_RUN_ID, and whose harness_extensions is the report's extensions, the base stack's
 // merged with the harness document's by key, or {} for none, and every member of the
 // documents' inputs as well. Behind a wall, the folder of inputs.json is mounted
 // read-only.
@@ -44,9 +45,9 @@ func TestARunCodesInputsHaveTheHarnessExtensions(t *testing.T) {
 			name:     "with extensions",
 			stack:    "extensions:\n  software-factory:\n    command_limits_minutes: {test: 10}\n  team:\n    name: base\n",
 			document: map[string]any{"team": map[string]any{"name": "web"}},
-			want:     `{"harness_extensions":{"software-factory":{"command_limits_minutes":{"test":10}},"team":{"name":"web"}},"outputs":[],"start_commits":[],"start_artifacts":"%s","workflow":{"judges":true,"name":"hello"}}`,
+			want:     `{"run_id":"` + keyRunID + `","harness_extensions":{"software-factory":{"command_limits_minutes":{"test":10}},"team":{"name":"web"}},"outputs":[],"start_commits":[],"start_artifacts":"%s","workflow":{"judges":true,"name":"hello"}}`,
 		},
-		{name: "with none", want: `{"harness_extensions":{},"outputs":[],"start_commits":[],"start_artifacts":"%s","workflow":{"judges":true,"name":"hello"}}`},
+		{name: "with none", want: `{"run_id":"` + keyRunID + `","harness_extensions":{},"outputs":[],"start_commits":[],"start_artifacts":"%s","workflow":{"judges":true,"name":"hello"}}`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := runFromCodeWith(t, func(string) []string {
@@ -64,6 +65,9 @@ func TestARunCodesInputsHaveTheHarnessExtensions(t *testing.T) {
 			want := fmt.Sprintf(c.want, filepath.Join(r.inputDir, "start-artifacts"))
 			if got := qoryMember(t, r.inputs); got != want {
 				t.Errorf("the member qory is %s, want %s", got, want)
+			}
+			if got := inputsRunID(t, []byte(r.inputs)); got != r.open.RunID {
+				t.Errorf("qory.run_id is %q, want the id the run opened with, %q", got, r.open.RunID)
 			}
 			if !strings.Contains(r.inputs, `"version":1`) {
 				t.Errorf("inputs.json lacks the documents' inputs: %s", r.inputs)

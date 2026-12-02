@@ -18,7 +18,7 @@ import (
 // code.
 const (
 	oneUserFix   = "qory run: run qory as a dedicated user, and set wall.user in forager.yaml to its uid:gid\n"
-	oneUserCause = "qory run: qory and the wall user are not one ordinary user, so the run did not start; the code is used\n"
+	oneUserCause = "qory run: qory and the wall user are not one ordinary user, so the run stopped; the code is used\n"
 )
 
 // oneUserUIDs is line 2 of both, for qory's uid and the wall user's.

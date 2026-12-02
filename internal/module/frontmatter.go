@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 
@@ -43,7 +45,7 @@ func ReadDocument(path string) (Document, error) {
 // endings read as LF throughout, so a file saved on Windows parses the same. Data that
 // does not start with "---" is all body, and [Document.Front] stays nil. An opening fence
 // that is never closed is an error, and so is frontmatter YAML that does not decode into
-// a mapping.
+// a mapping. A key of [rawKeys] reads as the text on its line, as [rawLines] describes.
 func ParseDocument(data []byte, name string) (Document, error) {
 	const fence = "---"
 	data = bytes.TrimPrefix(data, []byte("\ufeff"))
@@ -63,11 +65,129 @@ func ParseDocument(data []byte, name string) (Document, error) {
 		return Document{}, fmt.Errorf("%s: frontmatter is not closed", exports.HidePath(name))
 	}
 	front := map[string]any{}
-	if err := yaml.Unmarshal([]byte(strings.Join(lines[1:end], "\n")), &front); err != nil {
+	if err := yaml.Unmarshal([]byte(strings.Join(rawLines(lines[1:end]), "\n")), &front); err != nil {
 		return Document{}, fmt.Errorf("%s: frontmatter: %w", exports.HidePath(name), exports.HideValueError(err, ""))
 	}
 	body := strings.TrimLeft(strings.Join(lines[end+1:], "\n"), "\n")
 	return Document{Front: front, Body: body}, nil
+}
+
+// rawKeys are the top-level frontmatter keys whose value is text, not YAML. Claude Code
+// documents argument-hint values such as [filename] [format], which YAML reads as a list
+// or refuses.
+var rawKeys = []string{"argument-hint"}
+
+// rawLines returns front, the lines of a frontmatter, with the line of each key of
+// [rawKeys] at the start of a line rewritten as one quoted YAML string: the text after
+// the colon, without the spaces and tabs around it. The line stays as written when that
+// text is empty, is in quotes that YAML reads as a string, has a character that YAML
+// reads as a line break or a byte that is not UTF-8, or when the value goes on in
+// indented lines after it.
+//
+// All of front stays as written unless YAML reads the rewritten lines with each rewritten
+// line as a top-level key, and with the same top-level keys on the same lines as front:
+// as YAML reads front, or as [lineKeys] reads it when YAML refuses front.
+func rawLines(front []string) []string {
+	out := slices.Clone(front)
+	var rewritten []topKey
+	for i, line := range front {
+		key, rest, ok := strings.Cut(line, ":")
+		if !ok || !slices.Contains(rawKeys, key) || rest != "" && rest[0] != ' ' && rest[0] != '\t' {
+			continue
+		}
+		text := strings.Trim(rest, " \t")
+		if text == "" || quoted(text) || strings.ContainsAny(text, "\r\u0085\u2028\u2029") || !utf8.ValidString(text) || continues(front[i+1:]) {
+			continue
+		}
+		v, err := yaml.Marshal(map[string]string{key: text})
+		if err != nil {
+			continue
+		}
+		out[i] = strings.TrimSuffix(string(v), "\n")
+		rewritten = append(rewritten, topKey{key, i + 1})
+	}
+	if len(rewritten) == 0 {
+		return front
+	}
+	// A rewritten line inside another key's quoted value would change that value, or
+	// end it early and hide the keys after it.
+	keys, ok := yamlKeys(out)
+	if !ok {
+		return front
+	}
+	for _, k := range rewritten {
+		if !slices.Contains(keys, k) {
+			return front
+		}
+	}
+	was, ok := yamlKeys(front)
+	if !ok {
+		was = lineKeys(front)
+	}
+	if !slices.Equal(keys, was) {
+		return front
+	}
+	return out
+}
+
+// topKey is a top-level key of a frontmatter and the number of its line, from 1.
+type topKey struct {
+	name string
+	line int
+}
+
+// yamlKeys returns the top-level keys of front, the lines of a frontmatter, as YAML
+// reads them, in order; false when YAML refuses front or reads no mapping in it.
+func yamlKeys(front []string) ([]topKey, bool) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(strings.Join(front, "\n")), &doc); err != nil {
+		return nil, false
+	}
+	if len(doc.Content) == 0 {
+		return nil, true
+	}
+	m := doc.Content[0]
+	if m.Kind != yaml.MappingNode {
+		return nil, false
+	}
+	keys := make([]topKey, 0, len(m.Content)/2)
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		keys = append(keys, topKey{m.Content[i].Value, m.Content[i].Line})
+	}
+	return keys, true
+}
+
+// lineKeys returns the keys of front, the lines of a frontmatter, that start a line, in
+// order: the text before the first colon of a line that starts with none of a space, a
+// tab, #, - and ?, when a space, a tab or the line end follows that colon.
+func lineKeys(front []string) []topKey {
+	var keys []topKey
+	for i, line := range front {
+		key, rest, ok := strings.Cut(line, ":")
+		if ok && key != "" && !strings.ContainsRune(" \t#-?", rune(key[0])) &&
+			(rest == "" || rest[0] == ' ' || rest[0] == '\t') {
+			keys = append(keys, topKey{key, i + 1})
+		}
+	}
+	return keys
+}
+
+// quoted reports whether text is in single or double quotes and YAML reads it as a
+// string, the text between the quotes.
+func quoted(text string) bool {
+	var s string
+	return (text[0] == '"' || text[0] == '\'') && yaml.Unmarshal([]byte(text), &s) == nil
+}
+
+// continues reports whether the first line of rest that is not blank starts with a space
+// or a tab, which YAML reads as part of the value of the key before rest.
+func continues(rest []string) bool {
+	for _, line := range rest {
+		if strings.Trim(line, " \t") != "" {
+			return line[0] == ' ' || line[0] == '\t'
+		}
+	}
+	return false
 }
 
 // String returns the frontmatter key as a string. A key that is absent, or contains

@@ -46,7 +46,7 @@ export) tar -cf - -C `+files+` usr ;;
 rm) ;;
 run)
 	case "$*" in
-	*example.com/broken:1*) echo '{"version":1,"checks":[`+probeBefore+`{"name":"git","result":"fail","detail":"install git 2.25 or later in /usr/local/bin, /usr/bin, /bin: the git session of a walled run needs it, and /usr/bin/git prints git version 2.24.4"}`+probeAfter+`]}' ;;
+	*example.com/broken:1*) echo '{"version":1,"checks":[`+probeBefore+`{"name":"git","result":"fail","detail":"install git 2.32 or later in /usr/local/bin, /usr/bin, /bin: the git session of a walled run needs it, and /usr/bin/git prints git version 2.31.8"}`+probeAfter+`]}' ;;
 	*) echo '{"version":1,"checks":[`+probeBefore+`{"name":"git","result":"pass","detail":"git version 2.47.3"}`+probeAfter+`]}' ;;
 	esac ;;
 *) exit 64 ;;
@@ -115,7 +115,7 @@ func TestImageCheckFailsWhenOneImageFails(t *testing.T) {
 	}
 	wants(t, out,
 		"✗ the engine does not hold example.com/missing:1; docker pull example.com/missing:1",
-		"✗ install git 2.25 or later in /usr/local/bin, /usr/bin, /bin: ",
+		"✗ install git 2.32 or later in /usr/local/bin, /usr/bin, /bin: ",
 		"✗ 2 of 3 images lack what the wall needs: example.com/missing:1, example.com/broken:1",
 	)
 }
