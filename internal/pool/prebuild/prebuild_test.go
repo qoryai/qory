@@ -25,11 +25,15 @@ import (
 	"github.com/qoryai/forager/accesskey"
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/forager/wall"
+	"github.com/qoryai/integrations/contracts"
+	"golang.org/x/sys/unix"
 
 	"github.com/qoryai/qory/internal/pool/explore"
 	"github.com/qoryai/qory/internal/pool/prebuild"
 	devimage "github.com/qoryai/qory/internal/prebuild"
+	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/proxygit"
+	"github.com/qoryai/qory/internal/testenv"
 )
 
 // The fakes' script and reports are in the runs' configuration directory, the one
@@ -64,6 +68,9 @@ type script struct {
 	// of 50 ms. HostProxy "fail" makes the host proxy fail to open.
 	Fetch     string
 	HostProxy string
+	// NoSystem makes the run's host of its repositories "", as for a run configuration
+	// that sets no QORY_RUN_SYSTEM.
+	NoSystem bool
 	// Head is what the fetch leaves in work/.git: "branch", a loose ref, "packed", a
 	// packed ref, "detached", or "garbage"; Commit is the id it leaves.
 	Head   string
@@ -103,12 +110,21 @@ type report struct {
 	Problems []string
 }
 
-// fd3Pipe reports whether descriptor 3 is open and a pipe, as a key's would be.
+// fd3Pipe reports whether descriptor 3 is open, a pipe, and inherited, as a key's would
+// be: FD_CLOEXEC is clear on it. On macOS the Go runtime's kqueue is descriptor 3 of a
+// fake, and reads as a pipe, but the runtime sets FD_CLOEXEC on it.
 func fd3Pipe() bool {
 	var st syscall.Stat_t
-	return syscall.Fstat(3, &st) == nil && st.Mode&syscall.S_IFMT == syscall.S_IFIFO
+	if syscall.Fstat(3, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFIFO {
+		return false
+	}
+	flags, err := unix.FcntlInt(3, unix.F_GETFD, 0)
+	return err == nil && flags&unix.FD_CLOEXEC == 0
 }
 
+// TestMain runs the fakes when the test binary is started as git or docker, and otherwise
+// the tests, from the environment of [testenv.FixedEnvironment]. A fake keeps the
+// environment its starter set.
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
@@ -118,6 +134,7 @@ func TestMain(m *testing.M) {
 			os.Exit(fakeDocker(fd3Pipe()))
 		}
 	}
+	testenv.StartFromFixedEnvironment()
 	os.Exit(m.Run())
 }
 
@@ -360,8 +377,12 @@ func (r *fakeRun) StartStep(string, string) (*session.Step, error) {
 	return nil, errors.New("the run is closed")
 }
 
-func (r *fakeRun) System() string       { return "github.com" }
-func (r *fakeRun) Repositories() string { return "acme/shop" }
+func (r *fakeRun) System() string {
+	if r.e.script.NoSystem {
+		return ""
+	}
+	return "github.com"
+}
 
 func (r *fakeRun) Close(_ context.Context, out session.Outcome) (*session.Closed, error) {
 	r.closed = append(r.closed, out)
@@ -413,9 +434,9 @@ func (e *env) open(ctx context.Context, spec session.OpenSpec) (prebuild.Opened,
 }
 
 // fetch is the fake fetch, in this process.
-func (e *env) fetch(ctx context.Context, dir string, base []string, getenv func(string) string, p proxygit.Proxy, out io.Writer) (bool, error) {
+func (e *env) fetch(ctx context.Context, dir string, base []string, getenv func(string) string, at preparation.Target, p proxygit.Proxy, out io.Writer) (bool, error) {
 	e.mu.Lock()
-	e.fetched = append(e.fetched, fetched{dir: dir, base: base, system: getenv("QORY_RUN_SYSTEM"), list: getenv("QORY_RUN_REPOSITORIES"), proxy: p})
+	e.fetched = append(e.fetched, fetched{dir: dir, base: base, system: getenv("QORY_RUN_SYSTEM"), list: getenv("QORY_RUN_REPOSITORIES"), at: at, proxy: p})
 	e.mu.Unlock()
 	switch e.script.Fetch {
 	case "fail":
@@ -453,6 +474,8 @@ func (e *env) build(ctx context.Context, o devimage.Options) (devimage.Result, e
 		return devimage.Result{}, &devimage.RefusedError{Err: errors.New("set wall.user to uid:gid, two numbers, neither of them 0")}
 	case "limit":
 		return devimage.Result{}, devimage.ErrLimit
+	case "toobig":
+		return devimage.Result{}, &devimage.RefusedError{Err: tooLargeError{testTooBig}}
 	case "missing":
 		return devimage.Result{}, pullError{why: "Error response from daemon: manifest for r.example/env:1 not found: manifest unknown: manifest unknown", missing: true}
 	case "unreachable":
@@ -464,6 +487,10 @@ func (e *env) build(ctx context.Context, o devimage.Options) (devimage.Result, e
 	}
 	return devimage.Result{Target: o.Tag, Environment: e.script.Environment, Base: e.script.Base}, nil
 }
+
+// testTooBig is the build's refusal of an image over the run's largest size, as
+// internal/prebuild writes it.
+const testTooBig = "The repository's image is over the limit for a prebuilt image.\n  The image is 5.0 GB (5000000001 bytes).\n  The limit is 5.0 GB (5000000000 bytes). The image is removed."
 
 // cmpOr is s, or or when s is empty.
 func cmpOr(s, or string) string {
@@ -488,6 +515,15 @@ func (e pullError) Error() string {
 // Is reports whether target is [devimage.ErrImageMissing], for a missing image.
 func (e pullError) Is(target error) bool { return e.missing && target == devimage.ErrImageMissing }
 
+// tooLargeError is the build's text of an image over the limit, as [devimage.ErrImageTooLarge].
+type tooLargeError struct{ text string }
+
+// Error is the build's text.
+func (e tooLargeError) Error() string { return e.text }
+
+// Is reports whether target is [devimage.ErrImageTooLarge].
+func (e tooLargeError) Is(target error) bool { return target == devimage.ErrImageTooLarge }
+
 // ready marks that a fake waits for its context.
 func (e *env) ready() {
 	os.WriteFile(filepath.Join(e.settings.RunConfig, readyFile), nil, 0o600)
@@ -496,6 +532,7 @@ func (e *env) ready() {
 // fetched is what the fake fetch was given.
 type fetched struct {
 	dir, system, list string
+	at                preparation.Target
 	base              []string
 	proxy             proxygit.Proxy
 }
@@ -511,9 +548,6 @@ const testCommit = "8c9d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f70819"
 
 // testInputs are a prebuild's inputs.
 const testInputs = `{"version":1,"environment_ref":"3f2a1b0c9d8e"}`
-
-// testAgent is the agent image, pinned by digest.
-const testAgent = "ghcr.io/qoryai/agent@sha256:1111111111111111111111111111111111111111111111111111111111111111"
 
 // testDestination and testEnvironmentDestination are the run's image_destination and
 // environment_destination.
@@ -598,6 +632,8 @@ type env struct {
 	built   []devimage.Options
 	// joins are the join's specs.
 	joins []session.SessionSpec
+	// largest is the run's LargestImageBytes, 0 for none.
+	largest int64
 }
 
 func (e *env) log(line string) { e.mu.Lock(); e.logs = append(e.logs, line); e.mu.Unlock() }
@@ -621,7 +657,7 @@ func newEnv(t *testing.T) *env {
 	e := &env{home: filepath.Join(root, "home"), elsewhere: filepath.Join(root, "elsewhere")}
 	e.settings = prebuild.Settings{
 		State: filepath.Join(root, "state"), RunConfig: filepath.Join(root, "runconfig"),
-		AgentImage: testAgent, User: "1000:1000",
+		User: "1000:1000",
 		Wall: &wall.Docker{Command: "docker", User: "1000:1000"}, Image: "prebuild", Images: []session.Image{testImage},
 		CAEnv: []string{"SSL_CERT_FILE"}, Exec: []string{"/qory/qory", "run", "exec"}, Limits: wall.Limits{CPUs: "2", PIDs: 512},
 		Git: os.Args[0], Log: e.log, Version: "qory 0.0.0-test", Machine: "aws-ec2",
@@ -685,7 +721,9 @@ func (e *env) launchIn(t *testing.T, parent context.Context, stop bool) (prebuil
 		}()
 	}
 	h := &holder{b: []byte(testKey)}
-	res, err := prebuild.Launch(ctx, e.settings, testRun(h, e.script.EnvironmentImage))
+	run := testRun(h, e.script.EnvironmentImage)
+	run.LargestImageBytes = e.largest
+	res, err := prebuild.Launch(ctx, e.settings, run)
 	if h.cleared == 0 || !bytes.Equal(h.b, make([]byte, len(testKey))) {
 		t.Error("the key's holder was not cleared")
 	}
@@ -695,7 +733,8 @@ func (e *env) launchIn(t *testing.T, parent context.Context, stop bool) (prebuil
 // testRun is the test's run with the key's holder h: with the environment_destination,
 // or with environment_image envImage when that is set.
 func testRun(h *holder, envImage string) prebuild.Run {
-	r := prebuild.Run{RunID: testRunID, Key: h, Inputs: []byte(testInputs), ImageDestination: testDestination, EnvironmentImage: envImage}
+	target := &contracts.Target{Collection: "repositories", Address: &contracts.TargetAddress{System: "github.com", Path: "acme/shop"}}
+	r := prebuild.Run{RunID: testRunID, Key: h, Inputs: []byte(testInputs), Target: target, ImageDestination: testDestination, EnvironmentImage: envImage}
 	if envImage == "" {
 		r.EnvironmentDestination = testEnvironmentDestination
 	}
@@ -810,9 +849,12 @@ var (
 	closedFailed    = session.Outcome{State: "failed", ExitCode: -1}
 	closedTimeout   = session.Outcome{State: "cancelled", Reason: "timeout", ExitCode: 124}
 	closedStopped   = session.Outcome{State: "cancelled", Reason: "interrupted", ExitCode: -1}
-	// closedImageMissing is the close Forager's Run.Close takes for an image not in its
-	// registry: failed, image_missing and -1, in a run no session joined.
-	closedImageMissing = session.Outcome{State: "failed", Reason: "image_missing", ExitCode: -1}
+	// closedTooLarge is the close of a repository image over the limit: failed,
+	// prebuilt_image_too_large and -1.
+	closedTooLarge = session.Outcome{State: "failed", Reason: "prebuilt_image_too_large", ExitCode: -1}
+	// closedImageMissing is the close Forager's Run.Close takes for an environment image not in
+	// its registry: failed, environment_image_missing and -1, after the step's session joined.
+	closedImageMissing = session.Outcome{State: "failed", Reason: "environment_image_missing", ExitCode: -1}
 )
 
 // testEnvImage is a run's environment image, by digest.
@@ -921,7 +963,8 @@ func TestLaunchFetchErrors(t *testing.T) {
 	}{
 		{func(e *env) { e.script.Open, e.script.Record = "fail", false }, "check that this machine reaches the run's gateway: the run did not open there: the gateway refused the run request: run_not_found"},
 		{func(e *env) { e.script.HostProxy = "fail" }, "check that qory run can listen on a port of 127.0.0.1: the run's host proxy, through which qory run fetches the run's code, did not open: listen tcp 127.0.0.1:0: no port"},
-		{func(e *env) { e.script.Fetch = "none" }, "list the run's repositories in QORY_RUN_REPOSITORIES in the run configuration: a prebuild fetches them, and the variable is empty"},
+		{func(e *env) { e.script.Fetch = "none" }, "The run's target is not a repository, so the prebuild did not start\n  The target has no address on github.com, the host of the run's repositories, and a prebuild builds a repository."},
+		{func(e *env) { e.script.Fetch, e.script.NoSystem = "none", true }, "The run's target is not a repository, so the prebuild did not start\n  The run has no host for its repositories, and a prebuild builds a repository."},
 		{func(e *env) { e.script.Close = "fail" }, "update qory: the run could not be closed: the run is closed already"},
 		{func(e *env) { e.script.Close = "gateway" }, "check the run's record in Qory Apiary: the gateway closed the run as failed before qory run closed it"},
 	} {
@@ -1097,7 +1140,9 @@ func TestLaunchCommands(t *testing.T) {
 	if !res.Record {
 		t.Error("no record")
 	}
-	if len(e.fetched) != 1 || e.fetched[0].dir != work || e.fetched[0].system != "github.com" || e.fetched[0].list != "acme/shop" ||
+	// The fetch takes the documents' target alone, and no getenv value lists a repository.
+	if len(e.fetched) != 1 || e.fetched[0].dir != work || e.fetched[0].system != "github.com" || e.fetched[0].list != "" ||
+		e.fetched[0].at.System != "github.com" || e.fetched[0].at.Path != "acme/shop" || e.fetched[0].at.Reads != nil ||
 		e.fetched[0].proxy != (proxygit.Proxy{URL: fakeProxy, CABundle: "/run/ca-bundle.pem"}) || e.run.proxies != 1 {
 		t.Errorf("the fetch was given %+v", e.fetched)
 	}
@@ -1117,7 +1162,7 @@ func TestLaunchCommands(t *testing.T) {
 	}
 	j := e.joins[0]
 	wantArgs := append(slices.Clone(prebuild.StepArgs), "--out", out, "--run-id", testRunID, "--image-destination", testDestination,
-		"--environment-destination", testEnvironmentDestination, "--agent-image", testAgent, "--user", "1000:1000")
+		"--environment-destination", testEnvironmentDestination, "--user", "1000:1000")
 	if j.Command != "/qory/qory" || !slices.Equal(j.Args, wantArgs) || j.Dir != work || j.Runtime != nil {
 		t.Errorf("the session runs %s %q in %s, runtime %v", j.Command, j.Args, j.Dir, j.Runtime)
 	}
@@ -1128,14 +1173,14 @@ func TestLaunchCommands(t *testing.T) {
 	}
 	// The session gets nothing of this machine's: no environment, no variable and no
 	// model key, which a bare runtime behind a wall does not take.
-	if j.Env != nil || !reflect.ValueOf(j.Variables).IsZero() || j.ModelCredential != "" || j.HarnessHome != "" || len(j.Harness) != 0 || len(j.Setup) != 0 || j.Interactive {
-		t.Errorf("the session got env %q, variables %+v, model key %v, harness %q %v, setup %v", j.Env, j.Variables, j.ModelCredential != "", j.HarnessHome, j.Harness, j.Setup)
+	if j.Env != nil || !reflect.ValueOf(j.Variables).IsZero() || j.ModelProviderCredentialName != "" || j.HarnessHome != "" || len(j.Harness) != 0 || len(j.Setup) != 0 || j.Interactive {
+		t.Errorf("the session got env %q, variables %+v, model key %v, harness %q %v, setup %v", j.Env, j.Variables, j.ModelProviderCredentialName != "", j.HarnessHome, j.Harness, j.Setup)
 	}
 	if len(e.built) != 1 {
 		t.Fatalf("built %d times", len(e.built))
 	}
 	o := e.built[0]
-	if o.Repository != work || o.AgentImage != testAgent || o.User != "1000:1000" || o.Tag != tag || o.Helper != "/qory/qory" || !slices.Equal(o.SeedArgs, []string{"run", "seed"}) ||
+	if o.Repository != work || o.User != "1000:1000" || o.Tag != tag || o.Helper != "/qory/qory" || !slices.Equal(o.SeedArgs, []string{"run", "seed"}) ||
 		o.EnvironmentTag != testEnvironmentTag || o.EnvironmentImage != "" || !o.Walled || !slices.Equal(o.Env, e.stepEnv()) {
 		t.Errorf("the build's options %+v", o)
 	}
@@ -1444,7 +1489,6 @@ func TestLaunchRefused(t *testing.T) {
 		{"environment image by tag", func(_ *prebuild.Settings, r *prebuild.Run) {
 			r.EnvironmentDestination, r.EnvironmentImage = "", "r.example/env:1"
 		}},
-		{"agent image by tag", func(s *prebuild.Settings, _ *prebuild.Run) { s.AgentImage = "ghcr.io/qoryai/agent:1" }},
 		{"no user", func(s *prebuild.Settings, _ *prebuild.Run) { s.User = "" }},
 		{"no wall", func(s *prebuild.Settings, _ *prebuild.Run) { s.Wall = nil }},
 		{"no image behind the wall", func(s *prebuild.Settings, _ *prebuild.Run) { s.Image = "" }},

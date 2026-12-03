@@ -1,5 +1,5 @@
 // Package verdictformat is version 1 of the verdict format: a run's verdict, and for
-// escalate the points that a person acts on. The contract is
+// escalate or changes-requested its points. The contract is
 // contracts/harness/v1/verdict.schema.json.
 package verdictformat
 
@@ -20,15 +20,22 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/qoryai/qory/internal/exports"
+	"github.com/qoryai/qory/internal/primitives"
 	"github.com/qoryai/qory/internal/runapi"
 )
 
 // The limits of the format.
 const (
-	// MaxPoints is the most points of an escalation.
+	// MaxPoints is the most points of a verdict.
 	MaxPoints = 20
-	// MaxText is the most characters of a point's text.
+	// MaxText is the most characters of a point's text, and of its fix.
 	MaxText = 500
+	// MaxTrackID is the most characters of a track's id.
+	MaxTrackID = 40
+	// MaxReason is the most characters of a track's reason.
+	MaxReason = 300
+	// MaxKind is the most characters of a verdict's kind.
+	MaxKind = 64
 )
 
 // schemaURL is the schema's $id, which it is compiled under.
@@ -76,8 +83,52 @@ var (
 // questionID is the id form of a question in contracts/harness/v1/questions.schema.json.
 var questionID = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 
+// kindForm is the form of a verdict's kind: a lower-case letter, then lower-case letters,
+// digits and hyphens.
+var kindForm = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+
+// ValidKind reports whether kind has the form of a verdict's kind, at most [MaxKind]
+// characters: one of the three kinds of this version, or one that a later version adds.
+func ValidKind(kind string) bool {
+	return len(kind) <= MaxKind && kindForm.MatchString(kind)
+}
+
+// Known reports whether kind is one of the kinds this version of the format defines:
+// passed, changes-requested or escalate.
+func Known(kind string) bool {
+	return kind == runapi.VerdictPassed || kind == runapi.VerdictChangesRequested || kind == runapi.VerdictEscalate
+}
+
+// commandAction reports whether action is one that a point of qory run verdict takes:
+// answer or run_again. The format takes any action of its form.
+// shortcut: Qory Apiary returns an error for any other verdict kind or point action; allow
+// every kind and action of the format once Qory Apiary stores them.
+func commandAction(action string) bool {
+	return action == runapi.ActionAnswer || action == runapi.ActionRunAgain
+}
+
+// trackID is the form of a track's id: lower-case words joined by hyphens.
+var trackID = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
+
+// ValidTrackID reports whether id has the form of a track's id, at most [MaxTrackID]
+// characters.
+func ValidTrackID(id string) bool {
+	return len(id) <= MaxTrackID && trackID.MatchString(id)
+}
+
+// CheckTrack checks track against the schema, as the track of a verdict that passed. The
+// error starts with the fix.
+func CheckTrack(track runapi.Track) error {
+	body, err := runapi.VerdictBody(runapi.VerdictPassed, nil, &track)
+	if err != nil {
+		return err
+	}
+
+	return Check(body)
+}
+
 // pointMembers are the members a point has.
-var pointMembers = []string{"text", "action", "question"}
+var pointMembers = []string{"text", "action", "question", "fix"}
 
 // Check checks document, one verdict document, against the schema. The error starts
 // with the fix, and then has each rule the document breaks, with its place in the
@@ -97,10 +148,12 @@ func Check(document []byte) error {
 	return nil
 }
 
-// Points reads data, a JSON array of the points of an escalation, and checks it against
-// the schema. The error starts with the fix. An error about one point contains the
-// point's number, from 1, such as "Write each point as {text, action}: point 2 has no
-// action." Points does not check that a question is open.
+// Points reads data, a JSON array of the points of an escalation for qory run verdict,
+// and checks it against the schema and [commandAction]. The error starts with the fix.
+// A changes-requested verdict takes run_again points alone, which its caller checks.
+// An error about one point contains the point's number, from 1, such as "Write each
+// point as {text, action}: point 2 has no action." Points does not check that a
+// question is open.
 func Points(data []byte) ([]runapi.Point, error) {
 	items, err := pointsArray(data)
 	if err != nil {
@@ -114,7 +167,7 @@ func Points(data []byte) ([]runapi.Point, error) {
 		}
 		points = append(points, point)
 	}
-	body, err := runapi.VerdictBody(runapi.VerdictEscalate, points)
+	body, err := runapi.VerdictBody(runapi.VerdictEscalate, points, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -224,19 +277,19 @@ func readPoint(n int, item any) (runapi.Point, error) {
 	}
 	if len(extra) > 0 {
 		sort.Strings(extra)
-		return runapi.Point{}, fmt.Errorf("Remove %s from point %d: a point has only text, action and question.", shown(extra[0]), n)
+		return runapi.Point{}, fmt.Errorf("Remove %s from point %d: a point has only text, action, question and fix.", shown(extra[0]), n)
 	}
 
 	text, ok := members["text"].(string)
 	if !ok {
 		return runapi.Point{}, fmt.Errorf("Write the text of point %d as a JSON string. The text is a JSON %s.", n, kind(members["text"]))
 	}
-	if err := checkText(n, text); err != nil {
+	if err := checkLine(n, "text", text); err != nil {
 		return runapi.Point{}, err
 	}
 
 	action, ok := members["action"].(string)
-	if !ok || (action != runapi.ActionAnswer && action != runapi.ActionRunAgain) {
+	if !ok || !commandAction(action) {
 		return runapi.Point{}, fmt.Errorf("Set the action of point %d to answer or run_again. The action is %s.", n, shown(members["action"]))
 	}
 
@@ -253,50 +306,56 @@ func readPoint(n int, item any) (runapi.Point, error) {
 			n, shown(value))
 	}
 
-	return runapi.Point{Text: text, Action: action, Question: question}, nil
+	fix, err := readFix(n, action, members)
+	if err != nil {
+		return runapi.Point{}, err
+	}
+
+	return runapi.Point{Text: text, Action: action, Question: question, Fix: fix}, nil
 }
 
-// checkText checks text, the text of point number n: 1 to [MaxText] characters on one
-// line, and none that the schema's $defs line excludes.
-func checkText(n int, text string) error {
-	length := utf8.RuneCountInString(text)
+// readFix checks the fix of point number n, which has members and action, and returns
+// it, empty for none. Only a point with the action run_again has a fix.
+func readFix(n int, action string, members map[string]any) (string, error) {
+	value, ok := members["fix"]
+	if !ok {
+		return "", nil
+	}
+	if action != runapi.ActionRunAgain {
+		return "", fmt.Errorf("Remove fix from point %d: a point with the action %s has none.", n, action)
+	}
+	fix, ok := value.(string)
+	if !ok {
+		return "", fmt.Errorf("Write the fix of point %d as a JSON string. The fix is a JSON %s.", n, kind(value))
+	}
+	if err := checkLine(n, "fix", fix); err != nil {
+		return "", err
+	}
+	return fix, nil
+}
+
+// checkLine checks line, the member name of point number n, a text or a fix: 1 to
+// [MaxText] characters on one line, and none that the schema's $defs line excludes.
+func checkLine(n int, name, line string) error {
+	length := utf8.RuneCountInString(line)
 	if length == 0 {
-		return fmt.Errorf("Write the text of point %d: one sentence on one line, 1 to %d characters. The text is empty.", n, MaxText)
+		return fmt.Errorf("Write the %s of point %d: one sentence on one line, 1 to %d characters. The %s is empty.", name, n, MaxText, name)
 	}
 	if length > MaxText {
-		return fmt.Errorf("Shorten the text of point %d to at most %d characters. The text has %d.", n, MaxText, length)
+		return fmt.Errorf("Shorten the %s of point %d to at most %d characters. The %s has %d.", name, n, MaxText, name, length)
 	}
-	for _, r := range text {
+	for _, r := range line {
 		switch r {
 		case '\t':
-			return fmt.Errorf("Write the text of point %d on one line. It has a tab (%U).", n, r)
+			return fmt.Errorf("Write the %s of point %d on one line. It has a tab (%U).", name, n, r)
 		case '\n', '\r':
-			return fmt.Errorf("Write the text of point %d on one line. It has a line break (%U).", n, r)
+			return fmt.Errorf("Write the %s of point %d on one line. It has a line break (%U).", name, n, r)
 		}
-		if Excluded(r) {
-			return fmt.Errorf("Remove the character %U from the text of point %d. %s lists the characters a text cannot have.", r, n, contractPath)
+		if primitives.StopsLine(r) {
+			return fmt.Errorf("Remove the character %U from the %s of point %d: the contract's $defs line excludes it.", r, name, n)
 		}
 	}
 	return nil
-}
-
-// Excluded reports whether the schema's $defs line excludes r: any control character,
-// tab, line feed and carriage return included, a bidirectional control, a separator
-// U+2028 or U+2029, or one of the format characters it lists.
-func Excluded(r rune) bool {
-	switch {
-	case r <= 0x1f, r >= 0x7f && r <= 0x9f:
-		return true
-	case r == 0xad, r == 0x61c, r == 0x180e, r == 0x200b, r == 0x200e, r == 0x200f:
-		return true
-	case r == 0x2028, r == 0x2029, r >= 0x202a && r <= 0x202e:
-		return true
-	case r >= 0x2060 && r <= 0x2064, r >= 0x2066 && r <= 0x2069:
-		return true
-	case r == 0xfeff, r >= 0xfff9 && r <= 0xfffb:
-		return true
-	}
-	return false
 }
 
 // kind is the JSON kind of value, a value of a decoder with UseNumber.

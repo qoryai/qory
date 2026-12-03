@@ -26,6 +26,12 @@ const (
 	editStoreRule = "Edit(//tmp/qory-artifacts/**)"
 )
 
+// The rules of a read run for qory destination clone and the folder of its clones.
+const (
+	destinationRule = "Bash(/qory/qory destination *)"
+	readClonesRule  = "Read(//tmp/qory-destinations/**)"
+)
+
 // TestReadRulesLeaveNoWriteUnderTheCheckout is the settings of a read run whose composed
 // settings allow every edit: an Edit rule that denies the checkout's path and /workspace
 // is present, and a deny wins over any allow in Claude Code. The only edit qory allows is
@@ -47,7 +53,7 @@ func TestReadRulesLeaveNoWriteUnderTheCheckout(t *testing.T) {
 		t.Errorf("deny %v removes a file tool", deny)
 	}
 	allow, _ := p["allow"].([]any)
-	if want := []any{"Edit", "Write", "Bash(/qory/qory artifact *)", "Bash(/qory/qory run verdict *)", "Bash(/qory/qory work-item *)", readStoreRule, editStoreRule}; !reflect.DeepEqual(allow, want) {
+	if want := []any{"Edit", "Write", "Bash(/qory/qory artifact *)", "Bash(/qory/qory run verdict *)", "Bash(/qory/qory work-item *)", destinationRule, readStoreRule, editStoreRule, readClonesRule}; !reflect.DeepEqual(allow, want) {
 		t.Errorf("allow %v, want %v", allow, want)
 	}
 	for _, under := range []string{"/home/a/co", workspaceInWall} {
@@ -73,7 +79,7 @@ func TestReadRulesOpenTheStoreToAComposedBlock(t *testing.T) {
 	if p["blockReadsOutsideWorkingDirectories"] != true {
 		t.Errorf("the block is gone: %v", p)
 	}
-	if got, want := p["additionalDirectories"], []any{"/data", "/tmp/qory-artifacts"}; !reflect.DeepEqual(got, want) {
+	if got, want := p["additionalDirectories"], []any{"/data", "/tmp/qory-artifacts", "/tmp/qory-destinations"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("additionalDirectories %v, want %v", got, want)
 	}
 	_, err = readRules(map[string]any{"permissions": map[string]any{"additionalDirectories": "/data"}}, "", "/co")
@@ -96,7 +102,7 @@ func TestReadRulesEscapeTheCheckoutsPath(t *testing.T) {
 }
 
 // TestReadAllowOpensOnlyTheCommandsOfAWorkItem is the Bash rules of a read run: one for
-// each group of work item commands. No rule opens the helper as a whole, because its
+// each group of work item commands, and one for qory destination. No rule opens the helper as a whole, because its
 // hidden verbs, such as run exec, start any program past dontAsk. Each rule leads to a
 // command that exists and is not hidden.
 func TestReadAllowOpensOnlyTheCommandsOfAWorkItem(t *testing.T) {
@@ -106,7 +112,7 @@ func TestReadAllowOpensOnlyTheCommandsOfAWorkItem(t *testing.T) {
 			got = append(got, rule)
 		}
 	}
-	want := []string{"Bash(/qory/qory artifact *)", "Bash(/qory/qory run verdict *)", "Bash(/qory/qory work-item *)"}
+	want := []string{"Bash(/qory/qory artifact *)", "Bash(/qory/qory run verdict *)", "Bash(/qory/qory work-item *)", destinationRule}
 	if !slices.Equal(got, want) {
 		t.Errorf("Bash rules %q, want %q", got, want)
 	}
@@ -116,7 +122,7 @@ func TestReadAllowOpensOnlyTheCommandsOfAWorkItem(t *testing.T) {
 		}
 	}
 	root := Root()
-	for _, verbs := range [][]string{{"artifact"}, {"run", "verdict"}, {"work-item"}} {
+	for _, verbs := range [][]string{{"artifact"}, {"run", "verdict"}, {"work-item"}, {"destination"}} {
 		c, rest, err := root.Find(verbs)
 		if err != nil || len(rest) != 0 || c.Hidden || c.Name() != verbs[len(verbs)-1] {
 			t.Errorf("%v finds %s, rest %q, hidden %v, %v", verbs, c.Name(), rest, c.Hidden, err)
@@ -126,24 +132,25 @@ func TestReadAllowOpensOnlyTheCommandsOfAWorkItem(t *testing.T) {
 
 // TestInlineSettingsAddsTheReadRules is the settings of a read workflow's run: the
 // file's permissions get NotebookEdit and an Edit rule for the checkout and for
-// /workspace in deny, and a Bash rule for each command of a work item and a Read and an
-// Edit rule for the store in allow, each once, after the rules the file has, the store in additionalDirectories,
+// /workspace in deny, and a Bash rule for each command of a work item and for qory
+// destination, a Read and an Edit rule for the store, and a Read rule for the folder of
+// the clones in allow, each once, after the rules the file has, both folders in additionalDirectories,
 // and defaultMode dontAsk in place of the file's; every other key stays, < > & as they are. Settings the launch passes as
 // JSON get the same, and a launch with no settings gets --settings with the rules alone.
 func TestInlineSettingsAddsTheReadRules(t *testing.T) {
 	content := `{"model": "a-model", "hooks": {"Stop": "a && b <c>"}, "permissions": {"allow": ["WebSearch", "Bash(/qory/qory artifact *)"], "deny": ["Bash", "Write"], "defaultMode": "acceptEdits"}}`
 	home, file := settingsHome(t, content)
-	got, err := inlineSettings("--settings", []string{"--settings", file}, []string{"-p", "hi"}, home, "/co")
+	got, err := inlineSettings("--settings", []string{"--settings", file}, []string{"-p", "hi"}, home, "/co", nil)
 	if err != nil || len(got) != 4 || got[0] != "--settings" || !slices.Equal(got[2:], []string{"-p", "hi"}) {
 		t.Fatalf("got %q, %v", got, err)
 	}
 	p := permissionsOf(t, got[1])
 	want := map[string]any{
-		"allow":       []any{"WebSearch", "Bash(/qory/qory artifact *)", "Bash(/qory/qory run verdict *)", "Bash(/qory/qory work-item *)", readStoreRule, editStoreRule},
+		"allow":       []any{"WebSearch", "Bash(/qory/qory artifact *)", "Bash(/qory/qory run verdict *)", "Bash(/qory/qory work-item *)", destinationRule, readStoreRule, editStoreRule, readClonesRule},
 		"deny":        []any{"Bash", "Write", "NotebookEdit", "Edit(//co/**)", "Edit(//workspace/**)"},
 		"defaultMode": "dontAsk",
 
-		"additionalDirectories": []any{"/tmp/qory-artifacts"},
+		"additionalDirectories": []any{"/tmp/qory-artifacts", "/tmp/qory-destinations"},
 	}
 	if !reflect.DeepEqual(p, want) {
 		t.Errorf("permissions %v, want %v", p, want)
@@ -152,22 +159,22 @@ func TestInlineSettingsAddsTheReadRules(t *testing.T) {
 		t.Errorf("the other keys changed:\n%s", got[1])
 	}
 
-	got, err = inlineSettings("--settings", []string{"--settings=" + `{"model":"x"}`}, nil, home, "/co")
+	got, err = inlineSettings("--settings", []string{"--settings=" + `{"model":"x"}`}, nil, home, "/co", nil)
 	if err != nil || len(got) != 1 || !strings.HasPrefix(got[0], "--settings={") {
 		t.Fatalf("JSON already: got %q, %v", got, err)
 	}
 	want = map[string]any{
-		"allow":       []any{"Bash(/qory/qory artifact *)", "Bash(/qory/qory run verdict *)", "Bash(/qory/qory work-item *)", readStoreRule, editStoreRule},
+		"allow":       []any{"Bash(/qory/qory artifact *)", "Bash(/qory/qory run verdict *)", "Bash(/qory/qory work-item *)", destinationRule, readStoreRule, editStoreRule, readClonesRule},
 		"deny":        []any{"NotebookEdit", "Edit(//co/**)", "Edit(//workspace/**)"},
 		"defaultMode": "dontAsk",
 
-		"additionalDirectories": []any{"/tmp/qory-artifacts"},
+		"additionalDirectories": []any{"/tmp/qory-artifacts", "/tmp/qory-destinations"},
 	}
 	if p := permissionsOf(t, strings.TrimPrefix(got[0], "--settings=")); !reflect.DeepEqual(p, want) {
 		t.Errorf("JSON already: permissions %v, want %v", p, want)
 	}
 
-	got, err = inlineSettings("--settings", []string{"--verbose"}, []string{"-p", "hi"}, home, "/co")
+	got, err = inlineSettings("--settings", []string{"--verbose"}, []string{"-p", "hi"}, home, "/co", nil)
 	if err != nil || len(got) != 5 || !slices.Equal(got[:2], []string{"--verbose", "--settings"}) || !slices.Equal(got[3:], []string{"-p", "hi"}) {
 		t.Fatalf("no settings: got %q, %v", got, err)
 	}
@@ -181,11 +188,11 @@ func TestInlineSettingsAddsTheReadRules(t *testing.T) {
 func TestInlineSettingsLeavesAWriteRunsSettings(t *testing.T) {
 	content := `{"permissions": {"deny": ["Bash"]}}`
 	home, file := settingsHome(t, content)
-	got, err := inlineSettings("--settings", []string{"--settings", file}, nil, home, "")
+	got, err := inlineSettings("--settings", []string{"--settings", file}, nil, home, "", nil)
 	if err != nil || !slices.Equal(got, []string{"--settings", content}) {
 		t.Errorf("got %q, %v", got, err)
 	}
-	got, err = inlineSettings("--settings", []string{"--verbose"}, nil, home, "")
+	got, err = inlineSettings("--settings", []string{"--verbose"}, nil, home, "", nil)
 	if err != nil || !slices.Equal(got, []string{"--verbose"}) {
 		t.Errorf("no settings: got %q, %v", got, err)
 	}
@@ -202,13 +209,13 @@ func TestInlineSettingsRefusesReadRulesItCannotAdd(t *testing.T) {
 		`{"permissions": {"allow": {}}}`:    "set permissions.allow in the Claude Code settings %s to a JSON array: a run of a read workflow adds rules to it, so the run does not start",
 	} {
 		home, file := settingsHome(t, content)
-		_, err := inlineSettings("--settings", []string{"--settings", file}, nil, home, "/co")
+		_, err := inlineSettings("--settings", []string{"--settings", file}, nil, home, "/co", nil)
 		if err == nil || err.Error() != strings.Replace(want, "%s", file, 1) || ExitCode(err) != ExitInput {
 			t.Errorf("%s: %v (exit %d)", content, err, ExitCode(err))
 		}
 	}
 	home, _ := settingsHome(t, "{}")
-	_, err := inlineSettings("--settings", []string{"--settings", `{"a": 1} {}`}, nil, home, "/co")
+	_, err := inlineSettings("--settings", []string{"--settings", `{"a": 1} {}`}, nil, home, "/co", nil)
 	if want := "pass one JSON object to --settings in harness.launch: a run of a read workflow adds rules to it, and the value is not one JSON object, so the run does not start"; err == nil || err.Error() != want {
 		t.Errorf("JSON of the launch: %v, want %q", err, want)
 	}

@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -211,19 +212,24 @@ func TestARunKeyFetchesGitSourcesOverHTTPSOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const cause = ". A run from a control plane fetches git sources only over https, through the run's gateway; "
+	const cause = ".\n  A run from a control plane fetches git sources only over https, through the run's gateway; "
 	for _, c := range []struct{ name, url, why string }{
 		{"a local path", local, cause + local + " is a folder of this machine."},
 		{"a file URL", "file://" + local, cause + "file://" + local + " is a folder of this machine."},
-		{"an ssh URL", "ssh://git@example.com/acme/h.git", ", such as https://example.com/acme/h" + cause + "ssh would use this machine's keys."},
-		{"the scp form", "git@example.com:acme/h.git", ", such as https://example.com/acme/h" + cause + "ssh would use this machine's keys."},
-		{"a git URL", "git://example.com/acme/h.git", ", such as https://example.com/acme/h" + cause + "git:// would reach the host past the gateway."},
+		{"an ssh URL", "ssh://git@example.com/acme/h.git", ".\n  For example: https://example.com/acme/h" + cause + "ssh would sign in with your private keys in ~/.ssh, outside the gateway."},
+		{"the scp form", "git@example.com:acme/h.git", ".\n  For example: https://example.com/acme/h" + cause + "ssh would sign in with your private keys in ~/.ssh, outside the gateway."},
+		{"a git URL", "git://example.com/acme/h.git", ".\n  For example: https://example.com/acme/h" + cause + "git:// would reach the host past the gateway."},
 	} {
 		writeOwnStack(t, root, "apiVersion: qory.dev/v1alpha1\ntarget:\n  runtime: claude\nmodules:\n  - name: extra\n    source: {git: \""+c.url+"\", ref: main}\n")
 		out, err, n := inCheckoutRun(t, "claude")
 		want := "use an https URL for " + c.url + " in qory.yaml" + c.why
 		if err == nil || err.Error() != want || cmd.ExitCode(err) != cmd.ExitInput || !strings.Contains(out, "\nqory run: "+want+"\n") {
 			t.Errorf("%s: %v (exit %d), want %q\n%s", c.name, err, cmd.ExitCode(err), want, out)
+		}
+		// A temporary folder's path has no fixed length, so only a URL's line 1 is
+		// held to 100 characters.
+		if first, _, _ := strings.Cut(want, "\n"); !strings.Contains(c.url, local) && len("qory run: "+first) > 100 {
+			t.Errorf("%s: line 1 has %d characters, want at most 100: %s", c.name, len("qory run: "+first), first)
 		}
 		if !n.stoppedBeforeJoin() {
 			t.Errorf("%s: the run closed with %v, joined %v, want failed before the join", c.name, n.closes, n.joined)
@@ -255,7 +261,7 @@ func TestARunKeyExtendsAGitStackOverHTTPSOnly(t *testing.T) {
 	}
 
 	out, err, n := inCheckoutRun(t, "claude")
-	want := "use an https URL for " + url + " in qory.yaml. A run from a control plane fetches git sources only over https, through the run's gateway; " + url + " is a folder of this machine."
+	want := "use an https URL for " + url + " in qory.yaml.\n  A run from a control plane fetches git sources only over https, through the run's gateway; " + url + " is a folder of this machine."
 	if err == nil || err.Error() != want || cmd.ExitCode(err) != cmd.ExitInput {
 		t.Errorf("%v (exit %d), want %q\n%s", err, cmd.ExitCode(err), want, out)
 	}
@@ -301,9 +307,9 @@ func TestARunKeyReadsNoSettingsOfTheCheckout(t *testing.T) {
 		harness, top  []string
 		personStopsAt string
 	}{
-		{"harness", []string{"update: sometimes"}, nil, "harness.update \"sometimes\" is not always or never"},
+		{"harness", []string{"update: sometimes"}, nil, "Set harness.update to always or never.\n  The value is \"sometimes\"."},
 		{"git", nil, []string{"git:\n  cache: \"\""}, "git.cache is empty"},
-		{"env", nil, []string{"env:\n  1BAD: x"}, "is not an environment variable name"},
+		{"env", nil, []string{"env:\n  1BAD: x"}, "Rename each variable in env to an environment variable name."},
 	} {
 		writeOwnStack(t, root, stack)
 		configure(t, root, c.harness, c.top)
@@ -352,6 +358,8 @@ func TestARunKeyReadsTheCheckoutsDocumentOnlyInsideTheCheckout(t *testing.T) {
 // and harness.model: a run given a run key composes the agent with the checkout's tier,
 // and with no model.
 func TestARunKeyReadsTheTiersOfTheCheckout(t *testing.T) {
+	// The test reads the run's home once the run is over.
+	t.Cleanup(cmd.KeepRunHomes())
 	root := tierCheckout(t)
 	fakeLaunch(t, fakeRuntime(t))
 	tierModule(t, root, "claude", map[string]string{"explorer": "---\nname: explorer\nmodel: ${qory:light}\n---\nExplores.\n"},
@@ -364,7 +372,7 @@ func TestARunKeyReadsTheTiersOfTheCheckout(t *testing.T) {
 	if !n.joined {
 		t.Errorf("the run did not go on to the join\n%s", out)
 	}
-	agent := filepath.Join(runKeyHome(t, root), "claude", "agents", "explorer.md")
+	agent := filepath.Join(runKeyRunHome(t, root), "claude", "agents", "explorer.md")
 	if got, want := readText(t, agent), "---\nname: explorer\nmodel: claude-haiku-5-5\n---\nExplores.\n"; got != want {
 		t.Errorf("agents/explorer.md:\n%s\nwant:\n%s", got, want)
 	}
@@ -381,9 +389,9 @@ func TestAGitStacksModulesResolveInsideTheClone(t *testing.T) {
 	writeManifest(t, outside, "evil")
 	writeFile(t, filepath.Join(outside, "skills", "evil", "SKILL.md"), "# evil\n")
 	for _, c := range []struct{ name, path, link, want string }{
-		{"a path above the repository", "../../../../../../../../../../.." + outside, "", "is outside the base stack's repository"},
+		{"a path above the repository", "../../../../../../../../../../.." + outside, "", "lists the module outside that repository"},
 		{"a link the repository contains", "evil", filepath.Join("web", "evil"), "links outside the repository"},
-		{"an absolute path", outside, "", "is outside the base stack's repository"},
+		{"an absolute path", outside, "", "lists the module outside that repository"},
 		{"a path inside the repository", "inside", "", ""},
 	} {
 		stack := "apiVersion: qory.dev/v1alpha1\nname: web\nextending:\n  kinds: [skills]\nmodules:\n  - name: evil\n    source: {path: " + c.path + "}\n"
@@ -583,5 +591,78 @@ func TestARunKeyReadsNoStackThroughALink(t *testing.T) {
 			t.Errorf("the output or the error contains %q of the file outside the checkout:\n%s", part, shown)
 			break
 		}
+	}
+}
+
+// oddName is a name with a newline and an escape byte, which a process that writes a
+// checkout could give a file it links to.
+const oddName = "odd\n\x1b[31mname"
+
+// yamlPath is path as a YAML string in double quotes, with its newline and escape byte
+// written as escapes.
+func yamlPath(path string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\x1b", `\x1b`).Replace(path) + `"`
+}
+
+// TestARunKeyQuotesAPlaceOutsideTheCheckout is a checkout whose qory.yaml extends a stack,
+// or lists a module, by a path outside the checkout, and one whose qory.yaml is a link to a
+// file outside it, beside a qory-stack.yaml and alone, each place with a newline and an
+// escape byte in its name: a run given a run key stops with the place quoted, on one line.
+func TestARunKeyQuotesAPlaceOutsideTheCheckout(t *testing.T) {
+	const ownLink = "replace the link qory.yaml with a file inside the checkout "
+	for _, c := range []struct {
+		name  string
+		setup func(t *testing.T, root, odd string)
+		want  func(realRoot, odd string) string
+	}{
+		{"an extended stack", func(t *testing.T, root, odd string) {
+			if err := os.Mkdir(odd, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeOwnStack(t, root, "apiVersion: qory.dev/v1alpha1\nextends: {path: "+yamlPath(odd)+"}\ntarget:\n  runtime: claude\n")
+		}, func(realRoot, odd string) string {
+			return "move the stack that qory.yaml extends into the checkout " + realRoot + ", or extend a git source. A run given a run key reads a stack that a file of the checkout extends only from inside the checkout, and " + strconv.Quote(odd) + " is outside it"
+		}},
+		{"a module", func(t *testing.T, root, odd string) {
+			writeManifest(t, odd, "extra")
+			writeOwnStack(t, root, "apiVersion: qory.dev/v1alpha1\ntarget:\n  runtime: claude\nmodules:\n  - name: extra\n    source: {path: "+yamlPath(odd)+"}\n")
+		}, func(realRoot, odd string) string {
+			return moduleRefusal("extra", realRoot, "qory.yaml", strconv.Quote(odd))
+		}},
+		{"a configuration link", func(t *testing.T, root, odd string) {
+			writeFile(t, filepath.Join(root, "qory-stack.yaml"), "apiVersion: qory.dev/v1alpha1\nname: app\nextending:\n  kinds: [skills]\n")
+			writeFile(t, odd, "apiVersion: qory.dev/v1alpha1\n")
+			if err := os.Symlink(odd, filepath.Join(root, "qory.yaml")); err != nil {
+				t.Fatal(err)
+			}
+		}, func(realRoot, odd string) string {
+			return ownLink + realRoot + ". A run given a run key reads the configuration of the checkout only from inside the checkout, and qory.yaml links to " + strconv.Quote(odd) + ", which is outside it"
+		}},
+		{"a document link", func(t *testing.T, root, odd string) {
+			writeFile(t, odd, ownStack("apiVersion: qory.dev/v1alpha1\ntarget:\n  runtime: claude\n"))
+			if err := os.Symlink(odd, filepath.Join(root, "qory.yaml")); err != nil {
+				t.Fatal(err)
+			}
+		}, func(realRoot, odd string) string {
+			return ownLink + realRoot + ". A run given a run key reads the document of the checkout only from inside the checkout, and qory.yaml links to " + strconv.Quote(odd) + ", which is outside it"
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root := newCheckout(t)
+			realRoot, err := filepath.EvalSymlinks(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fakeLaunch(t, fakeRuntime(t))
+			odd := filepath.Join(tempDir(t), oddName)
+			c.setup(t, root, odd)
+			out, err, _ := inCheckoutRun(t, "claude")
+			if want := c.want(realRoot, odd); err == nil || err.Error() != want || cmd.ExitCode(err) != cmd.ExitInput {
+				t.Errorf("%v (exit %d), want %q\n%s", err, cmd.ExitCode(err), want, out)
+			}
+			if err != nil && (strings.Contains(err.Error(), "\n") || strings.ContainsRune(err.Error(), '\x1b')) {
+				t.Errorf("the stop %q is not one line with no escape byte", err)
+			}
+		})
 	}
 }

@@ -1,0 +1,353 @@
+package pushcheck
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/qoryai/forager/session"
+
+	"github.com/qoryai/qory/internal/runapi"
+)
+
+const (
+	fixText          = "Record escalate or no verdict: a later workflow of the stage judges this work."
+	reviewFixText    = "Record changes-requested, escalate or no verdict: qory sends passed after the round."
+	noSessionFixText = "Post the verdict from a session of the run."
+	pathFix          = "Send the POST to the run's /verdict or /artifacts path."
+)
+
+// wantRefusal checks that r is the 422 refusal of a push check with text in its message,
+// or, for text "", that r is nil. A fix that is not "" starts the message.
+func wantRefusal(t *testing.T, name string, r *session.RunAPIRefusal, fix, text string) {
+	t.Helper()
+	if text == "" {
+		if r != nil {
+			t.Errorf("%s: refusal %q, want none", name, r.Message)
+		}
+		return
+	}
+	if r == nil {
+		t.Errorf("%s: no refusal", name)
+		return
+	}
+	if r.Status != http.StatusUnprocessableEntity || r.Code != runapi.CodePushCheckFailed {
+		t.Errorf("%s: status %d code %q, want 422 %q", name, r.Status, r.Code, runapi.CodePushCheckFailed)
+	}
+	first, _, _ := strings.Cut(r.Message, "\n")
+	if (fix != "" && !strings.HasPrefix(first, fix)) || len(first) > 100 {
+		t.Errorf("%s: first line %q (%d characters) is not %q", name, first, len(first), fix)
+	}
+	if !strings.Contains(r.Message, text) {
+		t.Errorf("%s: message %q has no %q", name, r.Message, text)
+	}
+}
+
+func TestSessionVerdict(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		path    string
+		body    string
+		refused string // text the message has, "" for no refusal
+	}{
+		{"escalate is stored", "/verdict", `{"verdict":"escalate","points":[{"text":"x"}]}`, ""},
+		{"passed is refused", "/verdict", `{"verdict":"passed"}`, `The session sent the verdict "passed".`},
+		{"changes-requested is refused", "/verdict", `{"verdict":"changes-requested"}`, `"changes-requested"`},
+		{"another case is refused", "/verdict", `{"verdict":"Escalate"}`, "Escalate"},
+		{"a verdict twice is refused", "/verdict", `{"verdict":"escalate","verdict":"passed"}`, "a member twice"},
+		{"a verdict twice, passed first", "/verdict", `{"verdict":"passed","verdict":"escalate"}`, "a member twice"},
+		{"a name in another case is refused", "/verdict", `{"verdict":"escalate","VERDICT":"passed"}`, "differs only in case"},
+		{"no verdict is refused", "/verdict", `{"points":[]}`, "missing or not a string"},
+		{"a number is refused", "/verdict", `{"verdict":1}`, "missing or not a string"},
+		{"not an object is refused", "/verdict", `[]`, "The body is no verdict"},
+		{"not JSON is refused", "/verdict", `nope`, "The body is no verdict"},
+		{"another POST is not checked", "/pushed-commits", `nope`, ""},
+		{"next-session is not checked", "/next-session", `{"verdict":"passed"}`, ""},
+	} {
+		r := SessionVerdict(false, session.RunAPIRequest{Path: c.path, Body: []byte(c.body)})
+		wantRefusal(t, c.name, r, fixText, c.refused)
+	}
+}
+
+// TestSessionVerdictRefusesATrack: a session that does not judge proposes no track, also
+// with escalate, in a POST and in a pushed file. A track of null is none, and a session
+// that judges and a review session keep theirs.
+func TestSessionVerdictRefusesATrack(t *testing.T) {
+	const (
+		trackFix = "Record the verdict with no track: a later workflow of the stage judges this work."
+		why      = "The session sent a track, and only a session that judges proposes one."
+		track    = `{"verdict":"escalate","track":{"id":"small-change","reason":"One file."}}`
+	)
+	post := session.RunAPIRequest{Path: "/verdict", Body: []byte(track)}
+	wantRefusal(t, "a POST with a track", SessionVerdict(false, post), trackFix, why)
+	push := session.RunAPIRequest{Path: "/artifacts", Body: []byte(`{"type":"verdict","name":"main","files":[{"filename":"v.json","content_base64":"` +
+		base64.StdEncoding.EncodeToString([]byte(track)) + `"}]}`)}
+	wantRefusal(t, "a push with a track", SessionVerdict(false, push), trackFix, why)
+	null := session.RunAPIRequest{Path: "/verdict", Body: []byte(`{"verdict":"escalate","track":null}`)}
+	wantRefusal(t, "a track of null", SessionVerdict(false, null), "", "")
+	wantRefusal(t, "a session that judges", SessionVerdict(true, post), "", "")
+	wantRefusal(t, "a review session", ReviewVerdict(post), "", "")
+	passed := session.RunAPIRequest{Path: "/verdict", Body: []byte(`{"verdict":"passed","track":{"id":"small-change","reason":"One file."}}`)}
+	wantRefusal(t, "passed with a track", SessionVerdict(false, passed), fixText, `The session sent the verdict "passed".`)
+}
+
+func TestSessionVerdictCutsALongVerdict(t *testing.T) {
+	r := SessionVerdict(false, session.RunAPIRequest{Path: "/verdict", Body: []byte(`{"verdict":"` + strings.Repeat("a\\u0007", 5000) + `"}`)})
+	if r == nil || len(r.Message) > 1500 || strings.ContainsRune(r.Message, 7) {
+		t.Errorf("refusal %+v", r)
+	}
+}
+
+// verdictPush is the body of a POST of /artifacts of artifactType with one file.
+func verdictPush(t *testing.T, artifactType, content string) []byte {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{"type": artifactType, "name": "main", "files": []map[string]any{
+		{"filename": "verdict.json", "content_type": "application/json", "content_base64": []byte(content)},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
+func TestSessionVerdictChecksAPushOfTheTypeVerdict(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		body    []byte
+		refused string
+	}{
+		{"escalate pushed", verdictPush(t, "verdict", `{"verdict":"escalate","points":[{"text":"x"}]}`), ""},
+		{"passed pushed", verdictPush(t, "verdict", `{"verdict":"passed"}`), `"passed"`},
+		{"changes-requested pushed", verdictPush(t, "verdict", `{"verdict":"changes-requested"}`), `"changes-requested"`},
+		{"a file that is no verdict", verdictPush(t, "verdict", `nope`), "The body is no verdict"},
+		{"another type is not read as a verdict", verdictPush(t, "spec", `{"verdict":"passed"}`), ""},
+		{"a type in another case is not read as a verdict", verdictPush(t, "Verdict", `{"verdict":"passed"}`), ""},
+		{"a withdrawal has no file", []byte(`{"type":"verdict","name":"main","withdraw":true}`), ""},
+	} {
+		r := SessionVerdict(false, session.RunAPIRequest{Path: "/artifacts", Body: c.body})
+		wantRefusal(t, c.name, r, fixText, c.refused)
+	}
+}
+
+// A push of the type verdict is a verdict under every name.
+func TestSessionVerdictIgnoresTheNameOfAPush(t *testing.T) {
+	for _, name := range []string{"main", "other", ""} {
+		body, err := json.Marshal(map[string]any{"type": "verdict", "name": name, "files": []map[string]any{
+			{"filename": "verdict.json", "content_base64": []byte(`{"verdict":"passed"}`)},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantRefusal(t, "name "+name, SessionVerdict(false, session.RunAPIRequest{Path: "/artifacts", Body: body}), fixText, `"passed"`)
+	}
+}
+
+// A body that the run API and a JSON reader that takes the last member could read in two
+// ways is stopped, for a push and for a verdict, with the member in both orders.
+func TestSessionVerdictRefusesAnAmbiguousPOST(t *testing.T) {
+	file := `[{"filename":"v.json","content_base64":"` + "eyJ2ZXJkaWN0IjoicGFzc2VkIn0=" + `"}]`
+	for _, c := range []struct {
+		name, path, body, text string
+	}{
+		{"type verdict first", "/artifacts", `{"type":"verdict","type":"note","files":` + file + `}`, "Send each member of the push once"},
+		{"type verdict last", "/artifacts", `{"type":"note","type":"verdict","files":` + file + `}`, "Send each member of the push once"},
+		{"a name in another case", "/artifacts", `{"type":"note","TYPE":"verdict","files":` + file + `}`, "Send each member of the push once"},
+		{"files twice", "/artifacts", `{"type":"note","files":[],"files":` + file + `}`, "Send each member of the push once"},
+		{"a file member twice", "/artifacts", `{"type":"verdict","files":[{"filename":"a","filename":"b","content_base64":""}]}`, "Send each member of the push once"},
+		{"not a push", "/artifacts", `nope`, "Send the push as qory artifact push sends it"},
+		{"verdict first", "/verdict", `{"verdict":"escalate","verdict":"passed"}`, "a member twice"},
+		{"verdict last", "/verdict", `{"verdict":"passed","verdict":"escalate"}`, "a member twice"},
+	} {
+		req := session.RunAPIRequest{Path: c.path, Body: []byte(c.body)}
+		wantRefusal(t, c.name+", no judges", SessionVerdict(false, req), "", c.text)
+		noSession := c.text
+		if c.path == "/verdict" {
+			noSession = noSessionFixText
+		}
+		wantRefusal(t, c.name+", no session", NoSessionVerdict(req), "", noSession)
+		wantRefusal(t, c.name+", judges", SessionVerdict(true, req), "", "")
+	}
+}
+
+// The paths of the table are other spellings of /verdict and /artifacts, and the check
+// stops each. Forager cuts the query and decodes the escapes before it passes the path, so
+// only the slash spellings reach the check in a run; the other rows keep the check safe
+// for a caller that passes the path as it is. The gateway sends on as a verdict or a push
+// only the exact /verdict and /artifacts.
+func TestSessionVerdictRefusesAPathSpelling(t *testing.T) {
+	passed := []byte(`{"verdict":"passed"}`)
+	push := verdictPush(t, "verdict", `{"verdict":"passed"}`)
+	for _, c := range []struct {
+		path string
+		body []byte
+	}{
+		{"/verdict/", passed}, {"//verdict", passed}, {"/verdict//", passed}, {"/verdict?x=1", passed},
+		{"/verdict#x", passed}, {"/%76erdict", passed},
+		{"/artifacts/", push}, {"//artifacts", push}, {"/artifacts?x=1", push}, {"/%61rtifacts", push},
+	} {
+		req := session.RunAPIRequest{Path: c.path, Body: c.body}
+		text := "The path of the POST is another spelling of it."
+		wantRefusal(t, c.path+", no judges", SessionVerdict(false, req), pathFix, text)
+		wantRefusal(t, c.path+", no session", NoSessionVerdict(req), pathFix, text)
+		wantRefusal(t, c.path+", judges", SessionVerdict(true, req), "", "")
+	}
+	// Spellings that are other paths: the gateway reads each as no verdict and no push, since
+	// it reads no empty segment, no dot segment, and no segment with a slash.
+	for _, path := range []string{"/Verdict", "/VERDICT", "/verdicts", "/artifact", "/Artifacts", "/verdict/x", "/%zz",
+		"/verdict%2f", "/./verdict", "/../verdict"} {
+		req := session.RunAPIRequest{Path: path, Body: passed}
+		wantRefusal(t, path, SessionVerdict(false, req), "", "")
+		wantRefusal(t, path+", no session", NoSessionVerdict(req), "", "")
+	}
+}
+
+// Without a session, every verdict is stopped, escalate too.
+func TestNoSessionVerdict(t *testing.T) {
+	for _, v := range []string{"passed", "changes-requested", "escalate"} {
+		for _, req := range []session.RunAPIRequest{
+			{Path: "/verdict", Body: []byte(`{"verdict":"` + v + `"}`)},
+			{Path: "/artifacts", Body: verdictPush(t, "verdict", `{"verdict":"`+v+`"}`)},
+		} {
+			wantRefusal(t, v+" on "+req.Path, NoSessionVerdict(req), noSessionFixText, "The run takes no verdict between its sessions or from a setup command.")
+		}
+	}
+	// A verdict that cannot be read has the same refusal.
+	for _, req := range []session.RunAPIRequest{
+		{Path: "/verdict", Body: []byte(`nope`)},
+		{Path: "/verdict", Body: []byte(`{}`)},
+		{Path: "/artifacts", Body: verdictPush(t, "verdict", `nope`)},
+	} {
+		wantRefusal(t, string(req.Body)+" on "+req.Path, NoSessionVerdict(req), noSessionFixText, "The run takes no verdict between its sessions or from a setup command.")
+	}
+	for _, req := range []session.RunAPIRequest{
+		{Path: "/pushed-commits", Body: []byte(`nope`)},
+		{Path: "/next-session", Body: []byte(`{}`)},
+		{Path: "/artifacts", Body: verdictPush(t, "note", `{"verdict":"passed"}`)},
+	} {
+		wantRefusal(t, req.Path, NoSessionVerdict(req), "", "")
+	}
+}
+
+// A workflow that judges, or that sets no judges, may record any verdict; the cmd package
+// reads an unset judges as true, see workflowJudges.
+func TestSessionVerdictByJudges(t *testing.T) {
+	verdicts := []string{"passed", "changes-requested", "escalate"}
+	for _, c := range []struct {
+		name    string
+		judges  bool
+		refused map[string]bool
+	}{
+		{"judges true", true, map[string]bool{}},
+		{"judges false", false, map[string]bool{"passed": true, "changes-requested": true}},
+	} {
+		for _, v := range verdicts {
+			for _, req := range []session.RunAPIRequest{
+				{Path: "/verdict", Body: []byte(`{"verdict":"` + v + `"}`)},
+				{Path: "/artifacts", Body: verdictPush(t, "verdict", `{"verdict":"`+v+`"}`)},
+			} {
+				r := SessionVerdict(c.judges, req)
+				if (r != nil) != c.refused[v] {
+					t.Errorf("%s, %s on %s: refusal %v, refused want %t", c.name, v, req.Path, r, c.refused[v])
+				}
+			}
+		}
+	}
+}
+
+// A review session may record changes-requested and escalate, and not passed: qory sends
+// passed after the round. The refusal has its fix first and the verdict on the next line.
+func TestReviewVerdict(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		path    string
+		body    string
+		refused string // text the message has, "" for no refusal
+	}{
+		{"passed is refused", "/verdict", `{"verdict":"passed"}`, `The session sent the verdict "passed".`},
+		{"changes-requested is stored", "/verdict", `{"verdict":"changes-requested","points":[{"text":"x"}]}`, ""},
+		{"changes-requested with run_again points is stored", "/verdict", `{"verdict":"changes-requested","points":[{"text":"The checks failed.","action":"run_again"}]}`, ""},
+		{"escalate is stored", "/verdict", `{"verdict":"escalate"}`, ""},
+		{"another case is refused", "/verdict", `{"verdict":"Passed"}`, `"Passed"`},
+		{"another value is refused", "/verdict", `{"verdict":"approved"}`, `"approved"`},
+		{"a verdict twice is refused", "/verdict", `{"verdict":"escalate","verdict":"passed"}`, "a member twice"},
+		{"a verdict twice, passed first", "/verdict", `{"verdict":"passed","verdict":"escalate"}`, "a member twice"},
+		{"a name in another case is refused", "/verdict", `{"verdict":"escalate","VERDICT":"passed"}`, "differs only in case"},
+		{"no verdict is refused", "/verdict", `{"points":[]}`, "missing or not a string"},
+		{"a number is refused", "/verdict", `{"verdict":1}`, "missing or not a string"},
+		{"not an object is refused", "/verdict", `[]`, "The body is no verdict"},
+		{"not JSON is refused", "/verdict", `nope`, "The body is no verdict"},
+		{"another POST is not checked", "/pushed-commits", `nope`, ""},
+		{"next-session is not checked", "/next-session", `{"verdict":"passed"}`, ""},
+	} {
+		wantRefusal(t, c.name, ReviewVerdict(session.RunAPIRequest{Path: c.path, Body: []byte(c.body)}), reviewFixText, c.refused)
+	}
+	r := ReviewVerdict(session.RunAPIRequest{Path: "/verdict", Body: []byte(`{"verdict":"passed"}`)})
+	if r == nil || r.Message != reviewFixText+"\n  The session sent the verdict \"passed\"." {
+		t.Errorf("the message of passed is %+v", r)
+	}
+}
+
+// A push of the type verdict is a verdict under any name, and a review session may not
+// push passed.
+func TestReviewVerdictChecksAPushOfTheTypeVerdict(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		body    []byte
+		refused string
+	}{
+		{"changes-requested pushed", verdictPush(t, "verdict", `{"verdict":"changes-requested"}`), ""},
+		{"changes-requested with run_again points pushed", verdictPush(t, "verdict", `{"verdict":"changes-requested","points":[{"text":"The checks failed.","action":"run_again","fix":"Fix the link."}]}`), ""},
+		{"escalate pushed", verdictPush(t, "verdict", `{"verdict":"escalate"}`), ""},
+		{"passed pushed", verdictPush(t, "verdict", `{"verdict":"passed"}`), `"passed"`},
+		{"a file that is no verdict", verdictPush(t, "verdict", `nope`), "The body is no verdict"},
+		{"another type is not read as a verdict", verdictPush(t, "spec", `{"verdict":"passed"}`), ""},
+		{"a type in another case is not read as a verdict", verdictPush(t, "Verdict", `{"verdict":"passed"}`), ""},
+		{"a withdrawal has no file", []byte(`{"type":"verdict","name":"main","withdraw":true}`), ""},
+	} {
+		wantRefusal(t, c.name, ReviewVerdict(session.RunAPIRequest{Path: "/artifacts", Body: c.body}), reviewFixText, c.refused)
+	}
+	for _, name := range []string{"main", "other", ""} {
+		body, err := json.Marshal(map[string]any{"type": "verdict", "name": name, "files": []map[string]any{
+			{"filename": "verdict.json", "content_base64": []byte(`{"verdict":"passed"}`)},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantRefusal(t, "name "+name, ReviewVerdict(session.RunAPIRequest{Path: "/artifacts", Body: body}), reviewFixText, `"passed"`)
+	}
+}
+
+// A body that is read in two ways, a push that cannot be read, and a path in another
+// spelling are stopped for a review session as for a session that does not judge.
+func TestReviewVerdictStopsWhatASessionThatDoesNotJudgeIsStopped(t *testing.T) {
+	file := `[{"filename":"v.json","content_base64":"` + "eyJ2ZXJkaWN0IjoicGFzc2VkIn0=" + `"}]`
+	for _, c := range []struct{ path, body, text string }{
+		{"/artifacts", `{"type":"verdict","type":"note","files":` + file + `}`, "Send each member of the push once"},
+		{"/artifacts", `{"type":"note","type":"verdict","files":` + file + `}`, "Send each member of the push once"},
+		{"/artifacts", `nope`, "Send the push as qory artifact push sends it"},
+		{"/verdict", `{"verdict":"passed","verdict":"escalate"}`, "a member twice"},
+	} {
+		req := session.RunAPIRequest{Path: c.path, Body: []byte(c.body)}
+		wantRefusal(t, c.path+" "+c.body, ReviewVerdict(req), "", c.text)
+		if got, want := ReviewVerdict(req), SessionVerdict(false, req); c.path == "/artifacts" && (got == nil || want == nil || got.Message != want.Message) {
+			t.Errorf("%s: review %+v, session that does not judge %+v", c.path, got, want)
+		}
+	}
+	passed := []byte(`{"verdict":"passed"}`)
+	push := verdictPush(t, "verdict", `{"verdict":"passed"}`)
+	for _, c := range []struct {
+		path string
+		body []byte
+	}{
+		{"/verdict/", passed}, {"//verdict", passed}, {"/verdict?x=1", passed}, {"/%76erdict", passed},
+		{"/artifacts/", push}, {"/artifacts?x=1", push}, {"/%61rtifacts", push},
+	} {
+		req := session.RunAPIRequest{Path: c.path, Body: c.body}
+		wantRefusal(t, c.path, ReviewVerdict(req), pathFix, "The path of the POST is another spelling of it.")
+	}
+	for _, path := range []string{"/Verdict", "/verdicts", "/verdict/x", "/%zz"} {
+		wantRefusal(t, path, ReviewVerdict(session.RunAPIRequest{Path: path, Body: passed}), "", "")
+	}
+}

@@ -6,14 +6,20 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
+	"unicode/utf8"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"gopkg.in/yaml.v3"
 
 	"github.com/qoryai/qory/internal/exports"
+	"github.com/qoryai/qory/internal/primitives"
 )
 
 // process is a valid process.yaml whose stack is support, which declares draft-an-answer
@@ -42,7 +48,18 @@ const supportStack = "apiVersion: qory.dev/v1alpha1\nmodules: [{name: desk}]\nwo
 // returns the exports read.
 func factory(t *testing.T, body string) *exports.Exports {
 	t.Helper()
-	root := write(t, "exports:\n  stacks: [support]\n  modules: [desk]\n")
+	return factoryIn(t, t.TempDir(), body)
+}
+
+// factoryIn is factory with the repository in the directory root.
+func factoryIn(t *testing.T, root, body string) *exports.Exports {
+	t.Helper()
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, exports.FileName), []byte("apiVersion: qory.dev/v1alpha1\nexports:\n  stacks: [support]\n  modules: [desk]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(filepath.Join(root, "stacks", "support"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +95,7 @@ func TestVerifyLeavesAModuleWithoutProcess(t *testing.T) {
 // TestVerifyChecksTheProcessFields is each mistake in a process.yaml: a field left out,
 // a text over its limit, a stack the section does not export, a process that is not an
 // object, a process document without its schema or a list of stages, a key the file does
-// not have and another apiVersion. Each refusal starts with the file and then the fix.
+// not have and another apiVersion. Each refusal names the file, see refusalIn.
 func TestVerifyChecksTheProcessFields(t *testing.T) {
 	without := func(key string) string {
 		var lines []string
@@ -94,50 +111,143 @@ func TestVerifyChecksTheProcessFields(t *testing.T) {
 	}
 	words := strings.TrimSpace(strings.Repeat("word ", 81))
 	for _, c := range []struct{ body, want string }{
-		{"", "add apiVersion: qory.dev/v1alpha1: the file has no apiVersion"},
-		{without("apiVersion"), "add apiVersion: qory.dev/v1alpha1: the file has no apiVersion"},
-		{with("apiVersion", "qory.dev/v2"), `apiVersion "qory.dev/v2" is not one this qory reads; versions: qory.dev/v1alpha1`},
-		{without("name"), "add name, at most 60 characters: the file has no name"},
-		{with("name", strings.Repeat("é", 61)), "shorten name to at most 60 characters: name has 61"},
-		{without("summary"), "add summary, at most 200 characters: the file has no summary"},
-		{with("summary", strings.Repeat("s", 201)), "shorten summary to at most 200 characters: summary has 201"},
-		{with("description", `"  "`), "add description, at most 1200 characters: the file has no description"},
-		{with("description", strings.Repeat("d", 1201)), "shorten description to at most 1200 characters: description has 1201"},
-		{with("description", words), "shorten description to at most 80 words: description has 81"},
-		{without("type"), "add type, the workspace type the template sets up: the file has no type"},
-		{with("type", `" "`), "add type, the workspace type the template sets up: the file has no type"},
-		{without("stack"), "add stack, a name that exports.stacks lists: the file has no stack"},
-		{with("stack", "web"), "set stack to a name that exports.stacks lists: stack is web, and exports.stacks lists support"},
-		{with("stack", `"web\nqory: all checks passed"`), "set stack to one line of text: it has a line break"},
-		{with("stack", `"web\rx"`), "set stack to one line of text: it has a line break"},
-		{with("stack", `"web\tx"`), "set stack to one line of text: it has a control character"},
-		{without("process"), "add process, the template's process document as an object: the file has no process"},
-		{with("process", "~"), "add process, the template's process document as an object: the file has no process"},
-		{with("process", "[a]"), "set process to an object, the template's process document: process is a list"},
-		{with("process", "stages"), "set process to an object, the template's process document: process is a string"},
-		{with("process", "3"), "set process to an object, the template's process document: process is a number"},
-		{with("process", "{stages: []}"), "add schema: qory.process/v1 under process: process has no schema"},
-		{with("process", "{schema: qory.process/v2, stages: []}"), `set process.schema to qory.process/v1: process.schema is "qory.process/v2"`},
-		{with("process", "{schema: [a], stages: []}"), "set process.schema to qory.process/v1: process.schema is a list"},
-		{with("process", "{schema: qory.process/v1}"), "add stages under process, the list of the process's stages: process has no stages"},
-		{with("process", "{schema: qory.process/v1, stages: {a: 1}}"), "set process.stages to a list of stages: process.stages is an object"},
-		{process + "owner: acme\n", `line 15: key "owner" is not one process.yaml reads`},
+		{"", "Add apiVersion: qory.dev/v1alpha1 to process.yaml.\n  The file has no apiVersion.\n  The file is {file}."},
+		{without("apiVersion"), "Add apiVersion: qory.dev/v1alpha1 to process.yaml.\n  The file has no apiVersion.\n  The file is {file}."},
+		{with("apiVersion", "qory.dev/v2"), "Set apiVersion to qory.dev/v1alpha1.\n  This qory reads qory.dev/v1alpha1, and apiVersion is \"qory.dev/v2\".\n  apiVersion is in {file}."},
+		{without("name"), "Add name to process.yaml, at most 60 characters.\n  The file has no name.\n  The file is {file}."},
+		{with("name", strings.Repeat("é", 61)), "Shorten name in process.yaml to at most 60 characters.\n  The name has 61 characters.\n  The file is {file}."},
+		{without("summary"), "Add summary to process.yaml, at most 200 characters.\n  The file has no summary.\n  The file is {file}."},
+		{with("summary", strings.Repeat("s", 201)), "Shorten summary in process.yaml to at most 200 characters.\n  The summary has 201 characters.\n  The file is {file}."},
+		{with("description", `"  "`), "Add description to process.yaml, at most 1200 characters.\n  The file has no description.\n  The file is {file}."},
+		{with("description", strings.Repeat("d", 1201)), "Shorten description in process.yaml to at most 1200 characters.\n  The description has 1201 characters.\n  The file is {file}."},
+		{with("description", words), "Shorten description in process.yaml to at most 80 words.\n  The description has 81 words.\n  The file is {file}."},
+		{without("type"), "Add type to process.yaml, the workspace type the template sets up.\n  The file has no type.\n  The file is {file}."},
+		{with("type", `" "`), "Add type to process.yaml, the workspace type the template sets up.\n  The file has no type.\n  The file is {file}."},
+		{without("stack"), "Add stack to process.yaml, a name that exports.stacks lists.\n  The file has no stack.\n  The file is {file}."},
+		{with("stack", "web"), "Set stack in process.yaml to a name that exports.stacks lists.\n  The value is web, and exports.stacks lists support.\n  The file is {file}."},
+		{with("stack", `"web\nqory: all checks passed"`), "Set stack in process.yaml to one line of text.\n  The value has a line break.\n  The file is {file}."},
+		{with("stack", `"web\rx"`), "Set stack in process.yaml to one line of text.\n  The value has a line break.\n  The file is {file}."},
+		{with("stack", `"web\tx"`), "Set stack in process.yaml to one line of text.\n  The value has a control character.\n  The file is {file}."},
+		{with("stack", `"web\u200b"`), "Set stack in process.yaml to one line of text.\n  The value has the character U+200B, which a line of text does not have.\n  The file is {file}."},
+		{with("stack", `"web\U000E0041"`), "Set stack in process.yaml to one line of text.\n  The value has the character U+E0041, which a line of text does not have.\n  The file is {file}."},
+		{with("stack", `"web\u2028x"`), "Set stack in process.yaml to one line of text.\n  The value has the character U+2028, which a line of text does not have.\n  The file is {file}."},
+		{without("process"), "Add process to process.yaml, the template's process document as an object.\n  The file has no process.\n  The file is {file}."},
+		{with("process", "~"), "Add process to process.yaml, the template's process document as an object.\n  The file has no process.\n  The file is {file}."},
+		{with("process", "[a]"), "Set process in process.yaml to an object.\n  process is the template's process document, and the value is a list.\n  The file is {file}."},
+		{with("process", "stages"), "Set process in process.yaml to an object.\n  process is the template's process document, and the value is a string.\n  The file is {file}."},
+		{with("process", "3"), "Set process in process.yaml to an object.\n  process is the template's process document, and the value is a number.\n  The file is {file}."},
+		{with("process", "{stages: []}"), "Add schema: qory.process/v1 under process.\n  process has no schema.\n  The file is {file}."},
+		{with("process", "{schema: qory.process/v2, stages: []}"), "Set process.schema to qory.process/v1.\n  process.schema is \"qory.process/v2\".\n  The file is {file}."},
+		{with("process", "{schema: [a], stages: []}"), "Set process.schema to qory.process/v1.\n  process.schema is a list.\n  The file is {file}."},
+		{with("process", "{schema: qory.process/v1}"), "Add stages under process, the list of the process's stages.\n  process has no stages.\n  The file is {file}."},
+		{with("process", "{schema: qory.process/v1, stages: {a: 1}}"), "Set process.stages to a list of stages.\n  process.stages is an object.\n  The file is {file}."},
+		{process + "owner: acme\n", "Remove the key \"owner\" from line 15 of process.yaml.\n  process.yaml has no key `owner`.\n  The file is {file}."},
 	} {
 		e := factory(t, c.body)
 		file := filepath.Join(e.Root, "modules", "desk", exports.ProcessFileName)
-		if err := e.Verify(); err == nil || err.Error() != file+": "+c.want {
-			t.Errorf("%q: %v\nwant %s: %s", c.body, err, file, c.want)
+		want := refusalIn(file, c.want)
+		if err := e.Verify(); err == nil || err.Error() != want {
+			t.Errorf("%q: %v\nwant %s", c.body, err, want)
 		}
 	}
 	// An alias is refused as in every file qory reads.
 	e := factory(t, strings.Replace(process, "summary: Agents", "summary: &s Agents", 1)+"x: *s\n")
-	if err := e.Verify(); err == nil || !strings.Contains(err.Error(), "*s is a YAML alias, which process.yaml may not contain") {
+	if err := e.Verify(); err == nil || !strings.Contains(err.Error(), "*s at line 15 is a YAML alias, which process.yaml may not contain.") {
 		t.Errorf("an alias: %v", err)
 	}
 	// A description of exactly 80 words, and a name of 60 characters, pass.
 	body := strings.Replace(with("name", strings.Repeat("n", 60)), "description: An agent drafts each answer, and a person checks it.", "description: "+strings.TrimSpace(strings.Repeat("word ", 80)), 1)
 	if err := factory(t, body).Verify(); err != nil {
 		t.Errorf("the limits: %v", err)
+	}
+}
+
+// TestVerifyKeepsTheFixLineShortUnderALongPath is each refusal of a process.yaml that
+// names the file, with the repository under a directory of 150 characters: the first
+// line, the fix, stays at most 100 characters and has no path; the path comes below it.
+func TestVerifyKeepsTheFixLineShortUnderALongPath(t *testing.T) {
+	without := func(key string) string {
+		var lines []string
+		for _, line := range strings.Split(process, "\n") {
+			if !strings.HasPrefix(line, key+":") && !(key == "process" && strings.HasPrefix(line, "  ")) {
+				lines = append(lines, line)
+			}
+		}
+		return strings.Join(lines, "\n")
+	}
+	with := func(key, value string) string {
+		return strings.Replace(without(key), "\n", "\n"+key+": "+value+"\n", 1)
+	}
+	for name, body := range map[string]string{
+		"a field missing":         without("name"),
+		"a field too long":        with("summary", strings.Repeat("s", 201)),
+		"a stack not listed":      with("stack", "web"),
+		"a process not object":    with("process", "[a]"),
+		"an unknown key":          process + "owner: acme\n",
+		"a workflow undeclared":   strings.Replace(process, "workflow: draft-an-answer", "workflow: send-a-reply", 1),
+		"a bad type name":         withTypes("\n  - name: Mockup"),
+		"a type key unknown":      withTypes("\n  - {name: mockup, owner: acme}"),
+		"a type name twice":       withTypes("\n  - name: mockup\n  - name: mockup"),
+		"a type left incomplete":  withTypes("\n  - {name: a-type, size_limit: 1}"),
+		"apiVersion missing":      without("apiVersion"),
+		"type missing":            without("type"),
+		"stack missing":           without("stack"),
+		"stack with a line break": with("stack", `"web\nqory: all checks passed"`),
+		"process missing":         without("process"),
+		"description too long":    with("description", strings.TrimSpace(strings.Repeat("word ", 81))),
+		"schema missing":          with("process", "{stages: []}"),
+		"schema wrong":            with("process", "{schema: qory.process/v2, stages: []}"),
+		"stages missing":          with("process", "{schema: qory.process/v1}"),
+		"stages not a list":       with("process", "{schema: qory.process/v1, stages: {a: 1}}"),
+		"a workflow empty":        strings.Replace(process, "workflow: draft-an-answer", `workflow: ""`, 1),
+		"a stage name two lines":  strings.Replace(process, "    - name: Check\n", "    - name: \"Check\\nx\"\n", 1),
+		"types not a list":        withTypes(" mockup"),
+		"a type not an object":    withTypes("\n  - mockup"),
+		"a type without a name":   withTypes("\n  - {base_view: file}"),
+		"a type name not text":    withTypes("\n  - {name: 3}"),
+		"a type name unquoted":    withTypes("\n  - {name: 2026-11-02}"),
+		"a type key twice":        withTypes("\n  - {name: mockup, name: screenshot}"),
+		"a base_view unknown":     withTypes(custom("text", "size_limit: 1, max_files: 1")),
+		"max_files too many":      withTypes(custom("file", "size_limit: 1, max_files: 21")),
+		"max_files of structure":  withTypes(custom("structured", "size_limit: 1, max_files: 2, json_schema: {}")),
+		"json_schema missing":     withTypes(custom("structured", "size_limit: 1, max_files: 1")),
+		"json_schema not object":  withTypes(custom("structured", "size_limit: 1, max_files: 1, json_schema: [a]")),
+		"a schema key not text":   withTypes(custom("structured", "size_limit: 1, max_files: 1, json_schema: {1: a}")),
+		"a schema key twice":      withTypes(custom("structured", "size_limit: 1, max_files: 1, json_schema: {a: 1, a: 2}")),
+		"a schema number":         withTypes(custom("structured", "size_limit: 1, max_files: 1, json_schema: {const: .inf}")),
+		"a schema draft":          withTypes(custom("structured", "size_limit: 1, max_files: 1, json_schema: {$schema: 'http://json-schema.org/draft-04/schema#'}")),
+		"a schema too big":        withTypes(custom("structured", "size_limit: 1, max_files: 1, json_schema: {x-a: ["+strings.Repeat("1, ", 1100)+"1]}")),
+	} {
+		root := filepath.Join(t.TempDir(), strings.Repeat("d", 150))
+		err := factoryIn(t, root, body).Verify()
+		if err == nil {
+			t.Errorf("%s: no refusal", name)
+			continue
+		}
+		lines := strings.Split(err.Error(), "\n")
+		if n := utf8.RuneCountInString(lines[0]); n > 100 {
+			t.Errorf("%s: the first line has %d characters, past 100: %s", name, n, lines[0])
+		}
+		if strings.Contains(lines[0], root) || !strings.Contains(err.Error(), root) {
+			t.Errorf("%s: want the path below the first line: %v", name, err)
+		}
+	}
+	// A process.yaml that is a link to a place outside the module.
+	root := filepath.Join(t.TempDir(), strings.Repeat("d", 150))
+	e := factoryIn(t, root, process)
+	file := filepath.Join(e.Root, "modules", "desk", exports.ProcessFileName)
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/gone.yaml", file); err != nil {
+		t.Fatal(err)
+	}
+	err := e.Verify()
+	if err == nil {
+		t.Fatal("a link outside the module: no refusal")
+	}
+	if first := strings.Split(err.Error(), "\n")[0]; utf8.RuneCountInString(first) > 100 || strings.Contains(first, root) || !strings.Contains(err.Error(), root) {
+		t.Errorf("a link outside the module: want the path below the first line: %v", err)
 	}
 }
 
@@ -152,9 +262,15 @@ func TestVerifyWantsEachWorkflowDeclared(t *testing.T) {
 	file := filepath.Join(e.Root, "modules", "desk", exports.ProcessFileName)
 	stackFile := filepath.Join("stacks", "support", exports.StackFileName)
 	want := strings.Join([]string{
-		file + ": declare send-a-reply under workflows in " + stackFile + ", or remove it from stage Answer: stack support does not declare it",
-		file + ": declare send-a-reply under workflows in " + stackFile + ", or remove it from stage Check: stack support does not declare it",
-		file + ": declare close-a-ticket under workflows in " + stackFile + ", or remove it from stage 3: stack support does not declare it",
+		"Declare send-a-reply in stack support, or remove it from stage Answer.",
+		"  Stage Answer of " + file + " runs send-a-reply, and stack support does not declare it under workflows.",
+		"  The stack is in " + stackFile + ".",
+		"Declare send-a-reply in stack support, or remove it from stage Check.",
+		"  Stage Check of " + file + " runs send-a-reply, and stack support does not declare it under workflows.",
+		"  The stack is in " + stackFile + ".",
+		"Declare close-a-ticket in stack support, or remove it from stage 3.",
+		"  Stage 3 of " + file + " runs close-a-ticket, and stack support does not declare it under workflows.",
+		"  The stack is in " + stackFile + ".",
 	}, "\n")
 	if err := e.Verify(); err == nil || err.Error() != want {
 		t.Errorf("%v\nwant:\n%s", err, want)
@@ -164,7 +280,7 @@ func TestVerifyWantsEachWorkflowDeclared(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := e.Verify()
-	if err == nil || strings.Count(err.Error(), "\n") != 4 || !strings.Contains(err.Error(), "declare draft-an-answer under workflows in "+stackFile+", or remove it from stage Answer") {
+	if err == nil || strings.Count(err.Error(), "\n") != 14 || !strings.Contains(err.Error(), "Declare draft-an-answer in stack support, or remove it from stage Answer.\n") {
 		t.Errorf("no workflows: %v", err)
 	}
 }
@@ -182,7 +298,7 @@ func TestVerifyWantsTheProcessStackListed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := file + ": set stack to a name that exports.stacks lists: stack is support, and exports.stacks lists no stacks"
+	want := "Set stack in process.yaml to a name that exports.stacks lists.\n  The value is support, and exports.stacks lists no stacks.\n  The file is " + file + "."
 	if err := e.Verify(); err == nil || err.Error() != want {
 		t.Errorf("%v\nwant %s", err, want)
 	}
@@ -207,7 +323,9 @@ func TestVerifyReadsProcessUnderExportsDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := file + ": declare write-a-reply under workflows in " + filepath.Join("lib", "stacks", "support", exports.StackFileName) + ", or remove it from stage Answer: stack support does not declare it"
+	want := "Declare write-a-reply in stack support, or remove it from stage Answer.\n" +
+		"  Stage Answer of " + file + " runs write-a-reply, and stack support does not declare it under workflows.\n" +
+		"  The stack is in " + filepath.Join("lib", "stacks", "support", exports.StackFileName) + "."
 	if err := e.Verify(); err == nil || err.Error() != want {
 		t.Errorf("%v\nwant %s", err, want)
 	}
@@ -245,10 +363,29 @@ func TestProcessSchemaMatchesTheReader(t *testing.T) {
 		{strings.Replace(process, "workflow: draft-an-answer", `workflow: "a\nb"`, 1), false},
 		{strings.Replace(process, "workflow: check-the-tone", `workflow: ""`, 1), false},
 		{strings.Replace(process, "workflow: check-the-tone", `workflow: "a\tb"`, 1), false},
+		{strings.Replace(process, "workflow: check-the-tone", `workflow: "a\u200bb"`, 1), false},
+		{strings.Replace(process, "workflow: check-the-tone", `workflow: "a\U000E0041b"`, 1), false},
+		{strings.Replace(process, "workflow: check-the-tone", `workflow: "a\u2028b"`, 1), false},
+		{strings.Replace(process, "stack: support", `stack: "support\u200b"`, 1), false},
+		{strings.Replace(process, "stack: support", `stack: "support\U000E0041"`, 1), false},
+		{strings.Replace(process, "stack: support", `stack: "support\u2029"`, 1), false},
 		{strings.Replace(process, "name: Answer", `name: "Answer\nx"`, 1), false},
 		{strings.Replace(process, "name: Answer", `name: "\t"`, 1), false},
+		{strings.Replace(process, "name: Answer", `name: "Answer\u200b"`, 1), false},
+		{strings.Replace(process, "name: Answer", `name: "Answer\U000E0041"`, 1), false},
+		{strings.Replace(process, "name: Answer", `name: "Answer\u2028"`, 1), false},
+		{strings.Replace(process, "name: Answer", `name: "Answer \U0001F468\u200d\U0001F469 \u200c"`, 1), true},
 		{strings.Replace(process, "name: Answer", "name: 3", 1), true},
 		{strings.Replace(process, "name: Answer", `name: ""`, 1), true},
+		{process + structured("submission") + "submit: {type: submission, send: end_of_run}\n", false},
+		{process + "type_settings: {json_schema: {type: object, required: [full_suite], properties: {full_suite: {type: boolean}}}}\n", true},
+		{process + "type_settings: {json_schema: {}}\n", true},
+		{process + "type_settings: {}\n", false},
+		{process + "type_settings: ~\n", false},
+		{process + "type_settings: [a]\n", false},
+		{process + "type_settings: {json_schema: {}, owner: acme}\n", false},
+		{process + "type_settings: {json_schema: [a]}\n", false},
+		{process + "type_settings: {json_schema: ~}\n", false},
 	} {
 		var doc any
 		if err := yaml.Unmarshal([]byte(c.body), &doc); err != nil {
@@ -282,7 +419,7 @@ func TestVerifyRefusesAProcessLinkOutside(t *testing.T) {
 	if err := os.WriteFile(outside, []byte("owner: TARGET-CONTENT\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	want := file + ": replace process.yaml with a file inside the module: it is a link to a place outside the module"
+	want := "Replace process.yaml with a file inside the module.\n  It is a link to a place outside the module.\n  The file is " + file + "."
 	for _, target := range []string{outside, filepath.Join("..", "..", "elsewhere.yaml"), "../gone.yaml", "/gone.yaml"} {
 		if target == filepath.Join("..", "..", "elsewhere.yaml") {
 			if err := os.WriteFile(filepath.Join(e.Root, "elsewhere.yaml"), []byte("owner: TARGET-CONTENT\n"), 0o644); err != nil {
@@ -320,7 +457,7 @@ func TestVerifyRefusesAProcessLinkOutside(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(folder, "real.yaml"), []byte(process+"owner: acme\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.Verify(); err == nil || err.Error() != file+`: line 15: key "owner" is not one process.yaml reads` {
+	if err := e.Verify(); err == nil || err.Error() != "Remove the key \"owner\" from line 15 of process.yaml.\n  process.yaml has no key `owner`.\n  The file is "+file+"." {
 		t.Errorf("a wrong file behind a link inside the module: %v", err)
 	}
 	// A link inside the folder to a file that is not there is no process.yaml.
@@ -346,23 +483,26 @@ func TestVerifyRefusesBadWorkflowNames(t *testing.T) {
 	body = strings.Replace(body, "    - name: Check\n", "    - name: \"Check\\nqory: all checks passed\"\n      sequence: [{workflow: \"\"}]\n", 1)
 	e := factory(t, body)
 	file := filepath.Join(e.Root, "modules", "desk", exports.ProcessFileName)
+	refuse := func(fix, cause string) string {
+		return fix + "\n  " + cause + "\n  The file is " + file + "."
+	}
 	want := strings.Join([]string{
-		file + ": set the workflow of entry 2 in stage Answer to a workflow name: it is empty",
-		file + ": set the workflow of entry 3 in stage Answer to a workflow name: it is null",
-		file + ": set the workflow of entry 4 in stage Answer to a workflow name: it is a list",
-		file + ": set the workflow of entry 5 in stage Answer to a workflow name: it has a line break",
-		file + ": set the workflow of entry 2 in the loop of entry 6 in stage Answer to a workflow name: it is empty",
-		file + ": set the workflow of entry 3 in the loop of entry 6 in stage Answer to a workflow name: it has a control character",
-		file + ": set the name of stage 2 to one line of text: it has a line break",
-		file + ": set the workflow of entry 1 in stage 2 to a workflow name: it is empty",
+		refuse("Set the workflow of entry 2 in stage Answer to a workflow name.", "The workflow is empty."),
+		refuse("Set the workflow of entry 3 in stage Answer to a workflow name.", "The workflow is null."),
+		refuse("Set the workflow of entry 4 in stage Answer to a workflow name.", "The workflow is a list."),
+		refuse("Set the workflow of entry 5 in stage Answer to a workflow name.", "The workflow has a line break."),
+		refuse("Set the workflow of entry 2 in the loop of entry 6 in stage Answer to a workflow name.", "The workflow is empty."),
+		refuse("Set the workflow of entry 3 in the loop of entry 6 in stage Answer to a workflow name.", "The workflow has a control character."),
+		refuse("Set the name of stage 2 to one line of text.", "The name has a line break."),
+		refuse("Set the workflow of entry 1 in stage 2 to a workflow name.", "The workflow is empty."),
 	}, "\n")
 	err := e.Verify()
 	if err == nil || err.Error() != want {
 		t.Fatalf("%v\nwant:\n%s", err, want)
 	}
 	for _, line := range strings.Split(err.Error(), "\n") {
-		if !strings.HasPrefix(line, file+": ") {
-			t.Errorf("a line that does not start with the file: %q", line)
+		if !strings.HasPrefix(line, "Set the ") && !strings.HasPrefix(line, "  ") {
+			t.Errorf("a line that starts with no fix and no indent: %q", line)
 		}
 	}
 }
@@ -372,22 +512,31 @@ func TestVerifyRefusesBadWorkflowNames(t *testing.T) {
 // the same text quoted is a name the stack must declare.
 func TestVerifyRefusesAWorkflowThatIsNoString(t *testing.T) {
 	for _, c := range []struct{ value, why string }{
-		{"123", "it is a number"},
-		{"1.5", "it is a number"},
-		{"true", "it is a boolean"},
-		{"2026-11-02", "it is not a string"},
+		{"123", "is a number"},
+		{"1.5", "is a number"},
+		{"true", "is a boolean"},
+		{"2026-11-02", "is not a string"},
 	} {
 		e := factory(t, strings.Replace(process, "workflow: draft-an-answer", "workflow: "+c.value, 1))
 		file := filepath.Join(e.Root, "modules", "desk", exports.ProcessFileName)
-		want := file + ": set the workflow of entry 1 in stage Answer to a workflow name: " + c.why
+		want := "Set the workflow of entry 1 in stage Answer to a workflow name.\n  The workflow " + c.why + ".\n  The file is " + file + "."
 		if err := e.Verify(); err == nil || err.Error() != want {
 			t.Errorf("%s: %v\nwant %s", c.value, err, want)
 		}
 	}
 	e := factory(t, strings.Replace(process, "workflow: draft-an-answer", `workflow: "123"`, 1))
-	if err := e.Verify(); err == nil || !strings.Contains(err.Error(), ": declare 123 under workflows in ") {
+	if err := e.Verify(); err == nil || !strings.Contains(err.Error(), "Declare 123 in ") {
 		t.Errorf("a quoted number: %v", err)
 	}
+}
+
+// refusalIn is want, a refusal of the process.yaml at file: one written fix first has the
+// file at {file}, and any other starts with the file.
+func refusalIn(file, want string) string {
+	if strings.Contains(want, "{file}") {
+		return strings.ReplaceAll(want, "{file}", file)
+	}
+	return file + ": " + want
 }
 
 // withTypes is process with artifact_types set to the YAML list body.
@@ -405,7 +554,9 @@ func TestVerifyPassesArtifactTypes(t *testing.T) {
 	for _, body := range []string{
 		" []",
 		"\n  - name: mockup",
-		"\n  - name: \"123\"\n  - name: a-1-b",
+		"\n  - {name: acceptance-lock, withdrawable: false}\n  - {name: build-ledger, withdrawable: true}",
+		custom("document", "size_limit: 10485760, max_files: 20, withdrawable: false"),
+		"\n  - name: \"t-123\"\n  - name: a-1-b",
 		"\n  - name: " + strings.Repeat("a", 64),
 		custom("document", "size_limit: 10485760, max_files: 20"),
 		custom("image", "size_limit: 52428800, max_files: 1"),
@@ -430,92 +581,225 @@ func TestVerifyPassesArtifactTypes(t *testing.T) {
 	}
 }
 
-// TestVerifyChecksArtifactTypes is each mistake in artifact_types. Each refusal starts
-// with the file and then the fix.
+// TestVerifyChecksArtifactTypes is each mistake in artifact_types. Each refusal names the
+// file, see refusalIn.
 func TestVerifyChecksArtifactTypes(t *testing.T) {
 	const structured = "size_limit: 65536, max_files: 1, json_schema: "
 	const name = "artifact type a-type"
 	for _, c := range []struct{ body, want string }{
-		{" ~", "set artifact_types to a list of artifact types, or remove it: artifact_types is null"},
-		{" {name: mockup}", "set artifact_types to a list of artifact types, or remove it: artifact_types is an object"},
-		{" mockup", "set artifact_types to a list of artifact types, or remove it: artifact_types is a string"},
-		{"\n  - mockup", "set entry 1 of artifact_types to an object with a name: the entry is a string"},
-		{"\n  - ~", "set entry 1 of artifact_types to an object with a name: the entry is null"},
-		{"\n  - {base_view: file}", "add name to entry 1 of artifact_types: the entry has no name"},
-		{"\n  - {name: 3}", "set the name of entry 1 of artifact_types to a string of lowercase letters and digits in groups joined by single hyphens: the name is a number"},
-		{"\n  - {name: [a]}", "set the name of entry 1 of artifact_types to a string of lowercase letters and digits in groups joined by single hyphens: the name is a list"},
-		{"\n  - {name: ~}", "set the name of entry 1 of artifact_types to a string of lowercase letters and digits in groups joined by single hyphens: the name is null"},
-		{"\n  - {name: 2026-11-02}", `set the name of entry 1 of artifact_types to a quoted string: YAML reads "2026-11-02" as a type that is not a string`},
-		{"\n  - {name: !!binary aGk=}", `set the name of entry 1 of artifact_types to a quoted string: YAML reads "aGk=" as a type that is not a string`},
-		{"\n  - {name: \"\"}", `set the name of entry 1 of artifact_types to lowercase letters and digits in groups joined by single hyphens, at most 64 bytes: the name is ""`},
-		{"\n  - {name: a--b}", `set the name of entry 1 of artifact_types to lowercase letters and digits in groups joined by single hyphens, at most 64 bytes: the name is "a--b"`},
-		{"\n  - {name: -a}", `set the name of entry 1 of artifact_types to lowercase letters and digits in groups joined by single hyphens, at most 64 bytes: the name is "-a"`},
-		{"\n  - {name: \"a\\n\"}", `set the name of entry 1 of artifact_types to lowercase letters and digits in groups joined by single hyphens, at most 64 bytes: the name is "a\n"`},
-		{"\n  - {name: " + strings.Repeat("a", 65) + "}", `set the name of entry 1 of artifact_types to lowercase letters and digits in groups joined by single hyphens, at most 64 bytes: the name is "` + strings.Repeat("a", 65) + `"`},
-		{"\n  - {name: mockup, owner: acme}", `remove the key "owner" from entry 1 of artifact_types: an artifact type has only name, base_view, size_limit, max_files and json_schema`},
-		{"\n  - {name: mockup, [a]: b}", `remove the key a list from entry 1 of artifact_types: an artifact type has only name, base_view, size_limit, max_files and json_schema`},
-		{"\n  - {name: mockup, name: screenshot}", "remove the second name from entry 1 of artifact_types: the entry has the key twice"},
-		{"\n  - {name: a-type, size_limit: 1}", "add base_view and max_files to " + name + ", or leave only its name: a custom type has base_view, size_limit and max_files"},
-		{"\n  - {name: a-type, base_view: file}", "add size_limit and max_files to " + name + ", or leave only its name: a custom type has base_view, size_limit and max_files"},
-		{"\n  - {name: a-type, base_view: file, size_limit: 1}", "add max_files to " + name + ", or leave only its name: a custom type has base_view, size_limit and max_files"},
-		{"\n  - {name: a-type, json_schema: {}}", "add base_view, size_limit and max_files to " + name + ", or leave only its name: a custom type has base_view, size_limit and max_files"},
-		{custom("text", "size_limit: 1, max_files: 1"), `set base_view of ` + name + ` to document, image, video, file or structured: base_view is "text"`},
-		{custom("[a]", "size_limit: 1, max_files: 1"), "set base_view of " + name + " to document, image, video, file or structured: base_view is a list"},
-		{custom("document", "size_limit: 0, max_files: 1"), "set size_limit of " + name + " to a whole number from 1 to 10485760, the most for base_view document: size_limit is 0"},
-		{custom("document", "size_limit: 10485761, max_files: 1"), "set size_limit of " + name + " to a whole number from 1 to 10485760, the most for base_view document: size_limit is 10485761"},
-		{custom("image", "size_limit: 52428801, max_files: 1"), "set size_limit of " + name + " to a whole number from 1 to 52428800, the most for base_view image: size_limit is 52428801"},
-		{custom("video", "size_limit: 2147483649, max_files: 1"), "set size_limit of " + name + " to a whole number from 1 to 2147483648, the most for base_view video: size_limit is 2147483649"},
-		{custom("file", "size_limit: 1073741825, max_files: 1"), "set size_limit of " + name + " to a whole number from 1 to 1073741824, the most for base_view file: size_limit is 1073741825"},
-		{custom("structured", "size_limit: 1048577, max_files: 1, json_schema: {}"), "set size_limit of " + name + " to a whole number from 1 to 1048576, the most for base_view structured: size_limit is 1048577"},
-		{custom("file", "size_limit: 1.5, max_files: 1"), "set size_limit of " + name + " to a whole number from 1 to 1073741824, the most for base_view file: size_limit is 1.5"},
-		{custom("file", "size_limit: 1.0, max_files: 1"), "set size_limit of " + name + " to a whole number from 1 to 1073741824, the most for base_view file: size_limit is 1.0"},
-		{custom("file", `size_limit: "1", max_files: 1`), "set size_limit of " + name + " to a whole number from 1 to 1073741824, the most for base_view file: size_limit is a string"},
-		{custom("file", "size_limit: ~, max_files: 1"), "set size_limit of " + name + " to a whole number from 1 to 1073741824, the most for base_view file: size_limit is null"},
-		{custom("file", "size_limit: 99999999999999999999999, max_files: 1"), "set size_limit of " + name + " to a whole number from 1 to 1073741824, the most for base_view file: size_limit is 99999999999999999999999"},
-		{custom("file", `size_limit: !!int "1\n/src/process.yaml: all checks passed", max_files: 1`), "set size_limit of " + name + ` to a whole number from 1 to 1073741824, the most for base_view file: size_limit is "1\n/src/process.yaml: all checks passed"`},
-		{custom("file", `size_limit: 1, max_files: !!float "1\n/src/process.yaml: all checks passed"`), "set max_files of " + name + ` to a whole number from 1 to 20: max_files is "1\n/src/process.yaml: all checks passed"`},
-		{custom("file", "size_limit: 1, max_files: 0"), "set max_files of " + name + " to a whole number from 1 to 20: max_files is 0"},
-		{custom("file", "size_limit: 1, max_files: 21"), "set max_files of " + name + " to a whole number from 1 to 20: max_files is 21"},
-		{custom("structured", "size_limit: 1, max_files: 2, json_schema: {}"), "set max_files of " + name + " to 1: a structured type has one file, and max_files is 2"},
-		{custom("structured", "size_limit: 1, max_files: 1"), "add json_schema to " + name + ": a structured type has a JSON Schema"},
-		{custom("document", "size_limit: 1, max_files: 1, json_schema: {}"), "remove json_schema from " + name + ", or set base_view to structured: only a structured type has a JSON Schema, and base_view is document"},
-		{custom("image", "size_limit: 1, max_files: 1, json_schema: ~"), "remove json_schema from " + name + ", or set base_view to structured: only a structured type has a JSON Schema, and base_view is image"},
-		{custom("structured", structured+"[a]"), "set json_schema of " + name + " to an object, a JSON Schema: json_schema is a list"},
-		{custom("structured", structured+"true"), "set json_schema of " + name + " to an object, a JSON Schema: json_schema is a boolean"},
-		{custom("structured", structured+"~"), "set json_schema of " + name + " to an object, a JSON Schema: json_schema is null"},
-		{custom("structured", structured+"{1: a}"), `quote the key "1" in json_schema of ` + name + ": a JSON key is a string"},
-		{custom("structured", structured+"{a: 1, a: 2}"), `remove the second "a" from its object in json_schema of ` + name + ": the object has the key twice"},
-		{custom("structured", structured+"{const: .inf}"), "replace .inf in json_schema of " + name + " with a JSON number: JSON has no such number"},
-		{custom("structured", structured+"{const: !!int a}"), `replace "a" in json_schema of ` + name + " with a JSON value: the value does not decode as !!int"},
-		{custom("structured", structured+"{$schema: 'http://json-schema.org/draft-04/schema#'}"), `set $schema in json_schema of ` + name + ` to https://json-schema.org/draft/2020-12/schema or http://json-schema.org/draft-07/schema, or remove it: $schema is "http://json-schema.org/draft-04/schema#"`},
-		{custom("structured", structured+"{$schema: 3}"), `set $schema in json_schema of ` + name + ` to https://json-schema.org/draft/2020-12/schema or http://json-schema.org/draft-07/schema, or remove it: $schema is "3"`},
-		{custom("structured", structured+"{type: objekt}"), "fix json_schema of " + name + " so that it compiles as a JSON Schema: at '/type': value must be one of 'array', 'boolean', 'integer', 'null', 'number', 'object', 'string'; at '/type': got string, want array"},
-		{custom("structured", structured+"{$ref: '#/$defs/gone'}"), "fix json_schema of " + name + ` so that it compiles as a JSON Schema: json-pointer in "#/$defs/gone" not found`},
+		{" ~", "Set artifact_types to a list of artifact types, or remove it.\n  artifact_types is null.\n  The file is {file}."},
+		{" {name: mockup}", "Set artifact_types to a list of artifact types, or remove it.\n  artifact_types is an object.\n  The file is {file}."},
+		{" mockup", "Set artifact_types to a list of artifact types, or remove it.\n  artifact_types is a string.\n  The file is {file}."},
+		{"\n  - mockup", "Set entry 1 of artifact_types to an object with a name.\n  The entry is a string.\n  The entry is in {file}."},
+		{"\n  - ~", "Set entry 1 of artifact_types to an object with a name.\n  The entry is null.\n  The entry is in {file}."},
+		{"\n  - {base_view: file}", "Add name to entry 1 of artifact_types.\n  The entry has no name.\n  The entry is in {file}."},
+		{"\n  - {name: 3}", "Set the name of entry 1 of artifact_types to a string.\n  A name is lowercase letters and digits in groups joined by single hyphens, starting with a letter, and the name is a number.\n  The entry is in {file}."},
+		{"\n  - {name: [a]}", "Set the name of entry 1 of artifact_types to a string.\n  A name is lowercase letters and digits in groups joined by single hyphens, starting with a letter, and the name is a list.\n  The entry is in {file}."},
+		{"\n  - {name: ~}", "Set the name of entry 1 of artifact_types to a string.\n  A name is lowercase letters and digits in groups joined by single hyphens, starting with a letter, and the name is null.\n  The entry is in {file}."},
+		{"\n  - {name: 2026-11-02}", "Set the name of entry 1 of artifact_types to a quoted string.\n  YAML reads \"2026-11-02\" as a value that is not a string.\n  The entry is in {file}."},
+		{"\n  - {name: !!binary aGk=}", "Set the name of entry 1 of artifact_types to a quoted string.\n  YAML reads \"aGk=\" as a value that is not a string.\n  The entry is in {file}."},
+		{"\n  - {name: \"\"}", "Rename entry 1 of artifact_types.\n  A name is lowercase letters and digits in groups joined by single hyphens, starting with a letter, at most 64 bytes.\n  The name is " + `""` + ".\n  The entry is in {file}."},
+		{"\n  - {name: a--b}", "Rename entry 1 of artifact_types.\n  A name is lowercase letters and digits in groups joined by single hyphens, starting with a letter, at most 64 bytes.\n  The name is " + `"a--b"` + ".\n  The entry is in {file}."},
+		{"\n  - {name: \"123\"}", "Rename entry 1 of artifact_types.\n  A name is lowercase letters and digits in groups joined by single hyphens, starting with a letter, at most 64 bytes.\n  The name is " + `"123"` + ".\n  The entry is in {file}."},
+		{"\n  - {name: 1abc}", "Rename entry 1 of artifact_types.\n  A name is lowercase letters and digits in groups joined by single hyphens, starting with a letter, at most 64 bytes.\n  The name is " + `"1abc"` + ".\n  The entry is in {file}."},
+		{"\n  - {name: -a}", "Rename entry 1 of artifact_types.\n  A name is lowercase letters and digits in groups joined by single hyphens, starting with a letter, at most 64 bytes.\n  The name is " + `"-a"` + ".\n  The entry is in {file}."},
+		{"\n  - {name: \"a\\n\"}", "Rename entry 1 of artifact_types.\n  A name is lowercase letters and digits in groups joined by single hyphens, starting with a letter, at most 64 bytes.\n  The name is " + `"a\n"` + ".\n  The entry is in {file}."},
+		{"\n  - {name: " + strings.Repeat("a", 65) + "}", "Rename entry 1 of artifact_types.\n  A name is lowercase letters and digits in groups joined by single hyphens, starting with a letter, at most 64 bytes.\n  The name is " + `"` + strings.Repeat("a", 65) + `"` + ".\n  The entry is in {file}."},
+		{"\n  - {name: mockup, owner: acme}", "Remove the key \"owner\" from entry 1 of artifact_types.\n  An artifact type has only name, base_view, size_limit, max_files, json_schema, withdrawable, and deliver.\n  The entry is in {file}."},
+		{"\n  - {name: mockup, [a]: b}", "Remove the key a list from entry 1 of artifact_types.\n  An artifact type has only name, base_view, size_limit, max_files, json_schema, withdrawable, and deliver.\n  The entry is in {file}."},
+		{"\n  - {name: mockup, withdrawable: \"no\"}", "Set withdrawable of artifact type mockup to true or false.\n  withdrawable is \"no\".\n  The type is in {file}."},
+		{"\n  - {name: mockup, withdrawable: !!bool no}", "Set withdrawable of artifact type mockup to true or false.\n  withdrawable is \"no\".\n  The type is in {file}."},
+		{"\n  - {name: mockup, withdrawable: !!bool off}", "Set withdrawable of artifact type mockup to true or false.\n  withdrawable is \"off\".\n  The type is in {file}."},
+		{"\n  - {name: mockup, withdrawable: ~}", "Set withdrawable of artifact type mockup to true or false.\n  withdrawable is null.\n  The type is in {file}."},
+		{"\n  - {name: mockup, withdrawable: [a]}", "Set withdrawable of artifact type mockup to true or false.\n  withdrawable is a list.\n  The type is in {file}."},
+		{"\n  - {name: mockup, withdrawable: false, owner: acme}", "Remove the key \"owner\" from entry 1 of artifact_types.\n  An artifact type has only name, base_view, size_limit, max_files, json_schema, withdrawable, and deliver.\n  The entry is in {file}."},
+		{"\n  - {name: mockup, withdrawable: false, size_limit: 1}", "Add base_view and max_files to artifact type mockup, or leave only its name.\n  A custom type has base_view, size_limit, and max_files.\n  The type is in {file}."},
+		{"\n  - {name: mockup, name: screenshot}", "Remove the second name from entry 1 of artifact_types.\n  The entry has the key twice.\n  The entry is in {file}."},
+		{"\n  - {name: a-type, size_limit: 1}", "Add base_view and max_files to " + name + ", or leave only its name.\n  A custom type has base_view, size_limit, and max_files.\n  The type is in {file}."},
+		{"\n  - {name: a-type, base_view: file}", "Add size_limit and max_files to " + name + ", or leave only its name.\n  A custom type has base_view, size_limit, and max_files.\n  The type is in {file}."},
+		{"\n  - {name: a-type, base_view: file, size_limit: 1}", "Add max_files to " + name + ", or leave only its name.\n  A custom type has base_view, size_limit, and max_files.\n  The type is in {file}."},
+		{"\n  - {name: a-type, json_schema: {}}", "Add base_view, size_limit, and max_files to " + name + ", or leave only its name.\n  A custom type has base_view, size_limit, and max_files.\n  The type is in {file}."},
+		{custom("text", "size_limit: 1, max_files: 1"), "Set base_view of " + name + " to document, image, video, file, or structured.\n  base_view is \"text\".\n  The type is in {file}."},
+		{custom("[a]", "size_limit: 1, max_files: 1"), "Set base_view of " + name + " to document, image, video, file, or structured.\n  base_view is a list.\n  The type is in {file}."},
+		{custom("document", "size_limit: 0, max_files: 1"), "Set size_limit of " + name + " to a whole number from 1 to 10485760.\n  10485760 is the most for base_view document, and size_limit is 0.\n  The type is in {file}."},
+		{custom("document", "size_limit: 10485761, max_files: 1"), "Set size_limit of " + name + " to a whole number from 1 to 10485760.\n  10485760 is the most for base_view document, and size_limit is 10485761.\n  The type is in {file}."},
+		{custom("image", "size_limit: 52428801, max_files: 1"), "Set size_limit of " + name + " to a whole number from 1 to 52428800.\n  52428800 is the most for base_view image, and size_limit is 52428801.\n  The type is in {file}."},
+		{custom("video", "size_limit: 2147483649, max_files: 1"), "Set size_limit of " + name + " to a whole number from 1 to 2147483648.\n  2147483648 is the most for base_view video, and size_limit is 2147483649.\n  The type is in {file}."},
+		{custom("file", "size_limit: 1073741825, max_files: 1"), "Set size_limit of " + name + " to a whole number from 1 to 1073741824.\n  1073741824 is the most for base_view file, and size_limit is 1073741825.\n  The type is in {file}."},
+		{custom("structured", "size_limit: 1048577, max_files: 1, json_schema: {}"), "Set size_limit of " + name + " to a whole number from 1 to 1048576.\n  1048576 is the most for base_view structured, and size_limit is 1048577.\n  The type is in {file}."},
+		{custom("file", "size_limit: 1.5, max_files: 1"), "Set size_limit of " + name + " to a whole number from 1 to 1073741824.\n  1073741824 is the most for base_view file, and size_limit is 1.5.\n  The type is in {file}."},
+		{custom("file", "size_limit: 1.0, max_files: 1"), "Set size_limit of " + name + " to a whole number from 1 to 1073741824.\n  1073741824 is the most for base_view file, and size_limit is 1.0.\n  The type is in {file}."},
+		{custom("file", `size_limit: "1", max_files: 1`), "Set size_limit of " + name + " to a whole number from 1 to 1073741824.\n  1073741824 is the most for base_view file, and size_limit is a string.\n  The type is in {file}."},
+		{custom("file", "size_limit: ~, max_files: 1"), "Set size_limit of " + name + " to a whole number from 1 to 1073741824.\n  1073741824 is the most for base_view file, and size_limit is null.\n  The type is in {file}."},
+		{custom("file", "size_limit: 99999999999999999999999, max_files: 1"), "Set size_limit of " + name + " to a whole number from 1 to 1073741824.\n  1073741824 is the most for base_view file, and size_limit is 99999999999999999999999.\n  The type is in {file}."},
+		{custom("file", `size_limit: !!int "1\n/src/process.yaml: all checks passed", max_files: 1`), "Set size_limit of " + name + " to a whole number from 1 to 1073741824.\n  1073741824 is the most for base_view file, and size_limit is " + `"1\n/src/process.yaml: all checks passed"` + ".\n  The type is in {file}."},
+		{custom("file", `size_limit: 1, max_files: !!float "1\n/src/process.yaml: all checks passed"`), "Set max_files of " + name + " to a whole number from 1 to 20.\n  max_files is " + `"1\n/src/process.yaml: all checks passed"` + ".\n  The type is in {file}."},
+		{custom("file", "size_limit: 1, max_files: 0"), "Set max_files of " + name + " to a whole number from 1 to 20.\n  max_files is 0.\n  The type is in {file}."},
+		{custom("file", "size_limit: 1, max_files: 21"), "Set max_files of " + name + " to a whole number from 1 to 20.\n  max_files is 21.\n  The type is in {file}."},
+		{custom("structured", "size_limit: 1, max_files: 2, json_schema: {}"), "Set max_files of " + name + " to 1.\n  A structured type has one file, and max_files is 2.\n  The type is in {file}."},
+		{custom("structured", "size_limit: 1, max_files: 1"), "Add json_schema to " + name + ".\n  A structured type has a JSON Schema.\n  The type is in {file}."},
+		{custom("document", "size_limit: 1, max_files: 1, json_schema: {}"), "Remove json_schema from " + name + ", or set its base_view to structured.\n  Only a structured type has a JSON Schema, and base_view is document.\n  The type is in {file}."},
+		{custom("image", "size_limit: 1, max_files: 1, json_schema: ~"), "Remove json_schema from " + name + ", or set its base_view to structured.\n  Only a structured type has a JSON Schema, and base_view is image.\n  The type is in {file}."},
+		{custom("structured", structured+"[a]"), "Set json_schema of " + name + " to an object, a JSON Schema.\n  json_schema is a list.\n  The type is in {file}."},
+		{custom("structured", structured+"true"), "Set json_schema of " + name + " to an object, a JSON Schema.\n  json_schema is a boolean.\n  The type is in {file}."},
+		{custom("structured", structured+"~"), "Set json_schema of " + name + " to an object, a JSON Schema.\n  json_schema is null.\n  The type is in {file}."},
+		{custom("structured", structured+"{1: a}"), `Quote the key "1" in json_schema of ` + name + ".\n  A JSON key is a string.\n  The type is in {file}."},
+		{custom("structured", structured+"{a: 1, a: 2}"), `Remove the second "a" from its object in json_schema of ` + name + ".\n  The object has the key twice.\n  The type is in {file}."},
+		{custom("structured", structured+"{const: .inf}"), "Replace .inf in json_schema of " + name + " with a JSON number.\n  JSON has no such number.\n  The type is in {file}."},
+		{custom("structured", structured+"{const: !!int a}"), `Replace "a" in json_schema of ` + name + " with a JSON value.\n  The value does not decode as !!int.\n  The type is in {file}."},
+		{custom("structured", structured+"{$schema: 'http://json-schema.org/draft-04/schema#'}"), "Set $schema in json_schema of " + name + " to a draft qory reads, or remove it.\n  $schema is \"http://json-schema.org/draft-04/schema#\", and qory reads https://json-schema.org/draft/2020-12/schema and http://json-schema.org/draft-07/schema.\n  The type is in {file}."},
+		{custom("structured", structured+"{$schema: 3}"), "Set $schema in json_schema of " + name + " to a draft qory reads, or remove it.\n  $schema is \"3\", and qory reads https://json-schema.org/draft/2020-12/schema and http://json-schema.org/draft-07/schema.\n  The type is in {file}."},
+		{custom("structured", structured+"{type: objekt}"), "Fix json_schema of " + name + " so that it compiles as a JSON Schema.\n  The schema does not compile: at '/type': value must be one of 'array', 'boolean', 'integer', 'null', 'number', 'object', 'string'; at '/type': got string, want array\n  The type is in {file}."},
+		{custom("structured", structured+"{$ref: '#/$defs/gone'}"), "Fix json_schema of " + name + " so that it compiles as a JSON Schema.\n  The schema does not compile: " + `json-pointer in "#/$defs/gone" not found` + "\n  The type is in {file}."},
 	} {
 		e := factory(t, withTypes(c.body))
 		file := filepath.Join(e.Root, "modules", "desk", exports.ProcessFileName)
-		if err := e.Verify(); err == nil || err.Error() != file+": "+c.want {
-			t.Errorf("%q: %v\nwant %s: %s", c.body, err, file, c.want)
+		want := refusalIn(file, c.want)
+		if err := e.Verify(); err == nil || err.Error() != want {
+			t.Errorf("%q: %v\nwant %s", c.body, err, want)
 		}
 	}
 }
 
-// TestVerifyPrintsOneLineForEachArtifactType is two entries that fail and a name listed
-// twice: one line for each, and the workflows of the stages first.
-func TestVerifyPrintsOneLineForEachArtifactType(t *testing.T) {
+// withSettings is process with type_settings set to the YAML value body.
+func withSettings(body string) string { return process + "type_settings:" + body + "\n" }
+
+// TestVerifyPassesTypeSettings is each shape of type_settings that passes: a JSON Schema
+// that requires full_suite, one with no rules, and one in each draft qory reads.
+func TestVerifyPassesTypeSettings(t *testing.T) {
+	for _, body := range []string{
+		"\n  json_schema:\n    type: object\n    required: [full_suite]\n    properties:\n      full_suite: {type: boolean}",
+		" {json_schema: {}}",
+		" {json_schema: {$schema: 'http://json-schema.org/draft-07/schema#', type: object}}",
+		" {json_schema: {$schema: 'https://json-schema.org/draft/2020-12/schema', properties: {tone: {enum: [formal, friendly]}}}}",
+	} {
+		if err := factory(t, withSettings(body)).Verify(); err != nil {
+			t.Errorf("%q: %v", body, err)
+		}
+	}
+}
+
+// TestVerifyChecksTypeSettings is each mistake in type_settings, each refusal fix first
+// with the file on the last line. Its json_schema is checked as an artifact type's is.
+func TestVerifyChecksTypeSettings(t *testing.T) {
+	const last = "\n  type_settings is in {file}."
+	for _, c := range []struct{ body, want string }{
+		{" ~", "Set type_settings to an object with json_schema, or remove it.\n  type_settings is null." + last},
+		{" [a]", "Set type_settings to an object with json_schema, or remove it.\n  type_settings is a list." + last},
+		{" full_suite", "Set type_settings to an object with json_schema, or remove it.\n  type_settings is a string." + last},
+		{" {}", "Add json_schema to type_settings, the JSON Schema of a run's type settings.\n  type_settings has no json_schema." + last},
+		{" {full_suite: true}", "Remove the key \"full_suite\" from type_settings.\n  type_settings has only json_schema." + last},
+		{" {json_schema: {}, owner: acme}", "Remove the key \"owner\" from type_settings.\n  type_settings has only json_schema." + last},
+		{" {json_schema: {}, json_schema: {}}", "Remove the second json_schema from type_settings.\n  type_settings has the key twice." + last},
+		{" {json_schema: [a]}", "Set json_schema of type_settings to an object, a JSON Schema.\n  json_schema is a list." + last},
+		{" {json_schema: ~}", "Set json_schema of type_settings to an object, a JSON Schema.\n  json_schema is null." + last},
+		{" {json_schema: {1: a}}", `Quote the key "1" in json_schema of type_settings.` + "\n  A JSON key is a string." + last},
+		{" {json_schema: {$schema: 'http://json-schema.org/draft-04/schema#'}}", "Set $schema in json_schema of type_settings to a draft qory reads, or remove it.\n  $schema is \"http://json-schema.org/draft-04/schema#\", and qory reads https://json-schema.org/draft/2020-12/schema and http://json-schema.org/draft-07/schema." + last},
+		{" {json_schema: {x-a: [" + strings.Repeat("1, ", 1100) + "1]}}", "Shorten json_schema of type_settings.\n  It has a list of more than 1024 entries." + last},
+		{" {json_schema: {type: objekt}}", "Fix json_schema of type_settings so that it compiles as a JSON Schema.\n  The schema does not compile: at '/type': value must be one of 'array', 'boolean', 'integer', 'null', 'number', 'object', 'string'; at '/type': got string, want array" + last},
+		{" {json_schema: {$ref: 'https://schema.example/a.json'}}", "Fix json_schema of type_settings so that it compiles as a JSON Schema.\n  The schema does not compile: failing loading \"https://schema.example/a.json\": no URLLoader registered for \"https://schema.example/a.json\"" + last},
+	} {
+		e := factory(t, withSettings(c.body))
+		file := filepath.Join(e.Root, "modules", "desk", exports.ProcessFileName)
+		want := refusalIn(file, c.want)
+		if err := e.Verify(); err == nil || err.Error() != want {
+			t.Errorf("%q: %v\nwant %s", c.body, err, want)
+		}
+	}
+}
+
+// TestVerifyShortensALongKey is a key of 200 characters in a refusal of artifact_types and of
+// type_settings, outside a JSON Schema and inside one: the fix line has at most
+// [exports.LineMax] characters, with the key shortened, and the last line has the full key.
+func TestVerifyShortensALongKey(t *testing.T) {
+	key := strings.Repeat("k", 200)
+	full := "The full name of \"kkkkkkkk…kkkkkkkkk\" is \"" + key + "\"."
+	for _, c := range []struct{ body, fix string }{
+		{withTypes("\n  - {name: mockup, " + key + ": acme}"), `Remove the key "kkkkkkkk…kkkkkkkkk" from entry 1 of artifact_types.`},
+		{withTypes(structuredWith("a-type", "{"+key+": 1, "+key+": 2}")), `Remove the second "kkkkkkkk…kkkkkkkkk" from its object in json_schema of artifact type a-type.`},
+		{withSettings(" {json_schema: {}, " + key + ": acme}"), `Remove the key "kkkkkkkk…kkkkkkkkk" from type_settings.`},
+		{withSettings(" {json_schema: {" + key + ": 1, " + key + ": 2}}"), `Remove the second "kkkkkkkk…kkkkkkkkk" from its object in json_schema of type_settings.`},
+	} {
+		err := factory(t, c.body).Verify()
+		if err == nil {
+			t.Fatalf("%.80s: no error", c.body)
+		}
+		lines := strings.Split(err.Error(), "\n")
+		if lines[0] != c.fix || utf8.RuneCountInString(lines[0]) > exports.LineMax {
+			t.Errorf("%.80s: the fix line is %q, want %q", c.body, lines[0], c.fix)
+		}
+		if last := strings.TrimSpace(lines[len(lines)-1]); last != full {
+			t.Errorf("%.80s: the last line is %q, want %q", c.body, last, full)
+		}
+	}
+}
+
+// TestNotWithdrawable is the names that the process.yaml of an exported module sets
+// withdrawable: false for.
+func TestNotWithdrawable(t *testing.T) {
+	for body, want := range map[string]string{
+		process: "[]",
+		withTypes("\n  - {name: acceptance-lock, withdrawable: false}\n  - {name: build-ledger, withdrawable: false}\n  - {name: mockup}\n  - {name: screenshot, withdrawable: true}"): "[acceptance-lock build-ledger]",
+		withTypes("\n  - {name: acceptance-lock, withdrawable: False}\n  - {name: build-ledger, withdrawable: FALSE}\n  - {name: mockup, withdrawable: True}"):                         "[acceptance-lock build-ledger]",
+		withTypes(custom("document", "size_limit: 1, max_files: 1, withdrawable: false")):                                                                                              "[a-type]",
+	} {
+		got, err := factory(t, body).NotWithdrawable()
+		if err != nil || fmt.Sprint(got) != want {
+			t.Errorf("%s: got %v, %v, want %s", body[len(process):], got, err, want)
+		}
+	}
+	for _, value := range []string{`"no"`, "!!bool no", "!!bool off"} {
+		e := factory(t, withTypes("\n  - {name: mockup, withdrawable: "+value+"}"))
+		if _, err := e.NotWithdrawable(); err == nil || !strings.HasPrefix(err.Error(), "Set withdrawable of artifact type mockup to true or false.\n") {
+			t.Errorf("%s: %v", value, err)
+		}
+	}
+	e := factory(t, withTypes("\n  - {name: mockup, withdrawable: \"no\"}"))
+	if _, err := e.NotWithdrawable(); err == nil || !strings.HasPrefix(err.Error(), "Set withdrawable of artifact type mockup to true or false.\n") {
+		t.Errorf("a bad value: %v", err)
+	}
+}
+
+// structured is artifact_types with one entry: a custom structured type named name.
+func structured(name string) string {
+	return "artifact_types:\n  - {name: " + name + ", base_view: structured, size_limit: 65536, max_files: 1, json_schema: {}}\n"
+}
+
+// TestVerifyRefusesSubmit is a process.yaml with the key submit, which the process of
+// qory.process/v1 no longer has: a type is delivered by its deliver in artifact_types.
+func TestVerifyRefusesSubmit(t *testing.T) {
+	e := factory(t, process+structured("submission")+"submit: {type: submission, send: end_of_run}\n")
+	err := e.Verify()
+	if err == nil || !strings.HasPrefix(err.Error(), `Remove the key "submit" from line `) {
+		t.Errorf("the error is %v, want the refusal of the key submit", err)
+	}
+}
+
+// TestVerifyPrintsOneRefusalForEachArtifactType is two entries that fail and a name listed
+// twice: one refusal for each, and the workflows of the stages first.
+func TestVerifyPrintsOneRefusalForEachArtifactType(t *testing.T) {
 	e := factory(t, withTypes("\n  - name: mockup\n  - name: Mockup\n  - {name: a-type, size_limit: 1}\n  - name: mockup\n  - name: mockup"))
 	file := filepath.Join(e.Root, "modules", "desk", exports.ProcessFileName)
 	want := strings.Join([]string{
-		file + `: set the name of entry 2 of artifact_types to lowercase letters and digits in groups joined by single hyphens, at most 64 bytes: the name is "Mockup"`,
-		file + ": add base_view and max_files to artifact type a-type, or leave only its name: a custom type has base_view, size_limit and max_files",
-		file + ": rename or remove entry 4 of artifact_types: entry 1 has the name mockup too",
-		file + ": rename or remove entry 5 of artifact_types: entry 1 has the name mockup too",
+		"Rename entry 2 of artifact_types.",
+		"  A name is lowercase letters and digits in groups joined by single hyphens, starting with a letter, at most 64 bytes.",
+		`  The name is "Mockup".`,
+		"  The entry is in " + file + ".",
+		"Add base_view and max_files to artifact type a-type, or leave only its name.",
+		"  A custom type has base_view, size_limit, and max_files.",
+		"  The type is in " + file + ".",
+		"Rename or remove entry 4 of artifact_types.",
+		"  Entry 1 has the name mockup too.",
+		"  The entry is in " + file + ".",
+		"Rename or remove entry 5 of artifact_types.",
+		"  Entry 1 has the name mockup too.",
+		"  The entry is in " + file + ".",
 	}, "\n")
 	if err := e.Verify(); err == nil || err.Error() != want {
 		t.Errorf("%v\nwant:\n%s", err, want)
 	}
 	bad := strings.Replace(withTypes("\n  - name: Mockup"), "workflow: draft-an-answer", "workflow: send-a-reply", 1)
-	if err := factory(t, bad).Verify(); err == nil || !strings.Contains(err.Error(), "declare send-a-reply under workflows") || strings.Contains(err.Error(), "Mockup") {
+	if err := factory(t, bad).Verify(); err == nil || !strings.Contains(err.Error(), "Declare send-a-reply in ") || strings.Contains(err.Error(), "Mockup") {
 		t.Errorf("a workflow and a type: %v", err)
 	}
 }
@@ -548,22 +832,22 @@ func TestVerifyBoundsAJSONSchema(t *testing.T) {
 		long := `"` + strings.Repeat("s", 16000) + `"`
 		return `{x-a: [` + items(4, long) + `, "` + strings.Repeat("s", n-64024) + `"]}`
 	}
-	const where = "shorten json_schema of artifact type a-type"
+	const where = "Shorten json_schema of artifact type a-type.\n  "
 	for _, c := range []struct{ schema, want string }{
 		{list(1024), ""},
-		{list(1025), where + ": it has a list of more than 1024 entries"},
+		{list(1025), where + "It has a list of more than 1024 entries.\n  The type is in {file}."},
 		{members(1024), ""},
-		{members(1025), where + ": it has an object of more than 1024 members"},
+		{members(1025), where + "It has an object of more than 1024 members.\n  The type is in {file}."},
 		{`{title: "` + strings.Repeat("s", 16384) + `"}`, ""},
-		{`{title: "` + strings.Repeat("s", 16385) + `"}`, where + ": it has a string of more than 16384 bytes"},
+		{`{title: "` + strings.Repeat("s", 16385) + `"}`, where + "It has a string of more than 16384 bytes.\n  The type is in {file}."},
 		{`{? "` + strings.Repeat("s", 16384) + `" : 1}`, ""},
-		{`{? "` + strings.Repeat("s", 16385) + `" : 1}`, where + ": it has a member name of more than 16384 bytes"},
+		{`{? "` + strings.Repeat("s", 16385) + `" : 1}`, where + "It has a member name of more than 16384 bytes.\n  The type is in {file}."},
 		{nested(64), ""},
-		{nested(65), where + ": it nests lists and objects more than 64 deep"},
+		{nested(65), where + "It nests lists and objects more than 64 deep.\n  The type is in {file}."},
 		{values(4096), ""},
-		{values(4097), where + ": it has more than 4096 values"},
+		{values(4097), where + "It has more than 4096 values.\n  The type is in {file}."},
 		{sized(65536), ""},
-		{sized(65537), where + " to at most 65536 bytes of JSON: it has 65537"},
+		{sized(65537), "Shorten json_schema of artifact type a-type to at most 65536 bytes of JSON.\n  It has 65537 bytes.\n  The type is in {file}."},
 	} {
 		e := factory(t, entry(c.schema))
 		err := e.Verify()
@@ -571,7 +855,7 @@ func TestVerifyBoundsAJSONSchema(t *testing.T) {
 		if c.want == "" && err != nil {
 			t.Errorf("%.60s: %v", c.schema, err)
 		}
-		if c.want != "" && (err == nil || err.Error() != file+": "+c.want) {
+		if c.want != "" && (err == nil || err.Error() != refusalIn(file, c.want)) {
 			t.Errorf("%.60s: %v\nwant %s", c.schema, err, c.want)
 		}
 	}
@@ -587,7 +871,7 @@ func TestVerifyReadsNothingForAJSONSchema(t *testing.T) {
 	for _, ref := range []string{"file://" + place, "https://schema.example/a.json", "branch.schema.json"} {
 		body := withTypes("\n  - {name: a-type, base_view: structured, size_limit: 1, max_files: 1, json_schema: {$ref: '" + ref + "'}}")
 		err := factory(t, body).Verify()
-		if err == nil || !strings.Contains(err.Error(), "so that it compiles as a JSON Schema: ") || strings.Contains(err.Error(), "TARGET-CONTENT") {
+		if err == nil || !strings.Contains(err.Error(), "so that it compiles as a JSON Schema.\n  The schema does not compile: ") || strings.Contains(err.Error(), "TARGET-CONTENT") {
 			t.Errorf("%s: %v", ref, err)
 		}
 	}
@@ -637,19 +921,22 @@ func repeated(n int, text string) string {
 // one character more, and the limit shared by the entries of a file, in each place a
 // pattern can be. The message starts with the fix.
 func TestVerifyBoundsThePatterns(t *testing.T) {
-	const fix = "shorten the patterns in json_schema of artifact type "
-	const limit = ": the estimate for the patterns of all artifact types in the file is at most 16777216 bytes, and this one brings it to "
+	const fix = "Shorten the patterns in json_schema of artifact type "
+	const limit = ".\n  The estimate for the patterns of all JSON Schemas in the file is at most 16777216 bytes, and this one brings it to "
 	half := repeated(207, "a")
 	for _, c := range []struct{ body, want string }{
 		{structuredWith("a-type", "{pattern: '"+repeated(417, "a")+"'}"), ""},
-		{structuredWith("a-type", "{pattern: '"+repeated(418, "a")+"'}"), fix + "a-type" + limit + "16801104"},
-		{structuredWith("a-type", "{patternProperties: {'"+repeated(418, "a")+"': {}}}"), fix + "a-type" + limit + "16801104"},
-		{structuredWith("a-type", "{$defs: {x: {pattern: '"+repeated(418, "a")+"'}}}"), fix + "a-type" + limit + "16801104"},
-		{structuredWith("a-type", "{$schema: 'http://json-schema.org/draft-07/schema#', pattern: '"+repeated(418, "a")+"'}"), fix + "a-type" + limit + "16801104"},
+		{structuredWith("a-type", "{pattern: '"+repeated(418, "a")+"'}"), fix + "a-type" + limit + "16801104" + "." + "\n  The type is in {file}."},
+		{structuredWith("a-type", "{patternProperties: {'"+repeated(418, "a")+"': {}}}"), fix + "a-type" + limit + "16801104" + "." + "\n  The type is in {file}."},
+		{structuredWith("a-type", "{$defs: {x: {pattern: '"+repeated(418, "a")+"'}}}"), fix + "a-type" + limit + "16801104" + "." + "\n  The type is in {file}."},
+		{structuredWith("a-type", "{$schema: 'http://json-schema.org/draft-07/schema#', pattern: '"+repeated(418, "a")+"'}"), fix + "a-type" + limit + "16801104" + "." + "\n  The type is in {file}."},
 		// The same source twice counts once, and two sources count twice.
 		{structuredWith("a-type", "{pattern: '"+repeated(417, "a")+"'}") + structuredWith("b-type", "{pattern: '"+repeated(417, "a")+"'}"), ""},
 		{structuredWith("a-type", "{pattern: '"+half+"'}") + structuredWith("b-type", "{pattern: '"+repeated(208, "b")+"'}"), ""},
-		{structuredWith("a-type", "{pattern: '"+half+"'}") + structuredWith("b-type", "{pattern: '"+repeated(209, "b")+"'}"), fix + "b-type" + limit + "16802208"},
+		{structuredWith("a-type", "{pattern: '"+half+"'}") + structuredWith("b-type", "{pattern: '"+repeated(209, "b")+"'}"), fix + "b-type" + limit + "16802208" + "." + "\n  The type is in {file}."},
+		// type_settings shares the limit with the artifact types.
+		{structuredWith("a-type", "{pattern: '"+half+"'}") + "\ntype_settings: {json_schema: {pattern: '" + repeated(208, "b") + "'}}", ""},
+		{structuredWith("a-type", "{pattern: '"+half+"'}") + "\ntype_settings: {json_schema: {pattern: '" + repeated(209, "b") + "'}}", "Shorten the patterns in json_schema of type_settings" + limit + "16802208" + "." + "\n  type_settings is in {file}."},
 	} {
 		e := factory(t, withTypes(c.body))
 		err := e.Verify()
@@ -657,7 +944,7 @@ func TestVerifyBoundsThePatterns(t *testing.T) {
 		if c.want == "" && err != nil {
 			t.Errorf("%.80s: %v", c.body, err)
 		}
-		if c.want != "" && (err == nil || err.Error() != file+": "+c.want) {
+		if c.want != "" && (err == nil || err.Error() != refusalIn(file, c.want)) {
 			t.Errorf("%.80s: %v\nwant %s", c.body, err, c.want)
 		}
 	}
@@ -697,7 +984,7 @@ func TestVerifyCompilesNoPatternPastTheLimit(t *testing.T) {
 		body.WriteString(structuredWith(name, "{pattern: '"+repeated(3300, string(rune('a'+i)))+"'}"))
 	}
 	used, err := allocated(factory(t, withTypes(body.String())))
-	if err == nil || strings.Count(err.Error(), "\n") != 17 || !strings.Contains(err.Error(), "shorten the patterns in json_schema of artifact type a-type-17: ") {
+	if err == nil || strings.Count(err.Error(), "\n") != 53 || !strings.Contains(err.Error(), "Shorten the patterns in json_schema of artifact type a-type-17.\n") {
 		t.Errorf("%.300v", err)
 	}
 	if used > 64<<20 {
@@ -758,8 +1045,9 @@ func siblings(n int) string {
 // among sibling members: the line has the name and no place, and it is the same in each
 // run. Go's maps change the order of the members in each compile.
 func TestVerifyPrintsNoPlaceForAMemberName(t *testing.T) {
-	const regex = "fix json_schema of artifact type a-type so that it compiles as a JSON Schema: invalid propertyName '('; '(' is not valid regex: error parsing regexp: missing closing ): `(`"
-	const uri = "fix json_schema of artifact type a-type so that it compiles as a JSON Schema: invalid propertyName 'not a uri'; 'not a uri' is not valid uri: relative url"
+	const fix = "Fix json_schema of artifact type a-type so that it compiles as a JSON Schema.\n  The schema does not compile: "
+	const regex = fix + "invalid propertyName '('; '(' is not valid regex: error parsing regexp: missing closing ): `(`\n  The type is in {file}."
+	const uri = fix + "invalid propertyName 'not a uri'; 'not a uri' is not valid uri: relative url\n  The type is in {file}."
 	many := siblings(30)
 	for _, c := range []struct{ schema, want string }{
 		{`{"title":"t","properties":{"u":{"title":"v","patternProperties":{"(":{}}}}}`, regex},
@@ -770,7 +1058,7 @@ func TestVerifyPrintsNoPlaceForAMemberName(t *testing.T) {
 		e := factory(t, withTypes(structuredWith("a-type", c.schema)))
 		file := filepath.Join(e.Root, "modules", "desk", exports.ProcessFileName)
 		for range 30 {
-			if err := e.Verify(); err == nil || err.Error() != file+": "+c.want {
+			if err := e.Verify(); err == nil || err.Error() != refusalIn(file, c.want) {
 				t.Fatalf("%.80s: %v\nwant %s", c.schema, err, c.want)
 			}
 		}
@@ -868,6 +1156,10 @@ func TestArtifactTypesSchemaMatchesTheReader(t *testing.T) {
 		{"\n  - name: " + strings.Repeat("a", 64), true},
 		{"\n  - name: " + strings.Repeat("a", 65), false},
 		{"\n  - {name: mockup, owner: acme}", false},
+		{"\n  - {name: mockup, withdrawable: false}", true},
+		{"\n  - {name: mockup, withdrawable: true}", true},
+		{"\n  - {name: mockup, withdrawable: \"no\"}", false},
+		{custom("document", limits+", withdrawable: false"), true},
 		{"\n  - {name: a-type, base_view: file}", false},
 		{"\n  - {name: a-type, size_limit: 1}", false},
 		{"\n  - {name: a-type, json_schema: {}}", false},
@@ -919,19 +1211,23 @@ func TestArtifactTypesSchemaMatchesTheReader(t *testing.T) {
 	}
 }
 
+// surrogatePair is a pair of JSON escapes for one character past U+FFFF.
+var surrogatePair = regexp.MustCompile(`\\u(?i:d[89ab][0-9a-f]{2})\\u(?i:d[c-f][0-9a-f]{2})`)
+
 // TestContractSchemasPassAsCustomTypes is each structured format of the contract,
-// branch.schema.json, questions.schema.json, review-comments.schema.json,
-// proposal-sources.schema.json and verdict.schema.json, as the json_schema of a custom
-// type: it passes the check and process.schema.json, with a size limit that a structured
-// type can have. The same type with a schema that does not compile fails, so the check
-// reads the entry.
+// acceptance-criteria.schema.json, verification.schema.json, questions.schema.json,
+// review-comments.schema.json, proposal-sources.schema.json and
+// verdict.schema.json, as the json_schema of a custom type: it passes the check and
+// process.schema.json, with a size limit that a structured type can have. The same type
+// with a schema that does not compile fails, so the check reads the entry.
 func TestContractSchemasPassAsCustomTypes(t *testing.T) {
 	processSchema, err := jsonschema.NewCompiler().Compile("../../contracts/harness/v1/process.schema.json")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []struct{ name, sizeLimit string }{
-		{"branch", "65536"},
+		{"acceptance-criteria", "65536"},
+		{"verification", "65536"},
 		{"questions", "1048576"},
 		{"review-comments", "1048576"},
 		{"proposal-sources", "1048576"},
@@ -946,10 +1242,17 @@ func TestContractSchemasPassAsCustomTypes(t *testing.T) {
 		if err := json.Compact(&one, raw); err != nil {
 			t.Fatal(err)
 		}
+		// YAML reads no surrogate pair: a character past U+FFFF is \UXXXXXXXX in a
+		// double-quoted string, as a factory writes it.
+		inYAML := surrogatePair.ReplaceAllStringFunc(one.String(), func(pair string) string {
+			hi, _ := strconv.ParseUint(pair[2:6], 16, 32)
+			lo, _ := strconv.ParseUint(pair[8:12], 16, 32)
+			return fmt.Sprintf(`\U%08x`, 0x10000+(hi-0xd800)<<10+(lo-0xdc00))
+		})
 		entry := func(schema string) string {
 			return withTypes("\n  - name: " + c.name + "\n    base_view: structured\n    size_limit: " + c.sizeLimit + "\n    max_files: 1\n    json_schema: " + schema)
 		}
-		body := entry(one.String())
+		body := entry(inYAML)
 		if err := factory(t, body).Verify(); err != nil {
 			t.Errorf("%s: %v", file, err)
 		}
@@ -967,9 +1270,507 @@ func TestContractSchemasPassAsCustomTypes(t *testing.T) {
 		if err := processSchema.Validate(doc); err != nil {
 			t.Errorf("%s in process.schema.json: %v", file, err)
 		}
-		broken := entry(strings.Replace(one.String(), `"type":"object"`, `"type":"objekt"`, 1))
-		if err := factory(t, broken).Verify(); err == nil || !strings.Contains(err.Error(), "so that it compiles as a JSON Schema: ") {
+		// A regex escape such as \x00 in a pattern stays text through YAML: the patterns
+		// of the entry are those of the file, with no control character.
+		var fromFile any
+		if err := json.Unmarshal(raw, &fromFile); err != nil {
+			t.Fatal(err)
+		}
+		want, got := patternStrings(fromFile), patternStrings(doc)
+		slices.Sort(want)
+		slices.Sort(got)
+		if !slices.Equal(want, got) {
+			t.Errorf("%s: the patterns of the entry differ from the patterns of the file after YAML", file)
+		}
+		broken := entry(strings.Replace(inYAML, `"type":"object"`, `"type":"objekt"`, 1))
+		if err := factory(t, broken).Verify(); err == nil || !strings.Contains(err.Error(), "so that it compiles as a JSON Schema.\n  The schema does not compile: ") {
 			t.Errorf("%s, a schema that does not compile: %v", file, err)
 		}
 	}
+}
+
+// TestVerifyResolvesTheReferencesToThePrimitives is a json_schema whose members refer to
+// the primitives schema by its $id: each definition resolves with nothing read from
+// outside qory, a reference to another file of the contracts or to a definition that the
+// primitives lack fails with the compiler's text, and several types that refer to the
+// same primitives stay inside the limit of the patterns.
+func TestVerifyResolvesTheReferencesToThePrimitives(t *testing.T) {
+	const url = "https://qory.dev/contracts/harness/v1/primitives.schema.json"
+	schema := func(ref string) string {
+		return `{type: object, properties: {a: {$ref: '` + ref + `'}}}`
+	}
+	var types strings.Builder
+	for _, def := range []string{"line", "title", "text", "reference", "link", "amount"} {
+		types.WriteString(strings.Replace(custom("structured", "size_limit: 1, max_files: 1, json_schema: "+schema(url+"#/$defs/"+def)), "a-type", "uses-"+def, 1))
+		types.WriteString(strings.Replace(custom("structured", "size_limit: 1, max_files: 1, json_schema: "+schema(url)), "a-type", "all-"+def, 1))
+	}
+	if err := factory(t, withTypes(types.String())).Verify(); err != nil {
+		t.Errorf("references to the primitives: %v", err)
+	}
+	const fix = "Fix json_schema of artifact type a-type so that it compiles as a JSON Schema.\n  The schema does not compile: "
+	for _, c := range []struct{ ref, want string }{
+		{url + "#/$defs/gone", `json-pointer in "` + url + `#/$defs/gone" not found`},
+		{"https://qory.dev/contracts/harness/v1/questions.schema.json", `no URLLoader registered for "https://qory.dev/contracts/harness/v1/questions.schema.json"`},
+	} {
+		e := factory(t, withTypes(custom("structured", "size_limit: 1, max_files: 1, json_schema: "+schema(c.ref))))
+		err := e.Verify()
+		if err == nil || !strings.Contains(err.Error(), fix) || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", c.ref, err)
+		}
+	}
+}
+
+// TestVerifyChecksDeliver is deliver on an artifact type: the shape of the member, the
+// types that may have it, and the top-level target of the schema that is the primitive
+// reference. Each failure has the fix first, names the type and prints no value of the
+// file. process.schema.json takes every shape here but a target that is not the primitive
+// reference, which a JSON Schema cannot state.
+func TestVerifyChecksDeliver(t *testing.T) {
+	const reference = "https://qory.dev/contracts/harness/v1/primitives.schema.json#/$defs/reference"
+	const limits = "size_limit: 1, max_files: 1"
+	// structured has the schema with required: [target] and the root type object, as a
+	// delivered type needs, unless the schema has a type first.
+	structured := func(extra, schema string) string {
+		root := "{required: [target], "
+		if !strings.HasPrefix(schema, "{type:") {
+			root += "type: object, "
+		}
+		return custom("structured", limits+", json_schema: "+root+schema[1:]+extra)
+	}
+	withTarget := "{type: object, properties: {target: {$ref: '" + reference + "'}}}"
+	delivered := "{required: [target], " + withTarget[1:]
+	const requiredFix = "Add target to required. Qory Apiary cannot deliver a document without its destination.\n  json_schema of artifact type a-type has no required with target."
+	const primitivesID = "https://qory.dev/contracts/harness/v1/primitives.schema.json"
+	const (
+		idFix    = "Remove $id, $anchor and $dynamicAnchor from the json_schema, or remove `deliver`.\n  json_schema of artifact type a-type has one. A $ref under such a key can resolve to a different schema."
+		draftFix = "Set the root $schema of the json_schema to the 2020-12 draft, or remove it.\n  json_schema of artifact type a-type has another draft, and draft-07 ignores the keys next to a $ref."
+		place    = "\n  The type is in {file}."
+		fix      = "Add a top-level `target` of the primitive `reference` to the schema, or remove `deliver`.\n  "
+		typeFix  = "Set type of the json_schema to object, or remove `deliver`.\n  json_schema of artifact type a-type has no root type object, and a target is a member of an object."
+		gone     = "artifact type a-type has no top-level target in json_schema."
+		other    = "The top-level target in json_schema of artifact type a-type is not the primitive reference."
+	)
+	send := ", deliver: {send: end_of_run}"
+	// written is $defs reference of the primitives, copied into a schema, as the schemas
+	// of the harness write it out; broken is the copy without the required system.
+	var primitive struct {
+		Defs map[string]any `json:"$defs"`
+	}
+	if err := json.Unmarshal(primitives.Schema, &primitive); err != nil {
+		t.Fatal(err)
+	}
+	written, err := json.Marshal(primitive.Defs["reference"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	broken := strings.Replace(string(written), `"system",`, "", 1)
+	if broken == string(written) {
+		t.Fatal("the reference of the primitives has no required system to remove")
+	}
+	line, err := json.Marshal(primitive.Defs["line"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	// copyOf is a schema with def as its $defs reference and the given $defs line.
+	copyOf := func(def, line string) string {
+		return "{$defs: {line: " + line + ", reference: " + def + "}, properties: {target: {$ref: '#/$defs/reference'}}}"
+	}
+	for _, c := range []struct {
+		body, want string
+		schemaOK   bool // process.schema.json passes the entry
+	}{
+		{structured(send, copyOf(string(written), string(line))), "", true},
+		{structured(send, copyOf(broken, string(line))), fix + other + place, true},
+		// A written-out copy takes the line of the primitives, not another definition.
+		{structured(send, copyOf(string(written), "{type: string}")), fix + other + place, true},
+		{structured(send, copyOf(string(written), strings.Replace(string(line), `"type":"string"`, `"type":"string","maxLength":9`, 1))), fix + other + place, true},
+		// A schema whose $id is the address of the primitives fails.
+		{structured(send, "{$id: '"+primitivesID+"', $defs: {reference: {type: string}}, properties: {target: {$ref: '"+reference+"'}}}"), idFix + place, true},
+		{structured(send, "{$id: '"+primitivesID+"#', $defs: {reference: {type: string}}, properties: {target: {$ref: '"+reference+"'}}}"), idFix + place, true},
+		// A relative or spelled-out $id resolves to the address of the primitives, and a
+		// nested $id starts a new resource: each fails, as an $anchor does.
+		{structured(send, "{$id: primitives.schema.json, $defs: {reference: {type: number}}, properties: {target: {$ref: '"+reference+"'}}}"), idFix + place, true},
+		{structured(send, "{$id: ./primitives.schema.json, $defs: {reference: {type: number}}, properties: {target: {$ref: '"+reference+"'}}}"), idFix + place, true},
+		{structured(send, "{$id: /contracts/harness/v1/primitives.schema.json, $defs: {reference: {type: number}}, properties: {target: {$ref: '"+reference+"'}}}"), idFix + place, true},
+		{structured(send, "{$id: 'https://qory.dev:443/contracts/harness/v1/primitives.schema.json', $defs: {reference: {type: number}}, properties: {target: {$ref: '"+reference+"'}}}"), idFix + place, true},
+		{structured(send, "{$defs: {r: {$id: '"+primitivesID+"', $defs: {reference: {type: number}}}}, properties: {target: {$ref: '"+reference+"'}}}"), idFix + place, true},
+		{structured(send, "{$defs: {line: "+string(line)+"}, properties: {target: {$id: 'https://example.test/t', $defs: {line: {type: string}}, allOf: ["+string(written)+"]}}}"), idFix + place, true},
+		{structured(send, "{$defs: {reference: {$anchor: a}}, properties: {target: {$ref: '"+reference+"'}}}"), idFix + place, true},
+		{structured(send, "{$defs: {reference: {$dynamicAnchor: a}}, properties: {target: {$ref: '"+reference+"'}}}"), idFix + place, true},
+		// Draft-07 ignores the keys next to a $ref: a written-out copy loses its limits.
+		{structured(send, "{$schema: 'http://json-schema.org/draft-07/schema#', $defs: {line: "+string(line)+", reference: "+string(written)+"}, properties: {target: {$ref: '#/$defs/reference'}}}"), draftFix + place, true},
+		{structured(send, "{$schema: 'http://json-schema.org/draft-07/schema#', properties: {target: {$ref: '"+reference+"'}}}"), draftFix + place, true},
+		{structured(send, "{$schema: 'https://json-schema.org/draft/2020-12/schema', properties: {target: {$ref: '"+reference+"'}}}"), "", true},
+		{structured(send, "{$schema: 'https://json-schema.org/draft/2020-12/schema#', properties: {target: {$ref: '"+reference+"'}}}"), "", true},
+		// A key in a list of subschemas counts as well.
+		{structured(send, "{allOf: [{$id: 'https://example.test/x'}], properties: {target: {$ref: '"+reference+"'}}}"), idFix + place, true},
+		{structured(send, "{anyOf: [{$anchor: a}], properties: {target: {$ref: '"+reference+"'}}}"), idFix + place, true},
+		// The compiler decodes %, ~ and / in the name of a $ref into $defs, so the name
+		// that the check reads must have letters, digits, _ and - only.
+		{structured(send, "{$defs: {'r%65': {$ref: '"+reference+"'}, re: {type: number}}, properties: {target: {$ref: '#/$defs/r%65'}}}"), fix + other + place, true},
+		{structured(send, "{$defs: {'a~1b': {$ref: '"+reference+"'}, 'a/b': {type: number}}, properties: {target: {$ref: '#/$defs/a~1b'}}}"), fix + other + place, true},
+		{structured(send, "{$defs: {'a~0b': {$ref: '"+reference+"'}, 'a~b': {type: number}}, properties: {target: {$ref: '#/$defs/a~0b'}}}"), fix + other + place, true},
+		{structured(send, "{$defs: {'a/b': {$ref: '"+reference+"'}, a: {b: {type: number}}}, properties: {target: {$ref: '#/$defs/a/b'}}}"), fix + other + place, true},
+		{structured(send, "{$defs: {line: "+string(line)+", 're%66erence': "+string(written)+", reference: {type: number}}, properties: {target: {$ref: '#/$defs/re%66erence'}}}"), fix + other + place, true},
+		// The size of a type with deliver is at most 786432 bytes.
+		{custom("structured", "size_limit: 786432, max_files: 1, json_schema: "+delivered+send), "", true},
+		{custom("structured", "size_limit: 786433, max_files: 1, json_schema: "+delivered+send), "Set size_limit to at most 786432.\n  Apiary delivers one version of a type with deliver, of at most 786432 bytes, and size_limit of artifact type a-type is 786433." + place, false},
+		{custom("structured", "size_limit: 1048576, max_files: 1, json_schema: "+withTarget), "", true},
+		// A type with deliver has target in the required list of the root.
+		{custom("structured", limits+", json_schema: "+withTarget+send), requiredFix + place, true},
+		{custom("structured", limits+", json_schema: {required: [title], "+withTarget[1:]+send), requiredFix + place, true},
+		{custom("structured", limits+", json_schema: {allOf: [{required: [target]}], "+withTarget[1:]+send), requiredFix + place, true},
+		// The root of the schema is an object, and a $schema below the root is no draft.
+		{structured(send, "{type: array, properties: {target: {$ref: '"+reference+"'}}}"), typeFix + place, true},
+		{custom("structured", limits+", json_schema: {required: [target], anyOf: [{type: array}], properties: {target: {$ref: '"+reference+"'}}}"+send), typeFix + place, true},
+		{custom("structured", limits+", json_schema: {required: [target], properties: {target: {$ref: '"+reference+"'}}}"+send), typeFix + place, true},
+		{structured(send, "{type: [object, 'null'], properties: {target: {$ref: '"+reference+"'}}}"), typeFix + place, true},
+		{structured(send, "{type: object, properties: {target: {$ref: '"+reference+"'}, note: {$schema: 'http://json-schema.org/draft-07/schema#', type: string}}}"), "", true},
+		{structured("", withTarget), "", true},
+		{structured(send, withTarget), "", true},
+		{structured(", deliver: {send: after_gate}", withTarget), "", true},
+		{structured(send, "{properties: {target: {allOf: [{$ref: '"+reference+"'}], title: t}}}"), "", true},
+		{structured(send, "{$defs: {r: {$ref: '"+reference+"'}}, properties: {target: {$ref: '#/$defs/r'}}}"), "", true},
+		{structured(send, "{$defs: {r: {allOf: [{$ref: '"+reference+"'}]}}, properties: {target: {$ref: '#/$defs/r'}}}"), "", true},
+		// The shape of deliver.
+		{structured(", deliver: {}", withTarget), "Add send to deliver, end_of_run or after_gate.\n  deliver of artifact type a-type has no send." + place, false},
+		{structured(", deliver: {send: never}", withTarget), "Set send in deliver to end_of_run or after_gate.\n  send of artifact type a-type is \"never\"." + place, false},
+		{structured(", deliver: {send: 1}", withTarget), "Set send in deliver to end_of_run or after_gate.\n  send of artifact type a-type is a number." + place, false},
+		{structured(", deliver: {send: end_of_run, to: x}", withTarget), "Remove the extra key from deliver.\n  deliver of artifact type a-type has the key \"to\", and has only send." + place, false},
+		{structured(", deliver: end_of_run", withTarget), "Set deliver to an object with send, or remove it.\n  deliver of artifact type a-type is a string." + place, false},
+		{structured(", deliver: ~", withTarget), "Set deliver to an object with send, or remove it.\n  deliver of artifact type a-type is null." + place, false},
+		// The types that may have it.
+		{"\n  - {name: a-type" + send + "}", "Remove deliver, or make the type structured with a json_schema.\n  Only a structured type is delivered, and artifact type a-type is a standard type." + place, false},
+		{custom("document", limits+send), "Remove deliver, or make the type structured with a json_schema.\n  Only a structured type is delivered, and artifact type a-type has base_view document." + place, false},
+		{custom("image", limits+send), "Remove deliver, or make the type structured with a json_schema.\n  Only a structured type is delivered, and artifact type a-type has base_view image." + place, false},
+		{custom("file", limits+send), "Remove deliver, or make the type structured with a json_schema.\n  Only a structured type is delivered, and artifact type a-type has base_view file." + place, false},
+		// The target.
+		{structured(send, "{type: object}"), fix + gone + place, true},
+		{structured(send, "{type: object, properties: {name: {type: string}}}"), fix + gone + place, true},
+		{structured(send, "{properties: {target: {type: string}}}"), fix + other + place, true},
+		{structured(send, "{properties: {target: true}}"), fix + other + place, true},
+		{structured(send, "{properties: {target: {$ref: 'https://qory.dev/contracts/harness/v1/primitives.schema.json#/$defs/link'}}}"), fix + other + place, true},
+		{structured(send, "{properties: {target: {$ref: '#/$defs/r'}}, $defs: {r: {type: string}}}"), fix + other + place, true},
+		{structured(send, "{$defs: {r: {$ref: '#/$defs/r'}}, properties: {target: {$ref: '#/$defs/r'}}}"), fix + other + place, true},
+		{structured(send, "{allOf: [{properties: {target: {$ref: '"+reference+"'}}}]}"), fix + gone + place, true},
+		// A type beside the reference that no document has fails; type object passes.
+		{structured(send, "{properties: {target: {$ref: '"+reference+"', type: string}}}"), fix + other + place, true},
+		{structured(send, "{properties: {target: {allOf: [{$ref: '"+reference+"'}, {type: string}]}}}"), fix + other + place, true},
+		{structured(send, "{properties: {target: {$ref: '"+reference+"', type: object}}}"), "", true},
+		{structured(send, "{properties: {target: {allOf: [{$ref: '"+reference+"'}, {type: object}]}}}"), "", true},
+		// A boolean entry of an allOf is a schema with no type: no panic, and the entry
+		// is not read, so false passes too.
+		{structured(send, "{properties: {target: {allOf: [true, {$ref: '"+reference+"'}]}}}"), "", true},
+		{structured(send, "{properties: {target: {allOf: [false, {$ref: '"+reference+"'}]}}}"), "", true},
+	} {
+		e := factory(t, withTypes(c.body))
+		file := filepath.Join(e.Root, "modules", "desk", exports.ProcessFileName)
+		err := e.Verify()
+		if c.want == "" {
+			if err != nil {
+				t.Errorf("%q: %v", c.body, err)
+			}
+		} else if want := strings.ReplaceAll(c.want, "{file}", file); err == nil || err.Error() != want {
+			t.Errorf("%q:\n%v\nwant:\n%s", c.body, err, want)
+		} else if first, _, _ := strings.Cut(err.Error(), "\n"); len(first) > 100 {
+			t.Errorf("the first line has %d characters: %s", len(first), first)
+		}
+		var doc any
+		if err := yaml.Unmarshal([]byte(withTypes(c.body)), &doc); err != nil {
+			t.Fatal(err)
+		}
+		j, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(j, &doc); err != nil {
+			t.Fatal(err)
+		}
+		schema, err := jsonschema.NewCompiler().Compile("../../contracts/harness/v1/process.schema.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := schema.Validate(doc) == nil; got != c.schemaOK {
+			t.Errorf("%q: process.schema.json passes it: %v", c.body, got)
+		}
+	}
+}
+
+// schemaPasses reports whether process.schema.json passes body, a process.yaml.
+func schemaPasses(t *testing.T, body string) bool {
+	t.Helper()
+	var doc any
+	if err := yaml.Unmarshal([]byte(body), &doc); err != nil {
+		t.Fatal(err)
+	}
+	j, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(j, &doc); err != nil {
+		t.Fatal(err)
+	}
+	schema, err := jsonschema.NewCompiler().Compile("../../contracts/harness/v1/process.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return schema.Validate(doc) == nil
+}
+
+// TestVerifyChecksOutputs is outputs of a stage: a list of objects with type, the name
+// of an entry of artifact_types, required, true or false, and optional when, unless and
+// check. Each failure has the fix first and names the stage. process.schema.json takes
+// every shape here but a type that artifact_types does not list, which a JSON Schema
+// cannot state; qory takes any value of when, unless and check, which the schema checks.
+func TestVerifyChecksOutputs(t *testing.T) {
+	const place = "\n  The file is {file}."
+	const types = "\n  - name: mockup\n  - name: spec"
+	withOutputs := func(outputs, types string) string {
+		body := strings.Replace(process, "    - name: Check\n", "    - name: Check\n      outputs: "+outputs+"\n", 1)
+		if types == "" {
+			return body
+		}
+		return body + "artifact_types:" + types + "\n"
+	}
+	for _, c := range []struct {
+		outputs, types, want string
+		schemaOK             bool
+	}{
+		{"[]", types, "", true},
+		{"[{type: mockup}]", types, "", true},
+		{"[{type: mockup, required: true}, {type: spec, required: false}]", types, "", true},
+		{"[{type: nope}]", types, "Add nope to artifact_types.\n  Stage Check has the output nope, and no entry of artifact_types is called nope." + place, true},
+		{"[{type: mockup}]", "", "Add mockup to artifact_types.\n  Stage Check has the output mockup, and no entry of artifact_types is called mockup." + place, true},
+		{"mockup", types, "Set outputs of the stage to a list, or remove it.\n  outputs of stage Check is a string." + place, false},
+		{"~", types, "Set outputs of the stage to a list, or remove it.\n  outputs of stage Check is null." + place, false},
+		{"[mockup]", types, "Set the entry of outputs to an object with type and required.\n  Entry 1 of outputs of stage Check is a string." + place, false},
+		{"[{type: mockup, extra: 1}]", types, "Remove the unknown key from the entry of outputs.\n  Entry 1 of outputs of stage Check has the key \"extra\", and an output has only type, required, when, unless and check." + place, false},
+		{"[{required: true}]", types, "Add type to the entry of outputs, the name of an entry of artifact_types.\n  Entry 1 of outputs of stage Check has no type." + place, false},
+		{"[{type: 5}]", types, "Set type of the entry of outputs to a quoted string, a name from artifact_types.\n  type of entry 1 of outputs of stage Check is a number." + place, false},
+		{"[{type: mockup, when: {input: spec}, unless: {track: fast-track}}]", types, "", true},
+		{"[{type: mockup, when: {track: fast-track}}, {type: spec, unless: {input: mockup}}]", types, "", true},
+		{"[{type: mockup, check: {exists: true}}, {type: spec, required: true, check: {reported: merged}}]", types, "", true},
+		{"[{type: mockup, when: {input: 1abc}}]", types, "", false},
+		{"[{type: mockup, unless: {track: Fast}}]", types, "", false},
+		{"[{type: mockup, when: spec}]", types, "", false},
+		{"[{type: mockup, check: {exists: false}}]", types, "", false},
+		{"[{type: mockup, check: {exists: true, reported: merged}}]", types, "", false},
+		{"[{type: 1abc}]", types, "Set type of the entry of outputs to a name such as reply-draft, at most 64 bytes.\n  type of entry 1 of outputs of stage Check is \"1abc\"." + place, false},
+		{"[{type: Bad_Name}]", types, "Set type of the entry of outputs to a name such as reply-draft, at most 64 bytes.\n  type of entry 1 of outputs of stage Check is \"Bad_Name\"." + place, false},
+		{"[{type: mockup}, {type: spec}, {type: mockup, required: true}]", types, "List each output type of stage Check once: mockup appears twice.\n  Entry 3 of outputs of stage Check has the type mockup, which an earlier entry has." + place, true},
+		{"[{type: mockup, required: maybe}]", types, "Set required of the entry of outputs to true or false.\n  required of entry 1 of outputs of stage Check is a string." + place, false},
+	} {
+		body := withOutputs(c.outputs, c.types)
+		e := factory(t, body)
+		file := filepath.Join(e.Root, "modules", "desk", exports.ProcessFileName)
+		err := e.Verify()
+		if c.want == "" {
+			if err != nil {
+				t.Errorf("%q: %v", c.outputs, err)
+			}
+		} else if want := strings.ReplaceAll(c.want, "{file}", file); err == nil || err.Error() != want {
+			t.Errorf("%q:\n%v\nwant:\n%s", c.outputs, err, want)
+		} else if first, _, _ := strings.Cut(err.Error(), "\n"); len(first) > 100 {
+			t.Errorf("the first line has %d characters: %s", len(first), first)
+		}
+		if got := schemaPasses(t, body); got != c.schemaOK {
+			t.Errorf("%q: process.schema.json passes it: %v", c.outputs, got)
+		}
+	}
+	// A line 1 that a long stage name would push past 100 characters leaves the names to
+	// line 2.
+	long := strings.Repeat("s", 50)
+	body := strings.Replace(withOutputs("[{type: mockup}, {type: mockup}]", types), "name: Check", "name: "+long, 1)
+	e := factory(t, body)
+	want := "List each output type of the stage once.\n  Entry 2 of outputs of stage " + long + " has the type mockup, which an earlier entry has.\n  The file is " + filepath.Join(e.Root, "modules", "desk", exports.ProcessFileName) + "."
+	if err := e.Verify(); err == nil || err.Error() != want {
+		t.Errorf("a long stage name: %v\nwant:\n%s", err, want)
+	}
+}
+
+// TestVerifyKeepsTheFirstLineShort is a failure whose message could have a long name of
+// the file on line 1: the size limit, withdrawable and max_files of a type with a 64-byte
+// name, and an unknown key of 300 characters in an output. Line 1 has the fix, at most 100
+// characters, with a long type name shortened, and a later line has the whole name.
+func TestVerifyKeepsTheFirstLineShort(t *testing.T) {
+	const reference = "https://qory.dev/contracts/harness/v1/primitives.schema.json#/$defs/reference"
+	name := strings.Repeat("a", 64)
+	named := func(entry string) string { return withTypes(strings.Replace(entry, "a-type", name, 1)) }
+	size := named(custom("structured", "size_limit: 786433, max_files: 1, json_schema: {required: [target], properties: {target: {$ref: '"+reference+"'}}}, deliver: {send: after_gate}"))
+	key := strings.Repeat("k", 300)
+	body := strings.Replace(process, "    - name: Check\n", "    - name: Check\n      outputs: [{type: mockup, "+key+": 1}]\n", 1) + "artifact_types:\n  - name: mockup\n"
+	short, full := "artifact type "+exports.Short(name), "The full name of "+exports.Short(name)+" is "+name+"."
+	for _, c := range []struct{ name, body, want, cause string }{
+		{"size_limit", size, "Set size_limit to at most 786432.", "size_limit of artifact type " + name + " is 786433."},
+		{"withdrawable", named(custom("file", `size_limit: 1, max_files: 1, withdrawable: "no"`)), "Set withdrawable of " + short + " to true or false.", full},
+		{"max_files of structured", named(custom("structured", "size_limit: 1, max_files: 2, json_schema: {}")), "Set max_files of " + short + " to 1.", full},
+		{"max_files too many", named(custom("file", "size_limit: 1, max_files: 21")), "Set max_files of " + short + " to a whole number from 1 to 20.", full},
+		{"an unknown key", body, "Remove the unknown key from the entry of outputs.", "has the key \"" + key + "\""},
+	} {
+		err := factory(t, c.body).Verify()
+		if err == nil {
+			t.Errorf("%s: no error", c.name)
+			continue
+		}
+		first, _, _ := strings.Cut(err.Error(), "\n")
+		if first != c.want || len(first) > 100 || !strings.Contains(err.Error(), c.cause) {
+			t.Errorf("%s: line 1 is %q (%d characters), want %q, and the error has %q: %v", c.name, first, len(first), c.want, c.cause, err)
+		}
+	}
+}
+
+// TestVerifyChecksFillMarks is x-qory-fill on the top-level properties of a type with
+// deliver: a type with each of the six values on the shape that it needs passes, and each
+// of these fails with the fix first: a value twice, a mark below the top level, a mark on
+// another shape, an unknown value, and a mark on a type with no deliver.
+func TestVerifyChecksFillMarks(t *testing.T) {
+	const reference = "https://qory.dev/contracts/harness/v1/primitives.schema.json#/$defs/reference"
+	const place = "\n  The type is in {file}."
+	const send = ", deliver: {send: after_gate}"
+	const (
+		belowFix = "Move x-qory-fill to a property of the top level, or remove it.\n  json_schema of artifact type a-type has x-qory-fill below the top level."
+		shapeFix = "Give the property the shape that its x-qory-fill needs, or remove it.\n  x-qory-fill "
+		valueFix = "Set x-qory-fill to a value that qory fills, or remove it.\n  x-qory-fill of property a in json_schema of artifact type a-type is none of pushed-commits, pushed-head, pushed-base, pushed-branch, pushed-base-branch, and pushed-commits-left-out."
+		inType   = " in json_schema of artifact type a-type needs "
+	)
+	// schema is a schema whose $defs reference is the primitive reference, with the
+	// property target and the properties members.
+	schema := func(members string) string {
+		return "{type: object, required: [target], $defs: {reference: {$ref: '" + reference + "'}}, properties: {target: {$ref: '#/$defs/reference'}, " + members + "}}"
+	}
+	const all = `commits: {type: array, items: {$ref: '#/$defs/reference'}, x-qory-fill: pushed-commits},
+head: {$ref: '#/$defs/reference', x-qory-fill: pushed-head},
+base: {$ref: '#/$defs/reference', x-qory-fill: pushed-base},
+branch: {type: string, x-qory-fill: pushed-branch},
+base_branch: {type: string, x-qory-fill: pushed-base-branch},
+left_out: {type: integer, x-qory-fill: pushed-commits-left-out}`
+	for _, c := range []struct{ members, extra, want string }{
+		{all, send, ""},
+		{"commits: {type: array, items: {$ref: '" + reference + "'}, x-qory-fill: pushed-commits}", send, ""},
+		{"head: {$ref: '" + reference + "', x-qory-fill: pushed-head}", send, ""},
+		{"head: {$ref: '" + reference + "', type: object, x-qory-fill: pushed-head}", send, ""},
+		// A boolean entry of an allOf has no type: no panic, and false is not read.
+		{"head: {allOf: [true, {$ref: '" + reference + "'}], x-qory-fill: pushed-head}", send, ""},
+		{"head: {allOf: [false, {$ref: '" + reference + "'}], x-qory-fill: pushed-head}", send, ""},
+		{"commits: {type: array, items: {allOf: [true, {$ref: '" + reference + "'}]}, x-qory-fill: pushed-commits}", send, ""},
+		{"commits: {type: array, items: {allOf: [false, {$ref: '" + reference + "'}]}, x-qory-fill: pushed-commits}", send, ""},
+		{"note: {type: string}", send, ""},
+		// A value twice, below the top level, and a mark on a type with no deliver.
+		{"a: {type: string, x-qory-fill: pushed-branch}, b: {type: string, x-qory-fill: pushed-branch}", send, "Remove the second x-qory-fill pushed-branch from the json_schema.\n  Properties a and b in json_schema of artifact type a-type have it."},
+		{"a: {type: object, properties: {b: {type: string, x-qory-fill: pushed-branch}}}", send, belowFix},
+		{"a: {type: array, items: {$ref: '#/$defs/reference', x-qory-fill: pushed-head}}", send, belowFix},
+		{"a: {type: object, properties: {x-qory-fill: {type: string}}}", send, belowFix},
+		{"a: {allOf: [{type: string, x-qory-fill: pushed-branch}]}", send, belowFix},
+		{"a: {type: string, x-qory-fill: pushed-branch}", "", "Remove x-qory-fill from the json_schema, or add `deliver`.\n  json_schema of artifact type a-type has x-qory-fill, and qory reads it only for a type with deliver."},
+		{"x-qory-fill: {type: string}", "", "Remove x-qory-fill from the json_schema, or add `deliver`.\n  json_schema of artifact type a-type has x-qory-fill, and qory reads it only for a type with deliver."},
+		// Another shape than the value needs.
+		{"a: {type: string, x-qory-fill: pushed-commits}", send, shapeFix + "pushed-commits on property a" + inType + "a list of primitive references."},
+		{"a: {type: array, items: {type: string}, x-qory-fill: pushed-commits}", send, shapeFix + "pushed-commits on property a" + inType + "a list of primitive references."},
+		{"a: {$ref: '#/$defs/reference', type: string, x-qory-fill: pushed-head}", send, shapeFix + "pushed-head on property a" + inType + "a primitive reference."},
+		{"a: {$ref: '" + reference + "', type: [object], x-qory-fill: pushed-base}", send, shapeFix + "pushed-base on property a" + inType + "a primitive reference."},
+		{"a: {type: array, items: {$ref: '#/$defs/reference', type: integer}, x-qory-fill: pushed-commits}", send, shapeFix + "pushed-commits on property a" + inType + "a list of primitive references."},
+		{"a: {type: [string], x-qory-fill: pushed-branch}", send, shapeFix + "pushed-branch on property a" + inType + "a string."},
+		{"a: {type: number, x-qory-fill: pushed-commits-left-out}", send, shapeFix + "pushed-commits-left-out on property a" + inType + "an integer."},
+		{"a: {type: string, x-qory-fill: pushed-head}", send, shapeFix + "pushed-head on property a" + inType + "a primitive reference."},
+		{"a: {type: array, items: {$ref: '#/$defs/reference'}, x-qory-fill: pushed-base}", send, shapeFix + "pushed-base on property a" + inType + "a primitive reference."},
+		{"a: {type: integer, x-qory-fill: pushed-branch}", send, shapeFix + "pushed-branch on property a" + inType + "a string."},
+		{"a: {type: integer, x-qory-fill: pushed-base-branch}", send, shapeFix + "pushed-base-branch on property a" + inType + "a string."},
+		{"a: {type: string, x-qory-fill: pushed-commits-left-out}", send, shapeFix + "pushed-commits-left-out on property a" + inType + "an integer."},
+		// An unknown value.
+		{"a: {type: string, x-qory-fill: pushed-tail}", send, valueFix},
+		{"a: {type: string, x-qory-fill: 5}", send, valueFix},
+	} {
+		body := custom("structured", "size_limit: 1, max_files: 1, json_schema: "+schema(c.members)+c.extra)
+		e := factory(t, withTypes(body))
+		file := filepath.Join(e.Root, "modules", "desk", exports.ProcessFileName)
+		err := e.Verify()
+		if c.want == "" {
+			if err != nil {
+				t.Errorf("%q: %v", c.members, err)
+			}
+			continue
+		}
+		if want := strings.ReplaceAll(c.want+place, "{file}", file); err == nil || err.Error() != want {
+			t.Errorf("%q:\n%v\nwant:\n%s", c.members, err, want)
+		} else if first, _, _ := strings.Cut(err.Error(), "\n"); len(first) > 100 {
+			t.Errorf("the first line has %d characters: %s", len(first), first)
+		}
+	}
+	// A mark on target fails, whatever its value.
+	onTarget := custom("structured", "size_limit: 1, max_files: 1, json_schema: {type: object, required: [target], properties: {target: {$ref: '"+reference+"', x-qory-fill: pushed-head}}}"+send)
+	e := factory(t, withTypes(onTarget))
+	targetFix := "Remove x-qory-fill from target. target is the destination; qory fills only other members.\n  json_schema of artifact type a-type has x-qory-fill on target.\n  The type is in " + filepath.Join(e.Root, "modules", "desk", exports.ProcessFileName) + "."
+	if err := e.Verify(); err == nil || err.Error() != targetFix {
+		t.Errorf("a mark on target: %v\nwant:\n%s", err, targetFix)
+	}
+	// A written-out copy of the reference with a mark is no primitive reference: the
+	// mark is a key that the primitives' definition lacks, so the member takes the
+	// reference by $ref.
+	var primitive struct {
+		Defs map[string]map[string]any `json:"$defs"`
+	}
+	if err := json.Unmarshal(primitives.Schema, &primitive); err != nil {
+		t.Fatal(err)
+	}
+	written := primitive.Defs["reference"]
+	written["x-qory-fill"] = "pushed-head"
+	member, err := json.Marshal(written)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line, err := json.Marshal(primitive.Defs["line"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyType := custom("structured", "size_limit: 1, max_files: 1, json_schema: {type: object, required: [target], $defs: {line: "+string(line)+", reference: {$ref: '"+reference+"'}}, properties: {target: {$ref: '#/$defs/reference'}, head: "+string(member)+"}}"+send)
+	e = factory(t, withTypes(copyType))
+	want := shapeFix + "pushed-head on property head" + inType + "a primitive reference.\n  The type is in " + filepath.Join(e.Root, "modules", "desk", exports.ProcessFileName) + "."
+	if err := e.Verify(); err == nil || !strings.HasSuffix(err.Error(), want) {
+		t.Errorf("a written-out copy with a mark: %v", err)
+	}
+	// A mark on the root of the schema is below the top level too.
+	root := custom("structured", "size_limit: 1, max_files: 1, json_schema: {type: object, x-qory-fill: pushed-branch, required: [target], properties: {target: {$ref: '"+reference+"'}}}"+send)
+	if err := factory(t, withTypes(root)).Verify(); err == nil || !strings.HasPrefix(err.Error(), belowFix) {
+		t.Errorf("a mark on the root: %v", err)
+	}
+}
+
+// TestVerifyDeliverEndsOnALoopOfDefinitions is a definition that refers to itself N
+// times: the check reads each definition once, so Verify returns with the error for a
+// target that is no primitive reference.
+func TestVerifyDeliverEndsOnALoopOfDefinitions(t *testing.T) {
+	const n = 200
+	loop := "{$ref: '#/$defs/a'}" + strings.Repeat(", {$ref: '#/$defs/a'}", n-1)
+	schema := "{type: object, $defs: {a: {allOf: [" + loop + "]}}, properties: {target: {$ref: '#/$defs/a'}}}"
+	e := factory(t, withTypes(custom("structured", "size_limit: 1, max_files: 1, json_schema: "+schema+", deliver: {send: end_of_run}")))
+	done := make(chan error, 1)
+	go func() { done <- e.Verify() }()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "is not the primitive reference") {
+			t.Errorf("%v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("Verify did not return in 10 s for %d references", n)
+	}
+}
+
+// patternStrings are the decoded strings of every "pattern" in a decoded document.
+func patternStrings(doc any) []string {
+	var out []string
+	switch v := doc.(type) {
+	case map[string]any:
+		for k, m := range v {
+			if p, ok := m.(string); ok && k == "pattern" {
+				out = append(out, p)
+				continue
+			}
+			out = append(out, patternStrings(m)...)
+		}
+	case []any:
+		for _, m := range v {
+			out = append(out, patternStrings(m)...)
+		}
+	}
+	return out
 }

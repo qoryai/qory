@@ -10,9 +10,6 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
-	"regexp"
-	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -34,7 +31,7 @@ const (
 // Check is one line of a check's result.
 type Check struct {
 	// Name is what the line is about, one word: image, home, reference, files, probe, or
-	// one of [ProbeChecks], a runtime's name among them.
+	// one of [ProbeChecks].
 	Name string `json:"name"`
 	// Result is [Pass], [Fail] or [Info].
 	Result string `json:"result"`
@@ -60,32 +57,16 @@ const ReportVersion = 1
 type Report struct {
 	// Version is [ReportVersion].
 	Version int `json:"version"`
-	// Checks are the probe's lines, one of each of [ProbeChecks] for the runtimes it
-	// checked, in that order.
+	// Checks are the probe's lines, one of each of [ProbeChecks], in that order.
 	Checks []Check `json:"checks"`
 }
 
-// ProbeChecks are the names of the lines a [Report] of a probe for runtimes contains, in
-// the order they print: one line per runtime after shell. A report that lacks one did
-// not check it, and the outside counts that as a failure.
-func ProbeChecks(runtimes []string) []string {
-	return slices.Concat([]string{"home", "authorities", "shell"}, runtimes, []string{"git", "gh", "docker"})
-}
-
-// Runtime is one runtime the probe checks the image for: its program on the image's
-// PATH, at the version Forager's descriptor sets.
-type Runtime struct {
-	// Name is the runtime's name, the name of its line.
-	Name string
-	// Command is the program the runtime's launch starts, as found on the PATH; empty
-	// for a runtime this qory does not render, whose line fails.
-	Command string
-	// Version is the version <Command> --version must report, Forager's descriptor's
-	// runtime_version; empty takes any.
-	Version string
-	// Install is the package at Version that a failed line has as its fix, such as
-	// @anthropic-ai/claude-code@2.1.316; empty for a runtime with no package.
-	Install string
+// ProbeChecks are the names of the lines a [Report] contains, in the order they print. A
+// report that lacks one did not check it, and the outside counts that as a failure. No
+// line is about a runtime: no image contains one, and Forager mounts the machine's
+// install of the runtime at run time.
+func ProbeChecks() []string {
+	return []string{"home", "authorities", "shell", "git", "gh", "docker"}
 }
 
 // Bundles are where the wall reads an image's authorities, the first that holds a
@@ -116,8 +97,6 @@ type Probe struct {
 	// Exec runs a program of the image, by its path under Root, and returns what it
 	// printed on both streams. Nil runs it with [ProgramWait] as its limit.
 	Exec func(ctx context.Context, program string, args ...string) ([]byte, error)
-	// Runtimes are the runtimes to check, Forager's list in its order.
-	Runtimes []Runtime
 	// User is the user the probe runs as, uid:gid, as the lines name it.
 	User string
 }
@@ -129,9 +108,6 @@ func (p Probe) Report(ctx context.Context) Report {
 		p.Env = os.Getenv
 	}
 	checks := []Check{p.home(), p.authorities(), p.shell()}
-	for _, rt := range p.Runtimes {
-		checks = append(checks, p.runtime(ctx, rt))
-	}
 	checks = append(checks, p.git(ctx), p.program(ctx, "gh"))
 	checks = append(checks, p.docker())
 	return Report{Version: ReportVersion, Checks: checks}
@@ -200,37 +176,6 @@ func (p Probe) shell() Check {
 	return Check{"shell", Pass, "/bin/sh runs the runtime's hooks and the API-key approval"}
 }
 
-// version is the first version number in what a program printed: 2.1.316 in
-// "2.1.316 (Claude Code)".
-var version = regexp.MustCompile(`\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?`)
-
-// runtime checks that rt's program is on the image's PATH, where the wall's launch
-// finds it, and reports the version Forager's descriptor sets.
-func (p Probe) runtime(ctx context.Context, rt Runtime) Check {
-	if rt.Command == "" {
-		return Check{rt.Name, Fail, "set wall.helper to the Linux build of this qory: the probe's build renders no runtime " + rt.Name}
-	}
-	out, where, err := p.run(ctx, rt.Command, "--version")
-	if err != nil {
-		return Check{rt.Name, Fail, err.Error()}
-	}
-	got := version.FindString(out)
-	if rt.Version != "" && got != rt.Version {
-		if got == "" {
-			got = strconv.Quote(out)
-		}
-		fix := "install that version"
-		if rt.Install != "" {
-			fix = "install " + rt.Install
-		}
-		return Check{rt.Name, Fail, fmt.Sprintf("%s at %s is %s, and Forager's descriptor sets %s; %s", rt.Command, exports.Value(where, false), got, rt.Version, fix)}
-	}
-	if rt.Version == "" {
-		return Check{rt.Name, Pass, fmt.Sprintf("%s at %s is %s", rt.Command, exports.Value(where, false), got)}
-	}
-	return Check{rt.Name, Pass, fmt.Sprintf("%s at %s is %s, the version Forager's descriptor sets", rt.Command, exports.Value(where, false), got)}
-}
-
 // program checks that a program is on the image's PATH and answers --version.
 func (p Probe) program(ctx context.Context, name string) Check {
 	out, _, err := p.run(ctx, name, "--version")
@@ -284,29 +229,28 @@ func noSessionTool(name, why string) string {
 
 // sessionGitFailed is the fix for an image whose git at the path at fails with cause.
 func sessionGitFailed(at, cause string) string {
-	return "install git 2.25 or later in " + strings.Join(gitSessionDirs, ", ") + ": " + at + " --version failed: " + cause
+	return "install git 2.32 or later in " + strings.Join(gitSessionDirs, ", ") + ": " + at + " --version failed: " + cause
 }
 
-// sessionGitOld is the fix for an image whose git at the path at prints line, older than 2.25.
+// sessionGitOld is the fix for an image whose git at the path at prints line, older than
+// 2.32.
 func sessionGitOld(at, line string) string {
-	return "install git 2.25 or later in " + strings.Join(gitSessionDirs, ", ") + ": the git session of a walled run needs it, and " + at + " prints " + line
+	return "install git 2.32 or later in " + strings.Join(gitSessionDirs, ", ") + ": the git session of a walled run needs it, and " + at + " prints " + line
 }
 
-// SessionShellFix is the line for a setup step that could not start /bin/sh.
+// SessionShellFix is the line for a setup step that could not start /bin/sh. Any setup
+// step runs through /bin/sh, so the line is about the setup, where the check's line for
+// sh, see [noSessionTool], is about the git session.
 func SessionShellFix() string {
-	for _, tool := range sessionTools {
-		if tool.name == "sh" {
-			return noSessionTool(tool.name, tool.why)
-		}
-	}
-	return ""
+	return "install sh in " + strings.Join(gitSessionDirs, ", ") + ": the setup of a walled run runs sh from these folders, to run its script"
 }
 
-// SessionCheckScript is the sh script of a walled write run's setup step that checks, before the
-// agent, what [Probe.git] checks of the image: each of [sessionTools] and git 2.25 or later, on
-// the PATH of the git session. It prints nothing and exits 0 when all of it is there. Otherwise it
-// prints the line of [Probe.git] for each failure on stderr, the fix first, and exits 1. It runs
-// only the shell's builtins and git, under dash and busybox ash as well.
+// SessionCheckScript is the sh script of a walled write run's setup step that checks,
+// before the agent, what [Probe.git] checks of the image: each of [sessionTools] and git
+// 2.32 or later, on the PATH of the git session. It prints nothing and exits 0 when all of
+// it is there. Otherwise it prints the line of [Probe.git] for each failure on stderr, the
+// fix first, and exits 1. It runs only the shell's builtins and git, under dash and
+// busybox ash as well.
 func SessionCheckScript() string {
 	return sessionCheckScript(strings.Join(gitSessionDirs, ":"))
 }
@@ -323,20 +267,20 @@ func sessionCheckScript(path string) string {
 	b.WriteString("\tline=$(\"$at\" --version 2>/dev/null)\n\tstatus=$?\n\tline=${line%%\n*}\n")
 	b.WriteString("\tif test \"$status\" -ne 0; then\n")
 	b.WriteString("\t\tfail " + shellQuoted(sessionGitFailed("@AT@", "exit status @STATUS@")) + "\n")
-	b.WriteString("\telif ! at_least_225 \"$line\"; then\n")
+	b.WriteString("\telif ! at_least_232 \"$line\"; then\n")
 	b.WriteString("\t\tfail " + shellQuoted(sessionGitOld("@AT@", "@LINE@")) + "\n")
 	b.WriteString("\tfi\nelse\n")
 	b.WriteString("\tfail " + shellQuoted(noSessionGit()) + "\n")
-	b.WriteString("fi\nexit \"$failed\"\n")
+	b.WriteString("fi\n")
+	b.WriteString("exit \"$failed\"\n")
 	return b.String()
 }
 
 // sessionCheckFunctions are the functions of [SessionCheckScript]. found sets at to the first
 // executable file with that name in a folder of the PATH, where dash's command -v returns the
 // first file, executable or not. A builtin of /bin/sh counts as well, since the session's script
-// runs under the same shell. fail
-// prints a line with what git's run gave in place of @AT@, @STATUS@ and @LINE@. at_least_225 is
-// [gitAtLeast225].
+// runs under the same shell. fail prints a line with what git's run gave in place of @AT@,
+// @STATUS@ and @LINE@. at_least_232 is [gitAtLeast232].
 const sessionCheckFunctions = `found() {
 	dirs=$PATH:
 	while test -n "$dirs"; do
@@ -362,7 +306,7 @@ fail() {
 need() {
 	found "$1" || fail "$2"
 }
-at_least_225() {
+at_least_232() {
 	case $1 in
 	'git version '[0-9]*.[0-9]*) ;;
 	*) return 1 ;;
@@ -373,7 +317,7 @@ at_least_225() {
 	minor=${rest#*.}
 	minor=${minor%%[!0-9]*}
 	case $minor in '') return 1 ;; esac
-	test "$major" -gt 2 || { test "$major" -eq 2 && test "$minor" -ge 25; }
+	test "$major" -gt 2 || { test "$major" -eq 2 && test "$minor" -ge 32; }
 }
 `
 
@@ -383,14 +327,14 @@ func shellQuoted(s string) string {
 }
 
 // maxSessionGitLine is the longest line about git that [SessionCheckLine] takes, in bytes. The
-// line for git version 2.24.0 in /usr/local/bin has 151 bytes.
+// line for git version 2.31.0 in /usr/local/bin has 151 bytes.
 const maxSessionGitLine = 200
 
-// SessionCheckLine is line, one line of what [SessionCheckScript] printed, as qory prints it, and
-// whether the script can print it. The image runs the script, so the line can contain anything: a
-// line about a program is one of the fixed lines, and a line about git's version has one of the
-// script's forms, at most [maxSessionGitLine] bytes of valid UTF-8 with no control or format
-// character.
+// SessionCheckLine is line, one line of what [SessionCheckScript] printed, as qory prints it,
+// and whether the script can print it. The image runs the script, so the line can contain
+// anything: a line about a program is one of the fixed lines, and a line about git's version
+// has one of the script's forms, at most [maxSessionGitLine] bytes of valid UTF-8 with no
+// control or format character.
 func SessionCheckLine(line string) (string, bool) {
 	if line == noSessionGit() {
 		return line, true
@@ -416,7 +360,8 @@ func SessionCheckLine(line string) (string, bool) {
 }
 
 // SessionCheckFixes is what qory prints of text, the output of [SessionCheckScript]: each line
-// [SessionCheckLine] takes, and at most as many as the script can print.
+// [SessionCheckLine] takes, and at most as many as the script can print, one per tool and one
+// for git.
 func SessionCheckFixes(text string) []string {
 	var fixes []string
 	for line := range strings.Lines(text) {
@@ -441,8 +386,11 @@ func isStatus(s string) bool {
 	return strings.Trim(s, "0123456789") == ""
 }
 
-// git checks that git runs, and what the git session of a walled run that may write needs of
-// it: git 2.25 or later, for --pathspec-from-file, and [sessionTools], in [gitSessionDirs].
+// git checks that git runs, and what the git session of a walled run that may write needs
+// of it: [sessionTools] in [gitSessionDirs], and git 2.32 or later. Git 2.25 has
+// --pathspec-from-file, and 2.32 is the first git that reads GIT_CONFIG_GLOBAL. The git
+// session and the full suite's after step set GIT_CONFIG_GLOBAL to /dev/null, so that the
+// agent's ~/.gitconfig does not apply; an older git reads that file.
 func (p Probe) git(ctx context.Context) Check {
 	line, at, err := p.run(ctx, "git", "--version")
 	if err != nil {
@@ -471,19 +419,19 @@ func (p Probe) git(ctx context.Context) Check {
 		shown, _, _ = strings.Cut(strings.TrimSpace(string(out)), "\n")
 		shown = exports.HideValues(shown)
 	}
-	if !gitAtLeast225(shown) {
+	if !gitAtLeast232(shown) {
 		return Check{"git", Fail, sessionGitOld(exports.Value(session, false), shown)}
 	}
 	return Check{"git", Pass, line}
 }
 
-// gitAtLeast225 reports whether line, as git --version prints it, has git 2.25 or later.
-func gitAtLeast225(line string) bool {
+// gitAtLeast232 reports whether line, as git --version prints it, has git 2.32 or later.
+func gitAtLeast232(line string) bool {
 	var major, minor int
 	if _, err := fmt.Sscanf(line, "git version %d.%d", &major, &minor); err != nil {
 		return false
 	}
-	return major > 2 || major == 2 && minor >= 25
+	return major > 2 || major == 2 && minor >= 32
 }
 
 // run finds a program on the image's PATH and runs it, returning the first line it

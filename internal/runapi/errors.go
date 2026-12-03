@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/qoryai/qory/internal/sourcetext"
 )
 
 // The codes of the run API's errors that a caller may act on, as [Error.Code] has them.
@@ -25,6 +27,15 @@ const (
 	CodeTooLarge        = "too_large"
 	CodeInvalidArtifact = "invalid_artifact"
 	CodeUnavailable     = "unavailable"
+	// CodeUnknownDecision is a push whose decision is not the id of a person's note on
+	// the run's work item.
+	CodeUnknownDecision = "unknown_decision"
+	// The refusals of a withdrawal.
+	CodeTypeNotWithdrawable = "type_not_withdrawable"
+	CodeWithdrawalWithFiles = "withdrawal_with_files"
+	CodeNoVersion           = "no_version"
+	CodeAlreadyWithdrawn    = "already_withdrawn"
+	CodePersonVersion       = "person_version"
 	// CodeAnswerUnverified is the gateway's error for a response of Qory Apiary whose
 	// signature failed its check.
 	CodeAnswerUnverified = "answer_unverified"
@@ -80,7 +91,7 @@ func (e *Error) Error() string {
 		return e.Message
 	}
 
-	status := strings.TrimSpace(strconv.Itoa(e.Status) + " " + e.Code)
+	status := strings.TrimSpace(strconv.Itoa(e.Status) + " " + sourcetext.Escape(e.Code))
 
 	switch e.Code {
 	case CodeInvalidRequest:
@@ -133,6 +144,18 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("Check the logs of the run's gateway. %s returned %s.", e.Request, status)
 }
 
+// CallError is the error of a request to the run API that was sent and failed: an error
+// status ([*Error]), a request with no response, or a response that is not the run API's
+// answer. Error returns the text of the cause unchanged. A request that the client never
+// sent, such as a version over [MaxBody], is not a CallError.
+type CallError struct{ err error }
+
+// Error returns the text of the cause.
+func (e *CallError) Error() string { return e.err.Error() }
+
+// Unwrap returns the cause.
+func (e *CallError) Unwrap() error { return e.err }
+
 // HasCode reports whether err is an [Error] with code.
 func HasCode(err error, code string) bool {
 	var apiError *Error
@@ -140,28 +163,34 @@ func HasCode(err error, code string) bool {
 	return errors.As(err, &apiError) && apiError.Code == code
 }
 
+// errorBody is the body of a response with a status that the request does not expect.
+type errorBody struct {
+	Error    string   `json:"error,case:strict"`
+	Type     string   `json:"type,case:strict"`
+	Limit    int64    `json:"limit,case:strict"`
+	Names    []string `json:"names,case:strict"`
+	Message  string   `json:"message,case:strict"`
+	Findings []string `json:"findings,case:strict"`
+}
+
 // readError returns the [Error] of a response with a status the request does not expect.
-// A body that is not the run API's JSON leaves the code and the other members empty.
+// A body that is not the run API's JSON leaves the code and the other members empty. The
+// type, the names, the message and the findings have each hidden character written as
+// `<U+XXXX>` ([sourcetext.Escape]), since an agent reads them; the code stays as sent, and
+// [Error.Error] escapes it where it prints it.
 func readError(response *http.Response, request string) *Error {
 	apiError := &Error{Status: response.StatusCode, Request: request}
 
-	var body struct {
-		Error    string   `json:"error"`
-		Type     string   `json:"type"`
-		Limit    int64    `json:"limit"`
-		Names    []string `json:"names"`
-		Message  string   `json:"message"`
-		Findings []string `json:"findings"`
-	}
+	var body errorBody
 
 	raw, err := io.ReadAll(io.LimitReader(response.Body, maxErrorResponse))
 	if err == nil && json.Unmarshal(raw, &body) == nil {
 		apiError.Code = body.Error
-		apiError.Type = body.Type
+		apiError.Type = sourcetext.Escape(body.Type)
 		apiError.Limit = body.Limit
-		apiError.Names = body.Names
-		apiError.Message = body.Message
-		apiError.Findings = body.Findings
+		apiError.Names = escapeAll(body.Names)
+		apiError.Message = sourcetext.Escape(body.Message)
+		apiError.Findings = escapeAll(body.Findings)
 	}
 
 	if seconds, err := strconv.Atoi(response.Header.Get("Retry-After")); err == nil && seconds > 0 {
@@ -169,6 +198,20 @@ func readError(response *http.Response, request string) *Error {
 	}
 
 	return apiError
+}
+
+// escapeAll returns texts with [sourcetext.Escape] applied to each, nil for nil.
+func escapeAll(texts []string) []string {
+	if texts == nil {
+		return nil
+	}
+
+	out := make([]string, len(texts))
+	for i, text := range texts {
+		out[i] = sourcetext.Escape(text)
+	}
+
+	return out
 }
 
 // versionTooLarge returns the error of a version of artifactType that is size bytes

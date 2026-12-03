@@ -5,7 +5,8 @@
 // defines no place for a model, so the target model is not written, and none for agents,
 // commands, output styles, hooks or MCP servers, so those five kinds are skipped. The
 // convention defines no directory in the checkout either, so a files entry named
-// any/<path> is skipped too, and no path is reserved.
+// any/<path> is skipped too, and the runtime reserves no path beyond the ones
+// [render.CheckFiles] refuses for every runtime.
 package any
 
 import (

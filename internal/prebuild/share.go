@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -14,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/qoryai/qory/internal/devcontainer"
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/image"
 	"github.com/qoryai/qory/internal/integration"
@@ -22,7 +20,6 @@ import (
 
 // The words of the two steps. Each is one format string.
 const (
-	textUpstream    = prefix + "rewrote %s to the registry's copy, %s"
 	textPulledBase  = prefix + "pulled the base image %s in %s"
 	textNoBase      = prefix + "no base image to report: the Dockerfile starts FROM scratch, or from an image whose name or platform is known only during the build"
 	textStandard    = prefix + "pulled the standard image %s in %s; the environment step adds nothing to it"
@@ -30,7 +27,6 @@ const (
 	textKept        = prefix + "kept the environment image as %s"
 	textNotKept     = prefix + "kept no separate environment image, since %s; the target image contains the whole build"
 	textNotRegistry = "give the build the registry's address as a host name, with a port or none: %q is not one"
-	textNotCredHost = "give the build each host that has a credential as a host name: %q is not one"
 	textNotEnvImage = "give the environment image as name@sha256:<64 hexadecimal digits>: %q is not in that form"
 	textNotEnvTag   = "give the build a name for the environment image with no digest: %q is not one"
 	textNotPulled   = "check that the Docker engine reaches the registry of %s: docker pull exited with an error: %s"
@@ -81,19 +77,11 @@ const (
 	fromEnvironment
 )
 
-// checkSteps refuses the options of the two steps no image is built from, and sets the
-// build's [upstream].
+// checkSteps refuses the options of the two steps no image is built from.
 func (b *build) checkSteps() error {
 	o := b.o
 	if o.Registry != "" && !registryAddress.MatchString(o.Registry) {
 		return refused(fmt.Errorf(textNotRegistry, shownValue(o.Registry)))
-	}
-	var hosts []string
-	for _, h := range o.CredentialHosts {
-		if !registryAddress.MatchString(strings.ToLower(h)) {
-			return refused(fmt.Errorf(textNotCredHost, shownValue(h)))
-		}
-		hosts = append(hosts, hostOf(h))
 	}
 	if o.EnvironmentImage != "" && !digestRef.MatchString(o.EnvironmentImage) {
 		return refused(fmt.Errorf(textNotEnvImage, shownValue(o.EnvironmentImage)))
@@ -101,7 +89,6 @@ func (b *build) checkSteps() error {
 	if t := o.EnvironmentTag; t != "" && (image.CheckRef(t) != nil || strings.Contains(t, "@")) {
 		return refused(fmt.Errorf(textNotEnvTag, shownValue(t)))
 	}
-	b.up = upstream{registry: o.Registry, credentialed: hosts}
 	return nil
 }
 
@@ -207,83 +194,16 @@ func jsonStrings(raw json.RawMessage) []string {
 	return out
 }
 
-// rewrite sets the edits of the definition's copy that the devcontainer command reads:
-// image and, in a copy of the Dockerfile, the images of FROM and COPY --from, as
-// [upstream] has them. Feature IDs stay as written: the devcontainer command orders
-// Features by installsAfter on the whole ID, registry host included, and fetches
-// dependsOn by the ID as written, so a rewritten ID would drop an ordering. It prints a line for each reference it rewrites. The
-// target's files stay as they are.
-func (b *build) rewrite() error {
-	if b.up.registry == "" {
-		return nil
-	}
-	var done [][2]string
-	note := func(from, to string) {
-		if from != to && !slices.Contains(done, [2]string{from, to}) {
-			done = append(done, [2]string{from, to})
-		}
-	}
-	if b.cfg.Image != "" {
-		note(b.cfg.Image, b.up.image(b.cfg.Image))
-	}
-	b.edit.Image = b.up.image
+// baseRef is the image the definition's build starts from: image, or the image the
+// Dockerfile's last stage, or build.target, starts from, as [dockerfileBase] has it, and
+// the --platform of that image's FROM, "" for none. ok is false when there is none the
+// build can read.
+func (b *build) baseRef() (ref, platform string, ok bool) {
+	ref = b.cfg.Image
 	if b.dockerfile != "" {
 		data, err := readDockerfile(b.repo, b.dockerfile)
 		if err != nil {
-			return refused(fmt.Errorf(textDockerfileUnread, b.cfg.Path, integration.Printable(exports.Value(b.dockerfile, false)), integration.Printable(exports.HideError(err).Error())))
-		}
-		out, rewrites := b.up.rewriteDockerfile(data)
-		b.dockerfileData = out
-		if len(rewrites) > 0 {
-			if b.edit.Dockerfile, err = b.writeDockerfile(out); err != nil {
-				return err
-			}
-		}
-		for _, r := range rewrites {
-			note(r[0], r[1])
-		}
-	}
-	for _, r := range done {
-		b.line(textUpstream, integration.Printable(exports.Value(r[0], false)), integration.Printable(exports.Value(r[1], false)))
-	}
-	b.rewritten = len(done) > 0
-	return nil
-}
-
-// writeDockerfile writes data, the Dockerfile rewritten, to a folder of the temporary
-// folder under the Dockerfile's name, and the Dockerfile's <name>.dockerignore beside it
-// when the repository has one, which BuildKit reads in place of the context's
-// .dockerignore. It returns the copy's path.
-func (b *build) writeDockerfile(data []byte) (string, error) {
-	dir := filepath.Join(b.tmp, "dockerfile")
-	if err := os.Mkdir(dir, 0o700); err != nil {
-		return "", err
-	}
-	copied := filepath.Join(dir, path.Base(b.dockerfile))
-	if err := os.WriteFile(copied, data, 0o600); err != nil {
-		return "", err
-	}
-	if ignore, err := readDockerfile(b.repo, b.dockerfile+".dockerignore"); err == nil {
-		if err := os.WriteFile(copied+".dockerignore", ignore, 0o600); err != nil {
-			return "", err
-		}
-	}
-	return copied, nil
-}
-
-// baseRef is the image the definition's build starts from, after [build.rewrite]: image,
-// or the image the Dockerfile's last stage, or build.target, starts from, as
-// [dockerfileBase] has it, and the --platform of that image's FROM, "" for none. ok is
-// false when there is none the build can read.
-func (b *build) baseRef() (ref, platform string, ok bool) {
-	ref = b.up.image(b.cfg.Image)
-	if b.dockerfile != "" {
-		data := b.dockerfileData
-		if data == nil {
-			var err error
-			if data, err = readDockerfile(b.repo, b.dockerfile); err != nil {
-				return "", "", false
-			}
+			return "", "", false
 		}
 		if ref, platform, ok = dockerfileBase(data, b.cfg.Build.Target, b.cfg.Build.Args, b.engine); !ok {
 			return "", "", false
@@ -473,14 +393,4 @@ func (b *build) keepEnvironment(ctx context.Context, base string) error {
 	}
 	b.line(textKept, integration.Printable(exports.Value(tag, false)))
 	return nil
-}
-
-// edits is the definition's copy as [build.rewrite] set it, without initializeCommand
-// when the configuration has it.
-func (b *build) edits() devcontainer.Edit {
-	e := b.edit
-	if b.cfg.Has(initializeMember) {
-		e.Drop = []string{initializeMember}
-	}
-	return e
 }

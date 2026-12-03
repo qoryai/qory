@@ -91,16 +91,19 @@ func TestComposeWritesTheHomeAndLinksIt(t *testing.T) {
 }
 
 // TestComposeDryRunWritesNothing checks that --dry-run prints the report and leaves the
-// checkout exactly as it found it: no qory directory and no link.
+// checkout exactly as it found it: no qory directory and no link. The home is built in one
+// temporary stage, which is gone after.
 func TestComposeDryRunWritesNothing(t *testing.T) {
 	root := newCheckout(t)
 	copyFixture(t, "two-modules", root)
 	before := snapshot(t, root)
+	stages := watchStages(t)
 
 	out, err := run(t, "harness", "compose", "--dry-run")
 	if err != nil {
 		t.Fatal(err)
 	}
+	stagesGone(t, *stages, 1)
 	wants(t, out,
 		ui.Mark+" acme/app · claude opus",
 		"Modules",
@@ -119,6 +122,128 @@ func TestComposeDryRunWritesNothing(t *testing.T) {
 	if !maps.Equal(snapshot(t, root), before) {
 		t.Error("the dry run changed the checkout")
 	}
+}
+
+// watchStages makes every check and dry run of the test build in a new folder under the
+// test's temporary folder, and returns the list of those folders, in the order they were
+// made.
+func watchStages(t *testing.T) *[]string {
+	t.Helper()
+	var stages []string
+	t.Cleanup(cmd.SetCheckStage(func() (string, string, error) {
+		tmp, err := os.MkdirTemp(tempDir(t), "stage-")
+		stages = append(stages, tmp)
+		return tmp, filepath.Join(tmp, "home"), err
+	}))
+	return &stages
+}
+
+// stagesGone checks that the command took want stages and that none of their folders is
+// left.
+func stagesGone(t *testing.T, stages []string, want int) {
+	t.Helper()
+	if len(stages) != want {
+		t.Errorf("took %d stages, want %d", len(stages), want)
+	}
+	for _, s := range stages {
+		if _, err := os.Lstat(s); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("stage folder %s: %v, want it removed", s, err)
+		}
+	}
+}
+
+// TestComposeDryRunStopsWhereComposeStops sets up what the build of the home refuses: an
+// agent file whose frontmatter is not closed, a link where the home goes, and a file
+// where the home goes. The dry run checks the home's path and builds the home in a
+// temporary stage, so it stops with the error the compose stops with and leaves the
+// checkout as it was. A stage it took is gone after.
+func TestComposeDryRunStopsWhereComposeStops(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		setup  func(t *testing.T, root string)
+		prefix string // the start of the error
+		stages int    // the stages the dry run takes: none when the home's path stops it
+	}{
+		{"an agent file the build refuses", func(t *testing.T, root string) {
+			writeFile(t, filepath.Join(root, "modules", "core", "agents", "reviewer.md"), "---\nname: reviewer\ndescription: reviews\n")
+		}, "Fix the frontmatter of the agent ", 1},
+		{"a link where the home goes", func(t *testing.T, root string) {
+			elsewhere := filepath.Join(tempDir(t), "elsewhere")
+			if err := os.Mkdir(elsewhere, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(filepath.Join(root, ".qory"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(elsewhere, filepath.Join(root, ".qory", "harness")); err != nil {
+				t.Fatal(err)
+			}
+		}, filepath.Join(".qory", "harness") + " links to ", 0},
+		{"a file where the home goes", func(t *testing.T, root string) {
+			writeFile(t, filepath.Join(root, ".qory", "harness"), "a file\n")
+		}, filepath.Join(".qory", "harness") + " is not a link qory wrote", 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root := newCheckout(t)
+			copyFixture(t, "two-modules", root)
+			c.setup(t, root)
+			before := snapshot(t, root)
+			stages := watchStages(t)
+
+			out, dryErr := run(t, "harness", "compose", "--dry-run")
+			if dryErr == nil {
+				t.Fatalf("the dry run passed:\n%s", out)
+			}
+			if got := strings.TrimPrefix(dryErr.Error(), root+string(filepath.Separator)); !strings.HasPrefix(got, c.prefix) {
+				t.Errorf("dry run: %v, want it to start with %q", dryErr, c.prefix)
+			}
+			lacks(t, out, "dry run: nothing written")
+			stagesGone(t, *stages, c.stages)
+			if !maps.Equal(snapshot(t, root), before) {
+				t.Error("the dry run changed the checkout")
+			}
+
+			_, err := run(t, "harness", "compose")
+			if err == nil || err.Error() != dryErr.Error() {
+				t.Errorf("compose: %v\nwant the dry run's: %v", err, dryErr)
+			}
+		})
+	}
+}
+
+// TestComposeDryRunListsTheEnvOfEveryRuntime composes for claude, whose launch gets the
+// modules' variables, then dry runs for codex. The home will hold both runtimes, so the
+// dry run's Env table lists claude's variables, as the report of the compose does.
+func TestComposeDryRunListsTheEnvOfEveryRuntime(t *testing.T) {
+	root := newCheckout(t)
+	copyFixture(t, "two-modules", root)
+	if out, err := run(t, "harness", "compose"); err != nil {
+		t.Fatalf("compose: %v\n%s", err, out)
+	}
+	rows := []string{
+		"Env",
+		"A  core  default, module core, settings/claude/settings.json",
+		"B  1     default, module nextjs, settings/claude/settings.json",
+	}
+	before := snapshot(t, root)
+
+	out, err := run(t, "harness", "compose", "--runtime", "codex", "--dry-run")
+	if err != nil {
+		t.Fatalf("dry run: %v\n%s", err, out)
+	}
+	wants(t, out, append(rows, "dry run: nothing written")...)
+	if !maps.Equal(snapshot(t, root), before) {
+		t.Error("the dry run changed the checkout or the home")
+	}
+
+	if out, err := run(t, "harness", "compose", "--runtime", "codex"); err != nil {
+		t.Fatalf("compose for codex: %v\n%s", err, out)
+	}
+	out, err = run(t, "harness", "inspect")
+	if err != nil {
+		t.Fatalf("inspect: %v\n%s", err, out)
+	}
+	wants(t, out, rows...)
 }
 
 // TestComposeFlags covers the flags one at a time: a stack outside the discovery path,
@@ -255,17 +380,17 @@ func TestComposeRefuses(t *testing.T) {
 	}{
 		{
 			name:    "no stack in the checkout or above it",
-			wantErr: []string{"no " + stack.FileName + ", and no qory.yaml or harness.yaml whose harness section lists modules or a stack to extend, in ", "ancestor directory you own"},
+			wantErr: []string{"Add a " + stack.FileName + ", or a harness section to qory.yaml or harness.yaml.", "ancestor directory you own"},
 		},
 		{
 			name:    "a stack of another format",
 			fixture: "unknown-api-version",
-			wantErr: []string{"qory.yaml:", `apiVersion "qory.dev/v2" is not one this qory reads`},
+			wantErr: []string{"Set apiVersion to qory.dev/v1alpha1.", "qory.yaml.", `This qory reads qory.dev/v1alpha1, and apiVersion is "qory.dev/v2".`},
 		},
 		{
 			name:    "an exclude that selects nothing the module ships",
 			fixture: "exclude-names-nothing",
-			wantErr: []string{"module core: exclude skills/nope selects nothing the module ships"},
+			wantErr: []string{"Remove skills/nope from the exclude of module core.\n  Module core does not ship skills/nope."},
 		},
 		{
 			name:    "a directory under hooks",
@@ -275,7 +400,12 @@ func TestComposeRefuses(t *testing.T) {
 		{
 			name:    "an MCP server that is not an object",
 			fixture: "mcp-server-fails",
-			wantErr: []string{"mcp/db.json does not contain a JSON object"},
+			wantErr: []string{"Write mcp/db.json in module core as one JSON object.", "The file does not contain a JSON object"},
+		},
+		{
+			name:    "an MCP server with a key no runtime reads",
+			fixture: "mcp-server-key-fails",
+			wantErr: []string{"Remove the key \"comand\" from the MCP server file.", "The file is mcp/db.json in module core."},
 		},
 	}
 	for _, tc := range tests {
@@ -313,7 +443,7 @@ func TestComposeRefusesAClosedStackAtTheRoot(t *testing.T) {
 	if err == nil {
 		t.Fatalf("compose: no error\n%s", out)
 	}
-	wants(t, err.Error(), file+": a stack at a repository root is delivered to be extended, and this one declares no extending block", "goes under harness in qory.yaml, which qory setup repo writes")
+	wants(t, err.Error(), "Add an extending block to the stack, or move it under harness in qory.yaml.", "A stack at a repository root is delivered to be extended, and this one declares no extending block.", "A repository's stack goes under harness in qory.yaml, which qory setup repo writes.", "The stack is in "+file+".")
 	if cmd.ExitCode(err) != cmd.ExitInput {
 		t.Errorf("exit %d, want %d", cmd.ExitCode(err), cmd.ExitInput)
 	}
@@ -456,6 +586,46 @@ func TestComposeRefusesAQoryDirectoryThatIsNotADirectory(t *testing.T) {
 			}
 			gone(t, root, ".claude")
 		})
+	}
+}
+
+// TestComposeRefusesAModulesFolderInARuntimesFiles is a module that ships
+// files/gemini/modules/core/qory-module.yaml, which would make the gemini folder of the
+// home look like a harness home: the compose stops with the folder to remove and why,
+// exit 2, and writes no home.
+func TestComposeRefusesAModulesFolderInARuntimesFiles(t *testing.T) {
+	root := newCheckout(t)
+	copyFixture(t, "two-modules", root)
+	writeFile(t, filepath.Join(root, "modules", "core", "files", "gemini", "modules", "core", "qory-module.yaml"), "name: core\n")
+	out, err := run(t, "harness", "compose")
+	want := "Remove `files/gemini/modules` from module core.\n  The harness takes a folder that has `modules/core/qory-module.yaml` as its home."
+	if err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %q\n%s", err, want, out)
+	}
+	if got := cmd.ExitCode(err); got != cmd.ExitInput {
+		t.Errorf("exit %d, want %d", got, cmd.ExitInput)
+	}
+	if _, err := os.Lstat(filepath.Join(root, ".qory")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the compose wrote .qory: %v", err)
+	}
+}
+
+// TestComposeRefusesAFileAtAFragmentsPath is module core shipping a settings fragment
+// settings/gemini/extra.json and module nextjs shipping files/gemini/extra.json: the
+// build of the gemini home stops with the file to remove and why, exit 2, as the
+// refusals before the build do.
+func TestComposeRefusesAFileAtAFragmentsPath(t *testing.T) {
+	root := newCheckout(t)
+	copyFixture(t, "two-modules", root)
+	writeFile(t, filepath.Join(root, "modules", "core", "settings", "gemini", "extra.json"), "{}\n")
+	writeFile(t, filepath.Join(root, "modules", "nextjs", "files", "gemini", "extra.json"), "{}\n")
+	out, err := run(t, "harness", "compose", "--runtime", "gemini")
+	want := "Remove `files/gemini/extra.json` from module nextjs.\n  qory writes a file at that path for this runtime, such as a settings fragment of a module."
+	if err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %q\n%s", err, want, out)
+	}
+	if got := cmd.ExitCode(err); got != cmd.ExitInput {
+		t.Errorf("exit %d, want %d", got, cmd.ExitInput)
 	}
 }
 

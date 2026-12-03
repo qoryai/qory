@@ -1,6 +1,7 @@
 package compose
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/BurntSushi/toml"
 	"github.com/qoryai/forager/accesskey"
@@ -123,6 +125,18 @@ type Entry struct {
 	// Tier is the tier an agent's model sets as a placeholder; "" for an agent with a
 	// model id or none, and for every other kind.
 	Tier string
+	// Front is, per key of References that a document's frontmatter references, the
+	// first such document, relative to the module root; nil for none.
+	Front map[string]string
+	// In is, per key of References, the first document that references it, relative to
+	// the module root.
+	In map[string]string
+	// Paths are the globs an agent's frontmatter paths sets, the files of a change the
+	// agent reads; nil for an agent without the key, which reads every change.
+	Paths []string
+	// Note is the note a skill is, see [module.Note]; nil for a skill without the
+	// frontmatter key notes_for and for every other kind.
+	Note *module.Note
 }
 
 // Exclude is one entry a module left out.
@@ -142,6 +156,15 @@ type Exclude struct {
 	Listed string
 }
 
+// HooksFragment is the hooks of one module's Codex settings fragment.
+type HooksFragment struct {
+	// Module is the module's name, and File the fragment's file, config.toml or
+	// hooks.json.
+	Module, File string
+	// Hooks is the value of the fragment's hooks key, as decoded.
+	Hooks any
+}
+
 // Result is a composed stack: what a renderer writes and what the report records.
 type Result struct {
 	// Stack is the stack that was composed.
@@ -153,22 +176,47 @@ type Result struct {
 	// Excludes are the entries the modules left out, in module order, by kind.
 	Excludes []Exclude
 	// Settings are the merged fragments: per runtime, per target file, in module order.
+	// [CodexReadRules] is not among them.
 	Settings map[string]map[string]map[string]any
+	// CodexReadRules is every module's settings/codex/read-access.rules, Codex
+	// execpolicy rules for a run whose access is read, joined in module order, each
+	// ending in a newline; nil when no module ships one. Compose merges the file into
+	// no target file, and no render places it in a home: the Codex renderer's
+	// WriteWalledHome writes it to the rules folder of a walled read run's home.
+	CodexReadRules []byte
+	// CodexHooksJSON are the bytes of every module's settings/codex/hooks.json fragment,
+	// as written, in module order; nil when no module ships one. The fragments are also
+	// merged into Settings like any other; the Codex renderer reads these to tell a
+	// number such as 2.0, which Codex refuses, from 2, which the merge cannot.
+	CodexHooksJSON [][]byte
+	// CodexHooks are the hooks of every module's settings/codex/config.toml and
+	// settings/codex/hooks.json fragment that has a hooks key, as decoded, before the
+	// merge, in module order. The Codex renderer checks each one, so a hook that Codex
+	// cannot read is found by its module and its place in that module's file.
+	CodexHooks []HooksFragment
 	// MCP contains the composed MCP servers by name, each the object its module's
 	// mcp/<name>.json contains, with every $QORY_HARNESS_HOME as written, before
 	// substitution. [Result.MCPFor] renders it for a home.
 	MCP map[string]map[string]any
 	// Instructions are the modules' AGENTS.md files joined by a blank line, or "".
 	Instructions string
-	// Bind is the harness's roles, <kind>/<role> to the name of the entry that fills the
-	// role, every one checked against the composed entries; nil when no role is set.
-	// Roles is the same, with where each name comes from.
+	// Bind is the harness's single roles, <kind>/<role> to the name of the entry that
+	// fills the role, every one checked against the composed entries; nil when no single
+	// role is set. Roles is the same, with where each name comes from.
 	Bind map[string]string
-	// Roles are the roles of Bind, sorted by role, each with the layer that set it.
+	// Groups is the harness's group roles, <kind>/<role> to the names of the agents
+	// that fill the role, in their order, every one checked against the composed
+	// entries: each group role a module declares many, nil for a group with no member.
+	// Nil when no module declares one.
+	Groups map[string][]string
+	// Roles are the roles of Bind and the members of Groups, sorted by role, each with
+	// the layer that set it, a group's members in their order, then the members the
+	// checkout's bind replaced.
 	Roles []Role
 	// Env are the variables the harness exports, name to value, with every
 	// $QORY_HARNESS_HOME as written, before substitution: what the module manifests
-	// export, as $QORY_HARNESS_HOME/modules/<name>/<path>, and the configuration's
+	// export, as $QORY_HARNESS_HOME/modules/<name>/<path> or an absolute path outside
+	// the module as it is, and the configuration's
 	// variables over them. [Result.EnvFor] renders it for a home.
 	Env map[string]string
 	// Exported is, for each name in Env whose value a module's manifest exports, that
@@ -185,6 +233,21 @@ type Result struct {
 	// sorted by type, one per type; nil when no module declares one. [Result.PushChecksFor]
 	// renders them for a home.
 	PushChecks []PushCheck
+	// SubmitProgram is the program of the submit step that a module declares; nil when no
+	// module declares one. [Result.SubmitProgramFor] renders it for a home.
+	SubmitProgram *SubmitProgram
+	// ScopeChecks are the scope checks the modules of the base stack declare, by the
+	// artifact type of a plan; nil when no module declares one. A module that a checkout
+	// adds to the base declares none that counts, since the repository under work must
+	// not supply the check of the plan that the base's workflow names.
+	ScopeChecks map[string]ScopeCheck
+	// Hooks are the workflow hooks of the checkout's qory.yaml, in its order, each
+	// checked against the base stack; nil when it lists none. A build writes them into
+	// hooks.json.
+	Hooks []Hook
+	// Cache is the folder git sources are fetched to, [Options.Cache] or
+	// [source.CacheDir]; "" when neither is known.
+	Cache string
 	// roots are the module roots the compose opened, which [Result.Close] closes.
 	roots []*os.Root
 	// setBy is the module that set each settings leaf, keyed
@@ -212,6 +275,9 @@ type Options struct {
 	// Git, when set, fetches every git source through a run's stack proxy, see
 	// [source.Git]; nil fetches with the person's git.
 	Git *source.Git
+	// Context, when set, stops every git command of the compose once it ends, see
+	// [source.Options.Context]; nil stops none.
+	Context context.Context
 	// Env are the configuration's variables, written over what the modules export.
 	Env map[string]string
 	// Base is the base stack [LoadBase] resolved, recorded in the result and enforced on
@@ -230,6 +296,18 @@ type Options struct {
 	// Hidden is set for the compose of a run whose harness is hidden, whose Copies copies
 	// every module as well, so the home contains no link.
 	Hidden bool
+	// Checkout is the root of the checkout the harness is composed for. The program of a
+	// workflow hook is a file in the commit HooksAt of that checkout, and [Hook.Run] has
+	// its path in git from it; "" takes the directory of the stack's document.
+	Checkout string
+	// HooksAt is the full id of the commit that the programs of the workflow hooks are
+	// checked in: the commit that a run reads them from, which may be another than HEAD of
+	// the checkout at the compose. "" is HEAD.
+	HooksAt string
+	// HooksChecked is set when an earlier compose of the run checked the programs of these
+	// same hooks in the commit that the hooks read them from: this compose then runs no git
+	// and takes each program by its path from the checkout's root.
+	HooksChecked bool
 	// StackAs, when set, is the stack as an error of the compose shows it in place of its
 	// file, for a stack whose file is a copy that the person does not edit, such as the
 	// workspace's harness in Qory Apiary.
@@ -239,6 +317,10 @@ type Options struct {
 // beforeManifest and afterManifest, when a test sets them, run with each module's
 // directory just before and just after the compose reads its manifest.
 var beforeManifest, afterManifest func(dir string)
+
+// beforeMerge, when a test sets it, runs with the path of each settings fragment just
+// before the compose reads it to merge it.
+var beforeMerge func(path string)
 
 // Compose is [ComposeWith] and the default options.
 func Compose(p *stack.Stack) (*Result, error) { return ComposeWith(p, Options{}) }
@@ -251,7 +333,11 @@ func Compose(p *stack.Stack) (*Result, error) { return ComposeWith(p, Options{})
 // be fetched a [*source.FetchError]. The package comment has the order of the rules and
 // the merge semantics.
 func ComposeWith(p *stack.Stack, opts Options) (_ *Result, err error) {
-	res := &Result{Stack: p, Base: opts.Base, Settings: map[string]map[string]map[string]any{}, MCP: map[string]map[string]any{}, Env: map[string]string{}, Exported: map[string]string{}, setBy: map[string]string{}}
+	cache := opts.Cache
+	if cache == "" {
+		cache, _ = source.CacheDir()
+	}
+	res := &Result{Stack: p, Base: opts.Base, Cache: cache, Settings: map[string]map[string]map[string]any{}, MCP: map[string]map[string]any{}, Env: map[string]string{}, Exported: map[string]string{}, setBy: map[string]string{}}
 	defer func() {
 		if err != nil {
 			res.Close()
@@ -267,13 +353,14 @@ func ComposeWith(p *stack.Stack, opts Options) (_ *Result, err error) {
 	// declared is every entry, as <kind>/<name>, that the modules of the stack whose
 	// workflows the compose checks compose, see [workflowsShipped].
 	declared := map[string]bool{}
-	for _, pl := range p.Modules {
-		ps := p.SourceOf(pl)
+	// open resolves the module pl at ps and reads its manifest. who names the module in
+	// a message.
+	open := func(pl stack.Module, ps stack.Source) (openedModule, error) {
 		who := "module " + accesskey.ShownName(pl.Name, false)
 		if pl.Name == "" {
 			who = "module at " + ps.Shown()
 		}
-		so := source.Options{Pin: opts.Pins[ps.String()], Update: opts.Update, Cache: opts.Cache, Timeout: opts.Timeout, Memo: opts.Memo, Git: opts.Git}
+		so := source.Options{Pin: opts.Pins[ps.String()], Update: opts.Update, Cache: opts.Cache, Timeout: opts.Timeout, Context: opts.Context, Memo: opts.Memo, Git: opts.Git}
 		if opts.Git != nil && opts.Git.Named != nil {
 			so.Name = opts.Git.Named.Module(pl.Name)
 		}
@@ -286,7 +373,11 @@ func ComposeWith(p *stack.Stack, opts Options) (_ *Result, err error) {
 		src, err := source.Resolve(p.DirOf(pl), ps, so)
 		if err != nil {
 			// The directory of a module listed by name is that name.
-			return nil, fmt.Errorf("%s: %w", who, exports.HideError(err))
+			fix := exports.Fit("Check the source of " + who + ".")
+			if pl.Name == "" {
+				fix = "Check the source of a module in the stack.\n  The module is at " + ps.Shown() + "."
+			}
+			return openedModule{}, fmt.Errorf("%s\n  %w", fix, exports.HideError(err))
 		}
 		o := openedModule{pl: pl, ps: ps, src: src}
 		if opts.Copies != nil {
@@ -304,35 +395,54 @@ func ComposeWith(p *stack.Stack, opts Options) (_ *Result, err error) {
 			o.m, err = module.ReadManifest(src.Dir)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", who, err)
+			return openedModule{}, module.Prefixed(who, err)
 		}
 		if afterManifest != nil {
 			afterManifest(src.Dir)
 		}
 		if pl.Name != "" && o.m.Name != pl.Name {
-			return nil, fmt.Errorf("module %s: the module at %s has the name %s in its %s", accesskey.ShownName(pl.Name, false), ps.Shown(), accesskey.ShownName(o.m.Name, false), module.ManifestName)
+			return openedModule{}, exports.Refuse(fmt.Sprintf("Use one name for the module in %s and in its %s.", listedIn(p, pl), module.ManifestName),
+				fmt.Sprintf("The module %s at %s has the name %s in its %s.", accesskey.ShownName(pl.Name, false), ps.Shown(), accesskey.ShownName(o.m.Name, false), module.ManifestName))
 		}
+		return o, nil
+	}
+	// add checks the module o against the modules before it, and appends it.
+	add := func(o openedModule) error {
 		if other, ok := dirs[o.m.Name]; ok {
-			return nil, fmt.Errorf("module %s is composed twice, from %s and from %s", accesskey.ShownName(o.m.Name, false), other, ps.Shown())
+			return exports.Refuse(fmt.Sprintf("Remove one of the two sources of module %s.", accesskey.ShownName(o.m.Name, false)),
+				fmt.Sprintf("Module %s is composed from %s and from %s.", accesskey.ShownName(o.m.Name, false), other, o.ps.Shown()))
 		}
-		dirs[o.m.Name] = ps.Shown()
-		if !pl.Base && opts.Base != nil {
+		dirs[o.m.Name] = o.ps.Shown()
+		if !o.pl.Base && opts.Base != nil {
 			if err := checkProvides(o.m, opts.Base); err != nil {
-				return nil, err
+				return err
 			}
 		}
 		opened = append(opened, o)
+		return nil
+	}
+	for _, pl := range p.Modules {
+		o, err := open(pl, p.SourceOf(pl))
+		if err != nil {
+			return nil, err
+		}
+		if err := add(o); err != nil {
+			return nil, err
+		}
 	}
 	// The roles before the selection: a provided entry that the providing module's exclude
 	// lists provides nothing, and a role that two modules provide keeps the name of the
 	// layer below. The roles are set again once the selection is known.
-	roles, _ := setRoles(p, opened, excludedBy, true)
-	res.Bind = flatRoles(roles)
+	roles, groups, _ := setRoles(p, opened, excludedBy, true)
+	res.Bind, res.Groups = flatRoles(roles), groups
 	owners := map[string][]string{}
 	paths := map[string]string{}
 	fors := map[string]string{}
 	refs := map[string][]string{}
 	tiers := map[string]string{}
+	// sites are, per entry, where its documents reference each entry, and an agent's
+	// paths.
+	sites := map[string]module.Entry{}
 	servers := map[string]map[string]any{}
 	exporters := map[string]string{}
 	// checkers is the module that declares the push check of each type.
@@ -344,9 +454,9 @@ func ComposeWith(p *stack.Stack, opts Options) (_ *Result, err error) {
 	for _, o := range opened {
 		pl, ps, src, root, rootInfo, realDir, copied, m := o.pl, o.ps, o.src, o.root, o.rootInfo, o.realDir, o.copied, o.m
 		name := m.Name
-		variant, err := selectVariant(m, pl, p.Target.Runtimes, name)
+		variant, err := selectVariant(m, pl, p.Target.Runtimes, name, listedIn(p, pl))
 		if err != nil {
-			return nil, fmt.Errorf("module %s: %w", accesskey.ShownName(name, false), err)
+			return nil, exports.Prefixed("module "+accesskey.ShownName(name, false), err)
 		}
 		// A module read through a root reads every file's bytes through it, so a link on
 		// the way to its directory that leads elsewhere since the root opened changes
@@ -361,7 +471,7 @@ func ComposeWith(p *stack.Stack, opts Options) (_ *Result, err error) {
 		}
 		read[name] = l
 		rl := Module{Name: name, Description: m.Description, Dir: l.Dir, Source: ps.String(), Pin: src.Pin, Commit: src.Commit, Ref: ps.Ref, Previous: src.Previous, Warning: src.Warning, Dirty: src.Dirty, Variant: variant, Link: pl.Link, Base: pl.Base, BaseName: pl.BaseName, RetiredAPIVersion: m.RetiredAPIVersion, Egress: m.Egress, Copy: copied, Walled: copied && opts.Walled, Hidden: copied && opts.Hidden, Root: root, RealDir: realDir, DirInfo: rootInfo}
-		requires[name] = needs(l, m.Requires, res.Bind)
+		requires[name] = needs(l, m.Requires, res.Bind, res.Groups)
 		// The selection comes first, so that what the base allows and what the module
 		// exports are checked on what the module contributes, not on what it ships.
 		env, pulled, err := applySelection(l, pl, m.Env, requires[name], res)
@@ -392,6 +502,15 @@ func ComposeWith(p *stack.Stack, opts Options) (_ *Result, err error) {
 		if err := addPushChecks(res, checkers, l.Dir, root, name, m.PushChecks); err != nil {
 			return nil, err
 		}
+		if err := addSubmitProgram(res, l.Dir, root, name, m.SubmitProgram); err != nil {
+			return nil, err
+		}
+		// A module that a checkout adds declares no scope check that counts.
+		if pl.Base || opts.Base == nil {
+			if err := addScopeChecks(res, l.Dir, root, name, m.ScopeChecks); err != nil {
+				return nil, err
+			}
+		}
 		res.Modules = append(res.Modules, rl)
 		for _, e := range l.Entries {
 			key := e.Kind + "/" + e.Name
@@ -402,6 +521,7 @@ func ComposeWith(p *stack.Stack, opts Options) (_ *Result, err error) {
 			}
 			refs[key+"@"+name] = e.References
 			tiers[key+"@"+name] = e.Tier
+			sites[key+"@"+name] = e
 			if e.Kind == "mcp" {
 				servers[key+"@"+name] = l.MCP[e.Name]
 			}
@@ -411,11 +531,32 @@ func ComposeWith(p *stack.Stack, opts Options) (_ *Result, err error) {
 				res.Settings[runtime] = map[string]map[string]any{}
 			}
 			for file, path := range files {
+				if runtime == "codex" && file == CodexReadRulesName {
+					data, err := readFile(path)
+					if err != nil {
+						return nil, exports.HideError(err)
+					}
+					if len(data) > 0 && data[len(data)-1] != '\n' {
+						data = append(data, '\n')
+					}
+					res.CodexReadRules = append(res.CodexReadRules, data...)
+					continue
+				}
+				if runtime == "codex" && file == "hooks.json" {
+					data, err := readFile(path)
+					if err != nil {
+						return nil, exports.HideError(err)
+					}
+					res.CodexHooksJSON = append(res.CodexHooksJSON, data)
+				}
 				if res.Settings[runtime][file] == nil {
 					res.Settings[runtime][file] = map[string]any{}
 				}
+				if beforeMerge != nil {
+					beforeMerge(path)
+				}
 				if err := mergeFile(res, runtime, file, path, name, opts.Env, readFile); err != nil {
-					return nil, fmt.Errorf("module %s: %w", shown(name), err)
+					return nil, module.Prefixed("module "+shown(name), err)
 				}
 			}
 		}
@@ -427,7 +568,7 @@ func ComposeWith(p *stack.Stack, opts Options) (_ *Result, err error) {
 			instructions = append(instructions, strings.TrimRight(string(data), "\n"))
 		}
 	}
-	if err := collisions(owners, res.Modules, opts.Base, checkoutExcludes); err != nil {
+	if err := collisions(owners, res.Modules, opts.Base, checkoutExcludes, p); err != nil {
 		return nil, err
 	}
 	if err := exportsAgainstSettings(res, exporters, opts.Env); err != nil {
@@ -435,7 +576,7 @@ func ComposeWith(p *stack.Stack, opts Options) (_ *Result, err error) {
 	}
 	for key, ls := range owners {
 		kind, name, _ := strings.Cut(key, "/")
-		res.Entries = append(res.Entries, Entry{Kind: kind, Name: name, Module: ls[0], Path: paths[key+"@"+ls[0]], For: fors[key+"@"+ls[0]], References: refs[key+"@"+ls[0]], Tier: tiers[key+"@"+ls[0]]})
+		res.Entries = append(res.Entries, Entry{Kind: kind, Name: name, Module: ls[0], Path: paths[key+"@"+ls[0]], For: fors[key+"@"+ls[0]], References: refs[key+"@"+ls[0]], Tier: tiers[key+"@"+ls[0]], Front: sites[key+"@"+ls[0]].Front, In: sites[key+"@"+ls[0]].In, Paths: sites[key+"@"+ls[0]].Paths, Note: sites[key+"@"+ls[0]].Note})
 		if tier := tiers[key+"@"+ls[0]]; tier != "" {
 			if t, ok := opts.Tiers[tier]; ok {
 				if res.Tiers == nil {
@@ -463,18 +604,35 @@ func ComposeWith(p *stack.Stack, opts Options) (_ *Result, err error) {
 	leftOut := func(_ openedModule, kind, name string) bool {
 		return !composed[kind+"/"+name] && excludeOf(res, kind, name) != nil
 	}
-	res.Roles, err = setRoles(p, opened, leftOut, false)
+	res.Roles, res.Groups, err = setRoles(p, opened, leftOut, false)
 	if err != nil {
 		return nil, err
 	}
 	res.Bind = flatRoles(res.Roles)
 	for _, o := range opened {
-		requires[o.m.Name] = needs(read[o.m.Name], o.m.Requires, res.Bind)
+		requires[o.m.Name] = needs(read[o.m.Name], o.m.Requires, res.Bind, res.Groups)
 	}
-	if err := checkResolved(res, requires, droppedProviders(opened, leftOut)); err != nil {
+	dropped := droppedProviders(opened, leftOut)
+	started, replaced := workflowRoles(res, dropped, opts.Base, opts.StackAs)
+	if err := checkResolved(res, requires, dropped, started, replaced); err != nil {
 		return nil, err
 	}
 	if err := workflowsShipped(p, declared, opts.Base, opts.StackAs); err != nil {
+		return nil, err
+	}
+	if err := checkPlans(res, p, opts.Base, opts.StackAs); err != nil {
+		return nil, err
+	}
+	if err := checkReviewGroups(res, p, opts.Base, opts.StackAs); err != nil {
+		return nil, err
+	}
+	if err := checkHooks(res, p, opts); err != nil {
+		return nil, err
+	}
+	if err := checkContracts(res, opened); err != nil {
+		return nil, err
+	}
+	if err := checkNotes(res); err != nil {
 		return nil, err
 	}
 	if len(instructions) > 0 {
@@ -524,36 +682,238 @@ func addPushChecks(res *Result, checkers map[string]string, dir string, root *os
 	}
 	for _, c := range checks {
 		if c.Type == verdictType {
-			return fmt.Errorf("Remove the push check for %s from module %s: a verdict is sent by qory run verdict, which push checks do not cover", verdictType, shown(name))
+			return exports.Errorf("Remove the push check for %s from module %s.\n  qory run verdict sends a verdict, and push checks do not cover it.", verdictType, shown(name))
 		}
 		if other, ok := checkers[c.Type]; ok {
-			return fmt.Errorf("Remove the push check for %s from module %s or module %s: a type has one push check, and both modules declare one", c.Type, shown(other), shown(name))
+			return duplicatePushCheck(c.Type, other, name)
 		}
 		checkers[c.Type] = name
 		program := c.Command[0]
 		shownProgram := exports.Value(filepath.ToSlash(program), false)
 		info, err := root.Stat(program)
 		if err != nil {
-			return fmt.Errorf("Add %s to module %s, or change its push check for %s: the module has no file at that path", shownProgram, shown(name), c.Type)
+			return exports.Errorf("Add the program of the push check to its module, or change its path.\n  Module %s has no file at %s, the program of the push check for %s.", shown(name), shownProgram, c.Type)
 		}
 		if !info.Mode().IsRegular() {
-			return fmt.Errorf("Set the push check for %s of module %s to a program file: %s is not a file", c.Type, shown(name), shownProgram)
+			return exports.Errorf("Set the program of the push check to a file in its module.\n  %s of module %s is not a file, and it is the program of the push check for %s.", shownProgram, shown(name), c.Type)
 		}
-		for _, e := range res.Excludes {
-			if e.Module != name || e.Path == "" {
-				continue
-			}
-			entry, err := filepath.Rel(dir, e.Path)
-			if err != nil || entry != program && !strings.HasPrefix(program, entry+string(filepath.Separator)) {
-				continue
-			}
-			return fmt.Errorf("Keep %s/%s in module %s, or move %s out of it: the program of the push check for %s is in %s/%s, which an exclude or only of module %s leaves out",
-				e.Kind, shown(e.Name), shown(name), shownProgram, c.Type, e.Kind, shown(e.Name), shown(name))
+		if e, ok := excludedProgram(res, dir, name, program); ok {
+			return exports.Errorf("Keep the program of the push check in its module, or move it out of the left-out entry.\n  The program %s of the push check for %s is in %s/%s, and an exclude or only of module %s leaves %s/%s out.",
+				shownProgram, c.Type, e.Kind, shown(e.Name), shown(name), e.Kind, shown(e.Name))
 		}
 		command := append([]string{"$QORY_HARNESS_HOME/modules/" + name + "/" + filepath.ToSlash(program)}, c.Command[1:]...)
 		res.PushChecks = append(res.PushChecks, PushCheck{Type: c.Type, Module: name, Command: command, Reads: c.Reads})
 	}
 	return nil
+}
+
+// SubmitProgram is the program of the submit step that the composed harness declares.
+type SubmitProgram struct {
+	// Module is the module that declares the program.
+	Module string `json:"module"`
+	// Command is the program and its arguments. The program is
+	// $QORY_HARNESS_HOME/modules/<module>/<path>, before substitution.
+	Command []string `json:"command"`
+}
+
+// addSubmitProgram sets the submit program of the module name at dir in the result. A
+// second module that declares one fails the compose, and so does a program that is not a
+// file in the module, read through root when it is not nil, and one in an entry the
+// module's exclude or only leaves out.
+func addSubmitProgram(res *Result, dir string, root *os.Root, name string, program *module.SubmitProgram) error {
+	if program == nil {
+		return nil
+	}
+	if res.SubmitProgram != nil {
+		return exports.Errorf("Remove submit_program from module %s or module %s.\n  A composed harness has one submit program, and both modules declare one.", shown(res.SubmitProgram.Module), shown(name))
+	}
+	if root == nil {
+		opened, err := os.OpenRoot(dir)
+		if err != nil {
+			return exports.HideError(err)
+		}
+		defer opened.Close()
+		root = opened
+	}
+	path := program.Command[0]
+	shownProgram := exports.Value(filepath.ToSlash(path), false)
+	info, err := root.Stat(path)
+	if err != nil {
+		return exports.Errorf("Add %s to module %s, or change its submit_program.\n  Module %s has no file at %s.", shownProgram, shown(name), shown(name), shownProgram)
+	}
+	if !info.Mode().IsRegular() {
+		return exports.Errorf("Set the submit_program of module %s to a program file.\n  %s is not a file.", shown(name), shownProgram)
+	}
+	if e, ok := excludedProgram(res, dir, name, path); ok {
+		return exports.Errorf("%s\n  The submit_program of module %s is in %s/%s, and an exclude or only of module %s leaves %s/%s out.",
+			altFix(fmt.Sprintf("Keep %s/%s in module %s", e.Kind, shown(e.Name), shown(name)), "move "+shownProgram+" out of it"), shown(name), e.Kind, shown(e.Name), shown(name), e.Kind, shown(e.Name))
+	}
+	command := append([]string{"$QORY_HARNESS_HOME/modules/" + name + "/" + filepath.ToSlash(path)}, program.Command[1:]...)
+	res.SubmitProgram = &SubmitProgram{Module: name, Command: command}
+	return nil
+}
+
+// SubmitProgramFor is a copy of the submit program rendered for a home, with every
+// $QORY_HARNESS_HOME in the command replaced the way [Result.PushChecksFor] replaces it;
+// nil when no module declares one.
+func (r *Result) SubmitProgramFor(home string) *SubmitProgram {
+	if r.SubmitProgram == nil {
+		return nil
+	}
+	command := make([]string, len(r.SubmitProgram.Command))
+	for i, word := range r.SubmitProgram.Command {
+		command[i] = ForHome(word, home).(string)
+	}
+	return &SubmitProgram{Module: r.SubmitProgram.Module, Command: command}
+}
+
+// duplicatePushCheck is the refusal for a type that the modules first and second both
+// declare a push check for, shaped as [duplicateScopeCheck] is: the fix has the type and
+// the modules when it has at most [exports.LineMax] characters, and otherwise has none of
+// them, and the second line has them.
+func duplicatePushCheck(typ, first, second string) error {
+	if fix := fmt.Sprintf("Remove the push check for %s from module %s or module %s.", typ, shown(first), shown(second)); fits(fix) {
+		return exports.Errorf("%s\n  A type has one push check, and both modules declare one.", fix)
+	}
+	return exports.Errorf("Remove the push check for the type from one of the two modules.\n  Modules %s and %s both declare one for %s, and a type has one push check.", shown(first), shown(second), typ)
+}
+
+// excludedProgram is the entry that the exclude or only of module name at dir leaves out
+// and that holds the program, a path inside the module, so the home can leave the program
+// out.
+func excludedProgram(res *Result, dir, name, program string) (Exclude, bool) {
+	for _, e := range res.Excludes {
+		if e.Module != name || e.Path == "" {
+			continue
+		}
+		entry, err := filepath.Rel(dir, e.Path)
+		if err != nil || entry != program && !strings.HasPrefix(program, entry+string(filepath.Separator)) {
+			continue
+		}
+		return e, true
+	}
+	return Exclude{}, false
+}
+
+// ScopeCheck is the scope check the composed harness declares for the plan of one
+// artifact type: one command, written to take --base <start commit> and --artifacts
+// <folder> as its last arguments, and --inputs <inputs.json> before --base, and to exit 0 when
+// the plan holds.
+type ScopeCheck struct {
+	// Module is the module of the base stack that declares the check.
+	Module string `json:"module"`
+	// Command is the program and its arguments, as the manifest has them. The program is
+	// $QORY_HARNESS_HOME/modules/<module>/<path>, before substitution.
+	Command []string `json:"command"`
+}
+
+// addScopeChecks adds the scope checks of the module name at dir to the result. A type
+// that another module already declares a scope check for fails the compose, and so does
+// a program that is not a file in the module, read through root when it is not nil, and
+// one in an entry the module's exclude or only leaves out, since the home can leave out
+// such an entry.
+func addScopeChecks(res *Result, dir string, root *os.Root, name string, checks map[string][]string) error {
+	if len(checks) == 0 {
+		return nil
+	}
+	if root == nil {
+		opened, err := os.OpenRoot(dir)
+		if err != nil {
+			return exports.HideError(err)
+		}
+		defer opened.Close()
+		root = opened
+	}
+	for _, typ := range slices.Sorted(maps.Keys(checks)) {
+		if other, ok := res.ScopeChecks[typ]; ok {
+			return duplicateScopeCheck(typ, other.Module, name)
+		}
+		c := checks[typ]
+		program := c[0]
+		shownProgram := exports.Value(filepath.ToSlash(program), false)
+		info, err := root.Stat(program)
+		if err != nil {
+			return exports.Errorf("Add the program of the scope check to its module, or change its path.\n  Module %s has no file at %s, the program of the scope check for %s.", shown(name), shownProgram, typ)
+		}
+		if !info.Mode().IsRegular() {
+			return exports.Errorf("Set the program of the scope check to a file in its module.\n  %s of module %s is not a file, and it is the program of the scope check for %s.", shownProgram, shown(name), typ)
+		}
+		if e, ok := excludedProgram(res, dir, name, program); ok {
+			return exports.Errorf("Keep the program of the scope check in its module, or move it out of the left-out entry.\n  The program %s of the scope check for %s is in %s/%s, and an exclude or only of module %s leaves %s/%s out.",
+				shownProgram, typ, e.Kind, shown(e.Name), shown(name), e.Kind, shown(e.Name))
+		}
+		if res.ScopeChecks == nil {
+			res.ScopeChecks = map[string]ScopeCheck{}
+		}
+		res.ScopeChecks[typ] = ScopeCheck{Module: name, Command: append([]string{"$QORY_HARNESS_HOME/modules/" + name + "/" + filepath.ToSlash(program)}, c[1:]...)}
+	}
+	return nil
+}
+
+// duplicateScopeCheck is the refusal for a type that the modules first and second both
+// declare a scope check for. The fix line names the type and the modules when it fits in
+// 98 characters. Otherwise the fix line is the same without the values, and the second
+// line has them, so no length of a name or a type moves the fix past 98 characters.
+func duplicateScopeCheck(typ, first, second string) error {
+	if fix := fmt.Sprintf("Remove the scope check for %s from module %s or %s.", typ, shown(first), shown(second)); fits(fix) {
+		return exports.Errorf("%s\n  A type has one scope check, and both modules declare one.", fix)
+	}
+	return exports.Errorf("Remove the scope check for the type from one of the two modules.\n  Modules %s and %s both declare one for %s, and a type has one scope check.", shown(first), shown(second), typ)
+}
+
+// checkPlans refuses a workflow of the stack whose plan type no module of the base stack
+// declares a scope check for, for the first such workflow in sorted order, so no plan
+// goes unchecked. The refusal is one line when it fits in 98 characters, and the
+// alternative moves to a second line otherwise, as [altFix] does. The check is the compose's, since the stack alone does not
+// know its modules.
+func checkPlans(res *Result, p *stack.Stack, base *Base, as string) error {
+	for _, name := range slices.Sorted(maps.Keys(p.Workflows)) {
+		plan := p.Workflows[name].Plan
+		if plan == "" {
+			continue
+		}
+		if _, ok := res.ScopeChecks[plan]; !ok {
+			return exports.Errorf("%s\n  No module of the stack declares a scope check for %s.\n  workflows.%s is in %s.", altFix(fmt.Sprintf("Add a scope check for %s to a module's scope_checks", plan), fmt.Sprintf("remove `plan: %s` from %s in the stack", plan, name)), plan, name, stackFile(p, base, as))
+		}
+	}
+	return nil
+}
+
+// checkReviewGroups refuses a workflow of the stack whose review_group is no group role
+// of the composed harness, or is one with no member, for the first such workflow in sorted
+// order. The group is the key agents/<review_group> of [Result.Groups], which has the
+// key for each group role a module declares, nil for one with no member. The check is
+// the compose's, since the stack alone does not know its modules.
+func checkReviewGroups(res *Result, p *stack.Stack, base *Base, as string) error {
+	for _, name := range slices.Sorted(maps.Keys(p.Workflows)) {
+		group := p.Workflows[name].ReviewGroup
+		if group == "" {
+			continue
+		}
+		members, ok := res.Groups["agents/"+group]
+		switch {
+		case !ok:
+			return exports.Errorf("Change review_group of %s to a group role.\n  No module of the stack declares the group role %s.\n  workflows.%s is in %s.", name, shownKey("agents/"+group), name, stackFile(p, base, as))
+		case len(members) == 0:
+			return exports.Errorf("%s\n  The group role %s has no member.\n  workflows.%s is in %s.", altFix("Fill "+shownKey("agents/"+group), fmt.Sprintf("change review_group of %s", name)), shownKey("agents/"+group), name, stackFile(p, base, as))
+		}
+	}
+	return nil
+}
+
+// stackFile is the file that defines the stack as a refusal prints it: the qory-stack.yaml
+// of the base stack a checkout extends, with the base's name and pin, the name the caller
+// gives a stack it did not read from a file, or the file of the stack.
+func stackFile(p *stack.Stack, base *Base, as string) string {
+	switch {
+	case base != nil:
+		return "the " + stack.FileName + " of the base stack " + base.String()
+	case as != "":
+		return as
+	case p.File != "":
+		return filepath.Base(p.File)
+	}
+	return "the stack"
 }
 
 // PushChecksFor is a copy of the push checks rendered for a home, with every
@@ -570,6 +930,24 @@ func (r *Result) PushChecksFor(home string) []PushCheck {
 			command[j] = ForHome(word, home).(string)
 		}
 		out[i] = PushCheck{Type: c.Type, Module: c.Module, Command: command, Reads: slices.Clone(c.Reads)}
+	}
+	return out
+}
+
+// ScopeChecksFor is a copy of the scope checks rendered for a home, with every
+// $QORY_HARNESS_HOME in a command replaced the way [Result.PushChecksFor] replaces it; nil
+// when there is none.
+func (r *Result) ScopeChecksFor(home string) map[string]ScopeCheck {
+	if len(r.ScopeChecks) == 0 {
+		return nil
+	}
+	out := make(map[string]ScopeCheck, len(r.ScopeChecks))
+	for typ, c := range r.ScopeChecks {
+		command := make([]string, len(c.Command))
+		for i, word := range c.Command {
+			command[i] = ForHome(word, home).(string)
+		}
+		out[typ] = ScopeCheck{Module: c.Module, Command: command}
 	}
 	return out
 }
@@ -591,7 +969,12 @@ func workflowsShipped(p *stack.Stack, composed map[string]bool, base *Base, as s
 		}
 		w, prefixed := shown(name), shown(stack.WorkflowEntry(name))
 		if base != nil {
-			lines = append(lines, fmt.Sprintf("add a skill or command %s to a module of the base stack %s, or remove %s from the workflows of its %s: the stack declares the workflow %s, and none of its modules ships a skill or command %s or %s", prefixed, base.String(), w, stack.FileName, w, prefixed, w))
+			fix := fmt.Sprintf("Add skill or command %s to a module of %s, or remove workflow %s.", prefixed, base.String(), w)
+			if !fits(fix) {
+				// The cause lines name the base stack.
+				fix = fmt.Sprintf("Add skill or command %s to a module, or remove workflow %s.", prefixed, w)
+			}
+			lines = append(lines, fmt.Sprintf("%s\n  The base stack %s declares the workflow %s in its %s.\n  No module of %s ships a skill or command %s or %s.", fix, base.String(), w, stack.FileName, base.String(), prefixed, w))
 			continue
 		}
 		in := "the stack"
@@ -601,16 +984,22 @@ func workflowsShipped(p *stack.Stack, composed map[string]bool, base *Base, as s
 		case p.File != "":
 			in += " in " + filepath.Base(p.File)
 		}
-		lines = append(lines, fmt.Sprintf("add a skill or command %s to a module of %s, or remove %s from its workflows: the stack declares the workflow %s, and none of its modules ships a skill or command %s or %s", prefixed, in, w, w, prefixed, w))
+		fix := fmt.Sprintf("Add skill or command %s to a module of %s, or remove workflow %s.", prefixed, in, w)
+		if !fits(fix) {
+			// The cause lines name the stack.
+			fix = fmt.Sprintf("Add skill or command %s to a module, or remove workflow %s.", prefixed, w)
+		}
+		lines = append(lines, fmt.Sprintf("%s\n  %s declares the workflow %s.\n  No module of %s ships a skill or command %s or %s.", fix, upperFirst(in), w, in, prefixed, w))
 	}
 	if len(lines) == 0 {
 		return nil
 	}
-	return errors.New(strings.Join(lines, "\n"))
+	return errors.New(exports.Fit(strings.Join(lines, "\n")))
 }
 
-// exportEnv adds a module's exported variables to the result, each as
-// $QORY_HARNESS_HOME/modules/<module>/<path>, the path left out for ".". Two modules
+// exportEnv adds a module's exported variables to the result, a path inside the module
+// as $QORY_HARNESS_HOME/modules/<module>/<path>, the path left out for ".", and an
+// absolute path as it is, never joined to the module's folder. Two modules
 // exporting one name with different values is an error, since neither is the one to
 // keep, unless the configuration's env, decided, names it. The same value twice is fine.
 func exportEnv(res *Result, exporters map[string]string, module string, env, decided map[string]string) error {
@@ -620,15 +1009,19 @@ func exportEnv(res *Result, exporters map[string]string, module string, env, dec
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		value := "$QORY_HARNESS_HOME/modules/" + module
-		if env[name] != "." {
-			value += "/" + filepath.ToSlash(env[name])
+		value := env[name]
+		if !filepath.IsAbs(value) {
+			value = "$QORY_HARNESS_HOME/modules/" + module
+			if env[name] != "." {
+				value += "/" + filepath.ToSlash(env[name])
+			}
 		}
 		if _, settled := decided[name]; settled {
 			continue
 		}
 		if other, ok := exporters[name]; ok && res.Env[name] != value {
-			return fmt.Errorf("env %s is exported by modules %s and %s; set it in qory.yaml to decide", shown(name), shown(other), shown(module))
+			return exports.Refuse(fmt.Sprintf("Set env %s in %s to decide its value.", shown(name), res.Stack.ConfigFile()),
+				fmt.Sprintf("Modules %s and %s export %s with different values.", shown(other), shown(module), shown(name)))
 		}
 		exporters[name] = module
 		res.Env[name] = value
@@ -685,9 +1078,11 @@ func (r *Result) LaunchEnv(runtime, file string, path ...string) ([]Var, error) 
 			if name == "QORY_HARNESS_HOME" {
 				continue
 			}
-			value, err := envValue(env[name])
-			if err != nil {
-				return nil, fmt.Errorf("%s: %s.%s %w", exports.HidePath(prefix), key, shown(name), err)
+			value, ok := envValue(env[name])
+			if !ok {
+				return nil, exports.Refuse(fmt.Sprintf("Set %s.%s to a string, a number, or a boolean.", key, shown(name)),
+					"A variable's value is text.",
+					fmt.Sprintf("%s.%s is in %s.", key, shown(name), exports.HidePath(prefix)))
 			}
 			vars[name] = Var{Name: name, Value: value, From: "module " + r.setBy[prefix+"/"+key+"."+name] + ", " + prefix}
 		}
@@ -707,19 +1102,19 @@ func (r *Result) LaunchEnv(runtime, file string, path ...string) ([]Var, error) 
 }
 
 // envValue is a settings value as a variable's text: a string as it is, a number and a
-// boolean as they print.
-func envValue(v any) (string, error) {
+// boolean as they print. It is false for any other value.
+func envValue(v any) (string, bool) {
 	switch v := v.(type) {
 	case string:
-		return v, nil
+		return v, true
 	case bool:
-		return strconv.FormatBool(v), nil
+		return strconv.FormatBool(v), true
 	case float64:
-		return strconv.FormatFloat(v, 'f', -1, 64), nil
+		return strconv.FormatFloat(v, 'f', -1, 64), true
 	case int64:
-		return strconv.FormatInt(v, 10), nil
+		return strconv.FormatInt(v, 10), true
 	}
-	return "", fmt.Errorf("is not a string, a number or a boolean; a variable's value is text")
+	return "", false
 }
 
 // selectVariant picks the one variant of a module that serves every targeted runtime.
@@ -730,19 +1125,19 @@ func envValue(v any) (string, error) {
 // to render in that case: the compose refuses and lists both runtimes, the way it refuses
 // a collision. A module with no variants, or one whose variants resolve the same way for
 // every targeted runtime, composes for all of them.
-func selectVariant(m *module.Manifest, pl stack.Module, runtimes stack.Runtimes, name string) (string, error) {
-	first, err := module.SelectVariant(m, pl.Variant, runtimes.First())
+func selectVariant(m *module.Manifest, pl stack.Module, runtimes stack.Runtimes, name, declared string) (string, error) {
+	first, err := module.SelectVariant(m, pl.Variant, runtimes.First(), declared)
 	if err != nil {
 		return "", err
 	}
 	for _, r := range runtimes[1:] {
-		v, err := module.SelectVariant(m, pl.Variant, r)
+		v, err := module.SelectVariant(m, pl.Variant, r, declared)
 		if err != nil {
 			return "", err
 		}
 		if v != first {
-			return "", fmt.Errorf("module %s reads from %s for %s and from %s for %s; compose one runtime at a time, or select one variant of the module for both",
-				shown(name), variantName(first), shown(runtimes.First()), variantName(v), shown(r))
+			return "", exports.Refuse(altFix(fmt.Sprintf("Select one variant of module %s for both runtimes", shown(name)), "compose one runtime at a time"),
+				fmt.Sprintf("Module %s reads from %s for %s and from %s for %s.", shown(name), variantName(first), shown(runtimes.First()), variantName(v), shown(r)))
 		}
 	}
 	return first, nil
@@ -764,6 +1159,15 @@ func shown(name string) string { return accesskey.ShownName(name, false) }
 // name as [accesskey.ShownName] prints it.
 func described(kind, name string) string { return module.Describe(shown(kind), shown(name)) }
 
+// upperFirst is s with its first letter in upper case, for a line that starts with a
+// phrase such as "the stack in qory.yaml".
+func upperFirst(s string) string {
+	if s == "" || !unicode.IsLower(rune(s[0])) {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}
+
 // Need is one thing a composed entry needs beside it: an entry its manifest's requires
 // lists, or one its documents reference.
 type Need struct {
@@ -779,9 +1183,9 @@ type Need struct {
 
 // needs joins, per entry of the module, what the manifest's requires names and what the
 // entry's documents reference, a reference to a bound role resolved to the entry it is
-// bound to. Each key comes once per entry, the manifest's first, then the references in
-// their sorted order.
-func needs(l *module.Module, requires map[string][]string, bind map[string]string) map[string][]Need {
+// bound to, and a reference to a group role to each of its members. Each key comes once
+// per entry, the manifest's first, then the references in their sorted order.
+func needs(l *module.Module, requires map[string][]string, bind map[string]string, groups map[string][]string) map[string][]Need {
 	out := map[string][]Need{}
 	for key, list := range requires {
 		for _, need := range list {
@@ -791,20 +1195,29 @@ func needs(l *module.Module, requires map[string][]string, bind map[string]strin
 	for _, e := range l.Entries {
 		key := e.Kind + "/" + e.Name
 		for _, ref := range e.References {
-			need := Need{Key: ref, Reference: true}
+			kind, _, _ := strings.Cut(ref, "/")
+			list := []Need{{Key: ref, Reference: true}}
 			if to, ok := bind[ref]; ok {
-				kind, _, _ := strings.Cut(ref, "/")
-				need.Key, need.Role = kind+"/"+to, ref
-			}
-			dup := false
-			for _, have := range out[key] {
-				if have.Key == need.Key {
-					dup = true
-					break
+				list = []Need{{Key: kind + "/" + to, Role: ref, Reference: true}}
+			} else if members, ok := groups[ref]; ok {
+				// A group with no member needs nothing here; [checkResolved] refuses a
+				// reference to it.
+				list = nil
+				for _, m := range members {
+					list = append(list, Need{Key: kind + "/" + m, Role: ref, Reference: true})
 				}
 			}
-			if !dup {
-				out[key] = append(out[key], need)
+			for _, need := range list {
+				dup := false
+				for _, have := range out[key] {
+					if have.Key == need.Key {
+						dup = true
+						break
+					}
+				}
+				if !dup {
+					out[key] = append(out[key], need)
+				}
 			}
 		}
 	}
@@ -812,26 +1225,30 @@ func needs(l *module.Module, requires map[string][]string, bind map[string]strin
 }
 
 // UnresolvedError is the compose refusing what does not resolve against the composed
-// entries: a binding to an entry that is not composed, a role bound while an entry of
-// its name is composed, a requirement or a reference that nothing composed meets. Every
-// failure comes at once, one line each, the bindings first, then the entries in their
-// sorted order, so one compose lists every site there is to fix.
+// entries: a workflow that starts an agent role nothing fills, a binding to an entry that
+// is not composed, a role bound while an entry of its name is composed, a requirement or
+// a reference that nothing composed meets. Every failure comes at once, one line each,
+// the workflows first, then the bindings, then the entries in their sorted order, so one
+// compose lists every site there is to fix. A workflow's failure is a fix line and an
+// indented cause line.
 type UnresolvedError struct {
 	// Lines are the failures, one per line, in the order they print.
 	Lines []string
 }
 
-func (e *UnresolvedError) Error() string { return strings.Join(e.Lines, "\n") }
+func (e *UnresolvedError) Error() string { return exports.Fit(strings.Join(e.Lines, "\n")) }
 
 // checkResolved returns an error for a compose in which a role, a requirement or a
-// reference does not resolve. requires holds each module's needs by module name, keyed
+// reference does not resolve. started are the failures of [workflowRoles], which come
+// first, and replaced the pairs of an entry and a reference they stand for, for which
+// checkResolved adds no line. requires contains each module's needs by module name, keyed
 // <kind>/<name>. A needed entry may come from any module, since a name is composed once;
 // an entry that was left out has no needs to meet. A role is checked once, with the layer
 // that set it, and a reference through it adds no line: the role is what there is to fix.
 // The message says why an entry is missing: a module's exclude left it out, a module
 // provides the role with an entry a block left out (dropped, keyed by role), or no
 // module ships it, and for a reference that no role of that name is set either.
-func checkResolved(res *Result, requires map[string]map[string][]Need, dropped map[string][]Role) error {
+func checkResolved(res *Result, requires map[string]map[string][]Need, dropped map[string][]Role, started []string, replaced map[string]bool) error {
 	composed := map[string]bool{}
 	for _, e := range res.Entries {
 		composed[e.Kind+"/"+e.Name] = true
@@ -843,39 +1260,105 @@ func checkResolved(res *Result, requires map[string]map[string][]Need, dropped m
 		}
 		return x.Module
 	}
-	var lines []string
+	lines := slices.Clone(started)
+	named := map[string]bool{}
 	for _, r := range res.Roles {
+		if r.Replaced {
+			continue
+		}
 		role, to := r.Role, r.Name
 		kind, name, _ := strings.Cut(role, "/")
-		if composed[role] {
+		if composed[role] && !named[role] {
+			// A group's members share the role's name, which is checked once.
+			named[role] = true
 			for _, e := range res.Entries {
 				if e.Kind != kind || e.Name != name {
 					continue
 				}
 				if r.Module != "" {
-					lines = append(lines, fmt.Sprintf("Rename role %s in the provides of module %s: module %s ships %s, and a role's name is no entry's.", shown(role), shown(r.Module), shown(e.Module), described(kind, name)))
+					lines = append(lines, fmt.Sprintf("Rename role provides.%s in module %s.\n  Module %s ships %s, and a role's name is no entry's.", bindKey(role), checkoutName(res, r.Module), checkoutName(res, e.Module), described(kind, name)))
 					continue
 				}
-				lines = append(lines, fmt.Sprintf("bind %s defines a role, and module %s ships %s; a role's name is no entry's", shown(role), shown(e.Module), described(kind, name)))
+				lines = append(lines, fmt.Sprintf("Rename role %s in bind, or rename %s in module %s.\n  The bind defines role %s, and module %s ships %s: a role and an entry cannot share a name.", bindKey(role), described(kind, name), checkoutName(res, e.Module), bindKey(role), checkoutName(res, e.Module), described(kind, name)))
 			}
 		}
 		if composed[kind+"/"+to] {
 			continue
 		}
+		if by := leftOut(kind, to); r.Group && (by == "" || r.Module != "") {
+			if fixedLists(res, r) > 0 {
+				// The reader edits no list of the base stack: a module of qory.yaml that
+				// ships the agent fills the member.
+				fix := fmt.Sprintf("Ask the base stack's maintainer to ship %s.", described(kind, to))
+				if baseAllowsAgents(res) {
+					fix = fmt.Sprintf("Ship %s in a module of %s, or ask the base stack's maintainer to ship it.", described(kind, to), docFile(res.Stack))
+					if !fits(fix) {
+						// The cause line names the agent.
+						fix = fmt.Sprintf("Ship the agent in a module of %s, or ask the base stack's maintainer to ship it.", docFile(res.Stack))
+					}
+				}
+				lists := listsOf(res, r)
+				these := "this list adds it:"
+				if len(lists) > 1 {
+					these = "these lists add it:"
+				}
+				lines = append(lines, fmt.Sprintf("%s\n  No module ships %s, and %s%s", fix, described(kind, to), these, itemLines(lists)))
+				continue
+			}
+			// Each list that adds the member is in the fix, so that following it removes
+			// the member.
+			lead := "Ship " + described(kind, to) + ", or "
+			remove, items, many := addedBy(lead, listsOf(res, r))
+			cause := fmt.Sprintf("No module ships %s.", described(kind, to))
+			switch {
+			case many:
+				cause = fmt.Sprintf("No module ships %s, and these lists add it:%s", described(kind, to), items)
+			case items != "":
+				cause = fmt.Sprintf("No module ships %s, and this list adds it:%s", described(kind, to), items)
+			}
+			lines = append(lines, fmt.Sprintf("%s%s.\n  %s", lead, remove, cause))
+			continue
+		} else if r.Group {
+			// A member only a bind adds, which a module's exclude or only left out.
+			lead := "Compose " + described(kind, to) + ", or "
+			remove, items, _ := addedBy(lead, listsOf(res, r))
+			cause := fmt.Sprintf("Module %s leaves out %s.", checkoutName(res, by), described(kind, to))
+			if x := excludeOf(res, kind, to); x != nil && x.Listed != "" {
+				cause = fmt.Sprintf("The exclude of module %s in %s leaves out %s.", shown(x.Listed), res.Stack.ConfigFile(), described(kind, to))
+			}
+			if items != "" {
+				cause += "\n  This list adds it:" + items
+			}
+			lines = append(lines, fmt.Sprintf("%s%s.\n  %s", lead, remove, cause))
+			continue
+		}
 		if r.Module != "" {
 			// A provided entry that an exclude left out provides nothing, see [setRoles].
-			lines = append(lines, fmt.Sprintf("Ship %s in a module, or remove provides.%s.%s from module %s: no module ships %s.", described(kind, to), shown(kind), shown(name), shown(r.Module), described(kind, to)))
+			lines = append(lines, fmt.Sprintf("%s\n  No module ships %s.", altFix(fmt.Sprintf("Ship %s in a module", described(kind, to)), fmt.Sprintf("remove provides.%s.%s from module %s", shown(kind), shown(name), checkoutName(res, r.Module))), described(kind, to)))
 			continue
 		}
 		if by := leftOut(kind, to); by != "" {
-			lines = append(lines, fmt.Sprintf("bind %s selects %s, which module %s leaves out", shown(role), described(kind, to), shown(by)))
+			lines = append(lines, fmt.Sprintf("Keep %s in module %s, or change bind %s.\n  The bind %s selects %s, and module %s leaves it out.", described(kind, to), checkoutName(res, by), bindKey(role), bindKey(role), described(kind, to), checkoutName(res, by)))
 			continue
 		}
-		lines = append(lines, fmt.Sprintf("bind %s selects %s, which no module ships", shown(role), described(kind, to)))
+		lines = append(lines, fmt.Sprintf("Ship %s in a module, or change bind %s.\n  The bind %s selects %s, and no module ships it.", described(kind, to), bindKey(role), bindKey(role), described(kind, to)))
 	}
 	for _, e := range res.Entries {
+		for _, ref := range e.References {
+			members, group := res.Groups[ref]
+			if !group {
+				continue
+			}
+			if file, ok := e.Front[ref]; ok {
+				lines = append(lines, fmt.Sprintf("Remove ${qory:%s} from the front matter.\n  A group resolves to a list.\n  The reference is in the front matter of %s of module %s.", shown(ref), exports.HidePath(file), checkoutName(res, e.Module)))
+				continue
+			}
+			if len(members) == 0 {
+				lines = append(lines, noMember(res, e, ref))
+			}
+		}
 		for _, need := range requires[e.Module][e.Kind+"/"+e.Name] {
-			if composed[need.Key] || need.Role != "" {
+			if composed[need.Key] || need.Role != "" || need.Reference && replaced[e.Kind+"/"+e.Name+" "+need.Key] {
 				continue
 			}
 			kind, name, _ := strings.Cut(need.Key, "/")
@@ -883,36 +1366,66 @@ func checkResolved(res *Result, requires map[string]map[string][]Need, dropped m
 			if need.Reference {
 				verb = "references"
 			}
+			// entry is the cause, the entry and what it needs; drop is the fix that removes
+			// the need.
+			entry := fmt.Sprintf("The %s of module %s %s %s", described(e.Kind, e.Name), checkoutName(res, e.Module), verb, described(kind, name))
+			drop := "remove it from the requires of " + described(e.Kind, e.Name)
+			if need.Reference {
+				drop = "remove the reference from " + described(e.Kind, e.Name)
+			}
 			if x := excludeOf(res, kind, name); x != nil && x.Listed != "" {
-				lines = append(lines, fmt.Sprintf("remove %s from the exclude of module %s in qory.yaml, or ship it in a module of the repository: module %s: %s %s %s, which the exclude of module %s in qory.yaml leaves out", shownKey(need.Key), shown(x.Listed), shown(e.Module), described(e.Kind, e.Name), verb, described(kind, name), shown(x.Listed)))
+				lines = append(lines, fmt.Sprintf("%s\n  %s.\n  The exclude of module %s in %s leaves %s out.", altFix(fmt.Sprintf("Remove %s from the exclude of module %s", shownKey(need.Key), shown(x.Listed)), "ship it in a module of the repository"), entry, shown(x.Listed), res.Stack.ConfigFile(), described(kind, name)))
 				continue
 			}
 			if by := leftOut(kind, name); by != "" {
-				lines = append(lines, fmt.Sprintf("module %s: %s %s %s, which module %s leaves out", shown(e.Module), described(e.Kind, e.Name), verb, described(kind, name), shown(by)))
+				lines = append(lines, fmt.Sprintf("Keep %s in module %s, or %s.\n  %s, and module %s leaves it out.", described(kind, name), checkoutName(res, by), drop, entry, checkoutName(res, by)))
 				continue
 			}
 			if ps := dropped[need.Key]; need.Reference && len(ps) > 0 {
 				for _, r := range ps {
-					provided := fmt.Sprintf("module %s: %s %s %s, which module %s provides as %s", shown(e.Module), described(e.Kind, e.Name), verb, described(kind, name), shown(r.Module), described(kind, r.Name))
+					provided := fmt.Sprintf("%s, which module %s provides as %s.", entry, checkoutName(res, r.Module), described(kind, r.Name))
 					if x := excludeOf(res, kind, r.Name); x != nil && x.Listed != "" {
-						lines = append(lines, fmt.Sprintf("remove %s from the exclude of module %s in qory.yaml, or ship it in a module of the repository: %s, which the exclude of module %s in qory.yaml leaves out", shownKey(kind+"/"+r.Name), shown(x.Listed), provided, shown(x.Listed)))
+						lines = append(lines, fmt.Sprintf("%s\n  %s\n  The exclude of module %s in %s leaves %s out.", altFix(fmt.Sprintf("Remove %s from the exclude of module %s", shownKey(kind+"/"+r.Name), shown(x.Listed)), "ship it in a module of the repository"), provided, shown(x.Listed), res.Stack.ConfigFile(), described(kind, r.Name)))
 						continue
 					}
-					lines = append(lines, fmt.Sprintf("%s, which module %s leaves out", provided, shown(leftOut(kind, r.Name))))
+					by := checkoutName(res, leftOut(kind, r.Name))
+					lines = append(lines, fmt.Sprintf("Keep %s in module %s, or bind %s to another %s.\n  %s\n  Module %s leaves out %s.", described(kind, r.Name), by, bindKey(need.Key), strings.TrimSuffix(described(kind, ""), " "), provided, by, described(kind, r.Name)))
 				}
 				continue
 			}
-			why := "which no module ships"
 			if need.Reference {
-				why += " or provides and the stack does not bind"
+				fix := fmt.Sprintf("Ship %s, bind %s in %s, or %s.", described(kind, name), bindKey(need.Key), docFile(res.Stack), drop)
+				if !fits(fix) {
+					// The cause line names the entry with the reference.
+					fix = fmt.Sprintf("Ship %s, bind %s in %s, or remove the reference.", described(kind, name), bindKey(need.Key), docFile(res.Stack))
+				}
+				lines = append(lines, fmt.Sprintf("%s\n  %s. No module ships or provides it, and the stack does not bind it.", fix, entry))
+				continue
 			}
-			lines = append(lines, fmt.Sprintf("module %s: %s %s %s, %s", shown(e.Module), described(e.Kind, e.Name), verb, described(kind, name), why))
+			lines = append(lines, fmt.Sprintf("Ship %s in a module, or %s.\n  %s, and no module ships it.", described(kind, name), drop, entry))
 		}
 	}
 	if len(lines) == 0 {
 		return nil
 	}
 	return &UnresolvedError{Lines: lines}
+}
+
+// noMember is the refusal of the reference to ref, a group role with no member, in a
+// document of the entry e. A document of a base module is one the reader of a checkout's
+// qory.yaml does not edit: the fix offers a module in qory.yaml that provides members,
+// when the base lets an extending module ship agents, or asks the base stack's
+// maintainer, and the cause line names the document.
+func noMember(res *Result, e Entry, ref string) string {
+	file := exports.HidePath(e.In[ref])
+	if !baseModule(res, e.Module) || res.Base == nil {
+		return fmt.Sprintf("Fill %s, or remove the reference to it.\n  The group has no member.\n  The reference is in %s of module %s.", shown(ref), file, checkoutName(res, e.Module))
+	}
+	fix := fmt.Sprintf("Ask the base stack's maintainer to fill %s.", shownKey(ref))
+	if baseAllowsAgents(res) {
+		fix = fmt.Sprintf("Add a module to %s that provides %s, or ask the base stack's maintainer.", docFile(res.Stack), shownKey(ref))
+	}
+	return fmt.Sprintf("%s\n  %s of module %s references %s, and the group has no member.", fix, file, checkoutName(res, e.Module), shownKey(ref))
 }
 
 // excludeOf is the first exclude in res that left out the entry of kind and name, nil
@@ -941,6 +1454,13 @@ func (r *Result) Resolve(kind, name string) (string, string) {
 // there.
 func (r *Result) Substitute(text string, address func(kind, name string) string) string {
 	return module.Substitute(text, func(kind, name string) string {
+		if members, ok := r.Groups[kind+"/"+name]; ok {
+			names := make([]string, len(members))
+			for i, m := range members {
+				names[i] = address(kind, m)
+			}
+			return strings.Join(names, ", ")
+		}
 		return address(r.Resolve(kind, name))
 	})
 }
@@ -981,7 +1501,7 @@ func applySelection(l *module.Module, pl stack.Module, env map[string]string, re
 	for _, kind := range sel.KindNames() {
 		for _, name := range sel.Kinds[kind] {
 			if !shipped[kind+"/"+name] {
-				return nil, nil, fmt.Errorf("module %s: %s %s/%s selects nothing the module ships", shown(l.Name), block, shown(kind), shown(name))
+				return nil, nil, exports.Errorf("Remove %s/%s from the %s of module %s.\n  Module %s does not ship %s/%s.", shown(kind), shown(name), block, shown(l.Name), shown(l.Name), shown(kind), shown(name))
 			}
 			named[kind+"/"+name] = true
 		}
@@ -1013,9 +1533,9 @@ func applySelection(l *module.Module, pl stack.Module, env map[string]string, re
 				key := kind + "/" + name
 				if _, ok := pulled[key]; !ok {
 					if !shipped[key] {
-						return nil, nil, fmt.Errorf("module %s: exclude %s selects nothing the module ships", shown(l.Name), shown(key))
+						return nil, nil, exports.Errorf("Remove %s from the exclude of module %s.\n  Module %s does not ship %s.", shown(key), shown(l.Name), shown(l.Name), shown(key))
 					}
-					return nil, nil, fmt.Errorf("module %s: exclude %s selects nothing only brings in; only leaves it out", shown(l.Name), shown(key))
+					return nil, nil, exports.Errorf("Remove %s from the exclude of module %s.\n  The only of module %s does not bring in %s, so the exclude selects nothing.", shown(key), shown(l.Name), shown(l.Name), shown(key))
 				}
 				delete(pulled, key)
 			}
@@ -1034,7 +1554,7 @@ func applySelection(l *module.Module, pl stack.Module, env map[string]string, re
 	l.Entries = kept
 	// The instruction section: named means true in the block.
 	if sel.Instructions && l.Instructions == "" {
-		return nil, nil, fmt.Errorf("module %s: %s instructions selects nothing the module ships; it has no %s", shown(l.Name), block, module.InstructionsName)
+		return nil, nil, exports.Errorf("Remove instructions from the %s of module %s.\n  Module %s has no %s.", block, shown(l.Name), shown(l.Name), module.InstructionsName)
 	}
 	if l.Instructions != "" && sel.Instructions != only {
 		res.Excludes = append(res.Excludes, Exclude{Module: l.Name, Kind: "instructions", Name: module.InstructionsName, Path: l.Instructions})
@@ -1048,11 +1568,11 @@ func applySelection(l *module.Module, pl stack.Module, env map[string]string, re
 		}
 	}
 	if sel.Settings.All && len(fragments) == 0 {
-		return nil, nil, fmt.Errorf("module %s: %s settings selects nothing the module ships; it has no settings fragment", shown(l.Name), block)
+		return nil, nil, exports.Errorf("Remove settings from the %s of module %s.\n  Module %s has no settings fragment.", block, shown(l.Name), shown(l.Name))
 	}
 	for _, name := range sel.Settings.Names {
 		if !fragments[name] {
-			return nil, nil, fmt.Errorf("module %s: %s settings/%s selects nothing the module ships", shown(l.Name), block, exports.HidePath(name))
+			return nil, nil, exports.Errorf("Remove settings/%s from the %s of module %s.\n  Module %s does not ship settings/%s.", exports.HidePath(name), block, shown(l.Name), shown(l.Name), exports.HidePath(name))
 		}
 	}
 	for _, name := range sortedKeys(fragments) {
@@ -1070,11 +1590,11 @@ func applySelection(l *module.Module, pl stack.Module, env map[string]string, re
 	}
 	// The exported variables.
 	if sel.Env.All && len(env) == 0 {
-		return nil, nil, fmt.Errorf("module %s: %s env selects nothing the module ships; it exports no variable", shown(l.Name), block)
+		return nil, nil, exports.Errorf("Remove env from the %s of module %s.\n  Module %s exports no variable.", block, shown(l.Name), shown(l.Name))
 	}
 	for _, name := range sel.Env.Names {
 		if _, ok := env[name]; !ok {
-			return nil, nil, fmt.Errorf("module %s: %s env %s selects nothing the module ships", shown(l.Name), block, shown(name))
+			return nil, nil, exports.Errorf("Remove env %s from the %s of module %s.\n  Module %s exports no variable %s.", shown(name), block, shown(l.Name), shown(l.Name), shown(name))
 		}
 	}
 	remaining := map[string]string{}
@@ -1115,7 +1635,7 @@ func applyCheckoutExclude(l *module.Module, pl stack.Module, res *Result, base *
 			if base != nil {
 				stackText += " " + base.String()
 			}
-			return fmt.Errorf("remove %s from the exclude of module %s in qory.yaml: %s composes no %s from module %s", shownKey(key), shown(pl.BaseName), stackText, shownKey(key), shown(l.Name))
+			return exports.Errorf("Remove %s from the exclude of module %s in %s.\n  %s composes no %s from module %s.", shownKey(key), shown(pl.BaseName), res.Stack.ConfigFile(), upperFirst(stackText), shownKey(key), shown(l.Name))
 		}
 	}
 	var kept []module.Entry
@@ -1138,6 +1658,13 @@ func shownKey(key string) string {
 		return "files/" + exports.HidePath(name)
 	}
 	return shown(kind) + "/" + shown(name)
+}
+
+// bindKey is a <kind>/<role> key as a fix line names it in bind: <kind>.<role>, the
+// form bind takes in qory.yaml.
+func bindKey(key string) string {
+	kind, role, _ := strings.Cut(key, "/")
+	return shown(kind) + "." + shown(role)
 }
 
 // Collision is one entry name that more than one module provides.
@@ -1180,6 +1707,9 @@ type CollisionError struct {
 	// Excluded is the exclude the checkout's qory.yaml lists for a base module, by the
 	// module's name, then by kind, absent for a module it lists none for.
 	Excluded map[string]map[string][]string
+	// File is the name of the file the checkout's modules are listed in, qory.yaml or
+	// harness.yaml; "" when the stack was not read from a file.
+	File string
 }
 
 // Suggest returns, per module, the excludes that resolve every collision by keeping the
@@ -1244,6 +1774,10 @@ func (e *CollisionError) ExcludeOf(l string, excludes map[string]map[string][]st
 // qory.yaml, the entries of every collision included.
 func (e *CollisionError) Error() string {
 	_, excludes := e.Suggest(e.Order)
+	file := e.File
+	if file == "" {
+		file = exports.FileName
+	}
 	var b strings.Builder
 	for i, c := range e.Collisions {
 		if i > 0 {
@@ -1257,12 +1791,13 @@ func (e *CollisionError) Error() string {
 				width = len(shown(e.ExcludeName(l))) + 1
 			}
 		}
-		fmt.Fprintf(&b, "%s/%s is provided by %d modules: %s\n", shown(c.Kind), shown(c.Name), len(c.Modules), strings.Join(named, ", "))
+		entry := shown(c.Kind) + "/" + shown(c.Name)
+		provide := fmt.Sprintf("  %d modules provide %s: %s\n", len(c.Modules), entry, strings.Join(named, ", "))
 		if c.Rename {
-			fmt.Fprintf(&b, "  it belongs to the base stack %s; rename yours\n", shown(c.Base))
+			fmt.Fprintf(&b, "Rename your %s.\n%s  %s belongs to the base stack %s.\n", entry, provide, entry, shown(c.Base))
 			continue
 		}
-		b.WriteString("  keep one and exclude the others, for example\n")
+		fmt.Fprintf(&b, "Keep %s in one module, and exclude it from the others.\n%s  For example:\n", entry, provide)
 		var replaced []string
 		for _, l := range c.Modules[:len(c.Modules)-1] {
 			block := "{" + shown(c.Kind) + ": [" + shown(c.Name) + "]}"
@@ -1275,14 +1810,14 @@ func (e *CollisionError) Error() string {
 			fmt.Fprintf(&b, "    %-*s exclude: %s\n", width, shown(e.ExcludeName(l))+":", block)
 		}
 		if c.Base != "" {
-			fmt.Fprintf(&b, "  write the exclude for a module of the base stack %s in qory.yaml, under harness.modules", shown(c.Base))
+			fmt.Fprintf(&b, "  write the exclude for a module of the base stack %s in %s, under harness.modules", shown(c.Base), file)
 			if len(replaced) > 0 {
-				fmt.Fprintf(&b, ", in place of the exclude qory.yaml lists for %s", strings.Join(replaced, ", "))
+				fmt.Fprintf(&b, ", in place of the exclude %s lists for %s", file, strings.Join(replaced, ", "))
 			}
 			b.WriteString("\n")
 		}
 	}
-	return strings.TrimRight(b.String(), "\n")
+	return exports.Fit(strings.TrimRight(b.String(), "\n"))
 }
 
 // flowBlock writes an exclude in YAML's flow form, kinds sorted: {agents: [a], skills:
@@ -1299,7 +1834,7 @@ func flowBlock(kinds map[string][]string) string {
 // returns nil when no name is owned twice. checkoutExcludes is the exclude qory.yaml lists
 // for each base module, by module name. Keys are sorted, so the message does not follow
 // map order.
-func collisions(owners map[string][]string, modules []Module, base *Base, checkoutExcludes map[string]map[string][]string) error {
+func collisions(owners map[string][]string, modules []Module, base *Base, checkoutExcludes map[string]map[string][]string, p *stack.Stack) error {
 	pin := map[string]string{}
 	sources := map[string]string{}
 	inBase := map[string]bool{}
@@ -1327,6 +1862,9 @@ func collisions(owners map[string][]string, modules []Module, base *Base, checko
 	}
 	sort.Strings(keys)
 	e := &CollisionError{Pins: pin, Sources: sources, Order: order, InBase: listable, Listed: listed, Excluded: checkoutExcludes}
+	if p.File != "" {
+		e.File = p.ConfigFile()
+	}
 	for _, key := range keys {
 		kind, name, _ := strings.Cut(key, "/")
 		c := Collision{Kind: kind, Name: name, Modules: owners[key]}
@@ -1343,6 +1881,10 @@ func collisions(owners map[string][]string, modules []Module, base *Base, checko
 	return e
 }
 
+// CodexReadRulesName is the one file under settings/codex/ that is no fragment: Codex
+// execpolicy rules for a read run, kept as [Result.CodexReadRules].
+const CodexReadRulesName = "read-access.rules"
+
 // mergeFile decodes one settings fragment of the named module, read with readFile, and
 // folds it into the result's target file for the runtime. The extension decides the format, and a TOML
 // document is normalized to the types the JSON decoder produces. The top-level key
@@ -1350,26 +1892,34 @@ func collisions(owners map[string][]string, modules []Module, base *Base, checko
 // A key path another module set to a different value is an error, unless it is env.<NAME>
 // and decided lists NAME: the configuration's value is written then, whatever the
 // fragments set.
-func mergeFile(res *Result, runtime, file, path, module string, decided map[string]string, readFile func(string) ([]byte, error)) error {
+func mergeFile(res *Result, runtime, file, path, modName string, decided map[string]string, readFile func(string) ([]byte, error)) error {
 	data, err := readFile(path)
 	if err != nil {
-		return exports.HideError(err)
+		return exports.ReadErrorOf("the settings fragment of module "+shown(modName), path, err)
 	}
 	src := map[string]any{}
 	switch filepath.Ext(path) {
 	case ".json":
 		if err := json.Unmarshal(data, &src); err != nil {
-			return fmt.Errorf("%s: %w", exports.HidePath(path), exports.HideValueError(err, ""))
+			err = exports.HideValueError(err, "")
+			return module.Caused(err, fmt.Sprintf("Correct the JSON in the settings fragment of module %s.", shown(modName)),
+				err.Error(), "The file is "+exports.HidePath(path)+".")
 		}
 	case ".toml":
 		if err := toml.Unmarshal(data, &src); err != nil {
-			return fmt.Errorf("%s: %w", exports.HidePath(path), exports.HideValueError(err, ""))
+			err = exports.HideValueError(err, "")
+			return module.Caused(err, fmt.Sprintf("Correct the TOML in the settings fragment of module %s.", shown(modName)),
+				err.Error(), "The file is "+exports.HidePath(path)+".")
 		}
 		src = normalize(src).(map[string]any)
 	default:
-		return fmt.Errorf("%s: settings fragments are .json or .toml", exports.HidePath(path))
+		return exports.Refuse(fmt.Sprintf("Rename the settings fragment of module %s to end in .json or .toml.", shown(modName)),
+			"The file is "+exports.HidePath(path)+".")
 	}
-	m := &merger{file: "settings/" + runtime + "/" + file, module: module, setBy: res.setBy}
+	if hooks, ok := src["hooks"]; ok && runtime == "codex" && (file == "config.toml" || file == "hooks.json") {
+		res.CodexHooks = append(res.CodexHooks, HooksFragment{Module: modName, File: file, Hooks: hooks})
+	}
+	m := &merger{file: "settings/" + runtime + "/" + file, module: modName, setBy: res.setBy}
 	dst := res.Settings[runtime][file]
 	for _, key := range sortedKeys(src) {
 		v := src[key]
@@ -1480,7 +2030,10 @@ func (r *Result) SetBy(key string) string { return r.setBy[key] }
 
 // collision is the error for a key path two modules set to different values.
 func (m *merger) collision(path string) error {
-	return fmt.Errorf("%s: %s is set by modules %s and %s with different values", exports.HidePath(m.file), shown(path), shown(m.setBy[m.file+"/"+path]), shown(m.module))
+	first := shown(m.setBy[m.file+"/"+path])
+	return exports.Refuse(fmt.Sprintf("Set %s to one value in both modules.", shown(path)),
+		fmt.Sprintf("Modules %s and %s set %s to different values.", first, shown(m.module), shown(path)),
+		fmt.Sprintf("%s is in %s.", shown(path), exports.HidePath(m.file)))
 }
 
 // exportsAgainstSettings refuses a variable a module's manifest exports that a fragment's
@@ -1497,8 +2050,9 @@ func exportsAgainstSettings(res *Result, exporters map[string]string, decided ma
 					continue
 				}
 				prefix := "settings/" + runtime + "/" + file
-				return fmt.Errorf("%s: env.%s is set by module %s and exported by module %s with different values",
-					exports.HidePath(prefix), shown(name), shown(res.setBy[prefix+"/env."+name]), shown(exporter))
+				return exports.Refuse(fmt.Sprintf("Set env %s in %s to decide its value.", shown(name), res.Stack.ConfigFile()),
+					fmt.Sprintf("Module %s sets env.%s and module %s exports it, with different values.", shown(res.setBy[prefix+"/env."+name]), shown(name), shown(exporter)),
+					fmt.Sprintf("env.%s is in %s.", shown(name), exports.HidePath(prefix)))
 			}
 		}
 	}
@@ -1536,6 +2090,25 @@ func (r *Result) SettingsFor(runtime, file, home string) map[string]any {
 		src = map[string]any{}
 	}
 	return ForHome(src, home).(map[string]any)
+}
+
+// SourceDirs are the folders the compose read its modules from: each module's Dir and,
+// when it differs, its RealDir, in module order without repeats, then [Result.Cache]
+// when it is known. qory copies a file that a link in a Codex home leads to only when it
+// lies in the composed home or in one of them.
+func (r *Result) SourceDirs() []string {
+	var dirs []string
+	for _, m := range r.Modules {
+		for _, d := range []string{m.Dir, m.RealDir} {
+			if d != "" && !slices.Contains(dirs, d) {
+				dirs = append(dirs, d)
+			}
+		}
+	}
+	if r.Cache != "" && !slices.Contains(dirs, r.Cache) {
+		dirs = append(dirs, r.Cache)
+	}
+	return dirs
 }
 
 // MCPFor is a copy of the composed MCP servers rendered for a home, name to object, with
@@ -1659,4 +2232,23 @@ func (r *Result) Close() {
 		root.Close()
 	}
 	r.roots = nil
+}
+
+// declaringFile is the name of the file that declares the stack p: qory-stack.yaml, or
+// qory.yaml for a harness section, as p was read from it. A stack with no file is the
+// stack file name.
+func declaringFile(p *stack.Stack) string {
+	if p.File == "" {
+		return stack.FileName
+	}
+	return filepath.Base(p.File)
+}
+
+// listedIn is the name of the file that lists the module pl: the file that declares the
+// stack p, or the stack file for a module of the base stack, which the base lists.
+func listedIn(p *stack.Stack, pl stack.Module) string {
+	if pl.Base {
+		return stack.FileName
+	}
+	return declaringFile(p)
 }

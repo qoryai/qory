@@ -11,7 +11,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/qoryai/forager/accesskey"
@@ -19,6 +18,8 @@ import (
 
 	"github.com/qoryai/qory/internal/checkout"
 	"github.com/qoryai/qory/internal/exports"
+	"github.com/qoryai/qory/internal/runapi"
+	"github.com/qoryai/qory/internal/runtimeinstall"
 )
 
 // APIVersion is the format version this qory reads, [exports.APIVersion], and the one a
@@ -204,7 +205,7 @@ func (r *Runtimes) UnmarshalYAML(n *yaml.Node) error {
 	}
 	var many []string
 	if err := n.Decode(&many); err != nil {
-		return fmt.Errorf("target.runtime is one runtime name or a list of them: %w", err)
+		return &decodeRefusal{exports.Refuse("Set target.runtime to one runtime name or a list of names.", append(decoderLines(err), "target.runtime is in "+exports.FilePlace+".")...), err}
 	}
 	*r = many
 	return nil
@@ -217,17 +218,27 @@ func (r Runtimes) String() string { return strings.Join(r, ", ") }
 // Validate refuses an empty target, an empty name in it, and the same runtime twice. It
 // is called on a loaded stack, and again by the command module after the --runtime flag
 // has replaced what the stack set.
-func (r Runtimes) Validate() error {
+func (r Runtimes) Validate() error { return r.ValidateAs("target.runtime") }
+
+// ValidateAs is [Runtimes.Validate] for the runtimes that key sets, such as
+// harness.runtime in a machine's configuration, which the refusal prints as key.
+func (r Runtimes) ValidateAs(key string) error {
+	return r.ValidateAt(key, key+" is in "+exports.FilePlace+".")
+}
+
+// ValidateAt is [Runtimes.ValidateAs] with where as the last line of the refusal, for a
+// list that a flag or the configuration set, which no file of the document contains.
+func (r Runtimes) ValidateAt(key, where string) error {
 	if len(r) == 0 {
-		return errors.New("target.runtime is required")
+		return exports.Refuse("Set "+key+" to one runtime name or a list of names.", "No runtime is set.", where)
 	}
 	seen := map[string]bool{}
 	for _, name := range r {
 		if name == "" {
-			return errors.New("target.runtime lists an empty runtime")
+			return exports.Refuse("Remove the empty name from "+key+".", "A runtime name is not empty.", where)
 		}
 		if seen[name] {
-			return fmt.Errorf("target.runtime lists %s twice", accesskey.ShownName(name, false))
+			return exports.Refuse(fmt.Sprintf("List %s once in %s.", accesskey.ShownName(name, false), key), key+" lists it twice.", where)
 		}
 		seen[name] = true
 	}
@@ -260,6 +271,10 @@ type Extending struct {
 	// Target is the targets the stack is written for, and so the ones a checkout
 	// extending it may compose for; nil accepts every target.
 	Target *TargetPolicy `yaml:"target,omitempty"`
+	// Hooks lets a checkout extending the stack add workflow hooks at the hook points
+	// its workflows declare, within these limits; nil allows no workflow hook. A
+	// workflow hook is not a runtime hook, which Kinds never allows.
+	Hooks *HookLimits `yaml:"hooks,omitempty"`
 }
 
 // TargetPolicy is what a stack sets under extending.target: the runtimes and the
@@ -298,7 +313,7 @@ func (n *Names) UnmarshalYAML(node *yaml.Node) error {
 	}
 	var many []string
 	if err := node.Decode(&many); err != nil {
-		return fmt.Errorf("one name or a list of them: %w", err)
+		return &decodeRefusal{exports.Refuse("Set extending.target.runtime and extending.target.model each to one name or a list of names.", append(decoderLines(err), "extending.target is in "+exports.FilePlace+".")...), err}
 	}
 	*n = many
 	return nil
@@ -307,7 +322,7 @@ func (n *Names) UnmarshalYAML(node *yaml.Node) error {
 // validate refuses a policy naming nothing, an empty name and a name given twice.
 func (t *TargetPolicy) validate() error {
 	if len(t.Runtime) == 0 && len(t.Model) == 0 {
-		return errors.New("extending.target lists no runtime and no model; it lists the runtimes, the models, or both, a checkout may compose for")
+		return exports.Refuse("List a runtime, a model, or both in extending.target.", "The block lists neither. It lists the runtimes and the models a checkout may compose for.", "extending.target is in "+exports.FilePlace+".")
 	}
 	for _, l := range []struct {
 		key   string
@@ -317,10 +332,10 @@ func (t *TargetPolicy) validate() error {
 		seen := map[string]bool{}
 		for _, name := range l.names {
 			if name == "" {
-				return fmt.Errorf("extending.target.%s lists an empty name", l.key)
+				return exports.Refuse(fmt.Sprintf("Remove the empty name from extending.target.%s.", l.key), "A name is not empty.", "extending.target is in "+exports.FilePlace+".")
 			}
 			if seen[name] {
-				return fmt.Errorf("extending.target.%s lists %s twice", l.key, l.shown(name))
+				return exports.Refuse(fmt.Sprintf("List %s once in extending.target.%s.", l.shown(name), l.key), "extending.target."+l.key+" lists it twice.", "extending.target is in "+exports.FilePlace+".")
 			}
 			seen[name] = true
 		}
@@ -343,16 +358,16 @@ func (t *TargetPolicy) Check(target Target, base string) error {
 	if len(t.Runtime) > 0 {
 		for _, r := range target.Runtimes {
 			if !slices.Contains(t.Runtime, r) {
-				return fmt.Errorf("runtime %s is not one the base stack %s is written for; runtimes: %s", accesskey.ShownName(r, false), accesskey.ShownName(base, false), strings.Join(accesskey.ShownNames(t.Runtime), ", "))
+				return exports.Refuse("Set the target runtime to one that the base stack lists.", fmt.Sprintf("Runtime %s is not one the base stack %s is written for.", accesskey.ShownName(r, false), accesskey.ShownName(base, false)), "Runtimes: "+strings.Join(accesskey.ShownNames(t.Runtime), ", ")+".")
 			}
 		}
 	}
 	if len(t.Model) > 0 {
 		if target.Model == "" {
-			return fmt.Errorf("the target sets no model, and the base stack %s is written for one of these; models: %s", accesskey.ShownName(base, false), strings.Join(exports.Values(t.Model), ", "))
+			return exports.Refuse("Set the target model to one that the base stack lists.", fmt.Sprintf("The target sets no model, and the base stack %s is written for one of these.", accesskey.ShownName(base, false)), "Models: "+strings.Join(exports.Values(t.Model), ", ")+".")
 		}
 		if !slices.Contains(t.Model, target.Model) {
-			return fmt.Errorf("model %s is not one the base stack %s is written for; models: %s", exports.Value(target.Model, false), accesskey.ShownName(base, false), strings.Join(exports.Values(t.Model), ", "))
+			return exports.Refuse("Set the target model to one that the base stack lists.", fmt.Sprintf("Model %s is not one the base stack %s is written for.", exports.Value(target.Model, false), accesskey.ShownName(base, false)), "Models: "+strings.Join(exports.Values(t.Model), ", ")+".")
 		}
 	}
 	return nil
@@ -394,13 +409,13 @@ type Stack struct {
 	// Bind selects the entry that fills each role a document references, by kind and
 	// then by role, to the entry's name in that kind: a module writes
 	// ${qory:agents/coder}, and bind: {agents: {coder: rails-coder}} selects which agent
-	// that is. After [Extend], it is the bind of the checkout's qory.yaml, and BaseBind
-	// is the base's.
-	Bind Roles `yaml:"bind,omitempty"`
+	// that is. A group role takes a list of agents. After [Extend], it is the bind of the
+	// checkout's qory.yaml, and BaseBind is the base's.
+	Bind Fills `yaml:"bind,omitempty"`
 	// BaseBind is the bind of the stack a checkout's qory.yaml extends, set by
 	// [Extend]; nil for a stack that extends none. The compose sets each role from
 	// BaseBind first, then from the modules' provides, then from Bind.
-	BaseBind Roles `yaml:"-"`
+	BaseBind Fills `yaml:"-"`
 	// Extending, on a stack, is what a checkout's own modules may ship. A stack that
 	// leaves it out cannot be extended.
 	Extending *Extending `yaml:"extending,omitempty"`
@@ -414,6 +429,15 @@ type Stack struct {
 	// the harness section of a checkout's qory.yaml that defines a stack; a section that
 	// extends a stack sets none, and [Extend] takes the base's.
 	Workflows map[string]Workflow `yaml:"workflows,omitempty"`
+	// RuntimePins are the versions of the runtimes that qory run installs, by runtime
+	// name, from runtimes; a runtime they leave out installs its newest release. A stack
+	// file sets them, and so does the harness section of a checkout's qory.yaml. After
+	// [Extend], the checkout's pin of a runtime replaces the base's.
+	RuntimePins map[string]RuntimePin `yaml:"runtimes,omitempty"`
+	// Hooks are the workflow hooks of a checkout's qory.yaml, from harness.hooks, read
+	// only in a document that extends a stack; a stack file has none. After [Extend],
+	// they are the checkout's.
+	Hooks []Hook `yaml:"-"`
 
 	// RetiredAPIVersion is the apiVersion the file declared when it is a retired
 	// spelling of [APIVersion], one of [exports.RetiredAPIVersions], "" when the file
@@ -436,22 +460,311 @@ type Stack struct {
 
 // Workflow is the settings of one workflow of a stack, an entry of workflows.
 type Workflow struct {
-	// TimeLimitText is time_limit as written, a duration such as 7h or 45m.
-	TimeLimitText string `yaml:"time_limit,omitempty"`
-	// TimeLimit is TimeLimitText read as a duration, above zero, or 0 when the workflow
-	// sets none. It is set as the stack is validated.
-	TimeLimit time.Duration `yaml:"-"`
 	// Access is access as written, the access level the workflow declares for what a
-	// dispatched run of the workflow works on: read or write, "" when the workflow sets
-	// none. [Stack.AccessOf] reads "" as read.
+	// dispatched run of the workflow works on: read, write-no-push, or write, "" when the
+	// workflow sets none. [Stack.AccessOf] reads "" as read.
 	Access string `yaml:"access,omitempty"`
+	// Judges is judges as written: false when a later workflow of the stage judges the
+	// work of a session of this workflow, true or nil otherwise. nil is the same as true.
+	Judges *bool `yaml:"judges,omitempty"`
+	// ReviewGroup is review_group as written: the name of the group role, such as
+	// reviewers, whose members' reports a review session of the workflow needs, "" when
+	// the workflow sets none. The compose checks that the harness has the group and that
+	// it has a member.
+	ReviewGroup string `yaml:"review_group,omitempty"`
+	// Tier is tier as written, the tier of [Tiers] that names the main session's model
+	// and effort for a dispatched run of the workflow, "" when the workflow sets none.
+	// Qory Apiary resolves it; qory reads it only to refuse a value that is no tier.
+	Tier string `yaml:"tier,omitempty"`
+	// Plan is plan as written, the artifact type whose launch version sets what the
+	// workflow's session may push, "" when the workflow names none. Only a workflow with
+	// access write names one. A module of the stack declares the scope check of the type
+	// in its manifest's scope_checks, which the compose requires.
+	Plan string `yaml:"plan,omitempty"`
+	// HookPoints are the points of the workflow where a checkout extending the stack
+	// may add workflow hooks, by the point's name; nil for none.
+	HookPoints map[string]HookPoint `yaml:"hook_points,omitempty"`
+	// BeforeSession is before_session as written, nil when the workflow sets none.
+	BeforeSession *BeforeSession `yaml:"before_session,omitempty"`
+}
+
+// BeforeSession is before_session of a workflow entry: the step manifest of the workflow's
+// steps before its session. The manifest is the member Member of one version of the artifact
+// type Artifact. PinnedBy and PushedBy select the version.
+type BeforeSession struct {
+	// Artifact is the artifact type, in the form of [runapi.ArtifactName].
+	Artifact string `yaml:"artifact"`
+	// Member is the member of the version's document that has the step manifest, one name
+	// in the form of [memberName].
+	Member string `yaml:"member"`
+	// PinnedBy is the artifact type whose approved version selects the version of Artifact,
+	// and the member of that version that is compared with it.
+	PinnedBy PinnedBy `yaml:"pinned_by"`
+	// PushedBy is the workflow whose push of a version of Artifact counts, a workflow name.
+	PushedBy string `yaml:"pushed_by"`
+}
+
+// PinnedBy is pinned_by of before_session.
+type PinnedBy struct {
+	// Artifact is the artifact type, in the form of [runapi.ArtifactName].
+	Artifact string `yaml:"artifact"`
+	// Member is the member of a version of [BeforeSession.Artifact] whose value is compared
+	// with the approved version of Artifact, a path in the form of [memberPath]: each name
+	// after a dot is a member of the object that the names before it select.
+	Member string `yaml:"member"`
+}
+
+// The forms of [BeforeSession.Member], one name, and of [PinnedBy.Member], names joined by
+// dots.
+var (
+	memberName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+	memberPath = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$`)
+)
+
+// UnmarshalYAML reads before_session: a mapping whose keys are artifact, member and
+// pushed_by, each a string, and pinned_by, a mapping. See [decodeStrings].
+func (b *BeforeSession) UnmarshalYAML(n *yaml.Node) error {
+	type plain BeforeSession
+	var p plain
+	if err := decodeStrings(n, &p, "stack.BeforeSession", []string{"artifact", "member", "pushed_by"}, "pinned_by"); err != nil {
+		return err
+	}
+	*b = BeforeSession(p)
+	return nil
+}
+
+// UnmarshalYAML reads pinned_by: a mapping whose keys are artifact and member, each a
+// string. See [decodeStrings].
+func (b *PinnedBy) UnmarshalYAML(n *yaml.Node) error {
+	type plain PinnedBy
+	var p plain
+	if err := decodeStrings(n, &p, "stack.PinnedBy", []string{"artifact", "member"}); err != nil {
+		return err
+	}
+	*b = PinnedBy(p)
+	return nil
+}
+
+// decodeStrings decodes n into out, a pointer to a plain copy of the type typ, whose keys
+// are scalars, each a string, and mappings, each a mapping. n is a mapping: each caller is
+// reached only for one, since the decoder resolves an alias before it calls UnmarshalYAML.
+// The decoder reads a number or a boolean into a string field, and qory does not; it leaves
+// a field unset for null, which qory refuses for a mapping. A key that typ does not have is
+// reported as the decoder reports an unknown field: the decode into out runs without the
+// decoder's check of keys. Once those checks pass, the decode has no type error to report.
+func decodeStrings(n *yaml.Node, out any, typ string, scalars []string, mappings ...string) error {
+	var problems []string
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		key, value := n.Content[i], n.Content[i+1]
+		if value.Kind == yaml.AliasNode {
+			value = value.Alias
+		}
+		switch {
+		case slices.Contains(mappings, key.Value):
+			if value.Kind != yaml.MappingNode {
+				problems = append(problems, fmt.Sprintf("line %d: cannot unmarshal %s into a mapping", value.Line, value.ShortTag()))
+			}
+		case !slices.Contains(scalars, key.Value):
+			problems = append(problems, fmt.Sprintf("line %d: field %s not found in type %s", key.Line, key.Value, typ))
+		case value.Kind != yaml.ScalarNode || value.ShortTag() != "!!str":
+			problems = append(problems, fmt.Sprintf("line %d: cannot unmarshal %s into string", value.Line, value.ShortTag()))
+		}
+	}
+	if len(problems) > 0 {
+		return &yaml.TypeError{Errors: problems}
+	}
+	return n.Decode(out)
+}
+
+// validate refuses a before_session of the workflow name with a value that has not its
+// form, in the order of the keys. Each fix line names no workflow, so it fits in 100
+// characters with the longest name; the last line names it. A nil b is valid.
+func (b *BeforeSession) validate(name string) error {
+	if b == nil {
+		return nil
+	}
+	const (
+		artifactForm = "An artifact type is lowercase letters and digits in groups joined by single hyphens, starting with a letter, at most 64 bytes."
+		nameForm     = "lowercase letters, digits, and underscores, starting with a letter"
+	)
+	refuse := func(fix, form, value string) error {
+		return exports.Refuse(fix, form,
+			fmt.Sprintf("The value is %s.", exports.Value(value, true)),
+			fmt.Sprintf("workflows.%s is in %s.", name, exports.FilePlace))
+	}
+	switch {
+	case !runapi.ArtifactName(b.Artifact):
+		return refuse("Set before_session.artifact to an artifact type.", artifactForm, b.Artifact)
+	case !memberName.MatchString(b.Member):
+		return refuse("Set before_session.member to the member that has the step manifest, such as step_manifest.",
+			"A member is one name of "+nameForm+".", b.Member)
+	case !runapi.ArtifactName(b.PinnedBy.Artifact):
+		return refuse("Set before_session.pinned_by.artifact to an artifact type.", artifactForm, b.PinnedBy.Artifact)
+	case !memberPath.MatchString(b.PinnedBy.Member):
+		return refuse("Set before_session.pinned_by.member to a member path, such as criteria.version.",
+			"A member path is one name, or names joined by dots, each of "+nameForm+".", b.PinnedBy.Member)
+	case !workflowName.MatchString(b.PushedBy):
+		return refuse("Set before_session.pushed_by to a workflow name.",
+			"A workflow name is a lower-case letter, then up to 54 lower-case letters, digits, and hyphens, 55 characters at most.", b.PushedBy)
+	}
+	return nil
+}
+
+// workflowKeys are the keys of a workflow entry.
+var workflowKeys = []string{"access", "judges", "review_group", "tier", "plan", "hook_points", "before_session"}
+
+// UnmarshalYAML reads an entry of workflows. judges is read only as true or false: the
+// decoder reads a quoted y, yes, on, n, no or off as a boolean, and qory does not.
+// review_group is read only as a non-empty string: the decoder reads a number or a
+// boolean into a string field, and qory does not. A key
+// that the entry does not have is reported as the decoder reports an unknown field: the
+// decode of the entry into plain runs without the decoder's check of keys.
+func (w *Workflow) UnmarshalYAML(n *yaml.Node) error {
+	type plain Workflow
+	var problems []string
+	if n.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			key, value := n.Content[i], n.Content[i+1]
+			if value.Kind == yaml.AliasNode {
+				value = value.Alias
+			}
+			switch {
+			case !slices.Contains(workflowKeys, key.Value):
+				problems = append(problems, fmt.Sprintf("line %d: field %s not found in type stack.Workflow", key.Line, key.Value))
+			case key.Value == "judges" && (value.Kind != yaml.ScalarNode || value.ShortTag() != "!!bool" || (value.Value != "true" && value.Value != "false")):
+				problems = append(problems, fmt.Sprintf("line %d: cannot unmarshal %s into bool", value.Line, value.ShortTag()))
+			case key.Value == "review_group" && (value.Kind != yaml.ScalarNode || value.ShortTag() != "!!str" || value.Value == ""):
+				problems = append(problems, fmt.Sprintf("line %d: cannot unmarshal %s into string", value.Line, value.ShortTag()))
+			// The decoder leaves the pointer nil for before_session: null, which the schema
+			// refuses, and so does qory.
+			case key.Value == "before_session" && value.Kind != yaml.MappingNode:
+				problems = append(problems, fmt.Sprintf("line %d: cannot unmarshal %s into a mapping", value.Line, value.ShortTag()))
+			}
+		}
+	}
+	if len(problems) > 0 {
+		return &yaml.TypeError{Errors: problems}
+	}
+	var p plain
+	if err := n.Decode(&p); err != nil {
+		var typeErr *yaml.TypeError
+		if errors.As(err, &typeErr) {
+			for i, e := range typeErr.Errors {
+				typeErr.Errors[i] = strings.ReplaceAll(e, "stack.plain", "stack.Workflow")
+			}
+		}
+		return err
+	}
+	*w = Workflow(p)
+	return nil
+}
+
+// RuntimePin is the version a stack pins of a runtime, an entry of runtimes.
+type RuntimePin struct {
+	// Version is an exact version, see [runtimeinstall.ValidVersion].
+	Version string `yaml:"version"`
+	// From is the absolute path of the file that sets the pin. It is set as the stack is
+	// validated.
+	From string `yaml:"-"`
+	// number is whether version in the file is a YAML number or date, such as 2.1 or
+	// 2024-01-01, which the decoder reads into Version as a string. Set by [RuntimePin.UnmarshalYAML].
+	number bool
+}
+
+// UnmarshalYAML reads an entry of runtimes and records in number whether version is a
+// YAML number or date. A key a pin does not have is reported as the decoder reports an unknown
+// field: the decode of the entry into plain runs without the decoder's check of keys.
+func (r *RuntimePin) UnmarshalYAML(n *yaml.Node) error {
+	type plain RuntimePin
+	var unknown []string
+	number := false
+	if n.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			key, value := n.Content[i], n.Content[i+1]
+			// An alias, version: *v, has the tag of the node it points to.
+			if value.Kind == yaml.AliasNode {
+				value = value.Alias
+			}
+			switch {
+			case key.Value != "version":
+				unknown = append(unknown, fmt.Sprintf("line %d: field %s not found in type stack.RuntimePin", key.Line, key.Value))
+			case value.Kind == yaml.ScalarNode && (value.ShortTag() == "!!int" || value.ShortTag() == "!!float" ||
+				value.ShortTag() == "!!timestamp"):
+				number = true
+			}
+		}
+	}
+	if len(unknown) > 0 {
+		return &yaml.TypeError{Errors: unknown}
+	}
+	var p plain
+	if err := n.Decode(&p); err != nil {
+		// The decoder's text has the type of p; the entry's type is stack.RuntimePin.
+		var typeErr *yaml.TypeError
+		if errors.As(err, &typeErr) {
+			for i, e := range typeErr.Errors {
+				typeErr.Errors[i] = strings.ReplaceAll(e, "stack.plain", "stack.RuntimePin")
+			}
+		}
+		return err
+	}
+	*r = RuntimePin(p)
+	r.number = number
+	return nil
+}
+
+// Tiers are the tier names: the names a tier placeholder, ${qory:<tier>}, may take in an
+// agent's model, and the values of a workflow's tier.
+var Tiers = []string{"light", "balanced", "thinking"}
+
+// IsTier reports whether name is one of [Tiers].
+func IsTier(name string) bool {
+	return slices.Contains(Tiers, name)
+}
+
+// TierList is the tiers for a message: "light, balanced, and thinking".
+func TierList() string {
+	return strings.Join(Tiers[:len(Tiers)-1], ", ") + ", and " + Tiers[len(Tiers)-1]
 }
 
 // The access levels a workflow declares, see [Workflow.Access].
 const (
-	AccessRead  = "read"
-	AccessWrite = "write"
+	AccessRead = "read"
+	// AccessWriteNoPush is a writable checkout, no push step, no outbox, and no stored
+	// output.
+	AccessWriteNoPush = "write-no-push"
+	AccessWrite       = "write"
 )
+
+// LowerAccess is the lower of the access levels a and b, in the order [AccessRead],
+// [AccessWriteNoPush], [AccessWrite]. The empty level of documents with no target does
+// not lower the other, and two empty levels give "". Any other value, such as "Read",
+// counts as [AccessRead], also next to an empty level, so a value that no schema accepts
+// never raises a run.
+func LowerAccess(a, b string) string {
+	rank := func(level string) int {
+		switch level {
+		case AccessWriteNoPush:
+			return 2
+		case AccessWrite:
+			return 3
+		}
+		return 1
+	}
+	if a == "" && b == "" {
+		return ""
+	}
+	if a == "" || b == "" {
+		a, b = a+b, a+b
+	}
+	if rank(b) < rank(a) {
+		a, b = b, a
+	}
+	if rank(a) == 1 {
+		return AccessRead
+	}
+	return a
+}
 
 // workflowName is a workflow's name: at most 55 characters, so that [WorkflowEntry] is at
 // most 64.
@@ -466,15 +779,9 @@ func WorkflowEntry(name string) string { return "workflow-" + name }
 // order a run looks them up: [WorkflowEntry], then name itself.
 func WorkflowEntries(name string) []string { return []string{WorkflowEntry(name), name} }
 
-// TimeLimitOf is the time_limit of the workflow name, 0 when the stack has no such
-// workflow or the workflow sets none.
-func (p *Stack) TimeLimitOf(name string) time.Duration {
-	return p.Workflows[name].TimeLimit
-}
-
-// AccessOf is the access level the workflow name declares, [AccessRead] or
-// [AccessWrite]; [AccessRead] when the stack has no such workflow or the workflow sets
-// none.
+// AccessOf is the access level the workflow name declares, [AccessRead],
+// [AccessWriteNoPush] or [AccessWrite]; [AccessRead] when the stack has no such workflow
+// or the workflow sets none.
 func (p *Stack) AccessOf(name string) string {
 	if a := p.Workflows[name].Access; a != "" {
 		return a
@@ -499,6 +806,16 @@ func (p *Stack) SourceOf(l Module) Source {
 		return Source{Path: filepath.Join(dir, l.Name)}
 	}
 	return l.Source
+}
+
+// ConfigFile is the name of the configuration file p was read from, [exports.FileName] or
+// [exports.AltFileName], for a refusal that points to the checkout's document. A stack
+// read from a stack file, or in memory, has the first.
+func (p *Stack) ConfigFile() string {
+	if base := filepath.Base(p.File); p.File != "" && base == exports.AltFileName {
+		return base
+	}
+	return exports.FileName
 }
 
 // DirOf is the directory a module entry's relative path resolves against: the repository
@@ -527,7 +844,7 @@ func Load(path string) (*Stack, error) {
 func loadFile(path string) (*Stack, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, exports.ReadError(path, err)
 	}
 	p := &Stack{}
 	dec := yaml.NewDecoder(strings.NewReader(string(data)))
@@ -536,7 +853,7 @@ func loadFile(path string) (*Stack, error) {
 		return nil, exports.DecodeError(path, err)
 	}
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("%s: contains more than one document; a stack is one", path)
+		return nil, exports.Refuse("Keep one YAML document in the stack file.", "A stack is one document, and the file contains more.", "The file is "+exports.FilePlace+".").In(exports.HidePath(path))
 	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -558,7 +875,7 @@ func loadFile(path string) (*Stack, error) {
 	if value != "" {
 		c, err := ParseConstraint(value)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", file, err)
+			return nil, inPath(file, err)
 		}
 		p.Qory = p.Qory.Join(c)
 	}
@@ -594,14 +911,14 @@ func NewCompose(path string, p *Stack) (*Stack, error) {
 	return p, nil
 }
 
-// inPath is err, an error about the document at path, with path in front, or for an
-// [exports.InFile], with path inside its text.
+// inPath is err, an error about the document at path, with path in front, or, when err
+// itself is an [exports.InFile], with path inside its text, as [exports.AtPath] has it.
 func inPath(path string, err error) error {
 	var in exports.InFile
 	if errors.As(err, &in) {
 		return in.In(exports.HidePath(path))
 	}
-	return fmt.Errorf("%s: %w", path, err)
+	return fmt.Errorf("%s: %w", exports.HidePath(path), err)
 }
 
 // extends reports whether the document names a stack to extend.
@@ -629,17 +946,17 @@ func (p *Stack) validate(compose bool) error {
 	if compose {
 		if p.extends() {
 			if err := p.Extends.validate(); err != nil {
-				return fmt.Errorf("extends: %w", err)
+				return exports.Prefixed("extends", err)
 			}
 			if p.Extends.Module != "" {
-				return fmt.Errorf("extends selects module %s; a checkout extends a stack, and a module goes under modules", accesskey.ShownName(p.Extends.Module, false))
+				return exports.Refuse("Move the module from extends to modules, and select a stack under extends.", "extends selects module "+accesskey.ShownName(p.Extends.Module, false)+", and a checkout extends a stack.", "extends is in "+exports.FilePlace+".")
 			}
 		}
 		if p.Extending != nil {
-			return errors.New("extending is the base stack's; a harness section that extends a stack does not set it")
+			return exports.Refuse("Remove extending from the harness section.", "extending belongs to the base stack, and a harness section that extends a stack does not set it.", "extending is in "+exports.FilePlace+".")
 		}
 		if p.extends() && len(p.Workflows) > 0 {
-			return errors.New("remove workflows or extends: a harness section that extends a stack takes the workflows of its base")
+			return exports.Refuse("Remove workflows or extends.", "A harness section that extends a stack takes the workflows of its base.", "Both keys are in "+exports.FilePlace+".")
 		}
 		// A document extending a stack may leave the runtime to the machine's
 		// configuration or the flag; its own stack names one.
@@ -650,35 +967,35 @@ func (p *Stack) validate(compose bool) error {
 		}
 	} else {
 		if p.extends() {
-			return errors.New("extends is not a stack's; the harness section of a checkout's qory.yaml extends a stack")
+			return exports.Refuse("Remove extends from the stack file.", "Only the harness section of a checkout's "+exports.FileName+" or "+exports.AltFileName+" extends a stack.", "extends is in "+exports.FilePlace+".")
 		}
 		if len(p.Target.Runtimes) > 0 || p.Target.Model != "" {
-			return errors.New("target is not a stack's; a stack is delivered to be extended, and the checkout extending it sets target under harness, beside extends")
+			return exports.Refuse("Remove target from the stack file.", "A stack is delivered to be extended, and the checkout extending it sets target under harness, beside extends.", "target is in "+exports.FilePlace+".")
 		}
 		if p.Tiers != nil {
-			return errors.New("A stack file does not set tiers; a repository maps tiers under harness.tiers in its qory.yaml, and a machine in the user's qory.yaml")
+			return exports.Refuse("Remove tiers from the stack file.", "A repository maps tiers under harness.tiers in its "+exports.FileName+" or "+exports.AltFileName+", and a machine maps them in the user's "+exports.FileName+" or "+exports.AltFileName+".", "tiers is in "+exports.FilePlace+".")
 		}
 	}
 	if p.Extending != nil {
 		for _, k := range p.Extending.Kinds {
 			if !isKind(k) {
-				return fmt.Errorf("extending.kinds lists kind %s; kinds: %s", accesskey.ShownName(k, true), strings.Join(Kinds, ", "))
+				return exports.Refuse("Set each entry of extending.kinds to a known kind.", "extending.kinds lists kind "+accesskey.ShownName(k, true)+".", "Kinds: "+strings.Join(Kinds, ", ")+".", "extending.kinds is in "+exports.FilePlace+".")
 			}
 			if k == "hooks" || k == "mcp" {
-				return fmt.Errorf("extending.kinds lists %s, which an extending module may never ship; the runtime executes those without the agent", k)
+				return exports.Refuse(fmt.Sprintf("Remove %s from extending.kinds.", k), "An extending module never ships it, because the runtime executes it without the agent.", "extending.kinds is in "+exports.FilePlace+".")
 			}
 			if k == "files" {
-				return errors.New("extending.kinds lists files; the paths an extending module's files may sit under go in extending.files")
+				return exports.Refuse("Remove files from extending.kinds, and list the paths in extending.files.", "extending.files contains the paths that an extending module's files may sit under.", "extending.kinds is in "+exports.FilePlace+".")
 			}
 		}
 		for _, key := range p.Extending.Settings {
 			if key == "" || strings.HasPrefix(key, ".") || strings.HasSuffix(key, ".") {
-				return fmt.Errorf("extending.settings lists %s, which is not a dotted key path", accesskey.ShownName(key, true))
+				return exports.Refuse("Set each entry of extending.settings to a dotted key path.", "extending.settings lists "+accesskey.ShownName(key, true)+", which is not one.", "extending.settings is in "+exports.FilePlace+".")
 			}
 		}
 		for _, prefix := range p.Extending.Files {
 			if !filePrefix(prefix) {
-				return fmt.Errorf("extending.files lists %s, which is not a <runtime>/<path> prefix; a prefix is relative, contains no dot segment and starts with the runtime", exports.Value(prefix, true))
+				return exports.Refuse("Set each entry of extending.files to a <runtime>/<path> prefix.", "extending.files lists "+exports.Value(prefix, true)+". A prefix is relative, contains no dot segment, and starts with the runtime.", "extending.files is in "+exports.FilePlace+".")
 			}
 		}
 		if p.Extending.Target != nil {
@@ -686,33 +1003,102 @@ func (p *Stack) validate(compose bool) error {
 				return err
 			}
 		}
+		if p.Extending.Hooks != nil {
+			if err := p.Extending.Hooks.validate(); err != nil {
+				return err
+			}
+		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(p.Workflows)) {
 		if !workflowName.MatchString(name) {
-			return fmt.Errorf("name the workflow %s with a lower-case letter, then up to 54 lower-case letters, digits and hyphens, 55 characters at most: workflows lists it", accesskey.ShownName(name, true))
+			return exports.Refuse("Rename the workflow "+accesskey.ShownName(name, true)+".", "A workflow name is a lower-case letter, then up to 54 lower-case letters, digits, and hyphens, 55 characters at most.", "workflows is in "+exports.FilePlace+".")
 		}
 		w := p.Workflows[name]
-		if w.Access != "" && w.Access != AccessRead && w.Access != AccessWrite {
-			return fmt.Errorf("set workflows.%s.access to read or write: %s is neither", name, exports.Value(w.Access, true))
+		if w.Access != "" && w.Access != AccessRead && w.Access != AccessWriteNoPush &&
+			w.Access != AccessWrite {
+			return exports.Refuse(
+				fmt.Sprintf("Set workflows.%s.access to a valid level.", name),
+				"The levels are read, write-no-push, and write.",
+				fmt.Sprintf("The value is %s.", exports.Value(w.Access, true)),
+				fmt.Sprintf("workflows.%s is in %s.", name, exports.FilePlace))
 		}
-		if w.TimeLimitText == "" {
-			continue
+		if w.ReviewGroup != "" && !entryName(w.ReviewGroup) {
+			return exports.Refuse(
+				fmt.Sprintf("Set workflows.%s.review_group to a group role.", name),
+				"A group role's name is one path segment with no space, @, or leading dot.",
+				fmt.Sprintf("The value is %s.", exports.Value(w.ReviewGroup, true)),
+				fmt.Sprintf("workflows.%s is in %s.", name, exports.FilePlace))
 		}
-		d, err := time.ParseDuration(w.TimeLimitText)
-		if err != nil || d <= 0 {
-			return fmt.Errorf("set workflows.%s.time_limit to a duration above zero, such as 7h or 45m: %s is not one", name, exports.Value(w.TimeLimitText, true))
+		if w.Tier != "" && !IsTier(w.Tier) {
+			return exports.Refuse(
+				fmt.Sprintf("Set workflows.%s.tier to a valid tier.", name),
+				"The tiers are "+TierList()+".",
+				fmt.Sprintf("The value is %s.", exports.Value(w.Tier, true)),
+				fmt.Sprintf("workflows.%s is in %s.", name, exports.FilePlace))
 		}
-		w.TimeLimit = d
-		p.Workflows[name] = w
+		if w.Plan != "" {
+			if !runapi.ArtifactName(w.Plan) {
+				return exports.Refuse(
+					fmt.Sprintf("Set workflows.%s.plan to an artifact type.", name),
+					"An artifact type is lowercase letters and digits in groups joined by single hyphens, starting with a letter, at most 64 bytes.",
+					fmt.Sprintf("The value is %s.", exports.Value(w.Plan, true)),
+					fmt.Sprintf("workflows.%s is in %s.", name, exports.FilePlace))
+			}
+			if p.AccessOf(name) != AccessWrite {
+				return exports.Refuse(
+					fmt.Sprintf("Remove `plan` from %s, or set its access to write.", name),
+					fmt.Sprintf("Only a workflow with access write has a plan, and the access of %s is %s.", name, p.AccessOf(name)),
+					fmt.Sprintf("workflows.%s is in %s.", name, exports.FilePlace))
+			}
+		}
+		if err := w.BeforeSession.validate(name); err != nil {
+			return err
+		}
 	}
-	if err := CheckRoles(p.Bind, "bind"); err != nil {
+	for _, name := range slices.Sorted(maps.Keys(p.RuntimePins)) {
+		if !slices.Contains(runtimeinstall.Runtimes(), name) {
+			return exports.Refuse(
+				fmt.Sprintf("Remove %s from runtimes.", accesskey.ShownName(name, false)),
+				"qory installs and pins only "+strings.Join(runtimeinstall.Runtimes(), " and ")+".",
+				"runtimes is in "+exports.FilePlace+".")
+		}
+		pin := p.RuntimePins[name]
+		if pin.number {
+			return exports.Refuse(
+				fmt.Sprintf("Put runtimes.%s.version in quotes, such as version: \"2.1.320\".", name),
+				"Without quotes, YAML reads the version as a number or a date, and an exact version is a string.",
+				fmt.Sprintf("The value is %s.", exports.Value(pin.Version, false)),
+				fmt.Sprintf("runtimes.%s is in %s.", name, exports.FilePlace))
+		}
+		if !runtimeinstall.ValidVersion(pin.Version) {
+			return exports.Refuse(
+				fmt.Sprintf("Set runtimes.%s.version to an exact version, or remove runtimes.%s.", name, name),
+				"An exact version starts with a digit, followed by up to 31 letters, digits, . or -. A runtime with no pin installs its latest version.",
+				fmt.Sprintf("The value is %s.", exports.Value(pin.Version, true)),
+				fmt.Sprintf("runtimes.%s is in %s.", name, exports.FilePlace))
+		}
+		pin.From = p.File
+		p.RuntimePins[name] = pin
+	}
+	// A stack that a checkout's qory.yaml defines cannot be extended, so no hook can
+	// reach a point it declares.
+	if compose && p.hasHookPoints() {
+		return hookErrorf("Remove hook_points from the workflows in {file}.", "A checkout adds workflow hooks to a stack it extends, so only a qory-stack.yaml declares hook points.")
+	}
+	if err := p.validateHookPoints(); err != nil {
+		return err
+	}
+	if err := p.validateHooks(); err != nil {
+		return err
+	}
+	if err := CheckFills(p.Bind, "bind"); err != nil {
 		return err
 	}
 	// A document that extends a stack may append nothing and carry only what is the
 	// repository's own beside the base, its extensions say; a stack, and a document
 	// holding a checkout's own stack, names a module.
 	if len(p.Modules) == 0 && (!compose || !p.extends()) {
-		return errors.New("modules is empty; a stack lists at least one module")
+		return exports.Refuse("List at least one module under modules.", "modules is empty, and a stack lists one or more modules.", "modules is in "+exports.FilePlace+".")
 	}
 	seen := map[string]bool{}
 	links := map[string]string{}
@@ -721,10 +1107,10 @@ func (p *Stack) validate(compose bool) error {
 		if l.Name != "" {
 			who = "module " + accesskey.ShownName(l.Name, false)
 			if !segment(l.Name) {
-				return fmt.Errorf("modules[%d]: name %s is not one path segment; a module name contains no slash, backslash, @ or leading dot", i, accesskey.ShownName(l.Name, true))
+				return exports.Refuse(fmt.Sprintf("Rename the name of modules[%d] to one path segment.", i), "A module name contains no slash, backslash, @, or leading dot, and the name is "+accesskey.ShownName(l.Name, true)+".", "modules is in "+exports.FilePlace+".")
 			}
 			if seen[l.Name] {
-				return fmt.Errorf("module %s is listed twice", accesskey.ShownName(l.Name, false))
+				return exports.Refuse(fmt.Sprintf("List module %s once in modules.", accesskey.ShownName(l.Name, false)), "modules lists it twice.", "modules is in "+exports.FilePlace+".")
 			}
 			seen[l.Name] = true
 		}
@@ -733,34 +1119,35 @@ func (p *Stack) validate(compose bool) error {
 				var path *SourcePathError
 				if errors.As(err, &path) {
 					path.Module = strings.TrimPrefix(who, "module ")
+					return path
 				}
-				return fmt.Errorf("%s: %w", who, err)
+				return exports.Prefixed(who, err)
 			}
 			if l.Source.Stack != "" {
-				return fmt.Errorf("%s: source selects stack %s; a module's source selects a module, and a stack goes under extends", who, accesskey.ShownName(l.Source.Stack, false))
+				return exports.Prefixed(who, exports.Refuse("Select a module in the source of "+exports.ModulePlace+", and move the stack to extends.", "The source selects stack "+accesskey.ShownName(l.Source.Stack, false)+", and a module's source selects a module.", "modules is in "+exports.FilePlace+"."))
 			}
 		} else if l.Name == "" {
-			return fmt.Errorf("%s: a module has a name, a source, or both", who)
+			return exports.Prefixed(who, exports.Refuse("Add a name or a source to "+exports.ModulePlace+".", "A module has a name, a source, or both.", "modules is in "+exports.FilePlace+"."))
 		}
 		// The blocks are parsed on the stack's own entry, not on the loop's copy.
-		if err := p.Modules[i].Exclude.parse(); err != nil {
-			return fmt.Errorf("%s: exclude %w", who, err)
+		if err := p.Modules[i].Exclude.parse("exclude"); err != nil {
+			return exports.Prefixed(who, err)
 		}
-		if err := p.Modules[i].Only.parse(); err != nil {
-			return fmt.Errorf("%s: only %w", who, err)
+		if err := p.Modules[i].Only.parse("only"); err != nil {
+			return exports.Prefixed(who, err)
 		}
 		if err := p.Modules[i].besideOnly(); err != nil {
-			return fmt.Errorf("%s: %w", who, err)
+			return exports.Prefixed(who, err)
 		}
 		if l.Link != "" {
 			if strings.ContainsFunc(l.Link, unicode.IsControl) {
-				return fmt.Errorf("%s: the link name %s holds a control character", who, accesskey.ShownName(l.Link, true))
+				return exports.Prefixed(who, exports.Refuse("Set the link of "+exports.ModulePlace+" to a name without control characters.", "The link name "+accesskey.ShownName(l.Link, true)+" contains a control character.", "modules is in "+exports.FilePlace+"."))
 			}
 			if !segment(l.Link) || l.Link == ".qory" {
-				return fmt.Errorf("%s: link %s is not one path segment; a link contains no slash, backslash, @ or leading dot", who, accesskey.ShownName(l.Link, true))
+				return exports.Prefixed(who, exports.Refuse("Set the link of "+exports.ModulePlace+" to one path segment.", "The link is "+accesskey.ShownName(l.Link, true)+". A link contains no slash, backslash, @, or leading dot.", "modules is in "+exports.FilePlace+"."))
 			}
 			if links[l.Link] != "" {
-				return fmt.Errorf("%s and %s both link %s", links[l.Link], who, accesskey.ShownName(l.Link, false))
+				return exports.Refuse(fmt.Sprintf("Give %s and %s different links.", links[l.Link], who), "Both link "+accesskey.ShownName(l.Link, false)+".", "modules is in "+exports.FilePlace+".")
 			}
 			links[l.Link] = who
 		}
@@ -777,12 +1164,13 @@ func (l Module) besideOnly() error {
 		return nil
 	}
 	if l.Exclude.Instructions || l.Exclude.Settings.Set() || l.Exclude.Env.Set() {
-		return errors.New("exclude beside only selects a part; only leaves every part it does not select out, so exclude selects entries only brings in")
+		return exports.Refuse("Remove instructions, settings, and env from the exclude of "+exports.ModulePlace+".", "Only leaves every part it does not select out, so an exclude beside only selects entries that only brings in.", "The blocks are in "+exports.FilePlace+".")
 	}
 	for _, kind := range l.Exclude.KindNames() {
 		for _, name := range l.Exclude.Kinds[kind] {
 			if slices.Contains(l.Only.Kinds[kind], name) {
-				return fmt.Errorf("%s/%s is listed in only and in exclude; list it in one", accesskey.ShownName(kind, false), accesskey.ShownName(name, false))
+				entry := accesskey.ShownName(kind, false) + "/" + accesskey.ShownName(name, false)
+				return exports.Refuse(fmt.Sprintf("Remove %s from the only or the exclude of %s.", entry, exports.ModulePlace), fmt.Sprintf("Both blocks list %s.", entry), "The blocks are in "+exports.FilePlace+".")
 			}
 		}
 	}
@@ -795,30 +1183,30 @@ func (l Module) besideOnly() error {
 // export or a path, not both.
 func (s Source) validate() error {
 	if s.Module != "" && s.Stack != "" {
-		return errors.New("source selects both a module and a stack; it selects one export")
+		return exports.Refuse("Remove source.module or source.stack from "+exports.ModulePlace+".", "A source selects one export.", "source is in "+exports.FilePlace+".")
 	}
 	for _, e := range []struct{ key, name string }{{"module", s.Module}, {"stack", s.Stack}} {
 		if e.name != "" && !segment(e.name) {
-			return fmt.Errorf("source.%s %s is not one path segment; an export's name contains no slash, backslash, @ or leading dot", e.key, accesskey.ShownName(e.name, true))
+			return exports.Refuse(fmt.Sprintf("Set source.%s of %s to one path segment.", e.key, exports.ModulePlace), "The value is "+accesskey.ShownName(e.name, true)+". An export's name contains no slash, backslash, @, or leading dot.", "source is in "+exports.FilePlace+".")
 		}
 	}
 	if s.Git == "" {
 		if s.Ref != "" {
-			return errors.New("source.ref needs source.git")
+			return exports.Refuse("Set source.git of "+exports.ModulePlace+", or remove source.ref.", "source.ref needs source.git.", "source is in "+exports.FilePlace+".")
 		}
 		if s.Path == "" {
 			if s.exported() {
-				return errors.New("source.path is required; with an export selected, it is the repository exporting it")
+				return exports.Refuse("Set source.path of "+exports.ModulePlace+" to the repository that exports it.", "With an export selected, source.path is required.", "source is in "+exports.FilePlace+".")
 			}
-			return errors.New("source.path is required")
+			return exports.Refuse("Set source.path of "+exports.ModulePlace+".", "source.path is required.", "source is in "+exports.FilePlace+".")
 		}
 		return nil
 	}
 	if s.Ref == "" {
-		return errors.New("source.ref is required with source.git")
+		return exports.Refuse("Set source.ref of "+exports.ModulePlace+" to a branch, tag, or commit.", "source.ref is required with source.git.", "source is in "+exports.FilePlace+".")
 	}
 	if s.Path != "" && s.exported() {
-		return errors.New("source.path and an export both select the directory; an export's directory is what the repository's qory.yaml sets")
+		return exports.Refuse("Remove source.path or the export from "+exports.ModulePlace+".", "Both select the directory, and an export's directory is what the repository's "+exports.FileName+" or "+exports.AltFileName+" sets.", "source is in "+exports.FilePlace+".")
 	}
 	if s.Path != "" {
 		clean := filepath.Clean(s.Path)
@@ -833,16 +1221,43 @@ func (s Source) validate() error {
 // repository: an absolute path, the repository's root, or a path that leads out of it.
 // Path is the path as written. Module is the module whose source it is, by its name or as
 // modules[i] with no name, and "" for the source of extends.
-type SourcePathError struct{ Path, Module string }
-
-func (e *SourcePathError) Error() string {
-	return fmt.Sprintf("source.path %s is not a directory inside the repository", exports.Value(e.Path, true))
+type SourcePathError struct {
+	Path, Module string
+	file         string
 }
+
+// In is the error with file as the path of the document it is about, see [exports.InFile].
+func (e *SourcePathError) In(file string) error {
+	c := *e
+	c.file = file
+	return &c
+}
+
+func (e *SourcePathError) Error() string { return e.text(true) }
 
 // Hidden is the error's text without the path, for a harness whose folders no text
 // shows.
-func (e *SourcePathError) Hidden() string {
-	return "source.path is not a directory inside the repository"
+func (e *SourcePathError) Hidden() string { return e.text(false) }
+
+// text is the refusal: the fix, and the cause with the path and the file when path is set.
+// The hidden form has neither, as [SourcePathError.Hidden] says.
+func (e *SourcePathError) text(path bool) string {
+	of := "extends"
+	switch {
+	case strings.HasPrefix(e.Module, "modules["):
+		of = e.Module
+	case e.Module != "":
+		of = "module " + accesskey.ShownName(e.Module, false)
+	}
+	cause := "source.path is not a directory inside the repository: it is absolute, the repository's root, or leads out of it."
+	if path {
+		cause = "source.path is " + exports.Value(e.Path, true) + ", which is not a directory inside the repository: it is absolute, the repository's root, or leads out of it."
+	}
+	lines := []string{cause}
+	if path && e.file != "" {
+		lines = append(lines, "source is in "+e.file+".")
+	}
+	return exports.Refuse("Set source.path of "+of+" to a folder inside its repository.", lines...).Error()
 }
 
 // BaseExtendsError is a base stack, read from File, that extends another stack,
@@ -853,13 +1268,46 @@ type BaseExtendsError struct {
 }
 
 func (e *BaseExtendsError) Error() string {
-	return fmt.Sprintf("%s extends %s, and a stack does not extend another", exports.HidePath(e.File), e.Extends.Shown())
+	return exports.Refuse("Set extends to a stack that does not extend another.", fmt.Sprintf("%s extends %s, and a stack does not extend another.", exports.HidePath(e.File), e.Extends.Shown())).Error()
 }
 
 // Hidden is the error's text with the stack the base extends left out, for a harness
 // whose addresses no text shows.
 func (e *BaseExtendsError) Hidden() string {
-	return fmt.Sprintf("%s extends another stack, and a stack does not extend another", exports.HidePath(e.File))
+	return exports.Refuse("Set extends to a stack that does not extend another.", fmt.Sprintf("%s extends another stack, and a stack does not extend another.", exports.HidePath(e.File))).Error()
+}
+
+// decodeRefusal is a refusal of a value the decoder could not read, which unwraps to the
+// decoder's error, so errors.As still matches a *yaml.TypeError under it. It is an
+// [exports.InFile] as the refusal is.
+type decodeRefusal struct {
+	refusal *exports.Refusal
+	err     error
+}
+
+func (d *decodeRefusal) Error() string { return d.refusal.Error() }
+func (d *decodeRefusal) Unwrap() error { return d.err }
+
+// In is the refusal with file at its [exports.FilePlace], and the same cause.
+func (d *decodeRefusal) In(file string) error {
+	r, _ := d.refusal.In(file).(*exports.Refusal)
+	return &decodeRefusal{r, d.err}
+}
+
+// decoderLines is the cause lines of err, a decode error: what the decoder reports, one
+// line for each value. A report that contains an access key secret or a run key is left
+// out, and a line says so.
+func decoderLines(err error) []string {
+	if accesskey.ContainsSecret(err.Error()) {
+		return []string{"qory cannot read the value here. The YAML decoder's message contains an access key secret, a run key, a run code, or an enrolment code, so qory does not print it."}
+	}
+	var lines []string
+	for _, l := range strings.Split(err.Error(), "\n") {
+		if l = strings.TrimSpace(l); l != "" && l != "yaml: unmarshal errors:" {
+			lines = append(lines, "The decoder reports: "+strings.TrimSuffix(l, ".")+".")
+		}
+	}
+	return lines
 }
 
 // segment reports whether name is one plain path segment: no separator of either kind, no
@@ -927,38 +1375,39 @@ func baseName(l Module) string {
 	return l.Source.Module
 }
 
-// checkoutExclude checks entry l of a checkout's qory.yaml, which lists a module of the
+// checkoutExclude checks entry l of a checkout's document, which file names, qory.yaml or
+// harness.yaml, and which lists a module of the
 // base by its name: the entry has an exclude and nothing beside it, and the exclude lists
 // entries of the kinds and under the file prefixes extending lets an appended module
 // ship, since a checkout leaves out only what its modules may replace. The base's
 // hooks, MCP servers, instructions, settings and variables stay as the base composes
 // them. Whether the base module composes each entry is the compose's check.
-func checkoutExclude(l Module, extending *Extending) error {
+func checkoutExclude(l Module, extending *Extending, file string) error {
 	name := accesskey.ShownName(l.Name, false)
 	if l.Source.Path != "" || l.Source.Git != "" || l.Source.exported() || !l.Only.Empty() || l.Variant != "" || l.Link != "" {
-		return fmt.Errorf("list module %s with its name and exclude only: it belongs to the base stack, and a checkout's qory.yaml cannot change its source, only, variant or link", name)
+		return exports.Errorf("List module %s with its name and exclude only.\n  It belongs to the base stack, and a checkout's %s cannot change its source, only, variant, or link.", name, file)
 	}
 	if l.Exclude.Empty() {
-		return fmt.Errorf("add an exclude to module %s, or remove its entry: it belongs to the base stack, and a checkout's qory.yaml lists a base module only to exclude entries from it", name)
+		return exports.Errorf("Add an exclude to module %s, or remove its entry.\n  It belongs to the base stack, and a checkout's %s lists a base module only to exclude entries from it.", name, file)
 	}
 	for _, part := range []struct {
 		key string
 		set bool
 	}{{"instructions", l.Exclude.Instructions}, {"settings", l.Exclude.Settings.Set()}, {"env", l.Exclude.Env.Set()}} {
 		if part.set {
-			return fmt.Errorf("remove %s from the exclude of module %s: it belongs to the base stack, and a checkout's qory.yaml excludes entries from a base module, not its instructions, settings or env", part.key, name)
+			return exports.Errorf("Remove %s from the exclude of module %s.\n  It belongs to the base stack, and a checkout's %s excludes entries from a base module, not its instructions, settings, or env.", part.key, name, file)
 		}
 	}
 	for _, kind := range l.Exclude.KindNames() {
 		for _, entry := range l.Exclude.Kinds[kind] {
 			if kind == "files" {
 				if !FileAllowed(entry, extending.Files) {
-					return fmt.Errorf("remove files/%s from the exclude of module %s: a checkout excludes from a base module only files where an extending module may ship them, and the base stack lets an extending module ship files under %s", exports.HidePath(entry), name, prefixesText(extending.Files))
+					return exports.Errorf("Remove files/%s from the exclude of module %s.\n  A checkout excludes from a base module only files where an extending module may ship them, and the base stack lets an extending module ship files under %s.", exports.HidePath(entry), name, prefixesText(extending.Files))
 				}
 				continue
 			}
 			if !slices.Contains(extending.Kinds, kind) {
-				return fmt.Errorf("remove %s/%s from the exclude of module %s: a checkout excludes from a base module only entries of the kinds an extending module may ship, and the base stack lets an extending module ship %s", accesskey.ShownName(kind, false), accesskey.ShownName(entry, false), name, kindsListText(extending.Kinds))
+				return exports.Errorf("Remove %s/%s from the exclude of module %s.\n  A checkout excludes from a base module only entries of the kinds an extending module may ship, and the base stack lets an extending module ship %s.", accesskey.ShownName(kind, false), accesskey.ShownName(entry, false), name, kindsListText(extending.Kinds))
 			}
 		}
 	}
@@ -1003,14 +1452,14 @@ func FileAllowed(name string, prefixes []string) bool {
 // [Base.Qory] does. It refuses a base that extends another and a base without an
 // extending block. An entry of p that lists a base module by its name is no module of
 // the result: its exclude becomes that base module's [Module.CheckoutExclude], under the
-// rules of [checkoutExclude]. An extension key both files set is p's. The result's File
-// and Root are p's.
+// rules of [checkoutExclude]. An extension key both files set is p's, and so is a
+// runtime's pin, [Stack.RuntimePins]. The result's File and Root are p's.
 func Extend(base, p *Stack) (*Stack, error) {
 	if base.Extends.Path != "" || base.Extends.Git != "" {
 		return nil, &BaseExtendsError{File: base.File, Extends: base.Extends}
 	}
 	if base.Extending == nil {
-		return nil, fmt.Errorf("the stack at %s is closed: it declares no extending block, so nothing may extend it", exports.HidePath(base.File))
+		return nil, exports.Refuse("Add an extending block to the base stack, or extend another stack.", "The stack at "+exports.HidePath(base.File)+" is closed: it declares no extending block, so nothing may extend it.")
 	}
 	out := *p
 	out.Modules = nil
@@ -1030,7 +1479,7 @@ func Extend(base, p *Stack) (*Stack, error) {
 			}
 			rel, err := filepath.Rel(base.Root, abs)
 			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				return nil, fmt.Errorf("%s: module %s is outside the base stack's repository", exports.HidePath(base.File), accesskey.ShownName(l.Name, false))
+				return nil, exports.Refuse(fmt.Sprintf("Move module %s into the base stack's repository.", accesskey.ShownName(l.Name, false)), "The base stack "+exports.HidePath(base.File)+" lists the module outside that repository.")
 			}
 			if p.Extends.Git != "" {
 				l.Source = Source{Git: p.Extends.Git, Ref: p.Extends.Ref, Path: filepath.ToSlash(rel)}
@@ -1050,7 +1499,7 @@ func Extend(base, p *Stack) (*Stack, error) {
 	}
 	for _, l := range p.Modules {
 		if i, ok := byName[l.Name]; ok {
-			if err := checkoutExclude(l, base.Extending); err != nil {
+			if err := checkoutExclude(l, base.Extending, p.ConfigFile()); err != nil {
 				return nil, err
 			}
 			out.Modules[i].CheckoutExclude = l.Exclude
@@ -1071,6 +1520,14 @@ func Extend(base, p *Stack) (*Stack, error) {
 	}
 	if len(out.Extensions) == 0 {
 		out.Extensions = nil
+	}
+	out.RuntimePins = nil
+	if len(base.RuntimePins)+len(p.RuntimePins) > 0 {
+		out.RuntimePins = maps.Clone(base.RuntimePins)
+		if out.RuntimePins == nil {
+			out.RuntimePins = map[string]RuntimePin{}
+		}
+		maps.Copy(out.RuntimePins, p.RuntimePins)
 	}
 	return &out, nil
 }

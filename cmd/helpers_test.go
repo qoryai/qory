@@ -19,12 +19,19 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/qoryai/qory/cmd"
+	"github.com/qoryai/qory/internal/testenv"
 )
 
 // TestMain runs the package's tests with each run's socket draining for 10ms after the
 // runtime exits, in place of Forager's 200 ms: the hooks of these tests' runtimes
 // forward their events before the runtime exits, so none needs the longer drain.
 func TestMain(m *testing.M) {
+	// No test reaches npm: qory run installs its runtime only in the tests of the
+	// install, which set a stub registry.
+	cmd.SetInstallRuntimes(false)
+	// CI runs the tests as root, which a walled run stops for. The uid of the check is the
+	// uid of wall.user in the tests' forager.yaml, 1000:1000.
+	cmd.SetQoryUID(1000)
 	// A test that needs qory run prepare as a separate process starts this binary
 	// with QORY_TEST_PREPARE set, and the binary is that verb, which looks for the
 	// image's copy where QORY_TEST_PREPARE_SEED says when it is set.
@@ -76,9 +83,57 @@ func TestMain(m *testing.M) {
 		args := os.Args[slices.Index(os.Args, "--")+1:]
 		os.Exit(enginePull(args[0], args[1], args[2]))
 	}
+	// The child of TestForagerRunKeepsThePushCredentialOnThePushProxyAlone and of
+	// TestForagerRunReadsTheBranchHeadWithTheReadCredential, which the test starts with its
+	// marker and runs only that test, keeps the marker and the SSL_CERT_FILE of its parent
+	// through the fixed environment below. The marker without that argument keeps nothing. A
+	// child that finds its marker gone fails its test, see realSetup.
+	certFile := os.Getenv("SSL_CERT_FILE")
+	realMarkers := map[string]string{}
+	for marker, name := range map[string]string{
+		"QORY_TEST_REAL_PUSH": "TestForagerRunKeepsThePushCredentialOnThePushProxyAlone",
+		"QORY_TEST_REAL_HEAD": "TestForagerRunReadsTheBranchHeadWithTheReadCredential",
+	} {
+		if slices.Contains(os.Args, "-test.run=^"+name+"$") {
+			realMarkers[marker] = os.Getenv(marker)
+		}
+	}
+	// The child of each test of a real walled Codex run that runRealCodexChild starts keeps
+	// its setup, QORY_TEST_REAL_CODEX_CHILD, in the same way. Without it, the child starts
+	// another child binary, which does the same, until the time runs out.
+	realCodex := ""
+	for _, name := range []string{"TestARealWalledCodexRunReachesTheModelThroughTheGateway", "TestARealWalledCodexRunsAHookOfEtcCodexTurnedOff",
+		"TestARealWalledCodexRunsTheGuardHook", "TestARealWalledCodexRunsTheReportsGuardOfTheHarness"} {
+		if slices.Contains(os.Args, "-test.run=^"+name+"$") {
+			realCodex = os.Getenv("QORY_TEST_REAL_CODEX_CHILD")
+		}
+	}
 	cmd.ShortenSocketGrace(10 * time.Millisecond)
+	// Forager joins no session of Claude Code without an installed folder, so the
+	// program that such a test's launch names is copied into one.
+	standIns, err := os.MkdirTemp("", "qory-stand-in-")
+	if err != nil {
+		panic(err)
+	}
+	if err := os.Chmod(standIns, 0o755); err != nil {
+		panic(err)
+	}
+	cmd.SetInstallStandIn(standIns)
 	cmd.RunGitSessionsOnHost()
-	os.Exit(m.Run())
+	// No variable of the developer's shell but the fixed ones reaches a session spec.
+	testenv.StartFromFixedEnvironment()
+	for marker, value := range realMarkers {
+		if value != "" {
+			os.Setenv(marker, value)
+			os.Setenv("SSL_CERT_FILE", certFile)
+		}
+	}
+	if realCodex != "" {
+		os.Setenv("QORY_TEST_REAL_CODEX_CHILD", realCodex)
+	}
+	code := m.Run()
+	_ = os.RemoveAll(standIns)
+	os.Exit(code)
 }
 
 // fixtures is the contract fixture directory, resolved from the working directory the test

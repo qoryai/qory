@@ -60,8 +60,28 @@ func setsSettings(flag string, args []string) bool {
 // value that is JSON already, from harness.launch, stays as it is. The file is a regular
 // file of at most 64 KiB that contains one JSON object. With readRoot, the checkout of a
 // run that only reads it, the settings get [readRules], and a launch with no settings
-// flag gets the flag with those rules alone.
-func inlineSettings(flag string, launch, extra []string, home, readRoot string) ([]string, error) {
+// flag gets the flag with those rules alone. With review, the folders of a review
+// session, the settings get [reviewRules] of home and review, which the runtime's review
+// guard writes, in place of [readRules], also with no readRoot, which the guard stops.
+// With review.writer, the folders of the session that writes the locked checks, the
+// settings, or the flag with these alone, get [checkWriterRules] of home, which the
+// runtime's check-writer guard writes.
+func inlineSettings(flag string, launch, extra []string, home, readRoot string, review *reviewFolders) ([]string, error) {
+	// limited is whether the settings get rules: those of a read run, of a review session,
+	// or of the session that writes the locked checks.
+	limited, who := readRoot != "" || review != nil, "a run of a read workflow"
+	if review != nil && review.writer != nil {
+		who = "the session that writes the locked checks"
+	}
+	rules := func(object map[string]any, shown string) ([]byte, error) {
+		switch {
+		case review != nil && review.writer != nil:
+			return checkWriterRules(object, shown, home, *review)
+		case review != nil:
+			return reviewRules(object, shown, readRoot, home, *review)
+		}
+		return readRules(object, shown, readRoot)
+	}
 	refuse := func(format string, a ...any) error {
 		return input(fmt.Errorf(format+", so the run does not start", a...))
 	}
@@ -74,8 +94,8 @@ func inlineSettings(flag string, launch, extra []string, home, readRoot string) 
 		if setsSettings(flag, args) {
 			return nil, refuse("the launch sets %s with no file after it", flag)
 		}
-		if readRoot != "" {
-			data, err := readRules(map[string]any{}, "", readRoot)
+		if limited {
+			data, err := rules(map[string]any{}, "")
 			if err != nil {
 				return nil, err
 			}
@@ -89,14 +109,14 @@ func inlineSettings(flag string, launch, extra []string, home, readRoot string) 
 		return nil, refuse("the launch sets %s more than once", flag)
 	}
 	if strings.HasPrefix(strings.TrimSpace(value), "{") {
-		if readRoot == "" {
+		if !limited {
 			return append(args, extra...), nil
 		}
 		object, ok := oneObject([]byte(value))
 		if !ok {
-			return nil, refuse("pass one JSON object to %s in harness.launch: a run of a read workflow adds rules to it, and the value is not one JSON object", flag)
+			return nil, refuse("pass one JSON object to %s in harness.launch: %s adds rules to it, and the value is not one JSON object", flag, who)
 		}
-		data, err := readRules(object, "of the launch", readRoot)
+		data, err := rules(object, "of the launch")
 		if err != nil {
 			return nil, err
 		}
@@ -129,8 +149,8 @@ func inlineSettings(flag string, launch, extra []string, home, readRoot string) 
 	if !ok {
 		return nil, refuse("write one JSON object in the Claude Code settings %s: the file is not one JSON object", exports.Value(value, false))
 	}
-	if readRoot != "" {
-		if data, err = readRules(object, exports.Value(value, false), readRoot); err != nil {
+	if limited {
+		if data, err = rules(object, exports.Value(value, false)); err != nil {
 			return nil, err
 		}
 	}
@@ -168,7 +188,8 @@ const workspaceInWall = "/workspace"
 // NotebookEdit, allows in Bash only the commands of a work item on the qory inside the
 // wall, which is mounted at [wall.HelperPath] and is not on PATH, because the hidden verbs
 // of that binary start any program, allows reads and edits in [tempStoreDir], where
-// the agent reads what it pulled and makes the files it pushes, and denies every other
+// the agent reads what it pulled and makes the files it pushes, allows reads in
+// [destinationsDir], where qory destination clone clones, and denies every other
 // tool that no rule allows, without a prompt. Edit rules cover the Write tool too, and a
 // bare Edit or Write would remove the tool from the agent, also in that folder. A deny
 // wins over any allow that the composed settings contain. The read-only mount stays the
@@ -189,8 +210,10 @@ func readAllow() []string {
 		"Bash(" + wall.HelperPath + " artifact *)",
 		"Bash(" + wall.HelperPath + " run verdict *)",
 		"Bash(" + wall.HelperPath + " work-item *)",
+		"Bash(" + wall.HelperPath + " destination *)",
 		"Read(/" + ruleGlob.Replace(tempStoreDir) + "/**)",
 		"Edit(/" + ruleGlob.Replace(tempStoreDir) + "/**)",
+		"Read(/" + ruleGlob.Replace(destinationsDir) + "/**)",
 	}
 }
 
@@ -204,15 +227,38 @@ var ruleGlob = strings.NewReplacer(`\`, `\\\\`, `*`, `\*`, `[`, `\[`, `]`, `\]`)
 const readDefaultMode = "dontAsk"
 
 // readRules is object, Claude Code's settings, as JSON with [readDeny] of root added to
-// permissions.deny, [readAllow] to permissions.allow, [tempStoreDir] to
-// permissions.additionalDirectories, each once, and permissions.defaultMode set to
-// [readDefaultMode]; every other key stays as it is, and < > & stay unescaped. The
-// directory opens the folder under permissions.blockReadsOutsideWorkingDirectories, which
-// a composed module can set and which stops a Read rule there. shown is the settings file
+// permissions.deny, [readAllow] to permissions.allow, [tempStoreDir] and
+// [destinationsDir] to permissions.additionalDirectories, each once, and
+// permissions.defaultMode set to [readDefaultMode]; every other key stays as it is, and
+// < > & stay unescaped. The directories open the folders under
+// permissions.blockReadsOutsideWorkingDirectories, which a composed module can set and
+// which stops a Read rule there. shown is the settings file
 // as a text shows it, or "of the launch" for settings that the launch passes as JSON. A
 // permissions that is no object, and an allow, a deny or an additionalDirectories that is
 // no array, stop the run.
 func readRules(object map[string]any, shown, root string) ([]byte, error) {
+	permissions, err := addPermissions(object, shown, "a run of a read workflow",
+		[]ruleList{{"deny", readDeny(root)}, {"allow", readAllow()}, {"additionalDirectories", []string{tempStoreDir, destinationsDir}}})
+	if err != nil {
+		return nil, err
+	}
+	permissions["defaultMode"] = readDefaultMode
+	return encodeSettings(object)
+}
+
+// ruleList is the rules that a run adds to the list permissions.<key> of the settings.
+type ruleList struct {
+	key   string
+	rules []string
+}
+
+// addPermissions adds each list of adds to the permissions of object, Claude Code's
+// settings, each rule once, creating the permissions or the list when it is missing, and
+// returns the permissions. Every other key stays as it is. who is the run that adds the
+// rules, as the text of a stop shows it, and shown is the settings file as that text
+// shows it, "" for settings that the launch passes as JSON. A permissions that is no
+// object, and a list that is no array, stop the run.
+func addPermissions(object map[string]any, shown, who string, adds []ruleList) (map[string]any, error) {
 	at := "the Claude Code settings " + shown
 	if shown == "" {
 		at = "the Claude Code settings"
@@ -220,17 +266,14 @@ func readRules(object map[string]any, shown, root string) ([]byte, error) {
 	permissions := map[string]any{}
 	if p, ok := object["permissions"]; ok {
 		if permissions, ok = p.(map[string]any); !ok {
-			return nil, input(fmt.Errorf("set permissions in %s to a JSON object: a run of a read workflow adds rules to it, so the run does not start", at))
+			return nil, input(fmt.Errorf("set permissions in %s to a JSON object: %s adds rules to it, so the run does not start", at, who))
 		}
 	}
-	for _, add := range []struct {
-		key   string
-		rules []string
-	}{{"deny", readDeny(root)}, {"allow", readAllow()}, {"additionalDirectories", []string{tempStoreDir}}} {
+	for _, add := range adds {
 		var list []any
 		if v, ok := permissions[add.key]; ok {
 			if list, ok = v.([]any); !ok {
-				return nil, input(fmt.Errorf("set permissions.%s in %s to a JSON array: a run of a read workflow adds rules to it, so the run does not start", add.key, at))
+				return nil, input(fmt.Errorf("set permissions.%s in %s to a JSON array: %s adds rules to it, so the run does not start", add.key, at, who))
 			}
 		}
 		for _, rule := range add.rules {
@@ -240,8 +283,12 @@ func readRules(object map[string]any, shown, root string) ([]byte, error) {
 		}
 		permissions[add.key] = list
 	}
-	permissions["defaultMode"] = readDefaultMode
 	object["permissions"] = permissions
+	return permissions, nil
+}
+
+// encodeSettings is object as indented JSON, with < > & unescaped.
+func encodeSettings(object map[string]any) ([]byte, error) {
 	var out bytes.Buffer
 	enc := json.NewEncoder(&out)
 	enc.SetEscapeHTML(false)

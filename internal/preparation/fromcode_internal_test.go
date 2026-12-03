@@ -5,8 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/qoryai/qory/internal/branchformat"
 )
 
 // TestAStopHasALineForEachKindOfRun is each stop of the fetch whose line contains "run
@@ -132,10 +130,12 @@ func TestAFetchFromARunCodeStopsWithTheLineOfAUsedCode(t *testing.T) {
 	shop := Target{System: "git.example.com", Path: "acme/shop"}
 	code := shop
 	code.FromCode = true
+	code.Reads = []Read{{System: "git.example.com", Path: "acme/gone"}}
 	atCommit := code
 	atCommit.Version = first
 	for name, at := range map[string]Target{"no version": code, "a version": atCommit} {
-		err := fetch(at, "acme/shop,acme/gone", emptyFolder(t))
+		// The variable lists no repository: a run from a run code fetches the documents' list.
+		err := fetch(at, "", emptyFolder(t))
 		if err == nil || !strings.HasPrefix(err.Error(), "qory run: "+noRepository+"take the work item in again in Qory Apiary"+fetchEnd) || !strings.HasSuffix(err.Error(), "; the code is used") {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -163,7 +163,7 @@ func TestASwitchThatFailsHasTheLineOfAUsedCode(t *testing.T) {
 	dir, b := onBranch(t, "acme/shop")
 	head := run(t, dir, "rev-parse", "HEAD")
 	b.Ref = "qory/other"
-	b.Version = []branchformat.Repository{{System: "git.example.com", Path: "acme/shop", Commit: head}}
+	b.Version = []Repository{{System: "git.example.com", Path: "acme/shop", Commit: head}}
 	b.Repositories[0].Commit = strings.Repeat("1", 40)
 	_, err := switchTo(dir, b)
 	if err == nil || !strings.HasPrefix(err.Error(), "qory run: check that git on this machine can read the working folder, then take the work item in again in Qory Apiary: git failed: ") || !strings.HasSuffix(err.Error(), "; the code is used") {

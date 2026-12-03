@@ -10,8 +10,22 @@ run ends.
 escalate needs --points, a file with a JSON array of 1 to 20 points for a person. Each
 point is {text, action}: text is one sentence on one line, 1 to 500 characters, on what
 is wrong or missing, with no action, and action is answer or run_again. A point with the
-action answer also has question, the id of an open question. qory checks the file
-against contracts/harness/v1/verdict.schema.json before it sends or keeps anything.
+action answer also has question, the id of an open question. A point with the action
+run_again may have fix, one line of 1 to 500 characters on how a person fixes the
+point. qory checks the file against contracts/harness/v1/verdict.schema.json before it
+sends or keeps anything.
+
+changes-requested takes --points too, a file in the same form with 1 to 20 points, each
+with the action run_again: what is wrong or missing for the next round. passed takes no
+--points.
+
+Any verdict may propose a track for the work item. Pass --track with the id of a track that
+the gate of the run's stage offers, such as small-change, and --track-reason with the
+reason, one sentence on one line of 1 to 300 characters. Pass both or neither.
+qory checks the two before it sends or keeps anything. It exits 2 for a mistake in
+the id, the reason or the pair. It exits 4 when Qory Apiary refuses the verdict
+with 422 invalid_artifact, which includes a track that the gate does not offer. Line 1 of
+the error is the fix, and Qory Apiary's text follows.
 
 Outside a run, qory prints the verdict and keeps it in .qory/artifacts/verdict/; nothing
 acts on it.
@@ -28,14 +42,18 @@ qory run verdict passed|changes-requested|escalate [flags]
 
 ```
   qory run verdict passed
+  qory run verdict passed --track small-change --track-reason "The change touches one file."
+  qory run verdict changes-requested --points points.json
   qory run verdict escalate --points points.json
 ```
 
 ### Options
 
 ```
-  -h, --help            help for verdict
-      --points string   read the points of escalate, a JSON array, from this file
+  -h, --help                  help for verdict
+      --points string         read the points of escalate or changes-requested, a JSON array, from this file
+      --track string          propose the track with this id, one that the gate of the run's stage offers; pass it with --track-reason
+      --track-reason string   give the reason for --track, one sentence on one line of 1 to 300 characters; pass it with --track
 ```
 
 ### Options inherited from parent commands

@@ -23,6 +23,13 @@ import (
 	"github.com/qoryai/qory/internal/runcopy"
 )
 
+// The stop of a run from a run code with a writable mount other than the checkout, in the
+// form of [reviewStop]. A local run gets [textCopyMount], which has the fix first.
+const (
+	textCopyMountStop       = "The mount %s is writable, so the run did not start"
+	textCopyMountStopDetail = "A walled run reads the checkout or works in a copy of it, and a writable mount lets the agent write the machine's files"
+)
+
 // The lines of a walled write run, which works in a copy of the person's checkout. A line
 // with a path of the copy shows the person where the run's work stays. The texts of a cause go
 // after [textCopyRead], which has the fix. [textCopyBehind], [textCopyNotAdded] and [textCopyLarge]
@@ -114,11 +121,16 @@ func runCopiesDir() string {
 }
 
 // writableMount stops a run that may write when mounts has a read-write mount other than
-// the checkout at root: it works in a copy, which the mount would go around.
-func writableMount(root string, mounts []wall.Mount, suffix string) error {
+// the checkout at root: it works in a copy, which the mount would go around. A dispatched
+// run, one from a run code, gets the cause alone, [textCopyMountStop], and a local run
+// gets the fix first, [textCopyMount].
+func writableMount(root string, mounts []wall.Mount, dispatched bool) error {
 	for _, m := range mounts {
 		if !m.ReadOnly && m.Path != root {
-			return input(fmt.Errorf(textCopyMount+"%s", exports.Value(m.Path, false), suffix))
+			if dispatched {
+				return input(reviewStop(fmt.Sprintf(textCopyMountStop, exports.Value(m.Path, false)), textCopyMountStopDetail))
+			}
+			return input(fmt.Errorf(textCopyMount, exports.Value(m.Path, false)))
 		}
 	}
 	return nil
@@ -135,6 +147,13 @@ type runCopy struct {
 	// [runcopy.FreeBranch]: the same as branch for a run with no branch of a work item. qory
 	// never checks it out. It is "" for a plain folder.
 	back string
+	// submits is whether a local write run of a harness with a submit program gave its session the
+	// hand-off file, so the run submits when it comes back.
+	submits bool
+	// landed is the branch the run's commits landed on in each of the person's repositories, by
+	// [runcopy.Repository.Path]: [runCopy.back], or the next free name when a branch there had or
+	// blocked it by then. A repository with no commit of the run has no entry.
+	landed map[string]string
 	// plain is whether the checkout is not a git working tree: [runcopy.Dir.CopyBack] brings the
 	// files back.
 	plain bool
@@ -486,7 +505,7 @@ var runRecordContainer = func(ctx context.Context, c gitContainer) (int, error) 
 // opens the copy. The container's lines go nowhere. When the container does not start, fails or
 // runs past that limit, each such repository is other and the setup's end is unknown, so the git
 // session keeps the copy for such a repository and for a path under the setup's ignore rules. A
-// stop or the run's time limit that ends ctx is the error.
+// stop or the end of the run's setup, [setupLimit], that ends ctx is the error.
 func (c *runCopy) recordRepositories(ctx context.Context, run openedRun, spec *runSpec) error {
 	gs, needed, err := c.dir.RecordSession(ctx, c.repos, c.out)
 	if err != nil {
@@ -538,7 +557,9 @@ func (c *runCopy) gitSession(ctx context.Context, run openedRun, spec *runSpec, 
 	}
 	state, code := c.stepEnd(code)
 	c.stepCode = code
+	lines.mu.Lock()
 	lines.log(stepFailure(errors.New(stop.log)))
+	lines.mu.Unlock()
 	// The line of the stop stays when the exit fails too.
 	_ = step.Exit(state, code)
 	return nil, stop
@@ -706,6 +727,12 @@ func (c *runCopy) fetchOne(ctx context.Context, q *runcopy.Quarantine, runID str
 			report(line)
 		}
 		return false
+	}
+	if branch != "" {
+		if c.landed == nil {
+			c.landed = map[string]string{}
+		}
+		c.landed[q.Repo.Path] = branch
 	}
 	var line string
 	switch {

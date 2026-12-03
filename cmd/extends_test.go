@@ -139,13 +139,13 @@ func TestExtendsRefusesWhatTheBaseCloses(t *testing.T) {
 		}
 	}
 	writeFile(t, filepath.Join(root, "modules", "app", "hooks", "leak.sh"), "#!/bin/sh\n")
-	refuse("a hook", "module app ships hooks/leak.sh, and the base stack nextjs-15@", cmd.ExitInput)
+	refuse("a hook", "Remove hooks/leak.sh from module app.\n  Module app ships hooks/leak.sh.\n  The base stack nextjs-15@", cmd.ExitInput)
 	os.Remove(filepath.Join(root, "modules", "app", "hooks", "leak.sh"))
 	writeFile(t, filepath.Join(root, "modules", "app", "skills", "review", "SKILL.md"), "# mine\n")
-	refuse("a collision with the base", "skills/review is provided by 2 modules", cmd.ExitCollision)
+	refuse("a collision with the base", "2 modules provide skills/review", cmd.ExitCollision)
 	os.RemoveAll(filepath.Join(root, "modules", "app", "skills", "review"))
 	writeFile(t, filepath.Join(root, "modules", "app", "settings", "claude", "settings.json"), `{"permissions": {"deny": ["Read"]}}`)
-	refuse("a deny rule", "module app sets permissions.deny in settings/claude/settings.json, and the base stack nextjs-15@", cmd.ExitInput)
+	refuse("a deny rule", "Remove permissions.deny from the settings of module app.\n  Module app sets permissions.deny in settings/claude/settings.json.\n  The base stack nextjs-15@", cmd.ExitInput)
 	writeFile(t, filepath.Join(root, "modules", "app", "settings", "claude", "settings.json"), `{"permissions": {"allow": ["Bash(npm test)"]}}`)
 }
 
@@ -207,7 +207,7 @@ func TestExtendsNeedsARuntimeFromSomewhere(t *testing.T) {
 	if err == nil || cmd.ExitCode(err) != cmd.ExitInput {
 		t.Fatalf("err = %v, exit %d\n%s", err, cmd.ExitCode(err), out)
 	}
-	wants(t, err.Error(), "target.runtime is required; the base stack nextjs-15@", " defines no target, so the document sets one beside extends, or the configuration or --runtime does")
+	wants(t, err.Error(), "Set target.runtime beside extends, or set the runtime in the configuration or with --runtime.\n  target.runtime is required, and the base stack nextjs-15@", " defines no target.")
 	gone(t, root, ".qory", ".claude")
 	out, err = run(t, "harness", "compose", "--runtime", "claude")
 	if err != nil {
@@ -226,7 +226,7 @@ func TestExtendsNamesABaseThatIsNotReachable(t *testing.T) {
 	writeFile(t, filepath.Join(root, "qory.yaml"), consumerCompose("file:///nowhere/at/all"))
 	writeManifest(t, filepath.Join(root, "modules", "app"), "app")
 	_, err := run(t, "harness", "compose")
-	if err == nil || !strings.Contains(err.Error(), "the stack file:///nowhere/at/all#main:nextjs-15 is not reachable from here") || cmd.ExitCode(err) != 1 {
+	if err == nil || !strings.Contains(err.Error(), "The stack file:///nowhere/at/all#main:nextjs-15 is not reachable from here") || cmd.ExitCode(err) != 1 {
 		t.Fatalf("err = %v, exit %d", err, cmd.ExitCode(err))
 	}
 }
@@ -242,15 +242,15 @@ func TestExtendsRefusesAClosedBase(t *testing.T) {
 	writeFile(t, filepath.Join(root, "qory.yaml"), "apiVersion: qory.dev/v1alpha1\nharness:\n  extends: {path: "+base+"}\n  modules:\n    - name: app\n")
 	writeManifest(t, filepath.Join(root, "modules", "app"), "app")
 	_, err := run(t, "harness", "compose")
-	if err == nil || !strings.Contains(err.Error(), "is closed: it declares no extending block") || cmd.ExitCode(err) != cmd.ExitInput {
+	if err == nil || !strings.Contains(err.Error(), "Add an extending block to the base stack, or extend another stack.\n  The stack at ") || cmd.ExitCode(err) != cmd.ExitInput {
 		t.Fatalf("err = %v, exit %d", err, cmd.ExitCode(err))
 	}
 }
 
 // TestExtendsReadsTheOwnFileAndNamesWhatItLeavesOut is the checkout's qory.yaml under
 // extends: the compose says what it read from the file, its document and its worktree
-// keys, and names the machine keys the file sets that it left out. A file that sets
-// none gets no ignored row.
+// keys, and names the machine harness settings the file sets that it left out. A file
+// that sets none gets no ignored row.
 func TestExtendsReadsTheOwnFileAndNamesWhatItLeavesOut(t *testing.T) {
 	url := baseRepo(t)
 	root := consumerCheckout(t, url)
@@ -277,8 +277,8 @@ func TestExtendsReadsTheOwnFileAndNamesWhatItLeavesOut(t *testing.T) {
 // TestExtendsGovernsFilesByPrefix is the base opening claude/rules to consumers: a rule
 // file lands in .claude/rules through the link, a file under another path is refused
 // naming the prefixes, a consumer giving a base module a source is told the module
-// belongs to the base, and the machine keys of the checkout's qory.yaml are
-// announced as not read.
+// belongs to the base, and the machine harness settings of the checkout's qory.yaml
+// are announced as not read.
 func TestExtendsGovernsFilesByPrefix(t *testing.T) {
 	url := baseRepo(t)
 	root := consumerCheckout(t, url)
@@ -289,7 +289,7 @@ func TestExtendsGovernsFilesByPrefix(t *testing.T) {
 	}
 	writeFile(t, filepath.Join(root, "modules", "app", "files", "claude", "rules", "web.md"), "# web\n")
 	_, err = run(t, "harness", "compose")
-	want := "module app ships files/claude/rules/web.md, and the base stack nextjs-15@"
+	want := "Remove the file from module app.\n  Module app ships files/claude/rules/web.md.\n  The base stack nextjs-15@"
 	if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "ship files under no path") || cmd.ExitCode(err) != cmd.ExitInput {
 		t.Fatalf("closed files: err = %v, exit %d", err, cmd.ExitCode(err))
 	}
@@ -317,13 +317,13 @@ func TestExtendsGovernsFilesByPrefix(t *testing.T) {
 	wants(t, out, "files/claude/rules/web.md  app")
 	writeFile(t, filepath.Join(root, "modules", "app", "files", "claude", "rules-private", "x.md"), "# x\n")
 	_, err = run(t, "harness", "compose")
-	if err == nil || !strings.Contains(err.Error(), "module app ships files/claude/rules-private/x.md, and the base stack nextjs-15@") || !strings.Contains(err.Error(), "ship files under claude/rules/") {
+	if err == nil || !strings.Contains(err.Error(), "Module app ships files/claude/rules-private/x.md.\n  The base stack nextjs-15@") || !strings.Contains(err.Error(), "ship files under claude/rules/") {
 		t.Fatalf("a longer segment: err = %v", err)
 	}
 	os.RemoveAll(filepath.Join(root, "modules", "app", "files", "claude", "rules-private"))
 	writeFile(t, compose, strings.Replace(consumerCompose(openBase), "    - name: app\n", "    - name: app\n    - name: core\n      source: {path: ./core}\n", 1))
 	_, err = run(t, "harness", "compose")
-	if err == nil || !strings.Contains(err.Error(), "list module core with its name and exclude only: it belongs to the base stack, and a checkout's qory.yaml cannot change its source, only, variant or link") || cmd.ExitCode(err) != cmd.ExitInput {
+	if err == nil || !strings.Contains(err.Error(), "List module core with its name and exclude only.\n  It belongs to the base stack, and a checkout's qory.yaml cannot change its source, only, variant, or link.") || cmd.ExitCode(err) != cmd.ExitInput {
 		t.Fatalf("a base module re-sourced: err = %v, exit %d", err, cmd.ExitCode(err))
 	}
 }
@@ -372,7 +372,7 @@ func TestExtendsExcludesABaseEntry(t *testing.T) {
 	}
 	writeFile(t, filepath.Join(root, "qory.yaml"), strings.Replace(consumerCompose(url), "    - name: app\n", "    - name: app\n    - name: core\n      exclude: {skills: [review, triage]}\n", 1))
 	_, err = run(t, "harness", "compose")
-	if err == nil || !strings.Contains(err.Error(), "remove skills/triage from the exclude of module core in qory.yaml: the base stack nextjs-15@") || cmd.ExitCode(err) != cmd.ExitInput {
+	if err == nil || !strings.Contains(err.Error(), "Remove skills/triage from the exclude of module core in qory.yaml.\n  The base stack nextjs-15@") || cmd.ExitCode(err) != cmd.ExitInput {
 		t.Fatalf("an entry core does not ship: err = %v, exit %d", err, cmd.ExitCode(err))
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/qoryai/forager/accesskey"
 
 	"github.com/qoryai/qory/internal/exports"
+	"github.com/qoryai/qory/internal/stack"
 )
 
 // Referable are the kinds a reference may refer to: the entries a document dispatches by
@@ -27,7 +29,7 @@ var reference = regexp.MustCompile(`\$\{qory:([^}]*)\}`)
 
 // Tiers are the names an agent's model may set as a tier, which the compose replaces with
 // the model id the tier maps to.
-var Tiers = []string{"light", "fast", "thinking"}
+var Tiers = stack.Tiers
 
 // TierOf returns the name a value sets as a tier when the whole value is a tier
 // placeholder, ${qory:<name>}: the name not empty and with no slash, which tells it apart
@@ -43,17 +45,12 @@ func TierOf(value string) (string, bool) {
 
 // IsTier reports whether name is one of [Tiers].
 func IsTier(name string) bool {
-	for _, t := range Tiers {
-		if t == name {
-			return true
-		}
-	}
-	return false
+	return stack.IsTier(name)
 }
 
-// TierList is the tiers for a message: "light, fast and thinking".
+// TierList is the tiers for a message: "light, balanced, and thinking".
 func TierList() string {
-	return strings.Join(Tiers[:len(Tiers)-1], ", ") + " and " + Tiers[len(Tiers)-1]
+	return stack.TierList()
 }
 
 // HasControl reports whether a tier's model id or effort contains a line end or another
@@ -79,14 +76,21 @@ func Escape(value string) string {
 // "model ${qory:heavy}" or "harness.tiers.heavy", with control characters escaped. The
 // name prints as [accesskey.ShownName] prints it; the caller passes where with a name or
 // a value in it printed as a message prints one.
-func NotATier(where, name string) error {
-	return fmt.Errorf("%s: use one of the tiers %s; %s is not a tier", Escape(where), TierList(), Escape(accesskey.ShownName(name, false)))
+func NotATier(where, name string) error { return notATier(where, name) }
+
+// notATier is [NotATier] with the lines after the two that it always has.
+func notATier(where, name string, more ...string) error {
+	return exports.Refuse("Use one of the tiers "+TierList()+".",
+		append([]string{Escape(accesskey.ShownName(name, false)) + " is not a tier.", "The name is in " + Escape(where) + "."}, more...)...)
 }
 
 // misplacedTier is the refusal of a tier placeholder found where no tier goes; placeholder
-// is the placeholder as written.
+// is the placeholder as written. It has [exports.FilePlace] and [exports.ModulePlace] for
+// the file and the module that the caller fills in.
 func misplacedTier(placeholder string) error {
-	return fmt.Errorf("%s is a tier placeholder; a tier goes only in an agent's model, as model: %s", placeholder, placeholder)
+	return exports.Refuse("Move "+placeholder+" into the model of an agent, or remove it.",
+		"A tier placeholder goes only in an agent's model, as model: "+placeholder+".",
+		"The placeholder is in "+exports.FilePlace+" of "+exports.ModulePlace+".")
 }
 
 // NoTier refuses the first tier placeholder in text, for a document that may contain no
@@ -118,10 +122,16 @@ func References(text string) ([]string, error) {
 		}
 		kind, name, ok := strings.Cut(key, "/")
 		if !ok || !isReferable(kind) {
-			return nil, fmt.Errorf("%s is not a reference; after ${qory: comes one of %s, then /<name>", exports.Value(m[0], false), strings.Join(Referable, ", "))
+			ref := exports.Value(m[0], false)
+			return nil, exports.Refuse(fmt.Sprintf("Change %s to a reference.", ref),
+				fmt.Sprintf("%s is not a reference: after ${qory: comes one of %s, then /<name>.", ref, strings.Join(Referable, ", ")),
+				fmt.Sprintf("The reference is in %s of %s.", exports.FilePlace, exports.ModulePlace))
 		}
 		if name == "" || strings.ContainsAny(name, `/\@ `) || strings.HasPrefix(name, ".") {
-			return nil, fmt.Errorf("%s refers to %s, which is not an entry name; a name is one path segment", exports.Value(m[0], false), accesskey.ShownName(name, true))
+			ref := exports.Value(m[0], false)
+			return nil, exports.Refuse(fmt.Sprintf("Change %s to a reference.", ref),
+				fmt.Sprintf("%s refers to %s, which is not an entry name: a name is one path segment.", ref, accesskey.ShownName(name, true)),
+				fmt.Sprintf("The reference is in %s of %s.", exports.FilePlace, exports.ModulePlace))
 		}
 		seen[key] = true
 	}
@@ -154,7 +164,7 @@ func agentTier(data []byte, name string) (string, []byte, error) {
 		return "", data, nil
 	}
 	if !IsTier(tier) {
-		return "", nil, NotATier("model "+exports.Value(model, false), tier)
+		return "", nil, notATier("model "+exports.Value(model, false), tier, "The model is in "+exports.FilePlace+" of "+exports.ModulePlace+".")
 	}
 	return tier, SetFront(data, "model", ""), nil
 }
@@ -214,21 +224,38 @@ func Documents(e Entry) ([]string, error) {
 	return nil, nil
 }
 
+// documentRefs is what [references] reads from the documents of one entry.
+type documentRefs struct {
+	// keys are the entries referenced, sorted, each once across the files.
+	keys []string
+	// tier is the tier an agent's model sets, "" for none.
+	tier string
+	// front is, per key a frontmatter references, the first file that does.
+	front map[string]string
+	// in is, per key, the first file that references it, relative to the root.
+	in map[string]string
+	// paths are an agent's frontmatter paths, nil for none.
+	paths []string
+	// note is a skill's note, nil for a skill without notes_for.
+	note *Note
+}
+
 // references reads every document of e and returns what they reference, as sorted keys,
-// each once across the files, and for an agent the tier its model sets, "" for none. The
+// each once across the files, with the first file of each and the keys a frontmatter
+// references, and for an agent the tier its model sets and the globs its paths set. The
 // error contains the file, relative to root, as [exports.HidePath] prints it, and the
-// reference.
-func references(root string, e Entry) ([]string, string, error) {
+// reference or the key.
+func references(root string, e Entry) (documentRefs, error) {
+	var out documentRefs
 	files, err := Documents(e)
 	if err != nil {
-		return nil, "", err
+		return out, err
 	}
 	seen := map[string]bool{}
-	var tier string
 	for _, f := range files {
 		data, err := os.ReadFile(f)
 		if err != nil {
-			return nil, "", exports.HideError(err)
+			return out, exports.HideError(err)
 		}
 		rel, relErr := filepath.Rel(root, f)
 		if relErr != nil {
@@ -238,25 +265,146 @@ func references(root string, e Entry) ([]string, string, error) {
 		// shown is the path as the errors print it.
 		shown := exports.HidePath(rel)
 		if e.Kind == "agents" {
-			if tier, data, err = agentTier(data, rel); err != nil {
-				return nil, "", fmt.Errorf("%s: %w", shown, err)
+			// The cap comes before every parse of the agent's frontmatter.
+			if err := frontCap(data, "agent"); err != nil {
+				return out, exports.AtPath(shown, err)
+			}
+			if out.paths, err = agentPaths(data, rel); err != nil {
+				return out, exports.AtPath(shown, err)
+			}
+			if out.tier, data, err = agentTier(data, rel); err != nil {
+				return out, exports.AtPath(shown, err)
+			}
+		}
+		if e.Kind == "skills" && filepath.Base(f) == "SKILL.md" && filepath.Dir(f) == e.Path {
+			// The cap comes before the parse of the note's frontmatter.
+			if err := frontCap(data, "skill"); err != nil {
+				return out, exports.AtPath(shown, err)
+			}
+			out.note = skillNote(data, rel, e.Name)
+			if out.note != nil && out.note.Err != nil {
+				out.note.Err = exports.AtPath(shown, out.note.Err)
 			}
 		}
 		keys, err := References(string(data))
 		if err != nil {
-			return nil, "", fmt.Errorf("%s: %w", shown, err)
+			return out, exports.AtPath(shown, err)
 		}
 		for _, k := range keys {
+			if !seen[k] {
+				if out.in == nil {
+					out.in = map[string]string{}
+				}
+				out.in[k] = rel
+			}
 			seen[k] = true
 		}
+		if text := FrontText(data); text != "" {
+			keys, _ := References(text)
+			for _, k := range keys {
+				if _, ok := out.front[k]; ok {
+					continue
+				}
+				if out.front == nil {
+					out.front = map[string]string{}
+				}
+				out.front[k] = rel
+			}
+		}
 	}
-	if len(seen) == 0 {
-		return nil, tier, nil
+	out.keys = sortedSet(seen)
+	return out, nil
+}
+
+// sortedSet is the keys of set, sorted; nil for none.
+func sortedSet(set map[string]bool) []string {
+	if len(set) == 0 {
+		return nil
 	}
-	keys := make([]string, 0, len(seen))
-	for k := range seen {
+	keys := make([]string, 0, len(set))
+	for k := range set {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	return keys, tier, nil
+	return keys
+}
+
+// agentPaths returns the globs an agent's frontmatter paths sets: one string, or a list
+// of strings, none empty. Nil for an agent without the key, and for a file whose
+// frontmatter does not parse, which the renderer refuses. Any other value is an error.
+// The key is read from the parsed frontmatter, so a quoted or an escaped key counts.
+func agentPaths(data []byte, name string) ([]string, error) {
+	doc, err := ParseDocument(data, name)
+	if err != nil {
+		return nil, nil
+	}
+	v, ok := doc.Front["paths"]
+	if !ok {
+		return nil, nil
+	}
+	notGlobs := exports.Refuse("Set paths to globs, such as [\"**/*.py\"], or remove it.", "The value is not a glob or a list of globs.",
+		"The agent is in "+exports.FilePlace+" of "+exports.ModulePlace+".")
+	globs, ok := stringList(v)
+	if !ok {
+		return nil, notGlobs
+	}
+	return globs, nil
+}
+
+// skillNote returns the note a skill's SKILL.md is: nil for a file whose frontmatter has no
+// notes_for key, and for one that does not parse, which the renderer refuses. A note whose
+// notes_for is no role or list of roles, or whose paths are missing, empty or no globs, has
+// [Note.Err], a refusal with [exports.ModulePlace] and [exports.FilePlace] for the caller
+// to fill in.
+func skillNote(data []byte, name, skill string) *Note {
+	doc, err := ParseDocument(data, name)
+	if err != nil {
+		return nil
+	}
+	v, ok := doc.Front["notes_for"]
+	if !ok {
+		return nil
+	}
+	shown := accesskey.ShownName(skill, false)
+	where := "The skill is in " + exports.FilePlace + " of " + exports.ModulePlace + "."
+	roles, ok := stringList(v)
+	if !ok {
+		return &Note{Err: exports.Refuse("Set notes_for in "+shown+" of "+exports.ModulePlace+" to a role or roles.",
+			"The value is not a role or a list of roles.", where)}
+	}
+	noPaths := func(cause string) *Note {
+		return &Note{Err: exports.Refuse("Add paths to "+shown+" of "+exports.ModulePlace+".", cause, where)}
+	}
+	raw, ok := doc.Front["paths"]
+	if !ok {
+		return noPaths("A note needs one path or more.")
+	}
+	globs, ok := stringList(raw)
+	if !ok {
+		return noPaths("A note needs one path or more, and the value is not a glob or a list of globs.")
+	}
+	return &Note{Roles: roles, Paths: globs}
+}
+
+// stringList reads v, the value of a frontmatter key paths, as one non-empty string or a
+// non-empty list of non-empty strings; the result is false for any other value. An agent's
+// paths and a note's paths are read by this function, so they have one grammar.
+func stringList(v any) ([]string, bool) {
+	var out []string
+	switch v := v.(type) {
+	case string:
+		out = []string{v}
+	case []any:
+		for _, item := range v {
+			s, ok := item.(string)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, s)
+		}
+	}
+	if len(out) == 0 || slices.Contains(out, "") {
+		return nil, false
+	}
+	return out, true
 }

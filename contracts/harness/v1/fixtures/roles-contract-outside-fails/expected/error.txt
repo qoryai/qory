@@ -1,0 +1,2 @@
+Set roles.agents.developer.contract of module core to a path inside the module.
+  The value is "../developer.yaml". The map is in modules/core/qory-module.yaml.

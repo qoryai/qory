@@ -280,16 +280,19 @@ const textModelCredentialPassed = "remove %s from %s: a walled run given a run k
 // model's variables are [credentialVariables] of rt: forager.yaml on this machine has
 // no credentials section, so the runtime lists them. The forge tokens' variables are the
 // names of Forager's deny list that [contracts.ForgeTokenNames] returns. env is --env,
-// each entry NAME or NAME=value, and wallEnv is wall.env. Names match exactly, as in a
-// Linux environment. The line contains the variable's name, never a value.
+// each entry NAME or NAME=value, and wallEnv is wall.env. A name is checked as it is
+// passed and, with [config.AgentPrefix] removed once, as the agent's container gets it.
+// Names match exactly, as in a Linux environment. The line contains the variable's name
+// as passed, never a value.
 func modelCredentialPassed(rt runtimes.Runtime, env, wallEnv []string) error {
 	names := credentialVariables(rt)
 	forge := contracts.ForgeTokenNames()
 	passed := func(name, from string) error {
+		agent := strings.TrimPrefix(name, config.AgentPrefix)
 		switch {
-		case slices.Contains(forge, name):
+		case slices.Contains(forge, name), slices.Contains(forge, agent):
 			return input(fmt.Errorf(textForgeTokenPassed, name, from))
-		case slices.Contains(names, name):
+		case slices.Contains(names, name), slices.Contains(names, agent):
 			return input(fmt.Errorf(textModelCredentialPassed, name, from))
 		}
 		return nil
@@ -420,7 +423,7 @@ func gatewayEndedResend(res session.ResendResult, shown string) error {
 	}
 	ended := o.word()
 	if o.reason != "" && !o.noOutcome {
-		ended += ": " + o.reason
+		ended += ": " + o.because()
 	}
 	return fmt.Errorf("the run has ended (%s), so no more of its events are taken; they stay in %s", ended, shown)
 }

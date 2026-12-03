@@ -1,0 +1,1 @@
+verify check-lock step_manifest check-criteria criteria.version write-checks

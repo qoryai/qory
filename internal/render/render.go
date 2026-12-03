@@ -13,6 +13,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
+	"unicode"
 
 	"github.com/BurntSushi/toml"
 	"github.com/qoryai/forager/accesskey"
@@ -84,7 +86,8 @@ func (e *ForeignPathError) Error() string {
 // Reserved is one path under a runtime's directory that a files entry may not take,
 // because the runtime writes or links something there or the program reads it as its
 // own configuration. [CheckFiles] refuses a files entry at the path or, when the path is
-// a directory and not Exact, anywhere under it.
+// a directory and not Exact, anywhere under it. Each segment compares with [strings.EqualFold],
+// as a disk that ignores case finds it.
 type Reserved struct {
 	// Path is the path under the runtime's directory with forward slashes, a file such as
 	// "settings.json" or a directory such as "skills". A directory reserves its whole
@@ -98,6 +101,10 @@ type Reserved struct {
 	// one entry at a time, such as claude's "rules", where a module ships files below the
 	// path and not a file at it.
 	Exact bool
+	// Refusal, when set, is the whole refusal in place of the one Why ends, with the
+	// entry's path up to the end of Path, as files/<runtime>/<path> in the module's
+	// spelling, for its first %s and the module's name for its second.
+	Refusal string
 }
 
 // FilesKind is the entry kind of a file a module ships as it is, at
@@ -178,6 +185,29 @@ type AgentModel interface {
 	AgentEfforts() []string
 }
 
+// AloneModel is an [AgentModel] that writes the agents' tiers only into a home composed
+// for it alone. One tier map serves every runtime of a home, so in a home composed for
+// several runtimes its agents would get model ids meant for another runtime's provider.
+type AloneModel interface {
+	AgentModel
+	// TiersAlone marks the runtime; it does nothing.
+	TiersAlone()
+}
+
+// TierWriter is rt as an [AgentModel] and true when rt writes the agents' tiers in a home
+// composed for runtimes: false for a runtime that writes none, and for an [AloneModel] in
+// a home with more than one runtime.
+func TierWriter(rt Runtime, runtimes []Runtime) (AgentModel, bool) {
+	am, ok := rt.(AgentModel)
+	if !ok {
+		return nil, false
+	}
+	if _, alone := rt.(AloneModel); alone && len(runtimes) > 1 {
+		return nil, false
+	}
+	return am, true
+}
+
 // TierFront returns an agent file with its tier written into the frontmatter keys model
 // and effort, the form of an agent file that takes both: the mapped model id, and the
 // entry's effort when it sets one, in place of the agent's. An agent whose tier has no
@@ -192,6 +222,82 @@ func TierFront(res *compose.Result, e compose.Entry, data []byte) []byte {
 		data = module.SetFront(data, "effort", t.Effort)
 	}
 	return data
+}
+
+// AgentFront returns an agent file as the runtime rt that reads the file whole gets it:
+// with its tier written as [TierFront] writes it, when the agent has one, without the
+// frontmatter key paths, which qory reads and not every runtime accepts, with the
+// frontmatter name set to the entry's name when the file has none, and, for a reviewer
+// of a review session, see [IsReviewAgent], written so that it runs no command, as the
+// [CommandGuard] rt writes it. Claude Code registers a plugin's agent by its frontmatter
+// name, so a name other than the entry's would take the place of another agent: that is
+// an error for every agent, the reviewer or not. It also returns an error for an agent
+// whose frontmatter qory cannot read, for one that the CommandGuard rt stops, and for a
+// reviewer when rt is no CommandGuard. Only Claude Code's agent files are written
+// through it.
+func AgentFront(rt Runtime, res *compose.Result, e compose.Entry, data []byte) ([]byte, error) {
+	review := IsReviewAgent(res, e)
+	kind := AgentFile
+	if review {
+		kind = ReviewerAgent
+	}
+	// SetFront gives data with a spaced fence a second frontmatter, so check first.
+	if err := CheckFence(data, e.Path, kind); err != nil {
+		return nil, err
+	}
+	src, err := SplitAgent(data, e.Path, kind)
+	if err != nil {
+		return nil, err
+	}
+	named, err := checkName(src.Keys, e)
+	if err != nil {
+		return nil, err
+	}
+	guard, ok := rt.(CommandGuard)
+	if review && !ok {
+		return nil, fmt.Errorf("Compose the reviewer agent %s for a runtime that can deny it commands, then run again\n"+
+			"  qory cannot write this reviewer agent so that it runs no command", exports.HidePath(e.Path))
+	}
+	if ok {
+		// Check the file as written, before the edits below change it.
+		if err := guard.CheckAgent(AgentCheck{
+			Data: data, Source: src, Path: e.Path, Name: e.Name,
+			Review: review, ReviewSession: HasReviewSession(res),
+		}); err != nil {
+			return nil, err
+		}
+	}
+	if e.Tier != "" {
+		data = TierFront(res, e, data)
+	}
+	if e.Paths != nil {
+		data = module.SetFront(data, "paths", "")
+	}
+	if review {
+		return guard.WithoutCommands(data, e.Path, e.Name)
+	}
+	if !named {
+		data = module.SetFront(data, "name", e.Name)
+		if doc, err := module.ParseDocument(data, e.Path); err != nil || doc.Front["name"] != e.Name {
+			return nil, fmt.Errorf("Fix the frontmatter of the agent %s, then run again\n  qory cannot add name: %s to it", exports.HidePath(e.Path), exports.Value(e.Name, false))
+		}
+	}
+	return data, nil
+}
+
+// checkName returns an error when keys, the frontmatter of the agent e, sets a name other
+// than the entry's, and reports whether it sets the entry's name.
+func checkName(keys map[string]any, e compose.Entry) (bool, error) {
+	v, ok := keys["name"]
+	if !ok || v == nil {
+		return false, nil
+	}
+	if s, isString := v.(string); isString && s == e.Name {
+		return true, nil
+	}
+	return false, fmt.Errorf("Set name to %s in the agent %s, or rename the file, then run again\n"+
+		"  The frontmatter has name: %s, and Claude Code registers an agent by that name, not by its file name.",
+		exports.Value(e.Name, false), exports.HidePath(e.Path), exports.Value(fmt.Sprint(v), true))
 }
 
 // Declarer is a runtime whose program reaches hosts of its own, such as its model
@@ -241,12 +347,161 @@ type Headless interface {
 	HeadlessArgs(kind, name, arg, in string) ([]string, bool)
 }
 
+// PromptReader is a [Headless] runtime that reads back the command at the start of the
+// prompt of a run's arguments, in the form of its [Headless.HeadlessArgs]: how a run with
+// no run code finds its workflow. A runtime that does not implement it has no such read.
+type PromptReader interface {
+	// PromptAddress is the registered name of the skill or command at the start of the
+	// prompt in args, a run's arguments after --, in the form HeadlessArgs writes, also
+	// with the prompt's words as separate arguments. False when the prompt starts with
+	// no command.
+	PromptAddress(args []string) (addr string, ok bool)
+}
+
+// Arity is how a runtime's CLI reads the words after a flag that takes a value, see
+// [Flags]. The zero Arity is a flag that takes no value.
+type Arity int
+
+const (
+	// One is a flag whose value is the next word, also a word that starts with -.
+	One Arity = iota + 1
+	// Many is a flag whose values are the next words up to the first flag, a word that
+	// starts with - and is longer than -, so a prompt right after its values is one of them.
+	Many
+	// Optional is a flag whose value is the next word unless that word is a flag.
+	Optional
+	// Prompt is a flag whose value is the prompt.
+	Prompt
+)
+
+// Flags is the flags of a runtime's CLI that take a value, each with its [Arity], so that
+// qory reads a run's arguments as the CLI does. A flag that is not in Flags takes no
+// value. A word is read as a flag of Flags in three forms:
+//   - the whole word, such as --model or -m, with its values in the next words;
+//   - --flag=value, with no value in the next words;
+//   - a group of short flags, such as -abc: the first letter whose flag is in Flags
+//     decides. As the last letter, it takes its values from the next words; before the
+//     last letter, the rest of the word, after any =, is its value, as in -mx or -m=x.
+//
+// A Prompt flag with its value in the word has that value as the prompt.
+type Flags map[string]Arity
+
+// flagOf is the arity of the flag of f in word, in a form of [Flags], with inline true
+// and the value when the value is in the word. Zero for a word with no flag of f.
+func (f Flags) flagOf(word string) (arity Arity, value string, inline bool) {
+	if a, ok := f[word]; ok {
+		return a, "", false
+	}
+	if name, value, ok := strings.Cut(word, "="); ok && strings.HasPrefix(name, "--") {
+		return f[name], value, f[name] != 0
+	}
+	if len(word) < 3 || word[0] != '-' || word[1] == '-' {
+		return 0, "", false
+	}
+	for k := 1; k < len(word) && word[k] != '='; k++ {
+		a, ok := f["-"+word[k:k+1]]
+		switch {
+		case !ok:
+			continue
+		case k == len(word)-1:
+			return a, "", false
+		}
+		return a, strings.TrimPrefix(word[k+1:], "="), true
+	}
+	return 0, "", false
+}
+
+// isFlag is whether word is read as a flag: it starts with - and is longer than -.
+func isFlag(word string) bool {
+	return len(word) > 1 && word[0] == '-'
+}
+
+// After is the index of the word after args[i] and the values that the CLI reads for it,
+// at most len(args): i+1 for a word that is no flag of f or has its value in it.
+func (f Flags) After(args []string, i int) int {
+	j := i + 1
+	arity, _, inline := f.flagOf(args[i])
+	if inline {
+		return j
+	}
+	switch arity {
+	case One, Prompt:
+		j = i + 2
+	case Optional:
+		if j < len(args) && !isFlag(args[j]) {
+			j++
+		}
+	case Many:
+		for j < len(args) && !isFlag(args[j]) {
+			j++
+		}
+	}
+	return min(j, len(args))
+}
+
+// PromptCommand is the name after mark, such as / or $, in the first word of the prompt
+// in args, read with the flags of a runtime's CLI: the value of a Prompt flag, the first
+// argument that is no flag and no value of a flag, or the argument after --. The word
+// ends at the first white space, such as a space, a tab or a line break. False when that
+// word does not start with mark followed by a name, and when args have no prompt; a later
+// word or argument is never read, so of two commands the first one counts.
+func PromptCommand(args []string, mark string, flags Flags) (string, bool) {
+	for i := 0; i < len(args); i = flags.After(args, i) {
+		a := args[i]
+		arity, value, inline := flags.flagOf(a)
+		switch {
+		case arity == Prompt && inline:
+			return promptName(value, mark)
+		case a == "--", arity == Prompt:
+			if i+1 == len(args) {
+				return "", false
+			}
+			return promptName(args[i+1], mark)
+		case strings.HasPrefix(a, "-"):
+			continue
+		}
+		return promptName(a, mark)
+	}
+	return "", false
+}
+
+// promptName is the name after mark in the first word of prompt, which ends at the first
+// white space. False when that word does not start with mark followed by a name.
+func promptName(prompt, mark string) (string, bool) {
+	word := prompt
+	if end := strings.IndexFunc(prompt, unicode.IsSpace); end >= 0 {
+		word = prompt[:end]
+	}
+	if name, ok := strings.CutPrefix(word, mark); ok && name != "" {
+		return name, true
+	}
+	return "", false
+}
+
 // Dispatcher is a [Launcher] whose launch arguments differ on a dispatched run, one
 // given a run key, which works on a repository this machine does not trust. A runtime
 // that does not implement it starts a dispatched run with the launch's arguments.
 type Dispatcher interface {
 	// DispatchedArgs are args, the launch's arguments, as a dispatched run passes them.
 	DispatchedArgs(args []string) []string
+}
+
+// Walled is a [Launcher] whose launch arguments differ behind a wall, where the wall is
+// the limit of what the program may change. A runtime that does not implement it starts
+// a walled run with the launch's arguments.
+type Walled interface {
+	// WalledArgs are args, the launch's arguments, as a walled run passes them, or an
+	// error when args set what a walled run takes from qory and Forager alone; the run
+	// then stops before the launch. home is the composed harness home.
+	WalledArgs(args []string, home string) ([]string, error)
+}
+
+// ArgsChecker is a [Launcher] whose launch arguments a run without a wall checks too. A
+// walled run checks them in [Walled].
+type ArgsChecker interface {
+	// CheckArgs is an error when args, the launch's arguments, set what every run takes
+	// from qory alone; the run then stops before the launch.
+	CheckArgs(args []string) error
 }
 
 // SettingsInliner is a [Launcher] whose settings file a run passes to Forager as its
@@ -258,19 +513,19 @@ type SettingsInliner interface {
 }
 
 // AgentHomer is a [Launcher] whose program reads its configuration directory from a
-// variable. A dispatched walled run sets the variable to a new, empty folder inside the
-// container, so nothing the image has there reaches the agent.
+// variable. A walled run sets the variable to a new, empty folder inside the container,
+// so nothing the image has there reaches the agent.
 type AgentHomer interface {
 	// AgentHomeVariable is the variable, such as CLAUDE_CONFIG_DIR.
 	AgentHomeVariable() string
 }
 
 // TranscriptLinker is an [AgentHomer] whose program writes the transcripts of its
-// sessions in a folder of its configuration directory. On a dispatched walled run, qory
-// links that folder to the place where Forager binds the run's transcript folder, the
-// runtime descriptor's resume.prefix below the agent's HOME, so the transcripts reach
-// the machine and a continuation of a paused run resumes from them. A runtime that does
-// not implement it gets no link.
+// sessions in a folder of its configuration directory. On a walled run, qory links that
+// folder to the place where Forager binds the run's transcript folder, the runtime
+// descriptor's resume.prefix below the agent's HOME, so the transcripts reach the
+// machine and a continuation of a paused run resumes from them. A runtime that does not
+// implement it gets no link.
 type TranscriptLinker interface {
 	AgentHomer
 	// TranscriptFolder is the folder, relative to the configuration directory and with
@@ -278,11 +533,48 @@ type TranscriptLinker interface {
 	TranscriptFolder() string
 }
 
-// Installer is a [Launcher] whose program installs at a version from one package, the
-// one qory image check names when an image has another version.
-type Installer interface {
-	// Install is the package at version, such as @anthropic-ai/claude-code@2.1.316.
-	Install(version string) string
+// HarnessHomeFile is the name of the file that has the path of the harness home, for a
+// walled run of a runtime whose skills the run copies out of the harness home, as a
+// walled Codex run does. The harness looks for its home in the folders above its skills,
+// and finds none above a copy, so it reads the path in this file, which the run binds
+// read-only beside the skills folder: the session can neither change nor replace it.
+// [WriteHarnessHomeFile] writes the file, and [CheckFiles] refuses a module that ships
+// it for any runtime.
+const HarnessHomeFile = "qory-harness-home"
+
+// WriteHarnessHomeFile writes [HarnessHomeFile] as a new file in dir, a folder on this
+// machine that the session cannot write, and returns the file's path, which the run binds
+// read-only at the name [HarnessHomeFile] beside the skills folder in the wall. The
+// content is home and one line break: home is the path of the harness home as the
+// session sees it, the value the session gets as QORY_HARNESS_HOME. The file has mode
+// 0644 whatever the umask, so a session of any user reads it. A home that is no absolute
+// path, or that has a line break, fails, and so does a write where anything is at the
+// file's path already, a link included: the open follows no link.
+func WriteHarnessHomeFile(dir, home string) (string, error) {
+	if !filepath.IsAbs(home) || strings.ContainsAny(home, "\r\n") {
+		// The fix has each place a line break comes from: --home, which also replaces
+		// harness.home and the cache folder, and the name of the checkout's folder, which
+		// is in the path of every home outside the checkout.
+		return "", exports.Refuse("Give --home an absolute path, with no line break in it or in the checkout folder's name.",
+			"A walled run writes the path of the harness home in one line of a file, and "+exports.Value(home, true)+" is not such a path.")
+	}
+	p := filepath.Join(dir, HarnessHomeFile)
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL|openFlags, 0o644)
+	if err == nil {
+		_, err = f.WriteString(home + "\n")
+		// OpenFile takes the umask off the mode. The first failure is the cause.
+		if modeErr := f.Chmod(0o644); err == nil {
+			err = modeErr
+		}
+		if closeErr := f.Close(); err == nil {
+			err = closeErr
+		}
+	}
+	if err != nil {
+		return "", exports.Refuse("Check the disk of the file in the next line, then start the run again.",
+			"The write of the file with the path of the harness home failed: "+strings.TrimSuffix(exports.HideError(err).Error(), ".")+".")
+	}
+	return p, nil
 }
 
 // LaunchEnv is the variables the harness sets when the runtime's program starts, beside
@@ -484,9 +776,10 @@ func CopyFile(src, dir, name string) error {
 // same way: Claude Code reads a plugin's agents directory by entry type and passes over a
 // link there, where it follows one in a checkout's .claude/agents and a plugin's skills,
 // so a linked agent registers nowhere and a copied one as <plugin>:<name>. An agent of a
-// module the home holds a copy of is read the way the copy reads its files.
-func WritePlugin(res *compose.Result, dir, manifestDir string, extra map[string]any) error {
-	if err := PlaceEntries(res, dir, PluginAddress, "skills", "commands"); err != nil {
+// module the home holds a copy of is read the way the copy reads its files. rt is the
+// runtime the agents are written for, see [AgentFront].
+func WritePlugin(rt Runtime, res *compose.Result, dir, manifestDir string, extra map[string]any) error {
+	if err := PlaceEntries(rt, res, dir, PluginAddress, "skills", "commands"); err != nil {
 		return err
 	}
 	for _, e := range res.Entries {
@@ -500,9 +793,9 @@ func WritePlugin(res *compose.Result, dir, manifestDir string, extra map[string]
 		if err != nil {
 			return err
 		}
-		data = []byte(res.Substitute(string(data), PluginAddress))
-		if e.Tier != "" {
-			data = TierFront(res, e, data)
+		data, err = AgentFront(rt, res, e, []byte(res.Substitute(string(data), PluginAddress)))
+		if err != nil {
+			return err
 		}
 		if err := WriteFile(dir, filepath.Join("agents", e.Name+".md"), data); err != nil {
 			return err
@@ -599,12 +892,8 @@ func Build(res *compose.Result, home string, runtimes ...Runtime) (err error) {
 	if len(runtimes) == 0 {
 		return errors.New("build needs at least one runtime")
 	}
-	// The qory directory and the home are qory's own, and a symlink at either, which a
-	// repository can commit, would carry the tree and the remove wherever it points.
-	for _, path := range []string{filepath.Dir(home), home} {
-		if err := realDir(path); err != nil {
-			return err
-		}
+	if err := CheckHome(home); err != nil {
+		return err
 	}
 	tmp := home + ".tmp"
 	if err := os.RemoveAll(tmp); err != nil {
@@ -624,15 +913,33 @@ func Build(res *compose.Result, home string, runtimes ...Runtime) (err error) {
 	return os.Rename(tmp, home)
 }
 
+// CheckHome refuses a home that [Build] does not write: a link, or anything that is not a
+// folder, at the home or at the folder that holds it, as a [*ForeignPathError]. The qory
+// directory and the home are qory's own, and a symlink at either, which a repository can
+// commit, would carry the tree and the remove wherever it points. A path that does not
+// exist yet is fine. CheckHome only reads, so a dry run calls it too.
+func CheckHome(home string) error {
+	for _, path := range []string{filepath.Dir(home), home} {
+		if err := realDir(path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // BuildAt writes the composed tree into stage, addressed as home: the paths written into
 // files, such as $QORY_HARNESS_HOME and a server's command, contain home, where the tree
 // is read from, while the files themselves go under stage. [Build] stages beside the home
 // and renames; a check stages elsewhere and compares. BuildAt links every module's
 // directory as modules/<name>, links the shared skills and hooks for the bare address and
 // writes AGENTS.md at the staging root with its references resolved the same way, since
-// every checkout link reads them, and push-checks.json beside it when a module declares a
-// push check, [PushChecksFile], then calls each runtime's Render for the subdirectory
-// named after it and links the runtime's files entries into that subdirectory. The links
+// every checkout link reads them, push-checks.json beside it when a module declares a
+// push check, [PushChecksFile], scope-checks.json when a module declares a scope check,
+// [ScopeChecksFile], hooks.json when the checkout lists a workflow hook,
+// [HooksFile], roles.json when the harness has a role, [RolesFile], and role-notes.json,
+// [RoleNotesFile], then calls each runtime's Render for the subdirectory named after it and
+// links the runtime's files entries into that subdirectory. Last, it sets the modes of the
+// tree with [setModes], so a home and a check's stage have the same modes. The links
 // point at the modules by absolute path, so a tree staged anywhere contains the same
 // links. A module the home holds a copy of, see [compose.Module.Copy], is copied in place
 // of each link, and its modules/<name> comes first: a copy of one of its entries leaves
@@ -652,7 +959,7 @@ func BuildAt(res *compose.Result, stage, home string, runtimes ...Runtime) error
 	if err := linkModules(res, stage); err != nil {
 		return err
 	}
-	if err := PlaceEntries(res, stage, Bare, "skills", "hooks"); err != nil {
+	if err := PlaceEntries(nil, res, stage, Bare, "skills", "hooks"); err != nil {
 		return err
 	}
 	if res.Instructions != "" {
@@ -663,19 +970,101 @@ func BuildAt(res *compose.Result, stage, home string, runtimes ...Runtime) error
 	if err := writePushChecks(res, stage, home); err != nil {
 		return err
 	}
+	if err := writeScopeChecks(res, stage, home); err != nil {
+		return err
+	}
+	if err := writeHooks(res, stage); err != nil {
+		return err
+	}
+	if err := writeRoles(res, stage); err != nil {
+		return err
+	}
+	if err := writeRoleNotes(res, stage); err != nil {
+		return err
+	}
 	for _, p := range runtimes {
 		dir := filepath.Join(stage, p.Name())
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
-		if err := p.Render(res, dir, home); err != nil {
+		// An AloneModel in a home of several runtimes renders with no tier map, so its
+		// agents get no model, see [TierWriter].
+		r := res
+		if _, alone := p.(AloneModel); alone && len(runtimes) > 1 && res.Tiers != nil {
+			noTiers := *res
+			noTiers.Tiers = nil
+			r = &noTiers
+		}
+		if err := p.Render(r, dir, home); err != nil {
 			return err
 		}
 		if err := linkFiles(res, p, dir); err != nil {
 			return err
 		}
 	}
-	return nil
+	// The paths of a module's copy may contain an access key secret.
+	return exports.HideError(setModes(stage))
+}
+
+// setModes gives every directory under root, root included, mode 0755, and every regular
+// file 0644, or 0755 when its owner may run it, whatever the umask was. A link is not
+// followed and keeps its target's mode, so a linked module keeps the modes of its source.
+// In a walled run or a run whose harness is hidden every module is a copy, see
+// [compose.Module.Copy].
+func setModes(root string) error {
+	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if t := d.Type(); !t.IsDir() && !t.IsRegular() {
+			return nil
+		}
+		return setMode(path, func(m fs.FileMode) (fs.FileMode, bool) {
+			switch {
+			case m.IsDir():
+				return 0o755, true
+			case m.IsRegular() && m&0o100 != 0:
+				return 0o755, true
+			case m.IsRegular():
+				return 0o644, true
+			}
+			return 0, false
+		})
+	})
+}
+
+// setMode sets the file at path to the mode that want returns for the file's mode, its type
+// bits included, when want returns true and that mode is another than the file's
+// permission, setuid, setgid and sticky bits. The mode is set through a descriptor opened
+// with O_NOFOLLOW, so a link that takes the file's place is an error of the open and its
+// target keeps its mode. When the mode is already the one want returns, nothing is opened.
+func setMode(path string, want func(fs.FileMode) (fs.FileMode, bool)) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if mode, ok := want(info.Mode()); !ok || mode == specialAndPerm(info.Mode()) {
+		return nil
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|openFlags, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err = f.Stat()
+	if err != nil {
+		return err
+	}
+	mode, ok := want(info.Mode())
+	if !ok || mode == specialAndPerm(info.Mode()) {
+		return nil
+	}
+	return f.Chmod(mode)
+}
+
+// specialAndPerm is m's permission, setuid, setgid and sticky bits.
+func specialAndPerm(m fs.FileMode) fs.FileMode {
+	return m & (fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky)
 }
 
 // PushChecksFile is the file at the root of a home with the push checks the modules
@@ -700,6 +1089,150 @@ func writePushChecks(res *compose.Result, stage, home string) error {
 		return err
 	}
 	return WriteFile(stage, PushChecksFile, append(data, '\n'))
+}
+
+// ScopeChecksFile is the file at the root of a home with the scope checks the modules
+// declare, written only when a module declares one.
+const ScopeChecksFile = "scope-checks.json"
+
+// ScopeChecks is the content of [ScopeChecksFile]: the check of each plan type, with its
+// program's absolute path in the home.
+type ScopeChecks struct {
+	ScopeChecks map[string]compose.ScopeCheck `json:"scope_checks"`
+}
+
+// writeScopeChecks writes [ScopeChecksFile] into stage, with each program's path in home;
+// nothing when no module declares a scope check.
+func writeScopeChecks(res *compose.Result, stage, home string) error {
+	checks := res.ScopeChecksFor(home)
+	if len(checks) == 0 {
+		return nil
+	}
+	data, err := json.MarshalIndent(ScopeChecks{ScopeChecks: checks}, "", "  ")
+	if err != nil {
+		return err
+	}
+	return WriteFile(stage, ScopeChecksFile, append(data, '\n'))
+}
+
+// HooksFile is the file at the root of a home with the workflow hooks of the checkout's
+// qory.yaml, written only when it lists one. The workflows' files do not change with it.
+const HooksFile = "hooks.json"
+
+// Hooks is the content of [HooksFile]: each workflow hook in the order of harness.hooks,
+// a program by its path from the directory of qory.yaml.
+type Hooks struct {
+	Hooks []compose.Hook `json:"hooks"`
+}
+
+// writeHooks writes [HooksFile] into stage; nothing when the checkout lists no hook.
+func writeHooks(res *compose.Result, stage string) error {
+	if len(res.Hooks) == 0 {
+		return nil
+	}
+	data, err := json.MarshalIndent(Hooks{Hooks: res.Hooks}, "", "  ")
+	if err != nil {
+		return err
+	}
+	return WriteFile(stage, HooksFile, append(data, '\n'))
+}
+
+// RolesFile is the file at the root of a home with the roles of the composed harness,
+// for a script that starts the members of a group, written only when the harness has a
+// role.
+const RolesFile = "roles.json"
+
+// Roles is the content of [RolesFile]: one row per role, and per member of a group role.
+type Roles struct {
+	Roles []RoleRow `json:"roles"`
+}
+
+// RoleRow is one row of [Roles]: a role and the agent that fills it.
+type RoleRow struct {
+	// Role is the role as a reference writes it, <kind>/<role>.
+	Role string `json:"role"`
+	// Agent is the name of the entry that fills the role, or one member of a group.
+	Agent string `json:"agent"`
+	// From is the layer that set the name: base, provides <module> or bind.
+	From string `json:"from"`
+	// Group marks a member of a group role.
+	Group bool `json:"group,omitempty"`
+	// Paths are the globs of a member's frontmatter paths, from the checkout root;
+	// absent for a member without them, which reads every change, and for a single role.
+	Paths []string `json:"paths,omitempty"`
+}
+
+// writeRoles writes [RolesFile] into stage: each role of res and each member of a group
+// role, in the order of [compose.Result.Roles], a member the checkout's bind replaced
+// left out; nothing when the harness has no role.
+func writeRoles(res *compose.Result, stage string) error {
+	var rows []RoleRow
+	for _, r := range res.Roles {
+		if r.Replaced {
+			continue
+		}
+		row := RoleRow{Role: r.Role, Agent: r.Name, From: r.From, Group: r.Group}
+		if r.Group {
+			kind, _, _ := strings.Cut(r.Role, "/")
+			for _, e := range res.Entries {
+				if e.Kind == kind && e.Name == r.Name {
+					row.Paths = e.Paths
+				}
+			}
+		}
+		rows = append(rows, row)
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	data, err := json.MarshalIndent(Roles{Roles: rows}, "", "  ")
+	if err != nil {
+		return err
+	}
+	return WriteFile(stage, RolesFile, append(data, '\n'))
+}
+
+// RoleNotesFile is the file at the root of a home with the notes of the composed harness,
+// for a script that attaches them to the start of an agent. It is always written, with an
+// empty list when the harness has no note. It lists the notes by layer, 0 first, then by
+// module in stack order, then by name within a module, the order in which the script
+// picks the notes for a file. It is not the notes.json of a push check.
+const RoleNotesFile = "role-notes.json"
+
+// RoleNotes is the content of [RoleNotesFile].
+type RoleNotes struct {
+	Notes []RoleNoteRow `json:"notes"`
+}
+
+// RoleNoteRow is one row of [RoleNotes]: a skill that is a note.
+type RoleNoteRow struct {
+	// Name is the skill's name; the body is skills/<name>/SKILL.md in the home.
+	Name string `json:"name"`
+	// Roles are the roles the note is for, each <kind>/<role> as roles.json writes a role,
+	// a group role such as agents/reviewers as written.
+	Roles []string `json:"roles"`
+	// Paths are the globs of the skill's frontmatter paths, from the checkout root, as
+	// written.
+	Paths []string `json:"paths"`
+	// Module is the module the skill comes from.
+	Module string `json:"module"`
+	// Layer is 0 for a module of the checkout's qory.yaml, or of the stack composed when
+	// it extends none, and 1 for a module of the base stack it extends.
+	Layer int `json:"layer"`
+}
+
+// writeRoleNotes writes [RoleNotesFile] into stage: one row per note, in the order of
+// [compose.Result.RoleNotes], and {"notes": []} when there is none.
+func writeRoleNotes(res *compose.Result, stage string) error {
+	rows := []RoleNoteRow{}
+	for _, n := range res.RoleNotes() {
+		rows = append(rows, RoleNoteRow{Name: n.Name, Roles: n.Roles, Paths: n.Paths, Module: n.Module, Layer: n.Layer})
+	}
+	data, err := json.MarshalIndent(RoleNotes{Notes: rows}, "", "  ")
+	if err != nil {
+		return err
+	}
+	return WriteFile(stage, RoleNotesFile, append(data, '\n'))
 }
 
 // Difference is one path at which two trees differ, as [Diff] reports it.
@@ -937,13 +1470,55 @@ func realDir(path string) error {
 	return nil
 }
 
+// textWrittenFile is the refusal of a [WrittenPathError], with the entry's path and the
+// module's name.
+const textWrittenFile = "Remove `%s` from module %s.\n  qory writes a file at that path for this runtime, such as a settings fragment of a module."
+
+// WrittenPathError is the refusal of a files entry at a path where the build already
+// wrote a file for the runtime, or below such a file. [CheckFiles] refuses the paths of
+// [Reserved] before the build, so the file is mostly one Render writes from a settings
+// fragment, whose name the modules choose.
+type WrittenPathError struct {
+	// Path is the entry up to the file the build wrote, files/<runtime>/<path> as the
+	// module spells it.
+	Path string
+	// Module is the name of the module that ships the entry.
+	Module string
+}
+
+// Error is [textWrittenFile] with the path and the module.
+func (e *WrittenPathError) Error() string {
+	return fmt.Sprintf(textWrittenFile, accesskey.ShownName(e.Path, false), accesskey.ShownName(e.Module, false))
+}
+
+// writtenFile returns the [WrittenPathError] of e, a files entry whose directories, link
+// or copy failed with err in root, the runtime's directory in the stage, when err says a
+// file stands at the entry's path (it exists) or above it (not a directory). The path
+// ends at the first segment where root has something other than a directory, or at the
+// entry when there is none. Other errors pass through as err.
+func writtenFile(root *os.Root, e compose.Entry, err error) error {
+	if root == nil || !errors.Is(err, fs.ErrExist) && !errors.Is(err, syscall.ENOTDIR) {
+		return err
+	}
+	segs := strings.Split(e.Name, "/")
+	n := len(segs)
+	for i := 2; i < len(segs); i++ {
+		if info, lerr := root.Lstat(filepath.Join(segs[1:i]...)); lerr == nil && !info.IsDir() {
+			n = i
+			break
+		}
+	}
+	return &WrittenPathError{Path: "files/" + strings.Join(segs[:n], "/"), Module: e.Module}
+}
+
 // linkFiles writes one symlink per files entry of the runtime at dir/<path>, pointing at
 // the file in its module, or a copy of the file when the home holds a copy of the module,
 // and creates the directories between. Every directory and link is made through a root at
 // dir, so none lands through a link out of dir, such as a skill the home links to another
 // module. A runtime whose Skips names the files kind gets
-// none. A path Render already wrote is an error naming the entry, because [CheckFiles] is
-// meant to have refused the entry before the build.
+// none. A path the build already wrote, or a path below a file it wrote, is a
+// [WrittenPathError]: [CheckFiles] refuses the [Reserved] paths before the build, and the
+// build refuses a path Render wrote from a settings fragment.
 func linkFiles(res *compose.Result, p Runtime, dir string) error {
 	if contains(p.Skips(), FilesKind) {
 		return nil
@@ -961,16 +1536,16 @@ func linkFiles(res *compose.Result, p Runtime, dir string) error {
 			err = root.MkdirAll(filepath.Dir(name), 0o755)
 		}
 		if err != nil {
-			return fmt.Errorf("files/%s from module %s: %w", accesskey.ShownName(e.Name, false), accesskey.ShownName(e.Module, false), exports.HideError(err))
+			return writtenFile(root, e, fmt.Errorf("files/%s from module %s: %w", accesskey.ShownName(e.Name, false), accesskey.ShownName(e.Module, false), exports.HideError(err)))
 		}
 		if m, copied := moduleOf(res, e.Module); copied {
 			if err := copyEntry(m, e.Path, root, name, nil, leftOut(res, m)); err != nil {
-				return err
+				return writtenFile(root, e, err)
 			}
 			continue
 		}
 		if err := root.Symlink(e.Path, name); err != nil {
-			return fmt.Errorf("files/%s from module %s: %w", accesskey.ShownName(e.Name, false), accesskey.ShownName(e.Module, false), exports.HideError(err))
+			return writtenFile(root, e, fmt.Errorf("files/%s from module %s: %w", accesskey.ShownName(e.Name, false), accesskey.ShownName(e.Module, false), exports.HideError(err)))
 		}
 	}
 	return nil
@@ -990,29 +1565,89 @@ func FileFor(e compose.Entry, runtime string) (string, bool) {
 	return path, true
 }
 
+// The refusals of [harnessPath], with the entry's path up to the segment the harness
+// reads, as files/<runtime>/<path> in the module's spelling, and the module's name.
+const (
+	textHarnessHomeFile = "Remove `%s` from module %s.\n  The harness takes the path of its home from a file of that name, so a module cannot ship one."
+	textHarnessModules  = "Remove `%s` from module %s.\n  The harness takes a folder that has `modules/core/qory-module.yaml` as its home."
+)
+
+// harnessPath returns the number of segments of segs, a path under a runtime's
+// directory, up to the first segment the harness reads when it looks for its home, and
+// the refusal for it, or 0 and "" for a path the harness does not read. The harness reads
+// [HarnessHomeFile] in the folder that has skills/, and every folder from the one that
+// has skills/ upward, the first that has modules/core/qory-module.yaml. A folder of a
+// runtime's directory at any depth can hold skills/, such as copilot's workspace/.github,
+// so the segments match at any depth, and modules also at the top. Segments compare
+// with [strings.EqualFold], as a disk that ignores case finds them.
+func harnessPath(segs []string) (int, string) {
+	for i, s := range segs {
+		switch {
+		case strings.EqualFold(s, HarnessHomeFile):
+			return i + 1, textHarnessHomeFile
+		case strings.EqualFold(s, "modules") && (i == 0 || len(segs) >= i+3 && strings.EqualFold(segs[i+1], "core") && strings.EqualFold(segs[i+2], "qory-module.yaml")):
+			return i + 1, textHarnessModules
+		}
+	}
+	return 0, ""
+}
+
+// reservedAt returns the number of segments of segs, a path under a runtime's directory,
+// that r reserves, or 0 when r does not cover the path. Segments compare with
+// [strings.EqualFold], as a disk that ignores case finds them: Settings.local.json is
+// settings.local.json there.
+func reservedAt(segs []string, r Reserved) int {
+	rs := strings.Split(r.Path, "/")
+	if len(segs) < len(rs) || r.Exact && len(segs) != len(rs) {
+		return 0
+	}
+	for i, s := range rs {
+		if !strings.EqualFold(segs[i], s) {
+			return 0
+		}
+	}
+	return len(rs)
+}
+
 // CheckFiles refuses a files entry whose first segment is no registered runtime, or whose
-// path the runtime reserves, and returns the first refusal in the result's order. Every
-// entry is checked, for the target runtime or not, so a module shipping a wrong file is
-// refused wherever it composes. The command module calls it right after the compose,
-// before [Build].
+// path the harness reads when it looks for its home, see [harnessPath], or whose path the
+// runtime reserves, and returns the first refusal in the result's order. Every entry is
+// checked, for the target runtime or not, so a module shipping a wrong file is refused
+// wherever it composes. The command module calls it right after the compose, before
+// [Build].
 //
 // The refusal states the module and the entry as it sits in the module,
 // files/<runtime>/<path>, and ends with the runtime's [Reserved] clause, or with the
-// runtimes qory renders when the first segment is none of them.
+// runtimes qory renders when the first segment is none of them. A [Reserved] with a
+// Refusal is refused with that text.
 func CheckFiles(res *compose.Result) error {
 	for _, e := range res.Entries {
 		if e.Kind != FilesKind {
 			continue
 		}
-		rt, path, _ := strings.Cut(e.Name, "/")
+		segs := strings.Split(e.Name, "/")
+		rt := segs[0]
 		p, ok := runtimes[rt]
 		if !ok {
 			return fmt.Errorf("module %s ships files/%s, and %s is not a runtime qory renders; runtimes: %s", accesskey.ShownName(e.Module, false), accesskey.ShownName(e.Name, false), accesskey.ShownName(rt, false), strings.Join(Names(), ", "))
 		}
+		// shipped is the entry's path up to the end of n segments under the runtime's
+		// directory, as the module spells it.
+		shipped := func(n int) string {
+			return accesskey.ShownName("files/"+strings.Join(segs[:1+n], "/"), false)
+		}
+		if n, text := harnessPath(segs[1:]); n > 0 {
+			return fmt.Errorf(text, shipped(n), accesskey.ShownName(e.Module, false))
+		}
 		for _, r := range p.Reserved() {
-			if path == r.Path || !r.Exact && strings.HasPrefix(path, r.Path+"/") {
-				return fmt.Errorf("module %s ships files/%s, and %s", accesskey.ShownName(e.Module, false), accesskey.ShownName(e.Name, false), r.Why)
+			n := reservedAt(segs[1:], r)
+			if n == 0 {
+				continue
 			}
+			if r.Refusal != "" {
+				return fmt.Errorf(r.Refusal, shipped(n), accesskey.ShownName(e.Module, false))
+			}
+			return fmt.Errorf("module %s ships files/%s, and %s", accesskey.ShownName(e.Module, false), accesskey.ShownName(e.Name, false), r.Why)
 		}
 	}
 	return nil
@@ -1757,8 +2392,12 @@ func removeOwnLink(root, path string) error {
 }
 
 // exclude appends one line to the checkout's clone-local exclude file, once. A checkout
-// outside git has no such file, and then there is nothing to exclude and no error.
+// outside git has no such file, and then there is nothing to exclude and no error. For a
+// checkout of [WithNoGit] it is [ExcludeWithNoGit].
 func exclude(root, line string) error {
+	if gitless(root) {
+		return ExcludeWithNoGit(root, line)
+	}
 	file, err := checkout.ExcludeFile(root)
 	if file == "" || err != nil {
 		return err
@@ -1857,8 +2496,14 @@ func Exclude(root, line string) error { return exclude(root, line) }
 // for every worktree of it, so the line stays while another worktree still has something
 // at the path it names: that worktree composed it, and its own remove takes the line in
 // turn. A file without the line, no file, or a checkout outside git is nothing to change
-// and no error.
+// and no error. A checkout of [WithNoGit] keeps the line, since whether another worktree
+// holds the path is git's answer. The line then still hides the path: a file made there
+// later is ignored by git, and a run's push leaves it out, until a compose that runs git
+// removes the line.
 func unexclude(root, line string) error {
+	if gitless(root) {
+		return nil
+	}
 	file, err := checkout.ExcludeFile(root)
 	if file == "" || err != nil {
 		return err
@@ -2087,6 +2732,13 @@ func tables(v any) any {
 // the entry's name fills it. The keys come out in alphabetical order, not the order of
 // keep.
 func WriteAgents(res *compose.Result, addr Address, dir, sub, suffix string, keep ...string) error {
+	return WriteAgentsEffort(res, addr, dir, sub, suffix, "", keep...)
+}
+
+// WriteAgentsEffort is [WriteAgents] for a runtime whose agent file takes an effort value
+// in the frontmatter key effortKey: an agent whose tier's entry sets an effort gets it
+// there, beside the tier's model. An empty effortKey writes no effort, as WriteAgents.
+func WriteAgentsEffort(res *compose.Result, addr Address, dir, sub, suffix, effortKey string, keep ...string) error {
 	for _, e := range res.Entries {
 		if e.Kind != "agents" {
 			continue
@@ -2108,6 +2760,9 @@ func WriteAgents(res *compose.Result, addr Address, dir, sub, suffix string, kee
 			delete(front, "model")
 			if t, ok := res.Tiers[e.Tier]; ok && contains(keep, "model") {
 				front["model"] = t.Model
+				if effortKey != "" && t.Effort != "" {
+					front[effortKey] = t.Effort
+				}
 			}
 		}
 		var b bytes.Buffer

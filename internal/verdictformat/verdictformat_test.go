@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
+	"github.com/qoryai/qory/internal/primitives"
 	"github.com/qoryai/qory/internal/runapi"
 	"github.com/qoryai/qory/internal/verdictformat"
 )
@@ -22,6 +25,9 @@ const (
 	answerPoint   = `{"text": "The spec does not say which customers see the new price.", "action": "answer", "question": "q4"}`
 	runAgainPoint = `{"text": "The checks script failed on the spec's links.", "action": "run_again"}`
 )
+
+// fixPoint is a point to run again with a fix, which passes.
+const fixPoint = `{"text": "The checks script failed on the spec's links.", "action": "run_again", "fix": "Fix the link to /docs/start in the spec."}`
 
 // compiled is the contract's file, compiled.
 func compiled(t *testing.T) *jsonschema.Schema {
@@ -49,16 +55,17 @@ func TestEmbeddedSchemaIsTheContract(t *testing.T) {
 	}
 }
 
-// TestPointsReadsTheFile reads a file of two points into the points of the run API, in
-// their order.
+// TestPointsReadsTheFile reads a file of three points, one with a fix, into the points of
+// the run API, in their order.
 func TestPointsReadsTheFile(t *testing.T) {
-	points, err := verdictformat.Points([]byte("[\n " + answerPoint + ",\n " + runAgainPoint + "\n]\n"))
+	points, err := verdictformat.Points([]byte("[\n " + answerPoint + ",\n " + runAgainPoint + ",\n " + fixPoint + "\n]\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []runapi.Point{
 		{Text: "The spec does not say which customers see the new price.", Action: runapi.ActionAnswer, Question: "q4"},
 		{Text: "The checks script failed on the spec's links.", Action: runapi.ActionRunAgain},
+		{Text: "The checks script failed on the spec's links.", Action: runapi.ActionRunAgain, Fix: "Fix the link to /docs/start in the spec."},
 	}
 	if !slices.Equal(points, want) {
 		t.Errorf("points = %+v", points)
@@ -76,6 +83,7 @@ func TestPointsStopsAtTheFirstBrokenRule(t *testing.T) {
 		return "[" + strings.TrimSuffix(strings.Repeat(runAgainPoint+", ", n), ", ") + "]"
 	}
 	text := func(s string) string { return two(`{"text": "` + s + `", "action": "run_again"}`) }
+	fix := func(s string) string { return two(`{"text": "a", "action": "run_again", "fix": "` + s + `"}`) }
 	for _, c := range []struct {
 		file, want string
 	}{
@@ -98,19 +106,30 @@ func TestPointsStopsAtTheFirstBrokenRule(t *testing.T) {
 		{two(`"The spec's links are broken."`), "Write each point as {text, action}: point 2 is a JSON string."},
 		{two(`{"text": "The checks script failed."}`), "Write each point as {text, action}: point 2 has no action."},
 		{two(`{"action": "run_again"}`), "Write each point as {text, action}: point 2 has no text."},
-		{two(`{"text": "a", "action": "run_again", "gaps": "Add the empty cart."}`), `Remove "gaps" from point 2: a point has only text, action and question.`},
+		{two(`{"text": "a", "action": "run_again", "gaps": "Add the empty cart."}`), `Remove "gaps" from point 2: a point has only text, action, question and fix.`},
 		{two(`{"text": 1, "action": "run_again"}`), "Write the text of point 2 as a JSON string. The text is a JSON number."},
 		{text(""), "Write the text of point 2: one sentence on one line, 1 to 500 characters. The text is empty."},
 		{text(strings.Repeat("a", 501)), "Shorten the text of point 2 to at most 500 characters. The text has 501."},
-		{text(`One\u0007sentence.`), "Remove the character U+0007 from the text of point 2. contracts/harness/v1/verdict.schema.json lists the characters a text cannot have."},
-		{text("One \u202esentence."), "Remove the character U+202E from the text of point 2. contracts/harness/v1/verdict.schema.json lists the characters a text cannot have."},
+		{text(`One\u0007sentence.`), "Remove the character U+0007 from the text of point 2: the contract's $defs line excludes it."},
+		{text("One \u202esentence."), "Remove the character U+202E from the text of point 2: the contract's $defs line excludes it."},
 		{two(`{"text": "a", "action": "ask"}`), `Set the action of point 2 to answer or run_again. The action is "ask".`},
+		{two(`{"text": "a", "action": "approve_spend"}`), `Set the action of point 2 to answer or run_again. The action is "approve_spend".`},
 		{two(`{"text": "a", "action": 3}`), `Set the action of point 2 to answer or run_again. The action is 3.`},
 		{two(`{"text": "a", "action": "answer"}`), "Add question, the id of an open question, to point 2: a point with the action answer has one."},
 		{two(`{"text": "a", "action": "run_again", "question": "q4"}`), "Remove question from point 2: a point with the action run_again has none."},
 		{two(`{"text": "a", "action": "answer", "question": "Q 4"}`), `Set the question of point 2 to a question's id, such as q1: 1 to 32 lower-case letters, digits and hyphens. The id is "Q 4".`},
 		{two(`{"text": "a", "action": "answer", "question": null}`), `Set the question of point 2 to a question's id, such as q1: 1 to 32 lower-case letters, digits and hyphens. The id is null.`},
 		{two(`{"text": "a", "action": "answer", "question": "` + strings.Repeat("a", 33) + `"}`), `Set the question of point 2 to a question's id, such as q1: 1 to 32 lower-case letters, digits and hyphens. The id is "` + strings.Repeat("a", 33) + `".`},
+		{fix(strings.Repeat("é", 500)), ""},
+		{fix(`Fix the link to /docs/start.`), ""},
+		{two(`{"text": "a", "action": "answer", "question": "q4", "fix": "Answer q4."}`), "Remove fix from point 2: a point with the action answer has none."},
+		{two(`{"text": "a", "action": "run_again", "fix": 1}`), "Write the fix of point 2 as a JSON string. The fix is a JSON number."},
+		{two(`{"text": "a", "action": "run_again", "fix": null}`), "Write the fix of point 2 as a JSON string. The fix is a JSON null."},
+		{fix(""), "Write the fix of point 2: one sentence on one line, 1 to 500 characters. The fix is empty."},
+		{fix(strings.Repeat("a", 501)), "Shorten the fix of point 2 to at most 500 characters. The fix has 501."},
+		{fix(`One\nsentence.`), "Write the fix of point 2 on one line. It has a line break (U+000A)."},
+		{fix(`One\tsentence.`), "Write the fix of point 2 on one line. It has a tab (U+0009)."},
+		{fix("One \u202esentence."), "Remove the character U+202E from the fix of point 2: the contract's $defs line excludes it."},
 	} {
 		_, err := verdictformat.Points([]byte(c.file))
 		switch {
@@ -125,7 +144,9 @@ func TestPointsStopsAtTheFirstBrokenRule(t *testing.T) {
 			continue
 		}
 		doc := map[string]any{"verdict": "escalate", "points": points}
-		if err := schema.Validate(doc); (err == nil) != (c.want == "") {
+		// The schema takes any action of its form; Points takes answer and run_again alone.
+		takes := c.want == "" || strings.HasSuffix(c.want, `The action is "ask".`) || strings.HasSuffix(c.want, `The action is "approve_spend".`)
+		if err := schema.Validate(doc); (err == nil) != takes {
 			t.Errorf("%s: the schema's result is %v, Points' is %q", c.file, err, c.want)
 		}
 	}
@@ -176,11 +197,35 @@ func TestCheck(t *testing.T) {
 	}{
 		{`{"verdict": "passed"}`, true},
 		{`{"verdict": "changes-requested"}`, true},
+		{`{"verdict": "changes-requested", "points": [` + runAgainPoint + `]}`, true},
+		{`{"verdict": "changes-requested", "points": [` + answerPoint + `]}`, false},
+		{`{"verdict": "changes-requested", "points": [` + fixPoint + `]}`, true},
+		{`{"verdict": "escalate", "points": [` + fixPoint + `, ` + answerPoint + `]}`, true},
+		{`{"verdict": "escalate", "points": [{"text": "a", "action": "answer", "question": "q4", "fix": "Answer q4."}]}`, false},
 		{`{"verdict": "escalate", "points": [` + answerPoint + `]}`, true},
 		{`{"verdict": "escalate"}`, false},
 		{`{"verdict": "passed", "points": [` + runAgainPoint + `]}`, false},
 		{`{"verdict": "passed", "gaps": "Add the empty cart."}`, false},
-		{`{"verdict": "maybe"}`, false},
+		{`{"verdict": "maybe"}`, true},
+		{`{"verdict": "approve-spend", "points": [{"text": "Approve the spend.", "action": "approve_spend", "question": "q1", "fix": "Approve it."}]}`, true},
+		{`{"verdict": "escalate", "points": [{"text": "Approve the spend.", "action": "approve_spend"}]}`, true},
+		{`{"verdict": "changes-requested", "points": [{"text": "Approve the spend.", "action": "approve_spend"}]}`, false},
+		{`{"verdict": "escalate", "points": [{"text": "a", "action": "run_again", "question": "q1"}]}`, false},
+		{`{"verdict": "Passed"}`, false},
+		{`{"verdict": "1st"}`, false},
+		{`{"verdict": "approve_spend"}`, false},
+		{`{"verdict": ""}`, false},
+		{`{"verdict": "` + strings.Repeat("a", 65) + `"}`, false},
+		{`{"verdict": "` + strings.Repeat("a", 64) + `"}`, true},
+		{`{"verdict": "escalate", "points": [{"text": "a", "action": "run-again"}]}`, false},
+		{`{"verdict": "escalate", "points": [{"text": "a", "action": "` + strings.Repeat("a", 65) + `"}]}`, false},
+		{`{"verdict": "passed", "track": {"id": "small-change", "reason": "The change touches one file."}}`, true},
+		{`{"verdict": "escalate", "points": [` + answerPoint + `], "track": {"id": "standard", "reason": "A person decides."}}`, true},
+		{`{"verdict": "passed", "track": {"id": "small-change", "kind": "A text that the product shows", "reason": "One file."}}`, false},
+		{`{"verdict": "passed", "track": {"id": "small-change"}}`, false},
+		{`{"verdict": "passed", "track": {"reason": "The change touches one file."}}`, false},
+		{`{"verdict": "passed", "track": {"id": "small-change", "reason": ""}}`, false},
+		{`{"verdict": "passed", "track": {"id": "small-change", "reason": "One file.", "value": "short"}}`, false},
 	} {
 		err := verdictformat.Check([]byte(c.doc))
 		if (err == nil) != c.valid {
@@ -199,20 +244,92 @@ func TestCheck(t *testing.T) {
 	}
 }
 
-// TestExcludedIsTheSchemasCharacters keeps [verdictformat.Excluded] and the pattern of
-// the schema's $defs line in step, tab, line feed and carriage return included,
-// character by character, through U+FFFF and for a character past it.
-func TestExcludedIsTheSchemasCharacters(t *testing.T) {
+// TestValidKindIsTheSchemasKind keeps [verdictformat.ValidKind] and the schema's verdict in
+// step: a kind the schema takes is valid, and one it does not take is not. Known is true for
+// the three kinds of this version alone.
+func TestValidKindIsTheSchemasKind(t *testing.T) {
+	for _, kind := range []string{"passed", "changes-requested", "escalate", "approve-spend", "a", "a1-", strings.Repeat("a", 64),
+		"", "Passed", "1a", "-a", "a_b", "a b", strings.Repeat("a", 65), "é"} {
+		doc := `{"verdict": ` + strconv.Quote(kind) + `}`
+		if kind == "escalate" {
+			doc = `{"verdict": "escalate", "points": [` + runAgainPoint + `]}`
+		}
+		if valid := verdictformat.Check([]byte(doc)) == nil; valid != verdictformat.ValidKind(kind) {
+			t.Errorf("%q: the schema takes it: %v, ValidKind: %v", kind, valid, !valid)
+		}
+	}
+	for kind, known := range map[string]bool{"passed": true, "changes-requested": true, "escalate": true, "approve-spend": false, "none": false} {
+		if verdictformat.Known(kind) != known {
+			t.Errorf("Known(%q) is %v", kind, !known)
+		}
+	}
+}
+
+// TestLineRuleIsTheSchemasCharacters keeps [primitives.StopsLine] and the pattern of the
+// schema's $defs line in step, tab, line feed and carriage return included, for every
+// code point that is not a surrogate, the tag characters past U+FFFF too.
+func TestLineRuleIsTheSchemasCharacters(t *testing.T) {
 	schema := compiled(t)
-	for r := rune(0); r <= 0x10000; r++ {
+	for r := rune(0); r <= unicode.MaxRune; r++ {
 		if r >= 0xd800 && r <= 0xdfff {
 			continue
 		}
 		doc := map[string]any{"verdict": "escalate", "points": []any{
 			map[string]any{"text": "a" + string(r), "action": "run_again"},
 		}}
-		if passed := schema.Validate(doc) == nil; passed == verdictformat.Excluded(r) {
-			t.Errorf("%U: the schema passes it: %v, Excluded: %v", r, passed, verdictformat.Excluded(r))
+		if passed := schema.Validate(doc) == nil; passed == primitives.StopsLine(r) {
+			t.Errorf("%U: the schema passes it: %v, StopsLine: %v", r, passed, primitives.StopsLine(r))
+		}
+	}
+}
+
+// TestPointsWithATagOrAZeroWidthCharacterAreStopped is a point whose text has a tag
+// character or a zero width space: the schema stops it, and a joiner in an emoji sequence
+// passes.
+func TestPointsWithATagOrAZeroWidthCharacterAreStopped(t *testing.T) {
+	schema := compiled(t)
+	family := "\U0001F468\u200d\U0001F469"
+	for text, valid := range map[string]bool{
+		"Fix a\U000E0041b": false, "Fix a\u200bb": false, "Fix a\u0600b": false,
+		"Fix a\u200cb": true, "Fix " + family: true,
+	} {
+		doc := map[string]any{"verdict": "escalate", "points": []any{
+			map[string]any{"text": text, "action": "run_again"},
+		}}
+		if got := schema.Validate(doc) == nil; got != valid {
+			t.Errorf("%q: the schema's result is %v", text, got)
+		}
+	}
+}
+
+// TestTrackLimitsAreTheSchemasLimits keeps [verdictformat.ValidTrackID], [verdictformat.MaxReason]
+// and [verdictformat.CheckTrack] in step with the schema: each id and reason is valid for
+// the one when it is for the other.
+func TestTrackLimitsAreTheSchemasLimits(t *testing.T) {
+	schema := compiled(t)
+	valid := func(track map[string]any) bool {
+		return schema.Validate(map[string]any{"verdict": "passed", "track": track}) == nil
+	}
+	for _, id := range []string{
+		"a", "small-change", "a1", "a-1", "a1-b2-c3", strings.Repeat("a", 40), strings.Repeat("a", 41),
+		"", "A", "small_change", "small--change", "small-", "-small", "1small", "small change", "small-é",
+	} {
+		track := map[string]any{"id": id, "reason": "One file."}
+		if got, want := verdictformat.ValidTrackID(id), valid(track); got != want {
+			t.Errorf("id %q: ValidTrackID = %v, the schema passes it: %v", id, got, want)
+		}
+		err := verdictformat.CheckTrack(runapi.Track{ID: id, Reason: "One file."})
+		if (err == nil) != valid(track) {
+			t.Errorf("id %q: CheckTrack = %v, the schema passes it: %v", id, err, valid(track))
+		}
+	}
+	for _, reason := range []string{
+		"a", strings.Repeat("a", verdictformat.MaxReason), strings.Repeat("é", verdictformat.MaxReason),
+		strings.Repeat("a", verdictformat.MaxReason+1), "", "One\nfile.", "One\tfile.", "One\u200bfile.",
+	} {
+		err := verdictformat.CheckTrack(runapi.Track{ID: "small-change", Reason: reason})
+		if want := valid(map[string]any{"id": "small-change", "reason": reason}); (err == nil) != want {
+			t.Errorf("reason %q: CheckTrack = %v, the schema passes it: %v", reason, err, want)
 		}
 	}
 }

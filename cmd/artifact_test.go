@@ -1,6 +1,8 @@
 package cmd_test
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -36,6 +38,9 @@ type runAPIServer struct {
 	status    int
 	response  string
 	headers   http.Header
+	// indexAfterPush, when set, replaces the index once a push arrives: another writer
+	// changed the artifacts between the index that qory read and its push.
+	indexAfterPush string
 }
 
 // startRunAPI starts the server and sets QORY_RUN_API to the run's address on it.
@@ -72,6 +77,9 @@ func (s *runAPIServer) handle(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		s.pushes = append(s.pushes, body)
+		if s.indexAfterPush != "" {
+			s.index = s.indexAfterPush
+		}
 		w.WriteHeader(s.status)
 		_, _ = io.WriteString(w, s.response)
 	case path == "/verdict":
@@ -105,6 +113,21 @@ func fileEntry(name, content string) string {
 func versionEntry(id string, number int, files ...string) string {
 	return fmt.Sprintf(`{"id":%q,"number":%d,"writer":{"kind":"run","run_id":"r"},"stage_id":null,"note":null,`+
 		`"at":"2026-11-02T09:00:00Z","files":[%s],"approvals":[]}`, id, number, strings.Join(files, ","))
+}
+
+// cancelled returns the version entry with "cancelled": true, a version of a cancelled run.
+func cancelled(version string) string {
+	return strings.Replace(version, `"writer":`, `"cancelled":true,"writer":`, 1)
+}
+
+// withdrawn returns the version entry with "withdrawn": true and no files, a withdrawal.
+func withdrawn(version string) string {
+	return strings.Replace(version, `"writer":`, `"withdrawn":true,"writer":`, 1)
+}
+
+// byPerson returns the version entry written by the member Ana, not by a run.
+func byPerson(version string) string {
+	return strings.Replace(version, `{"kind":"run","run_id":"r"}`, `{"kind":"person","name":"Ana"}`, 1)
 }
 
 // artifactEntry returns an index's entry of an artifact whose newest version is newest.
@@ -165,18 +188,32 @@ func wantExit(t *testing.T, err error, status int, text string) {
 	}
 }
 
+// Hidden characters of source text: U+202E, which reorders the text after it, and the tag
+// character U+E0041, which spells a letter that no person sees.
+const (
+	rlo  = "\u202e"
+	tagA = "\U000E0041"
+)
+
+// sourceDocument is a work item with rlo in a title and tagA in a comment, and
+// sourceDocumentShown is what the agent reads: each is written as <U+XXXX>.
+const (
+	sourceDocument      = `{"version":1,"ticket":{"title":"A title` + rlo + `"},"notes":[{"comment":"see` + tagA + `"}]}`
+	sourceDocumentShown = `{"version":1,"ticket":{"title":"A title<U+202E>"},"notes":[{"comment":"see<U+E0041>"}]}`
+)
+
 func TestWorkItemShowPrintsTheSnapshotInARun(t *testing.T) {
 	inCheckout(t)
 	server := startRunAPI(t)
-	server.snapshot = `{"version":1,"ticket":{"title":"A title"},"notes":[]}`
+	server.snapshot = sourceDocument
 
 	out, err := run(t, "work-item", "show")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if out != server.snapshot+"\n" {
-		t.Errorf("out = %q", out)
+	if out != sourceDocumentShown+"\n" {
+		t.Errorf("out = %q, want %q", out, sourceDocumentShown+"\n")
 	}
 
 	for name := range server.headers {
@@ -198,7 +235,7 @@ func TestWorkItemShowReadsTheLocalFileOutsideARun(t *testing.T) {
 	}
 
 	path := filepath.Join(root, ".qory", "work-item.json")
-	if err := os.WriteFile(path, []byte("{\"title\":\"Local\"}\n\n"), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(sourceDocument+"\n\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -207,9 +244,25 @@ func TestWorkItemShowReadsTheLocalFileOutsideARun(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if out != "{\"title\":\"Local\"}\n" {
-		t.Errorf("out = %q", out)
+	if out != sourceDocumentShown+"\n" {
+		t.Errorf("out = %q, want %q", out, sourceDocumentShown+"\n")
 	}
+
+	if err := os.WriteFile(path, []byte("{\"title\":\"Local\"}\n\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if out, err = run(t, "work-item", "show"); err != nil || out != "{\"title\":\"Local\"}\n" {
+		t.Errorf("out = %q, err = %v", out, err)
+	}
+
+	// Invalid UTF-8 is JSON to json.Valid, and not text that EscapeJSON can read.
+	if err := os.WriteFile(path, []byte("{\"title\":\"\xff\"}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = run(t, "work-item", "show")
+	wantExit(t, err, cmd.ExitInput, "Fix ")
 
 	if err := os.WriteFile(path, []byte("not json"), 0o644); err != nil {
 		t.Fatal(err)
@@ -217,6 +270,21 @@ func TestWorkItemShowReadsTheLocalFileOutsideARun(t *testing.T) {
 
 	_, err = run(t, "work-item", "show")
 	wantExit(t, err, cmd.ExitInput, "Fix ")
+}
+
+func TestWorkItemShowStopsOnTextThatIsNotUTF8InARun(t *testing.T) {
+	inCheckout(t)
+	server := startRunAPI(t)
+	server.snapshot = "{\"version\":1,\"ticket\":{\"title\":\"\xff\"}}"
+
+	out, err := run(t, "work-item", "show")
+	if err == nil || !strings.HasPrefix(err.Error(), "The run API sent a work item that is not valid JSON text.\n  ") {
+		t.Errorf("err = %v", err)
+	}
+
+	if out != "" {
+		t.Errorf("out = %q", out)
+	}
 }
 
 func TestABadRunAPIAddressIsReported(t *testing.T) {
@@ -349,18 +417,18 @@ func TestArtifactPullOfAVersion(t *testing.T) {
 }
 
 func TestArtifactPullWritesNothingOutsideItsDirectory(t *testing.T) {
-	for name, entry := range map[string]string{
-		"a filename": artifactEntry("demo", "main", "av_1", 1, versionEntry("av_1", 1, fileEntry("../../../../x", "bytes"))),
-		"a type":     artifactEntry("../demo", "main", "av_1", 1, versionEntry("av_1", 1, fileEntry("a", "bytes"))),
-		"a name":     artifactEntry("demo", "../../x", "av_1", 1, versionEntry("av_1", 1, fileEntry("a", "bytes"))),
+	for name, c := range map[string]struct{ entry, want string }{
+		"a filename": {artifactEntry("demo", "main", "av_1", 1, versionEntry("av_1", 1, fileEntry("../../../../x", "bytes"))), "Check the artifact index of this run. "},
+		"a type":     {artifactEntry("../demo", "main", "av_1", 1, versionEntry("av_1", 1, fileEntry("a", "bytes"))), "Check the artifact index of this run.\n  Set type to "},
+		"a name":     {artifactEntry("demo", "../../x", "av_1", 1, versionEntry("av_1", 1, fileEntry("a", "bytes"))), "Check the artifact index of this run.\n  Set name to "},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := inCheckout(t)
 			server := startRunAPI(t)
-			server.index = indexOf(entry)
+			server.index = indexOf(c.entry)
 
 			_, err := run(t, "artifact", "pull")
-			wantExit(t, err, 1, "Check the artifact index of this run.")
+			wantExit(t, err, 1, c.want)
 
 			_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, _ error) error {
 				if entry.Name() == "x" || entry.Name() == "a" {
@@ -421,6 +489,60 @@ func TestArtifactPullChoosesAVersionPerArtifact(t *testing.T) {
 			artifactEntry("demo", "main", "", 2, versionEntry("av_1", 1, fileEntry("v", "one")),
 				versionEntry("av_2", 2, fileEntry("v", "two"))),
 			"v2",
+		},
+		"an output takes its newest version that is not cancelled": {
+			`{"version":1,"inputs":[],"outputs":[{"type":"demo","required":true,"version":null,"check":"missing"}]}`,
+			artifactEntry("demo", "main", "", 3, versionEntry("av_1", 1, fileEntry("v", "one")),
+				versionEntry("av_2", 2, fileEntry("v", "two")), cancelled(versionEntry("av_3", 3, fileEntry("v", "three")))),
+			"v2",
+		},
+		"another artifact takes its newest version that is not cancelled": {
+			`{"version":1,"inputs":[],"outputs":[]}`,
+			artifactEntry("demo", "main", "", 3, versionEntry("av_1", 1, fileEntry("v", "one")),
+				versionEntry("av_2", 2, fileEntry("v", "two")), cancelled(versionEntry("av_3", 3, fileEntry("v", "three")))),
+			"v2",
+		},
+		"an output whose versions are all cancelled is not fetched": {
+			`{"version":1,"inputs":[],"outputs":[{"type":"demo","required":true,"version":null,"check":"missing"}]}`,
+			artifactEntry("demo", "main", "", 2, cancelled(versionEntry("av_1", 1, fileEntry("v", "one"))),
+				cancelled(versionEntry("av_2", 2, fileEntry("v", "two")))),
+			"",
+		},
+		"an output whose newest version is withdrawn is not fetched": {
+			`{"version":1,"inputs":[],"outputs":[{"type":"demo","required":true,"version":null,"check":"missing"}]}`,
+			artifactEntry("demo", "main", "", 2, versionEntry("av_1", 1, fileEntry("v", "one")),
+				withdrawn(versionEntry("av_2", 2))),
+			"",
+		},
+		"another artifact whose newest version is withdrawn is not fetched": {
+			`{"version":1,"inputs":[],"outputs":[]}`,
+			artifactEntry("demo", "main", "", 2, versionEntry("av_1", 1, fileEntry("v", "one")),
+				withdrawn(versionEntry("av_2", 2))),
+			"",
+		},
+		"an input whose newest version is withdrawn is not fetched": {
+			`{"version":1,"inputs":[{"type":"demo","required":true,"version":{"id":"av_1","number":1}}],"outputs":[]}`,
+			artifactEntry("demo", "main", "av_1", 2, versionEntry("av_1", 1, fileEntry("v", "one")),
+				withdrawn(versionEntry("av_2", 2))),
+			"",
+		},
+		"a name whose withdrawal is newer than a cancelled version is not fetched": {
+			`{"version":1,"inputs":[],"outputs":[]}`,
+			artifactEntry("demo", "main", "", 3, versionEntry("av_1", 1, fileEntry("v", "one")),
+				withdrawn(versionEntry("av_2", 2)), cancelled(versionEntry("av_3", 3, fileEntry("v", "three")))),
+			"",
+		},
+		"a push of files after a withdrawal lists the name again": {
+			`{"version":1,"inputs":[],"outputs":[]}`,
+			artifactEntry("demo", "main", "", 3, versionEntry("av_1", 1, fileEntry("v", "one")),
+				withdrawn(versionEntry("av_2", 2)), versionEntry("av_3", 3, fileEntry("v", "three"))),
+			"v3",
+		},
+		"another artifact whose versions are all cancelled is not fetched": {
+			`{"version":1,"inputs":[],"outputs":[]}`,
+			artifactEntry("demo", "main", "", 2, cancelled(versionEntry("av_1", 1, fileEntry("v", "one"))),
+				cancelled(versionEntry("av_2", 2, fileEntry("v", "two")))),
+			"",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -822,6 +944,668 @@ func TestArtifactPushOutsideARunKeepsNewVersions(t *testing.T) {
 	wantFile(t, filepath.Join(root, ".qory", "artifacts", "demo-video", "main", "v2", "a.md"), "bytes")
 }
 
+// withdrawIndex is the index of a run that has the artifact demo-script/scenario-2 at v2,
+// written by a run, and the artifact demo-script/scenario-3 at v1, written by Ana.
+func withdrawIndex() string {
+	return indexOf(
+		artifactEntry("demo-script", "scenario-2", "", 2, versionEntry("av_1", 1, fileEntry("s.json", "one")),
+			versionEntry("av_2", 2, fileEntry("s.json", "two"))),
+		artifactEntry("demo-script", "scenario-3", "", 1, byPerson(versionEntry("av_3", 1, fileEntry("s.json", "x")))),
+	)
+}
+
+func TestArtifactPushWithdrawSendsAWithdrawal(t *testing.T) {
+	inCheckout(t)
+	server := startRunAPI(t)
+	server.index = withdrawIndex()
+	server.response = `{"version":1,"artifact":{"type":"demo-script","name":"scenario-2","version":{"id":"av_4","number":3}}}`
+
+	out, err := run(t, "artifact", "push", "demo-script", "--name", "scenario-2", "--withdraw", "--note", "Removed.")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if out != "Withdrew demo-script/scenario-2 in version 3.\n" {
+		t.Errorf("out = %q", out)
+	}
+
+	if len(server.pushes) != 1 {
+		t.Fatalf("pushes = %v", server.pushes)
+	}
+
+	body := server.pushes[0]
+	if body["type"] != "demo-script" || body["name"] != "scenario-2" || body["note"] != "Removed." || body["withdraw"] != true {
+		t.Errorf("body = %v", body)
+	}
+
+	if files, ok := body["files"].([]any); !ok || len(files) != 0 {
+		t.Errorf("files = %v, want an empty list", body["files"])
+	}
+}
+
+func TestArtifactPushWithoutWithdrawSendsNoWithdrawMember(t *testing.T) {
+	root := inCheckout(t)
+	server := startRunAPI(t)
+
+	path := filepath.Join(root, "a.md")
+	if err := os.WriteFile(path, []byte("bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := run(t, "artifact", "push", "demo-script", path); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, has := server.pushes[0]["withdraw"]; has {
+		t.Errorf("body = %v", server.pushes[0])
+	}
+}
+
+// TestArtifactPushWithdrawRefusals is each refusal of a withdrawal: exit 4, the refusal's
+// text with its fix first, and no POST.
+func TestArtifactPushWithdrawRefusals(t *testing.T) {
+	for name, c := range map[string]struct {
+		args  []string
+		index string
+		want  string
+	}{
+		"a name with no version": {
+			[]string{"demo-script", "--name", "scenario-9"}, withdrawIndex(),
+			"Withdraw only a stored artifact.\n  demo-script/scenario-9 has no version outside cancelled runs.",
+		},
+		"a name whose versions are all cancelled": {
+			[]string{"demo-script", "--name", "scenario-5"},
+			indexOf(artifactEntry("demo-script", "scenario-5", "", 1, cancelled(versionEntry("av_1", 1, fileEntry("s.json", "x"))))),
+			"Withdraw only a stored artifact.\n  demo-script/scenario-5 has no version outside cancelled runs.",
+		},
+		"a file argument": {
+			[]string{"demo-script", "scenario-2.json", "--name", "scenario-2"}, withdrawIndex(),
+			"Pass either files or --withdraw.\n  A withdrawal stores no files, and the command has 1 file: scenario-2.json.",
+		},
+		"two file arguments": {
+			[]string{"demo-script", "a.json", "-", "--name", "scenario-2"}, withdrawIndex(),
+			"Pass either files or --withdraw.\n  A withdrawal stores no files, and the command has 2 files: a.json, -.",
+		},
+		"a name already withdrawn": {
+			[]string{"demo-script", "--name", "scenario-4"},
+			indexOf(artifactEntry("demo-script", "scenario-4", "", 3, versionEntry("av_1", 1, fileEntry("s.json", "x")),
+				versionEntry("av_2", 2, fileEntry("s.json", "y")), withdrawn(versionEntry("av_3", 3)))),
+			"Leave demo-script/scenario-4 as it is.\n  Its newest version, v3, is already a withdrawal.",
+		},
+		"a withdrawal under a cancelled version": {
+			[]string{"demo-script", "--name", "scenario-4"},
+			indexOf(artifactEntry("demo-script", "scenario-4", "", 3, versionEntry("av_1", 1, fileEntry("s.json", "x")),
+				withdrawn(versionEntry("av_2", 2)), cancelled(versionEntry("av_3", 3, fileEntry("s.json", "y"))))),
+			"Leave demo-script/scenario-4 as it is.\n  Its newest version, v2, is already a withdrawal.",
+		},
+		"a person's upload": {
+			[]string{"demo-script", "--name", "scenario-3"}, withdrawIndex(),
+			"Leave demo-script/scenario-3 to a member.\n  Its newest version, v1, is an upload by Ana, and a run withdraws only a name whose newest version a run wrote.",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inCheckout(t)
+			server := startRunAPI(t)
+			server.index = c.index
+
+			_, err := run(t, append([]string{"artifact", "push", "--withdraw"}, c.args...)...)
+			wantExit(t, err, cmd.ExitArtifactRefused, c.want)
+
+			if err.Error() != c.want {
+				t.Errorf("err = %q, want %q", err, c.want)
+			}
+
+			if len(server.pushes) != 0 {
+				t.Errorf("pushes = %v", server.pushes)
+			}
+		})
+	}
+}
+
+// TestArtifactPushWithdrawOfARefusalAfterTheIndex is a withdrawal that the run API refuses
+// after qory read an index that allowed it, because the artifacts changed between the
+// two. Each code that depends on the artifacts exits 4 with qory's text for what the index
+// shows now; with an index that shows nothing, with the run API's message.
+func TestArtifactPushWithdrawOfARefusalAfterTheIndex(t *testing.T) {
+	changed := map[string]string{
+		"no_version": indexOf(),
+		"already_withdrawn": indexOf(artifactEntry("demo-script", "scenario-2", "", 3,
+			versionEntry("av_1", 1, fileEntry("s.json", "one")), withdrawn(versionEntry("av_3", 3)))),
+		"person_version": indexOf(artifactEntry("demo-script", "scenario-2", "", 3,
+			versionEntry("av_1", 1, fileEntry("s.json", "one")), byPerson(versionEntry("av_3", 3, fileEntry("s.json", "x"))))),
+	}
+	texts := map[string]string{
+		"no_version":        "Withdraw only a stored artifact.\n  demo-script/scenario-2 has no version outside cancelled runs.",
+		"already_withdrawn": "Leave demo-script/scenario-2 as it is.\n  Its newest version, v3, is already a withdrawal.",
+		"person_version": "Leave demo-script/scenario-2 to a member.\n  Its newest version, v3, is an upload by Ana, " +
+			"and a run withdraws only a name whose newest version a run wrote.",
+	}
+
+	for code, index := range changed {
+		t.Run(code, func(t *testing.T) {
+			inCheckout(t)
+			server := startRunAPI(t)
+			server.index = withdrawIndex()
+			server.indexAfterPush = index
+			server.status = http.StatusConflict
+			server.response = fmt.Sprintf(`{"error":%q,"message":"The line of the run API."}`, code)
+
+			_, err := run(t, "artifact", "push", "demo-script", "--name", "scenario-2", "--withdraw")
+			wantExit(t, err, cmd.ExitArtifactRefused, texts[code])
+		})
+	}
+
+	// The statuses are the ones of the run API's contract.
+	for code, status := range map[string]int{
+		"no_version": http.StatusConflict, "already_withdrawn": http.StatusConflict, "person_version": http.StatusConflict,
+		"withdrawal_with_files": http.StatusUnprocessableEntity, "type_not_withdrawable": http.StatusUnprocessableEntity,
+	} {
+		t.Run(code+" with an index that shows no cause", func(t *testing.T) {
+			inCheckout(t)
+			server := startRunAPI(t)
+			server.index = withdrawIndex()
+			server.status = status
+			server.response = fmt.Sprintf(`{"error":%q,"message":"The line of the run API."}`, code)
+
+			_, err := run(t, "artifact", "push", "demo-script", "--name", "scenario-2", "--withdraw")
+			wantExit(t, err, cmd.ExitArtifactRefused, "The line of the run API.")
+		})
+	}
+}
+
+// TestArtifactPushWithdrawOfATypeTheWorkspaceLost is a 422 unknown_type for a withdrawal:
+// the workspace has no such artifact type any more, or the type is switched off. It exits 4
+// with its own text, not the text for a name with no version, and with the type.
+func TestArtifactPushWithdrawOfATypeTheWorkspaceLost(t *testing.T) {
+	inCheckout(t)
+	server := startRunAPI(t)
+	server.index = withdrawIndex()
+	server.status = http.StatusUnprocessableEntity
+	server.response = `{"error":"unknown_type","type":"demo-script","message":"Define the artifact type demo-script in the workspace's Artifact types, then run the round again."}`
+
+	_, err := run(t, "artifact", "push", "demo-script", "--name", "scenario-2", "--withdraw")
+	wantExit(t, err, cmd.ExitArtifactRefused, "Define or switch on the artifact type demo-script in the workspace's Artifact types.\n  "+
+		"Then run the round again. The workspace has no such type, or the type is switched off.")
+
+	if len(server.pushes) != 1 {
+		t.Errorf("pushes = %v", server.pushes)
+	}
+}
+
+func TestArtifactPushWithdrawOutsideARunKeepsTheWithdrawal(t *testing.T) {
+	root := inCheckout(t)
+	t.Setenv("QORY_RUN_API", "")
+
+	path := filepath.Join(root, "s.json")
+	if err := os.WriteFile(path, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := run(t, "artifact", "push", "demo-script", "--name", "scenario-2", "--withdraw")
+	wantExit(t, err, cmd.ExitArtifactRefused, "Withdraw only a stored artifact.\n  demo-script/scenario-2 has no version outside cancelled runs.")
+
+	// A refusal creates nothing, not even the store.
+	if _, err := os.Stat(filepath.Join(root, ".qory")); !os.IsNotExist(err) {
+		t.Errorf(".qory after a refusal: %v", err)
+	}
+
+	if _, err := run(t, "artifact", "push", "demo-script", path, "--name", "scenario-2"); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := run(t, "artifact", "push", "demo-script", "--name", "scenario-2", "--withdraw")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := "Kept the withdrawal in .qory/artifacts/demo-script/scenario-2/v2/. Outside a Qory Apiary run, qory sends nothing.\n"
+	if out != want {
+		t.Errorf("out = %q, want %q", out, want)
+	}
+
+	entries, err := os.ReadDir(filepath.Join(root, ".qory", "artifacts", "demo-script", "scenario-2", "v2"))
+	if err != nil || len(entries) != 0 {
+		t.Errorf("v2 = %v, %v, want a directory with no files", entries, err)
+	}
+
+	wantFile(t, filepath.Join(root, ".qory", "artifacts", "demo-script", "scenario-2", "v1", "s.json"), "{}")
+
+	before := listTree(t, filepath.Join(root, ".qory"))
+
+	_, err = run(t, "artifact", "push", "demo-script", "--name", "scenario-2", "--withdraw")
+	wantExit(t, err, cmd.ExitArtifactRefused, "Leave demo-script/scenario-2 as it is.\n  Its newest version, v2, is already a withdrawal.")
+
+	_, err = run(t, "artifact", "push", "demo-script", "--name", "scenario-9", "--withdraw")
+	wantExit(t, err, cmd.ExitArtifactRefused, "Withdraw only a stored artifact.\n  demo-script/scenario-9 has no version outside cancelled runs.")
+
+	if after := listTree(t, filepath.Join(root, ".qory")); !slices.Equal(before, after) {
+		t.Errorf("a refusal changed the store:\n%v\nafter\n%v", before, after)
+	}
+
+	// A push of files after the withdrawal is the next version.
+	if _, err := run(t, "artifact", "push", "demo-script", path, "--name", "scenario-2"); err != nil {
+		t.Fatal(err)
+	}
+
+	wantFile(t, filepath.Join(root, ".qory", "artifacts", "demo-script", "scenario-2", "v3", "s.json"), "{}")
+}
+
+// TestArtifactPushWithdrawOutsideARunStopsAtALink is a withdrawal outside a run whose
+// artifact folder, or whose newest version folder, is a link: the store's error, and
+// nothing created beside the link.
+func TestArtifactPushWithdrawOutsideARunStopsAtALink(t *testing.T) {
+	for name, link := range map[string]string{
+		"the name":    filepath.Join("demo-script", "scenario-2"),
+		"the type":    "demo-script",
+		"the version": filepath.Join("demo-script", "scenario-2", "v1"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := inCheckout(t)
+			t.Setenv("QORY_RUN_API", "")
+
+			store := filepath.Join(root, ".qory", "artifacts")
+			elsewhere := t.TempDir()
+
+			if err := os.MkdirAll(filepath.Join(store, filepath.Dir(link)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := os.Symlink(elsewhere, filepath.Join(store, link)); err != nil {
+				t.Fatal(err)
+			}
+
+			// What the link leads to has a version, so a link that is followed finds one.
+			target := map[string]string{"the name": "v1", "the type": filepath.Join("scenario-2", "v1"), "the version": "inside"}[name]
+			if err := os.MkdirAll(filepath.Join(elsewhere, target), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			before := listTree(t, store)
+
+			_, err := run(t, "artifact", "push", "demo-script", "--name", "scenario-2", "--withdraw")
+			if err == nil || !strings.HasPrefix(err.Error(), "Remove "+filepath.Join(store, link)+": it must be a directory, not a link or a file.") {
+				t.Errorf("err = %v", err)
+			}
+
+			if after := listTree(t, store); !slices.Equal(before, after) {
+				t.Errorf("the store changed:\n%v\nafter\n%v", before, after)
+			}
+
+			entries, _ := os.ReadDir(elsewhere)
+			for _, entry := range entries {
+				if entry.Name() == "v2" {
+					t.Errorf("the link's target has %s", entry.Name())
+				}
+			}
+		})
+	}
+}
+
+// TestArtifactPushWithdrawRefusalsKeepLine1Short is each refusal that names the type and
+// the name, with names of 64 characters: line 1 has at most 100 characters, and when a name
+// on it is shortened by exports.Fit, a later line has the full name.
+func TestArtifactPushWithdrawRefusalsKeepLine1Short(t *testing.T) {
+	kind, name := strings.Repeat("t", 64), strings.Repeat("n", 64)
+	full := kind + "/" + name
+	version := func(extra func(string) string) string {
+		return indexOf(artifactEntry(kind, name, "", 2, versionEntry("av_1", 1, fileEntry("s.json", "one")),
+			extra(versionEntry("av_2", 2, fileEntry("s.json", "two")))))
+	}
+	identity := func(v string) string { return v }
+
+	for what, c := range map[string]struct {
+		index   string
+		status  int
+		code    string
+		message string
+	}{
+		"an approved name":          {version(memberApproved), 0, "", ""},
+		"a withdrawn name":          {version(func(string) string { return withdrawn(versionEntry("av_2", 2)) }), 0, "", ""},
+		"a person's upload":         {version(func(v string) string { return byPerson(v) }), 0, "", ""},
+		"a type the workspace lost": {version(identity), http.StatusUnprocessableEntity, "unknown_type", "Define the type."},
+		"a type that is not withdrawable": {
+			version(identity), http.StatusUnprocessableEntity, "type_not_withdrawable",
+			"Push a new version of " + kind + " instead. The artifact type " + kind + " has withdrawable set to false, so a run cannot withdraw its names.",
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			inCheckout(t)
+			server := startRunAPI(t)
+			server.index = c.index
+
+			if c.code != "" {
+				server.status = c.status
+				server.response = fmt.Sprintf(`{"error":%q,"message":%q}`, c.code, c.message)
+			}
+
+			_, err := run(t, "artifact", "push", kind, "--name", name, "--withdraw")
+			if err == nil || cmd.ExitCode(err) != cmd.ExitArtifactRefused {
+				t.Fatalf("err = %v", err)
+			}
+
+			lines := strings.Split(err.Error(), "\n")
+			if n := len([]rune(lines[0])); n > 100 {
+				t.Errorf("line 1 has %d characters: %q", n, lines[0])
+			}
+
+			// A line 1 that fits with the full names is left as it is.
+			cut := strings.Contains(lines[0], "…")
+			if cut == (c.code == "type_not_withdrawable") {
+				t.Errorf("cut = %v in line 1: %q", cut, lines[0])
+			}
+
+			if cut {
+				for _, long := range []string{kind, name} {
+					if strings.Contains(lines[0], long) {
+						t.Errorf("line 1 has the whole name %s: %q", long, lines[0])
+					}
+				}
+
+				if !strings.Contains(err.Error(), "\n  The full name of ") || !strings.Contains(err.Error(), " is "+kind+".") {
+					t.Errorf("no line with the full name %s: %q", full, err)
+				}
+			}
+		})
+	}
+}
+
+// TestArtifactPushWithdrawMappedRefusalsKeepLine1Short is a 422 of the run API for a
+// withdrawal, with a type and a name of 64 characters each, that qory maps after it read
+// the index: type_not_withdrawable for a name that a member approved, and unknown_type.
+// Line 1 has at most 100 characters and has neither name whole, and later lines have the
+// full names.
+func TestArtifactPushWithdrawMappedRefusalsKeepLine1Short(t *testing.T) {
+	kind, name := strings.Repeat("t", 64), strings.Repeat("n", 64)
+
+	for code, message := range map[string]string{
+		"type_not_withdrawable": "Push a new version of " + kind + "/" + name + " instead. A member approved its newest version, v1, so a run cannot withdraw the name.",
+		"unknown_type":          "Define the artifact type " + kind + " in the workspace's Artifact types, then run the round again.",
+	} {
+		t.Run(code, func(t *testing.T) {
+			inCheckout(t)
+			server := startRunAPI(t)
+			server.index = indexOf(artifactEntry(kind, name, "", 1, versionEntry("av_1", 1, fileEntry("s.json", "one"))))
+			server.status = http.StatusUnprocessableEntity
+			server.response = fmt.Sprintf(`{"error":%q,"message":%q}`, code, message)
+
+			_, err := run(t, "artifact", "push", kind, "--name", name, "--withdraw")
+			if err == nil || cmd.ExitCode(err) != cmd.ExitArtifactRefused {
+				t.Fatalf("err = %v", err)
+			}
+
+			lines := strings.Split(err.Error(), "\n")
+			if n := len([]rune(lines[0])); n > 100 {
+				t.Errorf("line 1 has %d characters: %q", n, lines[0])
+			}
+
+			if strings.Contains(lines[0], kind) || strings.Contains(lines[0], name) {
+				t.Errorf("line 1 has a whole name: %q", lines[0])
+			}
+
+			later := strings.Join(lines[1:], "\n")
+
+			wanted := []string{kind}
+			if code == "type_not_withdrawable" {
+				wanted = append(wanted, name)
+			}
+
+			for _, whole := range wanted {
+				if !strings.Contains(later, " is "+whole+".") {
+					t.Errorf("no later line with the full name %s: %q", whole, err)
+				}
+			}
+		})
+	}
+}
+
+// listTree returns every path under dir, sorted, folders included.
+func listTree(t *testing.T, dir string) []string {
+	t.Helper()
+
+	var paths []string
+
+	err := filepath.WalkDir(dir, func(path string, _ fs.DirEntry, err error) error {
+		paths = append(paths, path)
+
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return paths
+}
+
+// memberApproved returns the version entry with an approval of the member dana at a gate,
+// and automatically returns it with the approval that a gate with no approver records.
+func memberApproved(version string) string {
+	return strings.Replace(version, `"approvals":[]`,
+		`"approvals":[{"by":{"name":"dana"},"automatic":false,"stage_id":"st_1","at":"2026-11-02T09:00:00Z"}]`, 1)
+}
+
+func automatically(version string) string {
+	return strings.Replace(version, `"approvals":[]`,
+		`"approvals":[{"by":null,"automatic":true,"stage_id":"st_1","at":"2026-11-02T09:00:00Z"}]`, 1)
+}
+
+// TestArtifactPushWithdrawOfAnApprovedName is a withdrawal of a name whose newest version a
+// member approved at a gate: exit 4 before any POST, with the text of Qory Apiary's
+// type_not_withdrawable. An automatic approval, an approval of an older version, and an
+// approval of a version that a cancelled run wrote do not count.
+func TestArtifactPushWithdrawOfAnApprovedName(t *testing.T) {
+	older := versionEntry("av_1", 1, fileEntry("s.json", "one"))
+	newer := versionEntry("av_2", 2, fileEntry("s.json", "two"))
+
+	for name, c := range map[string]struct {
+		versions []string
+		refused  bool
+	}{
+		"a member approved the newest version":           {[]string{older, memberApproved(newer)}, true},
+		"a member approved the only version":             {[]string{memberApproved(older)}, true},
+		"a gate with no approver approved it":            {[]string{older, automatically(newer)}, false},
+		"a member approved an older version":             {[]string{memberApproved(older), newer}, false},
+		"a member approved a version of a cancelled run": {[]string{older, cancelled(memberApproved(newer))}, false},
+		"nothing is approved":                            {[]string{older, newer}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inCheckout(t)
+			server := startRunAPI(t)
+			server.index = indexOf(artifactEntry("demo-script", "scenario-2", "", len(c.versions), c.versions...))
+
+			out, err := run(t, "artifact", "push", "demo-script", "--name", "scenario-2", "--withdraw")
+			if !c.refused {
+				if err != nil || out != "Withdrew demo-script/scenario-2 in version 3.\n" || len(server.pushes) != 1 {
+					t.Errorf("out = %q, err = %v, pushes = %v", out, err, server.pushes)
+				}
+
+				return
+			}
+
+			want := fmt.Sprintf("Push a new version of demo-script/scenario-2 instead.\n  A member approved its newest version, v%d, so a run cannot withdraw the name.", len(c.versions))
+			wantExit(t, err, cmd.ExitArtifactRefused, want)
+
+			if err.Error() != want || len(server.pushes) != 0 {
+				t.Errorf("err = %q, pushes = %v", err, server.pushes)
+			}
+		})
+	}
+}
+
+// TestArtifactPushWithdrawRefusalShowsHiddenCharacters is a 422 of the run API for a
+// withdrawal whose message has U+202E: type_not_withdrawable, and no_version for a name
+// that the index shows with a version. Each exits 4 with the message, U+202E written as
+// <U+202E>.
+func TestArtifactPushWithdrawRefusalShowsHiddenCharacters(t *testing.T) {
+	for code, want := range map[string]string{
+		"type_not_withdrawable": "Push a new version of acceptance-lock instead.\n  The artifact type ‮acceptance-lock cannot be withdrawn.",
+		"no_version":            "Push a version of acceptance-lock/main first. It has no version ‮here.",
+	} {
+		t.Run(code, func(t *testing.T) {
+			inCheckout(t)
+			server := startRunAPI(t)
+			server.index = indexOf(artifactEntry("acceptance-lock", "main", "", 1, versionEntry("av_1", 1, fileEntry("lock.json", "x"))))
+			server.status = http.StatusUnprocessableEntity
+			server.response = fmt.Sprintf(`{"error":%q,"message":%q}`, code, strings.Replace(want, ".\n  ", ". ", 1))
+
+			_, err := run(t, "artifact", "push", "acceptance-lock", "--withdraw")
+			escaped := strings.ReplaceAll(want, "‮", "<U+202E>")
+			wantExit(t, err, cmd.ExitArtifactRefused, escaped)
+
+			if err.Error() != escaped {
+				t.Errorf("err = %q, want %q", err, escaped)
+			}
+		})
+	}
+}
+
+// TestArtifactPushWithdrawOfARefusedType is a 422 type_not_withdrawable for a withdrawal:
+// the run API's message, with its fix alone on line 1, and exit 4. In a run qory reads no
+// template, so it sends the push and maps the refusal, also for an approval that came after
+// the index.
+func TestArtifactPushWithdrawOfARefusedType(t *testing.T) {
+	for name, c := range map[string]struct{ name, message, want string }{
+		"a type with withdrawable false": {
+			"acceptance-lock",
+			"Push a new version of acceptance-lock instead. The artifact type acceptance-lock has withdrawable set to false, so a run cannot withdraw its names.",
+			"Push a new version of acceptance-lock instead.\n  The artifact type acceptance-lock has withdrawable set to false, so a run cannot withdraw its names.",
+		},
+		"an approval after the index": {
+			"acceptance-lock",
+			"Push a new version of acceptance-lock/main instead. A member approved its newest version, v1, so a run cannot withdraw the name.",
+			"Push a new version of acceptance-lock/main instead.\n  A member approved its newest version, v1, so a run cannot withdraw the name.",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inCheckout(t)
+			server := startRunAPI(t)
+			server.index = indexOf(artifactEntry(c.name, "main", "", 1, versionEntry("av_1", 1, fileEntry("lock.json", "x"))))
+			server.status = http.StatusUnprocessableEntity
+			server.response = fmt.Sprintf(`{"error":"type_not_withdrawable","type":%q,"message":%q}`, c.name, c.message)
+
+			_, err := run(t, "artifact", "push", c.name, "--withdraw")
+			wantExit(t, err, cmd.ExitArtifactRefused, c.want)
+
+			if err.Error() != c.want || len(server.pushes) != 1 {
+				t.Errorf("err = %q, pushes = %v", err, server.pushes)
+			}
+		})
+	}
+}
+
+// TestArtifactPushWithdrawOutsideARunReadsTheTemplate is a withdrawal outside a run in a
+// checkout that exports a factory module whose process.yaml sets withdrawable: false for
+// acceptance-lock and reply-draft: exit 4 with the type's refusal, before the other
+// refusals and with nothing created. The local store has no approvals, so no name is
+// refused for one.
+func TestArtifactPushWithdrawOutsideARunReadsTheTemplate(t *testing.T) {
+	root := inCheckout(t)
+	t.Setenv("QORY_RUN_API", "")
+	copyFixture(t, "factory-process-artifact-type-withdrawable", root)
+
+	for _, kind := range []string{"acceptance-lock", "reply-draft"} {
+		want := "Push a new version of " + kind + " instead.\n  The artifact type " + kind + " has withdrawable set to false, so a run cannot withdraw its names."
+
+		_, err := run(t, "artifact", "push", "--withdraw", kind, "a.json")
+		wantExit(t, err, cmd.ExitArtifactRefused, want)
+
+		if err.Error() != want {
+			t.Errorf("err = %q, want %q", err, want)
+		}
+	}
+
+	if _, err := os.Stat(filepath.Join(root, ".qory")); !os.IsNotExist(err) {
+		t.Errorf(".qory after a refusal: %v", err)
+	}
+
+	// A type with withdrawable true, a standard type with no entry and a type that the
+	// template does not list are not refused for the type.
+	for _, kind := range []string{"screenshot", "build-ledger", "demo-script"} {
+		_, err := run(t, "artifact", "push", "--withdraw", kind)
+		wantExit(t, err, cmd.ExitArtifactRefused, "Withdraw only a stored artifact.\n  "+kind+"/main has no version outside cancelled runs.")
+	}
+}
+
+// TestArtifactPushWithdrawOutsideARunRefusesTheTypesApiaryReads is a withdrawal of each of
+// the four types that Qory Apiary reads itself, outside a run: exit 4 with the text of the
+// run API's 422 type_not_withdrawable for it, before the other refusals, and nothing
+// written, with a file argument too.
+func TestArtifactPushWithdrawOutsideARunRefusesTheTypesApiaryReads(t *testing.T) {
+	for _, kind := range []string{"questions", "review-comments", "verdict", "proposal"} {
+		t.Run(kind, func(t *testing.T) {
+			root := inCheckout(t)
+			t.Setenv("QORY_RUN_API", "")
+
+			want := "Push a new version of " + kind + " instead.\n  Qory Apiary reads questions, review-comments, verdict and proposal itself, so a run cannot withdraw them."
+
+			for _, args := range [][]string{
+				{"artifact", "push", "--withdraw", kind},
+				{"artifact", "push", "--withdraw", kind, "a.json", "--name", "main"},
+			} {
+				_, err := run(t, args...)
+				wantExit(t, err, cmd.ExitArtifactRefused, want)
+
+				if err.Error() != want {
+					t.Errorf("err = %q, want %q", err, want)
+				}
+			}
+
+			if _, err := os.Stat(filepath.Join(root, ".qory")); !os.IsNotExist(err) {
+				t.Errorf(".qory after a refusal: %v", err)
+			}
+		})
+	}
+}
+
+// TestArtifactPushWithdrawInARunMapsTheRefusalOfTheTypesApiaryReads is a withdrawal of
+// questions in a run: qory sends the push, with no check of its own, and maps the 422
+// type_not_withdrawable of the run API to the text that it shows outside a run, exit 4.
+func TestArtifactPushWithdrawInARunMapsTheRefusalOfTheTypesApiaryReads(t *testing.T) {
+	inCheckout(t)
+	server := startRunAPI(t)
+	server.index = indexOf(artifactEntry("questions", "main", "", 1, versionEntry("av_1", 1, fileEntry("q.json", "{}"))))
+	server.status = http.StatusUnprocessableEntity
+	server.response = `{"error":"type_not_withdrawable","type":"questions","message":` +
+		`"Push a new version of questions instead. Qory Apiary reads questions, review-comments, verdict and proposal itself, so a run cannot withdraw them."}`
+
+	_, err := run(t, "artifact", "push", "--withdraw", "questions")
+
+	want := "Push a new version of questions instead.\n  Qory Apiary reads questions, review-comments, verdict and proposal itself, so a run cannot withdraw them."
+	wantExit(t, err, cmd.ExitArtifactRefused, want)
+
+	if err.Error() != want {
+		t.Errorf("err = %q, want %q", err, want)
+	}
+
+	if len(server.pushes) != 1 || server.pushes[0]["withdraw"] != true {
+		t.Errorf("pushes = %v, want one withdrawal", server.pushes)
+	}
+
+	// The same text as outside a run.
+	t.Setenv("QORY_RUN_API", "")
+
+	_, outside := run(t, "artifact", "push", "--withdraw", "questions")
+	if outside == nil || outside.Error() != err.Error() {
+		t.Errorf("outside a run: %v, want %q", outside, err)
+	}
+}
+
+// TestArtifactPushWithdrawOutsideARunReadsAnInvalidTemplate is a process.yaml that
+// qory refuses: the withdrawal stops with the file and the fix, and keeps nothing.
+func TestArtifactPushWithdrawOutsideARunReadsAnInvalidTemplate(t *testing.T) {
+	root := inCheckout(t)
+	t.Setenv("QORY_RUN_API", "")
+	copyFixture(t, "factory-process-artifact-type-withdrawable-not-boolean-fails", root)
+
+	_, err := run(t, "artifact", "push", "--withdraw", "acceptance-lock")
+	if err == nil || !strings.HasPrefix(err.Error(), "Set withdrawable of artifact type acceptance-lock to true or false.\n") {
+		t.Errorf("err = %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(root, ".qory")); !os.IsNotExist(err) {
+		t.Errorf(".qory after a refusal: %v", err)
+	}
+}
+
 func TestArtifactPushChecksItsArguments(t *testing.T) {
 	root := inCheckout(t)
 	t.Setenv("QORY_RUN_API", "")
@@ -845,9 +1629,9 @@ func TestArtifactPushChecksItsArguments(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"artifact", "push", "Demo", path}, "Set the type"},
-		{[]string{"artifact", "push", "../demo", path}, "Set the type"},
-		{[]string{"artifact", "push", "demo", path, "--name", "a/b"}, "Set the --name"},
+		{[]string{"artifact", "push", "Demo", path}, "Set type to "},
+		{[]string{"artifact", "push", "../demo", path}, "Set type to "},
+		{[]string{"artifact", "push", "demo", path, "--name", "a/b"}, "Set --name to "},
 		{[]string{"artifact", "push", "demo", filepath.Join(root, "absent")}, "Pass a file that exists."},
 		{[]string{"artifact", "push", "demo", other}, "Pass a file, not a directory"},
 		{[]string{"artifact", "push", "demo", path, same}, "Rename one of the files named a.md."},
@@ -859,18 +1643,20 @@ func TestArtifactPushChecksItsArguments(t *testing.T) {
 	}
 }
 
-// verdictPoints is a file of --points with a point to answer and a point to run again,
-// and verdictPointsBody is the same points as qory sends and keeps them, with < and &
-// unescaped, as encoding/json's Marshal would not write them.
+// verdictPoints is a file of --points with a point to answer and two points to run
+// again, the second with a fix, and verdictPointsBody is the same points as qory sends
+// and keeps them, with < and & unescaped, as encoding/json's Marshal would not write them.
 const (
 	verdictPoints = `[
   {"text": "The spec does not say which customers see the new price.", "action": "answer", "question": "q4"},
-  {"text": "The checks script failed on the spec's rule a < b & c.", "action": "run_again"}
+  {"text": "The checks script failed on the spec's rule a < b & c.", "action": "run_again"},
+  {"text": "The spec links to a page that does not exist.", "action": "run_again", "fix": "Fix the link to /docs/start in the spec."}
 ]
 `
 	verdictPointsBody = `{"verdict":"escalate","points":[` +
 		`{"text":"The spec does not say which customers see the new price.","action":"answer","question":"q4"},` +
-		`{"text":"The checks script failed on the spec's rule a < b & c.","action":"run_again"}]}`
+		`{"text":"The checks script failed on the spec's rule a < b & c.","action":"run_again"},` +
+		`{"text":"The spec links to a page that does not exist.","action":"run_again","fix":"Fix the link to /docs/start in the spec."}]}`
 )
 
 // writePoints writes content to points.json in dir and returns its path.
@@ -936,6 +1722,78 @@ func TestRunVerdictOutsideARunKeepsTheVerdict(t *testing.T) {
 	wantFile(t, filepath.Join(root, ".qory", "artifacts", "verdict", "main", "v2", "verdict.json"), verdictPointsBody)
 }
 
+// changesRequestedPoints is a file of --points for changes-requested: two points to run
+// again, the second with a fix, and changesRequestedBody is the verdict as qory sends and
+// keeps it.
+const (
+	changesRequestedPoints = `[
+  {"text": "The checks script failed on the spec's rule a < b & c.", "action": "run_again"},
+  {"text": "The spec links to a page that does not exist.", "action": "run_again", "fix": "Fix the link to /docs/start in the spec."}
+]
+`
+	changesRequestedBody = `{"verdict":"changes-requested","points":[` +
+		`{"text":"The checks script failed on the spec's rule a < b & c.","action":"run_again"},` +
+		`{"text":"The spec links to a page that does not exist.","action":"run_again","fix":"Fix the link to /docs/start in the spec."}]}`
+)
+
+func TestRunVerdictChangesRequestedStoresItsPointsInARun(t *testing.T) {
+	root := inCheckout(t)
+	server := startRunAPI(t)
+	server.response = `{"version":1,"artifact":{"type":"verdict","name":"main","version":{"id":"av_4","number":4}}}`
+
+	out, err := run(t, "run", "verdict", "changes-requested", "--points", writePoints(t, root, changesRequestedPoints))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if out != "Stored the verdict changes-requested as version 4.\n" {
+		t.Errorf("out = %q", out)
+	}
+
+	if want := []string{changesRequestedBody}; !slices.Equal(server.verdicts, want) {
+		t.Errorf("bodies = %q, want %q", server.verdicts, want)
+	}
+}
+
+func TestRunVerdictChangesRequestedKeepsItsPointsOutsideARun(t *testing.T) {
+	root := inCheckout(t)
+	t.Setenv("QORY_RUN_API", "")
+
+	out, err := run(t, "run", "verdict", "changes-requested", "--points", writePoints(t, root, changesRequestedPoints))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if out != "Verdict changes-requested, kept in .qory/artifacts/verdict/main/v1/; nothing acts on it outside a run.\n" {
+		t.Errorf("out = %q", out)
+	}
+
+	wantFile(t, filepath.Join(root, ".qory", "artifacts", "verdict", "main", "v1", "verdict.json"), changesRequestedBody)
+}
+
+// TestRunVerdictChangesRequestedRefusesAnAnswerPoint shows line 2 of the error for a point
+// whose action is not run_again: the point's number and its action.
+func TestRunVerdictChangesRequestedRefusesAnAnswerPoint(t *testing.T) {
+	root := inCheckout(t)
+	file := writePoints(t, root, verdictPoints)
+
+	for _, inRun := range []bool{true, false} {
+		var server *runAPIServer
+		if inRun {
+			server = startRunAPI(t)
+		} else {
+			t.Setenv("QORY_RUN_API", "")
+		}
+
+		_, err := run(t, "run", "verdict", "changes-requested", "--points", file)
+		wantExit(t, err, cmd.ExitInput, "Set the action of each point of --points to run_again: changes-requested runs the round again.\n  Point 1 has the action \"answer\".")
+
+		if server != nil && len(server.verdicts) != 0 {
+			t.Errorf("sent %q", server.verdicts)
+		}
+	}
+}
+
 // TestRunVerdictChecksItsArguments stops each wrong command line or file of --points with
 // exit 2 and the error, whose line starts with the fix, before anything is sent: in a
 // run, no verdict reaches the run API, and outside a run, the store keeps none.
@@ -963,20 +1821,33 @@ func TestRunVerdictChecksItsArguments(t *testing.T) {
 		want string
 	}{
 		{[]string{"run", "verdict", "maybe"}, `Pass passed, changes-requested or escalate. The verdict is "maybe".`},
+		{[]string{"run", "verdict", "pased"}, `Pass passed, changes-requested or escalate. The verdict is "pased".`},
+		{[]string{"run", "verdict", "approve-spend"}, `Pass passed, changes-requested or escalate. The verdict is "approve-spend".`},
 		{[]string{"run", "verdict"}, "accepts 1 arg(s), received 0"},
 		{[]string{"run", "verdict", "escalate"}, "Pass --points <file> with escalate: a JSON array of the points a person acts on."},
-		{[]string{"run", "verdict", "passed", "--points", points(verdictPoints)}, "Leave out --points with passed: only escalate has points."},
-		{[]string{"run", "verdict", "changes-requested", "--points", points(verdictPoints)}, "Leave out --points with changes-requested: only escalate has points."},
+		{[]string{"run", "verdict", "passed", "--points", points(verdictPoints)}, "Leave out --points with passed: a passed verdict has no points."},
+		{[]string{"run", "verdict", "changes-requested", "--points", points(verdictPoints)},
+			"Set the action of each point of --points to run_again: changes-requested runs the round again."},
+		{[]string{"run", "verdict", "changes-requested", "--points", points("[" + strings.TrimSuffix(strings.Repeat(`{"text": "The checks failed.", "action": "run_again"},`, 21), ",") + "]")},
+			"Write at most 20 points. The array has 21."},
+		{[]string{"run", "verdict", "changes-requested", "--points", points(`[{"text": "The checks failed.", "action": "run_again"}, {"text": "The checks failed."}]`)},
+			"Write each point as {text, action}: point 2 has no action."},
 		{[]string{"run", "verdict", "escalate", "--points", absent}, "Pass a file that exists to --points. open " + absent + ": no such file or directory"},
 		{[]string{"run", "verdict", "escalate", "--points", long}, "Shorten " + long + " to at most 65536 bytes. The file is larger."},
 		{[]string{"run", "verdict", "escalate", "--points", points(`[{"text": "The checks failed.", "action": "run_again"}, {"text": "The checks failed."}]`)},
 			"Write each point as {text, action}: point 2 has no action."},
 		{[]string{"run", "verdict", "escalate", "--points", points(`[]`)}, "Write at least one point. The array is empty."},
+		{[]string{"run", "verdict", "escalate", "--points", points(`[{"text": "Approve the spend.", "action": "approve_spend"}]`)},
+			`Set the action of point 1 to answer or run_again. The action is "approve_spend".`},
 		{[]string{"run", "verdict", "escalate", "--points", withMark}, "Save " + withMark + " without a byte order mark."},
 		{[]string{"run", "verdict", "escalate", "--points", notUTF8}, "Save " + notUTF8 + " as UTF-8."},
 		{[]string{"run", "verdict", "escalate", "--points", lone}, `Remove the escape of a lone surrogate, such as \ud800, from ` + lone + "."},
 		{[]string{"run", "verdict", "escalate", "--points", points(`[{"text": "The spec does not say who sees the price.", "action": "answer"}]`)},
 			"Add question, the id of an open question, to point 1: a point with the action answer has one."},
+		{[]string{"run", "verdict", "escalate", "--points", points(`[{"text": "The spec does not say who sees the price.", "action": "answer", "question": "q4", "fix": "Answer q4."}]`)},
+			"Remove fix from point 1: a point with the action answer has none."},
+		{[]string{"run", "verdict", "escalate", "--points", points(`[{"text": "The checks failed.", "action": "run_again", "fix": "` + strings.Repeat("a", 501) + `"}]`)},
+			"Shorten the fix of point 1 to at most 500 characters. The fix has 501."},
 		{[]string{"run", "verdict", "escalate", "--points", points(`{"verdict": "escalate", "gaps": "Add the empty cart."}`)},
 			`Write the points as a JSON array, such as [{"text": "…", "action": "run_again"}]. The file is a JSON object.`},
 		{[]string{"run", "verdict", "passed", "--gaps", points(verdictPoints)}, "unknown flag: --gaps"},
@@ -1004,5 +1875,262 @@ func TestRunVerdictChecksItsArguments(t *testing.T) {
 
 	if _, err := os.Stat(filepath.Join(root, ".qory", "artifacts", "verdict")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("the store has a verdict: %v", err)
+	}
+}
+
+// hiddenFixture sets the server to the artifact brief/main with one version, av_h1, that
+// has the files of files: each key is a filename, and its value is what the server sends.
+func hiddenFixture(server *runAPIServer, files map[string]string) {
+	names := make([]string, 0, len(files))
+	for name := range files {
+		names = append(names, name)
+	}
+
+	slices.Sort(names)
+
+	entries := make([]string, 0, len(names))
+	server.files = map[string]string{}
+
+	for _, name := range names {
+		entries = append(entries, fileEntry(name, files[name]))
+		server.files["/artifacts/av_h1/files/"+name] = files[name]
+	}
+
+	server.snapshot = `{"version":1,"inputs":[],"outputs":[]}`
+	server.index = indexOf(artifactEntry("brief", "main", "av_h1", 1,
+		versionEntry("av_h1", 1, entries...)))
+}
+
+func TestArtifactPullEscapesTheIndex(t *testing.T) {
+	root := inCheckout(t)
+	server := startRunAPI(t)
+	server.index = indexOf(artifactEntry("brief", "main", "", 1, strings.NewReplacer(
+		`"note":null`, `"note":"n`+rlo+`"`,
+		`{"kind":"run","run_id":"r"}`, `{"kind":"person","name":"Ana`+tagA+`"}`,
+		`"approvals":[]`, `"approvals":[{"by":{"name":"Bo`+rlo+`"},"automatic":false,"stage_id":null,"at":"t"}]`,
+	).Replace(versionEntry("av_h1", 1, fileEntry("a"+rlo+".md", "x")))))
+	server.files = map[string]string{"/artifacts/av_h1/files/a" + rlo + ".md": "x"}
+
+	if _, err := run(t, "artifact", "pull"); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := os.ReadFile(filepath.Join(root, ".qory", "artifacts", "index.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var index struct {
+		Artifacts []struct {
+			Versions []struct {
+				Writer    struct{ Name string }
+				Note      string
+				Approvals []struct{ By struct{ Name string } }
+				Files     []struct{ Filename string }
+			}
+		}
+	}
+	if err := json.Unmarshal(got, &index); err != nil {
+		t.Fatalf("index.json is not JSON: %v\n%s", err, got)
+	}
+
+	version := index.Artifacts[0].Versions[0]
+	if version.Writer.Name != "Ana<U+E0041>" || version.Note != "n<U+202E>" ||
+		version.Approvals[0].By.Name != "Bo<U+202E>" || version.Files[0].Filename != "a<U+202E>.md" {
+		t.Errorf("index.json = %s", got)
+	}
+
+	if strings.ContainsAny(string(got), rlo+tagA) {
+		t.Errorf("index.json has a hidden character: %q", got)
+	}
+}
+
+func TestArtifactPullStopsOnAnIndexThatIsNotUTF8(t *testing.T) {
+	root := inCheckout(t)
+	server := startRunAPI(t)
+	server.index = "{\"version\":1,\"artifacts\":[],\"x\":\"\xff\"}"
+
+	_, err := run(t, "artifact", "pull")
+	if err == nil || !strings.HasPrefix(err.Error(), "The run API sent an artifact index that is not valid JSON text.\n  ") {
+		t.Errorf("err = %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(root, ".qory", "artifacts", "index.json")); !os.IsNotExist(err) {
+		t.Errorf("index.json: %v", err)
+	}
+}
+
+func TestArtifactPullEscapesTheFilesOfAVersion(t *testing.T) {
+	root := inCheckout(t)
+	server := startRunAPI(t)
+	hiddenFixture(server, map[string]string{
+		"data.json":   "{\r\n\"a\": \"x" + rlo + "y\",\r\n\"n\": 1.50\r\n}\r\n",
+		"upper.JSON":  "[\"" + tagA + "\"]",
+		"bom.json":    "\xef\xbb\xbf{\r\n\"a\": \"x" + rlo + "y\"\r\n}\r\n",
+		"lone.json":   `{"a":"\ud800","b":"` + rlo + `","c":"caf` + "\xe9" + `"}`,
+		"broken.json": "{ x" + rlo,
+		"notes.md":    "line" + rlo + "\n\ttab \u200d",
+		"clean.md":    "nothing hidden\n",
+		"blob.bin":    "bin" + rlo + "\x00end",
+		"latin.txt":   "caf\xe9" + rlo,
+		"a" + rlo:     "named",
+	})
+
+	if _, err := run(t, "artifact", "pull"); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := filepath.Join(root, ".qory", "artifacts", "brief", "main", "v1")
+	wantFile(t, filepath.Join(dir, "data.json"), "{\r\n\"a\": \"x<U+202E>y\",\r\n\"n\": 1.50\r\n}\r\n")
+	wantFile(t, filepath.Join(dir, "upper.JSON"), "[\"<U+E0041>\"]")
+	wantFile(t, filepath.Join(dir, "bom.json"), "\xef\xbb\xbf{\r\n\"a\": \"x<U+202E>y\"\r\n}\r\n")
+	wantFile(t, filepath.Join(dir, "lone.json"), `{"a":"\ud800","b":"<U+202E>","c":"caf`+"\xe9"+`"}`)
+	wantFile(t, filepath.Join(dir, "broken.json"), "{ x<U+202E>")
+	wantFile(t, filepath.Join(dir, "notes.md"), "line<U+202E>\n\ttab \u200d")
+	wantFile(t, filepath.Join(dir, "clean.md"), "nothing hidden\n")
+	wantFile(t, filepath.Join(dir, "blob.bin"), "bin"+rlo+"\x00end")
+	wantFile(t, filepath.Join(dir, "latin.txt"), "caf\xe9"+rlo)
+	wantFile(t, filepath.Join(dir, "a<U+202E>"), "named")
+
+	got, err := os.ReadFile(filepath.Join(dir, "data.json"))
+	if err != nil || !json.Valid(got) {
+		t.Errorf("data.json is not valid JSON: %v", err)
+	}
+
+	got, err = os.ReadFile(filepath.Join(dir, "bom.json"))
+	if err != nil || !json.Valid(bytes.TrimPrefix(got, []byte("\xef\xbb\xbf"))) {
+		t.Errorf("bom.json is not valid JSON after its byte order mark: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(dir, "a"+rlo)); !os.IsNotExist(err) {
+		t.Errorf("the file under the raw name: %v", err)
+	}
+}
+
+// TestArtifactPullChecksTheDigestBeforeEscaping is a file whose bytes differ from the
+// index's digest: the pull stops, and writes no file.
+func TestArtifactPullChecksTheDigestBeforeEscaping(t *testing.T) {
+	root := inCheckout(t)
+	server := startRunAPI(t)
+	hiddenFixture(server, map[string]string{"notes.md": "a" + rlo})
+	server.files["/artifacts/av_h1/files/notes.md"] = "b" + rlo
+
+	_, err := run(t, "artifact", "pull")
+	if err == nil || !strings.Contains(err.Error(), "SHA-256") {
+		t.Errorf("err = %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(root, ".qory", "artifacts", "brief", "main", "v1", "notes.md")); !os.IsNotExist(err) {
+		t.Errorf("notes.md: %v", err)
+	}
+}
+
+// TestArtifactPullDownloadsAnEscapedFileAgain is the cost of escaping: the file on disk
+// has another digest than the index, so each pull fetches it, and a file with no hidden
+// character is fetched once.
+func TestArtifactPullDownloadsAnEscapedFileAgain(t *testing.T) {
+	inCheckout(t)
+	server := startRunAPI(t)
+	hiddenFixture(server, map[string]string{"a.md": "x" + rlo, "b.md": "plain\n", "c" + rlo: "named\n"})
+
+	for range 2 {
+		if _, err := run(t, "artifact", "pull"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if server.downloads != 4 {
+		t.Errorf("downloads = %d, want 4: a.md twice, and b.md and the file of a hidden name once", server.downloads)
+	}
+}
+
+func TestArtifactPullStopsOnTwoFilesOfOneEscapedName(t *testing.T) {
+	inCheckout(t)
+	server := startRunAPI(t)
+	hiddenFixture(server, map[string]string{"a" + rlo: "one", "a<U+202E>": "two"})
+
+	_, err := run(t, "artifact", "pull")
+	want := fmt.Sprintf("Rename one of the two files in its artifact, then pull again.\n  With their hidden characters written as <U+XXXX>, the files %q and %q both have the name %q in the version av_h1.",
+		"a<U+202E>", "a"+rlo, "a<U+202E>")
+
+	if err == nil || err.Error() != want {
+		t.Errorf("err = %v, want %s", err, want)
+	}
+}
+
+// TestArtifactPullTakesTheSameFilenameTwice is an index that lists one filename twice in
+// a version, which is not a collision of escaped names: the pull writes the file.
+func TestArtifactPullTakesTheSameFilenameTwice(t *testing.T) {
+	root := inCheckout(t)
+	server := startRunAPI(t)
+	server.index = indexOf(artifactEntry("brief", "main", "av_h1", 1,
+		versionEntry("av_h1", 1, fileEntry("a"+rlo, "x"), fileEntry("a"+rlo, "x"))))
+	server.files = map[string]string{"/artifacts/av_h1/files/a" + rlo: "x"}
+
+	if _, err := run(t, "artifact", "pull"); err != nil {
+		t.Fatal(err)
+	}
+
+	wantFile(t, filepath.Join(root, ".qory", "artifacts", "brief", "main", "v1", "a<U+202E>"), "x")
+}
+
+func TestArtifactPullStopsOnAnEscapedNameThatIsTooLong(t *testing.T) {
+	inCheckout(t)
+	server := startRunAPI(t)
+	name := strings.Repeat("a", 250) + rlo // 253 bytes; 258 once escaped as <U+202E>
+	hiddenFixture(server, map[string]string{name: "x"})
+
+	_, err := run(t, "artifact", "pull")
+	if err == nil {
+		t.Fatal("err = nil")
+	}
+
+	first, rest, _ := strings.Cut(err.Error(), "\n")
+	if first != "Rename the file in its artifact, then pull again." ||
+		!strings.HasSuffix(rest, " is longer than 255 bytes.") || !strings.Contains(rest, `"`+strings.Repeat("a", 250)) {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// TestAPushCheckKeepsTheRawBytesAndNames is the push check's working folder for a version
+// whose file name, file and index have hidden characters: the check is a program, and
+// reads the bytes of the run API.
+func TestAPushCheckKeepsTheRawBytesAndNames(t *testing.T) {
+	inCheckout(t)
+	server := startRunAPI(t)
+	content := "{\r\n\"a\": \"x" + rlo + "\"}\r\n"
+	server.index = indexOf(artifactEntry("spec", "main", "", 1,
+		versionEntry("av_1", 1, fileEntry("s"+rlo+".json", content), fileEntry("t.md", "y"+rlo))))
+	server.files = map[string]string{
+		"/artifacts/av_1/files/s" + rlo + ".json": content,
+		"/artifacts/av_1/files/t.md":              "y" + rlo,
+	}
+
+	fetch, err := cmd.ArtifactsForCheck(server.URL + "/v1/runs/run-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	if err := fetch(context.Background(), dir, []string{"spec"}); err != nil {
+		t.Fatal(err)
+	}
+
+	wantFile(t, filepath.Join(dir, "spec", "main", "v1", "s"+rlo+".json"), content)
+	wantFile(t, filepath.Join(dir, "spec", "main", "v1", "t.md"), "y"+rlo)
+	wantFile(t, filepath.Join(dir, "index.json"), server.index)
+}
+
+func TestArtifactPushWithdrawEscapesTheNameOfAMember(t *testing.T) {
+	inCheckout(t)
+	server := startRunAPI(t)
+	server.index = strings.Replace(withdrawIndex(), `"name":"Ana"`, `"name":"Ana`+rlo+`"`, 1)
+
+	_, err := run(t, "artifact", "push", "--withdraw", "demo-script", "--name", "scenario-3")
+	want := "Leave demo-script/scenario-3 to a member.\n  Its newest version, v1, is an upload by Ana<U+202E>, and a run withdraws only a name whose newest version a run wrote."
+	wantExit(t, err, cmd.ExitArtifactRefused, want)
+
+	if err.Error() != want {
+		t.Errorf("err = %q, want %q", err, want)
 	}
 }

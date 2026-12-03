@@ -16,12 +16,19 @@ var errWouldBlock = errors.New("the lock is held")
 // Lock is a held flock on a file of the locks directory.
 type Lock struct {
 	f *os.File
+	// text is true once SetText wrote into the file, which Release empties.
+	text bool
 }
 
-// Release drops the lock and closes its file. A nil Lock releases nothing.
+// Release drops the lock and closes its file. A text that SetText wrote is removed first,
+// since after the release it is the text of a holder that is gone. A nil Lock releases
+// nothing.
 func (l *Lock) Release() error {
 	if l == nil || l.f == nil {
 		return nil
+	}
+	if l.text {
+		l.f.Truncate(0)
 	}
 	funlock(l.f)
 	err := l.f.Close()
@@ -96,7 +103,8 @@ const (
 
 // LockRun creates locks/<run id>.lock, naming whether the run is walled, and holds it
 // exclusively for the run's life. A run takes it while it holds the key lock shared,
-// so no key command sees a run lock file half written.
+// so no key command sees a run lock file half written. The lock of a run that is running
+// is [ErrLocked].
 func (d Dir) LockRun(runID string, walled bool) (*Lock, error) {
 	dir, err := d.locks()
 	if err != nil {
@@ -109,7 +117,7 @@ func (d Dir) LockRun(runID string, walled bool) (*Lock, error) {
 	if err := flock(f, true, true); err != nil {
 		f.Close()
 		if errors.Is(err, errWouldBlock) {
-			return nil, fmt.Errorf("a run with the id %s is running", runID)
+			return nil, runningError(runID)
 		}
 		return nil, fmt.Errorf("lock %s: %w", f.Name(), err)
 	}
@@ -127,6 +135,17 @@ func (d Dir) LockRun(runID string, walled bool) (*Lock, error) {
 	}
 	return &Lock{f: f}, nil
 }
+
+// runningError is the error of [Dir.LockRun] for the id of a run that holds its lock; it
+// is [ErrLocked].
+type runningError string
+
+func (e runningError) Error() string {
+	return fmt.Sprintf("a run with the id %s is running", string(e))
+}
+
+// Is reports whether target is [ErrLocked].
+func (e runningError) Is(target error) bool { return target == ErrLocked }
 
 // Sweep is for a key command that holds the key lock exclusively: it removes every run
 // lock file whose lock it can take, since that run has ended, and returns the ids of

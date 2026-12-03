@@ -80,7 +80,7 @@ func (opencode) Reserved() []render.Reserved {
 // OpenCode reads it, {type: remote, url} for a server with a url, else {type: local,
 // command: [command, args...], environment: env}.
 func (opencode) Render(res *compose.Result, dir, home string) error {
-	if err := render.PlaceEntries(res, dir, render.Bare, "commands", "hooks", "skills"); err != nil {
+	if err := render.PlaceEntries(opencode{}, res, dir, render.Bare, "commands", "hooks", "skills"); err != nil {
 		return err
 	}
 	if err := render.WriteAgents(res, render.Bare, dir, "agents", ".md", "description", "mode", "model"); err != nil {
@@ -143,5 +143,7 @@ func (opencode) Template() render.Template {
 }
 
 // AgentEfforts is nil: an agent's file gets the model a tier maps to, and qory writes no
-// effort into it.
+// effort into it. OpenCode takes an agent's effort only inside model, as
+// <provider>/<model>#<variant>, which qory does not write, so the agent runs at the
+// session's effort.
 func (opencode) AgentEfforts() []string { return nil }

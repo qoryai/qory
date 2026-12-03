@@ -10,20 +10,19 @@
 //
 // It builds in two steps. The environment step builds the definition, image or the
 // Dockerfile and the features, with the reference devcontainer command at
-// [CLIVersion], into the environment image. With [Options.Registry] set, the command
-// reads a copy of the definition in which each image on one of [PublicHosts] with no
-// credential in the build's run configuration is the registry's copy,
-// <registry>/upstream/<host>/<path>: devcontainer.json's image, and FROM and COPY
-// --from in a copy of the Dockerfile. Feature IDs stay as written. The step is skipped when [Options.EnvironmentImage] is
-// set, and when the definition is a standard image, <registry>/shared/<name>, with no
-// feature and no Dockerfile. The build keeps the environment image apart, for other
-// targets with the same definition, only when it depends on the definition's bytes
-// alone, as [build.chooseSource] has it. The target step adds the agent image's
-// [AgentPath] on top, copies the target's files to [Workspace], runs onCreateCommand and
-// updateContentCommand there in a container of the image as the wall user, moves the
-// tree to [SeedPath] and commits the container as the target image. The programs it
-// runs see only [AllowedEnv] of this process's environment, and the commands only the
-// image's environment and the configuration's.
+// [CLIVersion], into the environment image. The command reads the definition's images
+// and features as written, from their registries. The step is skipped when
+// [Options.EnvironmentImage] is set, and when the definition is a standard image,
+// shared/<name> under [Options.Registry], with no feature and no Dockerfile. The build
+// keeps the environment image apart, for other targets with the same definition, only
+// when it depends on the definition's bytes alone, as [build.chooseSource] has it. The
+// target step first adds Chromium, ffmpeg and the Node parsers to the image,
+// [build.addTools]: apt installs the programs, so the base image must be Debian. It then
+// makes the wall user the image's user, copies the target's files to [Workspace], runs
+// onCreateCommand and updateContentCommand there in a container of the image as the
+// wall user, moves the tree to [SeedPath] and commits the container as the target
+// image. The programs it runs see only [AllowedEnv] of this process's environment, and
+// the commands only the image's environment and the configuration's.
 //
 // At run time Forager starts the image as the wall user, mounts the run's working
 // folder at [Workspace], the hook socket's folder at [HooksPath] and the qory helper at
@@ -70,8 +69,6 @@ const (
 	Workspace = "/workspace"
 	// SeedPath is where the image keeps the repository's tree, as the commands left it.
 	SeedPath = "/qory/seed"
-	// AgentPath is the agent image's folder the image takes whole.
-	AgentPath = "/qory/agent"
 	// AgentHome is the image's HOME when the image sets none.
 	AgentHome = "/home/agent"
 	// HooksPath is where a run mounts its hook socket's folder; the image has nothing
@@ -87,10 +84,6 @@ const (
 
 // proxyBundle is the run's bundle of authorities in [ProxyPath].
 const proxyBundle = "ca.pem"
-
-// MaxSize is the largest image the build keeps, as docker image inspect reports its
-// size: 4 GiB.
-const MaxSize = 4 << 30
 
 // Limit is how long the whole build may take.
 const Limit = 30 * time.Minute
@@ -114,11 +107,10 @@ const (
 	textInitialize   = prefix + initializeMember + " is not run; the image is built without it"
 	textMerged       = prefix + "read the configuration merged with its features and base image in %s"
 	textBuilt        = prefix + "built the development container image in %s"
-	textAdded        = prefix + "added the agent image's " + AgentPath + " in %s"
+	textAdded        = prefix + "made the wall user the image's user in %s"
 	textCopied       = prefix + "copied the repository to " + Workspace + " in %s"
 	textCommitted    = prefix + "committed the image in %s"
 	textDone         = prefix + "built %s in %s: %s"
-	textNotDigest    = "pin wall.image by its digest, name@sha256: and 64 hexadecimal digits: the build takes the agent image by digest alone"
 	textNotUser      = "set wall.user to uid:gid, two numbers, neither of them 0"
 	textNotTag       = "set pool.registry to an image name with no tag and no digest: the name of the image to make is not one"
 	textNoRepo       = "the repository folder %s is not a folder"
@@ -141,8 +133,9 @@ const (
 	textEnvConfig    = "%s sets %s in %s, which change what the agent does; no image is built from it"
 	textEnvImage     = "the image sets %s in its environment, which change what the agent does; the image is removed"
 	textProxyBaked   = "the final image sets %s in its environment to a value the image before the commands did not; the image is removed"
-	textTooBig       = "the image is %s, more than the limit of 4 GiB; it is removed"
 	textSizeUnread   = "docker image inspect printed a size that does not read: %s"
+	textTooBig       = "The repository's image is over the limit for a prebuilt image.\n  The image is %s, before qory adds Chromium, ffmpeg and the parsers.\n  The limit is %s.%s"
+	textTooBigGone   = " The image is removed."
 	textNotCopied    = "the repository could not be copied to " + Workspace + ": %s"
 	textConfigUnread = "docker image inspect printed a configuration that does not read"
 	textLimit        = "the build ran past its limit of 30 minutes and was stopped; what it started is removed"
@@ -197,6 +190,19 @@ var (
 // build's error matches it with errors.Is, and its text is the pull's.
 var ErrImageMissing = errors.New("the environment image is not in its registry")
 
+// ErrImageTooLarge is a repository image over [Options.LargestImageBytes]. The build's
+// error matches it with errors.Is, and its text is [textTooBig].
+var ErrImageTooLarge = errors.New("the repository's image is over the limit for a prebuilt image")
+
+// tooLargeError is the refusal of a repository image over the limit, with its text.
+type tooLargeError struct{ text string }
+
+// Error is the text of the refusal.
+func (e *tooLargeError) Error() string { return e.text }
+
+// Is reports whether target is [ErrImageTooLarge].
+func (e *tooLargeError) Is(target error) bool { return target == ErrImageTooLarge }
+
 // RefusedError is a refusal: a flag, the repository or its configuration that no image
 // is built from, before anything is built or run, or what the build made that is not
 // kept.
@@ -222,8 +228,6 @@ func (e *ShownError) Error() string { return e.Line }
 type Options struct {
 	// Repository is the folder of the repository, fetched at a commit.
 	Repository string
-	// AgentImage is the agent image, name@sha256:digest.
-	AgentImage string
 	// User is the wall user, uid:gid, neither of them 0.
 	User string
 	// Tag is the name of the image to make.
@@ -243,20 +247,26 @@ type Options struct {
 	Name string
 
 	// Registry is the address of the instance's registry, a host and a port or none,
-	// under which upstream/<host>/<path> are the copies of public images and
-	// shared/<name> the standard images. "" rewrites no reference and takes no image as
-	// a standard one.
+	// under which shared/<name> are the standard images. "" takes no image as a
+	// standard one.
 	Registry string
-	// CredentialHosts are the hosts that have a credential in the build's run
-	// configuration. A reference on one of them is not rewritten: the registry makes
-	// its copies with no credential.
-	CredentialHosts []string
 	// EnvironmentImage, when it is set, is the environment image the target image
 	// starts from, name@sha256:digest: the environment step is skipped.
 	EnvironmentImage string
 	// EnvironmentTag is the name of the environment image the build keeps apart; ""
 	// is <Name>:environment.
 	EnvironmentTag string
+	// LargestImageBytes is the largest size of the repository's image, in decimal bytes,
+	// as docker image inspect reports it: the image the development container
+	// configuration builds, or the prebuilt image it names, which the build measures
+	// before the tools step adds Chromium, ffmpeg and the parsers. A larger image is
+	// refused, and removed when the build made it. 0 sets no limit.
+	LargestImageBytes int64
+
+	// Parsers is the folder of the Node parsers the tools step copies into the image, with
+	// package.json and node_modules; "" is [ParsersPath]. Node is the node program it
+	// copies into an image that has none; "" is [NodePath].
+	Parsers, Node string
 
 	// Walled is true when the build runs behind the wall of its run, on the wall's nested
 	// Docker, whose containers reach the outside only through the run's proxy, set in the
@@ -330,15 +340,14 @@ type build struct {
 	name    string
 	tmp     string
 	images  []string
-	// created says the container may exist: docker create ran.
-	created bool
+	// created says the container may exist: docker create ran. probed says the same of
+	// the container that reads the base image's facts.
+	created, probed bool
 	// buildEnv is the environment of devcontainer build, and proxyDir the folder bound
 	// at [ProxyPath] in the seed step's container, "" for none: [build.wallProxies].
 	buildEnv []string
 	proxyDir string
 
-	// up rewrites the definition's images, [upstream].
-	up upstream
 	// source is what the target step starts from.
 	source source
 	// share is whether the build keeps the environment image apart; notShared is why
@@ -346,15 +355,10 @@ type build struct {
 	share     bool
 	notShared string
 	// dockerfile is the Dockerfile's path relative to the repository, with slashes, as
-	// [confine] resolved it, "" for none; dockerfileData is its copy as rewritten.
-	dockerfile     string
-	dockerfileData []byte
+	// [confine] resolved it, "" for none.
+	dockerfile string
 	// engine is the platform of the Docker engine, os/arch, which the build runs on.
 	engine string
-	// edit is the definition's copy as [build.rewrite] set it, and rewritten is whether
-	// it changes a reference.
-	edit      devcontainer.Edit
-	rewritten bool
 	// environment is the environment image the build tagged, removed unless the build
 	// succeeds.
 	environment string
@@ -419,6 +423,9 @@ func (b *build) run(ctx context.Context) error {
 	if err := b.checkConfig(); err != nil {
 		return err
 	}
+	if err := b.checkParsers(); err != nil {
+		return err
+	}
 	if err := checkTree(b.repo); err != nil {
 		return err
 	}
@@ -435,11 +442,6 @@ func (b *build) run(ctx context.Context) error {
 		return err
 	}
 	b.chooseSource()
-	if b.source == fromBuild {
-		if err := b.rewrite(); err != nil {
-			return err
-		}
-	}
 	if err := b.writeConfig(); err != nil {
 		return err
 	}
@@ -473,11 +475,17 @@ func (b *build) run(ctx context.Context) error {
 			return err
 		}
 		from = b.o.EnvironmentImage
+		if err := b.checkLargest(ctx, from, false); err != nil {
+			return err
+		}
 	case fromStandard:
 		if from, err = b.takePulled(ctx, b.cfg.Image, textStandard); err != nil {
 			return err
 		}
 		b.res.Base = from
+		if err := b.checkLargest(ctx, from, false); err != nil {
+			return err
+		}
 	default:
 		if err := b.checkMerged(ctx); err != nil {
 			return err
@@ -488,11 +496,18 @@ func (b *build) run(ctx context.Context) error {
 		if err := b.buildBase(ctx, from); err != nil {
 			return err
 		}
+		if err := b.checkLargest(ctx, from, true); err != nil {
+			return err
+		}
 		if err := b.keepEnvironment(ctx, from); err != nil {
 			return err
 		}
 	}
-	if err := b.addAgent(ctx, from, top); err != nil {
+	tools := b.name + ":tools"
+	if err := b.addTools(ctx, from, tools); err != nil {
+		return err
+	}
+	if err := b.addUser(ctx, tools, top); err != nil {
 		return err
 	}
 	if err := b.runCommands(ctx, top); err != nil {
@@ -508,9 +523,6 @@ func (b *build) line(format string, args ...any) {
 
 // checkOptions refuses options no image is built from.
 func (b *build) checkOptions() error {
-	if !digestRef.MatchString(b.o.AgentImage) {
-		return refused(errors.New(textNotDigest))
-	}
 	u, err := parseUser(b.o.User)
 	if err != nil {
 		return err
@@ -699,25 +711,23 @@ func (b *build) configPath() string {
 }
 
 // writeConfig writes, when the configuration has initializeCommand, whatever its value,
-// or [build.rewrite] rewrote a reference, a copy of it to a folder of the temporary
-// folder, under the same name, for the devcontainer command to read in its place: without
-// initializeCommand, which prints a line, and with the references rewritten. The
-// command is given the repository as its workspace folder still, and the copy's paths
-// name what the configuration's do: [devcontainer.Config.RelocateEdited].
+// a copy of it to a folder of the temporary folder, under the same name, for the
+// devcontainer command to read in its place: without initializeCommand, which prints a
+// line. The command is given the repository as its workspace folder still, and the
+// copy's paths name what the configuration's do: [devcontainer.Config.Relocate].
 // initializeCommand runs on the host. devcontainer build at [CLIVersion] does not run
 // it: only up does (spec-node/configContainer.ts, resolveWithLocalFolder), and build
 // reads the configuration and builds (spec-node/devContainersSpecCLI.ts, doBuild). With
 // the copy, no version of the command can.
 func (b *build) writeConfig() error {
-	initialize := b.cfg.Has(initializeMember)
-	if !initialize && !b.rewritten {
+	if !b.cfg.Has(initializeMember) {
 		return nil
 	}
 	dir := filepath.Join(b.tmp, "devcontainer")
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		return err
 	}
-	data, err := b.cfg.RelocateEdited(b.repo, dir, b.edits())
+	data, err := b.cfg.Relocate(b.repo, dir, initializeMember)
 	if err != nil {
 		return err
 	}
@@ -726,9 +736,7 @@ func (b *build) writeConfig() error {
 		return err
 	}
 	b.config = copied
-	if initialize {
-		b.initializeLine()
-	}
+	b.initializeLine()
 	return nil
 }
 
@@ -962,23 +970,23 @@ func printables(names []string) string {
 	return list(shown)
 }
 
-// addAgent builds top from base with a Dockerfile written to a temporary folder: it
-// copies the agent image's [AgentPath] whole, and makes the wall user the image's user.
-// When base sets no HOME, it sets HOME to [AgentHome], which the repository's copy
-// makes, the wall user's, with mode 0700, and the final image keeps: a run, which
-// passes no HOME, finds the caches the commands left there. The lifecycle commands run
+// addUser builds top from base with a Dockerfile written to a temporary folder: it makes
+// the wall user the image's user, and copies nothing from the agent image, which has no
+// runtime: Forager mounts the runtime at run time. When base sets no HOME, it sets HOME
+// to [AgentHome], which the repository's copy makes, the wall user's, with mode 0700,
+// and the final image keeps: a run, which passes no HOME, finds the caches the commands
+// left there. The lifecycle commands run
 // with it unless containerEnv or remoteEnv sets HOME; they then run with that one, as
 // [Seed] has it, and the image's environment keeps [AgentHome].
-func (b *build) addAgent(ctx context.Context, base, top string) error {
+func (b *build) addUser(ctx context.Context, base, top string) error {
 	start := time.Now()
 	b.images = append(b.images, top)
 	dockerfile := "FROM " + base + "\n" +
-		"COPY --from=" + b.o.AgentImage + " " + AgentPath + " " + AgentPath + "\n" +
 		"USER " + b.u.String() + "\n"
 	if !b.homeSet {
 		dockerfile += "ENV HOME=" + AgentHome + "\n"
 	}
-	if err := b.dockerBuild(ctx, "agent", top, dockerfile); err != nil {
+	if err := b.dockerBuild(ctx, "user", top, dockerfile); err != nil {
 		return err
 	}
 	c, err := b.inspectConfig(ctx, top)
@@ -1132,8 +1140,8 @@ func mountArg(helper string) string {
 // [Workspace], then makes o.Tag from the commit with a Dockerfile that restores the
 // entry point and the command top had before the container replaced them, which adds
 // no layer. docker commit --change keeps the container's entry point when it is
-// given an empty one, and a Dockerfile's ENTRYPOINT [] clears it. It refuses an image
-// over [MaxSize].
+// given an empty one, and a Dockerfile's ENTRYPOINT [] clears it. The build sets no limit
+// on the image's size, and the last line prints it.
 func (b *build) finish(ctx context.Context, start time.Time) error {
 	at := time.Now()
 	c := b.top
@@ -1164,16 +1172,9 @@ func (b *build) finish(ctx context.Context, start time.Time) error {
 		return refused(fmt.Errorf(textProxyBaked, printables(added)))
 	}
 	b.line(textCommitted, seconds(time.Since(at)))
-	out, err := b.e.output(ctx, "docker", "image", "inspect", "--format", "{{.Size}}", b.o.Tag)
+	size, err := b.imageSize(ctx, b.o.Tag)
 	if err != nil {
 		return err
-	}
-	size, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
-	if err != nil {
-		return fmt.Errorf(textSizeUnread, integration.Printable(strings.TrimSpace(string(out))))
-	}
-	if size > MaxSize {
-		return refused(fmt.Errorf(textTooBig, humanSize(size)))
 	}
 	b.images = slices.DeleteFunc(b.images, func(s string) bool { return s == b.o.Tag })
 	b.res.Target, b.res.Environment, b.environment = b.o.Tag, b.environment, ""
@@ -1197,10 +1198,56 @@ func humanSize(n int64) string {
 	return fmt.Sprintf("%.1f MiB (%d bytes)", float64(n)/(1<<20), n)
 }
 
+// imageSize is the size docker image inspect reports for ref, in bytes.
+func (b *build) imageSize(ctx context.Context, ref string) (int64, error) {
+	out, err := b.e.output(ctx, "docker", "image", "inspect", "--format", "{{.Size}}", ref)
+	if err != nil {
+		return 0, err
+	}
+	size, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf(textSizeUnread, integration.Printable(strings.TrimSpace(string(out))))
+	}
+	return size, nil
+}
+
+// checkLargest refuses ref, the repository's image, the one the target step starts from,
+// when [Options.LargestImageBytes] is set and the image is larger. The build calls it as
+// soon as the image exists, before the tools step adds Chromium, ffmpeg and the parsers.
+// An image the build made, built is true, is removed with the others, as the build's
+// failures remove them. An image the engine pulled stays in the engine, which may have
+// held it before the build.
+func (b *build) checkLargest(ctx context.Context, ref string, built bool) error {
+	if b.o.LargestImageBytes <= 0 {
+		return nil
+	}
+	size, err := b.imageSize(ctx, ref)
+	if err != nil {
+		return err
+	}
+	if size <= b.o.LargestImageBytes {
+		return nil
+	}
+	gone := ""
+	if built {
+		gone = textTooBigGone
+	}
+	return refused(&tooLargeError{fmt.Sprintf(textTooBig, humanDecimal(size), humanDecimal(b.o.LargestImageBytes), gone)})
+}
+
+// humanDecimal is a size in decimal GB, as docker shows sizes, with one decimal, and in
+// bytes.
+func humanDecimal(n int64) string {
+	return fmt.Sprintf("%.1f GB (%d bytes)", float64(n)/1e9, n)
+}
+
 // clean removes the temporary container, the images the build made, o.Tag and the
 // environment image among them when the build made them and then failed, and the
 // temporary folder.
 func (b *build) clean(ctx context.Context) {
+	if b.probed {
+		b.e.clean(ctx, "rm", "--force", "--volumes", b.probeName())
+	}
 	if b.created {
 		b.e.clean(ctx, "rm", "--force", "--volumes", b.name)
 	}

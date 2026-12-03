@@ -34,7 +34,7 @@
 //     so a module that stops shipping an entry is noticed.
 //  6. Merges the module's settings fragments into the result, appends its AGENTS.md, and
 //     adds the variables its manifest exports, each as
-//     $QORY_HARNESS_HOME/modules/<name>/<path>. Two modules exporting one name with
+//     $QORY_HARNESS_HOME/modules/<name>/<path>, or an absolute path, as written. Two modules exporting one name with
 //     different values fail the compose, unless [Options.Env] lists it; the
 //     configuration's variables are written over the modules' at the end.
 //
@@ -42,10 +42,13 @@
 // module provides after its excludes fails with a [*CollisionError]. There is no
 // last-wins, no rename and no precedence by module order. Excludes are applied per module
 // before the check, so an exclude is the only way to resolve a collision. Compose then
-// sorts the entries by kind and name, checks that every role, requirement and
-// reference resolves against them, failing with an [*UnresolvedError] that lists every
-// one that does not, and joins the instruction files with a blank line between them and a
-// trailing newline.
+// sorts the entries by kind and name. It checks that no workflow of the stack starts an
+// agent role that nothing fills, failing with the role and the workflow, then that every
+// role, requirement and reference resolves against the entries, failing with an
+// [*UnresolvedError] that lists every one that does not, and that each workflow has its
+// skill or command. It then checks every agent that fills a role against the role's
+// contracts, failing with each part an agent lacks, and joins the instruction files with
+// a blank line between them and a trailing newline.
 //
 // # References and roles
 //
@@ -66,9 +69,14 @@
 // set again after the last module, when a provided entry that a block left out provides
 // nothing and two modules that provide one role with different names fail, unless the
 // document's bind sets it. A reference to a role is checked against the entry
-// that fills it, and a role is checked to select a composed entry and no entry's name. A
-// reference resolves within the composed entries and the roles alone: it never brings in
-// a module the stack did not list. The text is left as written in the result; a renderer resolves it
+// that fills it, and a role is checked to select a composed entry and no entry's name.
+//
+// A role that a module's roles declares many is a group role, [Result.Groups]: its
+// members are the base's bind list, then each module's provides list in module order,
+// each name once, and the document's bind list replaces them. A reference to a group
+// needs each member, resolves to the members' names joined by ", ", and fails the compose
+// in frontmatter and for a group with no member. A reference resolves within the composed
+// entries and the roles alone: it never brings in a module the stack did not list. The text is left as written in the result; a renderer resolves it
 // per delivery path with [Result.Substitute], passing in the name the program registers
 // an entry under on that path.
 //
@@ -78,9 +86,10 @@
 //
 // A fragment is settings/<runtime>/<file>, where <file> is the target file that runtime
 // reads and its extension decides the format. Compose reads .json and .toml and refuses
-// any other extension. A TOML document is decoded into the map and list types the JSON
-// decoder produces, so both formats merge under the same rules. Fragments for the same
-// runtime and the same target file merge in module order:
+// any other extension, except settings/codex/read-access.rules, which it keeps as
+// [Result.CodexReadRules] and merges into no file. A TOML document is decoded into the
+// map and list types the JSON decoder produces, so both formats merge under the same
+// rules. Fragments for the same runtime and the same target file merge in module order:
 //
 //   - Maps merge by key, at every depth.
 //   - A list under the top-level key permissions concatenates and drops duplicates.

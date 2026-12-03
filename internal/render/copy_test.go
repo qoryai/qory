@@ -171,10 +171,10 @@ func TestCopyOfAModuleStopsAt10000Entries(t *testing.T) {
 	wantError(t, err, "module app: Move the module out of the checkout, or ship fewer files. It contains more than 10,000 files, directories and links, the most qory copies into the home.")
 	m.Walled = true
 	err = render.CopyModule(m, filepath.Join(t.TempDir(), "app"))
-	wantError(t, err, "module app: Ship fewer files. It contains more than 10,000 files, directories and links, the most qory copies into the home.")
+	wantError(t, err, "Ship fewer files in module app.\n  The module contains more than 10,000 files, directories and links, the most qory copies into the home.")
 	m.Walled, m.Hidden = false, true
 	err = render.CopyModule(m, filepath.Join(t.TempDir(), "app"))
-	wantError(t, err, "module app: Ship fewer files. It contains more than 10,000 files, directories and links, the most qory copies into the home.")
+	wantError(t, err, "Ship fewer files in module app.\n  The module contains more than 10,000 files, directories and links, the most qory copies into the home.")
 	m.Hidden = false
 
 	if err := os.Remove(filepath.Join(m.Dir, "data", "f00000")); err != nil {
@@ -288,7 +288,8 @@ func TestCopyKeepsTheModeWithoutWideBits(t *testing.T) {
 // TestCopyWritesNothingThroughALinkInTheHome is a files entry of a copied module at the
 // path of a skill the home links to another module: copilot links skills at
 // workspace/.github/skills/<name>, and the entry's copy would land in the other module's
-// directory through that link. The build fails, and nothing is written there.
+// directory through that link. CheckFiles refuses the entry, since copilot reserves
+// workspace; a build that runs without that check fails too, and nothing is written there.
 func TestCopyWritesNothingThroughALinkInTheHome(t *testing.T) {
 	hermetic(t)
 	core := appModule(t).Dir
@@ -304,15 +305,14 @@ func TestCopyWritesNothingThroughALinkInTheHome(t *testing.T) {
 			{Kind: "skills", Name: "review", Module: "core", Path: filepath.Join(core, "skills", "review")},
 		},
 	}
-	if err := render.CheckFiles(res); err != nil {
-		t.Fatalf("CheckFiles refuses: %v", err)
+	if err := render.CheckFiles(res); err == nil {
+		t.Fatal("CheckFiles passed a files entry under copilot/workspace")
 	}
 	stage := t.TempDir()
 	err := render.BuildAt(res, stage, stage, lookup(t, "copilot"))
-	if err == nil {
-		t.Error("the build wrote the files entry through the skill's link")
+	if err == nil || !strings.Contains(err.Error(), "path escapes from parent") {
+		t.Errorf("build: %v, want the write through the skill's link refused with path escapes from parent", err)
 	}
-	t.Logf("build: %v", err)
 	if _, err := os.Lstat(filepath.Join(core, "skills", "review", "evil.sh")); err == nil {
 		t.Error("the copy landed in module core's directory")
 	}
@@ -320,8 +320,8 @@ func TestCopyWritesNothingThroughALinkInTheHome(t *testing.T) {
 
 // TestLinkWritesNothingThroughALinkInTheHome is the build of
 // [TestCopyWritesNothingThroughALinkInTheHome] for a home that copies nothing: the files
-// entry is a link, and the build fails before it writes the link into module core's
-// directory through the skill's link.
+// entry is a link. CheckFiles refuses the entry, and a build that runs without that check
+// fails before it writes the link into module core's directory through the skill's link.
 func TestLinkWritesNothingThroughALinkInTheHome(t *testing.T) {
 	hermetic(t)
 	core := appModule(t).Dir
@@ -338,15 +338,14 @@ func TestLinkWritesNothingThroughALinkInTheHome(t *testing.T) {
 			{Kind: "skills", Name: "review", Module: "core", Path: filepath.Join(core, "skills", "review")},
 		},
 	}
-	if err := render.CheckFiles(res); err != nil {
-		t.Fatalf("CheckFiles refuses: %v", err)
+	if err := render.CheckFiles(res); err == nil {
+		t.Fatal("CheckFiles passed a files entry under copilot/workspace")
 	}
 	stage := t.TempDir()
 	err := render.BuildAt(res, stage, stage, lookup(t, "copilot"))
-	if err == nil {
-		t.Error("the build wrote the files entry through the skill's link")
+	if err == nil || !strings.Contains(err.Error(), "path escapes from parent") {
+		t.Errorf("build: %v, want the write through the skill's link refused with path escapes from parent", err)
 	}
-	t.Logf("build: %v", err)
 	if _, err := os.Lstat(filepath.Join(core, "skills", "review", "evil.sh")); err == nil {
 		t.Error("the link landed in module core's directory")
 	}
@@ -513,7 +512,7 @@ func TestCopyRefusesAFileOver64MiB(t *testing.T) {
 		"module app: Move the module out of the checkout, or ship scripts/big.bin under 64 MiB. It is larger than 64 MiB, the most qory copies into the home.")
 	m.Walled = true
 	wantError(t, render.CopyModule(m, filepath.Join(t.TempDir(), "app")),
-		"module app: Ship scripts/big.bin under 64 MiB. It is larger than 64 MiB, the most qory copies into the home.")
+		"Ship scripts/big.bin of module app under 64 MiB.\n  The file is larger than 64 MiB, the most qory copies into the home.")
 
 	m = appModule(t)
 	sparse(t, filepath.Join(m.Dir, "skills", "deploy", "notes.md"), 64<<20+1)
@@ -583,7 +582,7 @@ func TestCopyStopsAtTheModulesTotal(t *testing.T) {
 		t.Errorf("the copy of the entry wrote %d bytes", n)
 	}
 	m.Walled = true
-	wantError(t, render.CopyModule(m, filepath.Join(t.TempDir(), "app")), "module app: Ship fewer files. Its files add up to more than 1 GiB, the most qory copies into the home.")
+	wantError(t, render.CopyModule(m, filepath.Join(t.TempDir(), "app")), "Ship fewer files in module app.\n  The module's files add up to more than 1 GiB, the most qory copies into the home.")
 
 	m = appModule(t)
 	write(t, filepath.Join(m.Dir, "skills", "deploy", "a.bin"), strings.Repeat("x", 900<<10))

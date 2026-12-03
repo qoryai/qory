@@ -80,25 +80,40 @@ func stepsToTheJoin(t *testing.T, path string) []string {
 	return steps
 }
 
-// realWallImage builds qory for this engine's machines, as the helper of a real wall, and an
-// image on alpine with git from the distribution's packages and the program agent at
-// /usr/local/bin/name, which the test removes at its end. It returns the helper's path and
-// the image's reference.
-func realWallImage(t *testing.T, name, agent string) (helper, image string) {
+// wallHelper builds qory for this engine's machines, as the helper of a real wall, and
+// returns its path.
+func wallHelper(t *testing.T) string {
 	t.Helper()
-	var id [4]byte
-	_, _ = rand.Read(id[:])
-	dir := t.TempDir()
 	_, arch, _ := strings.Cut(dockerOut(t, "", "version", "--format", "{{.Server.Os}}/{{.Server.Arch}}"), "/")
-	helper = filepath.Join(dir, "qory-linux")
+	helper := filepath.Join(t.TempDir(), "qory-linux")
 	build := exec.Command("go", "build", "-o", helper, ".")
 	build.Dir = ".."
 	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+arch)
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}
+	return helper
+}
+
+// realWallImage builds qory for this engine's machines, as the helper of a real wall, and an
+// image on alpine with git from the distribution's packages and the program agent at
+// /usr/local/bin/name, which the test removes at its end. It returns the helper's path and
+// the image's reference.
+func realWallImage(t *testing.T, name, agent string) (helper, image string) {
+	t.Helper()
+	return realWallImageWith(t, name, agent, "")
+}
+
+// realWallImageWith is [realWallImage] with the Dockerfile's instructions extra, which run
+// as root before the image's user is set.
+func realWallImageWith(t *testing.T, name, agent, extra string) (helper, image string) {
+	t.Helper()
+	var id [4]byte
+	_, _ = rand.Read(id[:])
+	dir := t.TempDir()
+	helper = wallHelper(t)
 	writeFile(t, filepath.Join(dir, "image", "agent"), agent)
-	writeFile(t, filepath.Join(dir, "image", "Dockerfile"), "FROM public.ecr.aws/docker/library/alpine:3.22\nRUN apk add --no-cache git\nCOPY agent /usr/local/bin/"+name+"\nRUN chmod 755 /usr/local/bin/"+name+"\nUSER 1000:1000\n")
+	writeFile(t, filepath.Join(dir, "image", "Dockerfile"), "FROM public.ecr.aws/docker/library/alpine:3.22\nRUN apk add --no-cache git\nCOPY agent /usr/local/bin/"+name+"\nRUN chmod 755 /usr/local/bin/"+name+"\n"+extra+"USER 1000:1000\n")
 	image = "qory-test-" + name + ":" + hex.EncodeToString(id[:])
 	dockerOut(t, "", "build", "--quiet", "--tag", image, filepath.Join(dir, "image"))
 	t.Cleanup(func() { _ = exec.Command("docker", "image", "rm", "--force", image).Run() })
@@ -153,6 +168,19 @@ const writeAgent = `#!/bin/sh
 echo left > left.txt
 `
 
+// executableScope commits the mode 755 for the scope check [helloScopeProgram] of p on main,
+// and makes that commit p.first: [newPushRepoWith] commits it with the mode 644, and a real
+// engine, unlike the fake docker, runs the program and stops on that mode.
+func executableScope(t *testing.T, p *pushRepo) {
+	t.Helper()
+	work := filepath.Join(tempDir(t), "scope")
+	proxygittest.Git(t, filepath.Dir(work), "clone", "--quiet", p.bare, work)
+	proxygittest.Git(t, work, "update-index", "--chmod=+x", "modules/hello/"+helloScopeProgram)
+	proxygittest.Git(t, work, "-c", "user.name=Example", "-c", "user.email=example@example.com", "commit", "--quiet", "-m", "Make the scope check executable")
+	proxygittest.Git(t, work, "push", "--quiet", "origin", "HEAD:main")
+	p.first = proxygittest.Git(t, work, "rev-parse", "HEAD")
+}
+
 // TestARealWriteRunRemovesTheSetupContainerBeforeThePush is a write run behind a real wall
 // on this machine's engine, whose postStartCommand leaves a process running. As the push
 // step starts, the record has the step "remove the setup container", the run has no setup
@@ -172,6 +200,7 @@ func TestARealWriteRunRemovesTheSetupContainerBeforeThePush(t *testing.T) {
 	})
 	p.real = true
 	p.flags = []string{"--home", filepath.Join(tempDir(t), "home")}
+	executableScope(t, p)
 	fakeLaunch(t, "/usr/local/bin/write-agent")
 	writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml"),
 		"wall:\n  adapter: docker\n  helper: "+helper+"\n  user: \"1000:1000\"\n  image: "+image+"\n")

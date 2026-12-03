@@ -25,6 +25,8 @@ import (
 	"net/url"
 	"strings"
 	"unicode"
+
+	"github.com/qoryai/qory/internal/sourcetext"
 )
 
 // MaxBody is the largest body of POST artifacts in bytes, once encoded: about 24 MiB of
@@ -94,81 +96,126 @@ func New(baseURL string, client *http.Client) (*Client, error) {
 	return &Client{base: strings.TrimRight(baseURL, "/"), http: client}, nil
 }
 
+// ProcessTypes are the four artifact types that Qory Apiary reads itself to drive the
+// process: questions, review-comments, verdict and proposal. A run cannot withdraw a name
+// of these types.
+var ProcessTypes = []string{"questions", "review-comments", "verdict", "proposal"}
+
 // VersionRef is one version of an artifact.
 type VersionRef struct {
-	ID     string `json:"id"`
-	Number int    `json:"number"`
+	ID     string `json:"id,case:strict"`
+	Number int    `json:"number,case:strict"`
 }
 
 // Snapshot is the work item as the run reads it. It has the members that qory acts on;
 // Raw is the whole response, as the run API returned it.
 type Snapshot struct {
 	WorkItem struct {
-		ID     string `json:"id"`
-		Number int    `json:"number"`
-		URL    string `json:"url"`
-	} `json:"work_item"`
+		ID     string `json:"id,case:strict"`
+		Number int    `json:"number,case:strict"`
+		URL    string `json:"url,case:strict"`
+		// TakeIn is the take in that the work item is in at the read: taking the work item
+		// in again starts a new one, and the findings and bases of the run API are those
+		// of it.
+		TakeIn TakeIn `json:"take_in,case:strict"`
+	} `json:"work_item,case:strict"`
 	// Number is the run's number on the server, from 1, and 0 in a response with none.
 	// Workflow and Round are nil for a run that has neither.
 	Run struct {
-		ID       string  `json:"id"`
-		Number   int     `json:"number"`
-		Workflow *string `json:"workflow"`
-		Round    *int    `json:"round"`
-	} `json:"run"`
-	// Name, Round, Rounds and State are nil for a work item that is in no stage.
+		ID       string  `json:"id,case:strict"`
+		Number   int     `json:"number,case:strict"`
+		Workflow *string `json:"workflow,case:strict"`
+		Round    *int    `json:"round,case:strict"`
+	} `json:"run,case:strict"`
+	// Name, Slug, Round, Rounds and State are nil for a work item that is in no stage.
+	// Slug is the stage's name in a finding and in an event.
 	Stage struct {
-		ID     *string `json:"id"`
-		Name   *string `json:"name"`
-		Round  *int    `json:"round"`
-		Rounds *int    `json:"rounds"`
-		State  *string `json:"state"`
-	} `json:"stage"`
-	Inputs  []Input  `json:"inputs"`
-	Outputs []Output `json:"outputs"`
+		ID     *string `json:"id,case:strict"`
+		Name   *string `json:"name,case:strict"`
+		Slug   *string `json:"slug,case:strict"`
+		Round  *int    `json:"round,case:strict"`
+		Rounds *int    `json:"rounds,case:strict"`
+		State  *string `json:"state,case:strict"`
+	} `json:"stage,case:strict"`
+	Inputs  []Input  `json:"inputs,case:strict"`
+	Outputs []Output `json:"outputs,case:strict"`
 	// Verdict is the work item's newest verdict, nil for none.
-	Verdict *GivenVerdict `json:"verdict"`
+	Verdict *GivenVerdict `json:"verdict,case:strict"`
+	// PushedCommits is every commit that an earlier run of the work item pushed, ordered by
+	// run number and then push order, without the commits of the requesting run; nil for none.
+	PushedCommits []PushedEntry `json:"pushed_commits,case:strict"`
+	// Notes is the work item's notes, oldest first, byte for byte as the run API returned
+	// them: a JSON array, or null or empty for a response with no notes. A push check gets
+	// these bytes; an agent reads the notes escaped, through qory work-item show.
+	Notes json.RawMessage `json:"notes,case:strict"`
 
 	Raw json.RawMessage `json:"-"`
+}
+
+// TakeIn is the take in of a [Snapshot]'s work item: Number counts the take ins of the
+// work item from 1.
+type TakeIn struct {
+	Number int `json:"number,case:strict"`
+}
+
+// PushedEntry is one commit that a run pushed: the repository, the commit, the run, whether a
+// member cancelled that run, and when the push was recorded.
+type PushedEntry struct {
+	System    string `json:"system,case:strict"`
+	Path      string `json:"path,case:strict"`
+	Commit    string `json:"commit,case:strict"`
+	RunID     string `json:"run_id,case:strict"`
+	Cancelled bool   `json:"cancelled,case:strict"`
+	At        string `json:"at,case:strict"`
 }
 
 // Input is one input of the work item's stage. Version is nil when the input has no
 // version yet.
 type Input struct {
-	Type     string      `json:"type"`
-	Required bool        `json:"required"`
-	Version  *VersionRef `json:"version"`
+	Type     string      `json:"type,case:strict"`
+	Required bool        `json:"required,case:strict"`
+	Version  *VersionRef `json:"version,case:strict"`
 }
 
 // Output is one output of the work item's stage, with its newest version, nil for none,
 // and its check: `passed`, `missing` or `not_checked`.
 type Output struct {
-	Type     string      `json:"type"`
-	Required bool        `json:"required"`
-	Version  *VersionRef `json:"version"`
-	Check    string      `json:"check"`
+	Type     string      `json:"type,case:strict"`
+	Required bool        `json:"required,case:strict"`
+	Version  *VersionRef `json:"version,case:strict"`
+	Check    string      `json:"check,case:strict"`
 }
 
 // GivenVerdict is a verdict that the work item has.
 type GivenVerdict struct {
-	Verdict string      `json:"verdict"`
-	Version *VersionRef `json:"version"`
+	Verdict string      `json:"verdict,case:strict"`
+	Version *VersionRef `json:"version,case:strict"`
 }
 
-// Point is one point of an escalation that [Client.PushVerdict] sends: what is wrong or
-// missing, and what a person can do. Question is the id of a question for the action
-// answer, and empty for run_again. The contract is
-// contracts/harness/v1/verdict.schema.json.
+// Point is one point of a verdict that [Client.PushVerdict] sends: what is wrong or
+// missing, and its action. Question is the id of a question for the action
+// answer, and empty for run_again. Fix is what a person does to fix the point, for
+// run_again only: Qory Apiary shows it in place of the action's sentence. Fix is empty
+// for none. The contract is contracts/harness/v1/verdict.schema.json.
 type Point struct {
-	Text     string `json:"text"`
-	Action   string `json:"action"`
-	Question string `json:"question,omitempty"`
+	Text     string `json:"text,case:strict"`
+	Action   string `json:"action,case:strict"`
+	Question string `json:"question,omitempty,case:strict"`
+	Fix      string `json:"fix,omitempty,case:strict"`
+}
+
+// Track is the track that a verdict proposes for the work item, with the reason. ID is
+// the id of a track that the gate of the run's stage offers. The contract is
+// contracts/harness/v1/verdict.schema.json.
+type Track struct {
+	ID     string `json:"id,case:strict"`
+	Reason string `json:"reason,case:strict"`
 }
 
 // Index is the work item's artifacts with their versions. Raw is the whole response, as
 // the run API returned it.
 type Index struct {
-	Artifacts []Artifact `json:"artifacts"`
+	Artifacts []Artifact `json:"artifacts,case:strict"`
 
 	Raw json.RawMessage `json:"-"`
 }
@@ -177,59 +224,78 @@ type Index struct {
 // version that a gate approved, nil for none; NewestVersion is the number of the newest
 // version.
 type Artifact struct {
-	Type                 string    `json:"type"`
-	Name                 string    `json:"name"`
-	StageID              *string   `json:"stage_id"`
-	ApprovedVersion      *string   `json:"approved_version"`
-	NewestVersion        int       `json:"newest_version"`
-	ChangedAfterApproval bool      `json:"changed_after_approval"`
-	Versions             []Version `json:"versions"`
+	Type                 string    `json:"type,case:strict"`
+	Name                 string    `json:"name,case:strict"`
+	StageID              *string   `json:"stage_id,case:strict"`
+	ApprovedVersion      *string   `json:"approved_version,case:strict"`
+	NewestVersion        int       `json:"newest_version,case:strict"`
+	ChangedAfterApproval bool      `json:"changed_after_approval,case:strict"`
+	Versions             []Version `json:"versions,case:strict"`
 }
 
-// Version is one version of an artifact.
+// Version is one version of an artifact. Cancelled is true when a member cancelled the
+// run that wrote the version, and Withdrawn when the version is a withdrawal: it has no
+// files and removes its name from gates, stage inputs and the work item's pages. An
+// index without either field reads it as false.
 type Version struct {
-	ID        string     `json:"id"`
-	Number    int        `json:"number"`
-	Writer    Writer     `json:"writer"`
-	StageID   *string    `json:"stage_id"`
-	Note      *string    `json:"note"`
-	At        string     `json:"at"`
-	Files     []File     `json:"files"`
-	Approvals []Approval `json:"approvals"`
+	ID        string     `json:"id,case:strict"`
+	Number    int        `json:"number,case:strict"`
+	Writer    Writer     `json:"writer,case:strict"`
+	Cancelled bool       `json:"cancelled,case:strict"`
+	Withdrawn bool       `json:"withdrawn,case:strict"`
+	StageID   *string    `json:"stage_id,case:strict"`
+	Note      *string    `json:"note,case:strict"`
+	At        string     `json:"at,case:strict"`
+	Files     []File     `json:"files,case:strict"`
+	Approvals []Approval `json:"approvals,case:strict"`
 }
 
-// Writer is who wrote a version: Kind `run` with RunID, or `person` with Name.
+// Writer is who wrote a version: Kind `run` with RunID, or `person` with Name. Workflow is
+// the workflow of the run that pushed the version: nil when the server sends null, as for a
+// run with no workflow or a version stored before the server recorded workflows, and when
+// it sends no member, as for a version that a person wrote. TargetVersion is the target
+// version that the run had, a commit for a repository: nil when the server sends null or
+// no member, as a server that does not record it yet does.
 type Writer struct {
-	Kind  string `json:"kind"`
-	RunID string `json:"run_id,omitempty"`
-	Name  string `json:"name,omitempty"`
+	Kind          string  `json:"kind,case:strict"`
+	RunID         string  `json:"run_id,omitempty,case:strict"`
+	Name          string  `json:"name,omitempty,case:strict"`
+	Workflow      *string `json:"workflow,omitempty,case:strict"`
+	TargetVersion *string `json:"target_version,omitempty,case:strict"`
 }
 
 // File is one file of a version, as the index lists it. Filename comes from the server:
 // check it before using it as a path.
 type File struct {
-	Filename    string `json:"filename"`
-	ContentType string `json:"content_type"`
-	Size        int64  `json:"size"`
-	SHA256      string `json:"sha256"`
+	Filename    string `json:"filename,case:strict"`
+	ContentType string `json:"content_type,case:strict"`
+	Size        int64  `json:"size,case:strict"`
+	SHA256      string `json:"sha256,case:strict"`
 }
 
-// Approval is a gate's approval of a version.
+// Approval is a gate's approval of a version. Automatic is true for the approval that a
+// gate with no approver records when the stage passes it, and then By has no name; it is
+// false for the approval of a member. An index without the field reads as false.
 type Approval struct {
 	By struct {
-		Name string `json:"name"`
-	} `json:"by"`
-	StageID *string `json:"stage_id"`
-	At      string  `json:"at"`
+		Name string `json:"name,case:strict"`
+	} `json:"by,case:strict"`
+	Automatic bool    `json:"automatic,case:strict"`
+	StageID   *string `json:"stage_id,case:strict"`
+	At        string  `json:"at,case:strict"`
 }
 
-// Push is the body of a new version of an artifact. Name and Note are left out of the
-// request when they are empty, and the run API then uses the name `main`.
+// Push is the body of a new version of an artifact. Name, Note and Decision are left out
+// of the request when they are empty, and the run API then uses the name `main`.
+// Decision is the id of the person's note on the work item that asked for the version.
+// Withdraw makes the version a withdrawal, which has no Files.
 type Push struct {
-	Type  string     `json:"type"`
-	Name  string     `json:"name,omitempty"`
-	Note  string     `json:"note,omitempty"`
-	Files []PushFile `json:"files"`
+	Type     string     `json:"type"`
+	Name     string     `json:"name,omitempty"`
+	Note     string     `json:"note,omitempty"`
+	Decision string     `json:"decision,omitempty"`
+	Withdraw bool       `json:"withdraw,omitempty"`
+	Files    []PushFile `json:"files"`
 }
 
 // PushFile is one file of a [Push]. encoding/json writes Content as standard base64 with
@@ -243,9 +309,9 @@ type PushFile struct {
 
 // Pushed is the version that a push or a verdict stored.
 type Pushed struct {
-	Type    string     `json:"type"`
-	Name    string     `json:"name"`
-	Version VersionRef `json:"version"`
+	Type    string     `json:"type,case:strict"`
+	Name    string     `json:"name,case:strict"`
+	Version VersionRef `json:"version,case:strict"`
 }
 
 // WorkItem returns the work item snapshot.
@@ -279,7 +345,8 @@ func (c *Client) Artifacts(ctx context.Context) (*Index, error) {
 // Download writes the bytes of file, a file of the version versionID in the index, to w,
 // and checks them against the size and the SHA-256 in the index. The gateway stops a file
 // that fails its check by ending the connection, so a read error is a failed download. On
-// an error, w may contain part of the file or bytes that fail the check: discard them.
+// an error, w may contain part of the file or bytes that fail the check: discard them. A
+// request that was sent and failed is a [*CallError]; a failed write to w is not.
 func (c *Client) Download(ctx context.Context, versionID string, file File, w io.Writer) error {
 	for _, segment := range []string{versionID, file.Filename} {
 		if !pathSegment(segment) {
@@ -291,6 +358,8 @@ func (c *Client) Download(ctx context.Context, versionID string, file File, w io
 
 	path := "/artifacts/" + url.PathEscape(versionID) + "/files/" + url.PathEscape(file.Filename)
 	request := http.MethodGet + " " + path
+	// name is the file's name as the errors below show it to the agent.
+	name := sourcetext.Escape(file.Filename)
 
 	response, err := c.send(ctx, http.MethodGet, path, nil)
 	if err != nil {
@@ -299,7 +368,7 @@ func (c *Client) Download(ctx context.Context, versionID string, file File, w io
 	defer response.Body.Close()
 
 	if response.StatusCode != http.StatusOK {
-		return readError(response, request)
+		return &CallError{readError(response, request)}
 	}
 
 	// One byte past the size is enough to show that the file is longer than the index says.
@@ -309,26 +378,26 @@ func (c *Client) Download(ctx context.Context, versionID string, file File, w io
 	size, err := io.Copy(io.MultiWriter(target, digest), io.LimitReader(response.Body, file.Size+1))
 	if target.err != nil {
 		return fmt.Errorf("Check where %s is written, then pull it again. Writing it failed after %d bytes: %w",
-			file.Filename, size, target.err)
+			name, size, target.err)
 	}
 
 	if err != nil {
-		return fmt.Errorf("Pull %s again. %s failed after %d bytes: %w", file.Filename, request, size, err)
+		return &CallError{fmt.Errorf("Pull %s again. %s failed after %d bytes: %w", name, request, size, err)}
 	}
 
 	if size > file.Size {
-		return fmt.Errorf("Pull %s again. %s returned more bytes than the %d that the index lists.",
-			file.Filename, request, file.Size)
+		return &CallError{fmt.Errorf("Pull %s again. %s returned more bytes than the %d that the index lists.",
+			name, request, file.Size)}
 	}
 
 	if size < file.Size {
-		return fmt.Errorf("Pull %s again. %s returned %d bytes, and the index lists %d.",
-			file.Filename, request, size, file.Size)
+		return &CallError{fmt.Errorf("Pull %s again. %s returned %d bytes, and the index lists %d.",
+			name, request, size, file.Size)}
 	}
 
 	if sum := hex.EncodeToString(digest.Sum(nil)); !strings.EqualFold(sum, file.SHA256) {
-		return fmt.Errorf("Pull %s again. %s returned bytes with SHA-256 %s, and the index lists %s.",
-			file.Filename, request, sum, file.SHA256)
+		return &CallError{fmt.Errorf("Pull %s again. %s returned bytes with SHA-256 %s, and the index lists %s.",
+			name, request, sum, sourcetext.Escape(file.SHA256))}
 	}
 
 	return nil
@@ -395,34 +464,141 @@ func CheckVersion(artifactType string, sizes []int64) error {
 }
 
 // PushVerdict stores the run's verdict, one of the Verdict constants, with the body of
-// [VerdictBody].
-func (c *Client) PushVerdict(ctx context.Context, verdict string, points []Point) (*Pushed, error) {
-	body, err := VerdictBody(verdict, points)
+// [VerdictBody]. It sends nothing for a body over the limit of POST verdict.
+func (c *Client) PushVerdict(ctx context.Context, verdict string, points []Point, track *Track) (*Pushed, error) {
+	body, err := VerdictBody(verdict, points, track)
 	if err != nil {
 		return nil, err
+	}
+
+	if len(body) > maxVerdictBody {
+		return nil, &Error{Code: CodePayloadTooLarge, Request: "POST /verdict", Limit: maxVerdictBody}
 	}
 
 	return c.post(ctx, "/verdict", body)
 }
 
 // VerdictBody is the document of a verdict, as POST verdict reads it and as the file of
-// a version of the artifact type verdict: verdict, and points when there are any.
-func VerdictBody(verdict string, points []Point) ([]byte, error) {
+// a version of the artifact type verdict: verdict, points when there are any, and track
+// when track is not nil.
+func VerdictBody(verdict string, points []Point, track *Track) ([]byte, error) {
 	body, err := encode(struct {
 		Verdict string  `json:"verdict"`
 		Points  []Point `json:"points,omitempty"`
-	}{verdict, points})
+		Track   *Track  `json:"track,omitempty"`
+	}{verdict, points, track})
 	if err != nil {
-		return nil, fmt.Errorf("Check the verdict's points. Encoding the request failed: %w", err)
+		return nil, fmt.Errorf("Check the verdict's points and track. Encoding the request failed: %w", err)
 	}
 
 	return body, nil
 }
 
-func (c *Client) post(ctx context.Context, path string, body []byte) (*Pushed, error) {
-	var stored struct {
-		Artifact Pushed `json:"artifact"`
+// The limits of one pushed-commits call: MaxPushedCommits repositories, and a body of
+// MaxPushedCommitsBytes bytes. The gateway returns 413 `payload_too_large` for a larger
+// body, and the step fails.
+const (
+	MaxPushedCommits      = 64
+	MaxPushedCommitsBytes = 64 * 1024
+)
+
+// PushedCommit is a repository that a push moved, and the commit its branch is at now: the
+// full id, 40 or 64 lowercase hexadecimal characters.
+type PushedCommit struct {
+	System string `json:"system"`
+	Path   string `json:"path"`
+	Commit string `json:"commit"`
+}
+
+// PushedCommitsBody is the body of one pushed-commits call, the report of the repositories
+// that a push moved, in the order the push moved them, as POST pushed-commits of the run
+// API reads it. The call goes over the link of the run's gateway, not through this client.
+// Qory Apiary takes a repeat of a commit it has as a no-op, so a caller may send the same
+// body again. A list with no repository, with more than [MaxPushedCommits], or with a commit
+// that is not a full lowercase commit id returns an [Error] with the code
+// [CodeInvalidRequest]. PushedCommitsBody does not check the size of the body: split a long
+// list with [SplitPushedCommits] first, one body for each list.
+func PushedCommitsBody(commits []PushedCommit) ([]byte, error) {
+	if len(commits) == 0 || len(commits) > MaxPushedCommits {
+		return nil, &Error{
+			Code: CodeInvalidRequest, Names: []string{"repositories"},
+			Message: fmt.Sprintf("Report 1 to %d repositories in one call. This call has %d.", MaxPushedCommits, len(commits)),
+		}
 	}
+
+	for i, commit := range commits {
+		if !fullCommit(commit.Commit) {
+			return nil, &Error{
+				Code: CodeInvalidRequest, Names: []string{fmt.Sprintf("repositories[%d].commit", i)},
+				Message: "Send each commit as a full id of 40 or 64 lowercase hex characters.",
+			}
+		}
+	}
+
+	body, err := encodePushedCommits(commits)
+	if err != nil {
+		return nil, fmt.Errorf("Check the pushed commits. Encoding the request failed: %w", err)
+	}
+
+	return body, nil
+}
+
+// encodePushedCommits is the body of a pushed-commits call for commits. It is the one
+// place that encodes the body, so the size that [SplitPushedCommits] measures is the size sent.
+func encodePushedCommits(commits []PushedCommit) ([]byte, error) {
+	return encode(struct {
+		Repositories []PushedCommit `json:"repositories"`
+	}{commits})
+}
+
+// SplitPushedCommits divides commits into the lists that [PushedCommitsBody] encodes, one call
+// each, in order: each list has at most [MaxPushedCommits] repositories and encodes to a body
+// of at most [MaxPushedCommitsBytes] bytes. A repository that alone exceeds the byte limit has
+// a list to itself. It returns nil for no commits.
+func SplitPushedCommits(commits []PushedCommit) [][]PushedCommit {
+	var calls [][]PushedCommit
+
+	for len(commits) > 0 {
+		n := 1
+
+		for n < len(commits) && n < MaxPushedCommits {
+			body, err := encodePushedCommits(commits[:n+1])
+			if err != nil || len(body) > MaxPushedCommitsBytes {
+				break
+			}
+
+			n++
+		}
+
+		calls = append(calls, commits[:n:n])
+		commits = commits[n:]
+	}
+
+	return calls
+}
+
+// fullCommit reports whether value is a commit id of 40 or 64 lowercase hexadecimal characters.
+func fullCommit(value string) bool {
+	if len(value) != 40 && len(value) != 64 {
+		return false
+	}
+
+	for _, r := range value {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+
+	return true
+}
+
+// storedAnswer is the answer to a push or a verdict: the version that it stored.
+type storedAnswer struct {
+	Artifact Pushed `json:"artifact,case:strict"`
+}
+
+func (c *Client) post(ctx context.Context, path string, body []byte) (*Pushed, error) {
+	var stored storedAnswer
 
 	if _, err := c.exchange(ctx, http.MethodPost, path, body, http.StatusCreated, &stored); err != nil {
 		return nil, err
@@ -431,8 +607,14 @@ func (c *Client) post(ctx context.Context, path string, body []byte) (*Pushed, e
 	return &stored.Artifact, nil
 }
 
+// answerHead is the member of every answer that qory reads first: the version of the run
+// API.
+type answerHead struct {
+	Version *int `json:"version,case:strict"`
+}
+
 // exchange sends a request and decodes a response with the status want into target. It
-// returns the response's body.
+// returns the response's body. Each failure after the request was made is a [*CallError].
 func (c *Client) exchange(
 	ctx context.Context, method, path string, body []byte, want int, target any,
 ) (json.RawMessage, error) {
@@ -445,44 +627,47 @@ func (c *Client) exchange(
 	defer response.Body.Close()
 
 	if response.StatusCode != want {
-		return nil, readError(response, request)
+		return nil, &CallError{readError(response, request)}
 	}
 
 	raw, err := io.ReadAll(io.LimitReader(response.Body, maxResponse+1))
 	if err != nil {
-		return nil, fmt.Errorf("Try again. Reading the response to %s failed: %w", request, err)
+		return nil, &CallError{fmt.Errorf("Try again. Reading the response to %s failed: %w", request, err)}
 	}
 
 	if len(raw) > maxResponse {
-		return nil, fmt.Errorf("Check the run's gateway. The response to %s is over %d bytes.", request, maxResponse)
+		return nil, &CallError{fmt.Errorf("Check the run's gateway. The response to %s is over %d bytes.",
+			request, maxResponse)}
 	}
 
-	var head struct {
-		Version *int `json:"version"`
-	}
+	var head answerHead
 
 	if err := json.Unmarshal(raw, &head); err != nil {
-		return nil, fmt.Errorf("Check the run's gateway. The response to %s is not the run API's JSON: %w", request, err)
+		return nil, &CallError{fmt.Errorf("Check the run's gateway. The response to %s is not the run API's JSON: %w",
+			request, err)}
 	}
 
 	if head.Version == nil {
-		return nil, fmt.Errorf("Check the run's gateway. The response to %s has no version.", request)
+		return nil, &CallError{fmt.Errorf("Check the run's gateway. The response to %s has no version.", request)}
 	}
 
 	if *head.Version != wireVersion {
-		return nil, fmt.Errorf("Update qory. This qory reads version %d of the run API, and %s returned version %d.",
-			wireVersion, request, *head.Version)
+		return nil, &CallError{fmt.Errorf(
+			"Update qory. This qory reads version %d of the run API, and %s returned version %d.",
+			wireVersion, request, *head.Version)}
 	}
 
 	if err := json.Unmarshal(raw, target); err != nil {
-		return nil, fmt.Errorf("Check the run's gateway. The response to %s is not the run API's JSON: %w", request, err)
+		return nil, &CallError{fmt.Errorf("Check the run's gateway. The response to %s is not the run API's JSON: %w",
+			request, err)}
 	}
 
 	return raw, nil
 }
 
 // send sends a request, with a JSON body when body is not nil. Only the caller's
-// context stops it; the *http.Client sets any other time limit.
+// context stops it; the *http.Client sets any other time limit. A request with no response
+// is a [*CallError]; a request that could not be made is not.
 func (c *Client) send(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
 	var reader io.Reader
 	if body != nil {
@@ -501,11 +686,11 @@ func (c *Client) send(ctx context.Context, method, path string, body []byte) (*h
 	response, err := c.http.Do(request)
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, fmt.Errorf("Run the command again. %s %s stopped: %w", method, path, ctx.Err())
+			return nil, &CallError{fmt.Errorf("Run the command again. %s %s stopped: %w", method, path, ctx.Err())}
 		}
 
-		return nil, fmt.Errorf("Check that the run's gateway is reachable at %s. %s %s failed: %w",
-			c.base, method, path, err)
+		return nil, &CallError{fmt.Errorf("Check that the run's gateway is reachable at %s. %s %s failed: %w",
+			c.base, method, path, err)}
 	}
 
 	return response, nil

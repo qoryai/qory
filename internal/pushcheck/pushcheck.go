@@ -1,10 +1,12 @@
 // Package pushcheck runs the push check that a composed harness declares for an artifact
 // type, before a version of that type reaches the run API: in a new container from the
-// run's image, with no network, as the run's user, with the home read-only at its path,
-// the newest versions of the work item's artifacts as the working folder and the pushed
-// files beside them. A check that exits 0 lets the version go on; any other end is a
-// [Failure] with the fix first, which a walled run's forwarder sends to the program that
-// pushed as a [session.RunAPIRefusal], and which the host's push step prints.
+// wall's default image, with no network, as the run's user, with the home read-only at
+// its path, and as the working folder, the work item's notes and, of each artifact of the
+// type and its reads types, the newest version that the index does not mark cancelled,
+// with the pushed files beside them. A check that exits 0 lets the version go on; any
+// other end is a [Failure] with the fix first, which a walled run's forwarder sends to
+// the program that pushed as a [session.RunAPIRefusal], and which the host's push step
+// prints.
 package pushcheck
 
 import (
@@ -27,7 +29,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/qoryai/forager/accesskey"
@@ -36,6 +37,7 @@ import (
 
 	"github.com/qoryai/qory/internal/compose"
 	"github.com/qoryai/qory/internal/exports"
+	"github.com/qoryai/qory/internal/primitives"
 	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/runapi"
 )
@@ -51,8 +53,8 @@ const (
 	// the removal of its container, at most engineWait more, a check returns within 80
 	// seconds, within the 90-second limit of a walled run's forwarder.
 	Budget = 75 * time.Second
-	// fetchWait is how long the fetch of the artifacts may take, and engineWait one
-	// engine command other than the start.
+	// fetchWait is how long the fetch of the notes and the artifacts may take, and
+	// engineWait one engine command other than the start.
 	fetchWait  = 30 * time.Second
 	engineWait = 5 * time.Second
 	// maxOutput is the most read of the program's standard output, and of its standard
@@ -64,20 +66,25 @@ const (
 	maxFinding  = 1000
 )
 
-// The paths inside the check's container: the working folder, with the artifacts, and
-// the folder of the pushed files.
+// The paths inside the check's container: the working folder, with the artifacts, the
+// folder of the pushed files, and the read-only clone of the session's commit, see
+// [Checker.Clone].
 const (
 	WorkDir  = "/qory-push-check/artifacts"
 	FilesDir = "/qory-push-check/files"
+	CloneDir = "/qory-push-check/clone"
 )
 
-// The texts of a check that did not pass. The program that pushed gets the fix, ", and
-// push again.", then the cause; the push step's line has the fix, then the cause.
+// The texts of a check that did not pass. The program that pushed gets the fix alone in
+// line 1, ", and push again.", or ", then run again." for textNoNode and textNoProgram,
+// then the cause on the next line; the push step's text has the fix, then the cause on
+// the next line.
 const (
 	textFailed      = "The check for %s failed:"
-	textFailedFix   = "Fix each finding below and push again. "
-	textNoNode      = "Install node, or run in an image built FROM qory-agent"
-	textNoProgram   = "Install the program %s"
+	textFailedFix   = "Fix each finding below and push again.\n  "
+	textNoNode      = "Set wall.image or --image to an image with node, such as one built FROM qory-agent"
+	textNoProgram   = "Install the program of the check"
+	textProgramIs   = "The program is %s."
 	textNotStarted  = "The check for %s could not start: %s."
 	textTimeLimit   = "Make the check for %s finish within 30 s"
 	textTimeCause   = "It ran longer and was stopped."
@@ -86,7 +93,7 @@ const (
 )
 
 // textUnread is the error of a home's push checks that cannot be read.
-const textUnread = "Compose the harness again, and run again. The push checks in %s could not be read: %s."
+const textUnread = "Compose the harness again, and run again.\n  The push checks in %s could not be read: %s."
 
 // UnreadError is the error of [Load] for a home's push checks that cannot be read: File is
 // the file as a text shows it, and Cause the cause with no final period.
@@ -104,9 +111,10 @@ const (
 	textNoPush        = "Send the push as qory artifact push sends it"
 	textNoPushCause   = "The body is not a push: %s."
 	textMembers       = "Send each member of the push once, in lower case"
-	textFilename      = "Give each file a different name of at most 255 bytes, other than . and .., with no slash, backslash or control character"
-	textFilenameBad   = "%s is not one."
+	textFilename      = "Rename each file to a valid name"
+	textFilenameBad   = "%s is not one: a name has at most 255 bytes, is not . or .., and has no slash, backslash, or control character."
 	textFilenameTwice = "%s is the name of two files."
+	textTwiceFix      = "Give each file a different name"
 	textOneFile       = "Give each file a different name, also when you ignore case and accents"
 	textOneFileCause  = "%s and %s are one file on this machine."
 )
@@ -115,8 +123,6 @@ const (
 	// containerPrefix starts the name of a check's container and of its temporary
 	// folders.
 	containerPrefix = "qory-push-check-"
-	// artifactsPath is the path of a push, after the run's id.
-	artifactsPath = "/artifacts"
 	// stateFormat is the format of docker inspect that prints a container's end.
 	stateFormat = "{{json .State}}"
 	// The exits of a program that the container's init could not start: not
@@ -131,10 +137,12 @@ type File struct {
 	Content []byte
 }
 
-// Fetch writes into dir, an empty folder, the work item's artifact index as index.json,
-// byte for byte as the run API returned it, and the newest version of each artifact of
-// the types, under <type>/<name>/v<N>/, as qory artifact pull lays them out. A type with
-// no version has no folder.
+// Fetch writes into dir, an empty folder, the work item's notes as notes.json, a JSON
+// array byte for byte as the run API returned it or [] for none; its artifact index as
+// index.json, byte for byte as the run API returned it; and, of each artifact of the
+// types, the newest version that the index does not mark cancelled, under
+// <type>/<name>/v<N>/, as qory artifact pull lays them out. An artifact with no such
+// version has no folder.
 type Fetch func(ctx context.Context, dir string, types []string) error
 
 // Engine is the container engine the check's container runs in: the one the run's wall
@@ -168,14 +176,17 @@ type Checker struct {
 	Home string
 	// Checks are the home's push checks, as [Load] reads them.
 	Checks []compose.PushCheck
-	// Image is the reference of the run's image, and User the uid:gid the run's
-	// containers run as.
+	// Image is the reference of the image the check's container starts from, the wall's
+	// default image, and User the uid:gid the run's containers run as.
 	Image, User string
 	Engine      Engine
 	Fetch       Fetch
 	// Dir is the folder the check's temporary folders are made in; "" for the system's
 	// temporary folder.
 	Dir string
+	// Runtime is the container runtime the check's container runs under, the one of the
+	// run's container; "" for the engine's default, with no --runtime.
+	Runtime string
 	// Limits are the wall's limits of the run's containers. A check's container gets
 	// their CPUs and Memory, and their PIDs, or [PIDs] when it is 0.
 	Limits wall.Limits
@@ -184,17 +195,31 @@ type Checker struct {
 	Label string
 	// Mask replaces each secret value of the run in a text; nil leaves the text as it is.
 	Mask func(string) string
+	// Inputs is the path of the run's inputs.json, "" for a run with none, and InputsData
+	// the file with the run's inputs as they came, without the escapes of hidden characters
+	// that the agent's file has. The check's container mounts a copy of InputsData
+	// read-only at Inputs, which the run's user can read, and the program gets
+	// --inputs <path> after the command's arguments, before the pushed files' paths.
+	Inputs     string
+	InputsData []byte
+	// Clone, when set, makes a fresh clone of the session's commit at the path at, a path
+	// that does not exist yet, for the check of artifactType, and returns the working folder
+	// that it cloned, as an entry of qory.start_commits has its path; "" when the type gets
+	// no clone. [Checker.Check] mounts the clone read-only at [CloneDir], and the program
+	// gets --clone <CloneDir> after --inputs, before the pushed files' paths. An error stops
+	// the check.
+	Clone func(ctx context.Context, artifactType, at string) (string, error)
 	// Limit, when set, replaces [Limit]. Tests set it.
 	Limit time.Duration
 }
 
 // Failure is a check that did not pass, or a push that the check cannot read.
 type Failure struct {
-	// Message is the line for the program that pushed: the fix, then "push again", then
-	// the cause.
+	// Message is the text for the program that pushed: the fix, then "push again", and
+	// the cause on the next line.
 	Message string
-	// Step is the line for the push step: the fix without "push again", then the cause;
-	// for a check that failed, the cause alone.
+	// Step is the text for the push step: the fix without "push again", and the cause on
+	// the next line; for a check that failed, the cause alone.
 	Step string
 	// Findings are the lines of the check; nil for none.
 	Findings []string
@@ -210,11 +235,20 @@ func (f *Failure) Refusal() *session.RunAPIRefusal {
 
 // failure is the failure with fix and cause, which may be "".
 func failure(fix, cause string) *Failure {
-	f := &Failure{Message: fix + ", and push again.", Step: fix + "."}
+	return failureThen(fix, ", and push again.", cause)
+}
+
+// failureThen is [failure] whose Message has then after the fix in place of ", and push
+// again.": for a fix that only a new run applies, such as a new image of the checks or
+// a new program in the harness home, which the run reads once at its start.
+func failureThen(fix, then, cause string) *Failure {
+	f := &Failure{Message: fix + then, Step: fix + "."}
 	if cause != "" {
-		f.Message += " " + cause
-		f.Step += " " + cause
+		f.Message += "\n  " + cause
+		f.Step += "\n  " + cause
 	}
+	// A name in the fix, such as the artifact type, is shortened when the line is long.
+	f.Message, f.Step = exports.Fit(f.Message), exports.Fit(f.Step)
 	return f
 }
 
@@ -257,22 +291,26 @@ func (c *Checker) For(artifactType string) *compose.PushCheck {
 
 // RunAPICheck is the check of a POST to the run API, for [session.Run.SetRunAPICheck].
 // Only a POST of /artifacts of a checker with checks is checked. A body that is not a
-// push in the run API's form, or whose members [readPush] cannot read one way only, such
-// as one with a member twice, is a refusal: nothing is stored that was not checked. Of a
-// push, only one of a type with a check runs the check, and a file's name that is not
-// [runapi.LocalFilename] or is there twice is a refusal. The check never changes the
-// body.
+// push in the run API's form, or whose members [readRunAPIPost] cannot read one way only,
+// such as one with a member twice, is a refusal, and so is a path that spells /artifacts
+// in another way: nothing is stored that was not checked. Of a push, only one of a type
+// with a check runs the check, and a file's name that is not [runapi.LocalFilename] or is
+// there twice is a refusal. A withdrawal, a push with `withdraw` true and no files, runs
+// no check: it has no file to check. With files, a push with `withdraw` true takes the
+// same path as any push. The check never changes the body.
 func (c *Checker) RunAPICheck(ctx context.Context, req session.RunAPIRequest) (*session.RunAPIRefusal, error) {
-	if req.Path != artifactsPath || len(c.Checks) == 0 {
+	if len(c.Checks) == 0 {
 		return nil, nil
 	}
-	artifactType, files, err := readPush(req.Body)
+	post, err := readRunAPIPost(req)
 	switch {
-	case errors.Is(err, errAmbiguous):
-		return failure(textMembers, "").Refusal(), nil
+	case post.kind != postPush:
+		return nil, nil
 	case err != nil:
-		return failure(textNoPush, fmt.Sprintf(textNoPushCause, cut(cleanLine(strings.TrimSuffix(err.Error(), "."))))).Refusal(), nil
-	case c.For(artifactType) == nil:
+		return unreadPush(err).Refusal(), nil
+	}
+	artifactType, files := post.artifactType, post.files
+	if c.For(artifactType) == nil || post.withdraw && len(files) == 0 {
 		return nil, nil
 	}
 	for i, f := range files {
@@ -280,7 +318,7 @@ func (c *Checker) RunAPICheck(ctx context.Context, req session.RunAPIRequest) (*
 		case !runapi.LocalFilename(f.Name):
 			return failure(textFilename, fmt.Sprintf(textFilenameBad, exports.Value(f.Name, true))).Refusal(), nil
 		case slices.ContainsFunc(files[:i], func(o File) bool { return o.Name == f.Name }):
-			return failure(textFilename, fmt.Sprintf(textFilenameTwice, exports.Value(f.Name, true))).Refusal(), nil
+			return failure(textTwiceFix, fmt.Sprintf(textFilenameTwice, exports.Value(f.Name, true))).Refusal(), nil
 		}
 	}
 	f, err := c.Check(ctx, artifactType, files)
@@ -311,7 +349,7 @@ func (c *Checker) Check(ctx context.Context, artifactType string, files []File) 
 		return nil, err
 	}
 	defer os.RemoveAll(pushed)
-	args := slices.Clone(check.Command[1:])
+	var paths []string
 	for i, f := range files {
 		err := writeNew(filepath.Join(pushed, f.Name), f.Content)
 		if errors.Is(err, fs.ErrExist) {
@@ -320,7 +358,7 @@ func (c *Checker) Check(ctx context.Context, artifactType string, files []File) 
 		if err != nil {
 			return nil, fmt.Errorf("writing the pushed file %s for the check failed: %w", exports.Value(f.Name, true), exports.HideError(err))
 		}
-		args = append(args, path.Join(FilesDir, f.Name))
+		paths = append(paths, path.Join(FilesDir, f.Name))
 	}
 	fetchCtx, cancelFetch := context.WithTimeout(ctx, fetchWait)
 	err = c.Fetch(fetchCtx, pulled, append([]string{artifactType}, check.Reads...))
@@ -328,10 +366,51 @@ func (c *Checker) Check(ctx context.Context, artifactType string, files []File) 
 	if err != nil {
 		return nil, fmt.Errorf("the fetch of the artifacts for the check of %s failed: %w", artifactType, err)
 	}
-	if err := c.openTo(pulled, pushed); err != nil {
-		return nil, err
+	// A clone of the session's commit is read-only: the check reads the commit, and the
+	// copy of the inputs points the entry of the cloned folder at it.
+	inputsData, clone := c.InputsData, ""
+	if c.Clone != nil {
+		dir, err := c.tempFolder()
+		if err != nil {
+			return nil, err
+		}
+		defer os.RemoveAll(dir)
+		at := filepath.Join(dir, "clone")
+		folder, err := c.Clone(ctx, artifactType, at)
+		if err != nil {
+			return nil, fmt.Errorf("the clone of the session's commit for the check of %s failed: %w", artifactType, err)
+		}
+		if folder != "" {
+			clone, inputsData = at, CloneInputs(inputsData, folder, CloneDir)
+		}
 	}
-	end, err := c.run(ctx, check.Command[0], args, pulled, pushed)
+	inputs := ""
+	if c.Inputs != "" {
+		dir, err := c.tempFolder()
+		if err != nil {
+			return nil, err
+		}
+		defer os.RemoveAll(dir)
+		if inputs, err = copyInputs(c.Inputs, inputsData, dir); err != nil {
+			return nil, err
+		}
+	}
+	args := slices.Clone(check.Command[1:])
+	if c.Inputs != "" {
+		args = append(args, "--inputs", c.Inputs)
+	}
+	binds := []bind{{src: c.Home, dst: c.Home}, {src: pulled, dst: WorkDir},
+		{src: pushed, dst: FilesDir}}
+	if clone != "" {
+		args = append(args, "--clone", CloneDir)
+		binds = append(binds, bind{src: clone, dst: CloneDir})
+	}
+	args = append(args, paths...)
+	if inputs != "" {
+		binds = append(binds, bind{src: inputs, dst: c.Inputs})
+	}
+	end, err := c.run(ctx, container{program: check.Command[0], args: args, binds: binds,
+		workdir: WorkDir})
 	if err != nil {
 		return nil, err
 	}
@@ -378,37 +457,15 @@ func (c *Checker) tempFolder() (string, error) {
 	return dir, nil
 }
 
-// otherUser reports whether the run's user is not this process's user.
-func (c *Checker) otherUser() bool {
-	uid, _, _ := strings.Cut(c.User, ":")
-	return c.User != "" && uid != strconv.Itoa(os.Getuid())
-}
-
-// openTo lets the run's user read both folders and everything in them when that user
-// is not this one: the engine shows them to the container with their owner and mode,
-// and a umask such as 077 leaves a new file or folder to its owner alone. Each folder
-// gets mode 755 and each file 644.
-func (c *Checker) openTo(dirs ...string) error {
-	if !c.otherUser() {
-		return nil
+// copyInputs writes data, the check's content for the run's inputs.json at path
+// ([Checker.InputsData]), into dir, a folder of [Checker.tempFolder], under the file's
+// name, and returns the copy's path.
+func copyInputs(path string, data []byte, dir string) (string, error) {
+	copied := filepath.Join(dir, filepath.Base(path))
+	if err := writeNew(copied, data); err != nil {
+		return "", fmt.Errorf("Free space in the check's folder or make it writable, then push again.\nCopying the run's inputs to %s for the check failed: %w", exports.Value(copied, false), exports.HideError(err))
 	}
-	for _, dir := range dirs {
-		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-			switch {
-			case err != nil:
-				return err
-			case d.IsDir():
-				return os.Chmod(path, 0o755)
-			case d.Type().IsRegular():
-				return os.Chmod(path, 0o644)
-			}
-			return nil
-		})
-		if err != nil {
-			return fmt.Errorf("opening the check's folder to the run's user failed: %w", exports.HideError(err))
-		}
-	}
-	return nil
+	return copied, nil
 }
 
 // ended is how the check's container ended.
@@ -420,6 +477,25 @@ type ended struct {
 	exitCode int
 	stdout   []byte
 	stderr   []byte
+	// removeErr is the error of the container's removal, nil when it is gone.
+	removeErr error
+}
+
+// bind is one bind of a container: src on this machine at dst inside, read-only unless
+// writable.
+type bind struct {
+	src, dst string
+	writable bool
+}
+
+// container is what [Checker.run] starts: program with args, in workdir, with binds and
+// the variables env, NAME=value.
+type container struct {
+	program string
+	args    []string
+	binds   []bind
+	workdir string
+	env     []string
 }
 
 // state is what the engine reports of a container's end.
@@ -429,17 +505,18 @@ type state struct {
 	Error    string
 }
 
-// run runs program with args in a new container and returns how it ended. The engine's
-// failures, such as an engine that is not reachable or that does not have the image,
-// are errors; a program that does not start is an end with startErr set.
-func (c *Checker) run(ctx context.Context, program string, args []string, pulled, pushed string) (ended, error) {
+// run runs the program of spec in a new container and returns how it ended, with the
+// error of the container's removal in removeErr. The engine's failures, such as an engine
+// that is not reachable or that does not have the image, are errors; a program that does
+// not start is an end with startErr set.
+func (c *Checker) run(ctx context.Context, spec container) (end ended, err error) {
 	name, err := containerName()
 	if err != nil {
 		return ended{}, err
 	}
-	mounts := make([]string, 0, 3)
-	for _, m := range [][2]string{{c.Home, c.Home}, {pulled, WorkDir}, {pushed, FilesDir}} {
-		mount, err := bindMount(m[0], m[1])
+	mounts := make([]string, 0, 2*len(spec.binds))
+	for _, m := range spec.binds {
+		mount, err := bindMount(m.src, m.dst, m.writable)
 		if err != nil {
 			return ended{}, err
 		}
@@ -447,16 +524,26 @@ func (c *Checker) run(ctx context.Context, program string, args []string, pulled
 	}
 	create := []string{"create", "--name", name, "--network", "none", "--user", c.User,
 		"--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--init", "--pull", "never",
-		"--no-healthcheck", "--workdir", WorkDir}
+		"--no-healthcheck", "--workdir", spec.workdir}
 	if c.Label != "" {
 		create = append(create, "--label", c.Label)
 	}
+	for _, kv := range spec.env {
+		create = append(create, "--env", kv)
+	}
 	create = append(create, c.limits()...)
 	create = append(create, mounts...)
-	create = append(create, "--entrypoint", program, c.Image)
-	create = append(create, args...)
+	if c.Runtime != "" {
+		create = append(create, "--runtime", c.Runtime)
+	}
+	create = append(create, "--entrypoint", spec.program, c.Image)
+	create = append(create, spec.args...)
+	program := spec.program
 	// The container is removed whole in every case, also once ctx has ended.
-	defer c.engine(context.WithoutCancel(ctx), engineWait, nil, nil, "rm", "--force", "--volumes", name)
+	defer func() {
+		end.removeErr = c.engine(context.WithoutCancel(ctx), engineWait, nil, nil,
+			"rm", "--force", "--volumes", name)
+	}()
 	var errOut bytes.Buffer
 	if err := c.engine(ctx, engineWait, nil, &errOut, create...); err != nil {
 		if noSuchImage(errOut.String()) {
@@ -500,6 +587,52 @@ func (c *Checker) run(ctx context.Context, program string, args []string, pulled
 		}
 	}
 	return ended{exitCode: s.ExitCode, stdout: stdout.Bytes(), stderr: stderr.Bytes()}, nil
+}
+
+// HasImage reports whether the engine has the image [Checker.Image], with docker image
+// inspect, which pulls nothing. An engine that does not have it is false with no error;
+// an inspect that fails for another cause, such as an engine that is not reachable, is
+// an error.
+func (c *Checker) HasImage(ctx context.Context) (bool, error) {
+	var errOut bytes.Buffer
+	err := c.engine(ctx, engineWait, nil, &errOut, "image", "inspect", "--format", "{{.Id}}", c.Image)
+	switch {
+	case err == nil:
+		return true, nil
+	case noSuchImage(errOut.String()):
+		return false, nil
+	}
+	return false, fmt.Errorf("the inspect of the image %s failed: %s", exports.Value(c.Image, false), engineError(errOut.Bytes(), err))
+}
+
+// HasRuntime reports whether the engine has the container runtime [Checker.Runtime],
+// with docker info, which starts nothing. A checker with no runtime has it, and so has
+// one whose runtime is a name that Docker starts as a containerd shim although its list
+// omits it, see shimRuntimeName. An engine whose runtimes do not list the name is false
+// with no error; an info that fails, such as one of an engine that is not reachable, or
+// one that does not report its runtimes as Docker does, is an error.
+func (c *Checker) HasRuntime(ctx context.Context) (bool, error) {
+	if c.Runtime == "" || shimRuntimeName(c.Runtime) {
+		return true, nil
+	}
+	var out, errOut bytes.Buffer
+	if err := c.engine(ctx, engineWait, &out, &errOut, "info", "--format", "{{json .Runtimes}}"); err != nil {
+		return false, fmt.Errorf("the inspect of the engine's runtimes failed: %s", engineError(errOut.Bytes(), err))
+	}
+	var runtimes map[string]json.RawMessage
+	if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &runtimes); err != nil || runtimes == nil {
+		return false, errors.New("the engine's list of runtimes does not read")
+	}
+	_, has := runtimes[c.Runtime]
+	return has, nil
+}
+
+// shimRuntimeName reports whether Docker starts a container under the runtime name as a
+// containerd shim, although docker info does not list it: moby v28.0.0 daemon/runtime_unix.go:253-279,
+// isPermissibleC8dRuntimeName, "no '/' ... at least one '.' ... does not begin with a '.'".
+func shimRuntimeName(name string) bool {
+	prefix, _, dotted := strings.Cut(name, ".")
+	return dotted && prefix != "" && !strings.Contains(name, "/")
 }
 
 // limits are the flags of the check container's limits.
@@ -605,9 +738,9 @@ func (c *Checker) failure(artifactType, program string, end ended) *Failure {
 	case end.startErr != "":
 		cause := fmt.Sprintf(textNotStarted, artifactType, strings.TrimSuffix(c.mask(cleanLine(end.startErr)), "."))
 		if namesNode(program) {
-			return failure(textNoNode, cause)
+			return failureThen(textNoNode, ", then run again.", cause)
 		}
-		return failure(fmt.Sprintf(textNoProgram, exports.Value(program, false)), cause)
+		return failureThen(textNoProgram, ", then run again.", fmt.Sprintf(textProgramIs, exports.Value(program, false))+"\n  "+cause)
 	case end.exitCode == 0:
 		return nil
 	}
@@ -625,7 +758,7 @@ func (c *Checker) mask(text string) string {
 
 // findings are the findings of a check that exited with code: the lines of stdout; when
 // stdout has none, [textStderrLabel] and then the lines of stderr; when neither has one,
-// [textNoOutput] alone. Each line is without control characters and masked, cut to
+// [textNoOutput] alone. Each line is as [cleanLine] cleans it and masked, cut to
 // [maxFinding] characters, at most [maxFindings] of them, the label included. An empty
 // line is no finding.
 func findings(code int, stdout, stderr []byte, mask func(string) string) []string {
@@ -650,8 +783,8 @@ func findings(code int, stdout, stderr []byte, mask func(string) string) []strin
 	return append(label, lines...)
 }
 
-// cleanLines are the lines of b without control characters, and without the lines that
-// are then empty or blank.
+// cleanLines are the lines of b as [cleanLine] cleans them, without the lines that are
+// then empty or blank.
 func cleanLines(b []byte) []string {
 	var out []string
 	for _, line := range strings.Split(string(b), "\n") {
@@ -662,10 +795,12 @@ func cleanLines(b []byte) []string {
 	return out
 }
 
-// cleanLine is line as valid UTF-8 without control characters.
+// cleanLine is line as valid UTF-8 without the characters that [primitives.StopsLine]
+// stops: control characters, format characters other than U+200C and U+200D, and U+2028
+// and U+2029, so that no character such as U+202E shows a name in it reversed.
 func cleanLine(line string) string {
 	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		if primitives.StopsLine(r) {
 			return -1
 		}
 		return r
@@ -709,10 +844,13 @@ func shebang(program string) []string {
 // could not start.
 var tiniFatal = regexp.MustCompile(`^\[FATAL tini \(\d+\)\] `)
 
-// noSuchImage reports whether the engine's error is for an image it does not hold.
+// noSuchImage reports whether the engine's error is for an image it does not hold:
+// Docker's and nerdctl's "No such image" or "Unable to find image", Podman's "image not
+// known", such as "Error: example.com/agent:1: image not known".
 func noSuchImage(text string) bool {
 	text = strings.ToLower(text)
-	return strings.Contains(text, "no such image") || strings.Contains(text, "unable to find image")
+	return strings.Contains(text, "no such image") || strings.Contains(text, "unable to find image") ||
+		strings.Contains(text, "image not known")
 }
 
 // engineError is the last line the engine's command printed, or err with none.
@@ -723,7 +861,7 @@ func engineError(errOut []byte, err error) string {
 	return err.Error()
 }
 
-// lastLine is the last line of b that is not blank, without control characters.
+// lastLine is the last line of b that is not blank, as [cleanLine] cleans it.
 func lastLine(b []byte) string {
 	lines := cleanLines(b)
 	if len(lines) == 0 {
@@ -741,15 +879,20 @@ func containerName() (string, error) {
 	return containerPrefix + hex.EncodeToString(b), nil
 }
 
-// bindMount is one --mount value of a read-only bind. The value is comma-separated
-// fields, so a path that contains a comma or a quote is an error, as the wall has it.
-func bindMount(src, dst string) (string, error) {
+// bindMount is one --mount value of a bind, read-only unless writable. The value is
+// comma-separated fields, so a path that contains a comma or a quote is an error, as the
+// wall has it.
+func bindMount(src, dst string, writable bool) (string, error) {
 	for _, p := range []string{src, dst} {
 		if strings.ContainsAny(p, ",\"\n") {
 			return "", fmt.Errorf("the path %s contains a comma or a quote, and the check's container cannot mount it", exports.Value(p, true))
 		}
 	}
-	return "type=bind,src=" + src + ",dst=" + dst + ",readonly", nil
+	mount := "type=bind,src=" + src + ",dst=" + dst
+	if !writable {
+		mount += ",readonly"
+	}
+	return mount, nil
 }
 
 // capped keeps what is written to it up to limit bytes, and takes the rest without

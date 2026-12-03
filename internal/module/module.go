@@ -12,10 +12,13 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/qoryai/forager/accesskey"
 	"gopkg.in/yaml.v3"
 
+	"github.com/qoryai/qory/internal/agentenv"
+	"github.com/qoryai/qory/internal/denylist"
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/runapi"
 	"github.com/qoryai/qory/internal/stack"
@@ -50,11 +53,14 @@ type Manifest struct {
 	// Default is the variant a runtime without its own gets, or "fail" to refuse the
 	// compose. It comes from the default key among the variants.
 	Default string
-	// Env are the environment variables the module exports, name to a path inside the
-	// module relative to its root, cleaned, "." for the root itself. The compose turns
-	// each into $QORY_HARNESS_HOME/modules/<name>/<path> and the runtimes with a place
-	// for environment write them. A key is a POSIX environment variable name other than
-	// QORY_HARNESS_HOME.
+	// Env are the environment variables the module exports, name to a path, cleaned: a
+	// relative path is inside the module, relative to its root, "." for the root itself,
+	// and an absolute path is outside the module, such as a tool's store. The compose
+	// turns a relative path into $QORY_HARNESS_HOME/modules/<name>/<path> and keeps an
+	// absolute one as it is, and the runtimes with a place for environment write them. A
+	// key is a POSIX environment variable name other than QORY_HARNESS_HOME, and not one
+	// that Forager's deny list matches, see [denylist], one of [agentenv.Names], or an
+	// LD_ name.
 	Env map[string]string
 	// Requires is what the module's entries need composed beside them: per entry this
 	// module ships, keyed <kind>/<name>, the entries it needs as <kind>/<name>, sorted.
@@ -69,22 +75,36 @@ type Manifest struct {
 	// which states that the module reaches nothing. Forager distinguishes the two.
 	Egress []string
 	// Roles are the roles the module's documents reference, by kind and then by role, each
-	// set to one, the number of entries that fill the role. Nil when the manifest has no
-	// roles key.
+	// set to one, for a role one entry fills, or many, for a group role several agents
+	// fill. Only an agents role can be many. Nil when the manifest has no roles key.
 	Roles stack.Roles
-	// Provides are the roles the module fills, by kind and then by role, each to the name
-	// of the entry that fills it. The compose sets a role from the modules' provides
-	// after the base's bind and before the checkout's. Nil when the manifest has none.
-	Provides stack.Roles
+	// Provides are the roles the module fills, by kind and then by role: a role to the
+	// name of the entry that fills it, a group role to a list of agents it adds to the
+	// group. The compose sets a role from the modules' provides after the base's bind
+	// and before the checkout's. Zero when the manifest has none.
+	Provides stack.Fills
 	// PushChecks are the checks the module declares for the files of an artifact type,
 	// one per type, in the order of the file; nil when the manifest has none.
 	PushChecks []PushCheck
+	// SubmitProgram is the program of the submit step the module ships, nil when the
+	// manifest has no submit_program key. See [SubmitProgram].
+	SubmitProgram *SubmitProgram
+	// ScopeChecks are the scope checks the module declares, by the artifact type of a
+	// plan: for each type, one command, the program, a path inside the module, cleaned,
+	// and its arguments. Nil when the manifest has none.
+	// Only a module of a run's base stack counts, see ScopeChecks of the compose result.
+	ScopeChecks map[string][]string
+	// Contracts are the role contracts the module declares, each the path of the
+	// contract file inside the module, cleaned, keyed <kind>/<role>: the path in the
+	// role's map form, roles: {agents: {developer: {fill: one, contract: <path>}}}. Nil
+	// when the manifest declares none. See [Contract].
+	Contracts map[string]string
 }
 
 // PushCheck is one check a module declares for the files of one artifact type.
 type PushCheck struct {
 	// Type is the artifact type: lowercase letters and digits in groups joined by single
-	// hyphens, at most 64 bytes.
+	// hyphens, starting with a letter, at most 64 bytes.
 	Type string
 	// Command is the program and its arguments. The program is a path inside the module,
 	// relative to its root, cleaned.
@@ -92,6 +112,15 @@ type PushCheck struct {
 	// Reads are the other artifact types the check reads, each once, in the order of the
 	// file; nil for none.
 	Reads []string
+}
+
+// SubmitProgram is the program a module ships for the submit step of a local run: it reads
+// the draft document and writes the forge's links and draft into it. A composed harness has at
+// most one.
+type SubmitProgram struct {
+	// Command is the program and its arguments. The program is a path inside the module,
+	// relative to its root, cleaned, with no .. part.
+	Command []string
 }
 
 // InsideModule reports whether path is a relative path that stays inside the module:
@@ -122,6 +151,15 @@ type rawManifest struct {
 	Roles       yaml.Node              `yaml:"roles,omitempty"`
 	Provides    yaml.Node              `yaml:"provides,omitempty"`
 	PushChecks  []rawPushCheck         `yaml:"push_checks,omitempty"`
+	// SubmitProgram is the submit_program item as it is written; nil when absent.
+	SubmitProgram *rawSubmitProgram `yaml:"submit_program,omitempty"`
+	ScopeChecks   yaml.Node         `yaml:"scope_checks,omitempty"`
+}
+
+// rawSubmitProgram is the submit_program item as it is written. The command's items stay
+// nodes for the reason [rawPushCheck] gives.
+type rawSubmitProgram struct {
+	Command []yaml.Node `yaml:"command"`
 }
 
 // rawPushCheck is one push_checks item as it is written. The command's items stay nodes,
@@ -171,6 +209,38 @@ type Entry struct {
 	// Tier is the tier an agent's frontmatter model sets as a placeholder, one of
 	// [Tiers]; "" for an agent with a model id or none, and for every other kind.
 	Tier string
+	// Front is, per key of References that a document's frontmatter references, the
+	// first such document, relative to the module root with forward slashes; nil for
+	// none.
+	Front map[string]string
+	// In is, per key of References, the first document that references it, relative to
+	// the module root with forward slashes, in the order [Documents] lists the files.
+	In map[string]string
+	// Paths are the globs an agent's frontmatter paths sets, the files of a change the
+	// agent reads, from the checkout root; nil for an agent without the key, which reads
+	// every change, and for every other kind. A renderer leaves the key out of the
+	// agent's file.
+	Paths []string
+	// Note is the note a skill is, read from its SKILL.md frontmatter keys notes_for and
+	// paths; nil for a skill without notes_for and for every other kind.
+	Note *Note
+}
+
+// Note is a skill that carries knowledge for the agents that fill some roles, a note that a
+// script attaches to the start of such an agent when a change touches one of its paths.
+type Note struct {
+	// Roles are the roles the frontmatter key notes_for lists, as written: developer, not
+	// agents/developer. A single value reads as a list of one. None is empty.
+	Roles []string
+	// Paths are the globs of the frontmatter key paths, from the checkout root, as
+	// written, at least one, none empty, in the grammar of an agent's paths.
+	Paths []string
+	// Err is the refusal of a note whose keys are wrong, with [exports.ModulePlace] for
+	// the module and the file filled in; nil for a note that reads. Reading a module
+	// refuses nothing: the compose returns Err only for a skill it includes, so a skill
+	// that an exclude or an only leaves out is never checked. Roles and Paths are empty
+	// with Err.
+	Err error
 }
 
 // Module is a module read from disk.
@@ -195,10 +265,16 @@ type Module struct {
 	Instructions string
 }
 
-// readRequirement reads one requires item: the entry it names, as <kind>/<name>, and what
-// the entry needs, as sorted <kind>/<name> keys. The mcp key holds the entry's name when
-// it is a string and needed servers when it is a list.
-func readRequirement(item map[string]yaml.Node) (entry string, needs []string, err error) {
+// readRequirement reads one requires item, the item at index i of the list: the entry it
+// names, as <kind>/<name>, and what the entry needs, as sorted <kind>/<name> keys. The mcp
+// key is the entry's name when it is a string, and the needed servers when it is a list. A
+// refusal has [exports.FilePlace], for the manifest's path, and starts with its fix.
+func readRequirement(item map[string]yaml.Node, i int) (entry string, needs []string, err error) {
+	at := fmt.Sprintf("requires[%d]", i)
+	const kinds = "skills, agents, commands, output-styles, hooks, mcp, and files"
+	refuse := func(fix string, lines ...string) error {
+		return exports.Refuse(fix, append(lines, "The manifest is "+exports.FilePlace+".")...)
+	}
 	keys := make([]string, 0, len(item))
 	for k := range item {
 		keys = append(keys, k)
@@ -210,33 +286,41 @@ func readRequirement(item map[string]yaml.Node) (entry string, needs []string, e
 		if one && !(k == "mcp" && node.Kind == yaml.SequenceNode) {
 			var name string
 			if err := node.Decode(&name); err != nil || name == "" {
-				return "", nil, fmt.Errorf("%s selects no entry; it is the entry's name, as %s: <name>", k, k)
+				return "", nil, refuse(fmt.Sprintf("Set %s in %s to the entry's name, as %s: <name>.", k, at, k),
+					fmt.Sprintf("The value of %s in %s is empty or not a string.", k, at))
 			}
 			if entry != "" {
-				return "", nil, fmt.Errorf("selects two entries; an item selects one, as skill: <name>, and lists what it needs under skills, agents, commands, output-styles, hooks, mcp and files")
+				return "", nil, refuse(fmt.Sprintf("Remove one of the two entries from %s.", at),
+					"An item selects one entry, as skill: <name>, and lists what it needs under "+kinds+".")
 			}
 			entry = kind + "/" + name
 			continue
 		}
 		if !isKind(k) {
-			return "", nil, fmt.Errorf("key %s is not one requires reads; an item selects its entry as skill, agent, command, output-style, hook, mcp or file, and what it needs under skills, agents, commands, output-styles, hooks, mcp and files", accesskey.ShownName(k, true))
+			return "", nil, refuse(fmt.Sprintf("Remove the key %s from %s.", accesskey.ShownName(k, true), at),
+				"An item selects its entry as skill, agent, command, output-style, hook, mcp, or file, and lists what it needs under "+kinds+".")
 		}
 		var names []string
 		if err := node.Decode(&names); err != nil || len(names) == 0 {
-			return "", nil, fmt.Errorf("%s is empty; it lists the %s the entry needs", k, k)
+			return "", nil, refuse(fmt.Sprintf("List the %s the entry needs under %s in %s, or remove %s.", k, k, at, k),
+				fmt.Sprintf("%s in %s is empty.", k, at))
 		}
 		for _, name := range names {
 			if name == "" {
-				return "", nil, fmt.Errorf("%s lists an empty entry", k)
+				return "", nil, refuse(fmt.Sprintf("Remove the empty entry from %s in %s.", k, at),
+					fmt.Sprintf("%s in %s lists an empty entry.", k, at))
 			}
 			needs = append(needs, k+"/"+name)
 		}
 	}
 	if entry == "" {
-		return "", nil, fmt.Errorf("selects no entry; an item selects one, as skill: <name>, and lists what it needs under skills, agents, commands, output-styles, hooks, mcp and files")
+		return "", nil, refuse(fmt.Sprintf("Select an entry in %s, as skill: <name>.", at),
+			"An item selects one entry, as skill: <name>, and lists what it needs under "+kinds+".")
 	}
 	if len(needs) == 0 {
-		return "", nil, fmt.Errorf("lists nothing the entry needs under skills, agents, commands, output-styles, hooks, mcp or files")
+		return "", nil, refuse(fmt.Sprintf("List what the entry needs in %s.", at),
+			"Use "+strings.Replace(kinds, "and files", "or files", 1)+".",
+			fmt.Sprintf("%s lists nothing the entry needs.", at))
 	}
 	sort.Strings(needs)
 	return entry, needs, nil
@@ -274,9 +358,9 @@ var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // These are errors: an unknown field, an apiVersion other than [stack.APIVersion] or a
 // retired spelling of it, a missing name, a default that selects something other than
 // a declared variant or "fail", an env key that is not an environment variable name or
-// is QORY_HARNESS_HOME, an env value that is not a relative path inside the module,
-// roles or provides for which [stack.ReadRoles] returns an error, roles with every
-// value one, and a push_checks item whose type is not an artifact type or repeats one,
+// is QORY_HARNESS_HOME or a name [deniedEnv] reports, an env value that is neither a relative path inside the
+// module nor an absolute path,
+// roles or provides for which [stack.ReadRoles] returns an error, and a push_checks item whose type is not an artifact type or repeats one,
 // or whose command is empty or does not start with a relative path inside the module
 // with no .. part, or whose reads lists a value that is not an artifact type, or one
 // type twice. Every error contains the manifest path; an error about roles or
@@ -284,7 +368,12 @@ var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // key secret or a run key, a key of env, of variants or of a requires item, an entry a
 // requires item lists, and the variant default selects, is printed as
 // [accesskey.ShownName] prints it, and a value it writes as [exports.Value] prints it.
-// The env values come back cleaned, "." for the root.
+// The env values come back cleaned, "." for the root, an absolute path as absolute.
+//
+// An agents role under roles may be a map, {fill: one, contract: <path>}, which reads as
+// its fill, one or many, with the contract's path in [Manifest.Contracts]. A map with
+// another key or without fill, a contract that is not a path inside the module, and a
+// map for a role that is not an agents role are errors.
 //
 // A requires item selects one entry of the module by its singular kind and lists what it
 // needs under the plural kinds:
@@ -311,19 +400,80 @@ func ReadManifestIn(root *os.Root, dir string) (*Manifest, error) {
 	return parseManifest(dir, data, err)
 }
 
+// CausedRefusal is a [exports.Refusal] that unwraps to the error that caused it, so a caller
+// still matches that error, such as a *yaml.TypeError, with errors.As. The refusal's text
+// has the cause only as the caller printed it, with any value that contains a secret left
+// out, and the cause under Unwrap is as [exports.HideValueError] returns it.
+type CausedRefusal struct {
+	*exports.Refusal
+	cause error
+}
+
+// Caused is a [CausedRefusal] of cause with the fix and the lines after it, as
+// [exports.Refuse] writes them.
+func Caused(cause error, fix string, lines ...string) error {
+	return &CausedRefusal{exports.Refuse(fix, lines...), cause}
+}
+
+// Unwrap returns the error that caused the refusal.
+func (c *CausedRefusal) Unwrap() error { return c.cause }
+
+// In is the refusal with file at [exports.FilePlace], as [exports.Refusal.In].
+func (c *CausedRefusal) In(file string) error {
+	return &CausedRefusal{c.Refusal.In(file).(*exports.Refusal), c.cause}
+}
+
+// Prefixed is err with prefix at [exports.ModulePlace] when err is a [CausedRefusal], and
+// otherwise as [exports.Prefixed] returns it.
+func Prefixed(prefix string, err error) error {
+	if c, ok := err.(*CausedRefusal); ok {
+		return &CausedRefusal{exports.Prefixed(prefix, c.Refusal).(*exports.Refusal), c.cause}
+	}
+	return exports.Prefixed(prefix, err)
+}
+
+// deniedEnv is why a module's env may not set name, shown as shown, regardless of case;
+// "" when it may. A name or a pattern of Forager's deny list, its forge tokens and model
+// keys included, never reaches the agent or the set-up. One of [agentenv.Names], or a
+// name that starts with LD_, the dynamic linker's, changes the code programs load.
+func deniedEnv(name, shown string) (string, error) {
+	denied, err := denylist.Denied(name)
+	if err == nil && !denied {
+		denied, err = denylist.Credential(name)
+	}
+	switch {
+	case err != nil:
+		return "", err
+	case denied:
+		return fmt.Sprintf("A run never passes %s to the agent or the set-up, so a module cannot set it.", shown), nil
+	case strings.HasPrefix(strings.ToUpper(name), "LD_") || slices.ContainsFunc(agentenv.Names, func(n string) bool { return strings.EqualFold(n, name) }):
+		return fmt.Sprintf("%s changes the code that programs load, so a module cannot set it.", shown), nil
+	}
+	return "", nil
+}
+
 // parseManifest is the manifest of the module directory dir in data, the bytes a read of
 // its qory-module.yaml returned, or the refusal of err, that read's error.
 func parseManifest(dir string, data []byte, err error) (*Manifest, error) {
 	path := filepath.Join(dir, ManifestName)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("%s has no %s; a module has one that defines its name", exports.HidePath(dir), ManifestName)
+		return nil, exports.Refuse("Add "+ManifestName+" to the module directory.",
+			fmt.Sprintf("%s has no %s, and a module has one that defines its name.", exports.HidePath(dir), ManifestName))
 	}
 	// The directory of a module listed by name is that name, which the errors print as
 	// exports.HidePath prints it.
 	if err != nil {
-		return nil, exports.HideError(err)
+		return nil, exports.ReadErrorOf(ManifestName+" of "+exports.ModulePlace, path, err)
 	}
 	path = exports.HidePath(path)
+	refuse := func(fix string, lines ...string) error {
+		return exports.Refuse(fix, append(lines, "The manifest is "+path+".")...)
+	}
+	// caused is refuse for a refusal that unwraps to err, with its text as HideValueError prints it.
+	caused := func(err error, fix string) error {
+		err = exports.HideValueError(err, "")
+		return Caused(err, fix, err.Error(), "The manifest is "+path+".")
+	}
 	raw := rawManifest{}
 	dec := yaml.NewDecoder(strings.NewReader(string(data)))
 	dec.KnownFields(true)
@@ -332,10 +482,10 @@ func parseManifest(dir string, data []byte, err error) (*Manifest, error) {
 	}
 	current, err := exports.ResolveAPIVersion(raw.APIVersion)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, exports.HideValueError(err, ""))
+		return nil, exports.HideValueError(exports.AtPath(path, err), "")
 	}
 	if raw.Name == "" {
-		return nil, fmt.Errorf("%s: name is required", path)
+		return nil, refuse("Add name to "+ManifestName+".", "A manifest defines the module's name.")
 	}
 	m := &Manifest{APIVersion: current, Name: raw.Name, Description: raw.Description}
 	if current != raw.APIVersion {
@@ -343,14 +493,26 @@ func parseManifest(dir string, data []byte, err error) (*Manifest, error) {
 	}
 	for key, value := range raw.Env {
 		if key == "QORY_HARNESS_HOME" {
-			return nil, fmt.Errorf("%s: env.QORY_HARNESS_HOME is qory's; a module exports another name", path)
+			return nil, refuse("Remove env.QORY_HARNESS_HOME from the manifest.", "qory sets QORY_HARNESS_HOME, so a module exports another name.")
 		}
 		if !envName.MatchString(key) {
-			return nil, fmt.Errorf("%s: env: %s is not an environment variable name", path, accesskey.ShownName(key, false))
+			return nil, refuse(fmt.Sprintf("Rename the key %s in env of the manifest.", accesskey.ShownName(key, false)),
+				fmt.Sprintf("%s is not an environment variable name.", accesskey.ShownName(key, false)))
+		}
+		cause, err := deniedEnv(key, accesskey.ShownName(key, false))
+		if err != nil {
+			return nil, err
+		}
+		if cause != "" {
+			return nil, refuse(fmt.Sprintf("Remove env.%s from the manifest.", accesskey.ShownName(key, false)), cause)
 		}
 		clean, ok := InsideModule(value)
+		if !ok && filepath.IsAbs(value) {
+			clean, ok = filepath.Clean(value), true
+		}
 		if !ok {
-			return nil, fmt.Errorf("%s: env.%s: %s is not a path inside the module", path, accesskey.ShownName(key, false), exports.Value(value, false))
+			return nil, refuse(fmt.Sprintf("Set env.%s to a path inside the module or an absolute path.", accesskey.ShownName(key, false)),
+				fmt.Sprintf("%s is neither a path inside the module nor an absolute path.", exports.Value(value, false)))
 		}
 		if m.Env == nil {
 			m.Env = map[string]string{}
@@ -358,13 +520,14 @@ func parseManifest(dir string, data []byte, err error) (*Manifest, error) {
 		m.Env[key] = clean
 	}
 	for i, item := range raw.Requires {
-		entry, needs, err := readRequirement(item)
+		entry, needs, err := readRequirement(item, i)
 		if err != nil {
-			return nil, fmt.Errorf("%s: requires[%d]: %w", path, i, err)
+			return nil, exports.AtPath(path, err)
 		}
 		if _, dup := m.Requires[entry]; dup {
 			kind, name, _ := strings.Cut(entry, "/")
-			return nil, fmt.Errorf("%s: requires lists %s twice", path, Describe(kind, accesskey.ShownName(name, false)))
+			return nil, refuse(fmt.Sprintf("Remove one of the two requires items for %s.", Describe(kind, accesskey.ShownName(name, false))),
+				fmt.Sprintf("The requires lists %s twice.", Describe(kind, accesskey.ShownName(name, false))))
 		}
 		if m.Requires == nil {
 			m.Requires = map[string][]string{}
@@ -375,7 +538,8 @@ func parseManifest(dir string, data []byte, err error) (*Manifest, error) {
 		m.Egress = []string{}
 		for _, host := range *raw.Egress {
 			if !EgressHost.MatchString(host) {
-				return nil, fmt.Errorf("%s: egress: %s is not a lower-case host name or a *. suffix; no port, path or scheme", path, exports.Value(host, true))
+				return nil, refuse("Set each egress entry to a lower-case host name or a *. suffix.",
+					fmt.Sprintf("%s is not one, and an entry has no port, path, or scheme.", exports.Value(host, true)))
 			}
 			if !slices.Contains(m.Egress, host) {
 				m.Egress = append(m.Egress, host)
@@ -386,36 +550,49 @@ func parseManifest(dir string, data []byte, err error) (*Manifest, error) {
 	if m.PushChecks, err = readPushChecks(path, raw.PushChecks); err != nil {
 		return nil, err
 	}
+	if m.SubmitProgram, err = readSubmitProgram(path, raw.SubmitProgram); err != nil {
+		return nil, err
+	}
+	if m.ScopeChecks, err = readScopeChecks(path, &raw.ScopeChecks); err != nil {
+		return nil, err
+	}
+	if m.Contracts, err = readContracts(path, &raw.Roles); err != nil {
+		return nil, err
+	}
 	for _, part := range []struct {
 		key    string
 		node   *yaml.Node
 		counts bool
-		to     *stack.Roles
-	}{{"roles", &raw.Roles, true, &m.Roles}, {"provides", &raw.Provides, false, &m.Provides}} {
+		to     *stack.Fills
+	}{{"roles", &raw.Roles, true, nil}, {"provides", &raw.Provides, false, &m.Provides}} {
 		if part.node.Kind == 0 {
 			continue
 		}
-		r, err := stack.ReadRoles(part.node, part.key, part.counts)
-		var re *stack.RolesError
-		if errors.As(err, &re) {
-			return nil, re.In(path)
+		one, many, err := stack.ReadRoles(part.node, part.key, part.counts)
+		var in exports.InFile
+		if errors.As(err, &in) {
+			return nil, in.In(path)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("%s: %s: %w", path, part.key, exports.HideValueError(err, ""))
+			return nil, caused(err, fmt.Sprintf("Correct %s in the manifest.", part.key))
 		}
-		*part.to = r
+		if part.to == nil {
+			m.Roles = one
+			continue
+		}
+		*part.to = stack.Fills{One: one, Many: many}
 	}
 	for name, node := range raw.Variants {
 		if name == "default" {
 			if err := node.Decode(&m.Default); err != nil {
-				return nil, fmt.Errorf("%s: variants.default: %w", path, err)
+				return nil, caused(err, "Set variants.default to a variant name, or `fail`.")
 			}
 			continue
 		}
 		v := Variant{}
 		if err := node.Decode(&v); err != nil {
 			// The decoder quotes up to ten characters of a value that is not a map.
-			return nil, fmt.Errorf("%s: variants.%s: %w", path, accesskey.ShownName(name, false), exports.HideValueError(err, ""))
+			return nil, caused(err, fmt.Sprintf("Set variants.%s to a map of a kind to a directory.", accesskey.ShownName(name, false)))
 		}
 		if m.Variants == nil {
 			m.Variants = map[string]Variant{}
@@ -424,7 +601,8 @@ func parseManifest(dir string, data []byte, err error) (*Manifest, error) {
 	}
 	if m.Default != "" && m.Default != "fail" {
 		if _, ok := m.Variants[m.Default]; !ok {
-			return nil, fmt.Errorf("%s: variants.default selects %s, which is not a variant", path, accesskey.ShownName(m.Default, true))
+			return nil, refuse("Set variants.default to a variant the manifest declares, or `fail`.",
+				fmt.Sprintf("variants.default is %s, which is not a variant.", accesskey.ShownName(m.Default, true)))
 		}
 	}
 	return m, nil
@@ -437,41 +615,122 @@ func parseManifest(dir string, data []byte, err error) (*Manifest, error) {
 func readPushChecks(path string, items []rawPushCheck) ([]PushCheck, error) {
 	var out []PushCheck
 	seen := map[string]bool{}
+	refuse := func(fix string, lines ...string) error {
+		return exports.Refuse(fix, append(lines, "The manifest is "+path+".")...)
+	}
+	const typeRule = "An artifact type is lowercase letters and digits in groups joined by single hyphens, starting with a letter, at most 64 bytes."
 	for i, item := range items {
 		if !runapi.ArtifactName(item.Type) {
-			return nil, fmt.Errorf("%s: push_checks[%d].type: set it to an artifact type, lowercase letters and digits in groups joined by single hyphens, at most 64 bytes. The value is %s", path, i, exports.Value(item.Type, true))
+			return nil, refuse(fmt.Sprintf("Set push_checks[%d].type to an artifact type.", i), typeRule, "The value is "+exports.Value(item.Type, true)+".")
 		}
 		if seen[item.Type] {
-			return nil, fmt.Errorf("%s: push_checks: remove one of the two checks for %s. A module has one check per type", path, item.Type)
+			return nil, refuse(fmt.Sprintf("Remove one of the two push checks for %s.", item.Type), "A module has one check per type.")
 		}
 		seen[item.Type] = true
 		if len(item.Command) == 0 {
-			return nil, fmt.Errorf("%s: push_checks[%d].command: set it to the program's path inside the module, then its arguments. The list is empty", path, i)
+			return nil, refuse(fmt.Sprintf("Set push_checks[%d].command to the program's path inside the module, then its arguments.", i), "The list is empty.")
 		}
 		words := make([]string, len(item.Command))
 		for j, node := range item.Command {
 			if node.Kind != yaml.ScalarNode || node.Tag != "!!str" {
-				return nil, fmt.Errorf("%s: push_checks[%d].command[%d]: set it to a string, quoted when it reads as a number or a boolean", path, i, j)
+				return nil, refuse(fmt.Sprintf("Set push_checks[%d].command[%d] to a string, quoted when it reads as a number or a boolean.", i, j), "The item is not a string.")
 			}
 			words[j] = node.Value
 		}
 		// No .. part at all, as the schema has it, though a/../b would stay inside.
 		program, ok := InsideModule(words[0])
 		if !ok || slices.Contains(strings.Split(filepath.ToSlash(words[0]), "/"), "..") {
-			return nil, fmt.Errorf("%s: push_checks[%d].command: set the first item to a path inside the module. %s is not one", path, i, exports.Value(words[0], true))
+			return nil, refuse(fmt.Sprintf("Set the first item of push_checks[%d].command to a path inside the module.", i), exports.Value(words[0], true)+" is not one.")
 		}
 		command := append([]string{program}, words[1:]...)
 		var reads []string
 		for j, node := range item.Reads {
 			if node.Kind != yaml.ScalarNode || node.Tag != "!!str" || !runapi.ArtifactName(node.Value) {
-				return nil, fmt.Errorf("%s: push_checks[%d].reads[%d]: set it to an artifact type, lowercase letters and digits in groups joined by single hyphens, at most 64 bytes. The value is %s", path, i, j, exports.Value(node.Value, true))
+				return nil, refuse(fmt.Sprintf("Set push_checks[%d].reads[%d] to an artifact type.", i, j), typeRule, "The value is "+exports.Value(node.Value, true)+".")
 			}
 			if slices.Contains(reads, node.Value) {
-				return nil, fmt.Errorf("%s: push_checks[%d].reads: remove one of the two items %s. A type is listed once", path, i, node.Value)
+				return nil, refuse(fmt.Sprintf("Remove one of the two items %s from push_checks[%d].reads.", node.Value, i), "A type is listed once.")
 			}
 			reads = append(reads, node.Value)
 		}
 		out = append(out, PushCheck{Type: item.Type, Command: command, Reads: reads})
+	}
+	return out, nil
+}
+
+// readSubmitProgram checks the submit_program item of the manifest at path: a command
+// whose first item is a path inside the module with no .. part, and whose other items are
+// strings. It returns the item with the program's path cleaned, nil for none.
+func readSubmitProgram(path string, item *rawSubmitProgram) (*SubmitProgram, error) {
+	if item == nil {
+		return nil, nil
+	}
+	refuse := func(fix string, lines ...string) error {
+		return exports.Refuse(fix, append(lines, "The manifest is "+path+".")...)
+	}
+	if len(item.Command) == 0 {
+		return nil, refuse("Set submit_program.command to the program's path inside the module, then its arguments.", "The list is empty.")
+	}
+	words := make([]string, len(item.Command))
+	for i, node := range item.Command {
+		if node.Kind != yaml.ScalarNode || node.Tag != "!!str" {
+			return nil, refuse(fmt.Sprintf("Set submit_program.command[%d] to a string, quoted when it reads as a number or a boolean.", i), "The item is not a string.")
+		}
+		words[i] = node.Value
+	}
+	program, ok := InsideModule(words[0])
+	if !ok || slices.Contains(strings.Split(filepath.ToSlash(words[0]), "/"), "..") {
+		return nil, refuse("Set the first item of submit_program.command to a path inside the module.", exports.Value(words[0], true)+" is not one.")
+	}
+	return &SubmitProgram{Command: append([]string{program}, words[1:]...)}, nil
+}
+
+// readScopeChecks checks the scope_checks key of the manifest at path, a map from an
+// artifact type, in the form [runapi.ArtifactName] checks, each type once, to one command.
+// A command is a list of strings that is not empty, with a first item that is a path
+// inside the module with no .. part. It returns the map with each program's path cleaned,
+// nil for a manifest with no key.
+func readScopeChecks(path string, node *yaml.Node) (map[string][]string, error) {
+	if node.Kind == 0 {
+		return nil, nil
+	}
+	refuse := func(fix string, lines ...string) error {
+		return exports.Refuse(fix, append(lines, "The manifest is "+path+".")...)
+	}
+	const typeRule = "An artifact type is lowercase letters and digits in groups joined by single hyphens, starting with a letter, at most 64 bytes."
+	if node.Kind != yaml.MappingNode {
+		return nil, refuse("Set scope_checks to a map from an artifact type to a command.", "The value is not a map.")
+	}
+	out := map[string][]string{}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		key, command := node.Content[i], node.Content[i+1]
+		if key.Kind != yaml.ScalarNode || !runapi.ArtifactName(key.Value) {
+			return nil, refuse("Set each key of scope_checks to an artifact type.", typeRule, "The key is "+exports.Value(key.Value, true)+".")
+		}
+		typ := key.Value
+		if _, dup := out[typ]; dup {
+			return nil, refuse(fmt.Sprintf("Remove one of the two scope_checks keys for %s.", typ), "A manifest has one command per type.")
+		}
+		at := "scope_checks." + typ
+		if command.Kind != yaml.SequenceNode || len(command.Content) == 0 {
+			return nil, refuse(fmt.Sprintf("Set %s to the program's path inside the module, then its arguments.", at), "The value is not a list, or the list is empty.")
+		}
+		words := make([]string, len(command.Content))
+		for k, word := range command.Content {
+			if word.Kind == yaml.SequenceNode {
+				return nil, refuse("Give each plan type of scope_checks one command, a list of strings, not a list of lists.", fmt.Sprintf("%s[%d] is a list.", at, k))
+			}
+			if word.Kind != yaml.ScalarNode || word.Tag != "!!str" {
+				return nil, refuse(fmt.Sprintf("Set %s[%d] to a string, quoted when it reads as a number or a boolean.", at, k), "The item is not a string.")
+			}
+			words[k] = word.Value
+		}
+		// No .. part at all, as the schema has it, though a/../b would stay inside.
+		program, ok := InsideModule(words[0])
+		if !ok || slices.Contains(strings.Split(filepath.ToSlash(words[0]), "/"), "..") {
+			return nil, refuse(fmt.Sprintf("Set the first item of %s to a path inside the module.", at), exports.Value(words[0], true)+" is not one.")
+		}
+		out[typ] = append([]string{program}, words[1:]...)
 	}
 	return out, nil
 }
@@ -484,18 +743,22 @@ func readPushChecks(path string, items []rawPushCheck) ([]PushCheck, error) {
 // It returns an error when the stack forces a variant the module does not have, or forces
 // one on a module that declares none, and when the module has no variant for the runtime
 // and its default is missing or "fail". Every message lists the variant names the module
-// has. A variant's name and the runtime's are printed as [accesskey.ShownName] prints
+// has. file is the name of the file whose modules entry lists the module, which the
+// refusals print. A variant's name and the runtime's are printed as [accesskey.ShownName] prints
 // them.
-func SelectVariant(m *Manifest, forced, runtime string) (string, error) {
+func SelectVariant(m *Manifest, forced, runtime, file string) (string, error) {
 	if m == nil || len(m.Variants) == 0 {
 		if forced != "" {
-			return "", fmt.Errorf("variant %s is forced, and the module declares no variants", accesskey.ShownName(forced, true))
+			return "", exports.Refuse(fmt.Sprintf("Remove variant %s from %s in %s.", accesskey.ShownName(forced, true), exports.ModulePlace, file),
+				fmt.Sprintf("Variant %s is forced, and the module declares no variants.", accesskey.ShownName(forced, true)))
 		}
 		return "", nil
 	}
 	if forced != "" {
 		if _, ok := m.Variants[forced]; !ok {
-			return "", fmt.Errorf("variant %s is forced, and the module has no such variant; variants: %s", accesskey.ShownName(forced, true), names(m.Variants))
+			return "", exports.Refuse(fmt.Sprintf("Set the variant of %s in %s to one the module has.", exports.ModulePlace, file),
+				fmt.Sprintf("Variant %s is forced, and the module has no such variant.", accesskey.ShownName(forced, true)),
+				"The variants are "+names(m.Variants)+".")
 		}
 		return forced, nil
 	}
@@ -503,10 +766,14 @@ func SelectVariant(m *Manifest, forced, runtime string) (string, error) {
 		return runtime, nil
 	}
 	if m.Default == "fail" {
-		return "", fmt.Errorf("the module has no variant for runtime %s and its default is fail; variants: %s", accesskey.ShownName(runtime, false), names(m.Variants))
+		return "", exports.Refuse(fmt.Sprintf("Select a variant of %s in %s.", exports.ModulePlace, file),
+			fmt.Sprintf("The module has no variant for runtime %s, and its default is `fail`.", accesskey.ShownName(runtime, false)),
+			"The variants are "+names(m.Variants)+".")
 	}
 	if m.Default == "" {
-		return "", fmt.Errorf("the module has no variant for runtime %s and declares no default; variants: %s", accesskey.ShownName(runtime, false), names(m.Variants))
+		return "", exports.Refuse(fmt.Sprintf("Select a variant of %s in %s.", exports.ModulePlace, file),
+			fmt.Sprintf("The module has no variant for runtime %s, and declares no default.", accesskey.ShownName(runtime, false)),
+			"The variants are "+names(m.Variants)+".")
 	}
 	return m.Default, nil
 }
@@ -522,7 +789,13 @@ func names(v map[string]Variant) string {
 	for i, n := range ns {
 		ns[i] = accesskey.ShownName(n, false)
 	}
-	return strings.Join(ns, ", ")
+	switch len(ns) {
+	case 0, 1:
+		return strings.Join(ns, "")
+	case 2:
+		return ns[0] + " and " + ns[1]
+	}
+	return strings.Join(ns[:len(ns)-1], ", ") + ", and " + ns[len(ns)-1]
 }
 
 // Read scans the module at dir for one variant and returns what it ships. The name is the
@@ -562,45 +835,61 @@ func ReadWith(name, dir string, m *Manifest, variant string, readFile func(path 
 	l := &Module{Name: name, Dir: abs, Manifest: m, Variant: variant}
 	// shown is the module's name as the errors print it.
 	shown := accesskey.ShownName(name, false)
+	// fail is err, an error of reading the module's files, as a refusal that starts with its
+	// fix: a refusal with the module at its place, a resolveError as it is, and any other
+	// error under the line "Check that you can read the files of module <name>."
+	fail := func(err error) error {
+		if _, ok := err.(*exports.Refusal); ok {
+			return exports.Prefixed("module "+shown, err)
+		}
+		// A resolveError starts with a fix, which the line below would push down.
+		var resolve *resolveError
+		if errors.As(err, &resolve) {
+			return fmt.Errorf("%w\n  The module is %s.", err, shown)
+		}
+		return fmt.Errorf("%s\n  %w", exports.Fit("Check that you can read the files of module "+shown+"."), err)
+	}
 	dirs := map[string]string{"skills": "skills", "agents": "agents", "commands": "commands", "output-styles": "output-styles", "hooks": "hooks", "mcp": "mcp", "files": "files"}
 	if m != nil && variant != "" {
 		for kind, sub := range m.Variants[variant] {
 			if _, ok := dirs[kind]; !ok {
-				return nil, fmt.Errorf("module %s: variant %s sets kind %s", shown, accesskey.ShownName(variant, false), accesskey.ShownName(kind, true))
+				return nil, exports.Refuse(fmt.Sprintf("Remove %s from variant %s of module %s.", accesskey.ShownName(kind, true), accesskey.ShownName(variant, false), shown),
+					"A variant sets the directory of one of skills, agents, commands, output-styles, hooks, mcp, or files.")
 			}
 			clean := filepath.Clean(sub)
 			if sub == "" || clean == "." || filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
-				return nil, fmt.Errorf("module %s: variant %s reads %s from %s, which is not a directory inside the module", shown, accesskey.ShownName(variant, false), kind, exports.Value(sub, true))
+				return nil, exports.Refuse(fmt.Sprintf("Set the %s directory of variant %s to a directory inside the module.", kind, accesskey.ShownName(variant, false)),
+					fmt.Sprintf("Variant %s of module %s reads %s from %s, which is not one.", accesskey.ShownName(variant, false), shown, kind, exports.Value(sub, true)))
 			}
 			dirs[kind] = clean
 		}
 	}
 	skills, err := readSkills(dirs["skills"], filepath.Join(abs, dirs["skills"]), variantSkillDirs(m))
 	if err != nil {
-		return nil, fmt.Errorf("module %s: %w", shown, err)
+		return nil, fail(err)
 	}
 	l.Entries = append(l.Entries, skills...)
 	for _, kind := range []string{"agents", "commands", "output-styles"} {
 		es, err := readMarkdown(kind, filepath.Join(abs, dirs[kind]))
 		if err != nil {
-			return nil, fmt.Errorf("module %s: %w", shown, err)
+			return nil, fail(err)
 		}
 		l.Entries = append(l.Entries, es...)
 	}
 	hooks, err := readHooks(shown, dirs["hooks"], filepath.Join(abs, dirs["hooks"]))
 	if err != nil {
-		return nil, fmt.Errorf("module %s: %w", shown, err)
+		return nil, fail(err)
 	}
 	l.Entries = append(l.Entries, hooks...)
 	servers, mcp, err := readMCP(dirs["mcp"], filepath.Join(abs, dirs["mcp"]), readFile)
 	if err != nil {
-		return nil, fmt.Errorf("module %s: %w", shown, err)
+		return nil, fail(err)
 	}
 	l.Entries = append(l.Entries, servers...)
 	l.MCP = mcp
 	files, err := readFiles(dirs["files"], filepath.Join(abs, dirs["files"]))
 	if err != nil {
-		return nil, fmt.Errorf("module %s: %w", shown, err)
+		return nil, fail(err)
 	}
 	l.Entries = append(l.Entries, files...)
 	for i, e := range l.Entries {
@@ -613,25 +902,29 @@ func ReadWith(name, dir string, m *Manifest, variant string, readFile func(path 
 			}
 		}
 		if err := inside(abs, e.Path); err != nil {
-			if out := linkOut(shown, exports.HidePath(at), err); out != nil {
-				return nil, out
+			if out := linkOut(exports.HidePath(at), err); out != nil {
+				return nil, fail(out)
 			}
-			return nil, fmt.Errorf("module %s: %s %w", shown, exports.HidePath(at), err)
+			return nil, fail(fmt.Errorf("%s %w", exports.HidePath(at), err))
 		}
 		if e.Kind == "skills" {
 			if err := insideAll(abs, e.Path); err != nil {
-				if out := linkOut(shown, exports.HidePath(at), err); out != nil {
-					return nil, out
+				if out := linkOut(exports.HidePath(at), err); out != nil {
+					return nil, fail(out)
 				}
-				return nil, fmt.Errorf("module %s: %s/%w", shown, exports.HidePath(at), err)
+				return nil, fail(fmt.Errorf("%s/%w", exports.HidePath(at), err))
 			}
 		}
-		refs, tier, err := references(abs, e)
+		refs, err := references(abs, e)
 		if err != nil {
-			return nil, fmt.Errorf("module %s: %w", shown, err)
+			return nil, fail(err)
 		}
-		l.Entries[i].References = refs
-		l.Entries[i].Tier = tier
+		l.Entries[i].References = refs.keys
+		l.Entries[i].Tier = refs.tier
+		l.Entries[i].Front = refs.front
+		l.Entries[i].In = refs.in
+		l.Entries[i].Paths = refs.paths
+		l.Entries[i].Note = refs.note
 	}
 	sort.Slice(l.Entries, func(i, j int) bool {
 		if l.Entries[i].Kind != l.Entries[j].Kind {
@@ -647,11 +940,11 @@ func ReadWith(name, dir string, m *Manifest, variant string, readFile func(path 
 		}
 		data, err := readFile(e.Path)
 		if err != nil {
-			return nil, exports.HideError(err)
+			return nil, fail(exports.HideError(err))
 		}
 		if err := NoTier(string(data)); err != nil {
 			rel, _ := filepath.Rel(abs, e.Path)
-			return nil, fmt.Errorf("module %s: %s: %w", shown, exports.HidePath(filepath.ToSlash(rel)), err)
+			return nil, fail(exports.AtPath(exports.HidePath(filepath.ToSlash(rel)), err))
 		}
 	}
 	if m != nil {
@@ -662,47 +955,52 @@ func ReadWith(name, dir string, m *Manifest, variant string, readFile func(path 
 		for _, key := range sortedKeys(m.Requires) {
 			if !shipped[key] {
 				kind, entry, _ := strings.Cut(key, "/")
-				return nil, fmt.Errorf("module %s: requires lists %s, which the module does not ship", shown, Describe(kind, accesskey.ShownName(entry, false)))
+				needed := Describe(kind, accesskey.ShownName(entry, false))
+				fix := fmt.Sprintf("Ship %s in module %s, or remove it from the requires of the module.", needed, shown)
+				if !fits(fix) {
+					fix = fmt.Sprintf("Ship %s in module %s.\n  You can also remove it from the requires of the module.", needed, shown)
+				}
+				return nil, exports.Errorf("%s\n  The requires of module %s lists %s, and the module does not ship it.", fix, shown, needed)
 			}
 		}
 	}
 	l.Settings, err = readSettings(filepath.Join(abs, "settings"))
 	if err != nil {
-		return nil, fmt.Errorf("module %s: %w", shown, err)
+		return nil, fail(err)
 	}
 	for _, runtime := range slices.Sorted(maps.Keys(l.Settings)) {
 		files := l.Settings[runtime]
 		for _, file := range slices.Sorted(maps.Keys(files)) {
 			path := files[file]
 			if err := inside(abs, path); err != nil {
-				if out := linkOut(shown, exports.HidePath("settings/"+runtime+"/"+file), err); out != nil {
-					return nil, out
+				if out := linkOut(exports.HidePath("settings/"+runtime+"/"+file), err); out != nil {
+					return nil, fail(out)
 				}
-				return nil, fmt.Errorf("module %s: %s %w", shown, exports.HidePath("settings/"+runtime+"/"+file), err)
+				return nil, fail(fmt.Errorf("%s %w", exports.HidePath("settings/"+runtime+"/"+file), err))
 			}
 			data, err := readFile(path)
 			if err != nil {
-				return nil, exports.HideError(err)
+				return nil, fail(exports.HideError(err))
 			}
 			if err := NoTier(string(data)); err != nil {
-				return nil, fmt.Errorf("module %s: %s: %w", shown, exports.HidePath("settings/"+runtime+"/"+file), err)
+				return nil, fail(exports.AtPath(exports.HidePath("settings/"+runtime+"/"+file), err))
 			}
 		}
 	}
 	if _, err := os.Stat(filepath.Join(abs, InstructionsName)); err == nil {
 		l.Instructions = filepath.Join(abs, InstructionsName)
 		if err := inside(abs, l.Instructions); err != nil {
-			if out := linkOut(shown, InstructionsName, err); out != nil {
-				return nil, out
+			if out := linkOut(InstructionsName, err); out != nil {
+				return nil, fail(out)
 			}
-			return nil, fmt.Errorf("module %s: %s %w", shown, InstructionsName, err)
+			return nil, fail(fmt.Errorf("%s %w", InstructionsName, err))
 		}
 		data, err := readFile(l.Instructions)
 		if err != nil {
-			return nil, exports.HideError(err)
+			return nil, fail(exports.HideError(err))
 		}
 		if err := NoTier(string(data)); err != nil {
-			return nil, fmt.Errorf("module %s: %s: %w", shown, InstructionsName, err)
+			return nil, fail(exports.AtPath(InstructionsName, err))
 		}
 	}
 	return l, nil
@@ -721,7 +1019,7 @@ func ReadThrough(root *os.Root, dir, realDir string) func(path string) ([]byte, 
 		}
 		rel, err := filepath.Rel(abs, path)
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-			return nil, fmt.Errorf("Move %s inside the module. It lies outside the module, and qory reads only the module's files.", exports.HidePath(path))
+			return nil, exports.Refuse("Move the file inside the module.", exports.HidePath(path)+" lies outside the module, and qory reads only the module's files.")
 		}
 		inner, err := ResolveIn(root, realDir, rel)
 		if err != nil {
@@ -735,15 +1033,35 @@ func ReadThrough(root *os.Root, dir, realDir string) func(path string) ([]byte, 
 // maxLinks is the most links [ResolveIn] follows for one path, as many as Linux follows.
 const maxLinks = 40
 
+// ErrLeadsOut is the error [ResolveIn] wraps for a path that leads out of the module, and
+// ErrTooManyLinks the one it wraps for a path with more than 40 links. A caller matches
+// each with errors.Is.
+var (
+	ErrLeadsOut     = errors.New("the path leads out of the module")
+	ErrTooManyLinks = errors.New("the path passes more than 40 links")
+)
+
+// resolveError is an error of [ResolveIn]: its text, and the sentinel it wraps.
+type resolveError struct {
+	text string
+	err  error
+}
+
+func (e *resolveError) Error() string { return e.text }
+
+// Unwrap returns the sentinel, [ErrLeadsOut] or [ErrTooManyLinks].
+func (e *resolveError) Unwrap() error { return e.err }
+
 // ResolveIn is rel, a path relative to the directory root was opened at, with every link
 // on it followed through root: a relative link as root follows it, and an absolute one
 // only when its target lies under realDir, the real path of root's directory as recorded
 // when root was opened, at that part of the target. Nothing is resolved outside root. A
 // link that leads out of the module, an absolute link when realDir is "", and a path with
-// more than 40 links are refused. The result contains no link, as root showed it.
+// more than 40 links are refused, wrapping [ErrLeadsOut] and [ErrTooManyLinks]. The
+// result contains no link, as root showed it.
 func ResolveIn(root *os.Root, realDir, rel string) (string, error) {
 	out := func() error {
-		return fmt.Errorf("%s leads out of the module", exports.HidePath(filepath.ToSlash(rel)))
+		return &resolveError{"Point the link inside the module, or remove it.\n  " + exports.HidePath(filepath.ToSlash(rel)) + " leads out of the module.", ErrLeadsOut}
 	}
 	pending := splitPath(rel)
 	var cur []string
@@ -770,7 +1088,7 @@ func ResolveIn(root *os.Root, realDir, rel string) (string, error) {
 			continue
 		}
 		if hops++; hops > maxLinks {
-			return "", fmt.Errorf("%s passes more than %d links", exports.HidePath(filepath.ToSlash(rel)), maxLinks)
+			return "", &resolveError{fmt.Sprintf("Shorten the chain of links on the path.\n  %s passes more than %d links.", exports.HidePath(filepath.ToSlash(rel)), maxLinks), ErrTooManyLinks}
 		}
 		target, err := root.Readlink(next)
 		if err != nil {
@@ -832,9 +1150,9 @@ type outsideError struct {
 
 func (e *outsideError) Error() string { return "links to " + e.real + ", outside the module" }
 
-// linkOut is the refusal of the entry shown as name in the module shown when err is an
-// [outsideError], with its fix first, and nil for any other err.
-func linkOut(shown, name string, err error) error {
+// linkOut is the refusal of the entry shown as name, with [exports.ModulePlace] for the
+// module, when err is an [outsideError], with its fix first, and nil for any other err.
+func linkOut(name string, err error) error {
 	var out *outsideError
 	if !errors.As(err, &out) {
 		return nil
@@ -842,7 +1160,8 @@ func linkOut(shown, name string, err error) error {
 	if out.under != "" {
 		name += "/" + out.under
 	}
-	return fmt.Errorf("module %s: Remove the link %s or point it inside the module. It links to %s, outside the module, and qory reads only the module's files.", shown, name, out.real)
+	return exports.Refuse("Point the link inside "+exports.ModulePlace+", or remove it.",
+		fmt.Sprintf("The link %s leads to %s, outside the module, and qory reads only the module's files.", name, out.real))
 }
 
 // insideAll walks the skill directory at dir and checks every file and directory in it
@@ -946,7 +1265,7 @@ func (r *skillReader) read(rel, dir string, items []os.DirEntry) error {
 		info, err := os.Stat(path)
 		if err != nil {
 			if leadsNowhere(path, err) {
-				return fmt.Errorf("remove the link %s, or point it at a path that exists: it leads nowhere", exports.HidePath(at))
+				return exports.Refuse("Point the link at a path that exists, or remove it.", fmt.Sprintf("The link %s in %s leads nowhere.", exports.HidePath(at), exports.ModulePlace))
 			}
 			return exports.HideError(err)
 		}
@@ -982,11 +1301,38 @@ func (r *skillReader) add(at, name, path string) error {
 		if filepath.Base(first) != name {
 			same = "these two names differ only in case"
 		}
-		return fmt.Errorf("rename %s or %s: each skill goes to skills/<name>, and %s", exports.HidePath(first), exports.HidePath(at), same)
+		a, b := exports.HidePath(first), exports.HidePath(at)
+		fix := fmt.Sprintf("Rename %s or %s in %s.", a, b, exports.ModulePlace)
+		lines := []string{fmt.Sprintf("Each skill goes to skills/<name>, and %s.", same)}
+		if !fits(fix) {
+			fix = "Rename one of two skills in " + exports.ModulePlace + "."
+			lines = append([]string{fmt.Sprintf("The skills are %s and %s.", a, b)}, lines...)
+		}
+		return exports.Refuse(fix, lines...)
 	}
 	r.seen[key] = at
 	r.entries = append(r.entries, Entry{Kind: "skills", Name: name, Path: path})
 	return nil
+}
+
+// fits reports whether line, the first line of a refusal, has at most [exports.LineMax]
+// characters, so it has at most 100 under the "✗ " that qory prints before it, with
+// [exports.ModulePlace] in it a module as long as a refusal prints one: "module " and a
+// name of [exports.NameMax] characters.
+func fits(line string) bool {
+	line = strings.ReplaceAll(line, exports.ModulePlace, strings.Repeat("m", len("module ")+exports.NameMax))
+	return utf8.RuneCountInString(line) <= exports.LineMax
+}
+
+// jsonObjectRefusal is the refusal of the MCP server file, a path in the module as a
+// message prints it, whose content is no JSON object. The path moves to the second line
+// when it would push the first past 98 characters.
+func jsonObjectRefusal(file, cause string) error {
+	fix := fmt.Sprintf("Write %s in %s as one JSON object.", file, exports.ModulePlace)
+	if !fits(fix) {
+		return exports.Refuse("Write the MCP server file in "+exports.ModulePlace+" as one JSON object.", "The file is "+file+".", cause)
+	}
+	return exports.Refuse(fix, cause)
 }
 
 // checkGroup returns the stop for the folder at path, with no SKILL.md, printed as at, when
@@ -1000,9 +1346,9 @@ func (r *skillReader) checkGroup(at, path string) error {
 	case !none:
 		return nil
 	case folders:
-		return fmt.Errorf("add SKILL.md to %[1]s, or put a skill in a folder below it: %[1]s has no SKILL.md and no skill below it", exports.HidePath(at))
+		return exports.Refuse("Add SKILL.md to the folder, or put a skill in a folder below it.", fmt.Sprintf("%s in %s has no SKILL.md and no skill below it.", exports.HidePath(at), exports.ModulePlace))
 	}
-	return fmt.Errorf("add SKILL.md to %[1]s: %[1]s has no SKILL.md and no skill below it", exports.HidePath(at))
+	return exports.Refuse("Add SKILL.md to the folder.", fmt.Sprintf("%s in %s has no SKILL.md and no skill below it.", exports.HidePath(at), exports.ModulePlace))
 }
 
 // notAGroup is the stop for a folder that is never a group whatever is below it, nil for
@@ -1010,17 +1356,17 @@ func (r *skillReader) checkGroup(at, path string) error {
 func (r *skillReader) notAGroup(at, path string) error {
 	shown := exports.HidePath(at)
 	if r.variants[at] {
-		return fmt.Errorf("select the variant that reads %s, or change that variant's skills: a folder that a variant reads skills from is not a group", shown)
+		return exports.Refuse("Select the variant that reads the folder, or change that variant's skills.", fmt.Sprintf("%s in %s is a folder that a variant reads skills from, and such a folder is not a group.", shown, exports.ModulePlace))
 	}
 	if slices.Contains(RuntimeFolders(), filepath.Base(path)) {
-		return fmt.Errorf("rename %s, or read it through a variant: a folder named after a runtime is not a group", shown)
+		return exports.Refuse("Rename the folder, or read it through a variant.", fmt.Sprintf("%s in %s is named after a runtime, and such a folder is not a group.", shown, exports.ModulePlace))
 	}
 	self, err := os.Lstat(path)
 	if err != nil {
 		return exports.HideError(err)
 	}
 	if !self.IsDir() {
-		return fmt.Errorf("remove the link %s, or point it at a skill: it leads to a folder with no SKILL.md", shown)
+		return exports.Refuse("Point the link at a skill, or remove it.", fmt.Sprintf("The link %s in %s leads to a folder with no SKILL.md.", shown, exports.ModulePlace))
 	}
 	return nil
 }
@@ -1125,7 +1471,8 @@ func readFiles(rel, dir string) ([]Entry, error) {
 			return nil, exports.HideError(err)
 		}
 		if !info.IsDir() {
-			return nil, fmt.Errorf("%s is not under a runtime directory; a file ships as %s/<runtime>/<path>", exports.HidePath(filepath.ToSlash(rel)+"/"+rt.Name()), exports.HidePath(filepath.ToSlash(rel)))
+			return nil, exports.Refuse("Move the file into a runtime directory under files.",
+				fmt.Sprintf("%s in %s is not under a runtime directory, and a file ships as %s/<runtime>/<path>.", exports.HidePath(filepath.ToSlash(rel)+"/"+rt.Name()), exports.ModulePlace, exports.HidePath(filepath.ToSlash(rel))))
 		}
 		err = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 			if err != nil {
@@ -1205,7 +1552,9 @@ func readSettings(dir string) (map[string]map[string]string, error) {
 			}
 			if info.IsDir() {
 				sub := exports.HidePath(p.Name() + "/" + f.Name())
-				return nil, fmt.Errorf("settings/%s is a directory; settings contains one fragment per target file, and a runtime's other files go under files/%s", sub, sub)
+				return nil, exports.Refuse("Move the directory to files/<runtime>/, or replace it with a fragment file.",
+					fmt.Sprintf("settings/%s in %s is a directory, and settings has one fragment per target file.", sub, exports.ModulePlace),
+					fmt.Sprintf("A runtime's other files go under files/%s.", sub))
 			}
 			if out[p.Name()] == nil {
 				out[p.Name()] = map[string]string{}
@@ -1243,7 +1592,13 @@ func readHooks(name, rel, dir string) ([]Entry, error) {
 		}
 		if info.IsDir() {
 			sub := exports.HidePath(filepath.ToSlash(filepath.Join(rel, it.Name())))
-			return nil, fmt.Errorf("%s is a directory; a hook is one file. Keep its helpers elsewhere in the module, reached as $QORY_HARNESS_HOME/modules/%s/<path>", sub, name)
+			fix := fmt.Sprintf("Move %s out of the hooks directory of module %s.", sub, name)
+			if !fits(fix) {
+				fix = fmt.Sprintf("Move the directory out of the hooks directory of module %s.", name)
+			}
+			return nil, exports.Refuse(fix,
+				fmt.Sprintf("%s is a directory, and a hook is one file.", sub),
+				fmt.Sprintf("A hook reads its helpers at $QORY_HARNESS_HOME/modules/%s/<path>.", name))
 		}
 		es = append(es, Entry{Kind: "hooks", Name: it.Name(), Path: path})
 	}
@@ -1294,13 +1649,13 @@ func readMCP(rel, dir string, readFile func(string) ([]byte, error)) ([]Entry, m
 		file := filepath.ToSlash(filepath.Join(rel, accesskey.ShownName(strings.TrimSuffix(it.Name(), ".json"), false)+".json"))
 		var server map[string]any
 		if err := json.Unmarshal(data, &server); err != nil {
-			return nil, nil, fmt.Errorf("%s does not contain a JSON object: %w", file, err)
+			return nil, nil, jsonObjectRefusal(file, "The file does not contain a JSON object: "+exports.HideValueError(err, "").Error())
 		}
 		if server == nil {
-			return nil, nil, fmt.Errorf("%s does not contain a JSON object", file)
+			return nil, nil, jsonObjectRefusal(file, "The file contains null, which is no JSON object.")
 		}
-		if err := checkServer(server); err != nil {
-			return nil, nil, fmt.Errorf("%s: %w", file, err)
+		if err := checkServer(file, server); err != nil {
+			return nil, nil, err
 		}
 		name := strings.TrimSuffix(it.Name(), ".json")
 		servers[name] = server
@@ -1316,38 +1671,43 @@ func readMCP(rel, dir string, readFile func(string) ([]byte, error)) ([]Entry, m
 // mcp.schema.json refuses: a key no runtime reads, no command and no url, both, a command
 // or url that is not a non-empty string, a type outside stdio, http and sse, an args
 // element or an env or headers value that is not a string, a description that is not a
-// string. A value the refusal prints is printed as [shownJSON] prints it.
-func checkServer(server map[string]any) error {
+// string. The refusal starts with its fix, and its last line has file, the path of the
+// server file in the module. A value the refusal prints is printed as [shownJSON] prints
+// it.
+func checkServer(file string, server map[string]any) error {
+	refuse := func(fix, cause string) error {
+		return exports.Refuse(fix, cause, "The file is "+file+" in "+exports.ModulePlace+".")
+	}
 	for k := range server {
 		if !serverKeys[k] {
-			return fmt.Errorf("key %s is not one of an MCP server's; keys: type, command, args, env, url, headers, description", accesskey.ShownName(k, true))
+			return refuse("Remove the key "+accesskey.ShownName(k, true)+" from the MCP server file.", "An MCP server has only type, command, args, env, url, headers, and description.")
 		}
 	}
 	command, hasCommand := server["command"]
 	url, hasURL := server["url"]
 	switch {
 	case hasCommand && hasURL:
-		return errors.New("sets both a command and a url; a server is one or the other")
+		return refuse("Remove command or url from the MCP server file.", "A server sets one of them, and the file sets both.")
 	case !hasCommand && !hasURL:
-		return errors.New("sets neither a command nor a url")
+		return refuse("Add command or url to the MCP server file.", "A server sets one of them, and the file sets neither.")
 	case hasCommand && !nonEmptyString(command):
-		return errors.New("command is not a non-empty string")
+		return refuse("Set command of the MCP server to a non-empty string.", "command is not a non-empty string.")
 	case hasURL && !nonEmptyString(url):
-		return errors.New("url is not a non-empty string")
+		return refuse("Set url of the MCP server to a non-empty string.", "url is not a non-empty string.")
 	}
 	if t, ok := server["type"]; ok {
 		if s, _ := t.(string); s != "stdio" && s != "http" && s != "sse" {
-			return fmt.Errorf("type %s is not stdio, http or sse", shownJSON(t))
+			return refuse("Set type of the MCP server to stdio, http, or sse.", "type is "+shownJSON(t)+".")
 		}
 	}
 	if args, ok := server["args"]; ok {
 		list, isList := args.([]any)
 		if !isList {
-			return errors.New("args is not a list")
+			return refuse("Set args of the MCP server to a list of strings.", "args is not a list.")
 		}
 		for _, a := range list {
 			if _, ok := a.(string); !ok {
-				return fmt.Errorf("args contains %s, which is not a string", shownJSON(a))
+				return refuse("Set each item of args of the MCP server to a string.", "args contains "+shownJSON(a)+", which is not a string.")
 			}
 		}
 	}
@@ -1358,17 +1718,17 @@ func checkServer(server map[string]any) error {
 		}
 		m, isMap := v.(map[string]any)
 		if !isMap {
-			return fmt.Errorf("%s is not an object", key)
+			return refuse("Set "+key+" of the MCP server to an object of strings.", key+" is not an object.")
 		}
 		for k, e := range m {
 			if _, ok := e.(string); !ok {
-				return fmt.Errorf("%s.%s is %s, which is not a string", key, accesskey.ShownName(k, false), shownJSON(e))
+				return refuse("Set each value of "+key+" of the MCP server to a string.", key+"."+accesskey.ShownName(k, false)+" is "+shownJSON(e)+", which is not a string.")
 			}
 		}
 	}
 	if d, ok := server["description"]; ok {
 		if _, isString := d.(string); !isString {
-			return fmt.Errorf("description is %s, which is not a string", shownJSON(d))
+			return refuse("Set description of the MCP server to a string.", "description is "+shownJSON(d)+", which is not a string.")
 		}
 	}
 	return nil

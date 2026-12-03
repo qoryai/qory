@@ -17,13 +17,17 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/qoryai/forager/wall"
 	"github.com/spf13/cobra"
 
 	"github.com/qoryai/qory/internal/checkout"
+	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/preparation"
+	"github.com/qoryai/qory/internal/primitives"
 	"github.com/qoryai/qory/internal/runapi"
+	"github.com/qoryai/qory/internal/sourcetext"
 	"github.com/qoryai/qory/internal/verdictformat"
 )
 
@@ -96,12 +100,20 @@ type noWorkItemError struct{}
 // Error returns the line for the person.
 func (noWorkItemError) Error() string { return noWorkItemText }
 
-// artifactRefused reports whether err is a run API error for a type or a limit, or for
-// a push check that did not pass. [ExitCode] maps it to [ExitArtifactRefused].
+// artifactRefused reports whether err is a run API error for a type, a limit or a
+// decision ([decisionRefusedError]), for a push check that did not pass, a refused
+// withdrawal ([withdrawRefusedError]), or a refused verdict ([verdictRefusedError]).
+// [ExitCode] maps it to [ExitArtifactRefused].
 func artifactRefused(err error) bool {
+	var refused withdrawRefusedError
+	var verdict verdictRefusedError
+	if errors.As(err, &refused) || errors.As(err, &verdict) {
+		return true
+	}
+
 	for _, code := range []string{
 		runapi.CodeUnknownType, runapi.CodeTooManyFiles, runapi.CodeTooLarge,
-		runapi.CodePayloadTooLarge, runapi.CodePushCheckFailed,
+		runapi.CodePayloadTooLarge, runapi.CodePushCheckFailed, runapi.CodeUnknownDecision,
 	} {
 		if runapi.HasCode(err, code) {
 			return true
@@ -165,7 +177,12 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md#commands-of-a-work-it
 					return err
 				}
 
-				_, err = fmt.Fprintln(c.OutOrStdout(), string(snapshot.Raw))
+				shown, err := sourcetext.EscapeJSON(snapshot.Raw)
+				if err != nil {
+					return fmt.Errorf("The run API sent a work item that is not valid JSON text.\n  %w", err)
+				}
+
+				_, err = fmt.Fprintln(c.OutOrStdout(), string(shown))
 
 				return err
 			}
@@ -175,7 +192,8 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md#commands-of-a-work-it
 	}
 }
 
-// showLocalWorkItem prints the checkout's .qory/work-item.json.
+// showLocalWorkItem prints the checkout's .qory/work-item.json, with each hidden character
+// written as `<U+XXXX>` as [sourcetext.EscapeJSON] does, so it prints what a run prints.
 func showLocalWorkItem(c *cobra.Command) error {
 	root, err := checkoutRoot()
 	if err != nil {
@@ -197,7 +215,12 @@ func showLocalWorkItem(c *cobra.Command) error {
 		return input(fmt.Errorf("Fix %s. The file is not JSON.", path))
 	}
 
-	_, err = fmt.Fprintln(c.OutOrStdout(), string(bytes.TrimSpace(raw)))
+	shown, err := sourcetext.EscapeJSON(bytes.TrimSpace(raw))
+	if err != nil {
+		return input(fmt.Errorf("Fix %s.\n  It has a string that is not valid UTF-8 or JSON text: %w", path, err))
+	}
+
+	_, err = fmt.Fprintln(c.OutOrStdout(), string(shown))
 
 	return err
 }
@@ -231,8 +254,11 @@ it is .qory/artifacts, or /tmp/qory-artifacts when the run's checkout is read-on
 
 With no --version, qory fetches the newest version of each output of the stage, and the
 version of each input that its gate approved. For any other artifact, it fetches the
-approved version, or the newest when none is approved. <type> limits the fetch to one type.
---version needs <type>, and fetches that version of each artifact of the type.
+approved version, or the newest when none is approved. The newest version is the newest
+that the index does not mark cancelled: a version of a cancelled run counts for no stage.
+qory skips a name whose newest such version is withdrawn, and an artifact with no such
+version gets no directory. <type> limits the fetch to one type. --version needs <type>,
+and fetches that version of each artifact of the type, whether or not it is cancelled.
 
 Outside a run, qory fetches nothing, and says so.
 
@@ -279,7 +305,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md#commands-of-a-work-it
 }
 
 // pullArtifacts fetches what [chosenVersion] chooses into the store, then writes the
-// index and prints the directory.
+// index and prints the directory. The agent reads the store, so the index and the files
+// have each hidden character written as `<U+XXXX>`; the push check's store keeps the
+// run API's bytes.
 func pullArtifacts(c *cobra.Command, client *runapi.Client, artifactType string, version int) error {
 	var snapshot *runapi.Snapshot
 
@@ -320,13 +348,18 @@ func pullArtifacts(c *cobra.Command, client *runapi.Client, artifactType string,
 		}
 	}
 
-	if err := store.writeIndex(index.Raw); err != nil {
+	shown, err := sourcetext.EscapeJSON(index.Raw)
+	if err != nil {
+		return fmt.Errorf("The run API sent an artifact index that is not valid JSON text.\n  %w", err)
+	}
+
+	if err := store.writeIndex(shown); err != nil {
 		return err
 	}
 
 	if version != 0 && !found {
 		return input(fmt.Errorf("Choose a version that %s lists. %s has no version %d.",
-			store.shown(filepath.Join(store.dir, indexFile)), artifactType, version))
+			store.shown(filepath.Join(store.dir, indexFile)), exports.Value(artifactType, false), version))
 	}
 
 	_, err = fmt.Fprintln(c.OutOrStdout(), store.shown(store.dir)+string(filepath.Separator))
@@ -337,8 +370,9 @@ func pullArtifacts(c *cobra.Command, client *runapi.Client, artifactType string,
 // chosenVersion returns the version of artifact to fetch, nil for none: version when it is
 // not 0, the newest for an output of the stage, the version the stage has for an input,
 // else its approved version; and for any other artifact the approved version or the
-// newest. A type that is an output and an input is an output: the stage's round works on
-// its newest version.
+// newest. The newest is the version that [newestNotCancelled] returns. A name whose newest
+// version is withdrawn has none. A type that is an output and an input is an output: the
+// stage's round works on its newest version.
 func chosenVersion(artifact runapi.Artifact, snapshot *runapi.Snapshot, version int) *runapi.Version {
 	byNumber := func(number int) *runapi.Version {
 		for i := range artifact.Versions {
@@ -370,9 +404,14 @@ func chosenVersion(artifact runapi.Artifact, snapshot *runapi.Snapshot, version 
 		return byNumber(version)
 	}
 
+	// A name whose newest version is withdrawn is absent: no stage reads it.
+	if withdrawn(artifact) {
+		return nil
+	}
+
 	for _, output := range snapshot.Outputs {
 		if output.Type == artifact.Type {
-			return byNumber(artifact.NewestVersion)
+			return newestNotCancelled(artifact)
 		}
 	}
 
@@ -400,14 +439,66 @@ func chosenVersion(artifact runapi.Artifact, snapshot *runapi.Snapshot, version 
 		return chosen
 	}
 
-	return byNumber(artifact.NewestVersion)
+	return newestNotCancelled(artifact)
+}
+
+// newestNotCancelled returns the version of artifact with the highest number that the
+// index does not mark cancelled, nil for none and for a name whose newest such version is
+// a withdrawal. A version that a cancelled run made counts for no stage, and a withdrawn
+// name counts as absent.
+func newestNotCancelled(artifact runapi.Artifact) *runapi.Version {
+	if newest := newestStored(artifact); newest != nil && !newest.Withdrawn {
+		return newest
+	}
+
+	return nil
+}
+
+// newestStored returns the version of artifact with the highest number that the index
+// does not mark cancelled, nil for none. It may be a withdrawal.
+func newestStored(artifact runapi.Artifact) *runapi.Version {
+	var newest *runapi.Version
+
+	for i := range artifact.Versions {
+		if !artifact.Versions[i].Cancelled && (newest == nil || artifact.Versions[i].Number > newest.Number) {
+			newest = &artifact.Versions[i]
+		}
+	}
+
+	return newest
+}
+
+// newestBeforeWithdrawal returns the version of artifact with the highest number that is
+// neither cancelled nor a withdrawal, nil for none: for a withdrawn name, the version
+// before the withdrawal.
+func newestBeforeWithdrawal(artifact runapi.Artifact) *runapi.Version {
+	var newest *runapi.Version
+
+	for i := range artifact.Versions {
+		version := &artifact.Versions[i]
+		if !version.Cancelled && !version.Withdrawn && (newest == nil || version.Number > newest.Number) {
+			newest = version
+		}
+	}
+
+	return newest
+}
+
+// withdrawn reports whether the newest version of artifact that the index does not mark
+// cancelled is a withdrawal.
+func withdrawn(artifact runapi.Artifact) bool {
+	newest := newestStored(artifact)
+
+	return newest != nil && newest.Withdrawn
 }
 
 func newArtifactPush() *cobra.Command {
-	var name, note string
+	var name, note, decision string
+
+	var withdraw bool
 
 	c := &cobra.Command{
-		Use:   "push <type> <file>...",
+		Use:   "push <type> [<file>...]",
 		Short: "Upload files as one new version of an artifact",
 		Long: `Upload the files as one new version of the artifact <type>/<name>, keep a copy in the store
 under <type>/<name>/v<N>/, and print the version. - reads one file from standard input.
@@ -421,14 +512,41 @@ for too many files, and for files over the type's size limit. One version is at 
 also exits ` + strconv.Itoa(ExitArtifactRefused) + ` with the fix line and the findings when the harness's push check for <type>
 does not pass.
 
-Outside a run, qory keeps the files in .qory/artifacts and sends nothing.
+--withdraw stores a version of <type>/<name> with no files and the mark withdrawn, in place of
+uploading files. A gate, a stage input and the work item's pages leave out a name whose
+newest version is withdrawn. A later push of files lists the name again.
+
+qory exits ` + strconv.Itoa(ExitArtifactRefused) + ` with a fix line, and sends nothing, for a withdrawal of a name with no version,
+a name whose newest version is already a withdrawal, an upload by a person, or a version
+that a member approved at a gate, and for files given with --withdraw. A run cannot
+withdraw questions, review-comments, verdict or proposal, which Qory Apiary reads itself,
+or a type that the process template sets withdrawable: false for. In a run, qory sends
+that push, Qory Apiary reads the template's artifact types and refuses it with 422, and
+qory exits ` + strconv.Itoa(ExitArtifactRefused) + ` with that refusal. Outside a run, qory refuses those types itself, reads the
+template from the factory modules that the checkout exports, and has no approvals to read.
+
+--decision sends the id of the person's note that asked for this version, such as
+gd_01jc4t9…, from the notes that qory work-item show prints: a request for changes, a move,
+an escalation or an answer. Later runs read this version in place of the approved one, and the next
+approval by a person lists it. A withdrawal takes --decision too. qory exits ` + strconv.Itoa(ExitArtifactRefused) + ` with a
+fix line when the id is not the id of a person's note on the run's work item.
+
+Outside a run, qory keeps the files, or the record of a withdrawal, in .qory/artifacts and
+sends nothing. The store keeps no note and no decision.
 
 --verbose adds nothing here.
 
 More: https://github.com/qoryai/qory/blob/main/docs/run.md#commands-of-a-work-item`,
 		Example: `  qory artifact push screenshot shots/checkout.png --name checkout --note "After the fix."
-  qory artifact push explainer -                 # read one file from standard input`,
+  qory artifact push walkthrough -               # read one file from standard input
+  qory artifact push screenshot shots/checkout.png --name checkout --decision gd_01jc4t9k2m8x5q7w
+  qory artifact push demo-script --name scenario-2 --withdraw --note "demo-scenarios v3 removed scenario-2."`,
 		Args: func(c *cobra.Command, args []string) error {
+			if withdraw {
+				// More than the type is a refusal with exit 4, which RunE words.
+				return input(cobra.MinimumNArgs(1)(c, args))
+			}
+
 			return input(cobra.MinimumNArgs(2)(c, args))
 		},
 		Annotations: map[string]string{inWall: "true"},
@@ -445,6 +563,10 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md#commands-of-a-work-it
 				return input(err)
 			}
 
+			if withdraw {
+				return withdrawArtifact(c, runapi.Push{Type: artifactType, Name: name, Note: note, Decision: decision, Withdraw: true}, files)
+			}
+
 			sources, err := readPushSources(c, files)
 			if err != nil {
 				return err
@@ -459,11 +581,13 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md#commands-of-a-work-it
 				return keepPush(c, artifactType, name, sources)
 			}
 
-			return sendPush(c, client, runapi.Push{Type: artifactType, Name: name, Note: note}, sources)
+			return sendPush(c, client, runapi.Push{Type: artifactType, Name: name, Note: note, Decision: decision}, sources)
 		},
 	}
 	c.Flags().StringVar(&name, "name", "", "the artifact's name, for several artifacts of one type (default main; in a run, only main for questions and review-comments)")
 	c.Flags().StringVar(&note, "note", "", "a note on this version, for a person to read")
+	c.Flags().StringVar(&decision, "decision", "", "the id of the person's note that asked for this version, from qory work-item show")
+	c.Flags().BoolVar(&withdraw, "withdraw", false, "store a version of <type>/<name> with no files, which withdraws the name")
 
 	return c
 }
@@ -501,18 +625,18 @@ func readPushSources(c *cobra.Command, files []string) ([]pushSource, error) {
 		} else {
 			info, err := os.Stat(file)
 			if err != nil {
-				return nil, input(fmt.Errorf("Pass a file that exists. %w", err))
+				return nil, input(fmt.Errorf("Pass a file that exists. %w", exports.HideValueError(err, file)))
 			}
 
 			if !info.Mode().IsRegular() {
-				return nil, input(fmt.Errorf("Pass a file, not a directory or a device. %s is neither a file nor a link to one.", file))
+				return nil, input(fmt.Errorf("Pass a file, not a directory or a device. %s is neither a file nor a link to one.", exports.Value(file, false)))
 			}
 
 			source = pushSource{filename: filepath.Base(file), path: file, size: info.Size()}
 		}
 
 		if seen["name:"+source.filename] {
-			return nil, input(fmt.Errorf("Rename one of the files named %s. The files of one version have different names.", source.filename))
+			return nil, input(fmt.Errorf("Rename one of the files named %s. The files of one version have different names.", exports.Value(source.filename, false)))
 		}
 
 		seen["name:"+source.filename] = true
@@ -560,7 +684,7 @@ func (s pushSource) copyTo(w io.Writer) error {
 
 	file, err := os.Open(s.path)
 	if err != nil {
-		return fmt.Errorf("Check %s. Reading it failed: %w", s.path, err)
+		return fmt.Errorf("Check %s. Reading it failed: %w", exports.Value(s.path, false), exports.HideValueError(err, s.path))
 	}
 	defer file.Close()
 
@@ -577,7 +701,7 @@ func (s pushSource) bytesOf() ([]byte, error) {
 
 	content, err := os.ReadFile(s.path)
 	if err != nil {
-		return nil, fmt.Errorf("Check %s. Reading it failed: %w", s.path, err)
+		return nil, fmt.Errorf("Check %s. Reading it failed: %w", exports.Value(s.path, false), exports.HideValueError(err, s.path))
 	}
 
 	return content, nil
@@ -612,13 +736,7 @@ func sendPush(c *cobra.Command, client *runapi.Client, push runapi.Push, sources
 		})
 	}
 
-	pushed, err := client.PushArtifact(c.Context(), push)
-	// A not_found with a message comes from the gateway's route, and never reached Qory Apiary.
-	var apiError *runapi.Error
-	if errors.As(err, &apiError) && apiError.Code == runapi.CodeNotFound && apiError.Message == "" {
-		return errors.New(noWorkItemInRunText)
-	}
-
+	pushed, err := postVersion(c.Context(), client, push)
 	if err != nil {
 		return err
 	}
@@ -634,6 +752,42 @@ func sendPush(c *cobra.Command, client *runapi.Client, push runapi.Push, sources
 
 	return nil
 }
+
+// postVersion sends push to the run API. A run API with no work item for the run is
+// [noWorkItemInRunText], and a 422 unknown_decision is a [decisionRefusedError].
+func postVersion(ctx context.Context, client *runapi.Client, push runapi.Push) (*runapi.Pushed, error) {
+	pushed, err := client.PushArtifact(ctx, push)
+	// A not_found with a message comes from the gateway's route, and never reached Qory Apiary.
+	var apiError *runapi.Error
+	if errors.As(err, &apiError) && apiError.Code == runapi.CodeNotFound && apiError.Message == "" {
+		return nil, errors.New(noWorkItemInRunText)
+	}
+
+	if errors.As(err, &apiError) && apiError.Code == runapi.CodeUnknownDecision {
+		return nil, decisionRefusedError{fmt.Sprintf(textDecisionRefused, shownOrShort(push.Decision)), err}
+	}
+
+	return pushed, err
+}
+
+// textDecisionRefused is the text of a push for which the run API returns 422
+// unknown_decision, with the value of --decision. The run API's line names the request's
+// member, not the flag, so qory words the text itself.
+const textDecisionRefused = "Set --decision to the id of a person's note on this work item, or drop the flag.\n" +
+	"  %s is not such an id. qory work-item show prints the open notes with their ids."
+
+// decisionRefusedError is a push for which the run API returns 422 unknown_decision.
+// [ExitCode] gives it [ExitArtifactRefused]. It unwraps to the run API's error.
+type decisionRefusedError struct {
+	text string
+	err  error
+}
+
+// Error returns the line for the person.
+func (e decisionRefusedError) Error() string { return e.text }
+
+// Unwrap returns the run API's error.
+func (e decisionRefusedError) Unwrap() error { return e.err }
 
 // keepPush keeps the version in the store, outside a run. Standard input has no limit
 // there, but qory reads it only up to [runapi.MaxBody], so longer input stops the push.
@@ -677,8 +831,22 @@ run ends.
 escalate needs --points, a file with a JSON array of 1 to 20 points for a person. Each
 point is {text, action}: text is one sentence on one line, 1 to 500 characters, on what
 is wrong or missing, with no action, and action is answer or run_again. A point with the
-action answer also has question, the id of an open question. qory checks the file
-against contracts/harness/v1/verdict.schema.json before it sends or keeps anything.
+action answer also has question, the id of an open question. A point with the action
+run_again may have fix, one line of 1 to 500 characters on how a person fixes the
+point. qory checks the file against contracts/harness/v1/verdict.schema.json before it
+sends or keeps anything.
+
+changes-requested takes --points too, a file in the same form with 1 to 20 points, each
+with the action run_again: what is wrong or missing for the next round. passed takes no
+--points.
+
+Any verdict may propose a track for the work item. Pass --track with the id of a track that
+the gate of the run's stage offers, such as small-change, and --track-reason with the
+reason, one sentence on one line of 1 to 300 characters. Pass both or neither.
+qory checks the two before it sends or keeps anything. It exits ` + strconv.Itoa(ExitInput) + ` for a mistake in
+the id, the reason or the pair. It exits ` + strconv.Itoa(ExitArtifactRefused) + ` when Qory Apiary refuses the verdict
+with 422 invalid_artifact, which includes a track that the gate does not offer. Line 1 of
+the error is the fix, and Qory Apiary's text follows.
 
 Outside a run, qory prints the verdict and keeps it in .qory/artifacts/verdict/; nothing
 acts on it.
@@ -687,20 +855,27 @@ acts on it.
 
 More: https://github.com/qoryai/qory/blob/main/docs/run.md#commands-of-a-work-item`,
 		Example: `  qory run verdict passed
+  qory run verdict passed --track small-change --track-reason "The change touches one file."
+  qory run verdict changes-requested --points points.json
   qory run verdict escalate --points points.json`,
 		Args: func(c *cobra.Command, args []string) error {
 			if err := cobra.ExactArgs(1)(c, args); err != nil {
 				return input(err)
 			}
 
-			if !slices.Contains([]string{runapi.VerdictPassed, runapi.VerdictChangesRequested, runapi.VerdictEscalate}, args[0]) {
-				return input(fmt.Errorf("Pass passed, changes-requested or escalate. The verdict is %q.", args[0]))
+			if !commandVerdict(args[0]) {
+				return input(fmt.Errorf("Pass passed, changes-requested or escalate. The verdict is %s.", exports.Value(args[0], true)))
 			}
 
 			return nil
 		},
 		Annotations: map[string]string{inWall: "true"},
 		RunE: func(c *cobra.Command, args []string) error {
+			track, err := readTrack(c)
+			if err != nil {
+				return err
+			}
+
 			points, err := readPoints(args[0], pointsFile, c.Flags().Changed("points"))
 			if err != nil {
 				return err
@@ -712,12 +887,12 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md#commands-of-a-work-it
 			}
 
 			if client == nil {
-				return keepVerdict(c, args[0], points)
+				return keepVerdict(c, args[0], points, track)
 			}
 
-			pushed, err := client.PushVerdict(c.Context(), args[0], points)
+			pushed, err := client.PushVerdict(c.Context(), args[0], points, track)
 			if err != nil {
-				return err
+				return verdictError(err)
 			}
 
 			_, err = fmt.Fprintf(c.OutOrStdout(), "Stored the verdict %s as version %d.\n", args[0], pushed.Version.Number)
@@ -725,20 +900,161 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md#commands-of-a-work-it
 			return err
 		},
 	}
-	c.Flags().StringVar(&pointsFile, "points", "", "read the points of escalate, a JSON array, from this file")
+	c.Flags().StringVar(&pointsFile, "points", "", "read the points of escalate or changes-requested, a JSON array, from this file")
+	c.Flags().String("track", "", "propose the track with this id, one that the gate of the run's stage offers; pass it with --track-reason")
+	c.Flags().String("track-reason", "", "give the reason for --track, one sentence on one line of 1 to 300 characters; pass it with --track")
 
 	return c
 }
 
+// Line 1 of a refused verdict when the run API's line 1 is over [maxFirstLine] characters
+// or, for a track, has no flag.
+const (
+	textTrackRefused   = "Set --track to a track that the gate of the stage offers, or leave out the track flags."
+	textVerdictRefused = "Fix the refused part of the verdict, then run the command again."
+)
+
+// verdictRefusedError is a verdict that the run API refused with 422 invalid_artifact.
+// [ExitCode] gives it [ExitArtifactRefused]. It unwraps to the run API's error.
+type verdictRefusedError struct {
+	text string
+	err  error
+}
+
+// Error returns the line for the person.
+func (e verdictRefusedError) Error() string { return e.text }
+
+// Unwrap returns the run API's error.
+func (e verdictRefusedError) Unwrap() error { return e.err }
+
+// maxFirstLine is the most characters of line 1 of an error: the 2 that qory prints before
+// it ("✗ ") keep the line within 100.
+const maxFirstLine = 98
+
+// isTrackMember reports whether name is the member track of the verdict or one of its
+// members, such as track.reason. The name tracks is not.
+func isTrackMember(name string) bool { return name == "track" || strings.HasPrefix(name, "track.") }
+
+// verdictError returns a 422 invalid_artifact as a [verdictRefusedError] with a line 1 of
+// at most 98 characters and the fix, then the run API's text on line 2. Another error
+// stays as it is.
+func verdictError(err error) error {
+	var apiError *runapi.Error
+	if !errors.As(err, &apiError) || apiError.Code != runapi.CodeInvalidArtifact {
+		return err
+	}
+
+	text := apiError.Error()
+	first, _, _ := strings.Cut(text, "\n")
+
+	switch {
+	case slices.ContainsFunc(apiError.Names, isTrackMember):
+		first = textTrackRefused
+	case utf8.RuneCountInString(first) > maxFirstLine:
+		first = textVerdictRefused
+	default:
+		return verdictRefusedError{text, err}
+	}
+
+	return verdictRefusedError{first + "\n  " + strings.ReplaceAll(text, "\n", "\n  "), err}
+}
+
+// readTrack returns the track of the flags of c, or nil for none. A wrong id, reason or pair
+// is an input error (exit 2).
+func readTrack(c *cobra.Command) (*runapi.Track, error) {
+	flags := c.Flags()
+	id, _ := flags.GetString("track")
+	reason, _ := flags.GetString("track-reason")
+	idGiven, reasonGiven := flags.Changed("track"), flags.Changed("track-reason")
+
+	switch {
+	case !idGiven && !reasonGiven:
+		return nil, nil
+	case !reasonGiven:
+		return nil, input(errors.New("Pass --track-reason <text> with --track: a track needs the reason for it."))
+	case !idGiven:
+		return nil, input(errors.New("Pass --track <id> with --track-reason: a reason needs the track it is for."))
+	case !verdictformat.ValidTrackID(id):
+		return nil, input(fmt.Errorf("Set --track to lower-case words joined by hyphens, such as small-change, at most %d characters.\n"+
+			"  The value is %s.", verdictformat.MaxTrackID, shownOrShort(id)))
+	}
+
+	if err := checkLine("--track-reason", "reason", "one sentence on one line", reason, verdictformat.MaxReason); err != nil {
+		return nil, input(err)
+	}
+
+	track := &runapi.Track{ID: id, Reason: reason}
+	if err := verdictformat.CheckTrack(*track); err != nil {
+		return nil, input(err)
+	}
+
+	return track, nil
+}
+
+// checkLine checks the value of flag, which the message calls what and describes as want:
+// 1 to limit characters on one line, with none that the verdict format excludes.
+func checkLine(flag, what, want, value string, limit int) error {
+	length := utf8.RuneCountInString(value)
+
+	switch {
+	case length == 0:
+		return fmt.Errorf("Set %s to %s, 1 to %d characters. The %s is empty.", flag, want, limit, what)
+	case length > limit:
+		return fmt.Errorf("Shorten %s to at most %d characters. The %s has %d.", flag, limit, what, length)
+	}
+
+	for _, r := range value {
+		switch {
+		case r == '\t':
+			return fmt.Errorf("Write %s on one line. The %s has a tab (%U).", flag, what, r)
+		case r == '\n' || r == '\r':
+			return fmt.Errorf("Write %s on one line. The %s has a line break (%U).", flag, what, r)
+		case primitives.StopsLine(r):
+			return fmt.Errorf("Remove the character %U from %s. The verdict format excludes it.", r, flag)
+		}
+	}
+
+	return nil
+}
+
+// shortValue returns value quoted, cut to 40 characters.
+func shortValue(value string) string {
+	if runes := []rune(value); len(runes) > 40 {
+		return strconv.Quote(string(runes[:40])) + " and more"
+	}
+
+	return strconv.Quote(value)
+}
+
+// shownOrShort is value as an error prints it: the phrase [exports.Value] prints for a
+// value that contains a key or a code, such as qrk_, and [shortValue] for any other.
+func shownOrShort(value string) string {
+	if shown := exports.Value(value, false); shown != value {
+		return shown
+	}
+
+	return shortValue(value)
+}
+
+// commandVerdict reports whether verdict is a kind that qory run verdict takes: passed,
+// changes-requested or escalate. The verdict format takes any kind of its form.
+// shortcut: Qory Apiary returns an error for any other verdict kind or point action; allow
+// every kind and action of the format once Qory Apiary stores them.
+func commandVerdict(verdict string) bool { return verdictformat.Known(verdict) }
+
 // readPoints returns the points of verdict from path, the file of --points; given is true
-// when the command line has --points. escalate needs the file, and the other verdicts
-// take none.
+// when the command line has --points. escalate needs the file, changes-requested takes it
+// with run_again points alone, and passed takes none.
 func readPoints(verdict, path string, given bool) ([]runapi.Point, error) {
-	if verdict != runapi.VerdictEscalate {
+	if verdict != runapi.VerdictEscalate && verdict != runapi.VerdictChangesRequested {
 		if given {
-			return nil, input(fmt.Errorf("Leave out --points with %s: only escalate has points.", verdict))
+			return nil, input(fmt.Errorf("Leave out --points with %s: a %s verdict has no points.", verdict, verdict))
 		}
 
+		return nil, nil
+	}
+
+	if !given && verdict == runapi.VerdictChangesRequested {
 		return nil, nil
 	}
 
@@ -748,36 +1064,61 @@ func readPoints(verdict, path string, given bool) ([]runapi.Point, error) {
 
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, input(fmt.Errorf("Pass a file that exists to --points. %w", err))
+		return nil, input(fmt.Errorf("Pass a file that exists to --points. %w", exports.HideValueError(err, path)))
 	}
 	defer file.Close()
 
 	data, err := io.ReadAll(io.LimitReader(file, maxPointsFile+1))
 	if err != nil {
-		return nil, input(fmt.Errorf("Check the file of --points. Reading it failed: %w", err))
+		return nil, input(fmt.Errorf("Check the file of --points. Reading it failed: %w", exports.HideValueError(err, path)))
 	}
 
 	if len(data) > maxPointsFile {
-		return nil, input(fmt.Errorf("Shorten %s to at most %d bytes. The file is larger.", path, maxPointsFile))
+		return nil, input(fmt.Errorf("Shorten %s to at most %d bytes. The file is larger.", exports.Value(path, false), maxPointsFile))
 	}
 
 	points, err := verdictformat.Points(data)
 	switch {
 	case errors.Is(err, verdictformat.ErrByteOrderMark):
-		return nil, input(fmt.Errorf("Save %s without a byte order mark.", path))
+		return nil, input(fmt.Errorf("Save %s without a byte order mark.", exports.Value(path, false)))
 	case errors.Is(err, verdictformat.ErrNotUTF8):
-		return nil, input(fmt.Errorf("Save %s as UTF-8.", path))
+		return nil, input(fmt.Errorf("Save %s as UTF-8.", exports.Value(path, false)))
 	case errors.Is(err, verdictformat.ErrLoneSurrogate):
-		return nil, input(fmt.Errorf("Remove the escape of a lone surrogate, such as \\ud800, from %s.", path))
+		return nil, input(fmt.Errorf("Remove the escape of a lone surrogate, such as \\ud800, from %s.", exports.Value(path, false)))
 	case err != nil:
 		return nil, input(err)
+	}
+
+	if verdict == runapi.VerdictChangesRequested {
+		if err := checkRunAgain(points); err != nil {
+			return nil, input(err)
+		}
 	}
 
 	return points, nil
 }
 
+// checkRunAgain returns the error of the first point of changes-requested whose action is
+// not run_again, and then checks the verdict against the verdict format; nil when every
+// point passes.
+func checkRunAgain(points []runapi.Point) error {
+	for i, point := range points {
+		if point.Action != runapi.ActionRunAgain {
+			return fmt.Errorf("Set the action of each point of --points to run_again: changes-requested runs the round again.\n  Point %d has the action %s.",
+				i+1, shownOrShort(point.Action))
+		}
+	}
+
+	body, err := runapi.VerdictBody(runapi.VerdictChangesRequested, points, nil)
+	if err != nil {
+		return err
+	}
+
+	return verdictformat.Check(body)
+}
+
 // keepVerdict keeps the verdict in the store as the run API stores it, outside a run.
-func keepVerdict(c *cobra.Command, verdict string, points []runapi.Point) error {
+func keepVerdict(c *cobra.Command, verdict string, points []runapi.Point, track *runapi.Track) error {
 	store, err := openArtifactStore()
 	if err != nil {
 		return err
@@ -788,7 +1129,7 @@ func keepVerdict(c *cobra.Command, verdict string, points []runapi.Point) error 
 		return err
 	}
 
-	content, err := runapi.VerdictBody(verdict, points)
+	content, err := runapi.VerdictBody(verdict, points, track)
 	if err != nil {
 		return err
 	}
@@ -808,7 +1149,7 @@ func keepVerdict(c *cobra.Command, verdict string, points []runapi.Point) error 
 // has the run API's form. The form also makes value safe as a directory name.
 func artifactNameError(what, value string) error {
 	if !runapi.ArtifactName(value) {
-		return fmt.Errorf("Set the %s to lowercase letters and digits in groups joined by single hyphens, at most 64 bytes. The value is %q.", what, value)
+		return fmt.Errorf("Set %s to lowercase letters, digits and single hyphens, a letter first and no hyphen last.\n  It has 1 to 64 characters. The value is %s.", what, exports.Value(value, true))
 	}
 
 	return nil
@@ -1038,14 +1379,22 @@ func (s *artifactStore) keep(artifactType, name string, number int, sources []pu
 	return dir, nil
 }
 
-// fetch downloads the files of version into its directory. A file that is there with the
-// index's digest stays. In a fresh store, a file that is there is an error: on a file
-// system that ignores case or the form of an accent, two files of the version whose
-// names differ in those alone are one file.
+// fetch downloads the files of version into its directory.
+//
+// In a fresh store, the store of a push check, each file keeps the run API's bytes and
+// name, and a file that is there is an error: on a file system that ignores case or the
+// form of an accent, two files of the version whose names differ in those alone are one
+// file.
+//
+// In any other store, the agent reads the files, so each name and each text file has every
+// hidden character written as `<U+XXXX>` ([escapedFile], [sourcetext.Escape]). A file
+// that is there with the index's digest stays; an escaped file has another digest, so qory
+// downloads it again on each pull. Two files of the version whose names are the same once
+// escaped are an error.
 func (s *artifactStore) fetch(ctx context.Context, client *runapi.Client, artifact runapi.Artifact, version runapi.Version) error {
 	for what, value := range map[string]string{"type": artifact.Type, "name": artifact.Name} {
 		if err := artifactNameError(what, value); err != nil {
-			return fmt.Errorf("Check the artifact index of this run. %w", err)
+			return fmt.Errorf("Check the artifact index of this run.\n  %w", err)
 		}
 	}
 
@@ -1053,6 +1402,8 @@ func (s *artifactStore) fetch(ctx context.Context, client *runapi.Client, artifa
 	if err != nil {
 		return err
 	}
+
+	named := map[string]string{} // escaped name to the filename in the index
 
 	for i, file := range version.Files {
 		if !runapi.LocalFilename(file.Filename) {
@@ -1075,18 +1426,62 @@ func (s *artifactStore) fetch(ctx context.Context, client *runapi.Client, artifa
 			continue
 		}
 
-		if sameFile(path, file) {
+		name := sourcetext.Escape(file.Filename)
+		if !runapi.LocalFilename(name) {
+			return fmt.Errorf("Rename the file in its artifact, then pull again.\n  With its hidden characters written as <U+XXXX>, the name %q is longer than %d bytes.", file.Filename, runapi.MaxFilename)
+		}
+
+		if other, ok := named[name]; ok && other != file.Filename {
+			return fmt.Errorf("Rename one of the two files in its artifact, then pull again.\n  With their hidden characters written as <U+XXXX>, the files %q and %q both have the name %q in the version %s.", other, file.Filename, name, version.ID)
+		}
+
+		named[name] = file.Filename
+
+		if sameFile(filepath.Join(dir, name), file) {
 			continue
 		}
 
-		if err := s.write(dir, file.Filename, func(w io.Writer) error {
-			return client.Download(ctx, version.ID, file, w)
+		// shortcut: the file is held in memory, and qory sets no limit on a download but
+		// the size in the index; replace it with a stream if files of more than 24 MiB
+		// (the most of a push) are pulled.
+		var raw bytes.Buffer
+		if err := client.Download(ctx, version.ID, file, &raw); err != nil {
+			return err
+		}
+
+		content := escapedFile(file.Filename, raw.Bytes())
+		if err := s.write(dir, name, func(w io.Writer) error {
+			_, err := w.Write(content)
+
+			return err
 		}); err != nil {
 			return err
 		}
 	}
 
 	return nil
+}
+
+// escapedFile returns content, the checked bytes of the file filename, as the agent
+// reads it. A filename that ends in .json, in any case, gets [sourcetext.EscapeJSONFile],
+// which keeps the whitespace between tokens and a byte order mark. A .json file that is
+// not JSON text, and other content, gets [sourcetext.Escape] only when it is valid UTF-8
+// with no NUL byte. Any other content is binary, and stays as it is.
+func escapedFile(filename string, content []byte) []byte {
+	if strings.EqualFold(filepath.Ext(filename), ".json") {
+		if escaped, err := sourcetext.EscapeJSONFile(content); err == nil {
+			return escaped
+		}
+	}
+
+	if utf8.Valid(content) && !bytes.Contains(content, []byte{0}) {
+		text := string(content)
+		if escaped := sourcetext.Escape(text); escaped != text {
+			return []byte(escaped)
+		}
+	}
+
+	return content
 }
 
 // writeFresh writes the new file at path with fill. A file that is there is an error
@@ -1139,7 +1534,7 @@ func sameFile(path string, file runapi.File) bool {
 	return err == nil && size == file.Size && strings.EqualFold(hex.EncodeToString(digest.Sum(nil)), file.SHA256)
 }
 
-// writeIndex writes the run API's index, as it returned it.
+// writeIndex writes raw, the index's bytes, as the caller made them.
 func (s *artifactStore) writeIndex(raw []byte) error {
 	return s.write(s.dir, indexFile, func(w io.Writer) error {
 		_, err := w.Write(raw)

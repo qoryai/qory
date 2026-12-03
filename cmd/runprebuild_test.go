@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -80,8 +81,16 @@ func prebuildFromCodeWith(t *testing.T, documents json.RawMessage, wall string, 
 	return got, out, runErr, g.runKey()
 }
 
+// wantLargest is the documents' largest_prebuilt_image_bytes, 0 when they set none.
+func wantLargest(doc contracts.Documents) int64 {
+	if doc.LargestPrebuiltImageBytes == nil {
+		return 0
+	}
+	return *doc.LargestPrebuiltImageBytes
+}
+
 // TestARunCodeForAPrebuildRunsTheBuild is a run code whose documents have step
-// prebuild, with and without environment_image, on a machine whose forager.yaml sets
+// prebuild, with and without environment_image or largest_prebuilt_image_bytes, on a machine whose forager.yaml sets
 // machine, pool.registry and the wall's image by digest, user, helper and prebuild image:
 // qory run says which gateway the run goes through, and runs the prebuild once with the
 // documents' run, inputs and places, the run key, the machine, the registry and the wall
@@ -93,7 +102,7 @@ func TestARunCodeForAPrebuildRunsTheBuild(t *testing.T) {
 	docker, _ := fakeDocker(t)
 	helper := staticELF(t)
 	wall := "machine: aws-ec2\npool:\n  registry: registry.example.com/targets\n  run_config: /srv/pool/runs\nwall:\n  adapter: docker\n  image: " + prebuildAgent + "\n  images_allow: [registry.example.com/agents/]\n  command: " + docker + "\n  helper: " + helper + "\n  user: \"1000:1000\"\n  cpus: \"2\"\n  ca_env: [NODE_EXTRA_CA_CERTS]\n" + prebuildImages
-	for _, name := range []string{"prebuild.json", "prebuild-environment-image.json"} {
+	for _, name := range []string{"prebuild.json", "prebuild-environment-image.json", "prebuild-largest-image.json"} {
 		t.Run(name, func(t *testing.T) {
 			documents := prebuildDocuments(t, name)
 			var doc contracts.Documents
@@ -110,12 +119,17 @@ func TestARunCodeForAPrebuildRunsTheBuild(t *testing.T) {
 			}
 			r := got.run
 			if r.RunID != keyRunID || got.key != key || string(r.Inputs) != string(doc.Inputs) ||
-				r.ImageDestination != doc.ImageDestination || r.EnvironmentDestination != doc.EnvironmentDestination || r.EnvironmentImage != doc.EnvironmentImage {
+				r.ImageDestination != doc.ImageDestination || r.EnvironmentDestination != doc.EnvironmentDestination || r.EnvironmentImage != doc.EnvironmentImage || r.LargestImageBytes != wantLargest(doc) {
 				t.Errorf("the prebuild's run is %+v, by the run key %v; want the documents' %+v", r, got.key == key, doc)
+			}
+			// The prebuild fetches the repository of the documents' target, and no list of the
+			// run configuration.
+			if doc.Target == nil || !reflect.DeepEqual(r.Target, doc.Target) {
+				t.Errorf("the prebuild's target is %+v, want the documents' %+v", r.Target, doc.Target)
 			}
 			s := got.settings
 			config, state := os.Getenv("XDG_CONFIG_HOME"), filepath.Join(os.Getenv("XDG_STATE_HOME"), "qory")
-			if s.AgentImage != prebuildAgent || s.User != "1000:1000" || s.RunConfig != config || s.State != state || s.Version == "" || s.Log == nil || s.Machine != "aws-ec2" ||
+			if s.User != "1000:1000" || s.RunConfig != config || s.State != state || s.Version == "" || s.Log == nil || s.Machine != "aws-ec2" ||
 				s.Registry != "registry.example.com/targets" {
 				t.Errorf("the prebuild's settings are %+v", s)
 			}
@@ -140,6 +154,29 @@ func TestARunCodeForAPrebuildRunsTheBuild(t *testing.T) {
 			t.Errorf("%v (exit %d), want %q, exit 1\n%s", err, cmd.ExitCode(err), line, out)
 		}
 	})
+}
+
+// TestARunCodeForAPrebuildRunsWithNoRunSettings is a prebuild from a run code whose
+// documents have no run_settings: a prebuild starts no agent session, so it needs no
+// runtime, and the build runs once.
+func TestARunCodeForAPrebuildRunsWithNoRunSettings(t *testing.T) {
+	docker, _ := fakeDocker(t)
+	wall := "machine: aws-ec2\npool:\n  registry: registry.example.com/targets\n  run_config: /srv/pool/runs\nwall:\n  adapter: docker\n  image: " + prebuildAgent + "\n  images_allow: [registry.example.com/agents/]\n  command: " + docker + "\n  helper: " + staticELF(t) + "\n  user: \"1000:1000\"\n" + prebuildImages
+	documents := prebuildDocuments(t, "prebuild.json")
+	var doc map[string]any
+	if err := json.Unmarshal(documents, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := doc["run_settings"]; ok {
+		t.Fatal("the fixture prebuild.json has run_settings")
+	}
+	got, out, err, _ := prebuildFromCode(t, documents, wall, nil)
+	if err != nil {
+		t.Fatalf("%v (exit %d)\n%s", err, cmd.ExitCode(err), out)
+	}
+	if got.calls != 1 {
+		t.Errorf("the prebuild ran %d times", got.calls)
+	}
 }
 
 // TestARunCodeForAPrebuildTakesTheMachineStepsFile is a prebuild from a run code with

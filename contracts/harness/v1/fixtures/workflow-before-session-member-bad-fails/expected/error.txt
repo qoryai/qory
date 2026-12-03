@@ -1,0 +1,4 @@
+Set before_session.member to the member that has the step manifest, such as step_manifest.
+  A member is one name of lowercase letters, digits, and underscores, starting with a letter.
+  The value is "step-manifest".
+  workflows.verify is in stack/qory-stack.yaml.

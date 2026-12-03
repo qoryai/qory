@@ -50,7 +50,8 @@ var allowed = []string{"PATH", "HOME", "TMPDIR", "LANG", "DOCKER_HOST", "DOCKER_
 // claim, dispatched, then qory run --run-code-file /dev/fd/3 --gateway <gateway_url>
 // --home <dispatch's folder>/home in an empty work/ of the dispatch's folder, with HOME
 // home-user/ of that folder, mode 0700, with the run code in a file, mode 0600, open
-// for reading alone, that no name links to, and the allow-listed environment alone. The
+// for reading alone, that no name links to, followed by the lines of the pool's registry
+// and its runtimes folder, and the allow-listed environment alone. The
 // pool releases nothing and posts no outcome; the dispatch's folder and the code's file
 // are gone, and the journal is empty. qory run's line with the run code is left out.
 func TestADispatchRunsQoryRun(t *testing.T) {
@@ -78,6 +79,9 @@ func TestADispatchRunsQoryRun(t *testing.T) {
 	}
 	if !rep.FD3File || rep.CodeSum != sum([]byte(d.Run.RunCode)) {
 		t.Errorf("descriptor 3 is a file that no name links to, open for reading alone, %v; it contains the run code %v", rep.FD3File, rep.CodeSum == sum([]byte(d.Run.RunCode)))
+	}
+	if want := "registry " + harnessRegistry + "\napiary " + harnessInstance + "\nruntimes " + filepath.Join(h.state, "runtimes") + "\n"; rep.Machine != want {
+		t.Errorf("the lines after the run code are %q, want %q", rep.Machine, want)
 	}
 	if rep.Dir != filepath.Join(dir, "work") || rep.DirEntries != 0 {
 		t.Errorf("qory run ran in %s, with %d entries, want the empty %s", rep.Dir, rep.DirEntries, filepath.Join(dir, "work"))
@@ -281,13 +285,18 @@ func TestTheRunsCap(t *testing.T) {
 
 // TestDispatchedFailures: a signed 429 is waited out up to three times; 409
 // lease_expired and 410 drop the dispatch with no release, and get gone, also after a
-// try whose response was lost and which the fake took; anything else releases it, and
+// try whose response was lost and which the fake took; a signed 409 or 403 whose body
+// is not read changes nothing, and dispatched is sent again, after waits of 1s, then 2s,
+// until the next wait would pass the lease, which releases the dispatch for the lease;
+// anything else releases it, and
 // a release that gets 204 from the fake gets no gone. While such a gone is held, the
 // journal entry is at ended and the dispatch's folder is gone. qory run starts after
 // dispatched alone, and a qory run that ran gets gone.
 func TestDispatchedFailures(t *testing.T) {
 	limited := provisionertest.Reply{Status: 429, Code: "rate_limited", RetryAfter: "2"}
 	lost := provisionertest.Reply{Drop: true}
+	unread409 := provisionertest.Reply{Status: 409, Body: `{}`}
+	unread403 := provisionertest.Reply{Status: 403, Body: `{"error":"forbidden","zz":1,"must_understand":["/zz"]}`}
 	for _, c := range []struct {
 		name    string
 		replies []provisionertest.Reply
@@ -295,6 +304,10 @@ func TestDispatchedFailures(t *testing.T) {
 		ran     bool
 		waits   int
 		gone    bool
+		// lease is the dispatch's lease, the fake's when 0; backoff, when set, is each
+		// wait of the pool, in order.
+		lease   time.Duration
+		backoff []time.Duration
 	}{
 		{name: "429 three times", replies: []provisionertest.Reply{limited, limited, limited}, ran: true, waits: 3},
 		{name: "429 four times", replies: []provisionertest.Reply{limited, limited, limited, limited}, reason: reasonNotStart, waits: 3},
@@ -306,6 +319,12 @@ func TestDispatchedFailures(t *testing.T) {
 		{name: "gone after a lost answer", replies: []provisionertest.Reply{lost, {Status: 410, Code: "gone"}}, gone: true},
 		{name: "lease_expired after a lost answer", replies: []provisionertest.Reply{lost, {Status: 409, Code: "lease_expired"}}, gone: true},
 		{name: "gone after a lost answer and a 429", replies: []provisionertest.Reply{lost, limited, {Status: 410, Code: "gone"}}, waits: 1, gone: true},
+		{name: "unreadable 409", replies: []provisionertest.Reply{{Status: 409, Body: `{}`}}, ran: true},
+		{name: "403 with an unmet must_understand", replies: []provisionertest.Reply{{Status: 403, Body: `{"error":"forbidden","zz":1,"must_understand":["/zz"]}`}}, ran: true},
+		{name: "unreadable 409 until the lease", replies: slices.Repeat([]provisionertest.Reply{unread409}, 3), reason: reasonLease, waits: 1,
+			lease: 5 * time.Second, backoff: []time.Duration{time.Second, 2 * time.Second}},
+		{name: "unreadable 403 until the lease", replies: slices.Repeat([]provisionertest.Reply{unread403}, 3), reason: reasonLease, waits: 1,
+			lease: 5 * time.Second, backoff: []time.Duration{time.Second, 2 * time.Second}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t, 1)
@@ -314,7 +333,7 @@ func TestDispatchedFailures(t *testing.T) {
 			if c.gone {
 				let = h.gate.holdNext("/machine-end")
 			}
-			h.srv.Offer(provisionertest.Run{})
+			h.srv.Offer(provisionertest.Run{Lease: c.lease})
 			h.start()
 			if c.gone {
 				<-h.gate.reached
@@ -345,6 +364,20 @@ func TestDispatchedFailures(t *testing.T) {
 			if n != c.waits {
 				t.Errorf("the pool waited %v, want %d waits of 2s", h.waitsOf(), c.waits)
 			}
+			if c.backoff != nil {
+				if waits := h.waitsOf(); !slices.Equal(waits, c.backoff) {
+					t.Errorf("the pool waited %v, want %v", waits, c.backoff)
+				}
+				sent := 0
+				for _, call := range h.srv.Calls() {
+					if call.Route == provisionertest.RouteDispatched {
+						sent++
+					}
+				}
+				if sent != len(c.backoff)+1 {
+					t.Errorf("dispatched was sent %d times, want %d", sent, len(c.backoff)+1)
+				}
+			}
 			var want []string
 			if c.gone || c.ran {
 				want = []string{"gone"}
@@ -360,9 +393,11 @@ func TestDispatchedFailures(t *testing.T) {
 // lease_expired as the dispatch over already, and logs a release that ended without
 // it, 409 machine_exists and a signed 400 among them, which it does not send again.
 // After 409 machine_exists alone the pool sends gone, with the journal entry at ended
-// and no folder of the dispatch while that gone is held. A fourth 429 and an unsigned
-// answer are sent again, after the 429's Retry-After or a second, with a line that has
-// the wait, and the fake then releases the dispatch.
+// and no folder of the dispatch while that gone is held. A fourth 429, an unsigned
+// answer, and a signed 409 or 403 whose body is not read are sent again, after the
+// 429's Retry-After or a second, with a line that has the wait, and the fake then
+// releases the dispatch. A 403 forbidden with a member the schema does not define is
+// read as forbidden.
 func TestTheRelease(t *testing.T) {
 	limited := provisionertest.Reply{Status: 429, Code: "rate_limited", RetryAfter: "3"}
 	for _, c := range []struct {
@@ -381,6 +416,9 @@ func TestTheRelease(t *testing.T) {
 		{name: "forbidden", replies: []provisionertest.Reply{{Status: 403, Code: "forbidden"}}, line: lineRelease403, releases: 1},
 		{name: "not_found", replies: []provisionertest.Reply{{Status: 404, Code: "not_found"}}, line: lineRelease404, releases: 1},
 		{name: "unsigned", replies: slices.Repeat([]provisionertest.Reply{{Status: 500, Unsigned: true}}, 5), line: releaseFailed(time.Second), releases: 6},
+		{name: "unreadable 409", replies: []provisionertest.Reply{{Status: 409, Body: `{}`}}, line: releaseFailed(time.Second), releases: 2},
+		{name: "403 with an unmet must_understand", replies: []provisionertest.Reply{{Status: 403, Body: `{"error":"forbidden","zz":1,"must_understand":["/zz"]}`}}, line: releaseFailed(time.Second), releases: 2},
+		{name: "403 forbidden with an undefined member", replies: []provisionertest.Reply{{Status: 403, Body: `{"error":"forbidden","zz":1}`}}, line: lineRelease403, releases: 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t, 1)
@@ -955,6 +993,10 @@ func TestAMalformedJournalIsRefused(t *testing.T) {
 	}
 }
 
+// hostFix starts the error of a registry host that the pool cannot pass to its runs: the
+// fix on the first line, and on the second the host in quotes.
+const hostFix = "Set pool.registry to an image name on a host of letters, digits, . and -\nThe registry's host is not a host of letters, digits, . and -\n  with an optional port from 1 to 65535: \""
+
 // TestTheSettingsAreChecked refuses to run by settings it cannot.
 func TestTheSettingsAreChecked(t *testing.T) {
 	for _, c := range []struct {
@@ -965,6 +1007,9 @@ func TestTheSettingsAreChecked(t *testing.T) {
 		{func(p *pool.Pool) { p.Settings.State = "pool" }, `the pool's folder "pool" is not an absolute path`},
 		{func(p *pool.Pool) { p.Settings.RunConfig = "runs" }, `set pool.run_config in forager.yaml to an absolute path: "runs" is not one`},
 		{func(p *pool.Pool) { p.Client = nil }, "the pool has no client of Qory Apiary"},
+		{func(p *pool.Pool) { p.Settings.Registry = "registry.example:0" }, hostFix + `registry.example:0"`},
+		{func(p *pool.Pool) { p.Settings.Registry = "registry.example:65536" }, hostFix + `registry.example:65536"`},
+		{func(p *pool.Pool) { p.Settings.Registry = "user@registry.example" }, hostFix + `user@registry.example"`},
 	} {
 		h := newHarness(t, 1)
 		c.edit(h.pool)
@@ -1007,5 +1052,20 @@ func TestARunCodeFileIsRemovedWhereThePathHasPatternCharacters(t *testing.T) {
 				t.Errorf("another file of the folder was removed: %v", err)
 			}
 		})
+	}
+}
+
+// TestARegistryHostWithAPortStartsThePool starts the pool with the registry
+// registry.example:5000, a host and a port that its runs take: it claims, and stops with
+// no error.
+func TestARegistryHostWithAPortStartsThePool(t *testing.T) {
+	h := newHarness(t, 1)
+	h.pool.Settings.Registry = "registry.example:5000"
+	h.start()
+	h.waitFor("a claim", func() bool {
+		return slices.ContainsFunc(h.srv.Calls(), func(c provisionertest.Call) bool { return c.Route == provisionertest.RouteClaim })
+	})
+	if err := h.stop(); err != nil {
+		t.Fatalf("the pool stopped with %v", err)
 	}
 }

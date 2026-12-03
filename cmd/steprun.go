@@ -1,0 +1,710 @@
+package cmd
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/qoryai/forager/session"
+	"github.com/qoryai/forager/wall"
+
+	"github.com/qoryai/qory/internal/runcopy"
+	"github.com/qoryai/qory/internal/sourcetext"
+	"github.com/qoryai/qory/internal/stepclone"
+	"github.com/qoryai/qory/internal/stepmanifest"
+)
+
+// stepRunner is what [runSteps] needs of the run: [session.Run.RunStep].
+type stepRunner interface {
+	RunStep(ctx context.Context, spec session.StepSpec) (*session.StepResult, error)
+}
+
+// stepClones makes the folder that one step runs in, as [*stepclone.Clones] does.
+// SetCaseCause is called once, before the first clone.
+type stepClones interface {
+	First(ctx context.Context, id, dir string) (*stepclone.Clone, error)
+	Second(ctx context.Context, id, dir string) (*stepclone.Clone, error)
+	SetCaseCause(line string)
+}
+
+var _ stepClones = (*stepclone.Clones)(nil)
+
+// The passes of the steps: first runs every step of the manifest on the commits under
+// review, second runs put_back.steps again in the put-back copy.
+const (
+	passFirst  = "first"
+	passSecond = "second"
+)
+
+// maxResultBytes is the most bytes of a step's Result file that qory copies.
+const maxResultBytes = 8 << 20
+
+// maxPlaceBytes is the most bytes of a read_only file that qory hashes. A larger file,
+// such as one that a step made at a missing place, gets no hash, and the harness then
+// reports the place as changed.
+const maxPlaceBytes = 64 << 20
+
+// stepsRun is what [runSteps] runs.
+type stepsRun struct {
+	run    stepRunner
+	clones stepClones
+	// manifest is the step manifest that clones was made from, and repos the run's
+	// repositories as [stepclone.New] got them: a read_only place lies in the clone at the
+	// Dir of its repository.
+	manifest *stepmanifest.Manifest
+	repos    []stepclone.Repository
+	// source is the lock version whose manifest runs, which source.json describes.
+	source stepSource
+	// under is the folder above the run's in/, which no mount reaches, and number the
+	// session's number: the results go to [stepResultsDir] of both.
+	under  string
+	number int
+	// clonesDir is a folder of this machine that no mount reaches. Each step's clone is
+	// made in it and removed after the step.
+	clonesDir string
+	// foragerFiles, written and limits are the session spec's ForagerFiles, Written and
+	// Limits, which each step container gets as the setup container does.
+	foragerFiles, written []string
+	limits                wall.Limits
+}
+
+// stepStop is a step that did not run, or that qory stopped: the step, as <pass>/<id>, and
+// its stop line, which starts with its fix.
+type stepStop struct {
+	step, line string
+}
+
+// stepRecord is the result.json of one step, in <step results>/<pass>/<id>/. A step that
+// ran has state "ran"; a step that qory did not run, or stopped, has state "stopped" and
+// its stop line, which starts with its fix. A step whose install failed has state "ran",
+// exit, signal, timed_out and ms null, and no result_file: its command did not run.
+// limit is "minutes" when timed_out is true, the step's minutes, and null otherwise, as
+// [previousSession.Limit] says which limit stopped a session.
+type stepRecord struct {
+	ID    string `json:"id"`
+	Pass  string `json:"pass"`
+	State string `json:"state"`
+	// Stop is the first line of the stop line; line is the whole line, for the run's output.
+	Stop *string `json:"stop"`
+	line string
+	// Exit is the command's exit status, null when a signal ended it or it has none, and
+	// Signal the number of that signal, null for none. An exit status of 129 to 192, which
+	// Forager reports as signal N = status-128, is written as signal N.
+	Exit      *int    `json:"exit"`
+	Signal    *int    `json:"signal"`
+	TimedOut  *bool   `json:"timed_out"`
+	Limit     *string `json:"limit"`
+	OOMKilled bool    `json:"oom_killed"`
+	MS        *int64  `json:"ms"`
+	// Install is each install that ran before the command, in the manifest's order, a
+	// failed one last; [] for none.
+	Install []installRecord `json:"install"`
+	// ReadOnly is each read_only place of the step, [] for none.
+	ReadOnly   []stepPlaceHash `json:"read_only"`
+	ResultFile *stepResultFile `json:"result_file,omitempty"`
+}
+
+// limitMinutes is [stepRecord.Limit] of a step stopped at its minutes.
+const limitMinutes = "minutes"
+
+// installRecord is how one install of the manifest ended in a step's clone, from Forager's
+// result: its repository as the manifest has it, exit and signal as in [stepRecord], and
+// how long it ran.
+type installRecord struct {
+	Repository string `json:"repository,omitempty"`
+	Exit       *int   `json:"exit"`
+	Signal     *int   `json:"signal"`
+	TimedOut   bool   `json:"timed_out"`
+	MS         int64  `json:"ms"`
+}
+
+// stepPlaceHash is one read_only place of a step: its repository and path as the manifest
+// has them, and the SHA-256 of the file's bytes on disk before and after the step, "" for
+// a place that is missing or no regular file.
+type stepPlaceHash struct {
+	Repository string `json:"repository,omitempty"`
+	Path       string `json:"path"`
+	Before     string `json:"before"`
+	After      string `json:"after"`
+}
+
+// stepResultFile is what qory found at the step's result_file: Present when the path
+// exists, SHA256 the hash of the bytes that qory copied to the file result beside
+// result.json, and Refused the line, fix first, of a path that qory did not copy.
+type stepResultFile struct {
+	Present bool    `json:"present"`
+	SHA256  *string `json:"sha256"`
+	Refused *string `json:"refused"`
+}
+
+// Stop lines of a step that does not run, or that the run's time limit ended.
+const (
+	textStepTimeBefore = "Give the run a longer time limit, then run it again: time ran out before this step."
+	textStepTimeDuring = "Give the run a longer time limit, then run it again: time ran out during this step."
+)
+
+// Lines of a failure of qory or of this machine; each first line starts with its fix.
+const (
+	textStepBug  = "Report a qory bug at github.com/qoryai/qory/issues: "
+	textStepDisk = "Check this machine's disk, then run again: "
+)
+
+// Lines of a step's home folder that qory could not make or remove.
+const (
+	textStepHomeMake   = textStepDisk + "qory could not make a step's home folder.\nThe step is %s/%s.\n%w"
+	textStepHomeRemove = textStepDisk + "qory could not remove a step's home folder.\nThe step is %s/%s.\n%w"
+)
+
+// Refusals of a Result file; each %s is the result_file of the manifest, cut.
+const (
+	textResultLink   = "Make %s a regular file on a path with no link: qory copies no link."
+	textResultType   = "Make %s a regular file: qory copies no folder, pipe, socket or device."
+	textResultSize   = "Make %s at most 8 MiB: qory copies no larger Result file."
+	textResultUnread = "Make %s readable: qory could not read it after the step."
+	textResultOut    = "Keep %s inside the step's repository: qory copies no file outside it."
+)
+
+// textStepLogCut is the last line of a step's log when the step wrote more output than
+// the log has.
+const textStepLogCut = "[qory] The step wrote more than 1 MiB of output: the run's log has all of it."
+
+// textInstallLogCut is the last line of a step's install.log when its installs wrote more
+// output than install.log has.
+const textInstallLogCut = "[qory] The installs wrote more than 1 MiB of output: the run's log has all of it."
+
+// runSteps runs each step of s.manifest in a step container, first each step on a clone
+// of the commits under review, then each step of put_back.steps on its put-back copy, and
+// writes the results to the folder [stepResultsDir], which it returns with each step that
+// did not run, or that qory stopped, and its stop line, in order.
+//
+// For each step it makes the clone, hashes the read_only places, runs the manifest's
+// installs, then the step's command with /bin/sh -c in its repository's folder of the
+// clone with the clone's binds and the step's minutes, hashes the places again, copies the
+// Result file from that folder, and removes the clone. Each install runs in a separate
+// step container, with the same binds and the install's minutes; after a failed install
+// the step's command does not run. The installs and the command of one step share one
+// home folder, see [stepHome], which is empty when the step starts and removed with the
+// clone. It opens no host step: Forager refuses a step while
+// one is open. A
+// [*stepclone.Stop] gives the step its line, and the step does not run. Once ctx's
+// deadline, the run's time limit, has passed, the step that runs and each step left get
+// a stop line, and no further step runs.
+//
+// The results are written to a private folder beside the final one and renamed into place
+// once complete, files 0444 and folders 0555: a returned folder has source.json and a
+// result.json for every step of both passes. Any other error leaves no folder.
+func runSteps(ctx context.Context, s stepsRun) (folder string, stops []stepStop, err error) {
+	final := stepResultsDir(s.under, s.number)
+	if _, err := os.Lstat(final); !errors.Is(err, fs.ErrNotExist) {
+		return "", nil, fmt.Errorf(textStepBug+"the step results folder exists.\nThe folder is %s.", final)
+	}
+	clonesDir, err := filepath.EvalSymlinks(s.clonesDir)
+	if err != nil {
+		return "", nil, fmt.Errorf(textStepDisk+"qory found no folder for the step copies.\n%w", err)
+	}
+	staging, err := os.MkdirTemp(s.under, ".step-results-")
+	if err != nil {
+		return "", nil, fmt.Errorf(textStepDisk+"qory could not write the step results.\n%w", err)
+	}
+	defer func() {
+		if err != nil {
+			_ = runcopy.RemoveFolder(staging)
+		}
+	}()
+	if err := writeStepSource(staging, s.source); err != nil {
+		return "", nil, err
+	}
+	passes := []struct {
+		name string
+		ids  []string
+	}{{passFirst, nil}}
+	for _, st := range s.manifest.Steps {
+		passes[0].ids = append(passes[0].ids, st.ID)
+	}
+	if s.manifest.PutBack != nil {
+		passes = append(passes, struct {
+			name string
+			ids  []string
+		}{passSecond, s.manifest.PutBack.Steps})
+	}
+	timeUp := false
+	for _, p := range passes {
+		for _, id := range p.ids {
+			step, ok := s.step(id)
+			if !ok {
+				return "", nil, fmt.Errorf(textStepBug+"put_back.steps has an unknown id.\nThe step is %s.", stepText(id))
+			}
+			out := filepath.Join(staging, p.name, id)
+			if err := os.MkdirAll(out, 0o700); err != nil {
+				return "", nil, fmt.Errorf(textStepDisk+"qory could not write the step results.\n%w", err)
+			}
+			if !timeUp && ctx.Err() != nil {
+				if !pastDeadline(ctx) {
+					return "", nil, fmt.Errorf("Start the run again: it was cancelled before a step.\nThe step is %s/%s.\n%w",
+						p.name, stepText(id), ctx.Err())
+				}
+				timeUp = true
+			}
+			var rec stepRecord
+			if timeUp {
+				rec = stoppedRecord(id, p.name, textStepTimeBefore)
+			} else if rec, err = s.runOne(ctx, p.name, step, out, clonesDir); err != nil {
+				return "", nil, err
+			}
+			if rec.Stop != nil {
+				stops = append(stops, stepStop{step: p.name + "/" + id, line: rec.line})
+			}
+			if err := writeJSONFile(filepath.Join(out, "result.json"), rec); err != nil {
+				return "", nil, err
+			}
+		}
+	}
+	if err := sealStepResults(staging, final); err != nil {
+		return "", nil, err
+	}
+	return final, stops, nil
+}
+
+// pastDeadline reports whether ctx ended because its deadline passed: the run's time
+// limit, not a cancel.
+func pastDeadline(ctx context.Context) bool {
+	return errors.Is(ctx.Err(), context.DeadlineExceeded)
+}
+
+// step is the step of s.manifest with id.
+func (s stepsRun) step(id string) (stepmanifest.Step, bool) {
+	for _, st := range s.manifest.Steps {
+		if st.ID == id {
+			return st, true
+		}
+	}
+	return stepmanifest.Step{}, false
+}
+
+// runOne runs step in pass, writes its log and its Result file to out, and returns its
+// result.json. The clone and the step's home folder are made in clonesDir and removed
+// before runOne returns.
+func (s stepsRun) runOne(ctx context.Context, pass string, step stepmanifest.Step, out, clonesDir string) (rec stepRecord, err error) {
+	repo, ok := s.repoDir(step.Repository)
+	if !ok {
+		return stepRecord{}, fmt.Errorf(textStepBug+"a step has no repository.\nThe repository is %s.", stepText(step.Repository))
+	}
+	makeClone := s.clones.First
+	if pass == passSecond {
+		makeClone = s.clones.Second
+	}
+	dir := filepath.Join(clonesDir, pass+"-"+step.ID)
+	clone, err := makeClone(ctx, step.ID, dir)
+	var stop *stepclone.Stop
+	if errors.As(err, &stop) {
+		return stoppedRecord(step.ID, pass, stop.Line), nil
+	}
+	// The clone's git calls run on ctx: a time limit that passes during them fails the clone
+	// with ctx's cause. Only an error that is ctx's is a time stop; any other error, such as
+	// a changed git source, stays an error.
+	if err != nil && pastDeadline(ctx) && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Cause(ctx))) {
+		return stoppedRecord(step.ID, pass, textStepTimeBefore), nil
+	}
+	if err != nil {
+		return stepRecord{}, err
+	}
+	// The home folder lies beside the clone: a step id has no dot, so no clone has its name.
+	// qory writes nothing to it, reads nothing from it and follows no link in it.
+	home := dir + stepHomeSuffix
+	defer func() {
+		if rmErr := runcopy.RemoveFolder(clone.Dir); rmErr != nil && err == nil {
+			err = fmt.Errorf(textStepDisk+"qory could not remove the copy of a step.\nThe step is %s/%s.\n%w",
+				pass, stepText(step.ID), rmErr)
+		}
+		if rmErr := runcopy.RemoveFolder(home); rmErr != nil && err == nil {
+			err = fmt.Errorf(textStepHomeRemove, pass, stepText(step.ID), rmErr)
+		}
+	}()
+	if err := os.Mkdir(home, 0o700); err != nil {
+		return stepRecord{}, fmt.Errorf(textStepHomeMake, pass, stepText(step.ID), err)
+	}
+	// shortcut: the before hashes are not compared with each file's blob id at the commit,
+	// so a checkout filter that rewrites a locked file goes unseen until the harness compares
+	// the hash with the lock; replace if a filter in a change must stop the step itself.
+	before, err := s.hashPlaces(clone.Dir, step.ReadOnly)
+	if err != nil {
+		return stepRecord{}, err
+	}
+	installs, failed, stopLine, err := s.runInstalls(ctx, pass, step.ID, clone, home, out)
+	if err != nil {
+		return stepRecord{}, err
+	}
+	if stopLine != "" {
+		return stoppedRecord(step.ID, pass, stopLine), nil
+	}
+	rec = stepRecord{ID: step.ID, Pass: pass, State: "ran", Install: installs,
+		ReadOnly: make([]stepPlaceHash, len(step.ReadOnly))}
+	if !failed {
+		res, runErr := s.run.RunStep(ctx, s.stepSpec(pass+"/"+step.ID, inFolder(repo, step.Command), clone, home, step.Minutes))
+		if res != nil {
+			if err := writeStepLog(filepath.Join(out, "log"), res.Output, res.OutputCut, textStepLogCut); err != nil {
+				return stepRecord{}, err
+			}
+		}
+		if runErr != nil {
+			line, err := timeStop(ctx, res, runErr, len(installs) > 0)
+			if err != nil {
+				return stepRecord{}, err
+			}
+			return stoppedRecord(step.ID, pass, line), nil
+		}
+		if res == nil {
+			return stepRecord{}, errors.New(textStepBug + "a step ended with no result.")
+		}
+		rec.Exit, rec.Signal, rec.MS = ended(res)
+		rec.TimedOut, rec.OOMKilled = &res.TimedOut, res.OOMKilled
+		if res.TimedOut {
+			limit := limitMinutes
+			rec.Limit = &limit
+		}
+	}
+	after, err := s.hashPlaces(clone.Dir, step.ReadOnly)
+	if err != nil {
+		return stepRecord{}, err
+	}
+	for i, p := range step.ReadOnly {
+		rec.ReadOnly[i] = stepPlaceHash{Repository: p.Repository, Path: p.Path, Before: before[i], After: after[i]}
+	}
+	if !failed {
+		file, err := copyResultFile(clone.Dir, repo, step.ResultFile, filepath.Join(out, "result"))
+		if err != nil {
+			return stepRecord{}, err
+		}
+		rec.ResultFile = &file
+	}
+	return rec, nil
+}
+
+// stepHome is where every step container has the home folder of its step, and the HOME
+// that [inFolder] sets for each install and each command. The path is the same in every
+// step and every run, so a path that an install records is the same in the step's command.
+// It is a path of qory, not the home that the image has for the container's user: a bind
+// over that home would hide the image's files in it.
+const stepHome = "/home/qory-step"
+
+// stepHomeSuffix is the end of the name of a step's home folder, after the name of the
+// step's clone, in the clones' folder.
+const stepHomeSuffix = ".home"
+
+// stepSpec is the step container named "step <what>", which runs command in clone, with
+// the clone's binds and home, the step's home folder, writable at [stepHome], for at most
+// minutes, with the Forager files, the written places and the limits of s.
+func (s stepsRun) stepSpec(what string, command []string, clone *stepclone.Clone, home string, minutes int) session.StepSpec {
+	// The home folder is never trusted, and it gives the scripts of the change no new power:
+	// an install already writes the clone that the step's command runs from. qory writes the
+	// install record and result.json outside the containers, and copies the Result file from
+	// the clone alone.
+	mounts := append(slices.Clone(clone.Binds), wall.Mount{Path: home, Target: stepHome})
+	return session.StepSpec{
+		Name:         "step " + what,
+		Command:      command,
+		Dir:          clone.Dir,
+		Mounts:       mounts,
+		Timeout:      time.Duration(minutes) * time.Minute,
+		ForagerFiles: s.foragerFiles,
+		Written:      s.written,
+		Limits:       s.limits,
+	}
+}
+
+// installInFolder is the shell text of every install and every step: it sets HOME to $1,
+// enters the folder $2 and runs the command $3 there, so none of the three is part of the
+// shell text. Forager's StepSpec takes no variable, so the shell sets HOME, for the command
+// and each process that it starts. The "./" keeps cd from reading a folder named - as
+// $OLDPWD, and from searching $CDPATH.
+const installInFolder = `export HOME="$1" && cd -- "./$2" && exec /bin/sh -c "$3"`
+
+// inFolder is the command of a step container that runs command with /bin/sh -c in repo,
+// a repository's folder in the clone, "." for the run's repository at the clone's top,
+// with HOME set to [stepHome], through [installInFolder]. The container's Dir stays the
+// clone's top, which Forager checks the binds against.
+func inFolder(repo, command string) []string {
+	return []string{"/bin/sh", "-c", installInFolder, "sh", stepHome, repo, command}
+}
+
+// runInstalls runs the manifest's installs in order in clone, the clone of step id in
+// pass, each with /bin/sh -c in its repository's folder, in a step container with the
+// clone's binds, home, the step's home folder, and the install's minutes. It writes their output, at most 1 MiB, to
+// install.log in out, and returns the record of each install that ran. failed is true when
+// the last of them exited other than 0, ended on a signal or ran past its minutes; the
+// later installs do not run then. stopLine is the time stop when the run's time limit
+// ended an install, which then has no record.
+func (s stepsRun) runInstalls(ctx context.Context, pass, id string, clone *stepclone.Clone, home, out string) (ran []installRecord, failed bool, stopLine string, err error) {
+	ran = []installRecord{}
+	var log []byte
+	logged, cut := false, false
+	defer func() {
+		if logged && err == nil {
+			err = writeStepLog(filepath.Join(out, "install.log"), log, cut, textInstallLogCut)
+		}
+	}()
+	for i, in := range s.manifest.Install {
+		repo, ok := s.repoDir(in.Repository)
+		if !ok {
+			return nil, false, "", fmt.Errorf(textStepBug+"an install has no repository.\nThe repository is %s.", stepText(in.Repository))
+		}
+		res, runErr := s.run.RunStep(ctx, s.stepSpec(fmt.Sprintf("%s/%s, install[%d]", pass, id, i), inFolder(repo, in.Command), clone, home, in.Minutes))
+		if res != nil {
+			logged = true
+			room := maxInstallLog - len(log)
+			if len(res.Output) > room {
+				log, cut = append(log, res.Output[:room]...), true
+			} else {
+				log, cut = append(log, res.Output...), cut || res.OutputCut
+			}
+		}
+		if runErr != nil {
+			line, err := timeStop(ctx, res, runErr, len(ran) > 0)
+			return nil, false, line, err
+		}
+		if res == nil {
+			return nil, false, "", errors.New(textStepBug + "an install ended with no result.")
+		}
+		exit, signal, ms := ended(res)
+		ran = append(ran, installRecord{Repository: in.Repository, Exit: exit, Signal: signal, TimedOut: res.TimedOut, MS: *ms})
+		if res.TimedOut || res.Signal > 0 || res.ExitCode != 0 {
+			return ran, true, "", nil
+		}
+	}
+	return ran, false, "", nil
+}
+
+// maxInstallLog is the most bytes of the installs' output that install.log has, as a
+// step's log has at most 1 MiB of the step's output.
+const maxInstallLog = 1 << 20
+
+// timeStop returns the stop line of a step container that RunStep ended with runErr and
+// res: the time stop once the run's time limit has passed, else runErr. begun is true when
+// an install of the step ended before this container: the step has started then, even
+// when this container did not.
+func timeStop(ctx context.Context, res *session.StepResult, runErr error, begun bool) (string, error) {
+	switch {
+	// A kept container may still run and write the clone: that is never a time stop.
+	case !pastDeadline(ctx) || errors.Is(runErr, wall.ErrContainerKept):
+		return "", runErr
+	case res == nil && !begun:
+		return textStepTimeBefore, nil
+	}
+	return textStepTimeDuring, nil
+}
+
+// ended is how the command of res ended, as result.json has it: its exit status or signal,
+// and how many milliseconds it ran.
+func ended(res *session.StepResult) (exit, signal *int, ms *int64) {
+	// shortcut: Forager reports an exit status of 129-192 as signal N = status-128, and
+	// StepResult cannot tell the two apart, so such an exit is written as a signal; replace
+	// when StepResult tells a command's exit status from a signal.
+	switch {
+	case res.Signal > 0:
+		signal = &res.Signal
+	case res.ExitCode >= 0:
+		exit = &res.ExitCode
+	}
+	n := max(res.Ended.Sub(res.Started).Milliseconds(), 0)
+	return exit, signal, &n
+}
+
+// stoppedRecord is the result.json of a step that did not run, or that qory stopped,
+// with line, its stop line. result.json gets only the first line, which the session
+// reads; the rest, such as a path of this machine, is for the run's output.
+func stoppedRecord(id, pass, line string) stepRecord {
+	first, _, _ := strings.Cut(line, "\n")
+	return stepRecord{ID: id, Pass: pass, State: "stopped", Stop: &first, line: line, TimedOut: new(bool),
+		Install: []installRecord{}, ReadOnly: []stepPlaceHash{}, ResultFile: &stepResultFile{}}
+}
+
+// writeStepLog writes data, output that the run's masker replaced the secrets in, to file,
+// with cutLine as its last line when cut is true: the commands wrote more.
+func writeStepLog(file string, data []byte, cut bool, cutLine string) error {
+	if cut {
+		if len(data) > 0 && data[len(data)-1] != '\n' {
+			data = append(data[:len(data):len(data)], '\n')
+		}
+		data = append(data[:len(data):len(data)], cutLine+"\n"...)
+	}
+	if err := os.WriteFile(file, data, 0o600); err != nil {
+		return fmt.Errorf(textStepDisk+"qory could not write the log of a step.\n%w", err)
+	}
+	return nil
+}
+
+// hashPlaces is the SHA-256 of each of places in the clone at dir, by [placeHash].
+func (s stepsRun) hashPlaces(dir string, places []stepmanifest.Place) ([]string, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, fmt.Errorf(textStepDisk+"qory could not open the copy of a step.\n%w", err)
+	}
+	defer root.Close()
+	out := make([]string, len(places))
+	for i, p := range places {
+		repo, ok := s.repoDir(p.Repository)
+		if !ok {
+			return nil, fmt.Errorf(textStepBug+"a read_only path has no repository.\nThe repository is %s.", stepText(p.Repository))
+		}
+		out[i] = placeHash(root, path.Join(repo, p.Path))
+	}
+	return out, nil
+}
+
+// repoDir is the folder in a clone of the repository with name, "" for the run's.
+func (s stepsRun) repoDir(name string) (string, bool) {
+	for _, r := range s.repos {
+		if name == "" && r.Dir == "." || name != "" && r.Name == name {
+			return r.Dir, true
+		}
+	}
+	return "", false
+}
+
+// placeHash is the SHA-256 of the raw bytes of the regular file at rel in root, with no
+// filter, and "" when rel is missing, is no regular file, has a link on its way, cannot be
+// read, or has more than [maxPlaceBytes]. The harness reports a place with "" as changed.
+// The cap bounds the read, so it takes no ctx: a time limit that passes during it must not
+// give each file "", which the harness would blame on the change.
+//
+// shortcut: a folder place gets "" like any other place that is no regular file, so the
+// harness fails it closed; replace when the manifest check refuses a folder place.
+func placeHash(root *os.Root, rel string) string {
+	f, problem := openRegular(root, rel)
+	if problem != fileFound {
+		return ""
+	}
+	defer f.Close()
+	if info, err := f.Stat(); err != nil || info.Size() > maxPlaceBytes {
+		return ""
+	}
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(f, maxPlaceBytes+1))
+	if err != nil || n > maxPlaceBytes {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// fileProblem is what [openRegular] found at a path.
+type fileProblem int
+
+const (
+	fileFound fileProblem = iota
+	fileMissing
+	fileLink
+	fileNotRegular
+	fileUnread
+)
+
+// openRegular opens the regular file at rel, a slash-separated path in root, for reading,
+// or returns what it found instead. Every name on the way is read with Lstat first: a link
+// at any of them is fileLink, since os.Root follows a link that stays in root. A pipe is
+// never opened, so the read cannot block.
+func openRegular(root *os.Root, rel string) (*os.File, fileProblem) {
+	names := strings.Split(path.Clean(rel), "/")
+	var info fs.FileInfo
+	for i := range names {
+		at := filepath.FromSlash(path.Join(names[:i+1]...))
+		fi, err := root.Lstat(at)
+		switch {
+		// ENOTDIR comes only from a name made a file between two Lstat calls: no test can
+		// make it in between.
+		case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR):
+			return nil, fileMissing
+		case err != nil:
+			return nil, fileUnread
+		case fi.Mode()&fs.ModeSymlink != 0:
+			return nil, fileLink
+		case i < len(names)-1 && !fi.IsDir():
+			return nil, fileMissing
+		}
+		info = fi
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fileNotRegular
+	}
+	f, err := root.OpenFile(filepath.FromSlash(rel), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, fileUnread
+	}
+	// A file swapped between the Lstat and the open is not the one checked; no test can
+	// swap it in between.
+	if opened, err := f.Stat(); err != nil || !os.SameFile(info, opened) {
+		f.Close()
+		return nil, fileUnread
+	}
+	return f, fileFound
+}
+
+// copyResultFile copies the step's Result file, at rel in repo, the folder of the step's
+// repository in the clone at dir, to dst, a new file, and returns what result.json has of
+// it. A missing file is not present. A path that leads out of repo, a link on its way from
+// dir, the folder of repo too, a file of another type, one of more than [maxResultBytes]
+// and one that cannot be read are refused with a line, fix first, and dst is not written.
+func copyResultFile(dir, repo, rel, dst string) (stepResultFile, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return stepResultFile{}, fmt.Errorf(textStepDisk+"qory could not open the copy of a step.\n%w", err)
+	}
+	defer root.Close()
+	refuse := func(format string, present bool) (stepResultFile, error) {
+		line := fmt.Sprintf(format, stepText(rel))
+		return stepResultFile{Present: present, Refused: &line}, nil
+	}
+	// The manifest's schema refuses a .. name; this check keeps a path that the schema did
+	// not read, such as a test's, from reaching a file of the clone outside repo.
+	if !filepath.IsLocal(filepath.FromSlash(rel)) {
+		return refuse(textResultOut, false)
+	}
+	f, problem := openRegular(root, path.Join(repo, rel))
+	switch problem {
+	case fileMissing:
+		return stepResultFile{}, nil
+	case fileLink:
+		return refuse(textResultLink, true)
+	case fileNotRegular:
+		return refuse(textResultType, true)
+	case fileUnread:
+		return refuse(textResultUnread, true)
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxResultBytes+1))
+	if err != nil {
+		return refuse(textResultUnread, true)
+	}
+	if len(data) > maxResultBytes {
+		return refuse(textResultSize, true)
+	}
+	if err := os.WriteFile(dst, data, 0o600); err != nil {
+		return stepResultFile{}, fmt.Errorf(textStepDisk+"qory could not copy a step's Result file.\n%w", err)
+	}
+	sum := sha256.Sum256(data)
+	hash := hex.EncodeToString(sum[:])
+	return stepResultFile{Present: true, SHA256: &hash}, nil
+}
+
+// maxStepText is the most characters of an id or a path that a line of the steps prints.
+const maxStepText = 30
+
+// stepText is text as a line of the steps prints it: each character that a line does not
+// show written as <U+XXXX> by [sourcetext.Escape], then cut to [maxStepText] characters
+// with … after what is cut, so a line stays short however many characters are hidden.
+func stepText(text string) string {
+	text = sourcetext.Escape(text)
+	if r := []rune(text); len(r) > maxStepText {
+		text = string(r[:maxStepText]) + "…"
+	}
+	return text
+}

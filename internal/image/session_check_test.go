@@ -53,7 +53,7 @@ func shells(t *testing.T) []string {
 // TestTheSessionCheckPassesSilently is an image with every program: no output, exit 0.
 func TestTheSessionCheckPassesSilently(t *testing.T) {
 	for _, shell := range shells(t) {
-		for _, version := range []string{"git version 2.25.0", "git version 2.47.3", "git version 3.0.0"} {
+		for _, version := range []string{"git version 2.32.0", "git version 2.47.3", "git version 3.0.0"} {
 			out, errOut, code := checkOn(t, shell, standIns(t, version))
 			if out != "" || errOut != "" || code != 0 {
 				t.Errorf("%s, %s: %q, %q, exit %d", shell, version, out, errOut, code)
@@ -115,11 +115,17 @@ func TestTheSessionCheckTakesNoFileThatDoesNotRun(t *testing.T) {
 	}
 }
 
-// TestTheSessionCheckHasTheFloorOfQoryImageCheck is each git line under the script and under
-// [gitAtLeast225]: both take the same lines, and the script prints the line of qory image check.
+// TestTheSessionCheckHasTheFloorOfQoryImageCheck is each git line under the script and
+// under [gitAtLeast232]: both take the same lines, and the script prints the line of qory
+// image check. The floor is 2.32.0, the first git that reads GIT_CONFIG_GLOBAL.
 func TestTheSessionCheckHasTheFloorOfQoryImageCheck(t *testing.T) {
+	for line, want := range map[string]bool{"git version 2.25.0": false, "git version 2.31.9": false, "git version 2.32.0": true, "git version 2.32": true} {
+		if got := gitAtLeast232(line); got != want {
+			t.Errorf("gitAtLeast232(%q) = %t, want %t", line, got, want)
+		}
+	}
 	for _, line := range []string{
-		"git version 2.24.0", "git version 2.25.0", "git version 2.25", "git version 2.9.5", "git version 2.100.1",
+		"git version 2.24.0", "git version 2.25.0", "git version 2.31.9", "git version 2.32.0", "git version 2.32", "git version 2.9.5", "git version 2.100.1",
 		"git version 1.99.0", "git version 3.0.0", "git version 2.39.5 (Apple Git-154)", "git version 2", "git version 2.",
 		"git version x.y", "git version 2.x.1", "git version 2x.30", "hub version 3.0", "",
 	} {
@@ -127,7 +133,7 @@ func TestTheSessionCheckHasTheFloorOfQoryImageCheck(t *testing.T) {
 			dir := standIns(t, line)
 			at := filepath.Join(dir, "git")
 			_, errOut, code := checkOn(t, shell, dir)
-			if gitAtLeast225(line) {
+			if gitAtLeast232(line) {
 				if errOut != "" || code != 0 {
 					t.Errorf("%s, %q: %q, exit %d", shell, line, errOut, code)
 				}

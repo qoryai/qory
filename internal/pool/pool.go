@@ -45,20 +45,20 @@
 // follows. A release of an entry left at claimed after a dispatched that succeeded
 // returns 409 machine_exists, and the pool sends gone for it. A release that fails with
 // no response, an unsigned response, a fourth signed 429, a server error or another
-// refusal than a signed 400, 403 or 404 leaves the entry at claimed, and is sent again
-// beside the claim loop after a wait, as gone is, until it is settled; no qory run
-// starts for that dispatch, and it takes none of the pool's Runs. The dispatch's folder
-// is removed before its first gone: once qory run ended, after the upload of its
-// machine log, or at once when no qory run started. The entry is removed once the
-// dispatch ends; an ended entry once its gone got a signed 204, 400, 403 or 404. When
-// the program starts, before its first claim, it runs the check of [Probe]: when a
-// container on the engine's default bridge network connects to the cloud metadata
-// service, or the check cannot run, Run returns its error and claims nothing. Then each
-// claimed entry it finds is released, with its folder, and each dispatched entry is
-// written at ended. Each ended entry, each dispatched one, and each claimed one whose
-// release returns 409 machine_exists, gets gone, sent as above in a separate goroutine
-// beside the claim loop, so the first claim does not wait for it; a release that fails
-// is sent again there too.
+// refusal than a signed 400 or 404, or a 403 that reads as forbidden, leaves the entry
+// at claimed, and is sent again beside the claim loop after a wait, as gone is, until
+// it is settled; no qory run starts for that dispatch, and it takes none of the pool's
+// Runs. The dispatch's folder is removed before its first gone: once qory run ended,
+// after the upload of its machine log, or at once when no qory run started. The entry
+// is removed once the dispatch ends; an ended entry once its gone got a signed 204,
+// 400, 403 or 404. When the program starts, before its first claim, it runs the check
+// of [Probe]: when a container on the engine's default bridge network connects to the
+// cloud metadata service, or the check cannot run, Run returns its error and claims
+// nothing. Then each claimed entry it finds is released, with its folder, and each
+// dispatched entry is written at ended. Each ended entry, each dispatched one, and each
+// claimed one whose release returns 409 machine_exists, gets gone, sent as above in a
+// separate goroutine beside the claim loop, so the first claim does not wait for it; a
+// release that fails is sent again there too.
 //
 // qory run, and each program it starts that inherits descriptor 4, hold the lock of
 // run.lock until they end, so the lock outlasts a crash of the pool, and the pool
@@ -110,6 +110,7 @@ import (
 	"github.com/qoryai/qory/internal/pool/child"
 	"github.com/qoryai/qory/internal/pool/explore"
 	"github.com/qoryai/qory/internal/provisioner"
+	"github.com/qoryai/qory/internal/runtimeinstall"
 	"github.com/qoryai/qory/internal/secretmask"
 )
 
@@ -130,10 +131,12 @@ const (
 )
 
 // The pool's folder's entries besides the journal: the folder of the dispatches'
-// folders, and the prefix of a run code's file, which is unlinked once it is open.
+// folders, the prefix of a run code's file, which is unlinked once it is open, and the
+// runtimes folder that every run of the pool installs its runtime into.
 const (
 	runsFolder     = "runs"
 	codeFilePrefix = "runcode-"
+	runtimesFolder = "runtimes"
 )
 
 // The files of a dispatch's folder that outlast the pool program: the lock that the
@@ -165,6 +168,14 @@ type Settings struct {
 	State string
 	// RunConfig is each qory run's XDG_CONFIG_HOME, an absolute directory.
 	RunConfig string
+	// Registry is the instance's registry, a host and a port or a host, from which each
+	// qory run installs its runtime; empty, a run installs from npm. Each run gets it,
+	// and the pool's runtimes folder, after the run code, see [runtimeinstall.Machine].
+	Registry string
+	// Instance is the address of Qory Apiary, the pool's server URL, whose token route the
+	// registry's realm must be; each run gets it after the registry's line. It is
+	// written only with a Registry, and empty leaves it out.
+	Instance string
 	// Qory is the qory binary; empty is the one this process runs. A name with no path
 	// separator is found on the PATH every command gets, as [child.Program] has it.
 	Qory string
@@ -213,6 +224,11 @@ func (p *Pool) Run(ctx context.Context) error {
 		return fmt.Errorf("set pool.run_config in forager.yaml to an absolute path: %s is not one", exports.Value(s.RunConfig, true))
 	case p.Client == nil:
 		return errors.New("the pool has no client of Qory Apiary")
+	}
+	if s.Registry != "" {
+		if err := runtimeinstall.CheckHost(s.Registry); err != nil {
+			return err
+		}
 	}
 	p.log = slog.New(SafeHandler(slog.DiscardHandler))
 	if p.Log != nil {
@@ -809,7 +825,7 @@ func (p *Pool) prepare(c provisioner.Claimed) (string, *os.File, *foragerdir.Loc
 	}
 	name := filepath.Join(p.Settings.State, codeFilePrefix+c.DispatchID)
 	defer os.Remove(name)
-	code, err := writeCode(name, c)
+	code, err := writeCode(name, c, runtimeinstall.Machine{Registry: p.Settings.Registry, Instance: p.Settings.Instance, Folder: filepath.Join(p.Settings.State, runtimesFolder)})
 	if err != nil {
 		lock.Release()
 		return "", nil, nil, err
@@ -817,14 +833,17 @@ func (p *Pool) prepare(c provisioner.Claimed) (string, *os.File, *foragerdir.Loc
 	return dir, code, lock, nil
 }
 
-// writeCode writes c's run code to a new file, mode 0600, at name, and returns the file
-// open for reading, with name unlinked.
-func writeCode(name string, c provisioner.Claimed) (*os.File, error) {
+// writeCode writes c's run code to a new file, mode 0600, at name, with the lines of m
+// after it, and returns the file open for reading, with name unlinked.
+func writeCode(name string, c provisioner.Claimed, m runtimeinstall.Machine) (*os.File, error) {
 	f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return nil, err
 	}
 	_, err = c.RunCode.WriteTo(f)
+	if lines := m.Lines(); err == nil && lines != "" {
+		_, err = f.WriteString("\n" + lines)
+	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -847,14 +866,32 @@ func writeCode(name string, c provisioner.Claimed) (*os.File, error) {
 // gone, with its journal entry at ended. A signed 429 is waited out up to
 // [maxRateLimited] times while the lease lasts. On 409 lease_expired or 410 gone the
 // dispatch is not released, and gets gone: an earlier try of dispatched may have been
-// taken with its response lost. Any other end releases the dispatch, as [Pool.giveBack]
+// taken with its response lost. A signed 403 or 409 that is [provisioner.Unread] changes
+// nothing: dispatched is sent again after a wait that doubles from [firstBackoff] up to
+// [maxBackoff], while the lease lasts. Any other end releases the dispatch, as [Pool.giveBack]
 // has it: for the pool's stop during a wait, the lease, or a failure. A dispatched that
 // succeeded but could not be journaled starts no qory run: Qory Apiary does not release
 // the dispatch then, so it gets gone, as one whose qory run could not start does.
 func (p *Pool) dispatched(stop context.Context, c provisioner.Claimed) (started, gone bool) {
 	id := c.DispatchID
 	work := context.WithoutCancel(stop)
-	for limited := 0; ; limited++ {
+	// wait is the next wait after a refusal that is not read.
+	wait := firstBackoff
+	// again waits pause before dispatched is sent again, and reports whether it is: the
+	// lease lasts past the wait, and the pool did not stop during it. Otherwise the
+	// dispatch is released.
+	again := func(pause time.Duration) bool {
+		if !p.now().Add(pause).Before(c.LeaseUntil) {
+			p.giveBack(stop, id, ReasonLeasePassed)
+			return false
+		}
+		if p.sleep(stop, pause) != nil {
+			p.giveBack(stop, id, ReasonStoppedBeforeStart)
+			return false
+		}
+		return true
+	}
+	for limited := 0; ; {
 		err := p.Client.Dispatched(work, id)
 		var r *provisioner.Refusal
 		switch {
@@ -867,12 +904,16 @@ func (p *Pool) dispatched(stop context.Context, c provisioner.Claimed) (started,
 			}
 			return true, false
 		case errors.Is(err, provisioner.ErrRateLimited) && errors.As(err, &r) && limited < maxRateLimited:
-			if !p.now().Add(r.RetryAfter).Before(c.LeaseUntil) {
-				p.giveBack(stop, id, ReasonLeasePassed)
+			limited++
+			if !again(r.RetryAfter) {
 				return false, false
 			}
-			if p.sleep(stop, r.RetryAfter) != nil {
-				p.giveBack(stop, id, ReasonStoppedBeforeStart)
+			continue
+		case provisioner.Unread(err):
+			p.log.Warn(lineNotRecorded, slog.String("dispatch_id", id), errAttr(err))
+			pause := wait
+			wait = min(wait*2, maxBackoff)
+			if !again(pause) {
 				return false, false
 			}
 			continue
@@ -989,7 +1030,7 @@ const (
 	// while the pool runs; the next start releases what is left.
 	releaseKept releaseEnd = iota
 	// releaseOver is a dispatch released, over already, or one Qory Apiary does not
-	// release for a signed 400, 403 or 404: the entry goes.
+	// release for a signed 400 or 404, or a 403 that reads as forbidden: the entry goes.
 	releaseOver
 	// releaseMachine is a release that returned 409 machine_exists: Qory Apiary took
 	// dispatched for the dispatch, or the machine redeemed its run code, so the
@@ -999,9 +1040,10 @@ const (
 
 // release gives the dispatch id back, for reason, and reports how that ended, with the
 // error of a release kept. A signed 429 is waited out up to [maxRateLimited] times. A
-// 409 lease_expired or a 410 gone is the dispatch over already; a signed 400, 403 or 404
-// is one Qory Apiary does not release, and a 409 machine_exists one that gets gone;
-// neither is sent again, and each is logged. A release kept is logged by its caller.
+// 409 lease_expired or a 410 gone is the dispatch over already; a signed 400 or 404, or
+// a 403 that reads as forbidden, is one Qory Apiary does not release, and a 409
+// machine_exists one that gets gone; neither is sent again, and each is logged. A
+// release kept is logged by its caller.
 func (p *Pool) release(work context.Context, id, reason string) (releaseEnd, error) {
 	ids := slog.String("dispatch_id", id)
 	for limited := 0; ; limited++ {

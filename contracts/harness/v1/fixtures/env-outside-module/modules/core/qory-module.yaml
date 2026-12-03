@@ -1,0 +1,5 @@
+apiVersion: qory.dev/v1alpha1
+name: core
+env:
+  CORE_TOOLS: tools
+  PNPM_STORE: /tmp/pnpm-store

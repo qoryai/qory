@@ -1,6 +1,7 @@
 package preparation
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -8,14 +9,17 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
-	"github.com/qoryai/qory/internal/branchformat"
+	"github.com/qoryai/integrations/contracts"
+
 	"github.com/qoryai/qory/internal/checkout"
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/hostgit"
@@ -26,8 +30,10 @@ import (
 
 // The words of the push step of a write run. Each is one format string.
 const (
-	textNoNewCommits     = "qory run: no new commits to push"
-	textPushed           = "qory run: pushed %s to %s at %s"
+	textNoNewCommits = "qory run: no new commits to push"
+	textPushed       = "qory run: pushed %s to %s at %s"
+	// textReadAhead is the cause alone: the push goes on without the read target's commits.
+	textReadAhead        = "qory run: The commits in a read-only repository were not kept: a run changes only its target.\n  The repository is %s."
 	textForgeLine        = "qory run: remote: %s"
 	textNestedRepository = "qory run: have the agent leave plain files in %s of %s to push them: that folder is a repository, so qory left it out of the commit, and what it has stays in the working folder"
 	textLockRemoved      = "qory run: removed .git/index.lock of %s, which the agent left when it stopped"
@@ -39,17 +45,20 @@ const (
 	textSetupNotSafe     = "qory run: take the work item in again in Qory Apiary: after the setup, the check of repository %s failed, so the agent did not start: %s; the code is used"
 	textNoSetupRecord    = "qory run: take the work item in again in Qory Apiary: the record of what the setup changed in %s failed: %s; the code is used"
 	textNotSafe          = "qory run: take the work item in again in Qory Apiary: after the agent exited, the check of repository %s failed, so qory committed and pushed nothing: %s; the code is used"
+	textFetchNotSafe     = "the check of repository %s failed, so qory fetched nothing: %s"
 	textNoCommitLeft     = "qory run: take the work item in again in Qory Apiary: the commit of what the agent left in %s failed: %s; the code is used"
 	textNoHistory        = "qory run: take the work item in again in Qory Apiary: the check that HEAD of %s descends from commit %s failed: %s; the code is used"
 	textNotFastForward   = "qory run: take the work item in again in Qory Apiary, and keep the run's commits on top of commit %[3]s: HEAD of %[1]s is at %[2]s, which does not descend from it, so a push would not be a fast-forward; the code is used"
-	textVersionWays      = "add a new version of the artifact branch in Qory Apiary with the head of %[1]s on %[2]s, or delete that branch on %[3]s"
-	textBranchMoved      = "qory run: " + textVersionWays + ", then take the work item in again: the branch moved since the run fetched it, and the push failed: %[4]s; the code is used"
-	textPushedNoVersion  = "qory run: %s: qory pushed %s and stored no version, because the push of the next repository failed: %s"
+	textDeleteBranch     = "delete branch %[1]s of %[2]s on %[3]s"
+	textListFailed       = "qory run: Start the run again: the list of the run's commits failed.\n  Listing the commits of %s from commit %s to %s failed: %s. qory pushed nothing."
 	textPushRefused      = "qory run: change the rule on %[3]s that stops a push to %[1]s of %[2]s, then take the work item in again: the push failed: %[4]s; the code is used"
-	textPushForbidden    = "qory run: add /%[1]s.git/git-receive-pack to the path rules of the run's policy for %[2]s, and give the run's credential for %[2]s write access to %[1]s, then take the work item in again: the push through the run's gateway returned 403: %[3]s; the code is used"
+	textPushForbidden    = "qory run: The push was refused (403).\n  One of these most likely stopped it:\n  1. The run's push proxy refuses a push that is not a plain push to the push_ref of the push credential (for example a signed push or a push with push options), and qory pushes to refs/heads/%[3]s (wall:push-ref).\n  2. The run's push credential has no item for /%[1]s.git/git-receive-pack on %[2]s, and the push proxy refuses every other host and path.\n  3. The forge stopped the push: its permission for the push credential, or a branch rule.\n  The push of %[1]s to %[2]s returned 403: %[4]s; the code is used"
 	textPushNoCredential = "qory run: give the run's credential for %[2]s write access to %[1]s, then take the work item in again: the push through the run's gateway failed: %[3]s; the code is used"
-	textPushNotReached   = "qory run: check that the run's policy allows %[2]s and that %[2]s is reachable, then take the work item in again: the push of %[1]s through the run's gateway failed: %[3]s; the code is used"
+	textPushNotReached   = "qory run: Let the run's gateway reach %[2]s, then take the work item in again.\n  The push of %[1]s through the run's push proxy failed: %[3]s; the code is used"
 )
+
+// textListFailedFromCode is [textListFailed] for a run from a run code.
+const textListFailedFromCode = textListFailed + " The run code is used up."
 
 // maxFailedPushLines is the most lines of the forge, and the most commits, that a failed
 // push prints for one repository.
@@ -82,60 +91,109 @@ var noRemote = &proxygit.Proxy{}
 // start maintenance in the background on this machine, which outlives the step.
 var noMaintenance = []string{"-c", "gc.auto=0", "-c", "maintenance.auto=false"}
 
-// stepGit runs a git of the push step, as [hostRunnerWith] does, with [noMaintenance] and
+// stepOptions are the options of a git of the push step in the repository at dir: [noMaintenance]
+// and [hostgit.PinnedCore], over a .git/config that the agent could write, so git status and git
+// add see a change of a file's mode, as the restore of a hook's changes does. core.ignorecase,
+// the last -c, which wins, is what the disk of dir needs instead of the pin's false: true on a
+// disk that ignores letter case, where false would commit a file renamed in letter case alone
+// under both names.
+func stepOptions(dir string) []string {
+	return slices.Concat(noMaintenance, hostgit.PinnedCore(), []string{"-c", "core.ignorecase=" + strconv.FormatBool(ignoresCase(dir))})
+}
+
+// ignoresCase reports whether the disk of the repository at dir finds an entry by a name in
+// another letter case: .git and .GIT there are one entry. A .GIT that the agent made beside .git
+// on a disk that tells cases apart is another entry, so it does not count.
+func ignoresCase(dir string) bool {
+	lower, err := os.Lstat(filepath.Join(dir, ".git"))
+	if err != nil {
+		return false
+	}
+	upper, err := os.Lstat(filepath.Join(dir, ".GIT"))
+	return err == nil && os.SameFile(lower, upper)
+}
+
+// stepGit runs a git of the push step, as [hostRunnerWith] does, with [stepOptions] and
 // with GIT_CEILING_DIRECTORIES at the parent of the repository's folder, so git takes no
 // folder above it for the repository.
 func stepGit(p *proxygit.Proxy, input string, env ...string) gitRunner {
 	return func(ctx context.Context, dir string, args ...string) (string, error) {
-		ceiling := "GIT_CEILING_DIRECTORIES=" + filepath.Dir(dir)
-		return hostRunnerOf(p, noMaintenance, input, append(slices.Clone(env), ceiling))(ctx, dir, args...)
+		return hostRunnerOf(p, hasRemote(p), stepOptions(dir), input, append(slices.Clone(env), ceiling(dir)))(ctx, dir, args...)
 	}
 }
 
-// Push commits what the agent left in each repository of b, in dir, the working folder,
-// and pushes each repository whose HEAD is past its [WorkRepository.Commit] to the branch
-// b.Ref as a fast-forward, by the URL qory builds, through the run's host proxy p. It
-// returns the branch document of the new version, nil when no repository has new
-// commits: [WorkBranch.Version] with the commit of each repository pushed replaced, or
-// added for one with no entry. It prints a line on report for each repository pushed.
+// ceiling is the variable that keeps git from a folder above dir.
+func ceiling(dir string) string { return "GIT_CEILING_DIRECTORIES=" + filepath.Dir(dir) }
+
+// Push commits what the agent left in the run's target, the first repository of b, in dir,
+// the working folder, and pushes it, when its HEAD is past its [WorkRepository.Commit], to
+// the branch b.Ref as a fast-forward, by the URL qory builds, through the run's push proxy
+// p. Before the push, it reads the head of the branch at the forge through the read proxy
+// and compares it with [WorkRepository.Commit], see [checkHead]: a head that is not the
+// expected one stops the push with a [*HeadChanged], and a head that cancelled runs left
+// is replaced with a lease on it. It returns the repositories of the new version, nil when
+// the target has no new commits: [WorkBranch.Version] with the target's commit replaced,
+// or added when it has no entry, and its base and commits from [WorkRepository.Start]. It
+// prints a line on report when it pushed.
+// Each push that lands sets the repository's [WorkRepository.Commit] and its entry of
+// [WorkBranch.Version] to the commit pushed, so a later Push of the same run, after a
+// later session, pushes only the commits past it, and pushes nothing when there are none.
+// [WorkBranch.PushedPaths] lists the repositories of the last Push alone.
+// [ReadProjectBase] sets [WorkRepository.ProjectBase] after Push.
 //
-// Before any git writes, [safeAfterRun] checks the target and [safeFurther] each further
-// repository, since the agent could write each .git. Every git runs with the environment
+// A further repository, a read target, [WorkRepository.ReadOnly], is skipped in each step:
+// it is not checked, committed or pushed, and the version has no entry of it. A target that
+// is a read target, in a run with no target, is skipped too. [readsAhead] prints a line for
+// each read target with commits past its [WorkRepository.Start]. Before any git writes,
+// [safeAfterRun] checks the target, since the agent could write its .git. Every git runs with the environment
 // [proxygit.Env] makes, so it reads no system or global configuration file, and with
 // [proxygit.Hardened], which turns off the hooks in .git, fsmonitor and credential
 // helpers. No option turns a filter off: the check stops on each key that git init and
 // the fetch do not write, filter keys among them, so a filter stays out only while no
-// process writes .git/config after the check. The commits of every repository come
-// before the first push, so a failed commit pushes nothing. A path that [RecordSetup]
+// process writes .git/config after the check. A path that [RecordSetup]
 // recorded and that is as the setup left it stays out of the commit.
 //
 // An agent that was killed can leave .git/index.lock, which would stop the commit. After
-// the checks, [clearIndexLocks] removes that one file of each repository when
+// the checks, [clearIndexLocks] removes that one file of the target when
 // agentStopped is true, and stops the push when a lock is there and it is false.
-func Push(ctx context.Context, dir string, base []string, b *WorkBranch, message string, p proxygit.Proxy, agentStopped bool, report io.Writer) (*branchformat.Branch, error) {
+//
+// After the commit and before the head check, check, when not nil, gets the version that
+// the push leaves when the target lands, [WorkBranch.Version] when it has no new commits.
+// An error of check stops the push and is Push's error: the commits stay local.
+func Push(ctx context.Context, dir string, base []string, b *WorkBranch, message string, read, p proxygit.Proxy, agentStopped bool, check func(version []Repository) error, report io.Writer) ([]Repository, error) {
+	// A Push that stops before its first push leaves no repository of an earlier Push listed.
+	b.landed, b.pushed = nil, nil
 	ctx = hostgit.WithBase(ctx, proxygit.Env(base, nil))
 	dir, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, local(err)
 	}
+	// work is the index in b.Repositories of the repository the push may move: the target,
+	// the first, unless it is a read target. A run changes only its target, so a further
+	// repository is checked, committed and pushed in no step here.
+	var work []int
+	if len(b.Repositories) > 0 && !b.Repositories[0].ReadOnly {
+		work = []int{0}
+	}
+	readsAhead(ctx, dir, b, report)
 	folders := make([]string, len(b.Repositories))
-	for i, r := range b.Repositories {
+	for _, i := range work {
+		r := b.Repositories[i]
 		folders[i] = filepath.Join(dir, filepath.FromSlash(r.Dir))
-		if i > 0 {
-			if err := safeFurther(ctx, dir, folders[i], true); err != nil {
-				return nil, notSafe(r, err)
-			}
-			continue
-		}
 		if err := safeAfterRun(ctx, folders[i]); err != nil {
 			return nil, notSafe(r, err)
 		}
 	}
-	if err := clearIndexLocks(b.Repositories, folders, agentStopped, report); err != nil {
+	repositories, workFolders := make([]WorkRepository, len(work)), make([]string, len(work))
+	for n, i := range work {
+		repositories[n], workFolders[n] = b.Repositories[i], folders[i]
+	}
+	if err := clearIndexLocks(repositories, workFolders, agentStopped, report); err != nil {
 		return nil, err
 	}
 	heads := make([]string, len(b.Repositories))
-	for i, r := range b.Repositories {
+	for _, i := range work {
+		r := b.Repositories[i]
 		if err := commitLeft(ctx, folders[i], r, b.setupChanges[r.Dir], message, report); err != nil {
 			return nil, fmt.Errorf(textNoCommitLeft, shownPath(r.Path), integration.Printable(exports.HideURLError(err).Error()))
 		}
@@ -143,28 +201,122 @@ func Push(ctx context.Context, dir string, base []string, b *WorkBranch, message
 			return nil, err
 		}
 	}
-	version := slices.Clone(b.Version)
-	pushed := false
+	// No repository is pushed when a commit of one has a path of the outbox.
 	for i, r := range b.Repositories {
 		if heads[i] == "" {
 			continue
 		}
-		if err := pushTo(ctx, stepGit(&p, ""), folders[i], b, r, heads[i], report); err != nil {
-			if len(b.pushed) > 0 {
-				return nil, fmt.Errorf(textPushedNoVersion, b.VersionWays(), b.PushedPaths(), strings.TrimPrefix(err.Error(), "qory run: "))
-			}
+		if err := outboxCommitted(ctx, stepGit(noRemote, ""), folders[i], b.system, r, r.Start, heads[i], true); err != nil {
+			return nil, err
+		}
+	}
+	// The target's commits are listed before the push, so a list that fails pushes nothing.
+	commits := make([][]Commit, len(b.Repositories))
+	version := b.withoutReads(b.Version)
+	for i, r := range b.Repositories {
+		if heads[i] == "" {
+			continue
+		}
+		if commits[i], err = runCommits(ctx, stepGit(noRemote, ""), folders[i], r.Start, heads[i]); err != nil {
+			return nil, listFailed(true, r, r.Start, heads[i], err)
+		}
+		version = withCommit(version, b.system, r.Path, heads[i], r.Start, baseBranch(r.DefaultBranch), commits[i])
+	}
+	if check != nil {
+		if err := check(slices.Clone(version)); err != nil {
+			return nil, err
+		}
+	}
+	leases := make([]string, len(b.Repositories))
+	readGit := stepGit(&read, "")
+	for i, r := range b.Repositories {
+		if heads[i] == "" {
+			continue
+		}
+		check, err := checkHead(ctx, readGit, folders[i], b, r)
+		if err != nil {
+			return nil, err
+		}
+		leases[i] = check.lease
+	}
+	for i, r := range b.Repositories {
+		if heads[i] == "" {
+			continue
+		}
+		if err := pushTo(ctx, stepGit(&p, ""), readGit, folders[i], b, r, heads[i], leases[i], report); err != nil {
 			return nil, err
 		}
 		b.pushed = append(b.pushed, shownPath(r.Path))
+		b.landed = append(b.landed, Landed{System: b.system, Path: r.Path, Commit: heads[i]})
 		fmt.Fprintf(report, textPushed+"\n", b.Ref, shownPath(r.Path), shortCommit(heads[i]))
-		version = withCommit(version, b.system, r.Path, heads[i])
-		pushed = true
+		// The branch is at heads[i] now, so a later Push of the run starts there.
+		b.Repositories[i].Commit = heads[i]
+		b.Version = withCommit(slices.Clone(b.Version), b.system, r.Path, heads[i], r.Start, baseBranch(r.DefaultBranch), commits[i])
 	}
-	if !pushed {
+	if len(b.pushed) == 0 {
 		fmt.Fprintln(report, textNoNewCommits)
 		return nil, nil
 	}
-	return &branchformat.Branch{Ref: b.Ref, Repositories: version}, nil
+	return b.withoutReads(b.Version), nil
+}
+
+// ReadProjectBase sets [WorkRepository.ProjectBase] of the run's target in dir, the
+// working folder, after a [Push] that returned no error: for a target that the Push moved,
+// and for one that has none. It reads the head of the default branch at the forge through
+// the read proxy, fetches the history of both commits into a scratch repository, and
+// fetches their merge base into the checkout by its id, see [projectBase]. A read that
+// finds no base keeps the earlier one: it is in the history of the commit too, so a review
+// from it lists the files of the change and maybe more. Every git runs as in Push.
+func ReadProjectBase(ctx context.Context, dir string, base []string, b *WorkBranch, read proxygit.Proxy) {
+	if len(b.Repositories) == 0 || b.Repositories[0].ReadOnly {
+		return
+	}
+	ctx = hostgit.WithBase(ctx, proxygit.Env(base, nil))
+	r := b.Repositories[0]
+	moved := slices.ContainsFunc(b.landed, func(l Landed) bool { return l.Path == r.Path })
+	if !moved && r.ProjectBase != "" {
+		return
+	}
+	folder := filepath.Join(dir, filepath.FromSlash(r.Dir))
+	if got := projectBase(ctx, stepGit(&read, ""), folder, b.system, r, r.Commit); got != "" {
+		b.Repositories[0].ProjectBase = got
+	}
+}
+
+// withoutReads is a copy of version with no entry of a repository of b that is a read
+// target, [WorkRepository.ReadOnly]: the version that [Push] leaves covers the
+// repositories it may push alone.
+func (b *WorkBranch) withoutReads(version []Repository) []Repository {
+	return slices.DeleteFunc(slices.Clone(version), func(v Repository) bool {
+		return v.System == b.system && slices.ContainsFunc(b.Repositories, func(r WorkRepository) bool {
+			return r.ReadOnly && sameRepository(b.system == ForgeGitHub, r.Path, v.Path)
+		})
+	})
+}
+
+// listFailed is the error of a list of the commits of the repository r from start to head
+// that failed with err, before any push: [textListFailedFromCode] for a run from a run code,
+// fromCode, and [textListFailed] for a local run.
+func listFailed(fromCode bool, r WorkRepository, start, head string, err error) error {
+	text := textListFailed
+	if fromCode {
+		text = textListFailedFromCode
+	}
+	return fmt.Errorf(text, shownPath(r.Path), shortCommit(start), shortCommit(head), integration.Printable(exports.HideURLError(err).Error()))
+}
+
+// runCommits lists the commits from start, not included, to head, included, of the
+// repository at dir, oldest first: the commits that the run pushed.
+func runCommits(ctx context.Context, git gitRunner, dir, start, head string) ([]Commit, error) {
+	out, err := git(ctx, dir, "rev-list", "--reverse", start+".."+head)
+	if err != nil {
+		return nil, err
+	}
+	var commits []Commit
+	for _, c := range strings.Fields(out) {
+		commits = append(commits, Commit{Commit: c})
+	}
+	return commits, nil
 }
 
 // clearIndexLocks removes .git/index.lock of each repository, in folders by the order of
@@ -227,12 +379,12 @@ func ShownPath(path string) string { return shownPath(path) }
 // commitLeft commits what the agent left in r, the repository at dir, with message, as
 // [commitName]. The index starts from HEAD, so what the agent staged counts only through
 // the file it left. The commit has each path git status lists, by git's rules for
-// untracked and ignored files, but [leftOut]'s and a repository in the repository, for
-// which a line goes to report. git add leaves out each gitlink in the index that the add
-// reaches, see [reached], and for a path where it makes one, the commit has what HEAD has.
-// A path of [leftOut] that a commit of the agent changed goes back to what r.Commit has,
-// because a branch with another .qory stops the later runs of its work item. With no
-// change from HEAD, nothing is committed.
+// untracked and ignored files, but [leftOut]'s and each path in a repository in the
+// repository, see [repositoryOf], for which a line goes to report, once; such a path keeps
+// what HEAD has there. A path of [isReplaced] goes out of the index by its name, since git
+// add fails on a path behind a link. A path of [leftOut] that a commit of the agent changed
+// goes back to what r.Commit has, because a branch with another .qory stops the later runs
+// of its work item. With no change from HEAD, nothing is committed.
 func commitLeft(ctx context.Context, dir string, r WorkRepository, setup map[string]string, message string, report io.Writer) error {
 	git := stepGit(noRemote, "")
 	if _, err := git(ctx, dir, "reset", "--quiet"); err != nil {
@@ -242,8 +394,6 @@ func commitLeft(ctx context.Context, dir string, r WorkRepository, setup map[str
 	if err != nil {
 		return err
 	}
-	var paths []string
-	added := map[string]bool{}
 	printed := map[string]bool{}
 	line := func(path string) {
 		if !printed[path] {
@@ -251,39 +401,51 @@ func commitLeft(ctx context.Context, dir string, r WorkRepository, setup map[str
 		}
 		printed[path] = true
 	}
+	var paths, gone []string
 	for _, path := range changed {
 		out, err := leftOut(dir, path, setup)
+		var repository string
+		if err == nil && !out {
+			repository, err = repositoryOf(dir, path)
+		}
 		switch {
 		case err != nil:
 			return err
 		case out:
-		case isRepository(dir, strings.TrimSuffix(path, "/")):
-			line(strings.TrimSuffix(path, "/"))
+		case repository != "":
+			line(repository)
 		default:
-			paths = append(paths, path)
-			added[strings.TrimSuffix(path, "/")] = true
+			replaced, stays, err := isReplaced(dir, path, setup)
+			switch {
+			case err != nil:
+				return err
+			case !replaced:
+				paths = append(paths, path)
+			case !stays:
+				gone = append(gone, path)
+			}
 		}
 	}
-	links, err := gitlinks(ctx, git, dir)
-	if err != nil {
+	if err := reportGitlinks(ctx, git, dir, line); err != nil {
 		return err
 	}
-	var excluded []string
-	for _, path := range slices.Sorted(maps.Keys(links)) {
-		if isRepository(dir, path) {
-			line(path)
-		}
-		if reached(dir, added, path) {
-			excluded = append(excluded, path)
+	if len(gone) > 0 {
+		if _, err := stepGit(noRemote, strings.Join(gone, "\x00")+"\x00")(ctx, dir, "update-index", "--force-remove", "-z", "--stdin"); err != nil {
+			return err
 		}
 	}
 	if len(paths) > 0 {
-		add := stepGit(noRemote, pathspecs("top,literal", paths)+pathspecs("exclude,top,literal", excluded))
-		if _, err := add(ctx, dir, "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
+		added, err := addLeft(ctx, dir, paths)
+		if err != nil {
 			return err
 		}
-		if err := dropGitlinks(ctx, git, dir, links, line); err != nil {
-			return err
+		for _, path := range added {
+			line(path)
+		}
+		if len(added) > 0 {
+			if err := resetPaths(ctx, dir, "HEAD", added); err != nil {
+				return err
+			}
 		}
 	}
 	if err := restoreLeftOut(ctx, git, dir, r.Commit); err != nil {
@@ -301,89 +463,152 @@ func commitLeft(ctx context.Context, dir string, r WorkRepository, setup map[str
 	return err
 }
 
-// pathspecs is paths as git reads them with --pathspec-file-nul, each with magic, the
-// words of a pathspec: top is from the top of the repository, and literal is with no
-// pattern in it.
-func pathspecs(magic string, paths []string) string {
+// resetPaths sets paths in the index of the repository at dir to what commit has.
+func resetPaths(ctx context.Context, dir, commit string, paths []string) error {
+	_, err := stepGit(noRemote, pathspecs(paths))(ctx, dir, "reset", "--quiet", "--pathspec-from-file=-", "--pathspec-file-nul", commit, "--")
+	return err
+}
+
+// addLeft adds paths to the index of the repository at dir as [hostgit.AddAll] does, with the
+// git of [stepGit] and within the limit of one git call, and returns the gitlinks it made.
+func addLeft(ctx context.Context, dir string, paths []string) ([]string, error) {
+	limit := limitOf("add")
+	call, cancel := context.WithTimeoutCause(ctx, limit, errLimit)
+	defer cancel()
+	command := func(ctx context.Context, dir string, env []string, args ...string) (*exec.Cmd, error) {
+		return hostCommand(ctx, noRemote, false, dir, stepOptions(dir), append(slices.Clone(env), ceiling(dir)), args)
+	}
+	added, err := hostgit.AddAll(call, command, dir, nil, paths)
+	if err == nil {
+		return added, nil
+	}
+	var ae *hostgit.AddError
+	switch {
+	case errors.Is(context.Cause(call), errLimit):
+		err = &gitError{line: fmt.Sprintf(textStopped, "add", limit), exit: -1}
+	case ctx.Err() != nil:
+		err = &gitError{line: fmt.Sprintf(textCut, "add"), exit: -1}
+	case errors.As(err, &ae) && firstLine(ae.Stderr) != "":
+		err = &gitError{line: firstLine(ae.Stderr), exit: -1, output: ae.Stderr}
+	}
+	return nil, err
+}
+
+// pathspecs is paths as git reads them with --pathspec-file-nul: each from the top of the
+// repository, with no pattern in it.
+func pathspecs(paths []string) string {
 	var list strings.Builder
 	for _, path := range paths {
-		list.WriteString(":(" + magic + ")" + path + "\x00")
+		list.WriteString(":(top,literal)" + path + "\x00")
 	}
 	return list.String()
 }
 
-// isRepository reports whether path, relative to the repository at dir, has a .git entry.
-func isRepository(dir, path string) bool {
-	_, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(path), ".git"))
-	return err == nil
-}
-
-// reached reports whether an add of the paths in added reaches the gitlink path: added has
-// it or a path above it, and no folder on the way is a link, where git add removes the
-// entry. With an exclusion that no path reaches, git add can leave out other paths.
-func reached(dir string, added map[string]bool, path string) bool {
-	found := added[path]
+// repositoryOf is the topmost of path and the folders above it, relative to the repository at
+// dir, that has an entry named .git of any kind, a link too, and "" for none. The walk goes from
+// the top and stops at the first folder above path that is missing or is not a folder, such as a
+// link, since git has no entry below it. A link at path itself is no repository either: git
+// commits it as a link, and no read goes through it. git status lists the
+// files below a folder whose .git git does not read as a repository, such as a .git file with no
+// gitdir line or an empty .git folder.
+func repositoryOf(dir, path string) (string, error) {
+	path = strings.TrimSuffix(path, "/")
+	hasGit := func(folder string) bool {
+		_, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(folder), ".git"))
+		return err == nil
+	}
 	for i := range len(path) {
 		if path[i] != '/' {
 			continue
 		}
 		info, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(path[:i])))
-		if err == nil && info.Mode()&fs.ModeSymlink != 0 {
-			return false
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return "", nil
+		case err != nil:
+			return "", err
+		case !info.IsDir():
+			return "", nil
+		case hasGit(path[:i]):
+			return path[:i], nil
 		}
-		found = found || added[path[:i]]
 	}
-	return found
+	if info, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(path))); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+		return "", nil
+	}
+	if hasGit(path) {
+		return path, nil
+	}
+	return "", nil
 }
 
-// gitlinks is each gitlink in the index of the repository at dir: its mode, commit and
-// stage by its path. git status with --ignore-submodules=all lists none of them.
-func gitlinks(ctx context.Context, git gitRunner, dir string) (map[string]string, error) {
+// notFolder is the first path above path, relative to the repository at dir, whose entry is
+// not a folder, such as a file or a link, and "" for none. Below one, git has no entry: no
+// code reads path through a link, which can lead out of the repository.
+func notFolder(dir, path string) (string, error) {
+	path = strings.TrimSuffix(path, "/")
+	for i := range len(path) {
+		if path[i] != '/' {
+			continue
+		}
+		info, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(path[:i])))
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return "", nil
+		case err != nil:
+			return "", err
+		case !info.IsDir():
+			return path[:i], nil
+		}
+	}
+	return "", nil
+}
+
+// isReplaced reports whether path, which git status lists in dir, is a tracked file that a
+// link took the place of: the link is at a folder above it, see [notFolder]. It also reports
+// whether path stays as it is, since that link is one of [leftOut]. A tracked file below a
+// file, or at a folder now, needs no case: git add -u stages its deletion.
+func isReplaced(dir, path string, setup map[string]string) (replaced, stays bool, err error) {
+	above, err := notFolder(dir, path)
+	if err != nil || above == "" {
+		return false, false, err
+	}
+	info, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(above)))
+	if err != nil || info.Mode()&fs.ModeSymlink == 0 {
+		return false, false, err
+	}
+	stays, err = leftOut(dir, above, setup)
+	return true, stays, err
+}
+
+// reportGitlinks calls report, for each gitlink in the index of the repository at dir, with
+// what [repositoryOf] returns for its path, unless that is "": git status with
+// --ignore-submodules=all does not list the gitlink, and no git runs in that repository. A
+// folder that Lstat cannot read counts as one with no .git entry.
+func reportGitlinks(ctx context.Context, git gitRunner, dir string, report func(path string)) error {
 	entries, err := git(ctx, dir, "ls-files", "--stage", "-z")
-	if err != nil {
-		return nil, err
-	}
-	links := map[string]string{}
-	for entry := range strings.SplitSeq(entries, "\x00") {
-		about, path, ok := strings.Cut(entry, "\t")
-		if ok && strings.HasPrefix(about, gitlinkMode+" ") {
-			links[path] = about
-		}
-	}
-	return links, nil
-}
-
-// dropGitlinks sets the path of each gitlink in the index of the repository at dir that
-// links does not have back to what HEAD has, and calls line with it.
-func dropGitlinks(ctx context.Context, git gitRunner, dir string, links map[string]string, line func(path string)) error {
-	now, err := gitlinks(ctx, git, dir)
 	if err != nil {
 		return err
 	}
-	var paths []string
-	for _, path := range slices.Sorted(maps.Keys(now)) {
-		if links[path] != now[path] {
-			line(path)
-			paths = append(paths, path)
+	for entry := range strings.SplitSeq(entries, "\x00") {
+		about, path, ok := strings.Cut(entry, "\t")
+		if !ok || !strings.HasPrefix(about, gitlinkMode+" ") {
+			continue
+		}
+		if repository, err := repositoryOf(dir, path); err == nil && repository != "" {
+			report(repository)
 		}
 	}
-	if len(paths) == 0 {
-		return nil
-	}
-	return resetPaths(ctx, dir, "HEAD", paths)
-}
-
-// resetPaths sets paths in the index of the repository at dir to what commit has.
-func resetPaths(ctx context.Context, dir, commit string, paths []string) error {
-	_, err := stepGit(noRemote, pathspecs("top,literal", paths))(ctx, dir, "reset", "--quiet", "--pathspec-from-file=-", "--pathspec-file-nul", commit, "--")
-	return err
+	return nil
 }
 
 // restoreLeftOut sets each path of [leftOut] in the index of the repository at dir to what
 // the commit start has, when it differs there, so the next commit undoes a commit of the
-// agent. The file on disk stays.
+// agent. The file on disk stays. The diff lists a gitlink too, which hostgit's
+// diff.ignoreSubmodules=all would hide, and reads only the index and the commit, so no git runs
+// in the repository of a gitlink. The -- keeps a file named as start from being read as start.
 func restoreLeftOut(ctx context.Context, git gitRunner, dir, start string) error {
-	differs, err := git(ctx, dir, "diff", "--cached", "--name-only", "-z", "--no-renames", start)
+	differs, err := git(ctx, dir, "diff", "--cached", "--name-only", "-z", "--no-renames", "--ignore-submodules=none", start, "--")
 	if err != nil {
 		return err
 	}
@@ -426,15 +651,22 @@ func changedPaths(ctx context.Context, git gitRunner, dir string) ([]string, err
 
 // leftOut reports whether path, relative to the repository at dir, stays out of a commit:
 // it is [checkout.Dir] or under it, a link that qory wrote, or an entry of setup as the
-// setup left it. A run's branch stops every later run of its work item when its commit
-// has another .qory than the target version, or a path where the compose writes a link.
+// setup left it. A path below an entry that is not a folder, see [notFolder], is missing on
+// the disk, and so is no link. A run's branch stops every later run of its work item when its
+// commit has another .qory than the target version, or a path where the compose writes a link.
 func leftOut(dir, path string, setup map[string]string) (bool, error) {
 	trimmed := strings.TrimSuffix(path, "/")
 	if trimmed == checkout.Dir || strings.HasPrefix(trimmed, checkout.Dir+"/") {
 		return true, nil
 	}
-	if link, err := render.OwnLink(dir, filepath.Join(dir, filepath.FromSlash(trimmed))); link || err != nil {
-		return link, err
+	above, err := notFolder(dir, trimmed)
+	if err != nil {
+		return false, err
+	}
+	if above == "" {
+		if link, err := render.OwnLink(dir, filepath.Join(dir, filepath.FromSlash(trimmed))); link || err != nil {
+			return link, err
+		}
 	}
 	recorded, ok := setup[path]
 	if !ok {
@@ -490,7 +722,7 @@ func setupPaths(ctx context.Context, root, folder string, r WorkRepository, stat
 		return nil, checkFailed(textSetupNotSafe, r, local(err))
 	}
 	defer os.RemoveAll(private)
-	if err := privateGitDir(ctx, root, folder, private, r.Commit); err != nil {
+	if err := privateGitDir(ctx, root, folder, private, r.Commit, false); err != nil {
 		return nil, checkFailed(textSetupNotSafe, r, err)
 	}
 	git := status("GIT_DIR="+private, "GIT_WORK_TREE="+folder, "GIT_OBJECT_DIRECTORY="+filepath.Join(folder, ".git", "objects"))
@@ -507,6 +739,14 @@ func setupPaths(ctx context.Context, root, folder string, r WorkRepository, stat
 // repository. Any other kind of file has its type alone.
 func entryDigest(dir, path string) (string, error) {
 	sum := sha256.New()
+	above, err := notFolder(dir, path)
+	if err != nil {
+		return "", err
+	}
+	if above != "" {
+		fmt.Fprint(sum, "missing\x00")
+		return hex.EncodeToString(sum.Sum(nil)), nil
+	}
 	if err := addEntry(sum, filepath.Join(dir, filepath.FromSlash(strings.TrimSuffix(path, "/")))); err != nil {
 		return "", err
 	}
@@ -555,6 +795,32 @@ func addEntry(sum io.Writer, path string) error {
 	return nil
 }
 
+// readsAhead prints [textReadAhead] on report for each read target of b, in the working
+// folder dir, whose HEAD has a commit that its [WorkRepository.Start] does not have, once per
+// run: b records each read target it printed. git runs there only after [safeFurther] passed.
+// shortcut: a read target that fails that check, or whose git fails, gets no line; check it
+// in a container if a run must report those too.
+func readsAhead(ctx context.Context, dir string, b *WorkBranch, report io.Writer) {
+	for _, r := range b.Repositories {
+		if !r.ReadOnly || b.readsShown[r.Dir] {
+			continue
+		}
+		folder := filepath.Join(dir, filepath.FromSlash(r.Dir))
+		if safeFurther(ctx, dir, folder, true) != nil {
+			continue
+		}
+		out, err := stepGit(noRemote, "")(ctx, folder, "rev-list", "--max-count=1", "HEAD", "^"+r.Start)
+		if err != nil || strings.TrimSpace(out) == "" {
+			continue
+		}
+		if b.readsShown == nil {
+			b.readsShown = map[string]bool{}
+		}
+		b.readsShown[r.Dir] = true
+		fmt.Fprintf(report, textReadAhead+"\n", shownPath(r.Path))
+	}
+}
+
 // headPast is HEAD of the repository r at dir when it is past [WorkRepository.Commit], ""
 // when it is at that commit. A HEAD that does not descend from that commit stops with
 // [textNotFastForward]: a branch that the remote does not have yet takes any push.
@@ -577,15 +843,30 @@ func headPast(ctx context.Context, git gitRunner, dir string, r WorkRepository) 
 	return head, nil
 }
 
-// pushTo pushes head of the repository r at dir to the branch of b, as a fast-forward.
-func pushTo(ctx context.Context, git gitRunner, dir string, b *WorkBranch, r WorkRepository, head string, report io.Writer) error {
-	_, err := git(ctx, dir, "push", "--quiet", "--no-verify", "--no-recurse-submodules", "--", repoURL(b.system, r.Path), head+":refs/heads/"+b.Ref)
+// pushTo pushes head of the repository r at dir to the branch of b, as a fast-forward, or,
+// with lease set, as a push that replaces the branch only while it is at lease. A push that
+// the forge rejects as a branch that moved is a [*HeadChanged] with the head read again
+// through read; with the read failing, the head is lease, or the commit r expected.
+func pushTo(ctx context.Context, git, read gitRunner, dir string, b *WorkBranch, r WorkRepository, head, lease string, report io.Writer) error {
+	args := []string{"push", "--quiet", "--no-verify", "--no-recurse-submodules"}
+	if lease != "" {
+		args = append(args, "--force-with-lease=refs/heads/"+b.Ref+":"+lease)
+	}
+	args = append(args, "--", repoURL(b.system, r.Path), head+":refs/heads/"+b.Ref)
+	_, err := git(ctx, dir, args...)
 	if err == nil {
 		return nil
 	}
 	var ge *gitError
 	if errors.As(err, &ge) {
 		printFailedPush(ctx, stepGit(noRemote, ""), dir, r, head, ge.output, report)
+		if pushMoved.MatchString(ge.output) {
+			now, readErr := remoteHead(ctx, read, dir, b.system, r.Path, b.Ref)
+			if readErr != nil {
+				now = cmp.Or(lease, r.Commit)
+			}
+			return &HeadChanged{Branch: b.Ref, System: b.system, Path: r.Path, Head: now, Expected: r.Commit, LastPush: r.Commit != r.Start}
+		}
 	}
 	return pushFailed(b, r.Path, err)
 }
@@ -631,7 +912,7 @@ func shownText(text string) string {
 }
 
 // pushFailed is the line of a push of the repository path that failed with err: by what
-// git wrote, a branch that moved, a remote that stopped the update, a 403, a credential,
+// git wrote, a remote that stopped the update, a 403, a credential,
 // and any other failure.
 func pushFailed(b *WorkBranch, path string, err error) error {
 	shown, host := shownPath(path), shownPath(b.system)
@@ -642,17 +923,25 @@ func pushFailed(b *WorkBranch, path string, err error) error {
 	}
 	cause := pushCause(output)
 	switch {
-	case pushMoved.MatchString(output):
-		return fmt.Errorf(textBranchMoved, b.Ref, shown, host, cause)
 	case pushRejected.MatchString(output):
 		return fmt.Errorf(textPushRefused, b.Ref, shown, host, cause)
 	case pushForbidden.MatchString(output):
-		return fmt.Errorf(textPushForbidden, shown, host, cause)
+		return &PushRefusedError{fmt.Sprintf(textPushForbidden, shown, host, b.Ref, cause)}
 	case answered.MatchString(output):
 		return fmt.Errorf(textPushNoCredential, shown, host, cause)
 	}
 	return fmt.Errorf(textPushNotReached, shown, host, cause)
 }
+
+// PushRefusedError is the error of a push that got 403: its text, and the end code
+// push_refused that a run closes with.
+type PushRefusedError struct{ text string }
+
+// Error is the text of the push's failure.
+func (e *PushRefusedError) Error() string { return e.text }
+
+// EndCode is push_refused.
+func (e *PushRefusedError) EndCode() contracts.EndCode { return contracts.EndCodePushRefused }
 
 // pushCause is the line of git's output with the reason a push failed, made printable: the
 // line of the ref, else the first error, else the first line. The first line of a
@@ -672,15 +961,31 @@ func pushCause(output string) string {
 	return shownText(line)
 }
 
-// withCommit is version with the commit of the repository path on system set to commit,
-// or with a new entry when it has none. The entries compare as [WorkBranch.CommitOf]
-// compares them.
-func withCommit(version []branchformat.Repository, system, path, commit string) []branchformat.Repository {
+// maxBaseBranch is the most characters of the default branch name that the push records.
+const maxBaseBranch = 255
+
+// baseBranch is the default branch name for base.branch: name, or "" when it has more than
+// [maxBaseBranch] characters, since a version whose schema stops a longer name would be
+// stopped after the push landed.
+func baseBranch(name string) string {
+	if utf8.RuneCountInString(name) > maxBaseBranch {
+		return ""
+	}
+	return name
+}
+
+// withCommit is version with the repository path on system set to head, with the run's
+// base and commits, or with a new entry when it has none. The entries compare as
+// [WorkBranch.CommitOf] compares them. A set entry keeps no program output of an earlier
+// version: the commit URLs and the draft are written again at the submit step.
+func withCommit(version []Repository, system, path, head, base, branch string, commits []Commit) []Repository {
+	entry := Repository{System: system, Path: path, Commit: head, Base: &Base{Commit: base, Branch: branch}, Commits: commits}
 	for i := range version {
 		if version[i].System == system && sameRepository(system == ForgeGitHub, version[i].Path, path) {
-			version[i].Commit = commit
+			entry.Path = version[i].Path
+			version[i] = entry
 			return version
 		}
 	}
-	return append(version, branchformat.Repository{System: system, Path: path, Commit: commit})
+	return append(version, entry)
 }

@@ -302,18 +302,20 @@ func TestRunPoolRefusesWhatItCannotRunBy(t *testing.T) {
 			writeFile(t, m.file, "apiVersion: qory.dev/v1alpha1\npool:\n  registry: localhost:5001/qory-env\n  run_config: "+m.runs+"\n")
 		}, func(*poolMachine) string { return "forager.yaml defines no server to claim the pool's runs from" }},
 		{"a relative run_config", []string{"registry: localhost:5001/qory-env", "run_config: runs"}, nil,
-			func(m *poolMachine) string { return m.file + ": pool.run_config is not an absolute path" }},
+			func(m *poolMachine) string {
+				return "Set pool.run_config to an absolute path.\n  The value is not one.\n  pool.run_config is in " + m.file + "."
+			}},
 		{"prebuilds", []string{"registry: localhost:5001/qory-env", "prebuilds: 1", "run_config: {runs}"}, nil,
 			func(m *poolMachine) string {
-				return m.file + ": line 9: key \"prebuilds\" is not one forager.yaml reads"
+				return "Remove the key, or rename it to one forager.yaml reads.\n  Key \"prebuilds\" is not one forager.yaml reads.\n  It is at line 9 of " + m.file + "."
 			}},
 		{"harness_ref", []string{"registry: localhost:5001/qory-env", "harness_ref: v1.2.3", "run_config: {runs}"}, nil,
 			func(m *poolMachine) string {
-				return m.file + ": line 9: key \"harness_ref\" is not one forager.yaml reads"
+				return "Remove the key, or rename it to one forager.yaml reads.\n  Key \"harness_ref\" is not one forager.yaml reads.\n  It is at line 9 of " + m.file + "."
 			}},
 		{"harness_path", []string{"registry: localhost:5001/qory-env", "harness_path: /src/qory-github", "run_config: {runs}"}, nil,
 			func(m *poolMachine) string {
-				return m.file + ": line 9: key \"harness_path\" is not one forager.yaml reads"
+				return "Remove the key, or rename it to one forager.yaml reads.\n  Key \"harness_path\" is not one forager.yaml reads.\n  It is at line 9 of " + m.file + "."
 			}},
 		{"an access key in run_config", nil, func(t *testing.T, m *poolMachine) {
 			if err := foragerdir.Dir(filepath.Join(m.runs, "qory")).WriteSecret(newKey(t)); err != nil {
@@ -340,7 +342,7 @@ func TestRunPoolRefusesWhatItCannotRunBy(t *testing.T) {
 		{"run_config's forager.yaml does not read", nil, func(t *testing.T, m *poolMachine) {
 			writeFile(t, filepath.Join(m.runs, "qory", "forager.yaml"), "apiVersion: qory.dev/v1alpha1\nwall: {}\n")
 		}, func(m *poolMachine) string {
-			return filepath.Join(m.runs, "qory", "forager.yaml") + ": wall.adapter is required, and docker is the one there is"
+			return "Set wall.adapter to docker.\n  wall.adapter is required, and docker is the one there is.\n  wall.adapter is in " + filepath.Join(m.runs, "qory", "forager.yaml") + "."
 		}},
 		{"run_config without forager.yaml", nil, func(t *testing.T, m *poolMachine) {
 			if err := os.Remove(filepath.Join(m.runs, "qory", "forager.yaml")); err != nil {
@@ -369,6 +371,18 @@ func TestRunPoolRefusesWhatItCannotRunBy(t *testing.T) {
 			writeFile(t, filepath.Join(m.runs, "qory", "forager.yaml"), "apiVersion: qory.dev/v1alpha1\nwall:\n  adapter: docker\n  image: "+agentImage+"\n  images_allow: [localhost:5001/qory-env/]\n  mounts: [\"/srv/shared:ro\"]\n")
 		}, func(m *poolMachine) string {
 			return "remove wall.mounts from " + filepath.Join(m.runs, "qory", "forager.yaml") + ": every run of the pool would see the paths it lists, so the runs would share them"
+		}},
+		{"a registry host with port 0", []string{"registry: registry.example:0/qory-env", "run_config: {runs}"}, nil, func(*poolMachine) string {
+			return "Set pool.registry to an image name on a host of letters, digits, . and -\nThe registry's host is not a host of letters, digits, . and -\n  with an optional port from 1 to 65535: \"registry.example:0\""
+		}},
+		{"a gateway.server.url the registry's install refuses", nil, func(t *testing.T, m *poolMachine) {
+			data, err := os.ReadFile(m.file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, m.file, strings.Replace(string(data), "url: "+m.srv.URL, "url: https://bad_host.example", 1))
+		}, func(*poolMachine) string {
+			return "Set gateway.server.url in forager.yaml to an https URL of a host and an optional port alone\nThe address of Qory Apiary is not an https URL of a host and an optional port alone:\n  \"https://bad_host.example\""
 		}},
 		{"runs above 1 with no limits", []string{"runs: 2", "registry: localhost:5001/qory-env", "run_config: {runs}"}, nil, noLimits},
 		{"runs above 1 with no pids_limit", []string{"runs: 2", "registry: localhost:5001/qory-env", "run_config: {runs}"}, func(t *testing.T, m *poolMachine) {
@@ -403,13 +417,13 @@ func TestRunPoolRefusesWhatItCannotRunBy(t *testing.T) {
 		{"a wall.images_allow that covers another registry", nil, func(t *testing.T, m *poolMachine) {
 			writeFile(t, filepath.Join(m.runs, "qory", "forager.yaml"), "apiVersion: qory.dev/v1alpha1\nwall:\n  adapter: docker\n  image: "+agentImage+"\n  images_allow: [localhost:5001/qory-env-other/, localhost:5002/qory-env/]\n")
 		}, func(m *poolMachine) string { return m.file + ": pool.run_config is " + m.runs + noCover }},
-		{"a machine's key", nil, func(_ *testing.T, m *poolMachine) { m.srv.node = testNode },
+		{"a machine's access key", nil, func(_ *testing.T, m *poolMachine) { m.srv.node = testNode },
 			func(*poolMachine) string {
-				return "this machine's key is not a pool's key; enrol one with a code made for the pool"
+				return "Enrol an access key with a code made for the pool: this key was enrolled without one."
 			}},
 		{"a gateway's key", nil, func(_ *testing.T, m *poolMachine) { m.srv.node = testGatewayNode },
 			func(*poolMachine) string {
-				return "this machine's key is not a pool's key; enrol one with a code made for the pool"
+				return "Enrol an access key with a code made for the pool: this key was enrolled without one."
 			}},
 	} {
 		t.Run(c.name, func(t *testing.T) {

@@ -1,0 +1,4 @@
+Set before_session.pinned_by.member to a member path, such as criteria.version.
+  A member path is one name, or names joined by dots, each of lowercase letters, digits, and underscores, starting with a letter.
+  The value is "criteria..version".
+  workflows.verify is in stack/qory-stack.yaml.

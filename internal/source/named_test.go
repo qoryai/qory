@@ -72,9 +72,9 @@ func TestANamedHarnessHidesItsAddresses(t *testing.T) {
 	if err.Error() != "read "+base {
 		t.Errorf("the error is %q", err)
 	}
-	path := fmt.Errorf("module more: %w", &stack.SourcePathError{Path: "../secret-folder-2"})
+	path := fmt.Errorf("extends: %w", &stack.SourcePathError{Path: "../secret-folder-2", Module: "more"})
 	var sp *stack.SourcePathError
-	if err := n.HideError(path); err.Error() != "module more: source.path is not a directory inside the repository" || !errors.As(err, &sp) {
+	if err := n.HideError(path); err.Error() != "extends: Set source.path of module more to a folder inside its repository.\n  source.path is not a directory inside the repository: it is absolute, the repository's root, or leads out of it." || !errors.As(err, &sp) {
 		t.Errorf("a source.path that leads out shows as %q", err)
 	}
 	other := "https://code.example.com/team/other-stacks"
@@ -83,7 +83,7 @@ func TestANamedHarnessHidesItsAddresses(t *testing.T) {
 	if extends == nil || !strings.Contains(extends.Error(), other) {
 		t.Fatalf("a base that extends another shows as %v, want its address when shown", extends)
 	}
-	if err := n.HideError(extends); err.Error() != "/stacks/qory-stack.yaml extends another stack, and a stack does not extend another" || !errors.As(err, &be) {
+	if err := n.HideError(extends); err.Error() != "Set extends to a stack that does not extend another.\n  /stacks/qory-stack.yaml extends another stack, and a stack does not extend another." || !errors.As(err, &be) {
 		t.Errorf("a base that extends another shows as %q", err)
 	}
 }
@@ -156,7 +156,11 @@ func TestANamedHarnesssFailedFetchShowsNoAddress(t *testing.T) {
 	}
 	_, err = source.Resolve("", stack.Source{Git: "git@code.example.com:team/tools.git", Ref: "main"}, source.Options{Cache: t.TempDir(), Git: g, Name: n.Module("tools")})
 	var scheme *source.SchemeError
-	if !errors.As(err, &scheme) || err.Error() != "use an https URL for the module tools: a run from a control plane fetches git sources only over https" {
+	if !errors.As(err, &scheme) || err.Error() != "use an https URL for the module tools.\n  A run from a control plane fetches git sources only over https." {
 		t.Errorf("a source that is not https: %v", err)
+	}
+	// Line 1 is the fix, and qory run prints it after "qory run: " within 100 characters.
+	if first, _, _ := strings.Cut(err.Error(), "\n"); len("qory run: "+first) > 100 {
+		t.Errorf("line 1 has %d characters after qory run: is added, want at most 100", len("qory run: "+first))
 	}
 }

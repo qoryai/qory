@@ -1,6 +1,7 @@
 package render
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -40,3 +41,12 @@ func SetMaxModuleBytes(t interface{ Cleanup(func()) }, n int64) {
 	maxModuleBytes = n
 	t.Cleanup(func() { maxModuleBytes = old })
 }
+
+// SetMode is [setMode] for the tests.
+func SetMode(path string, want func(fs.FileMode) (fs.FileMode, bool)) error {
+	return setMode(path, want)
+}
+
+// ReservedAt is [reservedAt] for the tests: the number of segments of segs that r
+// reserves, or 0.
+func ReservedAt(segs []string, r Reserved) int { return reservedAt(segs, r) }

@@ -53,7 +53,7 @@ func TestAgentEnvStartsTheLaunchAsGiven(t *testing.T) {
 }
 
 // TestAWalledRunThroughAgentEnv is a walled run started through the agent-env verb, as a
-// dispatched run of Claude Code is: the container starts qory inside with the verb, its
+// walled run of Claude Code is: the container starts qory inside with the verb, its
 // file of kept names and the launch, and Forager still puts its settings, with the
 // hooks, in place of the launch's --settings; the file's folder is mounted read-only
 // and holds the names Forager sets and the run's --env, and goes once the run is over.
@@ -82,8 +82,9 @@ exec `+docker+` "$@"
 	}
 	writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml"), "wall:\n  adapter: docker\n  image: example.com/agent:1\n  command: "+logging+"\n  helper: "+staticELF(t)+"\n  user: \"1000:1000\"\n")
 	t.Setenv("QORY_RUN_KEY", "")
-	t.Setenv("FLAG_NAMED", "goes in")
-	out, err := run(t, "run", "claude", "--env", "FLAG_NAMED", "--", "-p", "hi")
+	// The agent gets AGENT_FLAG_NAMED as FLAG_NAMED, the name the file keeps.
+	t.Setenv("AGENT_FLAG_NAMED", "goes in")
+	out, err := run(t, "run", "claude", "--env", "AGENT_FLAG_NAMED", "--", "-p", "hi")
 	if err == nil || cmd.ExitCode(err) != 4 {
 		t.Fatalf("run returned %v (exit %d)\n%s", err, cmd.ExitCode(err), out)
 	}
@@ -95,13 +96,14 @@ exec `+docker+` "$@"
 	runs := runsDir(t, root)
 	wants(t, lines,
 		" -- "+wall.HelperPath+" run agent-env ",
-		"/kept -- ",
-		"/fake-runtime --settings "+runs,
+		"/kept projects .claude/projects -- ",
+		"/qory/runtime/claude/bin/claude --settings "+runs,
 		"/settings.json -p hi",
 		"kept: HTTP_PROXY\n", "kept: QORY_RUN_ID\n", "kept: QORY_RUN_SOCKET\n", "kept: ANTHROPIC_API_KEY\n",
 		"kept: FLAG_NAMED\n", "kept: ca SSL_CERT_FILE\n",
 		"kept: CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC\n", "kept: CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL\n",
 	)
+	lacks(t, lines, "kept: AGENT_")
 	var dir string
 	for _, f := range strings.Fields(lines) {
 		if strings.HasSuffix(f, "/kept") {

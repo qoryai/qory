@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/qoryai/qory/internal/compose"
+	"github.com/qoryai/qory/internal/config"
 	"github.com/qoryai/qory/internal/stack"
 )
 
@@ -245,10 +246,10 @@ func TestSettingsRefuseAFragmentQoryCannotRead(t *testing.T) {
 		body string
 		want string
 	}{
-		{"another extension", "settings.yaml", "model: opus\n", "settings fragments are .json or .toml"},
-		{"broken json", "settings.json", "{\n", "unexpected end of JSON input"},
-		{"broken toml", "settings.toml", "model = \n", "expected value but found"},
-		{"a json list", "settings.json", "[]\n", "cannot unmarshal array into Go value"},
+		{"another extension", "settings.yaml", "model: opus\n", "Rename the settings fragment of module a to end in .json or .toml."},
+		{"broken json", "settings.json", "{\n", "Correct the JSON in the settings fragment of module a.\n  unexpected end of JSON input"},
+		{"broken toml", "settings.toml", "model = \n", "Correct the TOML in the settings fragment of module a.\n  toml: line 1"},
+		{"a json list", "settings.json", "[]\n", "Correct the JSON in the settings fragment of module a.\n  json: cannot unmarshal array into Go value"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -260,11 +261,103 @@ func TestSettingsRefuseAFragmentQoryCannotRead(t *testing.T) {
 			if err == nil {
 				t.Fatalf("read %s without an error", c.file)
 			}
-			if !strings.HasPrefix(err.Error(), "module a: ") {
-				t.Fatalf("error %q does not name the module", err)
+			if !strings.HasPrefix(err.Error(), c.want) {
+				t.Fatalf("error %q does not start with %q", err, c.want)
 			}
-			if !strings.Contains(err.Error(), c.file) || !strings.Contains(err.Error(), c.want) {
-				t.Fatalf("error %q does not name %q", err, c.want)
+			if !strings.HasSuffix(err.Error(), c.file+".") {
+				t.Fatalf("error %q does not end with the file %q", err, c.file)
+			}
+		})
+	}
+}
+
+// readRules is Codex execpolicy rules in the shape of a harness's
+// settings/codex/read-access.rules: forbidden rules and no allow rule.
+const readRules = `# The shell rules of a read run on Codex.
+prefix_rule(pattern=["rm"], decision="forbidden", justification="read run: rm deletes or moves files")
+prefix_rule(pattern=["git", "push"], decision="forbidden", justification="read run: git push reaches the network")
+`
+
+// TestCodexReadRulesAreKeptForTheRun composes settings/codex/read-access.rules from two
+// modules: compose merges neither into config.toml or any other target file, and keeps
+// both, joined in module order, each ending in a newline, for a read run.
+func TestCodexReadRulesAreKeptForTheRun(t *testing.T) {
+	res, err := composeTree(t, map[string]string{
+		stack.FileName: twoModules,
+		"modules/a/settings/codex/read-access.rules": readRules,
+		"modules/a/settings/codex/config.toml":       "model = \"o3\"\n",
+		"modules/b/settings/codex/read-access.rules": `prefix_rule(pattern=["curl"], decision="forbidden")`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := readRules + "prefix_rule(pattern=[\"curl\"], decision=\"forbidden\")\n"; string(res.CodexReadRules) != want {
+		t.Errorf("read rules:\n%s\nwant:\n%s", res.CodexReadRules, want)
+	}
+	if got := res.SettingsFiles("codex"); !reflect.DeepEqual(got, []string{"config.toml"}) {
+		t.Errorf("codex target files %v, want only config.toml", got)
+	}
+}
+
+// TestCodexReadRulesAreNoneWithoutTheFile leaves CodexReadRules nil for a harness that
+// ships no settings/codex/read-access.rules.
+func TestCodexReadRulesAreNoneWithoutTheFile(t *testing.T) {
+	res, err := composeTree(t, map[string]string{
+		stack.FileName:                         twoModules,
+		"modules/a/settings/codex/config.toml": "model = \"o3\"\n",
+		"modules/b/":                           "",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.CodexReadRules != nil {
+		t.Errorf("read rules %q, want none", res.CodexReadRules)
+	}
+}
+
+// TestAnExtendingModuleMayShipCodexReadRules is an extending module with
+// settings/codex/read-access.rules, under a base stack that lets an extending module set
+// no setting: the rules set no key, so the compose keeps them.
+func TestAnExtendingModuleMayShipCodexReadRules(t *testing.T) {
+	isolateAll(t)
+	dir := writeTree(t, map[string]string{
+		"base/" + stack.FileName:                         "apiVersion: qory.dev/v1alpha1\nname: core\nextending:\n  kinds: [skills]\nmodules:\n  - name: a\n    source:\n      path: modules/a\n",
+		"base/modules/a/qory-module.yaml":                "apiVersion: qory.dev/v1alpha1\nname: a\n",
+		"app/" + config.FileName:                         "apiVersion: qory.dev/v1alpha1\nharness:\n  extends: {path: ../base}\n  target:\n    runtime: codex\n  modules:\n    - name: b\n",
+		"app/modules/b/qory-module.yaml":                 "apiVersion: qory.dev/v1alpha1\nname: b\n",
+		"app/modules/b/settings/codex/read-access.rules": readRules,
+	})
+	p, err := config.Compose(filepath.Join(dir, "app", config.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged, base, err := compose.LoadBase(p, "", compose.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := compose.ComposeWith(merged, compose.Options{Base: base})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(res.CodexReadRules) != readRules {
+		t.Errorf("read rules %q, want %q", res.CodexReadRules, readRules)
+	}
+}
+
+// TestSettingsRefuseAnotherRulesFile accepts read-access.rules only under codex: another
+// .rules name, and the same name under another runtime, are refused with the text of any
+// other extension.
+func TestSettingsRefuseAnotherRulesFile(t *testing.T) {
+	for _, file := range []string{"codex/default.rules", "codex/read-access.rule", "claude/read-access.rules"} {
+		t.Run(file, func(t *testing.T) {
+			_, err := composeTree(t, map[string]string{
+				stack.FileName:               twoModules,
+				"modules/a/settings/" + file: readRules,
+				"modules/b/":                 "",
+			})
+			want := "Rename the settings fragment of module a to end in .json or .toml.\n  The file is "
+			if err == nil || !strings.HasPrefix(err.Error(), want) || !strings.HasSuffix(err.Error(), "/modules/a/settings/"+file+".") {
+				t.Fatalf("error %v, want the refusal of any other extension for settings/%s", err, file)
 			}
 		})
 	}
@@ -287,7 +380,7 @@ modules:
 	if err == nil {
 		t.Fatal("composed with an exclude that names nothing")
 	}
-	if want := "module core: exclude skills/gone selects nothing the module ships"; err.Error() != want {
+	if want := "Remove skills/gone from the exclude of module core.\n  Module core does not ship skills/gone."; err.Error() != want {
 		t.Fatalf("error %q, want %q", err, want)
 	}
 }
@@ -340,12 +433,14 @@ modules:
 	if modules, _ := ce.Suggest([]string{"c", "b", "a"}); !reflect.DeepEqual(modules, []string{"b", "a"}) {
 		t.Fatalf("modules %v, want [b a] for the order the caller gave", modules)
 	}
-	want := "agents/reviewer is provided by 2 modules: a@working-tree, c@working-tree\n" +
-		"  keep one and exclude the others, for example\n" +
+	want := "Keep agents/reviewer in one module, and exclude it from the others.\n" +
+		"  2 modules provide agents/reviewer: a@working-tree, c@working-tree\n" +
+		"  For example:\n" +
 		"    a: exclude: {agents: [reviewer]}\n" +
 		"\n" +
-		"skills/greet is provided by 3 modules: a@working-tree, b@working-tree, c@working-tree\n" +
-		"  keep one and exclude the others, for example\n" +
+		"Keep skills/greet in one module, and exclude it from the others.\n" +
+		"  3 modules provide skills/greet: a@working-tree, b@working-tree, c@working-tree\n" +
+		"  For example:\n" +
 		"    a: exclude: {skills: [greet]}\n" +
 		"    b: exclude: {skills: [greet]}"
 	if ce.Error() != want {
@@ -411,7 +506,7 @@ func TestComposeRecordsEveryModule(t *testing.T) {
 		"modules/a/qory-module.yaml": "apiVersion: qory.dev/v1alpha1\nname: acme-core\n",
 		"modules/a/commands/ship.md": "ship\n",
 	})
-	if err == nil || err.Error() != "module a: the module at modules/a has the name acme-core in its qory-module.yaml" {
+	if err == nil || err.Error() != "Use one name for the module in qory-stack.yaml and in its qory-module.yaml.\n  The module a at modules/a has the name acme-core in its qory-module.yaml." {
 		t.Fatalf("err = %v", err)
 	}
 	res, err := composeTree(t, map[string]string{
@@ -470,7 +565,7 @@ func TestComposeRefuses(t *testing.T) {
 		{
 			name:  "a source that is not there",
 			files: map[string]string{stack.FileName: twoModules, "modules/b/": ""},
-			want:  "module a: ",
+			want:  "Check the source of module a.\n  ",
 		},
 		{
 			// The module sits outside modules/, where writeTree adds no manifest of its own.
@@ -480,7 +575,7 @@ func TestComposeRefuses(t *testing.T) {
 				"bare/a/":      "",
 				"modules/b/":   "",
 			},
-			want: filepath.Join("bare", "a") + " has no qory-module.yaml; a module has one that defines its name",
+			want: "Add qory-module.yaml to the module directory.\n  ",
 		},
 		{
 			name: "one name composed from two sources",
@@ -489,7 +584,7 @@ func TestComposeRefuses(t *testing.T) {
 				"modules/a/":                   "",
 				"modules/dup/qory-module.yaml": "apiVersion: qory.dev/v1alpha1\nname: a\n",
 			},
-			want: "module a is composed twice, from modules/a and from modules/dup",
+			want: "Remove one of the two sources of module a.\n  Module a is composed from modules/a and from modules/dup.",
 		},
 		{
 			name: "a manifest qory turns down",
@@ -498,7 +593,7 @@ func TestComposeRefuses(t *testing.T) {
 				"modules/a/qory-module.yaml": "apiVersion: qory.dev/v1alpha1\n",
 				"modules/b/":                 "",
 			},
-			want: "name is required",
+			want: "Add name to qory-module.yaml.",
 		},
 		{
 			name: "a runtime no variant serves",
@@ -507,7 +602,7 @@ func TestComposeRefuses(t *testing.T) {
 				"modules/a/qory-module.yaml": "apiVersion: qory.dev/v1alpha1\nname: a\nvariants:\n  codex:\n    agents: agents/codex\n  default: fail\n",
 				"modules/b/":                 "",
 			},
-			want: "module a: the module has no variant for runtime claude and its default is fail; variants: codex",
+			want: "Select a variant of module a in qory-stack.yaml.\n  The module has no variant for runtime claude, and its default is `fail`.\n  The variants are codex.",
 		},
 		{
 			name: "a forced variant the module has not",
@@ -516,7 +611,7 @@ func TestComposeRefuses(t *testing.T) {
 				"modules/a/qory-module.yaml": "apiVersion: qory.dev/v1alpha1\nname: a\nvariants:\n  codex:\n    agents: agents/codex\n",
 				"modules/b/":                 "",
 			},
-			want: `module a: variant "amp" is forced, and the module has no such variant; variants: codex`,
+			want: "Set the variant of module a in qory-stack.yaml to one the module has.\n  Variant \"amp\" is forced, and the module has no such variant.\n  The variants are codex.",
 		},
 		{
 			name: "a skill without a SKILL.md",
@@ -525,7 +620,7 @@ func TestComposeRefuses(t *testing.T) {
 				"modules/a/skills/greet/x.md": "x\n",
 				"modules/b/":                  "",
 			},
-			want: "module a: add SKILL.md to skills/greet: skills/greet has no SKILL.md and no skill below it",
+			want: "Add SKILL.md to the folder.\n  skills/greet in module a has no SKILL.md and no skill below it.",
 		},
 	}
 	for _, c := range cases {

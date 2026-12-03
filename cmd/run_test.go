@@ -470,7 +470,7 @@ func TestRunRecordsTheSession(t *testing.T) {
 	if !strings.HasSuffix(out, "\nqory run: the record is in "+dir+"\n") {
 		t.Errorf("the last line does not name the record %s:\n%s", dir, out)
 	}
-	if session := sessionStarted(t, evs); session["command"] != script || session["interactive"] != false {
+	if session := sessionStarted(t, evs); session["command"] != cmd.LastStandIn() || session["interactive"] != false {
 		t.Errorf("session.started %v", session)
 	}
 	started := evs["dev.qory.run.started"]
@@ -508,7 +508,7 @@ func TestRunRecordsTheSession(t *testing.T) {
 	if err := json.Unmarshal(settings, &copied); err != nil {
 		t.Fatal(err)
 	}
-	if want := map[string]string{"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL": "1", "CLAUDE_CODE_MAX_RETRIES": "15"}; !maps.Equal(copied.Env, want) {
+	if want := map[string]string{"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL": "1", "CLAUDE_CODE_MAX_RETRIES": "15", "DISABLE_AUTOUPDATER": "1"}; !maps.Equal(copied.Env, want) {
 		t.Errorf("the settings copy's env is %v, want %v", copied.Env, want)
 	}
 	if !strings.Contains(string(settings), "\"timeout\"") {
@@ -566,7 +566,7 @@ func TestRunRefusesWhatItCannotStart(t *testing.T) {
 		t.Errorf("two runtimes: %v", err)
 	}
 	writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml"), "apiVersion: qory.dev/v1alpha1\ngateway:\n  egress:\n    mode: log\n")
-	if _, err := run(t, "run"); err == nil || !strings.Contains(err.Error(), `forager.yaml: gateway.egress.mode is not observe or enforce`) {
+	if _, err := run(t, "run"); err == nil || !strings.Contains(err.Error(), "Set gateway.egress.mode to observe or enforce.") {
 		t.Errorf("unreadable forager.yaml: %v", err)
 	}
 	if err := os.Remove(filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml")); err != nil {
@@ -656,7 +656,7 @@ func TestRunExpandsTheIntegrationsTheMachineDeclares(t *testing.T) {
 	if err := os.RemoveAll(runsDir(t, root)); err != nil {
 		t.Fatal(err)
 	}
-	want := "forager.yaml: gateway.integrations.broken: " + broken + " describe: exit status 1: the settings file is missing"
+	want := "Fix the program of gateway.integrations.broken.\n  " + broken + " describe: exit status 1: the settings file is missing."
 	if _, err := run(t, "run", "--policy", policy("broken")); cmd.ExitCode(err) != cmd.ExitInput || !strings.Contains(err.Error(), want) {
 		t.Errorf("a run that selects broken: %v", err)
 	}
@@ -806,7 +806,7 @@ func staticELF(t *testing.T) string {
 // reference, as an engine that has not pulled it, and for run logs the environment
 // file, prints a line and exits 4, as a container's runtime would. It runs the arms of
 // [agentImageAnswers] for the agent image and an agent's container with a transcript
-// bind.
+// bind. A container of a push check or a scope check exits 0 and prints nothing.
 func fakeDocker(t *testing.T) (string, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -820,6 +820,12 @@ case "$*" in
 "network create "*" --internal "*) rm -f `+ipv6+` ;;
 "network inspect "*.Subnet*) test -e `+ipv6+` && { echo "172.30.0.0/16 fd00:db8::/64 "; exit 0; } ;;
 "image inspect --format {{json .RepoDigests}} "*) echo "Error response from daemon: No such image: $5" >&2; exit 1 ;;
+*qory-push-check-*)
+	case "$1" in
+	create) echo c0ffee ;;
+	inspect) echo '{"Status":"exited","ExitCode":0,"Error":""}' ;;
+	esac
+	exit 0 ;;
 `+agentImageAnswers(t, dir)+`
 esac
 case "$1 $2" in
@@ -902,7 +908,10 @@ var containerRun = regexp.MustCompile(`(?m)^run `)
 // exec: this test binary through its QORY_TEST_EXEC hook, with Forager's arguments, in
 // place of qory's Linux build inside, which this machine does not have at its path; the
 // program after its -- starts through the script again, without the hook's variable.
-// The run's preparation script runs as it is, with a program that exits 0 in place of
+// The agent-env step of a walled run of Claude Code is skipped, and the launch after its
+// -- starts through the script again: the verb makes the agent's home at a fixed path
+// of the container, which this machine shares between tests or, on a Mac, has below a
+// link. The run's preparation script runs as it is, with a program that exits 0 in place of
 // each setup command, which runs through qory's Linux build inside. A run on a machine that holds an access key needs a wall;
 // this one lets such a run reach its runtime as an unwalled run would. It runs the arms
 // of [agentImageAnswers] for the agent image and an agent's container with a transcript
@@ -946,6 +955,11 @@ if [ "$1" = `+wall.HelperPath+` ] && [ "$2" = run ] && [ "$3" = exec ]; then
 	done
 	QORY_TEST_EXEC=1 exec '`+bin+`' -test.run='^$' -- "$@"
 fi
+if [ "$1" = `+wall.HelperPath+` ] && [ "$2" = run ] && [ "$3" = agent-env ]; then
+	while [ $# -gt 0 ] && [ "$1" != -- ]; do shift; done
+	shift
+	exec /bin/sh `+enter+` - "$@"
+fi
 if [ "$1" = /bin/sh ] && [ "${2##*/}" = `+session.PreparationScript+` ]; then
 	sed "s|^setup .*|true|" "$2" > `+prepared+`
 	shift 2
@@ -965,14 +979,32 @@ case "$1 $2" in
 	shift 2
 	envfile=
 	entry=
+	runtimesrc=
+	runtimedst=
 	while [ $# -gt 0 ]; do
 		case "$1" in
 		--rm|--interactive|--tty|--init|--no-healthcheck) shift ;;
 		--env-file) envfile=$2; shift 2 ;;
+		--mount)
+			case "$2" in
+			*dst=/qory/runtime/*)
+				runtimesrc=${2#*src=}; runtimesrc=${runtimesrc%%,*}
+				runtimedst=${2#*dst=}; runtimedst=${runtimedst%%,*} ;;
+			esac
+			shift 2 ;;
 		--entrypoint) entry=$2; shift 3; break ;;
 		*) shift 2 ;;
 		esac
 	done
+	if [ -n "$runtimedst" ]; then
+		for a do
+			shift
+			case "$a" in
+			"$runtimedst"/*) a=$runtimesrc${a#"$runtimedst"} ;;
+			esac
+			set -- "$@" "$a"
+		done
+	fi
 	exec env -i PATH="$PATH" ${QORY_TEST_EXIT+QORY_TEST_EXIT=$QORY_TEST_EXIT} ${QORY_TEST_IMAGE_ENV+QORY_TEST_IMAGE_ENV=$QORY_TEST_IMAGE_ENV} /bin/sh `+enter+` "$envfile" "$entry" "$@" ;;
 esac
 `)
@@ -1039,7 +1071,9 @@ func TestRunRefusesAProgramUnderAReadWriteMount(t *testing.T) {
 // the variables named, the relay and the forwarder are qory's Linux build inside, the
 // record, in the state directory, names the wall, and the exit status is the
 // container's. The section names the container's user, because a machine that runs
-// the tests as root has none to default to.
+// the tests as root has none to default to. The run has the route to qory, so the proxy
+// URL has the user qory and a password, which tells Forager's forwarder the session, and
+// QORY_HOST_URL is set.
 func TestRunBehindAWall(t *testing.T) {
 	root := newCheckout(t)
 	copyFixture(t, "two-modules", root)
@@ -1047,13 +1081,14 @@ func TestRunBehindAWall(t *testing.T) {
 	docker, log := fakeDocker(t)
 	helper := staticELF(t)
 	foragerFile := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml")
-	writeFile(t, foragerFile, "wall:\n  adapter: docker\n  image: example.com/agent:1\n  command: "+docker+"\n  helper: "+helper+"\n  env: [MODEL_KEY, NOT_SET_HERE]\n  user: \"1000:1000\"\n  cpus: \"2\"\n  memory: 4g\n  pids_limit: 4096\n")
-	t.Setenv("MODEL_KEY", "not-a-real-key")
+	writeFile(t, foragerFile, "wall:\n  adapter: docker\n  image: example.com/agent:1\n  command: "+docker+"\n  helper: "+helper+"\n  env: [AGENT_MODEL_KEY, NOT_SET_HERE]\n  user: \"1000:1000\"\n  cpus: \"2\"\n  memory: 4g\n  pids_limit: 4096\n")
+	// The agent gets AGENT_MODEL_KEY and AGENT_FLAG_NAMED without the prefix.
+	t.Setenv("AGENT_MODEL_KEY", "not-a-real-key")
 	t.Setenv("HOST_ONLY", "stays outside")
-	t.Setenv("FLAG_NAMED", "goes in")
+	t.Setenv("AGENT_FLAG_NAMED", "goes in")
 
 	sibling := t.TempDir()
-	out, err := run(t, "run", "claude", "--image", "example.com/agent:2", "--env", "FLAG_NAMED", "--mount", sibling+":ro", "--memory", "8g", "--shm-size", "2g", "--", "-p", "hi")
+	out, err := run(t, "run", "claude", "--image", "example.com/agent:2", "--env", "AGENT_FLAG_NAMED", "--mount", sibling+":ro", "--memory", "8g", "--shm-size", "2g", "--", "-p", "hi")
 	if err == nil || cmd.ExitCode(err) != 4 {
 		t.Fatalf("run returned %v (exit %d)\n%s", err, cmd.ExitCode(err), out)
 	}
@@ -1072,12 +1107,13 @@ func TestRunBehindAWall(t *testing.T) {
 		"src="+helper+",dst=/qory/qory,readonly",
 		"--mount type=bind,src="+copyWork(t, lines)+",dst="+copyWork(t, lines)+" ",
 		"--entrypoint /qory/qory example.com/agent:2 run exec --unset ",
-		" -- claude --settings "+runsDir(t, root),
+		",dst=/qory/runtime/claude,readonly",
+		" -- /qory/runtime/claude/bin/claude --settings "+runsDir(t, root),
 		" -p hi",
-		"env: MODEL_KEY=not-a-real-key", "env: FLAG_NAMED=goes in", "env: HTTPS_PROXY=http://qory-proxy:3128",
+		"env: MODEL_KEY=not-a-real-key", "env: FLAG_NAMED=goes in", "env: HTTPS_PROXY=http://qory:", "@qory-proxy:3128\n", "env: QORY_HOST_URL=http://host.qory.invalid\n", "env: NO_PROXY=localhost,127.0.0.1,::1\n",
 		"network rm",
 	)
-	lacks(t, lines, "HOST_ONLY", "NOT_SET_HERE", "env: PATH=", "env: HOME=", ".qory/runs")
+	lacks(t, lines, "HOST_ONLY", "NOT_SET_HERE", "env: PATH=", "env: HOME=", ".qory/runs", "env: AGENT_")
 	// The record is bound read-only from the state directory, outside the checkout.
 	wants(t, lines, "--mount type=bind,src="+runsDir(t, root)+string(filepath.Separator))
 	// With a transcript bind the agent's container is created with the arguments of its
@@ -1124,7 +1160,8 @@ func TestRunBehindAWall(t *testing.T) {
 }
 
 // TestTheServersVariableWinsOverALaunchDefault is a walled run whose server's run
-// configuration sets a variable of the name harness.launch sets too, a default its
+// configuration sets AGENT_ variables, which the agent gets without the prefix, one of
+// the name harness.launch sets too, a default its
 // author wrote: the agent gets the server's value, the launch's is left out and reported
 // as overridden in dev.qory.run.policy_applied, and a server variable of another name
 // reaches the agent; the fragment's A and B are the harness's own defaults. A value of
@@ -1146,15 +1183,15 @@ harness:
 	}
 	docker, log := fakeDocker(t)
 	srv := newFakeServer(t, `{"version":1,"egress":{"mode":"observe"}}`)
-	srv.variables = `{"SHARED_NAME":{"value":"from-server"},"SERVER_ONLY":{"value":"from-server"},"LOG_LEVEL":{"value":"debug"}}`
-	t.Setenv("LOG_LEVEL", "info")
+	srv.variables = `{"AGENT_SHARED_NAME":{"value":"from-server"},"AGENT_SERVER_ONLY":{"value":"from-server"},"AGENT_LOG_LEVEL":{"value":"debug"}}`
+	t.Setenv("AGENT_LOG_LEVEL", "info")
 	serverFile(t, srv, "wall:\n  adapter: docker\n  image: example.com/agent:1\n  command: "+docker+"\n  helper: "+staticELF(t)+"\n  user: \"1000:1000\"\n")
-	out, err := run(t, "run", "claude", "--env", "LOG_LEVEL")
+	out, err := run(t, "run", "claude", "--env", "AGENT_LOG_LEVEL")
 	if cmd.ExitCode(err) != 4 {
 		t.Fatalf("run returned %v (exit %d)\n%s", err, cmd.ExitCode(err), out)
 	}
 	host := strings.TrimPrefix(srv.URL, "http://")
-	wants(t, out, "qory run: LOG_LEVEL from --env is not used: "+host+" sets it\n")
+	wants(t, out, "qory run: AGENT_LOG_LEVEL from --env is not used: "+host+" sets it\n")
 	data, err := os.ReadFile(log)
 	if err != nil {
 		t.Fatal(err)
@@ -1167,7 +1204,7 @@ harness:
 			t.Fatalf("run.policy_applied %v, want the open's and the session's", applied)
 		}
 		got, _ := json.Marshal(applied[1]["variables"])
-		if want := `[{"from":"harness","lost":[],"name":"A"},{"from":"harness","lost":[],"name":"B"},{"from":"apiary","lost":[{"from":"run","why":"overridden"}],"name":"LOG_LEVEL"},{"from":"apiary","lost":[],"name":"SERVER_ONLY"},{"from":"apiary","lost":[{"from":"harness","why":"overridden"}],"name":"SHARED_NAME"}]`; string(got) != want {
+		if want := `[{"from":"harness","lost":[],"name":"A"},{"from":"harness","lost":[],"name":"B"},{"from":"apiary","given":"AGENT_LOG_LEVEL","lost":[{"from":"run","given":"AGENT_LOG_LEVEL","why":"overridden"}],"name":"LOG_LEVEL"},{"from":"apiary","given":"AGENT_SERVER_ONLY","lost":[],"name":"SERVER_ONLY"},{"from":"apiary","given":"AGENT_SHARED_NAME","lost":[{"from":"harness","why":"overridden"}],"name":"SHARED_NAME"}]`; string(got) != want {
 			t.Errorf("run.policy_applied variables %s, want %s", got, want)
 		}
 	}
@@ -1528,6 +1565,32 @@ func TestRunTakesEnvWithoutAWall(t *testing.T) {
 	}
 }
 
+// TestAMountRefusalStartsWithTheFixAndShowsTheFlag is a --mount value that is not an
+// absolute path, and one that is a path that does not exist: line 1 of each refusal is the
+// fix with no "--mount: " before it, and a later line shows that the value is from
+// --mount.
+func TestAMountRefusalStartsWithTheFixAndShowsTheFlag(t *testing.T) {
+	root := newCheckout(t)
+	copyFixture(t, "two-modules", root)
+	composedForFake(t, root, fakeRuntime(t))
+	for _, c := range []struct{ value, first, later string }{
+		{"srv", "Write the mount as an absolute path, with :ro after it for a read-only one.", "The value is from --mount."},
+		{filepath.Join(root, "no-such-folder"), "Check the path of --mount.", "no-such-folder"},
+	} {
+		_, err := run(t, "run", "--wall", "docker", "--image", "i", "--mount", c.value)
+		if err == nil || cmd.ExitCode(err) != cmd.ExitInput {
+			t.Errorf("--mount %s: %v, want exit %d", c.value, err, cmd.ExitInput)
+			continue
+		}
+		if first := strings.SplitN(err.Error(), "\n", 2)[0]; first != c.first {
+			t.Errorf("--mount %s: line 1 is %q, want %q", c.value, first, c.first)
+		}
+		if !strings.Contains(err.Error(), c.later) {
+			t.Errorf("--mount %s: %v, want a line with %q", c.value, err, c.later)
+		}
+	}
+}
+
 // TestRunRefusesAWallItCannotBuild pins the refusals before anything starts: a wall
 // that is not one, no image, a flag that means nothing without a wall.
 func TestRunRefusesAWallItCannotBuild(t *testing.T) {
@@ -1543,13 +1606,15 @@ func TestRunRefusesAWallItCannotBuild(t *testing.T) {
 		{[]string{"run", "--image", "i"}, "behind a wall"},
 		{[]string{"run", "--mount", "/srv"}, "behind a wall"},
 		{[]string{"run", "--shm-size", "2g"}, "behind a wall"},
-		{[]string{"run", "--wall", "docker", "--image", "i", "--mount", "srv"}, "not an absolute path"},
+		{[]string{"run", "--wall", "docker", "--image", "i", "--mount", "srv"}, "Write the mount as an absolute path"},
 		{[]string{"run", "--wall", "docker", "--image", "i", "--env", "QORY_ACCESS_KEY_SECRET"}, "--env QORY_ACCESS_KEY_SECRET: the variable is Forager's and"},
 		{[]string{"run", "--wall", "docker", "--image", "i", "--env", "QORY_ACCESS_KEY_ID"}, "Forager's and"},
 		{[]string{"run", "--wall", "docker", "--image", "i", "--env", "QORY_APIARY_PUBLIC_KEY"}, "Forager's and"},
 		{[]string{"run", "--wall", "docker", "--image", "i", "--env", "QORY_SERVER_SECRET"}, "--env QORY_SERVER_SECRET: the variable is Forager's and never the agent's"},
 		{[]string{"run", "--wall", "docker", "--image", "i", "--env", "QORY_RUN_KEY"}, "--env QORY_RUN_KEY: the variable is Forager's and never the agent's"},
 		{[]string{"run", "--env", "QORY_RUN_KEY"}, "--env QORY_RUN_KEY: the variable is Forager's and never the agent's"},
+		{[]string{"run", "--wall", "docker", "--image", "i", "--env", "AGENT_"}, "remove AGENT_ from --env, or add a name after it, such as AGENT_MAPS_KEY"},
+		{[]string{"run", "--wall", "docker", "--image", "i", "--env", "AGENT_PATH"}, "remove AGENT_PATH from --env: --env never sets PATH in a walled run"},
 		{[]string{"run", "--label", "issue"}, "not key=value"},
 		{[]string{"run", "--label", "Issue=1"}, "label key"},
 		{[]string{"run", "--run-id", "../x"}, "not a UUID"},
@@ -2090,7 +2155,7 @@ func TestResendSaysTheServerWantsNoMoreEvents(t *testing.T) {
 func TestRunRunsARuntimeTheForagerShipsNothingFor(t *testing.T) {
 	root := newCheckout(t)
 	copyFixture(t, "two-modules", root)
-	script := filepath.Join(t.TempDir(), "fake-codex")
+	script := filepath.Join(t.TempDir(), "fake-gemini")
 	writeFile(t, script, `#!/bin/sh
 echo '{"kind":"done","text":"all good","session":"s-1","ok":true}'
 test -n "$QORY_TEST_WAIT" || exit 0
@@ -2104,20 +2169,20 @@ sleep 30 & wait
 	writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "qory.yaml"), `apiVersion: qory.dev/v1alpha1
 harness:
   launch:
-    codex:
+    gemini:
       command: `+script+`
       args: []
 `)
-	if out, err := run(t, "harness", "compose", "--runtime", "codex", "--no-links"); err != nil {
+	if out, err := run(t, "harness", "compose", "--runtime", "gemini", "--no-links"); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	out, err := run(t, "run", "codex", "--headless")
+	out, err := run(t, "run", "gemini", "--headless")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	wants(t, out, "codex exited 0")
+	wants(t, out, "gemini exited 0")
 	dir, evs := events(t, root)
-	if started := sessionStarted(t, evs); started["runtime"] != "codex" || started["runtime_version"] != nil {
+	if started := sessionStarted(t, evs); started["runtime"] != "gemini" || started["runtime_version"] != nil {
 		t.Errorf("session.started %v", started)
 	}
 	if len(evs["dev.qory.runtime.result"]) != 0 || len(evs["dev.qory.run.exited"]) != 1 {
@@ -2130,9 +2195,8 @@ harness:
 		t.Fatal(err)
 	}
 
-	writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", cmd.DescriptorsDir, "codex.yaml"), `version: 1
-runtime: codex
-runtime_version: "0.9"
+	writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", cmd.DescriptorsDir, "gemini.yaml"), `version: 1
+runtime: gemini
 sources:
   output: {format: jsonl}
 stop: {signal: SIGHUP}
@@ -2144,12 +2208,12 @@ rules:
 `)
 	t.Setenv("QORY_TEST_WAIT", "1")
 	// A short grace: the runtime's sleep holds its output open until the grace ends, 10s by default.
-	out, err = run(t, "run", "codex", "--headless", "--timeout", "500ms", "--stop-grace", "1s")
+	out, err = run(t, "run", "gemini", "--headless", "--timeout", "500ms", "--stop-grace", "1s")
 	if cmd.ExitCode(err) != 124 {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	_, evs = events(t, root)
-	if started := sessionStarted(t, evs); started["runtime_version"] != "0.9" {
+	if started := sessionStarted(t, evs); started["runtime_version"] != nil {
 		t.Errorf("session.started %v", started)
 	}
 	if result := evs["dev.qory.runtime.result"]; len(result) != 1 || result[0]["outcome"] != "all good" {

@@ -2,19 +2,23 @@
 
 What `qory harness compose` reads and what it writes.
 
-## Nine files
+## Thirteen files
 
 | File | Lives in | Defines |
 |---|---|---|
 | `qory-stack.yaml` | a directory that `extends` or `-f` selects; an ancestor directory covering several repositories; the root of the harness repository that delivers it | a stack delivered to be extended: the ordered modules, the excludes, what a checkout extending it may add and the runtimes and models it is written for |
 | `qory-module.yaml` | the root of a module | the module: its name, its variants per runtime, the variables it exports |
-| `process.yaml` | optional; the folder root of a module that `exports.modules` lists, which makes the module a factory | a process template: its name, summary and description, the workspace type, the exported stack its workflows run on, its `qory.process/v1` process, and optionally the artifact types its workspaces use. Every command that reads the configuration checks it; the compose does not read it (§Exports) |
-| `qory.yaml`, or `harness.yaml` | the repository root, committed; the user's configuration directory and the checkout's ancestor directories, for the machine | the repository's document and the machine's: under `harness`, this repository's stack, its target and modules, or the stack it extends, the target it composes it for and the modules it appends, and the runtime and model this machine composes for; under `worktree`, what a worktree of the repository needs and where the machine puts one; under `exports`, the stacks and modules this repository publishes for others, by name (§Exports); `git` and `env` (§The configuration) |
-| a branch document | the file of a version of a structured artifact type `branch` | a work item's branch and the commit in each repository (§The branch format). No compose reads it |
+| `process.yaml` | optional; the folder root of a module that `exports.modules` lists, which makes the module a factory | a process template: its name, summary and description, the workspace type, the exported stack its workflows run on, its `qory.process/v1` process, and optionally the artifact types its workspaces use and the schema of a run's type settings. Every command that reads the configuration checks it; the compose does not read it (§Exports) |
+| a role contract | optional; a file of a module that declares an agents role, at the path that `roles.agents.<role>.contract` in the module's `qory-module.yaml` is set to | the parts an agent needs to fill the role: level-2 headings, front-matter keys, tools, a tier, and the form of its report (§The role contract). The compose checks every agent that fills the role against it; the harness's checks read the report's form |
+| `qory.yaml`, or `harness.yaml` | the repository root, committed; the user's configuration directory and the checkout's ancestor directories, for the machine | the repository's document and the machine's: under `harness`, this repository's stack, its target and modules, or the stack it extends, the target it composes it for, the modules it appends and the workflow hooks it adds, and the runtime and model this machine composes for; under `worktree`, what a worktree of the repository needs and where the machine puts one; under `exports`, the stacks and modules this repository publishes for others, by name (§Exports); `git` and `env` (§The configuration) |
+| an output | `.qory/outbox/<type>/` of the checkout, or of the working folder of a run with no repository | what a session writes for a type of its stage's outputs, which qory stores as a version of the type (§Outputs). No compose reads it |
+| an acceptance criteria document | the file of a version of a structured artifact type for a work item's acceptance criteria | a summary of what the work item must achieve and the criteria that say when it is achieved, each with its check (§The acceptance criteria format). No compose reads it |
+| a verification document | the file of a version of a structured artifact type for a work item's verification | the result of checking the criteria against one version of the work (§The verification format). No compose reads it |
 | a questions document | the file of a version of the artifact type `questions` | a work item's questions, their answers and the decisions of its runs (§The questions format). No compose reads it |
 | a review comments document | the file of a version of the artifact type `review-comments` | a work item's review comments on its artifact versions and the replies to them (§The review comments format). No compose reads it |
 | a proposal sources document | the file `sources.json` of a version of the artifact type `proposal` | every source a run used to write the proposal, with the reason for each (§The proposal sources format). No compose reads it |
-| a verdict document | the file of a version of the artifact type `verdict`, which `qory run verdict` stores | a run's verdict, and for `escalate` the points a person acts on (§The verdict format). No compose reads it |
+| a verdict document | the file of a version of the artifact type `verdict`, which `qory run verdict` stores | a run's verdict, and its points: for `escalate` the points a person acts on, and for `changes-requested` what the next round fixes (§The verdict format). No compose reads it |
+| a review report | `report.json`, which one reviewer of a review round writes | the reviewer's findings on the reviewed commit, each blocking or non-blocking (§The review report format). No qory command reads it, and no compose reads it |
 
 Every module has a `qory-module.yaml`; it defines the module's name, and a directory
 without one is not a module. `qory.yaml` is optional: every setting has a default. It has
@@ -113,19 +117,27 @@ extending:                       # optional; without it the stack cannot be exte
   target:                        # optional; the runtimes and models the stack is written for
     runtime: [claude]
     model: [opus, sonnet]        # listed, the checkout's target selects one of them
+  hooks: {per_point: 3, per_workflow: 10, timeout: 10m}   # optional; without it a checkout adds no workflow hook
 extensions:                      # optional; copied into the report, not read
   required_check: Harness self-tests
   corpus_roots: [scripts]        # a value is any shape: a scalar, a list, a map of any depth
 workflows:                       # optional; the settings of the workflows a dispatched run starts
   example:
-    time_limit: 45m              # optional; a duration, such as 45m or 7h
-    access: write                # optional; read or write, read when left out
+    access: write                # optional; read, write-no-push, or write, read when left out
+    judges: false                # optional; false when a later workflow judges the work, true when left out
+    review_group: reviewers      # optional; the group role whose members review the work, none when left out
+    tier: thinking               # optional; light, balanced, or thinking, none when left out
+    plan: change-plan            # optional; an artifact type, only with access write, none when left out
+    hook_points:                 # optional; where a checkout extending the stack may add workflow hooks
+      after-review-round: {at: end, kinds: [check, review]}
+runtimes:                        # optional; the version qory run installs of a runtime, its latest when left out
+  codex: {version: 0.167.2}      # an exact version: a digit first, never latest
 ```
 
 A stack has no `target`: it is delivered to be extended, and the checkout extending it
-defines what it composes the stack for. A stack file that sets one is refused, `target is
-not a stack's; a stack is delivered to be extended, and the checkout extending it sets
-target under harness, beside extends`.
+defines what it composes the stack for. A stack file that sets one is refused, `Remove target
+from the stack file.`, and on the next line `A stack is delivered to be extended, and the
+checkout extending it sets target under harness, beside extends.`
 
 A repository defines its stack in the `harness` section of its `qory.yaml`, with the same
 keys, or extends a stack delivered as a `qory-stack.yaml` and appends more modules
@@ -152,14 +164,19 @@ harness:
     - name: app
     - name: marketing
       source: {git: git@git.example.com:acme/harness, ref: v2.4.0, module: marketing}
+  hooks:                         # optional; workflow hooks at the base's hook points (§Workflow hooks)
+    - {at: after-review-round, kind: check, run: scripts/check-licences.sh}
+  runtimes:                      # optional; this pin of codex wins over the base's
+    codex: {version: 0.170.0}
 ```
 
-The section takes `name`, `description`, `modules`, `bind` and `extensions` as a stack
-does, `workflows` when it defines a stack, and `target`, which a stack does not; never
-`extending`, since a stack to be extended is a `qory-stack.yaml`. A section extends a
+The section takes `name`, `description`, `modules`, `bind`, `extensions` and `runtimes` as
+a stack does, `workflows` when it defines a stack, `hooks` when it extends one (§Workflow hooks),
+and `target`, which a stack does not; never `extending`, since a stack to be extended is
+a `qory-stack.yaml`. A section extends a
 stack or defines one. A section that extends a stack takes the base's `workflows`; one
-that also lists `workflows` is refused with status 2, `remove workflows or extends: a
-harness section that extends a stack takes the workflows of its base`. A stack it
+that also lists `workflows` is refused with status 2, `Remove workflows or extends.` with `A harness section that extends a stack takes the workflows of its base.`
+and `Both keys are in qory.yaml.` on the next two lines. A stack it
 defines requires `target`: `runtime`, the program that runs the harness, one of the
 runtimes in §Runtimes or a list of them to compose for at once, and `model`, optional,
 written into the settings of every targeted runtime that has a project-level place for
@@ -173,12 +190,13 @@ left out when `qory harness compose -f <stack>` selects the base (§Discovery); 
 with neither `target.runtime` nor `extends`, composed with no base from `-f`, is refused
 with status 2, and the message lists what the section contains instead. A document
 extending a stack, under `extends` or from `-f`, with no runtime from the document, the
-configuration or `--runtime` is refused with `target.runtime is required; the base stack
-<name>@<pin> defines no target, so the document sets one beside extends, or the
-configuration or --runtime does`. A section that extends a stack may list no modules and
+configuration or `--runtime` is refused with `Set target.runtime beside extends, or set
+the runtime in the configuration or with --runtime.`, and on the next line
+`target.runtime is required, and the base stack <name>@<pin> defines no target.` A section that extends a stack may list no modules and
 contain its target or its extensions alone; a stack lists at least one module.
 `apiVersion` is optional in this file (§The configuration). A `harness` section containing
-only the machine's keys, `runtime`, `model`, `force` and `update`, is not a document. The
+only machine harness settings, `runtime`, `model`, `force` and `update`, is not a
+document. The
 schema is [config.schema.json](config.schema.json).
 
 | Field | Required | Meaning |
@@ -194,12 +212,20 @@ schema is [config.schema.json](config.schema.json).
 | `modules[].only` | no | the only things of this module that are composed, with the same keys as `exclude`, plus what the listed entries require from this module (`requires` in its manifest, followed transitively). Everything else is left out: a kind not listed contributes no entry beyond those, a part not listed is left out. `only: {skills: [deploy]}` is the deploy skill, what it needs, and nothing else. An `exclude` beside it lists entries the `only` brought in, to leave them out after all; a requirement left out that way has to come from another module (rule 4). It lists no part, and nothing the `only` lists |
 | `modules[].variant` | no | forces one of the module's variants instead of the one with the targeted runtime's name |
 | `modules[].link` | no | a name at the checkout root, one path segment, linked to the module's directory in the composed tree, so a permission rule or a script refers to the module's files by a checkout-relative path: `harness/scripts/check.sh`. A hard link (§Rendering), each name used once across the modules |
-| `bind` | no | the entry that fills each role a document references (§References), by kind and then by role, to the name of one entry of that kind: `bind: {agents: {coder: rails-coder}}`. The kind is `agents`, `skills` or `commands`. A role's value is one name; a list is refused. A flat key, `agents/coder: rails-coder`, is refused with `Write bind as bind.agents.coder: rails-coder in qory.yaml: bind keys are kinds, and agents/coder is a kind and a role.` A checkout's `bind` sets a role over the base's `bind` and over the modules' `provides` |
-| `extensions` | no | a map of keys the author chooses, each a value of any shape, a scalar, a list or a map of any depth; written into the report as it is and printed by `qory harness inspect`; qory reads nothing in it |
-| `workflows` | no | the settings of each workflow of the stack, by its name: a lower-case letter, then up to 54 lower-case letters, digits and hyphens, 55 characters at most, so `workflow-<name>` has at most 64 characters. A run that Qory Apiary dispatches from a run code starts the first of these that the runtime can start: the skill `workflow-<name>`, the command `workflow-<name>`, the skill `<name>`, the command `<name>` (docs/run.md, §The run key from a run code). A plain name works, and when a harness ships both names, the prefixed one runs. The compose fails with status 2 for each workflow that no module of the stack composes as a skill or command under either name, after the modules' `exclude` and `only`: `add a skill or command workflow-<name> to a module of the base stack <stack>, or remove <name> from the workflows of its qory-stack.yaml: the stack declares the workflow <name>, and none of its modules ships a skill or command workflow-<name> or <name>`, or, for a stack that extends none, `add a skill or command workflow-<name> to a module of the stack in <file>, or remove <name> from its workflows: …`, where `<file>` is the `qory-stack.yaml` or the `qory.yaml` that defines the stack. For a stack that the harness document of a run from a run code defines, the line has `the workspace's harness in Qory Apiary` in place of `the stack in <file>`. A module that a checkout adds to the stack it extends does not count, and neither does a checkout's exclude: the compose checks what the stack's modules ship before it applies that exclude. The harness section of a `qory.yaml` that defines a stack lists them with the same keys and checks; a section that extends a stack takes the base's and lists none |
-| `workflows.<name>.time_limit` | no | how long a dispatched run of the workflow may run, counted from the run's open, as a Go duration above zero, such as `7h`, `45m` or `1h30m`; qory stops with an error on any other value: `set workflows.<name>.time_limit to a duration above zero, such as 7h or 45m: <value> is not one`. The run's `run_settings.time_limit_minutes`, when Qory Apiary sets it, applies instead, and a workflow without it runs for at most 3 hours |
-| `workflows.<name>.access` | no | the access level the workflow declares for what a dispatched run of it works on, `read` or `write`, and `read` when left out; qory stops with an error on any other value: `set workflows.<name>.access to read or write: <value> is neither`. A dispatched run from a run code sees the checkout read-only when this access is `read` or `access` in the run's documents is `read`, and on Claude Code its settings deny `Edit`, `Write` and `NotebookEdit`; such a run with no wall, with `wall.setup: inside`, or whose image chosen at the run's open has nested Docker, whichever way it was selected, stops before the agent starts (docs/run.md, §Read workflows). The run sees the checkout writable only when both are `write`, or when this access is `write` and the documents have no `access`, as documents with no target do |
+| `bind` | no | the entry that fills each role a document references (§References), by kind and then by role, to the name of one entry of that kind: `bind: {agents: {coder: rails-coder}}`. The kind is `agents`, `skills` or `commands`. A role's value is one name. A group role (§References) takes a list of agents, `bind: {agents: {reviewers: [code-reviewer, python-reviewer]}}`, and only a group role takes one. A flat key, `agents/coder: rails-coder`, is refused with `Write bind as bind.agents.coder: rails-coder.` and `The keys of bind are kinds, and agents/coder is a kind and a role.` and `bind is in qory.yaml.` on the next two lines. A checkout's `bind` sets a role over the base's `bind` and over the modules' `provides` |
+| `extensions` | no | a map of keys the author chooses, each a value of any shape, a scalar, a list or a map of any depth; written into the report as it is and printed by `qory harness inspect`; qory reads nothing in it. A run from Qory Apiary, from a run code or a run key, writes the report's `extensions` into the run's `inputs.json` as `qory.harness_extensions` (docs/run.md, §The run key from a run code) |
+| `workflows` | no | the settings of each workflow of the stack, by its name: a lower-case letter, then up to 54 lower-case letters, digits, and hyphens, 55 characters at most, so `workflow-<name>` has at most 64 characters. A run that Qory Apiary dispatches from a run code starts the first of these that the runtime can start: the skill `workflow-<name>`, the command `workflow-<name>`, the skill `<name>`, the command `<name>` (docs/run.md, §The run key from a run code). A plain name works, and when a harness ships both names, the prefixed one runs. The compose fails with status 2 for each workflow that no module of the stack composes as a skill or command under either name, after the modules' `exclude` and `only`: `Add skill or command workflow-<name> to a module of <stack>, or remove workflow <name>.`, then `The base stack <stack> declares the workflow <name> in its qory-stack.yaml.` and `No module of <stack> ships a skill or command workflow-<name> or <name>.` on the next two lines, or, for a stack that extends none, `Add skill or command workflow-<name> to a module of the stack in <file>, or remove workflow <name>.`, then `The stack in <file> declares the workflow <name>.` and `No module of the stack in <file> ships …`, where `<file>` is the `qory-stack.yaml` or the `qory.yaml` that defines the stack. For a stack that the harness document of a run from a run code defines, the line has `the workspace's harness in Qory Apiary` in place of `the stack in <file>`. A module that a checkout adds to the stack it extends does not count, and neither does a checkout's exclude: the compose checks what the stack's modules ship before it applies that exclude. The harness section of a `qory.yaml` that defines a stack lists them with the same keys and checks; a section that extends a stack takes the base's and lists none |
+| `workflows.<name>.hook_points` | no | the points of the workflow where a checkout extending the stack may add workflow hooks, by the point's name: `{at: end, kinds: [check, review]}`. `at` is where the point sits in the workflow's session, `end`, `start` or `inside`; `kinds` is one or more of `check`, `review` and `enrich`, each once. A point's name has the form of a workflow's name, and is unique in the stack, since a hook selects a point by its name alone. Only a `qory-stack.yaml` declares points: a `qory.yaml` that defines a stack, which nothing extends, is refused with `Remove hook_points from the workflows in qory.yaml.` (§Workflow hooks) |
+| `workflows.<name>.access` | no | the access level the workflow declares for what a dispatched run of it works on: `read`, `write-no-push`, or `write`, and `read` when left out; qory stops with an error on any other value: `Set workflows.<name>.access to a valid level.` with `The levels are read, write-no-push, and write.`, `The value is <value>.` and `workflows.<name> is in <file>.` on the next three lines. A run takes the lower of this access and `access` in the run's documents, in the order `read`, `write-no-push`, `write`; documents with no target have no `access`, and this access applies alone. A dispatched run from a run code sees the checkout read-only when that level is `read`, and on Claude Code its settings deny `Edit`, `Write` and `NotebookEdit`; such a run with no wall, with `wall.setup: inside`, or whose image chosen at the run's open has nested Docker, whichever way it was selected, stops before the agent starts (docs/run.md, §Read workflows). A `write-no-push` run has a writable checkout, no push step, no outbox, and stores no output. At `write` the checkout is writable and qory pushes what the agent left |
+| `workflows.<name>.judges` | no | `false` when a later workflow of the stage judges the work of a session of this workflow, so the session may record the verdict `escalate` or no verdict; `true` or left out otherwise. qory reads only `true` and `false`: any other value, a quoted `"no"` included, stops with `Set each value in the file to the type its key takes.` and `Line <n>: cannot unmarshal !!str into bool.` on the next line |
+| `workflows.<name>.review_group` | no | the name of the group role whose members' reports a review session of the workflow needs, such as `reviewers`: `workflows: {review-changes: {review_group: reviewers}}`. qory expects a report from each member of the group `agents/<review_group>` whose `paths` match the change, and from every member with no `paths`. The value is one path segment with no space, `@`, or leading dot, and it is a string: any other value stops with `Set each value in the file to the type its key takes.` and `Line <n>: cannot unmarshal !!int into string.` on the next line, and a name that fails the form stops with `Set workflows.<name>.review_group to a group role.`, `A group role's name is one path segment with no space, @, or leading dot.`, `The value is <value>.` and `workflows.<name> is in <file>.` on the next three lines. The compose stops when no module of the stack declares the group role: `Change review_group of <name> to a group role.` with `No module of the stack declares the group role agents/<group>.` and `workflows.<name> is in <file>.` on the next two lines. It also stops when the group role has no member: `Fill agents/<group>, or change review_group of <name>.`, or `Fill agents/<group>.` with `You can also change review_group of <name>.` on the next line when the first line would have more than 98 characters, then `The group role agents/<group> has no member.` and `workflows.<name> is in <file>.` on the next lines |
+| `workflows.<name>.tier` | no | the tier that names the main session's model and effort for a dispatched run of the workflow: `light`, `balanced`, or `thinking`; none when left out. qory stops with an error on any other value: `Set workflows.<name>.tier to a valid tier.` with `The tiers are light, balanced, and thinking.`, `The value is <value>.` and `workflows.<name> is in <file>.` on the next three lines. qory passes nothing new to the run: Qory Apiary resolves the session's model and effort from the tier, and sends them as it sends the session's model. `qory run` does not read it |
+| `workflows.<name>.plan` | no | the artifact type whose launch version sets what a dispatched run of the workflow may push, such as `build-plan`: lowercase letters and digits in groups joined by single hyphens, starting with a letter, 64 bytes at most; none when left out. Only a workflow with `access: write` names one. qory stops with an error on a value that is no artifact type: `Set workflows.<name>.plan to an artifact type.` with `An artifact type is lowercase letters and digits in groups joined by single hyphens, at most 64 bytes.`, `The value is <value>.` and `workflows.<name> is in <file>.` on the next three lines; and on a `plan` in a workflow whose access is `read`, `write-no-push` or left out: `` Remove `plan` from <name>, or set its access to write. `` with `Only a workflow with access write has a plan, and the access of <name> is <access>.` and `workflows.<name> is in <file>.` on the next two lines. The compose stops when no module of the stack declares the scope check for the type in `scope_checks` (§The module manifest): `Add a scope check for <type> to a module's scope_checks.` with `` You can also remove `plan: <type>` from <name> in the stack. `` on the next line, or both on one line when the first line has at most 98 characters, then `No module of the stack declares a scope check for <type>.` and `workflows.<name> is in <file>.` on the next lines. `qory run` reads `plan` for the full suite, whose command is the `full` row of the launch version of the type (docs/run.md, §The full suite), and for the scope check of the push step (docs/run.md, §The scope check before the push) |
+| `workflows.<name>.before_session` | no | the step manifest of the workflow's steps before its session: `{artifact: check-lock, member: step_manifest, pinned_by: {artifact: check-criteria, member: criteria.version}, pushed_by: write-checks}`; none when left out. `artifact` is the artifact type whose version holds the step manifest, and `member` the member of that version's document that holds it. `pinned_by` names the artifact type and the member that select the version, and `pushed_by` the workflow whose push of a version counts. All four keys are required. `artifact` and `pinned_by.artifact` have the form of `plan`, `pushed_by` the form of a workflow's name, and `member` is one name of lowercase letters, digits and underscores, starting with a letter. `pinned_by.member` is one such name, or names joined by dots, where each name after a dot is a member of the object that the names before it select: `criteria.version` is the member `version` of the object `criteria`. qory stops on a value that has not its form, with a fix line that starts `Set before_session.<key> to`, then the form, `The value is <value>.` and `workflows.<name> is in <file>.` on the next three lines. `qory run` runs the steps of the manifest before session 1 of a run from a run code. A later session whose workflow declares the same `before_session` as the workflow of session 1 reads the results of those steps; with another `before_session`, or in a run whose session 1 ran no steps, the run stops with `harness_invalid`, and with a repository at another commit than the steps ran on, it stops with no end code (§The step manifest; docs/run.md, §The steps before the session). It also reads `pushed_by` in two ways. A session of that workflow writes the locked checks, and its commands are limited, see [the session that writes the locked checks](../../../docs/run.md#the-session-that-writes-the-locked-checks). A session of any other workflow, and a run with no workflow, may not push or withdraw a version of `artifact`: the push fails with `Leave <artifact> to a session of <pushed_by>.`, and `This session runs <workflow>, and no other workflow pushes <artifact>.` on the next line |
+| `runtimes` | no | the version `qory run` installs of each runtime, by the runtime's name, `claude` or `codex`: `runtimes: {codex: {version: 0.167.2}}`. A runtime that no layer pins installs its latest version (docs/run.md, §The runtime's program). The harness section of a checkout's `qory.yaml` takes the same key, beside `extends` or in a stack it defines, and its pin of a runtime wins over the base's; a runtime only the base pins keeps the base's pin. qory stops with `Remove <name> from runtimes.` on another runtime's name, then `qory installs and pins only claude and codex.` and `runtimes is in <file>.` on the next two lines. qory stops with an error on `harness.runtimes` in the user's file, and in an ancestor's file that discovery or `-f` selects to compose; in another ancestor's file, qory leaves the pin unread (§The configuration) |
+| `runtimes.<runtime>.version` | yes, in an entry | an exact version, as a string: a digit, then up to 31 letters, digits, `.` or `-`, 32 characters at most, such as `2.1.320` or `0.167.2`; `latest` is not one. qory stops with an error on any other value: `Set runtimes.<runtime>.version to an exact version, or remove runtimes.<runtime>.` with `An exact version starts with a digit, followed by up to 31 letters, digits, . or -. A runtime with no pin installs its latest version.`, `The value is <value>.` and `runtimes.<runtime> is in <file>.` on the next three lines. A version that YAML reads as a number or a date, such as an unquoted `2.1` or `2024-01-01`, stops with `Put runtimes.<runtime>.version in quotes, such as version: "2.1.320".`, then `Without quotes, YAML reads the version as a number or a date, and an exact version is a string.` and the same value and file lines. A version that npm, or the registry's runtime cache, does not have stops the run before its session (docs/run.md, §The runtime's program) |
 | `extending` | no | what a module of a checkout extending this stack may ship: `kinds`, `instructions`, `settings`, `files` (§Extending a stack). A base without the block cannot be extended |
+| `extending.hooks` | no | lets a checkout extending the stack add workflow hooks at the points of its workflows: `per_point`, the most hooks one point takes, 3 when left out; `per_workflow`, the most the points of one workflow take together, 10 when left out; `timeout`, a duration in whole seconds, 1s or more, the longest a hook may run and the timeout of a hook that sets none, 10 minutes when left out. A count below 1 is refused. Without the block a checkout adds no workflow hook (§Workflow hooks) |
 | `extending.target` | no | the runtimes and the models the stack is written for, `runtime` and `model`, each one name or a list, one of the two at least. A checkout's resolved target outside either list fails the compose; listed models make the model required, since a target without one runs whatever the runtime defaults to, which is a model the stack did not list. Left out, every target is accepted, a model left out included (§Extending a stack) |
 
 A name is composed once: two entries resolving to modules of one name fail the compose,
@@ -226,36 +252,41 @@ checkout appends:
   `extending.files` prefixes; an instruction section, a settings fragment, a variable, a
   hook or an MCP server of a base module stays. Anything else on that entry fails with
   status 2, and `qory harness compose` prints the path of the `qory.yaml`, then the
-  message, which starts with its fix: `list module <module> with its name and exclude
-  only: …`, `add an exclude to module <module>, or remove its entry: …`, `remove <part>
-  from the exclude of module <module>: …`, or `remove <kind>/<entry> from the exclude of
-  module <module>: …`. An entry the base module does not compose fails with status 2 and
-  `remove <kind>/<entry> from the exclude of module <module> in qory.yaml: the base stack
-  <stack>@<pin> composes no <kind>/<entry> from module <manifest name>`.
+  message, which starts with its fix: `List module <module> with its name and exclude
+  only.`, `Add an exclude to module <module>, or remove its entry.`, `Remove <part>
+  from the exclude of module <module>.`, or `Remove <kind>/<entry> from the exclude of
+  module <module>.`, each with its cause on the next line. An entry the base module does
+  not compose fails with status 2 and `Remove <kind>/<entry> from the exclude of module
+  <module> in qory.yaml.`, then `The base stack <stack>@<pin> composes no <kind>/<entry>
+  from module <manifest name>.` on the next line.
 - The target is the document's. A delivered stack has none, and the checkout defines
   what it composes the base for under `target` beside `extends`; the runner's
   `harness.runtime` and `harness.model` override the document's, and `--runtime` and
   `--model` override those. A compose with no runtime from any of the three is refused with
-  status 2, `target.runtime is required; the base stack <name>@<pin> defines no target,
-  so the document sets one beside extends, or the configuration or --runtime does`.
+  status 2, `Set target.runtime beside extends, or set the runtime in the configuration
+  or with --runtime.`, and on the next line `target.runtime is required, and the base
+  stack <name>@<pin> defines no target.`
 - The base's `extending.target`, when it has one, is the policy the resolved target is
   checked against, whichever of the three set it: a runtime the base does not list is
-  refused, `runtime <r> is not one the base stack <name>@<pin> is written for; runtimes:
-  <list>`; where the base lists models, the target selects one of them, or is refused with
-  `the target sets no model, and the base stack <name>@<pin> is written for one of
-  these; models: <list>`, and a model outside the list with `model <m> is not one the
-  base stack <name>@<pin> is written for; models: <list>`. A base without the block
+  refused, `Set the target runtime to one that the base stack lists.`, with `Runtime <r> is
+  not one the base stack <name>@<pin> is written for.` and `Runtimes: <list>.` on the next
+  lines; where the base lists models, the target selects one of them, or is refused with
+  `Set the target model to one that the base stack lists.`, `The target sets no model,
+  and the base stack <name>@<pin> is written for one of these.` and `Models: <list>.`, and
+  a model outside the list with the same first line, `Model <m> is not one the base stack
+  <name>@<pin> is written for.` and `Models: <list>.` A base without the block
   accepts every target. The check runs under `-f` and `extends` alike, and before
   `--dry-run` stops, since the target is resolved before the report is built.
-- The machine's keys of the checkout's `qory.yaml`, `harness.runtime`,
-  `harness.model`, `harness.effort`, `force`, `update`, `home`, `links`, `launch`, `git` and `env`, are not
-  read under `extends`, and the compose reports it; the document, `target`, `modules`,
-  `bind` and `extensions`, is. The runner's configuration, in the user's directory or an
+- The machine harness settings of the checkout's `qory.yaml`, `harness.runtime`,
+  `harness.model`, `harness.effort`, `force`, `update`, `home`, `links` and `launch`, and
+  its `git` and `env` keys, are not read under `extends`, and the compose reports it;
+  the document, `target`, `modules`,
+  `bind`, `extensions` and `hooks`, the workflow hooks, is. The runner's configuration, in the user's directory or an
   ancestor the runner's user owns, is the only one. The `worktree` section is the
   repository's and is read.
 - The base's `extending` block defines what an appended module may ship: `kinds`, from
-  `skills`, `agents`, `commands` and `output-styles`, never `hooks` or `mcp`, since the
-  runtime executes those without the agent; `instructions: true` for its `AGENTS.md`,
+  `skills`, `agents`, `commands` and `output-styles`, never `hooks`, the runtime hooks,
+  or `mcp`, since the runtime executes those without the agent; `instructions: true` for its `AGENTS.md`,
   appended after the base's; `settings`, the dotted key paths a fragment may set, such as
   `permissions.allow`; `files`, the `<runtime>/<path>` prefixes its files may sit under,
   such as `claude/rules/`, matched by path segment, so `claude/rules` covers
@@ -263,8 +294,8 @@ checkout appends:
   path covers that file only. A module shipping anything else fails the compose and the
   message lists it. An appended module's `provides` (§The module manifest) fills roles of
   the `kinds` alone; a module that provides another kind fails with `Remove
-  provides.agents from module typescript, or use a base that allows agents: the base's
-  extending.kinds is [skills].` A base without the block is closed to extension.
+  provides.agents from module typescript, or use a base that allows agents.` and `The
+  base's extending.kinds is [skills].` on the next line. A base without the block is closed to extension.
 - An entry of an appended module that collides with a base entry fails with status 3.
   The message lists that one entry and nothing else of the base. For a base module the
   base lists by `name` or by an export, `qory harness compose` prints `Module <module>
@@ -275,14 +306,16 @@ checkout appends:
   for a module of the base stack <name>@<pin> in qory.yaml, under harness.modules`. For a
   base module the base lists by a path or a git source alone, which `qory.yaml` cannot
   list, `qory harness compose` prints `It belongs to the base stack <name>@<pin>; rename
-  yours.`, and the error's text has `it belongs to the base stack <name>@<pin>; rename
-  yours`.
+  yours.`, and the error's text starts `Rename your <kind>/<name>.`, then has the lines `<n> modules
+  provide <kind>/<name>: <module>@<pin>, …` and `<kind>/<name> belongs to the base stack
+  <name>@<pin>.`
 - Both stacks' `extensions` go into the report, merged by top-level key: a key the
   checkout sets replaces the base's value whole, and a key it leaves alone stays the
   base's. Nothing under a key is merged.
 - The base's `bind` applies, then the `provides` of the modules, then the checkout's
   `bind`, each layer replacing the name a role has from the one before (§References):
-  which entry fills a role is a target's choice, like the model.
+  which entry fills a role is a target's choice, like the model. A group role adds the
+  modules' agents to the base's list, and the checkout's `bind` replaces the list.
 - The report records the base with its source and pin, and marks the base's modules.
 - The base may come from `-f` in place of `extends` (§Discovery): `qory harness compose
   -f <stack>` in a checkout whose document extends a stack composes the document on that
@@ -290,18 +323,218 @@ checkout appends:
   `extends`. The report records the base with `source` as the path of the stack's
   directory relative to the document and the pin `working-tree`.
 - A base that cannot be fetched, on a machine without access to its repository, fails
-  with status 1 and "the stack <source> is not reachable from here".
+  with status 1. The first line is "Run qory on a machine that can reach the base stack." and a later line is
+  "The stack <source> is not reachable from here: <error>".
 - A base does not extend another.
 
-The base's hooks and deny rules reach every extending checkout unchanged: `hooks` and
-`permissions` concatenate (§Composition rules), and no hook, MCP server, settings
-fragment, instruction section or variable of the base can be excluded.
-What the kinds list removes is the code that runs without the agent's involvement; a
-script inside an appended skill runs when the agent runs it, under the base's hooks and
-rules. A wide `files` prefix, such as `claude/`, is safe for the same reason: the paths a
+The base's runtime hooks and deny rules reach every extending checkout unchanged: the
+runtime hooks under `hooks` and the `permissions` concatenate (§Composition rules), and
+no runtime hook, MCP server, settings fragment, instruction section or variable of the
+base can be excluded. What the kinds list removes is the code that runs without the
+agent's involvement; a script inside an appended skill runs when the agent runs it,
+under the base's runtime hooks and rules. A workflow hook (§Workflow hooks) is no
+runtime hook: the base declares where one may go, and qory or the workflow's session
+runs it. A wide `files` prefix, such as `claude/`, is safe for the same reason: the paths a
 runtime reads as settings are reserved for every module (§Rendering), so a file cannot
 reach them. Keeping a copy of the harness from leaving the machine is the gateway's egress
 control, not the format's.
+
+### Workflow hooks
+
+A workflow hook is a step that a repository adds at a hook point of a workflow of the
+stack it extends, so the repository extends the workflow without a copy of it. A
+workflow hook is not a runtime hook, a module's `hooks/<file>`, which the runtime runs
+and an extending module never ships. A workflow hook has one of three kinds:
+
+- a `check` hook runs a program or an agent and reports pass or fail,
+- a `review` hook runs an agent that reviews the work,
+- an `enrich` hook runs a program or an agent that writes notes for the agents that
+  start after it.
+
+The base stack declares the points under `workflows.<name>.hook_points`, with the kinds
+each point takes, and the limits under `extending.hooks` (§The stack). The repository
+lists its workflow hooks under `harness.hooks` in its `qory.yaml`. Commit a hook's
+program before you compose: the hook runner runs the file as committed in git, so the
+compose reads the program from the commit at HEAD of the checkout.
+
+```yaml
+harness:
+  extends: {git: https://github.com/example-org/harness, ref: v1.2.0, stack: software}
+  hooks:
+    - {at: after-review-round, kind: check, run: scripts/check-licences.sh}
+    - {at: after-review-round, kind: review, agent: licence-reviewer, required: false}
+```
+
+| Field | Required | Meaning |
+|---|---|---|
+| `at` | yes | the name of a hook point of the base stack |
+| `kind` | yes | `check`, `review` or `enrich`, and one the point takes |
+| `run` | one of run and agent | the program, by its path from the directory of `qory.yaml`, alone or followed by its arguments, separated by spaces, with no shell and no quoting. The path is relative, with forward slashes, stays inside the checkout being composed, and leads to a file in the commit at HEAD of that checkout, of mode 100644 or 100755. The path is a name, not a pattern: `scripts/*.sh` is the file of that name. Neither the file nor a folder on its way may be a link, since the hook runner runs the file as committed in git and refuses a link. `hooks.json` has the path as git has it, from the checkout's root |
+| `agent` | one of run and agent | the name of an agent that a module of the composed harness ships. A `review` hook runs an agent |
+| `name` | no | the hook's name, unique at its point: letters, digits, dots, hyphens, and underscores, 64 at most, starting with a letter or digit. Default: the agent's name, else the file name of the program |
+| `required` | no | whether a red result blocks. Default: `true` |
+| `timeout` | no | the longest the hook may run, a duration in whole seconds, 1s or more, at most the base's `extending.hooks.timeout`. Default: the base's, else 10 minutes |
+
+`hooks` is read beside `extends` and under `qory harness compose -f <stack>`, where
+workflow hooks alone are a document. A key present with an empty value or null, such as
+`run: ~`, is refused, as is a key a hook does not have. A `qory.yaml` in a folder above the checkout, one that
+covers several repositories, may list workflow hooks; each program is then a file
+inside the checkout being composed, so a hook of another repository under the folder
+fails the compose of this one.
+
+Each refusal is a line with the fix, of at most 98 characters, so that it has at most 100
+under the `✗ ` that qory prints before it, then a line with the
+cause, indented by two spaces. A refusal of a rule that needs no base comes as the
+document is read, and its cause line has the path of `qory.yaml`, such as:
+
+```
+Set hooks[0].timeout to whole seconds, 1s or more, such as 90s or 5m.
+  /work/app/qory.yaml sets "500ms".
+```
+
+A name or a quoted value of more than 24 characters in a first line that has more than 98
+characters is shortened to 20 characters, its first 9 and last 10 with `…` between them;
+the keys in front of a dotted name, such as `bind.agents.`, stay whole, and a first line of
+at most 98 characters stays as it is. When two shortened names in the line would be equal,
+every shortened name in the line keeps one more character at each end, not only the two that
+are equal, and the round repeats until no two shortened names are equal: the first 9 and
+last 10 characters become the first 10 and last 11, then the first 11 and last 12, and so
+on. A name whose kept ends reach its whole length, such as one of two names that differ
+only in their middle, stays whole. A last line of the refusal has the whole name of each
+shortened name that no line after the first line has: `The full name of <short> is <name>.`
+
+Those rules are: both or neither of `run` and `agent`, a `review` hook with `run`, a
+kind other than the three, a missing `at` or `kind`, an empty value or null, a program path
+that is absolute or leads out of the checkout, a malformed name, a timeout that is not
+whole seconds of 1s or more, and `harness.hooks` in a section that defines a stack. The
+compose fails with status 2 for a hook that breaks a rule of the base or the checkout:
+
+- a base without `extending.hooks`:
+  ```
+  Remove hooks from qory.yaml, or extend a stack that allows them.
+    The base stack software@4b8e2f1a9c7d has no extending.hooks.
+  ```
+- a base whose workflows declare no point:
+  ```
+  Remove hooks from qory.yaml, or extend a stack that declares hook points.
+    The base stack software@4b8e2f1a9c7d declares none.
+  ```
+- a point the base does not declare:
+  ```
+  Set hooks[0].at to a hook point of the base stack.
+    The base stack software@4b8e2f1a9c7d declares after-plan, after-review-round; after-merge is not one.
+  ```
+- a kind the point does not take:
+  ```
+  Set hooks[1].kind to check or review.
+    after-review-round allows only check and review, and hooks[1].kind is enrich.
+  ```
+- more workflow hooks at a point than `per_point`, and in the points of one workflow
+  than `per_workflow`:
+  ```
+  Remove a hook at after-review-round.
+    The base stack allows 3, and qory.yaml has 4.
+  ```
+  ```
+  Remove a hook at the points of workflow review-changes.
+    The base stack allows 10, and qory.yaml has 11.
+  ```
+- a timeout over the base's:
+  ```
+  Set hooks[0].timeout to 10m or less, or leave it out.
+    The base stack software@4b8e2f1a9c7d allows at most 10m, and hooks[0].timeout is 15m.
+  ```
+- an agent no module ships:
+  ```
+  Ship the agent in a module of qory.yaml, or fix hooks[1].agent.
+    No module ships the agent licence-reviewer.
+  ```
+- a program outside the checkout, the checkout itself, a checkout with no commit or one
+  git fails to read, a program not in the commit at HEAD or there in another letter case
+  or Unicode form, a link, or an entry that is no file:
+  ```
+  Move the program into the checkout, or fix hooks[0].run.
+    other/check.sh, from the directory of /work/qory.yaml, is outside the checkout /work/app.
+  ```
+  ```
+  Set hooks[0].run to a program file in the checkout.
+    hooks[0].run, ., is the checkout itself.
+  ```
+  ```
+  Run qory in a git checkout: a hook runs the file as committed in git.
+    The checkout /work/app has no commit yet.
+  ```
+  For a folder in no git checkout, the cause is `The folder /work/app is in no git
+  checkout.`
+  When git fails to read the checkout, the refusal has git's first line, such as:
+  ```
+  Fix what git reports for the checkout: a hook runs the file as committed in git.
+    git rev-parse in /work/app failed: fatal: detected dubious ownership in repository at '/work/app'
+  ```
+  ```
+  Commit the program of hooks[0].run: a hook runs the file as committed in git.
+    hooks[0].run, scripts/check-licences.sh, has no file in the commit at HEAD of the checkout.
+  ```
+  An untracked file and an ignored file get this refusal too.
+  A path that git has in another letter case or Unicode form, such as an NFD name, which
+  a file system that ignores either finds on disk:
+  ```
+  Write hooks[0].run as committed in git.
+    hooks[0].run is Scripts/check-licences.sh, and git has scripts/check-licences.sh.
+  ```
+  ```
+  Point run at the file itself, not a link.
+    hooks[0].run, scripts/check-licences.sh, is a link.
+  ```
+  The compose refuses a file in a linked folder the same way.
+  ```
+  Point run at the file itself, not a link.
+    hooks[0].run passes through the link tools.
+  ```
+  ```
+  Point run at a file.
+    hooks[0].run, scripts, is a folder in git.
+  ```
+  For a submodule, the cause ends in `is a submodule in git.`
+- two workflow hooks of one name at a point:
+  ```
+  Set hooks[1].name to a name that no other hook at its point has.
+    hooks[0] at after-review-round has the name check-licences.sh too.
+  ```
+
+A stack file is refused the same way, with the fix first, for a point name that two
+workflows declare, `Rename one of the two hook points in qory-stack.yaml: a point name is
+unique in a stack.`, then `Workflows build and plan both declare after-review-round.`,
+and for a point or a limit that breaks the rules of §The stack.
+
+The home contains `hooks.json` with each workflow hook, in the order of `harness.hooks`;
+a checkout without workflow hooks has no such file. The workflows' files are the same
+with and without workflow hooks: the compose writes no hook into a skill, an agent or a
+command.
+
+```json
+{
+  "hooks": [
+    {
+      "workflow": "review-changes",
+      "at": "after-review-round",
+      "point_at": "end",
+      "kind": "check",
+      "name": "check-licences.sh",
+      "run": ["scripts/check-licences.sh"],
+      "required": true,
+      "timeout_seconds": 600,
+      "index": 0
+    }
+  ]
+}
+```
+
+`workflow` is the workflow that declares the point, and `point_at` the point's `at`.
+`run` is the program and its arguments, the program by its path from the root of the
+checkout being composed, with forward slashes, whatever folder the `qory.yaml` that lists
+it is in; `agent` stands in its place for an agent. `timeout_seconds` is the hook's
+timeout, and `index` the hook's place in `harness.hooks`, from 0.
 
 ## Sources
 
@@ -376,9 +609,10 @@ A module that `exports.modules` lists and that has a `process.yaml` at its folde
 a factory. The file is a process template: the texts, the workspace type, the stack and
 the process that a workspace made from it starts with
 ([process.schema.json](process.schema.json)). It may also list the artifact types its
-workspaces use. Every command that reads the
-configuration checks the file, once it finds each export. A module without the file is
-not checked for it.
+workspaces use and register the schema of a run's type settings. Every command that reads the
+configuration checks the file, once it finds each export. A run from a run code checks it
+for each exported module that it fetched: the compose of a fetched source reads the
+exports only to find a folder. A module without the file is not checked for it.
 
 ```yaml
 # harness/modules/support-desk/process.yaml
@@ -418,6 +652,11 @@ artifact_types:                  # optional; the artifact types the workspaces u
       required: [customer]
       properties:
         customer: {type: string}
+type_settings:                   # optional; the schema of a run's type settings
+  json_schema:
+    type: object
+    properties:
+      tone: {enum: [formal, friendly]}
 ```
 
 | Key | Meaning |
@@ -428,23 +667,29 @@ artifact_types:                  # optional; the artifact types the workspaces u
 | `description` | how such a workspace works, at most 1200 characters and at most 80 words |
 | `type` | the workspace type of a workspace made from the template: a workspace type key, such as `qory.software` |
 | `stack` | the stack the workspace's workflows run on, one that `exports.stacks` of the same repository lists |
-| `process` | the workspace's process, a `qory.process/v1` document. qory checks that it is an object with `schema: qory.process/v1` and a list of `stages`; that each `workflow` of a stage's `sequence`, a loop's `body` included, is a non-empty string of one line that the stack's `qory-stack.yaml` declares under `workflows`; and that each stage `name` has no line break or other control character. qory checks nothing else in it |
+| `process` | the workspace's process, a `qory.process/v1` document. qory checks that it is an object with `schema: qory.process/v1` and a list of `stages`; that each `workflow` of a stage's `sequence`, a loop's `body` included, is a non-empty string of one line of text that the stack's `qory-stack.yaml` declares under `workflows`; and that each stage `name` is one line of text. A stage may have `outputs`, a list of objects with `type`, the name of an entry of `artifact_types`, which qory checks with the stage and the type in the message, and that the stage lists each type once, and `required`, `true` or `false`, and `false` when left out. An output may also have `when` and `unless`, each a condition, and `check`, as [process.schema.json](process.schema.json) defines them after the process schema of Qory Apiary; qory checks no value of them, and an output has no other key. qory checks nothing else in it |
 | `artifact_types` | optional; the list of the artifact types the workspaces use, as [Artifact types](#artifact-types) has it. A list with no entries is valid |
+| `type_settings` | optional; the JSON Schema of a run's type settings, as [Type settings](#type-settings) has it |
 
-Every key but `artifact_types` is required, and the file has no other key. A key left out, a text over its
+Every key but `artifact_types` and `type_settings` is required, and the file has no other key. A key left out, a text over its
 limit, a `stack` that `exports.stacks` does not list, and a `process` that is not such an
-object are refused with the file and the fix in the message. Each workflow that the
-stack does not declare is refused with one line, which has the stage, the workflow and
-the stack file:
+object are refused with the file and the fix in the message: the fix is the first line, and the file is on the
+last line, so a long path never pushes the fix past 98 characters. Each
+workflow that the stack does not declare is refused with a fix line, which has the
+workflow, the stack and the stage, a cause line, which has the `process.yaml`, and a last
+line with the stack file:
 
 ```text
-/src/acme-harness/harness/modules/support-desk/process.yaml: declare check-the-tone under workflows in harness/stacks/support/qory-stack.yaml, or remove it from stage Answer: stack support does not declare it
+Declare check-the-tone in stack support, or remove it from stage Answer.
+  Stage Answer of /src/acme-harness/harness/modules/support-desk/process.yaml runs check-the-tone, and stack support does not declare it under workflows.
+  The stack is in harness/stacks/support/qory-stack.yaml.
 ```
 
-A workflow that is empty, null, not a string, such as `123` or `true`, or has a line
-break or another control character, is refused the same way, with the entry's place in the stage, such as `entry
-2 in the loop of entry 3`. A stage name and a `stack` with a line break or another
-control character are refused too. qory reads the file through the module's folder, as
+A workflow that is empty, null, not a string, such as `123` or `true`, or is not one line
+of text (see `line` in The primitives), is stopped the same way, with the entry's place
+in the stage, such as `entry 2 in the loop of entry 3`. A stage name and a `stack` that
+are not one line of text are stopped too: the message shows the line break, the control
+character, or the character, such as U+200B or the tag character U+E0041, as a code point. qory reads the file through the module's folder, as
 the compose reads a module's files: a link to a file inside the folder is followed, and
 a link to a place outside it is refused without reading the place it leads to.
 
@@ -455,18 +700,27 @@ module's other files (§The module manifest).
 #### Artifact types
 
 An artifact is a typed, versioned result of a work item. Each entry of `artifact_types`
-is a standard type, `name` alone, or a custom type, with these keys and no others:
+is a standard type, `name` alone or with `withdrawable`, or a custom type, with these keys and no others:
 
 | Key | Meaning |
 |---|---|
-| `name` | required: lowercase letters and digits in groups joined by single hyphens, 1 to 64 bytes, such as `reply-draft`. Each name is listed once |
+| `name` | required: lowercase letters and digits in groups joined by single hyphens, starting with a letter, 1 to 64 bytes, such as `reply-draft`. Each name is listed once |
 | `base_view` | `document`, `image`, `video`, `file` or `structured`, how a version's files are shown |
-| `size_limit` | the most bytes of all files of one version, a whole number from 1 to the base view's most: 10 MiB for `document`, 50 MiB for `image`, 2 GiB for `video`, 1 GiB for `file` and 1 MiB for `structured` |
+| `size_limit` | the most bytes of all files of one version, a whole number from 1 to the base view's most: 10 MiB for `document`, 50 MiB for `image`, 2 GiB for `video`, 1 GiB for `file` and 1 MiB for `structured`, and 786432 bytes for a type with `deliver` |
 | `max_files` | the most files of one version, a whole number from 1 to 20; exactly 1 for `structured` |
 | `json_schema` | the JSON Schema of the file, exactly when `base_view` is `structured` |
+| `withdrawable` | optional, `true` or `false`, and `true` when the entry has none: whether a run may withdraw a name of the type with `qory artifact push --withdraw`. A standard type and a custom type may both set it. qory refuses any other value, such as `"no"`, with the fix on the first line and the file on the last |
+| `deliver` | optional, an object with one required member `send`, `end_of_run` or `after_gate`. `deliver` marks a type that Apiary delivers to the target in the run documents: `end_of_run` at the end of the run, and `after_gate` after the gate of the run's stage passes, and until then qory stores the version. A type without `deliver` is stored and never delivered. Only a custom structured type has `deliver`, with a `size_limit` of at most 786432 bytes, and its `json_schema` has the root `type` `object`, so that no value but an object validates, and a top-level property `target` that is the primitive `reference`: a `$ref` to `https://qory.dev/contracts/harness/v1/primitives.schema.json#/$defs/reference`, or a copy of that definition written out under `$defs`, where each definition that it refers to under `$defs` is the definition of that name in the primitives, each directly, in an `allOf`, or through a `$ref` to a definition under `$defs`. The `target` has no `type` beside the reference but `object`, on the property or in an `allOf` entry. Its name is in the `required` list of the root, and only the root list counts. A schema fails when `$id`, `$anchor` or `$dynamicAnchor` is a key anywhere in it, also as the name of a property or a definition, because `$id` changes where a `$ref` points. It fails when the root `$schema` is anything other than `https://json-schema.org/draft/2020-12/schema`, with or without a final `#`, because draft-07 ignores the keys next to a `$ref`; a `$schema` below the root is no draft and passes. It fails when the `$ref` that leads to the `target` goes through a `$defs` name with a character other than a letter, a digit, `_` or `-`, because the compiler decodes `%`, `~0` and `~1` and splits a name at `/`. A top-level property may have the keyword `x-qory-fill` with one of these values, each on one property at most: `pushed-commits` on a list whose `items` are the primitive `reference` (the commits qory pushed to the target, oldest first), `pushed-head` and `pushed-base` on a `reference` (the last pushed commit, and the commit the run started at), which a property with a mark takes through a `$ref`, to the primitives or to a local `$defs` `reference`, because a written-out copy with the mark is not the primitive `reference`, and with no `type` beside the `$ref` but `object`, `pushed-branch` and `pushed-base-branch` on a string, and `pushed-commits-left-out` on an integer. `x-qory-fill` fails on `target`, because `target` is the destination and qory fills only other members, and below the top level (the root, `$defs`, `items`, a nested property), on a property of another shape, with another value, and in a type without `deliver`, because qory fills a member only for a type that Apiary delivers. A nested property or a definition named `x-qory-fill` fails too, as does a property of that name in a type without `deliver`, because qory reads the name as the mark. qory checks the `target` and the marks, and fills both when it stores an output (§Outputs) |
 
 A custom type has `base_view`, `size_limit` and `max_files`. qory has no list of standard
-types: a name alone passes for any name of the right form.
+types: a name alone, or a name with `withdrawable` alone, passes for any name of the right
+form.
+
+```yaml
+artifact_types:
+  - name: acceptance-lock   # a standard type that a run cannot withdraw
+    withdrawable: false
+```
 
 With no `artifact_types`, a workspace made from the template shows every standard type. A
 list, also an empty one, hides each standard type it leaves out in a new workspace, except
@@ -476,51 +730,216 @@ when a stage has an input or output that is neither in the list nor one of those
 
 A `json_schema` is an object that compiles as a JSON Schema. It is draft 2020-12 unless its
 `$schema` sets draft-07, the only other draft. A reference to a file or URL outside the
-schema fails when the schema reaches it, and qory reads no file or URL for one. The JSON
-Schema metaschemas are built in, so a reference to one passes. A `pattern` is a Go
-regular expression (RE2). A
+schema fails when the schema reaches it, and qory reads no file or URL for one. Two kinds
+of reference pass: a reference to a JSON Schema metaschema, which is built in, and a
+reference into `primitives.schema.json`, such as
+`https://qory.dev/contracts/harness/v1/primitives.schema.json#/$defs/title` (§The
+primitives). A `pattern` is a Go regular expression (RE2). YAML reads no surrogate pair, and the patterns of
+the primitives write the characters above U+FFFF as one: where you paste a schema of this
+directory into a `process.yaml`, write each such pair as the escape `\UXXXXXXXX` of the
+character in a double-quoted string, such as `\U000E0041` for `\udb40\udc41`. A
 `json_schema` has at most 65,536 bytes as compact JSON, 4096 values in all,
 1024 entries in a list, 1024 members in an object, 16,384 bytes in a string or a member
-name, and 64 lists and objects nested in one another. The patterns of all custom types in
-one `process.yaml` are at most 16 MiB by qory's estimate from each pattern's parts: a
+name, and 64 lists and objects nested in one another. The patterns of all JSON Schemas in
+one `process.yaml`, those of the custom types and of `type_settings`, are at most 16 MiB by qory's estimate from each pattern's parts: a
 group repeated 1000 times counts 1000 times. qory parses each pattern and compiles none.
 
-An entry that breaks a rule stops the command with one line, which starts with the file
-and then the fix:
+An entry that breaks a rule stops the command with a refusal that has the file and the
+fix, such as:
 
 ```text
-/src/acme-harness/harness/modules/support-desk/process.yaml: add size_limit and max_files to artifact type reply-draft, or leave only its name: a custom type has base_view, size_limit and max_files
+Add size_limit and max_files to artifact type reply-draft, or leave only its name.
+  A custom type has base_view, size_limit, and max_files.
+  The type is in /src/acme-harness/harness/modules/support-desk/process.yaml.
 ```
 
-## The branch format
+#### Type settings
 
-A branch document records a work item's branch and the commit in each repository. This
-is version 1 of the format ([branch.schema.json](branch.schema.json)):
+`type_settings` registers the JSON Schema of the type settings of a run: the settings that
+belong to the workspace type, which Qory Apiary sends as `type_settings` in the run
+documents. `type_settings` is an object with `json_schema` and no other key. Without it,
+the template registers no schema for them. A software factory's schema requires
+`full_suite`, whether a session runs the full test suite:
+
+```yaml
+type_settings:
+  json_schema:
+    type: object
+    required: [full_suite]
+    properties:
+      full_suite: {type: boolean}
+```
+
+qory checks `json_schema` as it checks the `json_schema` of an artifact type, with the
+same drafts and limits, see [Artifact types](#artifact-types). qory checks no run's type
+settings against it: Qory Apiary checks them when it writes the run documents. A
+`type_settings` that breaks a rule stops the command with a refusal of three lines: the
+fix, the cause, and the file. When the fix line shortens a long key, a fourth line has
+the key's full name:
+
+```text
+Fix json_schema of type_settings so that it compiles as a JSON Schema.
+  The schema does not compile: at '/type': value must be one of 'array', 'boolean', 'integer', 'null', 'number', 'object', 'string'; at '/type': got string, want array
+  type_settings is in /src/acme-harness/harness/modules/support-desk/process.yaml.
+```
+
+## The primitives
+
+[primitives.schema.json](primitives.schema.json) defines the strings and objects that the
+schemas of artifact types have in common. It is not the schema of a document. Each definition is under
+`$defs`:
+
+| Definition | A value that |
+|---|---|
+| `line` | has no control character (U+0000 to U+001F and U+007F to U+009F), no U+2028 or U+2029, and no Cf character except U+200C and U+200D, the joiners that emoji sequences and some scripts need |
+| `text` | is Markdown: of the control characters it has only tab, line feed and carriage return, and it has the same other stops as a `line`; at most 20,000 characters |
+| `title` | is a `line` of 1 to 256 characters with at least one character that is not a space (U+0020, U+00A0, U+1680, U+2000 to U+200A, U+202F, U+205F, U+3000), U+200C or U+200D |
+| `reference` | is an object with a `collection` (a `line` of 1 to 200 characters) and, optionally, an `address` with a `system` (1 to 253 lower-case letters, digits, dots and hyphens) and a `path` (a `line` of 1 to 200 characters); an `address` has both |
+| `link` | is an `https` URL of at most 2048 characters, with a host, with no user information |
+| `amount` | is an object with a `value`, a decimal number written as a string (an optional minus sign, 1 to 15 digits, and optionally a point with 1 to 6 digits, such as `12.50` or `-3`), and exactly one of `currency` (an ISO 4217 code, three capital letters) and `unit` (a `title` of at most 32 characters); it has no other member |
+
+The Cf characters include the bidirectional controls, the soft hyphen, the zero width
+space and the tag characters such as U+E0041. The patterns of `line` and `text` list the
+characters of Unicode 17.0.0 that Go's and Node's tables have as Cc and Cf. The characters
+above U+FFFF are written as surrogate pairs, because the checks of the harness read a
+pattern as JavaScript with the `u` flag. The control characters are written as the regex
+escapes `\x00-\x1f` and `\x7f-\x9f` (for a `text`, `\x00-\x08\x0b\x0c\x0e-\x1f` and
+`\x7f-\x9f`), never as the JSON escape `\u0000`: that escape decodes to a raw control
+character in the pattern, and a reader fails on a file that has one.
+
+A schema of an artifact type in a `process.yaml` refers to a definition by the address of
+the file, such as
+`{"$ref": "https://qory.dev/contracts/harness/v1/primitives.schema.json#/$defs/title"}`.
+qory resolves that address from its built-in copy and reads no file or URL. The schemas of
+the formats in this document do not refer to the file: each has a `$defs` `line` and, where
+it has Markdown, a `$defs` `text` with the same pattern as here, so that each one passes the
+check as the schema of a custom type without a loader. A test compares each pattern with
+the one in the primitives file.
+
+## Outputs
+
+A stage lists its outputs in the process (§A factory's process.yaml), each a type and
+whether the stage requires it. A session of a dispatched run at level `write` writes each
+output to the outbox, the folder whose absolute path `inputs.json` has as `qory.outbox`, a
+string: `.qory/outbox` at the top of the checkout, or in the working folder of a run with no
+repository. A run with no outbox has no `qory.outbox`. The outbox
+is in the checkout's `.git/info/exclude`, and a push whose commits have a path under it
+stops. `inputs.json` has the stage's outputs as `qory.outputs`: a list in the stage's
+order, each with `type`, `required` and `schema`, the type's `json_schema` with each
+`$ref` to the primitives written out, or `null` for a type that the composed
+`process.yaml` does not define, and `[]` for a stage with none.
+
+| Type | The session writes |
+|---|---|
+| a type with a `json_schema` | one JSON object, `<type>/<type>.json`, such as `pull-request/pull-request.json`, with no `target` when the type is delivered, and no member that has `x-qory-fill` |
+| any other type | its files in the folder `<type>/` |
+
+At the end of each session, after the push, qory reads each output of the stage that the
+outbox has, within the type's `size_limit`. For a type that `deliver` of the run documents
+lists, it sets `target` to the run documents' target. For any type, it fills each marked
+member from the push to the target's repository, across the whole run: the commits from the start to the head, oldest first,
+the head, the start, the branch and the default branch. A commit is a `reference` with
+the target's `collection` and the commit id as `address.path`. A type that marks a member
+gets no version when the run pushed nothing to the target's repository, and a type that
+marks `pushed-commits` gets none when the run pushed no commit to it. qory then
+checks the file against the type's schema, and stores one version: for a delivered type
+in the artifact named `t-` and the first 32 lower-case hexadecimal digits of the
+SHA-256 of the target's `collection`, such as `t-e047707709a59e682f6b3df0e394d0bb` for
+`R_kgDOExample1`, and in `main` for any other type. Once its version is stored, the output
+goes from the outbox. A session that did not succeed stores nothing. qory checks an output
+that exists. Qory Apiary checks that the required outputs exist when the stage's last session
+succeeds, so a session may end with no output: qory pushes its commits, as after every session.
+
+The next run of the work item starts at the head of the version of the target's artifact
+that the stage wrote last, or the version that a gate approved: the newest commit that
+the run which wrote the version pushed to the target, which the version's file has as its
+one top-level `reference` to that commit.
+
+## Hidden characters
+
+qory writes each hidden character in the text it hands to the agent as `<U+XXXX>`, such as
+`<U+202E>`: in the run's inputs in `inputs.json`, in the work item that `qory work-item show`
+prints, in what `qory artifact pull` writes, and in the lines of the run API's errors. A
+hidden character is a control character other than tab and line feed, a format character
+other than U+200C and U+200D, or U+2028 or U+2029. A carriage return before a line feed
+stays as it is. The member `qory` of `inputs.json` is as qory writes it. A pulled file that
+is not valid UTF-8, or that has a NUL byte, stays as it is, so a hidden character in such a
+file reaches the agent. A push check gets `inputs.json`, `notes.json` and `index.json` with
+the text as Qory Apiary sent it. The full rule is in docs/run.md, §Hidden characters.
+
+## The acceptance criteria format
+
+An acceptance criteria document records what a work item must achieve and the criteria that
+say when it is achieved. The format names no kind of work, so a workspace that does not
+produce software uses it as it is. This is version 1 of the format
+([acceptance-criteria.schema.json](acceptance-criteria.schema.json)):
 
 ```json
-{"ref": "qory/wi_7k2m9pq4xt3a8b1c",
- "repositories": [{"system": "github.com", "path": "acme/web", "commit": "5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e"}]}
+{"summary": "A customer sees the new price before they pay.",
+ "criteria": [{"id": "ac-1", "text": "The price page shows the new price.",
+               "check": "Open the price page as a customer. The price is 12.50."},
+              {"id": "ac-2", "text": "The old price is gone.",
+               "check": "Search the price page for 10.00.",
+               "removed": {"reason": "The old price stays for existing customers."}}]}
 ```
 
 | Member | Meaning |
 |---|---|
-| `ref` | the branch's name, the same in each repository: `qory/` followed by the work item's id |
-| `repositories` | each repository with the commit of the branch in it, at least one |
-| `system` | the host the repository is on, a lower-case host name of at most 253 characters |
-| `path` | the repository's path on the host: at most 200 characters of segments joined by slashes, with no `.`, `..` or `.git` segment |
-| `commit` | a full commit id, 40 or 64 lower-case hexadecimal digits |
+| `summary` | what the work item must achieve, plain text, 1 to 2000 characters |
+| `criteria` | every criterion, at least one, in the order they were written; a removed criterion stays in the list |
+| `id` | the criterion's id, unique in the document: `ac-` and a number from 1 to 9999 with no leading zero, such as `ac-3` |
+| `text` | the condition that the finished work item meets, plain text, 1 to 2000 characters |
+| `check` | how to check that the condition is met, free text, 1 to 2000 characters |
+| `removed` | present when the criterion is dropped, and only then: an object with `reason`, why it is dropped, 1 to 2000 characters |
 
-A document has no other member. A software factory can use the format as the JSON Schema
-of a custom artifact type in its `process.yaml`:
+The id form `ac-` and a number from 1 to 9999 with no leading zero is the one form of every
+criterion id in the contract: `ac-0`, `ac-01` and `ac-10000` fail the schema, in this
+format, in the verification format and in the questions format. A document has no member
+other than those in the table. A JSON Schema cannot check that each `id` is unique.
 
-```yaml
-artifact_types:
-  - name: branch
-    base_view: structured
-    size_limit: 65536
-    max_files: 1
-    json_schema: {…}             # the content of branch.schema.json
+## The verification format
+
+A verification document records the result of checking a work item's acceptance criteria
+against one version of its target. The format names no kind of work. This is version 1 of the
+format ([verification.schema.json](verification.schema.json)):
+
+```json
+{"target_version": "5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e",
+ "matrix": [{"criterion": "ac-1", "state": "met", "evidence": "The price page shows 12.50."},
+            {"criterion": "ac-2", "state": "not_met", "evidence": "The page still shows 10.00 in the footer."}],
+ "not_verified": [{"criterion": "ac-3", "reason": "The payment sandbox was down."}],
+ "failed_scenarios": [{"scenario": "scenario-2", "cause": "The checkout page showed an error."}],
+ "model_families": ["anthropic", "openai"]}
 ```
+
+| Member | Meaning |
+|---|---|
+| `target_version` | the exact version of the target that the verification checked, never a name that can later point to another version; for a repository, a commit. 1 to 255 letters, digits and the characters `._/-`, such as `5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e` or `2026-11-18.3` |
+| `matrix` | one row for each criterion that was checked, empty when none was |
+| `criterion` | the id of the criterion, in the form of `id` in the acceptance criteria format |
+| `state` | `met`: the check shows that the criterion is met; `not_met`: the check shows that it is not |
+| `evidence` | what the check found: what was looked at or run, and the result, plain text, 1 to 2000 characters |
+| `not_verified` | each criterion that was not checked, empty when every criterion was checked; each has `criterion` and `reason`, why it was not checked, 1 to 2000 characters |
+| `failed_scenarios` | each demo scenario that failed, empty when none failed; each has `scenario`, the id of the scenario, `scenario-` and a number from 1 to 99 with no leading zero, and `cause`, why it failed, 1 to 2000 characters |
+| `model_families` | the families of the models that checked the criteria, at least one, each 1 to 64 characters on one line, none twice |
+
+A criterion is in `matrix` or in `not_verified`, never in both, so `state` has no value for
+a criterion that was not checked. A document has no member other than those in the table. A
+JSON Schema cannot check that each id is a criterion of the newest acceptance criteria, or
+that a criterion is in only one of the two lists.
+
+After the review after Verify (docs/run.md, §A review after Verify), qory reads the newest
+verification of the stage and raises one blocking finding for each row with the state
+`not_met`, each entry of `not_verified` and each entry of `failed_scenarios`. It raises one
+when the stage has no verification of the commit under review that it can read; a
+verification whose `matrix` and `not_verified` are both empty is one of those. A finding
+of a criterion closes only when `matrix` has the criterion as `met`. These events have
+`by` set to `verification`. Name no agent and no report `verification` in a harness.
+
+qory also raises one blocking finding for each locked check of the first pass that did
+not succeed: a step before the session with no result, one that was stopped, and one
+that failed. Its source is the check `locked-check-<step id>`, and its events have `by`
+set to `locked-checks`. Name no agent and no report `locked-checks` in a harness.
 
 ## The questions format
 
@@ -533,6 +952,38 @@ one option of a question. An answer has
 `option`, the title of the option the member chose, or `null`, and `note`, added detail on
 the chosen option, or the member's answer when `option` is `null`. `note` is optional when
 the member chose an option and required when `option` is `null`.
+
+A question has the required member `about`, what the question is about. It has one of two
+forms:
+
+```json
+{"work_item": true}
+{"type": "acceptance-criteria", "name": "main", "item": "ac-3"}
+```
+
+- `{"work_item": true}`: the work item itself, before any output, such as the ticket. It
+  has no other member.
+- An output of the work item: `type` is the artifact type's name, as in `artifact` of a
+  review comment, and `name` is the artifact's name, 1 to 64 characters on one line, such
+  as `main`. `item` is optional: the id of the entry of that artifact that the question
+  concerns, 1 to 32 characters on one line, such as `screen-2` for a screen of a mockup.
+  When `type` is `acceptance-criteria`, `item` is a criterion id: `ac-` and a number from
+  1 to 9999 with no leading zero, such as `ac-3`, so `screen-2`, `ac-0`, `ac-01` and
+  `ac-10000` fail the schema. With any other `type`, `ac-3` is an id like any other.
+
+No member of `about` is a work item id: the document is for one work item. A JSON Schema
+cannot check that the work item has the artifact or that the artifact has the entry.
+`about` replaces the member `criterion`, which a question no longer has.
+
+An option has the optional member `proposal`, the wording that the run proposes for a
+member to edit before sending: plain text, 1 to 2000 characters. Only an option of a
+question about an output has `proposal`, and `about.item` shows whether the proposal changes
+an entry or adds one:
+
+- When `about` has `item`, `proposal` is the new wording of the entry with that id.
+- When `about` has no `item`, `proposal` is the wording of a new entry of the output.
+
+The schema refuses `proposal` on an option of a question about the work item.
 
 A run that chooses an option without asking a member records a decided question: its
 `state` is `decided`, so it is not open, and it has `decision`. A decided question has at
@@ -603,18 +1054,48 @@ stores it as a version of the artifact type `verdict`. This is version 1 of the 
 ```json
 {"verdict": "escalate",
  "points": [{"text": "The spec does not say which customers see the new price.", "action": "answer", "question": "q4"},
-            {"text": "The checks script failed on the spec's links.", "action": "run_again"}]}
+            {"text": "The checks script failed on the spec's links.", "action": "run_again",
+             "fix": "Fix the link to /docs/start in the spec."}]}
 ```
 
 | Member | Meaning |
 |---|---|
-| `verdict` | `passed`: the work meets the bar; `changes-requested`: the work needs another round; `escalate`: a person must act |
-| `points` | what is wrong or missing and what a person can do, 1 to 20 points: required with `escalate`, and absent with the other verdicts |
-| `text` | what is wrong or missing, in one plain sentence for a person on one line, 1 to 500 characters, with no action and no question id, because Qory Apiary adds the action from `action`: it has no control character, so no tab, line feed or carriage return, and the schema's `$defs` `line`, the `line` of the questions format, lists the format characters it cannot have |
-| `action` | `answer`: the person answers the question in `question`; `run_again`: the person runs another round |
+| `verdict` | `passed`: the work meets the bar; `changes-requested`: the work needs another round; `escalate`: a person must act. A later version of the format may add a kind in the same form: a lower-case letter, then lower-case letters, digits and hyphens, at most 64 characters. A reader passes a kind it does not know on unchanged |
+| `points` | what is wrong or missing, 1 to 20 points: required with `escalate`, optional with `changes-requested`, where each point has the action `run_again`, absent with `passed`, and optional with another kind |
+| `text` | what is wrong or missing, in one plain sentence for a person on one line, 1 to 500 characters, with no action and no question id, because Qory Apiary adds the action from `action`: it has no control character, so no tab, line feed or carriage return, and the schema's `$defs` `line`, the `line` of the primitives, stops the other characters a line cannot have |
+| `action` | `answer`: a person answers the question in `question`, only with `escalate`; `run_again`: another round runs, and with `escalate` a person runs it. A later version of the format may add an action in the same form: a lower-case letter, then lower-case letters, digits and underscores, at most 64 characters. A reader passes an action it does not know on unchanged, and the format sets no rule for `question` and `fix` with it |
 | `question` | the id of an open question in the work item's newest `questions` version, in the id form of the questions format: required with `answer`, and absent with `run_again` |
+| `fix` | what a person does to fix the point, in one plain sentence on one line, with the rules of `text`: optional with `run_again`, and absent with `answer`. Qory Apiary shows it in place of the sentence of the action `run_again` |
+| `track` | the track the run proposes for the work item: optional with a verdict of any kind, an object with the members `id` and `reason` and no other. A verdict with no track proposes none. Qory Apiary returns 422 for a track that the gate of the run's stage does not offer |
+| `id` | the id of a track that the gate of the run's stage offers: one lower-case word, or lower-case words joined by hyphens, such as `small-change`, at most 40 characters. Required in a track |
+| `reason` | why the run proposes the track, in one plain sentence on one line, 1 to 300 characters, with the rules of `text`. Required in a track |
 
-A document and a point have no other member. A JSON Schema cannot check that the
+A `changes-requested` verdict may list what the next round fixes:
+
+```json
+{"verdict": "changes-requested",
+ "points": [{"text": "The checks script failed on the spec's links.", "action": "run_again"}]}
+```
+
+`qory run verdict` sends points with `escalate`, and with `changes-requested` when you
+pass `--points`; `passed` takes none. It takes only the kinds `passed`,
+`changes-requested` and `escalate`, and only the actions `answer` and `run_again`.
+
+A verdict of any kind may propose a track:
+
+```json
+{"verdict": "passed", "track": {"id": "small-change", "reason": "The change touches one config file."}}
+```
+
+`qory run verdict --track <id> --track-reason <text>` sends the track. It sends `id` and
+`reason` together or not at all, and checks both against this schema before it sends or
+keeps anything. It exits 2 for an id, a reason or a pair that breaks a rule. It exits 4
+when Qory Apiary refuses the verdict with 422 `invalid_artifact`, such as for a track that
+the gate does not offer.
+
+A document has no member other than `verdict`, `points` and `track`, a point has no member
+other than `text`, `action`, `question` and `fix`, and a track has no member other than
+`id` and `reason`. A JSON Schema cannot check that the
 question is open, so the run pushes its questions before its verdict. Each of these
 documents fails the schema:
 
@@ -626,8 +1107,192 @@ documents fails the schema:
 {"verdict": "escalate", "points": [{"text": "The spec does not say who sees the price.", "action": "answer"}]}
 {"verdict": "escalate", "points": [{"text": "The checks script failed.", "action": "run_again", "question": "q4"}]}
 {"verdict": "escalate", "points": [{"text": "The checks script failed.\nThe spec's links are broken.", "action": "run_again"}]}
+{"verdict": "changes-requested", "points": [{"text": "The spec does not say who sees the price.", "action": "answer", "question": "q4"}]}
+{"verdict": "escalate", "points": [{"text": "The spec does not say who sees the price.", "action": "answer", "question": "q4", "fix": "Answer q4."}]}
 {"verdict": "changes-requested", "gaps": "Add the empty cart."}
+{"verdict": "passed", "track": {"id": "small-change"}}
+{"verdict": "passed", "track": {"id": "Small-Change", "reason": "The change touches one config file."}}
+{"verdict": "passed", "track": {"id": "small-change", "reason": "The change touches one config file.", "stage": "build"}}
+{"verdict": "passed", "track": {"id": "small-change", "reason": "The change touches one config file.\nIt adds no code."}}
 ```
+
+## The review report format
+
+A review report records the findings of one reviewer of a review round on the reviewed
+commit, and the findings of that reviewer that it closes. The reviewer writes it as
+`report.json`, and qory reads it and posts its findings to the work item's findings. This
+is version 1 of the format ([review-report.schema.json](review-report.schema.json)):
+
+```json
+{"reviewer": "code-reviewer",
+ "findings": [{"severity": "blocking", "quote": "if count >= limit {",
+               "problem": "A batch of exactly the limit is cut, so the last item of a full page is lost.",
+               "fix": "Cut only a batch of more than the limit, and test a batch of the limit.",
+               "proof": "failing check: TestBatchAtLimit fails with 99 of 100 items.",
+               "point": "A batch of exactly the limit loses its last item.",
+               "file": "internal/batch/batch.go", "line": 12}],
+ "closes": [{"id": "f3", "state": "fixed", "reason": "The check at the start of the file now runs."}]}
+```
+
+| Member | Meaning |
+|---|---|
+| `reviewer` | the reviewer's agent name: lower-case letters, digits and hyphens, from a letter or a digit, at most 64 characters. Required |
+| `findings` | the reviewer's findings, a list of at most 100 that may be empty. Required |
+| `closes` | the findings of this reviewer that the report closes, a list of at most 100. Each entry has `id`, `state` and `reason`. Optional |
+| `id` | in a finding: the id of a finding of this reviewer from an earlier round that this finding repeats, with its proof done again, `f` and a number from 1 of at most 9 digits. A finding with no `id` is new. In a close: the id of the finding that the report closes, in the same form. Optional in a finding, required in a close |
+| `state` | in a close: `fixed`, the problem is gone, or `dismissed`, the reviewer drops the finding. Required |
+| `reason` | in a close: why, 1 to 1000 characters, with no NUL character. Required |
+| `severity` | `blocking`: the round is not clean while the finding is open; `non-blocking`: the finding is open, and the round can still pass. Required |
+| `quote` | the text of the reviewed commit that the finding is about, 1 to 2000 characters. Required |
+| `problem` | what is wrong, 1 to 2000 characters. Required |
+| `fix` | what the next session changes, 1 to 2000 characters. Required |
+| `proof` | `failing check: `, `failing input: ` or `broken rule: `, then the evidence, at most 1000 characters. A blocking finding has a failing check or a failing input. Required |
+| `point` | the finding in one line, 1 to 500 characters, a `line` of the primitives (no control character, so no tab, line feed or carriage return, no U+2028 or U+2029, and no Cf character such as U+200B or U+E0041, except U+200C and U+200D), with at least one character that is not a space. qory trims the spaces at its ends, and reads a point of spaces and characters that show nothing, such as U+00A0 or U+3164, as a report that does not match the format. Required |
+| `file` | the path of the file that the finding is about, 1 to 300 characters on one line, by the character rule of `point`. Optional |
+| `line` | the line of `file`, a whole number from 1. Optional |
+
+A finding of this reviewer that the report neither repeats nor closes stays open. `quote`,
+`problem`, `fix`, `proof` and `reason` have no NUL character, which the findings cannot
+keep. A report has no member other than `reviewer`, `findings` and `closes`, and a finding
+and a close have no member other than those of the table. No object has a member twice.
+qory reads at most 1 MiB of the file and follows no link. A report that is missing, is not
+one JSON object, does not match the schema, has another reviewer's name, repeats or closes
+an id that is not a finding of this reviewer, repeats one id twice, closes one id twice,
+repeats and closes one id, or has more than 100 findings or more than 100 closes is a
+blocking finding that qory writes for the reviewer. Each of these documents fails the
+schema:
+
+```json
+{"reviewer": "code-reviewer"}
+{"reviewer": "code-reviewer", "findings": [], "result": "clean"}
+{"reviewer": "code-reviewer", "findings": [{"severity": "minor", "quote": "q", "problem": "p", "fix": "f", "proof": "failing input: x", "point": "p"}]}
+{"reviewer": "code-reviewer", "findings": [{"severity": "blocking", "quote": "q", "problem": "p", "fix": "f", "proof": "broken rule: r", "point": "p"}]}
+{"reviewer": "code-reviewer", "findings": [{"severity": "non-blocking", "quote": "q", "problem": "p", "fix": "f", "proof": "broken rule: r", "point": " "}]}
+{"reviewer": "code-reviewer", "findings": [], "closes": [{"id": "f3", "state": "accepted", "reason": "r"}]}
+{"reviewer": "code-reviewer", "findings": [], "closes": [{"id": "f3", "state": "fixed"}]}
+{"reviewer": "code-reviewer", "findings": [], "closes": [{"id": "f1234567890", "state": "fixed", "reason": "r"}]}
+```
+
+## The step manifest
+
+A step manifest ([step-manifest.schema.json](step-manifest.schema.json)) lists the steps that
+qory runs before the session of a workflow that declares `before_session`. It is the member
+`before_session.member` of a version of the artifact type `before_session.artifact`: the
+version's one file, `<type>.json`, a JSON object of at most 16 MiB. Of the artifact named
+`main`, or the only one, qory runs the earliest version, by number, that is neither
+withdrawn nor a version of a cancelled run, that a run of the workflow
+`before_session.pushed_by` wrote (`writer.workflow` in the run API), and whose member
+`before_session.pinned_by.member` is the number of the approved version of
+`before_session.pinned_by.artifact` that the session reads. A version of a person, of a run
+with no workflow, or of another workflow never counts, and a newer version for the same
+approved version never runs.
+
+The session reads the results at `qory.step_results` of `inputs.json`, a folder mounted
+read-only, with folders of mode 0555 and files of mode 0444:
+
+| Path | What it has |
+|---|---|
+| `source.json` | `{"artifact", "version", "file", "sha256"}`: the version that the manifest came from, and the SHA-256 of its file |
+| `first/<id>/result.json` | how the step `<id>` ended on the commits under work |
+| `first/<id>/log` | the step's output, at most 1 MiB, then a line from qory when it was cut |
+| `first/<id>/install.log` | the output of the manifest's installs in the step's clone, at most 1 MiB, then a line from qory when it was cut, when an install ran |
+| `first/<id>/result` | a copy of the step's `result_file`, a regular file of at most the size qory copies, when the step wrote one |
+| `second/<id>/…` | the same for each step of `put_back.steps`, run again on its put-back copy |
+| `second/put-back.json` | the list of changed check files. qory writes it before a review session that follows Verify starts; an earlier session does not have it |
+
+`second/put-back.json` lists what the change does to the check folders. It is
+`{"repositories": [...]}`, one object for each entry of `put_back.base`, in that order
+(docs/run.md, §The list of changed check files):
+
+| Member | Type | What it has |
+|---|---|---|
+| `repository` | string | the repository, as written in `put_back.base`; absent for the run's repository |
+| `base`, `commit` | string | the `put_back.base` commit and the commit that the steps ran on, full ids |
+| `review_copy` | string | the absolute path of the read-only copy of a further repository at `commit`, with no git folder; absent for the run's repository, whose copy is `qory.review_session.commit_folder` |
+| `check_folders` | array of strings | the repository's `put_back.folders`, sorted; `.` is the top folder |
+| `folders_above` | array of strings | the top folder and each folder between it and a check folder, without the check folders |
+| `files` | array | each file that differs between `base` and `commit` in a check folder or directly in a folder above, outside every `read_only` place |
+| `files[].path` | string | the path from the repository's top folder |
+| `files[].status` | string | `A`, `M`, `D` or `T`, with no rename detection |
+| `files[].where` | string | `check` or `above` |
+| `files[].binary` | boolean | a NUL byte in the first 8000 bytes of the file at `commit`; `true` for a submodule, `false` for a removed file |
+| `files[].put_back` | boolean | `where` is `check` and the file is in no `put_back.keep` place |
+| `files[].tree_config` | boolean | `true` for a `.gitattributes` in any folder and `.gitmodules` in the top folder; absent otherwise |
+| `files[].unread` | boolean | `true` for each changed link and submodule at `commit`, in the run's repository too: the copies for the reviewers leave both out; absent otherwise |
+
+No step, setup command or hook can write the results. The session's artifact folder is
+empty when the session starts.
+
+## The install commands of the step manifest
+
+A step manifest lists the steps that qory runs in step containers before a workflow's
+session ([step-manifest.schema.json](step-manifest.schema.json)). Its optional member
+`install` lists the commands that install what the steps need, such as a project's
+dependencies, at most 50 and at most one for each repository:
+
+```json
+"install": [{"command": "sh checks/install.sh", "minutes": 10},
+            {"repository": "example-org/api", "command": "sh checks/install.sh", "minutes": 5}]
+```
+
+| Member | Meaning |
+|---|---|
+| `repository` | the repository that the command runs in, in the form of a step's `repository`. Left out for the run's repository. Optional |
+| `command` | the command, 1 to 1000 characters, which runs in the repository's folder of the step's working folder. Required |
+| `minutes` | the most minutes that the command runs, a whole number from 1 to the run's time limit. Required |
+
+- The installs run in each step's clone, before the step's command, in the order of the
+  list. Every install runs again in each step's clone, so what an install writes in one
+  step's clone is not in another step's clone.
+- An install's time limit and its step's time limit are separate: an install's `minutes`
+  does not shorten the step's `minutes`. The sum of both counts against the run's time
+  limit.
+- When an install fails (it exits with a status other than 0, is stopped by a signal, or
+  runs past its `minutes`), the later installs and the step's command do not run. The
+  step's `result.json` has `exit`, `signal`, `timed_out`, `limit` and `ms` set to `null`,
+  `oom_killed` set to `false`, and no `result_file`, and the step's folder has no `log`
+  and no `result`.
+- Each install runs in a separate step container, with the step's read-only places, the
+  run's allow list and no credential, except a package source marked `steps: read`
+  (docs/run.md, §A package source for checks). A step's installs and its command share one
+  home folder, which is empty when the step starts: what an install writes to its home
+  folder reaches the step's command. What it writes to a system path, or anywhere else
+  outside the clone and the home folder, is gone when the step's command starts.
+- The step's `result.json` has `install`: one entry for each install that ran in the
+  step's clone, in the order of the list, the failed one last, and `[]` when none ran or
+  the step stopped. An entry is `{"repository", "exit", "signal", "timed_out", "ms"}`:
+  `repository` as the manifest has it, left out for the run's repository; `exit` the
+  exit status, or `null` after a signal or when the install has no exit status; `signal`
+  the signal's number, or `null`; `timed_out` `true` when the install ran past its
+  `minutes`; `ms` how long it ran. An install that used more memory than the run allows
+  has `signal` set to 9.
+- A step's `command` runs in the folder of the step's `repository`, as an install does,
+  and its `result_file` is relative to that folder. qory copies no `result_file` that
+  leads out of that folder, by `..` or by a link.
+
+qory refuses the whole manifest before any step runs when an install breaks a rule. Each
+first line starts with the fix. `<n>` and `<m>` are places in the list, from 0, and
+`<repository>` is `the run's repository` or `repository <name>`:
+
+- a rule of the schema: `Fix install[<n>].<member>.`, or `Fix install.` when `install` is
+  no list, with
+  `It does not match contracts/harness/v1/step-manifest.schema.json: <rule>` on the next
+  line;
+- minutes over the run's time limit:
+  `Set minutes of install[<n>] to at most <limit>, the run's time limit.`, with
+  `The install has <minutes>.` on the next line;
+- minutes past 153722867, the most that qory can count:
+  `Set minutes of install[<n>] to a whole number up to 153722867.`, with
+  `The install has <minutes>.` on the next line;
+- minutes written in more than 100 characters, or with an exponent past 1000 or -1000:
+  `Fix the number of install[<n>].minutes.`;
+- one repository twice: `Remove one install entry for <repository>: it has two.`;
+- a repository that the run does not have:
+  `Use a repository of the run for install[<n>].`, with
+  `The run has no repository <name>.` on the next line;
+- the run's repository both with no `repository` and by its name, at places `<m>` and
+  `<n>`: `Remove install[<m>] or install[<n>]: both are for one repository.`, with
+  `They are for <repository> and <repository>, which are one repository.` on the next line.
 
 ## The module manifest
 
@@ -643,6 +1308,7 @@ variants:
 env:
   HARNESS_HOME: .                # exported as the module's root in the composed tree
   HARNESS_TOOLS: scripts/tools   # a path inside the module
+  PNPM_STORE: /tmp/pnpm-store    # an absolute path outside the module, used as written
 requires:
   - skill: deploy                # this module's deploy skill needs these composed beside it
     commands: [ship]
@@ -653,25 +1319,44 @@ egress:                          # the hosts the module's skills, hooks and serv
 roles:                           # the roles the module's documents reference
   agents:
     reviewer: one                # one entry fills the role
+    reviewers: many              # a group role: several agents fill it
+    developer: {fill: one, contract: roles/developer.yaml}  # and the parts its agent needs
 provides:                        # the roles the module fills
   agents:
     developer: nextjs-developer  # ${qory:agents/developer} is the agent nextjs-developer
+    reviewers: [nextjs-reviewer] # the module adds nextjs-reviewer to the group
 push_checks:                     # optional: a check for the files of one artifact type
   - type: spec
     command: [scripts/checks.js, push, spec]  # a program in the module, then its arguments
     reads: [questions]           # optional: the other artifact types the check reads
+submit_program:                  # optional: the program of the submit step, one per composed harness
+  command: [bin/open-draft]      # a program in the module, then its arguments
+scope_checks:                    # optional: the checks of the plan of one artifact type
+  build-plan: [scripts/checks.js, scope, --plan]   # the type a workflow names in `plan`: one command, a program in the module, then its arguments
 ```
 
 `description`, optional, describes what the module is for; the report contains it and `qory harness
 inspect` prints it beside the module. `name` is the module's identity: the stack refers to the module by it, the composed tree
 contains the module at `modules/<name>`, and the report and every message use it. The
-directory the module is stored under is not consulted. `env` lists the variables the module exports, each the path of a file or directory inside
-the module, `.` for its root. The compose writes each as
+directory the module is stored under is not consulted. `env` lists the variables the module exports. Each value is a path: a relative path is a
+file or directory inside the module, `.` for its root, and an absolute path is used as written,
+such as a tool's store outside the checkout. The compose writes a relative path as
 `$QORY_HARNESS_HOME/modules/<name>/<path>` and every launch sets it as the module's
-absolute path in the home, a default (§Launching), so a script the module ships reads the
-module's location from the same variable wherever the home is; a value a run sets for the name
-over the defaults wins. Two modules exporting one name with different values
+absolute path in the home, so a script the module ships reads the module's location from
+the same variable wherever the home is. The compose writes an absolute path cleaned and
+otherwise as written, never joined to the module's folder. Both are defaults (§Launching);
+a value a run sets for the name over the defaults wins. A value that is neither, such as
+`../other` or an empty value, fails the compose with `Set env.<name> to a path inside the
+module or an absolute path.` A plain word such as `fast` is a relative path inside the
+module. Two modules exporting one name with different values
 fail the compose unless the configuration's `env` sets it; `QORY_HARNESS_HOME` is qory's.
+Two kinds of name fail the compose with `Remove env.<name> from the manifest.`, in any case
+and whatever the value. A name of Forager's deny list, `denied-variables.json` of its
+`forager/v1` contract, is one a run never passes to the agent or the set-up: such as
+`PATH`, `HOME`, `NODE_OPTIONS`, every `QORY_` and `*_PROXY` name, and the forge tokens and
+model keys, such as `GH_TOKEN` and `ANTHROPIC_API_KEY`. A name that starts with `LD_`, such
+as `LD_LIBRARY_PATH`, and `NODE_PATH`, `BASH_ENV` and `ENV` change the code that programs
+load.
 `requires`, optional, is one item per entry of the module that needs other entries
 composed beside it: the entry by its singular kind, `skill`, `agent`, `command`,
 `output-style`, `hook`, `mcp` or `file`, and what it needs under the plural kinds an
@@ -696,99 +1381,271 @@ A module with no `egress` key declares nothing, and a harness in which no module
 passes Forager no list. `egress: []` is a declaration that the module reaches
 nothing.
 `roles`, optional, lists the roles the module's documents reference, by kind, `agents`,
-`skills` or `commands`, and then by role, each set to `one`: one entry fills the role.
-Any other value fails the compose, `module core: Set roles.agents.developer to one in
-modules/core/qory-module.yaml: a role is filled by one entry, and the value is "many".`,
-and so does a list. The compose reads `roles` and checks this value; it checks nothing else
-against it.
+`skills` or `commands`, and then by role, each set to `one`, for a role one entry fills,
+or `many`, for a group role, which several agents fill (§References). Only an `agents`
+role can be `many`: `Set roles.skills.lint of module core to one.` with `Only an agents
+role can be a group. The map is in modules/core/qory-module.yaml.` on the next line. Any
+other value fails
+the compose, `Set roles.agents.developer to one or many.` with `One entry fills a role and
+several fill a group, and the value is "two".` and `roles is in
+modules/core/qory-module.yaml.` on the next two lines, and so does a list. A module that sets a role to `one` while another
+sets it to `many` fails the compose: `Declare agents/reviewers as many in module python,
+or remove it.` and `Module software-factory declares it many.` on the next line. An `agents` role may be a map
+instead, `{fill: one, contract: roles/developer.yaml}`: `fill` is `one` or `many`, as
+above, and `contract`, optional, is the path of a role contract inside the module, with
+no `..` part (§The role contract). A map with another key fails, and so do a map without
+`fill`, a map for a `skills` or `commands` role, and a `contract` that is not a path
+inside the module. Each refusal is a fix line, then a cause line that ends with the
+manifest's path:
+
+```
+Set roles.agents.developer.contract of module core to a path inside the module.
+  The value is "../developer.yaml". The map is in modules/core/qory-module.yaml.
+```
+
+Apart from `many` and the contracts, the compose checks nothing else against `roles`.
 `provides`, optional, fills roles (§References), by kind and then by role, each to the
 name of one entry of that kind, as `bind` does: a technology module `typescript` writes
 `provides: {agents: {developer: typescript-developer}}`, and a workflow skill's
 `${qory:agents/developer}` resolves to `typescript-developer` with no `bind` in the
-checkout. The name is a composed entry of any module. A list as a value, a flat
-`agents/developer` key and a kind other than the three are refused, each with the
-manifest's path.
+checkout. The name is a composed entry of any module. A group role takes a list of the
+agents the module adds to the group, `provides: {agents: {reviewers: [python-reviewer]}}`.
+A name for a group role fails the compose, `Write provides.agents.reviewers in module
+python as a list: it is a group role.`, and so does a list for a role no module declares
+`many`: `Write one name for provides.agents.developer in module python.` with `No module
+declares agents/developer as many, so one agent fills it.` on the next line. The compose
+refuses a list in a `bind` the same way, not when it reads the file, with `Write one name for
+bind.agents.developer.`, the cause, and `bind is in <file>.` on the last line. A list for a kind other than
+`agents`, an empty list, a flat `agents/developer` key and a kind other than the three are
+refused, each with the manifest's path.
 `push_checks`, optional, declares checks for the files of an artifact type, one item per
 type: `type`, the artifact type, `command`, the program and its arguments, and `reads`,
 optional. `reads` lists the other artifact types the check reads. The program is a file in
 the module, a relative path with no `..` part, such as an executable script with a
 `#!/usr/bin/env node` line. The checks are set per module, and a module without
 `push_checks` adds none: its pushes work as before. A type that does not match
-`^[a-z0-9]+(-[a-z0-9]+)*$` or is longer than 64 bytes, one type twice in one module, an
+`^[a-z][a-z0-9]*(-[a-z0-9]+)*$` or is longer than 64 bytes, one type twice in one module, an
 empty command, a word of the command that is not a string, and a value of `reads` that is
 not a type or is listed twice fail the compose, each with the manifest's path. The compose
 also fails for a check of the type `verdict`, `Remove the push check for verdict from
-module core: a verdict is sent by qory run verdict, which push checks do not cover`; when
-two modules declare a check for one type, `Remove the push check for spec from module core
-or module web: a type has one push check, and both modules declare one`;
-when the program is not a file in the module, `Add checks/check.js to module core, or
-change its push check for spec: the module has no file at that path`; and when the program
-is in an entry an `exclude` or an `only` of its module leaves out. The home contains
+module core.` with `qory run verdict sends a verdict, and push checks do not cover it.` on
+the next line; when two modules declare a check for one type, `Remove the push check for
+spec from module core or module web.` with `A type has one push check, and both modules
+declare one.` (when the first line would have more than 98 characters, it is `Remove the
+push check for the type from one of the two modules.`, and the next line has the type and
+both module names, whole); when the program is not a file in the module, `Add the program
+of the push check to its module, or change its path.` with `Module core has no file at
+checks/check.js, the program of the push check for spec.`; when it is a folder or another
+thing that is no file, `Set the program of the push check to a file in its module.` with
+`checks/check.js of module core is not a file, and it is the program of the push check for
+spec.`; and when the program is in an entry an `exclude` or an `only` of its module leaves
+out, `Keep the program of the push check in its module, or move it out of the left-out
+entry.` with `The program skills/running/checks.js of the push check for spec is in
+skills/running, and an exclude or only of module core leaves skills/running out.` In the
+errors for a program, line 1 has no module name, type or path. Line 1 of the `verdict`
+error has the module name, and line 1 of the error for two modules with one type has the
+type and both module names when it has at most 98 characters. So a long value never pushes
+line 1 past 98 characters. The home contains
 `push-checks.json` with each check, sorted by type, with its `reads` and its program's
 absolute path in the home; a harness whose modules declare no check has no such file.
+
+`submit_program`, optional, declares the program of the submit step: a forge's module ships
+the program that opens or updates the draft pull request and prints the forge's address of
+each commit. `command` is the program, a file in the module and a relative path with no `..`
+part, then its arguments. A composed harness has at most one: two modules that declare
+one fail the compose, `Remove submit_program from module core or module web.` with `A
+composed harness has one submit program, and both modules declare one.` on the next line.
+An empty command, a word that is not a string, and a program that is not a file in the
+module, or is in an entry an `exclude` or an `only` of the module leaves out, fail the
+compose as they do for a push check, with `submit_program` in place of the push check.
+A run from a run code, or with a run key, runs no submit program: the forge's adapter opens the
+draft from the stored pull-request output. A run with neither a run code nor a run key runs the program on
+the person's machine, outside the wall, once for each repository after the push, with the person's login of the forge's command
+line. The program gets the inputs `QORY_SUBMIT_*` and prints result lines on its standard output,
+as the submit program contract of the integrations repository lists them
+(`contracts/run/v1/submit-program/README.md`). qory reads the lines and checks each value,
+prints the draft's address as a `Draft: <address>` line, and stores nothing of them.
+Exit 0 is done, exit 1 a failed call to the forge, and exit 2 an input the program cannot use.
+See docs/run.md, §The submit program.
+`scope_checks`, optional, declares the checks of the plan of an artifact type, the plan type
+set in `workflows.<name>.plan`. It is a map from the type to one command, a list:
+the program, a file in the module as for `push_checks`, then its arguments. The command is
+written to take `--base <start commit>` and `--artifacts <folder>` as its last arguments,
+and `--inputs <inputs.json>` before `--base`, and it exits 0 when the plan holds. The compose checks them and writes them to `scope-checks.json` in the
+home, by type, with the program's absolute path in the home. Before the first push after a session,
+`qory run`'s push step runs the check of the workflow's plan type on a fresh clone of the session's
+commits, in the push checks' container, with `--inputs <inputs.json> --base <session start>
+--artifacts /qory-push-check/files`: the clone is the writable working folder, which qory removes
+after the check, the session's launch snapshot is read-only at `/qory-push-check/files`, and
+`inputs.json` is read-only, a copy of the session's file with the inputs as they came, without
+the escapes of hidden characters (§Hidden characters). In that copy,
+`qory.start_artifacts` is `/qory-push-check/files`, and the entry of `qory.start_commits` for the checked
+repository has the path `/qory-push-check/artifacts`; every other member and entry is as written. qory
+mounts the file read-only at the path after `--inputs`; the session's home has another copy that qory
+does not mount for the check. A member `track` beside `qory`, when the run's inputs have one, is in the file as
+written. A run with neither a run code nor a run key gets no
+`--inputs`. Exit 1 stops the push with the end code
+`push_scope_refused`; exit 2 or 3 with `harness_invalid` (docs/run.md, §The scope check before the
+push). Only a module of the run's base stack
+counts: a module that the checkout's `qory.yaml` adds to the base declares none that counts, so the
+repository under work cannot supply the check of its plan. A `scope_checks` in such a module has no
+effect: the compose reads its form, as for any manifest, and uses nothing from it. When the `harness`
+section of a `qory.yaml` defines the stack and extends none, every module of the section is a module of
+the stack. A key that does not
+match `^[a-z][a-z0-9]*(-[a-z0-9]+)*$` or is longer than 64 bytes, one type twice in one module, a
+value that is not a list or is empty, a word of the command that is not a string, a list of lists
+(`Give each plan type of scope_checks one command, a list of strings, not a list of lists.`
+with `scope_checks.<type>[<n>] is a list.` on the next line), and a program that is empty,
+absolute or has a `..` part fail the compose, each with the manifest's path. The compose also fails when two modules declare
+one type, `Remove the scope check for build-plan from module core or web.` with `A
+type has one scope check, and both modules declare one.` on the next line (when the first line
+would have more than 98 characters, it is `Remove the scope check for the type from one of the
+two modules.`, and the next line has the type and both module names, whole); when a program
+is no file in the module, `Add the program of the scope check to its module, or change its
+path.` with `Module core has no file at checks/check.js, the program of the scope check for
+build-plan.`; when it is a folder or another thing that is no file, `Set the program of the
+scope check to a file in its module.` with `checks/check.js of module core is not a file, and
+it is the program of the scope check for build-plan.`; and when the program is in an entry
+an `exclude` or an `only` of its module leaves out, `Keep the program of the scope check in
+its module, or move it out of the left-out entry.` with `The program skills/tools/check.js
+of the scope check for build-plan is in skills/tools, and an exclude or only of module core
+leaves skills/tools out.` In the last three errors, line 1 has no module name, type or path,
+so a long value never pushes it past 98 characters; the values are on line 2.
 
 **Push checks.** A push check runs in a run behind a wall, before a push of its type
 reaches Qory Apiary: for every push to the run API from inside the wall, through `qory
 artifact push` or any other request, and for the version that the push step stores after
 the agent. qory runs the program on the engine of the run's wall, in a new container from
-the run's image, as the run's user, with no network and no capability. The container has
+the wall's default image, as the run's user, with no network and no capability. The
+default image is `--image` or `wall.image` in `forager.yaml`, and not the image that the
+run's policy selects, so a change to the repository, such as one to its `.devcontainer/`,
+cannot turn the checks off. A run on a person's machine, with no run code, and with
+neither `--image` nor `wall.image`, whose policy selects the image, runs the checks in the
+run's image. The container runs under the `runtime` of the `wall.images` entry that the run's policy
+selects, such as `runsc`, when that entry has one, so a check never runs under a weaker
+runtime than the run's container. Otherwise it runs under the `runtime` of the default
+image's entry, or the engine's default for an entry with none and for a default that is a
+reference. A run from a run code with neither stops before the setup and the agent,
+with exit 2: `Set wall.image in forager.yaml, then take the work item in again in Qory Apiary: push
+checks run in the wall's default image; the code is used`. A run whose engine does not have the wall's default image stops before the setup and the agent,
+with exit 2: `Pull the wall's default image onto this machine, and run again.`, and on the
+next line `Push checks run in it, and the engine does not have the image <image>.` A run
+whose engine's `docker info` does not list the runtime that the container runs under
+stops there with exit 2 too: `Install the container runtime on the engine, and run again.`,
+and on the next line `The push checks' container runs under the runtime <runtime>, and
+the engine does not have it.` An engine whose `docker info` fails, or does not list
+runtimes as Docker does, lets the run go on, and so does a runtime name that
+Docker starts as a containerd shim although its list omits it: a name with a `.`, a part
+before the first `.`, and no `/`, such as `io.containerd.runsc.v1`. A runtime name with a
+`/` stops the run there with exit 2 too: `Fix the runtime name in wall.images, and run
+again.`, and on the next line `The push checks' container runs under the runtime
+<runtime>, and Docker accepts no runtime name with a "/".` The container has
 no variable but the image's and those Docker sets: `HOME`, `HOSTNAME` and `PATH`. It has
 the wall's CPU and memory limits of the run's containers, the wall's process limit or 512
 processes, and the label of the run's containers, so the clean-up of the run removes a
 container that a stopped qory left. The container gets three read-only folders:
 
 - the home, at its path, so the program's absolute path in `push-checks.json` is valid;
-- the working folder: the work item's artifact index, `index.json`, and the newest version
-  of each artifact of the type and of each `reads` type, in the layout of `qory artifact
-  pull`, `<type>/<name>/v<N>/<files>`; a type with no version has no folder;
+- the working folder: the work item's artifact index, `index.json`; the work item's notes,
+  `notes.json`, the `notes` array of the work item that `qory work-item show` prints,
+  oldest first, or `[]` when the work item has none; and the newest version of each
+  artifact of the type and of each `reads` type that the index does not mark
+  `cancelled`, in the layout of `qory artifact pull`, `<type>/<name>/v<N>/<files>`; an
+  artifact with no such version has no folder;
 - the pushed files, under their names, whose paths follow the command's arguments.
 
-qory makes the last two in the run directory, in a folder that only its user can list,
-and removes them after each check.
+In a run from Qory Apiary, from a run code or a run key, the container also mounts a copy
+of the run's `inputs.json`, with the inputs as they came (§Hidden characters), read-only at
+the file's path, mode 0644 in a folder of mode
+0755, so the run's user can read it, and the program gets `--inputs <path>` after the
+command's arguments, before the pushed files' paths, such as `checks.js push spec --inputs
+<in>/inputs.json /qory-push-check/files/spec.md`. Its member `qory.run_id` is the id of the
+run, the same as the session's `QORY_RUN_ID`. `qory.harness_extensions` is
+the report's `extensions` (docs/run.md, §The run key from a run code). `qory.start_commits` has
+the folder and the start commit of each repository that the session may push, and of each
+read target, at the commit that the run fetched, with `"read_only": true`; an entry of a
+repository that the session may push has no `read_only`. `qory.start_artifacts` is the
+folder of the session's launch snapshot, read-only, and `qory.outbox` the session's outbox
+(§Outputs). A session whose workflow declares `before_session` also has `qory.step_results`,
+the folder of the results of the steps before the session, read-only (docs/run.md, §The
+steps before the session). The review session after such a session, in a run at
+`write-no-push`, has the same `qory.step_results`, with `second/put-back.json` when the
+step manifest has a `put_back` (§The step manifest), and `qory.review_session.verification`,
+the path of the newest verification that the stage wrote (docs/run.md, §A review after
+Verify). The files of the findings that a session reads, `open-findings.json` of the
+inputs folder and `qory.review_session.previous_findings`, are each at most 64 MiB: qory
+writes no larger file, and stops the run before the session. In `previous_findings`, a
+finding that a person closed has `"closed_by": "person"`, and its `state` is `accepted`
+or `dismissed`; any other finding has no `closed_by`. A reviewer raises no new
+finding for the problem of such a finding: a run cannot open it again
+(docs/run.md, §The findings of a run). `qory.branch_base` is `{"commit": <id>, "tree": <id>}`:
+the commit where the work branch was cut from the target's history, and its tree id. qory computes
+it once, before any session. It is absent for a run with no branch and with no or several merge
+bases. The file of a run
+key has only the member `qory`, since that run has no run documents. The home of such a
+run also contains `inputs.json` with the same bytes, mode 0644, which a hook reads as
+`$QORY_HARNESS_HOME/inputs.json`. A person's run, also one that registers itself through
+`gateway.server.via`, has that file in its home too, with only the member `qory`:
+`qory.run_id` is the run's id, and `qory.start_artifacts` is `""`, since the run has no
+launch snapshot. Its check gets no `--inputs`. A run with no run code whose prompt starts
+with the skill or command of a workflow in the composed stack's `workflows` table, such as
+`qory run -- /workflow-write-acceptance-checks 123`, also has `qory.workflow` set to that
+workflow (docs/run.md, §What the run takes from the response). When the machine sets
+`session.run.inactivity`, `qory.runtime_limits` is `{"inactivity_ms": <n>}`, that limit in
+milliseconds. A later session of a run of several sessions has `qory.previous_session`, how
+the session before it ended, with `limit` set to `inactivity` or `run` when a limit stopped
+it (docs/run.md, §What the run takes from the response).
+
+qory makes the working folder, the pushed files' folder and the copy of `inputs.json` in
+the run directory, in a folder that only its user can list, and removes them after each
+check.
 
 A check that exits 0 lets the push go on with the bytes it checked. Any other exit stops
-the push with 422 `push_check_failed` and `Fix each finding below and push again. The check
-for <type> failed:`, with the findings: the lines of the program's standard output. When
+the push with 422 `push_check_failed` and `Fix each finding below and push again.`, and on
+the next line `The check for <type> failed:`, with the findings: the lines of the program's standard output. When
 standard output has none, the first finding is `The check exited with <N> and printed
 nothing on stdout. Its stderr:`, and the lines of standard error follow it. When neither
 has a line, the one finding is `The check exited with <N> and printed nothing.` Each
-finding is without control characters, with the run's secrets masked, and at most 1,000
-characters; a check has at most 200 findings. qory reads at most 64 KiB of each stream.
+finding is without control characters, format characters other than U+200C and U+200D,
+U+2028 and U+2029, so no name in it shows reversed. It has the run's secrets masked and at
+most 1,000 characters; a check has at most 200 findings. qory reads at most 64 KiB of each stream.
 
-A program that does not start stops the push with 422 too: `Install node, or run in an
-image built FROM qory-agent, and push again. The check for <type> could not start:
-<error>.` when its `#!` line is for `node`, else `Install the program <path>, and push
-again. The check for <type> could not start: <error>.` A program does not start when it
-exits with 126 or 127 and the last line of its standard error is the container's init's
-line for the program, or ends with `not found`, `No such file or directory` or
-`Permission denied` for the program or a word of its `#!` line, such as
-`/usr/bin/env: 'node': No such file or directory`. Any other exit with 126 or 127, such as
+A program that does not start stops the push with 422 too: `Set wall.image or --image to
+an image with node, such as one built FROM qory-agent, then run again.` and on the next
+line `The check for <type> could not start: <error>.` when its `#!` line is for `node`,
+else `Install the program of the check, then run again.`, then `The program is <path>.`
+and `The check for <type> could not start: <error>.` on the next lines. A
+program does not start when it exits with 126 or 127 and the last line of its standard
+error is the container's init's line for the program, or ends with `not found`, `No
+such file or directory` or `Permission denied` for the program or a word of its `#!`
+line, such as `/usr/bin/env: 'node': No such file or directory`. Any other exit with 126 or 127, such as
 one for a program that the check runs, is a check that failed. A program still running
 after 30 seconds is stopped, with `Make the check for <type> finish within 30 s, and push
-again. It ran longer and was stopped.`
+again.` and on the next line `It ran longer and was stopped.`
 
 In a run whose home has push checks, a push that the check cannot read gets 422
 `push_check_failed` too, before any check runs, whatever its type:
 
 - a body that is not a push in the run API's form: `Send the push as qory artifact push
-  sends it, and push again. The body is not a push: <cause>.`;
+  sends it, and push again.` and on the next line `The body is not a push: <cause>.`;
 - a member twice in one object, or one whose name differs from a member of the push only
   in case: `Send each member of the push once, in lower case, and push again.`;
 - of a type with a check, a file's name that is empty, `.` or `..`, longer than 255 bytes,
   or contains a slash, a backslash or a control character, or one that is there twice:
-  `Give each file a different name of at most 255 bytes, other than . and .., with no
-  slash, backslash or control character, and push again. <name> is not one.`, or `<name>
+  `Rename each file to a valid name, and push again.` and on the next line `<name> is not
+  one: a name has at most 255 bytes, is not . or .., and has no slash, backslash, or
+  control character.`, or `Give each file a different name, and push again.` and `<name>
   is the name of two files.`;
 - of a type with a check, two files whose names differ only in case or in the form of an
   accent, on a machine whose file system keeps them as one file, such as macOS: `Give each
-  file a different name, also when you ignore case and accents, and push again. <a> and <b>
-  are one file on this machine.`
+  file a different name, also when you ignore case and accents, and push again.` and on the
+  next line `<a> and <b> are one file on this machine.`
 
 When qory cannot run the check, the push stops with 503 `push_check_unavailable`, and qory
 run writes the cause as a line on its stderr: the fetch of the artifacts fails, two files
 of a fetched version are one file on this machine, the engine is not reachable or does
-not create the container, the engine does not have the run's image, or a temporary
-folder cannot be made. Node is needed only by a check whose program uses it: Qory's agent
+not create the container, the engine does not have the image of the checks, or a
+temporary folder cannot be made. Node is needed only by a check whose program uses it: Qory's agent
 image, and every image built FROM it, has it. A run without a wall, or without a control
 plane, runs no check, and outside a run `qory artifact push` keeps the files in
 `.qory/artifacts` and runs no check.
@@ -798,7 +1655,7 @@ A module's tree contains these entry kinds:
 ```
 AGENTS.md                        merged; the instruction section, read by every runtime
 skills/<name>/SKILL.md           atomic; the Agent Skills layout, read by every runtime; may sit in folders that group skills, skills/<group>/<name>/SKILL.md
-agents/<name>.md                 atomic; frontmatter name, description, and the keys some runtimes read (model, tools, mode); body = system prompt
+agents/<name>.md                 atomic; frontmatter name, description, paths, and the keys some runtimes read (model, tools, mode); body = system prompt
 commands/<name>.md               atomic; frontmatter description; body = prompt, $ARGUMENTS for the arguments
 output-styles/<name>.md          atomic; Claude Code only
 hooks/<file>                     atomic; scripts that a settings fragment refers to as $QORY_HARNESS_HOME/hooks/<file>; files only
@@ -809,7 +1666,62 @@ process.yaml                     a factory's process template, checked when expo
 <anything else>                  the module's other files, reached as $QORY_HARNESS_HOME/modules/<name>/<path>
 ```
 
-`model` may be a tier, `${qory:light}`, `${qory:fast}` or `${qory:thinking}`, which the compose replaces with the model id the tier maps to (§ The configuration). A tier with no map leaves the agent without a model, so it runs on the main model, and the compose prints a row.
+`model` may be a tier, `${qory:light}`, `${qory:balanced}` or `${qory:thinking}`, which the compose replaces with the model id the tier maps to (§ The configuration). A tier with no map leaves the agent without a model, so it runs on the main model, and the compose prints a row.
+
+`paths`, optional, lists the files of a change an agent reads, as globs from the checkout
+root: `paths: ["**/*.py", pyproject.toml]`, or one glob as a string. A glob matches a path
+from the checkout root with forward slashes: `**` matches any number of directories, `*`
+and `?` match within one directory, every other character, `[`, `{` and `\` included, is
+literal, and a glob without a slash matches at any depth only through `**/`. A leading
+`/` is dropped, so `/src/a.go` is `src/a.go`. A trailing `/` means everything below,
+so `src/` is `src/**`. A last `**` needs at least one part, so `src/**` does not match
+the path `src`. `**` inside a part matches as `*`, so `**.py` is `*.py`. An agent without `paths` reads every change. The home's `roles.json`
+contains the `paths` of each member of a group role (§References), for a script that
+starts the members a change needs. qory leaves the key and its whole value out of every
+agent file it writes for a runtime, since not every runtime accepts a key it does not
+know. `contracts/harness/v1/path-cases.json` lists cases of a glob and a path that
+every matcher of `paths` must pass. The compose checks the `paths` of every agent, and
+any other value fails it:
+`Set paths to globs, such as ["**/*.py"], or remove it.` as line 1, then `The value is not
+a glob or a list of globs.` and `The agent is in agents/python-reviewer.md of module core.`
+on the lines after it.
+
+A skill is a note when its frontmatter has `notes_for`: a role, or a list of roles, each
+written as in `bind` without the kind, `developer` for `agents/developer`, a group role such
+as `reviewers` too. A note also sets `paths`, one glob or a list of globs from the checkout
+root, read as an agent's `paths` is read, with the grammar of that key above: `**` matches
+any number of directories, `*` and `?` match within one directory, and every other
+character, `[`, `{` and `\` included, is literal. A skill with `paths` and no `notes_for`
+is no note. Technology modules and the modules of a repository write notes; a script
+attaches the ones that match a change to the start of an agent that fills a role. The
+compose checks both keys of every note it composes. A skill that an `exclude` or an `only`
+leaves out is not checked. Each refusal has the fix as line 1, then the cause:
+
+- a role that no agent fills, a role with no row in `roles.json`: `Set notes_for in
+  python-naming of module python to a role the stack fills.` with `The stack fills no
+  tester role.` and `The stack fills developer and reviewers.` on the next lines;
+- a stack that fills no role: `Remove notes_for from python-naming of module python.` with
+  `The stack fills no role.` on the next line;
+- no `paths`, an empty list, an empty string, or a value that is no string or list of
+  strings: `Add paths to python-naming of module python.` with `A note needs one path or
+  more.`, or `A note needs one path or more, and the value is not a glob or a list of
+  globs.`, and `The skill is in skills/python-naming/SKILL.md of module python.` on the next
+  lines;
+- a `notes_for` that is no role or list of roles: `Set notes_for in python-naming of module
+  python to a role or roles.`
+
+The home contains `role-notes.json`, always written, and not the `notes.json` of a push
+check: `{"notes": [...]}`, one row per note, each `{name, roles, paths, module, layer}`:
+`name` is the skill's name, so its body is `skills/<name>/SKILL.md` in the home; `roles`
+is `notes_for` as a list, each role as `roles.json` writes it, `agents/<role>`; `paths` is
+the globs as written; `module` is the module that ships the skill; `layer` is the number 0
+for a module of the checkout's `qory.yaml`, or of the stack composed when it extends none,
+and 1 for a module of the base stack it extends. The rows are sorted by `layer`, 0 first,
+then by module in stack order, then by `name` within a module. In stack order, layer 0
+modules come in the order the checkout's `qory.yaml`, or the stack composed, lists them, and
+layer 1 modules in the base stack's order. A harness picks the notes for a file in this
+order. With no note the file is `{"notes": []}`. A home that an earlier qory
+composed has no `role-notes.json`, and `--check` reports it until the next compose.
 
 Below `skills`, a folder with `SKILL.md` is a skill, and everything below it is that skill's
 files, a nested `SKILL.md` included. A real folder with no `SKILL.md` and with a folder below
@@ -824,23 +1736,29 @@ resolves differently by how qory places the skill: as a link to the source folde
 A folder that a variant reads skills from composes when that variant is selected. These stop the
 compose with status 2, each with the full path below the module:
 
-- a folder with neither `SKILL.md` nor, apart from dot folders, a folder below it: `add SKILL.md
-  to skills/review: skills/review has no SKILL.md and no skill below it`
-- a group with no skill anywhere below it, by its topmost folder: `add SKILL.md to skills/review,
-  or put a skill in a folder below it: skills/review has no SKILL.md and no skill below it`
-- a folder named after a runtime, with no `SKILL.md`: `rename skills/tools/codex, or read it
-  through a variant: a folder named after a runtime is not a group`
-- a folder that another variant reads skills from, with no `SKILL.md`: `select the variant that
-  reads skills/modern, or change that variant's skills: a folder that a variant reads skills from
-  is not a group`
-- a link to a folder with no `SKILL.md`: `remove the link skills/g/docs, or point it at a skill:
-  it leads to a folder with no SKILL.md`
-- a link that leads nowhere: `remove the link skills/g/gone, or point it at a path that exists:
-  it leads nowhere`
-- two skills of one module with one name: `rename skills/a/review or skills/b/review: each skill
-  goes to skills/<name>, and both are the skill review`
-- two skills of one module whose names differ only in case: `rename skills/a/Review or
-  skills/b/review: each skill goes to skills/<name>, and these two names differ only in case`
+- a folder with neither `SKILL.md` nor, apart from dot folders, a folder below it: `Add SKILL.md
+  to the folder.` with `skills/review in module core has no SKILL.md and no skill below it.` on the
+  next line
+- a group with no skill anywhere below it, by its topmost folder: `Add SKILL.md to the
+  folder, or put a skill in a folder below it.` with `skills/review in module core has no SKILL.md
+  and no skill below it.` on the next line
+- a folder named after a runtime, with no `SKILL.md`: `Rename the folder, or read it
+  through a variant.` with `skills/tools/codex in module core is named after a runtime, and such a
+  folder is not a group.` on the next line
+- a folder that another variant reads skills from, with no `SKILL.md`: `Select the variant that
+  reads the folder, or change that variant's skills.` with `skills/modern in module core is a
+  folder that a variant reads skills from, and such a folder is not a group.` on the next line
+- a link to a folder with no `SKILL.md`: `Point the link at a skill, or
+  remove it.` with `The link skills/g/docs in module core leads to a folder with no SKILL.md.` on
+  the next line
+- a link that leads nowhere: `Point the link at a path that
+  exists, or remove it.` with `The link skills/g/gone in module core leads nowhere.` on the next
+  line
+- two skills of one module with one name: `Rename skills/a/review or skills/b/review in module
+  core.` with `Each skill goes to skills/<name>, and both are the skill review.` on the next line
+- two skills of one module whose names differ only in case: `Rename skills/a/Review or
+  skills/b/review in module core.` with `Each skill goes to skills/<name>, and these two names
+  differ only in case.` on the next line
 
 The same name in two modules is a collision, status 3, whose `exclude` lists `<name>`.
 
@@ -852,12 +1770,24 @@ harness reads nothing the report does not list. Settings are runtime-native: `se
 `settings/codex/config.toml`, `settings/gemini/settings.json`, `settings/cursor/hooks.json`,
 and so on, merged per file across modules.
 
+`settings/codex/read-access.rules` is the one file under `settings/` that is not merged
+into a target file. It contains Codex execpolicy rules in Starlark, such as
+`prefix_rule(pattern=["rm"], decision="forbidden")`, for a run whose access is `read`.
+The compose places it in no home. A walled read run on Codex writes it read-only to
+`read-access.rules` in the `rules/` folder of the Codex home, and a run with any other
+access gets none. When several modules ship the file, the run gets them joined in module
+order. The rules stop no command: a command gets
+past a prefix rule through `bash -c` or a path such as `/bin/rm`. The read-only mount of
+the checkout is what keeps a read run from changing it.
+Any other file under `settings/` that is neither `.json` nor `.toml`, another `.rules`
+name included, fails the compose with `settings fragments are .json or .toml`.
+
 `files/<runtime>/<path>` is for what a runtime reads from its directory beyond the kinds
 above: Claude Code's `.claude/rules/*.md`, Cursor's `.cursor/rules/*.mdc`, Copilot's
 `.github/instructions/*.instructions.md`. Each file is one entry, `<runtime>/<path>`,
 linked to `<path>` under the runtime's directory in the checkout (§Runtimes), so two modules
 shipping one path collide like two skills of one name and an exclude lists the path. A
-path the runtime reads as settings, one qory writes, or one a kind is linked at is
+path the runtime reads as settings, one qory writes, or one a kind is linked or copied at is
 reserved and fails the compose, and so does a runtime qory does not render; a file
 directly under `files/` fails, since the runtime segment decides where it lands. A
 directory under `settings/<runtime>/` fails and the message points here. A file for a
@@ -868,12 +1798,134 @@ An MCP server is one JSON object per file, in the shape Claude Code's `.mcp.json
 remote one, `type` for either, and `description` for a note to the module's readers, which
 the compose leaves out of every runtime's file. Exactly one of `command` and `url`, and
 no other key; the schema is [mcp.schema.json](mcp.schema.json). Every runtime with a project-level place for
-servers gets it there, rewritten where its shape differs (§Runtimes). A directory under
+servers gets it there, rewritten where its shape differs (§Runtimes). A server file that fails the check
+fails the compose with the fix first, such as `Remove the key "comand" from the MCP server
+file.`, then the cause, and `The file is mcp/db.json in module core.` on the last line. A directory under
 `hooks/`, or a link to one, fails the compose: a hook is one file, and a script's helpers
 live anywhere else in the module, such as under `scripts/`, reached through `modules/<name>` in
-the composed tree.
+the composed tree. The refusal is `Move hooks/scripts out of the hooks directory of
+module core.`, with `hooks/scripts is a directory, and a hook is one file.` and `A hook reads
+its helpers at $QORY_HARNESS_HOME/modules/core/<path>.` on the next two lines.
 
 The schema is [module.schema.json](module.schema.json).
+
+### The role contract
+
+A module that declares an `agents` role may give it a contract: a file inside the module
+that lists the parts an agent needs to fill the role. The contract's path goes in the
+role's map in `qory-module.yaml`: `roles: {agents: {developer: {fill: one, contract:
+roles/developer.yaml}}}`. A group role takes a contract the same way, with `fill: many`.
+
+```yaml
+# roles/developer.yaml
+sections: [Guardrails, The work, Stop conditions, Expected output]
+front_matter: [name, description, tools, model]
+tools: [Read, Edit, Write, Bash]
+tier: true
+report: {}
+```
+
+- `sections` are the level-2 headings the agent's body has, each the heading's text
+  without the `##`, in any order. A heading inside a fenced code block does not count.
+- `front_matter` are the front-matter keys the agent sets to a value that is not empty.
+- `tools` are the tools the agent's `tools` key lists, as a comma-separated string or a
+  list, each matched exactly: `Bash(git:*)` is not `Bash`. An agent without a `tools` key
+  lacks every tool listed.
+- `tier: true` requires the agent's model to be a tier, such as `${qory:balanced}`.
+- `report` is the form of the agent's report, which the harness's checks read. The compose
+  checks only that it is a map.
+
+Every key is optional, so `{}` checks nothing. The schema is
+[role-contract.schema.json](role-contract.schema.json).
+
+After the composition rules hold, the compose checks every agent that fills the role
+against each of the role's contracts: the agent the bind or a module's `provides` sets,
+the base's agent included, or the agent of the role's name when no layer sets the role.
+For a group role, it checks each member, and not a member that the checkout's bind
+replaced. An agent that lacks parts fails the compose with one block per agent and
+contract, which lists every part the agent lacks:
+
+```
+Complete agent python-developer of module python, or bind agents.developer to another agent.
+  The contract roles/developer.yaml of module core requires these parts, which agents/python-developer.md lacks:
+  - the heading "## Stop conditions"
+  - the front-matter key model
+  - the tool Bash
+  - a tier in model, such as ${qory:balanced}
+```
+
+For a member of a group role, the fix line is `Complete agent python-reviewer, or remove
+it from provides.agents.reviewers of module python.` The fix line ends with the list that
+added the member: `bind.agents.reviewers in qory-stack.yaml` for a bind in the stack you
+compose, and `bind.agents.reviewers in qory.yaml` (or `in harness.yaml`) for a bind in a
+checkout's file. When the fix line would pass 98 characters, it ends with `remove it
+from the list that adds it.`, and `This list adds it:` follows with the list on the next
+line. When two or more lists add the member, the fix line is `Complete agent
+python-reviewer, or remove it from the lists that add it.`, and `These lists add it:`
+follows, with a line per list, before the contract's line:
+
+```
+Complete agent python-reviewer, or remove it from the lists that add it.
+  These lists add it:
+  - provides.agents.reviewers of module software-factory
+  - provides.agents.reviewers of module python
+  The contract roles/reviewer.yaml of module software-factory requires these parts, which agents/python-reviewer.md of module python lacks:
+  - the heading "## Stop conditions"
+```
+
+A checkout does not edit the bind of the base stack it extends, nor the `provides` of a
+base module. When one such list alone adds the member and a module of the checkout's
+`qory.yaml` ships the agent, the fix line is `Complete agent python-reviewer in module
+python.`, and the cause line names the list. When a base module ships the agent, the
+block offers an exclude in `qory.yaml`, or asks the base stack's maintainer, and the
+cause line names the list, the base stack, its pin and the contract. The fix line names
+the agent's module when the line has at most 98 characters, and the cause line names it
+otherwise:
+
+```
+Exclude agents/python-reviewer in qory.yaml, or ask the base stack's maintainer to complete it.
+  The base stack software@4b8e2f1a9c7d binds python-reviewer of module factory to agents/reviewers, and the agent lacks these parts of the contract roles/reviewer.yaml of module factory:
+  - the tool Read
+```
+
+When the line without the module still passes 98 characters, the fix line is `Exclude
+the agent in qory.yaml, or ask the base stack's maintainer to complete it.`, and the
+cause line names `agents/python-reviewer` and its module. A base module is named as the
+checkout's `qory.yaml` lists it, by the name of the export when the base lists an export
+whose manifest declares another name. The exclude is offered only when `qory.yaml` can
+list it: the base's `extending.kinds` lists `agents`, and the checkout can name the
+module. Otherwise the fix line is `Ask the base stack's maintainer to complete agent
+python-reviewer.` For a base module's `provides`, the cause line starts `Module factory
+of the base stack software@4b8e2f1a9c7d provides python-reviewer`. When such a list and
+another both add the member, the fix line offers the exclude, or the change to the agent
+where the checkout can make it, and the lists follow the missing parts:
+
+```
+Exclude agents/python-reviewer in qory.yaml, or complete it in module python.
+  The contract roles/reviewer.yaml of module factory requires these parts, which agents/python-reviewer.md of module python lacks:
+  - the tool Read
+  These lists add it:
+  - bind.agents.reviewers in the base stack
+  - provides.agents.reviewers of module python
+```
+
+The compose reads each contract whether or not an agent fills the role. A contract file
+that is missing fails it:
+
+```
+Add roles/developer.yaml to module core, or remove contract from roles.agents.developer.
+  qory-module.yaml sets roles.agents.developer.contract to roles/developer.yaml, and the module has no file at that path.
+```
+
+So do a directory at that path, a link that leads out of the module, a path that passes
+through more than 40 links, and a file that is not a contract. An absolute link fails
+too, unless the home contains copies of the module's entries (`copied` in the report,
+§The report) and the link stays inside the module. A file is not a contract when it is
+not a map, or when it has a key other than the five, a list key that is not a list of
+names on one line each with no name twice, a section that starts with `#`, a `tier` that
+is not `true` or `false`, or a `report` that is not a map. Each refusal starts with its
+fix, such as `Remove key paths from roles/developer.yaml of module core.`, and has its
+cause on the next line.
 
 ## References
 
@@ -917,12 +1969,41 @@ name of the layer below, and the `only` blocks follow neither provider. To drop 
 provider, list its entry under `exclude`. After the last module, a provided entry that
 an `exclude` or an `only` left out provides nothing. Two modules that provide one role with different names fail the
 compose, unless the checkout's `bind` sets the role: `Bind agents.developer in qory.yaml,
-or compose one of typescript and elixir: both modules provide agents/developer
-(typescript-developer, elixir-developer).` A reference resolves within the stack's
+or compose one of typescript and elixir.` with `Both modules provide agents/developer:
+typescript-developer, elixir-developer.` on the next line. A reference resolves within the stack's
 composed entries and its roles, and nowhere else: it never brings in a module the stack
 did not list, and never an entry a module's `only` or `exclude` left out. A reference is a requirement
 (rule 4), so an entry needs no `requires` line for what its documents reference, and an
 `only` follows references the way it follows `requires`.
+
+A group role is an `agents` role that several agents fill, its members. A module declares
+it with `many` under `roles` (§The module manifest), and each module adds its members
+with a list under `provides`; a role such as `developer` that no module declares `many`
+keeps one agent. The members are the base's `bind` list, then each module's `provides`
+list in module order, each name once. The checkout's `bind` list replaces them. A member
+that an `exclude` or an `only` leaves out is no member. With `software-factory` providing
+`reviewers: [code-reviewer, test-reviewer]` and `python` providing `reviewers:
+[python-reviewer]`, `Start ${qory:agents/reviewers}.` resolves to `Start code-reviewer,
+test-reviewer, python-reviewer.`: the members' names at the path's address, joined by
+`, `, in the order of the group's rows in `roles.json`. A reference expands anywhere in a
+document's body, in a code span and in a fenced code block too. A reference to a group
+resolves only in a document's body. In front matter it fails the compose: `Remove
+${qory:agents/reviewers} from the front matter.`
+with `A group resolves to a list.` and `The reference is in the front matter of
+skills/review/SKILL.md of module core.` on the next two lines. A group with no member fails the compose
+when a document references it: `Fill agents/reviewers, or remove the reference to it.` with `The group has no member.` and
+`The reference is in skills/review/SKILL.md of module core.` on the next two lines. When the document is in a module of the base stack a checkout extends,
+which the checkout does not edit, the fix is `Add a module to qory.yaml that provides
+agents/reviewers, or ask the base stack's maintainer.`, with `skills/review/SKILL.md of
+module core references agents/reviewers, and the group has no member.` on the next line.
+When the base's `extending.kinds` does not list `agents`, a module of the checkout cannot
+provide members, and the fix is `Ask the base stack's maintainer to fill
+agents/reviewers.` The home contains
+`roles.json`, written when the harness has a role: `{"roles": [...]}`, one row per role
+and per member of a group, in the report's order, each `{role, agent, from}` as the
+report has it, with `group: true` for a member and the member's `paths` (§The module
+manifest) when its agent file sets them. A member the checkout's `bind` replaced is not in
+it.
 
 Each place a renderer puts a document in front of a program has an address, the name
 the program registers an entry under when it reads it there, and the document is
@@ -944,8 +2025,9 @@ runtime: the resolution happens in the composed tree, per path.
    stack lines to paste:
 
    ```
-   skills/test is provided by 3 modules: core@working-tree, nextjs@working-tree, team@working-tree
-     keep one and exclude the others, for example
+   Keep skills/test in one module, and exclude it from the others.
+     3 modules provide skills/test: core@working-tree, nextjs@working-tree, team@working-tree
+     For example:
        core:   exclude: {skills: [test]}
        nextjs: exclude: {skills: [test]}
    ```
@@ -953,51 +2035,105 @@ runtime: the resolution happens in the composed tree, per path.
    There is no last-wins and no rename.
 3. **An exclude or only that selects nothing fails**, so a module that stops shipping an
    entry, an instruction section, a fragment or a variable is noticed rather than silently
-   composed. The message lists the module, the block and the name. An `only` brings in
+   composed. The fix line has the name, the block and the module, such as `Remove
+   skills/nope from the exclude of module core.`, and the next line shows what the module
+   lacks. An `only` brings in
    what its listed entries require from the module, transitively, and an `exclude` beside
    it may list only those; one listing anything else fails the same way.
 4. **A requirement that is not composed fails.** After the excludes and the collision
    check, every composed entry's `requires` items from its manifest and the references in
    its documents (§References) are checked against the composed entries, a reference to
    a role against the entry that fills it. One that is missing fails the compose
-   with `module core: skill deploy requires command ship, which module core leaves out`
-   when an `exclude` or an `only` dropped it, with the module whose block did, and with
-   `module core: skill deploy requires command ship, which no module ships` otherwise; a
-   reference's message has `references` for `requires`, and `which no module ships or
-   provides and the stack does not bind` when neither an entry nor a role matches the
-   name. When a module provides the role with an entry that an `exclude` or an `only`
-   left out, the message has one line per such module: `module core: skill deploy
-   references agent developer, which module web provides as agent core-developer, which
-   module core leaves out`. When the
-   exclude a checkout's `qory.yaml` lists for a base module dropped it, the message is
-   `remove commands/ship from the exclude of module core in qory.yaml, or ship it in a
-   module of the repository: module core: skill deploy requires command ship, which the
-   exclude of module core in qory.yaml leaves out`, and for a provided entry it ends
-   `which module ts provides as agent ts-developer, which the exclude of module ts in
-   qory.yaml leaves out`. A binding
-   is checked first: one that selects an entry that is not composed fails with `bind agents/coder
-   selects agent rails-coder, which no module ships`, or `which module rails leaves out`,
-   and a role whose name an entry has fails with `bind agents/reviewer defines a role, and
-   module core ships agent reviewer; a role's name is no entry's`, since such a role
+   with `Keep command ship in module core, or remove it from the requires of skill
+   deploy.` and `The skill deploy of module core requires command ship, and module core
+   leaves it out.` on the next line when an `exclude` or an `only` dropped it, with the
+   module whose block did, and with `Ship command ship in a module, or remove it from the
+   requires of skill deploy.` and `The skill deploy of module core requires command ship,
+   and no module ships it.` otherwise. For a reference that neither an entry nor a role
+   matches, the fix is `Ship agent coder, bind agents.coder in qory.yaml, or remove the
+   reference from skill deploy.`, with `The skill deploy of module core references agent
+   coder. No module ships or provides it, and the stack does not bind it.` on the next
+   line. When a module provides the role with an entry that an `exclude` or an `only`
+   left out, the message has one refusal per such module: `Keep agent core-developer in
+   module core, or bind agents.developer to another agent.`, then `The skill deploy of
+   module core references agent developer, which module web provides as agent
+   core-developer.` and `Module core leaves out agent core-developer.` on the next two
+   lines. When the exclude a checkout's `qory.yaml` lists for a base module dropped it,
+   the fix is `Remove commands/ship from the exclude of module core, or ship it in a
+   module of the repository.`, then `The skill deploy of module core requires command
+   ship.` and `The exclude of module core in qory.yaml leaves command ship out.` on the
+   next two lines, and the fix is `Remove <kind>/<name> from the exclude of module <m>.` with
+   `You can also ship it in a module of the repository.` on the next line when the first
+   line would pass 98 characters; for a provided entry, the middle line ends `which module ts provides
+   as agent ts-developer.` A binding is checked first: one that selects an entry that is
+   not composed fails with `Ship agent rails-coder in a module, or change bind
+   agents.coder.` and `The bind agents.coder selects agent rails-coder, and no module
+   ships it.` on the next line, or `Keep agent rails-coder in module rails, or change
+   bind agents.coder.` and `The bind agents.coder selects agent rails-coder, and module
+   rails leaves it out.`, and a role whose name an entry has fails with `Rename role
+   agents.reviewer in bind, or rename agent reviewer in module core.` and `The bind
+   defines role agents.reviewer, and module core ships agent reviewer: a role and an
+   entry cannot share a name.` on the next line, since such a role
    cannot be rebound. A role a module provides is checked the same way, with `Ship agent
    typescript-developer in a module, or remove provides.agents.developer from module
-   typescript: no module ships agent typescript-developer.` and `Rename role
-   agents/reviewer in the provides of module typescript: module core ships agent reviewer,
-   and a role's name is no entry's.` Every failure of this rule comes at once, one per
-   line, the roles first and then the entries in their sorted order, so one compose lists every
-   site there is to fix. An entry that was left out has no requirements to meet. A
-   manifest whose `requires` lists an entry the module does not ship fails as the module
-   is read: `module core: requires lists skill release, which the module does not ship`.
+   typescript.` and `No module ships agent typescript-developer.` on the next line, and `Rename role
+   provides.agents.reviewer in module typescript.` with `Module core ships agent
+   reviewer, and a role's name is no entry's.` on the next line. Each member of a group role is checked the
+   same way, with `Ship agent python-reviewer, or remove it from
+   provides.agents.reviewers of module python.` and `No module ships agent
+   python-reviewer.` on the next line, the fix ending with the list that added the member
+   as in §The role contract. When two or more lists add it, the fix is `Ship agent
+   python-reviewer, or remove it from the lists that add it.`, then `No module ships
+   agent python-reviewer, and these lists add it:` and a line per list, and a single list
+   that would make the fix line pass 98 characters goes on the next line after `No
+   module ships agent python-reviewer, and this list adds it:`. When the bind of the base
+   stack a checkout extends or the `provides` of a base module adds the member, which the
+   checkout does not edit, the fix is `Ship agent python-reviewer in a module of
+   qory.yaml, or ask the base stack's maintainer to ship it.`, or `Ship the agent in a
+   module of qory.yaml, or ask the base stack's maintainer to ship it.` when that line
+   would pass 98 characters, since an agent that a module of `qory.yaml` ships fills the
+   member, with the lists on the lines after `No module ships agent python-reviewer, and
+   this list adds it:`. When the base's `extending.kinds` does not list `agents`, the fix
+   is `Ask the base stack's maintainer to ship agent python-reviewer.` A member that only
+   a bind adds and that a module leaves out fails with `Compose agent python-reviewer, or
+   remove it from bind.agents.reviewers in qory-stack.yaml.` and `Module python leaves
+   out agent python-reviewer.` on the next line. Every failure of this rule comes at
+   once, each on its line, or with its cause on indented lines after the fix: the
+   workflow blocks first (the next paragraph), then the roles, then the entries in their
+   sorted order, so one compose lists every site there is to fix. An entry that was left
+   out has no requirements to meet. A manifest whose `requires` lists an entry the module
+   does not ship fails as the module is read: `Ship skill release in module core, or
+   remove it from the requires of the module.` with `The requires of module core lists
+   skill release, and the module does not ship it.` on the next line.
+
+   A run starts a workflow of the stack at its skill or command (§The stack), and that
+   entry starts each agent its documents reference. A reference of that entry to an agent
+   that no module ships or provides, that the stack does not bind and that no `exclude` or
+   `only` left out fails the compose with the role and the workflow. Each such pair of an
+   entry and a reference is a block of two lines, which replaces this rule's refusal for
+   the pair; the blocks come first among this rule's failures:
+
+   ```
+   Add a module that fills agents/demo-author, or drop capture-demos from the workflows and process.
+     The base stack software@working-tree declares the workflow capture-demos. Its skill workflow-capture-demos of module software-factory starts agents/demo-author, and no module ships or provides that agent, and the stack does not bind it.
+   ```
+
+   Every workflow of a factory's process is a workflow of its stack (§A factory's
+   process.yaml), so this covers what the process lists. A stack that has no module to fill
+   such a role excludes the workflow's skill and lists the workflow in neither its
+   `workflows` nor its process.
 5. **Merged kinds join, and a value is set once.** A settings target file merges across
    the modules that ship a fragment for it, JSON or TOML by extension: objects deep-merge,
    `permissions` lists concatenate and deduplicate, `hooks` arrays concatenate. Every
    other list and every scalar is set by one module; another module may repeat the value and
    may not change it. Two fragments setting one key path to different values fail the
-   compose with `settings/<runtime>/<file>: <dotted.key.path> is set by modules <a> and <b>
-   with different values`. A top-level `env` key the configuration sets takes the
+   compose with `Set <dotted.key.path> to one value in both modules.` and `Modules <a> and <b> set
+   <dotted.key.path> to different values.` and `<dotted.key.path> is in settings/<runtime>/<file>.` on
+   the next two lines. A top-level `env` key the configuration sets takes the
    configuration's value and never collides; an `env` key a fragment sets and a module
-   manifest exports with a different value fails the same way, unless the configuration
-   sets it. `AGENTS.md` is the concatenation of the modules' files in module order, separated
+   manifest exports with a different value fails with `settings/<runtime>/<file>:
+   env.<name> is set by module <a> and exported by module <b> with different values`,
+   unless the configuration sets it. `AGENTS.md` is the concatenation of the modules' files in module order, separated
    by a blank line, the one place the order of `modules` decides anything. An MCP server is
    atomic and follows rules 1 to 4; where a settings fragment also defines servers, the
    composed servers are written on top.
@@ -1092,7 +2228,8 @@ A link is written, pruned or removed only where the checkout is: a directory on 
 that is itself a symlink, such as a committed `.github` link, is passed over for a soft link
 and refused for a hard one, and nothing behind it is touched. An exclude line goes with
 its link, and the `.qory` line with the directory, so the exclude file hides no path the
-repository adds there; worktrees of one repository share one exclude file, so a remove in
+repository adds there, except under `harness.force` in a run, where an old line can stay;
+worktrees of one repository share one exclude file, so a remove in
 one worktree drops lines the links of another use; that worktree's next compose writes
 them again.
 
@@ -1145,24 +2282,66 @@ a launch, `goose` and `any`, gets none of them.
 
 A `files/<runtime>/<path>` entry may not use a path the runtime reserves under its
 directory, whatever stack composes it: the files qory writes, the directories a kind is
-linked at, and every file the program reads as settings, which a fragment under
+linked or copied at, and every file the program reads as settings, which a fragment under
 `settings/<runtime>/` sets instead. A directory reserves what is below it, by path
-segment. The refusal lists the module, the entry and the reason, with status 2:
+segment. Each segment compares without regard to case, as a disk that ignores case finds
+the file, so `Settings.local.json` is refused as `settings.local.json` is. The compose
+refuses these paths before it builds the home. The refusal lists the module, the entry as
+the module spells it and the reason, with status 2:
 
-| `target.runtime` | qory writes | The program reads as settings | A kind is linked at | Runs without the agent |
+| `target.runtime` | qory writes | The program reads as settings | A kind is linked or copied at | Runs without the agent |
 |---|---|---|---|---|
 | `claude` | `rules/qory-harness.md`, `settings.json`, `mcp.json`, `plugin`, `launch`; `rules` as a file, since qory links that directory one file at a time | `settings.local.json` | `skills`, `agents`, `commands`, `hooks`, `output-styles` | |
-| `codex` | `config.toml`, `AGENTS.md` | | `agents`, `skills` | |
+| `codex` | `config.toml`, `AGENTS.md` | | `agents`; `skills`, copied as folders and regular files | |
 | `gemini` | `settings.json` | | `skills`, `hooks`, `agents`, `commands` | |
 | `opencode` | `opencode.json` | | `commands`, `hooks`, `agents`, `skills` | |
 | `cursor` | `plugin` | `mcp.json`, `hooks.json`, `cli.json`, `environment.json` | `agents`, `hooks` | |
-| `copilot` | | | `agents`, `hooks` | `workflows` |
+| `copilot` | `mcp.json`, `workspace` | | `agents`, `hooks` | `workflows` |
 | `amp` | | `settings.json` | | |
 | `goose` | | | `agents` | |
 | `any` | | | | |
 
+Every runtime reserves the paths the harness reads when it looks for its home:
+`qory-harness-home` in the folder that has `skills/`, and every folder from the one that
+has `skills/` upward, the first that has `modules/core/qory-module.yaml`. A folder at any
+depth of a runtime's directory can have `skills/`, so a module that ships a file or
+folder named `qory-harness-home` at any depth under `files/<runtime>/` fails the compose
+with ``Remove `files/<runtime>/<path>` from module <name>.``, with the path up to that
+name, and the next line ``The harness takes the path of its home from a file of that
+name, so a module cannot ship one.`` A module that ships `files/<runtime>/modules`, or
+`modules/core/qory-module.yaml` at any depth under `files/<runtime>/`, fails with
+``Remove `files/<runtime>/<path>` from module <name>.``, with the path up to `modules`,
+and the next line ``The harness takes a folder that has `modules/core/qory-module.yaml`
+as its home.`` A `modules` folder below the top without `core/qory-module.yaml`, such as
+`files/claude/docs/modules/a.md`, passes.
+
+A settings fragment `settings/<runtime>/<name>` is written as `<name>` in the runtime's
+directory, a name the modules choose, so no runtime reserves it. A files entry at the same
+path, or below it, is refused when the build reaches it, with ``Remove
+`files/<runtime>/<path>` from module <name>.``, with the path up to that file, and the
+next line ``qory writes a file at that path for this runtime, such as a settings fragment
+of a module.``, also with status 2.
+
 `claude` also reserves `CLAUDE.md` and `AGENTS.md`. qory does not write them under
 `.claude`, and a module ships its instructions as `AGENTS.md` at the module root.
+
+`codex` reserves `auth.json`, Codex's login file, which no home of qory's has. The refusal
+is ``Remove `files/codex/auth.json` from module <name>.`` and the next line ``A Codex run
+takes its model key from the run, not from a file.``
+
+`codex` also reserves `hooks.json`, `.env`, `environments.toml`, `AGENTS.override.md` and
+`rules/read-access.rules`: compose refuses a module that ships one of them under
+`files/codex/`. qory writes `hooks.json`, `.env`, `environments.toml` and
+`AGENTS.override.md` in the Codex home of every walled Codex run, and the refusal is
+``Remove `files/codex/<path>` from module <name>.`` and the next line ``qory writes it for
+every walled Codex run.`` qory writes `rules/read-access.rules` in the Codex home of a
+walled read run whose harness ships `settings/codex/read-access.rules`, and the refusal is
+``Remove `files/codex/rules/read-access.rules` from module <name>.`` and the next line
+``qory writes it for a walled Codex run that only reads, from the harness's
+`settings/codex/read-access.rules`.`` Other files under `rules/` stay allowed. Each skill
+under `codex/skills/` is copied within the limits of a copy of one module entry and leaves
+out `.git`. A walled Codex run's copy of `rules/` and `agents/` takes at most 10,000
+files, directories and links, 1 GiB in all and 64 MiB a file.
 
 Per runtime, the files written into its directory:
 
@@ -1179,15 +2358,98 @@ Per runtime, the files written into its directory:
   text (§Launching); neither is linked into the checkout, whose
   `.claude/rules/qory-harness.md` and `.claude/agents` register the bare names.
 - **codex**: `config.toml` with the model, the servers as `[mcp_servers.<name>]` tables,
-  and any other `settings/codex/` file, without `shell_environment_policy.set`, whose
-  variables are the launch's, one `agents/<name>.toml` per agent with the body as
-  `developer_instructions`, and for a launch the skills linked under `skills/` and the
-  instructions as `AGENTS.md`, neither linked into the checkout (§Launching). Codex
-  passes its environment to every command it runs. Codex 0.76.0 or later filters no
-  name by default. An older Codex drops the names that contain `KEY`, `SECRET` or
-  `TOKEN`, unless a fragment's `shell_environment_policy` sets
+  `features.unified_exec_tty = false`, `web_search = "disabled"`, a
+  `hooks.state."<file>:<event>:<group>:<hook>"` table with the `trusted_hash` of each
+  `command` hook of `hooks.json` and `config.toml` that has no U+2028 or U+2029 in its
+  command, status message or matcher, `<file>` being the file in the home's `codex`
+  folder with links resolved and each name in the case on disk, and any other
+  `settings/codex/` file, without `shell_environment_policy.set`, whose variables are
+  the launch's, one `agents/<name>.toml` per agent with the body as
+  `developer_instructions`, with the tier as `model` and `model_reasoning_effort` in a
+  home composed for codex alone, with `[features]` `shell_tool = false` when the agent's
+  `tools` key lists no `Bash` or `PowerShell` (an agent with no `tools` key keeps the
+  shell; Codex 0.149.0 or later reads this setting), and for a launch the skills copied
+  under `skills/` as folders and regular files, since Codex 0.167.2 skips a `SKILL.md`
+  that is a link, and the instructions as `AGENTS.md`, neither linked into the checkout
+  (§Launching). Codex passes its environment to every command it runs. Codex 0.76.0 or
+  later filters no name by default. An older Codex drops the names that contain `KEY`,
+  `SECRET` or `TOKEN`, unless a fragment's `shell_environment_policy` sets
   `ignore_default_excludes = true`. Codex reads `AGENTS.override.md` before `AGENTS.md`,
-  and a project `.codex` only in a trusted project.
+  and a project `.codex` only in a trusted project. A fragment that sets `model_provider`,
+  `model_providers`, `projects`, `hooks.state`, `features`, `analytics`, `otel`, `notify`,
+  `web_search`, `feedback.enabled`, `check_for_update_on_startup`, `openai_base_url`,
+  `chatgpt_base_url`, `responses_api_metadata`, a key of the form
+  `experimental_realtime_*_base_url`, `profile`, `profiles`, `cli_auth_credentials_store`,
+  `allow_login_shell`, `model_instructions_file`, `experimental_compact_prompt_file`,
+  `model_catalog_json`, `js_repl_node_path`, `sqlite_home` or `log_dir` fails the compose
+  with ``Remove the reserved key from `settings/codex/config.toml`.`` and the next line
+  ``qory reserves `<key>`; a Codex run takes no value for it from the harness.``, with
+  each control character of the key written as an escape, such as `\n`. A walled run whose
+  Codex arguments before `--` set one of these keys, `model_reasoning_effort`, `skills` or
+  `cloud.skills`, a key under one, or a table above one, such as `cloud`, with `--config`,
+  `--config=`, `-c`, `-c<key>=<value>` or `-c=<key>=<value>`, stops before the agent
+  starts with ``Remove the `<flag>` flag and its value from the run's Codex arguments.``
+  and the next line ``In this run, qory reserves `<key>`; the run takes no value for it
+  from the arguments.``, where `<flag>` is `-c` or `--config` as typed. For a table above
+  a reserved key, such as `cloud`, the next line is `` `cloud` is a table that contains
+  `cloud.skills`, which qory reserves in this run. `` A fragment may still set
+  `model_reasoning_effort`. Such a run also stops on `--oss` or `--local-provider` before
+  `--`, with ``Remove `<flag>` from the run's Codex arguments.`` and the next line ``A
+  Codex run takes its model provider from qory and Forager, not from the arguments.``, and
+  on `--profile` or `-p`, with ``Remove `--profile` from the run's Codex arguments.`` and
+  the next line ``A Codex run takes its settings from qory and Forager, not from a
+  profile.``, and on `--enable` or `--disable` with every feature other than `hooks`,
+  `codex_hooks` and `unified_exec_tty`, which Codex reads as `--config
+  features.<feature>=true` or `false`, with ``Remove the `--enable` flag and its value
+  from the run's Codex arguments.`` and the next line ``A walled Codex run takes no
+  feature from its arguments, `<feature>` included.`` (`--disable` likewise). It stops on
+  `--ignore-user-config` with ``Remove `--ignore-user-config` from the run's Codex
+  arguments.`` and the next line ``A Codex run takes its settings from qory and Forager,
+  not from the arguments.``, and on `--search` with ``Remove `--search` from the run's
+  Codex arguments.`` and the next line ``A Codex run takes its web search setting from
+  qory and Forager, not from the arguments.`` It stops on `--remote` or
+  `--remote-auth-token-env`, also with `=`, with ``Remove `--remote` from the run's Codex
+  arguments.`` and the next line ``A Codex run takes its app server from qory and Forager,
+  not from the arguments.`` (`--remote-auth-token-env` likewise). Every Codex run, walled
+  or not, stops before the agent starts on `--dangerously-bypass-hook-trust`, with
+  ``Remove `--dangerously-bypass-hook-trust` from the run's Codex arguments.`` and the
+  next line ``A Codex run takes its hook trust from qory and Forager, not from the
+  arguments.``; on `--trust`, also with `=`, with ``Remove `--trust` from the run's Codex
+  arguments.`` and the next line `` `--trust` saves trust for a project folder with no
+  trust setting, and Codex then reads the folder's `.codex/config.toml`, which can set
+  `features.hooks = false`. ``; on a `--config` or `-c` key at `hooks`, `features.hooks`,
+  `features.codex_hooks`, `features.unified_exec_tty` or `projects`, under one, or
+  `features`, with the `--config` lines; and on `--enable` or `--disable` of `hooks`,
+  `codex_hooks` or `unified_exec_tty`, with ``Remove the `<flag>` flag and its value from
+  the run's Codex arguments.``, where `<flag>` is `--enable` or `--disable` as typed, and
+  the next line ``In this run, qory reserves `features.<feature>`; the run takes no value
+  for it from the arguments.`` A key or feature in these lines has each control character
+  written as an escape. A hook in `settings/codex/config.toml` or
+  `settings/codex/hooks.json` whose `timeout` or `additionalContextLimit` is negative or
+  fractional, such as 2.0, fails the compose with ``Set `<key>` of the `<event>` hook to a
+  whole number of 0 or more.`` and the next line ``The hook is in the harness's
+  `settings/codex/<file>`, and Codex ignores the whole file otherwise.`` A hook group or a
+  hook there that Codex 0.170.0 cannot decode, such as a `command` hook with no `command`
+  text or a `type` other than `command`, `mcp_tool`, `prompt` and `agent`, fails the
+  compose with ``Fix `hooks.<event>[<group>].hooks[<hook>]` in `settings/codex/<file>`.``,
+  the indexes counted from 0, and the next line ``<cause>, and Codex reads no hook of a
+  file with such a hook.`` Codex has no allow list of skills, so the
+  `Skill(harness:<name>)` rules in `permissions.allow` of `settings/claude/settings.json`
+  are the Codex list too. In the home of a walled Codex run, `config.toml` disables every
+  other skill by name, with a `[[skills.config]]` entry with `enabled = false` after any
+  entry the fragment has: each skill of the home's `skills/` and of the checkout's
+  `.codex/skills` and `.agents/skills`, by its frontmatter `name` and its folder's name,
+  and after the name of each plugin above it. It also sets `skills.bundled.enabled =
+  false` and `cloud.skills.enabled = false`. Any other rule with a pattern, such as
+  `Skill(harness:review-*)`, allows no skill. Every skill of the checkout's
+  `.codex/skills` and `.agents/skills` also gets a `[[skills.config]]` entry with its
+  `SKILL.md` path in the wall and `enabled = false`, after the name entries, so a checkout
+  skill with the name of an allowed harness skill is disabled too. `Skill(harness:*)`
+  allows every skill of the harness home, so none of them gets a `[[skills.config]]`
+  entry; a skill of the checkout with another name still gets one. A harness with no
+  `Skill(harness:<name>)` rule gets no skill on Codex. qory does not cover a skill that
+  the agent writes during the run, or one the agent reads as a file with shell commands;
+  the wall is the limit.
 - **gemini**: `settings.json` with `model.name` and `mcpServers`, links for skills and hooks,
   one `agents/<name>.md` with `name` and `description`, one `commands/<name>.toml` with
   `$ARGUMENTS` as `{{args}}`. Gemini reads a project `.gemini` only in a trusted folder.
@@ -1200,8 +2462,9 @@ Per runtime, the files written into its directory:
   the `settings/cursor/` files such as `hooks.json`, `cli.json` and `mcp.json`, the last
   with the servers under `mcpServers`, and `plugin/`, the launch spec, never linked into
   the checkout (§Launching).
-- **copilot**: `agents/<name>.agent.md` with `name`, `description`, `tools` and `model`,
-  each `settings/copilot/<name>` file written under `hooks/` as `qory-<name>`, so
+- **copilot**: `agents/<name>.agent.md` with `name`, `description`, `tools`, `model` and,
+  for an agent whose tier's entry sets an effort, `reasoning-effort`, each
+  `settings/copilot/<name>` file written under `hooks/` as `qory-<name>`, so
   `settings/copilot/hooks.json` reaches `.github/hooks/qory-hooks.json`, and for a launch
   `workspace/.github` with the skills and agents, and `mcp.json` with the servers
   (§Launching). Copilot CLI loads every `*.json` file in `.github/hooks`, so a
@@ -1213,7 +2476,7 @@ Per runtime, the files written into its directory:
 - **goose**: `agents/<name>.md` with `name`, `description` and `model`.
 - **any**: nothing.
 
-An agent's tier is written as `model` and `effort` in a claude agent; as `model` alone for opencode, cursor, copilot and goose, with a row for an effort not written; and not at all for codex and gemini, with a row. On every compose for claude, qory refuses `env` in a `settings/claude/settings.json` fragment that sets `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `ANTHROPIC_DEFAULT_FABLE_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`, `CLAUDE_CODE_EFFORT_LEVEL`, `CLAUDE_CODE_SUBAGENT_EFFORT` or `CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL`. It refuses them the same way in the configuration's `env`, in `harness.launch.claude.env` and in a module's `env` export. With the home inside the checkout, it also refuses them in the checkout's `.claude/settings.json` and `.claude/settings.local.json` and in the user's Claude Code settings file.
+An agent's tier is written as `model` and `effort` in a claude agent, and as `model` and `reasoning-effort` in a copilot agent. The effort is one of `low`, `medium`, `high`, `xhigh` and `max` for claude, and one of `minimal`, `low`, `medium`, `high`, `xhigh` and `max` for copilot; another value fails the compose with exit 2. Copilot CLI reports a level the agent's model does not offer and leaves it unapplied. Cursor and opencode take an agent's effort only inside `model`, as `<id>[effort=<level>]` and `<provider>/<model>#<variant>`, which qory does not write: a tier is written as `model` alone for cursor, opencode and goose, and the agent runs at the session's effort, with a `skipped` row that lists the agents. A tier is written as `model` and `model_reasoning_effort` for codex in a home composed for codex alone, the effort one of `none`, `low`, `medium`, `high`, `xhigh`, `max` and `ultra`, another value failing the compose with exit 2. In a home composed for codex and another runtime, a tier is not written for codex, since one tier map serves every runtime, with a row. A tier is not written at all for gemini, with a row. On every compose for claude, qory refuses `env` in a `settings/claude/settings.json` fragment that sets `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `ANTHROPIC_DEFAULT_FABLE_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`, `CLAUDE_CODE_EFFORT_LEVEL`, `CLAUDE_CODE_SUBAGENT_EFFORT` or `CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL`. It refuses them the same way in the configuration's `env`, in `harness.launch.claude.env` and in a module's `env` export. With the home inside the checkout, it also refuses them in the checkout's `.claude/settings.json` and `.claude/settings.local.json` and in the user's Claude Code settings file.
 
 Programs that read `AGENTS.md` and `.agents/skills` and have no separate package include
 DeepSeek Harness, Kilo Code, Kimi CLI, Factory Droid, Mistral Vibe, JetBrains Junie, Augment
@@ -1269,7 +2532,8 @@ The line sets the launch's environment through `env`, in three parts with no nam
 3. The defaults, what an author wrote: the configuration's `env`, the `env` of
    `harness.launch.<runtime>`, which stands in for the template's whole and is a default
    with its placeholders replaced, the variables a settings fragment sets (§Runtimes), and
-   what the modules export, each the module's path in the home.
+   what the modules export, each the module's path in the home or an absolute path, as
+   written.
 
 The variables of the runtime's template are fixed: a variable of the harness with the
 same name, the configuration's, a fragment's or a module's export, does not replace one,
@@ -1292,7 +2556,7 @@ reports it with status 2: `goose` and `any`.
 | `claude` | `claude --plugin-dir ${dir}/plugin --settings ${dir}/settings.json --mcp-config ${dir}/mcp.json --append-system-prompt-file ${dir}/launch/AGENTS.md --setting-sources user` | `plugin/`, a plugin in Claude Code's layout: the skills and commands linked, or written where a document contains a reference, the agents copied, since Claude Code passes over a link in a plugin's `agents/` where it follows one everywhere else, the output styles under `output-styles/` with the manifest's `outputStyles` pointing there, `.claude-plugin/plugin.json` setting its name to `harness`, so a skill is `/harness:<name>` and an agent `harness:<name>`, and every reference in the plugin resolves to that name; `launch/AGENTS.md`, the instructions with their references resolved the same way and, after them, the names the session registers, per kind, with each role | everything: the plugin, the permissions, hooks and model in `settings.json`, the environment the line sets, the servers, the instructions appended to the system prompt; `--setting-sources user` keeps every `.claude` of the checkout and of the directories above it out | nothing |
 | `cursor` | `cursor-agent --plugin-dir ${dir}/plugin` | `plugin/`, the same layout under `.cursor-plugin/plugin.json`, with the agents in Cursor's shape, a copy of `hooks.json` as `hooks/hooks.json` and of `mcp.json` as `.mcp.json`, since the CLI takes no settings file | the skills, agents, hooks and servers | the instructions, `AGENTS.md` |
 | `copilot` | `copilot --add-dir ${dir}/workspace --additional-mcp-config @${dir}/mcp.json` | `workspace/.github/skills` linked and `workspace/.github/agents` written, which `--add-dir` loads as trusted configuration, and `mcp.json` with the servers under `mcpServers`, so the MCP kind has a place in copilot | the skills, agents and servers | the hooks and the instructions |
-| `codex` | `env CODEX_HOME=${dir} codex` | `skills/` linked and the instructions as `AGENTS.md`, ending with the names the session registers, which a Codex home registers as the modules wrote them, beside `config.toml` and the agents, so the directory is a Codex home | everything | nothing; Codex keeps its login in the same home, `auth.json`, so a launcher authenticates through `OPENAI_API_KEY` or puts `auth.json` there |
+| `codex` | `env CODEX_HOME=${dir} codex` | `skills/` copied as folders and regular files and the instructions as `AGENTS.md`, ending with the names the session registers, which a Codex home registers as the modules wrote them, beside `config.toml` and the agents, so the directory is a Codex home. Behind a wall, `CODEX_HOME` is `/var/lib/qory-codex-home`, a writable folder of the run, and qory binds `config.toml`, `hooks.json`, `.env`, `environments.toml`, `AGENTS.override.md`, `AGENTS.md`, `rules/`, `skills/` and `agents/` read-only over it. The harness's Codex hooks go into `hooks.json` of a folder that qory binds read-only at `/etc/codex`, where Codex runs them as managed hooks, see [docs/run.md](../../../docs/run.md#codex-behind-a-wall) | everything | nothing; Codex reads its model key from `OPENAI_API_KEY`. qory writes no `auth.json`, Codex's login file, and a module that ships `files/codex/auth.json` fails the compose with ``Remove `files/codex/auth.json` from module <name>.`` and the next line ``A Codex run takes its model key from the run, not from a file.`` |
 | `opencode` | `env OPENCODE_CONFIG_DIR=${dir} opencode` | `skills/` linked, beside `opencode.json`, the agents, commands and hooks, since OpenCode reads the directory the way it reads `.opencode` | the model, servers, agents, commands, hooks and skills | the instructions, `AGENTS.md` |
 | `amp` | `amp --settings-file ${dir}/settings.json` | nothing more | the servers and the permissions | the skills and the instructions |
 | `gemini` | `env GEMINI_CLI_SYSTEM_SETTINGS_PATH=${dir}/settings.json gemini` | nothing more; the file is read as the system settings, over the user's and the workspace's | the model, servers and hooks | the skills, agents, commands and instructions |
@@ -1327,8 +2591,12 @@ entry that fills it, from the base's `bind`, the modules' `provides` and the che
 `bind`, absent when there are none; and `roles`, the same roles sorted, each `{role,
 agent, from}`, `from` being `base`, `provides <module>` or `bind`:
 `[{"role": "agents/developer", "agent": "typescript-developer", "from": "provides
-typescript"}]`. `qory harness inspect` and `qory harness compose --dry-run` print them in
-the Bind table, with `from` as the third column. An agent with a tier has `tier`. `tiers` lists each tier the agents use that has a map, with `model`, `effort` when set, and `from`: `--tier`, for an entry of `--tier` and `--tier-effort`, or the file that set it. `egress` is the union of the hosts the modules
+typescript"}]`. A group role (§References) is in `roles` alone, one row per member in the
+members' order, each with `group: true`, and after them one row with `replaced: true` for
+each member the checkout's `bind` replaced, so a reader sees which member the checkout
+dropped. `qory harness inspect` and `qory harness compose --dry-run` print them in
+the Bind table, with `from` as the third column and `group` or `replaced by bind` as the
+fourth. An agent with a tier has `tier`. `tiers` lists each tier the agents use that has a map, with `model`, `effort` when set, and `from`: `--tier`, for an entry of `--tier` and `--tier-effort`, or the file that set it. `sessions` is in the report of a `qory run` whose documents set `shared_run`, and absent from every other: one row per session composed so far, in order, each `{session, runtime, tiers}`, `tiers` as above for that session's compose, so the report shows the runtime and the tier map of each session. `egress` is the union of the hosts the modules
 declared (§The module manifest), sorted by host, each with the `modules` that declared it
 in stack order, and absent when no module declares; when one does, the target runtime's
 hosts, the model endpoint for `claude`, join under the runtime's name, so a stack
@@ -1408,7 +2676,8 @@ exports:                         # in a repository delivering stacks or modules 
 | `harness.runtime` | the document's `target.runtime` | one runtime name or a list; `--runtime` wins over it |
 | `harness.model` | the document's `target.model` | `--model` wins over it |
 | `harness.effort` | none | the effort value the main agent runs at, one of the values the runtime's descriptor in Forager lists for a run, passed in the place the descriptor lists for the effort: for `claude`, the flag `--effort`, with `low`, `medium`, `high`, `xhigh` or `max`. A runtime whose descriptor has no place for it gets none, and the compose prints a row. An empty value is no effort. `--effort` wins over it |
-| `harness.tiers` | none | the model id each tier maps to, for the agents whose `model` is `${qory:<tier>}`: a model id, or `{model, effort}`, the effort one of the values the runtime takes for an agent. The tiers are `light`, `fast` and `thinking`. In the user's file and an ancestor's it is the machine's map, the nearest file per tier; in the checkout root's file it is the repository's map, read under `extends` too. Per tier, `--tier`, with the effort of `--tier-effort` for the same tier, wins over the machine's map, and the machine's map over the repository's; an entry comes whole from one of the three, so `--tier-effort` needs `--tier` for its tier. |
+| `harness.tiers` | none | the model id each tier maps to, for the agents whose `model` is `${qory:<tier>}`: a model id, or `{model, effort}`, the effort one of the values the runtime takes for an agent. The tiers are `light`, `balanced` and `thinking`. In the user's file and an ancestor's it is the machine's map, the nearest file per tier; in the checkout root's file it is the repository's map, read under `extends` too. Per tier, `--tier`, with the effort of `--tier-effort` for the same tier, wins over the machine's map, and the machine's map over the repository's; an entry comes whole from one of the three, so `--tier-effort` needs `--tier` for its tier. |
+| `harness.runtimes` | none | the version `qory run` installs of each runtime, as in a stack (§The stack). Only the checkout root's file sets it. In the user's file, and in an ancestor's file that discovery or `-f` selects to compose (§Discovery), qory stops with `Move runtimes to the checkout's qory.yaml or to the base qory-stack.yaml.`, then `Only the checkout's qory.yaml and the base stack pin a runtime's version.` and `harness.runtimes is in <file>.` on the next two lines. In another ancestor's file, qory leaves the pin unread |
 | `harness.force` | `false` | what `--force` does on every compose; `--force=false` wins over it |
 | `harness.update` | `never` | `always` fetches every git source again on each compose; `--update` and `--update=false` win over it |
 | `harness.home` | `.qory/harness` | where the harness is composed: `.qory/harness` in the checkout, or a directory outside it, absolute or under `~`, containing one home per checkout as `<name>-<digest>` (§Rendering); `--home` wins over it |
@@ -1433,8 +2702,9 @@ exports:                         # in a repository delivering stacks or modules 
 Every key is optional; a file that sets none is read and changes nothing. A key the file
 does not read is refused, and the message has the file by its name. A list, such
 as `worktree.link`, is the nearest file's whole. `qory config` prints every effective
-value and the file it came from. Under `extends` the machine's keys of the checkout's
-file, `harness.runtime`, `harness.model` and the rest, `git` and `env` are not read;
+value and the file it came from. Under `extends` the machine harness settings of the
+checkout's file, `harness.runtime`, `harness.model` and the rest, and its `git` and
+`env` keys are not read;
 the document under `harness` is (§Extending a stack).
 
 **forager.yaml.** What `qory run` does on this machine is a second file,
@@ -1510,17 +2780,19 @@ wall:                            # the container the runtime starts in; absent: 
 | `wall.images_allow` | none: a run whose policy names an image by reference is refused, `image_not_allowed` | where a run's image may come from when the run's policy, the server's signed run configuration or `--policy`, names one by a reference pinned by digest, `NAME@sha256:` and 64 lower-case hexadecimal digits, in place of a name of `wall.images`: a list of the prefixes of the references the machine runs, in lower case and up to a whole part of a reference, such as `registry.example/agents/`, a registry and a path, or `registry.example/agents/go@`, a name and its `@`. `registry.example/agents` covers `registry.example/agents/go@sha256:…` and not `registry.example/agents-other/go@sha256:…`. Every command that reads the file refuses an empty entry, `*`, and one that is not such a prefix. An image by reference starts under the default image's runtime, with no nested Docker, so `qory run` refuses a list without a default, `wall.image` or `--image`; it runs as `wall.user`, which is then a numeric `uid:gid` with neither part 0 |
 | `wall.env` | none | names of variables of `qory run`'s environment that go into the container, such as the model credential, with `--env` adding to them. The launch's variables go in, `QORY_HARNESS_HOME` among them; nothing else of the environment does. A name with no value here is left out |
 | `wall.command` | `docker` | the program the adapter runs, such as `podman`, supported where the wall's conformance suite passes |
-| `wall.user` | `qory run`'s | the `uid:gid` the container runs as. Root is refused, so a machine where qory runs as root sets another, one that can write the checkout |
+| `wall.user` | `qory run`'s | the `uid:gid` the container runs as. A walled run needs qory as an ordinary user whose uid is the wall user's uid, so root is refused |
 | `wall.mounts` | none | what the container sees of the machine beside the checkout and the composed home, each at the same path as on the machine: an absolute path, with `:ro` after it for one the container cannot change; `--mount` adds to them. A socket, or a directory containing a container runtime's, is refused |
 | `wall.cpus`, `wall.memory`, `wall.pids_limit`, `wall.shm_size` | the engine's | what the container may use, as `docker run`'s flags of those names read them: `3.5`, `14g`, `4096`, `2g`. A flag of the same name sets another for one run |
 | `wall.setup` | `outside` | where the setup of a run from a control plane whose run configuration lists repositories runs, after qory fetched them and composed the harness, before the agent starts: `outside`, in a separate container of the run's image on the wall's network, which runs until the run closes, or until qory removes it: on a read run (docs/run.md, §Read workflows) before the agent starts, and on a run with a push step (docs/run.md, §The push step of a write run) before that step, or `inside`, in the agent's container. The setup is one `setup` step, `prepare`: it adds the files of a prebuilt image's copy of the repository and runs the repository's `postCreateCommand` and `postStartCommand`. Outside, the setup container gets the working folder, the agent's container's limits, the wall's proxy and authority variables, the run's placeholders, and the agent's variables from sources 2 to 5 of [a run's variables](../../../docs/run.md#a-runs-variables), with the same deny lists, `QORY_RUN_SYSTEM` and `QORY_RUN_REPOSITORIES` among them; a service that a setup command starts keeps running there, and the agent reaches it by the name `qory-setup`. A read run's agent cannot reach such a service. A setup command that exits otherwise than 0 fails the run before the agent starts |
 | `session.run.timeout` | none | how long a runtime may run, a duration such as `5h30m`. At the limit Forager stops it, `dev.qory.run.exited` contains `reason: timeout`, and `qory run` exits 124. `--timeout` sets another for one run, and `--timeout 0` none |
 | `session.run.stop_signal` | the runtime's descriptor's, else `SIGTERM` | the signal that requests a runtime to stop when Forager stops it, at the limit or on a signal to `qory run`: `SIGTERM`, `SIGINT`, `SIGHUP`, `SIGQUIT`, `SIGUSR1` or `SIGUSR2`. Runtimes differ in what a signal means, one closes its session on SIGINT and drops it on SIGTERM, so the runtime's descriptor defines which and the machine may set another; `--stop-signal` sets another for one run |
 | `session.run.stop_grace` | the runtime's descriptor's, else `10s` | how long a runtime gets between the stop signal and SIGKILL; `--stop-grace` sets another |
+| `session.run.inactivity` | none | how long an agent's session may run with no progress, a duration such as `90m`: no transcript of the session grows, the runtime and the setup commands write nothing, and no hook's event reaches the run. At the limit Forager stops the runtime, and the run closes `failed`, or the next-session request says `failed`. It applies to every session on the machine, a run from a run code included; no flag sets it |
 | `wall.ca_env` | `SSL_CERT_FILE`, `GIT_SSL_CAINFO`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `AWS_CA_BUNDLE` | the variables that point a program at the authorities it trusts, the image's or this machine's and the run's, when a run has a credential or path rules: in the container, or on this machine for a run without a wall |
+| `wall.step_file_env` | none; `GITHUB_ENV`, `GITHUB_PATH`, `GITHUB_OUTPUT`, `GITHUB_STATE` and `GITHUB_STEP_SUMMARY` always count | the variables of a CI job, such as `CI_STEP_ENV_FILE`, that point at its step files, which a CI step writes to pass values to the job's next steps or to its summary. The list adds to GitHub Actions' five and never removes one. `qory run` stops a walled run before the agent starts when a mount is or contains the file such a variable points at: the mount contains one of Forager's files (`mount_contains_forager_files`), as [docs/run.md](../../../docs/run.md#the-wall) describes |
 | `gateway.credentials.<name>` | none | a credential this machine has for its runs. Exactly one of `env`, a variable of `qory run`'s environment, `file`, an absolute path read whenever the token is used, and `adapter`, a program by its absolute path with its arguments, defines where the token comes from. An adapter prints the token with the hosts, the scheme and the paths it is for, the Forager contract's `credential.schema.json`, and takes the policy's argument as `${argument}` when `argument`, a regular expression, matches it whole; its `hosts` and `paths` here are the most it may claim. With `env` and `file`, `hosts`, `auth` (`scheme: bearer`, `basic` with `username`, or `header` with `header`) and `paths` define how the token is used. `placeholders` lists variables the container gets with a value that is no credential |
 | `gateway.tools` | none | The tools this machine has for its runs, by name. A run's policy selects among them, with an argument, and defines none. Behind a wall the gateway starts each for the run, outside the container, and the proxy hands it the requests it allows to the hosts the tool serves. |
-| `gateway.integrations.<key>` | none | an integration this machine declares: a program that speaks the [integration contract](https://github.com/qoryai/integrations/tree/v0.3.0/contracts/integration/v1), `program`, an absolute path or a name on the `PATH`, `qory-<key>` when absent, with `settings`, its settings document, `{}` when absent. The key is 1 to 64 of `a-z`, `0-9`, `_` and `-`, starting with a letter or a digit. The program is outside the checkout and outside every mount the wall makes read-write in the container, judged by where its links lead: a link on a `PATH` entry the checkout controls that resolves outside the checkout is judged by where it resolves. The rule applies to each run as it starts, so a program written into a directory while that directory was mounted read-write is judged by where it is at the start of each run; keep a program's directory out of the read-write mounts. The resolved program, every directory above it up to `/`, and every directory above each link on the way belong to root or the user running qory, and so does each link; other users may write none of them; a group may write one when it is root's, gid 0, `wheel`, `admin`, or the owner's primary group when its name is the owner's; a directory root owns with the sticky bit set keeps the rule. On a machine whose `PATH` is not its owner's alone, set `program` to its absolute path. `<program> describe` runs in `/`, in a separate process group, for 10 seconds at most; its settings schema is draft 2020-12 and marks a secret `writeOnly` on a property of the settings themselves, `properties.<name>`. qory checks the settings against the description; a value of a `writeOnly` setting is refused, since the settings go on a command line, and the setting's `<name>_file` defines the path of the file that contains it. The `credential` role defines the credential `<key>`: `adapter: [<program>, credential, --settings, <json>, --, "${argument}"]`, the settings as compact JSON with `<`, `>`, `&`, U+2028 and U+2029 escaped and every `$` written `\u0024`, and the role's `argument` and `hosts`. `qory run` describes the integrations a policy on this machine selects, and every one when the server supplies the policy; `qory config` describes every one. A name `gateway.credentials` defines itself is that section's: the integration defines no credential under it, `qory run` and `qory config` print a line that states it, and `qory config` alone describes it. A role qory does not expand is left alone, and an integration that plays none it expands is refused |
+| `gateway.integrations.<key>` | none | an integration this machine declares: a program that speaks the [integration contract](https://github.com/qoryai/integrations/tree/b5ae1a43582ee58a490f17edb0fce2e4c19a6c6d/contracts/integration/v1), `program`, an absolute path or a name on the `PATH`, `qory-<key>` when absent, with `settings`, its settings document, `{}` when absent. The key is 1 to 64 of `a-z`, `0-9`, `_` and `-`, starting with a letter or a digit. The program is outside the checkout and outside every mount the wall makes read-write in the container, judged by where its links lead: a link on a `PATH` entry the checkout controls that resolves outside the checkout is judged by where it resolves. The rule applies to each run as it starts, so a program written into a directory while that directory was mounted read-write is judged by where it is at the start of each run; keep a program's directory out of the read-write mounts. The resolved program, every directory above it up to `/`, and every directory above each link on the way belong to root or the user running qory, and so does each link; other users may write none of them; a group may write one when it is root's, gid 0, `wheel`, `admin`, or the owner's primary group when its name is the owner's; a directory root owns with the sticky bit set keeps the rule. On a machine whose `PATH` is not its owner's alone, set `program` to its absolute path. `<program> describe` runs in `/`, in a separate process group, for 10 seconds at most; its settings schema is draft 2020-12 and marks a secret `writeOnly` on a property of the settings themselves, `properties.<name>`. qory checks the settings against the description; a `writeOnly` setting with a value ends the command with an error, since the settings go on a command line, and the setting's `<name>_file` defines the path of the file that contains it. The `credential` role defines the credential `<key>`: `adapter: [<program>, credential, --settings, <json>, --, "${argument}"]`, the settings as compact JSON with `<`, `>`, `&`, U+2028 and U+2029 escaped and every `$` written `\u0024`, and the role's `argument` and `hosts`. `qory run` describes the integrations a policy on this machine selects, and every one when the server supplies the policy; `qory config` describes every one. A name `gateway.credentials` defines itself is that section's: the integration defines no credential under it, `qory run` and `qory config` print a line that states it, and `qory config` alone describes it. A role qory does not expand is left alone, and an integration that plays none it expands ends the command with an error |
 | `wall.helper` | this binary, on Linux | the absolute path of a static Linux build of qory for the engine's architecture, mounted read-only into the container as the relay, the hook forwarder, and what starts the daemon of an image with `docker: true`. Required where qory itself is not a Linux build |
 
 `gateway.egress` is the machine's policy. One run may bring a policy file, `qory run
@@ -1575,6 +2847,6 @@ not read does. The schema is [forager.schema.json](forager.schema.json). The sch
 | 1 | anything not listed below: a file that could not be written, a git source that could not be fetched |
 | 2 | a mistake in the input: the command line, the stack, a module, a fragment |
 | 3 | a collision, printed with the excludes that resolve it |
-| 4 | a path qory did not write standing where a link goes, which `--force` may replace |
+| 4 | a path qory did not write standing where a link goes, which `--force` may replace, or a folder at the home's `inputs.json` that stops `remove --runtime` |
 | 5 | the running qory is outside the range a document's `qory` key declares |
 | 6 | `--check`: the home does not match what the stack and modules define, or nothing is composed |

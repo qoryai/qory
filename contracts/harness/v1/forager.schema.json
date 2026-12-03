@@ -255,6 +255,13 @@
                   "type": "string",
                   "pattern": "^[!-~]{1,32}$"
                 }
+              },
+              "steps": {
+                "description": "read: the gateway also sets the token on a check's GET and HEAD requests to the credential's hosts and paths, such as a download from a private package source, and refuses the check's requests to those hosts with another method, such as POST, with 403; a GET outside paths goes through without the token. The check never gets the token. It needs paths, and a model key takes none. Use a token that can only read packages.",
+                "type": "string",
+                "enum": [
+                  "read"
+                ]
               }
             }
           }
@@ -423,7 +430,7 @@
           "additionalProperties": false,
           "properties": {
             "timeout": {
-              "description": "How long a runtime may run, as a duration: 5h30m. At the limit Forager stops it and dev.qory.run.exited reports the limit as the reason. Default no limit. --timeout sets another for one run. A run from a run code does not use it: it takes its time limit from Qory Apiary's response to the code, else from its workflow, else 3 hours.",
+              "description": "How long a runtime may run, as a duration: 5h30m. At the limit Forager stops it and dev.qory.run.exited reports the limit as the reason. Default no limit. --timeout sets another for one run. A run from a run code does not use it: it takes its time limit from Qory Apiary's response to the code, and has none when the response sets none.",
               "type": "string",
               "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))+$"
             },
@@ -433,6 +440,11 @@
             },
             "stop_grace": {
               "description": "How long a runtime gets between the stop signal and SIGKILL when Forager stops it, at the limit or on a signal to qory run: the time a session needs to close what it has open. Default the runtime's descriptor's, and 10s when it defines none. --stop-grace sets another for one run.",
+              "type": "string",
+              "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))+$"
+            },
+            "inactivity": {
+              "description": "How long an agent's session may run with no progress, as a duration: 1h30m. Progress is a transcript of the session that grows, output of the runtime or of a setup command, or a hook's record. At the limit Forager stops the runtime, and the session fails. It applies to every session on this machine, a run from a run code too. Set it longer than the longest single shell call of the harness: during one shell call nothing shows progress. Default no limit.",
               "type": "string",
               "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))+$"
             }
@@ -539,7 +551,7 @@
           }
         },
         "user": {
-          "description": "The uid:gid the container runs as. Default qory run's, so the checkout's files keep their owner. Root is refused; a machine where qory runs as root sets another.",
+          "description": "The uid:gid the container runs as. Default qory run's, so the checkout's files keep their owner. A walled run needs qory as an ordinary user whose uid is the wall user's uid, so root is refused.",
           "type": "string",
           "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*(:[A-Za-z0-9_][A-Za-z0-9_.-]*)?$"
         },
@@ -574,6 +586,15 @@
         },
         "ca_env": {
           "description": "The variables that point a program at the bundle of authorities it trusts, the image's or this machine's and the run's, when an authority is made for the run: in the container, or on this machine for a run without a wall. Default SSL_CERT_FILE, GIT_SSL_CAINFO, NODE_EXTRA_CA_CERTS, REQUESTS_CA_BUNDLE, CURL_CA_BUNDLE, AWS_CA_BUNDLE.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+          }
+        },
+        "step_file_env": {
+          "description": "The variables of a CI job that point at its step files, which a CI step writes to pass values to the job's next steps or to its summary. qory run counts such a file as one of Forager's files and stops a walled run before the agent starts when a mount is or contains it. The list adds to GITHUB_ENV, GITHUB_PATH, GITHUB_OUTPUT, GITHUB_STATE and GITHUB_STEP_SUMMARY, which qory run always protects. Default none.",
           "type": "array",
           "uniqueItems": true,
           "items": {

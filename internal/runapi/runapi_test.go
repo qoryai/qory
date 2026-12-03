@@ -12,6 +12,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -23,9 +25,9 @@ import (
 const (
 	snapshotExample = `{
   "version": 1,
-  "work_item": {"id": "wi_1", "number": 12, "url": "https://example.test/wi_1"},
+  "work_item": {"id": "wi_1", "number": 12, "url": "https://example.test/wi_1", "take_in": {"number": 2}},
   "run": {"id": "run-1", "number": 57, "workflow": "capture-demo", "round": 2},
-  "stage": {"id": "st_1", "name": "Build", "round": 2, "rounds": 3, "state": "running"},
+  "stage": {"id": "st_1", "name": "Build", "slug": "build", "round": 2, "rounds": 3, "state": "running"},
   "inputs": [
     {"type": "acceptance-criteria", "required": true, "version": {"id": "av_1", "number": 2}}
   ],
@@ -50,7 +52,7 @@ const (
   "version": 1,
   "work_item": {"id": "wi_1", "number": 12, "url": "https://example.test/wi_1"},
   "run": {"id": "run-1", "number": 57, "workflow": null, "round": null},
-  "stage": {"id": null, "name": null, "round": null, "rounds": null, "state": null},
+  "stage": {"id": null, "name": null, "slug": null, "round": null, "rounds": null, "state": null},
   "inputs": [],
   "outputs": [],
   "verdict": null,
@@ -76,6 +78,7 @@ const (
           "id": "av_2",
           "number": 2,
           "writer": {"kind": "run", "run_id": "run-1"},
+          "cancelled": true,
           "stage_id": "st_1",
           "note": null,
           "at": "2026-10-31T09:00:00Z",
@@ -199,11 +202,12 @@ func TestWorkItemReadsTheSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if snapshot.WorkItem.ID != "wi_1" || snapshot.WorkItem.Number != 12 {
+	if snapshot.WorkItem.ID != "wi_1" || snapshot.WorkItem.Number != 12 || snapshot.WorkItem.TakeIn.Number != 2 {
 		t.Errorf("work item = %+v", snapshot.WorkItem)
 	}
 
-	if snapshot.Run.Number != 57 || *snapshot.Run.Workflow != "capture-demo" || *snapshot.Run.Round != 2 || *snapshot.Stage.Name != "Build" {
+	if snapshot.Run.Number != 57 || *snapshot.Run.Workflow != "capture-demo" || *snapshot.Run.Round != 2 || *snapshot.Stage.Name != "Build" ||
+		*snapshot.Stage.Slug != "build" {
 		t.Errorf("run = %+v, stage = %+v", snapshot.Run, snapshot.Stage)
 	}
 
@@ -253,7 +257,7 @@ func TestWorkItemReadsAWorkItemInNoStage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if snapshot.Stage.ID != nil || snapshot.Stage.Name != nil || snapshot.Run.Workflow != nil ||
+	if snapshot.Stage.ID != nil || snapshot.Stage.Name != nil || snapshot.Stage.Slug != nil || snapshot.Run.Workflow != nil ||
 		snapshot.Verdict != nil {
 		t.Errorf("snapshot = %+v", snapshot)
 	}
@@ -280,7 +284,7 @@ func TestArtifactsReadsTheIndex(t *testing.T) {
 	}
 
 	version := artifact.Versions[0]
-	if version.Writer.Kind != "run" || version.Writer.RunID != "run-1" || version.Note != nil ||
+	if version.Writer.Kind != "run" || version.Writer.RunID != "run-1" || !version.Cancelled || version.Note != nil ||
 		version.Files[0].Size != 1048576 || version.Approvals[0].By.Name != "dana" {
 		t.Errorf("version = %+v", version)
 	}
@@ -479,6 +483,79 @@ func TestPushArtifactLeavesOutAnEmptyNameAndNote(t *testing.T) {
 	}
 }
 
+// TestProcessTypesAreTheFourThatApiaryReads pins the list: Qory Apiary's run API refuses a
+// withdrawal of these types with 422 type_not_withdrawable.
+func TestProcessTypesAreTheFourThatApiaryReads(t *testing.T) {
+	want := []string{"questions", "review-comments", "verdict", "proposal"}
+	if fmt.Sprint(runapi.ProcessTypes) != fmt.Sprint(want) {
+		t.Errorf("ProcessTypes = %v, want %v", runapi.ProcessTypes, want)
+	}
+}
+
+func TestPushArtifactSendsAWithdrawalWithNoFiles(t *testing.T) {
+	client := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+
+		want := `{"type":"demo-script","name":"scenario-2","withdraw":true,"files":[]}`
+		if string(raw) != want {
+			t.Errorf("body = %s", raw)
+		}
+
+		respond(http.StatusCreated, pushedExample)(w, r)
+	})
+
+	_, err := client.PushArtifact(context.Background(), runapi.Push{Type: "demo-script", Name: "scenario-2", Withdraw: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestArtifactsReadsAWithdrawnVersion(t *testing.T) {
+	index := `{"version":1,"artifacts":[{"type":"demo-script","name":"scenario-2","stage_id":null,"approved_version":null,` +
+		`"newest_version":2,"changed_after_approval":false,"versions":[` +
+		`{"id":"av_1","number":1,"writer":{"kind":"run","run_id":"r"},"cancelled":false,"withdrawn":false,"files":[],"approvals":[]},` +
+		`{"id":"av_2","number":2,"writer":{"kind":"run","run_id":"r"},"cancelled":false,"withdrawn":true,"files":[],"approvals":[]}]}]}`
+
+	client := serve(t, respond(http.StatusOK, index))
+
+	got, err := client.Artifacts(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	versions := got.Artifacts[0].Versions
+	if versions[0].Withdrawn || !versions[1].Withdrawn || len(versions[1].Files) != 0 {
+		t.Errorf("versions = %+v", versions)
+	}
+}
+
+// TestArtifactsReadsTheWritersWorkflow reads writer.workflow of each version: a string for
+// a run with a workflow, nil for null and for a version with no member, as a person's.
+func TestArtifactsReadsTheWritersWorkflow(t *testing.T) {
+	index := `{"version":1,"artifacts":[{"type":"check-lock","name":"main","stage_id":null,"approved_version":null,` +
+		`"newest_version":3,"changed_after_approval":false,"versions":[` +
+		`{"id":"av_1","number":1,"writer":{"kind":"run","run_id":"r","workflow":"write-checks"},"cancelled":false,"withdrawn":false,"files":[],"approvals":[]},` +
+		`{"id":"av_2","number":2,"writer":{"kind":"run","run_id":"r","workflow":null},"cancelled":false,"withdrawn":false,"files":[],"approvals":[]},` +
+		`{"id":"av_3","number":3,"writer":{"kind":"person","name":"Ada"},"cancelled":false,"withdrawn":false,"files":[],"approvals":[]}]}]}`
+
+	client := serve(t, respond(http.StatusOK, index))
+
+	got, err := client.Artifacts(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	versions := got.Artifacts[0].Versions
+	if w := versions[0].Writer.Workflow; w == nil || *w != "write-checks" {
+		t.Errorf("version 1 has the workflow %v, want write-checks", w)
+	}
+	for _, v := range versions[1:] {
+		if v.Writer.Workflow != nil {
+			t.Errorf("version %d has the workflow %q, want none", v.Number, *v.Writer.Workflow)
+		}
+	}
+}
+
 func TestPushArtifactSendsNothingOverTheLimit(t *testing.T) {
 	client := serve(t, func(_ http.ResponseWriter, r *http.Request) {
 		t.Errorf("request sent: %s", r.RequestURI)
@@ -531,7 +608,7 @@ func TestAnUnavailablePushSaysToReadTheIndexFirst(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			client := serve(t, respond(http.StatusServiceUnavailable, body))
 
-			_, err := client.PushVerdict(context.Background(), runapi.VerdictPassed, nil)
+			_, err := client.PushVerdict(context.Background(), runapi.VerdictPassed, nil, nil)
 
 			want := "Read the artifact index, and try again if the version is not there. " +
 				"POST /verdict may have stored it (503 unavailable)."
@@ -554,6 +631,9 @@ func TestPushVerdictSendsTheBodyTheRunAPIReads(t *testing.T) {
 			{Text: "The checks script failed.", Action: runapi.ActionRunAgain},
 		}, `{"verdict":"escalate","points":[{"text":"The spec does not say which customers see the price.","action":"answer","question":"q4"},` +
 			`{"text":"The checks script failed.","action":"run_again"}]}`},
+		{runapi.VerdictChangesRequested, []runapi.Point{
+			{Text: "The checks script failed.", Action: runapi.ActionRunAgain, Fix: "Fix the link to /docs/start."},
+		}, `{"verdict":"changes-requested","points":[{"text":"The checks script failed.","action":"run_again","fix":"Fix the link to /docs/start."}]}`},
 		// Escaped, 20 points of 500 of these would pass the limit of the body.
 		{runapi.VerdictEscalate, []runapi.Point{{Text: "a < b & c", Action: runapi.ActionRunAgain}},
 			`{"verdict":"escalate","points":[{"text":"a < b & c","action":"run_again"}]}`},
@@ -571,13 +651,46 @@ func TestPushVerdictSendsTheBodyTheRunAPIReads(t *testing.T) {
 				`{"version": 1, "artifact": {"type": "verdict", "name": "main", "version": {"id": "av_4", "number": 4}}}`)(w, r)
 		})
 
-		pushed, err := client.PushVerdict(context.Background(), c.verdict, c.points)
+		pushed, err := client.PushVerdict(context.Background(), c.verdict, c.points, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 
 		if pushed.Type != "verdict" || pushed.Version.Number != 4 {
 			t.Errorf("pushed = %+v", pushed)
+		}
+	}
+}
+
+// TestPushVerdictSendsTheTrack sends track after points, as the member track, and sends no
+// member for a nil track.
+func TestPushVerdictSendsTheTrack(t *testing.T) {
+	points := []runapi.Point{{Text: "The checks script failed.", Action: runapi.ActionRunAgain}}
+
+	for _, c := range []struct {
+		verdict string
+		points  []runapi.Point
+		track   *runapi.Track
+		want    string
+	}{
+		{runapi.VerdictPassed, nil, &runapi.Track{ID: "small-change", Reason: "One file < two & more."},
+			`{"verdict":"passed","track":{"id":"small-change","reason":"One file < two & more."}}`},
+		{runapi.VerdictChangesRequested, points, &runapi.Track{ID: "standard", Reason: "A person decides."},
+			`{"verdict":"changes-requested","points":[{"text":"The checks script failed.","action":"run_again"}],` +
+				`"track":{"id":"standard","reason":"A person decides."}}`},
+		{runapi.VerdictPassed, nil, nil, `{"verdict":"passed"}`},
+	} {
+		client := serve(t, func(w http.ResponseWriter, r *http.Request) {
+			if raw, _ := io.ReadAll(r.Body); string(raw) != c.want {
+				t.Errorf("body = %s, want %s", raw, c.want)
+			}
+
+			respond(http.StatusCreated,
+				`{"version": 1, "artifact": {"type": "verdict", "name": "main", "version": {"id": "av_4", "number": 4}}}`)(w, r)
+		})
+
+		if _, err := client.PushVerdict(context.Background(), c.verdict, c.points, c.track); err != nil {
+			t.Fatal(err)
 		}
 	}
 }
@@ -595,9 +708,9 @@ func TestErrorsStartWithTheFix(t *testing.T) {
 	}{
 		{
 			"a message of the run API", http.StatusUnprocessableEntity, "",
-			`{"error":"unknown_type","type":"branch","message":"Define the artifact type branch in the workspace's Artifact types, then run the round again."}`,
+			`{"error":"unknown_type","type":"submission","message":"Define the artifact type submission in the workspace's Artifact types, then run the round again."}`,
 			runapi.CodeUnknownType,
-			"Define the artifact type branch in the workspace's Artifact types, then run the round again.",
+			"Define the artifact type submission in the workspace's Artifact types, then run the round again.",
 		},
 		{
 			"invalid request", http.StatusBadRequest, "", `{"error":"invalid_request","names":["files[0].filename"]}`,
@@ -696,7 +809,7 @@ func TestErrorsStartWithTheFix(t *testing.T) {
 func TestATooLargeVerdictHasTheVerdictLimit(t *testing.T) {
 	client := serve(t, respond(http.StatusRequestEntityTooLarge, `{"error":"payload_too_large"}`))
 
-	_, err := client.PushVerdict(context.Background(), runapi.VerdictPassed, nil)
+	_, err := client.PushVerdict(context.Background(), runapi.VerdictPassed, nil, nil)
 
 	want := "Shrink the request to at most 65536 bytes encoded. POST /verdict returned 413 payload_too_large."
 	if err == nil || err.Error() != want {
@@ -717,6 +830,79 @@ func TestAPushErrorHasItsMembers(t *testing.T) {
 
 	if apiError.Type != "demo-video" || apiError.Limit != 209715200 || apiError.Code != runapi.CodeTooLarge {
 		t.Errorf("error = %+v", apiError)
+	}
+}
+
+// TestAnAnswerMemberInAnotherCaseIsNotRead reads each answer of the run API with a second
+// member written in another case after the defined one, such as "Version" beside
+// "version": the client keeps the defined member's value. A build that matches member
+// names in any case fails here.
+func TestAnAnswerMemberInAnotherCaseIsNotRead(t *testing.T) {
+	snapshot := strings.Replace(snapshotExample, `"notes": [`, `"pushed_commits": [{"system": "github", "path": "o/r",`+
+		` "commit": "abc", "run_id": "run-0", "cancelled": false, "at": "2026-10-30T09:00:00Z"}],
+  "notes": [`, 1)
+	// read is the answer body as the client reads it, without Raw.
+	read := map[string]func(t *testing.T, body string) (any, error){
+		"work item": func(t *testing.T, body string) (any, error) {
+			got, err := serve(t, respond(http.StatusOK, body)).WorkItem(context.Background())
+			if got != nil {
+				got.Raw = nil
+			}
+			return got, err
+		},
+		"index": func(t *testing.T, body string) (any, error) {
+			got, err := serve(t, respond(http.StatusOK, body)).Artifacts(context.Background())
+			if got != nil {
+				got.Raw = nil
+			}
+			return got, err
+		},
+		"push": func(t *testing.T, body string) (any, error) {
+			return serve(t, respond(http.StatusCreated, body)).PushArtifact(context.Background(), runapi.Push{Type: "screenshot"})
+		},
+		"error": func(t *testing.T, body string) (any, error) {
+			_, err := serve(t, respond(http.StatusUnprocessableEntity, body)).PushArtifact(context.Background(), runapi.Push{Type: "screenshot"})
+			return nil, err
+		},
+	}
+	tooLarge := `{"error":"too_large","type":"demo-video","limit":1,"names":["a"],"message":"m","findings":["f"]}`
+	for _, c := range []struct {
+		answer, body, defined, variant string
+	}{
+		{"work item", snapshot, `"version": 1,`, `"Version": 2,`},
+		{"work item", snapshot, `"url": "https://example.test/wi_1"`, `, "ID": "wi_2"`},
+		{"work item", snapshot, `"workflow": "capture-demo", "round": 2`, `, "Number": 58`},
+		{"work item", snapshot, `"state": "running"`, `, "Name": "Other"`},
+		{"work item", snapshot, `"version": {"id": "av_1", "number": 2}`, `, "Required": false`},
+		{"work item", snapshot, `{"id": "av_1", "number": 2`, `, "ID": "av_9"`},
+		{"work item", snapshot, `"check": "missing"`, `, "Check": "passed"`},
+		{"work item", snapshot, `"version": {"id": "av_2", "number": 1}`, `, "Verdict": "passed"`},
+		{"work item", snapshot, `"at": "2026-10-30T09:00:00Z"`, `, "Commit": "def"`},
+		{"work item", snapshot, `"comments_omitted": 0,`, ` "Inputs": [], "Notes": [], "Run": {"number": 1},`},
+		{"index", indexExample, `"version": 1,`, `"Version": 2,`},
+		{"index", indexExample, `"newest_version": 2,`, ` "Newest_Version": 3,`},
+		{"index", indexExample, `"cancelled": true,`, ` "Cancelled": false,`},
+		{"index", indexExample, `"run_id": "run-1"`, `, "Kind": "person"`},
+		{"index", indexExample, `"sha256": "abc"`, `, "Size": 1`},
+		{"index", indexExample, `"by": {"name": "dana"`, `, "Name": "eve"`},
+		{"index", indexExample, "\n    }\n  ]", `, "Artifacts": []`},
+		{"push", pushedExample, `"number": 3`, `, "Number": 4`},
+		{"push", pushedExample, `"name": "checkout"`, `, "Name": "other"`},
+		{"push", pushedExample, `"number": 3}}`, `, "Artifact": {"name": "other"}`},
+		{"error", tooLarge, `"error":"too_large"`, `,"Error":"other"`},
+		{"error", tooLarge, `"findings":["f"]`, `,"Type":"other","Limit":2,"Names":[],"Message":"","Findings":[]`},
+	} {
+		t.Run(c.answer+" "+c.variant, func(t *testing.T) {
+			if strings.Count(c.body, c.defined) != 1 {
+				t.Fatalf("the body has %q %d times, want once", c.defined, strings.Count(c.body, c.defined))
+			}
+			body := strings.Replace(c.body, c.defined, c.defined+c.variant, 1)
+			want, wantErr := read[c.answer](t, c.body)
+			got, err := read[c.answer](t, body)
+			if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(err, wantErr) {
+				t.Errorf("read %+v, %v, want %+v, %v", got, err, want, wantErr)
+			}
+		})
 	}
 }
 
@@ -781,6 +967,383 @@ func TestACancelledContextIsNotAGatewayError(t *testing.T) {
 	}
 
 	if !strings.HasPrefix(err.Error(), "Run the command again.") {
+		t.Errorf("err = %q", err)
+	}
+}
+
+func TestPushVerdictSendsTheRunsRequest(t *testing.T) {
+	const body = `{"verdict":"escalate","points":[{"text":"The checks script failed.","action":"run_again"}],"track":{"id":"small","reason":"One file."}}`
+	var headers http.Header
+	client := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/runs/run-1/verdict" {
+			t.Errorf("request = %s %s", r.Method, r.URL.Path)
+		}
+		headers = r.Header.Clone()
+		if raw, _ := io.ReadAll(r.Body); string(raw) != body {
+			t.Errorf("body = %s", raw)
+		}
+		respond(http.StatusCreated,
+			`{"version": 1, "artifact": {"type": "verdict", "name": "main", "version": {"id": "av_4", "number": 4}}}`)(w, r)
+	})
+
+	pushed, err := client.PushVerdict(context.Background(), runapi.VerdictEscalate,
+		[]runapi.Point{{Text: "The checks script failed.", Action: runapi.ActionRunAgain}},
+		&runapi.Track{ID: "small", Reason: "One file."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pushed.Type != "verdict" || pushed.Version.Number != 4 {
+		t.Errorf("pushed = %+v", pushed)
+	}
+	if got := headers.Get("Content-Type"); got != "application/json" {
+		t.Errorf("Content-Type = %q", got)
+	}
+}
+
+func TestPushVerdictMapsTheErrorsOfThePost(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		status int
+		body   string
+		code   string
+	}{
+		{"a refused document", http.StatusUnprocessableEntity, `{"error":"invalid_verdict","message":"Fix the verdict."}`, "invalid_verdict"},
+		{"a missing run", http.StatusNotFound, `{"error":"unknown_run"}`, "unknown_run"},
+		{"a rate limit", http.StatusTooManyRequests, `{"error":"rate_limited"}`, runapi.CodeRateLimited},
+		{"an unavailable run API", http.StatusServiceUnavailable, `{"error":"unavailable"}`, "unavailable"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			client := serve(t, respond(c.status, c.body))
+
+			_, err := client.PushVerdict(context.Background(), runapi.VerdictPassed, nil, nil)
+
+			var apiError *runapi.Error
+			if !errors.As(err, &apiError) || apiError.Status != c.status || apiError.Code != c.code || apiError.Request != "POST /verdict" {
+				t.Fatalf("err = %v, error = %+v", err, apiError)
+			}
+		})
+	}
+}
+
+// verdictOfBytes returns one point such that the body of an escalate verdict with it has
+// exactly size bytes.
+func verdictOfBytes(t *testing.T, size int) []runapi.Point {
+	t.Helper()
+
+	empty, err := runapi.VerdictBody(runapi.VerdictEscalate, []runapi.Point{{Action: runapi.ActionRunAgain}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return []runapi.Point{{Text: strings.Repeat("a", size-len(empty)), Action: runapi.ActionRunAgain}}
+}
+
+func TestPushVerdictRefusesABodyOverTheVerdictLimit(t *testing.T) {
+	client := serve(t, func(http.ResponseWriter, *http.Request) { t.Error("a request went out") })
+
+	_, err := client.PushVerdict(context.Background(), runapi.VerdictEscalate, verdictOfBytes(t, 64<<10+1), nil)
+
+	var apiError *runapi.Error
+	if !errors.As(err, &apiError) || apiError.Code != runapi.CodePayloadTooLarge || apiError.Limit != 64<<10 {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestPushVerdictAcceptsABodyOfExactlyTheLimit(t *testing.T) {
+	var got int
+	client := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		got = len(raw)
+		respond(http.StatusCreated,
+			`{"version": 1, "artifact": {"type": "verdict", "name": "main", "version": {"id": "av_4", "number": 4}}}`)(w, r)
+	})
+
+	if _, err := client.PushVerdict(context.Background(), runapi.VerdictEscalate, verdictOfBytes(t, 64<<10), nil); err != nil {
+		t.Fatal(err)
+	}
+	if got != 64<<10 {
+		t.Errorf("the server read %d bytes, want %d", got, 64<<10)
+	}
+}
+
+func TestPushedCommitsBodyIsTheBodyTheRunAPIReads(t *testing.T) {
+	const commit = "0123456789abcdef0123456789abcdef01234567"
+
+	body, err := runapi.PushedCommitsBody([]runapi.PushedCommit{
+		{System: "github.com", Path: "acme/web", Commit: commit},
+		{System: "github.com", Path: "acme/lib", Commit: strings.Repeat("b", 64)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := `{"repositories":[{"system":"github.com","path":"acme/web","commit":"` + commit +
+		`"},{"system":"github.com","path":"acme/lib","commit":"` + strings.Repeat("b", 64) + `"}]}`
+	if string(body) != want {
+		t.Errorf("body = %s, want %s", body, want)
+	}
+}
+
+func TestPushedCommitsBodyRejectsAnInvalidList(t *testing.T) {
+	good := runapi.PushedCommit{System: "s", Path: "p", Commit: strings.Repeat("a", 40)}
+
+	for name, commits := range map[string][]runapi.PushedCommit{
+		"none":      nil,
+		"65":        append(make([]runapi.PushedCommit, 64), good),
+		"short":     {{System: "s", Path: "p", Commit: "abc1234"}},
+		"uppercase": {{System: "s", Path: "p", Commit: strings.Repeat("A", 40)}},
+	} {
+		if body, err := runapi.PushedCommitsBody(commits); body != nil || !runapi.HasCode(err, runapi.CodeInvalidRequest) {
+			t.Errorf("%s: body = %s, err = %v, want invalid_request", name, body, err)
+		}
+	}
+}
+
+// pushedBody is the body that qory sends for commits.
+func pushedBody(t *testing.T, commits []runapi.PushedCommit) []byte {
+	t.Helper()
+
+	body, err := runapi.EncodePushedCommits(commits)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return body
+}
+
+func TestSplitPushedCommitsKeepsOrderAndBothLimits(t *testing.T) {
+	quotes := strings.Repeat(`"`, 256)
+
+	var commits []runapi.PushedCommit
+	for i := range 128 {
+		commits = append(commits, runapi.PushedCommit{System: quotes, Path: quotes, Commit: fmt.Sprintf("%064x", i)})
+	}
+
+	// 64 of these rows encode to more than the byte limit, so the byte limit cuts first.
+	if got := len(pushedBody(t, commits[:runapi.MaxPushedCommits])); got <= runapi.MaxPushedCommitsBytes {
+		t.Fatalf("64 rows encode to %d bytes, want more than %d", got, runapi.MaxPushedCommitsBytes)
+	}
+
+	calls := runapi.SplitPushedCommits(commits)
+
+	if rowLimitCalls := (len(commits) + runapi.MaxPushedCommits - 1) / runapi.MaxPushedCommits; len(calls) <= rowLimitCalls {
+		t.Errorf("%d calls, want more than the %d that the row limit gives", len(calls), rowLimitCalls)
+	}
+
+	var joined []runapi.PushedCommit
+
+	for i, call := range calls {
+		size := len(pushedBody(t, call))
+		if len(call) == 0 || len(call) > runapi.MaxPushedCommits || size > runapi.MaxPushedCommitsBytes {
+			t.Errorf("call %d has %d repositories and %d bytes", i, len(call), size)
+		}
+
+		// Each call but the last is the longest that fits: the next row would break a limit.
+		if i < len(calls)-1 && len(call) < runapi.MaxPushedCommits {
+			next := slices.Concat(call, calls[i+1][:1])
+			if got := len(pushedBody(t, next)); got <= runapi.MaxPushedCommitsBytes {
+				t.Errorf("call %d has %d repositories and %d bytes, and the next row fits (%d bytes)", i, len(call), size, got)
+			}
+		}
+
+		joined = append(joined, call...)
+	}
+
+	if !slices.Equal(joined, commits) {
+		t.Errorf("the calls have %d repositories in another order than the %d given", len(joined), len(commits))
+	}
+
+	if got := runapi.SplitPushedCommits(nil); got != nil {
+		t.Errorf("no commits are the calls %v", got)
+	}
+
+	commit := strings.Repeat("a", 64)
+	huge := runapi.PushedCommit{System: strings.Repeat("x", 70000), Path: "p", Commit: commit}
+	if got := runapi.SplitPushedCommits([]runapi.PushedCommit{commits[0], huge, commits[1]}); len(got) != 3 {
+		t.Errorf("a repository over the limit alone gives %d calls, want 3", len(got))
+	}
+}
+
+func TestSplitPushedCommitsKeepsABodyOfExactlyTheLimitInOneCall(t *testing.T) {
+	commit := strings.Repeat("a", 64)
+	first := runapi.PushedCommit{System: "s", Path: "p", Commit: commit}
+
+	// The second row's system is padded with plain bytes until the body has the limit's size.
+	withPadding := func(n int) []runapi.PushedCommit {
+		return []runapi.PushedCommit{first, {System: strings.Repeat("x", n), Path: "p", Commit: commit}}
+	}
+
+	padding := runapi.MaxPushedCommitsBytes - len(pushedBody(t, withPadding(0)))
+
+	exact := withPadding(padding)
+	if got := len(pushedBody(t, exact)); got != runapi.MaxPushedCommitsBytes {
+		t.Fatalf("the list encodes to %d bytes, want %d", got, runapi.MaxPushedCommitsBytes)
+	}
+
+	if got := runapi.SplitPushedCommits(exact); len(got) != 1 || len(got[0]) != 2 {
+		t.Errorf("a body of %d bytes gives %d calls, want 1 call of 2 repositories", runapi.MaxPushedCommitsBytes, len(got))
+	}
+
+	over := withPadding(padding + 1)
+	if got := len(pushedBody(t, over)); got != runapi.MaxPushedCommitsBytes+1 {
+		t.Fatalf("the list encodes to %d bytes, want %d", got, runapi.MaxPushedCommitsBytes+1)
+	}
+
+	if got := runapi.SplitPushedCommits(over); len(got) != 2 || len(got[0]) != 1 || len(got[1]) != 1 {
+		t.Errorf("a body of %d bytes gives %d calls, want 2 calls of 1 repository", runapi.MaxPushedCommitsBytes+1, len(got))
+	}
+}
+
+// isCall reports whether err is a [runapi.CallError].
+func isCall(err error) bool { return errors.As(err, new(*runapi.CallError)) }
+
+// TestASentRequestThatFailsIsACallError is every failure of a request that the client sent: an
+// error status, a gateway it cannot reach, a response it cannot read, and the bytes of a
+// download that differ from the index. Each is a CallError, with the text of its cause.
+func TestASentRequestThatFailsIsACallError(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	gone, err := runapi.New(server.URL+"/v1/runs/run-1", http.DefaultClient)
+	server.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := []byte("the bytes")
+	for name, call := range map[string]func() error{
+		"error status": func() error {
+			_, err := serve(t, respond(http.StatusInternalServerError, `{"error":"unavailable"}`)).Artifacts(context.Background())
+			return err
+		},
+		"no response": func() error { _, err := gone.WorkItem(context.Background()); return err },
+		"no JSON": func() error {
+			_, err := serve(t, respond(http.StatusOK, `<html>`)).WorkItem(context.Background())
+			return err
+		},
+		"post answered 422": func() error {
+			_, err := serve(t, respond(http.StatusUnprocessableEntity, `{"error":"unknown_type"}`)).
+				PushArtifact(context.Background(), runapi.Push{Type: "demo-video"})
+			return err
+		},
+		"download status": func() error {
+			return serve(t, respond(http.StatusNotFound, `{"error":"not_found"}`)).
+				Download(context.Background(), "av_1", file("a", nil), io.Discard)
+		},
+		"download bytes": func() error {
+			client := serve(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(content) })
+			entry := runapi.File{Filename: "a", Size: int64(len(content)), SHA256: strings.Repeat("0", 64)}
+			return client.Download(context.Background(), "av_1", entry, io.Discard)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := call()
+			if !isCall(err) {
+				t.Fatalf("err = %v (%T), want a CallError", err, err)
+			}
+			var called *runapi.CallError
+			errors.As(err, &called)
+			if called.Error() != errors.Unwrap(called).Error() {
+				t.Errorf("the CallError says %q, its cause %q", called, errors.Unwrap(called))
+			}
+		})
+	}
+}
+
+// TestARequestNeverSentIsNoCallError is a failure before or apart from the request: a path that
+// cannot be one, a version or a verdict over its limit, and a download whose write fails. None
+// is a CallError.
+func TestARequestNeverSentIsNoCallError(t *testing.T) {
+	content := []byte("the bytes")
+	sends := func(t *testing.T) *runapi.Client {
+		return serve(t, func(_ http.ResponseWriter, r *http.Request) { t.Errorf("request sent: %s", r.RequestURI) })
+	}
+	for name, call := range map[string]func(t *testing.T) error{
+		"no path segment": func(t *testing.T) error {
+			return sends(t).Download(context.Background(), "..", runapi.File{Filename: "a"}, io.Discard)
+		},
+		"version over the limit": func(t *testing.T) error {
+			_, err := sends(t).PushArtifact(context.Background(), runapi.Push{
+				Type:  "demo-video",
+				Files: []runapi.PushFile{{Filename: "a.mp4", Content: make([]byte, runapi.MaxBody/4*3+3)}},
+			})
+			return err
+		},
+		"verdict over the limit": func(t *testing.T) error {
+			_, err := sends(t).PushVerdict(context.Background(), runapi.VerdictEscalate, verdictOfBytes(t, 64<<10+1), nil)
+			return err
+		},
+		"failed write": func(t *testing.T) error {
+			client := serve(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(content) })
+			return client.Download(context.Background(), "av_1", file("a", content), failingWriter{})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := call(t); err == nil || isCall(err) {
+				t.Errorf("err = %v (%T), want an error that is no CallError", err, err)
+			}
+		})
+	}
+}
+
+// TestAnErrorOfTheRunAPIShowsItsHiddenCharacters is an error status whose message,
+// findings, names and code have hidden characters, such as U+202E and U+E0041 written
+// as JSON escapes: each line of the error has them written as <U+XXXX>, and the code
+// stays as the run API sent it. The type of an error has them written the same way.
+func TestAnErrorOfTheRunAPIShowsItsHiddenCharacters(t *testing.T) {
+	for _, c := range []struct{ name, body, want string }{
+		{
+			"message and findings",
+			`{"error":"push_check_failed","message":"Fix each finding below.‮","findings":["spec.md: no Goal󠁁"]}`,
+			"Fix each finding below.<U+202E>\nspec.md: no Goal<U+E0041>",
+		},
+		{
+			"names", `{"error":"invalid_request","names":["files[0].‮filename"]}`,
+			"Fix files[0].<U+202E>filename in the request. GET /work-item returned 422 invalid_request.",
+		},
+		{
+			"code", `{"error":"refused‮"}`,
+			"Check the logs of the run's gateway. GET /work-item returned 422 refused<U+202E>.",
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := serve(t, respond(http.StatusUnprocessableEntity, c.body)).WorkItem(context.Background())
+			if err == nil || err.Error() != c.want {
+				t.Errorf("err = %q, want %q", err, c.want)
+			}
+		})
+	}
+	_, err := serve(t, respond(http.StatusUnprocessableEntity, `{"error":"refused‮"}`)).WorkItem(context.Background())
+	if !runapi.HasCode(err, "refused‮") {
+		t.Errorf("err = %v, want the code as sent", err)
+	}
+
+	var apiError *runapi.Error
+	_, err = serve(t, respond(http.StatusUnprocessableEntity, `{"error":"too_many_files","type":"spec\u202e"}`)).WorkItem(context.Background())
+	if !errors.As(err, &apiError) || apiError.Type != "spec<U+202E>" {
+		t.Errorf("err = %v, want the type spec<U+202E>", err)
+	}
+}
+
+// TestADownloadErrorShowsTheHiddenCharactersOfTheFileName is a download of a file whose
+// name has U+202E, and whose bytes fail the check against the index: the error has the
+// name with U+202E written as <U+202E>. So has the error of a file whose SHA-256 in the
+// index has U+202E.
+func TestADownloadErrorShowsTheHiddenCharactersOfTheFileName(t *testing.T) {
+	content := []byte("the bytes")
+	entry := runapi.File{Filename: "notes‮txt.exe", Size: 90, SHA256: file("a", content).SHA256}
+	client := serve(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(content) })
+
+	err := client.Download(context.Background(), "av_1", entry, io.Discard)
+	if err == nil || !strings.HasPrefix(err.Error(), "Pull notes<U+202E>txt.exe again.") || strings.ContainsRune(err.Error(), '‮') {
+		t.Errorf("err = %q", err)
+	}
+
+	err = client.Download(context.Background(), "av_1", file("notes‮txt.exe", content), failingWriter{})
+	if err == nil || !strings.HasPrefix(err.Error(), "Check where notes<U+202E>txt.exe is written, then pull it again.") {
+		t.Errorf("err = %q", err)
+	}
+
+	entry = runapi.File{Filename: "notes.txt", Size: int64(len(content)), SHA256: "ab\u202ecd"}
+	err = client.Download(context.Background(), "av_1", entry, io.Discard)
+	if err == nil || !strings.HasSuffix(err.Error(), ", and the index lists ab<U+202E>cd.") {
 		t.Errorf("err = %q", err)
 	}
 }

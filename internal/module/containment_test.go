@@ -1,6 +1,8 @@
 package module
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,13 +13,14 @@ import (
 // number among the args, a number in env, a type outside the three, an empty command, and
 // data after the object.
 func TestReadRefusesMCPValuesOfTheWrongType(t *testing.T) {
+	const file = "\n  The file is mcp/db.json in module core."
 	for _, c := range []struct{ body, want string }{
-		{`{"command": "x", "args": [30]}`, "module core: mcp/db.json: args contains 30, which is not a string"},
-		{`{"command": "x", "env": {"TIMEOUT": 30}}`, "module core: mcp/db.json: env.TIMEOUT is 30, which is not a string"},
-		{`{"command": "x", "type": "grpc"}`, "module core: mcp/db.json: type grpc is not stdio, http or sse"},
-		{`{"command": ""}`, "module core: mcp/db.json: command is not a non-empty string"},
-		{`{"command": "x", "description": 3}`, "module core: mcp/db.json: description is 3, which is not a string"},
-		{`{"command": "x"} trailing`, "module core: mcp/db.json does not contain a JSON object: invalid character 't' after top-level value"},
+		{`{"command": "x", "args": [30]}`, "Set each item of args of the MCP server to a string.\n  args contains 30, which is not a string." + file},
+		{`{"command": "x", "env": {"TIMEOUT": 30}}`, "Set each value of env of the MCP server to a string.\n  env.TIMEOUT is 30, which is not a string." + file},
+		{`{"command": "x", "type": "grpc"}`, "Set type of the MCP server to stdio, http, or sse.\n  type is grpc." + file},
+		{`{"command": ""}`, "Set command of the MCP server to a non-empty string.\n  command is not a non-empty string." + file},
+		{`{"command": "x", "description": 3}`, "Set description of the MCP server to a string.\n  description is 3, which is not a string." + file},
+		{`{"command": "x"} trailing`, "Write mcp/db.json in module core as one JSON object.\n  The file does not contain a JSON object: invalid character 't' after top-level value"},
 	} {
 		dir := tree(t, map[string]string{"mcp/db.json": c.body})
 		_, err := Read("core", dir, nil, "")
@@ -51,14 +54,14 @@ func TestReadRefusesAPathThatLeavesTheModule(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range []struct{ link, target, want string }{
-		{"AGENTS.md", filepath.Join(outside, "secret"), "module core: Remove the link AGENTS.md or point it inside the module. It links to "},
-		{"agents/reviewer.md", filepath.Join(outside, "secret"), "module core: Remove the link agents/reviewer or point it inside the module. It links to "},
-		{"hooks/guard.sh", filepath.Join(outside, "secret"), "module core: Remove the link hooks/guard.sh or point it inside the module. It links to "},
-		{"skills/s", filepath.Join(outside, "skill"), "module core: Remove the link skills/s or point it inside the module. It links to "},
-		{"skills/ok/notes.md", filepath.Join(outside, "secret"), "module core: Remove the link skills/ok/notes.md or point it inside the module. It links to "},
-		{"skills/ok/lib/helper.py", filepath.Join(outside, "secret"), "module core: Remove the link skills/ok/lib/helper.py or point it inside the module. It links to "},
-		{"skills/ok/vendor", outside, "module core: Remove the link skills/ok/vendor or point it inside the module. It links to "},
-		{"settings/claude/settings.json", filepath.Join(outside, "secret"), "module core: Remove the link settings/claude/settings.json or point it inside the module. It links to "},
+		{"AGENTS.md", filepath.Join(outside, "secret"), "Point the link inside module core, or remove it.\n  The link AGENTS.md leads to "},
+		{"agents/reviewer.md", filepath.Join(outside, "secret"), "Point the link inside module core, or remove it.\n  The link agents/reviewer leads to "},
+		{"hooks/guard.sh", filepath.Join(outside, "secret"), "Point the link inside module core, or remove it.\n  The link hooks/guard.sh leads to "},
+		{"skills/s", filepath.Join(outside, "skill"), "Point the link inside module core, or remove it.\n  The link skills/s leads to "},
+		{"skills/ok/notes.md", filepath.Join(outside, "secret"), "Point the link inside module core, or remove it.\n  The link skills/ok/notes.md leads to "},
+		{"skills/ok/lib/helper.py", filepath.Join(outside, "secret"), "Point the link inside module core, or remove it.\n  The link skills/ok/lib/helper.py leads to "},
+		{"skills/ok/vendor", outside, "Point the link inside module core, or remove it.\n  The link skills/ok/vendor leads to "},
+		{"settings/claude/settings.json", filepath.Join(outside, "secret"), "Point the link inside module core, or remove it.\n  The link settings/claude/settings.json leads to "},
 	} {
 		dir := tree(t, map[string]string{"skills/ok/SKILL.md": "# ok\n"})
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, c.link)), 0o755); err != nil {
@@ -93,7 +96,7 @@ func TestReadRefusesADanglingLinkInsideASkill(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := Read("core", dir, nil, "")
-	if err == nil || !strings.HasPrefix(err.Error(), "module core: skills/ok/notes.md ") {
+	if err == nil || !strings.Contains(err.Error(), "skills/ok/notes.md ") || !strings.HasPrefix(err.Error(), "Check that you can read the files of module core.\n  ") {
 		t.Errorf("error %v, want it to name skills/ok/notes.md", err)
 	}
 }
@@ -127,13 +130,13 @@ func TestReadNamesTheVariantDirectoryInItsMessages(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = Read("core", dir, m, "codex")
-	if err == nil || err.Error() != "module core: add SKILL.md to codex/skills/x: codex/skills/x has no SKILL.md and no skill below it" {
+	if err == nil || err.Error() != "Add SKILL.md to the folder.\n  codex/skills/x in module core has no SKILL.md and no skill below it." {
 		t.Errorf("skills: %v", err)
 	}
 	dir = tree(t, map[string]string{"codex/mcp/db.json": "[]\n", "qory-module.yaml": manifest})
 	m, _ = ReadManifest(dir)
 	_, err = Read("core", dir, m, "codex")
-	if err == nil || !strings.HasPrefix(err.Error(), "module core: codex/mcp/db.json does not contain a JSON object") {
+	if err == nil || !strings.HasPrefix(err.Error(), "Write codex/mcp/db.json in module core as one JSON object.\n  The file does not contain a JSON object") {
 		t.Errorf("mcp: %v", err)
 	}
 }
@@ -182,5 +185,27 @@ func TestParseDocumentReadsWindowsFiles(t *testing.T) {
 	}
 	if d.Front == nil || len(d.Front) != 0 || d.Body != "body\n" {
 		t.Fatalf("empty block: got %+v", d)
+	}
+}
+
+// TestAReadErrorHasTheCheckLineAndALinkErrorDoesNot is the read of a module whose
+// AGENTS.md read fails: an OS error comes under "Check that you can read the files of
+// module core.", and the error of a link that leads out of the module, whose text starts
+// with a fix, does not.
+func TestAReadErrorHasTheCheckLineAndALinkErrorDoesNot(t *testing.T) {
+	dir := tree(t, map[string]string{"AGENTS.md": "# a\n"})
+	denied := &fs.PathError{Op: "open", Path: filepath.Join(dir, "AGENTS.md"), Err: errors.New("permission denied")}
+	_, err := ReadWith("core", dir, nil, "", func(string) ([]byte, error) { return nil, denied })
+	if err == nil || !strings.HasPrefix(err.Error(), "Check that you can read the files of module core.\n  ") || !errors.Is(err, denied) {
+		t.Errorf("an OS error: %v, want the check line and the cause", err)
+	}
+	_, err = ReadWith("core", dir, nil, "", func(string) ([]byte, error) {
+		return nil, &resolveError{"Point the link inside the module, or remove it.\n  AGENTS.md leads out of the module.", ErrLeadsOut}
+	})
+	if err == nil || !strings.HasPrefix(err.Error(), "Point the link inside the module, or remove it.\n  AGENTS.md leads out") || !errors.Is(err, ErrLeadsOut) {
+		t.Errorf("a link error: %v, want a fix first and the sentinel", err)
+	}
+	if err == nil || !strings.HasSuffix(err.Error(), "\n  The module is core.") {
+		t.Errorf("a link error: %v, want the module on the last line", err)
 	}
 }

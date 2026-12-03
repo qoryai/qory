@@ -3,9 +3,8 @@
 // .agents/skills. All four are linked into the checkout, the two under .github softly, so
 // a repository's agents and hooks keep their place. The harness's hook files are linked as
 // .github/hooks/qory-<name>, see [hookFile]. The model is a user setting in Copilot and is
-// not written, and Copilot CLI reads no project prompt files and has no output styles, and
-// reads MCP servers from the user's home, so commands, output styles and MCP servers are
-// skipped. .github is the repository's, so a files entry named copilot/<path> is not
+// not written, and Copilot CLI reads no project prompt files and has no output styles, so
+// commands and output styles are skipped. .github is the repository's, so a files entry named copilot/<path> is not
 // reached through a directory link: each gets a soft link at .github/<path>, which is how
 // a module ships .github/copilot-instructions.md or
 // .github/instructions/web.instructions.md.
@@ -15,6 +14,8 @@
 //	agents     agents are linked there; ship it as agents/<name>
 //	hooks      hooks are linked there; ship it as hooks/<name>
 //	workflows  GitHub runs it on every push
+//	mcp.json   qory starts Copilot with it; ship a server as mcp/<name>.json
+//	workspace  qory puts the skills and agents there; ship them as skills/<name> and agents/<name>.md
 //
 // Copilot CLI also takes a harness from outside the checkout: --add-dir loads a
 // directory's .github/skills and .github/agents as trusted configuration, and
@@ -81,23 +82,38 @@ func (copilot) CheckoutParts() []string {
 	return []string{"hooks", render.Instructions, render.FilesKind}
 }
 
-// Skips are commands, output styles and MCP servers: Copilot CLI reads no project prompt
-// files, has no output styles, and reads its MCP configuration from the user's home.
+// Skips are commands and output styles: Copilot CLI reads no project prompt files and has
+// no output styles.
 func (copilot) Skips() []string { return []string{"commands", "output-styles"} }
 
-// Reserved are the agents and hooks directories Render writes, and workflows, where a
-// file is a GitHub Actions workflow the repository did not commit.
+// textMCPFile is the refusal of a module that ships mcp.json, with the path the module
+// ships and the module's name, see [render.Reserved].
+const textMCPFile = "Remove `%s` from module %s.\n  qory starts Copilot with a file of that name that has the MCP servers of the modules; ship a server as `mcp/<name>.json`."
+
+// textWorkspace is the refusal of a module that ships a file under workspace, with the
+// path the module ships and the module's name, see [render.Reserved].
+const textWorkspace = "Remove `%s` from module %s.\n  qory puts the skills and agents of the modules there for Copilot; ship a skill as `skills/<name>` and an agent as `agents/<name>.md`."
+
+// Reserved are the agents and hooks directories Render writes, workflows, where a file is
+// a GitHub Actions workflow the repository did not commit, and mcp.json and workspace,
+// which Render writes for a launch from outside the checkout.
 func (copilot) Reserved() []render.Reserved {
 	return []render.Reserved{
 		{Path: "agents", Why: "agents are linked there; ship it as agents/<name>"},
 		{Path: "hooks", Why: "hooks are linked there; ship it as hooks/<name>"},
 		{Path: "workflows", Why: "GitHub runs it on every push"},
+		{Path: "mcp.json", Refusal: textMCPFile},
+		{Path: "workspace", Refusal: textWorkspace},
 	}
 }
 
+// effortKey is the frontmatter key a Copilot CLI agent file takes its effort value in.
+const effortKey = "reasoning-effort"
+
 // Render writes agents/<name>.agent.md per agent with the agent's name, description,
-// tools and model, and each settings/copilot/<name> file into hooks/ under the name
-// [hookFile] returns, so settings/copilot/hooks.json reaches .github/hooks/qory-hooks.json.
+// tools and model, and the effort of the agent's tier entry as reasoning-effort, and each
+// settings/copilot/<name> file into hooks/ under the name [hookFile] returns, so
+// settings/copilot/hooks.json reaches .github/hooks/qory-hooks.json.
 // Both directories are created even when nothing goes in them. The target model reaches
 // no file, because Copilot keeps the model in a user setting.
 func (copilot) Render(res *compose.Result, dir, home string) error {
@@ -106,7 +122,7 @@ func (copilot) Render(res *compose.Result, dir, home string) error {
 			return err
 		}
 	}
-	if err := render.WriteAgents(res, render.Bare, dir, "agents", ".agent.md", "name", "description", "tools", "model"); err != nil {
+	if err := render.WriteAgentsEffort(res, render.Bare, dir, "agents", ".agent.md", effortKey, "name", "description", "tools", "model"); err != nil {
 		return err
 	}
 	if err := render.WriteSettingsAs(res, Runtime, filepath.Join(dir, "hooks"), home, nil, nil, hookFile); err != nil {
@@ -118,10 +134,10 @@ func (copilot) Render(res *compose.Result, dir, home string) error {
 		}
 	}
 	github := filepath.Join(dir, "workspace", ".github")
-	if err := render.PlaceEntries(res, github, render.Bare, "skills"); err != nil {
+	if err := render.PlaceEntries(copilot{}, res, github, render.Bare, "skills"); err != nil {
 		return err
 	}
-	return render.WriteAgents(res, render.Bare, github, "agents", ".agent.md", "name", "description", "tools", "model")
+	return render.WriteAgentsEffort(res, render.Bare, github, "agents", ".agent.md", effortKey, "name", "description", "tools", "model")
 }
 
 // Template starts Copilot CLI with the workspace directory for the skills and agents,
@@ -130,6 +146,10 @@ func (copilot) Template() render.Template {
 	return render.Template{Command: "copilot", Args: [][]string{{"--add-dir", "${dir}/workspace"}, {"--additional-mcp-config", "@${dir}/mcp.json"}}}
 }
 
-// AgentEfforts is nil: an agent's file gets the model a tier maps to, and qory writes no
-// effort into it.
-func (copilot) AgentEfforts() []string { return nil }
+// AgentEfforts are the levels Copilot CLI names for an agent file's reasoning-effort
+// across its models (CLI changelog 1.0.66 and 1.0.88). Which of them a model offers
+// depends on the model; Copilot CLI reports a level the model does not offer and leaves
+// it unapplied.
+func (copilot) AgentEfforts() []string {
+	return []string{"minimal", "low", "medium", "high", "xhigh", "max"}
+}

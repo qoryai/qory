@@ -9,12 +9,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/qoryai/qory/internal/branchformat"
+	"github.com/qoryai/integrations/contracts"
+
 	"github.com/qoryai/qory/internal/hostgit"
 	"github.com/qoryai/qory/internal/proxygit"
 )
@@ -22,6 +25,13 @@ import (
 // onBranch fetches acme/shop, and acme/lib when list has it, and checks out the branch,
 // from a first commit of each repository; it returns the working folder and the branch.
 func onBranch(t *testing.T, list string) (string, *WorkBranch) {
+	dir, b, _ := onBranchIn(t, list)
+	return dir, b
+}
+
+// onBranchIn is [onBranch] that also returns the folder of the remotes, whose repository
+// acme/shop is shop.git in the folder acme.
+func onBranchIn(t *testing.T, list string) (string, *WorkBranch, string) {
 	t.Helper()
 	needGit(t)
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
@@ -32,6 +42,7 @@ func onBranch(t *testing.T, list string) (string, *WorkBranch) {
 	dir := emptyFolder(t)
 	version := run(t, filepath.Join(base, "acme", "shop.git"), "rev-parse", "main")
 	b := fetchBranchAt(t, dir, list, version, nil)
+	// A first run: no submission and no pushed commit, so the branch is not at the forge yet.
 	if _, err := switchTo(dir, b); err != nil {
 		t.Fatal(err)
 	}
@@ -39,20 +50,31 @@ func onBranch(t *testing.T, list string) (string, *WorkBranch) {
 		bare := filepath.Join(base, filepath.FromSlash(r.Path)+".git")
 		run(t, bare, "config", "http.receivepack", "true")
 	}
-	return dir, b
+	return dir, b, base
 }
+
+// pushed is what [Push] returned: the repositories it moved.
+type pushed struct{ Repositories []Repository }
 
 // pushOf is [Push] of b in dir, with the message "Changes left", which returns the lines
 // it printed too.
-func pushOf(dir string, b *WorkBranch) (*branchformat.Branch, string, error) {
+func pushOf(dir string, b *WorkBranch) (*pushed, string, error) {
 	return pushWith(dir, b, true)
 }
 
 // pushWith is [pushOf] with agentStopped set.
-func pushWith(dir string, b *WorkBranch, agentStopped bool) (*branchformat.Branch, string, error) {
+func pushWith(dir string, b *WorkBranch, agentStopped bool) (*pushed, string, error) {
+	return pushChecked(dir, b, agentStopped, nil)
+}
+
+// pushChecked is [pushWith] with the check of [Push].
+func pushChecked(dir string, b *WorkBranch, agentStopped bool, check func([]Repository) error) (*pushed, string, error) {
 	var report strings.Builder
-	doc, err := Push(context.Background(), dir, os.Environ(), b, "Changes left", testProxy, agentStopped, &report)
-	return doc, report.String(), err
+	repositories, err := Push(context.Background(), dir, os.Environ(), b, "Changes left", testProxy, testProxy, agentStopped, check, &report)
+	if repositories == nil {
+		return nil, report.String(), err
+	}
+	return &pushed{Repositories: repositories}, report.String(), err
 }
 
 // TestAfterTheRunTheCheckTakesWhatTheFetchWrote is a repository qory fetched: the check
@@ -68,23 +90,6 @@ func TestAfterTheRunTheCheckTakesWhatTheFetchWrote(t *testing.T) {
 	}
 	if err := safeFurther(ctx, dir, filepath.Join(dir, filepath.FromSlash(Repositories), "acme", "lib"), true); err != nil {
 		t.Errorf("the check of a further repository: %v", err)
-	}
-}
-
-// TestAFurtherRepositoryIsCheckedBeforeAnyCommit is a key in a further repository's
-// configuration: the target's change is not committed, and nothing is pushed.
-func TestAFurtherRepositoryIsCheckedBeforeAnyCommit(t *testing.T) {
-	dir, b := onBranch(t, "acme/shop,acme/lib")
-	head := run(t, dir, "rev-parse", "HEAD")
-	write(t, filepath.Join(dir, "left.txt"), "left\n")
-	lib := filepath.Join(dir, filepath.FromSlash(b.Repositories[1].Dir))
-	run(t, lib, "config", "core.sshCommand", "/bin/false")
-	_, _, err := pushOf(dir, b)
-	if err == nil || !strings.Contains(err.Error(), "the check of repository acme/lib failed") || !strings.Contains(err.Error(), "core.sshcommand") {
-		t.Fatalf("Push: %v", err)
-	}
-	if got := run(t, dir, "rev-parse", "HEAD"); got != head {
-		t.Errorf("HEAD moved to %s", got)
 	}
 }
 
@@ -160,18 +165,22 @@ func TestNoChangeAfterGitAddsCommitsNothing(t *testing.T) {
 }
 
 // TestWithCommit replaces the entry of a repository, in any letter case on github.com,
-// and adds one for a repository that has none.
+// with the run's base and commits, and adds one for a repository that has none.
 func TestWithCommit(t *testing.T) {
-	entry := func(system, path, commit string) branchformat.Repository {
-		return branchformat.Repository{System: system, Path: path, Commit: commit}
+	entry := func(system, path, commit string) Repository {
+		return Repository{System: system, Path: path, Commit: commit}
 	}
-	version := []branchformat.Repository{entry("github.com", "Acme/Shop", "a"), entry("github.com", "acme/lib", "b")}
-	got := withCommit(slices.Clone(version), "github.com", "acme/shop", "c")
-	if want := []branchformat.Repository{entry("github.com", "Acme/Shop", "c"), entry("github.com", "acme/lib", "b")}; !slices.Equal(got, want) {
+	commits := []Commit{{Commit: "b1"}, {Commit: "c"}}
+	pushed := func(system, path string) Repository {
+		return Repository{System: system, Path: path, Commit: "c", Base: &Base{Commit: "a", Branch: "main"}, Commits: commits}
+	}
+	version := []Repository{entry("github.com", "Acme/Shop", "a"), entry("github.com", "acme/lib", "b")}
+	got := withCommit(slices.Clone(version), "github.com", "acme/shop", "c", "a", "main", commits)
+	if want := []Repository{pushed("github.com", "Acme/Shop"), entry("github.com", "acme/lib", "b")}; !reflect.DeepEqual(got, want) {
 		t.Errorf("replaced: %+v, want %+v", got, want)
 	}
-	got = withCommit(slices.Clone(version), "git.example.com", "Acme/Shop", "c")
-	if len(got) != 3 || got[2] != entry("git.example.com", "Acme/Shop", "c") {
+	got = withCommit(slices.Clone(version), "git.example.com", "Acme/Shop", "c", "a", "main", commits)
+	if len(got) != 3 || !reflect.DeepEqual(got[2], pushed("git.example.com", "Acme/Shop")) {
 		t.Errorf("added: %+v", got)
 	}
 }
@@ -195,17 +204,19 @@ func TestPushCause(t *testing.T) {
 func TestPushFailed(t *testing.T) {
 	b := &WorkBranch{Ref: testRef, system: "git.example.com"}
 	for output, want := range map[string]string{
-		" ! [rejected] a -> b (non-fast-forward)":           "qory run: add a new version of the artifact branch",
 		" ! [remote rejected] a -> b (protected)":           "qory run: change the rule on git.example.com",
-		"error: RPC failed; HTTP 403 curl 22":               "qory run: add /acme/shop.git/git-receive-pack to the path rules",
-		"fatal: unable to access 'x': returned error: 403":  "qory run: add /acme/shop.git/git-receive-pack to the path rules",
+		"error: RPC failed; HTTP 403 curl 22":               "qory run: The push was refused (403).",
+		"fatal: unable to access 'x': returned error: 403":  "qory run: The push was refused (403).",
 		"fatal: Authentication failed for 'https://x/'":     "qory run: give the run's credential for git.example.com write access to acme/shop",
-		"fatal: unable to access 'x': Could not resolve":    "qory run: check that the run's policy allows git.example.com",
-		"fatal: https://u:token-123@git.example.com/ fails": "qory run: check that the run's policy allows git.example.com",
+		"fatal: unable to access 'x': Could not resolve":    "qory run: Let the run's gateway reach git.example.com, then take the work item in again.",
+		"fatal: https://u:token-123@git.example.com/ fails": "qory run: Let the run's gateway reach git.example.com, then take the work item in again.",
 	} {
 		got := pushFailed(b, "acme/shop", &gitError{line: output, exit: 1, output: output}).Error()
 		if !strings.HasPrefix(got, want) || !strings.HasSuffix(got, "; the code is used") {
 			t.Errorf("pushFailed(%q) = %q, want it to start with %q", output, got, want)
+		}
+		if strings.Contains(got, "add a new version") {
+			t.Errorf("pushFailed(%q) offers a version: %q", output, got)
 		}
 		if strings.Contains(got, "token-123") {
 			t.Errorf("pushFailed(%q) shows the password: %q", output, got)
@@ -213,6 +224,67 @@ func TestPushFailed(t *testing.T) {
 	}
 	if got := pushFailed(b, "acme/shop", errors.New("git is gone")).Error(); !strings.Contains(got, "git is gone") {
 		t.Errorf("pushFailed: %q", got)
+	}
+}
+
+// TestAForbiddenPushNamesTheThreeCauses is the 403 of a push, with a long path: line 1 is
+// the cause alone, then the three causes, each on a line indented by
+// two spaces, and the forge's output with the code's mark.
+func TestAForbiddenPushNamesTheThreeCauses(t *testing.T) {
+	b := &WorkBranch{Ref: testRef, system: "git.example.com"}
+	path := "acme/" + strings.Repeat("long-repository-name-", 4)
+	err := pushFailed(b, path, &gitError{line: "x", exit: 1, output: "fatal: unable to access 'x': returned error: 403"})
+	if coded, ok := err.(interface{ EndCode() contracts.EndCode }); !ok || coded.EndCode() != contracts.EndCodePushRefused {
+		t.Errorf("the error %T has no end code push_refused", err)
+	}
+	lines := strings.Split(err.Error(), "\n")
+	if len(lines) != 6 {
+		t.Fatalf("the error has %d lines, want 6:\n%v", len(lines), err)
+	}
+	if want := "qory run: The push was refused (403)."; lines[0] != want {
+		t.Errorf("the first line is %q, want %q", lines[0], want)
+	}
+	if want := "  One of these most likely stopped it:"; lines[1] != want {
+		t.Errorf("the second line is %q, want %q", lines[1], want)
+	}
+	for i, want := range []string{
+		"  1. The run's push proxy refuses a push that is not a plain push to the push_ref of the push credential (for example a signed push or a push with push options), and qory pushes to refs/heads/" + testRef + " (wall:push-ref).",
+		"  2. The run's push credential has no item for /" + path + ".git/git-receive-pack on git.example.com, and the push proxy refuses every other host and path.",
+		"  3. The forge stopped the push: its permission for the push credential, or a branch rule.",
+	} {
+		if lines[i+2] != want {
+			t.Errorf("line %d is %q, want %q", i+3, lines[i+2], want)
+		}
+	}
+	if want := "  The push of " + path + " to git.example.com returned 403: "; !strings.HasPrefix(lines[5], want) || !strings.HasSuffix(lines[5], "; the code is used") {
+		t.Errorf("the last line is %q, want it to start with %q and end with the code's mark", lines[5], want)
+	}
+}
+
+// TestPushFailureFirstLinesAreShort is the first line of a push that failed with HTTP 403
+// from the forge and of a push that did not reach the forge, with a long host and a long
+// path: at most 100 characters, a capital after "qory run: ", and no path in it.
+func TestPushFailureFirstLinesAreShort(t *testing.T) {
+	b := &WorkBranch{Ref: testRef, system: "git.internal.example.com"}
+	path := "acme/" + strings.Repeat("long-repository-name-", 4)
+	for output, want := range map[string]string{
+		"fatal: unable to access 'x': returned error: 403": "qory run: The push was refused (403).",
+		"fatal: unable to access 'x': Could not resolve":   "qory run: Let the run's gateway reach git.internal.example.com, then take the work item in again.",
+	} {
+		err := pushFailed(b, path, &gitError{line: output, exit: 1, output: output})
+		first, rest, _ := strings.Cut(err.Error(), "\n")
+		if first != want {
+			t.Errorf("pushFailed(%q) line 1 is %q, want %q", output, first, want)
+		}
+		if n := len(first); n > 100 {
+			t.Errorf("pushFailed(%q) line 1 has %d characters, want at most 100", output, n)
+		}
+		if !strings.HasPrefix(rest, "  ") || strings.Contains(first, path) {
+			t.Errorf("pushFailed(%q): the cause is not on an indented line after line 1: %q", output, err)
+		}
+	}
+	if got := pushFailed(b, path, &gitError{line: "x", exit: 1, output: "fatal: unable to access 'x': Could not resolve"}).Error(); !strings.Contains(got, "\n  The push of "+path+" through the run's push proxy failed: ") {
+		t.Errorf("the push-not-reached cause line is wrong: %q", got)
 	}
 }
 
@@ -418,7 +490,7 @@ func TestThePrivateGitDirHasNoKeyOfALaterWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	private := t.TempDir()
-	if err := privateGitDir(hostgit.WithBase(context.Background(), proxygit.Env(os.Environ(), nil)), dir, dir, private, r.Commit); err != nil {
+	if err := privateGitDir(hostgit.WithBase(context.Background(), proxygit.Env(os.Environ(), nil)), dir, dir, private, r.Commit, false); err != nil {
 		t.Fatal(err)
 	}
 	marker := filepath.Join(t.TempDir(), "filter-ran")
@@ -458,7 +530,7 @@ func TestThePrivateIndexHasTheTimeOfTheIndex(t *testing.T) {
 	}
 	private := t.TempDir()
 	ctx := hostgit.WithBase(context.Background(), proxygit.Env(os.Environ(), nil))
-	if err := privateGitDir(ctx, dir, dir, private, b.Repositories[0].Commit); err != nil {
+	if err := privateGitDir(ctx, dir, dir, private, b.Repositories[0].Commit, false); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(filepath.Join(private, "index"))
@@ -488,7 +560,7 @@ func TestTheCheckReadsThePrivateCopy(t *testing.T) {
 	}
 	t.Setenv("PATH", bin+string(filepath.ListSeparator)+os.Getenv("PATH"))
 	ctx := hostgit.WithBase(context.Background(), proxygit.Env(os.Environ(), nil))
-	if err := privateGitDir(ctx, dir, dir, private, b.Repositories[0].Commit); err != nil {
+	if err := privateGitDir(ctx, dir, dir, private, b.Repositories[0].Commit, false); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(calls)
@@ -653,6 +725,148 @@ func TestACommitOfTheAgentWithQoryIsUndone(t *testing.T) {
 	}
 }
 
+// TestAFileNamedAsTheStartCommitIsPushed is an agent that committed a file in .qory and a file
+// whose name is the full id of the commit the run started at: the push goes on, .qory goes
+// back, and the file stays in the branch.
+func TestAFileNamedAsTheStartCommitIsPushed(t *testing.T) {
+	dir, b := onBranch(t, "acme/shop")
+	before := run(t, dir, "ls-tree", "-r", "HEAD", "--", ".qory")
+	start := b.Repositories[0].Commit
+	write(t, filepath.Join(dir, ".qory", "mine.txt"), "mine\n")
+	write(t, filepath.Join(dir, start), "named\n")
+	run(t, dir, "add", "-f", ".qory/mine.txt", start)
+	run(t, dir, "commit", "--quiet", "-m", "the agent")
+	if _, _, err := pushOf(dir, b); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(t, dir, "ls-tree", "-r", "HEAD", "--", ".qory"); got != before {
+		t.Errorf(".qory on the branch is %q, want %q", got, before)
+	}
+	if got := run(t, dir, "show", "HEAD:"+start); got != "named" {
+		t.Errorf("the file named %s is %q", start, got)
+	}
+}
+
+// TestAGitlinkThatTheAgentCommittedInQoryIsUndone is an agent that committed a gitlink in .qory,
+// with no .gitmodules: the run's commit takes it out again, since a later run of the work item
+// stops on another .qory.
+func TestAGitlinkThatTheAgentCommittedInQoryIsUndone(t *testing.T) {
+	dir, b := onBranch(t, "acme/shop")
+	before := run(t, dir, "ls-tree", "-r", "HEAD", "--", ".qory")
+	run(t, dir, "update-index", "--add", "--cacheinfo", "160000,"+strings.Repeat("12", 20)+",.qory/sub")
+	write(t, filepath.Join(dir, "kept.txt"), "kept\n")
+	run(t, dir, "add", "kept.txt")
+	run(t, dir, "commit", "--quiet", "-m", "the agent")
+	if _, _, err := pushOf(dir, b); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(t, dir, "ls-tree", "-r", "HEAD", "--", ".qory"); got != before {
+		t.Errorf(".qory on the branch is %q, want %q", got, before)
+	}
+	if got := run(t, dir, "show", "HEAD:kept.txt"); got != "kept" {
+		t.Errorf("kept.txt is %q", got)
+	}
+}
+
+// TestALinkToARepositoryIsPushedAsALink is a link that the agent left, to a repository outside
+// the checkout: the push commits the link, as git does, and prints no line for a repository,
+// since it reads nothing through the link.
+func TestALinkToARepositoryIsPushedAsALink(t *testing.T) {
+	dir, b := onBranch(t, "acme/shop")
+	outside := filepath.Join(t.TempDir(), "repo")
+	if err := os.Mkdir(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run(t, outside, "init", "--quiet", "-b", "main")
+	if err := os.Symlink(outside, filepath.Join(dir, "lnk")); err != nil {
+		t.Fatal(err)
+	}
+	_, lines, err := pushOf(dir, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(lines, "have the agent leave plain files") {
+		t.Errorf("the push printed a line for a repository: %q", lines)
+	}
+	if got := run(t, dir, "ls-tree", "HEAD", "--", "lnk"); !strings.HasPrefix(got, "120000 ") {
+		t.Errorf("the commit has %q for lnk, want a link", got)
+	}
+}
+
+// caseInsensitive reports whether the disk of dir finds a file by a name in other letter case.
+func caseInsensitive(t *testing.T, dir string) bool {
+	t.Helper()
+	write(t, filepath.Join(dir, "Case-Probe"), "")
+	_, err := os.Lstat(filepath.Join(dir, "case-probe"))
+	if err := os.Remove(filepath.Join(dir, "Case-Probe")); err != nil {
+		t.Fatal(err)
+	}
+	return err == nil
+}
+
+// TestOneRepositoryInTwoLetterCasesPrintsOneLine is a gitlink Sub that the agent committed and a
+// repository in the folder sub, on a disk that ignores letter case, where both are one folder,
+// with core.ignorecase false in .git/config: the push's git ignores case as the disk does, and
+// prints one line for the folder.
+func TestOneRepositoryInTwoLetterCasesPrintsOneLine(t *testing.T) {
+	dir, b := onBranch(t, "acme/shop")
+	if !caseInsensitive(t, dir) {
+		t.Skip("the disk tells letter cases apart, so Sub and sub are two folders")
+	}
+	id := nestedRepo(t, dir, "sub", filepath.Join(t.TempDir(), "ran"))
+	run(t, dir, "update-index", "--add", "--cacheinfo", "160000,"+id+",Sub")
+	run(t, dir, "commit", "--quiet", "-m", "the agent")
+	run(t, dir, "config", "core.ignorecase", "false")
+	_, lines, err := pushOf(dir, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(lines, "have the agent leave plain files"); n != 1 {
+		t.Errorf("%d lines for the repository, want 1: %q", n, lines)
+	}
+}
+
+// TestThePushRecordsModesAndNamesWhateverTheGitConfigSays is a .git/config with core.filemode
+// false: the push records a file that the agent made executable, as the restore of a hook's
+// changes does. A file that the agent renamed in letter case alone is one file in the commit,
+// whatever core.ignorecase .git/config sets: by its new name on a disk that tells letter cases
+// apart, and by one name on a disk that ignores case, where the two names are one file.
+func TestThePushRecordsModesAndNamesWhateverTheGitConfigSays(t *testing.T) {
+	t.Run("core.filemode false", func(t *testing.T) {
+		dir, b := onBranch(t, "acme/shop")
+		run(t, dir, "config", "core.filemode", "false")
+		if err := os.Chmod(filepath.Join(dir, "first.txt"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := pushOf(dir, b); err != nil {
+			t.Fatal(err)
+		}
+		if got := run(t, dir, "ls-tree", "HEAD", "--", "first.txt"); !strings.HasPrefix(got, "100755 ") {
+			t.Errorf("the commit has %q, want first.txt executable", got)
+		}
+	})
+	t.Run("a rename in letter case alone", func(t *testing.T) {
+		dir, b := onBranch(t, "acme/shop")
+		// The value that git would not choose for the disk.
+		insensitive := caseInsensitive(t, dir)
+		run(t, dir, "config", "core.ignorecase", strconv.FormatBool(!insensitive))
+		write(t, filepath.Join(dir, "other.txt"), "other\n")
+		if err := os.Rename(filepath.Join(dir, "first.txt"), filepath.Join(dir, "FIRST.txt")); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := pushOf(dir, b); err != nil {
+			t.Fatal(err)
+		}
+		got := run(t, dir, "ls-tree", "--name-only", "HEAD", "--", "first.txt", "FIRST.txt")
+		if want := "FIRST.txt"; !insensitive && got != want {
+			t.Errorf("the commit has %q, want %q alone", got, want)
+		}
+		if insensitive && strings.Count(got, "\n") != 0 {
+			t.Errorf("the commit has %q, want one name", got)
+		}
+	})
+}
+
 // TestAFailedPushPrintsTheForgeAndTheCommits is a push that failed: each remote: line and
 // each commit, with no login, and a count of what the limit left out.
 func TestAFailedPushPrintsTheForgeAndTheCommits(t *testing.T) {
@@ -681,21 +895,15 @@ func TestAFailedPushPrintsTheForgeAndTheCommits(t *testing.T) {
 	}
 }
 
-// inEachRepository runs body for the target and for a further repository of a run of two:
-// folder is the repository the case is about, and left a file there that the agent left.
-func inEachRepository(t *testing.T, body func(t *testing.T, dir, folder string, b *WorkBranch, path string)) {
+// inTheTarget runs body, in the subtest target, for the target of a run of two repositories:
+// folder is the target's folder, with a file left.txt that the agent left.
+func inTheTarget(t *testing.T, body func(t *testing.T, dir, folder string, b *WorkBranch, path string)) {
 	t.Helper()
-	for name, c := range map[string]struct{ repository, path string }{
-		"target":  {"", "acme/shop"},
-		"further": {filepath.Join(filepath.FromSlash(Repositories), "acme", "lib"), "acme/lib"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			dir, b := onBranch(t, "acme/shop,acme/lib")
-			folder := filepath.Join(dir, c.repository)
-			write(t, filepath.Join(folder, "left.txt"), "left\n")
-			body(t, dir, folder, b, c.path)
-		})
-	}
+	t.Run("target", func(t *testing.T) {
+		dir, b := onBranch(t, "acme/shop,acme/lib")
+		write(t, filepath.Join(dir, "left.txt"), "left\n")
+		body(t, dir, dir, b, "acme/shop")
+	})
 }
 
 // committedLeft reports whether the repository at folder has a commit of the run on HEAD.
@@ -707,7 +915,7 @@ func committedLeft(t *testing.T, folder string) bool {
 // TestAStaleIndexLockDoesNotLoseTheWork is an agent that was killed in a git command, whose
 // stop is proven: qory removes the lock, and the commit and the push go on.
 func TestAStaleIndexLockDoesNotLoseTheWork(t *testing.T) {
-	inEachRepository(t, func(t *testing.T, dir, folder string, b *WorkBranch, path string) {
+	inTheTarget(t, func(t *testing.T, dir, folder string, b *WorkBranch, path string) {
 		write(t, indexLock(folder), "")
 		_, lines, err := pushWith(dir, b, true)
 		if err != nil {
@@ -727,9 +935,9 @@ func TestAStaleIndexLockDoesNotLoseTheWork(t *testing.T) {
 }
 
 // TestAnIndexLockFailsTheStepWhileTheStopIsNotProven is a lock with an agent that may run:
-// it stays, and nothing is committed in any repository.
+// it stays, and nothing is committed.
 func TestAnIndexLockFailsTheStepWhileTheStopIsNotProven(t *testing.T) {
-	inEachRepository(t, func(t *testing.T, dir, folder string, b *WorkBranch, path string) {
+	inTheTarget(t, func(t *testing.T, dir, folder string, b *WorkBranch, path string) {
 		write(t, indexLock(folder), "")
 		_, _, err := pushWith(dir, b, false)
 		want := "repository " + path + " has .git/index.lock and the stop of the agent is not proven"
@@ -750,7 +958,7 @@ func TestAnIndexLockFailsTheStepWhileTheStopIsNotProven(t *testing.T) {
 
 // TestNoLockIsNeededWhileTheStopIsNotProven is a run with no lock: the step goes on.
 func TestNoLockIsNeededWhileTheStopIsNotProven(t *testing.T) {
-	inEachRepository(t, func(t *testing.T, dir, folder string, b *WorkBranch, _ string) {
+	inTheTarget(t, func(t *testing.T, dir, folder string, b *WorkBranch, _ string) {
 		if _, _, err := pushWith(dir, b, false); err != nil {
 			t.Fatal(err)
 		}
@@ -762,7 +970,7 @@ func TestNoLockIsNeededWhileTheStopIsNotProven(t *testing.T) {
 
 // TestAnIndexLockThatIsNoFileStaysAndFailsTheStep is a directory at the name of the lock.
 func TestAnIndexLockThatIsNoFileStaysAndFailsTheStep(t *testing.T) {
-	inEachRepository(t, func(t *testing.T, dir, folder string, b *WorkBranch, path string) {
+	inTheTarget(t, func(t *testing.T, dir, folder string, b *WorkBranch, path string) {
 		if err := os.Mkdir(indexLock(folder), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -780,7 +988,7 @@ func TestAnIndexLockThatIsNoFileStaysAndFailsTheStep(t *testing.T) {
 // TestAnIndexLockThatIsALinkStaysAndFailsTheCheck is a link at the name of the lock, which
 // the safety check stops before qory looks at the lock: the link and its target stay.
 func TestAnIndexLockThatIsALinkStaysAndFailsTheCheck(t *testing.T) {
-	inEachRepository(t, func(t *testing.T, dir, folder string, b *WorkBranch, _ string) {
+	inTheTarget(t, func(t *testing.T, dir, folder string, b *WorkBranch, _ string) {
 		target := filepath.Join(t.TempDir(), "kept")
 		write(t, target, "kept\n")
 		if err := os.Symlink(target, indexLock(folder)); err != nil {
@@ -799,13 +1007,12 @@ func TestAnIndexLockThatIsALinkStaysAndFailsTheCheck(t *testing.T) {
 	})
 }
 
-// TestAFailedCheckLeavesTheLock is a lock in one repository and a key in another that the
-// safety check stops: qory removes nothing.
+// TestAFailedCheckLeavesTheLock is a lock and a key that the safety check stops: qory
+// removes nothing.
 func TestAFailedCheckLeavesTheLock(t *testing.T) {
-	dir, b := onBranch(t, "acme/shop,acme/lib")
+	dir, b := onBranch(t, "acme/shop")
 	write(t, indexLock(dir), "")
-	further := filepath.Join(dir, filepath.FromSlash(Repositories), "acme", "lib")
-	run(t, further, "config", "filter.x.clean", "false")
+	run(t, dir, "config", "filter.x.clean", "false")
 	if _, _, err := pushWith(dir, b, true); err == nil || !strings.Contains(err.Error(), "the check of repository") {
 		t.Fatalf("the error is %v, want the safety check's", err)
 	}
@@ -814,27 +1021,10 @@ func TestAFailedCheckLeavesTheLock(t *testing.T) {
 	}
 }
 
-// TestALaterLockThatFailsLeavesTheEarlierLock is a lock in the target and a directory at
-// the name of the lock in a further repository: qory removes neither.
-func TestALaterLockThatFailsLeavesTheEarlierLock(t *testing.T) {
-	dir, b := onBranch(t, "acme/shop,acme/lib")
-	write(t, indexLock(dir), "")
-	further := filepath.Join(dir, filepath.FromSlash(Repositories), "acme", "lib")
-	if err := os.Mkdir(indexLock(further), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := pushWith(dir, b, true); err == nil {
-		t.Fatal("no error")
-	}
-	if _, err := os.Lstat(indexLock(dir)); err != nil {
-		t.Errorf("the target's lock is gone: %v", err)
-	}
-}
-
-// TestNoOtherLockIsRemoved is a lock of another name, in each repository: it stays, and the
-// commit that needs it fails.
+// TestNoOtherLockIsRemoved is a lock of another name: it stays, and the commit that needs it
+// fails.
 func TestNoOtherLockIsRemoved(t *testing.T) {
-	inEachRepository(t, func(t *testing.T, dir, folder string, b *WorkBranch, _ string) {
+	inTheTarget(t, func(t *testing.T, dir, folder string, b *WorkBranch, _ string) {
 		other := filepath.Join(folder, ".git", "HEAD.lock")
 		write(t, other, "")
 		_, _, err := pushWith(dir, b, true)
@@ -900,7 +1090,7 @@ func TestAGitlinkOfAnotherRepositoryRunsNoProgram(t *testing.T) {
 // committed in the repository above it.
 func TestAGitWithoutPartsStopsBeforeAnyGit(t *testing.T) {
 	for _, part := range []string{"HEAD", "objects", "refs"} {
-		inEachRepository(t, func(t *testing.T, dir, folder string, b *WorkBranch, _ string) {
+		inTheTarget(t, func(t *testing.T, dir, folder string, b *WorkBranch, _ string) {
 			parent := filepath.Dir(dir)
 			run(t, parent, "init", "--quiet", "-b", "main")
 			write(t, filepath.Join(parent, "above.txt"), "above\n")
@@ -935,7 +1125,8 @@ func TestAStepGitTakesNoFolderAbove(t *testing.T) {
 }
 
 // TestALinkOnTheWayToAFurtherRepositoryStops is a further repository, or a folder above it,
-// replaced by a link to a repository outside the working folder: nothing there is committed.
+// replaced by a link to a repository outside the working folder: the check of a further
+// repository, which comes before any git of [readsAhead] there, stops.
 func TestALinkOnTheWayToAFurtherRepositoryStops(t *testing.T) {
 	for name, up := range map[string]int{"the repository": 0, "the folder above it": 1, ".qory/repositories": 2} {
 		t.Run(name, func(t *testing.T) {
@@ -952,14 +1143,9 @@ func TestALinkOnTheWayToAFurtherRepositoryStops(t *testing.T) {
 			if err := os.Symlink(outside, at); err != nil {
 				t.Fatal(err)
 			}
-			write(t, filepath.Join(lib, "dirty.txt"), "a file outside the working folder\n")
-			head := run(t, lib, "rev-parse", "HEAD")
-			_, _, err := pushOf(dir, b)
-			if err == nil || !strings.Contains(err.Error(), "it has the link ") {
+			err := safeFurther(context.Background(), dir, lib, true)
+			if err == nil || !strings.Contains(err.Error(), "git would read and write through that link") {
 				t.Fatalf("the error is %v", err)
-			}
-			if got := run(t, lib, "rev-parse", "HEAD"); got != head {
-				t.Errorf("qory committed outside the working folder: %s", got)
 			}
 		})
 	}
@@ -968,7 +1154,7 @@ func TestALinkOnTheWayToAFurtherRepositoryStops(t *testing.T) {
 // TestAGraftStopsTheStep is a commit with no link to the start that info/grafts gives the
 // start as its parent, so that the check of the fast-forward would pass.
 func TestAGraftStopsTheStep(t *testing.T) {
-	inEachRepository(t, func(t *testing.T, dir, folder string, b *WorkBranch, _ string) {
+	inTheTarget(t, func(t *testing.T, dir, folder string, b *WorkBranch, _ string) {
 		tree := run(t, folder, "write-tree")
 		forged := run(t, folder, "commit-tree", tree, "-m", "unrelated")
 		start := run(t, folder, "rev-parse", "HEAD")
@@ -987,7 +1173,7 @@ func TestAGraftStopsTheStep(t *testing.T) {
 // TestTheIdentityOfTheAgentDoesNotStopThePush is an agent that set user.name and user.email
 // to commit, and the commit of qory, which does not use them.
 func TestTheIdentityOfTheAgentDoesNotStopThePush(t *testing.T) {
-	inEachRepository(t, func(t *testing.T, dir, folder string, b *WorkBranch, _ string) {
+	inTheTarget(t, func(t *testing.T, dir, folder string, b *WorkBranch, _ string) {
 		run(t, folder, "config", "user.name", "Agent")
 		run(t, folder, "config", "user.email", "agent@example.com")
 		if _, _, err := pushOf(dir, b); err != nil {
@@ -1002,7 +1188,7 @@ func TestTheIdentityOfTheAgentDoesNotStopThePush(t *testing.T) {
 // TestOtherKeysOfTheUserSectionStop is a key that looks like the identity's and is not one.
 func TestOtherKeysOfTheUserSectionStop(t *testing.T) {
 	for _, key := range []string{"user.signingkey", "user.x.name", "author.name"} {
-		inEachRepository(t, func(t *testing.T, dir, folder string, b *WorkBranch, _ string) {
+		inTheTarget(t, func(t *testing.T, dir, folder string, b *WorkBranch, _ string) {
 			run(t, folder, "config", key, "a value")
 			if _, _, err := pushOf(dir, b); err == nil || !strings.Contains(err.Error(), "the check stops on each key") {
 				t.Fatalf("%s: the error is %v", key, err)
@@ -1070,19 +1256,183 @@ func TestAPasswordInGitsOutputIsHidden(t *testing.T) {
 	}
 }
 
-// TestACommitThatFailsInAFurtherRepositoryPushesNothing is a commit that fails in the
-// further repository, after the target's commit: no repository reaches its branch.
-func TestACommitThatFailsInAFurtherRepositoryPushesNothing(t *testing.T) {
-	dir, b := onBranch(t, "acme/shop,acme/lib")
-	further := filepath.Join(dir, filepath.FromSlash(b.Repositories[1].Dir))
+// TestABaseBranchOverTheFormatsLimitIsLeftOut is a default branch name of 256 characters: the
+// base has no branch, so the version passes the format's check after the push landed.
+func TestABaseBranchOverTheFormatsLimitIsLeftOut(t *testing.T) {
+	if got := baseBranch(strings.Repeat("a", 255)); got != strings.Repeat("a", 255) {
+		t.Errorf("a name of 255 characters is %q", got)
+	}
+	if got := baseBranch(strings.Repeat("é", 256)); got != "" {
+		t.Errorf("a name of 256 characters is %q, want none", got)
+	}
+}
+
+// TestDeleteBranchIsTheOnlyWayOut is the fix of a branch that was pushed with no version
+// stored: delete the branch, because only a run stores a version.
+func TestDeleteBranchIsTheOnlyWayOut(t *testing.T) {
+	b := &WorkBranch{Ref: testRef, system: "git.example.com", pushed: []string{"acme/shop", "acme/lib"}}
+	want := "delete branch qory/wi_1 of acme/shop and acme/lib on git.example.com"
+	if got := b.DeleteBranch(); got != want {
+		t.Errorf("DeleteBranch() = %q, want %q", got, want)
+	}
+}
+
+// TestACheckThatFailsPushesNothing is a check of [Push] that fails: Push returns its error,
+// the branch is not at the forge, and the commit of what the agent left stays local, at the
+// head that the check got.
+func TestACheckThatFailsPushesNothing(t *testing.T) {
+	dir, b, base := onBranchIn(t, "acme/shop")
 	write(t, filepath.Join(dir, "left.txt"), "left\n")
-	write(t, filepath.Join(further, "left.txt"), "left\n")
-	write(t, filepath.Join(further, ".git", "HEAD.lock"), "")
-	_, _, err := pushOf(dir, b)
-	if err == nil || !strings.Contains(err.Error(), "the commit of what the agent left in acme/lib failed") {
-		t.Fatalf("the error is %v", err)
+	stop := errors.New("qory run: the check failed")
+	var got []Repository
+	doc, _, err := pushChecked(dir, b, true, func(version []Repository) error {
+		got = version
+		return stop
+	})
+	if !errors.Is(err, stop) || doc != nil {
+		t.Fatalf("Push returned %+v, %v", doc, err)
+	}
+	head := run(t, dir, "rev-parse", "HEAD")
+	if len(got) != 1 || got[0].Commit != head || len(got[0].Commits) != 1 || got[0].Commits[0].Commit != head {
+		t.Errorf("the check got %+v, want the commit %s", got, head)
+	}
+	if out := run(t, filepath.Join(base, "acme", "shop.git"), "branch", "--list", b.Ref); out != "" {
+		t.Errorf("the forge has the branch: %q", out)
+	}
+	if b.PushedPaths() != "" || b.Repositories[0].Commit == head {
+		t.Errorf("the branch records a push: %q, %s", b.PushedPaths(), b.Repositories[0].Commit)
+	}
+}
+
+// TestACheckThatFailsPushesNoRepository is a run with a change left in the target: the check
+// gets the version with the target's local head, after the commit and the list, and when it
+// fails the forge has no branch.
+func TestACheckThatFailsPushesNoRepository(t *testing.T) {
+	dir, b, base := onBranchIn(t, "acme/shop,acme/lib")
+	write(t, filepath.Join(dir, "left.txt"), "left\n")
+	stop := errors.New("qory run: the check failed")
+	var got []Repository
+	_, _, err := pushChecked(dir, b, true, func(version []Repository) error {
+		got = version
+		return stop
+	})
+	if !errors.Is(err, stop) {
+		t.Fatalf("Push: %v", err)
+	}
+	head := run(t, dir, "rev-parse", "HEAD")
+	if len(got) != 1 || got[0].Path != "acme/shop" || got[0].Commit != head || len(got[0].Commits) != 1 || got[0].Commits[0].Commit != head {
+		t.Errorf("the check got %+v, want acme/shop at the local head %s", got, head)
+	}
+	if out := run(t, filepath.Join(base, "acme", "shop.git"), "branch", "--list", b.Ref); out != "" {
+		t.Errorf("the forge has the branch: %q", out)
+	}
+}
+
+// TestAPushThatStopsBeforeItsFirstPushListsNoEarlierPush is a branch that an earlier Push
+// pushed, and a Push whose check fails: the branch lists no repository as pushed, so no line
+// says to delete it.
+func TestAPushThatStopsBeforeItsFirstPushListsNoEarlierPush(t *testing.T) {
+	dir, b, _ := onBranchIn(t, "acme/shop")
+	write(t, filepath.Join(dir, "one.txt"), "one\n")
+	if _, lines, err := pushOf(dir, b); err != nil || b.PushedPaths() != "acme/shop" {
+		t.Fatalf("the first Push: %v, pushed %q\n%s", err, b.PushedPaths(), lines)
+	}
+	write(t, filepath.Join(dir, "two.txt"), "two\n")
+	stop := errors.New("qory run: the check failed")
+	if _, _, err := pushChecked(dir, b, true, func([]Repository) error { return stop }); !errors.Is(err, stop) {
+		t.Fatalf("the second Push: %v", err)
 	}
 	if got := b.PushedPaths(); got != "" {
-		t.Errorf("qory pushed %s", got)
+		t.Errorf("the branch lists %q as pushed, want none", got)
+	}
+}
+
+// TestAListThatFailsInAPushHasTheRunCodeLine is a Push whose start commit the repository
+// lacks, so the list of the run's commits fails: the error is the line of a run from a run
+// code, and the forge has no branch.
+func TestAListThatFailsInAPushHasTheRunCodeLine(t *testing.T) {
+	dir, b, base := onBranchIn(t, "acme/shop")
+	write(t, filepath.Join(dir, "left.txt"), "left\n")
+	b.Repositories[0].Start = strings.Repeat("1", 40)
+	_, _, err := pushOf(dir, b)
+	want := "qory run: Start the run again: the list of the run's commits failed.\n  Listing the commits of acme/shop from commit 111111111111 to "
+	if err == nil || !strings.HasPrefix(err.Error(), want) || !strings.HasSuffix(err.Error(), ". qory pushed nothing. The run code is used up.") {
+		t.Fatalf("the error is %v, want the start %q and the end of a run from a run code", err, want)
+	}
+	if out := run(t, filepath.Join(base, "acme", "shop.git"), "branch", "--list", b.Ref); out != "" {
+		t.Errorf("the forge has the branch: %q", out)
+	}
+}
+
+// TestTheCheckGetsTheVersionThePushLeaves is a check of [Push] that passes: the version it
+// got is the one that Push returns after the push.
+func TestTheCheckGetsTheVersionThePushLeaves(t *testing.T) {
+	dir, b, base := onBranchIn(t, "acme/shop")
+	write(t, filepath.Join(dir, "left.txt"), "left\n")
+	var got []Repository
+	doc, _, err := pushChecked(dir, b, true, func(version []Repository) error {
+		got = version
+		return nil
+	})
+	if err != nil || doc == nil {
+		t.Fatalf("Push returned %+v, %v", doc, err)
+	}
+	if !reflect.DeepEqual(got, doc.Repositories) {
+		t.Errorf("the check got %+v, and Push returned %+v", got, doc.Repositories)
+	}
+	if head := run(t, filepath.Join(base, "acme", "shop.git"), "rev-parse", b.Ref); head != got[0].Commit {
+		t.Errorf("the forge's branch is at %s, and the check got %s", head, got[0].Commit)
+	}
+}
+
+// TestARefStorageOfAnotherValueStopsThePushStep is a target whose configuration has
+// extensions.refstorage: each entry must have one of the two values that git writes. Any other
+// value stops the push step as another key does, and the same check in the run's start.
+func TestARefStorageOfAnotherValueStopsThePushStep(t *testing.T) {
+	for _, c := range []struct {
+		name, entries string
+		passes        bool
+	}{
+		{"files", "refstorage = files\n", true},
+		{"reftable", "refStorage = reftable\n", true},
+		{"files twice", "refstorage = files\nrefstorage = files\n", true},
+		{"no value", "refstorage\n", false},
+		{"an empty value", "refstorage =\n", false},
+		{"another word", "refstorage = other\n", false},
+		{"another letter case", "refstorage = Files\n", false},
+		{"a colon", "refstorage = files:other\n", false},
+		{"the other one first", "refstorage = other\nrefstorage = files\n", false},
+		{"the other one last", "refstorage = files\nrefstorage = other\n", false},
+		{"no value first", "refstorage\nrefstorage = files\n", false},
+		{"no value last", "refstorage = reftable\nrefstorage\n", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir, b := onBranch(t, "acme/shop")
+			config := filepath.Join(dir, ".git", "config")
+			data, err := os.ReadFile(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(t, config, string(data)+"[extensions]\n"+c.entries)
+			write(t, filepath.Join(dir, "left.txt"), "left\n")
+			err = safeAfterRun(context.Background(), dir)
+			if c.passes {
+				if err != nil {
+					t.Errorf("the check: %v", err)
+				}
+				return
+			}
+			want := fmt.Sprintf(causeConfigKey, "extensions.refstorage", ".git/config")
+			if err == nil || !strings.Contains(err.Error(), "remove extensions.refstorage from .git/config") {
+				t.Errorf("the check: %v", err)
+			}
+			if err := safeFurther(context.Background(), dir, dir, false); err == nil || !strings.Contains(err.Error(), "remove extensions.refstorage from .git/config") {
+				t.Errorf("the check of the start: %v", err)
+			}
+			p, lines, err := pushOf(dir, b)
+			if err == nil || p != nil || !strings.Contains(err.Error(), "the check of repository acme/shop failed") || !strings.Contains(err.Error(), want) {
+				t.Errorf("pushed %+v, printed %q, error %v", p, lines, err)
+			}
+		})
 	}
 }

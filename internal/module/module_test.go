@@ -162,7 +162,9 @@ func TestReadRefusesADirectoryUnderHooks(t *testing.T) {
 	if err == nil {
 		t.Fatal("read a module with a directory under hooks")
 	}
-	want := "module core: hooks/scripts is a directory; a hook is one file. Keep its helpers elsewhere in the module, reached as $QORY_HARNESS_HOME/modules/core/<path>"
+	want := "Move hooks/scripts out of the hooks directory of module core.\n" +
+		"  hooks/scripts is a directory, and a hook is one file.\n" +
+		"  A hook reads its helpers at $QORY_HARNESS_HOME/modules/core/<path>."
 	if err.Error() != want {
 		t.Fatalf("error %q, want %q", err, want)
 	}
@@ -173,10 +175,10 @@ func TestReadRefusesADirectoryUnderHooks(t *testing.T) {
 // null parses and gets no decoder message.
 func TestReadRefusesAnMCPServerThatIsNotAnObject(t *testing.T) {
 	for _, c := range []struct{ body, want string }{
-		{"[]\n", "module core: mcp/db.json does not contain a JSON object: json: cannot unmarshal array into Go value of type map[string]interface {}"},
-		{"not json\n", "module core: mcp/db.json does not contain a JSON object: invalid character 'o' in literal null (expecting 'u')"},
-		{"{\"command\": \"x\",}\n", "module core: mcp/db.json does not contain a JSON object: invalid character '}' looking for beginning of object key string"},
-		{"null\n", "module core: mcp/db.json does not contain a JSON object"},
+		{"[]\n", "Write mcp/db.json in module core as one JSON object.\n  The file does not contain a JSON object: json: cannot unmarshal array into Go value of type map[string]interface {}"},
+		{"not json\n", "Write mcp/db.json in module core as one JSON object.\n  The file does not contain a JSON object: invalid character 'o' in literal null (expecting 'u')"},
+		{"{\"command\": \"x\",}\n", "Write mcp/db.json in module core as one JSON object.\n  The file does not contain a JSON object: invalid character '}' looking for beginning of object key string"},
+		{"null\n", "Write mcp/db.json in module core as one JSON object.\n  The file contains null, which is no JSON object."},
 	} {
 		dir := tree(t, map[string]string{"mcp/db.json": c.body})
 		_, err := Read("core", dir, nil, "")
@@ -193,9 +195,9 @@ func TestReadRefusesAnMCPServerThatIsNotAnObject(t *testing.T) {
 // key nothing reads, both transports, neither.
 func TestReadRefusesAnMCPServerNoRuntimeCouldStart(t *testing.T) {
 	for _, c := range []struct{ body, want string }{
-		{`{"comand": "x"}`, `module core: mcp/db.json: key "comand" is not one of an MCP server's; keys: type, command, args, env, url, headers, description`},
-		{`{"command": "x", "url": "https://x"}`, "module core: mcp/db.json: sets both a command and a url; a server is one or the other"},
-		{`{"args": ["x"]}`, "module core: mcp/db.json: sets neither a command nor a url"},
+		{`{"comand": "x"}`, "Remove the key \"comand\" from the MCP server file.\n  An MCP server has only type, command, args, env, url, headers, and description.\n  The file is mcp/db.json in module core."},
+		{`{"command": "x", "url": "https://x"}`, "Remove command or url from the MCP server file.\n  A server sets one of them, and the file sets both.\n  The file is mcp/db.json in module core."},
+		{`{"args": ["x"]}`, "Add command or url to the MCP server file.\n  A server sets one of them, and the file sets neither.\n  The file is mcp/db.json in module core."},
 	} {
 		dir := tree(t, map[string]string{"mcp/db.json": c.body})
 		_, err := Read("core", dir, nil, "")
@@ -222,7 +224,9 @@ func TestReadRefusesALinkToADirectoryUnderHooks(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = Read("core", dir, m, "claude")
-	want := "module core: claude/hooks/scripts is a directory; a hook is one file. Keep its helpers elsewhere in the module, reached as $QORY_HARNESS_HOME/modules/core/<path>"
+	want := "Move claude/hooks/scripts out of the hooks directory of module core.\n" +
+		"  claude/hooks/scripts is a directory, and a hook is one file.\n" +
+		"  A hook reads its helpers at $QORY_HARNESS_HOME/modules/core/<path>."
 	if err == nil || err.Error() != want {
 		t.Fatalf("error %v, want %q", err, want)
 	}
@@ -235,7 +239,7 @@ func TestReadRefusesASkillWithoutItsSkillFile(t *testing.T) {
 	if err == nil {
 		t.Fatal("read a skill directory without a SKILL.md")
 	}
-	if want := "module core: add SKILL.md to skills/review: skills/review has no SKILL.md and no skill below it"; err.Error() != want {
+	if want := "Add SKILL.md to the folder.\n  skills/review in module core has no SKILL.md and no skill below it."; err.Error() != want {
 		t.Fatalf("error %q, want %q", err, want)
 	}
 }
@@ -308,11 +312,11 @@ func TestReadRefusesAVariantThatLeavesTheModule(t *testing.T) {
 		variant Variant
 		want    string
 	}{
-		{"unknown kind", Variant{"prompts": "prompts"}, `module multi: variant codex sets kind "prompts"`},
-		{"empty path", Variant{"agents": ""}, `module multi: variant codex reads agents from "", which is not a directory inside the module`},
-		{"the module root", Variant{"agents": "."}, `module multi: variant codex reads agents from ".", which is not a directory inside the module`},
-		{"a parent", Variant{"agents": "../other"}, `module multi: variant codex reads agents from "../other", which is not a directory inside the module`},
-		{"an absolute path", Variant{"agents": "/etc"}, `module multi: variant codex reads agents from "/etc", which is not a directory inside the module`},
+		{"unknown kind", Variant{"prompts": "prompts"}, "Remove \"prompts\" from variant codex of module multi.\n  A variant sets the directory of one of skills, agents, commands, output-styles, hooks, mcp, or files."},
+		{"empty path", Variant{"agents": ""}, "Set the agents directory of variant codex to a directory inside the module.\n  Variant codex of module multi reads agents from \"\", which is not one."},
+		{"the module root", Variant{"agents": "."}, "Set the agents directory of variant codex to a directory inside the module.\n  Variant codex of module multi reads agents from \".\", which is not one."},
+		{"a parent", Variant{"agents": "../other"}, "Set the agents directory of variant codex to a directory inside the module.\n  Variant codex of module multi reads agents from \"../other\", which is not one."},
+		{"an absolute path", Variant{"agents": "/etc"}, "Set the agents directory of variant codex to a directory inside the module.\n  Variant codex of module multi reads agents from \"/etc\", which is not one."},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -336,7 +340,7 @@ func TestReadManifestRefusesADirectoryWithoutOne(t *testing.T) {
 	if err == nil {
 		t.Fatalf("read %+v from a directory without a manifest", m)
 	}
-	want := dir + " has no qory-module.yaml; a module has one that defines its name"
+	want := "Add qory-module.yaml to the module directory.\n  " + dir + " has no qory-module.yaml, and a module has one that defines its name."
 	if err.Error() != want {
 		t.Fatalf("error %q, want %q", err, want)
 	}
@@ -373,7 +377,8 @@ func TestReadManifestReadsVariantsAndDefault(t *testing.T) {
 }
 
 // TestReadManifestRefuses covers every document the manifest reader turns down. The message
-// starts with the manifest path, which the command prints as it comes.
+// starts with the manifest path, which the command prints as it comes, or, written fix
+// first, has the path in its fix line.
 func TestReadManifestRefuses(t *testing.T) {
 	cases := []struct {
 		name string
@@ -383,32 +388,32 @@ func TestReadManifestRefuses(t *testing.T) {
 		{
 			"unknown apiVersion",
 			"apiVersion: qory.dev/v2\nname: core\n",
-			`apiVersion "qory.dev/v2" is not one this qory reads; versions: qory.dev/v1alpha1`,
+			`This qory reads qory.dev/v1alpha1, and apiVersion is "qory.dev/v2".`,
 		},
 		{
 			"missing name",
 			"apiVersion: qory.dev/v1alpha1\n",
-			"name is required",
+			"Add name to qory-module.yaml.",
 		},
 		{
 			"unknown field",
 			"apiVersion: qory.dev/v1alpha1\nname: core\nmodules: []\n",
-			`line 3: key "modules" is not one qory-module.yaml reads`,
+			`Key "modules" is not one qory-module.yaml reads.`,
 		},
 		{
 			"a default that is not a variant",
 			"apiVersion: qory.dev/v1alpha1\nname: core\nvariants:\n  codex:\n    agents: agents/codex\n  default: claude\n",
-			`variants.default selects "claude", which is not a variant`,
+			"Set variants.default to a variant the manifest declares, or `fail`.\n  variants.default is \"claude\", which is not a variant.",
 		},
 		{
 			"a default that is not a string",
 			"apiVersion: qory.dev/v1alpha1\nname: core\nvariants:\n  default:\n    agents: agents/claude\n",
-			"variants.default:",
+			"Set variants.default to a variant name, or `fail`.",
 		},
 		{
 			"a variant that is not a map of kinds",
 			"apiVersion: qory.dev/v1alpha1\nname: core\nvariants:\n  codex: agents/codex\n",
-			"variants.codex:",
+			"Set variants.codex to a map of a kind to a directory.",
 		},
 		{
 			"broken yaml",
@@ -424,7 +429,7 @@ func TestReadManifestRefuses(t *testing.T) {
 				t.Fatalf("read %q without an error", c.yaml)
 			}
 			path := filepath.Join(dir, ManifestName)
-			if !strings.HasPrefix(err.Error(), path+": ") {
+			if !strings.HasPrefix(err.Error(), path+": ") && !strings.Contains(err.Error(), " "+path+".") {
 				t.Fatalf("error %q does not start with %q", err, path)
 			}
 			if !strings.Contains(err.Error(), c.want) {
@@ -435,19 +440,21 @@ func TestReadManifestRefuses(t *testing.T) {
 }
 
 // TestReadManifestReadsEnv reads the variables a manifest exports: each value comes back
-// cleaned, and the module root is ".".
+// cleaned, the module root is ".", and an absolute path outside the module stays
+// absolute.
 func TestReadManifestReadsEnv(t *testing.T) {
 	dir := tree(t, map[string]string{ManifestName: "apiVersion: qory.dev/v1alpha1\n" +
 		"name: core\n" +
 		"env:\n" +
 		"  CORE_HOME: .\n" +
 		"  CORE_SCRIPTS: ./scripts/\n" +
-		"  _core_lib: lib/../lib/py\n"})
+		"  _core_lib: lib/../lib/py\n" +
+		"  PNPM_STORE: /tmp//pnpm-store/\n"})
 	m, err := ReadManifest(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"CORE_HOME": ".", "CORE_SCRIPTS": "scripts", "_core_lib": filepath.Join("lib", "py")}
+	want := map[string]string{"CORE_HOME": ".", "CORE_SCRIPTS": "scripts", "_core_lib": filepath.Join("lib", "py"), "PNPM_STORE": "/tmp/pnpm-store"}
 	if len(m.Env) != len(want) {
 		t.Fatalf("env %v, want %v", m.Env, want)
 	}
@@ -468,8 +475,9 @@ func TestReadManifestReadsEnv(t *testing.T) {
 }
 
 // TestReadManifestRefusesEnv covers every env the manifest reader turns down: a key that is
-// not an environment variable name, qory's own variable, and a value that is not a path
-// inside the module. The message starts with the manifest path.
+// not an environment variable name, qory's variable, a name of Forager's deny list, of
+// qory's list of names that load code, or with LD_, in any case, whatever its value, and a value that is neither a path inside the module nor an
+// absolute path. The message contains the manifest path.
 func TestReadManifestRefusesEnv(t *testing.T) {
 	head := "apiVersion: qory.dev/v1alpha1\nname: core\nenv:\n"
 	cases := []struct {
@@ -477,14 +485,28 @@ func TestReadManifestRefusesEnv(t *testing.T) {
 		env  string
 		want string
 	}{
-		{"a key with a dash", "  core-home: scripts\n", "env: core-home is not an environment variable name"},
-		{"a key starting with a digit", "  1CORE: scripts\n", "env: 1CORE is not an environment variable name"},
-		{"an empty key", `  "": scripts` + "\n", "env:  is not an environment variable name"},
-		{"qory's own variable", "  QORY_HARNESS_HOME: .\n", "env.QORY_HARNESS_HOME is qory's; a module exports another name"},
-		{"an empty value", `  CORE_HOME: ""` + "\n", "env.CORE_HOME:  is not a path inside the module"},
-		{"an absolute value", "  CORE_HOME: /etc\n", "env.CORE_HOME: /etc is not a path inside the module"},
-		{"the parent", "  CORE_HOME: ..\n", "env.CORE_HOME: .. is not a path inside the module"},
-		{"a path leaving the module", "  CORE_HOME: scripts/../../other\n", "env.CORE_HOME: scripts/../../other is not a path inside the module"},
+		{"a key with a dash", "  core-home: scripts\n", "Rename the key core-home in env of the manifest.\n  core-home is not an environment variable name."},
+		{"a key starting with a digit", "  1CORE: scripts\n", "Rename the key 1CORE in env of the manifest.\n  1CORE is not an environment variable name."},
+		{"an empty key", `  "": scripts` + "\n", "Rename the key  in env of the manifest.\n   is not an environment variable name."},
+		{"a variable that qory sets", "  QORY_HARNESS_HOME: .\n", "Remove env.QORY_HARNESS_HOME from the manifest.\n  qory sets QORY_HARNESS_HOME, so a module exports another name."},
+		{"PATH", "  PATH: /usr/local/bin\n", denied("PATH")},
+		{"HOME", "  HOME: .\n", denied("HOME")},
+		{"LD_PRELOAD", "  LD_PRELOAD: lib/x.so\n", denied("LD_PRELOAD")},
+		{"NODE_OPTIONS", "  NODE_OPTIONS: /tmp/x.js\n", denied("NODE_OPTIONS")},
+		{"LD_AUDIT", "  LD_AUDIT: lib/audit.so\n", loads("LD_AUDIT")},
+		{"LD_LIBRARY_PATH", "  LD_LIBRARY_PATH: /opt/lib\n", loads("LD_LIBRARY_PATH")},
+		{"NODE_PATH", "  NODE_PATH: node_modules\n", loads("NODE_PATH")},
+		{"ENV", "  ENV: shrc\n", loads("ENV")},
+		{"a made-up LD_ name", "  LD_FOO: lib\n", loads("LD_FOO")},
+		{"an LD_ name in lower case", "  ld_foo: lib\n", loads("ld_foo")},
+		{"a name in lower case", "  path: bin\n", denied("path")},
+		{"a name of a pattern", "  HTTPS_PROXY: /tmp/proxy\n", denied("HTTPS_PROXY")},
+		{"a QORY_ name", "  QORY_TOOLS: tools\n", denied("QORY_TOOLS")},
+		{"a forge token", "  GH_TOKEN: tokens\n", denied("GH_TOKEN")},
+		{"a model key", "  ANTHROPIC_API_KEY: keys\n", denied("ANTHROPIC_API_KEY")},
+		{"an empty value", `  CORE_HOME: ""` + "\n", "Set env.CORE_HOME to a path inside the module or an absolute path.\n   is neither a path inside the module nor an absolute path."},
+		{"the parent", "  CORE_HOME: ..\n", "Set env.CORE_HOME to a path inside the module or an absolute path.\n  .. is neither a path inside the module nor an absolute path."},
+		{"a path leaving the module", "  CORE_HOME: scripts/../../other\n", "Set env.CORE_HOME to a path inside the module or an absolute path.\n  scripts/../../other is neither a path inside the module nor an absolute path."},
 		{"a value that is not a string", "  CORE_HOME: [a]\n", "cannot unmarshal"},
 	}
 	for _, c := range cases {
@@ -495,7 +517,7 @@ func TestReadManifestRefusesEnv(t *testing.T) {
 				t.Fatalf("read %q without an error", c.env)
 			}
 			path := filepath.Join(dir, ManifestName)
-			if !strings.HasPrefix(err.Error(), path+": ") {
+			if !strings.HasPrefix(err.Error(), path+": ") && !strings.Contains(err.Error(), " "+path+".") {
 				t.Fatalf("error %q does not start with %q", err, path)
 			}
 			if !strings.Contains(err.Error(), c.want) {
@@ -503,6 +525,17 @@ func TestReadManifestRefusesEnv(t *testing.T) {
 			}
 		})
 	}
+}
+
+// denied is the refusal of name in env when Forager's deny list matches it.
+func denied(name string) string {
+	return "Remove env." + name + " from the manifest.\n  A run never passes " + name + " to the agent or the set-up, so a module cannot set it."
+}
+
+// loads is the refusal of name in env when it changes the code programs load and
+// Forager's deny list does not match it.
+func loads(name string) string {
+	return "Remove env." + name + " from the manifest.\n  " + name + " changes the code that programs load, so a module cannot set it."
 }
 
 // TestReadManifestPropagatesAReadError returns the operating system's error for a manifest
@@ -537,24 +570,24 @@ func TestSelectVariantPicksTheForcedRuntimeOrDefaultOne(t *testing.T) {
 		{name: "the module root without a manifest", runtime: "claude", want: ""},
 		{
 			name: "a default of fail", manifest: failing, runtime: "gemini",
-			wantErr: "the module has no variant for runtime gemini and its default is fail; variants: claude, codex",
+			wantErr: "Select a variant of the module in qory.yaml.\n  The module has no variant for runtime gemini, and its default is `fail`.\n  The variants are claude and codex.",
 		},
 		{
 			name: "no default at all", manifest: two, runtime: "gemini",
-			wantErr: "the module has no variant for runtime gemini and declares no default; variants: claude, codex",
+			wantErr: "Select a variant of the module in qory.yaml.\n  The module has no variant for runtime gemini, and declares no default.\n  The variants are claude and codex.",
 		},
 		{
 			name: "a forced variant the module has not", manifest: two, forced: "amp", runtime: "claude",
-			wantErr: `variant "amp" is forced, and the module has no such variant; variants: claude, codex`,
+			wantErr: "Set the variant of the module in qory.yaml to one the module has.\n  Variant \"amp\" is forced, and the module has no such variant.\n  The variants are claude and codex.",
 		},
 		{
 			name: "a forced variant on a module without variants", manifest: &Manifest{Name: "core"}, forced: "codex", runtime: "claude",
-			wantErr: `variant "codex" is forced, and the module declares no variants`,
+			wantErr: "Remove variant \"codex\" from the module in qory.yaml.\n  Variant \"codex\" is forced, and the module declares no variants.",
 		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := SelectVariant(c.manifest, c.forced, c.runtime)
+			got, err := SelectVariant(c.manifest, c.forced, c.runtime, "qory.yaml")
 			if c.wantErr != "" {
 				if err == nil {
 					t.Fatalf("selected %q, want an error", got)
@@ -592,8 +625,8 @@ func TestReadPropagatesADirectoryError(t *testing.T) {
 			if err == nil {
 				t.Fatalf("read %s without permission", kind)
 			}
-			if !strings.HasPrefix(err.Error(), "module core: ") {
-				t.Fatalf("error %q does not name the module", err)
+			if !strings.HasPrefix(err.Error(), "Check that you can read the files of module core.\n  ") {
+				t.Fatalf("error %q does not start with the fix that names the module", err)
 			}
 		})
 	}
@@ -623,7 +656,7 @@ func TestReadRefusesADanglingSkillLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := Read("core", dir, nil, "")
-	if want := "module core: remove the link skills/review, or point it at a path that exists: it leads nowhere"; err == nil || err.Error() != want {
+	if want := "Point the link at a path that exists, or remove it.\n  The link skills/review in module core leads nowhere."; err == nil || err.Error() != want {
 		t.Fatalf("error %v, want %q", err, want)
 	}
 }

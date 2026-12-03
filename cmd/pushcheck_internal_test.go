@@ -2,16 +2,20 @@ package cmd
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/forager/wall"
 	"github.com/qoryai/qory/internal/compose"
+	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/pushcheck"
 )
 
@@ -70,8 +74,10 @@ func TestTheChecksEngineIsTheWalls(t *testing.T) {
 
 	// The context changed after the open: the new selection reaches another engine.
 	for fromCode, want := range map[bool]string{
-		false: `Switch the engine back to the one the run started on, and run again. The push checks would run on the engine "id-b", and the run's containers are on the engine "id-a".`,
-		true:  `Take the work item in again in Qory Apiary, and do not switch the engine while that run starts: the push checks would run on the engine "id-b", and the run's containers are on the engine "id-a"; the code is used`,
+		false: `Switch the engine back to the one the run started on, and run again.
+  The push checks would run on the engine "id-b", and the run's containers are on the engine "id-a".`,
+		true: `Take the work item in again in Qory Apiary, and do not switch the engine while that run starts.
+  The push checks would run on the engine "id-b", and the run's containers are on the engine "id-a"; the code is used`,
 	} {
 		other := engineScript(t, "a", "b")
 		d = &wall.Docker{Command: other}
@@ -83,8 +89,8 @@ func TestTheChecksEngineIsTheWalls(t *testing.T) {
 }
 
 // runAPIOnly is an opened run with a run API, for the load of its push checks: RunAPI
-// returns base and err, Dir returns dir, and Image returns no image. Its other methods are
-// not called.
+// returns base and err, Dir returns dir, and Image returns registry.example/run:1. Its
+// other methods are not called.
 type runAPIOnly struct {
 	openedRun
 	base, dir string
@@ -97,7 +103,7 @@ func (r runAPIOnly) RunAPI() (*http.Client, string, error) {
 
 func (r runAPIOnly) Dir() string { return r.dir }
 
-func (r runAPIOnly) Image() session.Image { return session.Image{} }
+func (r runAPIOnly) Image() session.Image { return session.Image{Ref: "registry.example/run:1"} }
 
 // TestTheLoadOfPushChecksStopsWithItsLine is each stop of the load, with the line of a run
 // with no run code and the line of a run from a run code.
@@ -112,18 +118,26 @@ func TestTheLoadOfPushChecksStopsWithItsLine(t *testing.T) {
 	folderCause := "mkdir " + folder + ": no such file or directory"
 	unsetenv(t, "DOCKER_HOST")
 	unsetenv(t, "DOCKER_CONTEXT")
-	// The wall recorded the context a at the open, and the next selection reads the context b.
+	// The wall recorded context a at the open, and the next selection reads context b.
 	otherEngine := &wall.Docker{Command: engineScript(t, "a", "b")}
 	otherEngine.Engine(context.Background())
 	// The same, with the next selection on an engine whose id cannot be read.
 	noIDEngine := &wall.Docker{Command: engineScript(t, "a", "none")}
 	noIDEngine.Engine(context.Background())
+	// An engine that answers every command with exit 0, as one that has every image.
+	present, _ := loggingEngine(t, "")
+	// An engine that does not have the image registry.example/agent:1.
+	noImage := filepath.Join(t.TempDir(), "docker")
+	if err := os.WriteFile(noImage, []byte("#!/bin/sh\ncase \"$*\" in\n\"image inspect --format {{.Id}} registry.example/agent:1\")\n\techo 'Error response from daemon: No such image: registry.example/agent:1' >&2\n\texit 1 ;;\nesac\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range []struct {
 		name         string
 		run          runAPIOnly
 		unread       bool
 		noWall       bool
 		docker       *wall.Docker
+		image        string
 		controlPlane bool
 		want         string
 		fromCode     string
@@ -133,51 +147,65 @@ func TestTheLoadOfPushChecksStopsWithItsLine(t *testing.T) {
 			name:         "a run API that fails",
 			run:          runAPIOnly{err: closed},
 			controlPlane: true,
-			want:         "Open the run through a gateway that sends the run API address, and run again. The push checks read the artifacts through the run API, which failed: Open another run to reach the run API: this run is closed.",
-			fromCode:     "Take the work item in again in Qory Apiary, through a gateway that sends the run API address: the push checks read the artifacts through the run API, which failed: Open another run to reach the run API: this run is closed; the code is used",
+			want:         "Open the run through a gateway that sends the run API address, and run again.\n  The push checks read the artifacts through the run API, which failed: Open another run to reach the run API: this run is closed.",
+			fromCode:     "Take the work item in again in Qory Apiary, through a gateway that sends the run API address.\n  The push checks read the artifacts through the run API, which failed: Open another run to reach the run API: this run is closed; the code is used",
 		},
 		{
 			name:         "a bad address",
 			run:          runAPIOnly{base: "ftp://run-api.qory.invalid/v1/runs/r1"},
 			controlPlane: true,
-			want:         `Update the run's gateway, and run again. The run API address that the gateway sent is not one the push checks can use: Set the run API's base URL to http://run-api.qory.invalid/v1/runs/<run id>. It needs http or https and no user, query or fragment. The value without those is "ftp://run-api.qory.invalid/v1/runs/r1".`,
-			fromCode:     `Update the run's gateway, then take the work item in again in Qory Apiary: the run API address that the gateway sent is not one the push checks can use: Set the run API's base URL to http://run-api.qory.invalid/v1/runs/<run id>. It needs http or https and no user, query or fragment. The value without those is "ftp://run-api.qory.invalid/v1/runs/r1"; the code is used`,
+			want:         "Update the run's gateway, and run again.\n  The run API address that the gateway sent is not one the push checks can use: Set the run API's base URL to http://run-api.qory.invalid/v1/runs/<run id>. It needs http or https and no user, query or fragment. The value without those is \"ftp://run-api.qory.invalid/v1/runs/r1\".",
+			fromCode: `Update the run's gateway, then take the work item in again in Qory Apiary.
+  The run API address that the gateway sent is not one the push checks can use: Set the run API's base URL to http://run-api.qory.invalid/v1/runs/<run id>. It needs http or https and no user, query or fragment. The value without those is "ftp://run-api.qory.invalid/v1/runs/r1"; the code is used`,
 		},
 		{
 			name:         "a wall that is not docker",
 			noWall:       true,
 			controlPlane: true,
-			want:         "Set wall.adapter to docker, and run again. The push checks of " + home + " run in containers of the docker wall alone.",
-			fromCode:     "Set wall.adapter to docker, then take the work item in again in Qory Apiary: the push checks of " + home + " run in containers of the docker wall alone; the code is used",
+			want:         "Set wall.adapter to docker, and run again.\n  The push checks of " + home + " run in containers of the docker wall alone.",
+			fromCode:     "Set wall.adapter to docker, then take the work item in again in Qory Apiary.\n  The push checks of " + home + " run in containers of the docker wall alone; the code is used",
 		},
 		{
 			name:         "no folder",
 			run:          runAPIOnly{base: goodAPI, dir: gone},
+			docker:       &wall.Docker{Command: present},
+			image:        "registry.example/agent:1",
 			controlPlane: true,
-			want:         "Check " + folder + ", and run again. Making the folder of the push checks' files failed: " + folderCause + ".",
-			fromCode:     "Check " + folder + ", then take the work item in again in Qory Apiary: making the folder of the push checks' files failed: " + folderCause + "; the code is used",
+			want:         "Check the folder of the push checks' files, and run again.\n  The folder is " + folder + ", and making it failed: " + folderCause + ".",
+			fromCode:     "Check the folder of the push checks' files, then take the work item in again in Qory Apiary.\n  The folder is " + folder + ", and making it failed: " + folderCause + "; the code is used",
 		},
 		{
 			name:         "another engine",
 			run:          runAPIOnly{base: goodAPI},
 			docker:       otherEngine,
 			controlPlane: true,
-			want:         `Switch the engine back to the one the run started on, and run again. The push checks would run on the engine "id-b", and the run's containers are on the engine "id-a".`,
-			fromCode:     `Take the work item in again in Qory Apiary, and do not switch the engine while that run starts: the push checks would run on the engine "id-b", and the run's containers are on the engine "id-a"; the code is used`,
+			want:         "Switch the engine back to the one the run started on, and run again.\n  The push checks would run on the engine \"id-b\", and the run's containers are on the engine \"id-a\".",
+			fromCode: `Take the work item in again in Qory Apiary, and do not switch the engine while that run starts.
+  The push checks would run on the engine "id-b", and the run's containers are on the engine "id-a"; the code is used`,
 		},
 		{
 			name:         "an engine whose id cannot be read",
 			run:          runAPIOnly{base: goodAPI},
 			docker:       noIDEngine,
 			controlPlane: true,
-			want:         `Switch the engine back to the one the run started on, and run again. The push checks would run on the engine with no id, and the run's containers are on the engine "id-a".`,
-			fromCode:     `Take the work item in again in Qory Apiary, and do not switch the engine while that run starts: the push checks would run on the engine with no id, and the run's containers are on the engine "id-a"; the code is used`,
+			want:         "Switch the engine back to the one the run started on, and run again.\n  The push checks would run on the engine with no id, and the run's containers are on the engine \"id-a\".",
+			fromCode: `Take the work item in again in Qory Apiary, and do not switch the engine while that run starts.
+  The push checks would run on the engine with no id, and the run's containers are on the engine "id-a"; the code is used`,
+		},
+		{
+			name:         "no default image",
+			run:          runAPIOnly{base: goodAPI},
+			docker:       &wall.Docker{Command: noImage},
+			image:        "registry.example/agent:1",
+			controlPlane: true,
+			want:         "Pull the wall's default image onto this machine, and run again.\n  Push checks run in it, and the engine does not have the image registry.example/agent:1.",
+			fromCode:     "Pull the wall's default image, then take the work item in again in Qory Apiary.\n  Push checks run in it, and the engine does not have the image registry.example/agent:1; the code is used",
 		},
 		{
 			name:     "push checks that do not read",
 			unread:   true,
-			want:     "Compose the harness again, and run again. The push checks in /h/push-checks.json could not be read: a cause.",
-			fromCode: "Take the work item in again in Qory Apiary, so that the new run composes the harness again: the push checks in /h/push-checks.json could not be read: a cause; the code is used",
+			want:     "Compose the harness again, and run again.\n  The push checks in /h/push-checks.json could not be read: a cause.",
+			fromCode: "Take the work item in again in Qory Apiary, so that the new run composes the harness again.\n  The push checks in /h/push-checks.json could not be read: a cause; the code is used",
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -188,6 +216,7 @@ func TestTheLoadOfPushChecksStopsWithItsLine(t *testing.T) {
 				return []compose.PushCheck{{Type: "proposal"}}, nil
 			}
 			spec := &runSpec{}
+			spec.Image = c.image
 			if c.docker != nil {
 				spec.Wall = c.docker
 			} else if !c.noWall {
@@ -210,6 +239,459 @@ func TestTheLoadOfPushChecksStopsWithItsLine(t *testing.T) {
 	}
 }
 
+// stubChecks makes the load of push checks return one check for proposal, for the test.
+func stubChecks(t *testing.T) {
+	t.Helper()
+	was := loadPushChecks
+	t.Cleanup(func() { loadPushChecks = was })
+	loadPushChecks = func(string) ([]compose.PushCheck, error) {
+		return []compose.PushCheck{{Type: "proposal"}}, nil
+	}
+}
+
+// loggingEngine is a docker command that writes each command line to the log it
+// returns, and answers an image inspect with errOut on stderr and exit 1 when errOut is
+// not empty. Every other command exits 0 and prints nothing.
+func loggingEngine(t *testing.T, errOut string) (string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	log := filepath.Join(dir, "engine.log")
+	script := filepath.Join(dir, "docker")
+	body := "#!/bin/sh\necho \"$*\" >> " + log + "\n"
+	if errOut != "" {
+		body += "case \"$1 $2\" in\n\"image inspect\") echo '" + errOut + "' >&2; exit 1 ;;\nesac\n"
+	}
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return script, log
+}
+
+// TestAnInspectThatFailsLetsTheRunGoOn is an engine whose image inspect fails for
+// another cause than a missing image: the load returns the checker and no error, so the
+// run goes on, and a check that cannot start fails its push later.
+func TestAnInspectThatFailsLetsTheRunGoOn(t *testing.T) {
+	stubChecks(t)
+	docker, log := loggingEngine(t, "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?")
+	spec := &runSpec{}
+	spec.Wall, spec.Image = &wall.Docker{Command: docker}, "registry.example/agent:1"
+	run := runAPIOnly{base: "http://run-api.qory.invalid/v1/runs/r1", dir: t.TempDir()}
+	checker, err := pushChecker(context.Background(), run, t.TempDir(), "r1", spec, true, false)
+	if err != nil || checker == nil {
+		t.Fatalf("pushChecker = %v, %v, want a checker and no error", checker, err)
+	}
+	if checker.Image != "registry.example/agent:1" {
+		t.Errorf("the checks' image is %q, want registry.example/agent:1", checker.Image)
+	}
+	if data, _ := os.ReadFile(log); !strings.Contains(string(data), "image inspect --format {{.Id}} registry.example/agent:1") {
+		t.Errorf("the engine did not get the inspect:\n%s", data)
+	}
+}
+
+// runtimesEngine is a docker command that writes each command line to the log it returns
+// and answers `info --format {{json .Runtimes}}` with out on stdout and exit code code,
+// with errOut on stderr. Every other command exits 0 and prints nothing.
+func runtimesEngine(t *testing.T, out string, code int, errOut string) (string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	log := filepath.Join(dir, "engine.log")
+	script := filepath.Join(dir, "docker")
+	body := "#!/bin/sh\necho \"$*\" >> " + log + "\ncase \"$1 $2\" in\n\"info --format\") echo '" + out + "'; echo '" + errOut + "' >&2; exit " + strconv.Itoa(code) + " ;;\nesac\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return script, log
+}
+
+// runsc is the checks' runtime in the tests of the runtime's load check.
+const runsc = "runsc"
+
+// gvisorRun is an opened run of a walled run whose policy selected an image that runs
+// under runsc, while the default image of wall.images has no runtime.
+func gvisorRun(t *testing.T) (openedRun, *runSpec) {
+	t.Helper()
+	spec := &runSpec{}
+	spec.Image = "plain"
+	spec.Images = []session.Image{{Name: "plain", Ref: "registry.example/plain:1"}, {Name: "gvisor", Ref: "registry.example/gvisor:1", Runtime: runsc}}
+	run := imageOnlyAPI{imageAPI: imageAPI{runAPIOnly: runAPIOnly{base: "http://run-api.qory.invalid/v1/runs/r1", dir: t.TempDir()}}, img: spec.Images[1]}
+	return run, spec
+}
+
+// TestAMissingRuntimeStopsTheLoad is a run whose checks run under runsc on an engine whose
+// runtimes do not list it: the load stops with the fix line and the runtime on the next
+// line, for a run from a run code and for one with none, and no container of a check is
+// created.
+func TestAMissingRuntimeStopsTheLoad(t *testing.T) {
+	stubChecks(t)
+	for fromCode, want := range map[bool]string{
+		false: "Install the container runtime on the engine, and run again.\n  The push checks' container runs under the runtime runsc, and the engine does not have it.",
+		true:  "Install the container runtime, then take the work item in again in Qory Apiary.\n  The push checks' container runs under the runtime runsc, and the engine does not have it; the code is used",
+	} {
+		docker, log := runtimesEngine(t, `{"runc":{"path":"runc"},"sysbox-runc":{"path":"sysbox-runc"}}`, 0, "")
+		run, spec := gvisorRun(t)
+		spec.Wall = &wall.Docker{Command: docker}
+		checker, err := pushChecker(context.Background(), run, t.TempDir(), "r1", spec, true, fromCode)
+		if checker != nil || err == nil || err.Error() != want {
+			t.Errorf("from a run code %v: %v, %v, want no checker and %q", fromCode, checker != nil, err, want)
+		}
+		data, _ := os.ReadFile(log)
+		if !strings.Contains(string(data), "info --format {{json .Runtimes}}") {
+			t.Errorf("from a run code %v: the engine did not get the info:\n%s", fromCode, data)
+		}
+		if strings.Contains(string(data), "create") || strings.Contains(string(data), "start") {
+			t.Errorf("from a run code %v: a check's container was made:\n%s", fromCode, data)
+		}
+	}
+}
+
+// TestAMissingRuntimeOfTheDefaultStopsTheLoad is a default image with runtime runsc, which
+// the engine does not have, and a run whose selected image has no runtime: the checks run
+// under the default's runtime, and the load stops, not the first push.
+func TestAMissingRuntimeOfTheDefaultStopsTheLoad(t *testing.T) {
+	stubChecks(t)
+	docker, _ := runtimesEngine(t, `{"runc":{}}`, 0, "")
+	run, spec := gvisorRun(t)
+	spec.Wall, spec.Image = &wall.Docker{Command: docker}, "gvisor"
+	run = imageOnlyAPI{imageAPI: run.(imageOnlyAPI).imageAPI, img: spec.Images[0]}
+	checker, err := pushChecker(context.Background(), run, t.TempDir(), "r1", spec, true, false)
+	want := "Install the container runtime on the engine, and run again.\n  The push checks' container runs under the runtime runsc, and the engine does not have it."
+	if checker != nil || err == nil || err.Error() != want {
+		t.Errorf("pushChecker = %v, %v, want no checker and %q", checker != nil, err, want)
+	}
+}
+
+// TestAMissingRuntimeOfARunWithNoDefaultStopsTheLoad is the same stop for a run with no
+// default image, whose image of the policy has the runtime.
+func TestAMissingRuntimeOfARunWithNoDefaultStopsTheLoad(t *testing.T) {
+	stubChecks(t)
+	docker, _ := runtimesEngine(t, `{"runc":{}}`, 0, "")
+	run, spec := gvisorRun(t)
+	spec.Wall, spec.Image = &wall.Docker{Command: docker}, ""
+	checker, err := pushChecker(context.Background(), run, t.TempDir(), "r1", spec, true, false)
+	if checker != nil || err == nil || !strings.HasPrefix(err.Error(), "Install the container runtime on the engine, and run again.\n") {
+		t.Errorf("pushChecker = %v, %v, want no checker and the fix line", checker != nil, err)
+	}
+}
+
+// TestARuntimeTheEngineHasLetsTheLoadGoOn is a run whose checks run under runsc on an
+// engine that lists it: the load returns the checker.
+func TestARuntimeTheEngineHasLetsTheLoadGoOn(t *testing.T) {
+	stubChecks(t)
+	docker, log := runtimesEngine(t, `{"runc":{"path":"runc"},"runsc":{"path":"runsc"}}`, 0, "")
+	run, spec := gvisorRun(t)
+	spec.Wall = &wall.Docker{Command: docker}
+	checker, err := pushChecker(context.Background(), run, t.TempDir(), "r1", spec, true, false)
+	if err != nil || checker == nil || checker.Runtime != runsc {
+		t.Errorf("pushChecker = %v, %v, want a checker of runtime runsc", checker != nil, err)
+	}
+	if data, _ := os.ReadFile(log); !strings.Contains(string(data), "info --format {{json .Runtimes}}") {
+		t.Errorf("the engine did not get the info:\n%s", data)
+	}
+}
+
+// TestAnEngineInfoThatFailsLetsTheRunGoOn is an engine whose info fails, or whose runtimes
+// do not read as Docker's list, such as Podman's: the load returns the checker and no
+// error, as it does for an image inspect that fails, and a check that cannot start fails
+// its push later.
+func TestAnEngineInfoThatFailsLetsTheRunGoOn(t *testing.T) {
+	stubChecks(t)
+	for name, c := range map[string]struct {
+		out     string
+		code    int
+		errOut  string
+		wantErr bool
+	}{
+		"not reachable": {code: 1, errOut: "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?"},
+		"no list":       {out: "null"},
+		"not a list":    {out: "<no value>"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			docker, log := runtimesEngine(t, c.out, c.code, c.errOut)
+			run, spec := gvisorRun(t)
+			spec.Wall = &wall.Docker{Command: docker}
+			checker, err := pushChecker(context.Background(), run, t.TempDir(), "r1", spec, true, false)
+			if err != nil || checker == nil {
+				t.Errorf("pushChecker = %v, %v, want a checker and no error", checker != nil, err)
+			}
+			if data, _ := os.ReadFile(log); !strings.Contains(string(data), "info --format {{json .Runtimes}}") {
+				t.Errorf("the engine did not get the info:\n%s", data)
+			}
+		})
+	}
+}
+
+// runtimeNamed is a run whose selected image, and so the checks, run under runtime, on an
+// engine whose list has runc alone, and the load of its checks for a run from a run code,
+// fromCode, or with none.
+func runtimeNamed(t *testing.T, runtime string, fromCode bool) (*pushcheck.Checker, error) {
+	t.Helper()
+	docker, _ := runtimesEngine(t, `{"runc":{}}`, 0, "")
+	run, spec := gvisorRun(t)
+	spec.Wall = &wall.Docker{Command: docker}
+	spec.Images[1].Runtime = runtime
+	run = imageOnlyAPI{imageAPI: run.(imageOnlyAPI).imageAPI, img: spec.Images[1]}
+	return pushChecker(context.Background(), run, t.TempDir(), "r1", spec, true, fromCode)
+}
+
+// TestADottedRuntimeNameTheListOmitsLetsTheLoadGoOn is a runtime that Docker starts as a
+// containerd shim, a name with a "." after a first part and no "/", that docker info does
+// not list: the load returns the checker.
+func TestADottedRuntimeNameTheListOmitsLetsTheLoadGoOn(t *testing.T) {
+	stubChecks(t)
+	for _, name := range []string{"io.containerd.runsc.v1", "com.example.shim.v1"} {
+		checker, err := runtimeNamed(t, name, false)
+		if err != nil || checker == nil {
+			t.Errorf("runtime %q: %v, %v, want a checker and no error", name, checker != nil, err)
+		}
+	}
+}
+
+// TestARuntimeNameWithASlashStopsTheLoad is a runtime named like a path: Docker refuses
+// the name, so the load stops with a line to fix the name when the list omits it.
+func TestARuntimeNameWithASlashStopsTheLoad(t *testing.T) {
+	stubChecks(t)
+	for fromCode, want := range map[bool]string{
+		false: "Fix the runtime name in wall.images, and run again.\n  The push checks' container runs under the runtime /x/runsc, and Docker accepts no runtime name with a \"/\".",
+		true:  "Fix the runtime name in wall.images, then take the work item in again in Qory Apiary.\n  The push checks' container runs under the runtime /x/runsc, and Docker accepts no runtime name with a \"/\"; the code is used",
+	} {
+		checker, err := runtimeNamed(t, "/x/runsc", fromCode)
+		if checker != nil || err == nil || err.Error() != want {
+			t.Errorf("from a run code %v: %v, %v, want no checker and %q", fromCode, checker != nil, err, want)
+		}
+	}
+}
+
+// TestARuntimeNameOfNoShimStopsWithTheInstallLine is a name with no "." that the
+// list omits, and one that starts with a ".": Docker has no such runtime, so the load
+// stops with the install line.
+func TestARuntimeNameOfNoShimStopsWithTheInstallLine(t *testing.T) {
+	stubChecks(t)
+	for _, name := range []string{"runsc2", ".shim.v1"} {
+		checker, err := runtimeNamed(t, name, false)
+		if checker != nil || err == nil || !strings.HasPrefix(err.Error(), "Install the container runtime on the engine, and run again.\n") {
+			t.Errorf("runtime %q: %v, %v, want no checker and the install line", name, checker != nil, err)
+		}
+	}
+}
+
+// TestARuntimeLineStartsWithAFixOf100Characters is the first line of the stop for a
+// missing runtime, with "qory run: " in front, as it reaches the terminal: at most 100
+// characters, for a run with a run code and one with none, and whatever the runtime's name
+// is.
+func TestARuntimeLineStartsWithAFixOf100Characters(t *testing.T) {
+	stubChecks(t)
+	for _, c := range []struct {
+		fromCode bool
+		runtime  string
+	}{
+		{false, "a-runtime-with-a-long-name-" + strings.Repeat("x", 60)},
+		{true, "a-runtime-with-a-long-name-" + strings.Repeat("x", 60)},
+		{false, "/a-runtime-with-a-long-name-" + strings.Repeat("x", 60)},
+		{true, "/a-runtime-with-a-long-name-" + strings.Repeat("x", 60)},
+	} {
+		fromCode := c.fromCode
+		_, err := runtimeNamed(t, c.runtime, fromCode)
+		if err == nil {
+			t.Fatalf("from a run code %v: no error", fromCode)
+		}
+		first, _, _ := strings.Cut(err.Error(), "\n")
+		if n := len("qory run: " + first); n > 100 {
+			t.Errorf("from a run code %v: the first line is %d characters: %q", fromCode, n, first)
+		}
+		if strings.Contains(first, "runtime-with-a-long-name") {
+			t.Errorf("from a run code %v: the first line has the runtime's name: %q", fromCode, first)
+		}
+	}
+}
+
+// TestACheckImageThatIsNoReferenceStops is a default image, or a run's image with no
+// default, whose value is no image reference, such as one that starts with -: the load
+// stops with the fix line, and no command of the engine gets the value.
+func TestACheckImageThatIsNoReferenceStops(t *testing.T) {
+	stubChecks(t)
+	for _, c := range []struct{ image, runImage, shown string }{
+		{image: "--privileged", shown: `"--privileged"`},
+		{runImage: "-v/:/host", shown: `"-v/:/host"`},
+	} {
+		lines := map[bool]string{
+			false: "Set wall.image or --image to an image reference, and run again.\n  Push checks cannot start from " + c.shown + ". A reference starts with a letter or a digit and has only letters, digits, and . _ / : @ -.",
+			true:  "Set wall.image or --image to an image reference, then take the work item in again in Qory Apiary.\n  Push checks cannot start from " + c.shown + "; the code is used",
+		}
+		if c.image == "" {
+			// A run from a run code with no default image stops before its run's image is
+			// read: see TestARunCodeWithNoDefaultImageStops.
+			delete(lines, true)
+		}
+		for fromCode, want := range lines {
+			docker, log := loggingEngine(t, "")
+			spec := &runSpec{}
+			spec.Wall, spec.Image = &wall.Docker{Command: docker}, c.image
+			run := imageAPI{runAPIOnly: runAPIOnly{base: "http://run-api.qory.invalid/v1/runs/r1", dir: t.TempDir()}, ref: c.runImage}
+			checker, err := pushChecker(context.Background(), run, t.TempDir(), "r1", spec, true, fromCode)
+			if checker != nil || err == nil || err.Error() != want {
+				t.Errorf("%q, from a run code %v: %v, %v, want %q", c.shown, fromCode, checker, err, want)
+			}
+			if data, _ := os.ReadFile(log); strings.Contains(string(data), strings.Trim(c.shown, `"`)) {
+				t.Errorf("%q: the engine got the value:\n%s", c.shown, data)
+			}
+		}
+	}
+}
+
+// TestARunCodeWithNoDefaultImageStops is a run from a run code with push checks and
+// neither --image nor wall.image, whose run's image its policy from the server selects:
+// the load stops with the fix line before any command of the engine runs, since that
+// image may be built from the repository. A run with no run code runs the checks in the
+// run's image.
+func TestARunCodeWithNoDefaultImageStops(t *testing.T) {
+	stubChecks(t)
+	docker, log := loggingEngine(t, "")
+	spec := &runSpec{}
+	spec.Wall = &wall.Docker{Command: docker}
+	run := imageAPI{runAPIOnly: runAPIOnly{base: "http://run-api.qory.invalid/v1/runs/r1", dir: t.TempDir()}, ref: "registry.example/devcontainer:1"}
+	checker, err := pushChecker(context.Background(), run, t.TempDir(), "r1", spec, true, true)
+	want := "Set wall.image in forager.yaml, then take the work item in again in Qory Apiary.\n  Push checks run in the wall's default image; the code is used"
+	if checker != nil || err == nil || err.Error() != want {
+		t.Fatalf("from a run code: %v, %v, want %q", checker, err, want)
+	}
+	if data, _ := os.ReadFile(log); strings.Contains(string(data), "devcontainer") {
+		t.Errorf("the engine got the run's image:\n%s", data)
+	}
+	checker, err = pushChecker(context.Background(), run, t.TempDir(), "r1", spec, true, false)
+	if err != nil || checker == nil || checker.Image != "registry.example/devcontainer:1" {
+		t.Fatalf("with no run code: %v, %v, want a checker of registry.example/devcontainer:1", checker, err)
+	}
+}
+
+// imageAPI is [runAPIOnly] whose Image returns ref.
+type imageAPI struct {
+	runAPIOnly
+	ref string
+}
+
+func (r imageAPI) Image() session.Image { return session.Image{Ref: r.ref} }
+
+// imageOnly is an opened run whose Image returns img. Its other methods are not called.
+type imageOnly struct {
+	openedRun
+	img session.Image
+}
+
+func (r imageOnly) Image() session.Image { return r.img }
+
+// TestPushChecksRunInTheWallsDefaultImage is the image of a run's push checks: the ref of
+// the image of wall.images that the default names, the default as a reference, and the
+// run's image only for a run with no default.
+func TestPushChecksRunInTheWallsDefaultImage(t *testing.T) {
+	run := imageOnly{img: session.Image{Name: "devcontainer", Ref: "registry.example/devcontainer:1"}}
+	images := []session.Image{{Name: "agent", Ref: "registry.example/agent:1"}, {Name: "devcontainer", Ref: "registry.example/devcontainer:1"}}
+	for _, c := range []struct{ image, want string }{
+		{"agent", "registry.example/agent:1"},
+		{"registry.example/other:2", "registry.example/other:2"},
+		{"", "registry.example/devcontainer:1"},
+	} {
+		spec := &runSpec{}
+		spec.Image, spec.Images = c.image, images
+		if got := checkImage(run, spec); got != c.want {
+			t.Errorf("the default %q: %q, want %q", c.image, got, c.want)
+		}
+	}
+}
+
+// TestPushChecksRunUnderTheRunsRuntime is the runtime of a run's push checks: the runtime
+// of the image that the run's policy selected, when it has one, so a check never runs
+// under a weaker runtime than the run's container; otherwise the one Forager gives the
+// default image, the runtime of the entry that the default names, none for a default that
+// is a reference, and the run's image's for a run with no default.
+func TestPushChecksRunUnderTheRunsRuntime(t *testing.T) {
+	images := []session.Image{
+		{Name: "agent", Ref: "registry.example/agent:1", Runtime: "runsc"},
+		{Name: "plain", Ref: "registry.example/plain:1"},
+		{Name: "devcontainer", Ref: "registry.example/devcontainer:1", Runtime: "kata"},
+	}
+	for _, c := range []struct {
+		name, image string
+		run         session.Image
+		want        string
+	}{
+		{"selected entry with a runtime, default with none", "plain", session.Image{Name: "gvisor", Ref: "registry.example/gvisor:1", Runtime: "runsc"}, "runsc"},
+		{"selected entry with a runtime, default with another", "devcontainer", session.Image{Name: "gvisor", Ref: "registry.example/gvisor:1", Runtime: "runsc"}, "runsc"},
+		{"selected entry with a runtime, default a reference", "registry.example/other:2", session.Image{Name: "gvisor", Ref: "registry.example/gvisor:1", Runtime: "runsc"}, "runsc"},
+		{"selected entry with a runtime, no default", "", session.Image{Name: "gvisor", Ref: "registry.example/gvisor:1", Runtime: "runsc"}, "runsc"},
+		{"selected entry with none, default with a runtime", "agent", session.Image{Name: "plain", Ref: "registry.example/plain:1"}, "runsc"},
+		{"selected entry with none, default with another", "devcontainer", session.Image{Name: "plain", Ref: "registry.example/plain:1"}, "kata"},
+		{"selected entry with none, default with none", "plain", session.Image{Name: "plain", Ref: "registry.example/plain:1"}, ""},
+		{"selected entry with none, default a reference", "registry.example/other:2", session.Image{Name: "plain", Ref: "registry.example/plain:1"}, ""},
+		{"selected entry with none, no default", "", session.Image{Name: "plain", Ref: "registry.example/plain:1"}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			spec := &runSpec{}
+			spec.Image, spec.Images = c.image, images
+			if got := checkRuntime(imageOnly{img: c.run}, spec); got != c.want {
+				t.Errorf("the default %q, the run's image %q: runtime %q, want %q", c.image, c.run.Name, got, c.want)
+			}
+		})
+	}
+}
+
+// TestTheLoadedCheckerHasTheRuntime is the checker that pushChecker returns for a default
+// that names an image of wall.images with a runtime, and for one with none.
+func TestTheLoadedCheckerHasTheRuntime(t *testing.T) {
+	stubChecks(t)
+	images := []session.Image{{Name: "agent", Ref: "registry.example/agent:1", Runtime: "runsc"}, {Name: "plain", Ref: "registry.example/plain:1"}}
+	for image, want := range map[string]string{"agent": "runsc", "plain": ""} {
+		docker, _ := loggingEngine(t, "")
+		spec := &runSpec{}
+		spec.Wall, spec.Image, spec.Images = &wall.Docker{Command: docker}, image, images
+		run := runAPIOnly{base: "http://run-api.qory.invalid/v1/runs/r1", dir: t.TempDir()}
+		checker, err := pushChecker(context.Background(), run, t.TempDir(), "r1", spec, true, false)
+		if err != nil || checker == nil || checker.Runtime != want {
+			t.Fatalf("the default %q: %v, %v, want a checker of runtime %q", image, checker, err, want)
+		}
+	}
+}
+
+// TestTheLoadedCheckerOfARunWithNoDefaultHasTheRunsRuntime is a run with no default
+// image: pushChecker returns a checker of the run's image and of its runtime.
+func TestTheLoadedCheckerOfARunWithNoDefaultHasTheRunsRuntime(t *testing.T) {
+	stubChecks(t)
+	docker, _ := loggingEngine(t, "")
+	spec := &runSpec{}
+	spec.Wall = &wall.Docker{Command: docker}
+	run := imageOnlyAPI{imageAPI: imageAPI{runAPIOnly: runAPIOnly{base: "http://run-api.qory.invalid/v1/runs/r1", dir: t.TempDir()}}, img: session.Image{Name: "agent", Ref: "registry.example/agent:1", Runtime: "runsc"}}
+	checker, err := pushChecker(context.Background(), run, t.TempDir(), "r1", spec, true, false)
+	if err != nil || checker == nil || checker.Image != "registry.example/agent:1" || checker.Runtime != "runsc" {
+		t.Fatalf("with no default: %v, %v, want a checker of registry.example/agent:1 and runtime runsc", checker, err)
+	}
+}
+
+// TestTheLoadedCheckerRunsUnderTheSelectedImagesRuntime is a run whose policy selects an
+// entry of wall.images with runsc while the default entry has no runtime: pushChecker
+// returns a checker of the default image and of runtime runsc.
+func TestTheLoadedCheckerRunsUnderTheSelectedImagesRuntime(t *testing.T) {
+	stubChecks(t)
+	docker, _ := loggingEngine(t, "")
+	spec := &runSpec{}
+	spec.Wall, spec.Image = &wall.Docker{Command: docker}, "plain"
+	spec.Images = []session.Image{{Name: "plain", Ref: "registry.example/plain:1"}, {Name: "gvisor", Ref: "registry.example/gvisor:1", Runtime: "runsc"}}
+	run := imageOnlyAPI{imageAPI: imageAPI{runAPIOnly: runAPIOnly{base: "http://run-api.qory.invalid/v1/runs/r1", dir: t.TempDir()}}, img: session.Image{Name: "gvisor", Ref: "registry.example/gvisor:1", Runtime: "runsc"}}
+	checker, err := pushChecker(context.Background(), run, t.TempDir(), "r1", spec, true, true)
+	if err != nil || checker == nil {
+		t.Fatalf("pushChecker = %v, %v, want a checker", checker != nil, err)
+	}
+	if checker.Image != "registry.example/plain:1" || checker.Runtime != "runsc" {
+		t.Errorf("the checker is of image %q and runtime %q, want registry.example/plain:1 and runsc", checker.Image, checker.Runtime)
+	}
+}
+
+// imageOnlyAPI is [imageAPI] whose Image returns img, with its runtime.
+type imageOnlyAPI struct {
+	imageAPI
+	img session.Image
+}
+
+func (r imageOnlyAPI) Image() session.Image { return r.img }
+
 // checkNotSet is an opened run whose SetRunAPICheck returns err.
 type checkNotSet struct {
 	openedRun
@@ -220,16 +702,16 @@ func (r checkNotSet) SetRunAPICheck(func(context.Context, session.RunAPIRequest)
 	return r.err
 }
 
-// TestACheckThatIsNotSetStopsWithItsLine is the line of a check that could not be turned on,
-// in a run with no run code and in a run from a run code, each with exit 1.
+// TestACheckThatIsNotSetStopsWithItsLine is the line of a check that could not be turned
+// on, in a run with no run code and in a run from a run code, each with exit 1.
 func TestACheckThatIsNotSetStopsWithItsLine(t *testing.T) {
 	run := checkNotSet{err: errors.New("Call SetRunAPICheck before Setup: the setup started.")}
 	for fromCode, want := range map[bool]string{
-		false: "Run again. Turning on the push checks for the POSTs from behind the wall failed, so the run stopped before the setup: Call SetRunAPICheck before Setup: the setup started.",
-		true:  "Take the work item in again in Qory Apiary: turning on the push checks for the POSTs from behind the wall failed, so the run stopped before the setup: Call SetRunAPICheck before Setup: the setup started; the code is used",
+		false: "Run again.\n  Turning on the push checks for the POSTs from behind the wall failed, so the run stopped before the setup: Call SetRunAPICheck before Setup: the setup started.",
+		true:  "Take the work item in again in Qory Apiary.\n  Turning on the push checks for the POSTs from behind the wall failed, so the run stopped before the setup: Call SetRunAPICheck before Setup: the setup started; the code is used",
 	} {
 		p := &runPushChecks{checker: &pushcheck.Checker{}, fromCode: fromCode}
-		err := p.set(run)
+		err := p.set(run, false)
 		if err == nil || err.Error() != want {
 			t.Errorf("from a run code %v: %v, want %q", fromCode, err, want)
 		}
@@ -278,4 +760,181 @@ func TestAnAgentThatCouldChangeThePushChecksStops(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestThePushChecksGetTheRunsInputs is the load of a run's push checks: the checker gets
+// the path of the run's inputs.json and the bytes qory wrote there, and none for a run
+// with none.
+func TestThePushChecksGetTheRunsInputs(t *testing.T) {
+	was := loadPushChecks
+	t.Cleanup(func() { loadPushChecks = was })
+	loadPushChecks = func(string) ([]compose.PushCheck, error) {
+		return []compose.PushCheck{{Type: "proposal"}}, nil
+	}
+	unsetenv(t, "DOCKER_HOST")
+	unsetenv(t, "DOCKER_CONTEXT")
+	for _, inputs := range []string{filepath.Join(t.TempDir(), "in", inputsFile), ""} {
+		var data []byte
+		if inputs != "" {
+			data = []byte(`{"qory":{"harness_extensions":{}}}`)
+		}
+		p := &runPushChecks{inputs: inputs, inputsData: data}
+		spec := &runSpec{}
+		spec.Wall = &wall.Docker{Command: engineScript(t, "a")}
+		run := runAPIOnly{base: "http://run-api.qory.invalid/v1/runs/r1", dir: t.TempDir()}
+		done, err := p.load(context.Background(), run, t.TempDir(), "r1", spec, true)
+		if err != nil {
+			t.Fatalf("with %q: %v", inputs, err)
+		}
+		done()
+		if got := p.current(); got == nil || got.Inputs != inputs || !slices.Equal(got.InputsData, data) {
+			t.Errorf("with %q: the checker %+v", inputs, got)
+		}
+	}
+}
+
+// TestALaterSessionsPushChecksReplaceTheChecksOfTheSessionBefore is the checker of session
+// 1 and a home composed again for session 2, with other push checks and other inputs: next
+// keeps the checker, with session 2's checks and inputs. A run from a run code whose home
+// has a push check qory cannot read gets the line of that run, and the checker stays. A
+// run with no checker, whose home has no push check, loads none.
+func TestALaterSessionsPushChecksReplaceTheChecksOfTheSessionBefore(t *testing.T) {
+	old := []compose.PushCheck{{Type: "build-plan", Module: "first"}}
+	later := []compose.PushCheck{{Type: "build-plan", Module: "second"}}
+	var got []compose.PushCheck
+	var err error
+	before := loadPushChecks
+	t.Cleanup(func() { loadPushChecks = before })
+	loadPushChecks = func(string) ([]compose.PushCheck, error) { return got, err }
+
+	c := &pushcheck.Checker{Checks: old, Inputs: "/runs/1/in/inputs.json", InputsData: []byte(`{"version":1}`)}
+	p := &runPushChecks{checker: c, fromCode: true, inputs: "/runs/1/in/inputs.json", inputsData: []byte(`{"version":1,"run":{"attempt":2}}`)}
+	got = later
+	if _, e := p.next(context.Background(), nil, "/homes/1", "run", &runSpec{}, true); e != nil {
+		t.Fatal(e)
+	}
+	if p.current() != c || len(c.Checks) != 1 || c.Checks[0].Module != "second" || string(c.InputsData) != `{"version":1,"run":{"attempt":2}}` {
+		t.Errorf("after next the checker is %+v", p.current())
+	}
+
+	got, err = nil, &pushcheck.UnreadError{File: "push-checks.json", Cause: "unexpected end of JSON input"}
+	_, e := p.next(context.Background(), nil, "/homes/1", "run", &runSpec{}, true)
+	if e == nil || !strings.Contains(e.Error(), "push-checks.json") || len(c.Checks) != 1 || c.Checks[0].Module != "second" {
+		t.Errorf("next with an unread file: %v, checks %+v", e, c.Checks)
+	}
+
+	empty := &runPushChecks{fromCode: true}
+	got, err = nil, nil
+	if _, e := empty.next(context.Background(), nil, "/homes/1", "run", &runSpec{}, true); e != nil || empty.current() != nil {
+		t.Errorf("next with no checks: %v, checker %+v", e, empty.current())
+	}
+}
+
+// TestTheVerdictRuleOfARunFollowsTheSession is the verdict rule of a run whose check has
+// no checker: it is off until limitVerdicts, stops every verdict while no session runs,
+// follows the judges of the session that joins, and is off again once the join returns.
+func TestTheVerdictRuleOfARunFollowsTheSession(t *testing.T) {
+	verdict := func(v string) session.RunAPIRequest {
+		return session.RunAPIRequest{Path: "/verdict", Body: []byte(`{"verdict":"` + v + `"}`)}
+	}
+	other := session.RunAPIRequest{Path: "/pushed-commits", Body: []byte(`{}`)}
+	refused := func(what string, p *runPushChecks, req session.RunAPIRequest, want bool) {
+		t.Helper()
+		r, err := p.runAPICheck(context.Background(), req)
+		if err != nil || (r != nil) != want {
+			t.Errorf("%s: got %+v, %v, want refusal %t", what, r, err, want)
+		}
+		if r != nil && (r.Status != http.StatusUnprocessableEntity || r.Code != "push_check_failed") {
+			t.Errorf("%s: refusal is %d %s", what, r.Status, r.Code)
+		}
+	}
+	p := &runPushChecks{}
+	refused("no rule", p, verdict("passed"), false)
+	p.limitVerdicts()
+	refused("no session, passed", p, verdict("passed"), true)
+	refused("no session, escalate", p, verdict("escalate"), true)
+	refused("no session, another POST", p, other, false)
+	p.joining(joinNone)
+	refused("judges false, passed", p, verdict("passed"), true)
+	refused("judges false, escalate", p, verdict("escalate"), false)
+	refused("judges false, another POST", p, other, false)
+	p.joined()
+	refused("after the join, escalate", p, verdict("escalate"), true)
+	p.joining(joinJudges)
+	refused("judges true, passed", p, verdict("passed"), false)
+	p.joined()
+	refused("after the join of a session that judges", p, verdict("passed"), true)
+	p.joining(joinReviews)
+	refused("review join, passed", p, verdict("passed"), true)
+	refused("review join, changes-requested", p, verdict("changes-requested"), false)
+	refused("review join, escalate", p, verdict("escalate"), false)
+	refused("review join, another POST", p, other, false)
+	p.joined()
+	refused("after the join of a review session", p, verdict("changes-requested"), true)
+}
+
+// TestJoinModeOf is the mode of each pair of judges and review join: a workflow with
+// judges false limits the verdicts of its session to escalate, a review join or not, and
+// a review join of a workflow that judges may not record passed.
+func TestJoinModeOf(t *testing.T) {
+	for _, c := range []struct {
+		judges, review bool
+		want           joinMode
+	}{
+		{true, false, joinJudges},
+		{true, true, joinReviews},
+		{false, false, joinNone},
+		{false, true, joinNone},
+	} {
+		if got := joinModeOf(c.judges, c.review); got != c.want {
+			t.Errorf("joinModeOf(%t, %t) = %d, want %d", c.judges, c.review, got, c.want)
+		}
+	}
+	if joinMode(0) != joinNone {
+		t.Errorf("the zero mode is %d, want joinNone", joinMode(0))
+	}
+}
+
+// TestTheRuleOfTheMembersThatQoryFillsNeedsNeitherVerdictsNorAChecker is a run whose
+// check has no checker and no verdict rule: with the types of a composed process.yaml
+// that mark members, a push of such a type that sets one gets the line of the outbox, and
+// a push that sets none, a verdict and a push of another type pass. A run whose types
+// mark nothing stops no push.
+func TestTheRuleOfTheMembersThatQoryFillsNeedsNeitherVerdictsNorAChecker(t *testing.T) {
+	push := func(typ, content string) session.RunAPIRequest {
+		return session.RunAPIRequest{Path: "/artifacts", Body: []byte(`{"type":"` + typ + `","name":"main","files":[{"filename":"a.json","content_base64":"` +
+			base64.StdEncoding.EncodeToString([]byte(content)) + `"}]}`)}
+	}
+	check := func(what string, p *runPushChecks, req session.RunAPIRequest, want string) {
+		t.Helper()
+		r, err := p.runAPICheck(context.Background(), req)
+		switch {
+		case err != nil:
+			t.Errorf("%s: error %v", what, err)
+		case want == "" && r != nil:
+			t.Errorf("%s: refusal %q, want none", what, r.Message)
+		case want != "" && (r == nil || r.Message != want):
+			t.Errorf("%s: got %+v, want the refusal %q", what, r, want)
+		}
+	}
+	const line = "Remove base from the pull-request output: qory fills it at the push."
+	p := &runPushChecks{}
+	check("no types", p, push("pull-request", `{"base":1}`), "")
+	if p.marksFill() {
+		t.Error("a run with no types marks a member that qory fills")
+	}
+	p.setTypes([]exports.ProcessType{pullRequestSchemaType(t), {Name: "notes"}})
+	if !p.marksFill() {
+		t.Error("a run with a type that marks members marks none")
+	}
+	check("a marked member", p, push("pull-request", `{"title":"A","base":{}}`), line)
+	check("another marked member", p, push("pull-request", `{"title":"A","branch":"x"}`), "Remove branch from the pull-request output: qory fills it at the push.")
+	check("no marked member", p, push("pull-request", `{"title":"A"}`), "")
+	check("a type that marks none", p, push("notes", `{"base":1}`), "")
+	check("a verdict", p, session.RunAPIRequest{Path: "/verdict", Body: []byte(`{"verdict":"passed"}`)}, "")
+	p.setTypes([]exports.ProcessType{{Name: "pull-request"}})
+	if p.marksFill() {
+		t.Error("a run whose types mark nothing marks a member that qory fills")
+	}
+	check("types that mark nothing", p, push("pull-request", `{"base":1}`), "")
 }

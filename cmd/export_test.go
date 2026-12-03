@@ -1,14 +1,19 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -20,14 +25,19 @@ import (
 	"github.com/qoryai/forager/server"
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/forager/wall"
+	"github.com/qoryai/integrations/contracts"
 
 	"github.com/qoryai/qory/internal/compose"
+	"github.com/qoryai/qory/internal/config"
 	"github.com/qoryai/qory/internal/foragerdir"
 	"github.com/qoryai/qory/internal/pool/prebuild"
 	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/proxygit"
+	"github.com/qoryai/qory/internal/render/codex"
 	"github.com/qoryai/qory/internal/runapi"
 	"github.com/qoryai/qory/internal/runcopy"
+	"github.com/qoryai/qory/internal/runtimeinstall"
+	"github.com/qoryai/qory/internal/stack"
 )
 
 // SetWriteLabels makes qory run keep a checkout's labels with f, and returns what
@@ -89,9 +99,75 @@ func SetJoinResult(f func(session.SessionSpec) (*session.Result, error)) func() 
 	return func() { joinSession = before }
 }
 
+// SetLaterSessions makes the push step after a run's session stand in for a run of more
+// sessions: after the step, each of sessions runs in turn, as the next session's agent,
+// and the push step runs again after it. A step that fails ends the loop, and the run
+// closes with what the last step returned. It returns what restores the default.
+func SetLaterSessions(sessions ...func()) func() {
+	before := pushAfterSession
+	pushAfterSession = func(p *sessionPush, ending *pushEnding, out session.Outcome) (session.Outcome, error) {
+		closed, err := before(p, ending, out)
+		for _, agent := range sessions {
+			// A run that ended at Qory Apiary or the gateway starts no later session.
+			if err != nil || p.ended != "" {
+				break
+			}
+			agent()
+			closed, err = before(p, ending, out)
+		}
+		return closed, err
+	}
+	return func() { pushAfterSession = before }
+}
+
+// SetCheckedHeadOneBack has the check of the outputs before the push take each repository
+// one commit back from the head that the push leaves, as when the head that lands differs
+// from the local head. It returns what restores the default.
+func SetCheckedHeadOneBack() func() {
+	before := outputsBeforePush
+	outputsBeforePush = func(o *runOutputs, ref string, version []preparation.Repository) error {
+		for i := range version {
+			if n := len(version[i].Commits); n > 1 {
+				version[i].Commits = version[i].Commits[:n-1]
+				version[i].Commit = version[i].Commits[n-2].Commit
+			}
+		}
+		return before(o, ref, version)
+	}
+	return func() { outputsBeforePush = before }
+}
+
+// SetOnOutputsCheck calls f when the check of the outputs before the push starts. It returns
+// what restores the default.
+func SetOnOutputsCheck(f func()) func() {
+	before := outputsBeforePush
+	outputsBeforePush = func(o *runOutputs, ref string, version []preparation.Repository) error {
+		f()
+		return before(o, ref, version)
+	}
+	return func() { outputsBeforePush = before }
+}
+
+// SetStepAfterEnd makes the push step after a run's session stand in for a loop that calls
+// the step again after the run ended: when a step leaves the run ended, agent runs as a
+// later session would, and the step runs once more. again receives what that second call
+// returned. It returns what restores the default.
+func SetStepAfterEnd(agent func(), again func(session.Outcome, error)) func() {
+	before := pushAfterSession
+	pushAfterSession = func(p *sessionPush, ending *pushEnding, out session.Outcome) (session.Outcome, error) {
+		closed, err := before(p, ending, out)
+		if p.ended != "" {
+			agent()
+			again(before(p, ending, out))
+		}
+		return closed, err
+	}
+	return func() { pushAfterSession = before }
+}
+
 // hostGitFolder is the folder of this machine's git, for the PATH of a git session in a
 // test: the run's image has its git in other folders. The session's first argument after
-// the script file is that PATH.
+// the script file is that PATH, and for a script given with -c, the fourth argument.
 func hostGitFolder(spec session.SessionSpec) (session.SessionSpec, error) {
 	path, err := exec.LookPath("git")
 	if err != nil {
@@ -99,7 +175,11 @@ func hostGitFolder(spec session.SessionSpec) (session.SessionSpec, error) {
 	}
 	folders := filepath.Dir(path) + ":/usr/bin:/bin"
 	spec.Args = slices.Clone(spec.Args)
-	spec.Args[1] = folders
+	if spec.Args[0] == "-c" {
+		spec.Args[3] = folders
+	} else {
+		spec.Args[1] = folders
+	}
 	spec.Env = slices.Clone(spec.Env)
 	for i, e := range spec.Env {
 		if strings.HasPrefix(e, "PATH=") {
@@ -241,12 +321,48 @@ func SetCopyStepLimit(limit time.Duration) func() {
 	return func() { copyStepLimit = before }
 }
 
+// SetSessionMinute makes a minute of the documents' time_limit_minutes last d, so a
+// test gives a session a limit of seconds, and returns the function that undoes it.
+func SetSessionMinute(d time.Duration) func() {
+	before := sessionMinute
+	sessionMinute = d
+	return func() { sessionMinute = before }
+}
+
 // SetPushTimes sets the time the push step has past a run's limit and after a signal, and
 // returns what restores the defaults.
 func SetPushTimes(limit, signal time.Duration) func() {
 	before := pushTimes
 	pushTimes.limit, pushTimes.signal = limit, signal
 	return func() { pushTimes = before }
+}
+
+// SetProjectBaseRead makes the push step call read in place of the read of the project
+// base, with the step's context, and returns what restores the read.
+func SetProjectBaseRead(read func(ctx context.Context)) func() {
+	before := readProjectBase
+	readProjectBase = func(ctx context.Context, _ string, _ []string, _ *preparation.WorkBranch, _ proxygit.Proxy) {
+		read(ctx)
+	}
+	return func() { readProjectBase = before }
+}
+
+// SetProjectBaseFound makes the read of the project base find base for the run's target. It
+// returns what reports the target's project base when the run ended, and whether a read ran,
+// and what restores the read.
+func SetProjectBaseFound(base string) (found func() (string, bool), restore func()) {
+	before := readProjectBase
+	var branch *preparation.WorkBranch
+	readProjectBase = func(_ context.Context, _ string, _ []string, b *preparation.WorkBranch, _ proxygit.Proxy) {
+		branch = b
+		b.Repositories[0].ProjectBase = base
+	}
+	return func() (string, bool) {
+		if branch == nil {
+			return "", false
+		}
+		return branch.Repositories[0].ProjectBase, true
+	}, func() { readProjectBase = before }
 }
 
 // ArtifactsForCheck is the fetch of a push check through the run API at base.
@@ -258,6 +374,30 @@ func ArtifactsForCheck(base string) (func(ctx context.Context, dir string, types
 	return artifactsForCheck(client), nil
 }
 
+// SetWriteWalledHome makes a walled Codex run write the read-only parts of its Codex home
+// with f, and returns what restores the writer.
+func SetWriteWalledHome(f func(dir, files string, run codex.WalledRun) ([]codex.Bound, error)) func() {
+	before := writeWalledHome
+	writeWalledHome = f
+	return func() { writeWalledHome = before }
+}
+
+// SetQoryUID sets the uid that [oneUser] takes as qory's until the function it returns is
+// called.
+func SetQoryUID(uid int) func() {
+	before := qoryUID
+	qoryUID = func() int { return uid }
+	return func() { qoryUID = before }
+}
+
+// SetCheckStage makes a check and a dry run take their temporary folder and stage from f,
+// and returns what restores the function before.
+func SetCheckStage(f func() (tmp, stage string, err error)) func() {
+	before := checkStage
+	checkStage = f
+	return func() { checkStage = before }
+}
+
 // SetLoadPushChecks makes qory run read the push checks of a home with f, and returns
 // what restores the reader.
 func SetLoadPushChecks(f func(home string) ([]compose.PushCheck, error)) func() {
@@ -266,15 +406,58 @@ func SetLoadPushChecks(f func(home string) ([]compose.PushCheck, error)) func() 
 	return func() { loadPushChecks = before }
 }
 
+// RegisterPushCheck sets the push check with name for a local run, called with the repository's
+// folder and the commit about to be pushed, as the real checks get it, and returns what restores
+// the checks.
+func RegisterPushCheck(name string, check func(ctx context.Context, dir, head string) error) func() {
+	before := maps.Clone(localPushChecks)
+	registerPushCheck(name, func(ctx context.Context, repo localRepository) error { return check(ctx, repo.Dir, repo.Head) })
+	return func() { localPushChecks = before }
+}
+
+// PushChecksRequired is the names of the push checks that a local run needs.
+func PushChecksRequired() []string { return slices.Clone(requiredPushChecks) }
+
+// SetLocalPushAddress makes a local run's push of address go to route(address), a repository on
+// disk, by a real url.<route>.insteadOf rule in the push's configuration, and returns what
+// restores it. The checks and the program still get the address.
+func SetLocalPushAddress(route func(address string) string) func() {
+	before := localPushConfig
+	localPushConfig = func(address string) []string {
+		to := route(address)
+		if to == address {
+			return nil
+		}
+		return []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=url." + to + ".insteadOf", "GIT_CONFIG_VALUE_0=" + address}
+	}
+	return func() { localPushConfig = before }
+}
+
 // SetBranchWait makes the push step pass each wait to f in place of waiting, and returns
 // what restores the default.
 func SetBranchWait(f func(time.Duration)) func() {
-	before := branchWait
-	branchWait = func(_ context.Context, d time.Duration) error {
+	before := submissionWait
+	submissionWait = func(_ context.Context, d time.Duration) error {
 		f(d)
 		return nil
 	}
-	return func() { branchWait = before }
+	return func() { submissionWait = before }
+}
+
+// SetRecordAttemptLimit makes each send of the report of a push have d, and returns what
+// restores the default.
+func SetRecordAttemptLimit(d time.Duration) func() {
+	before := recordAttemptLimit
+	recordAttemptLimit = d
+	return func() { recordAttemptLimit = before }
+}
+
+// SetNextSessionLimit makes the next-session request stop after d with no answer, and
+// returns what restores the default.
+func SetNextSessionLimit(d time.Duration) func() {
+	before := nextSessionLimit
+	nextSessionLimit = d
+	return func() { nextSessionLimit = before }
 }
 
 // ErrJoinedNowhere is the error of the join of a run [OpenNowhere] opened.
@@ -300,9 +483,9 @@ func OpenNowhere() (outcomes func() []session.Outcome, restore func()) {
 // Setup, which, when not nil, gets the spec of the run's Setup and returns its error,
 // OnOpen, which, when not nil, gets the spec of each open, FetchImage, which, when not
 // nil, is the run's FetchImage, RemoveSetup, which, when not nil, is the run's
-// RemoveSetup, and AgentEnv, which, when
-// not nil, gets the spec of the run's AgentEnv and returns its result. With AgentEnv
-// nil, AgentEnv returns System and Repositories, each when set, as QORY_RUN_SYSTEM and
+// RemoveSetup, and SetupEnv, which, when
+// not nil, gets the spec of the run's SetupEnv and returns its result. With SetupEnv
+// nil, SetupEnv returns System and Repositories, each when set, as QORY_RUN_SYSTEM and
 // QORY_RUN_REPOSITORIES, sorted by name. With AtGateway set, each open also opens the
 // run at a gateway of Forager's that starts in this process for it, over the
 // gateway's local link, and Close closes the run there with qory's outcome and then
@@ -324,17 +507,41 @@ type Nowhere struct {
 	StackProxyErr        error
 	OnStep               func(StepEvent)
 	Setup                func(session.SetupSpec) error
-	AgentEnv             func(session.SessionSpec) ([]string, error)
+	SetupEnv             func(session.SessionSpec) ([]string, error)
 	OnOpen               func(session.OpenSpec)
 	FetchImage           func(context.Context) error
 	RemoveSetup          func(context.Context) error
 	// HostProxyErr, when not nil, is called by each HostProxy, which returns its error, as
 	// Forager's returns one once a wall could not be removed.
 	HostProxyErr func() error
-	AtGateway    bool
+	// PushProxy and PushCABundle are the URL and CA bundle of the run's push proxy, as
+	// Proxy and CABundle are the host proxy's; each is the host proxy's value when "".
+	// NoPushProxy makes PushProxy return Forager's error for a run with no push
+	// credential. PushProxyErr, when not nil, is called by each PushProxy, which returns
+	// its error. Like Forager's, PushProxy also returns an error during a join or a copy
+	// step, while ContainerKept is true or the setup container is up, and after Close.
+	PushProxy, PushCABundle string
+	NoPushProxy             bool
+	PushProxyErr            func() error
+	// OnCall, when not nil, gets each call [OpenNowhereWith] lists, as the call is made.
+	OnCall func(call string)
+	// OnClose, when not nil, gets the outcome of each Close, as the close is made.
+	OnClose   func(session.Outcome)
+	AtGateway bool
+	// GatewayServer, when not nil, is the control plane the gateway of AtGateway reports
+	// each run to and takes each run's configuration from; nil starts it with none.
+	GatewayServer *gateway.Server
+	// GatewayAllow, when not empty, is the allow list of the policy of the machine the
+	// gateway of AtGateway starts with, under enforce: the gateway's proxy dials a
+	// private network address only when an entry of that list allows it.
+	GatewayAllow []string
 	Real         bool
-	PolicyImage  string
-	OnImage      func(session.Image)
+	// RealEnv, which needs AtGateway, makes SetupEnv the run's at that gateway, and
+	// OnAgentEnv, when not nil, gets what that run's AgentEnv returns for the same spec.
+	RealEnv     bool
+	OnAgentEnv  func([]string, error)
+	PolicyImage string
+	OnImage     func(session.Image)
 	// CloseErr, when not nil, is the error of the run's Close, which then returns no result.
 	CloseErr error
 	// WallKept is [session.Closed.WallKept] of the run's Close. A RemoveSetup that returns
@@ -359,6 +566,24 @@ type Nowhere struct {
 	// SetRunAPICheck, when not nil, gets the check of each SetRunAPICheck, and its error
 	// is the call's; nil takes the check. A run at a gateway sets it on the run too.
 	SetRunAPICheck func(check func(context.Context, session.RunAPIRequest) (*session.RunAPIRefusal, error)) error
+	// PushedCommits, when not nil, is each PushedCommits of the run, as Forager's
+	// [session.Run.PushedCommits] sends the report over the link; nil sends it to RunAPI
+	// as [PushedThroughLink] does.
+	PushedCommits func(ctx context.Context, body []byte) ([]byte, error)
+	// NextSession, when not nil, is each NextSession of the run, as Forager's
+	// [session.Run.NextSession] sends the request over the link; nil returns Forager's
+	// error of a run with no control plane.
+	NextSession func(ctx context.Context, body []byte) ([]byte, error)
+	// Findings and PostFindings, when not nil, are each Findings and PostFindings of the run,
+	// as Forager's methods of the same names send the requests over the link. nil returns a
+	// work item with no findings, and an answer that numbers each raise f1, f2 and so on and
+	// has no open blocking finding.
+	Findings     func(ctx context.Context) ([]byte, error)
+	PostFindings func(ctx context.Context, body []byte) ([]byte, error)
+	// RunStep, when not nil, is each RunStep of a run without Real, called after the
+	// refusals that Forager makes: an open host step, a join, a closed run, and a setup
+	// container that is up and started without Unprivileged.
+	RunStep func(ctx context.Context, spec session.StepSpec) (*session.StepResult, error)
 }
 
 // StepEvent is one event of a host step of a run [OpenNowhereWith] opened: Type is
@@ -373,7 +598,8 @@ type StepEvent struct {
 // OpenNowhereWith is [OpenNowhere] for runs that have what n says. Each run's directory
 // is n.Dir, or a new temporary folder, which restore removes. Besides the outcomes, it
 // returns the calls the runs got, in order: "host proxy" for each HostProxy, "host
-// proxy closed" for each close of one, "stack proxy" and "stack proxy closed" for each
+// proxy closed" for each close of one, "push proxy" and "push proxy closed" for each
+// PushProxy and close of one, "stack proxy" and "stack proxy closed" for each
 // StackProxy and close of one, "set run API check", "fetch image", "setup", "remove setup"
 // and "join".
 func OpenNowhereWith(n Nowhere) (outcomes func() []session.Outcome, calls func() []string, restore func()) {
@@ -384,8 +610,11 @@ func OpenNowhereWith(n Nowhere) (outcomes func() []session.Outcome, calls func()
 	var did []string
 	note := func(call string) {
 		mu.Lock()
-		defer mu.Unlock()
 		did = append(did, call)
+		mu.Unlock()
+		if n.OnCall != nil {
+			n.OnCall(call)
+		}
 	}
 	openRun = func(ctx context.Context, spec session.OpenSpec) (openedRun, error) {
 		if n.OnOpen != nil {
@@ -394,7 +623,7 @@ func OpenNowhereWith(n Nowhere) (outcomes func() []session.Outcome, calls func()
 		var at *gatewayRun
 		if n.AtGateway {
 			var err error
-			if at, err = openAtGateway(ctx, spec, n.PolicyImage); err != nil {
+			if at, err = openAtGateway(ctx, spec, n.PolicyImage, n.GatewayAllow, n.GatewayServer); err != nil {
 				return nil, err
 			}
 		}
@@ -410,8 +639,11 @@ func OpenNowhereWith(n Nowhere) (outcomes func() []session.Outcome, calls func()
 		}
 		return &nowhere{id: spec.RunID, dir: dir, values: n, image: answeredImage(spec, n.PolicyImage), note: note, at: at, closed: func(o session.Outcome) {
 			mu.Lock()
-			defer mu.Unlock()
 			got = append(got, o)
+			mu.Unlock()
+			if n.OnClose != nil {
+				n.OnClose(o)
+			}
 		}}, nil
 	}
 	outcomes = func() []session.Outcome {
@@ -451,6 +683,9 @@ type nowhere struct {
 	open    *nowhereStep
 	ended   bool
 	joining bool
+	// setupUp is whether the setup container is up: Setup starts it, RemoveSetup removes it.
+	// unprivileged is whether the last Setup had Unprivileged.
+	setupUp, unprivileged bool
 }
 
 // startJoin checks a join of spec against Forager's rules of an open host step, and marks
@@ -497,20 +732,26 @@ func answeredImage(spec session.OpenSpec, selected string) session.Image {
 	return session.Image{Ref: selected}
 }
 
-// openAtGateway starts a gateway in this process with no server, which keeps the
-// record of each run in the folder of its id under spec.RunsDir and runs each under a
-// policy that selects image, "" for no policy, and opens the run of spec there, over
-// the gateway's local link.
-func openAtGateway(ctx context.Context, spec session.OpenSpec, image string) (*gatewayRun, error) {
+// openAtGateway starts a gateway in this process with the control plane srv, nil for
+// none, which keeps the record of each run in the folder of its id under spec.RunsDir
+// and runs each under a policy that selects image and, under enforce, allows the hosts
+// of allow; with neither, under no policy. It opens the run of spec there, over the
+// gateway's local link.
+func openAtGateway(ctx context.Context, spec session.OpenSpec, image string, allow []string, srv *gateway.Server) (*gatewayRun, error) {
 	var pol *gateway.Policy
-	if image != "" {
-		pol = &gateway.Policy{Version: 1, Image: image, Egress: gateway.PolicyEgress{Mode: "observe"}}
+	if image != "" || len(allow) > 0 {
+		egress := gateway.PolicyEgress{Mode: "observe"}
+		if len(allow) > 0 {
+			egress = gateway.PolicyEgress{Mode: "enforce", Allow: allow}
+		}
+		pol = &gateway.Policy{Version: 1, Image: image, Egress: egress}
 	}
 	g, err := gateway.Start(ctx, gateway.Config{
 		RunDir:       func(id string) string { return filepath.Join(spec.RunsDir, id) },
 		NoLinkSocket: true,
 		Report:       func(string) {},
 		Policy:       pol,
+		Server:       srv,
 	})
 	if err != nil {
 		return nil, err
@@ -538,6 +779,143 @@ func (n *nowhere) RunAPI() (*http.Client, string, error) {
 		return http.DefaultClient, n.values.RunAPI, nil
 	}
 	return &http.Client{Transport: noRunAPI{}}, "http://run-api.qory.invalid/v1/runs/" + n.id, nil
+}
+
+// PushedCommits is [session.Run.PushedCommits] of the run: Nowhere.PushedCommits, else the
+// report goes to Nowhere.RunAPI as [PushedThroughLink] has it.
+func (n *nowhere) PushedCommits(ctx context.Context, body []byte) ([]byte, error) {
+	if n.ended {
+		return nil, errNowhereClosed
+	}
+	if n.values.PushedCommits != nil {
+		return n.values.PushedCommits(ctx, body)
+	}
+	if n.values.RunAPI == "" {
+		return nil, errors.New("Open the run with a control plane to send the pushed-commits request: this run has none.")
+	}
+	return PushedThroughLink(ctx, n.values.RunAPI, body)
+}
+
+// Findings is [session.Run.Findings] of the run: Nowhere.Findings, else a work item with
+// no findings. After Close it returns an error that wraps [session.ErrRunClosed].
+func (n *nowhere) Findings(ctx context.Context) ([]byte, error) {
+	if n.ended {
+		return nil, fmt.Errorf("Open another run to read the findings: %w.", session.ErrRunClosed)
+	}
+	if n.values.Findings != nil {
+		return n.values.Findings(ctx)
+	}
+	return []byte(`{"bases":[],"findings":[]}`), nil
+}
+
+// PostFindings is [session.Run.PostFindings] of the run: Nowhere.PostFindings, else an
+// answer that numbers each raise of the body f1, f2 and so on. After Close it returns an
+// error that wraps [session.ErrRunClosed].
+func (n *nowhere) PostFindings(ctx context.Context, body []byte) ([]byte, error) {
+	if n.ended {
+		return nil, fmt.Errorf("Open another run to post the findings: %w.", session.ErrRunClosed)
+	}
+	if n.values.PostFindings != nil {
+		return n.values.PostFindings(ctx, body)
+	}
+	var post contracts.FindingsPost
+	if err := json.Unmarshal(body, &post); err != nil {
+		return nil, err
+	}
+	var answer contracts.FindingsPostAnswer
+	for _, e := range post.Events {
+		if e.Kind == "raise" {
+			answer.Created = append(answer.Created, contracts.FindingCreated{Ref: e.Ref, ID: fmt.Sprintf("f%d", len(answer.Created)+1)})
+		}
+	}
+	return json.Marshal(answer)
+}
+
+// NextSession is [session.Run.NextSession] of the run: Nowhere.NextSession, else Forager's
+// error of a run with no control plane. After Close it returns an error that wraps
+// [session.ErrRunClosed], as Forager's does.
+func (n *nowhere) NextSession(ctx context.Context, body []byte) ([]byte, error) {
+	if n.ended {
+		return nil, fmt.Errorf("Open another run to send the next-session request: %w.", session.ErrRunClosed)
+	}
+	if n.values.NextSession != nil {
+		return n.values.NextSession(ctx, body)
+	}
+	return nil, errors.New("Open the run with a control plane to send the next-session request: this run has none.")
+}
+
+// codeShape is the form of a code that the gateway passes on from Qory Apiary.
+var codeShape = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+
+// PushedThroughLink is the report over the link of a gateway, as Forager's gateway and
+// [session.Run.PushedCommits] do it, with the run API at runAPI as Qory Apiary: POST body to
+// <runAPI>/pushed-commits, and then
+//   - a body over [server.MaxPushedCommitsRequest] returns the gateway's 413 payload_too_large,
+//     and sends nothing;
+//   - a 2xx returns its body;
+//   - a 5xx with the code internal is a [*server.StatusError] with the status, the code and the
+//     message, as Forager's link returns it;
+//   - a 4xx or 5xx with another code of Qory Apiary's, but 401 and 410, is a [*accesskey.Refusal]
+//     with the status, the code, From apiary and the message as Text;
+//   - any other response, Qory Apiary's 401 and 410 and a 5xx with no code among them, is the
+//     gateway's 502 control_plane_unavailable, From gateway.
+//
+// A request that fails returns its error. No response has a Retry-After.
+func PushedThroughLink(ctx context.Context, runAPI string, body []byte) ([]byte, error) {
+	if len(body) > server.MaxPushedCommitsRequest {
+		return nil, GatewayRefusal(http.StatusRequestEntityTooLarge, "payload_too_large")
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, runAPI+"/pushed-commits", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	raw, err := io.ReadAll(response.Body)
+	if err != nil {
+		return nil, err
+	}
+	if response.StatusCode >= 200 && response.StatusCode <= 299 {
+		return raw, nil
+	}
+	var doc struct {
+		Error   string `json:"error"`
+		Message string `json:"message"`
+	}
+	if response.StatusCode >= 400 && response.StatusCode != http.StatusUnauthorized && response.StatusCode != http.StatusGone &&
+		json.Unmarshal(raw, &doc) == nil && codeShape.MatchString(doc.Error) {
+		if response.StatusCode >= http.StatusInternalServerError && doc.Error == server.CodeInternal {
+			return nil, &server.StatusError{What: "the pushed-commits request", Status: response.StatusCode, Message: doc.Message, Code: doc.Error}
+		}
+		return nil, &accesskey.Refusal{Code: doc.Error, Status: response.StatusCode, From: accesskey.FromApiary, Text: doc.Message}
+	}
+	return nil, GatewayRefusal(http.StatusBadGateway, "control_plane_unavailable")
+}
+
+// GatewayRefusal is a refusal that the gateway returns itself, with status and code, as the link
+// gives it to [session.Run.PushedCommits]: From gateway, with the text of Forager's gateway
+// where it has one for the code. A 410 is the end of the run at the gateway, which
+// [server.Ended] reports.
+func GatewayRefusal(status int, code string) error {
+	text := map[string]string{
+		"control_plane_unavailable": "Send the pushed-commits request again: the gateway got no valid answer from the control plane.",
+		"payload_too_large":         "Send a pushed-commits body of at most 65536 bytes: this one is longer, so the gateway sent nothing.",
+		"not_found":                 "Open the run with a control plane to send the pushed-commits request: this run has none.",
+	}[code]
+	if text == "" {
+		text = fmt.Sprintf("the gateway returned %d: %s", status, code)
+	}
+	return &accesskey.Refusal{Code: code, Status: status, From: accesskey.FromGateway, Text: text}
+}
+
+// GatewayBusy is the gateway's 503 with no code, while it closes or reopens the run: a
+// [*server.StatusError].
+func GatewayBusy() error {
+	return &server.StatusError{What: "the pushed-commits request", Status: http.StatusServiceUnavailable, Message: "Send the pushed-commits request again."}
 }
 
 // noRunAPI is a transport that returns 404 with an error page to every request.
@@ -582,6 +960,7 @@ func (n *nowhere) Setup(ctx context.Context, spec session.SetupSpec) error {
 		return fmt.Errorf("exit step %d before the setup", n.open.n)
 	}
 	n.note("setup")
+	n.setupUp, n.unprivileged = true, spec.Unprivileged
 	if n.values.Real {
 		return n.at.run.Setup(ctx, spec)
 	}
@@ -597,7 +976,9 @@ func (n *nowhere) RemoveSetup(ctx context.Context) error {
 	}
 	n.note("remove setup")
 	if n.values.Real {
-		return n.at.run.RemoveSetup(ctx)
+		err := n.at.run.RemoveSetup(ctx)
+		n.setupUp = n.setupUp && err != nil
+		return err
 	}
 	if n.values.RemoveSetup != nil {
 		if err := n.values.RemoveSetup(ctx); err != nil {
@@ -607,7 +988,32 @@ func (n *nowhere) RemoveSetup(ctx context.Context) error {
 			return err
 		}
 	}
+	n.setupUp = false
 	return nil
+}
+
+// RunStep is Forager's for a run with Real. Any other run refuses a step as Forager does:
+// while a host step is open, during a join, after Close, and beside a setup container
+// started without Unprivileged. Then it is [Nowhere.RunStep], or, with none, an error.
+func (n *nowhere) RunStep(ctx context.Context, spec session.StepSpec) (*session.StepResult, error) {
+	if n.values.Real {
+		return n.at.run.RunStep(ctx, spec)
+	}
+	switch {
+	case n.open != nil:
+		return nil, fmt.Errorf("exit step %d before the step", n.open.n)
+	case n.joining:
+		return nil, errors.New("run the step between joins")
+	case n.ended:
+		return nil, errNowhereClosed
+	case n.setupUp && !n.unprivileged:
+		return nil, errors.New("Start the setup with Unprivileged to run steps beside it.")
+	}
+	n.note("run " + spec.Name)
+	if n.values.RunStep != nil {
+		return n.values.RunStep(ctx, spec)
+	}
+	return nil, errors.New("this test run runs no step")
 }
 
 // ContainerKept is [Nowhere.ContainerKept] until the close and [Nowhere.WallKept] after it, and
@@ -633,13 +1039,19 @@ func (n *nowhere) FetchImage(ctx context.Context) error {
 	return nil
 }
 
-func (n *nowhere) AgentEnv(spec session.SessionSpec) ([]string, error) {
+func (n *nowhere) SetupEnv(spec session.SessionSpec) ([]string, error) {
 	if n.open != nil {
-		return nil, fmt.Errorf("exit step %d before the agent's environment", n.open.n)
+		return nil, fmt.Errorf("exit step %d before the setup's environment", n.open.n)
 	}
-	n.note("agent env")
-	if n.values.AgentEnv != nil {
-		return n.values.AgentEnv(spec)
+	n.note("setup env")
+	if n.values.RealEnv {
+		if n.values.OnAgentEnv != nil {
+			n.values.OnAgentEnv(n.at.run.AgentEnv(spec))
+		}
+		return n.at.run.SetupEnv(spec)
+	}
+	if n.values.SetupEnv != nil {
+		return n.values.SetupEnv(spec)
 	}
 	var env []string
 	if n.values.Repositories != "" {
@@ -690,6 +1102,48 @@ func (n *nowhere) HostProxy() (hostProxy, error) {
 	var once sync.Once
 	return hostProxy{proxy: proxygit.Proxy{URL: n.values.Proxy, CABundle: n.values.CABundle}, close: func() error {
 		once.Do(func() { n.note("host proxy closed") })
+		return nil
+	}}, nil
+}
+
+// Forager's errors of [session.Run.PushProxy] that the fake keeps.
+const (
+	errNowhereNoPush         = "Add a push credential to the run configuration: this run has no push proxy."
+	errNowhereJoining        = "Call PushProxy after Join returns: a session of the run is still running."
+	errNowhereKept           = "Push only while ContainerKept is false: a container of the run may still write the run's binds."
+	errNowhereSetupUp        = "Call RemoveSetup before PushProxy: the setup container can still write the run's binds."
+	errNowhereClosedPushText = "Open another run: this run is closed."
+)
+
+// PushProxy is [Nowhere.PushProxy], with Forager's order of checks.
+func (n *nowhere) PushProxy() (hostProxy, error) {
+	n.note("push proxy")
+	switch {
+	case n.joining:
+		return hostProxy{}, errors.New(errNowhereJoining)
+	case n.ended:
+		return hostProxy{}, errors.New(errNowhereClosedPushText)
+	case n.values.NoPushProxy:
+		return hostProxy{}, errors.New(errNowhereNoPush)
+	case n.open != nil && n.open.kind == event.StepCopy:
+		return hostProxy{}, fmt.Errorf("Exit the copy step before you start the push proxy: a join during it closes the push proxy.\nThe copy step is step %d.", n.open.n)
+	case n.ContainerKept():
+		return hostProxy{}, errors.New(errNowhereKept)
+	case n.setupUp:
+		return hostProxy{}, errors.New(errNowhereSetupUp)
+	}
+	if n.values.PushProxyErr != nil {
+		if err := n.values.PushProxyErr(); err != nil {
+			return hostProxy{}, err
+		}
+	}
+	url, bundle := n.values.PushProxy, n.values.PushCABundle
+	if url == "" {
+		url, bundle = n.values.Proxy, n.values.CABundle
+	}
+	var once sync.Once
+	return hostProxy{proxy: proxygit.Proxy{URL: url, CABundle: bundle}, close: func() error {
+		once.Do(func() { n.note("push proxy closed") })
 		return nil
 	}}, nil
 }
@@ -789,8 +1243,15 @@ func (n *nowhere) System() string       { return n.values.System }
 func (n *nowhere) Repositories() string { return n.values.Repositories }
 func (n *nowhere) Dir() string          { return n.dir }
 
-// SetBeforeJoin makes qory run call f once the harness is composed, before the run's
-// session joins, and returns what restores the default.
+// SetSetupLimit makes d the limit of a run's setup in place of 30 minutes, and returns
+// what restores it.
+func SetSetupLimit(d time.Duration) func() {
+	setupBound = d
+	return func() { setupBound = setupLimit }
+}
+
+// SetBeforeJoin makes qory run call f once the harness is composed, before each session of
+// the run joins, and returns what restores the default.
 func SetBeforeJoin(f func()) func() {
 	beforeJoin = f
 	return func() { beforeJoin = nil }
@@ -824,7 +1285,7 @@ func SetRunCodeCAFile(caFile string) func() {
 // key pair k, its proof made at now, as qory run redeems one, and returns the run's id
 // and its run key.
 func RedeemRunCode(ctx context.Context, k *accesskey.Key, file, gatewayURL string, now time.Time) (runID, key string, err error) {
-	code, _, _, err := readRunCode(file, nil)
+	code, _, _, _, err := readRunCode(file, nil)
 	if err != nil {
 		return "", "", err
 	}
@@ -866,12 +1327,27 @@ func ReservedMounts(root string, mounts []wall.Mount) error {
 	return reservedMounts(root, mounts)
 }
 
+// KeepRunHomes keeps the home of each run of [runHomeAt] once the run is over, for a test
+// that reads it then, and returns a function that removes them again at a run's end.
+func KeepRunHomes() func() {
+	runHomesKept = true
+	return func() { runHomesKept = false }
+}
+
 // SetTempStoreDir sets the store of a run whose checkout is read-only to dir, and returns
 // a function that restores it.
 func SetTempStoreDir(dir string) func() {
 	before := tempStoreDir
 	tempStoreDir = dir
 	return func() { tempStoreDir = before }
+}
+
+// SetDestinationsDir sets the folder qory destination clone clones into to dir, and
+// returns what restores it.
+func SetDestinationsDir(dir string) func() {
+	before := destinationsDir
+	destinationsDir = dir
+	return func() { destinationsDir = before }
 }
 
 // SetRunStartFolder sets the folder that a run in a wall started in, and returns a
@@ -887,4 +1363,189 @@ func SetRunStartFolder(dir string) func() {
 func SetCheckoutUnwritable() func() {
 	checkoutWritable = func(string) bool { return false }
 	return func() { checkoutWritable = canWrite }
+}
+
+// SetInstallRuntimes sets whether qory run installs its runtime's program, and returns
+// what restores the setting before. TestMain turns it off for the tests of other parts.
+func SetInstallRuntimes(on bool) func() {
+	before := installRuntimes
+	installRuntimes = on
+	return func() { installRuntimes = before }
+}
+
+// SetInstallStandIn makes a run of Claude Code that installs nothing start a copy of its
+// launch's program, from a new folder under root that others can read, as an install
+// makes one, and returns what restores the default. A launch whose Command is a name, such
+// as sh, or an absolute path that is no file on this machine, such as the agent of a test's
+// image, gets a program that runs that Command where the session runs, inside its container
+// behind a wall. A launch whose Command is claude, or a file that cannot be read, gets a
+// program that exits 0, so no test starts Claude Code.
+func SetInstallStandIn(root string) func() {
+	before := installStandIn
+	installStandIn = func(command string) (*runtimeinstall.Installed, error) {
+		data, err := os.ReadFile(command)
+		switch {
+		case command == "claude":
+			data = []byte("#!/bin/sh\nexit 0\n")
+		case !filepath.IsAbs(command) || errors.Is(err, fs.ErrNotExist):
+			data = []byte("#!/bin/sh\nexec '" + command + "' \"$@\"\n")
+		case err != nil:
+			data = []byte("#!/bin/sh\nexit 0\n")
+		}
+		folder, err := os.MkdirTemp(root, "claude-")
+		if err != nil {
+			return nil, err
+		}
+		if err := os.Chmod(folder, 0o755); err != nil {
+			return nil, err
+		}
+		if err := os.Mkdir(filepath.Join(folder, "bin"), 0o755); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(filepath.Join(folder, "bin", "claude"), data, 0o755); err != nil {
+			return nil, err
+		}
+		standInMu.Lock()
+		lastStandIn = filepath.Join(folder, "bin", "claude")
+		standInMu.Unlock()
+		return &runtimeinstall.Installed{Runtime: "claude", Version: "0", Dir: folder}, nil
+	}
+	return func() { installStandIn = before }
+}
+
+// BeforeInstallStandIn makes a run of Claude Code call f before the stand-in install of
+// [SetInstallStandIn], after the compose and before inputs.json, and returns what restores
+// the default.
+func BeforeInstallStandIn(f func()) func() {
+	before := installStandIn
+	installStandIn = func(command string) (*runtimeinstall.Installed, error) {
+		f()
+		return before(command)
+	}
+	return func() { installStandIn = before }
+}
+
+var (
+	standInMu   sync.Mutex
+	lastStandIn string
+)
+
+// LastStandIn is the program of the stand-in install that the last run of Claude Code
+// got, from [SetInstallStandIn].
+func LastStandIn() string {
+	standInMu.Lock()
+	defer standInMu.Unlock()
+	return lastStandIn
+}
+
+// SetNpmRegistry makes qory run install from the npm registry at url, and returns what
+// restores the default.
+func SetNpmRegistry(url string) func() {
+	before := npmRegistry
+	npmRegistry = url
+	return func() { npmRegistry = before }
+}
+
+// SetRunRuntimes makes names the runtimes that a run from a run code runs on, and
+// returns what restores the default.
+func SetRunRuntimes(names ...string) func() {
+	before := runRuntimes
+	runRuntimes = func() []string { return names }
+	return func() { runRuntimes = before }
+}
+
+// SetRuntimeKeys makes qory run check npm's signatures with keys, and returns what
+// restores the default.
+func SetRuntimeKeys(keys []runtimeinstall.SigningKey) func() {
+	before := runtimeKeys
+	runtimeKeys = keys
+	return func() { runtimeKeys = before }
+}
+
+// SetInstanceAddress makes qory run read the address of its Qory Apiary instance with
+// f, and returns what restores the default.
+func SetInstanceAddress(f func(*config.Forager) string) func() {
+	before := instanceOf
+	instanceOf = f
+	return func() { instanceOf = before }
+}
+
+// InstanceAddress is instanceAddress.
+var InstanceAddress = instanceAddress
+
+// SetFullSuite makes every run's session run the full suite as full_suite of the run documents'
+// type_settings does, and returns what restores the default.
+func SetFullSuite(yes bool) func() {
+	before := fullSuiteOf
+	fullSuiteOf = func(*codeRun) bool { return yes }
+	return func() { fullSuiteOf = before }
+}
+
+// SetPlan makes qory take workflow for the workflow of the run and plan for the plan type set in
+// workflows.<name>.plan for it, as a run with a run code and that stack has them, and returns what restores
+// the default.
+func SetPlan(workflow, plan string) func() {
+	before := planOf
+	planOf = func(*codeRun, map[string]stack.Workflow) (string, string) { return workflow, plan }
+	return func() { planOf = before }
+}
+
+// SetWritten makes qory take written for whether the stage of the run writes the plan
+// type, as a run with a run code and a stage that writes it, and returns what restores the
+// default.
+func SetWritten(written bool) func() {
+	before := writtenOf
+	writtenOf = func(*codeRun, string) bool { return written }
+	return func() { writtenOf = before }
+}
+
+// SetGOOS makes qory take goos for the operating system that it runs on, as the point for a suite
+// whose container did not start reads it, and returns what restores the default.
+func SetGOOS(name string) func() {
+	before := goos
+	goos = name
+	return func() { goos = before }
+}
+
+// SetScopeCheckLimit makes d the limit of a scope check in place of 30 seconds, and returns
+// what restores it.
+func SetScopeCheckLimit(d time.Duration) func() {
+	before := scopeCheckLimit
+	scopeCheckLimit = d
+	return func() { scopeCheckLimit = before }
+}
+
+// SetScopeClone makes err the error of each clone of a scope check, and returns what
+// restores the clone.
+func SetScopeClone(err error) func() {
+	before := scopeClone
+	scopeClone = func(context.Context, []string, string, string, preparation.WorkRepository, string) error { return err }
+	return func() { scopeClone = before }
+}
+
+// SetNoScopeChecks has each home read as one with no scope-checks.json, and returns what
+// restores the read.
+func SetNoScopeChecks() func() {
+	before := loadScopeChecks
+	loadScopeChecks = func(string) (map[string]compose.ScopeCheck, error) { return nil, nil }
+	return func() { loadScopeChecks = before }
+}
+
+// SetScopeChecksFromSession2 has the homes of session 1 read as ones with no scope-checks.json,
+// and each later home read as it is, and returns what restores the read.
+func SetScopeChecksFromSession2() func() {
+	before := loadScopeChecks
+	var mu sync.Mutex
+	reads := 0
+	loadScopeChecks = func(home string) (map[string]compose.ScopeCheck, error) {
+		mu.Lock()
+		reads++
+		first := reads == 1
+		mu.Unlock()
+		if first {
+			return nil, nil
+		}
+		return before(home)
+	}
+	return func() { loadScopeChecks = before }
 }

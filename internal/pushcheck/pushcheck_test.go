@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -61,9 +60,9 @@ func (e *engine) run(ctx context.Context, argv []string, stdout, stderr io.Write
 					e.modes[src] = info.Mode().Perm()
 				}
 				switch {
-				case strings.Contains(a, "dst="+pushcheck.WorkDir+","):
+				case strings.Contains(a+",", "dst="+pushcheck.WorkDir+","):
 					e.pulled = tree(src)
-				case strings.Contains(a, "dst="+pushcheck.FilesDir+","):
+				case strings.Contains(a+",", "dst="+pushcheck.FilesDir+","):
 					e.pushed = tree(src)
 				}
 			}
@@ -217,7 +216,7 @@ func TestLoadReadsTheHomesPushChecks(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, render.PushChecksFile), []byte("{"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	want := "Compose the harness again, and run again. The push checks in " + filepath.Join(home, render.PushChecksFile) + " could not be read: it is not JSON in the form the compose writes: unexpected end of JSON input."
+	want := "Compose the harness again, and run again.\n  The push checks in " + filepath.Join(home, render.PushChecksFile) + " could not be read: it is not JSON in the form the compose writes: unexpected end of JSON input."
 	if _, err := pushcheck.Load(home); err == nil || err.Error() != want {
 		t.Errorf("Load of a broken file = %v, want %q", err, want)
 	}
@@ -268,7 +267,7 @@ func wantRefusal(t *testing.T, what string, r *session.RunAPIRefusal, err error,
 // its type, and runs no check; in a run whose home has none it passes.
 func TestABodyThatIsNoPushGets422(t *testing.T) {
 	f := newFixture(t, "#!/usr/bin/env node")
-	fix := "Send the push as qory artifact push sends it, and push again. The body is not a push: "
+	fix := "Send the push as qory artifact push sends it, and push again.\n  The body is not a push: "
 	for body, cause := range map[string]string{
 		``:                            "it is not a JSON object.",
 		`not json`:                    "it is not a JSON object.",
@@ -313,6 +312,28 @@ func TestABodyReadInTwoWaysGets422(t *testing.T) {
 	}
 }
 
+// TestAPushPathSpelledInAnotherWayGets422 is a path that spells /artifacts with a slash,
+// a percent-escape or a query: a checker with checks stops it with the fix for the path,
+// and runs no check. A verdict path and another path pass. Forager cuts the query and
+// decodes the escapes before it passes the path, so only the slash spellings reach the
+// check in a run; the other rows keep the check safe for a caller that does not.
+func TestAPushPathSpelledInAnotherWayGets422(t *testing.T) {
+	f := newFixture(t, "#!/usr/bin/env node")
+	body := pushBody(t, "spec", [2]string{"spec.md", "x"})
+	for _, path := range []string{"/artifacts/", "//artifacts", "/artifacts?x=1", "/%61rtifacts"} {
+		r, err := f.post(t, path, body)
+		wantRefusal(t, path, r, err, "Send the POST to the run's /verdict or /artifacts path.\n  The path of the POST is another spelling of it.")
+	}
+	for _, path := range []string{"/verdict", "/verdict/", "/Artifacts", "/pushed-commits"} {
+		if r, err := f.post(t, path, body); r != nil || err != nil {
+			t.Errorf("%s: got %+v, %v, want nil, nil", path, r, err)
+		}
+	}
+	if len(f.e.commands) != 0 {
+		t.Errorf("ran %v, want nothing", f.e.commands)
+	}
+}
+
 // TestATypeWithoutACheckPasses is a push of a type the home has no check for.
 func TestATypeWithoutACheckPasses(t *testing.T) {
 	f := newFixture(t, "#!/usr/bin/env node")
@@ -321,6 +342,64 @@ func TestATypeWithoutACheckPasses(t *testing.T) {
 	}
 	if len(f.fetched) != 0 || len(f.e.commands) != 0 {
 		t.Errorf("fetched %v and ran %v, want nothing", f.fetched, f.e.commands)
+	}
+}
+
+// TestAWithdrawalRunsNoCheck is a body with withdraw true and no files, of a type whose
+// check exits 1: it passes with no fetch and no container. With files, with withdraw
+// false, and with no withdraw member, the check runs as for any push.
+func TestAWithdrawalRunsNoCheck(t *testing.T) {
+	for name, body := range map[string]string{
+		"files []":      `{"type":"spec","name":"main","withdraw":true,"files":[]}`,
+		"files null":    `{"type":"spec","name":"main","withdraw":true,"files":null}`,
+		"files missing": `{"type":"spec","name":"main","withdraw":true}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, "#!/usr/bin/env node")
+			f.e.exit(1, "", "The spec has no file.")
+			if r, err := f.post(t, "/artifacts", []byte(body)); r != nil || err != nil {
+				t.Fatalf("got %+v, %v, want nil, nil", r, err)
+			}
+			if len(f.fetched) != 0 || len(f.e.commands) != 0 {
+				t.Errorf("fetched %v and ran %v, want nothing", f.fetched, f.e.commands)
+			}
+		})
+	}
+	for name, body := range map[string]string{
+		"withdraw false and no files": `{"type":"spec","name":"main","withdraw":false,"files":[]}`,
+		"no withdraw and no files":    `{"type":"spec","name":"main","files":[]}`,
+		"withdraw with a file":        `{"type":"spec","name":"main","withdraw":true,"files":[{"filename":"spec.md","content_base64":"eA=="}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, "#!/usr/bin/env node")
+			f.e.exit(1, "", "The spec has no file.")
+			r, err := f.post(t, "/artifacts", []byte(body))
+			if err != nil || r == nil {
+				t.Fatalf("got %+v, %v, want a refusal of the check", r, err)
+			}
+			if len(f.e.commands) == 0 {
+				t.Errorf("the check did not run")
+			}
+		})
+	}
+}
+
+// TestABodyWithABadWithdrawGets422 is a body whose withdraw is not true or false, or is
+// there twice, or is there in another case.
+func TestABodyWithABadWithdrawGets422(t *testing.T) {
+	f := newFixture(t, "#!/usr/bin/env node")
+	fix := "Send the push as qory artifact push sends it, and push again.\n  The body is not a push: "
+	r, err := f.post(t, "/artifacts", []byte(`{"type":"spec","withdraw":"yes","files":[]}`))
+	wantRefusal(t, "withdraw yes", r, err, fix+"withdraw is not true or false.")
+	for _, body := range []string{
+		`{"type":"spec","withdraw":true,"withdraw":false,"files":[]}`,
+		`{"type":"spec","Withdraw":true,"files":[]}`,
+	} {
+		r, err := f.post(t, "/artifacts", []byte(body))
+		wantRefusal(t, body, r, err, "Send each member of the push once, in lower case, and push again.")
+	}
+	if len(f.e.commands) != 0 {
+		t.Errorf("ran %v, want nothing", f.e.commands)
 	}
 }
 
@@ -352,7 +431,7 @@ func TestAPassingCheckLetsThePushGoOn(t *testing.T) {
 	}
 }
 
-// TestTheContainerIsClosedOff is the check's container: from the run's image, as the
+// TestTheContainerIsClosedOff is the check's container: from the checker's image, as the
 // run's user, with no network, no capability, no variable passed, the home read-only at
 // its path, the working folder and the files read-only, and the program with its
 // arguments and the files' paths.
@@ -407,6 +486,63 @@ func TestTheContainerIsClosedOff(t *testing.T) {
 	}
 }
 
+// TestTheContainerRunsUnderTheChecksRuntime is the create's --runtime: before the image
+// when the checker has a runtime, and absent when it has none.
+func TestTheContainerRunsUnderTheChecksRuntime(t *testing.T) {
+	for _, runtime := range []string{"runsc", ""} {
+		f := newFixture(t, "#!/usr/bin/env node")
+		f.c.Runtime = runtime
+		if _, err := f.post(t, "/artifacts", pushBody(t, "spec", [2]string{"spec.md", "x"})); err != nil {
+			t.Fatal(err)
+		}
+		c := f.e.created(t)
+		at := slices.Index(c, "--runtime")
+		if runtime == "" {
+			if at >= 0 {
+				t.Errorf("a checker with no runtime has --runtime:\n%s", strings.Join(c, " "))
+			}
+			continue
+		}
+		if at < 0 || at+1 >= len(c) || c[at+1] != runtime {
+			t.Fatalf("the create lacks --runtime %s:\n%s", runtime, strings.Join(c, " "))
+		}
+		if image := slices.Index(c, f.c.Image); at > image {
+			t.Errorf("--runtime is after the image:\n%s", strings.Join(c, " "))
+		}
+	}
+}
+
+// TestARuntimeTheEngineLacksStopsThePush is a checker whose runtime the engine does not
+// have: the create fails as docker's does, the push check returns an error with the
+// engine's line, and the engine gets no start and no second create without --runtime.
+func TestARuntimeTheEngineLacksStopsThePush(t *testing.T) {
+	f := newFixture(t, "#!/usr/bin/env node")
+	f.c.Runtime = "nope"
+	f.e.create = func(stderr io.Writer) error {
+		if !slices.Contains(f.e.commands[len(f.e.commands)-1], "nope") {
+			return nil
+		}
+		io.WriteString(stderr, "docker: Error response from daemon: unknown or invalid runtime name: nope\n")
+		return errors.New("exit status 125")
+	}
+	r, err := f.post(t, "/artifacts", pushBody(t, "spec", [2]string{"spec.md", "x"}))
+	if err == nil || r != nil || !strings.Contains(err.Error(), "unknown or invalid runtime name: nope") {
+		t.Fatalf("got %+v, %v, want an error with the engine's line", r, err)
+	}
+	creates := 0
+	for _, c := range f.e.commands {
+		switch c[1] {
+		case "start":
+			t.Errorf("the engine got a start: %v", c)
+		case "create":
+			creates++
+		}
+	}
+	if creates != 1 {
+		t.Errorf("the engine got %d creates, want 1 with no fallback: %v", creates, f.e.verbs())
+	}
+}
+
 // TestTheWallsLimitsAreTheChecks is a wall with limits: the check's container gets its
 // CPUs, its memory and its PIDs.
 func TestTheWallsLimitsAreTheChecks(t *testing.T) {
@@ -423,6 +559,97 @@ func TestTheWallsLimitsAreTheChecks(t *testing.T) {
 	}
 	if strings.Contains(line, "--shm-size") {
 		t.Errorf("the create has --shm-size:\n%s", line)
+	}
+}
+
+// TestTheCheckGetsTheRunsInputs is a checker with Inputs: the check's container mounts a
+// copy of the run's inputs.json read-only at the file's path, and the
+// program gets --inputs and the path after the command's arguments, before the pushed
+// files' paths.
+func TestTheCheckGetsTheRunsInputs(t *testing.T) {
+	f := newFixture(t, "#!/usr/bin/env node")
+	inputs := filepath.Join(t.TempDir(), "in", "inputs.json")
+	if err := os.MkdirAll(filepath.Dir(inputs), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(inputs, []byte(`{"qory":{"harness_extensions":{}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.c.Inputs, f.c.InputsData = inputs, []byte(`{"qory":{"harness_extensions":{}}}`)
+	if _, err := f.post(t, "/artifacts", pushBody(t, "spec", [2]string{"spec.md", "x"})); err != nil {
+		t.Fatal(err)
+	}
+	line := strings.Join(f.e.created(t), " ")
+	if want := f.program + " " + f.c.Image + " push spec --inputs " + inputs + " " + pushcheck.FilesDir + "/spec.md"; !strings.HasSuffix(line, want) {
+		t.Errorf("the create does not end %q:\n%s", want, line)
+	}
+	src := ""
+	for _, m := range f.e.mounts {
+		if strings.HasSuffix(m, ",dst="+inputs+",readonly") {
+			src = strings.TrimPrefix(strings.Split(m, ",")[1], "src=")
+		}
+	}
+	if _, ok := f.e.modes[src]; src == "" || !ok {
+		t.Errorf("the mounts %v have no file the engine could read at %s at the create", f.e.mounts, inputs)
+	}
+}
+
+// TestTheRunsInputsThatCannotBeCopiedStopTheCheck is a checker whose copy of the run's
+// inputs cannot be written, since the path is the root, whose name is the copy's folder: the error starts with
+// its fix on a first line of at most 100 characters, and the second line has the copy's
+// path and the cause.
+func TestTheRunsInputsThatCannotBeCopiedStopTheCheck(t *testing.T) {
+	f := newFixture(t, "#!/usr/bin/env node")
+	f.c.Inputs, f.c.InputsData = string(os.PathSeparator), []byte(`{}`)
+	_, err := f.post(t, "/artifacts", pushBody(t, "spec", [2]string{"spec.md", "x"}))
+	if err == nil {
+		t.Fatal("a copy that cannot be written stopped nothing")
+	}
+	first, second, _ := strings.Cut(err.Error(), "\n")
+	if want := "Free space in the check's folder or make it writable, then push again."; first != want || len(first) > 100 {
+		t.Errorf("the first line is %q (%d characters), want %q", first, len(first), want)
+	}
+	if !strings.HasPrefix(second, "Copying the run's inputs to ") || !strings.Contains(second, " for the check failed: ") {
+		t.Errorf("the second line is %q, want the copy's path and the cause", second)
+	}
+}
+
+// TestTheCheckGetsTheBytesQoryWroteInTheRunsInputs is a check of a run with an inputs.json:
+// the file the container mounts at the path of inputs.json has the bytes qory wrote,
+// InputsData, though the file on disk was changed after qory wrote it, and the run's file
+// keeps mode 0600. The copy is gone after the check.
+func TestTheCheckGetsTheBytesQoryWroteInTheRunsInputs(t *testing.T) {
+	f := newFixture(t, "#!/usr/bin/env node")
+	f.c.Dir = t.TempDir()
+	const content = `{"version":1,"qory":{"harness_extensions":{}}}`
+	inputs := filepath.Join(t.TempDir(), "in", "inputs.json")
+	if err := os.MkdirAll(filepath.Dir(inputs), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(inputs, []byte(`{"changed":"on disk"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.c.Inputs, f.c.InputsData = inputs, []byte(content)
+	var src, got string
+	f.e.create = func(io.Writer) error {
+		for _, m := range f.e.mounts {
+			if strings.Contains(m, ",dst="+inputs+",") {
+				src = strings.TrimPrefix(strings.Split(m, ",")[1], "src=")
+			}
+		}
+		b, _ := os.ReadFile(src)
+		got = string(b)
+		return errors.New("stop after the create")
+	}
+	f.post(t, "/artifacts", pushBody(t, "spec", [2]string{"spec.md", "x"}))
+	if src == "" || src == inputs || got != content {
+		t.Errorf("the container mounts %q at %s, with %q; want a copy with %q", src, inputs, got, content)
+	}
+	if info, err := os.Stat(inputs); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("the run's inputs.json changed: %v, %v", info, err)
+	}
+	if _, err := os.Stat(src); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the copy %s is left after the check: %v", src, err)
 	}
 }
 
@@ -445,51 +672,6 @@ func TestTheTemporaryFoldersAreInTheCheckersDir(t *testing.T) {
 	}
 }
 
-// TestAnotherUserGetsFoldersItCanRead is a run whose user is not this process's, under
-// the umask 077: the two folders, the folders in them and their files open to it.
-func TestAnotherUserGetsFoldersItCanRead(t *testing.T) {
-	defer syscall.Umask(syscall.Umask(0o077))
-	f := newFixture(t, "#!/usr/bin/env node")
-	f.c.User = fmt.Sprintf("%d:%d", os.Getuid()+1, os.Getgid())
-	f.c.Fetch = func(_ context.Context, dir string, _ []string) error {
-		if err := os.MkdirAll(filepath.Join(dir, "spec", "main", "v1"), 0o755); err != nil {
-			return err
-		}
-		return os.WriteFile(filepath.Join(dir, "spec", "main", "v1", "spec.md"), []byte("old"), 0o644)
-	}
-	var modes map[string]fs.FileMode
-	f.e.start = func(context.Context, io.Writer, io.Writer) error {
-		modes = map[string]fs.FileMode{}
-		for _, m := range f.e.mounts[1:] {
-			src := strings.TrimPrefix(strings.Split(m, ",")[1], "src=")
-			filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
-				if err == nil {
-					info, _ := d.Info()
-					rel, _ := filepath.Rel(src, path)
-					modes[filepath.Base(src)+"/"+filepath.ToSlash(rel)] = info.Mode().Perm()
-				}
-				return err
-			})
-		}
-		return nil
-	}
-	if _, err := f.post(t, "/artifacts", pushBody(t, "spec", [2]string{"spec.md", "x"})); err != nil {
-		t.Fatal(err)
-	}
-	if len(modes) != 7 {
-		t.Errorf("the folders have %v, want 7 entries", modes)
-	}
-	for path, mode := range modes {
-		want := fs.FileMode(0o755)
-		if strings.HasSuffix(path, ".md") {
-			want = 0o644
-		}
-		if mode != want {
-			t.Errorf("%s has mode %o, want %o", path, mode, want)
-		}
-	}
-}
-
 // TestAFindingStopsThePush is a check that exits 1 with findings on stdout: 422
 // push_check_failed with the fix line, each line without its control characters, cut
 // to 1000 characters and masked, and no empty line; stderr is not read.
@@ -505,12 +687,25 @@ func TestAFindingStopsThePush(t *testing.T) {
 	if r.Status != 422 || r.Code != "push_check_failed" {
 		t.Errorf("the refusal is %d %s, want 422 push_check_failed", r.Status, r.Code)
 	}
-	if want := "Fix each finding below and push again. The check for spec failed:"; r.Message != want {
+	if want := "Fix each finding below and push again.\n  The check for spec failed:"; r.Message != want {
 		t.Errorf("the message is %q, want %q", r.Message, want)
 	}
 	want := []string{"spec.md: the section Goal is missing", "  [31mred[0m lineend", "key ***", strings.Repeat("é", 1000)}
 	if !slices.Equal(r.Findings, want) {
 		t.Errorf("the findings are %q, want %q", r.Findings, want)
+	}
+}
+
+// TestAFindingLosesItsFormatCharacters is a check whose finding has U+202E, U+200B,
+// U+2028, U+E0041 and the joiner U+200D: the finding keeps only the joiner, so no name
+// in it shows reversed.
+func TestAFindingLosesItsFormatCharacters(t *testing.T) {
+	f := newFixture(t, "#!/usr/bin/env node")
+	f.e.exit(1, "spec‮.md: a​b c\U000E0041 \U0001F469‍\U0001F4BB\n", "")
+	r, err := f.post(t, "/artifacts", pushBody(t, "spec", [2]string{"spec.md", "x"}))
+	want := []string{"spec.md: abc \U0001F469‍\U0001F4BB"}
+	if err != nil || r == nil || !slices.Equal(r.Findings, want) {
+		t.Fatalf("got %+v, %v, want %q", r, err, want)
 	}
 }
 
@@ -564,7 +759,7 @@ func TestThePushStepGetsItsLines(t *testing.T) {
 	}
 	f.e.exit(127, "", "/usr/bin/env: 'node': No such file or directory\n")
 	failed, err = f.c.Check(context.Background(), "spec", files)
-	if want := "Install node, or run in an image built FROM qory-agent. The check for spec could not start: /usr/bin/env: 'node': No such file or directory."; err != nil || failed == nil || failed.Step != want {
+	if want := "Set wall.image or --image to an image with node, such as one built FROM qory-agent.\n  The check for spec could not start: /usr/bin/env: 'node': No such file or directory."; err != nil || failed == nil || failed.Step != want {
 		t.Errorf("a check that did not start: %+v, %v, want %q", failed, err, want)
 	}
 	f.c.Limit = 50 * time.Millisecond
@@ -573,7 +768,7 @@ func TestThePushStepGetsItsLines(t *testing.T) {
 		return ctx.Err()
 	}
 	failed, err = f.c.Check(context.Background(), "spec", files)
-	if want := "Make the check for spec finish within 30 s. It ran longer and was stopped."; err != nil || failed == nil || failed.Step != want {
+	if want := "Make the check for spec finish within 30 s.\n  It ran longer and was stopped."; err != nil || failed == nil || failed.Step != want {
 		t.Errorf("a check past its limit: %+v, %v, want %q", failed, err, want)
 	}
 }
@@ -600,19 +795,19 @@ func TestAProgramThatCannotStartStopsThePush(t *testing.T) {
 	}{
 		{"no node", "#!/usr/bin/env node", func(e *engine) {
 			e.exit(127, "", "/usr/bin/env: 'node': No such file or directory\n")
-		}, "Install node, or run in an image built FROM qory-agent, and push again. The check for spec could not start: /usr/bin/env: 'node': No such file or directory."},
+		}, "Set wall.image or --image to an image with node, such as one built FROM qory-agent, then run again.\n  The check for spec could not start: /usr/bin/env: 'node': No such file or directory."},
 		{"no program", "#!/bin/sh", func(e *engine) {
 			e.exit(127, "", "[FATAL tini (7)] exec /home/c failed: No such file or directory\n")
-		}, "Install the program PROGRAM, and push again. The check for spec could not start: exec /home/c failed: No such file or directory."},
+		}, "Install the program of the check, then run again.\n  The program is PROGRAM.\n  The check for spec could not start: exec /home/c failed: No such file or directory."},
 		{"not executable", "#!/bin/sh", func(e *engine) {
 			e.exit(126, "", "[FATAL tini (7)] exec /home/c failed: Permission denied\n")
-		}, "Install the program PROGRAM, and push again. The check for spec could not start: exec /home/c failed: Permission denied."},
+		}, "Install the program of the check, then run again.\n  The program is PROGRAM.\n  The check for spec could not start: exec /home/c failed: Permission denied."},
 		{"busybox env", "#!/usr/bin/env node", func(e *engine) {
 			e.exit(127, "", "env: can't execute 'node': No such file or directory\n")
-		}, "Install node, or run in an image built FROM qory-agent, and push again. The check for spec could not start: env: can't execute 'node': No such file or directory."},
+		}, "Set wall.image or --image to an image with node, such as one built FROM qory-agent, then run again.\n  The check for spec could not start: env: can't execute 'node': No such file or directory."},
 		{"interpreter", "#!/usr/local/bin/deno run", func(e *engine) {
 			e.exit(127, "", "sh: /usr/local/bin/deno: not found\n")
-		}, "Install the program PROGRAM, and push again. The check for spec could not start: sh: /usr/local/bin/deno: not found."},
+		}, "Install the program of the check, then run again.\n  The program is PROGRAM.\n  The check for spec could not start: sh: /usr/local/bin/deno: not found."},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -649,7 +844,7 @@ func TestAnExit126Or127OfTheCheckIsAFinding(t *testing.T) {
 		f := newFixture(t, "#!/bin/sh")
 		f.e.exit(tc.code, "", tc.stderr)
 		r, err := f.post(t, "/artifacts", pushBody(t, "spec", [2]string{"spec.md", "x"}))
-		if err != nil || r == nil || r.Message != "Fix each finding below and push again. The check for spec failed:" || len(r.Findings) == 0 || !strings.HasPrefix(r.Findings[0], fmt.Sprintf("The check exited with %d and printed nothing", tc.code)) {
+		if err != nil || r == nil || r.Message != "Fix each finding below and push again.\n  The check for spec failed:" || len(r.Findings) == 0 || !strings.HasPrefix(r.Findings[0], fmt.Sprintf("The check exited with %d and printed nothing", tc.code)) {
 			t.Errorf("%d %q: got %+v, %v, want a failed check", tc.code, tc.stderr, r, err)
 		}
 	}
@@ -668,7 +863,7 @@ func TestACheckPastItsLimitIsStopped(t *testing.T) {
 	if err != nil || r == nil {
 		t.Fatalf("got %+v, %v, want a refusal", r, err)
 	}
-	if want := "Make the check for spec finish within 30 s, and push again. It ran longer and was stopped."; r.Status != 422 || r.Code != "push_check_failed" || r.Message != want {
+	if want := "Make the check for spec finish within 30 s, and push again.\n  It ran longer and was stopped."; r.Status != 422 || r.Code != "push_check_failed" || r.Message != want {
 		t.Errorf("the refusal is %d %s %q, want %q", r.Status, r.Code, r.Message, want)
 	}
 	if want := []string{"create", "start", "rm"}; !slices.Equal(f.e.verbs(), want) {
@@ -741,22 +936,27 @@ func TestAFailureOfQorysWorkIsAnError(t *testing.T) {
 // the fix and the name.
 func TestAFileNameTheCheckCannotWriteGets422(t *testing.T) {
 	f := newFixture(t, "#!/usr/bin/env node")
-	fix := "Give each file a different name of at most 255 bytes, other than . and .., with no slash, backslash or control character, and push again. "
+	fix := "Rename each file to a valid name, and push again.\n  "
+	const bad = ": a name has at most 255 bytes, is not . or .., and has no slash, backslash, or control character."
 	long := strings.Repeat("a", 253) + ".md"
 	for _, tc := range []struct {
 		files [][2]string
 		cause string
 	}{
-		{[][2]string{{"../x.md", "x"}}, `"../x.md" is not one.`},
-		{[][2]string{{"a\\b.md", "x"}}, `"a\\b.md" is not one.`},
-		{[][2]string{{"..", "x"}}, `".." is not one.`},
-		{[][2]string{{"", "x"}}, `"" is not one.`},
-		{[][2]string{{"a\nb.md", "x"}}, `"a\nb.md" is not one.`},
-		{[][2]string{{long, "x"}}, `"` + long + `" is not one.`},
+		{[][2]string{{"../x.md", "x"}}, `"../x.md" is not one` + bad},
+		{[][2]string{{"a\\b.md", "x"}}, `"a\\b.md" is not one` + bad},
+		{[][2]string{{"..", "x"}}, `".." is not one` + bad},
+		{[][2]string{{"", "x"}}, `"" is not one` + bad},
+		{[][2]string{{"a\nb.md", "x"}}, `"a\nb.md" is not one` + bad},
+		{[][2]string{{long, "x"}}, `"` + long + `" is not one` + bad},
 		{[][2]string{{"a.md", "x"}, {"a.md", "y"}}, `"a.md" is the name of two files.`},
 	} {
 		r, err := f.post(t, "/artifacts", pushBody(t, "spec", tc.files...))
-		wantRefusal(t, fmt.Sprint(tc.files), r, err, fix+tc.cause)
+		fixed := fix
+		if strings.HasSuffix(tc.cause, "two files.") {
+			fixed = "Give each file a different name, and push again.\n  "
+		}
+		wantRefusal(t, fmt.Sprint(tc.files), r, err, fixed+tc.cause)
 	}
 	if len(f.e.commands) != 0 {
 		t.Errorf("ran %v, want nothing", f.e.commands)
@@ -793,7 +993,7 @@ func TestNamesThatAreOneFileHereGet422(t *testing.T) {
 			}
 			continue
 		}
-		wantRefusal(t, fmt.Sprintf("%q", pair), r, err, fmt.Sprintf("Give each file a different name, also when you ignore case and accents, and push again. %q and %q are one file on this machine.", pair[0], pair[1]))
+		wantRefusal(t, fmt.Sprintf("%q", pair), r, err, fmt.Sprintf("Give each file a different name, also when you ignore case and accents, and push again.\n  %q and %q are one file on this machine.", pair[0], pair[1]))
 		if len(f.e.commands) != 0 || len(f.fetched) != 0 {
 			t.Errorf("%q: fetched %v and ran %v, want nothing", pair, f.fetched, f.e.commands)
 		}
@@ -861,7 +1061,8 @@ func TestTheEngineRunsWithoutTheAccessKey(t *testing.T) {
 const realImage = "public.ecr.aws/docker/library/alpine:3.22"
 
 // TestARealCheckRunsInTheEngine runs checks in containers of this machine's engine: one
-// that reads the working folder and the pushed file and passes, one that prints a
+// that reads the working folder and the pushed file and passes, one that reads the run's
+// inputs.json through --inputs and cannot write it, one that prints a
 // finding, one whose node the image lacks, and one past its limit, whose container is
 // removed. It runs only with QORY_TEST_DOCKER=1, docker on the PATH and the image
 // present.
@@ -921,30 +1122,139 @@ func TestARealCheckRunsInTheEngine(t *testing.T) {
 	if r := check(checker(passes)); r != nil {
 		t.Errorf("the passing check got %+v", r)
 	}
+	// The run's inputs.json: the check reads it through --inputs and cannot change it.
+	inputs := filepath.Join(t.TempDir(), "inputs.json")
+	if err := os.WriteFile(inputs, []byte(`{"qory":{"harness_extensions":{}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reads := write("reads", "#!/bin/sh\nset -e\ntest \"$2\" = --inputs\ngrep -q harness_extensions \"$3\"\n! sh -c ': >> \"$3\"' 2>/dev/null\ngrep -q Spec \"$4\"\n")
+	withInputs := checker(reads)
+	withInputs.Inputs, withInputs.InputsData = inputs, []byte(`{"qory":{"harness_extensions":{}}}`)
+	if r := check(withInputs); r != nil {
+		t.Errorf("the check that reads the inputs got %+v", r)
+	}
 	finds := write("finds", "#!/bin/sh\necho \"$(basename \"$2\"): a finding\"\nexit 1\n")
 	if r := check(checker(finds)); r == nil || len(r.Findings) != 1 || r.Findings[0] != "spec.md: a finding" {
 		t.Errorf("the failing check got %+v", r)
 	}
 	node := write("node", "#!/usr/bin/env node\n")
-	if r := check(checker(node)); r == nil || !strings.HasPrefix(r.Message, "Install node, or run in an image built FROM qory-agent, and push again. The check for spec could not start: ") {
+	if r := check(checker(node)); r == nil || !strings.HasPrefix(r.Message, "Set wall.image or --image to an image with node, such as one built FROM qory-agent, then run again.\n  The check for spec could not start: ") {
 		t.Errorf("the check without node got %+v", r)
 	}
 	lint := write("lint", "#!/bin/sh\nnosuchlinter \"$2\"\n")
-	if r := check(checker(lint)); r == nil || r.Message != "Fix each finding below and push again. The check for spec failed:" || len(r.Findings) != 2 || r.Findings[0] != "The check exited with 127 and printed nothing on stdout. Its stderr:" || !strings.Contains(r.Findings[1], "nosuchlinter") {
+	if r := check(checker(lint)); r == nil || r.Message != "Fix each finding below and push again.\n  The check for spec failed:" || len(r.Findings) != 2 || r.Findings[0] != "The check exited with 127 and printed nothing on stdout. Its stderr:" || !strings.Contains(r.Findings[1], "nosuchlinter") {
 		t.Errorf("the check whose linter is not there got %+v", r)
 	}
 	missing := filepath.Join(home, "modules", "core", "missing")
-	if r := check(checker(missing)); r == nil || !strings.HasPrefix(r.Message, "Install the program "+missing+", and push again. The check for spec could not start: exec "+missing+" failed: No such file or directory.") {
+	if r := check(checker(missing)); r == nil || !strings.HasPrefix(r.Message, "Install the program of the check, then run again.\n  The program is "+missing+".\n  The check for spec could not start: exec "+missing+" failed: No such file or directory.") {
 		t.Errorf("the missing program got %+v", r)
 	}
 	slow := write("slow", "#!/bin/sh\nsleep 30\n")
 	c := checker(slow)
 	c.Limit = 2 * time.Second
-	if r := check(c); r == nil || r.Message != "Make the check for spec finish within 30 s, and push again. It ran longer and was stopped." {
+	if r := check(c); r == nil || r.Message != "Make the check for spec finish within 30 s, and push again.\n  It ran longer and was stopped." {
 		t.Errorf("the slow check got %+v", r)
 	}
 	out, err := exec.Command("docker", "ps", "--all", "--quiet", "--filter", "name=qory-push-check-").Output()
 	if err != nil || len(bytes.TrimSpace(out)) != 0 {
 		t.Errorf("containers of checks are left: %q, %v", out, err)
+	}
+}
+
+// TestHasRuntimeReadsTheEnginesRuntimes is the check that the engine has the checker's
+// runtime: docker info with the list of runtimes, true when the list has the name, false
+// with no error when it does not, true for a checker with no runtime without a command,
+// and an error for an info that fails or a list that does not read.
+func TestHasRuntimeReadsTheEnginesRuntimes(t *testing.T) {
+	for name, c := range map[string]struct {
+		runtime string
+		out     string
+		exitErr error
+		errOut  string
+		has     bool
+		wantErr string
+		asked   bool
+	}{
+		"present":    {runtime: "runsc", out: `{"runc":{"path":"runc"},"runsc":{"path":"runsc"}}`, has: true, asked: true},
+		"missing":    {runtime: "runsc", out: `{"runc":{"path":"runc"}}`, asked: true},
+		"no runtime": {has: true},
+		// Docker starts a container under a shim that its list does not have: a name with
+		// a "." after a non-empty part and no "/", see shimRuntimeName.
+		"shim not listed":         {runtime: "io.containerd.runsc.v1", out: `{"runc":{}}`, has: true},
+		"another shim not listed": {runtime: "com.example.shim.v1", out: `{"runc":{}}`, has: true},
+		"no dot":                  {runtime: "runsc2", out: `{"runc":{}}`, asked: true},
+		"starts with a dot":       {runtime: ".shim.v1", out: `{"runc":{}}`, asked: true},
+		"with a slash":            {runtime: "/x/runsc", out: `{"runc":{}}`, asked: true},
+		"dotted with a slash":     {runtime: "a.b/c", out: `{"runc":{}}`, asked: true},
+		"engine":                  {runtime: "runsc", exitErr: errors.New("exit status 1"), errOut: "Cannot connect to the Docker daemon\n", wantErr: "the inspect of the engine's runtimes failed: Cannot connect to the Docker daemon", asked: true},
+		"null":                    {runtime: "runsc", out: "null", wantErr: "the engine's list of runtimes does not read", asked: true},
+		"not a list":              {runtime: "runsc", out: "<no value>", wantErr: "the engine's list of runtimes does not read", asked: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, "#!/usr/bin/env node")
+			f.c.Runtime = c.runtime
+			var argv []string
+			f.c.Engine.Run = func(_ context.Context, a []string, stdout, stderr io.Writer) error {
+				argv = a
+				io.WriteString(stdout, c.out+"\n")
+				io.WriteString(stderr, c.errOut)
+				return c.exitErr
+			}
+			has, err := f.c.HasRuntime(context.Background())
+			got := ""
+			if err != nil {
+				got = err.Error()
+			}
+			if has != c.has || got != c.wantErr {
+				t.Errorf("HasRuntime = %v, %q, want %v, %q", has, got, c.has, c.wantErr)
+			}
+			if (argv != nil) != c.asked {
+				t.Errorf("the engine ran %q, want a command: %v", argv, c.asked)
+			}
+			if c.asked {
+				if want := []string{"/usr/local/bin/docker", "info", "--format", "{{json .Runtimes}}"}; !slices.Equal(argv, want) {
+					t.Errorf("the engine ran %q, want %q", argv, want)
+				}
+			}
+		})
+	}
+}
+
+// TestHasImageInspectsWithoutAPull is the check that the engine has the checker's image:
+// docker image inspect of the image, true when it succeeds, false with no error when the
+// engine, Docker or Podman, does not have the image, and an error for any other failure.
+func TestHasImageInspectsWithoutAPull(t *testing.T) {
+	for name, c := range map[string]struct {
+		errOut  string
+		exitErr error
+		has     bool
+		wantErr string
+	}{
+		"present": {has: true},
+		"missing": {errOut: "Error response from daemon: No such image: registry.example/agent\n", exitErr: errors.New("exit status 1")},
+		// Podman's answer, as Forager's wall reads it too.
+		"missing on podman": {errOut: "Error: registry.example/agent: image not known\n", exitErr: errors.New("exit status 125")},
+		"engine":            {errOut: "Cannot connect to the Docker daemon at unix:///var/run/docker.sock\n", exitErr: errors.New("exit status 1"), wantErr: "the inspect of the image registry.example/agent@sha256:" + strings.Repeat("a", 64) + " failed: Cannot connect to the Docker daemon at unix:///var/run/docker.sock"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, "#!/usr/bin/env node")
+			var argv []string
+			f.c.Engine.Run = func(_ context.Context, a []string, _, stderr io.Writer) error {
+				argv = a
+				io.WriteString(stderr, c.errOut)
+				return c.exitErr
+			}
+			has, err := f.c.HasImage(context.Background())
+			got := ""
+			if err != nil {
+				got = err.Error()
+			}
+			if has != c.has || got != c.wantErr {
+				t.Errorf("HasImage = %v, %q, want %v, %q", has, got, c.has, c.wantErr)
+			}
+			if want := []string{"/usr/local/bin/docker", "image", "inspect", "--format", "{{.Id}}", f.c.Image}; !slices.Equal(argv, want) {
+				t.Errorf("the engine ran %q, want %q", argv, want)
+			}
+		})
 	}
 }

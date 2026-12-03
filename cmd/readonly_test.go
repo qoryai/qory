@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/forager/wall"
@@ -24,14 +25,15 @@ func declares(access string) func(string) string {
 	return func(s string) string {
 		s += "workflows:\n  hello:\n"
 		if access == "" {
-			return s + "    time_limit: 1h\n"
+			return s + "    tier: light\n"
 		}
 		return s + "    access: " + access + "\n"
 	}
 }
 
 // writesHello is the stack file f with the workflow hello declared write, so a run from
-// a run code with no wall joins; a file that declares workflows stays as it is.
+// a run code behind a wall sees the checkout writable; a file that declares workflows
+// stays as it is.
 func writesHello(f string) string {
 	if strings.Contains(f, "\nworkflows:") {
 		return f
@@ -41,6 +43,9 @@ func writesHello(f string) string {
 
 // lowered sets access in a run's documents to read.
 func lowered(d map[string]any) { d["access"] = "read" }
+
+// noPush sets access in a run's documents to write-no-push.
+func noPush(d map[string]any) { d["access"] = "write-no-push" }
 
 // readRun is a walled run from a run code whose workflow hello the stack file, changed
 // by stackFile, declares, with the fake docker and the wall section of forager.yaml
@@ -85,10 +90,12 @@ func checkoutMounts(spec session.SessionSpec) []wall.Mount {
 // TestAReadRunSeesTheCheckoutReadOnly is a walled run from a run code that only reads:
 // its documents have access write and the stack declares its workflow with access read,
 // with no access, or not at all, or its documents have access read and the stack
-// declares its workflow write. The session binds the workspace read-only, the
-// checkout's mount is read-only, the checkout stays among the places the run may write,
-// and Claude Code's settings deny the edit tools, allow the commands of a work item on
-// /qory/qory in Bash and set defaultMode to dontAsk.
+// declares its workflow write or write-no-push, or its documents have access
+// write-no-push and the stack declares its workflow read or not at all. The session
+// binds the workspace read-only, the checkout's mount is read-only, the checkout stays
+// among the places the run may write, and Claude Code's settings deny the edit tools,
+// allow the commands of a work item and qory destination clone on /qory/qory in Bash,
+// allow reads of the folder of the clones, and set defaultMode to dontAsk.
 func TestAReadRunSeesTheCheckoutReadOnly(t *testing.T) {
 	for _, c := range []struct {
 		name      string
@@ -99,6 +106,9 @@ func TestAReadRunSeesTheCheckoutReadOnly(t *testing.T) {
 		{"no access", declares(""), nil},
 		{"undeclared", nil, nil},
 		{"lowered by the documents", declares("write"), lowered},
+		{"write-no-push lowered by the documents", declares("write-no-push"), lowered},
+		{"read by the stack, write-no-push in the documents", declares("read"), noPush},
+		{"undeclared, write-no-push in the documents", nil, noPush},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r, _ := readRunDocuments(t, nil, c.stackFile, c.change, readImage, "")
@@ -117,16 +127,17 @@ func TestAReadRunSeesTheCheckoutReadOnly(t *testing.T) {
 			settings := settingsOf(t, r.spec.Args)
 			wants(t, settings, `"Edit(/`+r.spec.Dir+`/**)"`, `"Edit(//workspace/**)"`, `"NotebookEdit"`,
 				`"Bash(/qory/qory artifact *)"`, `"Bash(/qory/qory run verdict *)"`, `"Bash(/qory/qory work-item *)"`,
-				`"Read(//tmp/qory-artifacts/**)"`, `"Edit(//tmp/qory-artifacts/**)"`, `"defaultMode": "dontAsk"`)
-			lacks(t, settings, `"Edit"`, `"Write"`, `"Bash(/qory/qory *)"`)
+				`"Read(//tmp/qory-artifacts/**)"`, `"Edit(//tmp/qory-artifacts/**)"`, `"defaultMode": "dontAsk"`,
+				`"Bash(/qory/qory destination *)"`, `"Read(//tmp/qory-destinations/**)"`)
+			lacks(t, settings, `"Edit"`, `"Write"`, `"Bash(/qory/qory *)"`, `"Edit(//tmp/qory-destinations/**)"`)
 		})
 	}
 }
 
 // TestAReadRunOpensTheStoreToAComposedBlock is a read run whose module sets
 // blockReadsOutsideWorkingDirectories in its settings, as the software factory's does: the
-// compose keeps the setting, and the settings of the launch list the store in
-// additionalDirectories, without which Read in the store fails on Claude Code.
+// compose keeps the setting, and the settings of the launch list the store and the folder
+// of the clones in additionalDirectories, without which Read there fails on Claude Code.
 func TestAReadRunOpensTheStoreToAComposedBlock(t *testing.T) {
 	r := runFromCodeLinks(t, func(string) []string {
 		docker, _ := fakeDocker(t)
@@ -139,7 +150,7 @@ func TestAReadRunOpensTheStoreToAComposedBlock(t *testing.T) {
 	if !r.joined {
 		t.Fatalf("%v (exit %d), want the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
 	}
-	wants(t, settingsOf(t, r.spec.Args), `"blockReadsOutsideWorkingDirectories": true`, `"additionalDirectories": [`, `"/tmp/qory-artifacts"`)
+	wants(t, settingsOf(t, r.spec.Args), `"blockReadsOutsideWorkingDirectories": true`, `"additionalDirectories": [`, `"/tmp/qory-artifacts"`, `"/tmp/qory-destinations"`)
 }
 
 // TestAWriteWorkflowSeesTheCheckoutWritable is a walled run from a run code whose
@@ -162,7 +173,107 @@ func TestAWriteWorkflowSeesTheCheckoutWritable(t *testing.T) {
 	if got := checkoutMounts(r.spec); len(got) != 1 || got[0] != (wall.Mount{Path: r.spec.Dir}) {
 		t.Errorf("the mounts of the checkout are %+v, want %s writable alone", got, r.spec.Dir)
 	}
-	lacks(t, settingsOf(t, r.spec.Args), "/qory/qory", "dontAsk", "NotebookEdit", "additionalDirectories")
+	lacks(t, settingsOf(t, r.spec.Args), "/qory/qory", "dontAsk", "NotebookEdit", "additionalDirectories", "qory-destinations")
+}
+
+// noTarget leaves out the target of a run's documents, and with it access and
+// target_version, so the workflow's access in the stack applies alone.
+func noTarget(d map[string]any) {
+	delete(d, "target")
+	delete(d, "access")
+	delete(d, "target_version")
+}
+
+// writeRuns are the runs from a run code of the workflow hello that do not only read
+// the checkout, each with the access its stack file declares: one whose documents have
+// access write, one whose documents have no target, so no access, one whose documents
+// have access write-no-push, and the same with a workflow declared write-no-push.
+var writeRuns = []struct {
+	name, declared string
+	change         func(map[string]any)
+}{
+	{"access write", "write", nil},
+	{"no target", "write", noTarget},
+	{"documents write-no-push", "write", noPush},
+	{"workflow write-no-push, documents write", "write-no-push", nil},
+	{"workflow and documents write-no-push", "write-no-push", noPush},
+	{"workflow write-no-push, no target", "write-no-push", noTarget},
+}
+
+// stopText is the text of a stop in the form of a review session's stops: the cause, then
+// the detail on a line indented by two spaces, then "; the code is used". A cause that is
+// over 100 characters with "qory run: " goes on after its last ", so " on the next line.
+func stopText(cause, detail string) string {
+	if i := strings.LastIndex(cause, ", so "); i >= 0 && len("qory run: ")+len(cause) > 100 {
+		cause = cause[:i+1] + "\n  " + cause[i+2:]
+	}
+	return cause + "\n  " + detail + "; the code is used"
+}
+
+// writeNeedsWallLine is the line of a run of [writeRuns] with no wall.
+const writeNeedsWallLine = "The workflow hello writes to the checkout and the run has no wall,\n  so the run did not start\n  A run with no wall runs the agent as this machine's user; the code is used"
+
+// TestAWriteRunWithNoWallStops is each run of [writeRuns] with no wall: it stops after
+// the compose, before the image's fetch, the setup and the join, exit 1, with its line,
+// and closes failed with write_needs_wall and -1.
+func TestAWriteRunWithNoWallStops(t *testing.T) {
+	for _, c := range writeRuns {
+		t.Run(c.name, func(t *testing.T) {
+			r := runFromCode(t, declares(c.declared), c.change)
+			checkStopped(t, r, "", "write_needs_wall")
+			wants(t, r.out+r.err.Error(), writeNeedsWallLine)
+		})
+	}
+}
+
+// TestAGatewayTakesTheCloseOfAWriteRunWithNoWall is each run of
+// [TestAWriteRunWithNoWallStops] opened and closed at a gateway of Forager's in this
+// process: the gateway accepts the close, so the last run.exited of the gateway's record
+// and of the session's is failed with write_needs_wall and -1, and neither record
+// contains batch_refused.
+func TestAGatewayTakesTheCloseOfAWriteRunWithNoWall(t *testing.T) {
+	atGateway(t)
+	for _, c := range writeRuns {
+		t.Run(c.name, func(t *testing.T) {
+			r := runFromCode(t, declares(c.declared), c.change)
+			checkStopped(t, r, "", "write_needs_wall")
+			wants(t, r.out+r.err.Error(), writeNeedsWallLine)
+			checkGatewayRecord(t, r, "write_needs_wall")
+		})
+	}
+}
+
+// TestAWriteRunBehindAWallStarts is each run of [writeRuns] behind a wall: it joins, with
+// the workspace and the checkout's mount writable.
+func TestAWriteRunBehindAWallStarts(t *testing.T) {
+	for _, c := range writeRuns {
+		t.Run(c.name, func(t *testing.T) {
+			r, _ := readRunDocuments(t, nil, declares(c.declared), c.change, readImage, "")
+			if !r.joined {
+				t.Fatalf("%v (exit %d), want the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
+			}
+			if r.spec.WorkspaceReadOnly {
+				t.Error("the session binds the workspace read-only")
+			}
+			if got := checkoutMounts(r.spec); len(got) != 1 || got[0] != (wall.Mount{Path: r.spec.Dir}) {
+				t.Errorf("the mounts of the checkout are %+v, want %s writable alone", got, r.spec.Dir)
+			}
+		})
+	}
+}
+
+// TestAPersonsRunWithNoWallStarts is a run you start yourself, with no run code and no
+// wall: it has no access, so the runtime starts and its exit status, 3, is the run's.
+func TestAPersonsRunWithNoWallStarts(t *testing.T) {
+	root := newCheckout(t)
+	copyFixture(t, "two-modules", root)
+	composedForFake(t, root, fakeRuntime(t))
+	out, err := run(t, "run", "claude")
+	if cmd.ExitCode(err) != 3 {
+		t.Fatalf("run returned %v (exit %d), want the runtime's exit 3\n%s", err, cmd.ExitCode(err), out)
+	}
+	wants(t, out, "hello from ")
+	lacks(t, out, "write_needs_wall")
 }
 
 // settingsOf is the value of --settings in args, Claude Code's settings as JSON.
@@ -232,11 +343,11 @@ var readRefusals = []struct {
 	name, image, wall, policy, reason, line string
 }{
 	{"no wall", "", "", "", "read_needs_wall",
-		"run this workflow with a wall: this run of workflow hello only reads the checkout, and a run with no wall mounts nothing read-only (read_needs_wall); the code is used"},
+		"The workflow hello only reads the checkout and the run has no wall,\n  so the run did not start\n  A run with no wall mounts nothing read-only; the code is used"},
 	{"setup inside", readImage, "  setup: inside\n", "", "read_needs_setup_outside",
-		"set wall.setup to outside in forager.yaml, or remove it: this run of workflow hello only reads the checkout, and setup inside runs in the agent's container, which sees the checkout read-only (read_needs_setup_outside); the code is used"},
+		"The workflow hello only reads the checkout and wall.setup is inside,\n  so the run did not start\n  A setup inside runs in the agent's container, which sees the checkout read-only; the code is used"},
 	{"nested Docker", pinnedImage, readImages, "nested", "read_needs_no_nested_docker",
-		"use an image without nested Docker: this run of workflow hello only reads the checkout, and image nested has nested Docker, so the checkout cannot be made read-only (read_needs_no_nested_docker); the code is used"},
+		"The workflow hello only reads the checkout, so the run did not start\n  The image nested runs nested Docker, and beside it the checkout cannot be made read-only; the code is used"},
 }
 
 // refusedRead runs the run of a refusal of [readRefusals] with image and wall.
@@ -267,7 +378,7 @@ func checkStopped(t *testing.T, r codeRun, log, reason string) {
 	if want := []session.Outcome{{State: "failed", Reason: reason, ExitCode: -1}}; !slices.Equal(r.closes, want) {
 		t.Errorf("the run closed with %v, want %v", r.closes, want)
 	}
-	for _, call := range []string{"fetch image", "agent env", "setup", "join"} {
+	for _, call := range []string{"fetch image", "setup env", "setup", "join"} {
 		if slices.Contains(r.calls, call) {
 			t.Errorf("the calls %v contain %s", r.calls, call)
 		}
@@ -346,7 +457,7 @@ func TestAGatewayTakesTheCloseOfAReadWorkflowThatCannotBeReadOnly(t *testing.T) 
 			selectsImage(t, c.policy)
 			r, _ := refusedRead(t, c.image, c.wall)
 			checkStopped(t, r, "", c.reason)
-			wants(t, r.out+r.err.Error(), "("+c.reason+"); the code is used")
+			wants(t, r.out+r.err.Error(), c.line)
 			checkGatewayRecord(t, r, c.reason)
 		})
 	}
@@ -391,7 +502,7 @@ func TestAReadWorkflowStopsOnNestedDockerHoweverItsImageIsSelected(t *testing.T)
 				}
 				r, log := readRunArgs(t, args, nil, image, readImages)
 				checkStopped(t, r, log, reason)
-				wants(t, r.out+r.err.Error(), "image nested has nested Docker")
+				wants(t, r.out+r.err.Error(), "image nested runs nested Docker")
 				if r.image != nestedEntry {
 					t.Errorf("Image returned %+v, want %+v", r.image, nestedEntry)
 				}
@@ -435,12 +546,12 @@ func TestAReadWorkflowOnAnImageWithoutNestedDockerRuns(t *testing.T) {
 	}
 }
 
-// listsRepositories has the run configuration of the runs of test t list
-// example-org/hello, so each run has a setup, for the rest of the test.
+// listsRepositories has the documents of the runs of test t set the target
+// example-org/hello, so each run fetches it and has a setup, for the rest of the test.
 func listsRepositories(t *testing.T) {
 	t.Helper()
-	codeRepositories = "example-org/hello"
-	t.Cleanup(func() { codeRepositories = "" })
+	codeTarget = "example-org/hello"
+	t.Cleanup(func() { codeTarget = "" })
 }
 
 // removesSetupWith has each run of test t use remove as its RemoveSetup, for the rest of
@@ -545,7 +656,7 @@ func TestAReadRunsSetupWorksInACopy(t *testing.T) {
 }
 
 // TestAReadRunWithAReadWriteMountStops is a read run with a read-write mount from --mount: the
-// run stops with exit 2, before the join, with the fix first. A read-only mount passes.
+// run stops with exit 2, before the join, with the cause alone. A read-only mount passes.
 func TestAReadRunWithAReadWriteMountStops(t *testing.T) {
 	mount := tempDir(t)
 	t.Run("read-write", func(t *testing.T) {
@@ -553,7 +664,7 @@ func TestAReadRunWithAReadWriteMountStops(t *testing.T) {
 		if r.joined || cmd.ExitCode(r.err) != cmd.ExitInput {
 			t.Fatalf("%v (exit %d), want exit %d before the join\n%s", r.err, cmd.ExitCode(r.err), cmd.ExitInput, r.out)
 		}
-		wants(t, r.err.Error(), "make the mount "+mount+" read-only, with :ro on --mount or in wall.mounts: ", "; the code is used")
+		wants(t, r.err.Error(), stopText("The mount "+mount+" is writable, so the run did not start", "A walled run reads the checkout or works in a copy of it, and a writable mount lets the agent write the machine's files"))
 	})
 	t.Run("read-only", func(t *testing.T) {
 		r, _ := readRunArgs(t, []string{"--mount", mount + ":ro"}, nil, readImage, "")
@@ -564,8 +675,8 @@ func TestAReadRunWithAReadWriteMountStops(t *testing.T) {
 }
 
 // TestAReadRunAtTheHomeFolderStops is a read run with no setup in a checkout that is the home
-// folder or contains it, which it would bind: the run stops before the join, with the fix
-// first. With a setup, the run binds a copy and passes.
+// folder or contains it, which it would bind: the run stops before the join, with the
+// cause alone. With a setup, the run binds a copy and passes.
 func TestAReadRunAtTheHomeFolderStops(t *testing.T) {
 	for name, below := range map[string]string{"at the home folder": "", "above the home folder": "below"} {
 		t.Run(name, func(t *testing.T) {
@@ -586,15 +697,18 @@ func TestAReadRunAtTheHomeFolderStops(t *testing.T) {
 			if r.joined || cmd.ExitCode(r.err) != cmd.ExitInput {
 				t.Fatalf("%v (exit %d), want exit %d before the join\n%s", r.err, cmd.ExitCode(r.err), cmd.ExitInput, r.out)
 			}
-			wants(t, r.err.Error(), "start the run from a folder that does not contain your home folder or qory's state directory: the folder ", "your home folder", "; the code is used")
+			// The first line wraps at ", so " when it is long, see [stopText].
+			joined := strings.ReplaceAll(r.err.Error(), ",\n  so the run", ", so the run")
+			wants(t, joined, "The folder ", "your home folder", ", so the run did not start\n  A read run binds the folder into the agent's container; the code is used")
 		})
 	}
 }
 
-// TestACodeWriteRunAtTheHomeFolderStops is a walled write run from a run code, which gets no
-// copy and binds the checkout itself, in a checkout that is the home folder or contains qory's
-// state directory: the run stops before the join, exit 2, with the fix first, and closes failed
-// with no reason and -1, as a read run at the home folder does. A checkout that is neither joins.
+// TestACodeWriteRunAtTheHomeFolderStops is a walled write run from a run code, which gets
+// no copy and binds the checkout itself, in a checkout that is the home folder or contains
+// qory's state directory: the run stops before the join, exit 2, with the cause first, and
+// closes failed with no reason and -1, as a read run at the home folder does. A checkout
+// that is neither joins.
 func TestACodeWriteRunAtTheHomeFolderStops(t *testing.T) {
 	for name, c := range map[string]struct {
 		home, cache bool
@@ -638,7 +752,9 @@ func TestACodeWriteRunAtTheHomeFolderStops(t *testing.T) {
 			if r.joined || cmd.ExitCode(r.err) != cmd.ExitInput {
 				t.Fatalf("%v (exit %d), want exit %d before the join\n%s", r.err, cmd.ExitCode(r.err), cmd.ExitInput, r.out)
 			}
-			wants(t, r.err.Error(), "start the run from a folder that does not contain your home folder, qory's state directory or the folder of the runs' copies: the folder ", c.want, ", and a write run from a run code binds it into the agent's container; the code is used")
+			// The first line wraps at ", so " when it is long, see [stopText].
+			joined := strings.ReplaceAll(r.err.Error(), ",\n  so the run", ", so the run")
+			wants(t, joined, "The folder ", c.want, ", so the run did not start\n  A write run from a run code binds the folder into the agent's container; the code is used")
 			if want := (session.Outcome{State: "failed", ExitCode: -1}); len(r.closes) != 1 || r.closes[0] != want {
 				t.Errorf("the closes %+v, want %+v", r.closes, want)
 			}
@@ -681,8 +797,8 @@ func TestAWriteRunKeepsTheSetupContainer(t *testing.T) {
 // stops before the join, exit 1, closes failed with read_needs_setup_removed and -1, and
 // its line has the error, with a phrase in place of an error that contains a secret.
 func TestAReadRunWhoseSetupContainerStaysStops(t *testing.T) {
-	const head = "start the run again from the work item in Qory Apiary: the setup container of this read run was not removed, so a process in the container can write the checkout: "
-	const tail = " (read_needs_setup_removed); the code is used"
+	const head = "The setup container of this run was not removed, so the session did not start\n  A process in the container could write the checkout: "
+	const tail = "; the code is used"
 	secret := "qak_" + strings.Repeat("a", 43)
 	for name, c := range map[string]struct {
 		err  error
@@ -731,19 +847,21 @@ func checkRemovalStopped(t *testing.T, r codeRun, out session.Outcome, code int)
 	}
 }
 
-// TestATimeLimitDuringTheSetupContainersRemovalEndsAsInASetup is a read run whose time
-// limit ends while RemoveSetup runs: RemoveSetup's context ends at the limit, and the run
-// takes the path of a setup that the limit cut short: cancelled with timeout, exit 124,
-// and the line of the time limit, with no read_needs_setup_removed.
-func TestATimeLimitDuringTheSetupContainersRemovalEndsAsInASetup(t *testing.T) {
+// TestASetupLimitDuringTheSetupContainersRemovalEndsAsInASetup is a read run whose setup's
+// limit, made 15s here, ends while RemoveSetup runs: RemoveSetup's context ends at the
+// limit, and the run takes the path of a setup that the limit cut short: cancelled with
+// timeout, exit 124, and the line of the setup's limit, which names the removal, with no
+// read_needs_setup_removed. The session's time limit of 1h does not change it.
+func TestASetupLimitDuringTheSetupContainersRemovalEndsAsInASetup(t *testing.T) {
 	listsRepositories(t)
 	removesSetupWith(t, func(ctx context.Context) error {
 		<-ctx.Done()
 		return fmt.Errorf("the removal stopped: %w", ctx.Err())
 	})
-	r, _ := readRun(t, func(s string) string { return s + "workflows:\n  hello:\n    time_limit: 15s\n" }, readImage, "")
+	defer cmd.SetSetupLimit(15 * time.Second)()
+	r, _ := readRunDocuments(t, nil, func(s string) string { return s + "workflows:\n  hello: {}\n" }, func(d map[string]any) { d["time_limit_minutes"] = 60 }, readImage, "")
 	checkRemovalStopped(t, r, session.Outcome{State: "cancelled", Reason: "timeout", ExitCode: 124}, 124)
-	wants(t, r.out+r.err.Error(), "the run was cancelled at its time limit of 15s, before ")
+	wants(t, r.out+r.err.Error(), "✗ the run was cancelled during the removal of the setup container:\n  the steps before ")
 	lacks(t, r.out+r.err.Error(), "read_needs_setup_removed")
 }
 
@@ -764,4 +882,27 @@ func TestASignalDuringTheSetupContainersRemovalEndsAsInASetup(t *testing.T) {
 	checkRemovalStopped(t, r, session.Outcome{State: "cancelled", Reason: "interrupted", ExitCode: -1}, 1)
 	wants(t, r.out+r.err.Error(), "the run was cancelled: qory run got SIGINT before ")
 	lacks(t, r.out+r.err.Error(), "read_needs_setup_removed")
+}
+
+// TestAWalledCodexReadRunWithNoRepositoriesHasNoSetup is a walled Codex run from a run code
+// that only reads and lists no repositories: its workspace is bound read-only, and Forager
+// runs no setup step beside it, so its session joins with no setup.
+func TestAWalledCodexReadRunWithNoRepositoriesHasNoSetup(t *testing.T) {
+	r := runFromCodeLinks(t, func(string) []string {
+		docker, _ := fakeDocker(t)
+		writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml"),
+			"wall:\n  adapter: docker\n  command: "+docker+"\n  helper: "+staticELF(t)+"\n  user: \"1000:1000\"\n  image: "+readImage+"\n")
+		return nil
+	}, []string{"--home", filepath.Join(tempDir(t), "home")}, declares("read"), func(d map[string]any) {
+		d["run_settings"] = map[string]any{"runtime": "codex"}
+	}, map[string]string{
+		"examples/hello/modules/hello/skills/workflow-hello/SKILL.md": "---\nname: workflow-hello\ndescription: Say hello.\n---\n\nSay hello.\n",
+	}, nil)
+	if !r.joined {
+		t.Fatalf("%v (exit %d), want the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
+	}
+	wants(t, r.out, " on codex\n")
+	if !r.spec.WorkspaceReadOnly || len(r.spec.Setup) != 0 || len(r.spec.SetupRunner) != 0 {
+		t.Errorf("read-only %v, setup %q through %q", r.spec.WorkspaceReadOnly, r.spec.Setup, r.spec.SetupRunner)
+	}
 }

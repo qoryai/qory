@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -127,6 +128,22 @@ func TestLaunchSortsFixedAndDefaults(t *testing.T) {
 	want := append(append([]string{"QORY_HARNESS_HOME=" + home}, wantFixed...), wantDefaults...)
 	if got := l.Env(); !reflect.DeepEqual(got, want) {
 		t.Errorf("env %q, want %q", got, want)
+	}
+}
+
+// TestAnExportOutsideTheModuleIsADefaultAsWritten is core exporting PNPM_STORE as
+// /tmp/pnpm-store: the Claude Code and the Codex launch have it as a default with that
+// value, not joined to the home, beside TOKEN_DIR under the home.
+func TestAnExportOutsideTheModuleIsADefaultAsWritten(t *testing.T) {
+	files := withFile("modules/core/qory-module.yaml", "apiVersion: qory.dev/v1alpha1\nname: core\nenv:\n  TOKEN_DIR: tokens\n  PNPM_STORE: /tmp/pnpm-store\n")
+	for _, runtime := range []string{"claude", "codex"} {
+		res, home := composeEnv(t, files, nil, runtime)
+		l := launchFor(t, res, home, runtime, nil)
+		for _, want := range []string{"PNPM_STORE=/tmp/pnpm-store", "TOKEN_DIR=" + home + "/modules/core/tokens"} {
+			if !slices.Contains(l.Defaults, want) {
+				t.Errorf("%s launch defaults %q lack %q", runtime, l.Defaults, want)
+			}
+		}
 	}
 }
 

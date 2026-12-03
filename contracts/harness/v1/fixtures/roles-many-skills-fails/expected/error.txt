@@ -1,0 +1,2 @@
+Set roles.skills.lint of module core to one.
+  Only an agents role can be a group. The map is in modules/core/qory-module.yaml.

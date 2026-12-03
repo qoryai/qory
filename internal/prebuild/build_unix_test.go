@@ -23,8 +23,8 @@ import (
 	"github.com/qoryai/qory/internal/prebuild"
 )
 
-// agentImage is an agent image by digest.
-const agentImage = "example.com/acme/agent@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+// digestTag is an image by digest, which is not a name to make an image as.
+const digestTag = "example.com/acme/agent@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 // testName is what the temporary container and images are named after.
 const testName = "qory-prebuild-test"
@@ -113,12 +113,22 @@ for l in contexts cli-plugins; do [ -L "$DOCKER_CONFIG/$l" ] && [ -d "$DOCKER_CO
 for last; do :; done
 case "$1" in
 version) if [ -f `+d+`/platform ]; then cat `+d+`/platform; else echo linux/amd64; fi ;;
-build) cat "$5" >> `+d+`/dockerfiles ;;
+build) if [ -f `+d+`/build-fails ] && [ "$3" = "$(cat `+d+`/build-fails)" ]; then
+		echo "ERROR: failed to solve: process did not complete successfully: exit code: 1" >&2; exit 1
+	fi
+	cat "$5" >> `+d+`/dockerfiles
+	ctx=$(dirname "$5"); key=$(echo "$3" | tr ':/' '__')
+	cp -Rp "$ctx" `+d+`/ctx-$key
+	(cd "$ctx" && find . ! -type d | sort) > `+d+`/context-$key
+	cat "$DOCKER_CONFIG/config.json" > `+d+`/build-config-$key ;;
+run) if [ -f `+d+`/probe-fail ]; then echo "exec: sh: not found" >&2; exit 126; fi
+	if [ -f `+d+`/probe ]; then cat `+d+`/probe; else printf 'id=debian\napt=yes\nnode=yes\n'; fi ;;
 image)
 	case "$2" in
 	inspect)
 		case "$*" in
-		*.Size*) if [ -f `+d+`/size ]; then cat `+d+`/size; else echo 1048576; fi ;;
+		*.Size*) ref=$(echo "$last" | tr ':/' '__')
+			if [ -f `+d+`/size-$ref ]; then cat `+d+`/size-$ref; elif [ -f `+d+`/size ]; then cat `+d+`/size; else echo 1048576; fi ;;
 		*RepoDigests*) name=$last; case "${last##*/}" in *:*) name=${last%:*} ;; esac
 			if [ -f `+d+`/digests ]; then cat `+d+`/digests; else echo "[\"$name@sha256:`+baseDigest+`\"]"; fi ;;
 		*) ref=$(echo "$last" | tr ':/' '__')
@@ -202,7 +212,6 @@ const shopConfig = `{
 func options(t *testing.T, repo string, out, log io.Writer) prebuild.Options {
 	return prebuild.Options{
 		Repository: repo,
-		AgentImage: agentImage,
 		User:       "1234:2345",
 		Tag:        "acme/shop:prebuild",
 		Helper:     staticELF(t),
@@ -211,7 +220,46 @@ func options(t *testing.T, repo string, out, log io.Writer) prebuild.Options {
 		Out:        out,
 		Log:        log,
 		Name:       testName,
+		Parsers:    parsersFolder(t),
+		Node:       nodeProgram(t),
 	}
+}
+
+// parsersFolder writes a folder of parsers as the agent image has it: package.json, a
+// package in node_modules and a link, in a read-only folder.
+func parsersFolder(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "parsers")
+	for name, content := range map[string]string{
+		"package.json":                      `{"dependencies":{"parse5":"8.1.1"}}`,
+		"node_modules/parse5/package.json":  `{"version":"8.1.1"}`,
+		"node_modules/parse5/dist/index.js": "module.exports = {};\n",
+	} {
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "node_modules", ".bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../parse5/dist/index.js", filepath.Join(dir, "node_modules", ".bin", "parse5")); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// nodeProgram writes an executable file that stands for the node program.
+func nodeProgram(t *testing.T) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "node")
+	if err := os.WriteFile(p, []byte("node\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p
 }
 
 // TestBuildFindsItsProgramsOnTheGivenPATH finds the devcontainer command and docker on
@@ -255,7 +303,8 @@ func TestBuildBuildsTheImage(t *testing.T) {
 		"prebuild: pulled the base image example.com/acme/shop-dev@sha256:" + baseDigest + " in ",
 		"prebuild: built the development container image in ",
 		"prebuild: kept the environment image as " + testName + ":environment",
-		"prebuild: added the agent image's /qory/agent in ",
+		"prebuild: added Chromium, ffmpeg and the parsers in ",
+		"prebuild: made the wall user the image's user in ",
 		"prebuild: copied the repository to /workspace in ",
 		"prebuild: ran onCreateCommand in 1.0s",
 		"prebuild: moved /workspace to /qory/seed in 0.1s",
@@ -291,6 +340,8 @@ func TestBuildBuildsTheImage(t *testing.T) {
 		"image inspect --format {{json .RepoDigests}} example.com/acme/shop-dev:1",
 		"image inspect --format {{json .Config}} " + testName + ":base",
 		"tag " + testName + ":base " + testName + ":environment",
+		"run --rm --name " + testName + "-probe --pull never --network none --cap-drop ALL --security-opt no-new-privileges --entrypoint sh " + testName + ":base -c ",
+		"build --tag " + testName + ":tools",
 		"build --tag " + testName + ":top",
 		"image inspect --format {{json .Config}} " + testName + ":top",
 		create,
@@ -300,8 +351,9 @@ func TestBuildBuildsTheImage(t *testing.T) {
 		"build --tag acme/shop:prebuild",
 		"image inspect --format {{json .Config}} acme/shop:prebuild",
 		"image inspect --format {{.Size}} acme/shop:prebuild",
+		"rm --force --volumes " + testName + "-probe",
 		"rm --force --volumes " + testName,
-		"image rm --force " + testName + ":base " + testName + ":top " + testName + ":seeded",
+		"image rm --force " + testName + ":base " + testName + ":tools " + testName + ":top " + testName + ":seeded",
 	}
 	got := f.calls("docker")
 	if len(got) != len(wantDocker) {
@@ -313,13 +365,17 @@ func TestBuildBuildsTheImage(t *testing.T) {
 		}
 	}
 	for _, l := range got {
+		if strings.HasPrefix(l, "run ") {
+			l = strings.Replace(l, "--network none ", "", 1)
+		}
 		for _, bad := range []string{"--privileged", "docker.sock", "--network", "--cap-add", "--init", "push", "login", "-e ", "--env"} {
 			if strings.Contains(l, bad) {
 				t.Errorf("docker %s holds %q", l, bad)
 			}
 		}
 	}
-	wantFiles := "FROM " + testName + ":base\nCOPY --from=" + agentImage + " /qory/agent /qory/agent\nUSER 1234:2345\nENV HOME=/home/agent\n" +
+	wantFiles := prebuild.ToolsDockerfile(testName+":base", "debian", "1234:2345", false) +
+		"FROM " + testName + ":tools\nUSER 1234:2345\nENV HOME=/home/agent\n" +
 		"FROM " + testName + ":seeded\nENTRYPOINT []\nCMD [\"/bin/sh\"]\n"
 	if got := f.read("dockerfiles"); got != wantFiles {
 		t.Errorf("the Dockerfiles are\n%s\nwant\n%s", got, wantFiles)
@@ -418,10 +474,6 @@ func TestBuildRefusesBeforeBuilding(t *testing.T) {
 		setup  func(t *testing.T, f fakes, o *prebuild.Options)
 		want   string
 	}{
-		{name: "agent image by tag", setup: func(_ *testing.T, _ fakes, o *prebuild.Options) { o.AgentImage = "example.com/acme/agent:1" },
-			want: "pin wall.image by its digest"},
-		{name: "short digest", setup: func(_ *testing.T, _ fakes, o *prebuild.Options) { o.AgentImage = "example.com/acme/agent@sha256:0123" },
-			want: "pin wall.image by its digest"},
 		{name: "root", setup: func(_ *testing.T, _ fakes, o *prebuild.Options) { o.User = "0:1000" }, want: "set wall.user to uid:gid"},
 		{name: "root written long", setup: func(_ *testing.T, _ fakes, o *prebuild.Options) { o.User = "00:0" }, want: "set wall.user to uid:gid"},
 		{name: "root's group", setup: func(_ *testing.T, _ fakes, o *prebuild.Options) { o.User = "1000:0" },
@@ -429,7 +481,7 @@ func TestBuildRefusesBeforeBuilding(t *testing.T) {
 		{name: "root's group written long", setup: func(_ *testing.T, _ fakes, o *prebuild.Options) { o.User = "1000:000" }, want: "set wall.user to uid:gid"},
 		{name: "a name", setup: func(_ *testing.T, _ fakes, o *prebuild.Options) { o.User = "agent:agent" }, want: "set wall.user to uid:gid"},
 		{name: "a uid alone", setup: func(_ *testing.T, _ fakes, o *prebuild.Options) { o.User = "1000" }, want: "set wall.user to uid:gid"},
-		{name: "tag with digest", setup: func(_ *testing.T, _ fakes, o *prebuild.Options) { o.Tag = agentImage }, want: "set pool.registry to an image name with no tag and no digest"},
+		{name: "tag with digest", setup: func(_ *testing.T, _ fakes, o *prebuild.Options) { o.Tag = digestTag }, want: "set pool.registry to an image name with no tag and no digest"},
 		{name: "tag as flag", setup: func(_ *testing.T, _ fakes, o *prebuild.Options) { o.Tag = "--privileged" }, want: "set pool.registry to an image name with no tag and no digest"},
 		{name: "no repository", setup: func(_ *testing.T, _ fakes, o *prebuild.Options) { o.Repository = "" }, want: "give the build the folder of the repository"},
 		{name: "repository missing", setup: func(_ *testing.T, _ fakes, o *prebuild.Options) { o.Repository = filepath.Join(o.Repository, "nope") },
@@ -687,7 +739,7 @@ func TestBuildFailsWithTheSeedStepsLine(t *testing.T) {
 	if strings.Count(out.String(), "onCreateCommand exited with status 2") != 1 || strings.Contains(out.String(), "make setup") {
 		t.Errorf("printed\n%s", out.String())
 	}
-	if !f.called("docker", "rm --force --volumes "+testName) || !f.called("docker", "image rm --force "+testName+":base "+testName+":top") || f.called("docker", "commit") {
+	if !f.called("docker", "rm --force --volumes "+testName) || !f.called("docker", "image rm --force "+testName+":base "+testName+":tools "+testName+":top") || f.called("docker", "commit") {
 		t.Errorf("docker ran\n%s", f.read("docker.log"))
 	}
 }
@@ -703,22 +755,162 @@ func TestBuildFailsWhenTheContainerDies(t *testing.T) {
 	}
 }
 
-// TestBuildRefusesAnImageOverTheLimit is an image of more than 4 GiB: refused, and
-// removed with the temporary images.
-func TestBuildRefusesAnImageOverTheLimit(t *testing.T) {
+// TestBuildKeepsAnImageOfAnySize is an image that docker reports as 5 GiB: the build
+// finishes, keeps the tag, prints the size on its last line, and removes only the
+// temporary images.
+func TestBuildKeepsAnImageOfAnySize(t *testing.T) {
 	f := newFakes(t)
-	f.set(t, "size", strconv.Itoa(4<<30+1)+"\n")
+	f.set(t, "size", "5368709120\n")
 	var out bytes.Buffer
-	_, err := prebuild.Build(t.Context(), options(t, repository(t, shopConfig), &out, io.Discard))
+	res, err := prebuild.Build(t.Context(), options(t, repository(t, shopConfig), &out, io.Discard))
+	if err != nil {
+		t.Fatalf("Build: %v\n%s", err, out.String())
+	}
+	if res.Target != "acme/shop:prebuild" {
+		t.Errorf("the result is %+v", res)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if last := lines[len(lines)-1]; !strings.HasPrefix(last, "prebuild: built acme/shop:prebuild in ") || !strings.HasSuffix(last, ": 5.0 GiB (5368709120 bytes)") {
+		t.Errorf("the last line is %q", last)
+	}
+	for _, l := range f.calls("docker") {
+		if strings.HasPrefix(l, "image rm") && strings.Contains(l, "acme/shop:prebuild") {
+			t.Errorf("the image is removed: docker %s", l)
+		}
+	}
+}
+
+// tooBig is line 1 of the refusal of a repository's image over the largest size.
+const tooBig = "The repository's image is over the limit for a prebuilt image."
+
+// sizeOf is the file of the fake docker that sets the size of image ref.
+func sizeOf(ref string) string { return "size-" + strings.NewReplacer(":", "_", "/", "_").Replace(ref) }
+
+// TestBuildRefusesARepositoryImageOverTheLargestSize is a repository's image, the base the
+// configuration builds, one byte over the run's limit while the final image is under it: the
+// build stops before the tools step, the images it made are removed, the refusal has the cause on
+// line 1, then the repository's image and the limit in GB and in bytes, and no program ran after
+// the image was measured.
+func TestBuildRefusesARepositoryImageOverTheLargestSize(t *testing.T) {
+	f := newFakes(t)
+	f.set(t, sizeOf(testName+":base"), "5000000001\n")
+	f.set(t, "size", "1000\n")
+	var out bytes.Buffer
+	o := options(t, repository(t, shopConfig), &out, io.Discard)
+	o.LargestImageBytes = 5000000000
+	_, err := prebuild.Build(t.Context(), o)
 	var refusal *prebuild.RefusedError
-	if !errors.As(err, &refusal) || err.Error() != "the image is 4.0 GiB (4294967297 bytes), more than the limit of 4 GiB; it is removed" {
+	want := tooBig + "\n  The image is 5.0 GB (5000000001 bytes), before qory adds Chromium, ffmpeg and the parsers.\n  The limit is 5.0 GB (5000000000 bytes). The image is removed."
+	if !errors.As(err, &refusal) || err.Error() != want {
 		t.Fatalf("Build: %v", err)
 	}
-	if !f.called("docker", "image rm --force "+testName+":base "+testName+":top "+testName+":seeded acme/shop:prebuild") {
-		t.Errorf("the image is not removed:\n%s", f.read("docker.log"))
+	if !errors.Is(err, prebuild.ErrImageTooLarge) {
+		t.Errorf("Build: %v is not ErrImageTooLarge", err)
+	}
+	if line, _, _ := strings.Cut(err.Error(), "\n"); len(prebuild.Prefix+line) > 100 {
+		t.Errorf("line 1 with its prefix is %d characters", len(prebuild.Prefix+line))
+	}
+	for _, c := range []string{"run --rm", "build --tag", "tag ", "create", "commit"} {
+		if f.called("docker", c) {
+			t.Errorf("docker %s ran after the repository's image was measured\n%s", c, f.read("docker.log"))
+		}
+	}
+	if !f.called("docker", "image rm --force "+testName+":base") || f.called("docker", "image rm --force "+testName+":base "+testName+":tools") {
+		t.Errorf("the images removed are wrong:\n%s", f.read("docker.log"))
 	}
 	if strings.Contains(out.String(), "built acme/shop:prebuild") {
 		t.Error("the image is said built")
+	}
+}
+
+// TestBuildRefusesAPulledImageOverTheLargestSize is an environment image, the repository's image
+// the build starts from, over the limit: refused before the tools step as a built one is, and
+// the engine's image stays, since the engine may have held it before the build.
+func TestBuildRefusesAPulledImageOverTheLargestSize(t *testing.T) {
+	f := newFakes(t)
+	f.set(t, "size", "3000000001\n")
+	o := options(t, repository(t, shopConfig), io.Discard, io.Discard)
+	o.Registry, o.EnvironmentImage = testRegistry, testRegistry+"/acme/environments/0123456789abcdef@"+pinnedDigest
+	o.LargestImageBytes = 3000000000
+	_, err := prebuild.Build(t.Context(), o)
+	want := tooBig + "\n  The image is 3.0 GB (3000000001 bytes), before qory adds Chromium, ffmpeg and the parsers.\n  The limit is 3.0 GB (3000000000 bytes)."
+	if err == nil || err.Error() != want {
+		t.Fatalf("Build: %v", err)
+	}
+	if f.called("docker", "run --rm") || f.called("docker", "build --tag") {
+		t.Errorf("the tools step ran\n%s", f.read("docker.log"))
+	}
+	for _, l := range f.calls("docker") {
+		if strings.HasPrefix(l, "image rm") && strings.Contains(l, "environments") {
+			t.Errorf("the pulled image is removed: docker %s", l)
+		}
+	}
+}
+
+// TestBuildRefusesAStandardImageOverTheLargestSize is a standard image, shared/<name>, the
+// configuration's image form, over the limit: refused right after the pull, before the tools
+// step, and the engine's image stays.
+func TestBuildRefusesAStandardImageOverTheLargestSize(t *testing.T) {
+	const standard = testRegistry + "/shared/factory"
+	f := newFakes(t)
+	f.set(t, sizeOf(standard+"@sha256:"+baseDigest), "3000000001\n")
+	f.set(t, "size", "1000\n")
+	o := options(t, repository(t, `{"image": "`+standard+`:1", "onCreateCommand": "make"}`), io.Discard, io.Discard)
+	o.Registry = testRegistry
+	o.LargestImageBytes = 3000000000
+	_, err := prebuild.Build(t.Context(), o)
+	want := tooBig + "\n  The image is 3.0 GB (3000000001 bytes), before qory adds Chromium, ffmpeg and the parsers.\n  The limit is 3.0 GB (3000000000 bytes)."
+	if err == nil || err.Error() != want {
+		t.Fatalf("Build: %v", err)
+	}
+	if !f.called("docker", "pull "+standard+":1") || f.called("docker", "run --rm") || f.called("docker", "build --tag") {
+		t.Errorf("docker ran\n%s", f.read("docker.log"))
+	}
+	for _, l := range f.calls("docker") {
+		if strings.HasPrefix(l, "image rm") && strings.Contains(l, "shared/factory") {
+			t.Errorf("the pulled image is removed: docker %s", l)
+		}
+	}
+}
+
+// TestBuildKeepsAnImageWhoseToolsPutItOverTheLargestSize is a repository's image under the limit
+// whose final image, after the tools step, is over it: kept, and the last line has the final
+// size.
+func TestBuildKeepsAnImageWhoseToolsPutItOverTheLargestSize(t *testing.T) {
+	f := newFakes(t)
+	f.set(t, sizeOf(testName+":base"), "2900000000\n")
+	f.set(t, "size", "4400000000\n")
+	var out bytes.Buffer
+	o := options(t, repository(t, shopConfig), &out, io.Discard)
+	o.LargestImageBytes = 3000000000
+	res, err := prebuild.Build(t.Context(), o)
+	if err != nil || res.Target != "acme/shop:prebuild" {
+		t.Fatalf("Build: %v, %+v\n%s", err, res, out.String())
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if last := lines[len(lines)-1]; !strings.HasSuffix(last, ": 4.1 GiB (4400000000 bytes)") {
+		t.Errorf("the last line is %q", last)
+	}
+	for _, l := range f.calls("docker") {
+		if strings.HasPrefix(l, "image rm") && strings.Contains(l, "acme/shop:prebuild") {
+			t.Errorf("the image is removed: docker %s", l)
+		}
+	}
+}
+
+// TestBuildKeepsAnImageAtTheLargestSize is a repository's image of exactly the limit: kept.
+func TestBuildKeepsAnImageAtTheLargestSize(t *testing.T) {
+	f := newFakes(t)
+	f.set(t, sizeOf(testName+":base"), "5000000000\n")
+	var out bytes.Buffer
+	o := options(t, repository(t, shopConfig), &out, io.Discard)
+	o.LargestImageBytes = 5000000000
+	res, err := prebuild.Build(t.Context(), o)
+	if err != nil || res.Target != "acme/shop:prebuild" {
+		t.Fatalf("Build: %v, %+v\n%s", err, res, out.String())
+	}
+	if !f.called("docker", "build --tag "+testName+":tools") {
+		t.Error("the tools step did not run")
 	}
 }
 
@@ -766,7 +958,7 @@ wait
 		_ = syscall.Kill(pid, syscall.SIGKILL)
 		t.Error("the process docker start started is left running")
 	}
-	if !f.called("docker", "rm --force --volumes "+testName) || !f.called("docker", "image rm --force "+testName+":base "+testName+":top") {
+	if !f.called("docker", "rm --force --volumes "+testName) || !f.called("docker", "image rm --force "+testName+":base "+testName+":tools "+testName+":top") {
 		t.Errorf("docker ran\n%s", f.read("docker.log"))
 	}
 }
@@ -854,7 +1046,7 @@ func TestBuildRefusesAnImageEnvironmentThatWidensTheAgent(t *testing.T) {
 			}
 			removed := "image rm --force " + testName + ":base"
 			if c.created {
-				removed = "image rm --force " + testName + ":base " + testName + ":top " + testName + ":seeded acme/shop:prebuild"
+				removed = "image rm --force " + testName + ":base " + testName + ":tools " + testName + ":top " + testName + ":seeded acme/shop:prebuild"
 			}
 			if !f.called("docker", removed) {
 				t.Errorf("the images are not removed:\n%s", f.read("docker.log"))
@@ -1070,7 +1262,7 @@ func TestBuildRefusesProxiesTheCommandsLeft(t *testing.T) {
 	if !errors.As(err, &refusal) || err.Error() != want {
 		t.Fatalf("Build: %v", err)
 	}
-	if !f.called("docker", "image rm --force "+testName+":base "+testName+":top "+testName+":seeded acme/shop:prebuild") {
+	if !f.called("docker", "image rm --force "+testName+":base "+testName+":tools "+testName+":top "+testName+":seeded acme/shop:prebuild") {
 		t.Errorf("the images are not removed:\n%s", f.read("docker.log"))
 	}
 	if strings.Contains(out.String(), secret) {

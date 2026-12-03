@@ -55,7 +55,7 @@ func TestTheAgentEnvKeepsTheNamesForagerSets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, n := range []string{"HTTP_PROXY", "https_proxy", "NO_PROXY", "QORY_RUN_SOCKET", "QORY_RUN_ID", "QORY_HARNESS_HOME", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CONFIG_DIR", "ca SSL_CERT_FILE", "ca NODE_EXTRA_CA_CERTS"} {
+	for _, n := range []string{"HTTP_PROXY", "https_proxy", "NO_PROXY", "QORY_RUN_SOCKET", "QORY_RUN_ID", "QORY_SESSION", "QORY_HARNESS_HOME", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CONFIG_DIR", "ca SSL_CERT_FILE", "ca NODE_EXTRA_CA_CERTS"} {
 		if !strings.Contains("\n"+string(data), "\n"+n+"\n") {
 			t.Errorf("the file lacks %s:\n%s", n, data)
 		}
@@ -97,6 +97,39 @@ func TestTheAgentEnvKeepsTheNamesForagerSets(t *testing.T) {
 	}
 }
 
+// TestTheAgentEnvKeepsTheNameTheAgentGets is a walled run of Claude Code started through
+// the agent-env verb whose --env passes AGENT_OTEL_SERVICE_NAME: once the variables
+// resolve, the kept names have OTEL_SERVICE_NAME, the name the agent's container gets, and
+// not AGENT_OTEL_SERVICE_NAME, so the verb keeps the value of a name it would otherwise
+// remove from the image's.
+func TestTheAgentEnvKeepsTheNameTheAgentGets(t *testing.T) {
+	rt, err := catalog.Lookup("claude", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := runSpec{OpenSpec: session.OpenSpec{Wall: &wall.Docker{}}, SessionSpec: session.SessionSpec{Runtime: rt, Command: "sh", HarnessHome: "/h", LaunchFixed: withAgentHome(nil, preparation.EnvAgentHome), Mounts: []wall.Mount{{Path: "/work"}}}}
+	done, err := wrapAgentEnv(&spec, false, transcriptLink{}, func(line string) { t.Errorf("said %q", line) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	spec.OnVariables(session.Applied{{Name: "OTEL_SERVICE_NAME", Given: "AGENT_OTEL_SERVICE_NAME", From: session.FromRun}})
+	data, err := os.ReadFile(spec.Args[2])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains("\n"+string(data), "\nOTEL_SERVICE_NAME\n") || strings.Contains(string(data), "AGENT_") {
+		t.Errorf("the kept names:\n%s", data)
+	}
+	_, _, env, err := agentEnvLaunch(spec.Args[2:], []string{"OTEL_SERVICE_NAME=from-run"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(env, []string{"OTEL_SERVICE_NAME=from-run"}) {
+		t.Errorf("env %q", env)
+	}
+}
+
 // TestTheAgentEnvRefusesWhatItCannotRead is the verb without its file and --, or with a
 // file that is not one of kept names: one error, naming no value, and nothing to start.
 func TestTheAgentEnvRefusesWhatItCannotRead(t *testing.T) {
@@ -111,12 +144,13 @@ func TestTheAgentEnvRefusesWhatItCannotRead(t *testing.T) {
 	}
 }
 
-// TestTheAgentEnvKeepsTheStartKeysEndpoint is a dispatched walled run of Claude Code
-// whose start key sets ANTHROPIC_BASE_URL, the variable its descriptor's
-// model.endpoint.variable names, and whose sources set no value of it, so the resolved
-// variables list no entry for it: the verb keeps the endpoint Forager set and the key's
-// placeholder, and still drops another ANTHROPIC_ name.
-func TestTheAgentEnvKeepsTheStartKeysEndpoint(t *testing.T) {
+// TestTheAgentEnvKeepsTheDefaultModelProviderCredentialsEndpoint is a dispatched walled
+// run of Claude Code whose default model provider credential sets ANTHROPIC_BASE_URL,
+// the variable its descriptor's model.endpoint.variable names, and whose sources set no
+// value of it, so the resolved variables list no entry for it: the verb keeps the
+// endpoint Forager set and the key's placeholder, and still drops another ANTHROPIC_
+// name.
+func TestTheAgentEnvKeepsTheDefaultModelProviderCredentialsEndpoint(t *testing.T) {
 	rt, err := catalog.Lookup("claude", "")
 	if err != nil {
 		t.Fatal(err)

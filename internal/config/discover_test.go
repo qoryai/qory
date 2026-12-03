@@ -29,8 +29,8 @@ func writeRaw(t *testing.T, path, body string) {
 const deliveredDoc = stackDoc + "extending:\n  kinds: [skills]\n"
 
 // TestDiscoverStackPrefersTheCheckoutRoot returns the checkout's own stack even when an
-// ancestor directory holds one, and a qory.yaml with only machine keys beside it is not
-// in the way.
+// ancestor directory holds one, and a qory.yaml with only machine harness settings
+// beside it is not in the way.
 func TestDiscoverStackPrefersTheCheckoutRoot(t *testing.T) {
 	hermetic(t)
 	base := t.TempDir()
@@ -57,7 +57,7 @@ func TestDiscoverStackRefusesAClosedStackAtTheRoot(t *testing.T) {
 	file := filepath.Join(checkout, stack.FileName)
 	writeRaw(t, file, stackDoc)
 	_, err := config.DiscoverStack(checkout)
-	want := file + ": a stack at a repository root is delivered to be extended, and this one declares no extending block; a repository's stack goes under harness in qory.yaml, which qory setup repo writes"
+	want := "Add an extending block to the stack, or move it under harness in qory.yaml.\n  A stack at a repository root is delivered to be extended, and this one declares no extending block.\n  A repository's stack goes under harness in qory.yaml, which qory setup repo writes.\n  The stack is in " + file + "."
 	if err == nil || err.Error() != want {
 		t.Fatalf("err = %v, want %q", err, want)
 	}
@@ -65,7 +65,7 @@ func TestDiscoverStackRefusesAClosedStackAtTheRoot(t *testing.T) {
 	// the mistake in the file rather than the missing block.
 	writeRaw(t, file, "apiVersion: qory.dev/v1alpha1\nmodules: []\n")
 	_, err = config.DiscoverStack(checkout)
-	if err == nil || !strings.Contains(err.Error(), "modules is empty; a stack lists at least one module") {
+	if err == nil || !strings.Contains(err.Error(), "List at least one module under modules.") {
 		t.Fatalf("a stack that does not load: %v", err)
 	}
 
@@ -112,23 +112,24 @@ func TestDiscoverStackRefusesBothAndNamesNone(t *testing.T) {
 	writeRaw(t, filepath.Join(dir, stack.FileName), stackDoc)
 	writeRaw(t, filepath.Join(dir, "qory.yaml"), composeDoc)
 	_, err := config.DiscoverStack(dir)
-	want := dir + " contains both qory-stack.yaml and a qory.yaml whose harness section lists modules; a directory contains one of the two"
+	want := "Remove qory-stack.yaml, or the harness section of qory.yaml.\n  " + dir + " contains both, and a directory contains one of the two."
 	if err == nil || err.Error() != want {
 		t.Fatalf("err = %v, want %q", err, want)
 	}
 	empty := t.TempDir()
 	t.Chdir(empty)
 	_, err = config.DiscoverStack(".")
-	if err == nil || !strings.HasPrefix(err.Error(), "no qory-stack.yaml, and no qory.yaml or harness.yaml whose harness section lists modules or a stack to extend, in ") {
+	if err == nil || !strings.HasPrefix(err.Error(), "Add a qory-stack.yaml, or a harness section to qory.yaml or harness.yaml.\n  ") {
 		t.Fatalf("err = %v", err)
 	}
 }
 
 // TestLoadStackReadsTheHarnessSectionAsTheComposeDocument reads a qory.yaml through its
 // harness section: the stack it extends and its modules come out as a compose document,
-// a machine key beside them is no error, a target beside extends is the target the
-// checkout composes the base for, a section without extends is the checkout's own stack
-// and needs a target, and a section of machine keys alone is no document.
+// a machine harness setting beside them is no error, a target beside extends is the
+// target the checkout composes the base for, a section without extends is the
+// checkout's own stack and needs a target, and a section of machine harness settings
+// alone is no document.
 func TestLoadStackReadsTheHarnessSectionAsTheComposeDocument(t *testing.T) {
 	hermetic(t)
 	dir := t.TempDir()
@@ -150,7 +151,7 @@ func TestLoadStackReadsTheHarnessSectionAsTheComposeDocument(t *testing.T) {
 	}
 	writeRaw(t, path, "apiVersion: qory.dev/v1alpha1\nharness:\n  modules:\n    - name: app\n")
 	_, err = config.LoadStack(path)
-	if err == nil || !strings.Contains(err.Error(), "harness sets no target.runtime and no stack to extend; the section contains this repository's stack") {
+	if err == nil || !strings.Contains(err.Error(), "Set target.runtime in the harness section, or extend a stack.\n  The section sets neither. It contains this repository's stack") {
 		t.Fatalf("without extends or a target: %v", err)
 	}
 	writeRaw(t, path, "apiVersion: qory.dev/v1alpha1\nharness:\n  target: {runtime: codex, model: o3}\n  modules:\n    - name: app\n")
@@ -163,7 +164,7 @@ func TestLoadStackReadsTheHarnessSectionAsTheComposeDocument(t *testing.T) {
 	}
 	writeRaw(t, path, "apiVersion: qory.dev/v1alpha1\nharness: {force: true}\n")
 	_, err = config.LoadStack(path)
-	if err == nil || !strings.Contains(err.Error(), "the harness section lists no modules, no stack to extend and no extensions") {
+	if err == nil || !strings.Contains(err.Error(), "Add modules, a stack to extend, or extensions to the harness section.") {
 		t.Fatalf("without a document: %v", err)
 	}
 }
@@ -185,7 +186,7 @@ func TestFileInHoldsOneOfTwoNames(t *testing.T) {
 	harness := filepath.Join(dir, "harness.yaml")
 	writeRaw(t, harness, "")
 	_, err = config.FileIn(dir)
-	want := dir + " contains both qory.yaml and harness.yaml; a directory contains one of the two"
+	want := "Remove qory.yaml or harness.yaml.\n  " + dir + " contains both, and a directory contains one of the two."
 	if err == nil || err.Error() != want {
 		t.Fatalf("both: err = %v, want %q", err, want)
 	}
@@ -227,7 +228,7 @@ func TestHarnessYamlIsReadAtEveryLevel(t *testing.T) {
 	}
 	write(t, filepath.Join(root, "qory.yaml"), "")
 	_, err = config.Load(root, true)
-	want := root + " contains both qory.yaml and harness.yaml; a directory contains one of the two"
+	want := "Remove qory.yaml or harness.yaml.\n  " + root + " contains both, and a directory contains one of the two."
 	if err == nil || err.Error() != want {
 		t.Fatalf("both names: err = %v, want %q", err, want)
 	}
@@ -235,8 +236,9 @@ func TestHarnessYamlIsReadAtEveryLevel(t *testing.T) {
 
 // TestDiscoverStackReadsHarnessYaml is the document under its other name: found in an
 // ancestor when the root holds none, passed over in the root when its harness section
-// holds machine keys alone, and found in the root when the section composes. Extensions
-// alone make a document, since they are what a checkout adds beside its base.
+// holds machine harness settings alone, and found in the root when the section
+// composes. Extensions alone make a document, since they are what a checkout adds
+// beside its base.
 func TestDiscoverStackReadsHarnessYaml(t *testing.T) {
 	hermetic(t)
 	base := t.TempDir()

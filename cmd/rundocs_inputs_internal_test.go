@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +10,9 @@ import (
 
 	"github.com/qoryai/forager/link"
 	"github.com/qoryai/forager/wall"
+
+	"github.com/qoryai/qory/internal/preparation"
+	"github.com/qoryai/qory/internal/pushcheck"
 )
 
 // recordSocketDirs is the pattern of the folders of Forager's record sockets, which no
@@ -20,7 +25,7 @@ var recordSocketDirs = filepath.Join(os.TempDir(), "qory-run-*")
 // resolved, matches none of the patterns of the temporary folders Forager reserves,
 // regardless of case, as Forager compares them, so the wall mounts the inputs.
 func TestARunCodesInputsFolderIsNoneOfForagersFolders(t *testing.T) {
-	in, remove, err := (&codeRun{inputs: []byte("{}\n")}).writeInputs()
+	in, remove, err := (&codeRun{}).inputsDir()
 	t.Cleanup(remove)
 	if err != nil {
 		t.Fatal(err)
@@ -50,5 +55,220 @@ func TestARunCodesInputsFolderIsNoneOfForagersFolders(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestTheInputsGetTheMemberQory is inputs.json as qory writes it: the inputs as they came,
+// then the member qory with the run's id, harness_extensions, the report's extensions, or {}
+// for none, and start_commits [] for none;
+// inputs that are no JSON object are an error.
+func TestTheInputsGetTheMemberQory(t *testing.T) {
+	const runID = "0192f0c1-7d4e-7a2b-8c3d-4e5f6a7b8c9d"
+	ext := map[string]any{"software-factory": map[string]any{"command_limits_minutes": map[string]any{"test": 10}}}
+	for _, c := range []struct {
+		name, inputs string
+		ext          map[string]any
+		want         string
+	}{
+		{"members and extensions", "{\"version\": 1,\n \"b\": [2]}\n", ext, "{\"version\": 1,\n \"b\": [2]," + `"qory":{"run_id":"` + runID + `","harness_extensions":{"software-factory":{"command_limits_minutes":{"test":10}}},"outputs":[],"start_commits":[],"start_artifacts":""}}` + "\n"},
+		{"no extensions", `{"version":1}`, nil, `{"version":1,"qory":{"run_id":"` + runID + `","harness_extensions":{},"outputs":[],"start_commits":[],"start_artifacts":""}}` + "\n"},
+		{"no member", " { } ", map[string]any{}, `{ "qory":{"run_id":"` + runID + `","harness_extensions":{},"outputs":[],"start_commits":[],"start_artifacts":""}}` + "\n"},
+	} {
+		got, err := withQoryMember([]byte(c.inputs), qoryInputs{RunID: runID, HarnessExtensions: c.ext})
+		if err != nil || string(got) != c.want {
+			t.Errorf("%s: %q, %v, want %q", c.name, got, err, c.want)
+		}
+	}
+	for _, inputs := range []string{`[1]`, `"a"`, `{`, ``} {
+		if got, err := withQoryMember([]byte(inputs), qoryInputs{}); err == nil {
+			t.Errorf("%q: %q, want an error", inputs, got)
+		}
+	}
+}
+
+// TestTheAgentsInputsShowEachHiddenCharacter is inputs.json of a run whose ticket title has
+// U+202E and whose comment has U+E0041 as a JSON escape: the file and its bytes have each
+// written as <U+XXXX>, and the rest of the inputs and the member qory, whose extension has
+// U+202E, as given. The raw bytes, for the push checks, have the inputs as they came.
+func TestTheAgentsInputsShowEachHiddenCharacter(t *testing.T) {
+	inputs := "{\"ticket\": {\"title\": \"Fix ‮the cart\"},\n \"comments\": [{\"body\": \"ok\\udb40\\udc41\", \"n\": 1.50}]}"
+	q := qoryInputs{RunID: "run_1", HarnessExtensions: map[string]any{"x": "a‮b"}}
+	qory := `"qory":{"run_id":"run_1","harness_extensions":{"x":"a` + "‮" + `b"},"outputs":[],"start_commits":[],"start_artifacts":""}}` + "\n"
+	path, data, raw, err := (&codeRun{inputs: []byte(inputs)}).writeInputs(t.TempDir(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "{\"ticket\": {\"title\": \"Fix <U+202E>the cart\"},\n \"comments\": [{\"body\": \"ok<U+E0041>\", \"n\": 1.50}]," + qory
+	written, err := os.ReadFile(path)
+	if err != nil || string(written) != want || string(data) != want {
+		t.Errorf("inputs.json is %q and its bytes %q, want %q (%v)", written, data, want, err)
+	}
+	if wantRaw := strings.TrimSuffix(inputs, "}") + "," + qory; string(raw) != wantRaw {
+		t.Errorf("the raw bytes are %q, want %q", raw, wantRaw)
+	}
+	home := t.TempDir()
+	if err := copyInputs(home, data); err != nil {
+		t.Fatal(err)
+	}
+	if copied, err := os.ReadFile(filepath.Join(home, inputsFile)); err != nil || string(copied) != want {
+		t.Errorf("the copy in the home is %q, want %q (%v)", copied, want, err)
+	}
+}
+
+// TestInputsHaveNoBranchBaseForARunWithNoBranch is the member branch_base of qory: a run with no
+// branch, and a branch with no base, have none; a branch with a base has it as {"commit", "tree"}.
+func TestInputsHaveNoBranchBaseForARunWithNoBranch(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		branch *preparation.WorkBranch
+		want   string
+	}{
+		{"no branch", nil, ``},
+		{"no base", &preparation.WorkBranch{}, ``},
+		{"a base", &preparation.WorkBranch{Base: &preparation.BranchBase{Commit: "c1", Tree: "t1"}}, `,"branch_base":{"commit":"c1","tree":"t1"}`},
+	} {
+		got, err := withQoryMember([]byte(`{}`), qoryInputs{StartArtifacts: "a", BranchBase: branchBase(c.branch)})
+		if err != nil || !strings.HasSuffix(string(got), `"start_artifacts":"a"`+c.want+"}}\n") {
+			t.Errorf("%s: %q, %v", c.name, got, err)
+		}
+	}
+}
+
+// TestTheScopeChecksCheckerGetsTheSessionsInputs is the inputs.json that a session writes after its
+// scope checker loaded: the push checks' checker and the scope check's checker both get its path
+// and bytes.
+func TestTheScopeChecksCheckerGetsTheSessionsInputs(t *testing.T) {
+	p := &runPushChecks{checker: &pushcheck.Checker{}}
+	p.scope.checker = &pushcheck.Checker{}
+	p.setInputs("/in/inputs.json", []byte("{}"))
+	for name, c := range map[string]*pushcheck.Checker{"push": p.checker, "scope": p.scope.checker} {
+		if c.Inputs != "/in/inputs.json" || string(c.InputsData) != "{}" {
+			t.Errorf("the %s checker has %q and %q", name, c.Inputs, c.InputsData)
+		}
+	}
+	none := &runPushChecks{}
+	none.setInputs("/in/inputs.json", []byte("{}"))
+}
+
+// TestTheInputsAreCheckedBeforeTheRunOpens is the check of a run code's inputs: a member
+// qory at the top level stops the run with its line, and so do inputs that are not a JSON
+// object, with theirs; a member qory deeper down, or in another case, does not. Each line
+// has at most 100 characters.
+func TestTheInputsAreCheckedBeforeTheRunOpens(t *testing.T) {
+	haveQory, notAnObject := textInputsHaveQory+codeUsed, textInputsNotAnObject+codeUsed
+	for inputs, want := range map[string]string{
+		`{"version":1,"qory":{}}`: haveQory,
+		`{"qory":null}`:           haveQory,
+		`{"version":1}`:           "",
+		`{"a":{"qory":1}}`:        "",
+		`{"Qory":1}`:              "",
+		`["qory"]`:                notAnObject,
+		`null`:                    notAnObject,
+		`"a"`:                     notAnObject,
+		``:                        notAnObject,
+	} {
+		got := ""
+		if err := checkInputs([]byte(inputs)); err != nil {
+			got = err.Error()
+		}
+		if got != want {
+			t.Errorf("%q: %q, want %q", inputs, got, want)
+		}
+	}
+	for _, line := range []string{haveQory, notAnObject} {
+		if len(line) > 100 {
+			t.Errorf("%q has %d characters, want at most 100", line, len(line))
+		}
+	}
+}
+
+// TestACopyOfTheInputsOverAFileInTheHomeStops is a home that has inputs.json when qory
+// writes the copy of the run's inputs: the file stays as it was, and the error's first line,
+// at most 100 characters, is the fix, with the home's path on the next line. Any other
+// failure of the write has a first line of at most 100 characters too.
+func TestACopyOfTheInputsOverAFileInTheHomeStops(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, inputsFile)
+	if err := os.WriteFile(path, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := copyInputs(home, []byte(`{"qory":{"harness_extensions":{}}}`+"\n"))
+	if err == nil {
+		t.Fatal("the copy over a file in the home went through")
+	}
+	if data, _ := os.ReadFile(path); string(data) != "{}\n" {
+		t.Errorf("the file in the home is %q, want it as it was", data)
+	}
+	lines := strings.Split(inputsNotCopied(home, err).Error(), "\n")
+	want := "Remove inputs.json from the home, or omit --home and harness.home, then take the work item in again."
+	if len(lines) != 2 || lines[0] != want || !strings.Contains(lines[1], home) || !strings.HasSuffix(lines[1], codeUsed) {
+		t.Errorf("the error's lines are %q, want %q, then a line with %s", lines, want, home)
+	}
+	other := strings.Split(inputsNotCopied(home, os.ErrPermission).Error(), "\n")
+	for _, first := range []string{lines[0], other[0]} {
+		if len(first) > 100 {
+			t.Errorf("the first line %q has %d characters, want at most 100", first, len(first))
+		}
+	}
+	if len(other) != 2 || !strings.Contains(other[1], path) {
+		t.Errorf("the lines of another failure are %q, want a second line with %s", other, path)
+	}
+}
+
+// TestAPersonsRunsInputsErrorsAreForThePerson is the two errors of a person's run whose home
+// has inputs.json or takes no file: the fix is for the person, and no line is about a work
+// item or a run code.
+func TestAPersonsRunsInputsErrorsAreForThePerson(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, inputsFile)
+	for name, c := range map[string]struct {
+		err  error
+		want string
+	}{
+		"the home has inputs.json": {os.ErrExist,
+			"Remove inputs.json from the harness home, then run the command again.\nThe home " + home + " has inputs.json, where qory writes the run's inputs."},
+		"the write failed": {os.ErrPermission,
+			"Make the harness home writable for you, then run the command again.\nWriting the run's inputs to " + path + " failed: permission denied"},
+	} {
+		if got := personsInputsNotCopied(home, c.err).Error(); got != c.want {
+			t.Errorf("%s:\n%s\nwant\n%s", name, got, c.want)
+		}
+	}
+}
+
+// TestACopyOfTheInputsThatFailsAfterItsCreationLeavesNoFile is a copy whose mode or write
+// fails once qory created inputs.json in the home: the file is gone, so the next run in a
+// given home does not stop at it. A file that was in the home before stays as it was.
+func TestACopyOfTheInputsThatFailsAfterItsCreationLeavesNoFile(t *testing.T) {
+	data := []byte(`{"qory":{"harness_extensions":{}}}` + "\n")
+	failing := errors.New("the disk is full")
+	for name, fill := range map[string]func(*os.File, []byte) error{
+		"the mode fails":  func(*os.File, []byte) error { return failing },
+		"the write fails": func(f *os.File, d []byte) error { f.Write(d[:4]); return failing },
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			path := filepath.Join(home, inputsFile)
+			err := copyInputsVia(home, data, fill)
+			if !errors.Is(err, failing) {
+				t.Fatalf("the copy returned %v, want %v", err, failing)
+			}
+			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the partial copy stays in the home: %v", err)
+			}
+		})
+	}
+	home := t.TempDir()
+	path := filepath.Join(home, inputsFile)
+	if err := os.WriteFile(path, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	err := copyInputsVia(home, data, func(*os.File, []byte) error { called = true; return failing })
+	if !errors.Is(err, fs.ErrExist) || called {
+		t.Errorf("the copy over a file returned %v (fill called: %v), want %v", err, called, fs.ErrExist)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "{}\n" {
+		t.Errorf("the file that was in the home is %q, want it as it was", got)
 	}
 }

@@ -1,0 +1,11 @@
+apiVersion: qory.dev/v1alpha1
+harness:
+  target:
+    runtime: claude
+  modules:
+    - name: core
+      source: {path: modules/core}
+  workflows:
+    verify:
+      access: write-no-push
+      before_session: {artifact: check-lock, member: step_manifest, pinned_by: {artifact: check-criteria, member: criteria.version}, pushed_by: write-checks}

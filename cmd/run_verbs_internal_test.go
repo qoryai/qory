@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,11 +15,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/qoryai/forager/contracts"
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/forager/wall"
 	"github.com/spf13/cobra"
 
 	"github.com/qoryai/qory/internal/config"
+	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/foragerdir"
 	"github.com/qoryai/qory/internal/render"
 )
@@ -59,27 +62,240 @@ func TestNoRuntimeIsNamedAfterAVerbTheWallRuns(t *testing.T) {
 
 // TestUnusedEnvSaysWhy is a line for each --env value Forager left out, and none for
 // a value of another source that lost: the server's host when the server's value won,
-// the deny list, the harness's fixed value, and Forager's own reason otherwise.
+// Forager's deny list, the runtime's list for AGENT_CLAUDE_CONFIG_DIR, the harness's fixed
+// value, the endpoint rule's two reasons for an AGENT_ name, and no reason for a reason
+// qory does not know.
 func TestUnusedEnvSaysWhy(t *testing.T) {
 	var out strings.Builder
-	unusedEnv(&out, "https://apiary.example.com/base")(session.Applied{
+	unusedEnv(&out, "https://apiary.example.com/base", runWallEnv{})(session.Applied{
 		{Name: "LOG_LEVEL", From: session.FromApiary, Lost: []session.Loss{{From: session.FromRun, Why: session.WhyOverridden}}},
 		{Name: "PATH", From: session.FromShell, Lost: []session.Loss{{From: session.FromRun, Why: session.WhyDenied}}},
 		{Name: "CODEX_HOME", From: session.FromFixed, Lost: []session.Loss{{From: session.FromRun, Why: session.WhyFixed}}},
 		{Name: "PROFILE", From: session.FromRun, Lost: []session.Loss{{From: session.FromHarness, Why: session.WhyOverridden}}},
+		{Name: "CLAUDE_CONFIG_DIR", Lost: []session.Loss{{From: session.FromRun, Why: session.WhyDenied, Given: "AGENT_CLAUDE_CONFIG_DIR"}}},
+		{Name: "ANTHROPIC_BASE_URL", Lost: []session.Loss{{From: session.FromRun, Why: session.WhyEndpointUncovered, Given: "AGENT_ANTHROPIC_BASE_URL"}}},
+		{Name: "MODEL_URL", Lost: []session.Loss{{From: session.FromRun, Why: session.WhyEndpointUnreadable, Given: "AGENT_MODEL_URL"}}},
 		{Name: "ODD", Lost: []session.Loss{{From: session.FromRun, Why: "other"}}},
 	})
 	want := "qory run: LOG_LEVEL from --env is not used: apiary.example.com sets it\n" +
 		"qory run: PATH from --env is not used: no source may set it\n" +
 		"qory run: CODEX_HOME from --env is not used: the harness sets it\n" +
-		"qory run: ODD from --env is not used: Forager left it out (other)\n"
+		"qory run: AGENT_CLAUDE_CONFIG_DIR from --env is not used: the agent's runtime sets it, so a run never takes it from --env\n" +
+		"qory run: AGENT_ANTHROPIC_BASE_URL from --env is not used: the run has no model key for its host. Add a model key for that host under gateway.credentials in forager.yaml, or leave AGENT_ANTHROPIC_BASE_URL out\n" +
+		"qory run: AGENT_MODEL_URL from --env is not used: its value must be an https URL with a host, an optional port and no user name\n" +
+		"qory run: ODD from --env is not used\n"
 	if out.String() != want {
 		t.Errorf("lines\n%s\nwant\n%s", out.String(), want)
 	}
 	out.Reset()
-	unusedEnv(&out, "")(session.Applied{{Name: "LOG_LEVEL", From: session.FromApiary, Lost: []session.Loss{{From: session.FromRun, Why: session.WhyOverridden}}}})
+	unusedEnv(&out, "", runWallEnv{})(session.Applied{{Name: "LOG_LEVEL", From: session.FromApiary, Lost: []session.Loss{{From: session.FromRun, Why: session.WhyOverridden}}}})
 	if got := out.String(); got != "qory run: LOG_LEVEL from --env is not used: the server sets it\n" {
 		t.Errorf("no server: %q", got)
+	}
+	// A run from a control plane adds the model key in Qory Apiary.
+	out.Reset()
+	unusedEnv(&out, "https://apiary.example.com", runWallEnv{controlPlane: true})(session.Applied{{Name: "ANTHROPIC_BASE_URL", Lost: []session.Loss{{From: session.FromRun, Why: session.WhyEndpointUncovered, Given: "AGENT_ANTHROPIC_BASE_URL"}}}})
+	if got := out.String(); got != "qory run: AGENT_ANTHROPIC_BASE_URL from --env is not used: the run has no model key for its host. Add a model key for that host in Qory Apiary, or leave AGENT_ANTHROPIC_BASE_URL out\n" {
+		t.Errorf("a run from a control plane: %q", got)
+	}
+	// The server's AGENT_MAPS_KEY wins over --env's: the line has the name --env gives.
+	out.Reset()
+	unusedEnv(&out, "https://apiary.example.com", runWallEnv{})(session.Applied{{Name: "MAPS_KEY", Given: "AGENT_MAPS_KEY", From: session.FromApiary, Lost: []session.Loss{{From: session.FromRun, Why: session.WhyOverridden, Given: "AGENT_MAPS_KEY"}}}})
+	if got := out.String(); got != "qory run: AGENT_MAPS_KEY from --env is not used: apiary.example.com sets it\n" {
+		t.Errorf("an AGENT_ name: %q", got)
+	}
+}
+
+// TestUnusedEnvSaysWhatTheAgentDoesNotGet is the line for a value of --env or wall.env
+// that Forager left out of a walled agent's container as not_agent, over two sessions'
+// records, for each with_prefix Forager gives. applies gets the notice once per name for
+// the run, --env's when both pass it. No line is printed for a name the agent gets from
+// an AGENT_ name, such as TARGET, whose server passes AGENT_TARGET, for the server's
+// values, such as AGENT_9X, or for a value whose source passed the AGENT_ name too
+// (with_prefix absent), whose AGENT_ value gets its line. Any other with_prefix gets the
+// line of why from --env, every session, and none from wall.env: denied by Forager's deny
+// list for PATH and NO_PROXY, which Forager sets too, and by the runtime's list for
+// CLAUDE_CONFIG_DIR and for CODEX_HOME, which Codex's list denies over the harness's
+// fixed value; fixed
+// for TOOL_HOME; not_agent for RUN-DASH, whose AGENT_ name is not a variable's name; the
+// endpoint rule's two reasons; and no reason for ODD, whose with_prefix this build does
+// not know.
+func TestUnusedEnvSaysWhatTheAgentDoesNotGet(t *testing.T) {
+	notAgent := func(from, withPrefix string) session.Loss {
+		return session.Loss{From: from, Why: session.WhyNotAgent, WithPrefix: withPrefix}
+	}
+	applied := session.Applied{
+		{Name: "AGENT_9X", Lost: []session.Loss{notAgent(session.FromApiary, "")}},
+		{Name: "ANTHROPIC_BASE_URL", Lost: []session.Loss{notAgent(session.FromRun, session.WhyEndpointUncovered), notAgent(session.FromMachine, session.WhyEndpointUncovered)}},
+		{Name: "BOTH", From: session.FromFixed, Lost: []session.Loss{notAgent(session.FromRun, ""), {From: session.FromRun, Why: session.WhyFixed, Given: "AGENT_BOTH"}}},
+		{Name: "CLAUDE_CONFIG_DIR", Lost: []session.Loss{notAgent(session.FromRun, session.WhyDenied), notAgent(session.FromMachine, session.WhyDenied)}},
+		{Name: "CODEX_HOME", From: session.FromFixed, Lost: []session.Loss{notAgent(session.FromRun, session.WhyDenied)}},
+		{Name: "DEPLOY_TARGET", Lost: []session.Loss{notAgent(session.FromRun, session.WithPrefixApplies), notAgent(session.FromMachine, session.WithPrefixApplies)}},
+		{Name: "LOG_DIR", Lost: []session.Loss{notAgent(session.FromMachine, session.WithPrefixApplies)}},
+		{Name: "MODEL_URL", Lost: []session.Loss{notAgent(session.FromRun, session.WhyEndpointUnreadable)}},
+		{Name: "NO_PROXY", From: session.FromFixed, Lost: []session.Loss{notAgent(session.FromRun, session.WhyDenied)}},
+		{Name: "ODD", Lost: []session.Loss{notAgent(session.FromRun, "other"), notAgent(session.FromMachine, "other")}},
+		{Name: "PATH", From: session.FromShell, Lost: []session.Loss{notAgent(session.FromRun, session.WhyDenied), notAgent(session.FromMachine, session.WhyDenied)}},
+		{Name: "PLAIN_SERVER", Lost: []session.Loss{notAgent(session.FromApiary, session.WithPrefixApplies)}},
+		{Name: "RUN-DASH", Lost: []session.Loss{notAgent(session.FromRun, session.WhyNotAgent), notAgent(session.FromMachine, session.WhyNotAgent)}},
+		{Name: "SHARED", Given: "AGENT_SHARED", From: session.FromRun, Lost: []session.Loss{notAgent(session.FromRun, "")}},
+		{Name: "TARGET", Given: "AGENT_TARGET", From: session.FromApiary, Lost: []session.Loss{notAgent(session.FromRun, session.WhyOverridden), notAgent(session.FromMachine, session.WhyOverridden)}},
+		{Name: "TOOL_HOME", From: session.FromFixed, Lost: []session.Loss{notAgent(session.FromRun, session.WhyFixed), notAgent(session.FromMachine, session.WhyFixed)}},
+	}
+	var out strings.Builder
+	report := unusedEnv(&out, "https://apiary.example.com", runWallEnv{})
+	report(applied)
+	report(applied)
+	every := "qory run: ANTHROPIC_BASE_URL from --env is not used: the run has no model key for its host. Add a model key for that host under gateway.credentials in forager.yaml, or leave ANTHROPIC_BASE_URL out\n" +
+		"qory run: AGENT_BOTH from --env is not used: the harness sets it\n" +
+		"qory run: CLAUDE_CONFIG_DIR from --env is not used: the agent's runtime sets it, so a run never takes it from --env\n" +
+		"qory run: CODEX_HOME from --env is not used: the agent's runtime sets it, so a run never takes it from --env\n"
+	rest := "qory run: MODEL_URL from --env is not used: its value must be an https URL with a host, an optional port and no user name\n" +
+		"qory run: NO_PROXY from --env is not used: no source may set it\n" +
+		"qory run: ODD from --env is not used\n" +
+		"qory run: PATH from --env is not used: no source may set it\n" +
+		"qory run: RUN-DASH from --env is not used: no source may set it\n" +
+		"qory run: TOOL_HOME from --env is not used: the harness sets it\n"
+	want := every +
+		"qory run: use AGENT_DEPLOY_TARGET in --env: the agent gets only AGENT_ names\n" +
+		"qory run: use AGENT_LOG_DIR in wall.env: the agent gets only AGENT_ names\n" +
+		rest + every + rest
+	if out.String() != want {
+		t.Errorf("lines\n%s\nwant\n%s", out.String(), want)
+	}
+	// A run from a control plane adds the model key in Qory Apiary.
+	out.Reset()
+	unusedEnv(&out, "https://apiary.example.com", runWallEnv{controlPlane: true})(applied[1:2])
+	if got, want := out.String(), "qory run: ANTHROPIC_BASE_URL from --env is not used: the run has no model key for its host. Add a model key for that host in Qory Apiary, or leave ANTHROPIC_BASE_URL out\n"; got != want {
+		t.Errorf("a run from a control plane: %q, want %q", got, want)
+	}
+}
+
+// TestTheNoticeFitsALine is the notice for a plain name of each length from 1 to 80
+// characters, from --env and from wall.env: its first line, with qory run's prefix, has
+// at most 100 characters. A 24-character name, the longest that exports.Fit leaves
+// whole, is in the line as it is. A longer AGENT_ name that would make the line longer
+// is shortened in it, and a line after it gives the full name.
+func TestTheNoticeFitsALine(t *testing.T) {
+	for from, source := range map[string]string{session.FromRun: "--env", session.FromMachine: "wall.env"} {
+		for n := 1; n <= 80; n++ {
+			name := strings.Repeat("N", n)
+			var out strings.Builder
+			unusedEnv(&out, "", runWallEnv{})(session.Applied{{Name: name, Lost: []session.Loss{{From: from, Why: session.WhyNotAgent, WithPrefix: session.WithPrefixApplies}}}})
+			first, rest, _ := strings.Cut(strings.TrimSuffix(out.String(), "\n"), "\n")
+			if c := len([]rune(first)); c > 100 || !strings.HasPrefix(first, "qory run: use AGENT_") || !strings.HasSuffix(first, " in "+source+": the agent gets only AGENT_ names") {
+				t.Errorf("%d characters from %s: the first line, %d characters:\n%s", n, source, c, first)
+			}
+			if n == exports.NameMax && first != "qory run: use AGENT_"+name+" in "+source+": the agent gets only AGENT_ names" {
+				t.Errorf("a %d-character name from %s: %s", n, source, first)
+			}
+			if !strings.Contains(first, config.AgentPrefix+name+" ") && !strings.Contains(rest, " is "+config.AgentPrefix+name+".") {
+				t.Errorf("%d characters from %s: no line gives the full name:\n%s", n, source, out.String())
+			}
+		}
+	}
+}
+
+// TestACredentialLineFitsALine is, for every forge token and model key of the deny list,
+// the first line of each line that names it: the refusal of its AGENT_ name in --env,
+// which qory run prints after "✗ ", and, passed without AGENT_ in a run with no setup
+// container, the lines from --env and from wall.env, which it prints after "qory run: ".
+// Each has at most 100 characters with its prefix.
+func TestACredentialLineFitsALine(t *testing.T) {
+	file := filepath.Join(t.TempDir(), config.ForagerFileName)
+	for _, name := range slices.Concat(contracts.ForgeTokenNames(), contracts.ModelKeyNames()) {
+		_, err := passedVariables([]string{config.AgentPrefix + name}, true)
+		if err == nil {
+			t.Fatalf("%s: no refusal", name)
+		}
+		firsts := []string{"✗ " + strings.SplitN(err.Error(), "\n", 2)[0]}
+		for _, from := range []string{session.FromRun, session.FromMachine} {
+			var out strings.Builder
+			unusedEnv(&out, "", runWallEnv{file: file, names: []string{name}})(session.Applied{{Name: name, Lost: []session.Loss{{From: from, Why: session.WhyNotAgent, WithPrefix: session.WhyDenied}}}})
+			firsts = append(firsts, strings.SplitN(out.String(), "\n", 2)[0])
+		}
+		for _, first := range firsts {
+			if c := len([]rune(first)); c > 100 || !strings.Contains(first, name) && !strings.HasPrefix(first, "qory run: Remove wall.env[0].") {
+				t.Errorf("%s: the first line, %d characters:\n%s", name, c, first)
+			}
+		}
+	}
+}
+
+// TestAForgeTokenOrAModelKeyWithoutAgentSaysWhere is a walled run's line for a forge
+// token or a model key passed without AGENT_: GH_TOKEN and OPENAI_API_KEY from --env,
+// GITLAB_TOKEN and ANTHROPIC_API_KEY from wall.env. A run whose setup container got the
+// variables has Forager's line for them, and qory run says only that --env's are not used.
+// A run with no setup container, as one with its setup inside, gets the refusal a walled
+// run gives the AGENT_ name, citing the name as passed, for --env and for wall.env, with
+// wall.env's index and file, every session as the line it replaces.
+func TestAForgeTokenOrAModelKeyWithoutAgentSaysWhere(t *testing.T) {
+	notAgent := func(from string) session.Loss {
+		return session.Loss{From: from, Why: session.WhyNotAgent, WithPrefix: session.WhyDenied}
+	}
+	applied := session.Applied{
+		{Name: "ANTHROPIC_API_KEY", Lost: []session.Loss{notAgent(session.FromMachine)}},
+		{Name: "GH_TOKEN", Lost: []session.Loss{notAgent(session.FromRun)}},
+		{Name: "GITLAB_TOKEN", Lost: []session.Loss{notAgent(session.FromMachine)}},
+		{Name: "OPENAI_API_KEY", Lost: []session.Loss{notAgent(session.FromRun)}},
+	}
+	file := filepath.Join(t.TempDir(), config.ForagerFileName)
+	for _, setup := range []bool{false, true} {
+		var out strings.Builder
+		report := unusedEnv(&out, "", runWallEnv{file: file, names: []string{"LOG_DIR", "GITLAB_TOKEN", "ANTHROPIC_API_KEY"}, setupContainer: func() bool { return setup }})
+		report(applied)
+		report(applied)
+		want := "qory run: GH_TOKEN from --env is not used: no source may set it\n" +
+			"qory run: OPENAI_API_KEY from --env is not used: no source may set it\n"
+		if !setup {
+			where := "  wall.env is in " + exports.HidePath(file) + ".\n"
+			want = "qory run: Remove wall.env[2].\n" +
+				"  It is ANTHROPIC_API_KEY, and the gateway gives the agent its model key.\n" +
+				"  Without a run key, define a model key under gateway.credentials in forager.yaml.\n" + where +
+				"qory run: remove GH_TOKEN from --env: the gateway gives the agent its forge token\n" +
+				"  Without a run key, define the token under gateway.credentials in forager.yaml.\n" +
+				"qory run: Remove wall.env[1].\n" +
+				"  It is GITLAB_TOKEN, and the gateway gives the agent its forge token.\n" +
+				"  Without a run key, define the token under gateway.credentials in forager.yaml.\n" + where +
+				"qory run: remove OPENAI_API_KEY from --env: the gateway gives the agent its model key\n" +
+				"  Without a run key, define a model key under gateway.credentials in forager.yaml.\n"
+		}
+		if out.String() != want+want {
+			t.Errorf("with a setup container %v, lines\n%s\nwant\n%s", setup, out.String(), want+want)
+		}
+	}
+}
+
+// TestMountRefusedSaysHowTheMountStandsToAStepFile is the line for a mount that
+// contains a CI job's step file, or a link on the way to one, writable and read-only.
+// qory run stops a run with a writable mount beside the checkout before Forager checks
+// the mount, unless the run is a write run from a run code, so a writable line comes
+// from the workspace or from such a run.
+func TestMountRefusedSaysHowTheMountStandsToAStepFile(t *testing.T) {
+	dir := t.TempDir()
+	file, link := filepath.Join(dir, "github_env"), filepath.Join(dir, "commands")
+	place := linkPlace(link)
+	refusal := func(path string) error {
+		return &session.Refusal{Code: "mount_contains_forager_files", Names: []string{dir, path}}
+	}
+	for _, c := range []struct {
+		readOnly bool
+		path     string
+		want     string
+	}{
+		{false, file, "the mount " + dir + " contains " + file + ", the file CI_STEP_ENV_FILE points at, which a CI step writes to pass values to the job's next steps or to its summary; the agent could change what the job's next steps or its summary receive, so the run does not start. Mount a narrower path (mount_contains_forager_files)"},
+		{true, file, "the mount " + dir + " contains " + file + ", the file CI_STEP_ENV_FILE points at, which a CI step writes to pass values to the job's next steps or to its summary; the agent could read the file, so the run does not start. Mount a narrower path (mount_contains_forager_files)"},
+		{false, place, "the mount " + dir + " leads through a link to " + file + ", the file CI_STEP_ENV_FILE points at, which a CI step writes to pass values to the job's next steps or to its summary; the agent could point the link elsewhere, so the run does not start. Mount a narrower path (mount_contains_forager_files)"},
+		{true, place, "the mount " + dir + " leads through a link to " + file + ", the file CI_STEP_ENV_FILE points at, which a CI step writes to pass values to the job's next steps or to its summary; the agent could read the file, so the run does not start. Mount a narrower path (mount_contains_forager_files)"},
+	} {
+		p := passed{spec: &runSpec{SessionSpec: session.SessionSpec{Mounts: []wall.Mount{{Path: dir, ReadOnly: c.readOnly}}}}, own: ownFiles{
+			links:       map[string]string{place: link},
+			runner:      map[string]string{file: "CI_STEP_ENV_FILE"},
+			runnerLinks: map[string]runnerFile{place: {file: file, variable: "CI_STEP_ENV_FILE"}},
+		}}
+		if got := mountRefused(refusal(c.path), p).Error(); got != c.want {
+			t.Errorf("read-only %v, %s: %q, want %q", c.readOnly, c.path, got, c.want)
+		}
 	}
 }
 
@@ -483,6 +699,51 @@ func TestSettingFilesAreTheFileSettingsOfTheDescribedIntegrations(t *testing.T) 
 	}
 }
 
+// TestRunnerFilesAddTheListedVariables is the step files of a CI job: GitHub Actions'
+// five always, then the variables wall.step_file_env lists, each file once, by the first
+// variable that points at it; a variable that is unset, empty, or points at a directory
+// or at nothing adds none, and a list that leaves out a GitHub variable keeps it.
+func TestRunnerFilesAddTheListedVariables(t *testing.T) {
+	dir := t.TempDir()
+	env, path, shared := filepath.Join(dir, "env"), filepath.Join(dir, "path"), filepath.Join(dir, "shared")
+	for _, f := range []string{env, path, shared} {
+		if err := os.WriteFile(f, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range runnerVariables {
+		t.Setenv(name, "")
+	}
+	t.Setenv("GITHUB_ENV", shared)
+	t.Setenv("CI_STEP_ENV_FILE", env)
+	t.Setenv("CI_STEP_PATH_FILE", path)
+	t.Setenv("CI_STEP_SHARED_FILE", shared)
+	t.Setenv("CI_STEP_DIR", dir)
+	t.Setenv("CI_STEP_MISSING", filepath.Join(dir, "missing"))
+	t.Setenv("CI_STEP_EMPTY", "")
+	t.Setenv("CI_STEP_UNSET", "")
+	if err := os.Unsetenv("CI_STEP_UNSET"); err != nil {
+		t.Fatal(err)
+	}
+	if got, named := runnerFiles(nil); !slices.Equal(got, []string{shared}) || named[shared] != "GITHUB_ENV" || len(named) != 1 {
+		t.Errorf("no forager.yaml: %q, %q", got, named)
+	}
+	if got, _ := runnerFiles(&config.Forager{}); !slices.Equal(got, []string{shared}) {
+		t.Errorf("no wall section: %q", got)
+	}
+	r := &config.Forager{Wall: &config.ForagerWall{StepFileEnv: []string{"CI_STEP_SHARED_FILE", "CI_STEP_ENV_FILE", "CI_STEP_DIR", "CI_STEP_MISSING", "CI_STEP_EMPTY", "CI_STEP_UNSET", "CI_STEP_PATH_FILE", "CI_STEP_ENV_FILE"}}}
+	got, named := runnerFiles(r)
+	if want := []string{shared, env, path}; !slices.Equal(got, want) {
+		t.Errorf("files %q, want %q", got, want)
+	}
+	if want := map[string]string{shared: "GITHUB_ENV", env: "CI_STEP_ENV_FILE", path: "CI_STEP_PATH_FILE"}; !maps.Equal(named, want) {
+		t.Errorf("named %q, want %q", named, want)
+	}
+	if !slices.Equal(runnerVariables, []string{"GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT", "GITHUB_STATE", "GITHUB_STEP_SUMMARY"}) {
+		t.Errorf("the defaults changed to %q", runnerVariables)
+	}
+}
+
 // TestForagerFilesPutsTheStateDirAfterTheConfigDir is Forager's files qory passes:
 // the configuration directory, qory's state directory right after it, the links on the
 // way to the run records, then where the configuration's links lead; with no
@@ -810,11 +1071,11 @@ func TestTheGatewayRunsAProgramByThePathChecked(t *testing.T) {
 		t.Errorf("the definitions changed: %v, %v", r.Credentials[0].Adapter, r.Tools[0].Command)
 	}
 	t.Setenv("PATH", t.TempDir())
-	want := "forager.yaml: gateway.credentials.product.adapter: acme is not on the PATH; install it there, or give its absolute path"
+	want := "Fix the adapter of gateway.credentials.product.\n  acme is not on the PATH; install it there, or give its absolute path.\n  gateway.credentials.product.adapter is in forager.yaml."
 	if _, err := machineCredentials(context.Background(), r, config.Expansion{Workspace: workspace}, "run", io.Discard); err == nil || err.Error() != want {
 		t.Errorf("an adapter not found: %v, want %q", err, want)
 	}
-	want = "forager.yaml: gateway.tools.files.command: acme is not on the PATH; install it there, or give its absolute path"
+	want = "Fix the command of gateway.tools.files.\n  acme is not on the PATH; install it there, or give its absolute path.\n  gateway.tools.files.command is in forager.yaml."
 	if _, err := machineTools(r, workspace); err == nil || err.Error() != want {
 		t.Errorf("a tool not found: %v, want %q", err, want)
 	}

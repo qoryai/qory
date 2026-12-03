@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/qoryai/forager/session"
+	"github.com/qoryai/integrations/contracts"
 
 	"github.com/qoryai/qory/cmd"
 	"github.com/qoryai/qory/internal/checkout"
@@ -87,6 +88,13 @@ type codeHarness struct {
 	// defines, when not nil, is the workflows of a harness document with no extends that
 	// defines a stack of one module, hello, from the folder of the base's repository.
 	defines map[string]any
+	// perRunHome, when set, adds no --home: the run composes into the home that qory makes for
+	// that run under the cache directory.
+	perRunHome bool
+	// relay, when not nil, gets the relay of the run code before the run; joined, when not
+	// nil, gets the session's spec at each join.
+	relay  func(*codeRelay)
+	joined func(session.SessionSpec)
 }
 
 // harnessRun is what a [codeHarness] run came to: the output with its error, the run's
@@ -103,6 +111,7 @@ type harnessRun struct {
 	joined    bool
 	events    []cmd.StepEvent
 	calls     []string
+	closes    []session.Outcome
 	commit    string
 	tools     string
 	server    *proxygittest.Server
@@ -132,11 +141,11 @@ func withTools(url, ref string) func(string) string {
 }
 
 // userPart is the line of a module of the base, more, whose source has a user part.
-const userPart = "correct " + workspaceHarness + ", then take the work item in again in Qory Apiary: remove the user name and password from the source of the module more in " + workspaceBase + ": the run's stack proxy sets the harness credentials of the run configuration, so a source's URL needs none; the code is used\n"
+const userPart = "correct " + workspaceHarness + ", then take the work item in again in Qory Apiary: Remove the user name and password from the URL in the source of the module more.\n  The run's stack proxy sets the harness credentials of the run configuration, so a source's URL needs none.\n  The source of the module more is in " + workspaceBase + "; the code is used\n"
 
 // nonASCII is the line of a module of the base, more, whose source has a host with a
 // character outside ASCII.
-const nonASCII = "correct " + workspaceHarness + ", then take the work item in again in Qory Apiary: write the host in the source of the module more in " + workspaceBase + " in ASCII, with the xn-- form for an international name: the host has a character outside ASCII, which git may map to another, such as a fullwidth @ to @; the code is used\n"
+const nonASCII = "correct " + workspaceHarness + ", then take the work item in again in Qory Apiary: Write the host in the source of the module more in ASCII.\n  Use the xn-- form for an international name.\n  The host has a character outside ASCII, which git may map to another, such as a fullwidth @ to @.\n  The source of the module more is in " + workspaceBase + "; the code is used\n"
 
 // thenMore is a stack file that lists the module tools, at [toolsURL], then the module
 // more at url.
@@ -194,7 +203,15 @@ func (c codeHarness) run(t *testing.T) harnessRun {
 			c.change(d)
 		}
 	})
-	t.Cleanup(cmd.SetJoinSession(func(s session.SessionSpec) { r.spec, r.joined = s, true }))
+	if c.relay != nil {
+		c.relay(g)
+	}
+	t.Cleanup(cmd.SetJoinSession(func(s session.SessionSpec) {
+		r.spec, r.joined = s, true
+		if c.joined != nil {
+			c.joined(s)
+		}
+	}))
 	t.Setenv("QORY_RUN_KEY", "")
 	nowhere := cmd.Nowhere{
 		System: proxygittest.Host, Proxy: deadProxy,
@@ -216,14 +233,21 @@ func (c codeHarness) run(t *testing.T) harnessRun {
 	if c.nowhere != nil {
 		c.nowhere(&nowhere)
 	}
+	// A run from a run code starts only behind a wall: the fake docker's, with a home
+	// outside the checkout, unless before sets another wall or home.
+	docker, _ := fakeDocker(t)
+	walledBy(t, docker)
 	args := []string{"run", "--run-code-file", codeFile(t, g.code()), "--gateway", g.URL}
 	if c.before != nil {
 		args = append(args, c.before()...)
 	}
-	_, calls, restore := cmd.OpenNowhereWith(nowhere)
+	if !c.perRunHome && !slices.Contains(args, "--home") {
+		args = append(args, "--home", filepath.Join(tempDir(t), "home"))
+	}
+	closes, calls, restore := cmd.OpenNowhereWith(nowhere)
 	defer restore()
 	r.out, r.err = run(t, args...)
-	r.calls = calls()
+	r.calls, r.closes = calls(), closes()
 	return r
 }
 
@@ -294,14 +318,15 @@ func (r harnessRun) noHarnessFile(t *testing.T) {
 // fetches the base and the module through the run's stack proxy, which it closes before
 // the join, and opens no host proxy. Every line, step event and spec shows the names,
 // never an address, a ref or a path in the run's sources, and the harness list for the
-// session's start line has the names with their commits. The base's
-// workflows.hello.time_limit is the session's time limit.
+// session's start line has the names with their commits. The documents'
+// time_limit_minutes, 300, is the session's time limit.
 func TestARunCodeComposesTheWorkspacesHarnessThroughTheStackProxy(t *testing.T) {
 	r := codeHarness{
 		stack: func(s string) string {
-			return withTools(toolsURL, toolsRef)(s) + "workflows:\n  hello:\n    time_limit: 5h\n    access: write\n"
+			return withTools(toolsURL, toolsRef)(s) + "workflows:\n  hello:\n    access: write\n"
 		},
-		tools: toolsModule(),
+		change: func(d map[string]any) { d["time_limit_minutes"] = 300 },
+		tools:  toolsModule(),
 		before: func() []string {
 			writeFile(t, "qory.yaml", "harness:\n  modules:\n    - name: other\n      source: {path: ./nowhere}\n")
 			return nil
@@ -344,45 +369,87 @@ func TestARunCodeComposesTheWorkspacesHarnessThroughTheStackProxy(t *testing.T) 
 	if json.Unmarshal(data, &doc) != nil || statErr != nil || st.Mode().Perm() != 0o600 || doc.Harness.Extends.Git != r.url || doc.Harness.Extends.Ref != namedRef || doc.Harness.Extends.Path != r.folder {
 		t.Errorf("harness.yaml (%v) has:\n%s", statErr, data)
 	}
-	if r.spec.Timeout <= 5*time.Hour-time.Minute || r.spec.Timeout > 5*time.Hour {
-		t.Errorf("the time limit left is %v, want 5h less the time before the join", r.spec.Timeout)
+	if r.spec.Timeout != 5*time.Hour {
+		t.Errorf("the time limit is %v, want the whole 5h", r.spec.Timeout)
 	}
 	r.noAddress(t)
 }
 
 // TestARunCodeComposesAHarnessDocumentThatDefinesAStack is a run from a run code whose
 // documents contain a harness document with no extends, which defines a stack of the
-// module hello and its workflow hello, with a time_limit of 4h. qory composes it for
-// run_settings.runtime, or for claude, the default runtime, when the documents have no
-// run settings, though the document has no target. The workflow's time_limit is the
-// session's time limit, and no text shows an address.
+// module hello and its workflow hello, with access write, plan build-plan and tier
+// thinking, once with run_settings naming claude and once naming codex. The module hello
+// declares a scope check for build-plan. qory writes the plan and the tier to
+// harness.yaml, composes it for that runtime, though the document has no target, and
+// starts that runtime's program. The documents' time_limit_minutes, 45, is the session's
+// time limit, and no text shows an address.
 func TestARunCodeComposesAHarnessDocumentThatDefinesAStack(t *testing.T) {
-	for name, settings := range map[string]any{"run settings": map[string]any{"runtime": "claude"}, "no run settings": nil} {
-		t.Run(name, func(t *testing.T) {
+	for _, runtime := range []string{"claude", "codex"} {
+		t.Run(runtime, func(t *testing.T) {
 			r := codeHarness{
-				defines: map[string]any{"hello": map[string]any{"time_limit": "4h", "access": "write"}},
+				defines: map[string]any{"hello": helloWithPlan},
+				// Codex starts a workflow by its skill, and the module hello ships a command.
+				files: map[string]string{
+					"examples/hello/modules/hello/skills/workflow-hello/SKILL.md": "---\nname: workflow-hello\ndescription: Say hello.\n---\n\nSay hello.\n",
+					"examples/hello/modules/hello/qory-module.yaml":               helloScopeCheck,
+					"examples/hello/modules/hello/checks/check.js":                "process.exit(0)\n",
+				},
 				change: func(d map[string]any) {
-					if settings != nil {
-						d["run_settings"] = settings
-					}
+					d["time_limit_minutes"] = 45
+					d["run_settings"] = map[string]any{"runtime": runtime}
 				},
 			}.run(t)
 			if !errors.Is(r.err, cmd.ErrJoinedNowhere) || !r.joined {
 				t.Fatalf("%v (exit %d), want the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
 			}
 			wants(t, r.out,
-				"qory run: the run "+keyRunID+" starts the workflow hello of "+workspaceHarness+" on claude\n",
+				"qory run: the run "+keyRunID+" starts the workflow hello of "+workspaceHarness+" on "+runtime+"\n",
 				"qory run: fetched the module hello at "+r.commit[:12]+" in ",
 				"qory run: composed ")
+			if program := r.spec.Command + " " + strings.Join(r.spec.Args, " "); !strings.Contains(program, "/"+runtime+" ") && !strings.HasPrefix(program, runtime+" ") {
+				t.Errorf("the session starts %q, want %s", program, runtime)
+			}
 			if want := []session.HarnessSource{{Source: "module hello", Commit: r.commit}}; !slices.Equal(r.spec.Harness, want) {
 				t.Errorf("the harness list is %+v, want %+v", r.spec.Harness, want)
 			}
-			if r.spec.Timeout <= 4*time.Hour-time.Minute || r.spec.Timeout > 4*time.Hour {
-				t.Errorf("the time limit left is %v, want 4h less the time before the join", r.spec.Timeout)
+			if r.spec.Timeout != 45*time.Minute {
+				t.Errorf("the time limit is %v, want the whole 45m", r.spec.Timeout)
+			}
+			data, err := os.ReadFile(filepath.Join(r.runDir, "harness.yaml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var doc struct {
+				Harness struct {
+					Workflows map[string]contracts.HarnessWorkflow `json:"workflows"`
+				} `json:"harness"`
+			}
+			if json.Unmarshal(data, &doc) != nil || doc.Harness.Workflows["hello"] != (contracts.HarnessWorkflow{Access: "write", Plan: "build-plan", Tier: "thinking"}) {
+				t.Errorf("harness.yaml has:\n%s", data)
 			}
 			r.noAddress(t)
 		})
 	}
+}
+
+// helloWithPlan is the workflow hello of a harness document that defines a stack, with
+// access write, plan build-plan and tier thinking.
+var helloWithPlan = map[string]any{"access": "write", "plan": "build-plan", "tier": "thinking"}
+
+// helloScopeCheck is the qory-module.yaml of the module hello with a scope check for
+// build-plan.
+const helloScopeCheck = "apiVersion: qory.dev/v1alpha1\nname: hello\nscope_checks:\n  build-plan: [checks/check.js, scope]\n"
+
+// TestARunCodesHarnessDocumentWithAPlanNoModuleChecksStops is a run from a run code whose
+// harness document defines a stack whose workflow hello has plan build-plan, and whose
+// module hello declares no scope check: qory passes the plan to the compose, which fails,
+// exit 2, before the join.
+func TestARunCodesHarnessDocumentWithAPlanNoModuleChecksStops(t *testing.T) {
+	r := codeHarness{defines: map[string]any{"hello": helloWithPlan}}.run(t)
+	if r.joined || cmd.ExitCode(r.err) != cmd.ExitInput {
+		t.Fatalf("%v (exit %d), want exit 2 before the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
+	}
+	wants(t, r.out+r.err.Error(), "No module of the stack declares a scope check for build-plan.")
 }
 
 // TestARunCodesHarnessDocumentWithAWorkflowItsModulesLackStops is a run from a run code
@@ -394,7 +461,9 @@ func TestARunCodesHarnessDocumentWithAWorkflowItsModulesLackStops(t *testing.T) 
 	if r.joined || cmd.ExitCode(r.err) != cmd.ExitInput {
 		t.Fatalf("%v (exit %d), want exit 2 before the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
 	}
-	wants(t, r.out+r.err.Error(), "add a skill or command workflow-deploy to a module of "+workspaceHarness+" in Qory Apiary, or remove deploy from its workflows: the stack declares the workflow deploy, and none of its modules ships a skill or command workflow-deploy or deploy")
+	wants(t, r.out+r.err.Error(), "Add skill or command workflow-deploy to a module, or remove workflow deploy.\n"+
+		"  The workspace's harness in Qory Apiary declares the workflow deploy.\n"+
+		"  No module of "+workspaceHarness+" in Qory Apiary ships a skill or command workflow-deploy or deploy")
 	lacks(t, r.out+r.err.Error(), "harness.yaml")
 }
 
@@ -511,9 +580,9 @@ func TestARunCodeOfAHiddenHarnessThatFailsShowsNoAddress(t *testing.T) {
 		{"the base's ref is gone", codeHarness{change: func(d map[string]any) { extends(d)["ref"] = "stacks-gone" }}, cmd.ExitInput,
 			[]string{"qory run: set the ref of " + workspaceBase + " to a branch, tag or commit its repository has, then take the work item in again in Qory Apiary: the repository of " + workspaceBase + " has no branch or tag by the ref it is set to; the code is used\n"}},
 		{"the folder is not there", codeHarness{change: func(d map[string]any) { extends(d)["path"] = "examples/none" }}, cmd.ExitInput,
-			[]string{"correct " + workspaceHarness + ", then take the work item in again in Qory Apiary: check " + workspaceBase + ": the repository of " + workspaceBase + " has no folder at the path it is set to; the code is used\n"}},
+			[]string{"correct " + workspaceHarness + ", then take the work item in again in Qory Apiary: Check " + workspaceBase + ".\n  the repository of " + workspaceBase + " has no folder at the path it is set to; the code is used\n"}},
 		{"the folder has no stack file", codeHarness{change: func(d map[string]any) { extends(d)["path"] = "examples" }}, cmd.ExitInput,
-			[]string{"correct " + workspaceHarness + ", then take the work item in again in Qory Apiary: check the folder of " + workspaceBase + ": its repository has no qory-stack.yaml there; the code is used\n"}},
+			[]string{"correct " + workspaceHarness + ", then take the work item in again in Qory Apiary: Check the folder of " + workspaceBase + ".\n  Its repository has no qory-stack.yaml there; the code is used\n"}},
 		{"the stack proxy returns 407 for the base", codeHarness{nowhere: func(n *cmd.Nowhere) {
 			n.StackProxy = strings.Replace(n.StackProxy, proxygittest.Password, "another-password", 1)
 		}}, 1, []string{"qory run: take the work item in again in Qory Apiary: the run's stack proxy returned 407 Proxy Authentication Required to the password Forager set for the run, so the fetch of " + workspaceBase + " failed; the code is used\n"}},
@@ -522,7 +591,7 @@ func TestARunCodeOfAHiddenHarnessThatFailsShowsNoAddress(t *testing.T) {
 		{"a module's ref is gone", codeHarness{stack: withTools(tools, "tools-gone"), tools: toolsModule()}, cmd.ExitInput,
 			[]string{"qory run: set the ref of the module tools to a branch, tag or commit its repository has, then take the work item in again in Qory Apiary: the repository of the module tools has no branch or tag by the ref it is set to; the code is used\n"}},
 		{"a module's manifest does not parse", codeHarness{files: map[string]string{"examples/hello/modules/world/qory-module.yaml": "apiVersion: [\n"}}, cmd.ExitInput,
-			[]string{"correct " + workspaceHarness + ", then take the work item in again in Qory Apiary: module world: qory-module.yaml in the module world: yaml: ", "; the code is used\n"}},
+			[]string{"correct " + workspaceHarness + ", then take the work item in again in Qory Apiary: Correct the YAML syntax of the file.\n  Line 1: did not find expected node content.\n  The file is qory-module.yaml in the module world; the code is used\n"}},
 		{"a module's source has a user part", codeHarness{stack: thenMore("https://reader:s3cret@" + proxygittest.Host + "/example-org/more.git"), tools: toolsModule()}, cmd.ExitInput,
 			[]string{userPart}},
 		{"a module's source has a user part that does not parse", codeHarness{stack: thenMore("https://reader:p%zzw@" + proxygittest.Host + "/example-org/more.git"), tools: toolsModule()}, cmd.ExitInput,
@@ -538,9 +607,9 @@ func TestARunCodeOfAHiddenHarnessThatFailsShowsNoAddress(t *testing.T) {
 		{"a module's source has an encoded fullwidth / in its host", codeHarness{stack: thenMore("https://" + proxygittest.Host + "%EF%BC%8F.evil.example/example-org/more.git"), tools: toolsModule()}, cmd.ExitInput,
 			[]string{nonASCII}},
 		{"a module's source does not parse", codeHarness{stack: thenMore("https://" + proxygittest.Host + "%40evil.example/example-org/more.git"), tools: toolsModule()}, cmd.ExitInput,
-			[]string{"correct " + workspaceHarness + ", then take the work item in again in Qory Apiary: correct the URL in the source of the module more in " + workspaceBase + ": qory could not read it as a URL; the code is used\n"}},
+			[]string{"correct " + workspaceHarness + ", then take the work item in again in Qory Apiary: Correct the URL in the source of the module more.\n  qory could not read it as a URL.\n  The source of the module more is in " + workspaceBase + "; the code is used\n"}},
 		{"a module's source is not https", codeHarness{stack: thenMore("http://" + proxygittest.Host + "/example-org/more.git"), tools: toolsModule()}, cmd.ExitInput,
-			[]string{"qory run: use an https URL for the module more, then take the work item in again in Qory Apiary: a run from a control plane fetches git sources only over https; the code is used\n"}},
+			[]string{"qory run: use an https URL for the module more, then take the work item in again.\n  A run from a control plane fetches git sources only over https; the code is used\n"}},
 		{"two modules ship one skill", codeHarness{stack: withTools(tools, toolsRef), tools: map[string]string{
 			"modules/tools/qory-module.yaml":      "apiVersion: qory.dev/v1alpha1\nname: tools\n",
 			"modules/tools/skills/greet/SKILL.md": "---\nname: greet\ndescription: Greets.\n---\nHello.\n",
@@ -570,15 +639,16 @@ func TestARunCodeOfAHiddenHarnessThatFailsShowsNoAddress(t *testing.T) {
 
 // TestARunCodeWithoutAHarnessDocumentComposesTheCheckoutsFile is a run from a run code
 // whose documents contain no harness document, in a checkout whose qory.yaml extends a
-// stack of another repository, which sets the workflow's time limit: qory composes the
-// checkout's file, fetches the base through the run's stack proxy, which it closes
-// before the join, opens no host proxy and writes no harness.yaml. With the harness
-// hidden, every line, event and spec shows the base by its name; with it shown, the
-// fetch line shows the URL and the ref.
+// stack of another repository: qory composes the checkout's file, fetches the base
+// through the run's stack proxy, which it closes before the join, opens no host proxy
+// and writes no harness.yaml. The documents' time_limit_minutes, 300, is the session's
+// time limit. With the harness hidden, every line, event and spec shows the base by its
+// name; with it shown, the fetch line shows the URL and the ref.
 func TestARunCodeWithoutAHarnessDocumentComposesTheCheckoutsFile(t *testing.T) {
 	for _, shown := range []bool{false, true} {
 		t.Run(fmt.Sprintf("shown %v", shown), func(t *testing.T) {
-			r := codeHarness{checkout: true, shown: shown, stack: func(s string) string { return s + "workflows:\n  hello:\n    time_limit: 5h\n    access: write\n" }}.run(t)
+			r := codeHarness{checkout: true, shown: shown, stack: func(s string) string { return s + "workflows:\n  hello:\n    access: write\n" },
+				change: func(d map[string]any) { d["time_limit_minutes"] = 300 }}.run(t)
 			if !errors.Is(r.err, cmd.ErrJoinedNowhere) || !r.joined {
 				t.Fatalf("%v (exit %d), want the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
 			}
@@ -592,8 +662,8 @@ func TestARunCodeWithoutAHarnessDocumentComposesTheCheckoutsFile(t *testing.T) {
 				t.Errorf("the calls %q, %d tunnels, want the stack proxy opened and closed before the join, and no host proxy", r.calls, r.server.Tunnels())
 			}
 			r.noHarnessFile(t)
-			if r.spec.Timeout <= 5*time.Hour-time.Minute || r.spec.Timeout > 5*time.Hour {
-				t.Errorf("the time limit left is %v, want 5h less the time before the join", r.spec.Timeout)
+			if r.spec.Timeout != 5*time.Hour {
+				t.Errorf("the time limit is %v, want the whole 5h", r.spec.Timeout)
 			}
 			if shown {
 				return
@@ -623,20 +693,20 @@ func TestARunCodeOfAHiddenCheckoutHarnessThatFailsShowsNoAddress(t *testing.T) {
 		{"the base's ref is gone", codeHarness{document: func(s string) string { return strings.Replace(s, namedRef, "stacks-gone", 1) }}, cmd.ExitInput,
 			"qory run: set the ref of " + checkoutBase + " to a branch, tag or commit its repository has, then take the work item in again in Qory Apiary: the repository of " + checkoutBase + " has no branch or tag by the ref it is set to; the code is used\n"},
 		{"the base's folder is not there", codeHarness{document: func(s string) string { return strings.Replace(s, "examples/hello", "examples/none", 1) }}, cmd.ExitInput,
-			"correct the checkout's harness, then take the work item in again in Qory Apiary: check " + checkoutBase + ": the repository of " + checkoutBase + " has no folder at the path it is set to; the code is used\n"},
+			"correct the checkout's harness, then take the work item in again in Qory Apiary: Check " + checkoutBase + ".\n  the repository of " + checkoutBase + " has no folder at the path it is set to; the code is used\n"},
 		{"the stack proxy returns 407", codeHarness{nowhere: func(n *cmd.Nowhere) {
 			n.StackProxy = strings.Replace(n.StackProxy, proxygittest.Password, "another-password", 1)
 		}}, 1, "qory run: take the work item in again in Qory Apiary: the run's stack proxy returned 407 Proxy Authentication Required to the password Forager set for the run, so the fetch of " + checkoutBase + " failed; the code is used\n"},
 		{"a module's ref is gone", codeHarness{modules: []map[string]any{{"name": "tools", "source": map[string]any{"git": toolsURL, "ref": "tools-gone", "path": "modules/tools"}}}, tools: toolsModule()}, cmd.ExitInput,
 			"qory run: set the ref of the module tools to a branch, tag or commit its repository has, then take the work item in again in Qory Apiary: the repository of the module tools has no branch or tag by the ref it is set to; the code is used\n"},
 		{"a module's source is not https", codeHarness{modules: []map[string]any{{"name": "tools", "source": map[string]any{"git": "git@" + proxygittest.Host + ":example-org/tools.git", "ref": toolsRef}}}}, cmd.ExitInput,
-			"qory run: use an https URL for the module tools, then take the work item in again in Qory Apiary: a run from a control plane fetches git sources only over https; the code is used\n"},
+			"qory run: use an https URL for the module tools, then take the work item in again.\n  A run from a control plane fetches git sources only over https; the code is used\n"},
 		{"the stack proxy returns 403 for a module's host", codeHarness{modules: []map[string]any{{"name": "tools", "source": map[string]any{"git": "https://other.test/example-org/tools.git", "ref": toolsRef, "path": "modules/tools"}}}}, 1,
 			"qory run: add the host of the module tools to gateway.stack_hosts in the gateway's forager.yaml or to the stack_hosts of the run configuration that Qory Apiary sends, and, for a private repository, a harness credential for the module tools to that run configuration, then take the work item in again: the fetch of the module tools through the run's stack proxy failed: the stack proxy returned 403, as it does for a host that neither list of stack hosts contains, and for a host of the run configuration's stack_hosts that the gateway's policy denies or has path rules for; the code is used\n"},
 		{"the base's URL has a user part", codeHarness{document: func(s string) string { return strings.Replace(s, "https://", "https://reader:s3cret@", 1) }}, cmd.ExitInput,
-			"correct the checkout's harness, then take the work item in again in Qory Apiary: remove the user name and password from the URL of " + checkoutBase + ": the run's stack proxy sets the harness credentials of the run configuration, so a source's URL needs none; the code is used\n"},
+			"correct the checkout's harness, then take the work item in again in Qory Apiary: Remove the user name and password from the URL of " + checkoutBase + ".\n  The run's stack proxy sets the harness credentials of the run configuration, so a source's URL needs none; the code is used\n"},
 		{"the base's host has a character outside ASCII", codeHarness{document: func(s string) string { return strings.Replace(s, "https://", "https://u＠", 1) }}, cmd.ExitInput,
-			"correct the checkout's harness, then take the work item in again in Qory Apiary: write the host in the URL of " + checkoutBase + " in ASCII, with the xn-- form for an international name: the host has a character outside ASCII, which git may map to another, such as a fullwidth @ to @; the code is used\n"},
+			"correct the checkout's harness, then take the work item in again in Qory Apiary: Write the host in the URL of " + checkoutBase + " in ASCII.\n  Use the xn-- form for an international name.\n  The host has a character outside ASCII, which git may map to another, such as a fullwidth @ to @; the code is used\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			c.c.checkout = true
@@ -678,16 +748,18 @@ func TestARunCodeWithNoHarnessAnywhereStops(t *testing.T) {
 // a hidden harness document whose base, in the folder examples/greeter, sets no name:
 // the compose report records the base as base, not by its folder's name.
 func TestAHarnessDocumentWithNoNameInItsBaseIsTheBaseByAPhrase(t *testing.T) {
+	home := filepath.Join(tempDir(t), "home")
 	r := codeHarness{
 		folder: "examples/greeter",
 		stack:  func(s string) string { return strings.Replace(s, "\nname: hello\n", "\n", 1) },
+		before: func() []string { return []string{"--home", home} },
 	}.run(t)
 	if !r.joined {
 		t.Fatalf("%v (exit %d), want the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
 	}
 	var reports []string
 	cache, _ := os.UserCacheDir()
-	for _, dir := range []string{r.runDir, ".", cache} {
+	for _, dir := range []string{r.runDir, ".", cache, filepath.Dir(home)} {
 		filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
 			if err == nil && strings.HasSuffix(path, "-report.json") {
 				reports = append(reports, path)
@@ -741,8 +813,11 @@ func TestAWalledRunOfAHiddenHarnessThatMountsTheFolderOfItsHomeStops(t *testing.
 	if data, err := os.ReadFile(log); err == nil {
 		t.Errorf("the wall ran a command:\n%s", data)
 	}
-	if entries, _ := os.ReadDir(homes); len(entries) != 0 {
-		t.Errorf("the run wrote into %s: %v", homes, entries)
+	// The lock file of the home is made before the run code is redeemed, and stays.
+	for _, e := range mustReadDir(t, homes) {
+		if !strings.HasSuffix(e.Name(), ".lock") {
+			t.Errorf("the run wrote %s into %s", e.Name(), homes)
+		}
 	}
 	r.noAddress(t)
 }
@@ -783,7 +858,7 @@ func TestAWalledRunOfAHiddenHarnessFromTheCacheDirectoryStops(t *testing.T) {
 		}
 		return []string{"--home", home}
 	}}.run(t)
-	want := "run qory from a folder that does not contain " + cache + ": the working folder " + cwd + " is mounted into the agent's container, and qory writes the harness report of each run with a run key or a run code that has no --home or harness.home under " + cache + "; the code is used"
+	want := stopText("The working folder "+cwd+" contains "+cache+", so the run did not start", "qory writes harness reports in "+cache)
 	if r.err == nil || r.err.Error() != want || cmd.ExitCode(r.err) != cmd.ExitInput {
 		t.Fatalf("%v (exit %d), want %q, exit %d\n%s", r.err, cmd.ExitCode(r.err), want, cmd.ExitInput, r.out)
 	}
@@ -870,15 +945,15 @@ func TestAHarnessWhoseFilesLinkOutOfTheirCloneStops(t *testing.T) {
 		want  string
 	}{
 		{"the stack file of the documents' base", func(t *testing.T) codeHarness { return codeHarness{links: stackFile(t)} }, false,
-			"check the folder of " + workspaceBase + ": its qory-stack.yaml links outside its repository"},
+			"Make the qory-stack.yaml link in the folder of " + workspaceBase + " point inside its repository.\n  The qory-stack.yaml links outside its repository"},
 		{"the stack file of the checkout's base", func(t *testing.T) codeHarness { return codeHarness{checkout: true, links: stackFile(t)} }, false,
-			"check the folder of " + checkoutBase + ": its qory-stack.yaml links outside its repository"},
+			"Make the qory-stack.yaml link in the folder of " + checkoutBase + " point inside its repository.\n  The qory-stack.yaml links outside its repository"},
 		{"the stack file of the checkout's base, shown", func(t *testing.T) codeHarness { return codeHarness{checkout: true, shown: true, links: stackFile(t)} }, true,
-			": qory-stack.yaml links outside the repository"},
+			"Make the qory-stack.yaml link in the base stack point inside the repository.\n  qory-stack.yaml links outside the repository.\n  extends is "},
 		{"the qory.yaml of the documents' base", func(t *testing.T) codeHarness { return codeHarness{links: config(t)} }, false,
-			"check " + workspaceBase + ": the qory.yaml of its repository links outside its repository"},
+			"Make the qory.yaml link at the root of " + workspaceBase + " point inside its repository.\n  The qory.yaml of its repository links outside its repository"},
 		{"the qory.yaml of the checkout's base", func(t *testing.T) codeHarness { return codeHarness{checkout: true, links: config(t)} }, false,
-			"check " + checkoutBase + ": the qory.yaml of its repository links outside its repository"},
+			"Make the qory.yaml link at the root of " + checkoutBase + " point inside its repository.\n  The qory.yaml of its repository links outside its repository"},
 		{"the qory.yaml of an export", func(t *testing.T) codeHarness {
 			return codeHarness{
 				modules:    []map[string]any{{"name": "tools", "source": map[string]any{"git": toolsURL, "ref": toolsRef, "module": "tools"}}},
@@ -897,7 +972,7 @@ func TestAHarnessWhoseFilesLinkOutOfTheirCloneStops(t *testing.T) {
 				t.Errorf("the run read the file outside the clone:\n%s", r.out)
 			}
 			if c.shown {
-				wants(t, r.err.Error(), "extends "+r.url+"#"+namedRef)
+				wants(t, r.err.Error(), "extends is "+r.url+"#"+namedRef)
 				return
 			}
 			r.noAddress(t)
@@ -971,15 +1046,17 @@ func TestAHiddenHarnessShowsNoFolderOfASourceOrAnExport(t *testing.T) {
 		}}, "set the path of " + checkoutBase + " to a folder inside its repository, then take the work item in again in Qory Apiary: the path is absolute, the repository's root, or leads out of the repository; the code is used\n"},
 		{"a base that extends another stack", codeHarness{stack: func(s string) string {
 			return s + "extends: {git: \"" + toolsURL + "\", ref: " + toolsRef + ", path: secret-folder-3}\n"
-		}}, "qory-stack.yaml in " + workspaceBase + ": extends is not a stack's; the harness section of a checkout's qory.yaml extends a stack"},
-		{"the documents' base by its export", web(codeHarness{}), "qory-stack.yaml in " + workspaceBase + ": line "},
-		{"the checkout's base by its export", web(codeHarness{checkout: true}), "qory-stack.yaml in " + checkoutBase + ": line "},
+		}}, "Remove extends from the stack file.\n  Only the harness section of a checkout's qory.yaml or harness.yaml extends a stack.\n  extends is in qory-stack.yaml in " + workspaceBase},
+		{"the documents' base by its export", web(codeHarness{}), "It is at line 20 of qory-stack.yaml in " + workspaceBase + "; the code is used"},
+		{"the checkout's base by its export", web(codeHarness{checkout: true}), "It is at line 20 of qory-stack.yaml in " + checkoutBase + "; the code is used"},
 		{"an exported module with a manifest qory cannot read", tools("secret-folder-8", map[string]string{"qory-module.yaml": "name: [\n", "AGENTS.md": "# Tools\n"}),
-			"module tools: qory-module.yaml in the module tools: "},
+			"Correct the YAML syntax of the file.\n  Line 1: did not find expected node content.\n  The file is qory-module.yaml in the module tools; the code is used"},
 		{"an exported module without a manifest", tools("secret-folder-8", map[string]string{"AGENTS.md": "# Tools\n"}),
 			"the module tools has no qory-module.yaml"},
+		{"an exported module with a process.yaml that is not one", tools("secret-folder-8", map[string]string{"qory-module.yaml": "apiVersion: qory.dev/v1alpha1\nname: tools\n", "AGENTS.md": "# Tools\n", "process.yaml": "name: Tools\n"}),
+			"Add apiVersion: qory.dev/v1alpha1 to process.yaml.\n  The file has no apiVersion.\n  The file is process.yaml in the module tools; the code is used"},
 		{"an exports.dir that leads out", tools("../secret-folder-6", nil),
-			"module tools: qory.yaml in the module tools: exports.dir stacks is not a directory inside the repository"},
+			"Check the source of module tools.\n  Set the stacks directory of exports.dir to a path inside the repository.\n  exports.dir stacks is not a directory inside the repository; the code is used"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := c.c.run(t)
@@ -997,6 +1074,52 @@ func TestAHiddenHarnessShowsNoFolderOfASourceOrAnExport(t *testing.T) {
 				if strings.Contains(text, "secret-folder") {
 					t.Errorf("a text shows a folder of the repository:\n%s", text)
 				}
+			}
+		})
+	}
+}
+
+// TestARunChecksTheProcessOfAFetchedExportedModule is a run from a run code whose harness
+// document lists the module tools as an export of another repository, with a process.yaml.
+// A file that the check passes lets the run join. One that is no process stops the run
+// before the join, exit 2, with one line for a shown and a hidden harness: the fix of the
+// workspace's harness first, then the refusal, with the module in place of the file's
+// folder in the cache, and the used code.
+func TestARunChecksTheProcessOfAFetchedExportedModule(t *testing.T) {
+	const valid = "apiVersion: qory.dev/v1alpha1\nname: Support desk\nsummary: Agents draft answers to support tickets.\n" +
+		"description: An agent drafts each answer, and a person checks it.\ntype: customer-care\nstack: support\n" +
+		"process:\n  schema: qory.process/v1\n  stages:\n    - name: Answer\n      sequence:\n        - workflow: draft-an-answer\n"
+	exported := func(process string, shown bool) codeHarness {
+		return codeHarness{
+			shown:   shown,
+			modules: []map[string]any{{"name": "tools", "source": map[string]any{"git": toolsURL, "ref": toolsRef, "module": "tools"}}},
+			tools: map[string]string{
+				"qory.yaml":                      "apiVersion: qory.dev/v1alpha1\nexports:\n  stacks: [support]\n  modules: [tools]\n",
+				"stacks/support/qory-stack.yaml": "apiVersion: qory.dev/v1alpha1\nmodules: [{name: tools}]\nworkflows:\n  draft-an-answer: {access: read}\n",
+				"modules/tools/qory-module.yaml": "apiVersion: qory.dev/v1alpha1\nname: tools\n",
+				"modules/tools/AGENTS.md":        "# Tools\n",
+				"modules/tools/process.yaml":     process,
+			},
+		}
+	}
+	for _, shown := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a process.yaml that passes, shown %v", shown), func(t *testing.T) {
+			r := exported(valid, shown).run(t)
+			if !r.joined || !errors.Is(r.err, cmd.ErrJoinedNowhere) {
+				t.Fatalf("%v (exit %d), want the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
+			}
+		})
+	}
+	for _, shown := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a process.yaml that is not one, shown %v", shown), func(t *testing.T) {
+			r := exported("name: Tools\n", shown).run(t)
+			if r.joined || cmd.ExitCode(r.err) != cmd.ExitInput {
+				t.Fatalf("%v (exit %d), want exit 2 before the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
+			}
+			const want = "correct " + workspaceHarness + ", then take the work item in again in Qory Apiary: Add apiVersion: qory.dev/v1alpha1 to process.yaml.\n" +
+				"  The file has no apiVersion.\n  The file is process.yaml in the module tools; the code is used"
+			if got := strings.TrimPrefix(r.err.Error(), "qory run: "); got != want {
+				t.Errorf("the line is\n%s\nwant\n%s", got, want)
 			}
 		})
 	}
@@ -1047,22 +1170,86 @@ func TestAHarnessDocumentWhosePathLeadsOutStops(t *testing.T) {
 // pass qory's checks and the harness composes, so the session joins.
 func TestARunCodeWhoseHarnessBindsByKindComposes(t *testing.T) {
 	writes := func(s string) string { return s + "workflows:\n  hello:\n    access: write\n" }
-	r := runFromCode(t, writes, harnessBind(map[string]any{"commands": map[string]any{"greeting": "hello"}, "skills": map[string]any{"welcome": "greet"}}))
+	r := runFromCodeWith(t, behindAWall(t), nil, writes, harnessBind(map[string]any{"commands": map[string]any{"greeting": "hello"}, "skills": map[string]any{"welcome": "greet"}}))
 	if !errors.Is(r.err, cmd.ErrJoinedNowhere) || !r.joined {
 		t.Fatalf("%v (exit %d), want the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
 	}
 	wants(t, r.out, "qory run: composed ")
 }
 
-// TestARunCodeWhoseHarnessBindsFlatStops is a run from a run code whose harness
-// document writes a bind key as <kind>/<role>: the documents fail qory's checks, and the
-// run stops before the session joins, exit 1.
-func TestARunCodeWhoseHarnessBindsFlatStops(t *testing.T) {
-	r := runFromCode(t, nil, harnessBind(map[string]any{"commands/greeting": "hello"}))
-	if r.joined || cmd.ExitCode(r.err) != 1 {
-		t.Fatalf("%v (exit %d), want exit 1 before the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
+// TestARunCodeWhoseHarnessBindsFlat is a run from a run code whose harness document
+// writes a bind key as <kind>/<role>, which is no kind of bind: qory does not read the
+// key, the harness composes without it, and the session joins. The same documents whose
+// must_understand lists the key fail qory's checks, and the run stops before the session
+// joins, exit 1.
+func TestARunCodeWhoseHarnessBindsFlat(t *testing.T) {
+	writes := func(s string) string { return s + "workflows:\n  hello:\n    access: write\n" }
+	flat := harnessBind(map[string]any{"commands/greeting": "hello"})
+	t.Run("composes", func(t *testing.T) {
+		r := runFromCodeWith(t, behindAWall(t), nil, writes, flat)
+		if !errors.Is(r.err, cmd.ErrJoinedNowhere) || !r.joined {
+			t.Fatalf("%v (exit %d), want the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
+		}
+		wants(t, r.out, "qory run: composed ")
+	})
+	t.Run("must understand the key", func(t *testing.T) {
+		r := runFromCode(t, nil, func(d map[string]any) {
+			flat(d)
+			d["must_understand"] = []any{"/harness/harness/bind/commands~1greeting"}
+		})
+		if r.joined || cmd.ExitCode(r.err) != 1 {
+			t.Fatalf("%v (exit %d), want exit 1 before the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
+		}
+		wants(t, r.err.Error(), "update qory, or ask an instance admin of Qory Apiary:\n  the response to the run code does not pass qory's checks")
+	})
+}
+
+// TestARunCodeWhoseHarnessBindsAGroupRoleToAListComposes is a run from a run code whose
+// harness document binds roles in agents of the module review, which the base's stack
+// lists and which provides code-reviewer to its group role reviewers: the group role to
+// a list of two agents and the role lead to one name, or the role lead alone. Each
+// passes qory's checks and the harness composes, so the session joins. The review skill
+// in the home starts with the group's members, the bind's list when the bind sets the
+// group and the module's code-reviewer otherwise, then the lead.
+func TestARunCodeWhoseHarnessBindsAGroupRoleToAListComposes(t *testing.T) {
+	// The test reads the run's home once the run is over.
+	t.Cleanup(cmd.KeepRunHomes())
+	stackFile := func(s string) string {
+		return s + "  - name: review\n    source: {path: modules/review}\nworkflows:\n  hello:\n    access: write\n"
 	}
-	wants(t, r.err.Error(), "the response to the run code does not pass qory's checks")
+	agent := func(name string) string {
+		return "---\nname: " + name + "\ndescription: " + name + "\n---\n\nReviews the change.\n"
+	}
+	review := map[string]string{
+		"examples/hello/modules/review/qory-module.yaml":        "apiVersion: qory.dev/v1alpha1\nname: review\nroles:\n  agents:\n    reviewers: many\n    lead: one\nprovides:\n  agents:\n    reviewers: [code-reviewer]\n",
+		"examples/hello/modules/review/skills/review/SKILL.md":  "---\nname: review\ndescription: The review skill.\n---\n\nStart ${qory:agents/reviewers}, then give the result to ${qory:agents/lead}.\n",
+		"examples/hello/modules/review/agents/code-reviewer.md": agent("code-reviewer"),
+		"examples/hello/modules/review/agents/test-reviewer.md": agent("test-reviewer"),
+		"examples/hello/modules/review/agents/review-lead.md":   agent("review-lead"),
+	}
+	for _, c := range []struct {
+		name string
+		bind map[string]any
+		body string
+	}{
+		{"a group role bound to a list of two agents", map[string]any{"reviewers": []any{"code-reviewer", "test-reviewer"}, "lead": "review-lead"},
+			"Start code-reviewer, test-reviewer, then give the result to review-lead."},
+		{"a role bound to one name", map[string]any{"lead": "review-lead"},
+			"Start code-reviewer, then give the result to review-lead."},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := runFromCodeLinks(t, behindAWall(t), nil, stackFile, harnessBind(map[string]any{"agents": c.bind}), review, nil)
+			if !errors.Is(r.err, cmd.ErrJoinedNowhere) || !r.joined {
+				t.Fatalf("%v (exit %d), want the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
+			}
+			wants(t, r.out, "qory run: composed ")
+			data, err := os.ReadFile(filepath.Join(r.spec.HarnessHome, "claude", "skills", "review", "SKILL.md"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			wants(t, string(data), c.body)
+		})
+	}
 }
 
 // harnessBind sets the bind of the harness document of a run code's documents to b.
@@ -1070,4 +1257,14 @@ func harnessBind(b map[string]any) func(map[string]any) {
 	return func(d map[string]any) {
 		d["harness"].(map[string]any)["harness"].(map[string]any)["bind"] = b
 	}
+}
+
+// mustReadDir is the entries of the folder at dir, none when it is not there.
+func mustReadDir(t *testing.T, dir string) []os.DirEntry {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	return entries
 }

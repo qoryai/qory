@@ -6,16 +6,19 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/qoryai/forager/event"
 	"github.com/qoryai/forager/session"
+	"github.com/qoryai/integrations/contracts"
 
 	"github.com/qoryai/qory/cmd"
 	"github.com/qoryai/qory/internal/checkout"
@@ -24,10 +27,11 @@ import (
 )
 
 // TestAPushCheckReadsTheNewestVersionsInThePullLayout is the working folder of a push
-// check of spec that reads questions and design: index.json byte for byte as qory
-// artifact pull writes it, the newest version of each artifact of the three types under
-// <type>/<name>/v<N>/, no folder for design, which has no version, and nothing of notes,
-// which the check does not read.
+// check of spec that reads questions and design: index.json byte for byte as the run API
+// returns it, notes.json with [] for a work item whose snapshot has no
+// notes, the newest version of each artifact of the three types under
+// <type>/<name>/v<N>/, no folder for design, which has no version, and nothing of the
+// artifact type notes, which the check does not read.
 func TestAPushCheckReadsTheNewestVersionsInThePullLayout(t *testing.T) {
 	root := inCheckout(t)
 	server := startRunAPI(t)
@@ -58,6 +62,7 @@ func TestAPushCheckReadsTheNewestVersionsInThePullLayout(t *testing.T) {
 	}
 	want := map[string]string{
 		"index.json":                       server.index,
+		"notes.json":                       "[]",
 		"spec/main/v2/spec.md":             "new\n",
 		"spec/main/v2/notes.md":            "notes\n",
 		"spec/other/v1/spec.md":            "other\n",
@@ -91,11 +96,190 @@ func TestAPushCheckReadsTheNewestVersionsInThePullLayout(t *testing.T) {
 	}
 }
 
-// checksModule is a module that declares a push check for branch and one for spec,
+// TestAPushCheckReadsTheWorkItemsNotes is notes.json in the working folder of a push
+// check: the notes of the work item's snapshot byte for byte as the run API returned
+// them, and [] for a work item with none or with null.
+func TestAPushCheckReadsTheWorkItemsNotes(t *testing.T) {
+	inCheckout(t)
+	given := `[{"kind":"answer","stage_id":"plan","by":{"name":"Dana"},"note":"Use the second option.",` +
+		`"artifact_version_id":"av_1","at":"2026-11-16T09:00:00Z"},` +
+		`{"kind":"check","stage_id":"plan","by":null,"note":"build-plan: no step","artifact_version_id":null,"at":"2026-11-16T10:00:00Z"}]`
+	for _, c := range []struct{ notes, want string }{
+		{`,"notes":` + given, given},
+		{`,"notes":[]`, "[]"},
+		{`,"notes":null`, "[]"},
+		{"", "[]"},
+	} {
+		server := startRunAPI(t)
+		server.snapshot = `{"version":1,"work_item":{"id":"wi_1","number":12},"inputs":[],"outputs":[]` + c.notes + `}`
+		fetch, err := cmd.ArtifactsForCheck(server.URL + "/v1/runs/run-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		if err := fetch(context.Background(), dir, []string{"build-plan"}); err != nil {
+			t.Fatalf("notes %q: %v", c.notes, err)
+		}
+		got, err := os.ReadFile(filepath.Join(dir, "notes.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != c.want {
+			t.Errorf("notes %q: notes.json is\n%s\nwant\n%s", c.notes, got, c.want)
+		}
+	}
+}
+
+// TestNotesThatAreNotAListStopTheFetch is a work item whose notes in the run API's
+// response are not a JSON array: the fetch of a push check fails with its fix, and
+// writes no notes.json.
+func TestNotesThatAreNotAListStopTheFetch(t *testing.T) {
+	inCheckout(t)
+	server := startRunAPI(t)
+	server.snapshot = `{"version":1,"work_item":{"id":"wi_1","number":12},"inputs":[],"outputs":[],"notes":{"note":"x"}}`
+	fetch, err := cmd.ArtifactsForCheck(server.URL + "/v1/runs/run-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	err = fetch(context.Background(), dir, []string{"build-plan"})
+	want := "The notes in the run API's response are not a JSON array."
+	if err == nil || err.Error() != want {
+		t.Errorf("the fetch = %v, want %q", err, want)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "notes.json")); !os.IsNotExist(err) {
+		t.Errorf("notes.json is there: %v", err)
+	}
+}
+
+// TestAPushCheckSkipsCancelledVersions is the working folder of a push check of spec
+// when the index marks versions cancelled: spec/main has v2, its newest version that is
+// not cancelled, and spec/other, whose versions are all cancelled, has no folder.
+// index.json is the index byte for byte, cancelled versions included.
+func TestAPushCheckSkipsCancelledVersions(t *testing.T) {
+	inCheckout(t)
+	server := startRunAPI(t)
+	server.index = indexOf(
+		artifactEntry("spec", "main", "", 3,
+			versionEntry("av_1", 1, fileEntry("spec.md", "one\n")),
+			versionEntry("av_2", 2, fileEntry("spec.md", "two\n")),
+			cancelled(versionEntry("av_3", 3, fileEntry("spec.md", "three\n")))),
+		artifactEntry("spec", "other", "", 2,
+			cancelled(versionEntry("av_4", 1, fileEntry("spec.md", "four\n"))),
+			cancelled(versionEntry("av_5", 2, fileEntry("spec.md", "five\n")))),
+	)
+	server.files = map[string]string{
+		"/artifacts/av_1/files/spec.md": "one\n",
+		"/artifacts/av_2/files/spec.md": "two\n",
+		"/artifacts/av_3/files/spec.md": "three\n",
+		"/artifacts/av_4/files/spec.md": "four\n",
+		"/artifacts/av_5/files/spec.md": "five\n",
+	}
+	fetch, err := cmd.ArtifactsForCheck(server.URL + "/v1/runs/run-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := fetch(context.Background(), dir, []string{"spec"}); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"index.json":           server.index,
+		"notes.json":           "[]",
+		"spec/main/v2/spec.md": "two\n",
+	}
+	got := map[string]string{}
+	filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, path)
+		data, _ := os.ReadFile(path)
+		got[filepath.ToSlash(rel)] = string(data)
+		return nil
+	})
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("the working folder has\n%v\nwant\n%v", got, want)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "spec", "other")); !os.IsNotExist(err) {
+		t.Errorf("spec/other has a folder: %v", err)
+	}
+}
+
+// TestAPushCheckMountsTheVersionBeforeAWithdrawal is the working folder of a push check
+// of demo-script when a name is withdrawn: demo-script/main has v1 with s-1 and s-2, v2
+// that adds s-3, and v3, a withdrawal, so a push of v4 is checked against v2, and the
+// folder has v2's files and index.json as the index is. A version of a cancelled run and a
+// withdrawal in between are skipped. A name whose versions are all withdrawals or
+// cancelled has no folder. qory artifact pull still leaves a withdrawn name out.
+func TestAPushCheckMountsTheVersionBeforeAWithdrawal(t *testing.T) {
+	root := inCheckout(t)
+	server := startRunAPI(t)
+	server.index = indexOf(
+		artifactEntry("demo-script", "main", "", 3,
+			versionEntry("av_1", 1, fileEntry("s-1.md", "s-1\ns-2\n")),
+			versionEntry("av_2", 2, fileEntry("s-1.md", "s-1\ns-2\ns-3\n")),
+			withdrawn(versionEntry("av_3", 3))),
+		artifactEntry("demo-script", "other", "", 4,
+			versionEntry("av_4", 1, fileEntry("s-1.md", "one\n")),
+			withdrawn(versionEntry("av_5", 2)),
+			cancelled(versionEntry("av_6", 3, fileEntry("s-1.md", "three\n"))),
+			withdrawn(versionEntry("av_7", 4))),
+		artifactEntry("demo-script", "gone", "", 1, withdrawn(versionEntry("av_8", 1))),
+	)
+	server.files = map[string]string{
+		"/artifacts/av_1/files/s-1.md": "s-1\ns-2\n",
+		"/artifacts/av_2/files/s-1.md": "s-1\ns-2\ns-3\n",
+		"/artifacts/av_4/files/s-1.md": "one\n",
+		"/artifacts/av_6/files/s-1.md": "three\n",
+	}
+	fetch, err := cmd.ArtifactsForCheck(server.URL + "/v1/runs/run-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := fetch(context.Background(), dir, []string{"demo-script"}); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"index.json":                  server.index,
+		"notes.json":                  "[]",
+		"demo-script/main/v2/s-1.md":  "s-1\ns-2\ns-3\n",
+		"demo-script/other/v1/s-1.md": "one\n",
+	}
+	got := map[string]string{}
+	filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, path)
+		data, _ := os.ReadFile(path)
+		got[filepath.ToSlash(rel)] = string(data)
+		return nil
+	})
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("the working folder has\n%v\nwant\n%v", got, want)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "demo-script", "gone")); !os.IsNotExist(err) {
+		t.Errorf("demo-script/gone has a folder: %v", err)
+	}
+
+	// The pull leaves each withdrawn name out.
+	if _, err := run(t, "artifact", "pull"); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"main", "other", "gone"} {
+		if _, err := os.Stat(filepath.Join(root, ".qory", "artifacts", "demo-script", name)); !os.IsNotExist(err) {
+			t.Errorf("the pull made demo-script/%s: %v", name, err)
+		}
+	}
+}
+
+// checksModule is a module that declares a push check for pull-request and one for spec,
 // which reads questions; its program's #! line is for node.
 var checksModule = map[string]string{
 	"modules/checks/qory-module.yaml": "apiVersion: qory.dev/v1alpha1\nname: checks\npush_checks:\n" +
-		"  - type: branch\n    command: [bin/check, push, branch]\n" +
+		"  - type: pull-request\n    command: [bin/check, push, pull-request]\n" +
 		"  - type: spec\n    command: [bin/check, push, spec]\n    reads: [questions]\n",
 	"modules/checks/bin/check":         "#!/usr/bin/env node\n",
 	"modules/checks/skills/c/SKILL.md": "---\nname: c\ndescription: c\n---\n",
@@ -103,7 +287,7 @@ var checksModule = map[string]string{
 
 // newCheckedRepo is [newPushRepoWith] whose harness has [checksModule] beside hello,
 // for a walled run with the engine docker and a home outside the checkout, which it
-// returns; with docker "", for an unwalled run.
+// returns; with docker "", for a run with no wall section in forager.yaml.
 func newCheckedRepo(t *testing.T, docker string) (*pushRepo, string) {
 	t.Helper()
 	files := map[string]string{}
@@ -111,10 +295,14 @@ func newCheckedRepo(t *testing.T, docker string) (*pushRepo, string) {
 		files[name] = content
 	}
 	stack := "apiVersion: qory.dev/v1alpha1\ntarget:\n  runtime: claude\nmodules:\n  - name: hello\n    source: {path: modules/hello}\n" +
-		"  - name: checks\n    source: {path: modules/checks}\nworkflows:\n  hello:\n    access: write\n"
+		"  - name: checks\n    source: {path: modules/checks}\nworkflows:\n  hello:\n    access: write\n" + helloPlan
 	files["qory.yaml"] = ownStack(stack)
 	p := newPushRepoWith(t, "write", files)
 	if docker == "" {
+		if err := os.Remove(filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml")); err != nil {
+			t.Fatal(err)
+		}
+		p.flags = nil
 		return p, ""
 	}
 	walledBy(t, docker)
@@ -126,6 +314,8 @@ func newCheckedRepo(t *testing.T, docker string) (*pushRepo, string) {
 // checkDocker is the fake docker of [fakeDocker], with the commands of a push check's
 // container: the create, the start, which prints out and exits code, the inspect,
 // which reports that exit, and the removal. Each of those goes to the log it returns.
+// A scope check's container, whose create has --base, goes to [fakeDocker], which has it
+// exit 0.
 func checkDocker(t *testing.T, code int, out string) (string, string) {
 	t.Helper()
 	docker, _ := fakeDocker(t)
@@ -135,7 +325,15 @@ func checkDocker(t *testing.T, code int, out string) (string, string) {
 	writeFile(t, output, out)
 	script := filepath.Join(dir, "docker")
 	writeFile(t, script, `#!/bin/sh
+case "$1 $*" in
+"create "*" --base "*) : > `+dir+`/scope-$3 ;;
+esac
+case "$1" in
+start) test -e `+dir+`/scope-$3 && exec `+docker+` "$@" ;;
+inspect|rm) test -e `+dir+`/scope-$4 && exec `+docker+` "$@" ;;
+esac
 case "$*" in
+*" --base "*) exec `+docker+` "$@" ;;
 *qory-push-check-*)
 	echo "$*" >> `+log+`
 	case "$1" in
@@ -181,8 +379,9 @@ func specPush(t *testing.T) []byte {
 // TestTheAgentsPushIsCheckedBeforeItLeaves is a walled run whose harness declares a
 // check for spec: the run's open gets the check, a push of spec from behind the wall
 // gets 422 push_check_failed with the check's findings, a verdict passes unchecked, and
-// the check's container starts from the run's image, as the wall's user, with the
-// composed home read-only at its path.
+// the check's container starts from the wall's default image, as the wall's user, with
+// the composed home read-only at its path, a copy of the run's inputs.json read-only at
+// the file's path, and --inputs.
 func TestTheAgentsPushIsCheckedBeforeItLeaves(t *testing.T) {
 	docker, log := checkDocker(t, 1, "spec.md: the section Goal is missing\n")
 	p, home := newCheckedRepo(t, docker)
@@ -208,7 +407,7 @@ func TestTheAgentsPushIsCheckedBeforeItLeaves(t *testing.T) {
 	if checkErr != nil || refusal == nil {
 		t.Fatalf("the push of spec got %+v, %v, want a refusal\n%s", refusal, checkErr, checkLog(t, log))
 	}
-	if refusal.Status != 422 || refusal.Code != "push_check_failed" || refusal.Message != "Fix each finding below and push again. The check for spec failed:" ||
+	if refusal.Status != 422 || refusal.Code != "push_check_failed" || refusal.Message != "Fix each finding below and push again.\n  The check for spec failed:" ||
 		len(refusal.Findings) != 1 || refusal.Findings[0] != "spec.md: the section Goal is missing" {
 		t.Errorf("the refusal is %+v", refusal)
 	}
@@ -227,9 +426,8 @@ func TestTheAgentsPushIsCheckedBeforeItLeaves(t *testing.T) {
 		t.Fatalf("the check's container does not mount the run's home under %s read-only at its path:\n%s", home, created)
 	}
 	program := filepath.Join(composed[1], "modules", "checks", "bin", "check")
-	// The check's folders are in the run directory's push-checks, which is gone after the
-	// run. The run's user, 1000 by walledBy, passes through it and cannot list it, unless
-	// that user is this process's, whose folder it is.
+	// The check's folders are in the run directory's push-checks, qory's user's alone, which
+	// is gone after the run.
 	parent := filepath.Join(p.h.runDir, "push-checks")
 	for _, dst := range []string{"/qory-push-check/artifacts", "/qory-push-check/files"} {
 		folder := regexp.MustCompile(`src=(\S+),dst=` + dst + `,readonly`).FindStringSubmatch(created)
@@ -237,22 +435,22 @@ func TestTheAgentsPushIsCheckedBeforeItLeaves(t *testing.T) {
 			t.Errorf("the folder at %s is not in %s:\n%s", dst, parent, created)
 		}
 	}
-	// The wall's user is 1000:1000. When the test runs as that user too, no other user
-	// passes through the folder, so it stays qory's user's alone.
-	wantMode := fs.FileMode(0o711)
-	if os.Getuid() == 1000 {
-		wantMode = 0o700
-	}
-	if parentMode != wantMode {
-		t.Errorf("%s had mode %o during the check, want %o", parent, parentMode, wantMode)
+	if parentMode != 0o700 {
+		t.Errorf("%s had mode %o during the check, want 700", parent, parentMode)
 	}
 	if _, err := os.Stat(parent); !os.IsNotExist(err) {
 		t.Errorf("%s is left after the run: %v", parent, err)
 	}
+	// A copy of the run's inputs.json, in the run directory's push-checks, is mounted
+	// read-only at the file's path, which follows --inputs.
+	inputs := regexp.MustCompile(`--mount type=bind,src=(\S+),dst=(\S+/in/inputs\.json),readonly`).FindStringSubmatch(created)
+	if inputs == nil || filepath.Dir(filepath.Dir(inputs[1])) != parent {
+		t.Fatalf("the check's container does not mount a copy of the run's inputs.json from %s read-only at the file's path:\n%s", parent, created)
+	}
 	for _, want := range []string{
 		"--label dev.qory.run=" + p.runID, "--pids-limit 512",
 		"--network none", "--user 1000:1000",
-		"--entrypoint " + program + " example.com/agent:1 push spec /qory-push-check/files/spec.md",
+		"--entrypoint " + program + " example.com/agent:1 push spec --inputs " + inputs[2] + " /qory-push-check/files/spec.md",
 	} {
 		if !strings.Contains(created, want) {
 			t.Errorf("the check's container lacks %q:\n%s", want, created)
@@ -260,41 +458,153 @@ func TestTheAgentsPushIsCheckedBeforeItLeaves(t *testing.T) {
 	}
 }
 
-// TestAWalledRunWithoutPushChecksChecksNothing is a walled run whose harness declares
-// no push check: it sets no run API check, and no container of a check starts.
+// devcontainerImage is a run's image that a change to the repository's .devcontainer/
+// built, in place of the wall's default image example.com/agent:1 of [walledBy].
+const devcontainerImage = "example.com/devcontainer:1"
+
+// imageCheckDocker is [checkDocker] for a check that exits 1 with out from a container
+// of the wall's default image, and exits 0 and prints nothing from a container of
+// [devcontainerImage], whose node is /bin/true. Each command of a check's container goes
+// to the log it returns.
+func imageCheckDocker(t *testing.T, out string) (string, string) {
+	t.Helper()
+	docker, _ := fakeDocker(t)
+	dir := tempDir(t)
+	log := filepath.Join(dir, "checks.log")
+	output := filepath.Join(dir, "output")
+	fromRun := filepath.Join(dir, "from-run-image")
+	writeFile(t, output, out)
+	script := filepath.Join(dir, "docker")
+	writeFile(t, script, `#!/bin/sh
+case "$*" in
+*qory-push-check-*)
+	echo "$*" >> `+log+`
+	case "$1" in
+	create)
+		case "$*" in
+		*" `+devcontainerImage+` "*) : > `+fromRun+` ;;
+		*) rm -f `+fromRun+` ;;
+		esac
+		echo c0ffee ;;
+	start) test -e `+fromRun+` && exit 0; cat `+output+`; exit 1 ;;
+	inspect)
+		code=1
+		test -e `+fromRun+` && code=0
+		echo '{"Status":"exited","ExitCode":'$code',"Error":""}' ;;
+	esac
+	exit 0 ;;
+esac
+exec `+docker+` "$@"
+`)
+	if err := os.Chmod(script, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return script, log
+}
+
+// TestAPushCheckRunsInTheWallsDefaultImage is a walled run whose policy selects
+// [devcontainerImage], whose node is /bin/true, as the run's image: the check of a push
+// of spec runs in the wall's default image, so a push with a finding is still refused.
+func TestAPushCheckRunsInTheWallsDefaultImage(t *testing.T) {
+	docker, log := imageCheckDocker(t, "spec.md: the section Goal is missing\n")
+	p, _ := newCheckedRepo(t, docker)
+	p.policyImage = devcontainerImage
+	var check func(context.Context, session.RunAPIRequest) (*session.RunAPIRefusal, error)
+	p.onSetCheck = func(c func(context.Context, session.RunAPIRequest) (*session.RunAPIRefusal, error)) error {
+		check = c
+		return nil
+	}
+	var refusal *session.RunAPIRefusal
+	var checkErr error
+	p.run(t, func(string) {
+		if check == nil {
+			t.Error("the walled run's open has no RunAPICheck")
+			return
+		}
+		refusal, checkErr = check(context.Background(), session.RunAPIRequest{Path: "/artifacts", Body: specPush(t)})
+	}, func() (*session.Result, error) { return &session.Result{State: event.StateFailed, ExitCode: 3}, nil })
+	if checkErr != nil || refusal == nil || refusal.Status != 422 || !slices.Equal(refusal.Findings, []string{"spec.md: the section Goal is missing"}) {
+		t.Fatalf("the push of spec got %+v, %v, want 422 with the finding\n%s", refusal, checkErr, checkLog(t, log))
+	}
+	created := checkLog(t, log)
+	if !strings.Contains(created, " example.com/agent:1 push spec ") || strings.Contains(created, devcontainerImage) {
+		t.Errorf("the check's container does not start from example.com/agent:1 alone:\n%s", created)
+	}
+}
+
+// TestAMissingDefaultImageStopsARunWithPushChecks is a walled run from a run code with
+// push checks on an engine that does not have the wall's default image: the run stops
+// before the setup and the agent, with exit 2 and the fix line, and sets no check.
+func TestAMissingDefaultImageStopsARunWithPushChecks(t *testing.T) {
+	docker, log := checkDocker(t, 0, "")
+	script := filepath.Join(tempDir(t), "docker")
+	writeFile(t, script, "#!/bin/sh\ncase \"$*\" in\n\"image inspect --format {{.Id}} example.com/agent:1\")\n\techo 'Error response from daemon: No such image: example.com/agent:1' >&2\n\texit 1 ;;\nesac\nexec "+docker+" \"$@\"\n")
+	if err := os.Chmod(script, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := newCheckedRepo(t, script)
+	p.policyImage = devcontainerImage
+	setUp, joined := false, false
+	p.setup = func(string) { setUp = true }
+	r := p.run(t, func(string) { joined = true }, nil)
+	r.wantsClose(t, event.StateFailed, cmd.ExitInput)
+	if setUp || joined || slices.Contains(r.calls, "set run API check") {
+		t.Errorf("the run went on: %v, set up %v, joined %v", r.calls, setUp, joined)
+	}
+	wants(t, r.out, "qory run: Pull the wall's default image, then take the work item in again in Qory Apiary.\n  Push checks run in it, and the engine does not have the image example.com/agent:1; the code is used\n")
+	if got := checkLog(t, log); got != "" {
+		t.Errorf("a check's container ran:\n%s", got)
+	}
+}
+
+// TestAWalledRunWithoutPushChecksChecksNothing is a walled run from a run code whose harness
+// declares no push check and whose types mark no member that qory fills: it sets the run API
+// check once, so its setup stores nothing before the session's inputs, and no container of
+// a check starts.
 func TestAWalledRunWithoutPushChecksChecksNothing(t *testing.T) {
 	docker, log := checkDocker(t, 1, "a finding\n")
-	p := newPushRepo(t, "write")
+	unmarked := strings.NewReplacer(", x-qory-fill: pushed-commits", "", ", x-qory-fill: pushed-head", "",
+		", x-qory-fill: pushed-base-branch", "", ", x-qory-fill: pushed-base", "", ", x-qory-fill: pushed-branch", "")
+	process := unmarked.Replace(pullRequestProcess)
+	if strings.Contains(process, "x-qory-fill") {
+		t.Fatalf("the process.yaml still has a mark:\n%s", process)
+	}
+	p := newPushRepoWith(t, "write", map[string]string{"modules/hello/process.yaml": process})
 	walledBy(t, docker)
 	p.flags = []string{"--home", filepath.Join(tempDir(t), "home")}
 	r := p.run(t, func(dir string) { writeFile(t, filepath.Join(dir, "left.txt"), "left\n") }, nil)
 	r.wantsClose(t, event.StateSucceeded, 0)
-	if slices.Contains(r.calls, "set run API check") {
-		t.Errorf("the run set a run API check: %v", r.calls)
+	if set := slices.Index(r.calls, "set run API check"); set < 0 || slices.Index(r.calls[set+1:], "set run API check") >= 0 {
+		t.Errorf("the run API check was set %v, want once", r.calls)
 	}
 	if got := checkLog(t, log); got != "" {
 		t.Errorf("a check's container ran:\n%s", got)
 	}
 }
 
-// TestAnUnwalledRunSetsNoCheck is an unwalled run whose harness declares push checks:
-// it sets no run API check, and its push step stores the version unchecked.
+// TestAnUnwalledRunSetsNoCheck is a write run with no wall whose harness declares push
+// checks: it stops before the join with write_needs_wall, sets no run API check, and
+// posts no version.
 func TestAnUnwalledRunSetsNoCheck(t *testing.T) {
 	p, _ := newCheckedRepo(t, "")
 	r := p.run(t, func(dir string) { writeFile(t, filepath.Join(dir, "left.txt"), "left\n") }, nil)
-	r.wantsClose(t, event.StateSucceeded, 0)
+	r.wantsClose(t, event.StateFailed, 1)
+	if want := []session.Outcome{{State: "failed", Reason: "write_needs_wall", ExitCode: -1}}; !slices.Equal(r.closes, want) {
+		t.Errorf("the run closed with %v, want %v", r.closes, want)
+	}
 	if slices.Contains(r.calls, "set run API check") {
 		t.Errorf("the unwalled run set a run API check: %v", r.calls)
 	}
-	if posts, _, stored := p.api.counts(); posts != 1 || stored != 1 {
-		t.Errorf("%d POST and %d versions, want 1 and 1\n%s", posts, stored, r.out)
+	if posts, _, stored := p.api.counts(); posts != 0 || stored != 0 {
+		t.Errorf("%d POST and %d versions, want none\n%s", posts, stored, r.out)
 	}
 }
 
-// TestTheCheckIsSetBeforeTheSetupAndTheJoin is a walled run whose harness declares a
-// check for spec: the run sets its run API check once, before the image, the setup and
-// the join, and a push of spec from the setup container, which the check gets as the
-// run's forwarder gives it, gets 422 with the check's finding.
+// TestTheCheckIsSetBeforeTheSetupAndTheJoin is a walled run from a run code whose harness
+// declares a check for spec: the run sets its run API check once, before the image, the
+// setup and the join. A push of spec from the setup container, which the check gets as the
+// run's forwarder gives it, gets 422 before the session's inputs, with no container of the
+// check; the same push from the session gets 422 with the check's finding.
 func TestTheCheckIsSetBeforeTheSetupAndTheJoin(t *testing.T) {
 	docker, _ := checkDocker(t, 1, "spec.md: a finding\n")
 	p, _ := newCheckedRepo(t, docker)
@@ -313,17 +623,25 @@ func TestTheCheckIsSetBeforeTheSetupAndTheJoin(t *testing.T) {
 		fromSetup, setupErr = check(context.Background(), session.RunAPIRequest{Path: "/artifacts", Body: specPush(t)})
 	}
 	joined := false
+	var fromSession *session.RunAPIRefusal
+	var sessionErr error
 	r := p.run(t, func(string) {
 		joined = true
 		if check == nil {
 			t.Error("the session joined with no run API check set")
+			return
 		}
+		fromSession, sessionErr = check(context.Background(), session.RunAPIRequest{Path: "/artifacts", Body: specPush(t)})
 	}, func() (*session.Result, error) { return &session.Result{State: event.StateFailed, ExitCode: 3}, nil })
 	if !joined {
 		t.Error("the session did not join")
 	}
-	if setupErr != nil || fromSetup == nil || fromSetup.Status != 422 || !slices.Equal(fromSetup.Findings, []string{"spec.md: a finding"}) {
-		t.Errorf("the setup container's push got %+v, %v, want 422 with the finding", fromSetup, setupErr)
+	if setupErr != nil || fromSetup == nil || fromSetup.Status != 422 || len(fromSetup.Findings) != 0 ||
+		!strings.HasPrefix(fromSetup.Message, "Run this from the session, not from a setup command or a hook at its start.\n") {
+		t.Errorf("the setup container's push got %+v, %v, want 422 before the inputs", fromSetup, setupErr)
+	}
+	if sessionErr != nil || fromSession == nil || fromSession.Status != 422 || !slices.Equal(fromSession.Findings, []string{"spec.md: a finding"}) {
+		t.Errorf("the session's push got %+v, %v, want 422 with the finding", fromSession, sessionErr)
 	}
 	set := slices.Index(r.calls, "set run API check")
 	if set < 0 || slices.Index(r.calls[set+1:], "set run API check") >= 0 {
@@ -353,14 +671,14 @@ func TestACheckThatCannotBeSetStopsTheRun(t *testing.T) {
 	if slices.Contains(r.calls, "setup") || joined {
 		t.Errorf("the run went on after the failed set: %v, joined %v", r.calls, joined)
 	}
-	wants(t, r.out, "qory run: Take the work item in again in Qory Apiary: turning on the push checks for the POSTs from behind the wall failed, so the run stopped before the setup: Call SetRunAPICheck before Setup: the setup started; the code is used\n")
+	wants(t, r.out, "qory run: Take the work item in again in Qory Apiary.\n  Turning on the push checks for the POSTs from behind the wall failed, so the run stopped before the setup: Call SetRunAPICheck before Setup: the setup started; the code is used\n")
 }
 
 // TestThePushStepChecksItsVersion is a walled run whose harness declares a check for
 // branch: a check that exits 1 stops the step before its POST, the step's lines have
 // the fix line and the findings, and the run fails as on another push failure.
 func TestThePushStepChecksItsVersion(t *testing.T) {
-	docker, log := checkDocker(t, 1, "branch.json: the ref is not the work item's\n")
+	docker, log := checkDocker(t, 1, "pull-request.json: the title is not the work item's\n")
 	p, _ := newCheckedRepo(t, docker)
 	r := p.run(t, func(dir string) { writeFile(t, filepath.Join(dir, "left.txt"), "left\n") }, nil)
 	r.wantsClose(t, event.StateFailed, 1)
@@ -371,17 +689,17 @@ func TestThePushStepChecksItsVersion(t *testing.T) {
 		t.Errorf("the push step ended %s, want failed\n%s", state, r.out)
 	}
 	wants(t, r.log(),
-		"qory run: "+versionWays+", then take the work item in again: qory pushed qory/"+workItem+", and the version of the artifact branch was not stored: the version did not pass the check for branch; the code is used\n"+
-			"qory run: The check for branch failed:\nqory run: branch.json: the ref is not the work item's\n")
-	if strings.Contains(r.log(), "push again") || strings.Count(r.out, "The check for branch failed:") != 1 {
+		"qory run: "+notStoredFix+deleteBranch+"; qory pushed qory/"+workItem+", and the version of the artifact pull-request was not stored: the version did not pass the check for pull-request; the code is used\n"+
+			"qory run: The check for pull-request failed:\nqory run: pull-request.json: the title is not the work item's\n")
+	if strings.Contains(r.log(), "push again") || strings.Count(r.out, "The check for pull-request failed:") != 1 {
 		t.Errorf("the step's lines have \"push again\", or the check's line not once:\n%s", r.out)
 	}
-	if !strings.Contains(checkLog(t, log), "/qory-push-check/files/branch.json") {
-		t.Errorf("the check did not get branch.json:\n%s", checkLog(t, log))
+	if !strings.Contains(checkLog(t, log), "/qory-push-check/files/pull-request.json") {
+		t.Errorf("the check did not get pull-request.json:\n%s", checkLog(t, log))
 	}
 }
 
-// TestThePushStepStoresAVersionThatPasses is a walled run whose check of branch exits 0:
+// TestThePushStepStoresAVersionThatPasses is a walled run whose check of pull-request exits 0:
 // the step stores the version.
 func TestThePushStepStoresAVersionThatPasses(t *testing.T) {
 	docker, log := checkDocker(t, 0, "")
@@ -391,9 +709,36 @@ func TestThePushStepStoresAVersionThatPasses(t *testing.T) {
 	if posts, _, stored := p.api.counts(); posts != 1 || stored != 1 {
 		t.Errorf("%d POST and %d versions, want 1 and 1\n%s", posts, stored, r.out)
 	}
-	if !strings.Contains(checkLog(t, log), "/qory-push-check/files/branch.json") {
+	if !strings.Contains(checkLog(t, log), "/qory-push-check/files/pull-request.json") {
 		t.Errorf("the check did not run:\n%s", checkLog(t, log))
 	}
+}
+
+// TestAPushCheckWhoseFetchFailsClosesRunAPIFailed is the run of
+// [TestThePushStepStoresAVersionThatPasses] whose read of the artifact index gets a 500 once
+// the session ran: the fetch of the check fails, the step stores nothing, and the run closes
+// failed with run_api_failed.
+func TestAPushCheckWhoseFetchFailsClosesRunAPIFailed(t *testing.T) {
+	docker, _ := checkDocker(t, 0, "")
+	p, _ := newCheckedRepo(t, docker)
+	var ran atomic.Bool
+	p.api.index = func(_ int, w http.ResponseWriter) bool {
+		if !ran.Load() {
+			return false
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+		return true
+	}
+	r := p.run(t, func(dir string) {
+		writeFile(t, filepath.Join(dir, "left.txt"), "left\n")
+		ran.Store(true)
+	}, nil)
+	r.wantsClose(t, event.StateFailed, 1)
+	r.wantsReason(t, string(contracts.EndCodeRunAPIFailed))
+	if posts, _, _ := p.api.counts(); posts != 0 {
+		t.Errorf("%d POST, want none\n%s", posts, r.out)
+	}
+	wants(t, r.out, "the fetch of the artifacts for the check of pull-request failed")
 }
 
 // TestAHomeWhosePushChecksDoNotReadStopsTheRun is a walled run whose composed home has a
@@ -417,7 +762,7 @@ func TestAHomeWhosePushChecksDoNotReadStopsTheRun(t *testing.T) {
 	if setUp || joined {
 		t.Errorf("the setup ran %v, the agent ran %v, want neither", setUp, joined)
 	}
-	wants(t, r.out, "qory run: Take the work item in again in Qory Apiary, so that the new run composes the harness again: the push checks in "+file+" could not be read: it is not JSON in the form the compose writes: unexpected end of JSON input; the code is used\n")
+	wants(t, r.out, "qory run: Take the work item in again in Qory Apiary, so that the new run composes the harness again.\n  The push checks in "+file+" could not be read: it is not JSON in the form the compose writes: unexpected end of JSON input; the code is used\n")
 	if got := checkLog(t, log); got != "" {
 		t.Errorf("a check's container ran:\n%s", got)
 	}
@@ -447,7 +792,7 @@ func TestAHomeWhosePushChecksDoNotReadStopsARunWithNoCode(t *testing.T) {
 	if cmd.ExitCode(err) != cmd.ExitInput || joined {
 		t.Errorf("exit %d (%v), the agent ran %v, want exit %d and no agent\n%s", cmd.ExitCode(err), err, joined, cmd.ExitInput, out)
 	}
-	wants(t, out, "qory run: Compose the harness again, and run again. The push checks in "+file+" could not be read: it is not JSON in the form the compose writes: unexpected end of JSON input.\n")
+	wants(t, out, "qory run: Compose the harness again, and run again.\n  The push checks in "+file+" could not be read: it is not JSON in the form the compose writes: unexpected end of JSON input.\n")
 }
 
 // TestACheckThatDidNotFinishIsAStatusLine is a push whose check's container the engine
@@ -532,7 +877,7 @@ func TestARunAPIThatFailsStopsARunWithPushChecks(t *testing.T) {
 	if joined || slices.Contains(r.calls, "setup") || slices.Contains(r.calls, "set run API check") {
 		t.Errorf("the run went on: %v, joined %v", r.calls, joined)
 	}
-	wants(t, r.out, "qory run: Take the work item in again in Qory Apiary, through a gateway that sends the run API address: the push checks read the artifacts through the run API, which failed: Open another run to reach the run API: this run is closed; the code is used\n")
+	wants(t, r.out, "qory run: Take the work item in again in Qory Apiary, through a gateway that sends the run API address.\n  The push checks read the artifacts through the run API, which failed: Open another run to reach the run API: this run is closed; the code is used\n")
 }
 
 // TestAWritableMountInTheHomeStopsARunCodeWithPushChecks is a walled run from a run code
@@ -582,5 +927,81 @@ func TestAWritableMountInTheHomeStopsARunCodeWithPushChecks(t *testing.T) {
 	r := p.run(t, func(string) { joined = true }, nil)
 	if !joined || r.err != nil {
 		t.Errorf("--mount %s:ro: joined %v, %v, want the agent started\n%s", mount, joined, r.err, r.out)
+	}
+}
+
+// pullRequestPush is a POST body of /artifacts that pushes a version of pull-request with
+// the file content.
+func pullRequestPush(t *testing.T, content string) []byte {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{"type": "pull-request", "name": "main", "files": []map[string]any{
+		{"filename": "pull-request.json", "content_type": "application/json", "content_base64": []byte(content)},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
+// TestASessionCannotSetAMemberThatQoryFills is a walled write run whose harness declares
+// no push check and whose workflow has no verdict limit: the run still sets its run API
+// check. A push of pull-request that sets base, a member that qory fills, from the session
+// gets 422 with the line of the outbox, and a push that sets none passes; from the setup
+// container, before the session's inputs, a push and a verdict are refused. The session's outbox, a push that does not reach the check, is stored
+// with base filled from the push.
+func TestASessionCannotSetAMemberThatQoryFills(t *testing.T) {
+	const line = "Remove base from the pull-request output: qory fills it at the push."
+	p := newPushRepo(t, "write")
+	p.noOutput = true
+	var check func(context.Context, session.RunAPIRequest) (*session.RunAPIRefusal, error)
+	p.onSetCheck = func(c func(context.Context, session.RunAPIRequest) (*session.RunAPIRefusal, error)) error {
+		check = c
+		return nil
+	}
+	post := func(content string) (*session.RunAPIRefusal, error) {
+		if check == nil {
+			t.Error("the run set no run API check")
+			return nil, nil
+		}
+		return check(context.Background(), session.RunAPIRequest{Path: "/artifacts", Body: pullRequestPush(t, content)})
+	}
+	wantLine := func(where string, refusal *session.RunAPIRefusal, err error) {
+		t.Helper()
+		if err != nil || refusal == nil || refusal.Status != 422 || refusal.Code != "push_check_failed" || refusal.Message != line {
+			t.Errorf("%s: the push of base got %+v, %v, want 422 with %q", where, refusal, err, line)
+		}
+	}
+	// Before the session's inputs, the setup container stores nothing: the push and the
+	// verdict get the line of that rule.
+	const beforeInputs = "Run this from the session, not from a setup command or a hook at its start.\n" +
+		"  qory checks what a run stores once the session's inputs.json exists, and it does not yet."
+	p.setup = func(string) {
+		refusal, err := post(`{"title":"Add a file","base":{"collection":"R_1001"}}`)
+		if err != nil || refusal == nil || refusal.Message != beforeInputs {
+			t.Errorf("the setup container: the push of base got %+v, %v, want %q", refusal, err, beforeInputs)
+		}
+		if check != nil {
+			verdict, err := check(context.Background(), session.RunAPIRequest{Path: "/verdict", Body: []byte(`{"verdict":"passed"}`)})
+			if err != nil || verdict == nil || verdict.Message != beforeInputs {
+				t.Errorf("the verdict got %+v, %v, want %q", verdict, err, beforeInputs)
+			}
+		}
+	}
+	r := p.run(t, func(dir string) {
+		writeFile(t, filepath.Join(dir, "committed.txt"), "committed\n")
+		commitAll(t, dir, "Add a file")
+		refusal, err := post(`{"title":"Add a file","base":{"collection":"R_1001"}}`)
+		wantLine("the session", refusal, err)
+		if refusal, err := post(`{"title":"Add a file"}`); refusal != nil || err != nil {
+			t.Errorf("the push with no base got %+v, %v, want nil, nil", refusal, err)
+		}
+		writeFile(t, filepath.Join(dir, ".qory", "outbox", "pull-request", "pull-request.json"), `{"title":"Add a file"}`)
+	}, nil)
+	r.wantsClose(t, event.StateSucceeded, 0)
+	if posts, _, stored := p.api.counts(); posts != 1 || stored != 1 {
+		t.Fatalf("%d POST and %d versions, want 1 and 1\n%s", posts, stored, r.out)
+	}
+	if doc := p.api.document(t, 1); pathOf(doc["base"]) != p.first {
+		t.Errorf("the stored base is %v, want the start commit %s that qory filled", doc["base"], p.first)
 	}
 }
