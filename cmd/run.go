@@ -626,7 +626,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			if server != nil {
 				apiary = server.URL
 			}
-			wallEnv := runWallEnv{setupContainer: func() bool { return spec.setupContainer }}
+			wallEnv := runWallEnv{setupContainer: func() bool { return spec.setupContainer }, controlPlane: remote || id != nil}
 			if conf.Forager != nil && conf.Forager.Wall != nil {
 				wallEnv.file, wallEnv.names = conf.Forager.File, conf.Forager.Wall.Env
 			}
@@ -906,13 +906,13 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if startSnapshot != "" {
 					q.StartArtifacts = filepath.Join(in, startArtifactsDir)
 				}
-				file, data, err := fromCode.writeInputs(in, q)
+				file, data, raw, err := fromCode.writeInputs(in, q)
 				if err != nil {
 					return keyedError(fromCode, inputsNotWritten(err))
 				}
 				// A person's push check gets no --inputs, as it got none before its run had the file.
 				if dispatched {
-					checks.setInputs(file, data)
+					checks.setInputs(file, raw)
 				}
 				if err := copyInputs(at.home, data); err != nil {
 					if !dispatched {
@@ -3475,7 +3475,7 @@ func unusedEnv(report io.Writer, serverURL string, wallEnv runWallEnv) func(sess
 		for _, v := range applied {
 			for _, l := range v.Lost {
 				if l.Why == session.WhyNotAgent {
-					if text := notAgentLine(v, l, noticed, wallEnv); text != "" {
+					if text := notAgentLine(v, l, noticed, wallEnv, host); text != "" {
 						fmt.Fprintln(report, text)
 					}
 					continue
@@ -3487,7 +3487,8 @@ func unusedEnv(report io.Writer, serverURL string, wallEnv runWallEnv) func(sess
 				if given == "" {
 					given = v.Name
 				}
-				fmt.Fprintf(report, "qory run: %s from --env is not used: %s\n", accesskey.ShownName(given, false), whyUnused(v.From, l.Why, host))
+				shown := accesskey.ShownName(given, false)
+				fmt.Fprintln(report, unusedLine(shown, whyUnused(v.Name, shown, v.From, l.Why, host, wallEnv.controlPlane)))
 			}
 		}
 	}
@@ -3497,24 +3498,31 @@ func unusedEnv(report io.Writer, serverURL string, wallEnv runWallEnv) func(sess
 // forager.yaml it is in, and names, its names in order. setupContainer reports whether
 // the run's setup container got the run's variables: Forager then prints the fix for a
 // forge token or a model key passed without AGENT_ itself. Nil reports false.
+// controlPlane reports whether the run is from a control plane, which keeps the run's
+// model keys; a run with no control plane has them in forager.yaml.
 type runWallEnv struct {
 	file           string
 	names          []string
 	setupContainer func() bool
+	controlPlane   bool
 }
 
 // notAgentLine is the text qory run prints for l, a value of v that Forager left out of
-// a walled agent's container as not_agent, empty for none. A value of --env or wall.env
-// passed by v's name, without AGENT_, gets the notice that names the AGENT_ name that
-// brings it in, as the agent gets only AGENT_ names, the first time for that name in noticed: once
-// per name for the run, naming the source Forager's record lists first, --env before
-// wall.env. The notice is true in every walled run, whether its setup runs in a setup
-// container, in the agent's container, or not at all. No notice is printed when the
-// agent gets v from an AGENT_ name already, nor when the AGENT_ name would not bring v
-// in either: Forager's deny list, denied-variables.json, matches v, so a walled run
-// refuses the AGENT_ name, or Forager's record has v fixed. Then a value of --env gets
-// the line of why it is not used, the deny list's reason first, as Forager checks it
-// first. The server's values get none.
+// a walled agent's container as not_agent, empty for none. l.WithPrefix is what Forager
+// would do with the value if the same source passed it by v's AGENT_ name. A value of
+// --env or wall.env that the AGENT_ name brings in gets the notice that names the AGENT_
+// name, as the agent gets only AGENT_ names, the first time for that name in noticed:
+// once per name for the run, naming the source Forager's record lists first, --env
+// before wall.env. The notice is true in every walled run, whether its setup runs in a
+// setup container, in the agent's container, or not at all. No line is printed when the
+// agent gets v from an AGENT_ name already, nor when the source passed the AGENT_ name
+// too: [unusedEnv] prints the line of a value of the AGENT_ name from --env that lost.
+// When the AGENT_ name would not bring v in either, a value of --env gets the line of
+// why it is not used, and a value of wall.env none: a deny list (Forager's, the
+// runtime's or its model overrides), the harness's fixed value, another source's value,
+// a rest after AGENT_ that is not a variable's name, or the endpoint rule of the model
+// key; a reason this build of qory does not know gets the line without a reason. host
+// names the server, as in [whyUnused]. The server's values get none.
 //
 // A forge token or a model key of the deny list passed without AGENT_ gets, in a run
 // whose setup container did not get it, the refusal a walled run gives its AGENT_ name,
@@ -3522,18 +3530,13 @@ type runWallEnv struct {
 // wall.env. A run whose setup container got it has Forager's line for it, and a value
 // of --env the line of why it is not used. The notice and these refusals have long
 // names shortened by [exports.Fit].
-//
-// shortcut: a name that only the runtime's deny list or model overrides match still gets
-// the notice: Forager's record gives not_agent alone for it, and the runtime's lists are
-// not checked here; replace it once the record gives the deny reason beside not_agent.
-func notAgentLine(v session.AppliedVariable, l session.Loss, noticed map[string]bool, wallEnv runWallEnv) string {
+func notAgentLine(v session.AppliedVariable, l session.Loss, noticed map[string]bool, wallEnv runWallEnv, host string) string {
 	source := map[string]string{session.FromRun: "--env", session.FromMachine: "wall.env"}[l.From]
 	if source == "" || v.Given != "" {
 		return ""
 	}
 	shown := accesskey.ShownName(v.Name, false)
 	_, fault, err := config.CheckAgentName(config.AgentPrefix + v.Name)
-	denied := err != nil || fault != config.AgentNameFine
 	credential := err == nil && (fault == config.AgentNameForgeToken || fault == config.AgentNameModelKey)
 	switch {
 	case credential && (wallEnv.setupContainer == nil || !wallEnv.setupContainer()):
@@ -3548,27 +3551,48 @@ func notAgentLine(v session.AppliedVariable, l session.Loss, noticed map[string]
 			return exports.Fit("qory run: " + refusal.Error())
 		}
 		return ""
-	case denied || v.From == session.FromFixed:
-		if l.From != session.FromRun {
+	case l.WithPrefix == session.WithPrefixApplies:
+		if noticed[v.Name] {
 			return ""
 		}
-		why := session.WhyFixed
-		if denied {
-			why = session.WhyDenied
-		}
-		return fmt.Sprintf("qory run: %s from --env is not used: %s", shown, whyUnused(v.From, why, ""))
-	case noticed[v.Name]:
+		noticed[v.Name] = true
+		return exports.Fit(fmt.Sprintf("qory run: use %s in %s: the agent gets only %s names", accesskey.ShownName(config.AgentPrefix+v.Name, false), source, config.AgentPrefix))
+	case l.From != session.FromRun:
 		return ""
 	}
-	noticed[v.Name] = true
-	return exports.Fit(fmt.Sprintf("qory run: use %s in %s: the agent gets only %s names", accesskey.ShownName(config.AgentPrefix+v.Name, false), source, config.AgentPrefix))
+	why := l.WithPrefix
+	switch why {
+	case "":
+		// The source passed the AGENT_ name too.
+		return ""
+	case session.WhyNotAgent:
+		why = session.WhyDenied
+	}
+	return unusedLine(shown, whyUnused(v.Name, shown, v.From, why, host, wallEnv.controlPlane))
 }
 
-// whyUnused says why a value of --env was left out: why is Forager's reason, and from
-// the source whose value the run applies instead, host naming the server's.
-func whyUnused(from, why, host string) string {
+// unusedLine is the line for the value of --env passed by shown that is not used, with
+// why, the reason [whyUnused] gives, after it; a line without a reason when why is empty.
+func unusedLine(shown, why string) string {
+	if why == "" {
+		return "qory run: " + shown + " from --env is not used"
+	}
+	return "qory run: " + shown + " from --env is not used: " + why
+}
+
+// whyUnused says why a value of --env for the variable name, passed by shown, was left
+// out: why is Forager's reason, and from the source whose value the run applies instead,
+// host naming the server's. It is empty for a reason this build of qory does not know. A
+// name denied that Forager's deny list does not list, nor refuse after AGENT_, is on a
+// list of the runtime's: its deny list or its model overrides, as qory sets no other. A
+// model endpoint whose host no model key has names where to add one: Qory Apiary for a
+// run from a control plane, else forager.yaml.
+func whyUnused(name, shown, from, why, host string, controlPlane bool) string {
 	switch why {
 	case session.WhyDenied:
+		if _, fault, err := config.CheckAgentName(config.AgentPrefix + name); err == nil && fault == config.AgentNameFine {
+			return "the agent's runtime sets it, so a run never takes it from --env"
+		}
 		return "no source may set it"
 	case session.WhyFixed:
 		return "the harness sets it"
@@ -3580,8 +3604,16 @@ func whyUnused(from, why, host string) string {
 			return "the harness sets it"
 		}
 		return "the " + from + " value wins"
+	case session.WhyEndpointUncovered:
+		place := "under gateway.credentials in " + config.ForagerFileName
+		if controlPlane {
+			place = "in Qory Apiary"
+		}
+		return "the run has no model key for its host. Add a model key for that host " + place + ", or leave " + shown + " out"
+	case session.WhyEndpointUnreadable:
+		return "its value must be an https URL with a host, an optional port and no user name"
 	}
-	return "Forager left it out (" + why + ")"
+	return ""
 }
 
 // passed is what qory passed Forager that its refusal of a mount names: foragerDir,

@@ -696,6 +696,19 @@ func TestAFindingStopsThePush(t *testing.T) {
 	}
 }
 
+// TestAFindingLosesItsFormatCharacters is a check whose finding has U+202E, U+200B,
+// U+2028, U+E0041 and the joiner U+200D: the finding keeps only the joiner, so no name
+// in it shows reversed.
+func TestAFindingLosesItsFormatCharacters(t *testing.T) {
+	f := newFixture(t, "#!/usr/bin/env node")
+	f.e.exit(1, "spec‮.md: a​b c\U000E0041 \U0001F469‍\U0001F4BB\n", "")
+	r, err := f.post(t, "/artifacts", pushBody(t, "spec", [2]string{"spec.md", "x"}))
+	want := []string{"spec.md: abc \U0001F469‍\U0001F4BB"}
+	if err != nil || r == nil || !slices.Equal(r.Findings, want) {
+		t.Fatalf("got %+v, %v, want %q", r, err, want)
+	}
+}
+
 // TestStderrIsReadWhenStdoutIsEmpty is a check that prints its findings on stderr
 // alone: the first finding says so, and the lines of stderr follow it, masked and
 // without control characters, at most 200 findings with that line. A check that prints

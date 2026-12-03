@@ -29,7 +29,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/qoryai/forager/accesskey"
@@ -38,6 +37,7 @@ import (
 
 	"github.com/qoryai/qory/internal/compose"
 	"github.com/qoryai/qory/internal/exports"
+	"github.com/qoryai/qory/internal/primitives"
 	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/runapi"
 )
@@ -196,7 +196,8 @@ type Checker struct {
 	// Mask replaces each secret value of the run in a text; nil leaves the text as it is.
 	Mask func(string) string
 	// Inputs is the path of the run's inputs.json, "" for a run with none, and InputsData
-	// the bytes qory wrote there. The check's container mounts a copy of InputsData
+	// the file with the run's inputs as they came, without the escapes of hidden characters
+	// that the agent's file has. The check's container mounts a copy of InputsData
 	// read-only at Inputs, which the run's user can read, and the program gets
 	// --inputs <path> after the command's arguments, before the pushed files' paths.
 	Inputs     string
@@ -456,8 +457,9 @@ func (c *Checker) tempFolder() (string, error) {
 	return dir, nil
 }
 
-// copyInputs writes data, the bytes of the run's inputs.json at path, into dir, a folder
-// of [Checker.tempFolder], under the file's name, and returns the copy's path.
+// copyInputs writes data, the check's content for the run's inputs.json at path
+// ([Checker.InputsData]), into dir, a folder of [Checker.tempFolder], under the file's
+// name, and returns the copy's path.
 func copyInputs(path string, data []byte, dir string) (string, error) {
 	copied := filepath.Join(dir, filepath.Base(path))
 	if err := writeNew(copied, data); err != nil {
@@ -756,7 +758,7 @@ func (c *Checker) mask(text string) string {
 
 // findings are the findings of a check that exited with code: the lines of stdout; when
 // stdout has none, [textStderrLabel] and then the lines of stderr; when neither has one,
-// [textNoOutput] alone. Each line is without control characters and masked, cut to
+// [textNoOutput] alone. Each line is as [cleanLine] cleans it and masked, cut to
 // [maxFinding] characters, at most [maxFindings] of them, the label included. An empty
 // line is no finding.
 func findings(code int, stdout, stderr []byte, mask func(string) string) []string {
@@ -781,8 +783,8 @@ func findings(code int, stdout, stderr []byte, mask func(string) string) []strin
 	return append(label, lines...)
 }
 
-// cleanLines are the lines of b without control characters, and without the lines that
-// are then empty or blank.
+// cleanLines are the lines of b as [cleanLine] cleans them, without the lines that are
+// then empty or blank.
 func cleanLines(b []byte) []string {
 	var out []string
 	for _, line := range strings.Split(string(b), "\n") {
@@ -793,10 +795,12 @@ func cleanLines(b []byte) []string {
 	return out
 }
 
-// cleanLine is line as valid UTF-8 without control characters.
+// cleanLine is line as valid UTF-8 without the characters that [primitives.StopsLine]
+// stops: control characters, format characters other than U+200C and U+200D, and U+2028
+// and U+2029, so that no character such as U+202E shows a name in it reversed.
 func cleanLine(line string) string {
 	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		if primitives.StopsLine(r) {
 			return -1
 		}
 		return r
@@ -857,7 +861,7 @@ func engineError(errOut []byte, err error) string {
 	return err.Error()
 }
 
-// lastLine is the last line of b that is not blank, without control characters.
+// lastLine is the last line of b that is not blank, as [cleanLine] cleans it.
 func lastLine(b []byte) string {
 	lines := cleanLines(b)
 	if len(lines) == 0 {

@@ -40,8 +40,9 @@ func exportingCheckout(t *testing.T, command string) (root, home string) {
 // which the agent gets as LOG_DIR, a name module core exports, and whose --env sets
 // AGENT_CORE_SCRIPTS, another: an export is a written default, so the server's value and
 // the run's win over it, the deny list leaves out the configuration's DOCKER_HOST, and CODEX_HOME
-// stays fixed over --env, at the walled Codex home, which the agent does not get from a
-// name without AGENT_. The report records every export as a default.
+// stays fixed over --env, at the walled Codex home. The agent gets no name without
+// AGENT_, and Codex's list denies AGENT_CODEX_HOME too, so qory run says that the
+// runtime sets it. The report records every export as a default.
 func TestRunTakesAModuleExportAsADefault(t *testing.T) {
 	root, home := exportingCheckout(t, "codex")
 	rep, err := report.Read(filepath.Join(root, ".qory", "harness-report.json"))
@@ -63,7 +64,7 @@ func TestRunTakesAModuleExportAsADefault(t *testing.T) {
 	if cmd.ExitCode(err) != 4 {
 		t.Fatalf("run returned %v (exit %d)\n%s", err, cmd.ExitCode(err), out)
 	}
-	wants(t, out, "qory run: CODEX_HOME from --env is not used: the harness sets it\n")
+	wants(t, out, "qory run: CODEX_HOME from --env is not used: the agent's runtime sets it, so a run never takes it from --env\n")
 	lacks(t, out, "CORE_SCRIPTS from --env", "CODEX_HOME from --env reaches")
 	data, err := os.ReadFile(log)
 	if err != nil {
@@ -108,7 +109,7 @@ func TestRunComposesOverTheReportsMarks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	wants(t, out, "TOOL_PRELOAD=*** CODEX_HOME="+home+"/codex\n", "qory run: CODEX_HOME from --env is not used: no source may set it\n")
+	wants(t, out, "TOOL_PRELOAD=*** CODEX_HOME="+home+"/codex\n", "qory run: CODEX_HOME from --env is not used: the agent's runtime sets it, so a run never takes it from --env\n")
 	lacks(t, out, "TOOL_PRELOAD from --env", "/forged")
 	again, err := report.Read(path)
 	if err != nil {

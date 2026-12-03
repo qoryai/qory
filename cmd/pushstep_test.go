@@ -177,7 +177,7 @@ func (a *pushAPI) serve(w http.ResponseWriter, r *http.Request) {
 		outputs := cmp.Or(a.outputs, pullRequestOutputs)
 		stage := `{"id":"st_a"}`
 		if a.round != 0 && a.rounds != 0 {
-			stage = fmt.Sprintf(`{"id":"st_a","round":%d,"rounds":%d}`, a.round, a.rounds)
+			stage = fmt.Sprintf(`{"id":"st_a","slug":"a","round":%d,"rounds":%d}`, a.round, a.rounds)
 		}
 		fmt.Fprintf(w, `{"version":1,"work_item":{"id":%q,"number":1},"run":%s,"stage":%s,"inputs":%s,"outputs":%s,"verdict":%s,"pushed_commits":%s}`, workItem, run, stage, cmp.Or(a.inputs, "[]"), outputs, verdict, pushed)
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/runs/r/artifacts":

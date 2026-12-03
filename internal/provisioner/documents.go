@@ -35,8 +35,9 @@ var compiledDocuments = sync.OnceValues(func() (*jsonschema.Schema, error) {
 // contracts.MaxInputs bytes; run_settings is checked as [checkRunSettings] describes; and for
 // a subject of the kind work_item, inputs.domain must be the domain and
 // inputs.work_item.id the subject's id, as documents.schema.json states. A subject of
-// another kind has no such rule. Inputs are the documents' bytes, which the run reads
-// unchanged. The rules of [contracts.Documents.Check] are checked after the schema, and
+// another kind has no such rule. Inputs are the documents' bytes, unchanged: the run
+// writes them for the agent with each hidden character escaped, and for its push checks as
+// they are. The rules of [contracts.Documents.Check] are checked after the schema, and
 // documents that break one get a [*BrokenRule]. The error contains a member's name, the
 // schema's name or a byte count, and a [*BrokenRule] a deliver type, never another value
 // of documents.

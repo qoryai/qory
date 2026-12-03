@@ -855,6 +855,18 @@ that the stage wrote last, or the version that a gate approved: the newest commi
 the run which wrote the version pushed to the target, which the version's file has as its
 one top-level `reference` to that commit.
 
+## Hidden characters
+
+qory writes each hidden character in the text it hands to the agent as `<U+XXXX>`, such as
+`<U+202E>`: in the run's inputs in `inputs.json`, in the work item that `qory work-item show`
+prints, in what `qory artifact pull` writes, and in the lines of the run API's errors. A
+hidden character is a control character other than tab and line feed, a format character
+other than U+200C and U+200D, or U+2028 or U+2029. A carriage return before a line feed
+stays as it is. The member `qory` of `inputs.json` is as qory writes it. A pulled file that
+is not valid UTF-8, or that has a NUL byte, stays as it is, so a hidden character in such a
+file reaches the agent. A push check gets `inputs.json`, `notes.json` and `index.json` with
+the text as Qory Apiary sent it. The full rule is in docs/run.md, §Hidden characters.
+
 ## The acceptance criteria format
 
 An acceptance criteria document records what a work item must achieve and the criteria that
@@ -1465,7 +1477,8 @@ home, by type, with the program's absolute path in the home. Before the first pu
 commits, in the push checks' container, with `--inputs <inputs.json> --base <session start>
 --artifacts /qory-push-check/files`: the clone is the writable working folder, which qory removes
 after the check, the session's launch snapshot is read-only at `/qory-push-check/files`, and
-`inputs.json` is read-only, a copy of the bytes qory wrote for the session. In that copy,
+`inputs.json` is read-only, a copy of the session's file with the inputs as they came, without
+the escapes of hidden characters (§Hidden characters). In that copy,
 `qory.start_artifacts` is `/qory-push-check/files`, and the entry of `qory.start_commits` for the checked
 repository has the path `/qory-push-check/artifacts`; every other member and entry is as written. qory
 mounts the file read-only at the path after `--inputs`; the session's home has another copy that qory
@@ -1542,7 +1555,8 @@ container that a stopped qory left. The container gets three read-only folders:
 - the pushed files, under their names, whose paths follow the command's arguments.
 
 In a run from Qory Apiary, from a run code or a run key, the container also mounts a copy
-of the run's `inputs.json` read-only at the file's path, mode 0644 in a folder of mode
+of the run's `inputs.json`, with the inputs as they came (§Hidden characters), read-only at
+the file's path, mode 0644 in a folder of mode
 0755, so the run's user can read it, and the program gets `--inputs <path>` after the
 command's arguments, before the pushed files' paths, such as `checks.js push spec --inputs
 <in>/inputs.json /qory-push-check/files/spec.md`. Its member `qory.run_id` is the id of the
@@ -1592,8 +1606,9 @@ the next line `The check for <type> failed:`, with the findings: the lines of th
 standard output has none, the first finding is `The check exited with <N> and printed
 nothing on stdout. Its stderr:`, and the lines of standard error follow it. When neither
 has a line, the one finding is `The check exited with <N> and printed nothing.` Each
-finding is without control characters, with the run's secrets masked, and at most 1,000
-characters; a check has at most 200 findings. qory reads at most 64 KiB of each stream.
+finding is without control characters, format characters other than U+200C and U+200D,
+U+2028 and U+2029, so no name in it shows reversed. It has the run's secrets masked and at
+most 1,000 characters; a check has at most 200 findings. qory reads at most 64 KiB of each stream.
 
 A program that does not start stops the push with 422 too: `Set wall.image or --image to
 an image with node, such as one built FROM qory-agent, then run again.` and on the next

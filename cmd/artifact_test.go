@@ -1431,6 +1431,33 @@ func TestArtifactPushWithdrawOfAnApprovedName(t *testing.T) {
 	}
 }
 
+// TestArtifactPushWithdrawRefusalShowsHiddenCharacters is a 422 of the run API for a
+// withdrawal whose message has U+202E: type_not_withdrawable, and no_version for a name
+// that the index shows with a version. Each exits 4 with the message, U+202E written as
+// <U+202E>.
+func TestArtifactPushWithdrawRefusalShowsHiddenCharacters(t *testing.T) {
+	for code, want := range map[string]string{
+		"type_not_withdrawable": "Push a new version of acceptance-lock instead.\n  The artifact type ‮acceptance-lock cannot be withdrawn.",
+		"no_version":            "Push a version of acceptance-lock/main first. It has no version ‮here.",
+	} {
+		t.Run(code, func(t *testing.T) {
+			inCheckout(t)
+			server := startRunAPI(t)
+			server.index = indexOf(artifactEntry("acceptance-lock", "main", "", 1, versionEntry("av_1", 1, fileEntry("lock.json", "x"))))
+			server.status = http.StatusUnprocessableEntity
+			server.response = fmt.Sprintf(`{"error":%q,"message":%q}`, code, strings.Replace(want, ".\n  ", ". ", 1))
+
+			_, err := run(t, "artifact", "push", "acceptance-lock", "--withdraw")
+			escaped := strings.ReplaceAll(want, "‮", "<U+202E>")
+			wantExit(t, err, cmd.ExitArtifactRefused, escaped)
+
+			if err.Error() != escaped {
+				t.Errorf("err = %q, want %q", err, escaped)
+			}
+		})
+	}
+}
+
 // TestArtifactPushWithdrawOfARefusedType is a 422 type_not_withdrawable for a withdrawal:
 // the run API's message, with its fix alone on line 1, and exit 4. In a run qory reads no
 // template, so it sends the push and maps the refusal, also for an approval that came after

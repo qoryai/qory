@@ -25,6 +25,8 @@ import (
 	"net/url"
 	"strings"
 	"unicode"
+
+	"github.com/qoryai/qory/internal/sourcetext"
 )
 
 // MaxBody is the largest body of POST artifacts in bytes, once encoded: about 24 MiB of
@@ -121,10 +123,12 @@ type Snapshot struct {
 		Workflow *string `json:"workflow,case:strict"`
 		Round    *int    `json:"round,case:strict"`
 	} `json:"run,case:strict"`
-	// Name, Round, Rounds and State are nil for a work item that is in no stage.
+	// Name, Slug, Round, Rounds and State are nil for a work item that is in no stage.
+	// Slug is the stage's name in a finding and in an event.
 	Stage struct {
 		ID     *string `json:"id,case:strict"`
 		Name   *string `json:"name,case:strict"`
+		Slug   *string `json:"slug,case:strict"`
 		Round  *int    `json:"round,case:strict"`
 		Rounds *int    `json:"rounds,case:strict"`
 		State  *string `json:"state,case:strict"`
@@ -137,7 +141,8 @@ type Snapshot struct {
 	// run number and then push order, without the commits of the requesting run; nil for none.
 	PushedCommits []PushedEntry `json:"pushed_commits,case:strict"`
 	// Notes is the work item's notes, oldest first, byte for byte as the run API returned
-	// them: a JSON array, or null or empty for a response with no notes.
+	// them: a JSON array, or null or empty for a response with no notes. A push check gets
+	// these bytes; an agent reads the notes escaped, through qory work-item show.
 	Notes json.RawMessage `json:"notes,case:strict"`
 
 	Raw json.RawMessage `json:"-"`
@@ -343,6 +348,8 @@ func (c *Client) Download(ctx context.Context, versionID string, file File, w io
 
 	path := "/artifacts/" + url.PathEscape(versionID) + "/files/" + url.PathEscape(file.Filename)
 	request := http.MethodGet + " " + path
+	// name is the file's name as the errors below show it to the agent.
+	name := sourcetext.Escape(file.Filename)
 
 	response, err := c.send(ctx, http.MethodGet, path, nil)
 	if err != nil {
@@ -361,26 +368,26 @@ func (c *Client) Download(ctx context.Context, versionID string, file File, w io
 	size, err := io.Copy(io.MultiWriter(target, digest), io.LimitReader(response.Body, file.Size+1))
 	if target.err != nil {
 		return fmt.Errorf("Check where %s is written, then pull it again. Writing it failed after %d bytes: %w",
-			file.Filename, size, target.err)
+			name, size, target.err)
 	}
 
 	if err != nil {
-		return &CallError{fmt.Errorf("Pull %s again. %s failed after %d bytes: %w", file.Filename, request, size, err)}
+		return &CallError{fmt.Errorf("Pull %s again. %s failed after %d bytes: %w", name, request, size, err)}
 	}
 
 	if size > file.Size {
 		return &CallError{fmt.Errorf("Pull %s again. %s returned more bytes than the %d that the index lists.",
-			file.Filename, request, file.Size)}
+			name, request, file.Size)}
 	}
 
 	if size < file.Size {
 		return &CallError{fmt.Errorf("Pull %s again. %s returned %d bytes, and the index lists %d.",
-			file.Filename, request, size, file.Size)}
+			name, request, size, file.Size)}
 	}
 
 	if sum := hex.EncodeToString(digest.Sum(nil)); !strings.EqualFold(sum, file.SHA256) {
 		return &CallError{fmt.Errorf("Pull %s again. %s returned bytes with SHA-256 %s, and the index lists %s.",
-			file.Filename, request, sum, file.SHA256)}
+			name, request, sum, sourcetext.Escape(file.SHA256))}
 	}
 
 	return nil

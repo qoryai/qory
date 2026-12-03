@@ -62,7 +62,9 @@ func TestNoRuntimeIsNamedAfterAVerbTheWallRuns(t *testing.T) {
 
 // TestUnusedEnvSaysWhy is a line for each --env value Forager left out, and none for
 // a value of another source that lost: the server's host when the server's value won,
-// the deny list, the harness's fixed value, and Forager's own reason otherwise.
+// Forager's deny list, the runtime's list for AGENT_CLAUDE_CONFIG_DIR, the harness's fixed
+// value, the endpoint rule's two reasons for an AGENT_ name, and no reason for a reason
+// qory does not know.
 func TestUnusedEnvSaysWhy(t *testing.T) {
 	var out strings.Builder
 	unusedEnv(&out, "https://apiary.example.com/base", runWallEnv{})(session.Applied{
@@ -70,12 +72,18 @@ func TestUnusedEnvSaysWhy(t *testing.T) {
 		{Name: "PATH", From: session.FromShell, Lost: []session.Loss{{From: session.FromRun, Why: session.WhyDenied}}},
 		{Name: "CODEX_HOME", From: session.FromFixed, Lost: []session.Loss{{From: session.FromRun, Why: session.WhyFixed}}},
 		{Name: "PROFILE", From: session.FromRun, Lost: []session.Loss{{From: session.FromHarness, Why: session.WhyOverridden}}},
+		{Name: "CLAUDE_CONFIG_DIR", Lost: []session.Loss{{From: session.FromRun, Why: session.WhyDenied, Given: "AGENT_CLAUDE_CONFIG_DIR"}}},
+		{Name: "ANTHROPIC_BASE_URL", Lost: []session.Loss{{From: session.FromRun, Why: session.WhyEndpointUncovered, Given: "AGENT_ANTHROPIC_BASE_URL"}}},
+		{Name: "MODEL_URL", Lost: []session.Loss{{From: session.FromRun, Why: session.WhyEndpointUnreadable, Given: "AGENT_MODEL_URL"}}},
 		{Name: "ODD", Lost: []session.Loss{{From: session.FromRun, Why: "other"}}},
 	})
 	want := "qory run: LOG_LEVEL from --env is not used: apiary.example.com sets it\n" +
 		"qory run: PATH from --env is not used: no source may set it\n" +
 		"qory run: CODEX_HOME from --env is not used: the harness sets it\n" +
-		"qory run: ODD from --env is not used: Forager left it out (other)\n"
+		"qory run: AGENT_CLAUDE_CONFIG_DIR from --env is not used: the agent's runtime sets it, so a run never takes it from --env\n" +
+		"qory run: AGENT_ANTHROPIC_BASE_URL from --env is not used: the run has no model key for its host. Add a model key for that host under gateway.credentials in forager.yaml, or leave AGENT_ANTHROPIC_BASE_URL out\n" +
+		"qory run: AGENT_MODEL_URL from --env is not used: its value must be an https URL with a host, an optional port and no user name\n" +
+		"qory run: ODD from --env is not used\n"
 	if out.String() != want {
 		t.Errorf("lines\n%s\nwant\n%s", out.String(), want)
 	}
@@ -83,6 +91,12 @@ func TestUnusedEnvSaysWhy(t *testing.T) {
 	unusedEnv(&out, "", runWallEnv{})(session.Applied{{Name: "LOG_LEVEL", From: session.FromApiary, Lost: []session.Loss{{From: session.FromRun, Why: session.WhyOverridden}}}})
 	if got := out.String(); got != "qory run: LOG_LEVEL from --env is not used: the server sets it\n" {
 		t.Errorf("no server: %q", got)
+	}
+	// A run from a control plane adds the model key in Qory Apiary.
+	out.Reset()
+	unusedEnv(&out, "https://apiary.example.com", runWallEnv{controlPlane: true})(session.Applied{{Name: "ANTHROPIC_BASE_URL", Lost: []session.Loss{{From: session.FromRun, Why: session.WhyEndpointUncovered, Given: "AGENT_ANTHROPIC_BASE_URL"}}}})
+	if got := out.String(); got != "qory run: AGENT_ANTHROPIC_BASE_URL from --env is not used: the run has no model key for its host. Add a model key for that host in Qory Apiary, or leave AGENT_ANTHROPIC_BASE_URL out\n" {
+		t.Errorf("a run from a control plane: %q", got)
 	}
 	// The server's AGENT_MAPS_KEY wins over --env's: the line has the name --env gives.
 	out.Reset()
@@ -92,40 +106,68 @@ func TestUnusedEnvSaysWhy(t *testing.T) {
 	}
 }
 
-// TestUnusedEnvSaysWhatTheAgentDoesNotGet is the notice for a value of --env or wall.env
+// TestUnusedEnvSaysWhatTheAgentDoesNotGet is the line for a value of --env or wall.env
 // that Forager left out of a walled agent's container as not_agent, over two sessions'
-// records: once per name for the run, --env's when both pass it. No notice is printed
-// for a name the agent gets from an AGENT_ name, or for the server's values, such as
-// AGENT_9X, whose rest after AGENT_ is not a variable's name. A name the AGENT_ name would
-// not bring in gets the line of why from --env, every session, and none from wall.env:
-// the deny list's reason first, for PATH and for NO_PROXY, which Forager sets too, and
-// the harness's for CODEX_HOME, which the deny list does not list.
+// records, for each with_prefix Forager gives. applies gets the notice once per name for
+// the run, --env's when both pass it. No line is printed for a name the agent gets from
+// an AGENT_ name, such as TARGET, whose server passes AGENT_TARGET, for the server's
+// values, such as AGENT_9X, or for a value whose source passed the AGENT_ name too
+// (with_prefix absent), whose AGENT_ value gets its line. Any other with_prefix gets the
+// line of why from --env, every session, and none from wall.env: denied by Forager's deny
+// list for PATH and NO_PROXY, which Forager sets too, and by the runtime's list for
+// CLAUDE_CONFIG_DIR and for CODEX_HOME, which Codex's list denies over the harness's
+// fixed value; fixed
+// for TOOL_HOME; not_agent for RUN-DASH, whose AGENT_ name is not a variable's name; the
+// endpoint rule's two reasons; and no reason for ODD, whose with_prefix this build does
+// not know.
 func TestUnusedEnvSaysWhatTheAgentDoesNotGet(t *testing.T) {
-	notAgent := func(from string) session.Loss { return session.Loss{From: from, Why: session.WhyNotAgent} }
+	notAgent := func(from, withPrefix string) session.Loss {
+		return session.Loss{From: from, Why: session.WhyNotAgent, WithPrefix: withPrefix}
+	}
 	applied := session.Applied{
-		{Name: "AGENT_9X", Lost: []session.Loss{{From: session.FromApiary, Why: session.WhyNotAgent}}},
-		{Name: "CODEX_HOME", From: session.FromFixed, Lost: []session.Loss{notAgent(session.FromRun)}},
-		{Name: "DEPLOY_TARGET", Lost: []session.Loss{notAgent(session.FromRun), notAgent(session.FromMachine)}},
-		{Name: "LOG_DIR", Lost: []session.Loss{notAgent(session.FromMachine)}},
-		{Name: "NO_PROXY", From: session.FromFixed, Lost: []session.Loss{notAgent(session.FromRun)}},
-		{Name: "PATH", From: session.FromShell, Lost: []session.Loss{notAgent(session.FromRun), notAgent(session.FromMachine)}},
-		{Name: "PLAIN_SERVER", Lost: []session.Loss{notAgent(session.FromApiary)}},
-		{Name: "SHARED", Given: "AGENT_SHARED", From: session.FromRun, Lost: []session.Loss{notAgent(session.FromRun)}},
+		{Name: "AGENT_9X", Lost: []session.Loss{notAgent(session.FromApiary, "")}},
+		{Name: "ANTHROPIC_BASE_URL", Lost: []session.Loss{notAgent(session.FromRun, session.WhyEndpointUncovered), notAgent(session.FromMachine, session.WhyEndpointUncovered)}},
+		{Name: "BOTH", From: session.FromFixed, Lost: []session.Loss{notAgent(session.FromRun, ""), {From: session.FromRun, Why: session.WhyFixed, Given: "AGENT_BOTH"}}},
+		{Name: "CLAUDE_CONFIG_DIR", Lost: []session.Loss{notAgent(session.FromRun, session.WhyDenied), notAgent(session.FromMachine, session.WhyDenied)}},
+		{Name: "CODEX_HOME", From: session.FromFixed, Lost: []session.Loss{notAgent(session.FromRun, session.WhyDenied)}},
+		{Name: "DEPLOY_TARGET", Lost: []session.Loss{notAgent(session.FromRun, session.WithPrefixApplies), notAgent(session.FromMachine, session.WithPrefixApplies)}},
+		{Name: "LOG_DIR", Lost: []session.Loss{notAgent(session.FromMachine, session.WithPrefixApplies)}},
+		{Name: "MODEL_URL", Lost: []session.Loss{notAgent(session.FromRun, session.WhyEndpointUnreadable)}},
+		{Name: "NO_PROXY", From: session.FromFixed, Lost: []session.Loss{notAgent(session.FromRun, session.WhyDenied)}},
+		{Name: "ODD", Lost: []session.Loss{notAgent(session.FromRun, "other"), notAgent(session.FromMachine, "other")}},
+		{Name: "PATH", From: session.FromShell, Lost: []session.Loss{notAgent(session.FromRun, session.WhyDenied), notAgent(session.FromMachine, session.WhyDenied)}},
+		{Name: "PLAIN_SERVER", Lost: []session.Loss{notAgent(session.FromApiary, session.WithPrefixApplies)}},
+		{Name: "RUN-DASH", Lost: []session.Loss{notAgent(session.FromRun, session.WhyNotAgent), notAgent(session.FromMachine, session.WhyNotAgent)}},
+		{Name: "SHARED", Given: "AGENT_SHARED", From: session.FromRun, Lost: []session.Loss{notAgent(session.FromRun, "")}},
+		{Name: "TARGET", Given: "AGENT_TARGET", From: session.FromApiary, Lost: []session.Loss{notAgent(session.FromRun, session.WhyOverridden), notAgent(session.FromMachine, session.WhyOverridden)}},
+		{Name: "TOOL_HOME", From: session.FromFixed, Lost: []session.Loss{notAgent(session.FromRun, session.WhyFixed), notAgent(session.FromMachine, session.WhyFixed)}},
 	}
 	var out strings.Builder
-	report := unusedEnv(&out, "", runWallEnv{})
+	report := unusedEnv(&out, "https://apiary.example.com", runWallEnv{})
 	report(applied)
 	report(applied)
-	want := "qory run: CODEX_HOME from --env is not used: the harness sets it\n" +
+	every := "qory run: ANTHROPIC_BASE_URL from --env is not used: the run has no model key for its host. Add a model key for that host under gateway.credentials in forager.yaml, or leave ANTHROPIC_BASE_URL out\n" +
+		"qory run: AGENT_BOTH from --env is not used: the harness sets it\n" +
+		"qory run: CLAUDE_CONFIG_DIR from --env is not used: the agent's runtime sets it, so a run never takes it from --env\n" +
+		"qory run: CODEX_HOME from --env is not used: the agent's runtime sets it, so a run never takes it from --env\n"
+	rest := "qory run: MODEL_URL from --env is not used: its value must be an https URL with a host, an optional port and no user name\n" +
+		"qory run: NO_PROXY from --env is not used: no source may set it\n" +
+		"qory run: ODD from --env is not used\n" +
+		"qory run: PATH from --env is not used: no source may set it\n" +
+		"qory run: RUN-DASH from --env is not used: no source may set it\n" +
+		"qory run: TOOL_HOME from --env is not used: the harness sets it\n"
+	want := every +
 		"qory run: use AGENT_DEPLOY_TARGET in --env: the agent gets only AGENT_ names\n" +
 		"qory run: use AGENT_LOG_DIR in wall.env: the agent gets only AGENT_ names\n" +
-		"qory run: NO_PROXY from --env is not used: no source may set it\n" +
-		"qory run: PATH from --env is not used: no source may set it\n" +
-		"qory run: CODEX_HOME from --env is not used: the harness sets it\n" +
-		"qory run: NO_PROXY from --env is not used: no source may set it\n" +
-		"qory run: PATH from --env is not used: no source may set it\n"
+		rest + every + rest
 	if out.String() != want {
 		t.Errorf("lines\n%s\nwant\n%s", out.String(), want)
+	}
+	// A run from a control plane adds the model key in Qory Apiary.
+	out.Reset()
+	unusedEnv(&out, "https://apiary.example.com", runWallEnv{controlPlane: true})(applied[1:2])
+	if got, want := out.String(), "qory run: ANTHROPIC_BASE_URL from --env is not used: the run has no model key for its host. Add a model key for that host in Qory Apiary, or leave ANTHROPIC_BASE_URL out\n"; got != want {
+		t.Errorf("a run from a control plane: %q, want %q", got, want)
 	}
 }
 
@@ -139,7 +181,7 @@ func TestTheNoticeFitsALine(t *testing.T) {
 		for n := 1; n <= 80; n++ {
 			name := strings.Repeat("N", n)
 			var out strings.Builder
-			unusedEnv(&out, "", runWallEnv{})(session.Applied{{Name: name, Lost: []session.Loss{{From: from, Why: session.WhyNotAgent}}}})
+			unusedEnv(&out, "", runWallEnv{})(session.Applied{{Name: name, Lost: []session.Loss{{From: from, Why: session.WhyNotAgent, WithPrefix: session.WithPrefixApplies}}}})
 			first, rest, _ := strings.Cut(strings.TrimSuffix(out.String(), "\n"), "\n")
 			if c := len([]rune(first)); c > 100 || !strings.HasPrefix(first, "qory run: use AGENT_") || !strings.HasSuffix(first, " in "+source+": the agent gets only AGENT_ names") {
 				t.Errorf("%d characters from %s: the first line, %d characters:\n%s", n, source, c, first)
@@ -169,7 +211,7 @@ func TestACredentialLineFitsALine(t *testing.T) {
 		firsts := []string{"✗ " + strings.SplitN(err.Error(), "\n", 2)[0]}
 		for _, from := range []string{session.FromRun, session.FromMachine} {
 			var out strings.Builder
-			unusedEnv(&out, "", runWallEnv{file: file, names: []string{name}})(session.Applied{{Name: name, Lost: []session.Loss{{From: from, Why: session.WhyNotAgent}}}})
+			unusedEnv(&out, "", runWallEnv{file: file, names: []string{name}})(session.Applied{{Name: name, Lost: []session.Loss{{From: from, Why: session.WhyNotAgent, WithPrefix: session.WhyDenied}}}})
 			firsts = append(firsts, strings.SplitN(out.String(), "\n", 2)[0])
 		}
 		for _, first := range firsts {
@@ -188,7 +230,9 @@ func TestACredentialLineFitsALine(t *testing.T) {
 // run gives the AGENT_ name, citing the name as passed, for --env and for wall.env, with
 // wall.env's index and file, every session as the line it replaces.
 func TestAForgeTokenOrAModelKeyWithoutAgentSaysWhere(t *testing.T) {
-	notAgent := func(from string) session.Loss { return session.Loss{From: from, Why: session.WhyNotAgent} }
+	notAgent := func(from string) session.Loss {
+		return session.Loss{From: from, Why: session.WhyNotAgent, WithPrefix: session.WhyDenied}
+	}
 	applied := session.Applied{
 		{Name: "ANTHROPIC_API_KEY", Lost: []session.Loss{notAgent(session.FromMachine)}},
 		{Name: "GH_TOKEN", Lost: []session.Loss{notAgent(session.FromRun)}},

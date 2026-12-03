@@ -103,14 +103,20 @@ func ledgerBase(found contracts.Findings, target contracts.Target) string {
 	return ""
 }
 
-// stageNow is the stage of the work item as the run API shows it now.
+// stageNow is the stage of the work item as the run API shows it now: slugName is its
+// name in a finding, as the snapshot gives it, "" for none.
 type stageNow struct {
-	id, name string
-	round    int
+	id, name, slugName string
+	round              int
 }
 
-// slug is the name of the stage in a finding, see [stageName].
-func (s stageNow) slug() string { return stageName(s.name, s.id) }
+// slug is the name of the stage in a finding: the snapshot's, else [stageName]'s.
+func (s stageNow) slug() string {
+	if s.slugName != "" {
+		return s.slugName
+	}
+	return stageName(s.name, s.id)
+}
 
 // stageOf is the stage of snapshot, false when it has no id, round or number of rounds, or
 // a round outside 1 to rounds.
@@ -122,6 +128,9 @@ func stageOf(snapshot *runapi.Snapshot) (stageNow, bool) {
 	now := stageNow{id: *s.ID, round: *s.Round}
 	if s.Name != nil {
 		now.name = *s.Name
+	}
+	if s.Slug != nil {
+		now.slugName = *s.Slug
 	}
 	return now, true
 }

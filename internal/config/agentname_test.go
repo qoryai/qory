@@ -66,6 +66,7 @@ func TestDeniedMatchesNamesAndPatterns(t *testing.T) {
 // TestWallEnvRefusesAnAgentName is each refusal of a wall.env entry with AGENT_: the
 // fix, the entry as written, and the file.
 func TestWallEnvRefusesAnAgentName(t *testing.T) {
+	hermetic(t)
 	for _, c := range []struct{ name, want string }{
 		{"AGENT_", "Remove wall.env[1], or add a name after AGENT_ in it, such as AGENT_MAPS_KEY.\n  It is AGENT_ alone."},
 		{"AGENT_9X", "Rename wall.env[1]: after AGENT_ use A-Z, a-z, 0-9 and _, not a digit first.\n  It is AGENT_9X."},
@@ -89,6 +90,7 @@ func TestWallEnvRefusesAnAgentName(t *testing.T) {
 // an allowed name after AGENT_, AGENT_AGENT_X, and names with AGENT_ elsewhere or in
 // another case.
 func TestWallEnvTakesAnAgentName(t *testing.T) {
+	hermetic(t)
 	want := []string{"AGENT_MAPS_KEY", "AGENT_AGENT_X", "AGENTX", "MY_AGENT_PATH", "agent_path"}
 	foragerFile(t, "wall: {adapter: docker, env: ["+strings.Join(want, ", ")+"]}\n")
 	conf, err := config.Load(t.TempDir(), true)

@@ -90,8 +90,8 @@ func (a startAPI) serve(t *testing.T) string {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/runs/r/work-item":
-			fmt.Fprintf(w, `{"version":1,"work_item":{"id":%q,"number":1},"run":{"id":"r","number":57},"stage":{"id":%q},"inputs":[],"outputs":[],"pushed_commits":%s}`,
-				workItem, cmp.Or(a.stage, "st_a"), pushed)
+			fmt.Fprintf(w, `{"version":1,"work_item":{"id":%q,"number":1},"run":{"id":"r","number":57},"stage":{"id":%q,"slug":%q},"inputs":[],"outputs":[],"pushed_commits":%s}`,
+				workItem, cmp.Or(a.stage, "st_a"), strings.TrimPrefix(cmp.Or(a.stage, "st_a"), "st_"), pushed)
 		case "/v1/runs/r/artifacts":
 			fmt.Fprintf(w, `{"version":1,"artifacts":%s}`, artifacts)
 		case "/v1/runs/r/artifacts/av_1/files/pull-request.json":

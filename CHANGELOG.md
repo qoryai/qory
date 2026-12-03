@@ -1314,7 +1314,10 @@ release may change what an existing document does, and states it under Upgrading
   that the group's reviewers raised in the rounds before, with their replies; it is left out
   when the work item has none. A session that writes gets `open-findings.json` in its inputs
   folder, the open findings of the work item, and once it has pushed, qory posts the replies
-  of its newest `build-ledger` before the next-session request.
+  of its newest `build-ledger` before the next-session request. Each event has the stage
+  name that the work item's `stage.slug` gives; for a Qory Apiary without `stage.slug`,
+  qory makes the name from the stage's name, which can differ from Qory Apiary's when two
+  stages share a name, and then Qory Apiary refuses the event.
 - A review join ends with the findings of its round. qory reads the report of each expected
   reviewer from the reports folder, posts the raise, repeat and close events in batches of at
   most 100 events and 8 MiB, and sends the verdict: `passed` when the answer lists no open
@@ -1386,8 +1389,22 @@ release may change what an existing document does, and states it under Upgrading
   the line says which entry to remove. The refusal of `AGENT_GH_TOKEN` gives the same
   reason, and the refusal of a name whose rest is not a variable's name quotes the name.
   The line of an `--env` value that is not used has the name as `--env` gives it, such as
-  `AGENT_LOG_LEVEL`. The help of `--env` says that in a walled run the agent gets only
-  `AGENT_<name>`, as `<name>`.
+  `AGENT_LOG_LEVEL`. When the `AGENT_` name would not bring an `--env` value in either,
+  the line says why in place of the notice, for every deny list, the runtime's included:
+  `qory run: CLAUDE_CONFIG_DIR from --env is not used: the agent's runtime sets it, so a
+  run never takes it from --env` for Claude Code, and from `wall.env` such a name gets
+  no line. A name on Forager's deny list keeps `no source may set it`. `CODEX_HOME` from
+  `--env` on Codex now gets the runtime's line in place of `the harness sets it`, as
+  Codex's list denies it. A model endpoint variable, such as `ANTHROPIC_BASE_URL` or
+  `AGENT_ANTHROPIC_BASE_URL`, gets `the run has no model key for its host. Add a model key
+  for that host in Qory Apiary, or leave ANTHROPIC_BASE_URL out`, with `under
+  gateway.credentials in forager.yaml` in place of `in Qory Apiary` for a run with no
+  control plane, or `its value must be an https URL with a host, an optional port and no
+  user name`. A value left out
+  for another reason gets the line without a reason, such as `qory run: AGENT_LOG_LEVEL
+  from --env is not used`. A name `X` that the same source also passes as `AGENT_X` gets
+  no line; an unused value of `AGENT_X` from `--env` gets its line. The help of
+  `--env` says that in a walled run the agent gets only `AGENT_<name>`, as `<name>`.
 - The full suite reads the `Commands` table of the plan by its column names, in any order
   and beside other columns. The table needs `Kind`, `Command` and `Result file`, and may have
   `Result format`: the format of the `full` row's result file, `junit`, or `none` when the
@@ -1599,9 +1616,10 @@ release may change what an existing document does, and states it under Upgrading
   their names) and the message of `qory artifact push --withdraw` for a version that a
   person uploaded write each hidden character as `<U+XXXX>`. A hidden character is a
   control or format character except newline, tab, the zero width joiner and non-joiner,
-  or a line or paragraph separator. Qory Apiary keeps the stored text unchanged. `.json`
-  files stay valid JSON, any other file that is not valid UTF-8 or has a NUL byte stays as
-  it is, and an escaped file is downloaded again on each pull. A work item or an
+  or a line or paragraph separator. A carriage return before a line feed stays as it is.
+  Qory Apiary keeps the stored text unchanged. `.json` files stay valid JSON, any other
+  file that is not valid UTF-8 or has a NUL byte stays as it is, and an escaped file is
+  downloaded again on each pull. A work item or an
   `index.json` from the run API that is not valid JSON text stops the command with the
   cause alone, such as `The run API sent a work item that is not valid JSON text.`
 - A run from a run code runs the step `workflow`, in place of `explore`: it starts the
@@ -2799,6 +2817,19 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- When `qory harness compose` stops with exit 4 at a path that qory did not write, the
+  refusal now starts with the compose that keeps the path as it is: `To keep <path> as it
+  is, compose with no links in the checkout: qory harness compose --no-links`. That compose
+  also removes the links the stopped compose wrote. The refusal ends with `To keep it on
+  every compose, set harness.links: none in <file>.`, where the file is the checkout's
+  `qory.yaml`, or your `~/.config/qory/qory.yaml` under `extends`. When a file sets
+  `harness.links`, it ends with `To keep it on every compose, change harness.links:
+  checkout to harness.links: none in <file>.` with that file. The refusal no longer prints
+  a `--force` command. Before, it told you to commit or stash your changes and then run
+  `--force`, which deletes the committed files from the working tree. For a tracked path
+  with no changes it now says `--force would delete it and write a link in its place.` and
+  that `git status` lists it as changed until `git checkout -- <path>` restores it. See
+  docs/harness.md.
 - A run whose step manifest has a `put_back.base`, such as Verify's second run, now has
   the history from each checkout's head down to each `put_back.base` commit, and in the
   run's repository down to the lock document's `commit`. Before, every checkout had its
@@ -2856,6 +2887,17 @@ release may change what an existing document does, and states it under Upgrading
 - Session 1 of a run from a run code checks its hooks' programs in the commit that every
   session reads them from, `target_version`, or the commit its fetch checked out when the
   run has none, and its stop line has that commit.
+- `inputs.json` of a run from Qory Apiary, in the inputs folder and in the composed home,
+  has each hidden character of the run's inputs written as `<U+XXXX>`, such as
+  `Fix <U+202E>the cart`. The member `qory` is as qory writes it, and a push check's copy
+  has the inputs as they came. Before this change the agent read the raw characters.
+- The lines of the run API's errors that the commands print, and the file name in the errors
+  of `qory artifact pull`, have each hidden character written as `<U+XXXX>`. That covers
+  the refusal of `qory artifact push --withdraw` too. A pulled file that is not valid
+  UTF-8, or that has a NUL byte, stays as it is, as docs/run.md, §Hidden characters, says.
+- A push check's findings lose their format characters other than U+200C and U+200D, and
+  U+2028 and U+2029, as they lost their control characters. A character such as U+202E
+  showed a name in a finding reversed.
 - The finding `suite` masks the point and the proof before it cuts them to 500 and 4,000
   characters. It cut first, so a cut that fell inside a secret or a signed URL left a part
   of it that the masker did not match.

@@ -26,7 +26,7 @@ func outputsAPI(t *testing.T, outputs string) (string, *atomic.Int32) {
 			return
 		}
 		reads.Add(1)
-		fmt.Fprintf(w, `{"version":1,"work_item":{"id":%q,"number":1},"run":{"id":"r1","number":57},"stage":{"id":"st_a"},"inputs":[],"outputs":%s}`, workItem, outputs)
+		fmt.Fprintf(w, `{"version":1,"work_item":{"id":%q,"number":1},"run":{"id":"r1","number":57},"stage":{"id":"st_a","slug":"a"},"inputs":[],"outputs":%s}`, workItem, outputs)
 	}))
 	t.Cleanup(server.Close)
 	return server.URL + "/v1/runs/r1", &reads

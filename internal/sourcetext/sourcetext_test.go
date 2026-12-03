@@ -3,9 +3,11 @@ package sourcetext_test
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 	"testing"
 	"unicode"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/qoryai/qory/internal/sourcetext"
 )
@@ -85,7 +87,12 @@ func TestEscape(t *testing.T) {
 		{"joiners", "a\u200Cb\u200Dc", "a\u200Cb\u200Dc"},
 		{"emoji", "ok 😀", "ok 😀"},
 		{"NUL", "a\x00b", "a<U+0000>b"},
-		{"carriage return", "a\r\nb", "a<U+000D>\nb"},
+		{"carriage return before line feed", "a\r\nb", "a\r\nb"},
+		{"lone carriage return", "a\rb", "a<U+000D>b"},
+		{"carriage return at the end", "a\r", "a<U+000D>"},
+		{"carriage return before carriage return and line feed", "\r\r\n", "<U+000D>\r\n"},
+		{"carriage return and line feed beside override", "a\r\n\u202Eb", "a\r\n<U+202E>b"},
+		{"line feed before carriage return", "a\n\rb", "a\n<U+000D>b"},
 		{"DEL", "a\x7Fb", "a<U+007F>b"},
 		{"next line", "a\u0085b", "a<U+0085>b"},
 		{"soft hyphen", "a\u00ADb", "a<U+00AD>b"},
@@ -114,6 +121,17 @@ func TestEscape(t *testing.T) {
 	}
 }
 
+// TestEscapeReturnsTheSameString checks that Escape returns s itself, with no copy, when
+// it writes no rune as <U+XXXX>.
+func TestEscapeReturnsTheSameString(t *testing.T) {
+	for _, in := range []string{"plain", "a\r\nb", "a\r\n\r\n", "\tb\r\n"} {
+		got := sourcetext.Escape(in)
+		if got != in || unsafe.StringData(got) != unsafe.StringData(in) {
+			t.Errorf("Escape(%q) = %q, want the same string", in, got)
+		}
+	}
+}
+
 func TestEscapeJSON(t *testing.T) {
 	tests := []struct {
 		name string
@@ -126,6 +144,12 @@ func TestEscapeJSON(t *testing.T) {
 		{"member name", `{"k\u202e":1}`, `{"k<U+202E>":1}`},
 		{"name and value", `{"k\u0000":"\u0000"}`, `{"k<U+0000>":"<U+0000>"}`},
 		{"escaped control", `["a\rb"]`, `["a<U+000D>b"]`},
+		{"carriage return at the end", `["a\r"]`, `["a<U+000D>"]`},
+		{
+			"carriage return and line feed kept beside override",
+			`["a\r\n\u202e","\r\r\n"]`,
+			`["a\r\n<U+202E>","<U+000D>\r\n"]`,
+		},
 		{"top-level string", `"\u202e"`, `"<U+202E>"`},
 		{
 			"order and numbers kept",
@@ -173,6 +197,7 @@ func TestEscapeJSONNothingHidden(t *testing.T) {
 		`["\u200c\u200d","<U+0041>","<b>&"]`,
 		`[]`, `{}`, `null`, `1.50`, ` "x" `,
 		`{"a":"\ud83d\ude00"}`,
+		`{"a\r\n":"a\r\nb","c":"a\u000d\u000ab"}`,
 	} {
 		got, err := sourcetext.EscapeJSON([]byte(in))
 		if err != nil {
@@ -235,6 +260,7 @@ func TestEscapeJSONFile(t *testing.T) {
 func TestEscapeJSONFileNothingHidden(t *testing.T) {
 	for _, in := range []string{
 		"\xef\xbb\xbf{\"a\":\"b\"}", `["\ud800"]`, "[\"\xff\"]", "\xef\xbb\xbf1", `{"a":1}`,
+		`["a\r\nb","\ud800\r\n"]`,
 	} {
 		got, err := sourcetext.EscapeJSONFile([]byte(in))
 		if err != nil || string(got) != in {
@@ -257,7 +283,7 @@ func TestEscapeJSONFileInvalid(t *testing.T) {
 func FuzzEscapeJSONFile(f *testing.F) {
 	for _, seed := range []string{
 		`{"a":"x\u202ey"}`, `["\ud800","\u202e"]`, "{\r\n\"k\\u0000\": null\r\n}",
-		"[\"\xff\u202e\"]", `1`,
+		"[\"\xff\u202e\"]", `1`, `["a\r\nb","\r\r\n","\r"]`,
 	} {
 		f.Add([]byte(seed), true)
 		f.Add([]byte(seed), false)
@@ -288,7 +314,7 @@ func FuzzEscapeJSONFile(f *testing.F) {
 func FuzzEscapeJSON(f *testing.F) {
 	for _, seed := range []string{
 		`{"a":"x\u202ey"}`, `["\udb40\udc41",1.50,1e3]`, "{\r\n\"k\\u0000\": null\r\n}",
-		`"plain"`, `{"a":{"b":["\r","\u2028"]}}`, `1`,
+		`"plain"`, `{"a":{"b":["\r","\u2028"]}}`, `1`, `["a\r\nb","\r\r\n","\r"]`,
 	} {
 		f.Add([]byte(seed))
 	}
@@ -314,13 +340,14 @@ func FuzzEscapeJSON(f *testing.F) {
 	})
 }
 
-// checkNoHidden fails when a string value or member name in v has a hidden rune.
+// checkNoHidden fails when a string value or member name in v has a hidden rune other
+// than a carriage return right before a line feed.
 func checkNoHidden(t *testing.T, v any, out []byte) {
 	t.Helper()
 	switch v := v.(type) {
 	case string:
-		for _, r := range v {
-			if sourcetext.Hidden(r) {
+		for i, r := range v {
+			if sourcetext.Hidden(r) && (r != '\r' || !strings.HasPrefix(v[i+1:], "\n")) {
 				t.Fatalf("output %q has hidden rune U+%04X in string %q", out, r, v)
 			}
 		}

@@ -35,10 +35,16 @@ func serverKey(t *testing.T) (*accesskey.Key, string) {
 	}
 }
 
-// foragerFile writes the machine's forager.yaml under the configuration directory.
+// foragerFile writes the machine's forager.yaml under the configuration directory. The
+// test must set XDG_CONFIG_HOME first, as hermetic does, or the file would land in the
+// package folder while Load reads another one.
 func foragerFile(t *testing.T, body string) string {
 	t.Helper()
-	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", config.ForagerFileName)
+	home := os.Getenv("XDG_CONFIG_HOME")
+	if home == "" {
+		t.Fatal("foragerFile: call hermetic(t) first, so the file is in a temporary configuration directory")
+	}
+	path := filepath.Join(home, "qory", config.ForagerFileName)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}

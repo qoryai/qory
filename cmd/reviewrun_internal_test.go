@@ -22,10 +22,52 @@ import (
 func stagedRun(t *testing.T, calls findingsCalls) *findingsRun {
 	t.Helper()
 	var snapshot runapi.Snapshot
-	if err := json.Unmarshal([]byte(`{"stage":{"id":"st_aaa","name":"Build","round":2,"rounds":3,"state":null}}`), &snapshot); err != nil {
+	if err := json.Unmarshal([]byte(`{"stage":{"id":"st_aaa","name":"Build","slug":"build","round":2,"rounds":3,"state":null}}`), &snapshot); err != nil {
 		t.Fatal(err)
 	}
 	return &findingsRun{poster: newFindingsPoster(calls), code: &codeRun{snapshot: &snapshot}, target: ledgerTarget}
+}
+
+// TestTheStageNameInAFindingComesFromTheSnapshot: a red suite raises its finding on the
+// stage name that GET work-item gives in stage.slug, over the name qory would make from the
+// stage's name: for "İstanbul", whose lower case differs in Go and in Elixir, and for two
+// stages whose names make one name, which Qory Apiary replaces by each stage's id. A
+// snapshot without stage.slug, null or "" takes the name made from the stage's name.
+func TestTheStageNameInAFindingComesFromTheSnapshot(t *testing.T) {
+	for _, c := range []struct {
+		name, stage, want string
+	}{
+		{"İ", `{"id":"st_aaa","name":"İstanbul","slug":"i-stanbul","round":1,"rounds":2}`, "i-stanbul"},
+		{"a shared name", `{"id":"st_aaa","name":"Code review","slug":"aaa","round":1,"rounds":2}`, "aaa"},
+		{"the other stage of the shared name", `{"id":"st_bbb","name":"Code-review","slug":"bbb","round":1,"rounds":2}`, "bbb"},
+		{"no slug", `{"id":"st_aaa","name":"Code review","round":1,"rounds":2}`, "code-review"},
+		{"a null slug", `{"id":"st_aaa","name":"Code review","slug":null,"round":1,"rounds":2}`, "code-review"},
+		{"an empty slug", `{"id":"st_aaa","name":"Code review","slug":"","round":1,"rounds":2}`, "code-review"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var snapshot runapi.Snapshot
+			if err := json.Unmarshal([]byte(`{"stage":`+c.stage+`}`), &snapshot); err != nil {
+				t.Fatal(err)
+			}
+			now, ok := stageOf(&snapshot)
+			if !ok || now.slug() != c.want {
+				t.Fatalf("the stage is %+v (%v) with the name %q, want %q", now, ok, now.slug(), c.want)
+			}
+			if c.want != "code-review" && stageName(now.name, now.id) == c.want {
+				t.Fatalf("the name made from %q is %q too, so the case does not show which one wins", now.name, c.want)
+			}
+			api := newFakeAPI(t)
+			api.stage = c.stage
+			fake := newFakeApiary()
+			f := &findingsRun{poster: newFindingsPoster(fake), run: apiRun{api: api}, code: &codeRun{snapshot: &snapshot}, target: ledgerTarget}
+			if err := f.postSuite(t.Context(), endingOf(nil, suite.Outcome{State: suite.Failed}, nil)); err != nil {
+				t.Fatal(err)
+			}
+			if len(fake.bodies) != 1 || len(fake.bodies[0].Events) != 1 || fake.bodies[0].Events[0].Stage != c.want {
+				t.Errorf("the posts are %+v, want one raise on the stage %q", fake.bodies, c.want)
+			}
+		})
+	}
 }
 
 // reviewGroupResult is a compose result whose workflow review-changes has the review group

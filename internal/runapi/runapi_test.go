@@ -27,7 +27,7 @@ const (
   "version": 1,
   "work_item": {"id": "wi_1", "number": 12, "url": "https://example.test/wi_1"},
   "run": {"id": "run-1", "number": 57, "workflow": "capture-demo", "round": 2},
-  "stage": {"id": "st_1", "name": "Build", "round": 2, "rounds": 3, "state": "running"},
+  "stage": {"id": "st_1", "name": "Build", "slug": "build", "round": 2, "rounds": 3, "state": "running"},
   "inputs": [
     {"type": "acceptance-criteria", "required": true, "version": {"id": "av_1", "number": 2}}
   ],
@@ -52,7 +52,7 @@ const (
   "version": 1,
   "work_item": {"id": "wi_1", "number": 12, "url": "https://example.test/wi_1"},
   "run": {"id": "run-1", "number": 57, "workflow": null, "round": null},
-  "stage": {"id": null, "name": null, "round": null, "rounds": null, "state": null},
+  "stage": {"id": null, "name": null, "slug": null, "round": null, "rounds": null, "state": null},
   "inputs": [],
   "outputs": [],
   "verdict": null,
@@ -206,7 +206,8 @@ func TestWorkItemReadsTheSnapshot(t *testing.T) {
 		t.Errorf("work item = %+v", snapshot.WorkItem)
 	}
 
-	if snapshot.Run.Number != 57 || *snapshot.Run.Workflow != "capture-demo" || *snapshot.Run.Round != 2 || *snapshot.Stage.Name != "Build" {
+	if snapshot.Run.Number != 57 || *snapshot.Run.Workflow != "capture-demo" || *snapshot.Run.Round != 2 || *snapshot.Stage.Name != "Build" ||
+		*snapshot.Stage.Slug != "build" {
 		t.Errorf("run = %+v, stage = %+v", snapshot.Run, snapshot.Stage)
 	}
 
@@ -256,7 +257,7 @@ func TestWorkItemReadsAWorkItemInNoStage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if snapshot.Stage.ID != nil || snapshot.Stage.Name != nil || snapshot.Run.Workflow != nil ||
+	if snapshot.Stage.ID != nil || snapshot.Stage.Name != nil || snapshot.Stage.Slug != nil || snapshot.Run.Workflow != nil ||
 		snapshot.Verdict != nil {
 		t.Errorf("snapshot = %+v", snapshot)
 	}
@@ -1279,5 +1280,70 @@ func TestARequestNeverSentIsNoCallError(t *testing.T) {
 				t.Errorf("err = %v (%T), want an error that is no CallError", err, err)
 			}
 		})
+	}
+}
+
+// TestAnErrorOfTheRunAPIShowsItsHiddenCharacters is an error status whose message,
+// findings, names and code have hidden characters, such as U+202E and U+E0041 written
+// as JSON escapes: each line of the error has them written as <U+XXXX>, and the code
+// stays as the run API sent it. The type of an error has them written the same way.
+func TestAnErrorOfTheRunAPIShowsItsHiddenCharacters(t *testing.T) {
+	for _, c := range []struct{ name, body, want string }{
+		{
+			"message and findings",
+			`{"error":"push_check_failed","message":"Fix each finding below.‮","findings":["spec.md: no Goal󠁁"]}`,
+			"Fix each finding below.<U+202E>\nspec.md: no Goal<U+E0041>",
+		},
+		{
+			"names", `{"error":"invalid_request","names":["files[0].‮filename"]}`,
+			"Fix files[0].<U+202E>filename in the request. GET /work-item returned 422 invalid_request.",
+		},
+		{
+			"code", `{"error":"refused‮"}`,
+			"Check the logs of the run's gateway. GET /work-item returned 422 refused<U+202E>.",
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := serve(t, respond(http.StatusUnprocessableEntity, c.body)).WorkItem(context.Background())
+			if err == nil || err.Error() != c.want {
+				t.Errorf("err = %q, want %q", err, c.want)
+			}
+		})
+	}
+	_, err := serve(t, respond(http.StatusUnprocessableEntity, `{"error":"refused‮"}`)).WorkItem(context.Background())
+	if !runapi.HasCode(err, "refused‮") {
+		t.Errorf("err = %v, want the code as sent", err)
+	}
+
+	var apiError *runapi.Error
+	_, err = serve(t, respond(http.StatusUnprocessableEntity, `{"error":"too_many_files","type":"spec\u202e"}`)).WorkItem(context.Background())
+	if !errors.As(err, &apiError) || apiError.Type != "spec<U+202E>" {
+		t.Errorf("err = %v, want the type spec<U+202E>", err)
+	}
+}
+
+// TestADownloadErrorShowsTheHiddenCharactersOfTheFileName is a download of a file whose
+// name has U+202E, and whose bytes fail the check against the index: the error has the
+// name with U+202E written as <U+202E>. So has the error of a file whose SHA-256 in the
+// index has U+202E.
+func TestADownloadErrorShowsTheHiddenCharactersOfTheFileName(t *testing.T) {
+	content := []byte("the bytes")
+	entry := runapi.File{Filename: "notes‮txt.exe", Size: 90, SHA256: file("a", content).SHA256}
+	client := serve(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(content) })
+
+	err := client.Download(context.Background(), "av_1", entry, io.Discard)
+	if err == nil || !strings.HasPrefix(err.Error(), "Pull notes<U+202E>txt.exe again.") || strings.ContainsRune(err.Error(), '‮') {
+		t.Errorf("err = %q", err)
+	}
+
+	err = client.Download(context.Background(), "av_1", file("notes‮txt.exe", content), failingWriter{})
+	if err == nil || !strings.HasPrefix(err.Error(), "Check where notes<U+202E>txt.exe is written, then pull it again.") {
+		t.Errorf("err = %q", err)
+	}
+
+	entry = runapi.File{Filename: "notes.txt", Size: int64(len(content)), SHA256: "ab\u202ecd"}
+	err = client.Download(context.Background(), "av_1", entry, io.Discard)
+	if err == nil || !strings.HasSuffix(err.Error(), ", and the index lists ab<U+202E>cd.") {
+		t.Errorf("err = %q", err)
 	}
 }

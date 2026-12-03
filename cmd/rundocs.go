@@ -28,6 +28,7 @@ import (
 	"github.com/qoryai/qory/internal/runapi"
 	"github.com/qoryai/qory/internal/runtimeinstall"
 	"github.com/qoryai/qory/internal/source"
+	"github.com/qoryai/qory/internal/sourcetext"
 	"github.com/qoryai/qory/internal/stack"
 )
 
@@ -1059,29 +1060,38 @@ func harnessTypes(rep report.Report) (types []exports.ProcessType, found bool) {
 }
 
 // writeInputs writes inputs.json, mode 0600, into in, the folder of [codeRun.inputsDir]:
-// r's inputs as they came, with the member [inputsMember] set to q added after the
-// others. It returns the file's path and the bytes it wrote, which a copy of the file
-// takes from memory: a read of the file could return what something else wrote there. A nil
-// r, a run with no run code, has no inputs, so the file has the member qory alone.
-func (r *codeRun) writeInputs(in string, q qoryInputs) (string, []byte, error) {
+// r's inputs with each hidden character written as `<U+XXXX>` ([sourcetext.EscapeJSON]),
+// since the agent reads them, with the member [inputsMember] set to q added after the
+// others. It returns the file's path and the bytes it wrote, which the copy in the home
+// takes from memory: a read of the file could return what something else wrote there.
+// raw is the same file with r's inputs as they came, for the push checks, which are
+// programs. A nil r, a run with no run code, has no inputs, so the file has the member
+// qory alone.
+func (r *codeRun) writeInputs(in string, q qoryInputs) (path string, data, raw []byte, err error) {
 	inputs := []byte("{}")
 	if r != nil {
 		inputs = r.inputs
 	}
-	data, err := withQoryMember(inputs, q)
+	escaped, err := sourcetext.EscapeJSON(inputs)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
-	path := filepath.Join(in, inputsFile)
+	if data, err = withQoryMember(escaped, q); err != nil {
+		return "", nil, nil, err
+	}
+	if raw, err = withQoryMember(inputs, q); err != nil {
+		return "", nil, nil, err
+	}
+	path = filepath.Join(in, inputsFile)
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	if _, err := f.Write(data); err != nil {
 		f.Close()
-		return "", nil, err
+		return "", nil, nil, err
 	}
-	return path, data, f.Close()
+	return path, data, raw, f.Close()
 }
 
 // copyInputs writes data, the bytes of the run's inputs.json, to inputs.json in home,
@@ -1123,7 +1133,7 @@ func fillCopy(f *os.File, data []byte) error {
 
 // withQoryMember is inputs, a JSON object, with the member [inputsMember] set to q added
 // after its last member. The bytes of inputs from its opening brace to its last member
-// stay as they came, a nil map of q is written as {}, and nil outputs as [].
+// stay as given, a nil map of q is written as {}, and nil outputs as [].
 func withQoryMember(inputs []byte, q qoryInputs) ([]byte, error) {
 	if q.HarnessExtensions == nil {
 		q.HarnessExtensions = map[string]any{}

@@ -1,6 +1,7 @@
 package cmd
 
-// setInputs sets the session's inputs.json, file with the bytes data, for the checks: the
+// setInputs sets the session's inputs.json, file, with data, its content with the run's
+// inputs as they came ([pushcheck.Checker.InputsData]), for the checks: the
 // checks that later loads read them, and so does a checker that is loaded already, as
 // session 1's is, since session 1 writes the file after its push checks load. The scope check's
 // checker gets them the same way.

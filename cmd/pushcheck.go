@@ -104,7 +104,8 @@ type runPushChecks struct {
 	fromCode bool
 	// inputs is the path of the run's inputs.json, which the check gets, see
 	// [pushcheck.Checker.Inputs]; "" for a run with none, and until
-	// [runPushChecks.setInputs]. inputsData is the bytes qory wrote there.
+	// [runPushChecks.setInputs]. inputsData is that file with the run's inputs as they
+	// came, see [pushcheck.Checker.InputsData].
 	inputs     string
 	inputsData []byte
 	// dispatched is whether the run was given a run code or a run key, and not a person's

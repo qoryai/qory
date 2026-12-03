@@ -86,6 +86,35 @@ func TestTheInputsGetTheMemberQory(t *testing.T) {
 	}
 }
 
+// TestTheAgentsInputsShowEachHiddenCharacter is inputs.json of a run whose ticket title has
+// U+202E and whose comment has U+E0041 as a JSON escape: the file and its bytes have each
+// written as <U+XXXX>, and the rest of the inputs and the member qory, whose extension has
+// U+202E, as given. The raw bytes, for the push checks, have the inputs as they came.
+func TestTheAgentsInputsShowEachHiddenCharacter(t *testing.T) {
+	inputs := "{\"ticket\": {\"title\": \"Fix ‮the cart\"},\n \"comments\": [{\"body\": \"ok\\udb40\\udc41\", \"n\": 1.50}]}"
+	q := qoryInputs{RunID: "run_1", HarnessExtensions: map[string]any{"x": "a‮b"}}
+	qory := `"qory":{"run_id":"run_1","harness_extensions":{"x":"a` + "‮" + `b"},"outputs":[],"start_commits":[],"start_artifacts":""}}` + "\n"
+	path, data, raw, err := (&codeRun{inputs: []byte(inputs)}).writeInputs(t.TempDir(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "{\"ticket\": {\"title\": \"Fix <U+202E>the cart\"},\n \"comments\": [{\"body\": \"ok<U+E0041>\", \"n\": 1.50}]," + qory
+	written, err := os.ReadFile(path)
+	if err != nil || string(written) != want || string(data) != want {
+		t.Errorf("inputs.json is %q and its bytes %q, want %q (%v)", written, data, want, err)
+	}
+	if wantRaw := strings.TrimSuffix(inputs, "}") + "," + qory; string(raw) != wantRaw {
+		t.Errorf("the raw bytes are %q, want %q", raw, wantRaw)
+	}
+	home := t.TempDir()
+	if err := copyInputs(home, data); err != nil {
+		t.Fatal(err)
+	}
+	if copied, err := os.ReadFile(filepath.Join(home, inputsFile)); err != nil || string(copied) != want {
+		t.Errorf("the copy in the home is %q, want %q (%v)", copied, want, err)
+	}
+}
+
 // TestInputsHaveNoBranchBaseForARunWithNoBranch is the member branch_base of qory: a run with no
 // branch, and a branch with no base, have none; a branch with a base has it as {"commit", "tree"}.
 func TestInputsHaveNoBranchBaseForARunWithNoBranch(t *testing.T) {

@@ -1545,9 +1545,21 @@ run` prints a line that says why, with the name as `--env` gives it, such as
 
 ```
 qory run: AGENT_LOG_LEVEL from --env is not used: apiary.example.com sets it
-qory run: LOG_LEVEL from --env is not used: no source may set it
+qory run: PATH from --env is not used: no source may set it
+qory run: CLAUDE_CONFIG_DIR from --env is not used: the agent's runtime sets it, so a run never takes it from --env
 qory run: LOG_LEVEL from --env is not used: the harness sets it
 ```
+
+`no source may set it` is for a name on Forager's deny list, `denied-variables.json`.
+The runtime's line is for a name on a list of the runtime's, such as `CLAUDE_CONFIG_DIR`
+and `ANTHROPIC_MODEL` for Claude Code. For the runtime's model endpoint variable, such as
+`AGENT_ANTHROPIC_BASE_URL`, the line says `the run has no model key for its host. Add a
+model key for that host in Qory Apiary, or leave AGENT_ANTHROPIC_BASE_URL out`, with
+`under gateway.credentials in forager.yaml` in place of `in Qory Apiary` for a run with no
+control plane, or `its value must be an https URL with a host, an optional port and no
+user name`. A
+value left out for any other reason gets the line without a reason: `qory run:
+AGENT_LOG_LEVEL from --env is not used`.
 
 `dev.qory.run.policy_applied` lists every variable by name, never a value: the source
 whose value applies, and each value that lost, with its source and why.
@@ -1591,14 +1603,37 @@ qory run: use AGENT_DEPLOY_TARGET in wall.env: the agent gets only AGENT_ names
   agent's container.`
 - A long name is shortened in the line, and a line after it gives the full name.
 - A name in both `--env` and `wall.env` gets the `--env` line.
-- No line is printed when an `AGENT_` name already gives the agent that name.
-- When the `AGENT_` name would not bring the value in either, because Forager's deny
-  list, `denied-variables.json`, lists the name or the run fixes it, a value of `--env`
-  gets the line of why it is not used, such as `qory run: PATH from --env is not used: no
-  source may set it`, and a value of `wall.env` gets none.
-- A forge token or a model key of that list, such as `GH_TOKEN`, is the exception when no
-  setup container gets it: with no setup, or with `wall.setup: inside`. Then `qory run`
-  prints, at each session, how to pass it instead:
+- No line is printed when an `AGENT_` name already gives the agent that name, nor for `X`
+  when the same source passes both `X` and `AGENT_X`. A value of `AGENT_X` from `--env`
+  that is not used gets its line; a value from `wall.env` gets none.
+- When the `AGENT_` name would not bring the value in either, a value of `--env` gets the
+  line of why it is not used, and a value of `wall.env` gets none:
+
+  ```
+  qory run: PATH from --env is not used: no source may set it
+  qory run: CLAUDE_CONFIG_DIR from --env is not used: the agent's runtime sets it, so a run never takes it from --env
+  qory run: LOG_LEVEL from --env is not used: the harness sets it
+  qory run: ANTHROPIC_BASE_URL from --env is not used: the run has no model key for its host. Add a model key for that host in Qory Apiary, or leave ANTHROPIC_BASE_URL out
+  qory run: ANTHROPIC_BASE_URL from --env is not used: the run has no model key for its host. Add a model key for that host under gateway.credentials in forager.yaml, or leave ANTHROPIC_BASE_URL out
+  qory run: ANTHROPIC_BASE_URL from --env is not used: its value must be an https URL with a host, an optional port and no user name
+  ```
+
+  - `no source may set it`: Forager's deny list, `denied-variables.json`, lists the
+    name, such as `PATH`. A name whose `AGENT_` form is not a variable's name, such as
+    `RUN-DASH`, gets this line too.
+  - `the agent's runtime sets it`: a list of the runtime's has the name, such as
+    `CLAUDE_CONFIG_DIR` and `ANTHROPIC_MODEL` for Claude Code, or `CODEX_HOME` for Codex.
+  - `the harness sets it`: the run fixes the name.
+  - The last three lines are for the runtime's model endpoint variable, such as
+    `ANTHROPIC_BASE_URL`: its value must be an `https` URL with no user name, a port from
+    1 to 65535 if any, and the endpoint host of the run's model key. A run from a control
+    plane takes its model keys from Qory Apiary; a run with no control plane takes them
+    from `gateway.credentials` in `forager.yaml`.
+  - Another reason gets the line without a reason, such as `qory run: LOG_LEVEL from
+    --env is not used`.
+- A forge token or a model key of Forager's deny list, such as `GH_TOKEN`, is the
+  exception when no setup container gets it: with no setup, or with `wall.setup:
+  inside`. Then `qory run` prints, at each session, how to pass it instead:
 
   ```
   qory run: remove GH_TOKEN from --env: the gateway gives the agent its forge token
@@ -1610,9 +1645,6 @@ qory run: use AGENT_DEPLOY_TARGET in wall.env: the agent gets only AGENT_ names
   ```
 
   With a setup container, Forager prints the line for it.
-- A name that only the runtime's deny list or model overrides list, such as
-  `CLAUDE_CONFIG_DIR` or `ANTHROPIC_MODEL` for Claude Code, still gets the line, and its
-  `AGENT_` name is then not used either.
 
 The rest of the name after `AGENT_` must be a variable's name: a letter or `_`, then
 letters, digits or `_`. The rest is then checked like any name, in any case, as the agent's
@@ -2328,7 +2360,8 @@ kind. Then a run of the step `workflow`:
   `--model`, `--effort`, `--tier` and `--tier-effort` set them;
 - writes the inputs to `inputs.json`, mode 0600, in a folder `in/`, mode 0700, of a new
   temporary folder, which qory removes when the run ends. Behind a wall, `in/` is mounted
-  read-only at the same path. The file has the inputs' members as they came, then one
+  read-only at the same path. The file has the inputs' members, with each hidden character
+  in their text written as `<U+XXXX>` (see [Hidden characters](#hidden-characters)), then one
   member that qory adds once the harness is composed, `qory`:
   `{"run_id": "…", "harness_extensions": {…}, "outputs": […], "outbox": "…",
   "start_commits": […], "start_artifacts": "…", "branch_base": {…}, "workflow": {"judges":
@@ -2400,9 +2433,10 @@ kind. Then a run of the step `workflow`:
   with `machine_setup_invalid` and `qory run: copying the session's start artifacts on this
   machine failed, so the agent did not start.`, with the cause on the next line. The
   workflow reads them from the path after its name in the prompt, and a push check gets the
-  same path after `--inputs` (see Push checks in `contracts/harness/v1/README.md`). qory
-  also writes the same bytes to `inputs.json` in the composed home, mode 0644, so the
-  harness's hooks read them as `$QORY_HARNESS_HOME/inputs.json`. In a home from `--home` or
+  same path after `--inputs`, at a copy that has the inputs as they came (see Push checks in
+  `contracts/harness/v1/README.md`). qory
+  also writes the session's file, with its escapes, to `inputs.json` in the composed home,
+  mode 0644, so the harness's hooks read it as `$QORY_HARNESS_HOME/inputs.json`. In a home from `--home` or
   `harness.home`, and in an unwalled run's `.qory/harness`, qory removes that copy when the
   run ends, also after a failure or a stop; a home for that run alone goes as a whole. While
   a person's run without a wall, or one with `--home` or `harness.home`, is open, `qory
@@ -4969,6 +5003,48 @@ With a home in the checkout, `qory harness remove` deletes the directory with th
 
 The client sends a POST once. If the response is lost, the version may be stored: read the
 artifact index with `qory artifact pull` before you push again.
+
+### Hidden characters
+
+qory writes each hidden character in the text it hands to the agent as `<U+XXXX>`: the code
+point in at least four upper-case hexadecimal digits, such as `<U+202E>` or `<U+E0041>`. A
+hidden character is a control character other than tab and line feed, so a carriage return
+is one; a format character other than U+200C and U+200D; and U+2028 and U+2029. A carriage
+return before a line feed stays as it is. U+202E shows the text after it reversed, and the
+tag characters, such as U+E0041, spell words that no person sees. Qory Apiary keeps the
+stored text unchanged.
+
+qory escapes:
+
+- the run's inputs in `inputs.json`, in the inputs folder and in the composed home; the
+  member `qory` is as qory writes it. Two member names that differ only by a hidden
+  character and its written form, such as `a` with U+202E and `a<U+202E>`, are the same
+  name in that file. `qory destination clone` reads the copy in the composed home, so a
+  destination's limits, such as 200 characters for a path, apply to the escaped text, and
+  a path with a hidden character stops the clone;
+- the work item that `qory work-item show` prints;
+- what `qory artifact pull` writes: `index.json`, the file names, and the files of each
+  version. A `.json` file stays valid JSON;
+- the lines of the run API's errors that the commands print, and the file name in the
+  errors of a download;
+- the message of `qory artifact push --withdraw` for a version that a person uploaded;
+- the id of a step and the path of a file in the lines that qory prints for the steps
+  before the session (see [The steps before the session](#the-steps-before-the-session)),
+  each cut to 30 characters;
+- `output_tail`, the last lines of the full suite's output, in `review/suite-<n>.json`.
+
+These stay as they are:
+
+- A pulled file that is not valid UTF-8, or that has a NUL byte, stays as it is, so a hidden
+  character in such a file reaches the agent. A text file with one NUL byte is such a file.
+  A `.json` file that reads as JSON is escaped also when a string in it is not valid UTF-8.
+  In a string of that file with a hidden character, each sequence that is not valid UTF-8
+  becomes U+FFFD; a string with no hidden character keeps its bytes.
+- A push check gets the run's inputs as they came, and the notes and the artifact index as
+  the run API returned them, because a check is a program that compares them byte for byte.
+
+A pulled file with a hidden character is downloaded again on each pull, because its escaped
+copy no longer matches the SHA-256 in the index.
 
 ### Clone a destination
 
@@ -7984,8 +8060,9 @@ failure stops the push, and the commits stay local.
    changes another file stops the push. A merge counts by its change from each parent.
 3. Otherwise qory runs the scope check of the plan type, from `scope-checks.json` in the
    home, as `<command> --inputs <inputs.json> --base <session start> --artifacts
-   /qory-push-check/files`, where `inputs.json` is read-only, a copy of the bytes qory wrote
-   for the session; a run with neither a run code nor a run key gets no `--inputs`. In that copy,
+   /qory-push-check/files`, where `inputs.json` is read-only, a copy of the session's file
+   with the inputs as they came, not escaped; a run with neither a run code nor a run key
+   gets no `--inputs`. In that copy,
    `qory.start_artifacts` is `/qory-push-check/files`, and the entry of `qory.start_commits` for
    the checked repository has the path `/qory-push-check/artifacts`, the paths in the check's
    container. When the inputs have no entry for the checked repository, the copy gets one,

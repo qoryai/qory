@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -52,6 +53,8 @@ type fakeAPI struct {
 	failFiles  bool
 	posted     []string
 	indexCalls int
+	// stage is the stage object of GET work-item, stage Build in round 1 of 2 when empty.
+	stage string
 }
 
 type fakeVersion struct {
@@ -156,7 +159,8 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		http.NotFound(w, r)
 	case r.Method == http.MethodGet && path == "/work-item":
-		_, _ = io.WriteString(w, `{"version":1,"work_item":{"id":"w","number":1},"run":{"id":"r1"},"stage":{"id":"st_aaa","name":"Build","round":1,"rounds":2},"inputs":[],"outputs":[],"verdict":null,"pushed_commits":[]}`)
+		stage := cmp.Or(f.stage, `{"id":"st_aaa","name":"Build","slug":"build","round":1,"rounds":2}`)
+		_, _ = fmt.Fprintf(w, `{"version":1,"work_item":{"id":"w","number":1},"run":{"id":"r1"},"stage":%s,"inputs":[],"outputs":[],"verdict":null,"pushed_commits":[]}`, stage)
 	case r.Method == http.MethodPost && path == "/verdict":
 		body, _ := io.ReadAll(r.Body)
 		f.posted = append(f.posted, string(body))
@@ -839,7 +843,7 @@ func TestAStopDuringTheAfterStepPostsTheFindingOfTheSuite(t *testing.T) {
 	h.api.verdictDelay = 1200 * time.Millisecond
 	fake := newFakeApiary()
 	var snapshot runapi.Snapshot
-	if err := json.Unmarshal([]byte(`{"stage":{"id":"st_aaa","name":"Build","round":1,"rounds":2,"state":null}}`), &snapshot); err != nil {
+	if err := json.Unmarshal([]byte(`{"stage":{"id":"st_aaa","name":"Build","slug":"build","round":1,"rounds":2,"state":null}}`), &snapshot); err != nil {
 		t.Fatal(err)
 	}
 	var verdictsBefore int
@@ -880,7 +884,7 @@ func TestAStopDuringTheAfterStepStopsWithTheCauseOfTheFinding(t *testing.T) {
 		return postOutcome{err: apiaryRefusal(http.StatusBadRequest, "invalid_request")}
 	}
 	var snapshot runapi.Snapshot
-	if err := json.Unmarshal([]byte(`{"stage":{"id":"st_aaa","name":"Build","round":1,"rounds":2,"state":null}}`), &snapshot); err != nil {
+	if err := json.Unmarshal([]byte(`{"stage":{"id":"st_aaa","name":"Build","slug":"build","round":1,"rounds":2,"state":null}}`), &snapshot); err != nil {
 		t.Fatal(err)
 	}
 	var said []string

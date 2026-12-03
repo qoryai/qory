@@ -125,7 +125,7 @@ func TestOutputWithNoTextLineInTheCapHasTheLineInTheFileAndTheFinding(t *testing
 		t.Errorf("the result file has the tail %q, want %q", got, noTextLine)
 	}
 	var snapshot runapi.Snapshot
-	if err := json.Unmarshal([]byte(`{"stage":{"id":"st_aaa","name":"Build","round":1,"rounds":2,"state":null}}`), &snapshot); err != nil {
+	if err := json.Unmarshal([]byte(`{"stage":{"id":"st_aaa","name":"Build","slug":"build","round":1,"rounds":2,"state":null}}`), &snapshot); err != nil {
 		t.Fatal(err)
 	}
 	h.suiteRun.findings = &findingsRun{code: &codeRun{snapshot: &snapshot}}

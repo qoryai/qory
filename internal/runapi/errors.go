@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/qoryai/qory/internal/sourcetext"
 )
 
 // The codes of the run API's errors that a caller may act on, as [Error.Code] has them.
@@ -89,7 +91,7 @@ func (e *Error) Error() string {
 		return e.Message
 	}
 
-	status := strings.TrimSpace(strconv.Itoa(e.Status) + " " + e.Code)
+	status := strings.TrimSpace(strconv.Itoa(e.Status) + " " + sourcetext.Escape(e.Code))
 
 	switch e.Code {
 	case CodeInvalidRequest:
@@ -172,7 +174,10 @@ type errorBody struct {
 }
 
 // readError returns the [Error] of a response with a status the request does not expect.
-// A body that is not the run API's JSON leaves the code and the other members empty.
+// A body that is not the run API's JSON leaves the code and the other members empty. The
+// type, the names, the message and the findings have each hidden character written as
+// `<U+XXXX>` ([sourcetext.Escape]), since an agent reads them; the code stays as sent, and
+// [Error.Error] escapes it where it prints it.
 func readError(response *http.Response, request string) *Error {
 	apiError := &Error{Status: response.StatusCode, Request: request}
 
@@ -181,11 +186,11 @@ func readError(response *http.Response, request string) *Error {
 	raw, err := io.ReadAll(io.LimitReader(response.Body, maxErrorResponse))
 	if err == nil && json.Unmarshal(raw, &body) == nil {
 		apiError.Code = body.Error
-		apiError.Type = body.Type
+		apiError.Type = sourcetext.Escape(body.Type)
 		apiError.Limit = body.Limit
-		apiError.Names = body.Names
-		apiError.Message = body.Message
-		apiError.Findings = body.Findings
+		apiError.Names = escapeAll(body.Names)
+		apiError.Message = sourcetext.Escape(body.Message)
+		apiError.Findings = escapeAll(body.Findings)
 	}
 
 	if seconds, err := strconv.Atoi(response.Header.Get("Retry-After")); err == nil && seconds > 0 {
@@ -193,6 +198,20 @@ func readError(response *http.Response, request string) *Error {
 	}
 
 	return apiError
+}
+
+// escapeAll returns texts with [sourcetext.Escape] applied to each, nil for nil.
+func escapeAll(texts []string) []string {
+	if texts == nil {
+		return nil
+	}
+
+	out := make([]string, len(texts))
+	for i, text := range texts {
+		out[i] = sourcetext.Escape(text)
+	}
+
+	return out
 }
 
 // versionTooLarge returns the error of a version of artifactType that is size bytes

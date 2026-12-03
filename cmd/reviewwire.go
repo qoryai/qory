@@ -116,7 +116,7 @@ type reviewJoinPlan struct {
 	// round is the stage's round of the review, from the run API's work item.
 	round int
 	// stage is the id of the stage of the round, which a build report is pushed in, and
-	// stageSlug its name in a finding, see [stageName].
+	// stageSlug its name in a finding, see [stageNow.slug].
 	stage, stageSlug string
 	// suiteFile is the suite result file of the commit, in the run's folder.
 	suiteFile string

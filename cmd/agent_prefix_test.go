@@ -29,8 +29,9 @@ import (
 // through. Neither container gets it, and Forager prints its fix as the setup's
 // variables resolve. The session's variables resolve where this test's join gives
 // OnVariables the record Forager's join gives: OPENAI_API_KEY from --env, left out as
-// not_agent. As the setup container got the run's variables, qory run says only that the
-// value is not used, and not the line of a run without a setup container.
+// not_agent, which the deny list would leave out as AGENT_OPENAI_API_KEY too. As the
+// setup container got the run's variables, qory run says only that the value is not
+// used, and not the line of a run without a setup container.
 func TestTheSetupAndTheAgentSplitTheVariables(t *testing.T) {
 	for name, v := range map[string]string{"DEPLOY_TARGET": "staging", "AGENT_MAPS_KEY": "maps", "SHARED": "plain", "AGENT_SHARED": "agent", "LOG_DIR": "/var/log/app", "OPENAI_API_KEY": "fake-model-key-for-a-test"} {
 		t.Setenv(name, v)
@@ -58,7 +59,7 @@ func TestTheSetupAndTheAgentSplitTheVariables(t *testing.T) {
 	defer restore()
 	defer cmd.SetJoinSession(func(s session.SessionSpec) {
 		if s.OnVariables != nil {
-			s.OnVariables(session.Applied{{Name: "OPENAI_API_KEY", Lost: []session.Loss{{From: session.FromRun, Why: session.WhyNotAgent}}}})
+			s.OnVariables(session.Applied{{Name: "OPENAI_API_KEY", Lost: []session.Loss{{From: session.FromRun, Why: session.WhyNotAgent, WithPrefix: session.WhyDenied}}}})
 		}
 	})()
 	out, err := run(t, "run", "claude", "--home", t.TempDir(), "--run-key-fd", descriptor(t, key),
@@ -112,7 +113,9 @@ func TestTheSetupAndTheAgentSplitTheVariables(t *testing.T) {
 // --env gives, and prints the notice once for DEPLOY_TARGET, from --env, and once for
 // LOG_DIR, from wall.env. Forager's deny list lists the two DOCKER_ names, so they get no
 // notice: DOCKER_CERT_PATH from --env gets the line of why it is not used, and
-// DOCKER_TLS_VERIFY from wall.env none. --env passes GH_TOKEN, a forge token, and wall.env
+// DOCKER_TLS_VERIFY from wall.env none. --env and wall.env pass CLAUDE_CONFIG_DIR, which
+// only Claude Code's list denies: --env's value gets the line that the runtime sets it,
+// and neither gets the notice. --env passes GH_TOKEN, a forge token, and wall.env
 // OPENAI_API_KEY, a model key: with no setup container, each gets the refusal of its
 // AGENT_ name, citing the name as passed, and the agent gets neither.
 func TestAWalledRunSaysWhichValuesTheAgentDoesNotGet(t *testing.T) {
@@ -124,7 +127,7 @@ func TestAWalledRunSaysWhichValuesTheAgentDoesNotGet(t *testing.T) {
 			docker, log := fakeDocker(t)
 			srv := newFakeServer(t, `{"version":1,"egress":{"mode":"observe"}}`)
 			srv.variables = `{"AGENT_SHARED":{"value":"from-server"},"PLAIN_SERVER":{"value":"from-server"},"QORY_RUN_SYSTEM":{"value":"git.example.com"},"QORY_RUN_REPOSITORIES":{"value":""}}`
-			section := "wall:\n  adapter: docker\n  image: example.com/agent:1\n  command: " + docker + "\n  helper: " + staticELF(t) + "\n  user: \"1000:1000\"\n  env: [DEPLOY_TARGET, LOG_DIR, DOCKER_TLS_VERIFY, OPENAI_API_KEY]\n"
+			section := "wall:\n  adapter: docker\n  image: example.com/agent:1\n  command: " + docker + "\n  helper: " + staticELF(t) + "\n  user: \"1000:1000\"\n  env: [DEPLOY_TARGET, LOG_DIR, DOCKER_TLS_VERIFY, OPENAI_API_KEY, CLAUDE_CONFIG_DIR]\n"
 			if where != "" {
 				section += "  setup: " + where + "\n"
 			}
@@ -136,7 +139,8 @@ func TestAWalledRunSaysWhichValuesTheAgentDoesNotGet(t *testing.T) {
 			t.Setenv("DOCKER_TLS_VERIFY", "")
 			t.Setenv("GH_TOKEN", "not-a-token")
 			t.Setenv("OPENAI_API_KEY", "not-a-key")
-			out, err := run(t, "run", "claude", "--env", "AGENT_SHARED", "--env", "DEPLOY_TARGET", "--env", "DOCKER_CERT_PATH", "--env", "GH_TOKEN")
+			t.Setenv("CLAUDE_CONFIG_DIR", "/nonexistent/claude")
+			out, err := run(t, "run", "claude", "--env", "AGENT_SHARED", "--env", "DEPLOY_TARGET", "--env", "DOCKER_CERT_PATH", "--env", "GH_TOKEN", "--env", "CLAUDE_CONFIG_DIR")
 			if cmd.ExitCode(err) != 4 {
 				t.Fatalf("run returned %v (exit %d)\n%s", err, cmd.ExitCode(err), out)
 			}
@@ -145,13 +149,14 @@ func TestAWalledRunSaysWhichValuesTheAgentDoesNotGet(t *testing.T) {
 			logDir := "qory run: use AGENT_LOG_DIR in wall.env: the agent gets only AGENT_ names\n"
 			wants(t, out, "qory run: AGENT_SHARED from --env is not used: "+host+" sets it\n", deploy, logDir,
 				"qory run: DOCKER_CERT_PATH from --env is not used: no source may set it\n",
+				"qory run: CLAUDE_CONFIG_DIR from --env is not used: the agent's runtime sets it, so a run never takes it from --env\n",
 				"qory run: remove GH_TOKEN from --env: the gateway gives the agent its forge token\n"+
 					"  Without a run key, define the token under gateway.credentials in forager.yaml.\n",
 				"qory run: Remove wall.env[3].\n"+
 					"  It is OPENAI_API_KEY, and the gateway gives the agent its model key.\n"+
 					"  Without a run key, define a model key under gateway.credentials in forager.yaml.\n"+
 					"  wall.env is in ")
-			lacks(t, out, "AGENT_DOCKER_CERT_PATH", "AGENT_DOCKER_TLS_VERIFY", "DOCKER_TLS_VERIFY from", "GH_TOKEN from --env is not used", "AGENT_GH_TOKEN", "AGENT_OPENAI_API_KEY")
+			lacks(t, out, "AGENT_DOCKER_CERT_PATH", "AGENT_DOCKER_TLS_VERIFY", "DOCKER_TLS_VERIFY from", "GH_TOKEN from --env is not used", "AGENT_GH_TOKEN", "AGENT_OPENAI_API_KEY", "AGENT_CLAUDE_CONFIG_DIR")
 			if n := strings.Count(out, deploy); n != 1 {
 				t.Errorf("the notice for DEPLOY_TARGET is printed %d times\n%s", n, out)
 			}

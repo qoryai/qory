@@ -737,13 +737,15 @@ type prepared struct {
 	targets  []render.Runtime
 	launch   map[string]config.Launch // the configuration's harness.launch, which decides whether a template's variables are its own
 	force    bool
-	noGit    bool        // the link step runs no git in the checkout: a run given a run key that asks for force, see [render.WithNoGit]
-	forceAt  string      // the file that sets harness.force, shortened, for the refusal of [gitFolderInRun]; "" for --force
-	cache    string      // where git sources are fetched, so a check compares a link into a clone by what it holds
-	rows     [][2]string // the rows every outcome prints after its own: skipped keys, unchecked ranges
-	warnings []string    // the warnings printed, one per git source whose remote could not be reached
-	u        *ui.UI
-	conf     config.Config // the configuration that the compose read
+	noGit    bool   // the link step runs no git in the checkout: a run given a run key that asks for force, see [render.WithNoGit]
+	forceAt  string // the file that sets harness.force, shortened, for the refusal of [gitFolderInRun]; "" for --force
+	// everyCompose is the last line of a refusal of the link step, see [keepOnEveryCompose].
+	everyCompose string
+	cache        string      // where git sources are fetched, so a check compares a link into a clone by what it holds
+	rows         [][2]string // the rows every outcome prints after its own: skipped keys, unchecked ranges
+	warnings     []string    // the warnings printed, one per git source whose remote could not be reached
+	u            *ui.UI
+	conf         config.Config // the configuration that the compose read
 }
 
 // runCompose is the compose verb's body, for the verb and for a worktree add, which
@@ -857,7 +859,7 @@ func composeHome(out, errOut io.Writer, o composeOptions) (*composed, error) {
 	if err := render.Build(res, at.home, all...); err != nil {
 		return nil, err
 	}
-	if err := write(out, o, at, res, rep, previous, targets, all, force, pr.noGit, pr.forceAt, skippedConfig, u); err != nil {
+	if err := write(out, o, at, res, rep, previous, targets, all, force, pr.noGit, pr.forceAt, pr.everyCompose, skippedConfig, u); err != nil {
 		return nil, err
 	}
 	var workflows map[string]stack.Workflow
@@ -1014,13 +1016,16 @@ func prepare(out, errOut io.Writer, o composeOptions) (pr *prepared, err error) 
 	// [locateRun] does, so the repository a dispatched run works on sets no git or env
 	// key and no machine harness setting, such as model or launch.
 	var conf config.Config
+	// checkoutKeys is whether conf has the harness keys of the checkout's file.
+	checkoutKeys := false
 	loadConf := func(extends bool) (err error) {
 		// A later session of a run takes the first compose's configuration whole.
 		if o.launchedConf != nil {
 			conf = *o.launchedConf
 			return nil
 		}
-		if conf, err = config.Load(root, !extends && !o.inCheckout); err != nil {
+		checkoutKeys = !extends && !o.inCheckout
+		if conf, err = config.Load(root, checkoutKeys); err != nil {
 			return input(err)
 		}
 		return nil
@@ -1376,7 +1381,7 @@ func prepare(out, errOut io.Writer, o composeOptions) (pr *prepared, err error) 
 	if cache == "" {
 		cache, _ = source.CacheDir()
 	}
-	return &prepared{at: at, res: res, rep: rep, previous: previous, targets: targets, launch: conf.Launch, force: force, noGit: noGit, forceAt: forceAt, cache: cache, rows: skippedConfig, warnings: warnings, u: u, conf: conf}, nil
+	return &prepared{at: at, res: res, rep: rep, previous: previous, targets: targets, launch: conf.Launch, force: force, noGit: noGit, forceAt: forceAt, everyCompose: keepOnEveryCompose(conf, root, checkoutKeys), cache: cache, rows: skippedConfig, warnings: warnings, u: u, conf: conf}, nil
 }
 
 // copies decides, for the compose, whether the home contains copies of a module's files.
@@ -1530,8 +1535,9 @@ func reportBase(root string, conf config.Config) (*report.Worktree, error) {
 // the links into the checkout, the module links, the report, and the rows. all is every
 // runtime the home now holds, the targets first. With noGit set, the link step runs no git
 // in the checkout, see [render.WithNoGit], and forceAt is the file that sets harness.force,
-// which its refusal names.
-func write(out io.Writer, o composeOptions, at places, res *compose.Result, rep, previous report.Report, targets, all []render.Runtime, force, noGit bool, forceAt string, skippedConfig [][2]string, u *ui.UI) error {
+// which its refusal names. everyCompose is the last line of a refusal of the link step,
+// see [keepOnEveryCompose].
+func write(out io.Writer, o composeOptions, at places, res *compose.Result, rep, previous report.Report, targets, all []render.Runtime, force, noGit bool, forceAt, everyCompose string, skippedConfig [][2]string, u *ui.UI) error {
 	// A path replaced by a previous compose stays replaced: the report keeps
 	// listing it until remove takes its link, so the restore hint is not lost to a
 	// second compose. A link step that fails has replaced what it replaced, so the
@@ -1567,7 +1573,7 @@ func write(out io.Writer, o composeOptions, at places, res *compose.Result, rep,
 					if refused := gitFolderInRun(err, o.used(), forceAt); refused != nil {
 						return refused
 					}
-					return explainForeign(err, o, at.root, rep.Replaced, force)
+					return explainForeign(err, o, at.root, rep.Replaced, force, everyCompose)
 				}
 			}
 			var previousLinks []string
@@ -1582,7 +1588,7 @@ func write(out io.Writer, o composeOptions, at places, res *compose.Result, rep,
 				if refused := gitFolderInRun(err, o.used(), forceAt); refused != nil {
 					return refused
 				}
-				return composeError(explainForeign(err, o, at.root, rep.Replaced, force))
+				return composeError(explainForeign(err, o, at.root, rep.Replaced, force, everyCompose))
 			}
 			return nil
 		}()
@@ -1871,8 +1877,8 @@ func ExitCode(err error) int {
 }
 
 // foreignError is a [*render.ForeignPathError] worded for the person. The compose's link
-// step words it as what stands at the path, what a previous compose did there, and
-// whether --force replaces it; remove --runtime words a folder where a run keeps its
+// step words it as the fix, what stands at the path, what a previous compose did there,
+// and whether --force replaces it; remove --runtime words a folder where a run keeps its
 // copy of inputs.json as the fix, first. It unwraps to the refusal, so [ExitCode] and
 // errors.As see it.
 type foreignError struct {
@@ -1880,8 +1886,7 @@ type foreignError struct {
 	text string
 }
 
-// Error is the worded refusal: for the link step, its first line is the path and what
-// stands there; for remove --runtime, it is the fix.
+// Error is the worded refusal. Its first line is the fix.
 func (e *foreignError) Error() string { return e.text }
 
 // Unwrap returns the refusal it words.
@@ -1894,13 +1899,17 @@ const maxChanges = 5
 // root, and returns any other error as it is, and a symlinked directory above a link's path
 // too, which no flag replaces. It states only what qory knows: what git says of the
 // path, whether replaced, the paths the report lists as replaced by a previous compose,
-// names it, and whether --force replaces it. o.file is the stack -f
+// names it, and whether --force replaces it. Its first line is the fix: a compose with
+// --no-links, which leaves the path as it is and removes the links this compose wrote
+// before it stopped, under every harness.links value. It prints no --force command,
+// because --force deletes the path from the working tree. Its last line is everyCompose.
+// o.file is the stack -f
 // named, "" for none, so the command it prints composes the same stack. A run given a run
 // key, o.inCheckout, runs no git in the checkout here, whose .git a process of the run could
 // write: its refusal says what stands at the path from the file system alone, see
 // [foreignInRun]. No such run reaches the link step today, see [composeOptions.inCheckout]'s
 // guard in prepare.
-func explainForeign(err error, o composeOptions, root string, replaced []string, force bool) error {
+func explainForeign(err error, o composeOptions, root string, replaced []string, force bool, everyCompose string) error {
 	var foreign *render.ForeignPathError
 	if !errors.As(err, &foreign) {
 		return err
@@ -1941,24 +1950,25 @@ func explainForeign(err error, o composeOptions, root string, replaced []string,
 	default:
 		what = "a file git does not track"
 	}
-	lines := []string{rel + " is " + what + ", not a link qory wrote."}
+	command := "qory harness compose"
+	if file != "" {
+		command += " -f " + exports.URL(file)
+	}
+	lines := []string{
+		"To keep " + rel + " as it is, compose with no links in the checkout: " + command + " --no-links",
+		rel + " is " + what + ", not a link qory wrote.",
+	}
 	again := ""
 	if slices.Contains(replaced, rel) {
 		lines = append(lines, "A previous compose replaced it (the report lists it as replaced); it has been restored since.")
 		again = " again"
 	}
-	command := "qory harness compose"
-	if file != "" {
-		command += " -f " + exports.URL(file)
-	}
-	command += " --force"
 	switch {
 	case reason == "":
-		lines = append(lines, "It has no local changes. To replace it"+again+": "+command,
-			"(git checkout -- "+rel+" restores it)")
+		lines = append(lines, "It has no local changes, so --force would delete it"+again+" and write a link in its place.",
+			"Until git checkout -- "+rel+" restores it, git status lists it as changed.")
 	case !tracked:
-		lines = append(lines, flagRefuses(force)+": git does not track it, so git checkout -- could not restore it.",
-			"Move it out of the way and compose again, or commit it, then: "+command)
+		lines = append(lines, flagRefuses(force)+": git does not track it, so git checkout -- could not restore it.")
 	default:
 		changes, refused := checkout.Changes(root, foreign.Path)
 		if refused != nil {
@@ -1972,13 +1982,35 @@ func explainForeign(err error, o composeOptions, root string, replaced []string,
 		if len(named) > 0 && !slices.Equal(named, []string{rel}) {
 			line += ": " + strings.Join(named, ", ")
 		}
-		next := "Commit or stash the changes, then: "
-		if reason != "has uncommitted changes" {
-			next = "Commit them or move them out of " + rel + ", then: "
-		}
-		lines = append(lines, line+".", next+command)
+		lines = append(lines, line+".")
 	}
+	lines = append(lines, everyCompose)
 	return &foreignError{err: foreign, text: exports.HidePath(strings.Join(lines, "\n"))}
+}
+
+// keepOnEveryCompose is the line that says how every later compose in the checkout at root
+// keeps a path qory did not write: harness.links: none, under which a compose writes no
+// link into the checkout. It names a file whose harness.links the compose reads: the file
+// that sets it, else the checkout's file when checkoutKeys says the compose reads its
+// harness keys, which it does not under extends, else the person's qory.yaml in
+// [config.UserDir]. The file is shortened against root.
+func keepOnEveryCompose(conf config.Config, root string, checkoutKeys bool) string {
+	if conf.Links != "" {
+		at := exports.HidePath(ui.Short(conf.Origin("harness.links"), root))
+		return "To keep it on every compose, change harness.links: " + conf.Links + " to harness.links: " + config.LinksNone + " in " + at + "."
+	}
+	at := "your " + config.FileName
+	if dir, err := config.UserDir(); err == nil && dir != "" {
+		at = ui.Short(filepath.Join(dir, config.FileName), "")
+	}
+	if checkoutKeys {
+		for _, file := range conf.Files {
+			if same(filepath.Dir(file), root) {
+				at = ui.Short(file, root)
+			}
+		}
+	}
+	return "To keep it on every compose, set harness.links: " + config.LinksNone + " in " + exports.HidePath(at) + "."
 }
 
 // The refusal of a run's link step for a path qory did not write: its fix, for a run from a

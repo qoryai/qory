@@ -850,18 +850,37 @@ uses it to build its first prompt from an entry point, such as `/harness:impleme
 `harness.effort`, `force`, `update` and `harness.links: none`.
 
 A link never takes the place of a path `qory` did not write unless you say so. The
-compose stops, names the path, and says whether `--force` replaces it:
+compose stops with exit 4. The refusal starts with the compose that keeps the path as it
+is, names the path, and says whether `--force` replaces it:
 
 ```text
-✗ harness is a tracked directory, not a link qory wrote.
+✗ To keep harness as it is, compose with no links in the checkout: qory harness compose --no-links
+  harness is a tracked directory, not a link qory wrote.
   A previous compose replaced it (the report lists it as replaced); it has been restored since.
-  It has no local changes. To replace it again: qory harness compose --force
-  (git checkout -- harness restores it)
+  It has no local changes, so --force would delete it again and write a link in its place.
+  Until git checkout -- harness restores it, git status lists it as changed.
+  To keep it on every compose, set harness.links: none in qory.yaml.
 ```
 
-`--force` replaces only a path git can restore. A path git does not track, or one with
-changes, is refused under `--force` too. The refusal says why and names the changed
-files.
+The compose with `--no-links` leaves the path and its changes as they are, and removes the
+links that the stopped compose wrote. The home stays at `.qory/harness`. A plain
+`qory harness launch` and `qory harness compose --check` work after it. When you gave
+`-f <stack>`, the printed compose has it too. A later compose without `--no-links` stops
+at the path again. With `harness.links: none` set, every compose keeps the path with no
+flag. The last line of the refusal names the file to set it in: the checkout's
+`qory.yaml`, or, under `extends`, which leaves that file's harness keys out, your file,
+such as `~/.config/qory/qory.yaml`. When a file sets `harness.links: checkout`, the line
+names that file: `To keep it on every compose, change harness.links: checkout to
+harness.links: none in ~/.config/qory/qory.yaml.`
+
+`--force` replaces only a path git can restore: it deletes the path from the working
+tree and writes the link there. Until `git checkout -- <path>` restores it, `git status`
+lists the path as changed: a directory's files as deleted, a file or a link as changed.
+A commit of every change then deletes a directory's files from the repository, because
+`.git/info/exclude` lists the link; a file becomes the link. A path git does not track,
+or one with changes, is refused under `--force` too. The refusal says why and names the
+changed files. After you commit those changes, `--force` deletes the committed files from
+the working tree in the same way.
 
 ## Tiers
 
