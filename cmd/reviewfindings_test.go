@@ -666,7 +666,7 @@ func TestAReviewJoinAfterAMergeOfTheTargetDiffsFromTheMerge(t *testing.T) {
 		proxygittest.Git(t, other, "checkout", "--quiet", p.first)
 		writeFile(t, filepath.Join(other, "earlier.txt"), "earlier\n")
 		commitAll(t, other, "An earlier run")
-		proxygittest.Git(t, other, "merge", "--quiet", "--no-edit", moved)
+		proxygittest.Git(t, other, "-c", "user.name=Agent", "-c", "user.email=agent@example.com", "merge", "--quiet", "--no-edit", moved)
 		proxygittest.Git(t, other, "push", "--quiet", "origin", "HEAD:refs/heads/qory/"+workItem)
 		merged := p.branchHead(t)
 		p.api.pushedCommits = fmt.Sprintf(`[{"system":%q,"path":"acme/site","commit":%q,"run_id":"run_old","cancelled":false,"at":"2026-11-16T09:00:00Z"}]`, proxygittest.Host, merged)

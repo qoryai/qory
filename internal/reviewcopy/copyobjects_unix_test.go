@@ -4,7 +4,6 @@ package reviewcopy
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"github.com/qoryai/qory/internal/hostgit"
+	"github.com/qoryai/qory/internal/testenv"
 )
 
 // TestCopyObjectsStopsEveryGitOnCancel is a git that starts a child process and waits for
@@ -52,8 +52,9 @@ func TestCopyObjectsStopsEveryGitOnCancel(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("CopyObjects did not return after the cancel")
 	}
+	// A container's PID 1 may keep the ended child as a zombie, which kill(pid, 0) finds.
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
+		if testenv.Ended(pid) {
 			return
 		}
 		if time.Now().After(deadline) {
