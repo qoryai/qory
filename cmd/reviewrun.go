@@ -23,20 +23,17 @@ import (
 )
 
 // findingsRun is what a run needs to read and post the findings of its work item: the
-// poster, the run's target, and the branch's Version and Pushed as the run read them at
-// its start, before any push of the run.
+// poster, the run's target, and the base that a Build run posts for the target.
 type findingsRun struct {
 	poster *findingsPoster
 	run    openedRun
 	code   *codeRun
 	runID  string
 	target contracts.Target
-	// version, pushed and start are [preparation.WorkBranch.Version], its Pushed and the
-	// Start of the target repository at the run's start. A push of the run changes
-	// the Version of the branch, so a post after a push reads these.
-	version []preparation.Repository
-	pushed  []preparation.Landed
-	start   string
+	// base is the commit of [preparation.WorkBranch.Base] of a run that pushes its target,
+	// a Build run, set by [findingsRun.begin]: "" for any other run, and for a branch with
+	// no base.
+	base string
 	// occasions is the number of occasions that [findingsRun.occasion] handed out.
 	occasions int
 	// since is the highest pass of each fix:f<n> step in the newest build ledger of the stage
@@ -47,12 +44,15 @@ type findingsRun struct {
 }
 
 // newFindingsRun is the findings of a dispatched run that has a target and a run API; nil
-// for any other run, which has no findings to read or post.
-func newFindingsRun(run openedRun, code *codeRun, runID string) *findingsRun {
+// for any other run, which has no findings to read or post. said prints a line of the run,
+// see [findingsPoster.said].
+func newFindingsRun(run openedRun, code *codeRun, runID string, said func(string)) *findingsRun {
 	if code == nil || code.targetRef == nil || !hasRunAPI(run) {
 		return nil
 	}
-	return &findingsRun{poster: newFindingsPoster(run), run: run, code: code, runID: runID, target: *code.targetRef}
+	poster := newFindingsPoster(run)
+	poster.said = said
+	return &findingsRun{poster: poster, run: run, code: code, runID: runID, target: *code.targetRef}
 }
 
 // active reports whether the run reads and posts findings: the work item that the run read
@@ -66,18 +66,14 @@ func (f *findingsRun) active() bool {
 	return s.ID != nil && s.Round != nil && s.Rounds != nil
 }
 
-// begin records Version and Pushed of branch, and the Start of its target repository, as
-// the run starts: call it once the branch is checked out and before any push.
-func (f *findingsRun) begin(branch *preparation.WorkBranch) {
-	if f == nil || branch == nil {
+// begin records the base of branch, the commit where the branch was cut from the target's
+// history, when pushes is true: the run pushes its target, so it is a Build run. Call it
+// once the branch is checked out.
+func (f *findingsRun) begin(branch *preparation.WorkBranch, pushes bool) {
+	if f == nil || branch == nil || !pushes || branch.Base == nil {
 		return
 	}
-	f.version, f.pushed = slices.Clone(branch.Version), slices.Clone(branch.Pushed)
-	for _, r := range branch.Repositories {
-		if r.Dir == "." {
-			f.start = r.Start
-		}
-	}
+	f.base = branch.Base.Commit
 }
 
 // occasion is a new number for the events of one step of a session, for
@@ -88,9 +84,9 @@ func (f *findingsRun) occasion() int {
 }
 
 // bases is the bases to send with the first batch of a post, see [basesToSend], for the
-// diff base base and the GET found that was read before the post.
-func (f *findingsRun) bases(found contracts.Findings, base string) []contracts.FindingBase {
-	return basesToSend(found.Bases, f.target, base, f.version, f.pushed)
+// GET found that was read before the post.
+func (f *findingsRun) bases(found contracts.Findings) []contracts.FindingBase {
+	return basesToSend(found.Bases, f.target, f.base)
 }
 
 // ledgerBase is the base that the GET found has for target, "" for none.
@@ -386,8 +382,9 @@ const openFindingsFile = "open-findings.json"
 // postReplies posts the replies of the build ledger to the findings of the work item,
 // after a write session pushed: a reply for each row of the newest ledger of the stage
 // that has one and whose finding is open and has no reply since it was raised or
-// repeated. A work item with no ledger, or no new reply, posts nothing. When the passes
-// of an earlier ledger keep out the replies of the ledger, w gets a line for them.
+// repeated. The base of the run goes with the replies, and alone when the work item has no
+// ledger or no new reply, see [findingsRun.postBases]. When the passes of an earlier ledger
+// keep out the replies of the ledger, w gets a line for them.
 func (f *findingsRun) postReplies(ctx context.Context, w io.Writer) error {
 	const what = "the stage did not end"
 	client, err := f.client("qory posted no replies")
@@ -399,8 +396,11 @@ func (f *findingsRun) postReplies(ctx context.Context, w io.Writer) error {
 		return err
 	}
 	data, err := buildLedger(ctx, client, stage.id, f.runID, "qory posted no replies")
-	if err != nil || data == nil {
+	if err != nil {
 		return err
+	}
+	if data == nil {
+		return f.postBases(ctx, what)
 	}
 	found, err := f.poster.read(ctx, what)
 	if err != nil {
@@ -418,19 +418,24 @@ func (f *findingsRun) postReplies(ctx context.Context, w io.Writer) error {
 	} else if hidden > 1 {
 		fmt.Fprintf(w, "qory run: %d replies of the build ledger are not posted: an earlier ledger has a higher pass\n", hidden)
 	}
-	if len(events) == 0 {
+	bases := f.bases(found)
+	if len(events) == 0 && len(bases) == 0 {
 		return nil
 	}
-	_, _, err = f.poster.post(ctx, f.occasion(), what, f.bases(found, f.start), events)
+	_, _, err = f.poster.post(ctx, f.occasion(), what, bases, events)
 	return err
 }
 
 // postSuite posts the check finding suite for the full suite of a session that ended as
-// ending: a red suite raises or repeats it, a green one closes it, a skipped one posts
-// nothing, and a run with no findings posts nothing.
+// ending: a red suite raises or repeats it, a green one closes it, and a skipped one posts
+// the base of the run alone, see [findingsRun.postBases]. The base of the run goes with
+// the finding. A run with no findings posts nothing.
 func (f *findingsRun) postSuite(ctx context.Context, ending suiteEnding) error {
-	if !f.active() || ending.State == suite.Skipped {
+	if !f.active() {
 		return nil
+	}
+	if ending.State == suite.Skipped {
+		return f.postBases(ctx, "the session did not end")
 	}
 	client, err := f.client("qory posted no finding of the suite")
 	if err != nil {
@@ -457,10 +462,39 @@ func (f *findingsRun) postSuiteOf(ctx context.Context, slug string, ending suite
 	if err != nil {
 		return reviewStop("The findings of the work item do not pass qory's checks, so qory posted no finding of the suite", shownError(err))
 	}
-	if len(events) == 0 {
+	bases := f.bases(found)
+	if len(events) == 0 && len(bases) == 0 {
 		return nil
 	}
-	_, _, err = f.poster.post(ctx, f.occasion(), what, f.bases(found, f.start), events)
+	_, _, err = f.poster.post(ctx, f.occasion(), what, bases, events)
+	return err
+}
+
+// postBases posts the base of the run with no event, see [findingsRun.bases]. It sends
+// nothing and reads nothing for a run with no base, or once a post of the run sent the
+// base, see [findingsPoster.postAll]. Otherwise it reads the findings, stops at a full
+// window as every post does, see [fullWindow], and sends nothing when they list the same
+// base for the target.
+func (f *findingsRun) postBases(ctx context.Context, what string) error {
+	if f.base == "" {
+		return nil
+	}
+	sent, err := f.poster.sentBases(ctx, what)
+	if err != nil || sent {
+		return err
+	}
+	found, err := f.poster.read(ctx, what)
+	if err != nil {
+		return err
+	}
+	if err := fullWindow(found, what); err != nil {
+		return err
+	}
+	bases := f.bases(found)
+	if len(bases) == 0 {
+		return nil
+	}
+	_, _, err = f.poster.post(ctx, f.occasion(), what, bases, nil)
 	return err
 }
 
@@ -576,7 +610,7 @@ func (f *findingsRun) finishReview(ctx context.Context, p *reviewJoinPlan) error
 		if p.verify {
 			return nil, events, err
 		}
-		return f.bases(found, p.base), events, err
+		return f.bases(found), events, err
 	})
 	if err != nil || recorded {
 		return err

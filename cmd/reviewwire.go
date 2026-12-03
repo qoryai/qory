@@ -150,9 +150,14 @@ type reviewJoinPlan struct {
 	// verdictBefore is the id of the newest verdict of the run before the session joins.
 	verdictBefore string
 	// verify is true for the plan of the review join after Verify, see [planVerifyReview],
-	// and pushedBase whether its base is the base of a pull-request version.
+	// and pushedBase whether its base is the base of a pull-request version. cut is the
+	// commit of the run's [preparation.WorkBranch.Base] when base is the one that Qory
+	// Apiary stores, "" otherwise: the merge base of the run's start and its target version.
+	// [reviewJoinPlan.fetchBase] makes base the newer of base and cut, see
+	// [preparation.NewerBase].
 	verify     bool
 	pushedBase bool
+	cut        string
 	// stepResults is the folder of the results of the steps before the Verify session,
 	// which the join reads read-only, and stepIDs the ids of the steps of its first pass,
 	// in the manifest's order. verification is the bytes of the newest verification of
@@ -315,14 +320,20 @@ func (p *reviewJoinPlan) readLedger(ctx context.Context, s reviewJoinSetup, syst
 	p.found = found
 	if base := ledgerBase(found, s.findings.target); base != "" {
 		p.base, p.fromLedger = base, true
+		if s.branch.Base != nil {
+			p.cut = s.branch.Base.Commit
+		}
 	}
 	return nil
 }
 
 // fetchBase makes the base of the diff an object of the checkout's git folder when the
 // base comes from Qory Apiary, or from a pull-request version, and the checkout lacks it,
-// through the run's host proxy and the git that fetched the checkout. The run has no
-// session or setup container when it is called.
+// through the run's host proxy and the git that fetched the checkout. Before that, a base
+// that Qory Apiary stores is replaced with the newer of it and cut, see
+// [preparation.NewerBase]: in the review after Verify, the result is also the start of the
+// list of changed project files. The run has no session or setup container when it is
+// called.
 func (p *reviewJoinPlan) fetchBase(ctx context.Context, run openedRun) error {
 	if !p.fromLedger && !p.pushedBase {
 		return nil
@@ -333,11 +344,25 @@ func (p *reviewJoinPlan) fetchBase(ctx context.Context, run openedRun) error {
 	}
 	secretmask.Default().AddURLPassword(h.proxy.URL)
 	defer h.close()
+	if p.fromLedger {
+		newer, err := preparation.NewerBase(ctx, os.Environ(), p.system, p.path, p.base, p.cut, p.commit, h.proxy)
+		if err != nil {
+			return withCause(reviewStop(textNoBaseHistory, shownError(err)), err)
+		}
+		p.base = newer
+		if p.verify {
+			p.projectBase = newer
+		}
+	}
 	if err := preparation.FetchCommit(ctx, p.cwd, os.Environ(), p.system, p.path, p.base, h.proxy); err != nil {
 		return withCause(reviewStop("The base commit of the diff was not fetched, so the review did not start", shownError(err)), err)
 	}
 	return nil
 }
+
+// textNoBaseHistory is line 1 of the stop of a review whose read of the history of the
+// stored base and the cut failed, see [reviewJoinPlan.fetchBase].
+const textNoBaseHistory = "Run it again. If it stops again, take the work item in again: qory could not read the history between the two base commits of the review."
 
 // reviewTarget is the pushed head, the base and the git folder of the target repository of
 // the run: the repository of branch whose folder is the working folder cwd. The commit is

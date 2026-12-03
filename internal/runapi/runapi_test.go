@@ -25,7 +25,7 @@ import (
 const (
 	snapshotExample = `{
   "version": 1,
-  "work_item": {"id": "wi_1", "number": 12, "url": "https://example.test/wi_1"},
+  "work_item": {"id": "wi_1", "number": 12, "url": "https://example.test/wi_1", "take_in": {"number": 2}},
   "run": {"id": "run-1", "number": 57, "workflow": "capture-demo", "round": 2},
   "stage": {"id": "st_1", "name": "Build", "slug": "build", "round": 2, "rounds": 3, "state": "running"},
   "inputs": [
@@ -202,7 +202,7 @@ func TestWorkItemReadsTheSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if snapshot.WorkItem.ID != "wi_1" || snapshot.WorkItem.Number != 12 {
+	if snapshot.WorkItem.ID != "wi_1" || snapshot.WorkItem.Number != 12 || snapshot.WorkItem.TakeIn.Number != 2 {
 		t.Errorf("work item = %+v", snapshot.WorkItem)
 	}
 

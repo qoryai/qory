@@ -5210,7 +5210,8 @@ of qory:
    writes `skipped` to `.git/qory-suite/status` and exits 0. The tested commit is the commit
    of the marker line of the run's last suite, when that suite has a suite result file, and
    no commit otherwise; for a workflow with no plan type it is the commit that the session
-   started at. The suite is `skipped`: it runs no command, qory posts nothing and prints
+   started at. The suite is `skipped`: it runs no command, qory posts no verdict and no
+   finding, only the base of a Build run (see [The findings of a run](#the-findings-of-a-run)), and prints
    `the full suite did not run: the run has a suite result for the commit of HEAD` (for a
    workflow with no plan type, `the full suite did not run: the session left HEAD at the
    commit it started at`).
@@ -5294,7 +5295,7 @@ line: `the full suite passed on <short commit>: 2 tests`, `the full suite failed
 of 2 tests failed`, or `the full suite timed out on <short commit>`. For a suite that did not start
 or run it prints the cause alone, in the point's words or, when "qory run: " and the point's text would
 pass 100 characters, in fewer words with the same cause. A launch cause with a fix prints the fix on
-the first line and the cause on the next. A `passed` suite posts nothing, and the agent's verdict
+the first line and the cause on the next. A `passed` suite posts no verdict, and the agent's verdict
 stands. A suite that did not pass makes qory post a verdict through the run API.
 
 A red suite, whose command ran (`failed` or `timeout`):
@@ -6012,7 +6013,7 @@ gateway:
       settings:
         app_id: 123456
         private_key_file: /etc/qory/github-app.pem
-        permissions: {contents: write, pull_requests: write}
+        permissions: {contents: write}
     tracker:                                # a program of yours, by its path
       program: /opt/acme/bin/acme-tracker
       settings: {url: https://tracker.acme.example}
@@ -6043,7 +6044,7 @@ the file contained:
 gateway:
   credentials:
     github:
-      adapter: [/usr/local/bin/qory-github, credential, --settings, '{"app_id":123456,"private_key_file":"/etc/qory/github-app.pem","permissions":{"contents":"write","pull_requests":"write"}}', --, "${argument}"]
+      adapter: [/usr/local/bin/qory-github, credential, --settings, '{"app_id":123456,"private_key_file":"/etc/qory/github-app.pem","permissions":{"contents":"write"}}', --, "${argument}"]
       argument: '[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}(,[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100})*'
       hosts: [github.com, api.github.com]
 ```
@@ -6127,7 +6128,7 @@ path of a file that holds the secret, which the program reads itself.
 The credential role of `github` above starts as:
 
 ```sh
-/usr/local/bin/qory-github credential --settings '{"app_id":123456,"private_key_file":"/etc/qory/github-app.pem","permissions":{"contents":"write","pull_requests":"write"}}' -- acme/shop
+/usr/local/bin/qory-github credential --settings '{"app_id":123456,"private_key_file":"/etc/qory/github-app.pem","permissions":{"contents":"write"}}' -- acme/shop
 ```
 
 `qory` checks the settings against the description's schema before the run. The error
@@ -7523,7 +7524,10 @@ qory sends no verdict after a post that failed.
   A reply that a run stored in its ledger and did not post before it ended is not posted
   by a later run: the findings have no time that tells it from a reply that was posted.
 - The diff of a review join starts at the base that Qory Apiary stores for the run's
-  target, and at the commit that the run started at when it stores none. A stored base that
+  target, and at the commit that the run started at when it stores none. With a stored
+  base, qory takes the newer of it and `qory.branch_base` of the run, by the rule of
+  [A review after Verify](#a-review-after-verify): after a merge of the target into the
+  branch, the diff leaves out the merged commits of the default branch. A stored base that
   the checkout lacks is fetched by its id, at depth 1, through the run's host proxy, before
   the copy step. `qory.review_session.previous_findings` is the file of the findings that
   the group's reviewers raised in the rounds before, with their replies; it is left out
@@ -7551,11 +7555,31 @@ qory sends no verdict after a post that failed.
   file, such as the name of a member that the report format does not have, is masked
   before it is cut, so a secret that the cut would split leaves no part of it. The
   cause shows `<value>` for the value that a pattern of the report format rejects.
-- qory posts the events in batches of at most 100 events and 8 MiB, with the base of the
-  target in the first batch, only when the work item has none for that target and the run
-  started with no version and no pushed commit in the target repository. A base is for one
-  target, compared by its collection and its address, so the base of one repository is
-  not the base of another repository of the same collection.
+- qory posts the events in batches of at most 100 events and 8 MiB. A Build run, a run
+  that pushes its target, sends the base of the target with the first batch of its first
+  post. The base is `qory.branch_base`, the commit where the run's work branch was cut
+  from the target's history, so the runs of one take in send the same base until a run
+  cuts the branch again or merges the target into it. When a take in continues the branch
+  of an earlier take in, the base is where that branch was cut, so the review after Verify
+  shows the work of both take ins. When a step has no event, qory posts the base alone, with
+  `"events": []`: after the full suite of a session, a skipped suite included, after the
+  push step of a session, also with no suite and no review join, after the replies of the
+  build ledger, and with the findings of a review join. The findings list
+  the bases of the current take in, so the first run of a new take in sends its base
+  again. qory sends no base when the findings list the same base for the target, and a
+  run sends the base once. A run with no repository target, or with no
+  `qory.branch_base`, sends no base. A base is for one target, compared by its collection
+  and its address, so the base of one repository is not the base of another repository of
+  the same collection.
+- When the take in already has another base, Qory Apiary refuses the base with 409
+  `base_changed` and keeps the base it has. The run goes on and prints `qory run: Qory
+  Apiary did not store <short commit>, where this run's branch was cut, because this take
+  in already has a different base commit. No action is needed.`, and qory sends the events
+  of the batch again without the base. This happens when a run's branch was cut at a newer
+  commit of the default branch: after a cancelled run, or a run that pushed nothing, and a
+  move of the default branch, or after a merge of the target into the branch. A review join
+  and the review after Verify then diff from the newer of the stored base and the cut of
+  the branch, see [A review after Verify](#a-review-after-verify).
 - qory then sends the verdict of the round: `passed` when the post lists no open blocking
   finding of the stage, `changes-requested` with no points otherwise. When the verdict
   `passed` gets 409 `open_blocking_findings`, qory sends `changes-requested`.
@@ -7624,8 +7648,8 @@ another runtime the copy step posts none:
 - A file that qory cannot read in the copy stops the run before the session: `Start the
   stage again from the work item in Qory Apiary: qory could not read "<path>" in the copy
   of the commit, so the review did not start`, then the cause.
-- A review join sends the base of the target with the first batch, as its round does; the
-  review after Verify sends none.
+- A review join sends the base of the target with the first batch, as its round does,
+  unless an earlier post of the run sent it; the review after Verify sends none.
 - A run that posts no findings stops before the session: `Move the change to agent files
   out of the reviewed change in the Build session`, then `The review did not start: a
   member approves the change to "<path>", ... through a finding, and this run posts no
@@ -7770,6 +7794,24 @@ base, the run stops, `failed`,
 with `The run has no base commit for the diff, so the review did not start` on line 1.
 The start commit of the run is never the base, and nothing that the session writes is
 read as a base.
+
+When the base is the one that Qory Apiary stores, qory then takes the newer of that base
+and `qory.branch_base` of the Verify run: the merge base of the reviewed commit and the
+target version, which the run fetched at its start. A review join in a Build run takes the
+newer of the two by the same rule, with `qory.branch_base` of the Build run. When the
+stored base is not in the history of the reviewed commit, the diff starts at
+`qory.branch_base`. When one commit is in the history of the other, the diff starts at
+the later one. When neither is, the diff starts at `qory.branch_base`. With no
+`qory.branch_base`, the base stays. So when the stored base is older than the commit
+where the branch was cut, for example after a cancelled run and a move of the default
+branch, the diff has no commits of the default branch. A merge of the target into the
+branch moves `qory.branch_base` to the merged commit, so the merged commits are not in the
+diff either. qory reads the history of the commits through the run's host proxy, into a
+separate folder, before the copy step. A failed read stops the run with `Run it again.
+If it stops again, take the work item in again: qory could not read the history between
+the two base commits of the review.` on line 1. A second run helps when the read failed for
+a passing reason, such as the network. When the forge no longer has the stored base, taking
+the work item in again stores a new base.
 
 After the review session, qory posts the round as for a review join, with no base, and
 adds findings for Verify's result. Each is blocking, so the verdict `passed` needs none of

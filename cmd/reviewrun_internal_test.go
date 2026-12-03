@@ -203,57 +203,45 @@ func TestFetchBaseTouchesTheCheckoutOnlyForAStoredBase(t *testing.T) {
 	}
 }
 
-// TestAFindingsRunKeepsTheBranchAsTheRunStarted: begin copies the Version and the Pushed
-// of the branch and the Start of its target, so a push that changes the branch, by a new
-// entry or by a change of an entry in place, does not change the bases that a later post
-// sends, and a first run sends the start as the base.
-func TestAFindingsRunKeepsTheBranchAsTheRunStarted(t *testing.T) {
-	f := &findingsRun{target: ledgerTarget}
-	branch := &preparation.WorkBranch{
-		Version:      []preparation.Repository{{System: "other", Path: "acme/lib", Commit: headA}},
-		Pushed:       []preparation.Landed{{System: "other", Path: "acme/lib", Commit: headA}},
-		Repositories: []preparation.WorkRepository{{Dir: ".", Path: "acme/shop", Start: headA}},
+// TestAFindingsRunPostsTheBranchBaseOfABuildRun: begin records the base of the branch, the
+// commit where it was cut, for a run that pushes its target, and none for any other run,
+// for a branch with no base and for no branch. The base does not depend on where the run
+// started, so a later run of the take in sends the same one.
+func TestAFindingsRunPostsTheBranchBaseOfABuildRun(t *testing.T) {
+	const cut = "fedcba9876543210fedcba9876543210fedcba98"
+	started := preparation.WorkBranch{
+		Version:      []preparation.Repository{{System: "forge", Path: "acme/shop", Commit: headB}},
+		Pushed:       []preparation.Landed{{System: "forge", Path: "acme/shop", Commit: headB}},
+		Repositories: []preparation.WorkRepository{{Dir: ".", Path: "acme/shop", Start: headB}},
+		Base:         &preparation.BranchBase{Commit: cut, Tree: headA},
 	}
-	f.begin(branch)
-	branch.Version[0] = preparation.Repository{System: "forge", Path: "acme/shop", Commit: headB}
-	branch.Pushed[0] = preparation.Landed{System: "forge", Path: "acme/shop", Commit: headB}
-	branch.Version = append(branch.Version, preparation.Repository{System: "forge", Path: "acme/shop", Commit: headB})
-	branch.Pushed = append(branch.Pushed, preparation.Landed{System: "forge", Path: "acme/shop", Commit: headB})
-	if f.start != headA || len(f.version) != 1 || len(f.pushed) != 1 || f.version[0].Path != "acme/lib" || f.pushed[0].Path != "acme/lib" {
-		t.Fatalf("the findings have the start %s, the version %v and the pushed %v", f.start, f.version, f.pushed)
-	}
-	got := f.bases(contracts.Findings{}, f.start)
-	if len(got) != 1 || got[0].Base != headA {
-		t.Errorf("the bases are %+v, want the start of the run for the target", got)
-	}
-	(*findingsRun)(nil).begin(branch)
-}
-
-// TestABranchWithTheTargetAtTheStartGivesNoBase: when the Version or the Pushed that the
-// run read at its start has the target repository, the bases are none. With another
-// repository only, the bases are the start of the run.
-func TestABranchWithTheTargetAtTheStartGivesNoBase(t *testing.T) {
-	repositories := []preparation.WorkRepository{{Dir: ".", Path: "acme/shop", Start: headA}}
 	for _, c := range []struct {
 		name   string
-		branch preparation.WorkBranch
-		want   bool
+		branch *preparation.WorkBranch
+		pushes bool
+		want   string
 	}{
-		{"a version of the target", preparation.WorkBranch{Version: []preparation.Repository{{System: "forge", Path: "acme/shop", Commit: headB}}}, false},
-		{"a pushed commit of the target", preparation.WorkBranch{Pushed: []preparation.Landed{{System: "forge", Path: "acme/shop", Commit: headB}}}, false},
-		{"another repository", preparation.WorkBranch{Version: []preparation.Repository{{System: "forge", Path: "acme/lib", Commit: headB}}, Pushed: []preparation.Landed{{System: "forge", Path: "acme/lib", Commit: headB}}}, true},
-		{"no entry", preparation.WorkBranch{}, true},
+		{"a Build run", &started, true, cut},
+		{"a run that does not push", &started, false, ""},
+		{"a branch with no base", &preparation.WorkBranch{}, true, ""},
+		{"no branch", nil, true, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := &findingsRun{target: ledgerTarget}
-			c.branch.Repositories = repositories
-			f.begin(&c.branch)
-			got := f.bases(contracts.Findings{}, f.start)
-			if (len(got) == 1) != c.want || c.want && got[0].Base != headA {
-				t.Errorf("the bases are %+v, want the start: %v", got, c.want)
+			f.begin(c.branch, c.pushes)
+			got := f.bases(contracts.Findings{})
+			if c.want == "" {
+				if got != nil {
+					t.Errorf("the bases are %+v, want none", got)
+				}
+				return
+			}
+			if len(got) != 1 || got[0].Base != c.want {
+				t.Errorf("the bases are %+v, want %s", got, c.want)
 			}
 		})
 	}
+	(*findingsRun)(nil).begin(&started, true)
 }
 
 // suiteFinding is an open check finding suite of the stage a, as a GET lists it.
@@ -339,5 +327,75 @@ func TestFinishReviewOfARunWithNoFindingsDoesNothing(t *testing.T) {
 	}
 	if fake.gets != 0 || fake.posts != 0 {
 		t.Errorf("%d GETs and %d POSTs, want none", fake.gets, fake.posts)
+	}
+}
+
+// TestABuildRoundWithNoEventsPostsItsBase: a session whose suite has no event posts the
+// base of the run alone. The run starts from a version and a pushed commit of the target,
+// as the first run of a second take in on the branch does: the GET lists the bases of the
+// current take in, so the base is sent. The same stored base sends nothing, another stored
+// base gets base_changed, the line and no stop, and a run with no repository target, which
+// has no branch, posts nothing.
+func TestABuildRoundWithNoEventsPostsItsBase(t *testing.T) {
+	const cut = "fedcba9876543210fedcba9876543210fedcba98"
+	branch := &preparation.WorkBranch{
+		Version: []preparation.Repository{{System: "forge", Path: "acme/shop", Commit: headB}},
+		Pushed:  []preparation.Landed{{System: "forge", Path: "acme/shop", Commit: headB}},
+		Base:    &preparation.BranchBase{Commit: cut, Tree: headA},
+	}
+	for _, c := range []struct {
+		name      string
+		stored    string
+		branch    *preparation.WorkBranch
+		wantPosts int
+		wantLine  bool
+	}{
+		{"a clean round", "", branch, 1, false},
+		{"the same base is stored", cut, branch, 0, false},
+		{"another base is stored", headA, branch, 1, true},
+		{"no repository target", "", nil, 0, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fake := newFakeApiary()
+			if c.stored != "" {
+				fake.bases = []contracts.FindingBase{{Target: ledgerTarget, Base: c.stored}}
+			}
+			f := stagedRun(t, fake)
+			var lines []string
+			f.poster.said = func(line string) { lines = append(lines, line) }
+			f.begin(c.branch, true)
+			if err := f.postSuiteOf(t.Context(), "a", endingOf(nil, suite.Outcome{State: suite.Passed}, nil)); err != nil {
+				t.Fatal(err)
+			}
+			if len(fake.bodies) != c.wantPosts {
+				t.Fatalf("%d posts, want %d: %+v", len(fake.bodies), c.wantPosts, fake.bodies)
+			}
+			if c.wantPosts == 1 && (len(fake.bodies[0].Events) != 0 || len(fake.bodies[0].Bases) != 1 || fake.bodies[0].Bases[0].Base != cut) {
+				t.Errorf("the post is %+v, want the base %s alone", fake.bodies[0], cut)
+			}
+			if (len(lines) == 1) != c.wantLine {
+				t.Errorf("the lines are %q, want one: %v", lines, c.wantLine)
+			}
+		})
+	}
+}
+
+// TestASkippedSuiteAndARoundWithNoReplyPostTheBase: a skipped suite posts the base of a
+// Build run alone, and so does postBases for a session with no ledger.
+func TestASkippedSuiteAndARoundWithNoReplyPostTheBase(t *testing.T) {
+	const cut = "fedcba9876543210fedcba9876543210fedcba98"
+	fake := newFakeApiary()
+	f := stagedRun(t, fake)
+	f.begin(&preparation.WorkBranch{Base: &preparation.BranchBase{Commit: cut}}, true)
+	if err := f.postSuite(t.Context(), suiteEnding{State: suite.Skipped}); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.bodies) != 1 || len(fake.bodies[0].Bases) != 1 || len(fake.bodies[0].Events) != 0 {
+		t.Fatalf("the posts are %+v, want the base alone", fake.bodies)
+	}
+	// The run sent its base, so a second call reads nothing and sends nothing.
+	gets := fake.gets
+	if err := f.postBases(t.Context(), testWhat); err != nil || len(fake.bodies) != 1 || fake.gets != gets {
+		t.Errorf("a second call returns %v, %d posts and %d GETs, want no post and no GET", err, len(fake.bodies), fake.gets-gets)
 	}
 }

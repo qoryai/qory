@@ -287,10 +287,10 @@ func (p *reviewJoinPlan) postAgentFiles(ctx context.Context, files []agentFile) 
 		if err != nil {
 			return nil, nil, reviewStop("The findings of the work item do not pass qory's checks, so the review did not start", shownError(err))
 		}
-		if p.verify || len(events) == 0 {
+		if p.verify {
 			return nil, events, nil
 		}
-		return f.bases(found, p.base), events, nil
+		return f.bases(found), events, nil
 	})
 	return err
 }

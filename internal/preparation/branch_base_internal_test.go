@@ -429,3 +429,112 @@ func TestBranchBaseIsTheStartCommitWhenTheTargetDescendsFromIt(t *testing.T) {
 		t.Errorf("findBase fetched %d times into the checkout, want none", fetches)
 	}
 }
+
+// takeInHistory is the history of acme/shop for the tests of [NewerBase], with the remote
+// pointed at base. The default branch main is t0, t1, then t2, the default branch after
+// it moved. Each other branch is a work branch:
+//   - plain is b1, cut at t1, and continued is b2, a commit of a later take in on b1;
+//   - recut is c1, cut at t2, as a run cuts the branch again after a cancelled run;
+//   - merged is m1, cut at t1, then m2, a merge of t2 into it;
+//   - side is x1, cut at t0, which neither t1 nor any work branch has.
+type takeInHistory struct {
+	t0, t1, t2, b1, b2, c1, m2, x1 string
+}
+
+func newTakeInHistory(t *testing.T, base string) takeInHistory {
+	t.Helper()
+	work := t.TempDir()
+	var h takeInHistory
+	commit := func(file string) string {
+		write(t, filepath.Join(work, file), file+"\n")
+		run(t, work, "add", "-A")
+		run(t, work, "commit", "--quiet", "-m", file)
+		return run(t, work, "rev-parse", "HEAD")
+	}
+	run(t, work, "init", "--quiet", "-b", "main")
+	h.t0, h.t1 = commit("t0.txt"), commit("t1.txt")
+	run(t, work, "checkout", "--quiet", "-b", "plain", h.t1)
+	h.b1 = commit("b1.txt")
+	run(t, work, "checkout", "--quiet", "-b", "continued", h.b1)
+	h.b2 = commit("b2.txt")
+	run(t, work, "checkout", "--quiet", "main")
+	h.t2 = commit("t2.txt")
+	run(t, work, "checkout", "--quiet", "-b", "recut", h.t2)
+	h.c1 = commit("c1.txt")
+	run(t, work, "checkout", "--quiet", "-b", "merged", h.t1)
+	commit("m1.txt")
+	run(t, work, "merge", "--quiet", "--no-ff", "-m", "merge", h.t2)
+	h.m2 = run(t, work, "rev-parse", "HEAD")
+	run(t, work, "checkout", "--quiet", "-b", "side", h.t0)
+	h.x1 = commit("x1.txt")
+	bareFrom(t, base, "acme/shop", work)
+	return h
+}
+
+// TestNewerBaseIsTheNewerOfTheStoredBaseAndTheCut: the cut is the [WorkBranch.Base] that
+// the fetch finds for the head at the target version, and the diff starts at the newer of
+// it and the stored base, or at the cut when neither is in the history of the other.
+func TestNewerBaseIsTheNewerOfTheStoredBaseAndTheCut(t *testing.T) {
+	needGit(t)
+	h := newTakeInHistory(t, t.TempDir())
+	for _, c := range []struct {
+		name                 string
+		target, head, stored string
+		wantCut, want        string
+	}{
+		// The default branch did not move: the stored base is the cut.
+		{"the default branch did not move", h.t1, h.b1, h.t1, h.t1, h.t1},
+		// A run stored t1 and was cancelled; the default branch moved, and the next run cut
+		// the branch again at t2.
+		{"a cancelled run, then the default branch moved", h.t2, h.c1, h.t1, h.t2, h.t2},
+		// A run stored t1 and pushed nothing; the default branch moved, and the next run cut
+		// the branch at t2.
+		{"a stored base with no push, then the default branch moved", h.t2, h.c1, h.t1, h.t2, h.t2},
+		// The branch merged t2: the cut moves past the stored base.
+		{"the target merged into the branch", h.t2, h.m2, h.t1, h.t2, h.t2},
+		// A second take in continues the branch of the first, and the default branch moved
+		// with no merge: the first run of the second take in stored the cut of b1 at t2, which
+		// is t1, and the cut of b2 is t1 as well.
+		{"a second take in on the same branch", h.t2, h.b2, h.t1, h.t1, h.t1},
+		// A second take in that cut a new branch at t2 stored t2.
+		{"a second take in on a new branch", h.t2, h.c1, h.t2, h.t2, h.t2},
+		// A start of the last Build run, which Verify takes with no stored base, is newer
+		// than the cut.
+		{"a base newer than the cut", h.t1, h.b2, h.b1, h.t1, h.b1},
+		// Neither commit is in the history of the other: the cut.
+		{"neither in the history of the other", h.t1, h.b1, h.x1, h.t1, h.t1},
+		// The stored base is newer than the cut but not in the history of the head: the cut.
+		{"a stored base off the branch", h.t1, h.b1, h.t2, h.t1, h.t1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b, _, _ := baseFetch(t, c.target, versionOf("acme/shop", c.head))
+			if b.Base == nil || b.Base.Commit != c.wantCut {
+				t.Fatalf("the cut is %+v, want %s", b.Base, c.wantCut)
+			}
+			got, err := NewerBase(context.Background(), os.Environ(), "git.example.com", "acme/shop", c.stored, b.Base.Commit, c.head, testProxy)
+			if err != nil || got != c.want {
+				t.Errorf("NewerBase = %s, %v, want %s", got, err, c.want)
+			}
+		})
+	}
+	if got, err := NewerBase(context.Background(), os.Environ(), "git.example.com", "acme/shop", h.t1, h.t1, h.b1, testProxy); err != nil || got != h.t1 {
+		t.Errorf("one commit twice returns %s, %v, want it", got, err)
+	}
+	if got, err := NewerBase(context.Background(), os.Environ(), "git.example.com", "acme/shop", h.t1, "", h.b1, testProxy); err != nil || got != h.t1 {
+		t.Errorf("no cut returns %s, %v, want the stored base", got, err)
+	}
+	if got, err := NewerBase(context.Background(), os.Environ(), "git.example.com", "acme/shop", "", h.t1, h.b1, testProxy); err != nil || got != h.t1 {
+		t.Errorf("no stored base returns %s, %v, want the cut", got, err)
+	}
+}
+
+// TestNewerBaseReturnsTheErrorOfTheHistory: a commit that the remote does not have stops
+// the read with an error and no commit.
+func TestNewerBaseReturnsTheErrorOfTheHistory(t *testing.T) {
+	needGit(t)
+	h := newTakeInHistory(t, t.TempDir())
+	const missing = "0123456789abcdef0123456789abcdef01234567"
+	if got, err := NewerBase(context.Background(), os.Environ(), "git.example.com", "acme/shop", missing, h.t1, h.b1, testProxy); err == nil || got != "" {
+		t.Errorf("NewerBase = %s, %v, want an error", got, err)
+	}
+}

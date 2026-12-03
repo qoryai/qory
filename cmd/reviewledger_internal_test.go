@@ -10,7 +10,6 @@ import (
 
 	"github.com/qoryai/integrations/contracts"
 
-	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/reviewround"
 	"github.com/qoryai/qory/internal/runapi"
 	"github.com/qoryai/qory/internal/secretmask"
@@ -959,41 +958,37 @@ func TestReviewLedgerRepliesOfAnUnknownSince(t *testing.T) {
 	}
 }
 
+// TestReviewLedgerBases: the base is sent unless the GET lists the same base for the target,
+// whatever the run started from. A different stored base is sent too, for Qory Apiary to
+// refuse with base_changed, and a run with no base sends none.
 func TestReviewLedgerBases(t *testing.T) {
 	const base = "0123456789abcdef0123456789abcdef01234567"
-	web := preparation.Repository{System: "forge", Path: "acme/shop"}
-	elsewhere := preparation.Repository{System: "forge", Path: "acme/other"}
-	moved := preparation.Landed{System: "forge", Path: "acme/shop", Commit: base}
-	otherLanded := preparation.Landed{System: "forge", Path: "acme/other", Commit: base}
 	haveBase := []contracts.FindingBase{{Target: ledgerTarget, Base: base}}
+	otherBase := []contracts.FindingBase{{Target: ledgerTarget, Base: "fedcba9876543210fedcba9876543210fedcba98"}}
 	justCollection := contracts.Target{Collection: "R_2002"}
-	withBase := []contracts.FindingBase{{Target: contracts.Target{Collection: "R_2002"}, Base: "x"}}
+	withBase := []contracts.FindingBase{{Target: contracts.Target{Collection: "R_2002"}, Base: base}}
 	otherRepository := []contracts.FindingBase{{Target: contracts.Target{Collection: ledgerTarget.Collection,
-		Address: &contracts.TargetAddress{System: "forge", Path: "acme/other"}}, Base: "x"}}
+		Address: &contracts.TargetAddress{System: "forge", Path: "acme/other"}}, Base: base}}
 	sameByValue := []contracts.FindingBase{{Target: contracts.Target{Collection: ledgerTarget.Collection,
-		Address: &contracts.TargetAddress{System: "forge", Path: "acme/shop"}}, Base: "x"}}
+		Address: &contracts.TargetAddress{System: "forge", Path: "acme/shop"}}, Base: base}}
 	for _, c := range []struct {
-		name    string
-		had     []contracts.FindingBase
-		target  contracts.Target
-		base    string
-		version []preparation.Repository
-		pushed  []preparation.Landed
-		send    bool
+		name   string
+		had    []contracts.FindingBase
+		target contracts.Target
+		base   string
+		send   bool
 	}{
-		{"the first run of a take in", nil, ledgerTarget, base, nil, nil, true},
-		{"other repositories only", nil, ledgerTarget, base, []preparation.Repository{elsewhere}, []preparation.Landed{otherLanded}, true},
-		{"a base is stored", haveBase, ledgerTarget, base, nil, nil, false},
-		{"a base of another target is stored", withBase, ledgerTarget, base, nil, nil, true},
-		{"a base of another repository of the collection is stored", otherRepository, ledgerTarget, base, nil, nil, true},
-		{"a base of the same address, another pointer, is stored", sameByValue, ledgerTarget, base, nil, nil, false},
-		{"the run started at a version of the target", nil, ledgerTarget, base, []preparation.Repository{elsewhere, web}, nil, false},
-		{"the run started at a pushed commit of the target", nil, ledgerTarget, base, nil, []preparation.Landed{otherLanded, moved}, false},
-		{"a Verify round has no base", nil, ledgerTarget, "", nil, nil, false},
-		{"a target with no address", nil, justCollection, base, []preparation.Repository{web}, []preparation.Landed{moved}, true},
+		{"no base is stored", nil, ledgerTarget, base, true},
+		{"the same base is stored", haveBase, ledgerTarget, base, false},
+		{"another base is stored", otherBase, ledgerTarget, base, true},
+		{"a base of another target is stored", withBase, ledgerTarget, base, true},
+		{"a base of another repository of the collection is stored", otherRepository, ledgerTarget, base, true},
+		{"the same base of the same address, another pointer, is stored", sameByValue, ledgerTarget, base, false},
+		{"a run with no base", nil, ledgerTarget, "", false},
+		{"a target with no address", nil, justCollection, base, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got := basesToSend(c.had, c.target, c.base, c.version, c.pushed)
+			got := basesToSend(c.had, c.target, c.base)
 			if c.send {
 				if len(got) != 1 || got[0].Base != c.base || fmt.Sprint(got[0].Target) != fmt.Sprint(c.target) {
 					t.Errorf("the bases are %+v, want the base of the target", got)
@@ -1078,8 +1073,8 @@ func TestReviewLedgerBatches(t *testing.T) {
 	if posts, err := postBatches(nil, events(100)); err != nil || len(posts) != 1 {
 		t.Errorf("100 events give %d batches and %v", len(posts), err)
 	}
-	if posts, err := postBatches(bases, nil); err != nil || posts != nil {
-		t.Errorf("no event gives %v and %v", posts, err)
+	if posts, err := postBatches(bases, nil); err != nil || len(posts) != 1 || len(posts[0].Events) != 0 || len(posts[0].Bases) != 1 {
+		t.Errorf("no event makes %v and %v, want one post of the bases alone", posts, err)
 	}
 
 	// Body size: events of 1 MiB each go 7 to a batch, whatever their count.

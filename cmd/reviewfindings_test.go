@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/qoryai/forager/accesskey"
 	"github.com/qoryai/forager/event"
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/integrations/contracts"
@@ -29,7 +31,8 @@ type ledger struct {
 	gets   int
 	getErr error
 	// keepBases has Qory Apiary store the first base of each target that a POST sends, as
-	// it does, so that the next GET lists it.
+	// it does, so that the next GET lists it, and refuse another base of the target with
+	// 409 base_changed, storing nothing of the POST.
 	keepBases bool
 	// onGet, when set, is called once by the next GET, before it lists: it models what the
 	// session does while qory reads the findings.
@@ -61,6 +64,13 @@ func (l *ledger) post(_ context.Context, body []byte) ([]byte, error) {
 		return nil, err
 	}
 	l.posts = append(l.posts, post)
+	for _, b := range post.Bases {
+		if l.keepBases && slices.ContainsFunc(l.got.Bases, func(have contracts.FindingBase) bool {
+			return have.Target.Collection == b.Target.Collection && have.Base != b.Base
+		}) {
+			return nil, &accesskey.Refusal{Status: http.StatusConflict, Code: "base_changed", From: accesskey.FromApiary}
+		}
+	}
 	for _, b := range post.Bases {
 		if l.keepBases && !slices.ContainsFunc(l.got.Bases, func(have contracts.FindingBase) bool { return have.Target.Collection == b.Target.Collection }) {
 			l.got.Bases = append(l.got.Bases, b)
@@ -485,30 +495,83 @@ func TestTheBaseIsSentOnceByTheFindingOfTheSuiteOfAWriteSession(t *testing.T) {
 	}
 }
 
-// TestTheBaseIsSentByTheReviewRoundWhenItPostsFirst is a first run whose suite is green,
-// so session 1 posts nothing: the review round's POST is the first, and its base is the
-// one that the plan of the review built, the commit that the run started at. The next
-// POSTs send none.
-func TestTheBaseIsSentByTheReviewRoundWhenItPostsFirst(t *testing.T) {
+// TestAGreenSuiteSendsTheBaseAlone is a clean first round: the suite of session 1 is green,
+// so its POST has the base alone, the commit where the branch was cut, with no event. The
+// review round's POST after it sends none.
+func TestAGreenSuiteSendsTheBaseAlone(t *testing.T) {
 	l := &ledger{keepBases: true}
 	cfg := reviewCfg{green: true, findings: l.get, postFindings: l.post, review: func(p *pushRepo, seen *reviewSeen) {
 		writeReport(t, seen, "code-reviewer", reportOf)
 	}}
 	r, _, p := reviewRunWith(t, cfg, answerFor(2, "review-changes"))
 	r.wantsClose(t, event.StateSucceeded, 0)
-	if got := basesOf(l); !slices.Equal(got, []string{p.first}) {
-		t.Errorf("the POSTs sent the bases %q, want one POST with the start %s", got, p.first)
+	if got := basesOf(l); !slices.Equal(got, []string{p.first, ""}) {
+		t.Errorf("the POSTs sent the bases %q, want the base %s alone, then none", got, p.first)
+	}
+	if first := l.posts[0].Events; len(first) != 0 {
+		t.Errorf("the first POST has %v, want no event", kindsOf(first))
 	}
 	if got := kindsOf(l.events()); !slices.Equal(got, []string{"raise code-reviewer"}) {
 		t.Errorf("the events are %v, want the raise of the review round", got)
 	}
 }
 
-// TestTheBaseOfAWriteSessionThatPushesBeforeItsPostIsTheStartOfTheRun is a first run whose
-// session 1 has a green suite and a reply in the build ledger: the reply is posted after
-// the push step, which put the target in the version of the branch, and still sends the
-// commit that the run started at, since the run read the branch before the push.
-func TestTheBaseOfAWriteSessionThatPushesBeforeItsPostIsTheStartOfTheRun(t *testing.T) {
+// TestARunWithNoSuiteAndNoReviewSendsTheBaseAlone is a run of one session with no full
+// suite and no review join: after the push step, the run posts the commit where the branch
+// was cut alone: also when the documents do not set shared_run, when the session failed
+// or paused, and when the agent runs with no wall. The name of a case has no comma: the
+// scope check refuses a path with one.
+func TestARunWithNoSuiteAndNoReviewSendsTheBaseAlone(t *testing.T) {
+	paused := func(func() string) func() (*session.Result, error) {
+		return func() (*session.Result, error) {
+			return &session.Result{State: event.StatePaused, Session: 1}, nil
+		}
+	}
+	oneSession := func(p *pushRepo) {
+		change := p.change
+		p.change = func(d map[string]any) {
+			change(d)
+			d["shared_run"] = false
+		}
+	}
+	for _, c := range []struct {
+		name  string
+		cfg   reviewCfg
+		state string
+		code  int
+	}{
+		{"walled", reviewCfg{}, event.StateSucceeded, 0},
+		{"no shared run", reviewCfg{setup: oneSession}, event.StateSucceeded, 0},
+		{"failed session", reviewCfg{fail1: true}, event.StateFailed, 1},
+		{"no wall", reviewCfg{noWall: true}, event.StateSucceeded, 0},
+		{"no wall and no shared run", reviewCfg{noWall: true, setup: oneSession}, event.StateSucceeded, 0},
+		{"no wall and a failed session", reviewCfg{noWall: true, fail1: true}, event.StateFailed, 1},
+		{"paused session", reviewCfg{result: paused}, event.StatePaused, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			l := &ledger{keepBases: true}
+			cfg := c.cfg
+			cfg.findings, cfg.postFindings, cfg.noSuite = l.get, l.post, true
+			r, _, p := reviewRunWith(t, cfg, `{"next":"end"}`)
+			r.wantsClose(t, c.state, c.code)
+			if got := basesOf(l); !slices.Equal(got, []string{p.first}) {
+				t.Fatalf("the POSTs sent the bases %q, want the base %s alone\n%s", got, p.first, r.out)
+			}
+			if first := l.posts[0].Events; len(first) != 0 {
+				t.Errorf("the POST has %v, want no event", kindsOf(first))
+			}
+			if len(l.got.Bases) != 1 || l.got.Bases[0].Base != p.first {
+				t.Errorf("the stored bases are %+v, want %s", l.got.Bases, p.first)
+			}
+		})
+	}
+}
+
+// TestTheBaseOfAWriteSessionThatPushesIsTheCutOfTheBranch is a first run whose session 1
+// has a green suite and a reply in the build ledger: the suite's POST sends the base alone,
+// the commit where the branch was cut, and the reply, posted after the push step, sends
+// none.
+func TestTheBaseOfAWriteSessionThatPushesIsTheCutOfTheBranch(t *testing.T) {
 	l := &ledger{keepBases: true}
 	cfg := reviewCfg{green: true, findings: l.get, postFindings: l.post, next: writesLedger(replyOfF1), setup: func(p *pushRepo) {
 		l.got = contracts.Findings{Findings: []contracts.Finding{reviewerFinding("f1")}}
@@ -516,20 +579,20 @@ func TestTheBaseOfAWriteSessionThatPushesBeforeItsPostIsTheStartOfTheRun(t *test
 	r, _, p := reviewRunWith(t, cfg, answerFor(2, "review-changes"))
 	r.wantsClose(t, event.StateSucceeded, 0)
 	got := basesOf(l)
-	if len(got) == 0 || got[0] != p.first || slices.ContainsFunc(got[1:], func(b string) bool { return b != "" }) {
-		t.Fatalf("the POSTs sent the bases %q, want the start %s in the first only", got, p.first)
+	if len(got) < 2 || got[0] != p.first || slices.ContainsFunc(got[1:], func(b string) bool { return b != "" }) {
+		t.Fatalf("the POSTs sent the bases %q, want the cut %s in the first only", got, p.first)
 	}
-	if first := l.posts[0].Events; len(first) != 1 || first[0].Kind != "reply_fixed" {
-		t.Errorf("the first POST has %v, want the reply", kindsOf(first))
+	if got := kindsOf(l.events()); !slices.ContainsFunc(got, func(k string) bool { return strings.HasPrefix(k, "reply_fixed ") }) {
+		t.Errorf("the events are %v, want the reply", got)
 	}
 }
 
-// TestARunThatStartsAtAPushedCommitOfTheTargetSendsNoBase is a run whose work item lists a
-// commit that an earlier run pushed to the target, so the run starts there: no POST of the
-// run has a base, whether the finding of the suite, the replies or the review round posts,
-// and session 1 pushes before the later POSTs.
-func TestARunThatStartsAtAPushedCommitOfTheTargetSendsNoBase(t *testing.T) {
-	l := &ledger{}
+// TestARunThatStartsAtAPushedCommitOfTheTargetSendsItsBase is a run whose work item lists a
+// commit that an earlier run pushed to the target, so the run starts there, and whose
+// findings list no base, as at the first run of a second take in: the first POST sends the
+// commit where the branch was cut, and the later POSTs send none.
+func TestARunThatStartsAtAPushedCommitOfTheTargetSendsItsBase(t *testing.T) {
+	l := &ledger{keepBases: true}
 	cfg := reviewCfg{findings: l.get, postFindings: l.post, next: writesLedger(replyOfF1), review: func(p *pushRepo, seen *reviewSeen) {
 		writeReport(t, seen, "code-reviewer", reportOf)
 	}, setup: func(p *pushRepo) {
@@ -537,11 +600,115 @@ func TestARunThatStartsAtAPushedCommitOfTheTargetSendsNoBase(t *testing.T) {
 		p.api.pushedCommits = fmt.Sprintf(`[{"system":%q,"path":"acme/site","commit":%q,"run_id":"run_old","cancelled":false,"at":"2026-11-16T09:00:00Z"}]`, proxygittest.Host, old)
 		l.got = contracts.Findings{Findings: []contracts.Finding{reviewerFinding("f1")}}
 	}}
-	r, _, _ := reviewRunWith(t, cfg, answerFor(2, "review-changes"))
+	r, _, p := reviewRunWith(t, cfg, answerFor(2, "review-changes"))
 	r.wantsClose(t, event.StateSucceeded, 0)
 	got := basesOf(l)
-	if len(got) < 3 || slices.ContainsFunc(got, func(b string) bool { return b != "" }) {
-		t.Errorf("the POSTs sent the bases %q, want at least 3 POSTs and no base", got)
+	if len(got) < 3 || got[0] != p.first || slices.ContainsFunc(got[1:], func(b string) bool { return b != "" }) {
+		t.Errorf("the POSTs sent the bases %q, want at least 3 POSTs and the cut %s in the first only", got, p.first)
+	}
+}
+
+// TestAnotherStoredBaseDoesNotStopTheRun is a run whose take in has another base stored, a
+// commit of another branch of the forge: Qory Apiary refuses the run's base with 409
+// base_changed, the run prints the line and goes on, the finding of the suite is sent again
+// without the base and stored, and no later POST sends a base.
+func TestAnotherStoredBaseDoesNotStopTheRun(t *testing.T) {
+	var other string
+	l := &ledger{keepBases: true}
+	cfg := reviewCfg{findings: l.get, postFindings: l.post, review: func(p *pushRepo, seen *reviewSeen) {
+		writeReport(t, seen, "code-reviewer", reportOf)
+	}, setup: func(p *pushRepo) {
+		side := tempDir(t)
+		proxygittest.Git(t, side, "clone", "--quiet", p.bare, ".")
+		proxygittest.Git(t, side, "checkout", "--quiet", p.first)
+		writeFile(t, filepath.Join(side, "side.txt"), "side\n")
+		commitAll(t, side, "A commit of another branch")
+		proxygittest.Git(t, side, "push", "--quiet", "origin", "HEAD:refs/heads/side")
+		other = proxygittest.Git(t, side, "rev-parse", "HEAD")
+		l.got = contracts.Findings{Bases: []contracts.FindingBase{{Target: ledgerTarget(), Base: other}}}
+	}}
+	r, _, p := reviewRunWith(t, cfg, answerFor(2, "review-changes"))
+	r.wantsClose(t, event.StateSucceeded, 0)
+	wants(t, r.out, "qory run: Qory Apiary did not store "+p.first[:12]+
+		", where this run's branch was cut, because this take in already has a different base commit. No action is needed.")
+	if n := strings.Count(r.out, "because this take in already has a different base commit"); n != 1 {
+		t.Errorf("the line is printed %d times, want once\n%s", n, r.out)
+	}
+	got := basesOf(l)
+	if len(got) < 3 || got[0] != p.first || slices.ContainsFunc(got[1:], func(b string) bool { return b != "" }) {
+		t.Errorf("the POSTs sent the bases %q, want the cut %s in the refused first POST only", got, p.first)
+	}
+	if first, second := l.posts[0].Events, l.posts[1].Events; len(first) != 1 || first[0].By != "suite" || len(second) != 1 || second[0].By != "suite" {
+		t.Errorf("the first two POSTs have %v and %v, want the finding of the suite in each", kindsOf(first), kindsOf(second))
+	}
+	if len(l.got.Bases) != 1 || l.got.Bases[0].Base != other {
+		t.Errorf("the stored bases are %+v, want %s", l.got.Bases, other)
+	}
+}
+
+// TestAReviewJoinAfterAMergeOfTheTargetDiffsFromTheMerge is a run that starts at an earlier
+// run's push, in which the target was merged into the branch, while Qory Apiary stores the
+// older base of the take in: the review join diffs from the merged commit of the default
+// branch, the run's cut, so the diff has the work of the branch and not the merged commits.
+func TestAReviewJoinAfterAMergeOfTheTargetDiffsFromTheMerge(t *testing.T) {
+	var moved string
+	l := &ledger{keepBases: true}
+	cfg := reviewCfg{findings: l.get, postFindings: l.post, review: func(p *pushRepo, seen *reviewSeen) {
+		writeReport(t, seen, "code-reviewer", reportOf)
+	}, setup: func(p *pushRepo) {
+		other := tempDir(t)
+		proxygittest.Git(t, other, "clone", "--quiet", p.bare, ".")
+		proxygittest.Git(t, other, "checkout", "--quiet", p.first)
+		writeFile(t, filepath.Join(other, "moved.txt"), "moved\n")
+		commitAll(t, other, "The default branch moved")
+		proxygittest.Git(t, other, "push", "--quiet", "origin", "HEAD:refs/heads/main")
+		moved = proxygittest.Git(t, other, "rev-parse", "HEAD")
+		proxygittest.Git(t, other, "checkout", "--quiet", p.first)
+		writeFile(t, filepath.Join(other, "earlier.txt"), "earlier\n")
+		commitAll(t, other, "An earlier run")
+		proxygittest.Git(t, other, "merge", "--quiet", "--no-edit", moved)
+		proxygittest.Git(t, other, "push", "--quiet", "origin", "HEAD:refs/heads/qory/"+workItem)
+		merged := p.branchHead(t)
+		p.api.pushedCommits = fmt.Sprintf(`[{"system":%q,"path":"acme/site","commit":%q,"run_id":"run_old","cancelled":false,"at":"2026-11-16T09:00:00Z"}]`, proxygittest.Host, merged)
+		change := p.change
+		p.change = func(d map[string]any) {
+			if change != nil {
+				change(d)
+			}
+			d["target_version"] = moved
+		}
+		l.got = contracts.Findings{Bases: []contracts.FindingBase{{Target: ledgerTarget(), Base: p.first}}}
+	}}
+	r, joins, p := reviewRunWith(t, cfg, answerFor(2, "review-changes"))
+	r.wantsClose(t, event.StateSucceeded, 0)
+	if got := basesOf(l); len(got) == 0 || got[0] != moved {
+		t.Errorf("the POSTs sent the bases %q, want the merged commit %s first", got, moved)
+	}
+	if len(l.got.Bases) != 1 || l.got.Bases[0].Base != p.first {
+		t.Errorf("the stored bases are %+v, want %s", l.got.Bases, p.first)
+	}
+	seen := reviewSessionOf(t, joins, 1)
+	if !strings.Contains(seen.diff, "+++ b/earlier.txt") || strings.Contains(seen.diff, "moved.txt") {
+		t.Errorf("review_session.diff is %q, want the work of the branch from the merged commit alone", seen.diff)
+	}
+}
+
+// TestAReviewJoinStopsWhenTheHistoryOfTheBasesIsNotRead is a run whose take in stores a
+// base that the forge does not have: the read of the history of the stored base and the
+// cut fails, so the review join stops the run before it joins.
+func TestAReviewJoinStopsWhenTheHistoryOfTheBasesIsNotRead(t *testing.T) {
+	l := &ledger{keepBases: true}
+	cfg := reviewCfg{findings: l.get, postFindings: l.post, setup: func(p *pushRepo) {
+		l.got = contracts.Findings{Bases: []contracts.FindingBase{{Target: ledgerTarget(), Base: "0123456789abcdef0123456789abcdef01234567"}}}
+	}}
+	r, joins, _ := reviewRunWith(t, cfg, answerFor(2, "review-changes"))
+	if len(joins) != 1 {
+		t.Fatalf("%d joins, want session 1 alone\n%s", len(joins), r.out)
+	}
+	r.wantsClose(t, event.StateFailed, 1)
+	const want = "Run it again. If it stops again, take the work item in again: qory could not read the history between the two base commits of the review."
+	if r.err == nil || !strings.HasPrefix(r.err.Error(), want) {
+		t.Errorf("the error is %v, want it to start with %q\n%s", r.err, want, r.out)
 	}
 }
 
@@ -809,8 +976,9 @@ func TestAGetOfFiveHundredFindingsStopsTheRunBeforeAnythingIsDecidedFromIt(t *te
 		r, _, _ := reviewRunWith(t, cfg, answerFor(2, "review-changes"))
 		r.wantsClose(t, event.StateFailed, 1)
 		wants(t, r.out, line+"the stage did not end")
-		if len(l.posts) != 0 {
-			t.Errorf("%d POSTs were sent, want none", len(l.posts))
+		// The green suite posted the base alone before the GET of 500.
+		if len(l.posts) != 1 || len(l.posts[0].Events) != 0 {
+			t.Errorf("%d POSTs were sent, want the base alone", len(l.posts))
 		}
 	})
 	t.Run("the start of a review join", func(t *testing.T) {

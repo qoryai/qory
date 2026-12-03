@@ -185,6 +185,8 @@ type reviewCfg struct {
 	// wallUser, when set, is the wall's user as it writes it for the uid and gid of the
 	// test; the default is "<uid>:<gid>".
 	wallUser func(uid, gid int) string
+	// noWall runs the agent with no wall.
+	noWall bool
 	// stack, when set, is the workflows table of [loopRepo], whose stack the harness
 	// document extends in place of defining the workflows.
 	stack string
@@ -288,7 +290,9 @@ func reviewRunWith(t *testing.T, cfg reviewCfg, answers ...string) (r pushed, jo
 		d["type_settings"] = map[string]any{"full_suite": !cfg.noSuite}
 	}
 	suiteServed(t, p, nil)
-	walledAsThisUser(t, cfg.wallUser)
+	if !cfg.noWall {
+		walledAsThisUser(t, cfg.wallUser)
+	}
 	if !cfg.noRound {
 		p.api.setRound(1, 2)
 	}

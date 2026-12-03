@@ -35,7 +35,9 @@ import (
 // review and its verdict rest on both. The base of the diff is the base that Qory Apiary
 // stores for the target, else the base of the pull-request version that the stage's input
 // has, see [pushedBaseOf]: the checkout's start is the commit itself, and a run never
-// takes it as the base. Every error is a [reviewStop].
+// takes it as the base. [reviewJoinPlan.fetchBase] then replaces a stored base with the
+// newer of it and the run's branch base, the merge base of the commit and the run's target
+// version. Every error is a [reviewStop].
 func planVerifyReview(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, error) {
 	if _, err := readOnlyJoin(*s.spec, s.root, s.workflow, s.runtime, s.img); err != nil {
 		return nil, err

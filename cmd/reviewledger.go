@@ -13,7 +13,6 @@ import (
 
 	"github.com/qoryai/integrations/contracts"
 
-	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/primitives"
 	"github.com/qoryai/qory/internal/reviewround"
 	"github.com/qoryai/qory/internal/runapi"
@@ -700,25 +699,15 @@ func sameTarget(a, b contracts.Target) bool {
 		(a.Address == nil || *a.Address == *b.Address)
 }
 
-// basesToSend is the bases of the first batch of a round, for the target of the run: base,
-// the commit that the diff of the round starts at, when no base is stored for the target
-// (had, the bases of the GET), the run started with neither a version nor a pushed commit
-// in the target's repository (version and pushed, as the run read them at its start,
-// before the push of the run), and base is not "". The round of a review after Verify passes "" and sends
-// none.
-//
-// shortcut: a version or a pushed commit of an earlier take in of the work item hides the
-// first run of a new take in, so no base is written for that take in; replace when the
-// snapshot names the take in. The run that writes no base leaves the reviewers of that
-// take in the change of the run.
-func basesToSend(had []contracts.FindingBase, target contracts.Target, base string, version []preparation.Repository, pushed []preparation.Landed) []contracts.FindingBase {
+// basesToSend is the bases of the first batch of a post, for the target of the run: base,
+// the commit where the run's branch was cut from the target's history, unless base is "" or
+// had, the bases of the GET, which are those of the current take in, has the same base for
+// the target. A different base in had is sent too: Qory Apiary refuses it with
+// base_changed and keeps the stored one, and the run prints a line, see
+// [findingsPoster.postAll].
+func basesToSend(had []contracts.FindingBase, target contracts.Target, base string) []contracts.FindingBase {
 	if base == "" ||
-		slices.ContainsFunc(had, func(b contracts.FindingBase) bool { return sameTarget(b.Target, target) }) {
-		return nil
-	}
-	if a := target.Address; a != nil &&
-		(slices.ContainsFunc(version, func(r preparation.Repository) bool { return r.System == a.System && r.Path == a.Path }) ||
-			slices.ContainsFunc(pushed, func(l preparation.Landed) bool { return l.System == a.System && l.Path == a.Path })) {
+		slices.ContainsFunc(had, func(b contracts.FindingBase) bool { return sameTarget(b.Target, target) && b.Base == base }) {
 		return nil
 	}
 	return []contracts.FindingBase{{Target: target, Base: base}}
@@ -752,9 +741,16 @@ func maskedEvents(events []contracts.FindingsPostEvent) []contracts.FindingsPost
 }
 
 // postBatches splits events into posts of at most 100 events and at most 8 MiB of body, in
-// order, with bases in the first. Each post passes FindingsPost.Check. No events
-// make no post.
+// order, with bases in the first. Each post passes FindingsPost.Check. No events make one
+// post of the bases alone, and no post when there are no bases either.
 func postBatches(bases []contracts.FindingBase, events []contracts.FindingsPostEvent) ([]contracts.FindingsPost, error) {
+	if len(events) == 0 && len(bases) > 0 {
+		post := contracts.FindingsPost{Bases: bases, Events: []contracts.FindingsPostEvent{}}
+		if err := post.Check(); err != nil {
+			return nil, err
+		}
+		return []contracts.FindingsPost{post}, nil
+	}
 	var posts []contracts.FindingsPost
 	for len(events) > 0 {
 		post := contracts.FindingsPost{Events: []contracts.FindingsPostEvent{}}
@@ -820,7 +816,8 @@ func eventCount(f contracts.Finding, kinds []string, by string) int {
 // batch. A raise is proven by a finding that is new in after, with the actor of the raise
 // and the point, the proof and the place of the event. Any other event is proven by more
 // events of its kind by its actor on its finding in after than in before; a base proves
-// nothing. When no event is proven and the answer is unknown, the error is to stop:
+// nothing in a batch with events. A batch of bases alone is stored when after lists each of
+// its bases, see [basesStored]. When no event is proven and the answer is unknown, the error is to stop:
 // before has 500 findings, which may hide the new ones, or a finding of the batch has 100
 // events, which may hide the new one.
 func findingsStored(batch contracts.FindingsPost, before, after contracts.Findings) (bool, error) {
@@ -828,6 +825,9 @@ func findingsStored(batch contracts.FindingsPost, before, after contracts.Findin
 		if err := g.Check(); err != nil {
 			return false, err
 		}
+	}
+	if len(batch.Events) == 0 {
+		return basesStored(batch.Bases, after), nil
 	}
 	old := map[string]contracts.Finding{}
 	for _, f := range before.Findings {
@@ -858,6 +858,19 @@ func findingsStored(batch contracts.FindingsPost, before, after contracts.Findin
 		return false, errNotKnown
 	}
 	return false, nil
+}
+
+// basesStored reports whether the GET after lists each of bases for its target. A second
+// send of a batch of bases alone stores nothing new, so this is all its check needs.
+func basesStored(bases []contracts.FindingBase, after contracts.Findings) bool {
+	for _, b := range bases {
+		if !slices.ContainsFunc(after.Bases, func(have contracts.FindingBase) bool {
+			return sameTarget(have.Target, b.Target) && have.Base == b.Base
+		}) {
+			return false
+		}
+	}
+	return true
 }
 
 // sameRaise reports whether finding f is what the raise event e writes: its raise by the

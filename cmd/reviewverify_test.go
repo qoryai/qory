@@ -160,6 +160,9 @@ type verifyReview struct {
 	// lock, when set, is the document of check-lock of the run, for [stepsLock] of the
 	// step check.
 	lock func(p *pushRepo) string
+	// work, when set, makes the work item's branch in place of [verifyWork] and returns the
+	// commit under review.
+	work func(p *pushRepo) string
 }
 
 // verifyReviewRun is a Verify run of two sessions with [verifyStack]: session 1 is hello,
@@ -180,7 +183,11 @@ func verifyReviewRun(t *testing.T, l *liveLedger, v verifyReview) (r pushed, joi
 	cfg := reviewCfg{findings: l.get, postFindings: l.post, noSuite: true, writes: []int{}, stack: stack, joined: v.joined,
 		onSetCheck: v.onSetCheck,
 		setup: func(p *pushRepo) {
-			head = verifyWork(t, p, true)
+			if v.work != nil {
+				head = v.work(p)
+			} else {
+				head = verifyWork(t, p, true)
+			}
 			if v.verification != nil {
 				p.api.addVersion("verification", "verification.json", v.verification(head))
 			}
@@ -697,6 +704,50 @@ func TestTheReviewAfterVerifyStopsWithNoBase(t *testing.T) {
 	wants(t, r.out, "The run has no base commit for the diff, so the review did not start")
 	if len(joins) != 1 || len(p.api.verdicts) != 0 {
 		t.Errorf("%d sessions joined and the verdicts are %v, want Verify's session alone and no verdict", len(joins), p.api.verdicts)
+	}
+}
+
+// TestTheReviewAfterVerifyDiffsFromTheNewerBase: Qory Apiary stores the start commit of the
+// target as the base, then the default branch moved to a new commit, and the branch was cut
+// again there, as after a cancelled run. The run's target version is the new commit, so the
+// merge base of the head and the target version is the new commit, which is newer than the
+// stored base: the diff starts there and has the change of the branch alone.
+func TestTheReviewAfterVerifyDiffsFromTheNewerBase(t *testing.T) {
+	l := &liveLedger{}
+	work := func(p *pushRepo) string {
+		other := tempDir(t)
+		proxygittest.Git(t, other, "clone", "--quiet", p.bare, ".")
+		proxygittest.Git(t, other, "checkout", "--quiet", p.first)
+		writeFile(t, filepath.Join(other, "moved.txt"), "moved\n")
+		commitAll(t, other, "The default branch moved")
+		proxygittest.Git(t, other, "push", "--quiet", "origin", "HEAD:refs/heads/main")
+		moved := proxygittest.Git(t, other, "rev-parse", "HEAD")
+		writeFile(t, filepath.Join(other, "earlier.txt"), "earlier\n")
+		commitAll(t, other, "A run on the moved branch")
+		proxygittest.Git(t, other, "push", "--quiet", "origin", "HEAD:refs/heads/qory/"+workItem)
+		head := p.branchHead(t)
+		p.api.pushedCommits = fmt.Sprintf(`[{"system":%q,"path":"acme/site","commit":%q,"run_id":"run_old","cancelled":false,"at":"2026-11-16T09:00:00Z"}]`, proxygittest.Host, head)
+		p.api.addVersionBy("run_old", "pull-request", "pull-request.json", pullRequestOf(head, moved))
+		p.api.inputs = `[{"type":"pull-request","required":false,"version":{"id":"av_1","number":1}}]`
+		change := p.change
+		p.change = func(d map[string]any) {
+			if change != nil {
+				change(d)
+			}
+			d["target_version"] = moved
+		}
+		target := contracts.Target{Collection: "R_1001", Address: &contracts.TargetAddress{System: proxygittest.Host, Path: "acme/site"}}
+		l.got.Bases = []contracts.FindingBase{{Target: target, Base: p.first}}
+		return head
+	}
+	r, joins, _, _, _ := verifyReviewRun(t, l, verifyReview{verification: allMet, work: work})
+	r.wantsClose(t, event.StateSucceeded, 0)
+	if len(joins) != 2 || joins[1].seen == nil {
+		t.Fatalf("%d joins, want Verify's session and the review\n%s", len(joins), r.out)
+	}
+	diff := joins[1].seen.diff
+	if !strings.Contains(diff, "+++ b/earlier.txt") || strings.Contains(diff, "moved.txt") {
+		t.Errorf("review_session.diff is %q, want the change of the branch from the new commit alone", diff)
 	}
 }
 

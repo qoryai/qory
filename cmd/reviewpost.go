@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/qoryai/forager/accesskey"
 	"github.com/qoryai/integrations/contracts"
 )
 
@@ -198,7 +199,27 @@ type findingsPoster struct {
 	lock chan struct{}
 	// last is the occasion that was posted last, nil before the first post.
 	last *postedRound
+	// basesSent is set once a batch with bases is stored or refused with base_changed:
+	// a later post of the run sends no bases.
+	basesSent bool
+	// said prints a line of the run, such as [textBaseKept]; nil prints nothing.
+	said func(string)
 }
+
+// textBaseKept is the line of a post whose base Qory Apiary refused with base_changed: the
+// take in has another base already. The run goes on, and the events of the batch are sent
+// again without the base. %s is the base that was refused, as a short commit.
+const textBaseKept = "Qory Apiary did not store %s, where this run's branch was cut, because this take in already has a different base commit. No action is needed."
+
+// baseChanged reports whether err is Qory Apiary's 409 base_changed.
+func baseChanged(err error) bool {
+	var refusal *accesskey.Refusal
+	return errors.As(err, &refusal) && refusal.Status == http.StatusConflict &&
+		refusal.Code == codeBaseChanged && refusal.From == accesskey.FromApiary
+}
+
+// codeBaseChanged is the code of Qory Apiary's 409 for a base other than the stored one.
+const codeBaseChanged = "base_changed"
 
 // newFindingsPoster is a poster that sends over calls.
 func newFindingsPoster(calls findingsCalls) *findingsPoster {
@@ -216,6 +237,17 @@ func (p *findingsPoster) acquire(ctx context.Context) error {
 }
 
 func (p *findingsPoster) release() { <-p.lock }
+
+// sentBases reports whether a post of the run sent its bases already, see basesSent. The
+// error is in the form of [reviewStop], with what the caller did not do as the end of its
+// first line.
+func (p *findingsPoster) sentBases(ctx context.Context, what string) (bool, error) {
+	if err := p.acquire(ctx); err != nil {
+		return false, &findingsError{reviewStop(fmt.Sprintf(textFindingsNoPost, what), findingsCause(err)).Error(), err}
+	}
+	defer p.release()
+	return p.basesSent, nil
+}
 
 // read is the findings of the work item: one GET, sent again up to [maxSubmissionTries]
 // times after a failure that leaves nothing stored, or after a 429. The error is in the
@@ -335,20 +367,43 @@ func (p *findingsPoster) round(ctx context.Context, occasion int, what string, b
 	return answer, after, err
 }
 
-// postAll is [findingsPoster.post] for an occasion not yet posted.
+// postAll is [findingsPoster.post] for an occasion not yet posted. Once a post of the run
+// sent its bases, bases is dropped. A first batch whose bases Qory Apiary refuses with
+// base_changed does not stop the post: said gets [textBaseKept], and the batch is sent
+// again without its bases, or not at all when it has no event.
 func (p *findingsPoster) postAll(ctx context.Context, what string, bases []contracts.FindingBase, events []contracts.FindingsPostEvent) (*contracts.FindingsPostAnswer, contracts.Findings, error) {
+	if p.basesSent {
+		bases = nil
+	}
 	posts, err := postBatches(bases, maskedEvents(events))
 	if err != nil {
 		return nil, contracts.Findings{}, &findingsError{reviewStop(fmt.Sprintf(textFindingsNoPost, what), shownError(err)).Error(), err}
 	}
 	var answer *contracts.FindingsPostAnswer
 	var found contracts.Findings
+	sent := false
 	for k, post := range posts {
-		if answer, found, err = p.sendBatch(ctx, k+1, len(posts), what, post); err != nil {
+		answer, found, err = p.sendBatch(ctx, k+1, len(posts), what, post)
+		if err != nil && len(post.Bases) > 0 && baseChanged(err) {
+			p.basesSent = true
+			if p.said != nil {
+				p.said(fmt.Sprintf(textBaseKept, shortCommit(post.Bases[0].Base)))
+			}
+			if len(post.Events) == 0 {
+				continue
+			}
+			post.Bases = nil
+			answer, found, err = p.sendBatch(ctx, k+1, len(posts), what, post)
+		}
+		if err != nil {
 			return nil, contracts.Findings{}, err
 		}
+		if len(post.Bases) > 0 {
+			p.basesSent = true
+		}
+		sent = true
 	}
-	if len(posts) == 0 {
+	if !sent {
 		if found, err = p.get(ctx); err != nil {
 			return nil, contracts.Findings{}, readFailure(err, what)
 		}

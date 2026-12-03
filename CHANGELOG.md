@@ -1341,6 +1341,27 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
+- Every Build run sends the base of its target to Qory Apiary, also when a step has no
+  finding to post: the base then goes alone, with `"events": []`. The base is
+  `qory.branch_base`, the commit where the work branch was cut. Until this change, a run
+  sent a base only beside a finding, and only when it started with no version and no
+  pushed commit of the target, so a clean first round, or the first run of a second take
+  in, stored no base. A run sends the base once, and none when the findings list the same
+  base. A 409 `base_changed` no longer stops the run: the run prints `qory run: Qory
+  Apiary did not store <short commit>, where this run's branch was cut, because this take
+  in already has a different base commit. No action is needed.` and sends the findings
+  again without the base. See "The findings of a run" in docs/run.md.
+- A review join in a Build run and the review after Verify diff from the newer of two
+  commits: the base that Qory Apiary stores and `qory.branch_base` of the run. When the
+  stored base is not in the history of the reviewed commit, or neither commit is in the
+  history of the other, the diff starts at `qory.branch_base`. A stored base older than
+  the branch's cut, after a cancelled run and a move of the default branch, or after a
+  merge of the target into the branch, no longer puts commits of the default branch in the
+  diff. A failed read of the history stops the run with `Run it again. If it stops again,
+  take the work item in again: qory could not read the history between the two base
+  commits of the review.` See "A review after
+  Verify" in docs/run.md.
+- The run snapshot's work item may have `take_in`: `{"number": <n>}`; qory decodes it.
 - A module's `env` in `qory-module.yaml` may set a variable to an absolute path outside
   the module, such as `npm_config_store_dir: /tmp/pnpm-store`. The launch, the set-up and
   the session get the path cleaned, never joined to the module's folder. Until this

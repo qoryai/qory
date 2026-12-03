@@ -114,6 +114,10 @@ type Snapshot struct {
 		ID     string `json:"id,case:strict"`
 		Number int    `json:"number,case:strict"`
 		URL    string `json:"url,case:strict"`
+		// TakeIn is the take in that the work item is in at the read: taking the work item
+		// in again starts a new one, and the findings and bases of the run API are those
+		// of it.
+		TakeIn TakeIn `json:"take_in,case:strict"`
 	} `json:"work_item,case:strict"`
 	// Number is the run's number on the server, from 1, and 0 in a response with none.
 	// Workflow and Round are nil for a run that has neither.
@@ -146,6 +150,12 @@ type Snapshot struct {
 	Notes json.RawMessage `json:"notes,case:strict"`
 
 	Raw json.RawMessage `json:"-"`
+}
+
+// TakeIn is the take in of a [Snapshot]'s work item: Number counts the take ins of the
+// work item from 1.
+type TakeIn struct {
+	Number int `json:"number,case:strict"`
 }
 
 // PushedEntry is one commit that a run pushed: the repository, the commit, the run, whether a

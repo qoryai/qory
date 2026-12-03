@@ -753,7 +753,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			}
 			// findings is the run's link to the findings of its work item, nil for a run that
 			// has none, see [newFindingsRun].
-			findings := newFindingsRun(run, fromCode, spec.RunID)
+			findings := newFindingsRun(run, fromCode, spec.RunID, said)
 			// fetches is whether the run fetches repositories before its session: its list,
 			// see [codeRun.fetchList], has some, and the run does not clone its destinations in
 			// the session instead, see [codeRun.clonesDestinations]. Each step that works on the
@@ -1581,7 +1581,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					if err := preparation.Switch(setupCtx, cwd, os.Environ(), branch, stderr); err != nil {
 						return &runLineError{err}
 					}
-					findings.begin(branch)
+					findings.begin(branch, canPush(fromCode, level, branch))
 				}
 				// The steps before session 1 read their manifest and copy the commits they run on
 				// now, before the setup or a session can write a checkout's .git.
@@ -2326,6 +2326,15 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						shared: fromCode.shared, outputs: outputs,
 					}
 					out, pushErr = pushAfterSession(push, &ending, out)
+				}
+				// A Build run posts its base once its session ended, also when no step had a
+				// finding to post: a later post of the run sends it no more, see
+				// [findingsRun.postBases].
+				if !reviewJoin && suiteErr == nil && pushErr == nil && findings.active() && err == nil && res != nil && !res.RunClosed && ctx.Err() == nil {
+					if laterErr = findings.postBases(ctx, "the stage did not end"); laterErr != nil {
+						laterErr = &runLineError{laterErr}
+						break
+					}
 				}
 				// A run whose documents set shared_run sends the next-session request after a
 				// session that joined, was not stopped and did not pause, once the session's

@@ -144,6 +144,15 @@ func (f *fakeApiary) PostFindings(ctx context.Context, body []byte) ([]byte, err
 		}
 		return nil, out.err
 	}
+	// A base other than the one stored for the target is refused, and nothing of the
+	// batch is stored.
+	for _, b := range post.Bases {
+		if slices.ContainsFunc(f.bases, func(have contracts.FindingBase) bool {
+			return sameTarget(have.Target, b.Target) && have.Base != b.Base
+		}) {
+			return nil, apiaryRefusal(http.StatusConflict, codeBaseChanged)
+		}
+	}
 	answer := f.apply(post)
 	if out.body != "" {
 		return []byte(out.body), nil
@@ -165,7 +174,7 @@ func (f *fakeApiary) land() {
 func (f *fakeApiary) apply(post contracts.FindingsPost) contracts.FindingsPostAnswer {
 	var answer contracts.FindingsPostAnswer
 	for _, b := range post.Bases {
-		if !slices.ContainsFunc(f.bases, func(have contracts.FindingBase) bool { return have.Target.Collection == b.Target.Collection }) {
+		if !slices.ContainsFunc(f.bases, func(have contracts.FindingBase) bool { return sameTarget(have.Target, b.Target) }) {
 			f.bases = append(f.bases, b)
 		}
 	}
@@ -488,8 +497,9 @@ func repeatOf(events int) func(f *fakeApiary) []contracts.FindingsPostEvent {
 // TestFindingsPostStops is a POST that fails with an error after which qory sends it no
 // second time and waits for nothing: the run is over (a closed run, the gateway's 410,
 // Qory Apiary's 409 run_ended), the gateway sent nothing (400, 404, 413), Qory Apiary
-// stored nothing (400, 404, base_changed), or the status is another one below 500. The
-// error keeps its cause, so runEndedLine still reads the end of a run.
+// stored nothing (400, 404), or the status is another one below 500. The error keeps its
+// cause, so runEndedLine still reads the end of a run. A base_changed of a batch with
+// bases does not stop the post, see [TestABaseChangedRefusalDoesNotStopThePost].
 func TestFindingsPostStops(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -505,7 +515,6 @@ func TestFindingsPostStops(t *testing.T) {
 		{"gateway 401", gatewayRefusal(http.StatusUnauthorized, "unauthorized"), false},
 		{"Qory Apiary 400", apiaryRefusal(http.StatusBadRequest, "invalid_request"), false},
 		{"Qory Apiary 404", apiaryRefusal(http.StatusNotFound, "not_found"), false},
-		{"Qory Apiary base_changed", apiaryRefusal(http.StatusConflict, "base_changed"), false},
 	} {
 		waits := noWaits(t, nil)
 		fake := newFakeApiary()
@@ -790,13 +799,13 @@ func TestFindingsACallerStopsWaitingWhenItsContextEnds(t *testing.T) {
 	<-done
 }
 
-// TestFindingsPostWithNoEventsReadsTheFindings is a round with no events: no POST, one
-// GET, and the GET stands in for the answer.
+// TestFindingsPostWithNoEventsReadsTheFindings is a round with no events and no bases: no
+// POST, one GET, and the GET stands in for the answer.
 func TestFindingsPostWithNoEventsReadsTheFindings(t *testing.T) {
 	noWaits(t, nil)
 	fake := newFakeApiary()
 	fake.seed(2, "docs-reviewer")
-	answer, found, err := newFindingsPoster(fake).post(context.Background(), 1, testWhat, postBases, nil)
+	answer, found, err := newFindingsPoster(fake).post(context.Background(), 1, testWhat, nil, nil)
 	if err != nil || answer != nil || len(found.Findings) != 2 {
 		t.Errorf("answer %v, %d found, error %v, want the GET", answer, len(found.Findings), err)
 	}
@@ -975,5 +984,104 @@ func TestFindingsRoundPostsAnOccasionOnceAndPostedSeesIt(t *testing.T) {
 	}
 	if _, _, err := poster.round(context.Background(), 2, testWhat, build); err != nil || fake.stored() != 4 {
 		t.Errorf("occasion 2 returned %v with %d findings stored, want 4", err, fake.stored())
+	}
+}
+
+// TestABatchOfBasesAloneIsOnePost: no events make one post of the bases alone, with an
+// empty list of events, and no post when there are no bases either.
+func TestABatchOfBasesAloneIsOnePost(t *testing.T) {
+	posts, err := postBatches(postBases, nil)
+	if err != nil || len(posts) != 1 || len(posts[0].Bases) != 1 || posts[0].Events == nil || len(posts[0].Events) != 0 {
+		t.Errorf("bases alone make %+v and %v, want one post of the bases with no event", posts, err)
+	}
+	if posts, err := postBatches(nil, nil); err != nil || posts != nil {
+		t.Errorf("no bases and no events make %+v and %v, want no post", posts, err)
+	}
+}
+
+// TestARunSendsItsBaseOnce: the first post of the run sends the bases, and a later post of
+// the run sends none, with events or without.
+func TestARunSendsItsBaseOnce(t *testing.T) {
+	fake := newFakeApiary()
+	poster := newFindingsPoster(fake)
+	if _, _, err := poster.post(t.Context(), 1, testWhat, postBases, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := poster.post(t.Context(), 2, testWhat, postBases, raisesOf(1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := poster.post(t.Context(), 3, testWhat, postBases, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.bodies) != 2 || len(fake.bodies[0].Bases) != 1 || len(fake.bodies[0].Events) != 0 || fake.bodies[1].Bases != nil || len(fake.bodies[1].Events) != 1 {
+		t.Errorf("the posts are %+v, want the bases alone, then the event with no bases", fake.bodies)
+	}
+	if len(fake.bases) != 1 || fake.bases[0].Base != postBases[0].Base {
+		t.Errorf("the stored bases are %+v, want %+v", fake.bases, postBases)
+	}
+}
+
+// TestABaseChangedRefusalDoesNotStopThePost: Qory Apiary has another base for the take in
+// and refuses the batch with base_changed. The post goes on: the run prints the line once,
+// the events are sent again without the bases and stored, the stored base stays, and a
+// batch of bases alone stores nothing and ends with no error.
+func TestABaseChangedRefusalDoesNotStopThePost(t *testing.T) {
+	const stored = "fedcba9876543210fedcba9876543210fedcba98"
+	for _, c := range []struct {
+		name      string
+		events    int
+		wantPosts int
+	}{
+		{"with events", 2, 2},
+		{"bases alone", 0, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fake := newFakeApiary()
+			fake.bases = []contracts.FindingBase{{Target: ledgerTarget, Base: stored}}
+			poster := newFindingsPoster(fake)
+			var lines []string
+			poster.said = func(line string) { lines = append(lines, line) }
+			if _, _, err := poster.post(t.Context(), 1, testWhat, postBases, raisesOf(c.events)); err != nil {
+				t.Fatalf("the post stopped: %v", err)
+			}
+			want := "Qory Apiary did not store aaaaaaaaaaaa, where this run's branch was cut, because this take in already has a different base commit. No action is needed."
+			if len(lines) != 1 || lines[0] != want {
+				t.Errorf("the lines are %q, want %q", lines, want)
+			}
+			if len(fake.bodies) != c.wantPosts || fake.stored() != c.events {
+				t.Errorf("%d posts and %d findings stored, want %d and %d", len(fake.bodies), fake.stored(), c.wantPosts, c.events)
+			}
+			if c.events > 0 && fake.bodies[1].Bases != nil {
+				t.Errorf("the second send has the bases %+v, want none", fake.bodies[1].Bases)
+			}
+			if len(fake.bases) != 1 || fake.bases[0].Base != stored {
+				t.Errorf("the stored bases are %+v, want %s", fake.bases, stored)
+			}
+			// A later post of the run sends no bases and prints no line.
+			if _, _, err := poster.post(t.Context(), 2, testWhat, postBases, raisesOf(1)); err != nil || len(lines) != 1 || fake.bodies[len(fake.bodies)-1].Bases != nil {
+				t.Errorf("a later post returns %v, the lines %q and the bases %+v, want no bases and no line", err, lines, fake.bodies[len(fake.bodies)-1].Bases)
+			}
+		})
+	}
+}
+
+// TestALostPostOfBasesAloneIsCheckedByTheBases: a batch of bases alone whose answer is lost
+// is stored when the GET after it lists the bases, and is not sent again.
+func TestALostPostOfBasesAloneIsCheckedByTheBases(t *testing.T) {
+	noWaits(t, nil)
+	fake := newFakeApiary()
+	fake.postFate = func(n int) postOutcome {
+		if n == 1 {
+			return postOutcome{err: gatewayRefusal(http.StatusBadGateway, "control_plane_unavailable"), store: true}
+		}
+		return postOutcome{}
+	}
+	if _, _, err := newFindingsPoster(fake).post(t.Context(), 1, testWhat, postBases, nil); err != nil {
+		t.Fatal(err)
+	}
+	wantCalls(t, "a lost post of bases alone", fake, 2, 1)
+	other := []contracts.FindingBase{{Target: ledgerTarget, Base: "b"}}
+	if stored, err := findingsStored(contracts.FindingsPost{Bases: postBases}, contracts.Findings{}, contracts.Findings{Bases: other}); err != nil || stored {
+		t.Errorf("another base in the GET returns %v, %v, want not stored", stored, err)
 	}
 }

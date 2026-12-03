@@ -14,6 +14,7 @@ import (
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/hostgit"
 	"github.com/qoryai/qory/internal/integration"
+	"github.com/qoryai/qory/internal/proxygit"
 )
 
 // The words of the checkout of a work item's branch. Each is one format string.
@@ -283,6 +284,46 @@ func (b *WorkBranch) findBase(ctx context.Context, git gitRunner, dest, system, 
 		return nil, err
 	}
 	return &BranchBase{Commit: commit, Tree: strings.TrimSpace(tree)}, nil
+}
+
+// NewerBase is the commit that the diff of a review of head, a commit of the repository
+// path on system, starts at: the newer of stored, the base that Qory Apiary stores for the
+// take in, and cut, the [WorkBranch.Base] of the review's run. It is cut when stored is ""
+// or is not in the history of head. It is stored when cut is "" or the same commit, and
+// when cut is in the history of stored. It is cut in every other case: when stored is in
+// the history of cut, and when neither commit is in the history of the other. The history
+// is fetched into a scratch repository through p, never into a checkout, and its reads end
+// at [projectBaseLimit] with a [limitError].
+func NewerBase(ctx context.Context, base []string, system, path, stored, cut, head string, p proxygit.Proxy) (string, error) {
+	switch {
+	case cut == "" || cut == stored:
+		return stored, nil
+	case stored == "":
+		return cut, nil
+	}
+	ctx = hostgit.WithBase(ctx, base)
+	reads, cancel := context.WithTimeoutCause(ctx, projectBaseLimit, errBaseLimit)
+	defer cancel()
+	h, remove, err := openHistory(reads, hostRunner(&p), system, path, stored, cut, head)
+	defer remove()
+	if err != nil {
+		return "", limited(ctx, reads, err)
+	}
+	onHead, err := h.descends(reads, stored, head)
+	if err != nil {
+		return "", limited(ctx, reads, err)
+	}
+	if !onHead {
+		return cut, nil
+	}
+	older, err := h.descends(reads, cut, stored)
+	if err != nil {
+		return "", limited(ctx, reads, err)
+	}
+	if older {
+		return stored, nil
+	}
+	return cut, nil
 }
 
 // setBase sets [WorkBranch.Base] by [WorkBranch.findBase]. A git error, or a read of the
