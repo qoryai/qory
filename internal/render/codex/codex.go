@@ -77,25 +77,26 @@ func (codex) Links(res *compose.Result) []render.Link {
 // home only and has no output styles.
 func (codex) Skips() []string { return []string{"commands", "output-styles"} }
 
-// textAuthFile is the refusal of a module that ships Codex's login file, with the module's
-// name.
-const textAuthFile = "Remove `files/codex/auth.json` from module %s.\n  A Codex run takes its model key from the run, not from a file."
+// textAuthFile is the refusal of a module that ships Codex's login file, with the path
+// the module ships and the module's name, see [render.Reserved].
+const textAuthFile = "Remove `%s` from module %s.\n  A Codex run takes its model key from the run, not from a file."
 
 // textWalledFile is the refusal of a module that ships a file of [walledFiles], with the
-// file's path under files/codex for the first %s; the module's name is left as %%s.
-const textWalledFile = "Remove `files/codex/%s` from module %%s.\n  qory writes it for every walled Codex run."
+// path the module ships and the module's name, see [render.Reserved].
+const textWalledFile = "Remove `%s` from module %s.\n  qory writes it for every walled Codex run."
 
 // textReadRulesFile is the refusal of a module that ships files/codex/rules/
-// read-access.rules, with the module's name: qory writes that file only for a walled run
-// that only reads, from the harness's read rules, see [WriteWalledHome].
-const textReadRulesFile = "Remove `files/codex/rules/" + ReadRulesName + "` from module %s.\n  qory writes it for a walled Codex run that only reads, from the harness's `settings/codex/" + ReadRulesName + "`."
+// read-access.rules, with the path the module ships and the module's name, see
+// [render.Reserved]: qory writes that file only for a walled run that only reads, from
+// the harness's read rules, see [WriteWalledHome].
+const textReadRulesFile = "Remove `%s` from module %s.\n  qory writes it for a walled Codex run that only reads, from the harness's `settings/codex/" + ReadRulesName + "`."
 
 // walledFiles are the paths under .codex that qory writes in the home of every walled
 // Codex run, see [WriteWalledHome]: the hooks file, the variables Codex sets, the
-// environments Codex starts, the instructions Codex reads ahead of AGENTS.md, and the
-// file with the path of the harness home, which the harness reads in the folder above
-// its skills, in a home without a wall too.
-var walledFiles = []string{"hooks.json", ".env", "environments.toml", "AGENTS.override.md", render.HarnessHomeFile}
+// environments Codex starts, and the instructions Codex reads ahead of AGENTS.md. qory
+// writes [render.HarnessHomeFile] there too; [render.CheckFiles] refuses it for every
+// runtime.
+var walledFiles = []string{"hooks.json", ".env", "environments.toml", "AGENTS.override.md"}
 
 // Reserved are config.toml and the agents directory, which Render writes, the skills and
 // AGENTS.md, which qory places for a launch, auth.json, Codex's login file, which no
@@ -110,7 +111,7 @@ func (codex) Reserved() []render.Reserved {
 		{Path: "auth.json", Refusal: textAuthFile},
 	}
 	for _, p := range walledFiles {
-		out = append(out, render.Reserved{Path: p, Refusal: fmt.Sprintf(textWalledFile, p)})
+		out = append(out, render.Reserved{Path: p, Refusal: textWalledFile})
 	}
 	return append(out, render.Reserved{Path: "rules/" + ReadRulesName, Refusal: textReadRulesFile})
 }

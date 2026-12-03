@@ -6469,10 +6469,12 @@ The run stops in the same way when the path of the harness home has a line break
 on line 1. The name of the checkout's folder is in the path of every home outside the
 checkout, so a line break in that name stays with any `--home`: rename the folder.
 
-A Codex run without a wall and a run of another runtime have no `qory-harness-home`:
-their skills are in the harness home. A module ships no file of that name for Codex: the
-compose stops with ``Remove `files/codex/qory-harness-home` from module <name>.`` and the
-next line ``qory writes it for every walled Codex run.``
+Only a walled Codex run has `qory-harness-home`. A Codex run without a wall and a run of
+another runtime have their skills in the harness home. A module ships no file or folder
+of that name, at any depth under `files/<runtime>/`, for any runtime: the compose stops
+with ``Remove `files/<runtime>/<path>` from module <name>.``, with the path up to that
+name, and the next line ``The harness takes the path of its home from a file of that
+name, so a module cannot ship one.``
 
 The harness's Codex hooks are in neither folder's `config.toml` or `hooks.json`. qory writes
 them, the hooks of `settings/codex/hooks.json` and then those of `settings/codex/config.toml`,

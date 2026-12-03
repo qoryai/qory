@@ -288,7 +288,8 @@ func TestCopyKeepsTheModeWithoutWideBits(t *testing.T) {
 // TestCopyWritesNothingThroughALinkInTheHome is a files entry of a copied module at the
 // path of a skill the home links to another module: copilot links skills at
 // workspace/.github/skills/<name>, and the entry's copy would land in the other module's
-// directory through that link. The build fails, and nothing is written there.
+// directory through that link. CheckFiles refuses the entry, since copilot reserves
+// workspace; a build that runs without that check fails too, and nothing is written there.
 func TestCopyWritesNothingThroughALinkInTheHome(t *testing.T) {
 	hermetic(t)
 	core := appModule(t).Dir
@@ -304,15 +305,14 @@ func TestCopyWritesNothingThroughALinkInTheHome(t *testing.T) {
 			{Kind: "skills", Name: "review", Module: "core", Path: filepath.Join(core, "skills", "review")},
 		},
 	}
-	if err := render.CheckFiles(res); err != nil {
-		t.Fatalf("CheckFiles refuses: %v", err)
+	if err := render.CheckFiles(res); err == nil {
+		t.Fatal("CheckFiles passed a files entry under copilot/workspace")
 	}
 	stage := t.TempDir()
 	err := render.BuildAt(res, stage, stage, lookup(t, "copilot"))
-	if err == nil {
-		t.Error("the build wrote the files entry through the skill's link")
+	if err == nil || !strings.Contains(err.Error(), "path escapes from parent") {
+		t.Errorf("build: %v, want the write through the skill's link refused with path escapes from parent", err)
 	}
-	t.Logf("build: %v", err)
 	if _, err := os.Lstat(filepath.Join(core, "skills", "review", "evil.sh")); err == nil {
 		t.Error("the copy landed in module core's directory")
 	}
@@ -320,8 +320,8 @@ func TestCopyWritesNothingThroughALinkInTheHome(t *testing.T) {
 
 // TestLinkWritesNothingThroughALinkInTheHome is the build of
 // [TestCopyWritesNothingThroughALinkInTheHome] for a home that copies nothing: the files
-// entry is a link, and the build fails before it writes the link into module core's
-// directory through the skill's link.
+// entry is a link. CheckFiles refuses the entry, and a build that runs without that check
+// fails before it writes the link into module core's directory through the skill's link.
 func TestLinkWritesNothingThroughALinkInTheHome(t *testing.T) {
 	hermetic(t)
 	core := appModule(t).Dir
@@ -338,15 +338,14 @@ func TestLinkWritesNothingThroughALinkInTheHome(t *testing.T) {
 			{Kind: "skills", Name: "review", Module: "core", Path: filepath.Join(core, "skills", "review")},
 		},
 	}
-	if err := render.CheckFiles(res); err != nil {
-		t.Fatalf("CheckFiles refuses: %v", err)
+	if err := render.CheckFiles(res); err == nil {
+		t.Fatal("CheckFiles passed a files entry under copilot/workspace")
 	}
 	stage := t.TempDir()
 	err := render.BuildAt(res, stage, stage, lookup(t, "copilot"))
-	if err == nil {
-		t.Error("the build wrote the files entry through the skill's link")
+	if err == nil || !strings.Contains(err.Error(), "path escapes from parent") {
+		t.Errorf("build: %v, want the write through the skill's link refused with path escapes from parent", err)
 	}
-	t.Logf("build: %v", err)
 	if _, err := os.Lstat(filepath.Join(core, "skills", "review", "evil.sh")); err == nil {
 		t.Error("the link landed in module core's directory")
 	}

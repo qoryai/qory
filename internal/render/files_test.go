@@ -1,6 +1,8 @@
 package render_test
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -272,8 +274,14 @@ func TestCheckFilesRefusesReservedPaths(t *testing.T) {
 		{"codex/.env", "Remove `files/codex/.env` from module nextjs.\n  qory writes it for every walled Codex run."},
 		{"codex/environments.toml", "Remove `files/codex/environments.toml` from module nextjs.\n  qory writes it for every walled Codex run."},
 		{"codex/AGENTS.override.md", "Remove `files/codex/AGENTS.override.md` from module nextjs.\n  qory writes it for every walled Codex run."},
-		{"codex/qory-harness-home", "Remove `files/codex/qory-harness-home` from module nextjs.\n  qory writes it for every walled Codex run."},
 		{"codex/rules/read-access.rules", "Remove `files/codex/rules/read-access.rules` from module nextjs.\n  qory writes it for a walled Codex run that only reads, from the harness's `settings/codex/read-access.rules`."},
+		{"copilot/mcp.json", "Remove `files/copilot/mcp.json` from module nextjs.\n  qory starts Copilot with a file of that name that has the MCP servers of the modules; ship a server as `mcp/<name>.json`."},
+		{"copilot/Workspace/.github/skills/x/SKILL.md", "Remove `files/copilot/Workspace` from module nextjs.\n  qory puts the skills and agents of the modules there for Copilot; ship a skill as `skills/<name>` and an agent as `agents/<name>.md`."},
+		{"claude/Settings.local.json", "module nextjs ships files/claude/Settings.local.json, and Claude Code reads it as settings; a module sets those through settings/claude/settings.json"},
+		{"claude/SKILLS/review/SKILL.md", "module nextjs ships files/claude/SKILLS/review/SKILL.md, and skills are linked there; ship it as skills/<name>"},
+		{"codex/Hooks.JSON", "Remove `files/codex/Hooks.JSON` from module nextjs.\n  qory writes it for every walled Codex run."},
+		{"codex/Auth.json", "Remove `files/codex/Auth.json` from module nextjs.\n  A Codex run takes its model key from the run, not from a file."},
+		{"codex/Rules/Read-Access.rules", "Remove `files/codex/Rules/Read-Access.rules` from module nextjs.\n  qory writes it for a walled Codex run that only reads, from the harness's `settings/codex/read-access.rules`."},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			res, _, _ := composeFixture(t, "claude")
@@ -283,6 +291,84 @@ func TestCheckFilesRefusesReservedPaths(t *testing.T) {
 				t.Fatalf("err = %v\nwant %s", err, c.want)
 			}
 		})
+	}
+}
+
+// TestCheckFilesRefusesTheHarnessHomeInEveryRuntime is a module shipping, for each
+// runtime qory renders, a path the harness reads when it looks for its home:
+// qory-harness-home at any depth, the folder modules at the top, and
+// modules/core/qory-module.yaml at any depth, in any case, as a disk that ignores case
+// finds them. Each is refused with the shipped path up to that segment, as the module
+// spells it, and why. A name that only starts like one of them, and a modules folder
+// deeper down without core/qory-module.yaml, pass.
+func TestCheckFilesRefusesTheHarnessHomeInEveryRuntime(t *testing.T) {
+	const (
+		homeFile = "` from module nextjs.\n  The harness takes the path of its home from a file of that name, so a module cannot ship one."
+		modules  = "` from module nextjs.\n  The harness takes a folder that has `modules/core/qory-module.yaml` as its home."
+	)
+	for _, rt := range render.Names() {
+		for _, c := range []struct{ name, want string }{
+			{rt + "/qory-harness-home", "Remove `files/" + rt + "/qory-harness-home" + homeFile},
+			{rt + "/QORY-HARNESS-HOME", "Remove `files/" + rt + "/QORY-HARNESS-HOME" + homeFile},
+			{rt + "/qory-harness-home/x.md", "Remove `files/" + rt + "/qory-harness-home" + homeFile},
+			{rt + "/x/qory-harness-home", "Remove `files/" + rt + "/x/qory-harness-home" + homeFile},
+			{rt + "/modules", "Remove `files/" + rt + "/modules" + modules},
+			{rt + "/modules/a.md", "Remove `files/" + rt + "/modules" + modules},
+			{rt + "/modules/core/qory-module.yaml", "Remove `files/" + rt + "/modules" + modules},
+			{rt + "/Modules/core/qory-module.yaml", "Remove `files/" + rt + "/Modules" + modules},
+			{rt + "/module\u017f/core/qory-module.yaml", "Remove `files/" + rt + "/module\u017f" + modules},
+			{rt + "/workspace/modules/core/qory-module.yaml", "Remove `files/" + rt + "/workspace/modules" + modules},
+			{rt + "/workspace/MODULES/Core/QORY-MODULE.yaml", "Remove `files/" + rt + "/workspace/MODULES" + modules},
+			{rt + "/modules.md", ""},
+			{rt + "/modules-x/a.md", ""},
+			{rt + "/qory-harness-home.txt", ""},
+			{rt + "/docs/modules/a.md", ""},
+			{rt + "/docs/modules/core/other.yaml", ""},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				res, _, _ := composeFixture(t, "claude")
+				shipFile(t, res, c.name, "x\n")
+				err := render.CheckFiles(res)
+				if c.want == "" {
+					if err != nil {
+						t.Fatalf("err = %v, want none", err)
+					}
+					return
+				}
+				if err == nil || err.Error() != c.want {
+					t.Fatalf("err = %v\nwant %s", err, c.want)
+				}
+			})
+		}
+	}
+}
+
+// TestBuildRefusesAFileAtAFragmentsPath is a module that ships files/claude/extra.json,
+// or files/claude/extra.json/x.md below it, beside a settings fragment
+// settings/claude/extra.json, which Render writes as claude/extra.json. CheckFiles cannot
+// know the fragment's name, so the build refuses the entry with a WrittenPathError: the
+// entry up to the file Render wrote, and why, with no path of the staging folder. Each
+// case runs for an entry the home links and for one it copies.
+func TestBuildRefusesAFileAtAFragmentsPath(t *testing.T) {
+	want := "Remove `files/claude/extra.json` from module app.\n  qory writes a file at that path for this runtime, such as a settings fragment of a module."
+	for _, name := range []string{"claude/extra.json", "claude/extra.json/x.md", "claude/extra.json/a/x.md"} {
+		for _, copied := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s copied=%v", name, copied), func(t *testing.T) {
+				res, _, home := composeFixture(t, "claude")
+				res.Settings["claude"]["extra.json"] = map[string]any{"x": 1}
+				m := appModule(t)
+				m.Copy = copied
+				file := filepath.Join(m.Dir, "files", filepath.FromSlash(name))
+				write(t, file, "{}\n")
+				res.Modules = append(res.Modules, m)
+				res.Entries = append(res.Entries, compose.Entry{Kind: "files", Name: name, Module: "app", Path: file})
+				err := render.Build(res, home, lookup(t, "claude"))
+				var written *render.WrittenPathError
+				if err == nil || err.Error() != want || !errors.As(err, &written) {
+					t.Fatalf("err = %v\nwant %s", err, want)
+				}
+			})
+		}
 	}
 }
 
@@ -314,6 +400,9 @@ func TestCheckFilesMatchesByPathSegment(t *testing.T) {
 		{"claude/skills", true},
 		{"codex/rules/other.rules", false},
 		{"codex/rules/read-access.rules", true},
+		{"claude/Rules", true},
+		{"claude/RULES/x.md", false},
+		{"claude/Skills-private/x.md", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			res, _, _ := composeFixture(t, "claude")
@@ -338,14 +427,14 @@ func TestCheckFilesChecksEveryRuntimesEntries(t *testing.T) {
 	}
 }
 
-// TestBuildRefusesAFileWhereRenderWrote is a files entry at a path a runtime's reserved
-// table missed, here rules/qory-harness.md with the check not run: the build fails
-// naming the entry rather than replacing what Render wrote.
+// TestBuildRefusesAFileWhereRenderWrote is a files entry at a path Render wrote, here
+// rules/qory-harness.md with CheckFiles not run: the build fails with the refusal of
+// TestBuildRefusesAFileAtAFragmentsPath rather than replacing what Render wrote.
 func TestBuildRefusesAFileWhereRenderWrote(t *testing.T) {
 	res, _, home := composeFixture(t, "claude")
 	shipFile(t, res, "claude/rules/qory-harness.md", "theirs\n")
 	err := render.Build(res, home, lookup(t, "claude"))
-	if err == nil || !strings.Contains(err.Error(), "files/claude/rules/qory-harness.md from module nextjs") {
+	if err == nil || !strings.HasPrefix(err.Error(), "Remove `files/claude/rules/qory-harness.md` from module nextjs.\n") {
 		t.Fatalf("err = %v, want a refusal naming the entry", err)
 	}
 	if _, err := os.Lstat(home + ".tmp"); err == nil {

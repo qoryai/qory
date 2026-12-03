@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"unicode"
 
 	"github.com/BurntSushi/toml"
@@ -85,7 +86,8 @@ func (e *ForeignPathError) Error() string {
 // Reserved is one path under a runtime's directory that a files entry may not take,
 // because the runtime writes or links something there or the program reads it as its
 // own configuration. [CheckFiles] refuses a files entry at the path or, when the path is
-// a directory and not Exact, anywhere under it.
+// a directory and not Exact, anywhere under it. Each segment compares with [strings.EqualFold],
+// as a disk that ignores case finds it.
 type Reserved struct {
 	// Path is the path under the runtime's directory with forward slashes, a file such as
 	// "settings.json" or a directory such as "skills". A directory reserves its whole
@@ -100,7 +102,8 @@ type Reserved struct {
 	// path and not a file at it.
 	Exact bool
 	// Refusal, when set, is the whole refusal in place of the one Why ends, with the
-	// module's name for its %s.
+	// entry's path up to the end of Path, as files/<runtime>/<path> in the module's
+	// spelling, for its first %s and the module's name for its second.
 	Refusal string
 }
 
@@ -535,7 +538,8 @@ type TranscriptLinker interface {
 // walled Codex run does. The harness looks for its home in the folders above its skills,
 // and finds none above a copy, so it reads the path in this file, which the run binds
 // read-only beside the skills folder: the session can neither change nor replace it.
-// [WriteHarnessHomeFile] writes the file.
+// [WriteHarnessHomeFile] writes the file, and [CheckFiles] refuses a module that ships
+// it for any runtime.
 const HarnessHomeFile = "qory-harness-home"
 
 // WriteHarnessHomeFile writes [HarnessHomeFile] as a new file in dir, a folder on this
@@ -1466,13 +1470,55 @@ func realDir(path string) error {
 	return nil
 }
 
+// textWrittenFile is the refusal of a [WrittenPathError], with the entry's path and the
+// module's name.
+const textWrittenFile = "Remove `%s` from module %s.\n  qory writes a file at that path for this runtime, such as a settings fragment of a module."
+
+// WrittenPathError is the refusal of a files entry at a path where the build already
+// wrote a file for the runtime, or below such a file. [CheckFiles] refuses the paths of
+// [Reserved] before the build, so the file is mostly one Render writes from a settings
+// fragment, whose name the modules choose.
+type WrittenPathError struct {
+	// Path is the entry up to the file the build wrote, files/<runtime>/<path> as the
+	// module spells it.
+	Path string
+	// Module is the name of the module that ships the entry.
+	Module string
+}
+
+// Error is [textWrittenFile] with the path and the module.
+func (e *WrittenPathError) Error() string {
+	return fmt.Sprintf(textWrittenFile, accesskey.ShownName(e.Path, false), accesskey.ShownName(e.Module, false))
+}
+
+// writtenFile returns the [WrittenPathError] of e, a files entry whose directories, link
+// or copy failed with err in root, the runtime's directory in the stage, when err says a
+// file stands at the entry's path (it exists) or above it (not a directory). The path
+// ends at the first segment where root has something other than a directory, or at the
+// entry when there is none. Other errors pass through as err.
+func writtenFile(root *os.Root, e compose.Entry, err error) error {
+	if root == nil || !errors.Is(err, fs.ErrExist) && !errors.Is(err, syscall.ENOTDIR) {
+		return err
+	}
+	segs := strings.Split(e.Name, "/")
+	n := len(segs)
+	for i := 2; i < len(segs); i++ {
+		if info, lerr := root.Lstat(filepath.Join(segs[1:i]...)); lerr == nil && !info.IsDir() {
+			n = i
+			break
+		}
+	}
+	return &WrittenPathError{Path: "files/" + strings.Join(segs[:n], "/"), Module: e.Module}
+}
+
 // linkFiles writes one symlink per files entry of the runtime at dir/<path>, pointing at
 // the file in its module, or a copy of the file when the home holds a copy of the module,
 // and creates the directories between. Every directory and link is made through a root at
 // dir, so none lands through a link out of dir, such as a skill the home links to another
 // module. A runtime whose Skips names the files kind gets
-// none. A path Render already wrote is an error naming the entry, because [CheckFiles] is
-// meant to have refused the entry before the build.
+// none. A path the build already wrote, or a path below a file it wrote, is a
+// [WrittenPathError]: [CheckFiles] refuses the [Reserved] paths before the build, and the
+// build refuses a path Render wrote from a settings fragment.
 func linkFiles(res *compose.Result, p Runtime, dir string) error {
 	if contains(p.Skips(), FilesKind) {
 		return nil
@@ -1490,16 +1536,16 @@ func linkFiles(res *compose.Result, p Runtime, dir string) error {
 			err = root.MkdirAll(filepath.Dir(name), 0o755)
 		}
 		if err != nil {
-			return fmt.Errorf("files/%s from module %s: %w", accesskey.ShownName(e.Name, false), accesskey.ShownName(e.Module, false), exports.HideError(err))
+			return writtenFile(root, e, fmt.Errorf("files/%s from module %s: %w", accesskey.ShownName(e.Name, false), accesskey.ShownName(e.Module, false), exports.HideError(err)))
 		}
 		if m, copied := moduleOf(res, e.Module); copied {
 			if err := copyEntry(m, e.Path, root, name, nil, leftOut(res, m)); err != nil {
-				return err
+				return writtenFile(root, e, err)
 			}
 			continue
 		}
 		if err := root.Symlink(e.Path, name); err != nil {
-			return fmt.Errorf("files/%s from module %s: %w", accesskey.ShownName(e.Name, false), accesskey.ShownName(e.Module, false), exports.HideError(err))
+			return writtenFile(root, e, fmt.Errorf("files/%s from module %s: %w", accesskey.ShownName(e.Name, false), accesskey.ShownName(e.Module, false), exports.HideError(err)))
 		}
 	}
 	return nil
@@ -1519,11 +1565,56 @@ func FileFor(e compose.Entry, runtime string) (string, bool) {
 	return path, true
 }
 
+// The refusals of [harnessPath], with the entry's path up to the segment the harness
+// reads, as files/<runtime>/<path> in the module's spelling, and the module's name.
+const (
+	textHarnessHomeFile = "Remove `%s` from module %s.\n  The harness takes the path of its home from a file of that name, so a module cannot ship one."
+	textHarnessModules  = "Remove `%s` from module %s.\n  The harness takes a folder that has `modules/core/qory-module.yaml` as its home."
+)
+
+// harnessPath returns the number of segments of segs, a path under a runtime's
+// directory, up to the first segment the harness reads when it looks for its home, and
+// the refusal for it, or 0 and "" for a path the harness does not read. The harness reads
+// [HarnessHomeFile] in the folder that has skills/, and every folder from the one that
+// has skills/ upward, the first that has modules/core/qory-module.yaml. A folder of a
+// runtime's directory at any depth can hold skills/, such as copilot's workspace/.github,
+// so the segments match at any depth, and modules also at the top. Segments compare
+// with [strings.EqualFold], as a disk that ignores case finds them.
+func harnessPath(segs []string) (int, string) {
+	for i, s := range segs {
+		switch {
+		case strings.EqualFold(s, HarnessHomeFile):
+			return i + 1, textHarnessHomeFile
+		case strings.EqualFold(s, "modules") && (i == 0 || len(segs) >= i+3 && strings.EqualFold(segs[i+1], "core") && strings.EqualFold(segs[i+2], "qory-module.yaml")):
+			return i + 1, textHarnessModules
+		}
+	}
+	return 0, ""
+}
+
+// reservedAt returns the number of segments of segs, a path under a runtime's directory,
+// that r reserves, or 0 when r does not cover the path. Segments compare with
+// [strings.EqualFold], as a disk that ignores case finds them: Settings.local.json is
+// settings.local.json there.
+func reservedAt(segs []string, r Reserved) int {
+	rs := strings.Split(r.Path, "/")
+	if len(segs) < len(rs) || r.Exact && len(segs) != len(rs) {
+		return 0
+	}
+	for i, s := range rs {
+		if !strings.EqualFold(segs[i], s) {
+			return 0
+		}
+	}
+	return len(rs)
+}
+
 // CheckFiles refuses a files entry whose first segment is no registered runtime, or whose
-// path the runtime reserves, and returns the first refusal in the result's order. Every
-// entry is checked, for the target runtime or not, so a module shipping a wrong file is
-// refused wherever it composes. The command module calls it right after the compose,
-// before [Build].
+// path the harness reads when it looks for its home, see [harnessPath], or whose path the
+// runtime reserves, and returns the first refusal in the result's order. Every entry is
+// checked, for the target runtime or not, so a module shipping a wrong file is refused
+// wherever it composes. The command module calls it right after the compose, before
+// [Build].
 //
 // The refusal states the module and the entry as it sits in the module,
 // files/<runtime>/<path>, and ends with the runtime's [Reserved] clause, or with the
@@ -1534,18 +1625,29 @@ func CheckFiles(res *compose.Result) error {
 		if e.Kind != FilesKind {
 			continue
 		}
-		rt, path, _ := strings.Cut(e.Name, "/")
+		segs := strings.Split(e.Name, "/")
+		rt := segs[0]
 		p, ok := runtimes[rt]
 		if !ok {
 			return fmt.Errorf("module %s ships files/%s, and %s is not a runtime qory renders; runtimes: %s", accesskey.ShownName(e.Module, false), accesskey.ShownName(e.Name, false), accesskey.ShownName(rt, false), strings.Join(Names(), ", "))
 		}
+		// shipped is the entry's path up to the end of n segments under the runtime's
+		// directory, as the module spells it.
+		shipped := func(n int) string {
+			return accesskey.ShownName("files/"+strings.Join(segs[:1+n], "/"), false)
+		}
+		if n, text := harnessPath(segs[1:]); n > 0 {
+			return fmt.Errorf(text, shipped(n), accesskey.ShownName(e.Module, false))
+		}
 		for _, r := range p.Reserved() {
-			if path == r.Path || !r.Exact && strings.HasPrefix(path, r.Path+"/") {
-				if r.Refusal != "" {
-					return fmt.Errorf(r.Refusal, accesskey.ShownName(e.Module, false))
-				}
-				return fmt.Errorf("module %s ships files/%s, and %s", accesskey.ShownName(e.Module, false), accesskey.ShownName(e.Name, false), r.Why)
+			n := reservedAt(segs[1:], r)
+			if n == 0 {
+				continue
 			}
+			if r.Refusal != "" {
+				return fmt.Errorf(r.Refusal, shipped(n), accesskey.ShownName(e.Module, false))
+			}
+			return fmt.Errorf("module %s ships files/%s, and %s", accesskey.ShownName(e.Module, false), accesskey.ShownName(e.Name, false), r.Why)
 		}
 	}
 	return nil

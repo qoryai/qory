@@ -2269,7 +2269,10 @@ A `files/<runtime>/<path>` entry may not use a path the runtime reserves under i
 directory, whatever stack composes it: the files qory writes, the directories a kind is
 linked or copied at, and every file the program reads as settings, which a fragment under
 `settings/<runtime>/` sets instead. A directory reserves what is below it, by path
-segment. The refusal lists the module, the entry and the reason, with status 2:
+segment. Each segment compares without regard to case, as a disk that ignores case finds
+the file, so `Settings.local.json` is refused as `settings.local.json` is. The compose
+refuses these paths before it builds the home. The refusal lists the module, the entry as
+the module spells it and the reason, with status 2:
 
 | `target.runtime` | qory writes | The program reads as settings | A kind is linked or copied at | Runs without the agent |
 |---|---|---|---|---|
@@ -2278,10 +2281,31 @@ segment. The refusal lists the module, the entry and the reason, with status 2:
 | `gemini` | `settings.json` | | `skills`, `hooks`, `agents`, `commands` | |
 | `opencode` | `opencode.json` | | `commands`, `hooks`, `agents`, `skills` | |
 | `cursor` | `plugin` | `mcp.json`, `hooks.json`, `cli.json`, `environment.json` | `agents`, `hooks` | |
-| `copilot` | | | `agents`, `hooks` | `workflows` |
+| `copilot` | `mcp.json`, `workspace` | | `agents`, `hooks` | `workflows` |
 | `amp` | | `settings.json` | | |
 | `goose` | | | `agents` | |
 | `any` | | | | |
+
+Every runtime reserves the paths the harness reads when it looks for its home:
+`qory-harness-home` in the folder that has `skills/`, and every folder from the one that
+has `skills/` upward, the first that has `modules/core/qory-module.yaml`. A folder at any
+depth of a runtime's directory can have `skills/`, so a module that ships a file or
+folder named `qory-harness-home` at any depth under `files/<runtime>/` fails the compose
+with ``Remove `files/<runtime>/<path>` from module <name>.``, with the path up to that
+name, and the next line ``The harness takes the path of its home from a file of that
+name, so a module cannot ship one.`` A module that ships `files/<runtime>/modules`, or
+`modules/core/qory-module.yaml` at any depth under `files/<runtime>/`, fails with
+``Remove `files/<runtime>/<path>` from module <name>.``, with the path up to `modules`,
+and the next line ``The harness takes a folder that has `modules/core/qory-module.yaml`
+as its home.`` A `modules` folder below the top without `core/qory-module.yaml`, such as
+`files/claude/docs/modules/a.md`, passes.
+
+A settings fragment `settings/<runtime>/<name>` is written as `<name>` in the runtime's
+directory, a name the modules choose, so no runtime reserves it. A files entry at the same
+path, or below it, is refused when the build reaches it, with ``Remove
+`files/<runtime>/<path>` from module <name>.``, with the path up to that file, and the
+next line ``qory writes a file at that path for this runtime, such as a settings fragment
+of a module.``, also with status 2.
 
 `claude` also reserves `CLAUDE.md` and `AGENTS.md`. qory does not write them under
 `.claude`, and a module ships its instructions as `AGENTS.md` at the module root.

@@ -96,9 +96,35 @@ release may change what an existing document does, and states it under Upgrading
   there are a copy outside the harness home, so the harness reads the path of its home in
   this file. qory binds the file read-only, so the agent cannot change it or put another
   file at its path, and the run stops before Codex starts when qory cannot write it.
-  Compose refuses a module that ships `files/codex/qory-harness-home`, with ``Remove
-  `files/codex/qory-harness-home` from module <name>.`` and the next line ``qory writes it
-  for every walled Codex run.`` See [Codex behind a wall](docs/run.md#codex-behind-a-wall).
+  See [Codex behind a wall](docs/run.md#codex-behind-a-wall).
+- Compose refuses a module that ships, for any runtime, a path the harness reads when it
+  looks for its home. A module that ships a file or folder named `qory-harness-home` at
+  any depth under `files/<runtime>/` gets ``Remove `files/<runtime>/<path>` from module
+  <name>.``, with the path up to that name, and the next line ``The harness takes the
+  path of its home from a file of that name, so a module cannot ship one.`` A module that
+  ships `files/<runtime>/modules`, or `modules/core/qory-module.yaml` at any depth under
+  `files/<runtime>/`, gets ``Remove `files/<runtime>/<path>` from module <name>.``, with
+  the path up to `modules`, and the next line ``The harness takes a folder that has
+  `modules/core/qory-module.yaml` as its home.``
+- Compose compares each segment of a reserved path under `files/<runtime>/` without
+  regard to case, as a disk that ignores case finds the file:
+  `files/claude/Settings.local.json` is refused as `files/claude/settings.local.json` is.
+  The refusal shows the path as the module spells it.
+- Compose refuses a module that ships `files/copilot/mcp.json`, with ``Remove
+  `files/copilot/mcp.json` from module <name>.`` and the next line ``qory starts Copilot
+  with a file of that name that has the MCP servers of the modules; ship a server as
+  `mcp/<name>.json`.`` Before, Copilot started with that file as its MCP servers, or the
+  build stopped with `file exists`. Compose refuses a module that ships anything under
+  `files/copilot/workspace`, with ``Remove `files/copilot/workspace` from module
+  <name>.`` and the next line ``qory puts the skills and agents of the modules there for
+  Copilot; ship a skill as `skills/<name>` and an agent as `agents/<name>.md`.``
+- The build stops with ``Remove `files/<runtime>/<path>` from module <name>.`` and the
+  next line ``qory writes a file at that path for this runtime, such as a settings
+  fragment of a module.``, exit status 2, when a module ships a file at or below a path
+  that qory writes from a settings fragment, such as `files/claude/extra.json` or
+  `files/claude/extra.json/x.md` beside a fragment `settings/claude/extra.json`. The path
+  ends at the file qory wrote. Before, the build stopped with exit status 1 and a `file
+  exists` or `not a directory` error that had the path of the staging folder.
 - `qory.branch_base` in `inputs.json` is the commit where the work branch was cut and its
   tree id. qory computes it once at the start of the run. After a failed read of the
   commit, or a read of the history that takes longer than 60 seconds, `branch_base` is

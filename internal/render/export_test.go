@@ -46,3 +46,7 @@ func SetMaxModuleBytes(t interface{ Cleanup(func()) }, n int64) {
 func SetMode(path string, want func(fs.FileMode) (fs.FileMode, bool)) error {
 	return setMode(path, want)
 }
+
+// ReservedAt is [reservedAt] for the tests: the number of segments of segs that r
+// reserves, or 0.
+func ReservedAt(segs []string, r Reserved) int { return reservedAt(segs, r) }

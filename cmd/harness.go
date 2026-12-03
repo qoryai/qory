@@ -1837,6 +1837,7 @@ func ExitCode(err error) int {
 	var in inputError
 	var collision *compose.CollisionError
 	var foreign *render.ForeignPathError
+	var written *render.WrittenPathError
 	var version *versionError
 	var stale *staleError
 	var git *hostgit.GitVersionError
@@ -1862,7 +1863,7 @@ func ExitCode(err error) int {
 	case errors.As(err, &git):
 		// A git older than 2.36 exits with 1, also where a verb marks the error as input.
 		return 1
-	case errors.As(err, &in), strings.HasPrefix(err.Error(), "unknown command"):
+	case errors.As(err, &in), errors.As(err, &written), strings.HasPrefix(err.Error(), "unknown command"):
 		return ExitInput
 	default:
 		return 1

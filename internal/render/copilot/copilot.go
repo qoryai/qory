@@ -3,9 +3,8 @@
 // .agents/skills. All four are linked into the checkout, the two under .github softly, so
 // a repository's agents and hooks keep their place. The harness's hook files are linked as
 // .github/hooks/qory-<name>, see [hookFile]. The model is a user setting in Copilot and is
-// not written, and Copilot CLI reads no project prompt files and has no output styles, and
-// reads MCP servers from the user's home, so commands, output styles and MCP servers are
-// skipped. .github is the repository's, so a files entry named copilot/<path> is not
+// not written, and Copilot CLI reads no project prompt files and has no output styles, so
+// commands and output styles are skipped. .github is the repository's, so a files entry named copilot/<path> is not
 // reached through a directory link: each gets a soft link at .github/<path>, which is how
 // a module ships .github/copilot-instructions.md or
 // .github/instructions/web.instructions.md.
@@ -15,6 +14,8 @@
 //	agents     agents are linked there; ship it as agents/<name>
 //	hooks      hooks are linked there; ship it as hooks/<name>
 //	workflows  GitHub runs it on every push
+//	mcp.json   qory starts Copilot with it; ship a server as mcp/<name>.json
+//	workspace  qory puts the skills and agents there; ship them as skills/<name> and agents/<name>.md
 //
 // Copilot CLI also takes a harness from outside the checkout: --add-dir loads a
 // directory's .github/skills and .github/agents as trusted configuration, and
@@ -81,17 +82,28 @@ func (copilot) CheckoutParts() []string {
 	return []string{"hooks", render.Instructions, render.FilesKind}
 }
 
-// Skips are commands, output styles and MCP servers: Copilot CLI reads no project prompt
-// files, has no output styles, and reads its MCP configuration from the user's home.
+// Skips are commands and output styles: Copilot CLI reads no project prompt files and has
+// no output styles.
 func (copilot) Skips() []string { return []string{"commands", "output-styles"} }
 
-// Reserved are the agents and hooks directories Render writes, and workflows, where a
-// file is a GitHub Actions workflow the repository did not commit.
+// textMCPFile is the refusal of a module that ships mcp.json, with the path the module
+// ships and the module's name, see [render.Reserved].
+const textMCPFile = "Remove `%s` from module %s.\n  qory starts Copilot with a file of that name that has the MCP servers of the modules; ship a server as `mcp/<name>.json`."
+
+// textWorkspace is the refusal of a module that ships a file under workspace, with the
+// path the module ships and the module's name, see [render.Reserved].
+const textWorkspace = "Remove `%s` from module %s.\n  qory puts the skills and agents of the modules there for Copilot; ship a skill as `skills/<name>` and an agent as `agents/<name>.md`."
+
+// Reserved are the agents and hooks directories Render writes, workflows, where a file is
+// a GitHub Actions workflow the repository did not commit, and mcp.json and workspace,
+// which Render writes for a launch from outside the checkout.
 func (copilot) Reserved() []render.Reserved {
 	return []render.Reserved{
 		{Path: "agents", Why: "agents are linked there; ship it as agents/<name>"},
 		{Path: "hooks", Why: "hooks are linked there; ship it as hooks/<name>"},
 		{Path: "workflows", Why: "GitHub runs it on every push"},
+		{Path: "mcp.json", Refusal: textMCPFile},
+		{Path: "workspace", Refusal: textWorkspace},
 	}
 }
 

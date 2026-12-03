@@ -589,6 +589,46 @@ func TestComposeRefusesAQoryDirectoryThatIsNotADirectory(t *testing.T) {
 	}
 }
 
+// TestComposeRefusesAModulesFolderInARuntimesFiles is a module that ships
+// files/gemini/modules/core/qory-module.yaml, which would make the gemini folder of the
+// home look like a harness home: the compose stops with the folder to remove and why,
+// exit 2, and writes no home.
+func TestComposeRefusesAModulesFolderInARuntimesFiles(t *testing.T) {
+	root := newCheckout(t)
+	copyFixture(t, "two-modules", root)
+	writeFile(t, filepath.Join(root, "modules", "core", "files", "gemini", "modules", "core", "qory-module.yaml"), "name: core\n")
+	out, err := run(t, "harness", "compose")
+	want := "Remove `files/gemini/modules` from module core.\n  The harness takes a folder that has `modules/core/qory-module.yaml` as its home."
+	if err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %q\n%s", err, want, out)
+	}
+	if got := cmd.ExitCode(err); got != cmd.ExitInput {
+		t.Errorf("exit %d, want %d", got, cmd.ExitInput)
+	}
+	if _, err := os.Lstat(filepath.Join(root, ".qory")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the compose wrote .qory: %v", err)
+	}
+}
+
+// TestComposeRefusesAFileAtAFragmentsPath is module core shipping a settings fragment
+// settings/gemini/extra.json and module nextjs shipping files/gemini/extra.json: the
+// build of the gemini home stops with the file to remove and why, exit 2, as the
+// refusals before the build do.
+func TestComposeRefusesAFileAtAFragmentsPath(t *testing.T) {
+	root := newCheckout(t)
+	copyFixture(t, "two-modules", root)
+	writeFile(t, filepath.Join(root, "modules", "core", "settings", "gemini", "extra.json"), "{}\n")
+	writeFile(t, filepath.Join(root, "modules", "nextjs", "files", "gemini", "extra.json"), "{}\n")
+	out, err := run(t, "harness", "compose", "--runtime", "gemini")
+	want := "Remove `files/gemini/extra.json` from module nextjs.\n  qory writes a file at that path for this runtime, such as a settings fragment of a module."
+	if err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %q\n%s", err, want, out)
+	}
+	if got := cmd.ExitCode(err); got != cmd.ExitInput {
+		t.Errorf("exit %d, want %d", got, cmd.ExitInput)
+	}
+}
+
 // TestComposeNeedsAGitWorkingTreeForAHomeInside is a plain directory with the home
 // inside it, the default and with --no-links: nothing to exclude .qory through, so the
 // compose stops with the fix first, exit 2, and writes nothing into the folder.
