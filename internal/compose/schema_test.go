@@ -1690,3 +1690,38 @@ func TestVerificationSchema(t *testing.T) {
 		}
 	}
 }
+
+// TestConfigSchemaTakesAModuleWithAPath is exports.modules in config.schema.json: a name
+// and a map with a name and a path pass, and a map whose path leads up, is absolute, has
+// an empty or a "." folder or a backslash, a map without a path, one with another key, and
+// one whose name is not one path segment fail.
+func TestConfigSchemaTakesAModuleWithAPath(t *testing.T) {
+	schema, err := jsonschema.NewCompiler().Compile("../../contracts/harness/v1/config.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := func(entry any) any {
+		return map[string]any{"apiVersion": "qory.dev/v1alpha1", "exports": map[string]any{"modules": []any{"core", entry}}}
+	}
+	if err := schema.Validate(doc(map[string]any{"name": "nextjs", "path": "software-factory/technologies/nextjs"})); err != nil {
+		t.Errorf("a module with a path: %v", err)
+	}
+	for _, bad := range []map[string]any{
+		{"name": "nextjs", "path": "../nextjs"},
+		{"name": "nextjs", "path": "a/../nextjs"},
+		{"name": "nextjs", "path": "/srv/nextjs"},
+		{"name": "nextjs", "path": "."},
+		{"name": "nextjs", "path": "./nextjs"},
+		{"name": "nextjs", "path": "a//nextjs"},
+		{"name": "nextjs", "path": "a/nextjs/"},
+		{"name": "nextjs", "path": `a\nextjs`},
+		{"name": "nextjs", "path": ""},
+		{"name": "nextjs"},
+		{"name": "nextjs", "path": "a/nextjs", "paths": "b"},
+		{"name": "a/b", "path": "a/b"},
+	} {
+		if err := schema.Validate(doc(bad)); err == nil {
+			t.Errorf("%v passed the schema", bad)
+		}
+	}
+}

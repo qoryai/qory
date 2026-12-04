@@ -3258,6 +3258,9 @@ The copy follows these rules:
 - Without a wall, the copy contains the files that the stack's `only` or `exclude`
   leave out, as a link to the module shows them. Behind a wall, the copy leaves them
   out.
+- A folder below the module's top that holds a `qory-module.yaml` is another module, and
+  the copy leaves the folder out. To compose that module, select it in the stack by its
+  name.
 
 Forager reads every regular file of the home as the session starts, before its join
 ends. Then, in each `dev.qory.run.log` chunk of the session, the lines of its setup

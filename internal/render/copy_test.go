@@ -435,6 +435,36 @@ func TestCopyOfAModuleSkipsALinkThatLeadsNowhere(t *testing.T) {
 	}
 }
 
+// TestCopyOfAModuleLeavesOutANestedModule is a module whose folder technologies/nextjs
+// holds a qory-module.yaml, beside technologies/notes, which does not, and a link that
+// leads to the nested folder: the copy leaves out the nested folder and the link, keeps
+// the sibling, and does not count the nested folder's entries against the limit. A link
+// to the module's top is still refused as a link to a folder above it.
+func TestCopyOfAModuleLeavesOutANestedModule(t *testing.T) {
+	m := appModule(t)
+	write(t, filepath.Join(m.Dir, "qory-module.yaml"), "name: app\n")
+	write(t, filepath.Join(m.Dir, "technologies", "nextjs", "qory-module.yaml"), "name: nextjs\n")
+	fill(t, filepath.Join(m.Dir, "technologies", "nextjs", "data"), 10_001)
+	write(t, filepath.Join(m.Dir, "technologies", "notes", "README.md"), "# notes\n")
+	symlink(t, filepath.Join("technologies", "nextjs"), filepath.Join(m.Dir, "nextjs"))
+	dst := filepath.Join(t.TempDir(), "app")
+	if err := render.CopyModule(m, dst); err != nil {
+		t.Fatal(err)
+	}
+	for _, left := range []string{filepath.Join("technologies", "nextjs"), "nextjs"} {
+		if _, err := os.Lstat(filepath.Join(dst, left)); !os.IsNotExist(err) {
+			t.Errorf("the copy holds %s: %v", left, err)
+		}
+	}
+	for _, kept := range []string{"qory-module.yaml", filepath.Join("technologies", "notes", "README.md"), filepath.Join("skills", "deploy", "SKILL.md")} {
+		if _, err := os.Stat(filepath.Join(dst, kept)); err != nil {
+			t.Errorf("the copy lost %s: %v", kept, err)
+		}
+	}
+	symlink(t, "..", filepath.Join(m.Dir, "technologies", "top"))
+	wantError(t, render.CopyModule(m, filepath.Join(t.TempDir(), "app")), "module app: Remove technologies/top, or point it at a directory that is not above it. It leads to a directory above it, which qory cannot copy into the home.")
+}
+
 // TestCopyOfAModuleLeavesOutQoryAtTheTop is a module that is a checkout, with the qory
 // directory at its top and a folder of that name deeper down: the copy leaves out the
 // first and keeps the second, which is the module's content.

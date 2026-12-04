@@ -119,3 +119,31 @@ func TestLoadRefusesAnExportsMistake(t *testing.T) {
 		}
 	}
 }
+
+// TestTheExportsRowPrintsAModulePathAsAMap is a section that lists core by name and
+// nextjs with a path: the exports.modules row prints core, then nextjs as {name: nextjs,
+// path: <path>}.
+func TestTheExportsRowPrintsAModulePathAsAMap(t *testing.T) {
+	hermetic(t)
+	root := t.TempDir()
+	write(t, filepath.Join(root, "qory.yaml"), "exports:\n  modules:\n    - core\n    - {name: nextjs, path: software-factory/technologies/nextjs}\n")
+	write(t, filepath.Join(root, "modules", "core", "qory-module.yaml"), "name: core\n")
+	write(t, filepath.Join(root, "modules", "software-factory", "technologies", "nextjs", "qory-module.yaml"), "name: nextjs\n")
+	c, err := config.Load(root, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, r := range c.Rows() {
+		if r.Key != "exports.modules" {
+			continue
+		}
+		found = true
+		if r.Value != "core, {name: nextjs, path: software-factory/technologies/nextjs}" {
+			t.Errorf("exports.modules = %q", r.Value)
+		}
+	}
+	if !found {
+		t.Error("no exports.modules row")
+	}
+}

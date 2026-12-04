@@ -135,6 +135,7 @@ type copyRules struct {
 	leave    map[string]bool     // the paths, relative to the module's directory, left out
 	left     []leftEntry         // what each path in leave is, see [copier.leaveOut]
 	dangling bool                // whether a link that leads nowhere inside the module is left out
+	nested   bool                // whether a folder below the top that holds a qory-module.yaml is left out
 	n        *counter
 	bytes    *budget
 }
@@ -231,13 +232,16 @@ func (bw budgetWriter) Write(p []byte) (int, error) {
 // checkout holds the checkout's qory directory there, with a home inside the checkout
 // whose links lead back into the module, and a .qory deeper down is the module's content.
 // Each path in leave, an absolute path inside the module that the stack's only or exclude
-// left out, is left out too.
+// left out, is left out too. A folder below the module's top that holds a
+// qory-module.yaml is another module, which a stack composes when the stack selects that
+// module by name or by folder, so the copy leaves the folder out and does not count its
+// entries.
 func copyModule(m compose.Module, out *os.Root, to string, leave []string) error {
 	c, err := openCopier(m)
 	if err != nil {
 		return err
 	}
-	r := &copyRules{skip: ".git", top: checkout.Dir, dangling: true, n: &counter{refuse: c.tooMany()}, bytes: c.budget()}
+	r := &copyRules{skip: ".git", top: checkout.Dir, dangling: true, nested: true, n: &counter{refuse: c.tooMany()}, bytes: c.budget()}
 	c.leaveOut(r, leave)
 	// An error of the file system, such as a write into the staging tree, contains a path
 	// that may contain an access key secret.
@@ -397,7 +401,8 @@ func (c *copier) copyAt(rel string, out *os.Root, to string, above []fs.FileInfo
 		}
 	}
 	entries, err := readCounted(f, func(e fs.DirEntry) bool {
-		return r.skip != "" && e.Name() == r.skip || r.top != "" && rel == "." && e.Name() == r.top || r.leave[filepath.Join(rel, e.Name())]
+		return r.skip != "" && e.Name() == r.skip || r.top != "" && rel == "." && e.Name() == r.top || r.leave[filepath.Join(rel, e.Name())] ||
+			r.nested && c.holdsModule(filepath.Join(rel, e.Name()), e)
 	}, r.n.add)
 	f.Close()
 	if err != nil {
@@ -464,6 +469,25 @@ func (c *copier) leadsNowhere(rel string) bool {
 	}
 	_, err = c.root.Stat(rel)
 	return errors.Is(err, fs.ErrNotExist)
+}
+
+// holdsModule reports whether the entry e at rel is a folder, or a link to one inside the
+// module, that holds a qory-module.yaml as a regular file. A link to the module's top is
+// not one: the copy refuses it as a link to a folder above it.
+func (c *copier) holdsModule(rel string, e fs.DirEntry) bool {
+	if !e.IsDir() && e.Type()&fs.ModeSymlink == 0 {
+		return false
+	}
+	info, err := c.root.Stat(filepath.Join(rel, exports.ModuleFileName))
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	if e.Type()&fs.ModeSymlink != 0 {
+		to, err := c.root.Stat(rel)
+		top, topErr := c.root.Stat(".")
+		return err == nil && topErr == nil && !os.SameFile(to, top)
+	}
+	return true
 }
 
 // stat is what rel leads to: the entry itself, or what a link there leads to inside the

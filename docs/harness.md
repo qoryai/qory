@@ -137,8 +137,17 @@ directories:
 exports:
   dir: ./harness               # where stacks/ and modules/ are; default: the root
   stacks: [nextjs]
-  modules: [core, nextjs, marketing]
+  modules:
+    - core                     # harness/modules/core
+    - marketing
+    - {name: nextjs, path: software-factory/technologies/nextjs}
 ```
+
+A module listed with a `path` is read from that folder under the modules directory, here
+`harness/modules/software-factory/technologies/nextjs`. A consumer selects it by its name,
+`module: nextjs`. When the folder is inside another module, such as `software-factory`, a
+copy of `software-factory` in the home leaves the folder out. A stack that selects
+`nextjs`, by its name or by its folder, composes `nextjs` at `modules/nextjs`.
 
 A listed module with a `process.yaml` at its folder root is a factory. The file is a
 process template: a name, a summary, a description, a workspace type, a stack that
@@ -501,7 +510,8 @@ For a real repository, run `qory setup repo` instead.
 - **Modules from two kinds of source:** a directory beside the repository, or a git
   repository at a tag. The report pins a git module by its commit.
 - **Stacks and modules by name.** A repository that publishes stacks and modules lists
-  them under `exports`. A consumer selects them by name, never by directory.
+  them under `exports`. A consumer selects them by name, or selects any folder with the
+  `path` of a git source.
 - **One instruction file**, joined from the modules in order, under the name each tool
   wants.
 - **A report** that lists the module of every entry. Two modules provide the same entry?

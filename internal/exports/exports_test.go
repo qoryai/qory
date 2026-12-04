@@ -76,20 +76,78 @@ func TestReadTakesDirAsOneDirectoryOrTwo(t *testing.T) {
 	}
 	// dir alone sets where a module named without a source is read from.
 	root = write(t, "exports:\n  dir: harness\n")
-	if dir, err := exports.ModulesDir(root); err != nil || dir != filepath.Join("harness", "modules") {
-		t.Errorf("modules dir = %q, %v", dir, err)
+	if e, err := exports.Read(root); err != nil || e.Dir.Modules != filepath.Join("harness", "modules") {
+		t.Errorf("modules dir = %+v, %v", e, err)
 	}
 }
 
 // TestReadIsNilWithoutASection is a root with no qory.yaml, and one whose file has no
-// exports section: neither is an error, and the modules directory is the default.
+// exports section: neither is an error.
 func TestReadIsNilWithoutASection(t *testing.T) {
 	for _, root := range []string{t.TempDir(), write(t, "harness: {runtime: claude}\nworktree: {base: main}\n")} {
 		if e, err := exports.Read(root); e != nil || err != nil {
 			t.Errorf("%s: got %+v, %v", root, e, err)
 		}
-		if dir, err := exports.ModulesDir(root); err != nil || dir != "modules" {
-			t.Errorf("%s: modules dir = %q, %v", root, dir, err)
+	}
+}
+
+// TestReadTakesAModuleWithAPath is a section that lists one module by name and one as a
+// map with a path: both names are listed, Module returns the folder at the path for the
+// second, and ModuleDir returns the folder of the name for a module the section does
+// not list.
+func TestReadTakesAModuleWithAPath(t *testing.T) {
+	root := write(t, "exports:\n  dir: harness\n  modules:\n    - core\n    - {name: nextjs, path: software-factory/technologies/nextjs}\n")
+	e, err := exports.Read(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(e.Modules, ",") != "core,nextjs" {
+		t.Errorf("modules = %v", e.Modules)
+	}
+	if dir, err := e.Module("core"); err != nil || dir != filepath.Join("harness", "modules", "core") {
+		t.Errorf("module core = %q, %v", dir, err)
+	}
+	if dir, err := e.Module("nextjs"); err != nil || dir != filepath.Join("harness", "modules", "software-factory", "technologies", "nextjs") {
+		t.Errorf("module nextjs = %q, %v", dir, err)
+	}
+	if dir := e.ModuleDir("tools"); dir != filepath.Join("harness", "modules", "tools") {
+		t.Errorf("module tools = %q", dir)
+	}
+	if _, err := e.Module("tools"); err == nil || err.Error() != "exports no module named tools; modules: core, nextjs" {
+		t.Errorf("a module not listed: %v", err)
+	}
+}
+
+// TestReadRefusesABadModulePath is each mistake in a module entry written as a map: a
+// path that is absolute, leads up, is empty, missing or ".", has a backslash, two slashes
+// in a row, a slash at the end or a "." folder; a map without a name; a key the map does
+// not have; an entry that is neither a name nor a map; and a name listed twice, once with
+// a path.
+func TestReadRefusesABadModulePath(t *testing.T) {
+	bad := func(path string) string {
+		return "Set the path of nextjs in exports.modules to a folder in the modules directory.\n  exports.modules sets the path of nextjs to " + path + `. A path is relative to the modules directory, separates its folders with one /, does not end with /, and has no "." or ".." folder.`
+	}
+	for _, c := range []struct{ body, want string }{
+		{"exports: {modules: [{name: nextjs, path: /srv/nextjs}]}\n", bad(`"/srv/nextjs"`)},
+		{"exports: {modules: [{name: nextjs, path: ../nextjs}]}\n", bad(`"../nextjs"`)},
+		{"exports: {modules: [{name: nextjs, path: a/../nextjs}]}\n", bad(`"a/../nextjs"`)},
+		{"exports: {modules: [{name: nextjs, path: .}]}\n", bad(`"."`)},
+		{"exports: {modules: [{name: nextjs, path: ./nextjs}]}\n", bad(`"./nextjs"`)},
+		{"exports: {modules: [{name: nextjs, path: a//nextjs}]}\n", bad(`"a//nextjs"`)},
+		{"exports: {modules: [{name: nextjs, path: a/nextjs/}]}\n", bad(`"a/nextjs/"`)},
+		{"exports: {modules: [{name: nextjs, path: 'a\\nextjs'}]}\n", bad(`"a\\nextjs"`)},
+		{"exports: {modules: [{name: nextjs, path: ''}]}\n", "Set the path of nextjs in exports.modules to a folder in the modules directory.\n  A map in exports.modules needs a path."},
+		{"exports: {modules: [{name: nextjs}]}\n", "Set the path of nextjs in exports.modules to a folder in the modules directory.\n  A map in exports.modules needs a path."},
+		{"exports: {modules: [core, {path: a/nextjs}]}\n", "Add a name to each map in exports.modules.\n  A map in exports.modules has the keys name and path."},
+		{"exports: {modules: [{name: nextjs, paths: a/nextjs}]}\n", "Remove the key \"paths\" from exports.modules.\n  A map in exports.modules has the keys name and path."},
+		{"exports: {modules: [[nextjs]]}\n", "Set each entry of exports.modules to a module name, or to a map with the keys name and path.\n  A name is read from the folder of that name in the modules directory, and path sets another folder there."},
+		{"exports: {modules: [{name: a/b, path: a/b}]}\n", "Set each name in exports.modules to one path segment.\n  exports.modules lists \"a/b\"."},
+		{"exports: {modules: [nextjs, {name: nextjs, path: a/nextjs}]}\n", "List nextjs once in exports.modules.\n  exports.modules lists it twice."},
+	} {
+		root := write(t, c.body)
+		_, err := exports.Read(root)
+		if err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), root) {
+			t.Errorf("%q: error %v, want one naming the file and %q", c.body, err, c.want)
 		}
 	}
 }
@@ -174,6 +232,26 @@ func TestVerifyWantsEveryExportOnDisk(t *testing.T) {
 		t.Errorf("no module: %v\nwant %s", err, want)
 	}
 	touch(t, filepath.Join(root, "harness", "modules", "core", "qory-module.yaml"))
+	if err := e.Verify(); err != nil {
+		t.Errorf("all there: %v", err)
+	}
+}
+
+// TestVerifyReadsAModuleAtItsPath is an exported module listed with a path: a manifest in
+// the folder of its name does not count, the refusal contains the folder at the path, and
+// a manifest there passes.
+func TestVerifyReadsAModuleAtItsPath(t *testing.T) {
+	root := write(t, "exports:\n  modules: [{name: nextjs, path: software-factory/technologies/nextjs}]\n")
+	e, err := exports.Read(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	touch(t, filepath.Join(root, "modules", "nextjs", "qory-module.yaml"))
+	want := "Add qory-module.yaml to the directory of an export, or remove the export from exports.modules.\n  exports.modules lists nextjs, and modules/software-factory/technologies/nextjs contains no qory-module.yaml.\n  exports.modules is in " + root + "/qory.yaml."
+	if err := e.Verify(); err == nil || err.Error() != want {
+		t.Errorf("no module at the path: %v\nwant %s", err, want)
+	}
+	touch(t, filepath.Join(root, "modules", "software-factory", "technologies", "nextjs", "qory-module.yaml"))
 	if err := e.Verify(); err != nil {
 		t.Errorf("all there: %v", err)
 	}

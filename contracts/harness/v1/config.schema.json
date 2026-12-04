@@ -270,7 +270,7 @@
     },
     "env": {"type": "object", "additionalProperties": {"type": "string"}},
     "exports": {
-      "description": "What this repository publishes for other repositories, by name: each stack at <dir>/stacks/<name>/qory-stack.yaml, each module at <dir>/modules/<name>/qory-module.yaml, dir being the repository root unless set.",
+      "description": "What this repository publishes for other repositories, by name: each stack at <dir>/stacks/<name>/qory-stack.yaml, each module at <dir>/modules/<name>/qory-module.yaml, or at <dir>/modules/<path>/qory-module.yaml for a module listed with a path, dir being the repository root unless set.",
       "type": "object",
       "additionalProperties": false,
       "minProperties": 1,
@@ -291,7 +291,25 @@
           ]
         },
         "stacks": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/exportName"}},
-        "modules": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/exportName"}}
+        "modules": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "oneOf": [
+              {"$ref": "#/$defs/exportName"},
+              {
+                "description": "A module read from another folder than the one of its name: path is relative to the modules directory, separates its folders with one /, does not end with /, and has no . or .. folder. A consumer selects the module by name. Each name is listed once, whether written as a name or in a map.",
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "path"],
+                "properties": {
+                  "name": {"$ref": "#/$defs/exportName"},
+                  "path": {"type": "string", "pattern": "^([^/\\\\.][^/\\\\]*|\\.[^/\\\\.][^/\\\\]*|\\.\\.[^/\\\\]+)(/([^/\\\\.][^/\\\\]*|\\.[^/\\\\.][^/\\\\]*|\\.\\.[^/\\\\]+))*$"}
+                }
+              }
+            ]
+          }
+        }
       }
     }
   },

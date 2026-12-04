@@ -18,6 +18,14 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Added
 
+- An entry of `exports.modules` may be a map, `{name: nextjs, path:
+  software-factory/technologies/nextjs}`, so a repository can keep a module in a folder
+  inside another module. The module is read from the folder at `path` under the modules
+  directory, and a consumer selects the module by name, `module: nextjs`. A stack of
+  that repository that lists `nextjs` without a source reads the same folder. `qory
+  config` prints the entry as `{name: nextjs, path:
+  software-factory/technologies/nextjs}`. See "Publish stacks and modules" in
+  docs/harness.md.
 - A session that writes locked checks, of a workflow that another workflow's
   `before_session.pushed_by` names, runs only on Claude Code. On another runtime the run
   stops before the session with `qory run: Use Claude Code for this workflow.` On Claude
@@ -1341,6 +1349,10 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
+- A copy of a module in the home leaves out each folder below the module's top that
+  contains a `qory-module.yaml`, and those files no longer count against the limit of
+  10,000 entries. Such a folder is another module. A stack composes that module when
+  the stack selects that module by its name, or by a source whose `path` is the folder.
 - Every Build run sends the base of its target to Qory Apiary, also when a step has no
   finding to post: the base then goes alone, with `"events": []`. The base is
   `qory.branch_base`, the commit where the work branch was cut. Until this change, a run

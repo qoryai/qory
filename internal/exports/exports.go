@@ -5,12 +5,14 @@
 //	exports:
 //	  dir: ./harness            # optional; where stacks/ and modules/ are
 //	  stacks: [nextjs]          # each at <dir>/stacks/<name>/qory-stack.yaml
-//	  modules: [core, nextjs]   # each at <dir>/modules/<name>/qory-module.yaml
+//	  modules:
+//	    - core                  # at <dir>/modules/core/qory-module.yaml
+//	    - {name: nextjs, path: technologies/nextjs}   # at <dir>/modules/technologies/nextjs
 //
-// A consumer selects an export instead of a directory, {git: <url>, ref: <ref>, stack:
-// nextjs}, so the publisher may move its directories and only the section changes. The
-// section is the whole public surface: a stack or a module not listed is the publisher's
-// own, whatever directory it is in.
+// A consumer selects an export by name instead of a directory, {git: <url>, ref: <ref>,
+// stack: nextjs}, so the publisher may move its directories and only the section
+// changes. A consumer selects only a listed name this way; the path of a git source
+// selects any folder of the repository, listed or not.
 //
 // dir is where the exports are read from, relative to the repository root. Absent, the
 // stacks are under stacks/ and the modules under modules/ at the root. As one string it
@@ -184,13 +186,67 @@ type Section struct {
 	Dir *Dirs `yaml:"dir,omitempty"`
 	// Stacks are the names of the exported stacks.
 	Stacks []string `yaml:"stacks,omitempty"`
-	// Modules are the names of the exported modules.
-	Modules []string `yaml:"modules,omitempty"`
+	// Modules are the exported modules, each a name, or a name and a path.
+	Modules []ModuleEntry `yaml:"modules,omitempty"`
 }
 
-// Validate refuses a section that lists nothing and sets no directory, a name that is
-// not one path segment, a name listed twice, and a directory that is absolute, empty or
-// outside the repository.
+// ModuleEntry is one item of exports.modules: a name, which is read from the folder of
+// that name under the modules directory, or a map {name: nextjs, path:
+// technologies/nextjs}, which is read from the folder at path under the modules
+// directory. A consumer selects either one by the name.
+type ModuleEntry struct {
+	// Name is the module's export name, one path segment.
+	Name string `yaml:"name"`
+	// Path is the module's folder relative to the modules directory, with forward
+	// slashes, as written; "" for an entry written as a name.
+	Path string `yaml:"path"`
+	// mapped is set for an entry written as a map, which has to set Path.
+	mapped bool
+}
+
+// UnmarshalYAML accepts the name form and the map form with the keys name and path.
+func (m *ModuleEntry) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode {
+		*m = ModuleEntry{}
+		return n.Decode(&m.Name)
+	}
+	if n.Kind != yaml.MappingNode {
+		return Refuse("Set each entry of exports.modules to a module name, or to a map with the keys name and path.", "A name is read from the folder of that name in the modules directory, and path sets another folder there.", "exports.modules is in "+FilePlace+".")
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if k := n.Content[i].Value; k != "name" && k != "path" {
+			return Refuse("Remove the key "+accesskey.ShownName(k, true)+" from exports.modules.", "A map in exports.modules has the keys name and path.", "exports.modules is in "+FilePlace+".")
+		}
+	}
+	type plain ModuleEntry
+	var p plain
+	if err := n.Decode(&p); err != nil {
+		return err
+	}
+	*m = ModuleEntry(p)
+	m.mapped = true
+	return nil
+}
+
+// validPath reports whether path is a folder below the modules directory as an entry
+// writes it: relative, with one forward slash between folders, no slash at the end, and
+// no "." or ".." folder.
+func validPath(path string) bool {
+	if path == "" || strings.HasPrefix(path, "/") || strings.Contains(path, `\`) || filepath.IsAbs(path) {
+		return false
+	}
+	for _, part := range strings.Split(path, "/") {
+		if part == "" || part == "." || part == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+// Validate refuses a section that lists nothing and sets no directory, a module map
+// without a name, a name that is not one path segment, a name listed twice, a module path
+// that is not a folder below the modules directory, and a directory that is absolute,
+// empty or outside the repository.
 func (s *Section) Validate() error {
 	if s.Dir == nil && len(s.Stacks) == 0 && len(s.Modules) == 0 {
 		return Refuse("List stacks or modules under exports, or set exports.dir.", "exports lists no stacks and no modules.", "exports is in "+FilePlace+".")
@@ -206,10 +262,15 @@ func (s *Section) Validate() error {
 			}
 		}
 	}
+	for _, m := range s.Modules {
+		if m.mapped && m.Name == "" {
+			return Refuse("Add a name to each map in exports.modules.", "A map in exports.modules has the keys name and path.", "exports.modules is in "+FilePlace+".")
+		}
+	}
 	for _, list := range []struct {
 		key   string
 		names []string
-	}{{"stacks", s.Stacks}, {"modules", s.Modules}} {
+	}{{"stacks", s.Stacks}, {"modules", s.moduleNames()}} {
 		seen := map[string]bool{}
 		for _, name := range list.names {
 			if !segment(name) {
@@ -221,13 +282,45 @@ func (s *Section) Validate() error {
 			seen[name] = true
 		}
 	}
+	for _, m := range s.Modules {
+		name := accesskey.ShownName(m.Name, false)
+		if m.mapped && m.Path == "" {
+			return Refuse("Set the path of "+name+" in exports.modules to a folder in the modules directory.", "A map in exports.modules needs a path.", "exports.modules is in "+FilePlace+".")
+		}
+		if m.mapped && !validPath(m.Path) {
+			return Refuse("Set the path of "+name+" in exports.modules to a folder in the modules directory.",
+				"exports.modules sets the path of "+name+" to "+Value(m.Path, true)+`. A path is relative to the modules directory, separates its folders with one /, does not end with /, and has no "." or ".." folder.`,
+				"exports.modules is in "+FilePlace+".")
+		}
+	}
 	return nil
+}
+
+// moduleNames are the names of the exported modules, in the order the section lists
+// them.
+func (s *Section) moduleNames() []string {
+	if s.Modules == nil {
+		return nil
+	}
+	names := make([]string, len(s.Modules))
+	for i, m := range s.Modules {
+		names[i] = m.Name
+	}
+	return names
 }
 
 // At returns the section resolved for the repository rooted at root, whose qory.yaml is
 // file: the directories defaulted, each relative to root.
 func (s *Section) At(root, file string) *Exports {
-	e := &Exports{Root: root, File: file, Stacks: s.Stacks, Modules: s.Modules, Dir: Dirs{Stacks: DefaultStacksDir, Modules: DefaultModulesDir}}
+	e := &Exports{Root: root, File: file, Stacks: s.Stacks, Modules: s.moduleNames(), Dir: Dirs{Stacks: DefaultStacksDir, Modules: DefaultModulesDir}}
+	for _, m := range s.Modules {
+		if m.Path != "" {
+			if e.Paths == nil {
+				e.Paths = map[string]string{}
+			}
+			e.Paths[m.Name] = m.Path
+		}
+	}
 	if s.Dir != nil {
 		e.Dir = Dirs{Stacks: filepath.Clean(s.Dir.Stacks), Modules: filepath.Clean(s.Dir.Modules)}
 	}
@@ -243,6 +336,10 @@ type Exports struct {
 	// Stacks and Modules are the exported names, in the order the file lists them.
 	Stacks  []string
 	Modules []string
+	// Paths are the folders of the modules listed with a path, by name, each relative to
+	// Dir.Modules with forward slashes, as written. A module without one is the folder of
+	// its name.
+	Paths map[string]string
 	// Dir is where the exports are, relative to Root, defaulted when the file sets none.
 	Dir Dirs
 }
@@ -262,7 +359,18 @@ func (e *Exports) Module(name string) (string, error) {
 	if !contains(e.Modules, name) {
 		return "", fmt.Errorf("exports no module named %s; %s", accesskey.ShownName(name, false), listText("modules", e.Modules))
 	}
-	return filepath.Join(e.Dir.Modules, name), nil
+	return e.ModuleDir(name), nil
+}
+
+// ModuleDir is the folder of the module name, relative to [Exports.Root], whether or not
+// the section lists it: the folder at its path under Dir.Modules for a module listed with
+// a path, else the folder of the name. A stack reads a module it lists without a source
+// from there.
+func (e *Exports) ModuleDir(name string) string {
+	if path, ok := e.Paths[name]; ok {
+		return filepath.Join(e.Dir.Modules, filepath.FromSlash(path))
+	}
+	return filepath.Join(e.Dir.Modules, name)
 }
 
 // Verify checks that every export is there: a qory-stack.yaml in each stack's directory,
@@ -371,20 +479,6 @@ func read(root string) (*document, string, error) {
 		return nil, "", AtPath(file, err)
 	}
 	return &doc, file, nil
-}
-
-// ModulesDir is the directory a module listed without a source is read from, relative
-// to the repository root: what the root's exports.dir sets, else modules. The error is a
-// qory.yaml at root that cannot be read.
-func ModulesDir(root string) (string, error) {
-	e, err := Read(root)
-	if err != nil {
-		return "", err
-	}
-	if e == nil {
-		return DefaultModulesDir, nil
-	}
-	return e.Dir.Modules, nil
 }
 
 // UnknownKey is the decoder's report of a key a document has no field for: the line,

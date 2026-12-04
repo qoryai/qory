@@ -69,6 +69,44 @@ func TestResolveReadsAnExportFromAGitSource(t *testing.T) {
 	}
 }
 
+// TestResolveReadsAModuleExportedWithAPath is a repository that lists nextjs in
+// exports.modules with a path, and link, whose path is a folder that links outside the
+// repository: module nextjs resolves to the folder at the path, and module link is
+// refused.
+func TestResolveReadsAModuleExportedWithAPath(t *testing.T) {
+	hermetic(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(os.Getenv("HOME"), ".cache"))
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "qory.yaml"), "apiVersion: qory.dev/v1alpha1\nexports:\n  modules:\n    - {name: nextjs, path: software-factory/technologies/nextjs}\n    - {name: link, path: software-factory/link}\n")
+	write(t, filepath.Join(dir, "modules", "software-factory", "qory-module.yaml"), "apiVersion: qory.dev/v1alpha1\nname: software-factory\n")
+	write(t, filepath.Join(dir, "modules", "software-factory", "technologies", "nextjs", "qory-module.yaml"), "apiVersion: qory.dev/v1alpha1\nname: nextjs\n")
+	if err := os.Symlink("/", filepath.Join(dir, "modules", "software-factory", "link")); err != nil {
+		t.Fatal(err)
+	}
+	run(t, dir, "init", "-q", "-b", "main")
+	run(t, dir, "config", "user.name", "Test User")
+	run(t, dir, "config", "user.email", "test@example.com")
+	run(t, dir, "add", "-A")
+	run(t, dir, "commit", "-q", "-m", "publish")
+	url := "file://" + dir
+	got, err := source.Resolve("/nowhere", stack.Source{Git: url, Ref: "main", Module: "nextjs"}, source.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(got.Dir, filepath.Join("modules", "software-factory", "technologies", "nextjs")) || len(got.Pin) != 12 {
+		t.Errorf("module nextjs: %+v", got)
+	}
+	got, err = source.Resolve("/nowhere", stack.Source{Path: dir, Module: "nextjs"}, source.Options{})
+	if err != nil || got.Dir != filepath.Join(dir, "modules", "software-factory", "technologies", "nextjs") {
+		t.Errorf("module nextjs from the path: %+v, %v", got, err)
+	}
+	_, err = source.Resolve("/nowhere", stack.Source{Git: url, Ref: "main", Module: "link"}, source.Options{})
+	if want := "modules/software-factory/link in " + url + " at main links outside the repository"; err == nil || err.Error() != want {
+		t.Errorf("module link: %v\nwant %s", err, want)
+	}
+}
+
 // TestResolveReadsAnExportFromAPath names an export of a repository on disk, by an
 // absolute path and by one relative to the base directory: the working tree serves.
 func TestResolveReadsAnExportFromAPath(t *testing.T) {
