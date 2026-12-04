@@ -1421,7 +1421,7 @@ func (c Config) Rows() []Row {
 			Row{"exports.dir.stacks", exports.Value(e.Dir.Stacks, false), e.File},
 			Row{"exports.dir.modules", exports.Value(e.Dir.Modules, false), e.File},
 			Row{"exports.stacks", listOrNone(accesskey.ShownNames(e.Stacks)), e.File},
-			Row{"exports.modules", listOrNone(accesskey.ShownNames(e.Modules)), e.File},
+			Row{"exports.modules", listOrNone(moduleEntries(e)), e.File},
 		)
 	}
 	return rows
@@ -1443,6 +1443,24 @@ func pathStrings(paths []Path) []string {
 		out = append(out, p.String())
 	}
 	return out
+}
+
+// moduleEntries is the modules of e as exports.modules writes them, each name as
+// [accesskey.ShownNames] prints it: the name, or {name: <name>, path: <path>} for a
+// module listed with a path.
+func moduleEntries(e *exports.Exports) []string {
+	if len(e.Paths) == 0 {
+		return accesskey.ShownNames(e.Modules)
+	}
+	var entries []string
+	for _, name := range e.Modules {
+		entry := accesskey.ShownName(name, false)
+		if path, ok := e.Paths[name]; ok {
+			entry = "{name: " + entry + ", path: " + exports.Value(path, false) + "}"
+		}
+		entries = append(entries, entry)
+	}
+	return entries
 }
 
 // listOrNone joins names for a row, "(none)" for an empty list.

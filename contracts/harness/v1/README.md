@@ -206,7 +206,7 @@ schema is [config.schema.json](config.schema.json).
 | `name` | no | the stack's name in the report. Default: `owner/name` from the origin remote, else the directory name |
 | `description` | no | what the stack is for, copied into the report and printed by `qory harness inspect` |
 | `modules` | yes | ordered, at least one. Order decides the order of the instruction sections |
-| `modules[].name` | one of name and source | the module's name, the one its `qory-module.yaml` declares, one path segment. Alone, it is the address too: `<name>` under the modules directory of the repository the stack is in, `modules/` at its root unless the root's `qory.yaml` sets another under `exports.dir` (§Exports) |
+| `modules[].name` | one of name and source | the module's name, the one its `qory-module.yaml` declares, one path segment. Alone, it is the address too: `<name>` under the modules directory of the repository the stack is in, `modules/` at its root unless the root's `qory.yaml` sets another under `exports.dir`, or the folder at `path` there when the root's `exports.modules` lists the name with a `path` (§Exports) |
 | `modules[].source` | one of name and source | `{path: <dir>}`, relative to the stack file; or `{git: <url>, ref: <tag, branch or commit>}` with an optional `path` to the module's directory inside the repository (§Sources); or a module the repository exports, `{git: <url>, ref: <ref>, module: <name>}` or `{path: <repository>, module: <name>}` (§Exports). Alone, the module's name is its manifest's; with a name, the manifest must declare that name |
 | `modules[].exclude` | no | what of this module is left out; everything else is composed, or, beside `only`, everything the `only` takes. Entries by kind, `skills`, `agents`, `commands`, `output-styles`, `hooks`, `mcp`, `files`, each a list of names; the three merged parts, `instructions: true` for the module's `AGENTS.md`, `settings` and `env` as `true` for all of it or a list, of `<runtime>/<file>` fragments and of variable names. Not with `only` |
 | `modules[].only` | no | the only things of this module that are composed, with the same keys as `exclude`, plus what the listed entries require from this module (`requires` in its manifest, followed transitively). Everything else is left out: a kind not listed contributes no entry beyond those, a part not listed is left out. `only: {skills: [deploy]}` is the deploy skill, what it needs, and nothing else. An `exclude` beside it lists entries the `only` brought in, to leave them out after all; a requirement left out that way has to come from another module (rule 4). It lists no part, and nothing the `only` lists |
@@ -551,7 +551,8 @@ pinned to its commit. Offline, compose keeps the cached commit and warns. A bran
 gone from the remote fails; to keep the old harness, set `ref` to a commit id. An edited
 ref resolves anew. `qory harness compose --update` re-fetches every git source, tags
 included. A path inside the repository that links outside it is refused. `path` defines the module's directory inside the
-repository, for a repository that contains several modules. The report and the messages
+repository, for a repository that contains several modules; it selects any folder of the
+repository, whether or not the repository's `exports` section lists it. The report and the messages
 write a git source as `<url>#<ref>` or `<url>#<ref>:<path>`.
 
 An **export** is a stack or a module selected by the name the repository publishes it
@@ -562,8 +563,9 @@ export's directory is read from the `exports` section of the `qory.yaml` at its 
 (§Exports), so the layout is the publisher's alone and a consumer refers to nothing of it.
 The report and the messages write an export as `<url>#<ref> module <name>`, `<url>#<ref>
 stack <name>`, or `<path> module <name>`. A base's modules listed without a source are
-recorded by the directory they resolved to, `<url>#<ref>:<dir>/<name>`, so the report
-records where each module came from at the pinned commit.
+recorded by the directory they resolved to, `<url>#<ref>:<dir>/<name>`, or
+`<url>#<ref>:<dir>/<path>` for a module the repository's `exports.modules` lists with a
+`path`, so the report records where each module came from at the pinned commit.
 
 ## Exports
 
@@ -577,13 +579,24 @@ qory: ">=0.5.0"                  # the range every stack this repository deliver
 exports:
   dir: ./harness                 # optional; where stacks/ and modules/ are
   stacks: [nextjs-15]            # harness/stacks/nextjs-15/qory-stack.yaml
-  modules: [core, nextjs, marketing]   # harness/modules/<name>/qory-module.yaml
+  modules:
+    - core                       # harness/modules/core/qory-module.yaml
+    - marketing
+    - {name: nextjs, path: software-factory/technologies/nextjs}
+                                 # harness/modules/software-factory/technologies/nextjs/qory-module.yaml
 ```
 
-The section is the whole public surface: a consumer can select what it lists and nothing
-else, and a stack or a module not listed is the publisher's alone, whatever directory it is
-in. Each export is one directory named after it: `stacks/<name>` containing a
-`qory-stack.yaml`, `modules/<name>` containing a `qory-module.yaml`. Where those two
+The section lists what a consumer selects by name: `module: <name>` in a module's source
+and `stack: <name>` in `extends` select only a listed name. The `path` of a git source
+selects any folder of the repository, listed or not (§Sources). Each export is one
+directory: `stacks/<name>` containing a `qory-stack.yaml`, `modules/<name>` containing a
+`qory-module.yaml`. A module entry may instead be a map `{name: <name>, path: <path>}`: the
+module is read from `modules/<path>`, and a consumer still selects it by `<name>`. `path`
+is relative to the modules directory, separates its folders with one `/`, does not end
+with `/`, and has no `.` or `..` folder; the map has the keys `name` and `path` and no
+other. A folder that
+links outside the repository is refused when a consumer resolves the export, as for every
+source. Where those two
 directories are is `dir`, relative to the repository root: absent, they are at the root;
 as one string, `dir` is the directory containing both, `<dir>/stacks` and `<dir>/modules`;
 as a map, `{stacks: <dir>, modules: <dir>}`, each is used as written and the exports sit
@@ -592,7 +605,7 @@ pinned to a ref sees nothing of it. `exports.dir` also decides where a stack of 
 repository reads a module it lists without a source (§The stack), so a stack, its modules
 and the section agree on one layout.
 
-A name is one path segment, listed once. `qory config` prints the section, and every
+A name is one path segment, listed once, whether or not its entry sets a `path`. `qory config` prints the section, and every
 command that reads the configuration checks that each export is there: a listed stack
 whose directory contains no `qory-stack.yaml`, or a module without its `qory-module.yaml`,
 is refused with the directory in the message, so the section cannot go stale unnoticed in
@@ -1666,6 +1679,16 @@ process.yaml                     a factory's process template, checked when expo
 <anything else>                  the module's other files, reached as $QORY_HARNESS_HOME/modules/<name>/<path>
 ```
 
+A folder below the module's top that contains a `qory-module.yaml` is another module, such
+as one that `exports.modules` lists with a `path` inside this module's folder. When the
+home contains a copy of the module, the copy leaves that folder out, and the folder's
+files do not count against the copy's limit of 10,000 entries. A stack composes the
+nested module only when the stack selects the nested module, by its name or by a source
+whose `path` is the nested module's folder. The home then holds the nested module at
+`modules/<name>`, with the name that the nested module's `qory-module.yaml` declares. A
+home that links to the outer module's folder instead of copying it shows the whole folder,
+the nested module's folder included.
+
 `model` may be a tier, `${qory:light}`, `${qory:balanced}` or `${qory:thinking}`, which the compose replaces with the model id the tier maps to (§ The configuration). A tier with no map leaves the agent without a model, so it runs on the main model, and the compose prints a row.
 
 `paths`, optional, lists the files of a change an agent reads, as globs from the checkout
@@ -2181,7 +2204,8 @@ The tree contains the runtime-agnostic parts once, `AGENTS.md`, `skills/` and `h
 link per module at `modules/<name>` to the module's directory, and one directory per
 runtime with that runtime's files. In a home outside the checkout, `modules/<name>` of a
 module whose directory lies in the checkout, as written or resolved, is a copy of the
-directory without `.git`, under the same rules as the entries below. Every atomic entry is
+directory without `.git` and without each folder below its top that contains a
+`qory-module.yaml` (§The module manifest), under the same rules as the entries below. Every atomic entry is
 a symlink into its module, with two exceptions. In a home outside the checkout, every
 entry of a module whose directory lies in the checkout, as written or resolved, is a copy:
 files and directories, each link inside followed within the module. A copy has the
@@ -2697,7 +2721,7 @@ exports:                         # in a repository delivering stacks or modules 
 | `git.cache` | the user's cache directory, `qory/sources` under `~/Library/Caches`, `$XDG_CACHE_HOME` or `~/.cache` | absolute, or relative to the file that sets it |
 | `env` | none | variables every launch sets, over what the modules export and what a settings fragment sets, each a default (§Launching), but a name the runtime's launch template sets; a name two modules export with different values needs one here |
 | `exports.dir` | the repository root | where the exported stacks and modules are: one directory containing `stacks/` and `modules/`, or `{stacks: <dir>, modules: <dir>}` setting each; relative to the root, inside the repository. Read at the repository root alone |
-| `exports.stacks`, `exports.modules` | none | the names the repository publishes, each one directory under the stacks or modules directory containing its document; a consumer selects them with `stack` and `module` (§Exports) |
+| `exports.stacks`, `exports.modules` | none | the names the repository publishes, each one directory under the stacks or modules directory containing its document, or for a module `{name: <name>, path: <path>}`, the folder at `path` under the modules directory; a consumer selects them by name with `stack` and `module` (§Exports) |
 
 Every key is optional; a file that sets none is read and changes nothing. A key the file
 does not read is refused, and the message has the file by its name. A list, such

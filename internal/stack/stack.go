@@ -116,11 +116,12 @@ func (s Source) exported() bool { return s.Module != "" || s.Stack != "" }
 // Module is one entry of the stack's ordered list of modules. An entry has a name, a
 // source, or both: a name alone reads <name> under the modules directory of the
 // repository the stack is in, modules/ at its root unless the root's qory.yaml sets
-// another under exports.dir; a source alone takes the module's name from its manifest;
-// both means the manifest must declare that name.
+// another under exports.dir, or the folder that the root's exports.modules sets for the
+// name with a path; a source alone takes the module's name from its manifest; both means
+// the manifest must declare that name.
 type Module struct {
 	// Name is the module's name, the one its manifest declares. Alone, it is the address
-	// too: <name> under [Stack.ModulesDir] under [Stack.Root].
+	// too, see [Stack.SourceOf].
 	Name string `yaml:"name,omitempty"`
 	// Source is where the module is read from, when it is not in the repository's
 	// modules directory.
@@ -450,12 +451,16 @@ type Stack struct {
 	File string `yaml:"-"`
 	// Root is the root of the repository the stack is in, set by [Load]: git's toplevel
 	// for the stack's directory, else that directory. A module listed without a source is
-	// read from ModulesDir under it.
+	// read from a folder under it, see [Stack.SourceOf].
 	Root string `yaml:"-"`
 	// ModulesDir is the directory a module listed without a source is read from, relative
 	// to Root, set by [Load]: what the root's qory.yaml sets under exports.dir, else
 	// modules. A stack built without [Load] reads modules.
 	ModulesDir string `yaml:"-"`
+	// published is the exports section of the root's qory.yaml, set by [Load]; nil for a
+	// root without one. A module listed without a source whose name exports.modules lists
+	// with a path is read from that path, see [exports.Exports.ModuleDir].
+	published *exports.Exports
 }
 
 // Workflow is the settings of one workflow of a stack, an entry of workflows.
@@ -793,12 +798,16 @@ func (p *Stack) AccessOf(name string) string {
 // resolves against it.
 func (p *Stack) Dir() string { return filepath.Dir(p.File) }
 
-// SourceOf is the source a module entry reads from: its own, or <name> under
-// [Stack.ModulesDir] for an entry with a name alone, which resolves against [Stack.Root];
+// SourceOf is the source a module entry reads from: the entry's source, or, for an entry
+// with a name alone, the folder the root's exports.modules sets for the name with a path,
+// else <name> under [Stack.ModulesDir]; either resolves against [Stack.Root], and
 // [Stack.DirOf] reports which. The relative form is what the report records, so it reads
 // the same on every machine.
 func (p *Stack) SourceOf(l Module) Source {
 	if l.Source.Path == "" && l.Source.Git == "" {
+		if p.published != nil {
+			return Source{Path: p.published.ModuleDir(l.Name)}
+		}
 		dir := p.ModulesDir
 		if dir == "" {
 			dir = exports.DefaultModulesDir
@@ -883,14 +892,22 @@ func loadFile(path string) (*Stack, error) {
 }
 
 // locate sets [Stack.Root] and [Stack.ModulesDir] for the file the stack was read from:
-// the repository root, and the modules directory its qory.yaml names, else modules.
+// the repository root, and the modules directory its qory.yaml names, else modules, with
+// the exports section the directory comes from.
 func (p *Stack) locate() error {
 	var err error
 	if p.Root, err = checkout.Root(filepath.Dir(p.File)); err != nil {
 		return err
 	}
-	p.ModulesDir, err = exports.ModulesDir(p.Root)
-	return err
+	e, err := exports.Read(p.Root)
+	if err != nil {
+		return err
+	}
+	p.ModulesDir, p.published = exports.DefaultModulesDir, e
+	if e != nil {
+		p.ModulesDir = e.Dir.Modules
+	}
+	return nil
 }
 
 // NewCompose validates p as the document a checkout's qory.yaml contains under harness,

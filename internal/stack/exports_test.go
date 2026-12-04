@@ -87,3 +87,28 @@ func TestAModuleByNameReadsTheRepositoryModulesDir(t *testing.T) {
 		t.Errorf("a broken exports section: %v", err)
 	}
 }
+
+// TestAModuleByNameReadsTheExportedPath is a stack in a repository whose qory.yaml lists
+// nextjs in exports.modules with a path: the stack's entry nextjs without a source is
+// read from that path, core from the folder of its name, and tools, which the section
+// does not list, from the folder of its name too.
+func TestAModuleByNameReadsTheExportedPath(t *testing.T) {
+	path := write(t, "apiVersion: qory.dev/v1alpha1\nmodules:\n  - name: core\n  - name: nextjs\n  - name: tools\n")
+	section := "apiVersion: qory.dev/v1alpha1\nexports:\n  dir: harness\n  modules:\n    - core\n    - {name: nextjs, path: software-factory/technologies/nextjs}\n"
+	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "qory.yaml"), []byte(section), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{
+		filepath.Join("harness", "modules", "core"),
+		filepath.Join("harness", "modules", "software-factory", "technologies", "nextjs"),
+		filepath.Join("harness", "modules", "tools"),
+	} {
+		if got := p.SourceOf(p.Modules[i]); got.Path != want || p.DirOf(p.Modules[i]) != p.Root {
+			t.Errorf("modules[%d]: %q against %s, want %q against the root", i, got.Path, p.DirOf(p.Modules[i]), want)
+		}
+	}
+}

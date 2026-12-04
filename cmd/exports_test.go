@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/qoryai/qory/cmd"
+	"github.com/qoryai/qory/internal/checkout"
 )
 
 // columns splits a printed row into its columns, which two or more spaces separate.
@@ -111,6 +112,44 @@ func TestExtendsAnExportedStackByName(t *testing.T) {
 	}
 }
 
+// TestABaseModuleExportedWithAPathIsRecordedByItsFolder is a git base whose stack lists
+// core and tools by name alone, and whose exports.modules lists tools with a path: the
+// report records core by the folder of its name and tools by the folder at the path,
+// each at the pinned commit.
+func TestABaseModuleExportedWithAPathIsRecordedByItsFolder(t *testing.T) {
+	dir := tempDir(t)
+	runGit(t, dir, "init", "-q", "-b", "main")
+	runGit(t, dir, "config", "user.name", "Publisher")
+	runGit(t, dir, "config", "user.email", "op@example.com")
+	writeFile(t, filepath.Join(dir, "qory.yaml"), "apiVersion: qory.dev/v1alpha1\nexports:\n  dir: harness\n  stacks: [nextjs-15]\n  modules:\n    - core\n    - {name: tools, path: shared/tools}\n")
+	writeFile(t, filepath.Join(dir, "harness", "stacks", "nextjs-15", "qory-stack.yaml"), baseStack)
+	writeManifest(t, filepath.Join(dir, "harness", "modules", "core"), "core")
+	writeFile(t, filepath.Join(dir, "harness", "modules", "core", "skills", "review", "SKILL.md"), "# review\n")
+	writeManifest(t, filepath.Join(dir, "harness", "modules", "shared", "tools"), "tools")
+	writeFile(t, filepath.Join(dir, "harness", "modules", "shared", "tools", "scripts", "check.sh"), "#!/bin/sh\n")
+	runGit(t, dir, "add", "-A")
+	runGit(t, dir, "commit", "-q", "-m", "harness")
+	url := "file://" + dir
+	root := newCheckout(t)
+	writeFile(t, filepath.Join(root, "qory.yaml"), "apiVersion: qory.dev/v1alpha1\nharness:\n  extends: {git: "+url+", ref: main, stack: nextjs-15}\n"+consumerTarget+"  modules:\n    - name: app\n")
+	writeManifest(t, filepath.Join(root, "modules", "app"), "app")
+	if out, err := run(t, "harness", "compose"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	rep := readReport(t, root)
+	if len(rep.Modules) != 3 {
+		t.Fatalf("modules: %+v", rep.Modules)
+	}
+	for i, want := range []struct{ name, source string }{
+		{"core", url + "#main:harness/modules/core"},
+		{"tools", url + "#main:harness/modules/shared/tools"},
+	} {
+		if m := rep.Modules[i]; m.Name != want.name || m.Source != want.source || !m.Base || m.Pin != rep.Base.Pin {
+			t.Errorf("modules[%d] = %s from %s pinned %s, want base module %s from %s pinned %s", i, m.Name, m.Source, m.Pin, want.name, want.source, rep.Base.Pin)
+		}
+	}
+}
+
 // TestExtendsAnExportedStackByPath is the same consumer with the publisher's checkout
 // on disk beside its own: the base and the extra module resolve through the exports of
 // that repository, and the base's modules are recorded by a relative path.
@@ -148,6 +187,83 @@ func TestAnExportNotListedIsRefused(t *testing.T) {
 	_, err = run(t, "harness", "compose")
 	if want := "Check the source of module extra.\n  " + url + " at main exports no module named secret; modules: core, tools, extra"; err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("a module not exported: err = %v; want %q", err, want)
+	}
+}
+
+// TestConfigPrintsAModuleExportedWithAPath is qory config in a harness repository that
+// lists nextjs in exports.modules with a path: the row prints the entry as the file
+// writes it, and a manifest missing from the folder at the path is refused with that
+// folder.
+func TestConfigPrintsAModuleExportedWithAPath(t *testing.T) {
+	root := newCheckout(t)
+	writeFile(t, filepath.Join(root, "qory.yaml"), "apiVersion: qory.dev/v1alpha1\nexports:\n  modules:\n    - core\n    - {name: nextjs, path: software-factory/technologies/nextjs}\n")
+	writeManifest(t, filepath.Join(root, "modules", "core"), "core")
+	writeManifest(t, filepath.Join(root, "modules", "software-factory", "technologies", "nextjs"), "nextjs")
+	out, err := run(t, "config")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		if f := columns.Split(strings.TrimSpace(line), -1); len(f) == 3 {
+			rows[f[0]] = f[1] + " | " + f[2]
+		}
+	}
+	if want := "core, {name: nextjs, path: software-factory/technologies/nextjs} | qory.yaml"; rows["exports.modules"] != want {
+		t.Errorf("exports.modules = %q, want %q:\n%s", rows["exports.modules"], want, out)
+	}
+	if err := os.RemoveAll(filepath.Join(root, "modules", "software-factory")); err != nil {
+		t.Fatal(err)
+	}
+	_, err = run(t, "config")
+	if want := "exports.modules lists nextjs, and modules/software-factory/technologies/nextjs contains no qory-module.yaml."; err == nil || !strings.Contains(err.Error(), want) || cmd.ExitCode(err) != cmd.ExitInput {
+		t.Fatalf("a missing module: err = %v, exit %d; want %q", err, cmd.ExitCode(err), want)
+	}
+}
+
+// TestANestedModuleIsComposedByItsName is a checkout whose stack lists software-factory
+// and nextjs by name, and whose exports.modules lists nextjs with a path inside
+// software-factory. A compose into a home outside the checkout copies both modules:
+// nextjs from the folder at its path, and software-factory without that folder. Each
+// module's skill is composed from that module.
+func TestANestedModuleIsComposedByItsName(t *testing.T) {
+	root := newCheckout(t)
+	writeFile(t, filepath.Join(root, "qory.yaml"), ownStack("target:\n  runtime: claude\nmodules:\n  - name: software-factory\n  - name: nextjs\n")+
+		"exports:\n  modules:\n    - software-factory\n    - {name: nextjs, path: software-factory/technologies/nextjs}\n")
+	factory := filepath.Join(root, "modules", "software-factory")
+	writeManifest(t, factory, "software-factory")
+	writeFile(t, filepath.Join(factory, "skills", "plan", "SKILL.md"), "---\nname: plan\ndescription: Plans the work.\n---\n\nSteps.\n")
+	writeFile(t, filepath.Join(factory, "technologies", "README.md"), "# technologies\n")
+	nextjs := filepath.Join(factory, "technologies", "nextjs")
+	writeManifest(t, nextjs, "nextjs")
+	writeFile(t, filepath.Join(nextjs, "skills", "build", "SKILL.md"), "---\nname: build\ndescription: Builds the app.\n---\n\nSteps.\n")
+	runGit(t, root, "add", "-A")
+	runGit(t, root, "commit", "-q", "-m", "modules")
+	homes := tempDir(t)
+	out, err := run(t, "harness", "compose", "--home", homes)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	home := filepath.Join(homes, checkout.Key(root))
+	if _, err := os.Lstat(filepath.Join(home, "modules", "software-factory", "technologies", "nextjs")); !os.IsNotExist(err) {
+		t.Errorf("the copy of software-factory holds technologies/nextjs: %v", err)
+	}
+	for _, kept := range []string{
+		filepath.Join("software-factory", "technologies", "README.md"),
+		filepath.Join("software-factory", "skills", "plan", "SKILL.md"),
+		filepath.Join("nextjs", "qory-module.yaml"),
+		filepath.Join("nextjs", "skills", "build", "SKILL.md"),
+	} {
+		if info, err := os.Lstat(filepath.Join(home, "modules", kept)); err != nil || !info.Mode().IsRegular() {
+			t.Errorf("the home lacks a copy of modules/%s: %v", kept, err)
+		}
+	}
+	out, err = run(t, "harness", "inspect", "--home", home)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if entries := entryTable(out); entries["skills/plan"] != "software-factory" || entries["skills/build"] != "nextjs" {
+		t.Errorf("entries: %v\n%s", entries, out)
 	}
 }
 
