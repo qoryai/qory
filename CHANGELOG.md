@@ -2850,6 +2850,10 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- When the runtime install fails, the compose step's log ends with the error, and the step
+  ends `failed`. When the run's gateway returned 403 to the install, the error ends with
+  the gateway's line, such as `qory: egress to registry.example:443 denied by the gateway:
+  ...`. Until this fix, the run's record showed no session and an empty log.
 - When `qory harness compose` stops with exit 4 at a path that qory did not write, the
   refusal now starts with the compose that keeps the path as it is: `To keep <path> as it
   is, compose with no links in the checkout: qory harness compose --no-links`. That compose

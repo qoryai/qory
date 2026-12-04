@@ -647,7 +647,8 @@ how it ended:
    targets and no target, the step is `fetch 2 read-only repositories`.
 3. The compose, `compose the harness for claude`, or `compose the harness` when you name
    no runtime. The step ends once `qory run` has read the agent's launch from the
-   composed home.
+   composed home and, for Claude Code and Codex, installed the runtime's program (see
+   [The runtime's program](#the-runtimes-program)).
 4. For a walled run whose policy names its image by a reference pinned by digest, the
    image step, named after the reference. Forager first requests the image's manifest
    from its registry through the run's proxy, with the run's credentials: a `HEAD` of
@@ -663,8 +664,8 @@ how it ended:
 
 Forager's steps of the session's start come next, such as `join session 1`. Each line
 the fetch or the compose prints on stderr is in that step's lines too. A fetch or a
-compose that fails ends `failed` with the exit status of `qory run`, and its last line is
-the error line. An image step that fails ends `failed` with -1, and its last line is
+compose that fails ends `failed` with the exit status of `qory run`, and its log ends with
+the error. An image step that fails ends `failed` with -1, and its last line is
 Forager's error. A step that fails once the run is stopped, or out of time, ends
 `cancelled`.
 
@@ -940,7 +941,8 @@ recorded. The session's events are not.
 
 Every run of Claude Code, the runtime `claude`, and of Codex, the runtime `codex`,
 walled or not, installs the runtime's program on the machine before its session starts:
-after the compose, and before the image step. A run of another runtime installs nothing.
+in the compose step, after the compose, and before the image step. A run of another
+runtime installs nothing.
 The agent image contains no runtime. A run of several sessions installs each runtime once,
 before the first session that runs it (see [A run of several
 sessions](#a-run-of-several-sessions)).
@@ -1282,14 +1284,16 @@ to mode 0755. A runtimes folder or `<runtimes>/<runtime>` that neither root nor 
 `qory run` owns stops the run with `Give <path> to root or to the user that runs qory`. qory checks no folder above the runtimes folder, since a shared one such as
 `/tmp` is writable by others.
 
-Once the program is installed, `qory run` prints one line:
+Once the program is installed, `qory run` prints one line, which is in the compose step's
+lines too:
 
 ```text
 qory run: installed claude 2.1.320
 ```
 
 If the install fails, no session starts and `qory run` exits 1 with the error, whose first
-line is the fix; a run with a control plane closes `failed` with -1. A run from a run key
+line is the fix. The compose step's log ends with the error, and the step ends `failed`
+with 1; a run with a control plane then closes `failed` with -1. A run from a run key
 or a run code, which Qory Apiary started, prints the cause alone, with no fix line, its
 first letter in lower case. A long value in a cause, such as a URL, a checksum or a path
 in a tarball, is on a separate indented line:
@@ -1297,6 +1301,15 @@ in a tarball, is on a separate indented line:
 ```text
 qory run: the tarball of claude 2.1.320 does not match the checksum
   sha512-<checksum>
+```
+
+If the run's gateway returns 403 to a request of the install, the error ends with the
+lines of the response body that start with `qory: `, unchanged. Other text of the body is
+left out. A run from a run code shows:
+
+```text
+qory run: shared/runtimes/claude:newest returned 403; the code is used
+qory: egress to registry.example:443 denied by the gateway: to reach the gateway's machine or a private network address, list the host itself, not a *. pattern, in the allow list of the node's policy, and allow it in the run's policy; the gateway reaches either only for such a host, and never a link-local or cloud metadata address
 ```
 
 A tarball that does not match its sha512 checksum stops a person's run with:

@@ -486,8 +486,7 @@ func (r *registry) get(ctx context.Context, path, accept, what, version string) 
 			drain(resp)
 		default:
 			location := resp.Header.Get("Location")
-			drain(resp)
-			return nil, r.refused(what, resp.StatusCode, location)
+			return nil, withGateway(r.refused(what, resp.StatusCode, location), refusedBody(resp))
 		}
 		d := wait(n, retryAfter)
 		n++
@@ -563,7 +562,7 @@ func (r *registry) failed(what string, err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return fmt.Errorf("Run again with more time\nThe run ended before the registry at %s returned\n  %s: %w", r.host, what, err)
 	}
-	return fmt.Errorf("Check that the run's proxy reaches the registry at %s\n%s failed:\n  %w", r.host, what, err)
+	return withGateway(fmt.Errorf("Check that the run's proxy reaches the registry at %s\n%s failed:\n  %w", r.host, what, err), connectLines(err))
 }
 
 // tokenFor gets a pull token for the repository from the realm of the first Bearer
@@ -607,12 +606,11 @@ func (r *registry) tokenFor(ctx context.Context, challenges []string) (string, e
 	}
 	resp, err := send(r.client, req)
 	if err != nil {
-		return "", fmt.Errorf("Check that the run's proxy reaches the token realm at %s\n%w", realm.Host, err)
+		return "", withGateway(fmt.Errorf("Check that the run's proxy reaches the token realm at %s\n%w", realm.Host, err), connectLines(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		drain(resp)
-		return "", fmt.Errorf("Check that Qory Apiary lets the run pull %s\nThe token realm at %s returned %d", r.repository, realm.Host, resp.StatusCode)
+		return "", withGateway(fmt.Errorf("Check that Qory Apiary lets the run pull %s\nThe token realm at %s returned %d", r.repository, realm.Host, resp.StatusCode), refusedBody(resp))
 	}
 	var reply struct {
 		Token       string `json:"token"`
@@ -736,10 +734,12 @@ func challengeParams(s string) map[string]string {
 
 // connectRefused is a CONNECT to host that the run's proxy returned 403 or 407 to: the
 // run's policy does not allow the host, or the forwarder's password is wrong. It is
-// never retried.
+// never retried. lines are the gateway's lines of the response's body, see
+// [gatewayLines].
 type connectRefused struct {
 	status int
 	host   string
+	lines  string
 }
 
 func (e *connectRefused) Error() string {
@@ -757,6 +757,33 @@ func connectRefusal(err error) *connectRefused {
 
 // refusedConnect reports whether err is a [connectRefused].
 func refusedConnect(err error) bool { return connectRefusal(err) != nil }
+
+// connectLines is the gateway's lines of the [connectRefused] in err, "" when err has
+// none.
+func connectLines(err error) string {
+	if c := connectRefusal(err); c != nil {
+		return c.lines
+	}
+	return ""
+}
+
+// connectBody is [gatewayLines] of resp, the proxy's refusal of a CONNECT, or "" when the
+// body is not read within [stallLimit] or before ctx ends. net/http's time limit of the
+// CONNECT ends before this read starts, so the read runs in a goroutine; once the refusal
+// is returned, the transport closes the connection, which ends the read.
+func connectBody(ctx context.Context, resp *http.Response) string {
+	read := make(chan string, 1)
+	go func() { read <- gatewayLines(resp.Header, resp.Body) }()
+	t := time.NewTimer(stallLimit)
+	defer t.Stop()
+	select {
+	case lines := <-read:
+		return lines
+	case <-t.C:
+	case <-ctx.Done():
+	}
+	return ""
+}
 
 // ProxyClient is a client whose every request goes through the forwarder at proxyURL,
 // http://qory:<password>@127.0.0.1:<port>, with the password as its
@@ -792,9 +819,13 @@ func ProxyClient(proxyURL, caBundle string) (*http.Client, error) {
 		Proxy:             http.ProxyURL(u),
 		TLSClientConfig:   tlsConfig,
 		DisableKeepAlives: true,
-		OnProxyConnectResponse: func(_ context.Context, _ *url.URL, connect *http.Request, resp *http.Response) error {
+		OnProxyConnectResponse: func(ctx context.Context, _ *url.URL, connect *http.Request, resp *http.Response) error {
 			if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusProxyAuthRequired {
-				return &connectRefused{status: resp.StatusCode, host: connect.Host}
+				lines := ""
+				if resp.ContentLength > 0 && resp.ContentLength <= maxGatewayText {
+					lines = connectBody(ctx, resp)
+				}
+				return &connectRefused{status: resp.StatusCode, host: connect.Host, lines: lines}
 			}
 			return nil
 		},

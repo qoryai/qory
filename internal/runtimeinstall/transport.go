@@ -1,11 +1,14 @@
 package runtimeinstall
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -61,6 +64,57 @@ func send(client *http.Client, req *http.Request) (*http.Response, error) {
 	}
 	resp.Body = &stallBody{body: resp.Body, cancel: cancel, idle: stallLimit}
 	return resp, nil
+}
+
+// GatewayPrefix starts each line that the run's gateway writes in the body of a request
+// it refuses. The error of an install whose request the gateway refused ends with those
+// lines, see [gatewayLines].
+const GatewayPrefix = "qory: "
+
+// maxGatewayText is the most bytes of a refused response's body that [gatewayLines]
+// reads.
+const maxGatewayText = 2 << 10
+
+// gatewayLines is the lines of a refused response's body that start with [GatewayPrefix],
+// one per line, "" for none: the lines that the run's gateway writes when it refuses a
+// request. It reads at most [maxGatewayText] bytes of a text/plain body, and drops a line
+// that the limit or a failed read cut. Any other text of the body, such as a registry's, is
+// dropped.
+func gatewayLines(header http.Header, body io.Reader) string {
+	media, _, err := mime.ParseMediaType(header.Get("Content-Type"))
+	if err != nil || media != "text/plain" {
+		return ""
+	}
+	text, err := io.ReadAll(io.LimitReader(body, maxGatewayText+1))
+	switch {
+	case len(text) > maxGatewayText:
+		text = text[:bytes.LastIndexByte(text[:maxGatewayText], '\n')+1]
+	case err != nil:
+		text = text[:bytes.LastIndexByte(text, '\n')+1]
+	}
+	var lines []string
+	for line := range strings.Lines(string(text)) {
+		if line = strings.TrimRight(line, "\r\n"); strings.HasPrefix(line, GatewayPrefix) {
+			lines = append(lines, line)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// refusedBody is [gatewayLines] of resp, a response with a status other than 200, whose
+// body it then drains and closes.
+func refusedBody(resp *http.Response) string {
+	defer drain(resp)
+	return gatewayLines(resp.Header, resp.Body)
+}
+
+// withGateway is err with lines, the gateway's lines of [gatewayLines], on the lines after
+// it; err when lines is "".
+func withGateway(err error, lines string) error {
+	if lines == "" {
+		return err
+	}
+	return fmt.Errorf("%w\n%s", err, lines)
 }
 
 // stalledError is the error of a read of a response body that got no byte for idle.

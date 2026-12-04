@@ -4,11 +4,13 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -38,6 +40,46 @@ type installRun struct {
 	closes       []session.Outcome
 	calls        []string
 	installFirst bool
+	// steps is each step event and each close, in the order qory run made them, see
+	// [stepRecord.lines].
+	steps []string
+}
+
+// stepRecord is the step events and the closes of a run that [cmd.OpenNowhereWith] opened,
+// in the order qory run made them.
+type stepRecord struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+// watch makes n record its run's step events and closes in s, after n's OnStep and
+// OnClose.
+func (s *stepRecord) watch(n *cmd.Nowhere) {
+	step, closed := n.OnStep, n.OnClose
+	n.OnStep = func(e cmd.StepEvent) {
+		if step != nil {
+			step(e)
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.lines = append(s.lines, shownSteps([]cmd.StepEvent{e})...)
+	}
+	n.OnClose = func(o session.Outcome) {
+		if closed != nil {
+			closed(o)
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.lines = append(s.lines, fmt.Sprintf("closed %s %d", o.State, o.ExitCode))
+	}
+}
+
+// shown is each step event as [shownSteps] shows it, and each close as "closed <state>
+// <exit code>", in the order qory run made them.
+func (s *stepRecord) shown() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.lines)
 }
 
 // installSetup is the run [runInstalling] runs: behind the fake wall when walled, with
@@ -109,7 +151,8 @@ func runInstalling(t *testing.T, s installSetup) installRun {
 	var r installRun
 	program := filepath.Join(os.Getenv("XDG_STATE_HOME"), "qory", "runtimes", runtime, cmp.Or(s.version, "2.1.320"), "bin", runtime)
 	defer cmd.SetJoinSession(func(s session.SessionSpec) { r.joins = append(r.joins, s) })()
-	closes, calls, restore := cmd.OpenNowhereWith(cmd.Nowhere{
+	var record stepRecord
+	n := cmd.Nowhere{
 		System: proxygittest.Host, Proxy: s.proxy.URL(), CABundle: s.caBundle, ProxyErr: s.proxyErr, Dir: h.runDir,
 		StackProxy: h.server.Stack.URL, StackCABundle: h.server.Stack.CABundle,
 		// A push proxy that takes no connection: the install reads through the host proxy.
@@ -122,7 +165,9 @@ func runInstalling(t *testing.T, s installSetup) installRun {
 			}
 			return nil
 		},
-	})
+	}
+	record.watch(&n)
+	closes, calls, restore := cmd.OpenNowhereWith(n)
 	defer restore()
 	writeFile(t, filepath.Join(h.dir, "qory.yaml"), ownStack("apiVersion: qory.dev/v1alpha1\ntarget:\n  runtime: "+runtime+"\nmodules:\n  - name: core\n    source: {git: \""+h.server.URL("acme/harness")+"\", ref: main, path: modules/core}\n"+s.runtimes))
 	args = append(args, s.args...)
@@ -130,7 +175,7 @@ func runInstalling(t *testing.T, s installSetup) installRun {
 		go s.during()
 	}
 	r.out, r.err = run(t, args...)
-	r.closes, r.calls = closes(), calls()
+	r.closes, r.calls, r.steps = closes(), calls(), record.shown()
 	return r
 }
 
@@ -388,6 +433,13 @@ func TestATarballThatDoesNotMatchItsChecksumEndsTheRun(t *testing.T) {
 // server is the address that forager.yaml's gateway.server.url gives the run, "" for none.
 func runCodeInstalling(t *testing.T, lines string, proxy *rt.Proxy, server string) (string, error) {
 	t.Helper()
+	return runCodeInstallingTo(t, lines, proxy, server, nil)
+}
+
+// runCodeInstallingTo is [runCodeInstalling] that records the run's step events and closes
+// in record, when it is not nil.
+func runCodeInstallingTo(t *testing.T, lines string, proxy *rt.Proxy, server string, record *stepRecord) (string, error) {
+	t.Helper()
 	defer cmd.SetInstallRuntimes(true)()
 	defer cmd.SetRuntimeKeys(rt.Keys())()
 	if server != "" {
@@ -408,10 +460,14 @@ func runCodeInstalling(t *testing.T, lines string, proxy *rt.Proxy, server strin
 	})
 	defer cmd.SetJoinSession(func(session.SessionSpec) {})()
 	t.Setenv("QORY_RUN_KEY", "")
-	_, _, restore := cmd.OpenNowhereWith(cmd.Nowhere{
+	n := cmd.Nowhere{
 		Proxy: proxy.URL(), Dir: h.runDir,
 		StackProxy: h.server.Proxy.URL, StackCABundle: h.server.Proxy.CABundle,
-	})
+	}
+	if record != nil {
+		record.watch(&n)
+	}
+	_, _, restore := cmd.OpenNowhereWith(n)
 	defer restore()
 	return run(t, "run", "--run-code-file", codeFile(t, g.code()+"\n"+lines), "--gateway", g.URL)
 }
@@ -628,6 +684,16 @@ func TestARegistryThatKeepsReturning503StopsAtTheSetupLimit(t *testing.T) {
 		t.Errorf("the run printed the waiting line %d times:\n%s", n, r.out)
 	}
 	lacks(t, r.out, "Run again with more time", "installed claude")
+	// The install runs in the compose step, which the setup limit cancels.
+	compose := ""
+	for _, s := range r.steps {
+		if k, rest, _ := strings.Cut(s, " "); strings.HasPrefix(rest, "started compose: ") {
+			compose = k
+		}
+	}
+	if n := len(r.steps); compose == "" || n < 2 || r.steps[n-2] != compose+" exited cancelled -1" {
+		t.Errorf("the steps:\n%s\nwant the compose step to end cancelled with -1 before the close", strings.Join(r.steps, "\n"))
+	}
 }
 
 // TestAnImageFetchPastTheSetupLimitEndsTheRun is a dispatched walled run whose image's

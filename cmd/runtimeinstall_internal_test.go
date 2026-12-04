@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -217,6 +218,25 @@ func TestTheInstallCausesStandAlone(t *testing.T) {
 		if person := installFailed(c.err).Error(); person != c.want {
 			t.Errorf("a person's run shows %q, want %q", person, c.want)
 		}
+	}
+}
+
+// TestTheGatewaysLineStaysWholeInADispatchedRun is the error of a dispatched run from a
+// run code whose cause line, with "qory run: " and [codeUsed], has more than 100
+// characters, followed by a line of the run's gateway with commas: the cause goes on at
+// its first comma, "; the code is used" ends the cause, and the gateway's line follows
+// unchanged.
+func TestTheGatewaysLineStaysWholeInADispatchedRun(t *testing.T) {
+	gateway := "qory: egress to registry.example:443 denied by the gateway: to reach the gateway's machine or a private network address, list the host itself, not a *. pattern, in the allow list of the node's policy"
+	err := errors.New("Check that the run's proxy reaches the registry at registry.example\nThe request of shared/runtimes/claude:newest to registry.example:443 returned 403, so the install stops.\n" + gateway)
+	mark := func(err error) error { return fmt.Errorf("%w%s", err, codeUsed) }
+	want := "the request of shared/runtimes/claude:newest to registry.example:443 returned 403,\n  so the install stops; the code is used\n" + gateway
+	if got := installError(err, true, mark).Error(); got != want {
+		t.Errorf("a dispatched run shows\n%s\nwant\n%s", got, want)
+	}
+	person := "Check that the run's proxy reaches the registry at registry.example\nThe request of shared/runtimes/claude:newest to registry.example:443 returned 403, so the install stops.\n" + gateway
+	if got := installError(err, false, func(err error) error { return err }).Error(); got != person {
+		t.Errorf("a person's run shows\n%s\nwant\n%s", got, person)
 	}
 }
 
