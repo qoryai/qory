@@ -102,6 +102,8 @@ var SeedArgs = []string{"run", "seed"}
 const (
 	textRead         = prefix + "read %s in %s"
 	textProxyUser    = prefix + "%s holds an @, which can put a user name or a password in a URL, a secret; the build runs without it"
+	textProxyNotURL  = prefix + "%s has an @ but is not a URL such as http://user:password@host:port; the build runs without it"
+	textNoProxyAt    = prefix + "%s has an @, which a list of host names does not have; the build runs without it"
 	textNone         = prefix + "the repository has no development container configuration, .devcontainer/devcontainer.json or .devcontainer.json; no image is built"
 	textFolder       = prefix + "workspaceFolder is %s; the image is built at " + Workspace + ", where a run mounts its working folder, and the lifecycle commands see ${containerWorkspaceFolder} as " + Workspace
 	textInitialize   = prefix + initializeMember + " is not run; the image is built without it"
@@ -380,12 +382,12 @@ func Build(ctx context.Context, o Options) (Result, error) {
 	}
 	ctx, cancel := context.WithTimeoutCause(ctx, limit, ErrLimit)
 	defer cancel()
-	env, withheld := allowed(o.Env)
+	env, withheld := allowed(o.Env, o.Walled)
 	name, value, _ := strings.Cut(BuildKit, "=")
 	env = withValue(env, name, value)
 	b := &build{o: o, e: engine{env: env, log: o.Log}}
 	for _, name := range withheld {
-		b.line(textProxyUser, name)
+		b.withheldLine(name)
 	}
 	err := b.run(ctx)
 	b.clean(ctx)
@@ -1079,7 +1081,7 @@ func (b *build) wallProxies(config, original string, proxies json.RawMessage) er
 		return err
 	}
 	for _, name := range withheld {
-		b.line(textProxyUser, name)
+		b.withheldLine(name)
 	}
 	folder, err := buildConfig(b.tmp, config, original, proxies)
 	if err != nil {
@@ -1116,6 +1118,20 @@ func (b *build) wallProxies(config, original string, proxies json.RawMessage) er
 	}
 	b.proxyDir = dir
 	return nil
+}
+
+// withheldLine prints the line of the proxy variable name, which the build runs
+// without: of a NO_PROXY with an @; behind a wall, of a value that is not a URL with a
+// user, [ProxyValue]; elsewhere, of a value with an @, [allowed].
+func (b *build) withheldLine(name string) {
+	switch {
+	case strings.EqualFold(name, "NO_PROXY"):
+		b.line(textNoProxyAt, name)
+	case b.o.Walled:
+		b.line(textProxyNotURL, name)
+	default:
+		b.line(textProxyUser, name)
+	}
 }
 
 // writePublic writes data to the new file p, mode 0644 whatever the umask.

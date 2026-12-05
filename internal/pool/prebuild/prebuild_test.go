@@ -320,13 +320,19 @@ func (r *fakeRun) Join(ctx context.Context, spec session.SessionSpec) (*session.
 
 // stepEnv is the environment the fake join gives the step: what the wall gives a
 // session, HOME at the runs' configuration directory, where the fakes' script is, and
-// variables the push takes none of.
+// variables the push takes none of. Its proxies have a password, [proxyPassword]: one
+// that the push gets without it, and one with an @ that is not a URL with a user, which
+// the push does not get.
 func (e *env) stepEnv() []string {
 	return []string{
-		"PATH=/usr/bin:/bin", "HOME=" + e.settings.RunConfig, "HTTPS_PROXY=http://10.0.0.1:3128", "SSL_CERT_FILE=/qory/ca-bundle.pem",
+		"PATH=/usr/bin:/bin", "HOME=" + e.settings.RunConfig, "HTTPS_PROXY=http://qory:" + proxyPassword + "@10.0.0.1:3128",
+		"http_proxy=http:/qory:" + proxyPassword + "@10.0.0.1:3128", "NO_PROXY=localhost", "SSL_CERT_FILE=/qory/ca-bundle.pem",
 		"DOCKER_CONFIG=/run/qory/docker", "QORY_NOT_PASSED=1",
 	}
 }
+
+// proxyPassword is the password of the proxies of [env.stepEnv].
+const proxyPassword = "pr0xy-pa55word-of-the-run"
 
 // join records spec, then runs the step its arguments select, in this process, with
 // the fake build and docker, and leaves its result as the script's Result has it.
@@ -1108,8 +1114,9 @@ func TestTheFetchRunsNoGitFromTheRunsFolder(t *testing.T) {
 // environment, and a PATH that has no entry in the pool's runs folder; one session joins,
 // with the helper's step as its command, work as its folder, out writable, and no
 // variable, model key or environment of this machine's; the step builds walled and
-// pushes with a docker configuration that has no login, and none of the variables of the
-// session that the push does not take.
+// pushes with a docker configuration that has no login, the proxies without their user
+// name and password, and none of the variables of the session that the push does not
+// take.
 func TestLaunchCommands(t *testing.T) {
 	t.Setenv("DOCKER_CONTEXT", "orbstack")
 	t.Setenv("CI", "true")
@@ -1203,11 +1210,18 @@ func TestLaunchCommands(t *testing.T) {
 		if strings.HasPrefix(r.Dir, dir) || strings.HasPrefix(r.Dir, e.settings.RunConfig) {
 			t.Errorf("%s ran in %s", c.step, r.Dir)
 		}
+		// Each docker command gets the proxy without its user name and password.
+		if !slices.Contains(r.Env, "HTTPS_PROXY=http://10.0.0.1:3128") || !slices.Contains(r.Env, "NO_PROXY=localhost") {
+			t.Errorf("%s did not get the proxies", c.step)
+		}
 		var config string
 		for _, kv := range r.Env {
 			n, v, _ := strings.Cut(kv, "=")
-			if !slices.Contains([]string{"PATH", "HOME", "HTTPS_PROXY", "SSL_CERT_FILE", "DOCKER_CONFIG"}, n) {
+			if !slices.Contains([]string{"PATH", "HOME", "HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE", "DOCKER_CONFIG"}, n) {
 				t.Errorf("%s got %s", c.step, n)
+			}
+			if strings.Contains(v, proxyPassword) || strings.Contains(v, "qory:") {
+				t.Errorf("%s got the proxy's password in %s", c.step, n)
 			}
 			if n == "DOCKER_CONFIG" {
 				config = v

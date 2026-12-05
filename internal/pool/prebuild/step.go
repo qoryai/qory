@@ -170,7 +170,8 @@ type StepSettings struct {
 	Dir string
 	// Env is the step's environment, the session's: the build's programs get
 	// [devimage.AllowedEnv] of it, and docker's push the same with a docker
-	// configuration that has no login in place of DOCKER_CONFIG.
+	// configuration that has no login in place of DOCKER_CONFIG; each gets the proxies
+	// without their user name and password.
 	Env []string
 	// Helper is the qory helper's path behind the wall, which the build's seed step runs
 	// from; empty is [wall.HelperPath].
@@ -225,8 +226,9 @@ type stepResult struct {
 // its tag's digest in the registry, from docker image inspect's RepoDigests, and the
 // target image's size is the sum of the config's and the layers' sizes of its manifest,
 // which docker buildx imagetools inspect --raw reads from the registry. It writes
-// [ResultFile] in st.Out, a new file, with what it pushed, or with its error, and returns
-// the error. The nested Docker's images and cache go with the wall.
+// [ResultFile] in st.Out, a new file, with what it pushed, or with its error masked by
+// [secretmask.Default], and returns the error. The nested Docker's images and cache go
+// with the wall.
 func RunStep(ctx context.Context, st Step, s StepSettings) error {
 	if err := checkStep(st); err != nil {
 		return err
@@ -234,7 +236,7 @@ func RunStep(ctx context.Context, st Step, s StepSettings) error {
 	var res stepResult
 	stopped, err := s.run(ctx, st, &res)
 	if err != nil {
-		res = stepResult{Error: err.Error(), ImageMissing: errors.Is(err, devimage.ErrImageMissing), ImageTooLarge: errors.Is(err, devimage.ErrImageTooLarge)}
+		res = stepResult{Error: secretmask.Default().Replace(err.Error()), ImageMissing: errors.Is(err, devimage.ErrImageMissing), ImageTooLarge: errors.Is(err, devimage.ErrImageTooLarge)}
 		if ctx.Err() != nil {
 			res.Stopped = stopped
 		}
@@ -339,7 +341,8 @@ func (p pusher) lines() *child.LineWriter {
 // pusher is the push's docker commands, with a docker configuration that has no login,
 // an empty config.json in a temporary folder, in place of DOCKER_CONFIG, and done, which
 // removes that folder. The commands run in the folder, and get the variables of
-// [devimage.AllowedEnv] of the step's environment.
+// [devimage.AllowedEnv] of the step's environment, each proxy as [devimage.ProxyValue]
+// has it, so no command gets a proxy's user name or password.
 func (s StepSettings) pusher() (pusher, func(), error) {
 	dir, err := os.MkdirTemp("", "qory-push-")
 	if err != nil {
@@ -352,10 +355,18 @@ func (s StepSettings) pusher() (pusher, func(), error) {
 	}
 	var env []string
 	for _, kv := range s.Env {
-		name, _, _ := strings.Cut(kv, "=")
-		if slices.Contains(devimage.AllowedEnv, name) && name != "DOCKER_CONFIG" && name != "DOCKER_CERT_PATH" {
-			env = append(env, kv)
+		name, value, _ := strings.Cut(kv, "=")
+		if !slices.Contains(devimage.AllowedEnv, name) || name == "DOCKER_CONFIG" || name == "DOCKER_CERT_PATH" {
+			continue
 		}
+		if slices.Contains(devimage.ProxyEnv, name) {
+			v, ok := devimage.ProxyValue(name, value)
+			if !ok {
+				continue
+			}
+			kv = name + "=" + v
+		}
+		env = append(env, kv)
 	}
 	docker := s.Docker
 	if docker == "" {
