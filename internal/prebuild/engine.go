@@ -247,6 +247,10 @@ var escapes = regexp.MustCompile("(\u009b|\x1b\\[)[0-?]*[ -/]*[@-~]")
 // writes the error it stops with as a text event of level debug, which the text log at
 // info leaves out. With no such event, the failure line is the last line that is not
 // an event, as [lastLine] keeps it.
+//
+// shortcut: build writes a failed fetch of its control manifest at level error and goes
+// on, so that event wins over a later error; build's result message comes before the
+// failure line, so it shows only when build prints none. Replace when that is seen.
 type cliLog struct {
 	log  io.Writer
 	buf  []byte

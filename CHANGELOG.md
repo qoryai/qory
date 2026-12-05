@@ -2853,8 +2853,9 @@ release may change what an existing document does, and states it under Upgrading
 - When the `devcontainer` command of a prebuild fails, the error ends with the command's
   error, such as `devcontainer read-configuration exited with status 1: Command failed:
   id -u -n`, also when the command logged it below the info level. Until this fix, the
-  error ended with the command's version line. The step's log has the lines it had
-  before; docker's lines in it no longer end with a carriage return.
+  error ended with the command's version line. In the step's log, docker's lines no
+  longer end with a carriage return or a blank line, and a failed docker command no
+  longer adds the line `Exit code <n>`.
 - When the runtime install fails, the compose step's log ends with the error, and the step
   ends `failed`. When the run's gateway returned 403 to the install, the error ends with
   the gateway's line, such as `qory: egress to registry.example:443 denied by the gateway:
