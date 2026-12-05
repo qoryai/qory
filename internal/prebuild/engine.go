@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,32 +56,69 @@ var ProxyEnv = []string{
 var CAEnv = []string{"SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"}
 
 // allowed is the entries of env [AllowedEnv] names, in the order of env; a variable env
-// sets twice keeps its last value, as a process reads it. A proxy variable whose value
-// may carry user information, as [carriesUser] has it, holds a secret: it is left out,
-// and its name is in withheld, once.
-func allowed(env []string) (out, withheld []string) {
+// sets twice keeps its last value, as a process reads it. Behind a wall, a proxy
+// variable's value is as [ProxyValue] has it, so no program gets a proxy's user name or
+// password. Elsewhere a proxy variable whose value may carry user information, as
+// [carriesUser] has it, holds a secret of the machine's proxy, which the build does not
+// pass on. A value left out is left out, and its name is in withheld, once.
+func allowed(env []string, walled bool) (out, withheld []string) {
 	for _, kv := range env {
 		name, value, ok := strings.Cut(kv, "=")
 		if !ok || !slices.Contains(AllowedEnv, name) {
 			continue
 		}
-		if slices.Contains(ProxyEnv, name) && carriesUser(value) {
-			if !slices.Contains(withheld, name) {
-				withheld = append(withheld, name)
+		if slices.Contains(ProxyEnv, name) {
+			v, ok := ProxyValue(name, value)
+			if !ok || !walled && carriesUser(value) {
+				if !slices.Contains(withheld, name) {
+					withheld = append(withheld, name)
+				}
+				continue
 			}
-			continue
+			kv = name + "=" + v
 		}
 		out = append(out, kv)
 	}
 	return out, withheld
 }
 
+// ProxyValue is the value of the proxy variable name as a program behind a wall gets
+// it: the value without its user information, as [withoutUser] has it. ok is false
+// when the program gets none: for a value withoutUser leaves out, and for a NO_PROXY,
+// in either case, with an @, which a list of host names does not have.
+func ProxyValue(name, value string) (string, bool) {
+	if strings.EqualFold(name, "NO_PROXY") && carriesUser(value) {
+		return "", false
+	}
+	return withoutUser(value)
+}
+
+// withoutUser is a proxy value without its user information, user@ or user:password@:
+// a value with no @ as it is, and one with an @ as the URL it reads as, with no user.
+// ok is false when the value with an @ does not read as a URL with a user, or still
+// has an @ without it, as a path or a password holding a / that is not encoded leaves
+// one: a program may still read the user information there.
+func withoutUser(value string) (string, bool) {
+	if !carriesUser(value) {
+		return value, true
+	}
+	u, err := url.Parse(value)
+	if err != nil || u.User == nil || u.Host == "" {
+		return "", false
+	}
+	u.User = nil
+	if out := u.String(); !carriesUser(out) {
+		return out, true
+	}
+	return "", false
+}
+
 // carriesUser reports whether a proxy value may carry user information, user@ or
 // user:password@: whether it holds an @ anywhere. Reading the URL's authority would
 // miss what a program still reads as one, such as http:/user:pw@proxy:3128, or a
 // password holding a / that is not encoded.
-func carriesUser(url string) bool {
-	return strings.Contains(url, "@")
+func carriesUser(value string) bool {
+	return strings.Contains(value, "@")
 }
 
 // grace is how long a program stopped by its context has between SIGTERM and SIGKILL;
@@ -242,15 +280,13 @@ var escapes = regexp.MustCompile("(\u009b|\x1b\\[)[0-?]*[ -/]*[@-~]")
 // before a start event's text. It writes no stop or progress event, and no event below
 // info. A line that is not one of these events goes to log unchanged.
 //
-// For the failure line it keeps the text of the last event of level error or higher,
-// else of the last text event of any level. A command such as read-configuration
-// writes the error it stops with as a text event of level debug, which the text log at
-// info leaves out. With no such event, the failure line is the last line that is not
-// an event, as [lastLine] keeps it.
-//
-// shortcut: build writes a failed fetch of its control manifest at level error and goes
-// on, so that event wins over a later error; build's result message comes before the
-// failure line, so it shows only when build prints none. Replace when that is seen.
+// For the failure line it keeps the text of the last event of level error or higher
+// after which the command wrote no text, raw or start event of level info or higher,
+// else of the last text event of a lower level. build writes a failed fetch of its
+// control manifest at level error and goes on, so the events after it leave that error
+// out. A command such as read-configuration writes the error it stops with as a text
+// event of level debug, which the text log at info leaves out. With no such event, the
+// failure line is the last line that is not an event, as [lastLine] keeps it.
 type cliLog struct {
 	log  io.Writer
 	buf  []byte
@@ -314,9 +350,13 @@ func (c *cliLog) line(l []byte) error {
 	if strings.TrimSpace(text) != "" {
 		if *e.Level >= levelError {
 			c.err = text
-		}
-		if e.Type == "text" {
-			c.text = text
+		} else {
+			if *e.Level >= levelInfo && e.Type != "stop" {
+				c.err = ""
+			}
+			if e.Type == "text" {
+				c.text = text
+			}
 		}
 	}
 	if *e.Level < levelInfo || e.Type == "stop" {
