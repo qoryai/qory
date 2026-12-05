@@ -519,16 +519,22 @@ func (b *build) writeShim() error {
 	return nil
 }
 
-// shimFailure is the line the shim wrote when it stopped the build, "" for none.
-func (b *build) shimFailure() string {
+// shimFailure is the line the shim wrote when it stopped the build, "" for none, and its
+// cause: [CauseConfigRefused] when the shim wrote it to [shimCause], else
+// [CausePlatformFailed].
+func (b *build) shimFailure() (string, Cause) {
 	if b.certs == "" {
-		return ""
+		return "", CausePlatformFailed
 	}
 	data, err := os.ReadFile(filepath.Join(b.certs, shimFailed))
 	if err != nil {
-		return ""
+		return "", CausePlatformFailed
 	}
-	return integration.Printable(strings.TrimSpace(string(data)))
+	cause := CausePlatformFailed
+	if c, err := os.ReadFile(filepath.Join(b.certs, shimCause)); err == nil && Cause(c) == CauseConfigRefused {
+		cause = CauseConfigRefused
+	}
+	return integration.Printable(strings.TrimSpace(string(data))), cause
 }
 
 // removeWritten removes the Dockerfiles the shim wrote for devcontainer build: the
@@ -567,7 +573,7 @@ func (b *build) checkFrontends() error {
 			key, v, _ := strings.Cut(name+"="+c.Build.Args[name], "=")
 			if ref := firstWord(strings.TrimSpace(v)); strings.EqualFold(key, syntaxArg) && frontendForm(ref) == formNone {
 				where := "build.args." + integration.Printable(accesskey.ShownName(name, false)) + " in " + c.Path
-				return refused(oldFrontend(where, integration.Printable(ref)))
+				return configRefused(oldFrontend(where, integration.Printable(ref)))
 			}
 		}
 	}
@@ -576,11 +582,11 @@ func (b *build) checkFrontends() error {
 	}
 	data, err := readDockerfile(b.repo, b.dockerfile)
 	if err != nil {
-		return refused(fmt.Errorf(textDockerfileUnread, c.Path, integration.Printable(exports.Value(b.dockerfile, false)), integration.Printable(exports.HideError(err).Error())))
+		return configRefused(fmt.Errorf(textDockerfileUnread, c.Path, integration.Printable(exports.Value(b.dockerfile, false)), integration.Printable(exports.HideError(err).Error())))
 	}
 	if form, ref := weakestForm(syntaxes(data)); form == formNone {
 		where := "the syntax line of " + integration.Printable(exports.Value(b.dockerfile, false))
-		return refused(oldFrontend(where, integration.Printable(ref)))
+		return configRefused(oldFrontend(where, integration.Printable(ref)))
 	}
 	return nil
 }

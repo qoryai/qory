@@ -201,7 +201,7 @@ type Joiner interface {
 // r's RunID, places and LargestImageBytes alone, and of s, RunConfig, User, Exec, Limits
 // and Log; the caller checks that User is set. It returns the
 // session's result, and the error of a session that did not start or that ctx's end
-// stopped, a failure of [contracts.EndCodePrebuildFailed], see [joinError]:
+// stopped, a failure of [contracts.EndCodeBuildPlatformFailed], see [joinError]:
 // [textRefused] for a join the gateway returned an error for, [textNoAnswer] for one
 // that got no response, which the gateway may have taken, [textGatewayKey] for one whose
 // gateway did not prove the key the run key names, and [textNotJoined] for a session
@@ -287,17 +287,22 @@ func (e *joinFailed) Unwrap() error { return e.err }
 // returns the images for dev.qory.run.built: Image, the target image by its digest, and
 // Size; EnvironmentImage, the environment image the build kept apart by its digest, or
 // r's environment_image; and Base, the base image by its digest, when the build resolved
-// it. It reads r's places alone. With an error, it returns the end code of the failure:
+// it. It reads r's places, EnvironmentImage and LargestImageBytes alone. With an
+// error, it returns the end code of the failure:
 // [contracts.EndCodeEnvironmentImageMissing] when the environment image is not in its
 // registry, [contracts.EndCodePrebuiltImageTooLarge] when the repository's image is over
-// the limit, and [contracts.EndCodePrebuildFailed] for any other. A build that ran past
-// its limit returns an error for which [PastLimit] is true, and a stop at ctx's end its
-// error, with that code too: the caller ends such a run as a time-out or a stop. A
-// failure the build wrote to its result, the error it read there, returns an error for
-// which [WroteError] is true. It reads the result as readResult does, never a file
-// that is not regular or is too large.
+// the limit, the code of the cause the build wrote, [causeCode], for any other failure
+// it wrote, and [contracts.EndCodeBuildPlatformFailed] for a result it cannot read or
+// check. The result is written where the repository's code runs, so a flag counts only
+// where r backs it: image_missing with an EnvironmentImage, and image_too_large with a
+// LargestImageBytes that the size in the result, if any, is over. A flag r does not
+// back is [contracts.EndCodeBuildPlatformFailed]. A build that ran past its limit returns an error for which [PastLimit] is true,
+// and a stop at ctx's end its error, with that code too: the caller ends such a run as a
+// time-out or a stop. A failure the build wrote to its result, the error it read there,
+// returns an error for which [WroteError] is true. It reads the result as readResult
+// does, never a file that is not regular or is too large.
 func ReadBuild(ctx context.Context, r Run, dir string, joined *session.Result) (session.Built, contracts.EndCode, error) {
-	failed := contracts.EndCodePrebuildFailed
+	failed := contracts.EndCodeBuildPlatformFailed
 	got, readErr := readResult(filepath.Join(dir, "out"))
 	switch {
 	case ctx.Err() != nil && got.Stopped == stoppedPush:
@@ -309,11 +314,17 @@ func ReadBuild(ctx context.Context, r Run, dir string, joined *session.Result) (
 	case got.Error != "" && got.TimedOut:
 		return session.Built{}, failed, &pastLimit{text: shownError(got.Error)}
 	case got.Error != "":
+		// The flags count only where the run's documents back them: a run with an
+		// environment image, or with a largest size the reported size is over.
 		switch {
-		case got.ImageMissing:
+		case got.ImageMissing && r.EnvironmentImage != "":
 			failed = contracts.EndCodeEnvironmentImageMissing
-		case got.ImageTooLarge:
+		case got.ImageTooLarge && r.LargestImageBytes > 0 && (got.Target == nil || got.Target.Size == 0 || got.Target.Size > r.LargestImageBytes):
 			failed = contracts.EndCodePrebuiltImageTooLarge
+		case got.ImageMissing, got.ImageTooLarge:
+			failed = contracts.EndCodeBuildPlatformFailed
+		default:
+			failed = causeCode(got.Cause)
 		}
 		return session.Built{}, failed, &wroteError{text: shownError(got.Error)}
 	case joined != nil && joined.ExitCode != 0:
@@ -327,6 +338,25 @@ func ReadBuild(ctx context.Context, r Run, dir string, joined *session.Result) (
 		b.EnvironmentImage = r.EnvironmentDestination + "@" + got.Environment.Digest
 	}
 	return b, "", nil
+}
+
+// causeCodes are the end codes of the causes a build writes to its result.
+var causeCodes = map[devimage.Cause]contracts.EndCode{
+	devimage.CauseConfigMissing:  contracts.EndCodeBuildConfigMissing,
+	devimage.CauseConfigRefused:  contracts.EndCodeBuildConfigRefused,
+	devimage.CauseCommandsFailed: contracts.EndCodeBuildCommandsFailed,
+	devimage.CausePlatformFailed: contracts.EndCodeBuildPlatformFailed,
+}
+
+// causeCode is the end code of cause, the cause a build wrote to its result: the code of
+// one of the causes [causeCodes] has, and [contracts.EndCodeBuildPlatformFailed] for none
+// and for any other value. The result is written behind the wall, where the repository's
+// code runs, so qory takes no other value from it.
+func causeCode(cause string) contracts.EndCode {
+	if code, ok := causeCodes[devimage.Cause(cause)]; ok {
+		return code
+	}
+	return contracts.EndCodeBuildPlatformFailed
 }
 
 // pastLimit is the error of a build that ran past its limit, with the step's words.
@@ -415,7 +445,8 @@ func checkResult(got stepResult, r Run) error {
 // and of s, State, RunConfig, Fetch and Log. It sets no time limit: ctx carries
 // the caller's. h stays open: the caller closes it. A target that is not a repository
 // on system is an error: a build builds a repository. No line and no error contains h's
-// password. The caller gives the fetch its time limit, [FetchLimit].
+// password. The caller gives the fetch its time limit, [FetchLimit]. The error of a target
+// that is not a repository on system is one for which [NotRepository] is true.
 func (s Settings) FetchHead(ctx context.Context, h session.HostProxy, system string, r Run, work, state string) error {
 	fetch := s.Fetch
 	if fetch == nil {
@@ -441,11 +472,27 @@ func (s Settings) FetchHead(ctx context.Context, h session.HostProxy, system str
 	case err != nil:
 		return errors.New(proxygit.Hide(strings.TrimPrefix(err.Error(), fetchPrefix), &p))
 	case !fetched && system == "":
-		return errors.New(textNoSystem)
+		return &notRepository{errors.New(textNoSystem)}
 	case !fetched:
-		return fmt.Errorf(textNoTarget, integration.Printable(exports.Value(system, false)))
+		return &notRepository{fmt.Errorf(textNoTarget, integration.Printable(exports.Value(system, false)))}
 	}
 	return nil
+}
+
+// notRepository is the error of a fetch whose target is not a repository on the run's
+// host of repositories, or whose run has no such host: the run's documents, not the
+// fetch, stop the build.
+type notRepository struct{ err error }
+
+func (e *notRepository) Error() string { return e.err.Error() }
+func (e *notRepository) Unwrap() error { return e.err }
+
+// NotRepository reports whether err, an error of [Settings.FetchHead], is of a target
+// that is not a repository on the run's host of repositories, or of a run with no such
+// host, rather than of the fetch.
+func NotRepository(err error) bool {
+	var n *notRepository
+	return errors.As(err, &n)
 }
 
 // Places are the places of a build's images, as the documents set them:

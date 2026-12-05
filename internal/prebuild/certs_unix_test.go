@@ -187,8 +187,8 @@ func TestBuildStopsWhenTheShimStops(t *testing.T) {
 	o, _, f := certsBuild(t, dockerfileConfig, "FROM example.com/acme/base:1\nRU\\\nN echo one\n", io.Discard)
 	_, err := prebuild.Build(t.Context(), o)
 	want := "keep RUN keywords on one line and heredocs as <<NAME: qory could not mount the run's certificates"
-	if err == nil || err.Error() != want {
-		t.Errorf("Build: %v", err)
+	if err == nil || err.Error() != want || prebuild.CauseOf(err) != prebuild.CauseConfigRefused {
+		t.Errorf("Build: %v, cause %q", err, prebuild.CauseOf(err))
 	}
 	if slices.ContainsFunc(f.calls("docker"), func(l string) bool { return strings.HasPrefix(l, "buildx build") }) {
 		t.Error("docker buildx build ran")
@@ -197,8 +197,8 @@ func TestBuildStopsWhenTheShimStops(t *testing.T) {
 	o, _, f = certsBuild(t, dockerfileConfig, "FROM example.com/acme/base:1\nRUN echo one\n", io.Discard)
 	f.set(t, "buildx-build.sh", "exit 1\n")
 	_, err = prebuild.Build(t.Context(), o)
-	if err == nil || !strings.HasPrefix(err.Error(), "devcontainer build did not build the image: Command failed: docker buildx build --load -f ") {
-		t.Errorf("Build: %v", err)
+	if err == nil || !strings.HasPrefix(err.Error(), "devcontainer build did not build the image: Command failed: docker buildx build --load -f ") || prebuild.CauseOf(err) != prebuild.CausePlatformFailed {
+		t.Errorf("Build: %v, cause %q", err, prebuild.CauseOf(err))
 	}
 }
 
@@ -216,8 +216,8 @@ func TestBuildRefusesAFrontendWithoutSecretMounts(t *testing.T) {
 		o, _, f := certsBuild(t, c.config, c.dockerfile, io.Discard)
 		_, err := prebuild.Build(t.Context(), o)
 		var refused *prebuild.RefusedError
-		if !errors.As(err, &refused) || err.Error() != c.want {
-			t.Errorf("Build: %v\nwant %s", err, c.want)
+		if !errors.As(err, &refused) || err.Error() != c.want || prebuild.CauseOf(err) != prebuild.CauseConfigRefused {
+			t.Errorf("Build: %v, cause %q\nwant %s", err, prebuild.CauseOf(err), c.want)
 		}
 		if len(f.read("devcontainer.log")) > 0 && strings.Contains(f.read("devcontainer.log"), "read-configuration") {
 			t.Error("the build ran devcontainer read-configuration")
@@ -251,8 +251,8 @@ func TestBuildRefusesAnImageThatKeepsTheBundlesPath(t *testing.T) {
 	_, err := prebuild.Build(t.Context(), o)
 	want := "remove the ENV lines that set GIT_SSL_CAINFO and SSL_CERT_FILE to a path under /run/qory/: that folder exists only during a RUN step; the image is removed"
 	var refused *prebuild.RefusedError
-	if !errors.As(err, &refused) || err.Error() != want {
-		t.Errorf("Build: %v", err)
+	if !errors.As(err, &refused) || err.Error() != want || prebuild.CauseOf(err) != prebuild.CauseConfigRefused {
+		t.Errorf("Build: %v, cause %q", err, prebuild.CauseOf(err))
 	}
 	o.CABundle = ""
 	if _, err := prebuild.Build(t.Context(), o); err != nil {
@@ -348,8 +348,8 @@ func TestBuildRefusesACacheFromReadAsAnOption(t *testing.T) {
 			_, err := prebuild.Build(t.Context(), o)
 			want := "start each build.cacheFrom entry with an image or type=registry, not with -, in .devcontainer/devcontainer.json"
 			var refused *prebuild.RefusedError
-			if !errors.As(err, &refused) || err.Error() != want {
-				t.Errorf("%s, bundle %v: %v", cacheFrom, bundle, err)
+			if !errors.As(err, &refused) || err.Error() != want || prebuild.CauseOf(err) != prebuild.CauseConfigRefused {
+				t.Errorf("%s, bundle %v: %v, cause %q", cacheFrom, bundle, err, prebuild.CauseOf(err))
 			}
 			if f.called("devcontainer", "build ") {
 				t.Errorf("%s: devcontainer build ran", cacheFrom)

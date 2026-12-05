@@ -30,8 +30,11 @@ const (
 	// can change where the shim sends the commands.
 	shimSettings = "shim.json"
 	// shimFailed is the file next to the link where the shim writes why it stopped a
-	// build, one line; the build prints it.
+	// build, one line; the build prints it. shimCause is the file where it writes the
+	// cause of a stop the repository's Dockerfile caused, [CauseConfigRefused]; the build
+	// takes any other stop as [CausePlatformFailed].
 	shimFailed = "failed"
+	shimCause  = "cause"
 	// shimSuffix ends the name of each Dockerfile the shim writes next to the link; the
 	// build removes them once devcontainer build ends.
 	shimSuffix = ".qory"
@@ -97,6 +100,9 @@ func Shim(argv []string) (int, bool) {
 	args, err := shimArgs(argv[1:], s, dir, os.TempDir())
 	if err != nil {
 		line := integration.Printable(err.Error())
+		if CauseOf(err) == CauseConfigRefused {
+			_ = os.WriteFile(filepath.Join(dir, shimCause), []byte(CauseConfigRefused), 0o600)
+		}
 		_ = os.WriteFile(filepath.Join(dir, shimFailed), []byte(line), 0o600)
 		fmt.Fprintln(os.Stderr, line)
 		return 1, true
@@ -186,9 +192,12 @@ func shimArgs(args []string, s shimFile, dir, tmp string) ([]string, error) {
 		form, ref, where = f, r, textShimSyntax
 	}
 	if form == formNone {
-		return nil, oldFrontend(where, integration.Printable(ref))
+		return nil, configRefused(oldFrontend(where, integration.Printable(ref)))
 	}
 	rewritten, err := addMounts(data, form)
+	if errors.Is(err, errUnmounted) {
+		return nil, configRefused(err)
+	}
 	if err != nil {
 		return nil, err
 	}

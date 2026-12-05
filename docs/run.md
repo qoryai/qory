@@ -2903,8 +2903,8 @@ the built image.
    the built image, `<build.image_destination>@<digest>`. While the gateway answers that
    it may take the switch later, such as with 503, qory sends the same image again,
    waiting longer each time, for up to 2 minutes. A switch still refused ends the run
-   `failed` with `prebuild_failed` and `take the work item in again in Qory Apiary: the
-   run built its image, and could not start in it; the code is used`. When a container
+   `failed` with `build_platform_failed` and `take the work item in again in Qory
+   Apiary: the run built its image, and could not start in it; the code is used`. When a container
    of the run may still run after the failed switch, the line is `take the work item in
    again in Qory Apiary: the run built its image, and could not start in it; a container
    of the run may still run, so ask Qory Apiary's instance admin to remove it; the code
@@ -2924,9 +2924,9 @@ the built image.
   for it.
 
 The fetch for the build runs on the machine through the run's host proxy, which does not
-start without that CA bundle. The run then stops with `take the work item in again in Qory
-Apiary: the run's host proxy, through which qory fetches the run's repositories, did not
-open: install a CA bundle at …`.
+start without that CA bundle. The run then closes `failed` with `target_fetch_failed` and
+stops with `take the work item in again in Qory Apiary: the run's host proxy, through
+which qory fetches the run's repositories, did not open: install a CA bundle at …`.
 
 The fetch for the build may take 15 minutes and the build 30 minutes. Neither counts in
 the 30 minutes of the steps before the agent's start. The build's session, with the push
@@ -2938,18 +2938,34 @@ at most 15 minutes; the code is used`, `the build may take at most 30 minutes; t
 is used`, or, for the build's session, `the build and its push may take at most 40
 minutes; the code is used`.
 
-A build that fails ends the run `failed`, with its line and one of these reasons:
-`environment_image_missing` when the environment image is not in its registry,
-`prebuilt_image_too_large` when the image is larger than the run allows, and
-`prebuild_failed` for any other failure. When the build of the images, its start, or the
-read of its result fails, the line starts with `build: `. A failed push of the images, or a
+A build that fails ends the run `failed`, with its line and a reason that says which
+side failed: the repository's configuration, or Qory.
+
+| Reason | Side | When |
+|---|---|---|
+| `build_config_missing` | repository | The target has no development container configuration at its default branch's head, such as no `.devcontainer/devcontainer.json`. |
+| `build_config_refused` | repository | The configuration asks for what the build does not take, such as `dockerComposeFile`, neither `image` nor `build`, features that ask for access to the host, a `RUN` keyword split over two lines, or a `build.cacheFrom` entry that starts with `-`. |
+| `build_commands_failed` | repository | What the configuration runs failed: a `RUN` step of its Dockerfile or features, `onCreateCommand` or `updateContentCommand`, a `COPY` of a file the repository does not have, or a pull of a base image or feature it names that its registry does not have or denies. |
+| `prebuilt_image_too_large` | repository | The image is larger than the run allows. |
+| `build_platform_failed` | Qory | Qory's side of the build failed, such as the push of the images, the gateway refusing or not answering the build join or the switch, a `wall.prebuild_image` without buildx, a pull that did not reach its registry, was rate limited or failed on TLS, or a denied pull of a standard image, `<pool.registry>/shared/<name>`. A failure qory cannot place gets this reason too. |
+| `environment_image_missing` | Qory | The environment image is not in its registry. A pull of it that fails for another reason, or a refusal of it, is `build_platform_failed`. |
+
+The build writes its cause to its result. qory takes only the causes it knows from the
+result, which is written where the repository's code runs, and ends any other with
+`build_platform_failed`. It takes `environment_image_missing` only for a run with
+`build.environment_image`, and `prebuilt_image_too_large` only for a run with
+`build.largest_prebuilt_image_bytes`; otherwise those also end with
+`build_platform_failed`.
+
+When the build of the images, its start, or the read of its result fails, the line
+starts with `build: `. A failed push of the images, or a
 failed read of their digests or size from the registry, prints its line with no `build: `,
 such as `check docker push's lines behind the wall, and that the run's egress reaches the
 registry: docker push exited 1`. When the build wrote no error to its result, the
 line after it, `the build's last line: <line>`, quotes the last line the build wrote.
 qory reads the result only when it is a regular file of at most 1 MiB. A build join
-the gateway returned an error for ends the run `failed` with `prebuild_failed` and
-`build: take the work item in again in Qory Apiary: the gateway returned an error for
+the gateway returned an error for ends the run `failed` with `build_platform_failed`
+and `build: take the work item in again in Qory Apiary: the gateway returned an error for
 the start of the build: <error>`; one that got no response, with `build: take the work
 item in again in Qory Apiary: the start of the build got no response from the gateway,
 so qory cannot tell whether the build ran`; one whose gateway did not prove the key
@@ -2962,9 +2978,11 @@ build was stopped`. The build's lines go to stderr and the step's log as the bui
 wrote them, with no `qory run: ` before them, and never to the status descriptor.
 
 The build fetches the target's repository from the host of the run's repositories,
-`QORY_RUN_SYSTEM`. When the target has no address on that host, the fetch step stops the
-run before the build. The run closes `failed` with `no_session`, and qory exits 1 with
-these lines, then `qory run: the record is in <record>`:
+`QORY_RUN_SYSTEM`. A fetch for the build that fails ends the run `failed` with
+`target_fetch_failed` and the fetch's line. When the target has no address on that host,
+the fetch step stops the run before the build. The run closes `failed` with
+`build_platform_failed`, and qory exits 1 with these lines, then `qory run: the record is
+in <record>`:
 
 ```text
 qory run: build: The run's target is not a repository, so the build did not start

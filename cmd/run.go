@@ -1504,7 +1504,12 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					err := inStep(run, streams.errOut, event.StepFetch, stepName, fetchStopped, func(w io.Writer) error {
 						h, err := run.HostProxy()
 						if err != nil {
-							return &runLineError{noHostProxy(err, code != nil)}
+							line := noHostProxy(err, code != nil)
+							// A run that builds its image fetches for the build through the host proxy.
+							if building != nil {
+								return &runLineError{&reasonError{code: string(contracts.EndCodeTargetFetchFailed), text: line.Error()}}
+							}
+							return &runLineError{line}
 						}
 						secretmask.Default().AddURLPassword(h.proxy.URL)
 						// The host proxy closes with the fetch, before the compose starts.

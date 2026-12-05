@@ -275,7 +275,9 @@ func TestShimArgsMountABuildxBuild(t *testing.T) {
 // the line for its cause: a build in another form; no -f, two, a value of another
 // option read as one, or one that names a file other than devcontainer build's
 // Dockerfile, as a hostile build.cacheFrom or a link would; a frontend with no secret
-// mount; a RUN left without the flags; and a rewritten file that cannot be created.
+// mount; a RUN left without the flags; and a rewritten file that cannot be created. A
+// frontend with no secret mount and a RUN left without the flags are the repository's,
+// config_refused; the others are qory's side, platform_failed.
 func TestShimArgsStopABuildTheyCannotMount(t *testing.T) {
 	tmp, dir := t.TempDir(), t.TempDir()
 	good := cliFile(t, tmp, "Dockerfile-with-features", "FROM a\nRUN x\n")
@@ -305,8 +307,16 @@ func TestShimArgsStopABuildTheyCannotMount(t *testing.T) {
 		"buildx build -f " + good + " --build-arg BUILDKIT_SYNTAX=docker/dockerfile:1.0 .":                                         "raise the build argument BUILDKIT_SYNTAX to docker/dockerfile:1 or later: the build gives each RUN step the run's certificates through a secret mount, which docker/dockerfile:1.0 does not have",
 		"buildx build -f " + cliFile(t, tmp, "Dockerfile.extended", "# syntax=docker/dockerfile:1.1\nFROM a\nRUN x\n") + " .":      "raise the Dockerfile's syntax line to docker/dockerfile:1 or later: the build gives each RUN step the run's certificates through a secret mount, which docker/dockerfile:1.1 does not have",
 	} {
-		if _, err := shimArgs(strings.Fields(args), shimFile{Docker: "/usr/bin/docker"}, dir, tmp); err == nil || err.Error() != want {
+		_, err := shimArgs(strings.Fields(args), shimFile{Docker: "/usr/bin/docker"}, dir, tmp)
+		if err == nil || err.Error() != want {
 			t.Errorf("%s: %v", args, err)
+		}
+		cause := CausePlatformFailed
+		if strings.HasPrefix(want, "raise ") {
+			cause = CauseConfigRefused
+		}
+		if got := CauseOf(err); got != cause {
+			t.Errorf("%s: the cause is %q, want %q", args, got, cause)
 		}
 	}
 	link := filepath.Join(tmp, "devcontainercli", "container-features", "0.89.0-2", "Dockerfile.extended")
@@ -316,11 +326,11 @@ func TestShimArgsStopABuildTheyCannotMount(t *testing.T) {
 	if err := os.Symlink(repo, link); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := shimArgs(strings.Fields("buildx build -f "+link+" ."), shimFile{}, dir, tmp); err == nil || !strings.HasPrefix(err.Error(), "check the folder TMPDIR is set to: qory could not read the Dockerfile devcontainer build wrote: ") {
+	if _, err := shimArgs(strings.Fields("buildx build -f "+link+" ."), shimFile{}, dir, tmp); err == nil || !strings.HasPrefix(err.Error(), "check the folder TMPDIR is set to: qory could not read the Dockerfile devcontainer build wrote: ") || CauseOf(err) != CausePlatformFailed {
 		t.Errorf("a link: %v", err)
 	}
 	split := cliFile(t, tmp, "Dockerfile-with-features", "FROM a\nRU\\\nN x\n")
-	if _, err := shimArgs(strings.Fields("buildx build -f "+split+" ."), shimFile{}, dir, tmp); !errors.Is(err, errUnmounted) {
+	if _, err := shimArgs(strings.Fields("buildx build -f "+split+" ."), shimFile{}, dir, tmp); !errors.Is(err, errUnmounted) || CauseOf(err) != CauseConfigRefused {
 		t.Errorf("a split RUN: %v", err)
 	}
 	cliFile(t, tmp, "Dockerfile-with-features", "FROM a\nRUN x\n")
@@ -329,7 +339,7 @@ func TestShimArgsStopABuildTheyCannotMount(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 	if os.Getuid() != 0 {
-		if _, err := shimArgs(strings.Fields("buildx build -f "+good+" ."), shimFile{}, dir, tmp); err == nil || !strings.HasPrefix(err.Error(), "check the build's temporary folder: qory could not write the Dockerfile with the run's certificates: ") {
+		if _, err := shimArgs(strings.Fields("buildx build -f "+good+" ."), shimFile{}, dir, tmp); err == nil || !strings.HasPrefix(err.Error(), "check the build's temporary folder: qory could not write the Dockerfile with the run's certificates: ") || CauseOf(err) != CausePlatformFailed {
 			t.Errorf("a folder it cannot write: %v", err)
 		}
 	}

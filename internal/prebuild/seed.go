@@ -112,19 +112,27 @@ func proxyEnv(p SeedPaths) ([]string, error) {
 // workspace or the seed folder are refused before they run: their caches would become
 // the repository's tree. A HOME the wall user cannot write in is a line, and the commands
 // run all the same.
+//
+// Its error has a cause, as [CauseOf] reads it and [SeedStatus] turns it into the step's
+// exit status: [CauseConfigRefused] for a refusal of the image, the tree or the
+// configuration; [CauseCommandsFailed] for a command that failed; and
+// [CausePlatformFailed] for any other failure, such as a seed folder that is not empty
+// before the commands, a proxy file it cannot read, or a tree it cannot move. A seed
+// folder a command wrote in is [CauseConfigRefused]. A command that a stop of ctx ended
+// is [CauseCommandsFailed].
 func Seed(ctx context.Context, p SeedPaths, env []string, out, log io.Writer) error {
 	if err := checkFree(p); err != nil {
-		return err
+		return withCause(CauseConfigRefused, err)
 	}
 	if entries, err := os.ReadDir(p.Seed); err != nil || len(entries) > 0 {
 		return errors.New(textSeedTaken)
 	}
 	cfg, err := devcontainer.Load(p.Workspace)
 	if err != nil {
-		return err
+		return withCause(CauseConfigRefused, err)
 	}
 	if cfg == nil {
-		return errors.New(textNoConfig)
+		return withCause(CauseConfigRefused, errors.New(textNoConfig))
 	}
 	// Behind a wall the commands reach the outside through the run's proxy, which the
 	// container's environment does not set, so the image never keeps it: it comes from
@@ -140,16 +148,16 @@ func Seed(ctx context.Context, p SeedPaths, env []string, out, log io.Writer) er
 	}{{containerEnvKey, cfg.ContainerEnv}, {remoteEnvKey, cfg.RemoteEnv}} {
 		added, err := expandEnv(vars, m.member, m.values)
 		if err != nil {
-			return err
+			return withCause(CauseConfigRefused, err)
 		}
 		vars.Env = append(vars.Env, added...)
 	}
 	if home, ok := lookupEnv(vars.Env, "HOME"); ok && home != "" {
 		if !path.IsAbs(home) {
-			return fmt.Errorf(textHomeRelative, integration.Printable(exports.Value(home, false)))
+			return withCause(CauseConfigRefused, fmt.Errorf(textHomeRelative, integration.Printable(exports.Value(home, false))))
 		}
 		if inTree(home, p) {
-			return fmt.Errorf(textHomeInTree, integration.Printable(exports.Value(home, false)))
+			return withCause(CauseConfigRefused, fmt.Errorf(textHomeInTree, integration.Printable(exports.Value(home, false))))
 		}
 		if !writable(home) {
 			fmt.Fprintf(out, textHomeShared+"\n", integration.Printable(exports.Value(home, false)))
@@ -162,20 +170,24 @@ func Seed(ctx context.Context, p SeedPaths, env []string, out, log io.Writer) er
 		}
 		expanded, err := c.Expand(vars)
 		if err != nil {
-			return err
+			return withCause(CauseConfigRefused, err)
 		}
 		took, err := devcontainer.Run(ctx, expanded, p.Workspace, vars.Env, log, log)
 		if err != nil {
-			return err
+			return withCause(CauseCommandsFailed, err)
 		}
 		fmt.Fprintf(out, textRan+"\n", c.Member, seconds(took))
+	}
+	// A command that wrote in the seed folder would mix its files into the tree.
+	if entries, err := os.ReadDir(p.Seed); err != nil || len(entries) > 0 {
+		return withCause(CauseConfigRefused, errors.New(textSeedTaken))
 	}
 	start := time.Now()
 	if err := moveEntries(p.Workspace, p.Seed); err != nil {
 		return err
 	}
 	if err := checkFree(p); err != nil {
-		return err
+		return withCause(CauseConfigRefused, err)
 	}
 	fmt.Fprintf(out, textStored+"\n", seconds(time.Since(start)))
 	return nil

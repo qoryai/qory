@@ -111,7 +111,7 @@ func (b *build) chooseSource() {
 	case b.o.EnvironmentImage != "":
 		b.source = fromEnvironment
 		return
-	case b.o.Registry != "" && imageForm && len(c.Features) == 0 && strings.HasPrefix(c.Image, b.o.Registry+"/shared/"):
+	case imageForm && len(c.Features) == 0 && b.standard(c.Image):
 		b.source = fromStandard
 		return
 	}
@@ -242,6 +242,55 @@ func (b *build) resolveBase(ctx context.Context) error {
 	return nil
 }
 
+// standard reports whether ref is a standard image, under shared/ in [Options.Registry].
+func (b *build) standard(ref string) bool {
+	return b.o.Registry != "" && strings.HasPrefix(ref, b.o.Registry+"/shared/")
+}
+
+// The places where BuildKit and docker write the reference of an image they pulled, at
+// the start of their line of why the pull failed: the rest of the line may hold what the
+// image's registry answered, which [build.namesStandard] never reads.
+var (
+	// solveRefs is BuildKit's pull of a stage's base: `ERROR: failed to solve: <ref>:
+	// failed to resolve source metadata for <ref>: `, "failed to build: " at most before
+	// "failed to solve: ".
+	solveRefs = regexp.MustCompile(`^ERROR: (?:failed to build: )?failed to solve: (\S+): failed to resolve source metadata for (\S+): `)
+	// cacheKeyRef is BuildKit's pull of a COPY --from image: `ERROR: failed to solve:
+	// failed to load cache key: <ref>: `.
+	cacheKeyRef = regexp.MustCompile(`^ERROR: (?:failed to build: )?failed to solve: failed to load cache key: (\S+): `)
+	// daemonRef is docker's pull: `Error response from daemon: pull access denied for
+	// <name>, `.
+	daemonRef = regexp.MustCompile(`^Error response from daemon: pull access denied for ([^,\s]+), `)
+)
+
+// namesStandard reports whether line, BuildKit's or docker's line of why a pull failed,
+// is of a standard image, [build.standard]: the reference at the place they write it,
+// [solveRefs], [cacheKeyRef] or [daemonRef], and nowhere else in the line.
+func (b *build) namesStandard(line string) bool {
+	if m := solveRefs.FindStringSubmatch(line); m != nil {
+		return b.standard(m[1]) && b.standard(m[2])
+	}
+	for _, re := range []*regexp.Regexp{cacheKeyRef, daemonRef} {
+		if m := re.FindStringSubmatch(line); m != nil {
+			return b.standard(m[1])
+		}
+	}
+	return false
+}
+
+// cliCause is [cliCause] of err for this build: a denial of a pull that BuildKit or docker
+// made of a standard image, [build.namesStandard], is [CausePlatformFailed], as a denied
+// pull of one by the build is, since Qory runs that registry. A standard image that its
+// registry does not have stays [CauseCommandsFailed].
+func (b *build) cliCause(err error) Cause {
+	f, ok := errors.AsType[*failed](err)
+	if ok && f.solve != "" && failureCause(f.solve) == CauseCommandsFailed && !stepExited.MatchString(f.solve) &&
+		!foundNothing(f.solve) && imageDenied.MatchString(f.solve) && b.namesStandard(f.solve) {
+		return CausePlatformFailed
+	}
+	return cliCause(err)
+}
+
 // pinnedRef is ref as name@sha256:digest when ref is by digest.
 func pinnedRef(ref string) (string, bool) {
 	r, ok := parseRef(ref)
@@ -270,17 +319,25 @@ func (b *build) pull(ctx context.Context, ref, platform string) (string, error) 
 		if ctx.Err() != nil {
 			return "", err
 		}
-		why, missing := err.Error(), false
+		why, raw, missing := err.Error(), "", false
 		if f, ok := errors.AsType[*failed](err); ok {
 			if f.last != "" {
 				why = f.last
 			}
-			missing = imageMissing(f.raw)
+			raw, missing = f.raw, imageMissing(f.raw)
 		}
+		// An image the configuration names that its registry does not have or denies is the
+		// configuration's; the caller of an environment image's pull sets the cause for it.
 		if missing {
-			return "", &notFoundError{err: fmt.Errorf(textNoManifest, shown, integration.Printable(why))}
+			return "", withCause(CauseCommandsFailed, &notFoundError{err: fmt.Errorf(textNoManifest, shown, integration.Printable(why))})
 		}
-		return "", fmt.Errorf(textNotPulled, shown, integration.Printable(why))
+		cause := failureCause(raw)
+		// A standard image is in the instance's registry, which Qory runs: only a name it
+		// does not have is the configuration's.
+		if b.standard(ref) && !foundNothing(raw) {
+			cause = CausePlatformFailed
+		}
+		return "", withCause(cause, fmt.Errorf(textNotPulled, shown, integration.Printable(why)))
 	}
 	if pinned, ok := pinnedRef(ref); ok {
 		return pinned, nil

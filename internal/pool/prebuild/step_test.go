@@ -103,6 +103,43 @@ func TestRunStepWritesAnImageOverTheLimit(t *testing.T) {
 	}
 }
 
+// TestRunStepWritesItsCause writes the cause of the build's error to the result, as
+// [devimage.CauseOf] reads it: the cause the build gave, config_missing for a repository
+// with no configuration, and platform_failed for an error with no cause.
+func TestRunStepWritesItsCause(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"no configuration", devimage.ErrNoConfiguration, "config_missing"},
+		{"configuration refused", &devimage.CauseError{Cause: devimage.CauseConfigRefused, Err: &devimage.RefusedError{Err: errors.New("the configuration sets dockerComposeFile")}}, "config_refused"},
+		{"commands failed", &devimage.CauseError{Cause: devimage.CauseCommandsFailed, Err: errors.New("onCreateCommand failed")}, "commands_failed"},
+		{"platform failed", &devimage.CauseError{Cause: devimage.CausePlatformFailed, Err: errors.New("no engine")}, "platform_failed"},
+		{"a refusal of the machine", &devimage.RefusedError{Err: errors.New("set wall.user to uid:gid")}, "platform_failed"},
+		{"no cause", errors.New("docker tag exited with status 1"), "platform_failed"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			out := t.TempDir()
+			st := prebuild.Step{Out: out, RunID: testRunID, ImageDestination: testDestination, EnvironmentDestination: testEnvironmentDestination, User: "1000:1000"}
+			settings := prebuild.StepSettings{Dir: t.TempDir(), Build: func(context.Context, devimage.Options) (devimage.Result, error) {
+				return devimage.Result{}, c.err
+			}}
+			if err := prebuild.RunStep(context.Background(), st, settings); err == nil {
+				t.Fatal("the step passed")
+			}
+			var res map[string]any
+			data, rerr := os.ReadFile(filepath.Join(out, prebuild.ResultFile))
+			if rerr != nil || json.Unmarshal(data, &res) != nil {
+				t.Fatalf("the result %q: %v", data, rerr)
+			}
+			if res["cause"] != c.want || res["error"] == nil {
+				t.Errorf("the result is %v, want the cause %q", res, c.want)
+			}
+		})
+	}
+}
+
 // TestRunStepWritesABuildPastItsLimit writes a build that ran past its limit to the result
 // with timed_out, which the run reads as a time-out, not as a failed build.
 func TestRunStepWritesABuildPastItsLimit(t *testing.T) {
@@ -162,7 +199,7 @@ func TestRunStepWritesItsError(t *testing.T) {
 }
 
 // TestBuildResultErrors gives the error of each result the build does not take from
-// behind the wall, its fix first; the end code is prebuild_failed and nothing is
+// behind the wall, its fix first; the end code is build_platform_failed and nothing is
 // reported.
 func TestBuildResultErrors(t *testing.T) {
 	const prefix = "build: check the build's lines behind the wall: "
@@ -181,7 +218,7 @@ func TestBuildResultErrors(t *testing.T) {
 			if err == nil || !strings.HasPrefix(err.Error(), c.want) {
 				t.Errorf("%v, want %q", err, c.want)
 			}
-			if len(e.reported()) != 0 || res.Code != contracts.EndCodePrebuildFailed {
+			if len(e.reported()) != 0 || res.Code != contracts.EndCodeBuildPlatformFailed {
 				t.Errorf("reported %+v, end code %q", e.reported(), res.Code)
 			}
 			e.noLeak(t, err)

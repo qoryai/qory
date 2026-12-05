@@ -137,6 +137,11 @@ func (b *build) readBase(ctx context.Context, ref string) (baseFacts, error) {
 	if err != nil {
 		var fl *failed
 		if errors.As(err, &fl) {
+			// docker run exits 126 or 127 when the image cannot run sh: the image's side. Any
+			// other status, such as 125 for the engine, is the machine's.
+			if fl.code == 126 || fl.code == 127 {
+				return f, configRefused(fmt.Errorf(textBaseUnread, fl.last))
+			}
 			return f, refused(fmt.Errorf(textBaseUnread, fl.last))
 		}
 		return f, err
@@ -189,13 +194,13 @@ func (b *build) addTools(ctx context.Context, base, tools string) error {
 	kind := facts.kind()
 	switch {
 	case facts.id == "ubuntu" && kind == "":
-		return refused(fmt.Errorf(textUbuntuRel, shownID(facts.version)))
+		return configRefused(fmt.Errorf(textUbuntuRel, shownID(facts.version)))
 	case kind == "":
-		return refused(fmt.Errorf(textNotServed, shownID(facts.id)))
+		return configRefused(fmt.Errorf(textNotServed, shownID(facts.id)))
 	case !facts.apt:
-		return refused(errors.New(textNoApt))
+		return configRefused(errors.New(textNoApt))
 	case kind != baseDebian && facts.arch != "amd64" && facts.arch != "arm64":
-		return refused(fmt.Errorf(textUbuntuArch, shownID(facts.arch)))
+		return configRefused(fmt.Errorf(textUbuntuArch, shownID(facts.arch)))
 	}
 	node := b.nodePath()
 	if !facts.node {

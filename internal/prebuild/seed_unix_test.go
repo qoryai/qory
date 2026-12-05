@@ -82,13 +82,16 @@ func TestSeedRunsTheCommandsAndStoresTheTree(t *testing.T) {
 }
 
 // TestSeedNamesAFailedCommand is a command that fails: named, never its text, and the
-// tree is not moved.
+// tree is not moved. The cause is commands_failed, and the step exits 4.
 func TestSeedNamesAFailedCommand(t *testing.T) {
 	p := seedPaths(t, `{"image": "alpine", "onCreateCommand": "true", "updateContentCommand": {"deps": "exit 3", "lint": "true"}}`)
 	var out bytes.Buffer
 	err := prebuild.Seed(t.Context(), p, []string{"PATH=" + os.Getenv("PATH")}, &out, &bytes.Buffer{})
 	if err == nil || err.Error() != "updateContentCommand's command deps exited with status 3" {
 		t.Fatalf("Seed: %v", err)
+	}
+	if prebuild.CauseOf(err) != prebuild.CauseCommandsFailed || prebuild.SeedStatus(err) != 4 {
+		t.Errorf("the cause is %q, the status %d", prebuild.CauseOf(err), prebuild.SeedStatus(err))
 	}
 	if _, err := os.Stat(filepath.Join(p.Workspace, "README.md")); err != nil {
 		t.Error("the tree was moved")
@@ -110,13 +113,18 @@ func TestSeedSaysWhatIsNotSet(t *testing.T) {
 }
 
 // TestSeedRefusesWhatIsInTheWay is something at the hooks' path, a seed folder that
-// holds files, and a variable of the host: each refused before a command runs.
+// holds files, a variable of the host, a workspace with no configuration and a proxy file
+// that does not read: each refused before a command runs. A refusal of the image, the
+// tree or the configuration has the cause config_refused, and the step exits 3; the seed
+// folder and the proxy file are qory's side, platform_failed, and the step exits 1.
 func TestSeedRefusesWhatIsInTheWay(t *testing.T) {
 	cases := []struct {
 		name   string
 		config string
 		setup  func(t *testing.T, p prebuild.SeedPaths)
 		want   string
+		// platform is a failure of qory's side.
+		platform bool
 	}{
 		{name: "hooks", setup: func(t *testing.T, p prebuild.SeedPaths) {
 			if err := os.Symlink("/tmp", p.Hooks); err != nil {
@@ -127,7 +135,17 @@ func TestSeedRefusesWhatIsInTheWay(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(p.Seed, "x"), nil, 0o644); err != nil {
 				t.Fatal(err)
 			}
-		}, want: "/qory/seed is not an empty folder; the seed step stores the tree there"},
+		}, want: "/qory/seed is not an empty folder; the seed step stores the tree there", platform: true},
+		{name: "no configuration", setup: func(t *testing.T, p prebuild.SeedPaths) {
+			if err := os.Remove(filepath.Join(p.Workspace, ".devcontainer", "devcontainer.json")); err != nil {
+				t.Fatal(err)
+			}
+		}, want: "/workspace holds no development container configuration"},
+		{name: "proxy file", setup: func(t *testing.T, p prebuild.SeedPaths) {
+			if err := os.WriteFile(filepath.Join(p.Proxy, prebuild.ProxyFile), []byte("not a variable\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, want: "check the run's proxy in /qory/proxy: it does not read as lines of NAME=value, and the commands do not run without it", platform: true},
 		{name: "host variable", config: `{"image": "alpine", "containerEnv": {"A": "${localEnv:HOME}"}, "onCreateCommand": "touch ran"}`,
 			want: "containerEnv.A uses ${localEnv:…}, a value of the host; no value of the host reaches the container"},
 		{name: "id", config: `{"image": "alpine", "onCreateCommand": "echo ${devcontainerId} > ran"}`, want: "onCreateCommand uses ${devcontainerId}, which is given no value here"},
@@ -139,12 +157,20 @@ func TestSeedRefusesWhatIsInTheWay(t *testing.T) {
 				config = `{"image": "alpine", "onCreateCommand": "touch ran"}`
 			}
 			p := seedPaths(t, config)
+			p.Proxy = t.TempDir()
 			if c.setup != nil {
 				c.setup(t, p)
 			}
 			err := prebuild.Seed(t.Context(), p, []string{"PATH=" + os.Getenv("PATH")}, &bytes.Buffer{}, &bytes.Buffer{})
 			if err == nil || err.Error() != c.want {
 				t.Fatalf("Seed: %v, want %q", err, c.want)
+			}
+			cause, status := prebuild.CauseConfigRefused, 3
+			if c.platform {
+				cause, status = prebuild.CausePlatformFailed, 1
+			}
+			if prebuild.CauseOf(err) != cause || prebuild.SeedStatus(err) != status {
+				t.Errorf("the cause is %q, the status %d, want %q and %d", prebuild.CauseOf(err), prebuild.SeedStatus(err), cause, status)
 			}
 			if _, err := os.Stat(filepath.Join(p.Workspace, "ran")); err == nil {
 				t.Error("the command ran")
@@ -186,8 +212,8 @@ func TestSeedRefusesManagedSettings(t *testing.T) {
 			p := seedPaths(t, `{"image": "alpine", "onCreateCommand": "touch ran"}`)
 			mk(t, p.ManagedSettings)
 			err := prebuild.Seed(t.Context(), p, []string{"PATH=" + os.Getenv("PATH")}, &bytes.Buffer{}, &bytes.Buffer{})
-			if err == nil || err.Error() != want {
-				t.Fatalf("Seed: %v", err)
+			if err == nil || err.Error() != want || prebuild.CauseOf(err) != prebuild.CauseConfigRefused {
+				t.Fatalf("Seed: %v, cause %q", err, prebuild.CauseOf(err))
 			}
 			if _, err := os.Stat(filepath.Join(p.Workspace, "ran")); err == nil {
 				t.Error("the command ran")
@@ -201,8 +227,8 @@ func TestSeedRefusesManagedSettings(t *testing.T) {
 			t.Fatal(err)
 		}
 		err := prebuild.Seed(t.Context(), p, []string{"PATH=" + os.Getenv("PATH")}, &bytes.Buffer{}, &bytes.Buffer{})
-		if err == nil || err.Error() != want {
-			t.Fatalf("Seed: %v", err)
+		if err == nil || err.Error() != want || prebuild.CauseOf(err) != prebuild.CauseConfigRefused {
+			t.Fatalf("Seed: %v, cause %q", err, prebuild.CauseOf(err))
 		}
 	})
 }
@@ -324,13 +350,30 @@ func TestSeedRefusesAHomeInTheTree(t *testing.T) {
 			}
 			err := prebuild.Seed(t.Context(), p, env, &bytes.Buffer{}, &bytes.Buffer{})
 			want := "HOME, " + home + ", is in /workspace or /qory/seed, whose files the image keeps as the repository's tree; the commands do not run with it"
-			if err == nil || err.Error() != want {
-				t.Fatalf("Seed: %v, want %q", err, want)
+			if err == nil || err.Error() != want || prebuild.CauseOf(err) != prebuild.CauseConfigRefused {
+				t.Fatalf("Seed: %v, cause %q, want %q", err, prebuild.CauseOf(err), want)
 			}
 			if _, err := os.Stat(filepath.Join(p.Workspace, "ran")); err == nil {
 				t.Error("the command ran")
 			}
 		})
+	}
+}
+
+// TestSeedRefusesASeedFolderACommandWroteIn is a command that writes in the seed folder:
+// refused after the commands, before the tree moves, as the configuration's.
+func TestSeedRefusesASeedFolderACommandWroteIn(t *testing.T) {
+	p := seedPaths(t, `{"image": "alpine"}`)
+	if err := os.WriteFile(filepath.Join(p.Workspace, ".devcontainer", "devcontainer.json"),
+		[]byte(`{"image": "alpine", "onCreateCommand": ["mkdir", "`+filepath.Join(p.Seed, "cache")+`"]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := prebuild.Seed(t.Context(), p, []string{"PATH=" + os.Getenv("PATH")}, &bytes.Buffer{}, &bytes.Buffer{})
+	if err == nil || err.Error() != "/qory/seed is not an empty folder; the seed step stores the tree there" || prebuild.SeedStatus(err) != 3 {
+		t.Fatalf("Seed: %v, status %d", err, prebuild.SeedStatus(err))
+	}
+	if _, err := os.Stat(filepath.Join(p.Workspace, "README.md")); err != nil {
+		t.Error("the tree was moved")
 	}
 }
 
@@ -343,8 +386,8 @@ func TestSeedRefusesHooksACommandMade(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := prebuild.Seed(t.Context(), p, []string{"PATH=" + os.Getenv("PATH")}, &bytes.Buffer{}, &bytes.Buffer{})
-	if err == nil || err.Error() != "the image has something at /qory/hooks, where a run mounts its hook socket's folder; nothing may be there" {
-		t.Fatalf("Seed: %v", err)
+	if err == nil || err.Error() != "the image has something at /qory/hooks, where a run mounts its hook socket's folder; nothing may be there" || prebuild.CauseOf(err) != prebuild.CauseConfigRefused {
+		t.Fatalf("Seed: %v, cause %q", err, prebuild.CauseOf(err))
 	}
 }
 
@@ -368,6 +411,9 @@ func TestSeedRefusesARelativeHome(t *testing.T) {
 			want := "HOME, " + c.home + ", is not an absolute path; the commands do not run with it"
 			if err == nil || err.Error() != want {
 				t.Fatalf("Seed: %v, want %q", err, want)
+			}
+			if prebuild.CauseOf(err) != prebuild.CauseConfigRefused || prebuild.SeedStatus(err) != 3 {
+				t.Errorf("the cause is %q, the status %d", prebuild.CauseOf(err), prebuild.SeedStatus(err))
 			}
 			if _, err := os.Stat(filepath.Join(p.Workspace, "ran")); err == nil {
 				t.Error("the command ran")

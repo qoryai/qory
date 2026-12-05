@@ -30,7 +30,7 @@ const (
 func checkCacheFrom(where string, raw json.RawMessage) error {
 	var v any
 	if err := json.Unmarshal(raw, &v); err != nil {
-		return refused(fmt.Errorf(textCacheFromForm, where))
+		return configRefused(fmt.Errorf(textCacheFromForm, where))
 	}
 	var entries []string
 	switch v := v.(type) {
@@ -40,23 +40,23 @@ func checkCacheFrom(where string, raw json.RawMessage) error {
 		for _, e := range v {
 			s, ok := e.(string)
 			if !ok {
-				return refused(fmt.Errorf(textCacheFromForm, where))
+				return configRefused(fmt.Errorf(textCacheFromForm, where))
 			}
 			entries = append(entries, s)
 		}
 	case nil:
 	default:
-		return refused(fmt.Errorf(textCacheFromForm, where))
+		return configRefused(fmt.Errorf(textCacheFromForm, where))
 	}
 	for _, e := range entries {
 		if strings.Contains(e, "${") || strings.ContainsAny(e, "\"\r\n") {
-			return refused(fmt.Errorf(textCacheFromRead, where))
+			return configRefused(fmt.Errorf(textCacheFromRead, where))
 		}
 		if optionLike(e) {
-			return refused(fmt.Errorf(textCacheFromFlag, where))
+			return configRefused(fmt.Errorf(textCacheFromFlag, where))
 		}
 		if !registryCache(e) {
-			return refused(fmt.Errorf(textCacheFrom, where))
+			return configRefused(fmt.Errorf(textCacheFrom, where))
 		}
 	}
 	return nil

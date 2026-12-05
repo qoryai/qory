@@ -131,6 +131,46 @@ func TestBuildRemovesTheEnvironmentImageOnFailure(t *testing.T) {
 	}
 }
 
+// TestBuildNamesTheSideOfAStandardImage is a standard image, shared/<name> in the
+// instance's registry, that the build cannot start from: one its registry does not have
+// is the configuration's, commands_failed; a denied or failed pull, and a refusal of the
+// pulled image, are Qory's side, platform_failed, since Qory runs that registry.
+func TestBuildNamesTheSideOfAStandardImage(t *testing.T) {
+	const standard = testRegistry + "/shared/factory"
+	for why, cause := range map[string]prebuild.Cause{
+		"Error response from daemon: manifest for " + standard + ":1 not found: manifest unknown: manifest unknown":                                                                        prebuild.CauseCommandsFailed,
+		"Error response from daemon: pull access denied for " + standard + ", repository does not exist or may require 'docker login': denied: requested access to the resource is denied": prebuild.CausePlatformFailed,
+		"Error response from daemon: unauthorized: authentication required":                                                                                                                prebuild.CausePlatformFailed,
+		`Error response from daemon: Get "https://` + testRegistry + `/v2/": dial tcp: lookup ` + testRegistry + `: no such host`:                                                          prebuild.CausePlatformFailed,
+	} {
+		f := newFakes(t)
+		f.set(t, "pull.sh", "printf '%s\\n' '"+strings.ReplaceAll(why, "'", `'\''`)+"' >&2; exit 1\n")
+		o := options(t, repository(t, `{"image": "`+standard+`:1", "onCreateCommand": "make"}`), io.Discard, io.Discard)
+		o.Registry = testRegistry
+		_, err := prebuild.Build(t.Context(), o)
+		if got := prebuild.CauseOf(err); err == nil || got != cause {
+			t.Errorf("%s: %v, cause %q, want %q", why, err, got, cause)
+		}
+	}
+	f := newFakes(t)
+	f.set(t, "config-"+strings.NewReplacer(":", "_", "/", "_").Replace(standard+"@sha256:"+baseDigest), `{"Env":["LD_PRELOAD=/x.so"]}`)
+	o := options(t, repository(t, `{"image": "`+standard+`:1", "onCreateCommand": "make"}`), io.Discard, io.Discard)
+	o.Registry = testRegistry
+	_, err := prebuild.Build(t.Context(), o)
+	var refusal *prebuild.RefusedError
+	if !errors.As(err, &refusal) || prebuild.CauseOf(err) != prebuild.CausePlatformFailed {
+		t.Errorf("a refused standard image: %v, cause %q", err, prebuild.CauseOf(err))
+	}
+	// The same denial of an image outside shared/ is the configuration's.
+	f = newFakes(t)
+	f.set(t, "pull.sh", "echo 'Error response from daemon: unauthorized: authentication required' >&2; exit 1\n")
+	o = options(t, repository(t, `{"image": "`+testRegistry+`/acme/shop-dev:1", "onCreateCommand": "make"}`), io.Discard, io.Discard)
+	o.Registry = testRegistry
+	if _, err := prebuild.Build(t.Context(), o); prebuild.CauseOf(err) != prebuild.CauseCommandsFailed {
+		t.Errorf("a denied image outside shared/: %v, cause %q", err, prebuild.CauseOf(err))
+	}
+}
+
 // TestBuildStartsFromAStandardImage is the image form of a standard image, shared/<name>,
 // with no feature and no Dockerfile: no environment step, the target step from the
 // image by digest with the agent added there, and the image as the base. With a feature,
@@ -238,8 +278,8 @@ func TestBuildRefusesAPulledImage(t *testing.T) {
 			o.EnvironmentImage = env
 			_, err := prebuild.Build(t.Context(), o)
 			var refusal *prebuild.RefusedError
-			if !errors.As(err, &refusal) || err.Error() != want {
-				t.Fatalf("Build: %v\nwant %s", err, want)
+			if !errors.As(err, &refusal) || err.Error() != want || prebuild.CauseOf(err) != prebuild.CausePlatformFailed {
+				t.Fatalf("Build: %v, cause %q\nwant %s", err, prebuild.CauseOf(err), want)
 			}
 			if f.called("docker", "build") || f.called("docker", "create") {
 				t.Errorf("docker ran\n%s", f.read("docker.log"))
@@ -264,8 +304,8 @@ func TestBuildRefusesTheOptionsOfTheSteps(t *testing.T) {
 			set(&o)
 			_, err := prebuild.Build(t.Context(), o)
 			var refusal *prebuild.RefusedError
-			if !errors.As(err, &refusal) || err.Error() != want {
-				t.Fatalf("Build: %v\nwant %s", err, want)
+			if !errors.As(err, &refusal) || err.Error() != want || prebuild.CauseOf(err) != prebuild.CausePlatformFailed {
+				t.Fatalf("Build: %v, cause %q\nwant %s", err, prebuild.CauseOf(err), want)
 			}
 			if f.read("docker.log") != "" || f.read("devcontainer.log") != "" {
 				t.Error("a program ran")
@@ -331,7 +371,10 @@ func TestBuildReadsImagesAsWritten(t *testing.T) {
 }
 
 // TestBuildFailsWhenTheBasePullFails is a base image the engine cannot pull: the build
-// fails before the environment step, with the image and docker's last line.
+// fails before the environment step, with the image and docker's last line. A base that
+// its registry does not have or denies is the configuration's, commands_failed; a
+// registry the engine does not reach, a time-out, TLS or a rate limit is
+// platform_failed.
 func TestBuildFailsWhenTheBasePullFails(t *testing.T) {
 	f := newFakes(t)
 	f.set(t, "pull.sh", "echo 'Error response from daemon: manifest unknown' >&2; exit 1\n")
@@ -342,6 +385,25 @@ func TestBuildFailsWhenTheBasePullFails(t *testing.T) {
 	}
 	if f.called("devcontainer", "build") {
 		t.Error("the environment step ran")
+	}
+	const base = "example.com/acme/shop-dev"
+	for why, cause := range map[string]prebuild.Cause{
+		"Error response from daemon: manifest unknown":                                                          prebuild.CauseCommandsFailed,
+		"Error response from daemon: manifest for " + base + ":1 not found: manifest unknown: manifest unknown": prebuild.CauseCommandsFailed,
+		"Error response from daemon: pull access denied for " + base + ", repository does not exist or may require 'docker login': denied: requested access to the resource is denied":               prebuild.CauseCommandsFailed,
+		"Error response from daemon: error from registry: requested access to the resource is denied":                                                                                                prebuild.CauseCommandsFailed,
+		"Error response from daemon: unauthorized: authentication required":                                                                                                                          prebuild.CauseCommandsFailed,
+		`Error response from daemon: Get "https://example.com/v2/": dial tcp: lookup example.com: no such host`:                                                                                      prebuild.CausePlatformFailed,
+		`Error response from daemon: Get "https://example.com/v2/": net/http: request canceled while waiting for connection (Client.Timeout exceeded while awaiting headers)`:                        prebuild.CausePlatformFailed,
+		`Error response from daemon: Get "https://example.com/v2/": tls: failed to verify certificate: x509: certificate signed by unknown authority`:                                                prebuild.CausePlatformFailed,
+		"Error response from daemon: toomanyrequests: You have reached your pull rate limit. You may increase the limit by authenticating and upgrading: https://www.docker.com/increase-rate-limit": prebuild.CausePlatformFailed,
+	} {
+		f := newFakes(t)
+		f.set(t, "pull.sh", "printf '%s\\n' '"+strings.ReplaceAll(why, "'", `'\''`)+"' >&2; exit 1\n")
+		_, err := prebuild.Build(t.Context(), options(t, repository(t, shopConfig), io.Discard, io.Discard))
+		if got := prebuild.CauseOf(err); err == nil || got != cause {
+			t.Errorf("%s: %v, cause %q, want %q", why, err, got, cause)
+		}
 	}
 }
 
@@ -419,13 +481,19 @@ func TestBuildFindsTheEnvironmentImageMissing(t *testing.T) {
 			if got := errors.Is(err, prebuild.ErrImageMissing); got != missing {
 				t.Errorf("errors.Is(err, ErrImageMissing) is %v, want %v", got, missing)
 			}
+			// The environment image comes from Qory Apiary's documents: whatever the pull's
+			// line, the cause is Qory's side.
+			if got := prebuild.CauseOf(err); got != prebuild.CausePlatformFailed {
+				t.Errorf("the cause is %q", got)
+			}
 		})
 	}
-	// The base image of a build, missing, is an ordinary failure.
+	// The base image of a build, missing, is the configuration's failure, not a missing
+	// environment image.
 	f := newFakes(t)
 	f.set(t, "pull.sh", "echo 'Error response from daemon: manifest for example.com/acme/shop-dev:1 not found: manifest unknown: manifest unknown' >&2; exit 1\n")
 	_, err := prebuild.Build(t.Context(), options(t, repository(t, shopConfig), io.Discard, io.Discard))
-	if err == nil || errors.Is(err, prebuild.ErrImageMissing) {
-		t.Errorf("Build of a missing base: %v, ErrImageMissing %v", err, errors.Is(err, prebuild.ErrImageMissing))
+	if err == nil || errors.Is(err, prebuild.ErrImageMissing) || prebuild.CauseOf(err) != prebuild.CauseCommandsFailed {
+		t.Errorf("Build of a missing base: %v, ErrImageMissing %v, cause %q", err, errors.Is(err, prebuild.ErrImageMissing), prebuild.CauseOf(err))
 	}
 }
