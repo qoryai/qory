@@ -2943,7 +2943,7 @@ A build that fails ends the run `failed`, with its line and one of these reasons
 `prebuilt_image_too_large` when the image is larger than the run allows, and
 `prebuild_failed` for any other failure. When the build of the images, its start, or the
 read of its result fails, the line starts with `build: `. A failed push of the images, or a
-failed read of their digests or size from the registry, prints its fix with no `build: `,
+failed read of their digests or size from the registry, prints its line with no `build: `,
 such as `check docker push's lines behind the wall, and that the run's egress reaches the
 registry: docker push exited 1`. When the build wrote no error to its result, the
 line after it, `the build's last line: <line>`, quotes the last line the build wrote.
