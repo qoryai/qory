@@ -15,7 +15,7 @@ import (
 // last line.
 const textSeedFailed = prebuild.Prefix + "%s"
 
-// newSeed builds the hidden seed verb, what a pool's prebuild runs from the qory helper
+// newSeed builds the hidden seed verb, what a run's build runs from the qory helper
 // as the entry point of a container of the image, as the wall user: it runs the
 // configuration's onCreateCommand and updateContentCommand in /workspace and moves the
 // tree to /qory/seed, as [prebuild.Seed] has it. Its lines and its failure go to

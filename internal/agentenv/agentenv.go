@@ -1,6 +1,6 @@
 // Package agentenv names the environment variables that change what the agent does
 // beyond what its run sets: its runtime's and qory's settings, its telemetry, its tool
-// servers, and what a program or a shell loads before it starts. A pool's prebuild
+// servers, and what a program or a shell loads before it starts. A run's build
 // stops on an image or a development container configuration that sets one, and a
 // walled run of Claude Code drops the image's values of them, but for the gateway's
 // placeholders. Both guard against the values an image or a configuration leaves in

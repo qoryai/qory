@@ -2808,8 +2808,8 @@ These stop it after the redemption, exit 1. The code is used, so each needs a ne
   `qak_`, `qrk_`, `qecr_`, `qecn_`, `qecp_`, `qecg_` or `qeci_` in it. The schema
   refuses every other wrong place first, one with upper-case letters among them, with
   `it breaks documents.schema.json`
-- `set wall.image, pinned by its digest, wall.user and wall.prebuild_image in
-  forager.yaml: a run that builds its target's image needs them; the code is used`, for
+- `set wall.image, wall.user and wall.prebuild_image in forager.yaml: a run that builds
+  its target's image needs them; the code is used`, for
   documents with `build`, before any container starts, which closes the run with the
   reason `machine_setup_invalid`
 - `set pool.registry to the registry of Qory Apiary's QORY_REGISTRY, or ask its instance
@@ -3273,7 +3273,7 @@ stack that the document extends.
   `run_api_no_session` from Forager, and nothing of it is stored. A verdict that a session
   sent and that is checked only after that session ended gets 422 `push_check_failed`,
   `escalate` too: line 1 is `Post the verdict from a session of the run.` and line 2 is
-  `The run takes no verdict between its sessions or from a setup command.`
+  `The run takes no verdict between its sessions.`
 - A POST that cannot be read in one way gets 422 `push_check_failed` too, for a session
   with `judges: false` and while no session runs: a verdict with a member
   twice or a member in another case, a push with a member twice, or with a
@@ -8166,8 +8166,8 @@ see [A review after Verify](#a-review-after-verify).
 
 ### Qory's images
 
-`qory`'s repository defines two images for the agent under `images/`, and one a prebuild
-runs in, for `linux/amd64` and `linux/arm64`. They are not published for you to pull: you build them, by hand as
+`qory`'s repository defines two images for the agent under `images/`, and one a run
+builds its target's image in, for `linux/amd64` and `linux/arm64`. They are not published for you to pull: you build them, by hand as
 below, and a workflow of the repository builds and checks them on a change. Build them
 from a checkout of `qory` at the commit `qory version` prints, since each commit pins the
 versions of the images' tools:
@@ -8184,7 +8184,7 @@ docker build -t qory-prebuild --build-arg BASE=qory-agent-docker images/prebuild
 |---|---|
 | `agent` | `git`, `gh`, Node, the system's authorities, Chromium, and the tools under **Tools** below |
 | `agent-docker` | `agent`, and Docker's daemon and command |
-| `prebuild` | `agent-docker`, the `devcontainer` command `@devcontainers/cli` 0.89.0, and Docker's `buildx` plugin: the image a prebuild runs in behind its wall |
+| `prebuild` | `agent-docker`, the `devcontainer` command `@devcontainers/cli` 0.89.0, and Docker's `buildx` plugin: the image a run builds its target's image in, behind its wall |
 
 Every version and every download's sum is a build argument, with its default in the
 Dockerfile. Debian's packages follow the snapshot date. A build checks each download against its sum, and installs Debian's packages

@@ -1,6 +1,6 @@
 // Package prebuild builds a repository's development container into the image a walled
-// run starts from: what a pool's prebuild runs, in the pool's process, on a repository
-// it fetched. It builds local images and never pushes one or logs in.
+// run starts from: what the build join of a run runs behind its wall, on a repository
+// the run fetched. It builds local images and never pushes one or logs in.
 //
 // [Build] reads the configuration with internal/devcontainer and refuses, before
 // anything is built or run, what the image cannot be built from, and a repository whose

@@ -14,7 +14,7 @@ import (
 	"github.com/qoryai/qory/internal/secretmask"
 )
 
-// TestRunSeedIsHidden is the seed verb a pool's prebuild runs inside a container: in
+// TestRunSeedIsHidden is the seed verb a run's build runs inside a container: in
 // the tree, hidden from the help and the command reference.
 func TestRunSeedIsHidden(t *testing.T) {
 	if c, _, _ := cmd.Root().Find([]string{"run", "seed"}); c == nil || c.Name() != "seed" || !c.Hidden {

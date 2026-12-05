@@ -40,7 +40,7 @@ func (c *Config) Has(name string) bool {
 // The reference implementation resolves the earlier dockerFile and context, and
 // dockerComposeFile, from the configuration's folder too. Relocate leaves them as
 // written, so in the copy they would name other places: a caller refuses a
-// configuration that has them first. A pool's prebuild stops on a configuration that
+// configuration that has them first. A run's build stops on a configuration that
 // has dockerComposeFile, and on one that sets dockerFile or context.
 func (c *Config) Relocate(root, dir string, drop ...string) ([]byte, error) {
 	top, err := members(c.clean)

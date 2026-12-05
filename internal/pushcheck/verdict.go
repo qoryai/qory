@@ -123,7 +123,7 @@ func verdictFailure(rule verdictRule, req session.RunAPIRequest) *Failure {
 // members are top and whose read failed with err, by the rule.
 func checkVerdictDocument(rule verdictRule, top map[string]json.RawMessage, err error) *Failure {
 	if rule.allows == nil {
-		return failureThen(textVerdictNoSession, "", "The run takes no verdict between its sessions or from a setup command.")
+		return failureThen(textVerdictNoSession, "", "The run takes no verdict between its sessions.")
 	}
 	if err != nil {
 		if errors.Is(err, errAmbiguous) {

@@ -37,7 +37,7 @@ concurrency:
 #   platform's image before one index joins the two; the check has no runtime line.
 # - images/gateway, FROM the first image by its digest, with qory gateway as the entry
 #   point, to ghcr.io/qoryai/qory-gateway-prerelease.
-# - images/prebuild, the image a pool's prebuild runs in, to
+# - images/prebuild, the image a run builds its target's image in, to
 #   ghcr.io/qoryai/qory-prebuild-prerelease: FROM images/agent-docker, which is built
 #   FROM the agent image of this run by its digest and kept as an OCI layout on the
 #   runner, never pushed; the prebuild's build takes it by its digest. Each platform

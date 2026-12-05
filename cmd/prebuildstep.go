@@ -20,8 +20,8 @@ import (
 // is [devimage.Build]. A test replaces it.
 var buildPrebuildStep func(ctx context.Context, o devimage.Options) (devimage.Result, error)
 
-// newPrebuildStep builds the hidden prebuild-step verb: what a prebuild from a run code
-// runs from the qory helper behind the wall of its run, as the wall user, in the working
+// newPrebuildStep builds the hidden prebuild-step verb: what the build join of a run whose
+// documents have a build runs from the qory helper behind the wall of the run, as the wall user, in the working
 // folder qory run fetched the run's code into. It builds the code's development container
 // on the wall's nested Docker, pushes the images through the run's proxy with no login,
 // and writes the result to the out folder its arguments name, as [prebuild.RunStep] has
@@ -32,7 +32,7 @@ var buildPrebuildStep func(ctx context.Context, o devimage.Options) (devimage.Re
 func newPrebuildStep() *cobra.Command {
 	return &cobra.Command{
 		Use:                "prebuild-step --out folder --run-id id --image-destination name ...",
-		Short:              "Build and push a prebuild's images behind its wall",
+		Short:              "Build and push the target's images behind the run's wall",
 		Hidden:             true,
 		Annotations:        map[string]string{inWall: "prebuild-step"},
 		DisableFlagParsing: true,
