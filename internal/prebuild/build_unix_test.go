@@ -1458,8 +1458,9 @@ func TestBuildPinsBuildKit(t *testing.T) {
 // in the commands' container; and that container gets the proxies' variables and the
 // bundle, in both cases, from a folder bound read-only at /qory/proxy. A proxy with a
 // user comes without it, in the folder and in the build's docker configuration, of
-// every host; a proxy that has an @ but is not such a URL is left out of both, with its
-// line. A build that is not walled binds no such folder.
+// every host; a proxy that has an @ but is not such a URL, or that is not a string, is
+// left out of both, with one line for its variable. A build that is not walled binds no
+// such folder.
 func TestBuildBehindAWallPassesTheWallsProxies(t *testing.T) {
 	f := newFakes(t)
 	original := originalDockerConfig(t, `{"proxies":{"default":{"httpProxy":"http:/agent:`+secret+`@172.30.0.1:3128","httpsProxy":"http://agent:`+secret+`@172.30.0.1:3128","noProxy":"localhost","allProxy":"socks5://agent-`+secret+`@172.30.0.1:1080","ftpProxy":5},`+
@@ -1513,8 +1514,17 @@ ls "$TMPDIR"/*/docker-build/config.json "$TMPDIR"/*/proxy/env > `+f.dir+`/writte
 	if f.read("proxy-ca") != "-----BEGIN CERTIFICATE-----\n" {
 		t.Errorf("the commands' bundle is %q", f.read("proxy-ca"))
 	}
-	if !strings.Contains(out.String(), "build: HTTP_PROXY has an @ but is not a URL such as http://user:password@host:port; the build runs without it\n") ||
-		strings.Contains(out.String(), "HTTPS_PROXY") || strings.Contains(out.String()+log.String(), secret) {
+	var proxyLines []string
+	for l := range strings.Lines(out.String()) {
+		if strings.Contains(l, "_PROXY") {
+			proxyLines = append(proxyLines, l)
+		}
+	}
+	wantLines := []string{
+		"build: HTTP_PROXY has an @ but is not a URL such as http://user:password@host:port; the build runs without it\n",
+		"build: FTP_PROXY has an @ but is not a URL such as http://user:password@host:port; the build runs without it\n",
+	}
+	if !slices.Equal(proxyLines, wantLines) || strings.Contains(out.String()+log.String(), secret) {
 		t.Errorf("printed\n%s", out.String())
 	}
 	if got := f.read("with-password"); got != "" || strings.Count(f.read("written"), "\n") != 2 {

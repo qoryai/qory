@@ -282,17 +282,21 @@ var escapes = regexp.MustCompile("(\u009b|\x1b\\[)[0-?]*[ -/]*[@-~]")
 //
 // For the failure line it keeps the text of the last event of level error or higher
 // after which the command wrote no text, raw or start event of level info or higher,
-// else of the last text event of a lower level. build writes a failed fetch of its
-// control manifest at level error and goes on, so the events after it leave that error
-// out. A command such as read-configuration writes the error it stops with as a text
-// event of level debug, which the text log at info leaves out. With no such event, the
-// failure line is the last line that is not an event, as [lastLine] keeps it.
+// else the newer of the last text event of a lower level and the last line that is not
+// an event, as [lastLine] keeps it. build writes a failed fetch of its control manifest
+// at level error and goes on, so the events after it leave that error out. A command
+// such as read-configuration writes the error it stops with as a text event of level
+// debug, which the text log at info leaves out. node writes a crash, such as "FATAL
+// ERROR: ... heap limit", or an uncaught exception's stack, as lines that are not
+// events, after the text events, the version line among them.
 type cliLog struct {
 	log  io.Writer
 	buf  []byte
 	err  string
 	text string
-	rest lastLine
+	// plain says the last line that is not an event, in rest, came after the kept text.
+	plain bool
+	rest  lastLine
 }
 
 // event is a line of the devcontainer command's JSON log.
@@ -341,6 +345,9 @@ func (c *cliLog) line(l []byte) error {
 	var e event
 	if json.Unmarshal(bytes.TrimRight(l, "\r\n"), &e) != nil || !e.known() {
 		_, _ = c.rest.Write(l)
+		if len(bytes.TrimSpace(l)) > 0 {
+			c.plain = true
+		}
 		return c.write(l)
 	}
 	if e.Type == "progress" {
@@ -349,13 +356,13 @@ func (c *cliLog) line(l []byte) error {
 	text := escapes.ReplaceAllString(*e.Text, "")
 	if strings.TrimSpace(text) != "" {
 		if *e.Level >= levelError {
-			c.err = text
+			c.err, c.plain = text, false
 		} else {
 			if *e.Level >= levelInfo && e.Type != "stop" {
 				c.err = ""
 			}
 			if e.Type == "text" {
-				c.text = text
+				c.text, c.plain = text, false
 			}
 		}
 	}
@@ -395,10 +402,11 @@ func (c *cliLog) write(p []byte) error {
 }
 
 // kept is the first line of the kept text that holds more than spaces, without the
-// spaces around it.
+// spaces around it; "" when there is none, or when a line that is not an event came
+// after the kept text of a lower level than error.
 func (c *cliLog) kept() string {
 	text := c.err
-	if text == "" {
+	if text == "" && !c.plain {
 		text = c.text
 	}
 	for l := range strings.Lines(text) {

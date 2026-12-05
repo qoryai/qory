@@ -103,7 +103,8 @@ func TestARunCodeTakesNoStackRuntimeOrArguments(t *testing.T) {
 // a member the schema does not define, a step other than workflow, the step prebuild, the step
 // explore, a work_item in place of a subject, no workflow, which the schema requires for the
 // step workflow, a build whose place qory does not write, a build whose environment_ref is
-// longer than 200 characters, no runtime (no
+// longer than 200 characters, which the schema refuses first (CheckEnvironmentRef is a
+// guard behind it, tested in internal/pool/prebuild/parts_test.go), no runtime (no
 // run settings, null run settings, run settings with no runtime, an empty one, or a null
 // one), a runtime with no descriptor in Forager and no install in qory, a runtime with no
 // headless start, and a runtime qory does not render.
@@ -139,6 +140,7 @@ func TestARunCodeWhoseAnswerQoryDoesNotRunStops(t *testing.T) {
 		{"the step prebuild", codeDocuments(t, func(d map[string]any) { d["step"] = "prebuild" }), broken},
 		{"a build whose place has a secret", build(func(b map[string]any) { b["image_destination"] = "registry.example.com/qak_x" }),
 			"ask Qory Apiary's instance admin: the run's image_destination contains qak_, qrk_, qecr_, qecn_, qecp_, qecg_ or qeci_, which start a secret, and qory writes no image with them to dev.qory.run.built; the code is used"},
+		// The schema refuses it first: CheckEnvironmentRef is a guard behind it.
 		{"a build whose environment_ref is too long", build(func(b map[string]any) { b["environment_ref"] = strings.Repeat("é", 201) }),
 			broken},
 		{"no workflow", codeDocuments(t, func(d map[string]any) { delete(d, "workflow"); delete(d, "harness_hidden") }), broken},

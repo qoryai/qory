@@ -1074,18 +1074,24 @@ func (b *build) runCommands(ctx context.Context, top string) error {
 // step's container gets at [ProxyPath], [ProxyFile] with the proxies' variables and the
 // variables of Env set to CABundle, then ca.pem, a copy of CABundle. The folder is in
 // the temporary folder, which the nested engine reads, and its files are mode 0644: the
-// seed step runs as the wall user, and they contain no password.
+// seed step runs as the wall user, and they contain no password. It prints the line of
+// each proxy that the entries or the build's docker configuration leave out, once.
 func (b *build) wallProxies(config, original string, proxies json.RawMessage) error {
 	entries, withheld, err := proxyEntries(proxies)
 	if err != nil {
 		return err
 	}
-	for _, name := range withheld {
-		b.withheldLine(name)
-	}
-	folder, err := buildConfig(b.tmp, config, original, proxies)
+	folder, left, err := buildConfig(b.tmp, config, original, proxies)
 	if err != nil {
 		return err
+	}
+	for _, name := range left {
+		if !slices.Contains(withheld, name) {
+			withheld = append(withheld, name)
+		}
+	}
+	for _, name := range withheld {
+		b.withheldLine(name)
 	}
 	b.buildEnv = withValue(slices.Clone(b.e.env), "DOCKER_CONFIG", folder)
 	dir := filepath.Join(b.tmp, "proxy")
@@ -1122,7 +1128,8 @@ func (b *build) wallProxies(config, original string, proxies json.RawMessage) er
 
 // withheldLine prints the line of the proxy variable name, which the build runs
 // without: of a NO_PROXY with an @; behind a wall, of a value that is not a URL with a
-// user, [ProxyValue]; elsewhere, of a value with an @, [allowed].
+// user, [ProxyValue], or a proxy of the docker configuration that is not a string;
+// elsewhere, of a value with an @, [allowed].
 func (b *build) withheldLine(name string) {
 	switch {
 	case strings.EqualFold(name, "NO_PROXY"):

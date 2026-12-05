@@ -72,3 +72,19 @@ func TestARunWithABuildNeedsTheMachinesBuildSettings(t *testing.T) {
 		})
 	}
 }
+
+// TestARunWithABuildNeedsTheMachinesBuildSettingsWithNoWall is a run from a run code whose
+// documents have a build, on a machine whose forager.yaml has no wall section: the run
+// stops with the fix on its line, exit 1, closes failed machine_setup_invalid, and its
+// session never joins.
+func TestARunWithABuildNeedsTheMachinesBuildSettingsWithNoWall(t *testing.T) {
+	p := newPushRepo(t, "read")
+	writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml"), "pool:\n  registry: registry.example.com\n  run_config: /srv/pool/runs\n")
+	p.change = withBuild
+	r := p.run(t, func(string) { t.Error("the session joined") }, nil)
+	if cmd.ExitCode(r.err) != 1 {
+		t.Errorf("%v (exit %d), want 1\n%s", r.err, cmd.ExitCode(r.err), r.out)
+	}
+	wants(t, r.out, "qory run: set wall.image, pinned by its digest, wall.user and wall.prebuild_image in forager.yaml: a run that builds its target's image needs them; the code is used\n")
+	wantsMachineSetupInvalid(t, r.closes, r.calls)
+}

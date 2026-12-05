@@ -69,7 +69,8 @@ func TestCLILogKeepsTheErrorReadConfigurationStopsWith(t *testing.T) {
 }
 
 // TestCLILogKeepsTheFirstLineOfAnError is the failure line of an error with a stack: its
-// first line, and not node's warning, the last line on standard error.
+// first line, and not node's warning, which comes before it on standard error and is the
+// last line written to the log, as the error is a text event of level debug.
 func TestCLILogKeepsTheFirstLineOfAnError(t *testing.T) {
 	data := fixture(t, "devcontainer-read-configuration-feature.jsonl")
 	c, log := logOf(t, data, 1)
@@ -135,6 +136,38 @@ func TestCLILogLeavesOutAnErrorTheBuildWentOnFrom(t *testing.T) {
 		{"a later error", `{"type":"text","level":3,"timestamp":3,"text":"Resolving"}` + "\n" + `{"type":"text","level":5,"timestamp":4,"text":"Error: no space left on device"}` + "\n", "Error: no space left on device"},
 	} {
 		got, _ := logOf(t, []byte(data+c.after), 4096)
+		if got.String() != c.want {
+			t.Errorf("%s: the failure line is %q, want %q", c.name, got.String(), c.want)
+		}
+	}
+}
+
+// TestCLILogKeepsALaterLineThatIsNotAnEvent is node's crash after the version line, as
+// lines that are not events: the failure line is the last of them. After an event of
+// level error, the error stays the failure line until an event of level info or higher
+// comes after it; then the crash's last line is.
+func TestCLILogKeepsALaterLineThatIsNotAnEvent(t *testing.T) {
+	const (
+		version  = `{"type":"text","level":3,"timestamp":1,"text":"@devcontainers/cli 0.89.0. Node.js v24.22.3. linux 6.12.0 arm64."}` + "\n"
+		crash    = "\n<--- Last few GCs --->\n\nFATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory\n"
+		fatal    = "FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory"
+		manifest = `{"type":"text","level":5,"timestamp":2,"text":"Failed to fetch control manifest: getaddrinfo EAI_AGAIN features.example.com"}` + "\n"
+		start    = `{"type":"start","level":3,"timestamp":3,"text":"Run: docker build"}` + "\n"
+	)
+	c, _ := logOf(t, []byte(version+crash), 4096)
+	f := &failed{what: "devcontainer build", code: 1, last: c.String(), raw: c.rawLine()}
+	if want := "devcontainer build exited with status 1: " + fatal; f.Error() != want {
+		t.Errorf("the error is %q, want %q", f.Error(), want)
+	}
+	if f.raw != fatal {
+		t.Errorf("the raw line is %q, want %q", f.raw, fatal)
+	}
+	for _, c := range []struct{ name, data, want string }{
+		{"an error, then the crash", version + manifest + crash, "Failed to fetch control manifest: getaddrinfo EAI_AGAIN features.example.com"},
+		{"an error, the crash, then a start event", version + manifest + crash + start, fatal},
+		{"the crash, then a text event", version + crash + `{"type":"text","level":2,"timestamp":4,"text":"Exit code 1"}` + "\n", "Exit code 1"},
+	} {
+		got, _ := logOf(t, []byte(c.data), 3)
 		if got.String() != c.want {
 			t.Errorf("%s: the failure line is %q, want %q", c.name, got.String(), c.want)
 		}

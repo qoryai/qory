@@ -2804,8 +2804,10 @@ These stop it after the redemption, exit 1. The code is used, so each needs a ne
   twice`, with `<type>` cut to 19 characters, or `read_targets or the destinations list
   one entry twice`
 - `ask Qory Apiary's instance admin: the run's <member> …; the code is used`, for
-  documents whose `build` has a place that qory writes to no event: one with upper-case
-  letters, or with `qak_`, `qrk_`, `qecr_`, `qecn_`, `qecp_`, `qecg_` or `qeci_` in it
+  documents whose `build` has a place that `dev.qory.run.built` cannot take: one with
+  `qak_`, `qrk_`, `qecr_`, `qecn_`, `qecp_`, `qecg_` or `qeci_` in it. The schema
+  refuses every other wrong place first, one with upper-case letters among them, with
+  `it breaks documents.schema.json`
 - `set wall.image, pinned by its digest, wall.user and wall.prebuild_image in
   forager.yaml: a run that builds its target's image needs them; the code is used`, for
   documents with `build`, before any container starts, which closes the run with the

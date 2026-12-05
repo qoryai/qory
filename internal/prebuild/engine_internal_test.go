@@ -104,7 +104,7 @@ func TestAllowedStripsAProxysUser(t *testing.T) {
 // TestWallProxiesStripTheUser is the proxies of a docker configuration as the seed
 // step's entries and the build's docker configuration have them: a value with a user
 // without it, a value without one as it is, and a value with an @ that is not such a
-// URL, or a NO_PROXY with an @, left out, of the entries with its name.
+// URL, or a NO_PROXY with an @, left out, with its name.
 func TestWallProxiesStripTheUser(t *testing.T) {
 	proxies := json.RawMessage(`{"default":{"httpProxy":"http://proxy.example.com:3128","httpsProxy":"http://qory:pw@proxy.example.com:3128",` +
 		`"noProxy":"localhost","allProxy":"http:/qory:pw@proxy.example.com:3128"}}`)
@@ -129,9 +129,12 @@ func TestWallProxiesStripTheUser(t *testing.T) {
 	if err := writeDockerConfig(folder, map[string]json.RawMessage{"auths": json.RawMessage(`{}`)}, ""); err != nil {
 		t.Fatal(err)
 	}
-	out, err := buildConfig(dir, folder, "", proxies)
+	out, left, err := buildConfig(dir, folder, "", proxies)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(left, []string{"ALL_PROXY"}) {
+		t.Errorf("the build's docker configuration leaves out %v, want ALL_PROXY", left)
 	}
 	data, err := os.ReadFile(filepath.Join(out, dockerConfigFile))
 	if err != nil {
@@ -149,5 +152,46 @@ func TestWallProxiesStripTheUser(t *testing.T) {
 	}}
 	if !reflect.DeepEqual(got.Proxies, wantProxies) {
 		t.Errorf("the build's proxies are %v, want %v", got.Proxies, wantProxies)
+	}
+}
+
+// TestBuildConfigNamesWhatItLeavesOut is the build's docker configuration of proxies
+// that it leaves out, under every host and in any case: a noProxy with an @, an
+// allProxy and an ftpProxy that have an @ but are not such a URL, a proxy that is not a
+// string, and a member that is none of the proxies, which docker does not read. Each
+// proxy's variable is named once, in the order of [proxyNames]; the other member is
+// not named.
+func TestBuildConfigNamesWhatItLeavesOut(t *testing.T) {
+	proxies := json.RawMessage(`{"default":{"httpProxy":"http://proxy.example.com:3128","noProxy":"localhost,qory@example.com",` +
+		`"FTPProxy":"ftp:/qory:pw@proxy.example.com:21","allProxy":"socks5:/qory:pw@proxy.example.com:1080","extraProxy":"http://proxy.example.com:3128"},` +
+		`"tcp://docker.example:2376":{"httpsProxy":5,"NoProxy":"a@b","httpProxy":"http://qory:pw@proxy.example.com:3128"}}`)
+	dir := t.TempDir()
+	folder := filepath.Join(dir, "docker")
+	if err := writeDockerConfig(folder, map[string]json.RawMessage{}, ""); err != nil {
+		t.Fatal(err)
+	}
+	out, left, err := buildConfig(dir, folder, "", proxies)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "FTP_PROXY"}; !reflect.DeepEqual(left, want) {
+		t.Errorf("the build's docker configuration leaves out %v, want %v", left, want)
+	}
+	data, err := os.ReadFile(filepath.Join(out, dockerConfigFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Proxies map[string]map[string]string `json:"proxies"`
+	}
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("the build's docker configuration is %s: %v", data, err)
+	}
+	want := map[string]map[string]string{
+		"default":                   {"httpProxy": "http://proxy.example.com:3128"},
+		"tcp://docker.example:2376": {"httpProxy": "http://proxy.example.com:3128"},
+	}
+	if !reflect.DeepEqual(got.Proxies, want) {
+		t.Errorf("the build's proxies are %v, want %v", got.Proxies, want)
 	}
 }
