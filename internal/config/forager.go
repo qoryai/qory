@@ -348,9 +348,9 @@ type ForagerWall struct {
 	// name its image by, Forager's OpenSpec.ImagesAllow; nil allows no reference. A list
 	// needs a default image, Image or --image.
 	ImagesAllow []string
-	// PrebuildImage is the name of the entry of Images a prebuild from a run code runs
-	// in behind the wall: one with nested Docker, and so a runtime. Empty is none: such a
-	// prebuild stops before anything is fetched.
+	// PrebuildImage is the name of the entry of Images that a run that builds its
+	// target's image opens in: one with nested Docker, and so a runtime. Empty is none:
+	// such a run stops with machine_setup_invalid before any container starts.
 	PrebuildImage string
 	// Command is the program the adapter runs, such as podman; empty means docker.
 	Command string

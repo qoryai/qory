@@ -29,8 +29,8 @@ const (
 // whatever the values; the values follow on line 2.
 const (
 	textTools       = prefix + "added Chromium, ffmpeg and the parsers in %s"
-	textNoParsers   = "build the prebuild image FROM Qory's agent image, which has the parsers\nthe folder %s has none"
-	textNoNode      = "use a base image that has node, or build the prebuild image FROM Qory's agent image\nthere is no node program at %s"
+	textNoParsers   = "build the image of wall.prebuild_image FROM Qory's agent image, which has the parsers\nthe folder %s has none"
+	textNoNode      = "use a base image with node, or build the image of wall.prebuild_image FROM Qory's agent image\nthere is no node program at %s"
 	textNotServed   = "use a Debian or Ubuntu image: the build adds Chromium only to these\nthis image's ID is %s"
 	textUbuntuRel   = "use Ubuntu 22.04 or 24.04, or Debian: the build adds Chromium only to these\nthis image is Ubuntu %s"
 	textUbuntuArch  = "use an amd64 or arm64 Ubuntu image: the build adds Chromium only for these\nthis image's architecture is %s"
@@ -307,7 +307,7 @@ func toolsDockerfile(base string, kind toolsBase, u user, copyNode bool) string 
     esac \
  && status="$(curl --silent --show-error --proto '=https' --proto-redir '=https' --max-redirs 0 --retry 3 --output /tmp/chromium.zip --write-out '%{http_code}' "` + chromiumSiteURL + `$archive" || true)" \
  && { test "$status" = 200 \
-      || { echo "Check that the prebuild can reach storage.googleapis.com." >&2; echo "the download of ` + chromiumSiteURL + `$archive returned status $status, not 200" >&2; exit 1; }; } \
+      || { echo "Check that the build can reach storage.googleapis.com." >&2; echo "the download of ` + chromiumSiteURL + `$archive returned status $status, not 200" >&2; exit 1; }; } \
  && { echo "$sum  /tmp/chromium.zip" | sha256sum -c - \
       || { echo "Update the sums in internal/prebuild/tools.go: the download of $archive is not Chromium ` + ChromiumVersion + `" >&2; exit 1; }; } \
  && mkdir /tmp/chromium && unzip -q /tmp/chromium.zip -d /tmp/chromium \

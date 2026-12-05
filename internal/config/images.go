@@ -150,9 +150,9 @@ func readImagesAllow(path string, node *yaml.Node) ([]string, error) {
 }
 
 // readPrebuildImage reads wall.prebuild_image, the name of the entry of images, the
-// wall.images the file defines, that a prebuild from a run code runs in: an entry with
-// docker: true, which [readImages] has checked has a runtime. The refusal starts with
-// the fix and quotes the name.
+// wall.images the file defines, that a run that builds its target's image opens in: an
+// entry with docker: true, which [readImages] has checked has a runtime. The refusal
+// starts with the fix and quotes the name.
 func readPrebuildImage(path, name string, images []ForagerImage) (string, error) {
 	shown := accesskey.ShownName(name, true)
 	i := slices.IndexFunc(images, func(i ForagerImage) bool { return i.Name == name })

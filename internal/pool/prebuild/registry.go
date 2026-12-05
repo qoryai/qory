@@ -43,8 +43,8 @@ var manifestTimeout = 30 * time.Second
 
 // The words of a manifest's read. Each is one format string.
 const (
-	textNoImagetools = "check that the prebuild image has docker on its PATH: docker buildx imagetools inspect could not be started: %w"
-	textNotInspected = "check that the prebuild image has docker buildx and that the run's egress reaches the registry %s: docker buildx imagetools inspect --raw of the pushed image failed: %s"
+	textNoImagetools = "check that the image of wall.prebuild_image has docker on its PATH: docker buildx imagetools inspect could not be started: %w"
+	textNotInspected = "check that the image of wall.prebuild_image has docker buildx and that the run's egress reaches the registry %s: docker buildx imagetools inspect --raw of the pushed image failed: %s"
 )
 
 // digestShape is a digest of the SHA-256 of a content: sha256: and 64 lower-case

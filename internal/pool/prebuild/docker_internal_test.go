@@ -33,3 +33,19 @@ func TestDockerIsFoundOnTheStepsPATH(t *testing.T) {
 		t.Errorf("podman is %q, want the name", got)
 	}
 }
+
+// TestDockerNotStartedForTheDigestOrTheManifest is a pusher whose docker does not exist:
+// the read of the pushed image's digest and the read of its manifest each fail with the
+// fix first, the image of wall.prebuild_image.
+func TestDockerNotStartedForTheDigestOrTheManifest(t *testing.T) {
+	p := pusher{docker: filepath.Join(t.TempDir(), "docker"), dir: t.TempDir()}
+	const digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+	_, _, err := p.digest(t.Context(), "localhost:5001/acme/shop:1", "localhost:5001/acme/shop")
+	if want := "check that the image of wall.prebuild_image has docker on its PATH: docker image inspect could not be started: "; err == nil || !strings.HasPrefix(err.Error(), want) {
+		t.Errorf("digest: %v, want it to start with %q", err, want)
+	}
+	_, err = p.readManifest(t.Context(), "localhost:5001/acme/shop", digest)
+	if want := "check that the image of wall.prebuild_image has docker on its PATH: docker buildx imagetools inspect could not be started: "; err == nil || !strings.HasPrefix(err.Error(), want) {
+		t.Errorf("readManifest: %v, want it to start with %q", err, want)
+	}
+}

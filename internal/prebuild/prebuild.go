@@ -136,7 +136,7 @@ const (
 	textEnvImage     = "the image sets %s in its environment, which change what the agent does; the image is removed"
 	textProxyBaked   = "the final image sets %s in its environment to a value the image before the commands did not; the image is removed"
 	textSizeUnread   = "docker image inspect printed a size that does not read: %s"
-	textTooBig       = "The repository's image is over the limit for a prebuilt image.\n  The image is %s, before qory adds Chromium, ffmpeg and the parsers.\n  The limit is %s.%s"
+	textTooBig       = "The repository's image is over the limit for an environment image.\n  The image is %s, before qory adds Chromium, ffmpeg and the parsers.\n  The limit is %s.%s"
 	textTooBigGone   = " The image is removed."
 	textNotCopied    = "the repository could not be copied to " + Workspace + ": %s"
 	textConfigUnread = "docker image inspect printed a configuration that does not read"
@@ -177,8 +177,8 @@ var (
 )
 
 // ErrNoConfiguration is a repository with no configuration: nothing is built, and a
-// line says so.
-var ErrNoConfiguration = errors.New("no development container configuration")
+// line says so. Its text is the fix the run prints after [Prefix].
+var ErrNoConfiguration = errors.New("add a development container configuration, such as .devcontainer/devcontainer.json, to the target's default branch: the build found none")
 
 // ErrLimit is a build that ran past [Limit]; ErrStopped one whose context ended
 // otherwise, by a signal. Either way, what it started is ended and removed.
@@ -194,7 +194,7 @@ var ErrImageMissing = errors.New("the environment image is not in its registry")
 
 // ErrImageTooLarge is a repository image over [Options.LargestImageBytes]. The build's
 // error matches it with errors.Is, and its text is [textTooBig].
-var ErrImageTooLarge = errors.New("the repository's image is over the limit for a prebuilt image")
+var ErrImageTooLarge = errors.New("the repository's image is over the limit for an environment image")
 
 // tooLargeError is the refusal of a repository image over the limit, with its text.
 type tooLargeError struct{ text string }

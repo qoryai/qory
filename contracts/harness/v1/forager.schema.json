@@ -519,7 +519,7 @@
           }
         },
         "prebuild_image": {
-          "description": "The name of the image of images a prebuild from a run code runs in, behind the wall of its run: one with docker true and a runtime, such as Qory's prebuild image under sysbox-runc. Default none: such a prebuild stops before anything is fetched.",
+          "description": "The name of the image of images that a run that builds its target's image opens in: one with docker true and a runtime, such as Qory's prebuild image under sysbox-runc. Default none: such a run stops with machine_setup_invalid before any container starts.",
           "type": "string",
           "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$"
         },

@@ -48,8 +48,8 @@ func TestRunPrebuildAndFetchOnlyAreGone(t *testing.T) {
 	}
 }
 
-// TestRunPrebuildStepIsHidden is the verb a prebuild from a run code runs behind the
-// wall of its run: in the tree, hidden from the help and the command reference. A wrong
+// TestRunPrebuildStepIsHidden is the verb that a run that builds its target's image runs
+// behind its wall: in the tree, hidden from the help and the command reference. A wrong
 // argument is an input error, before anything is built.
 func TestRunPrebuildStepIsHidden(t *testing.T) {
 	if c, _, _ := cmd.Root().Find([]string{"run", "prebuild-step"}); c == nil || c.Name() != "prebuild-step" || !c.Hidden {

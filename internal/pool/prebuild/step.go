@@ -296,7 +296,7 @@ func (s StepSettings) run(ctx context.Context, st Step, res *stepResult) (string
 	switch {
 	case ctx.Err() != nil:
 		return stoppedBuild, fmt.Errorf(textStoppedBuild, context.Cause(ctx))
-	case errors.Is(err, devimage.ErrNoConfiguration), errors.Is(err, devimage.ErrLimit):
+	case errors.Is(err, devimage.ErrLimit):
 		return stoppedBuild, err
 	case err != nil:
 		return stoppedBuild, fmt.Errorf(devimage.Prefix+"%w", err)
@@ -415,7 +415,7 @@ type inspected struct {
 func (p pusher) digest(ctx context.Context, tag, name string) (string, platform, error) {
 	docker, err := exec.LookPath(p.docker)
 	if err != nil {
-		return "", platform{}, fmt.Errorf("check that the prebuild image has docker on its PATH: docker image inspect could not be started: %w", err)
+		return "", platform{}, fmt.Errorf("check that the image of wall.prebuild_image has docker on its PATH: docker image inspect could not be started: %w", err)
 	}
 	cmd := exec.CommandContext(ctx, docker, "image", "inspect", "--format", inspectFormat, tag)
 	cmd.Dir, cmd.Env = p.dir, p.env
@@ -430,13 +430,13 @@ func (p pusher) digest(ctx context.Context, tag, name string) (string, platform,
 	}
 	var got inspected
 	if err := jsonv2.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &got); err != nil {
-		return "", platform{}, errors.New("check the prebuild image's docker: docker image inspect printed no image that qory reads")
+		return "", platform{}, errors.New("check docker in the image of wall.prebuild_image: docker image inspect printed no image that qory reads")
 	}
 	digest := ""
 	for _, d := range got.RepoDigests {
 		if rest, ok := strings.CutPrefix(d, name+"@"); ok {
 			if digest != "" && digest != rest {
-				return "", platform{}, errors.New("check the prebuild image's docker: docker image inspect lists two digests of the image in the registry")
+				return "", platform{}, errors.New("check docker in the image of wall.prebuild_image: docker image inspect lists two digests of the image in the registry")
 			}
 			digest = rest
 		}
@@ -472,7 +472,7 @@ func (p pusher) push(ctx context.Context, tag string) error {
 	case ctx.Err() != nil:
 		return fmt.Errorf(textStoppedPush, context.Cause(ctx))
 	case err != nil:
-		return fmt.Errorf("check that the prebuild image has docker on its PATH: docker push could not be started: %w", err)
+		return fmt.Errorf("check that the image of wall.prebuild_image has docker on its PATH: docker push could not be started: %w", err)
 	case pushed != (child.Result{}):
 		return fmt.Errorf("check docker push's lines behind the wall, and that the run's egress reaches the registry: docker push %s", ended(pushed))
 	}

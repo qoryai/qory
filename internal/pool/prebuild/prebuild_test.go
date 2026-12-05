@@ -328,8 +328,12 @@ func (e *env) join(ctx context.Context, spec session.SessionSpec) (*session.Resu
 	if err != nil {
 		return nil, err
 	}
+	docker := e.docker
+	if docker == "" {
+		docker = os.Args[0]
+	}
 	stepErr := prebuild.RunStep(ctx, st, prebuild.StepSettings{
-		Dir: spec.Dir, Env: e.stepEnv(), Docker: os.Args[0], Build: e.build, Out: spec.Stdout, Log: spec.Stderr, Grace: time.Second,
+		Dir: spec.Dir, Env: e.stepEnv(), Docker: docker, Build: e.build, Out: spec.Stdout, Log: spec.Stderr, Grace: time.Second,
 	})
 	code := e.script.Exit
 	if stepErr != nil && code == 0 {
@@ -423,7 +427,7 @@ func (e *env) build(ctx context.Context, o devimage.Options) (devimage.Result, e
 
 // testTooBig is the build's refusal of an image over the run's largest size, as
 // internal/prebuild writes it.
-const testTooBig = "The repository's image is over the limit for a prebuilt image.\n  The image is 5.0 GB (5000000001 bytes).\n  The limit is 5.0 GB (5000000000 bytes). The image is removed."
+const testTooBig = "The repository's image is over the limit for an environment image.\n  The image is 5.0 GB (5000000001 bytes).\n  The limit is 5.0 GB (5000000000 bytes). The image is removed."
 
 // pullError is the fake build's failed pull of the environment image, as the build
 // returns it: [devimage.ErrImageMissing] when missing is set.
@@ -549,6 +553,8 @@ type env struct {
 	joins []session.SessionSpec
 	// largest is the run's LargestImageBytes, 0 for none.
 	largest int64
+	// docker is the step's StepSettings.Docker; "" is this test program, the fake docker.
+	docker string
 }
 
 func (e *env) log(line string) { e.mu.Lock(); e.logs = append(e.logs, line); e.mu.Unlock() }
@@ -1195,6 +1201,73 @@ func TestBuildEnvironmentPushFails(t *testing.T) {
 	e.noLeak(t, err)
 }
 
+// TestBuildWithoutConfiguration is a repository with no development container
+// configuration: the build's line, through the step and its result, is the fix after
+// build: , nothing is pushed or reported, and the end code is prebuild_failed.
+func TestBuildWithoutConfiguration(t *testing.T) {
+	e := newEnv(t)
+	e.script.Build = "none"
+	res, err := e.launch(t, false)
+	const want = "build: add a development container configuration, such as .devcontainer/devcontainer.json, to the target's default branch: the build found none"
+	if err == nil || err.Error() != want {
+		t.Errorf("%v, want %q", err, want)
+	}
+	if !prebuild.WroteError(err) {
+		t.Errorf("%v is not the error the step wrote to its result", err)
+	}
+	if got := e.tags(t, "pushed"); len(got) != 0 {
+		t.Errorf("docker push pushed %q", got)
+	}
+	if len(e.reported()) != 0 || res.Code != contracts.EndCodePrebuildFailed {
+		t.Errorf("reported %+v, end code %q", e.reported(), res.Code)
+	}
+	e.noLeak(t, err)
+}
+
+// TestBuildPushNotStarted is a step whose docker does not exist: docker push does not
+// start, nothing is pushed or reported, and the error starts with the fix, the image of
+// wall.prebuild_image.
+func TestBuildPushNotStarted(t *testing.T) {
+	e := newEnv(t)
+	e.docker = filepath.Join(t.TempDir(), "docker")
+	res, err := e.launch(t, false)
+	const want = "check that the image of wall.prebuild_image has docker on its PATH: docker push could not be started: "
+	if err == nil || !strings.HasPrefix(err.Error(), want) {
+		t.Errorf("%v, want it to start with %q", err, want)
+	}
+	if len(e.reported()) != 0 || res.Code != contracts.EndCodePrebuildFailed {
+		t.Errorf("reported %+v, end code %q", e.reported(), res.Code)
+	}
+	e.noLeak(t, err)
+}
+
+// TestBuildImageInspectNotRead is a docker image inspect of the pushed image whose
+// output is not one image, or lists two digests of it under its name: the store fails
+// with the fix, docker in the image of wall.prebuild_image, and nothing is reported.
+func TestBuildImageInspectNotRead(t *testing.T) {
+	two, _ := json.Marshal(map[string]any{
+		"repo_digests": []string{testDestination + "@sha256:" + strings.Repeat("a", 64), testDestination + "@sha256:" + strings.Repeat("b", 64)},
+		"os":           "linux", "architecture": "arm64",
+	})
+	for _, c := range []struct{ name, inspect, want string }{
+		{"not JSON", "not an image", "check docker in the image of wall.prebuild_image: docker image inspect printed no image that qory reads"},
+		{"two digests", string(two), "check docker in the image of wall.prebuild_image: docker image inspect lists two digests of the image in the registry"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.script.Inspect = c.inspect
+			res, err := e.launch(t, false)
+			if err == nil || err.Error() != c.want {
+				t.Errorf("%v, want %q", err, c.want)
+			}
+			if len(e.reported()) != 0 || res.Code != contracts.EndCodePrebuildFailed {
+				t.Errorf("reported %+v, end code %q", e.reported(), res.Code)
+			}
+			e.noLeak(t, err)
+		})
+	}
+}
+
 func TestBuildIndex(t *testing.T) {
 	const oci, index = "application/vnd.oci.image.manifest.v1+json", "application/vnd.oci.image.index.v1+json"
 	for _, c := range []struct {
@@ -1325,7 +1398,7 @@ func TestBuildManifestReadAtItsTimeLimit(t *testing.T) {
 	e := newEnv(t)
 	e.script.Block = "manifest"
 	_, err := e.launch(t, false)
-	want := "check that the prebuild image has docker buildx and that the run's egress reaches the registry localhost:5001: docker buildx imagetools inspect --raw of the pushed image failed: it ran past its time limit of 200ms"
+	want := "check that the image of wall.prebuild_image has docker buildx and that the run's egress reaches the registry localhost:5001: docker buildx imagetools inspect --raw of the pushed image failed: it ran past its time limit of 200ms"
 	if err == nil || err.Error() != want {
 		t.Errorf("%v, want %q", err, want)
 	}
@@ -1340,7 +1413,7 @@ func TestBuildManifestNotRead(t *testing.T) {
 	missing := "sha256:" + strings.Repeat("0", 64)
 	e.inspect(missing, "linux", "arm64", "")
 	_, err := e.launch(t, false)
-	want := "check that the prebuild image has docker buildx and that the run's egress reaches the registry localhost:5001: docker buildx imagetools inspect --raw of the pushed image failed: exit status 1"
+	want := "check that the image of wall.prebuild_image has docker buildx and that the run's egress reaches the registry localhost:5001: docker buildx imagetools inspect --raw of the pushed image failed: exit status 1"
 	if err == nil || err.Error() != want {
 		t.Errorf("%v, want %q", err, want)
 	}

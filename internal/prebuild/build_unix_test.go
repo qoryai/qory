@@ -825,7 +825,7 @@ func TestBuildKeepsAnImageOfAnySize(t *testing.T) {
 }
 
 // tooBig is line 1 of the refusal of a repository's image over the largest size.
-const tooBig = "The repository's image is over the limit for a prebuilt image."
+const tooBig = "The repository's image is over the limit for an environment image."
 
 // sizeOf is the file of the fake docker that sets the size of image ref.
 func sizeOf(ref string) string { return "size-" + strings.NewReplacer(":", "_", "/", "_").Replace(ref) }
