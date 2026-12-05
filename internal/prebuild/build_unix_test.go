@@ -1100,50 +1100,72 @@ func TestBuildRefusesAnImageEnvironmentThatWidensTheAgent(t *testing.T) {
 }
 
 // TestBuildPassesTheProxies is a machine with proxies and certificate authorities: the
-// devcontainer command and docker get them, a proxy whose URL has a user without the
-// user, and not a proxy that has an @ but is not such a URL, which a line names and no
-// output quotes; and docker create gets none, so the commands' container has none.
+// devcontainer command and docker get them, and docker create gets none, so the
+// commands' container has none. Behind a wall, a proxy whose URL has a user comes
+// without the user, and a proxy that has an @ but is not such a URL is left out, which
+// a line names. Without a wall, every proxy with an @ is left out, which a line names.
+// No output quotes a proxy's value, and a NO_PROXY with an @ is left out with its line.
 func TestBuildPassesTheProxies(t *testing.T) {
-	f := newFakes(t)
-	t.Setenv("HTTPS_PROXY", "http://proxy.example.com:3128")
-	t.Setenv("no_proxy", "localhost,.example.com")
-	t.Setenv("SSL_CERT_FILE", "/etc/ssl/certs/ca.pem")
-	t.Setenv("HTTP_PROXY", "http://agent:pw-"+secret+"@proxy.example.com:3128")
-	t.Setenv("all_proxy", "socks5://agent-"+secret+"@proxy.example.com:1080")
-	t.Setenv("http_proxy", "http:/agent:pw-"+secret+"@proxy.example.com:3128")
-	var out, log bytes.Buffer
-	_, err := prebuild.Build(t.Context(), options(t, repository(t, shopConfig), &out, &log))
-	if err != nil {
-		t.Fatalf("Build: %v", err)
-	}
-	lines := strings.Split(out.String(), "\n")
-	want := "prebuild: http_proxy has an @ but is not a URL such as http://user:password@host:port; the build runs without it"
-	if len(lines) < 2 || lines[0] != want || strings.Contains(lines[1], "_PROXY") || strings.Contains(lines[1], "_proxy") {
-		t.Errorf("printed\n%s", out.String())
-	}
-	if strings.Contains(out.String()+log.String(), secret) {
-		t.Error("the output quotes a proxy's value")
-	}
-	for _, program := range []string{"docker", "devcontainer"} {
-		env := strings.Split(f.read(program+".env"), "\n")
-		for _, kv := range []string{
-			"HTTPS_PROXY=http://proxy.example.com:3128", "no_proxy=localhost,.example.com", "SSL_CERT_FILE=/etc/ssl/certs/ca.pem",
-			"HTTP_PROXY=http://proxy.example.com:3128", "all_proxy=socks5://proxy.example.com:1080",
-		} {
-			if !slices.Contains(env, kv) {
-				t.Errorf("%s did not get %s", program, kv)
+	for _, walled := range []bool{false, true} {
+		f := newFakes(t)
+		t.Setenv("HTTPS_PROXY", "http://proxy.example.com:3128")
+		t.Setenv("no_proxy", "localhost,.example.com")
+		t.Setenv("NO_PROXY", "localhost,agent@example.com")
+		t.Setenv("SSL_CERT_FILE", "/etc/ssl/certs/ca.pem")
+		t.Setenv("HTTP_PROXY", "http://agent:pw-"+secret+"@proxy.example.com:3128")
+		t.Setenv("all_proxy", "socks5://agent-"+secret+"@proxy.example.com:1080")
+		t.Setenv("http_proxy", "http:/agent:pw-"+secret+"@proxy.example.com:3128")
+		var out, log bytes.Buffer
+		o := options(t, repository(t, shopConfig), &out, &log)
+		o.Walled = walled
+		if _, err := prebuild.Build(t.Context(), o); err != nil {
+			t.Fatalf("walled %v: Build: %v", walled, err)
+		}
+		var withheld []string
+		for l := range strings.Lines(out.String()) {
+			if strings.Contains(strings.ToUpper(l), "_PROXY") {
+				withheld = append(withheld, strings.TrimSuffix(l, "\n"))
 			}
 		}
-		for _, kv := range env {
-			name, _, _ := strings.Cut(kv, "=")
-			if strings.Contains(kv, secret) || strings.Contains(strings.ToUpper(name), "PROXY") && strings.Contains(kv, "agent") || name == "http_proxy" {
-				t.Errorf("%s got %s", program, kv)
+		noProxy := "prebuild: NO_PROXY has an @, which a list of host names does not have; the build runs without it"
+		want := []string{
+			"prebuild: HTTP_PROXY holds an @, which can put a user name or a password in a URL, a secret; the build runs without it",
+			noProxy,
+			"prebuild: all_proxy holds an @, which can put a user name or a password in a URL, a secret; the build runs without it",
+			"prebuild: http_proxy holds an @, which can put a user name or a password in a URL, a secret; the build runs without it",
+		}
+		passed := []string{"HTTPS_PROXY=http://proxy.example.com:3128", "no_proxy=localhost,.example.com", "SSL_CERT_FILE=/etc/ssl/certs/ca.pem"}
+		if walled {
+			want = []string{noProxy, "prebuild: http_proxy has an @ but is not a URL such as http://user:password@host:port; the build runs without it"}
+			passed = append(passed, "HTTP_PROXY=http://proxy.example.com:3128", "all_proxy=socks5://proxy.example.com:1080")
+		}
+		slices.Sort(withheld)
+		slices.Sort(want)
+		if !slices.Equal(withheld, want) {
+			t.Errorf("walled %v: printed\n%s", walled, out.String())
+		}
+		if strings.Contains(out.String()+log.String(), secret) {
+			t.Errorf("walled %v: the output quotes a proxy's value", walled)
+		}
+		for _, program := range []string{"docker", "devcontainer"} {
+			env := strings.Split(f.read(program+".env"), "\n")
+			for _, kv := range passed {
+				if !slices.Contains(env, kv) {
+					t.Errorf("walled %v: %s did not get %s", walled, program, kv)
+				}
+			}
+			for _, kv := range env {
+				name, _, _ := strings.Cut(kv, "=")
+				if strings.Contains(kv, secret) || strings.Contains(strings.ToUpper(name), "PROXY") && strings.Contains(kv, "agent") ||
+					name == "http_proxy" || name == "NO_PROXY" || !walled && (name == "HTTP_PROXY" || name == "all_proxy") {
+					t.Errorf("walled %v: %s got %s", walled, program, kv)
+				}
 			}
 		}
-	}
-	for _, l := range f.calls("docker") {
-		if strings.HasPrefix(l, "create") && strings.Contains(strings.ToLower(l), "proxy") {
-			t.Errorf("docker %s", l)
+		for _, l := range f.calls("docker") {
+			if strings.HasPrefix(l, "create") && strings.Contains(strings.ToLower(l), "proxy") {
+				t.Errorf("walled %v: docker %s", walled, l)
+			}
 		}
 	}
 }

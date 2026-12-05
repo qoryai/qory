@@ -2816,8 +2816,8 @@ is set to, with no agent:
    commands get the proxy and the run's authorities from a folder bound read-only at
    `/qory/proxy`, never from the container's environment.
 5. The helper pushes the environment image, when the build kept one apart, then the
-   target image, with `docker push` through the run's proxy and a docker configuration
-   that has no login. It writes what it pushed to `out/result.json`.
+   target image, with `docker push` through the run's proxy, without its user name and
+   password, and a docker configuration that has no login. It writes what it pushed to `out/result.json`.
 6. qory reads `out/result.json`: a regular file of at most 1 MiB, opened without
    following a link, whose images are under `image_destination` and
    `environment_destination`. Then qory writes the run's `dev.qory.run.built`: the target

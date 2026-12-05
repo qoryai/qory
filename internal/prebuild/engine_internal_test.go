@@ -69,32 +69,42 @@ func TestWithoutUser(t *testing.T) {
 }
 
 // TestAllowedStripsAProxysUser is the environment the programs get: the allowed
-// variables, the proxies and authorities among them, a proxy with a user without it,
-// and not a proxy that does not read as a URL, which is named once.
+// variables, the proxies and authorities among them. Behind a wall, a proxy with a user
+// comes without it, and a proxy that does not read as a URL with a user, or a NO_PROXY
+// with an @, is left out and named once. Without a wall, every proxy with an @ is left
+// out and named once.
 func TestAllowedStripsAProxysUser(t *testing.T) {
 	env := []string{
 		"PATH=/usr/bin", "GITHUB_TOKEN=x", "HTTPS_PROXY=http://proxy.example.com:3128",
 		"http_proxy=http://user:pw@proxy.example.com", "NO_PROXY=localhost,.example.com",
 		"http_proxy=http://user:pw2@proxy.example.com:3128", "all_proxy=user:pw@proxy.example.com:1080",
-		"all_proxy=http:/user:pw@proxy.example.com", "SSL_CERT_FILE=/etc/ssl/ca.pem", "BUILDX_BUILDER=remote", "BUILDX_CONFIG=/etc/buildx",
+		"all_proxy=http:/user:pw@proxy.example.com", "no_proxy=user@example.com", "SSL_CERT_FILE=/etc/ssl/ca.pem",
+		"BUILDX_BUILDER=remote", "BUILDX_CONFIG=/etc/buildx",
 	}
-	out, withheld := allowed(env)
+	out, withheld := allowed(env, true)
 	want := []string{
 		"PATH=/usr/bin", "HTTPS_PROXY=http://proxy.example.com:3128", "http_proxy=http://proxy.example.com",
 		"NO_PROXY=localhost,.example.com", "http_proxy=http://proxy.example.com:3128", "SSL_CERT_FILE=/etc/ssl/ca.pem",
 	}
-	if !reflect.DeepEqual(out, want) {
-		t.Errorf("allowed is %v, want %v", out, want)
+	if !reflect.DeepEqual(out, want) || !reflect.DeepEqual(withheld, []string{"all_proxy", "no_proxy"}) {
+		t.Errorf("behind a wall, allowed is %v, withheld %v; want %v", out, withheld, want)
 	}
-	if !reflect.DeepEqual(withheld, []string{"all_proxy"}) {
-		t.Errorf("withheld is %v", withheld)
+	out, withheld = allowed(env, false)
+	want = []string{"PATH=/usr/bin", "HTTPS_PROXY=http://proxy.example.com:3128", "NO_PROXY=localhost,.example.com", "SSL_CERT_FILE=/etc/ssl/ca.pem"}
+	if !reflect.DeepEqual(out, want) || !reflect.DeepEqual(withheld, []string{"http_proxy", "all_proxy", "no_proxy"}) {
+		t.Errorf("without a wall, allowed is %v, withheld %v; want %v", out, withheld, want)
+	}
+	for _, c := range []struct{ name, value string }{{"NO_PROXY", "http://user:pw@proxy.example.com"}, {"no_proxy", "a@b"}} {
+		if v, ok := ProxyValue(c.name, c.value); ok || v != "" {
+			t.Errorf("ProxyValue(%s, %q) is %q, %v", c.name, c.value, v, ok)
+		}
 	}
 }
 
 // TestWallProxiesStripTheUser is the proxies of a docker configuration as the seed
 // step's entries and the build's docker configuration have them: a value with a user
 // without it, a value without one as it is, and a value with an @ that is not such a
-// URL left out, of the entries with its name.
+// URL, or a NO_PROXY with an @, left out, of the entries with its name.
 func TestWallProxiesStripTheUser(t *testing.T) {
 	proxies := json.RawMessage(`{"default":{"httpProxy":"http://proxy.example.com:3128","httpsProxy":"http://qory:pw@proxy.example.com:3128",` +
 		`"noProxy":"localhost","allProxy":"http:/qory:pw@proxy.example.com:3128"}}`)
@@ -110,8 +120,8 @@ func TestWallProxiesStripTheUser(t *testing.T) {
 	if !reflect.DeepEqual(entries, want) || withheld != nil {
 		t.Errorf("the entries are %v, withheld %v; want %v", entries, withheld, want)
 	}
-	entries, withheld, _ = proxyEntries(json.RawMessage(`{"default":{"httpProxy":"http:/qory:pw@proxy.example.com:3128"}}`))
-	if entries != nil || !reflect.DeepEqual(withheld, []string{"HTTP_PROXY"}) {
+	entries, withheld, _ = proxyEntries(json.RawMessage(`{"default":{"httpProxy":"http:/qory:pw@proxy.example.com:3128","noProxy":"qory@example.com"}}`))
+	if entries != nil || !reflect.DeepEqual(withheld, []string{"HTTP_PROXY", "NO_PROXY"}) {
 		t.Errorf("the entries are %v, withheld %v", entries, withheld)
 	}
 	dir := t.TempDir()

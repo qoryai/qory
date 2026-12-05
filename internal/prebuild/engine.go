@@ -56,18 +56,20 @@ var ProxyEnv = []string{
 var CAEnv = []string{"SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"}
 
 // allowed is the entries of env [AllowedEnv] names, in the order of env; a variable env
-// sets twice keeps its last value, as a process reads it. A proxy variable's value is
-// as [withoutUser] has it, so no program gets a proxy's user name or password; a value
-// it leaves out is left out, and its name is in withheld, once.
-func allowed(env []string) (out, withheld []string) {
+// sets twice keeps its last value, as a process reads it. Behind a wall, a proxy
+// variable's value is as [ProxyValue] has it, so no program gets a proxy's user name or
+// password. Elsewhere a proxy variable whose value may carry user information, as
+// [carriesUser] has it, holds a secret of the machine's proxy, which the build does not
+// pass on. A value left out is left out, and its name is in withheld, once.
+func allowed(env []string, walled bool) (out, withheld []string) {
 	for _, kv := range env {
 		name, value, ok := strings.Cut(kv, "=")
 		if !ok || !slices.Contains(AllowedEnv, name) {
 			continue
 		}
 		if slices.Contains(ProxyEnv, name) {
-			v, ok := withoutUser(value)
-			if !ok {
+			v, ok := ProxyValue(name, value)
+			if !ok || !walled && carriesUser(value) {
 				if !slices.Contains(withheld, name) {
 					withheld = append(withheld, name)
 				}
@@ -78,6 +80,17 @@ func allowed(env []string) (out, withheld []string) {
 		out = append(out, kv)
 	}
 	return out, withheld
+}
+
+// ProxyValue is the value of the proxy variable name as a program behind a wall gets
+// it: the value without its user information, as [withoutUser] has it. ok is false
+// when the program gets none: for a value withoutUser leaves out, and for a NO_PROXY,
+// in either case, with an @, which a list of host names does not have.
+func ProxyValue(name, value string) (string, bool) {
+	if strings.EqualFold(name, "NO_PROXY") && carriesUser(value) {
+		return "", false
+	}
+	return withoutUser(value)
 }
 
 // withoutUser is a proxy value without its user information, user@ or user:password@:

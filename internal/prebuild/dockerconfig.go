@@ -113,7 +113,7 @@ func writeDockerConfig(folder string, members map[string]json.RawMessage, origin
 // behind a wall: the build's, folder, with the original's proxies, so docker passes them
 // to the build's steps as Docker's predefined build arguments, HTTP_PROXY, HTTPS_PROXY
 // and NO_PROXY in both cases, which the image does not keep. Each proxy is as
-// [withoutUser] has it, so no step gets a proxy's user name or password; a proxy it
+// [ProxyValue] has it, so no step gets a proxy's user name or password; a proxy it
 // leaves out, and a member that is not a string, is left out. noProxy is kept as it is.
 // It returns its folder.
 func buildConfig(dir, folder, original string, proxies json.RawMessage) (string, error) {
@@ -139,7 +139,7 @@ func buildConfig(dir, folder, original string, proxies json.RawMessage) (string,
 				delete(host, name)
 				continue
 			}
-			v, ok := withoutUser(value)
+			v, ok := ProxyValue(name, value)
 			if !ok {
 				delete(host, name)
 				continue
@@ -167,7 +167,7 @@ type configProxies struct {
 // proxyEntries are the default proxies of a docker configuration's proxies member as
 // variables, NAME=value, in both cases, in the order HTTP_PROXY, HTTPS_PROXY, NO_PROXY:
 // what the seed step's commands get behind a wall. A member that does not read is
-// refused. Each value is as [withoutUser] has it; a value it leaves out is left out,
+// refused. Each value is as [ProxyValue] has it; a value it leaves out is left out,
 // and its name is in withheld.
 func proxyEntries(proxies json.RawMessage) (entries, withheld []string, err error) {
 	var p configProxies
@@ -175,7 +175,7 @@ func proxyEntries(proxies json.RawMessage) (entries, withheld []string, err erro
 		return nil, nil, refused(errors.New(textProxiesUnread))
 	}
 	for _, v := range []struct{ name, value string }{{"HTTP_PROXY", p.Default.HTTPProxy}, {"HTTPS_PROXY", p.Default.HTTPSProxy}, {"NO_PROXY", p.Default.NoProxy}} {
-		value, ok := withoutUser(v.value)
+		value, ok := ProxyValue(v.name, v.value)
 		switch {
 		case !ok:
 			withheld = append(withheld, v.name)
