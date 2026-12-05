@@ -47,7 +47,8 @@ release may change what an existing document does, and states it under Upgrading
     Forager's build join runs `qory run prebuild-step` behind the wall, with none of the
     run's variables. It builds on the wall's nested Docker in two steps: the environment
     image from the development container configuration, tagged
-    `<environment_destination>:<run id>`, then the target image from it, with the tools
+    `<environment_destination>:<run id>` when the build keeps it apart, then the target
+    image from it, with the tools
     and the wall user added, tagged `<image_destination>:<run id>`. It pushes the
     environment image, when the build keeps one apart and the documents set no
     `environment_image`, then the target image, through the run's proxy with no login,

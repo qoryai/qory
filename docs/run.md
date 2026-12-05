@@ -2945,9 +2945,9 @@ wrote them, with no `qory run: ` before them, and never to the status descriptor
 **The build's two steps.** `qory run prebuild-step` builds the development container
 configuration of the fetched repository on the wall's nested Docker, in two steps:
 
-1. The environment step builds the environment image from the configuration, tagged
-   `<build.environment_destination>:<run id>`. The build keeps this image apart, and
-   pushes it, only when the image depends on the files in `.devcontainer/` alone: no
+1. The environment step builds the environment image from the configuration. The build
+   keeps this image apart, tagged `<build.environment_destination>:<run id>`, and
+   pushes it, only when the image depends on the configuration alone: no
    Dockerfile, build context or local feature outside `.devcontainer/`, and no
    `${localEnv:…}`, `${env:…}`, `${localWorkspaceFolder…}` or `${devcontainerId}` in
    `image`, `build` or `features`. Otherwise it prints `build: kept no separate
