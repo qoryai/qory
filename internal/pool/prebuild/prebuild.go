@@ -105,8 +105,9 @@ const (
 	textNotServer   = buildPrefix + "set a run configuration for the run's workspace in Qory Apiary: the build runs under its policy alone, and the run's policy is %s"
 	textNotRegistry = "set pool.registry to the registry of Qory Apiary's QORY_REGISTRY, or ask its instance admin: the run's %s is not under %s"
 	textNotJoined   = buildPrefix + "check the wall and wall.prebuild_image in the run configuration's forager.yaml: the build's session behind the wall did not start: %s"
-	textRefused     = buildPrefix + "take the work item in again in Qory Apiary: the gateway refused the start of the build: %s"
-	textNoAnswer    = buildPrefix + "take the work item in again in Qory Apiary: the gateway did not answer the start of the build, so qory cannot tell whether the build ran"
+	textRefused     = buildPrefix + "take the work item in again in Qory Apiary: the gateway returned an error for the start of the build: %s"
+	textNoAnswer    = buildPrefix + "take the work item in again in Qory Apiary: the start of the build got no response from the gateway, so qory cannot tell whether the build ran"
+	textGatewayKey  = buildPrefix + "ask Qory Apiary's instance admin to check the run's gateway: %s, so qory cannot tell whether the build ran"
 	textNoResult    = buildPrefix + "check the build's lines behind the wall: its result, out/" + ResultFile + ", could not be read: %s"
 	textStepExited  = buildPrefix + "check the build's lines behind the wall: the step %s and wrote no error"
 	textResultPlace = buildPrefix + "check the build's lines behind the wall: its result has the image %s for the run's %s, which is %s"
@@ -241,30 +242,44 @@ func (s Settings) JoinBuild(ctx context.Context, j Joiner, r Run, dir string) (*
 	return joined, nil
 }
 
-// joinError is the error of a build join that failed with err: the gateway refused it
-// with a status or a coded refusal, [textRefused]; it got no answer, or an answer that
-// could not be read or proven to be the gateway's, so the gateway may have taken it, as
-// Forager has it, [textNoAnswer]; or the session did not start behind the wall, after
-// the gateway's answer or before the request, [textNotJoined].
+// joinError is the error of a build join that failed with err, which it wraps: the
+// gateway returned a status or a coded refusal, [textRefused]; the gateway at the run
+// key's address did not prove its key, [textGatewayKey]; it got no response, or one that
+// could not be read, so the gateway may have taken it, as Forager has it,
+// [textNoAnswer]; or the session did not start behind the wall, after the gateway's
+// answer or before the request, [textNotJoined]. A refusal with no status is the
+// session's own, before any request: a session that did not start.
 func joinError(err error) error {
 	var (
 		status   *server.StatusError
 		refusal  *accesskey.Refusal
-		refused  *session.Refusal
 		document *server.DocumentError
 		key      *server.GatewayKeyError
 		link     *url.Error
 		network  net.Error
 	)
+	shown := func() string { return integration.Printable(exports.HideError(err).Error()) }
 	switch {
-	case errors.As(err, &status) || errors.As(err, &refusal) || errors.As(err, &refused):
-		return fmt.Errorf(textRefused, integration.Printable(exports.HideError(err).Error()))
-	case errors.As(err, &document) || errors.As(err, &key) || errors.As(err, &link) || errors.As(err, &network) ||
+	case errors.As(err, &status) || errors.As(err, &refusal) && refusal.Status != 0:
+		return &joinFailed{text: fmt.Sprintf(textRefused, shown()), err: err}
+	case errors.As(err, &key):
+		return &joinFailed{text: fmt.Sprintf(textGatewayKey, integration.Printable(key.Error())), err: err}
+	case errors.As(err, &document) || errors.As(err, &link) || errors.As(err, &network) ||
 		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF):
-		return errors.New(textNoAnswer)
+		return &joinFailed{text: textNoAnswer, err: err}
 	}
-	return fmt.Errorf(textNotJoined, integration.Printable(exports.HideError(err).Error()))
+	return &joinFailed{text: fmt.Sprintf(textNotJoined, shown()), err: err}
 }
+
+// joinFailed is the error of a build join that failed: its line, and the join's error,
+// which a caller reads with errors.As, a 410 of a run that ended say.
+type joinFailed struct {
+	text string
+	err  error
+}
+
+func (e *joinFailed) Error() string { return e.text }
+func (e *joinFailed) Unwrap() error { return e.err }
 
 // ReadBuild reads the result the build of r wrote in dir/out, after [Settings.JoinBuild]
 // joined its session with the result joined, and checks it against r's places. It
@@ -276,7 +291,10 @@ func joinError(err error) error {
 // registry, [contracts.EndCodePrebuiltImageTooLarge] when the repository's image is over
 // the limit, and [contracts.EndCodePrebuildFailed] for any other. A build that ran past
 // its limit returns an error for which [PastLimit] is true, and a stop at ctx's end its
-// error, with that code too: the caller ends such a run as a time-out or a stop.
+// error, with that code too: the caller ends such a run as a time-out or a stop. A
+// failure the build wrote to its result, the error it read there, returns an error for
+// which [WroteError] is true. It reads the result as readResult does, never a file
+// that is not regular or is too large.
 func ReadBuild(ctx context.Context, r Run, dir string, joined *session.Result) (session.Built, contracts.EndCode, error) {
 	failed := contracts.EndCodePrebuildFailed
 	got, readErr := readResult(filepath.Join(dir, "out"))
@@ -296,7 +314,7 @@ func ReadBuild(ctx context.Context, r Run, dir string, joined *session.Result) (
 		case got.ImageTooLarge:
 			failed = contracts.EndCodePrebuiltImageTooLarge
 		}
-		return session.Built{}, failed, errors.New(shownError(got.Error))
+		return session.Built{}, failed, &wroteError{text: shownError(got.Error)}
 	case joined != nil && joined.ExitCode != 0:
 		return session.Built{}, failed, fmt.Errorf(textStepExited, ended(child.Result{ExitCode: joined.ExitCode}))
 	}
@@ -317,6 +335,18 @@ func (e *pastLimit) Error() string { return e.text }
 
 // Is matches [devimage.ErrLimit].
 func (e *pastLimit) Is(target error) bool { return target == devimage.ErrLimit }
+
+// wroteError is the error of a build that wrote its failure to its result.
+type wroteError struct{ text string }
+
+func (e *wroteError) Error() string { return e.text }
+
+// WroteError reports whether err, an error of [ReadBuild], is the failure the build wrote
+// to its result: the build's own cause, which needs no other line.
+func WroteError(err error) bool {
+	var w *wroteError
+	return errors.As(err, &w)
+}
 
 // PastLimit reports whether err is of a build that ran past its limit, [devimage.Limit],
 // as the step's result says.
