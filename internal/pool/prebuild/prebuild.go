@@ -19,8 +19,8 @@
 //     step comes right after the open, before the check of the policy.
 //  2. The fetch, in qory run's process: through the run's host proxy,
 //     [Settings.FetchHead] fetches the repository of the documents' target into work,
-//     with [preparation.RunPrebuild], as qory run does once a run is open. The fetch has
-//     [fetchTimeout], counted from the open. Every git of the fetch starts from the
+//     with [preparation.RunPrebuild], as qory run does once a run is open. Launch gives
+//     the fetch [fetchTimeout], counted from the open. Every git of the fetch starts from the
 //     environment of [child.Env], so git is found on its PATH.
 //  3. The commit: [Commit] reads it from work/.git, with no git run.
 //  4. The step, behind the wall: [Settings.JoinBuild] joins one session to the run, with
@@ -410,9 +410,11 @@ type Joiner interface {
 // [Settings.MakeDir] makes it, with the build's code fetched into work. The session gets
 // no variable of this machine's, none of the run's and no model key: the wall gives it
 // the run's proxy and bundle, and nothing else. Its output goes to the log. It reads
-// r's RunID, places and LargestImageBytes alone. It returns the session's result, and
-// the error of a session that did not start or that ctx's end stopped; [ReadBuild] then
-// reads what the build wrote.
+// r's RunID, places and LargestImageBytes alone, and of s, RunConfig, User, Exec, Limits
+// and Log; the caller checks that User is set, as Launch does before it. It returns the
+// session's result, and the error of a session that did not start or that ctx's end
+// stopped, a failure of [contracts.EndCodePrebuildFailed]; [ReadBuild] then reads what
+// the build wrote.
 func (s Settings) JoinBuild(ctx context.Context, j Joiner, r Run, dir string) (*session.Result, error) {
 	work, out := filepath.Join(dir, "work"), filepath.Join(dir, "out")
 	if err := os.Mkdir(out, 0o700); err != nil {
@@ -453,8 +455,9 @@ func (s Settings) JoinBuild(ctx context.Context, j Joiner, r Run, dir string) (*
 // it. It reads r's places alone. With an error, it returns the end code of the failure:
 // [contracts.EndCodeEnvironmentImageMissing] when the environment image is not in its
 // registry, [contracts.EndCodePrebuiltImageTooLarge] when the repository's image is over
-// the limit, and [contracts.EndCodePrebuildFailed] for any other, a stop at ctx's end
-// included.
+// the limit, and [contracts.EndCodePrebuildFailed] for any other. A stop at ctx's end
+// returns its error with that code too: the caller decides from ctx.Err() how a stopped
+// run ends, as Launch closes it cancelled.
 func ReadBuild(ctx context.Context, r Run, dir string, joined *session.Result) (session.Built, contracts.EndCode, error) {
 	failed := contracts.EndCodePrebuildFailed
 	got, readErr := readResult(filepath.Join(dir, "out"))
@@ -641,8 +644,9 @@ func (s Settings) fetchThrough(ctx context.Context, run Opened, r Run, work, sta
 // what it fetched, and git started from the environment of [child.Env] with
 // XDG_STATE_HOME at state. system is the host of the run's repositories, the server's
 // value of [preparation.EnvSystem], "" when it sets none. It reads r's RunID and Target
-// alone. h stays open: the caller closes it. A target that is not a repository on
-// system is an error: a build builds a repository. No line and no error contains h's
+// alone, and of s, State, RunConfig, Fetch and Log. It sets no time limit: ctx carries
+// the caller's. h stays open: the caller closes it. A target that is not a repository
+// on system is an error: a build builds a repository. No line and no error contains h's
 // password.
 func (s Settings) FetchHead(ctx context.Context, h session.HostProxy, system string, r Run, work, state string) error {
 	runID := r.RunID
@@ -880,8 +884,10 @@ func makeDir(ctx context.Context, s Settings, runID string) (string, error) {
 // parent, a folder that exists; and in it state/, mode 0700, the XDG_STATE_HOME of
 // every command, and work/, an empty git working tree, into which the build's code is
 // fetched. The git of [Settings.Git] makes work/ with the environment of [child.Env].
-// It returns the folder, links resolved, or "" when it was not made; with an error, the
-// folder when it was made, for the caller to remove.
+// It reads State, RunConfig, Git and Log of s; the caller checks that State and
+// RunConfig are absolute paths, as Launch does before it. It returns the folder, links
+// resolved, or "" when it was not made; with an error, the folder when it was made, for
+// the caller to remove.
 func (s Settings) MakeDir(ctx context.Context, parent, runID string) (string, error) {
 	if !runIDShape.MatchString(runID) {
 		return "", errors.New("the run id is not a UUID in the canonical lower-case form")

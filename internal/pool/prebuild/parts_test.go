@@ -178,16 +178,16 @@ func TestFetchHeadTakesTheHostProxy(t *testing.T) {
 	}
 	h := session.HostProxy{ProxyURL: fakeProxy, CABundle: "/run/ca-bundle.pem"}
 	r := prebuild.Run{RunID: testRunID}
-	if err := s.FetchHead(context.Background(), h, "github.com", r, t.TempDir(), t.TempDir()); err != nil {
+	if err := s.FetchHead(context.Background(), h, "git.example", r, t.TempDir(), t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
-	if gotProxy.URL != fakeProxy || gotProxy.CABundle != "/run/ca-bundle.pem" || gotSystem != "github.com" {
+	if gotProxy.URL != fakeProxy || gotProxy.CABundle != "/run/ca-bundle.pem" || gotSystem != "git.example" {
 		t.Errorf("the fetch got %+v and the system %q", gotProxy, gotSystem)
 	}
 	fetched = false
 	for system, want := range map[string]string{
-		"":           "The run's target is not a repository, so the prebuild did not start\n  The run has no host for its repositories, and a prebuild builds a repository.",
-		"github.com": "The run's target is not a repository, so the prebuild did not start\n  The target has no address on github.com, the host of the run's repositories, and a prebuild builds a repository.",
+		"":            "The run's target is not a repository, so the prebuild did not start\n  The run has no host for its repositories, and a prebuild builds a repository.",
+		"git.example": "The run's target is not a repository, so the prebuild did not start\n  The target has no address on git.example, the host of the run's repositories, and a prebuild builds a repository.",
 	} {
 		err := s.FetchHead(context.Background(), h, system, r, t.TempDir(), t.TempDir())
 		if errText(err) != want || strings.Contains(errText(err), "hostproxypassword") {
