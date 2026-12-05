@@ -407,6 +407,10 @@ func (e *env) build(ctx context.Context, o devimage.Options) (devimage.Result, e
 		return devimage.Result{}, devimage.ErrNoConfiguration
 	case "fail":
 		return devimage.Result{}, errors.New("devcontainer build did not build the image: exit 1")
+	case "commands":
+		return devimage.Result{}, &devimage.CauseError{Cause: devimage.CauseCommandsFailed, Err: errors.New("devcontainer build did not build the image: exit code: 3")}
+	case "configrefused":
+		return devimage.Result{}, &devimage.CauseError{Cause: devimage.CauseConfigRefused, Err: &devimage.RefusedError{Err: errors.New(".devcontainer/devcontainer.json sets dockerComposeFile")}}
 	case "refused":
 		return devimage.Result{}, &devimage.RefusedError{Err: errors.New("set wall.user to uid:gid, two numbers, neither of them 0")}
 	case "limit":
@@ -651,28 +655,36 @@ func (e *env) launchIn(t *testing.T, parent context.Context, stop bool) (buildEn
 
 // buildParts runs the parts in the order a caller runs them, on the fake open run: the checks
 // of the places, the build folder under the pool's runs folder, the fetch through the
-// run's host proxy, the commit, the step's session, its result and the report. A failure
-// before the result has the end code prebuild_failed.
+// run's host proxy, the commit, the step's session, its result and the report. As qory
+// run has it, a failure of the folder, the fetch or the commit has the end code
+// target_fetch_failed, a target that is not a repository and a failure of the session or
+// the report build_platform_failed, and a failure of the build the code of its result.
 func (e *env) buildParts(ctx context.Context, r prebuild.Run) (res buildEnd, err error) {
-	res.Code = contracts.EndCodePrebuildFailed
+	res.Code = contracts.EndCodeBuildPlatformFailed
 	if err := prebuild.CheckPlaces(placesOf(r)); err != nil {
+		return res, err
+	}
+	fetchFailed := func(err error) (buildEnd, error) {
+		if ctx.Err() == nil && !prebuild.NotRepository(err) {
+			res.Code = contracts.EndCodeTargetFetchFailed
+		}
 		return res, err
 	}
 	parent := explore.RunsDir(e.settings.State)
 	if err := os.MkdirAll(parent, 0o700); err != nil {
-		return res, err
+		return fetchFailed(err)
 	}
 	if res.Dir, err = e.settings.MakeDir(ctx, parent, r.RunID); err != nil {
-		return res, err
+		return fetchFailed(err)
 	}
 	e.run = &fakeRun{e: e}
 	work, state := filepath.Join(res.Dir, "work"), filepath.Join(res.Dir, "state")
 	if err := e.settings.FetchHead(ctx, e.run.HostProxy(), e.run.System(), r, work, state); err != nil {
-		return res, err
+		return fetchFailed(err)
 	}
 	commit, err := prebuild.Commit(work)
 	if err != nil {
-		return res, err
+		return fetchFailed(err)
 	}
 	joined, err := e.settings.JoinBuild(ctx, e.run, r, res.Dir)
 	if err != nil {
@@ -806,9 +818,13 @@ func TestBuildRows(t *testing.T) {
 	noManifest := []string{"fetch", "build", "push", "inspect"}
 	built := []string{"fetch", "build"}
 	const (
-		failed   = contracts.EndCodePrebuildFailed
-		missing  = contracts.EndCodeEnvironmentImageMissing
-		tooLarge = contracts.EndCodePrebuiltImageTooLarge
+		failed    = contracts.EndCodeBuildPlatformFailed
+		fetch     = contracts.EndCodeTargetFetchFailed
+		noConfig  = contracts.EndCodeBuildConfigMissing
+		badConfig = contracts.EndCodeBuildConfigRefused
+		commands  = contracts.EndCodeBuildCommandsFailed
+		missing   = contracts.EndCodeEnvironmentImageMissing
+		tooLarge  = contracts.EndCodePrebuiltImageTooLarge
 	)
 	for _, c := range []struct {
 		name     string
@@ -820,12 +836,14 @@ func TestBuildRows(t *testing.T) {
 		reported bool
 	}{
 		{"succeeded", func(*env) {}, false, false, all, "", true},
-		{"fetch failed", func(e *env) { e.script.Fetch = "fail" }, false, true, []string{"fetch"}, failed, false},
+		{"fetch failed", func(e *env) { e.script.Fetch = "fail" }, false, true, []string{"fetch"}, fetch, false},
 		{"target not a repository", func(e *env) { e.script.Fetch = "none" }, false, true, []string{"fetch"}, failed, false},
-		{"no commit", func(e *env) { e.script.Head = "garbage" }, false, true, []string{"fetch"}, failed, false},
+		{"no commit", func(e *env) { e.script.Head = "garbage" }, false, true, []string{"fetch"}, fetch, false},
 		{"packed ref", func(e *env) { e.script.Head = "packed" }, false, false, all, "", true},
-		{"no configuration", func(e *env) { e.script.Build = "none" }, false, true, built, failed, false},
-		{"build failed", func(e *env) { e.script.Build = "fail" }, false, true, built, failed, false},
+		{"no configuration", func(e *env) { e.script.Build = "none" }, false, true, built, noConfig, false},
+		{"configuration refused", func(e *env) { e.script.Build = "configrefused" }, false, true, built, badConfig, false},
+		{"commands failed", func(e *env) { e.script.Build = "commands" }, false, true, built, commands, false},
+		{"build failed with no cause", func(e *env) { e.script.Build = "fail" }, false, true, built, failed, false},
 		{"build refused", func(e *env) { e.script.Build = "refused" }, false, true, built, failed, false},
 		{"build at its time limit", func(e *env) { e.script.Build = "limit" }, false, true, built, failed, false},
 		{"image over the limit", func(e *env) { e.largest, e.script.Build = 5000000000, "toobig" }, false, true, built, tooLarge, false},
@@ -881,7 +899,10 @@ func TestBuildRows(t *testing.T) {
 }
 
 // TestFetchHeadErrors gives the error of each failed fetch without qory run's prefix,
-// its fix first, and with the host proxy's password hidden.
+// its fix first, and with the host proxy's password hidden. A target that is not a
+// repository, or a run with no host for its repositories, is [prebuild.NotRepository] and
+// ends with build_platform_failed; a failed fetch is not, and ends with
+// target_fetch_failed.
 func TestFetchHeadErrors(t *testing.T) {
 	for _, c := range []struct {
 		edit func(*env)
@@ -892,15 +913,22 @@ func TestFetchHeadErrors(t *testing.T) {
 	} {
 		e := newEnv(t)
 		c.edit(e)
-		if _, err := e.launch(t, false); err == nil || err.Error() != c.want {
+		res, err := e.launch(t, false)
+		if err == nil || err.Error() != c.want {
 			t.Errorf("%v, want %q", err, c.want)
+		}
+		if !prebuild.NotRepository(err) || res.Code != contracts.EndCodeBuildPlatformFailed {
+			t.Errorf("%v: not a repository %t, end code %q", err, prebuild.NotRepository(err), res.Code)
 		}
 	}
 	e := newEnv(t)
 	e.script.Fetch = "fail"
-	_, err := e.launch(t, false)
+	res, err := e.launch(t, false)
 	if err == nil || !strings.HasPrefix(err.Error(), "add a credential for github.com that reads acme/shop") {
 		t.Errorf("%v, want the fetch's line without its prefix", err)
+	}
+	if prebuild.NotRepository(err) || res.Code != contracts.EndCodeTargetFetchFailed {
+		t.Errorf("%v: not a repository %t, end code %q", err, prebuild.NotRepository(err), res.Code)
 	}
 	e.noLeak(t, err)
 }
@@ -910,7 +938,7 @@ func TestBuildDigestNotOfTheShape(t *testing.T) {
 		e := newEnv(t)
 		e.inspect(d, "linux", "arm64", "")
 		res, err := e.launch(t, false)
-		if err == nil || res.Code != contracts.EndCodePrebuildFailed {
+		if err == nil || res.Code != contracts.EndCodeBuildPlatformFailed {
 			t.Errorf("%s: end code %q, err %v", d, res.Code, err)
 		}
 		if got := e.asked(t); len(got) != 0 {
@@ -1184,7 +1212,8 @@ func TestBuildFromAnEnvironmentImagePushesNoEnvironmentImage(t *testing.T) {
 }
 
 // TestBuildEnvironmentPushFails is a push of the environment image that fails: the
-// target image is not pushed, nothing is reported, and the end code is prebuild_failed.
+// target image is not pushed, nothing is reported, and the end code is
+// build_platform_failed.
 func TestBuildEnvironmentPushFails(t *testing.T) {
 	e := newEnv(t)
 	e.script.Environment, e.script.Push = testEnvironmentTag, 1
@@ -1195,7 +1224,7 @@ func TestBuildEnvironmentPushFails(t *testing.T) {
 	if got := e.tags(t, "pushed"); !slices.Equal(got, []string{testEnvironmentTag}) {
 		t.Errorf("docker push pushed %q", got)
 	}
-	if len(e.reported()) != 0 || res.Code != contracts.EndCodePrebuildFailed {
+	if len(e.reported()) != 0 || res.Code != contracts.EndCodeBuildPlatformFailed {
 		t.Errorf("reported %+v, end code %q", e.reported(), res.Code)
 	}
 	e.noLeak(t, err)
@@ -1203,7 +1232,7 @@ func TestBuildEnvironmentPushFails(t *testing.T) {
 
 // TestBuildWithoutConfiguration is a repository with no development container
 // configuration: the build's line, through the step and its result, is the fix after
-// build: , nothing is pushed or reported, and the end code is prebuild_failed.
+// build: , nothing is pushed or reported, and the end code is build_config_missing.
 func TestBuildWithoutConfiguration(t *testing.T) {
 	e := newEnv(t)
 	e.script.Build = "none"
@@ -1218,7 +1247,7 @@ func TestBuildWithoutConfiguration(t *testing.T) {
 	if got := e.tags(t, "pushed"); len(got) != 0 {
 		t.Errorf("docker push pushed %q", got)
 	}
-	if len(e.reported()) != 0 || res.Code != contracts.EndCodePrebuildFailed {
+	if len(e.reported()) != 0 || res.Code != contracts.EndCodeBuildConfigMissing {
 		t.Errorf("reported %+v, end code %q", e.reported(), res.Code)
 	}
 	e.noLeak(t, err)
@@ -1235,7 +1264,7 @@ func TestBuildPushNotStarted(t *testing.T) {
 	if err == nil || !strings.HasPrefix(err.Error(), want) {
 		t.Errorf("%v, want it to start with %q", err, want)
 	}
-	if len(e.reported()) != 0 || res.Code != contracts.EndCodePrebuildFailed {
+	if len(e.reported()) != 0 || res.Code != contracts.EndCodeBuildPlatformFailed {
 		t.Errorf("reported %+v, end code %q", e.reported(), res.Code)
 	}
 	e.noLeak(t, err)
@@ -1260,7 +1289,7 @@ func TestBuildImageInspectNotRead(t *testing.T) {
 			if err == nil || err.Error() != c.want {
 				t.Errorf("%v, want %q", err, c.want)
 			}
-			if len(e.reported()) != 0 || res.Code != contracts.EndCodePrebuildFailed {
+			if len(e.reported()) != 0 || res.Code != contracts.EndCodeBuildPlatformFailed {
 				t.Errorf("reported %+v, end code %q", e.reported(), res.Code)
 			}
 			e.noLeak(t, err)
@@ -1323,7 +1352,7 @@ func TestBuildIndex(t *testing.T) {
 			e.inspect(idx, "linux", "arm64", c.variant)
 			res, err := e.launch(t, false)
 			if c.size == 0 {
-				if err == nil || res.Code != contracts.EndCodePrebuildFailed {
+				if err == nil || res.Code != contracts.EndCodeBuildPlatformFailed {
 					t.Errorf("end code %q, err %v", res.Code, err)
 				}
 				return

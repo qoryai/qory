@@ -417,7 +417,7 @@ func (b *build) run(ctx context.Context) error {
 	}
 	cfg, set, err := devcontainer.LoadMembers(b.repo, buildMembers)
 	if err != nil {
-		return refused(err)
+		return configRefused(err)
 	}
 	if cfg == nil {
 		b.line(textNone)
@@ -482,7 +482,9 @@ func (b *build) run(ctx context.Context) error {
 			if nf, ok := errors.AsType[*notFoundError](err); ok {
 				nf.env = true
 			}
-			return err
+			// The environment image comes from Qory Apiary's documents, not from the
+			// repository: one that is not pulled or is refused is Qory's side.
+			return withCause(CausePlatformFailed, err)
 		}
 		from = b.o.EnvironmentImage
 		if err := b.checkLargest(ctx, from, false); err != nil {
@@ -528,15 +530,27 @@ func (b *build) run(ctx context.Context) error {
 	}
 	tools := b.name + ":tools"
 	if err := b.addTools(ctx, from, tools); err != nil {
-		return err
+		return b.imageSide(err)
 	}
 	if err := b.addUser(ctx, tools, top); err != nil {
-		return err
+		return b.imageSide(err)
 	}
 	if err := b.runCommands(ctx, top); err != nil {
 		return err
 	}
 	return b.finish(ctx, start)
+}
+
+// imageSide is err, a failure of the tools step or of the wall user's step, which check
+// the image the target step starts from: with [CausePlatformFailed] when that image is
+// [Options.EnvironmentImage], which comes from Qory Apiary's documents, as it is
+// otherwise. A refusal of the seed step keeps its cause on any image: the configuration's
+// commands can cause it.
+func (b *build) imageSide(err error) error {
+	if b.source == fromEnvironment {
+		return withCause(CausePlatformFailed, err)
+	}
+	return err
 }
 
 // line prints one line on the options' Out.
@@ -579,7 +593,7 @@ func (b *build) checkConfig() error {
 	// null fall back to the default Compose files (spec-node/devContainersSpecCLI.ts,
 	// doBuild, 'dockerComposeFile' in config).
 	if c.Has("dockerComposeFile") {
-		return refused(fmt.Errorf(textCompose, c.Path))
+		return configRefused(fmt.Errorf(textCompose, c.Path))
 	}
 	var legacy []string
 	for _, m := range b.set {
@@ -587,13 +601,13 @@ func (b *build) checkConfig() error {
 		case "dockerFile", "context":
 			legacy = append(legacy, m.Name)
 		case "dockerComposeFile":
-			return refused(fmt.Errorf(textCompose, c.Path))
+			return configRefused(fmt.Errorf(textCompose, c.Path))
 		case "build.options":
-			return refused(fmt.Errorf(textOptions, c.Path))
+			return configRefused(fmt.Errorf(textOptions, c.Path))
 		}
 	}
 	if len(legacy) > 0 {
-		return refused(fmt.Errorf(textLegacy, c.Path, list(legacy)))
+		return configRefused(fmt.Errorf(textLegacy, c.Path, list(legacy)))
 	}
 	for _, m := range b.set {
 		if m.Name == "build.cacheFrom" {
@@ -603,7 +617,7 @@ func (b *build) checkConfig() error {
 		}
 	}
 	if c.Image == "" && c.Build == nil {
-		return refused(fmt.Errorf(textNoImage, c.Path))
+		return configRefused(fmt.Errorf(textNoImage, c.Path))
 	}
 	vars := devcontainer.Vars{WorkspaceFolder: Workspace, WorkspaceFolderBasename: path.Base(Workspace)}
 	values := [][2]string{{"image", c.Image}, {"workspaceFolder", c.WorkspaceFolder}}
@@ -615,11 +629,11 @@ func (b *build) checkConfig() error {
 	values = append(values, sorted("remoteEnv", c.RemoteEnv)...)
 	for _, v := range values {
 		if _, err := vars.Expand(v[0], v[1]); err != nil {
-			return refused(err)
+			return configRefused(err)
 		}
 	}
 	if err := c.CheckHostAccess(); err != nil {
-		return refused(err)
+		return configRefused(err)
 	}
 	dockerfile, err := confine(b.repo, c)
 	if err != nil {
@@ -634,7 +648,7 @@ func (b *build) checkConfig() error {
 		values map[string]string
 	}{{"containerEnv", c.ContainerEnv}, {"remoteEnv", c.RemoteEnv}} {
 		if names := agentenv.Widening(slices.Sorted(mapKeys(m.values))); len(names) > 0 {
-			return refused(fmt.Errorf(textEnvConfig, c.Path, printables(names), m.member))
+			return configRefused(fmt.Errorf(textEnvConfig, c.Path, printables(names), m.member))
 		}
 	}
 	if f := c.WorkspaceFolder; f != "" && path.Clean(f) != Workspace {
@@ -676,14 +690,14 @@ func list(names []string) string {
 func checkTree(root string) error {
 	return filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return refused(fmt.Errorf(textNotCopied, integration.Printable(reason(err))))
+			return configRefused(fmt.Errorf(textNotCopied, integration.Printable(reason(err))))
 		}
 		t := d.Type()
 		if t.IsDir() || t.IsRegular() || t&fs.ModeSymlink != 0 {
 			return nil
 		}
 		rel, _ := filepath.Rel(root, p)
-		return refused(fmt.Errorf(textOddFile, integration.Printable(exports.HidePath(filepath.ToSlash(rel)))))
+		return configRefused(fmt.Errorf(textOddFile, integration.Printable(exports.HidePath(filepath.ToSlash(rel)))))
 	})
 }
 
@@ -785,7 +799,7 @@ func (b *build) checkMerged(ctx context.Context) error {
 		"--workspace-folder", b.repo, "--config", b.configPath(),
 		"--include-merged-configuration", "--log-format", "json")
 	if err != nil {
-		return err
+		return withCause(b.cliCause(err), err)
 	}
 	var result struct {
 		MergedConfiguration map[string]json.RawMessage `json:"mergedConfiguration"`
@@ -800,7 +814,7 @@ func (b *build) checkMerged(ctx context.Context) error {
 		b.initializeLine()
 	}
 	if asked := b.asks([]map[string]json.RawMessage{result.MergedConfiguration}); len(asked) > 0 {
-		return refused(fmt.Errorf(textFeaturesAsk, b.cfg.Path, list(asked)))
+		return configRefused(fmt.Errorf(textFeaturesAsk, b.cfg.Path, list(asked)))
 	}
 	b.line(textMerged, seconds(time.Since(start)))
 	return nil
@@ -879,17 +893,18 @@ func (b *build) buildBase(ctx context.Context, base string) error {
 	out, err := engine{env: b.buildEnv, log: b.e.log}.output(ctx, "devcontainer", args...)
 	b.removeWritten()
 	if err != nil {
-		if line := b.shimFailure(); line != "" {
-			return errors.New(line)
+		if line, cause := b.shimFailure(); line != "" {
+			return withCause(cause, errors.New(line))
 		}
+		cause := b.cliCause(err)
 		var result struct{ Message string }
 		if json.Unmarshal(lastJSON(out), &result) == nil && result.Message != "" {
-			return fmt.Errorf(textBuildFailed, integration.Printable(exports.HideValues(exports.HideURLs(b.unshimmed(result.Message)))))
+			return withCause(cause, fmt.Errorf(textBuildFailed, integration.Printable(exports.HideValues(exports.HideURLs(b.unshimmed(result.Message))))))
 		}
 		if f, ok := errors.AsType[*failed](err); ok {
 			f.last = b.unshimmed(f.last)
 		}
-		return err
+		return withCause(cause, err)
 	}
 	var result struct{ Outcome string }
 	if json.Unmarshal(lastJSON(out), &result) != nil || result.Outcome != "success" {
@@ -939,9 +954,9 @@ func (b *build) checkLabel(ctx context.Context, ref string) error {
 	asked, ok := b.labelAsks(c)
 	switch {
 	case !ok:
-		return refused(errors.New(textLabelUnread))
+		return configRefused(errors.New(textLabelUnread))
 	case len(asked) > 0:
-		return refused(fmt.Errorf(textLabelAsks, list(asked)))
+		return configRefused(fmt.Errorf(textLabelAsks, list(asked)))
 	}
 	return nil
 }
@@ -969,13 +984,13 @@ func (b *build) labelAsks(c imageConfig) (asked []string, ok bool) {
 // [certsLeftInEnv] returns, naming each, never its value.
 func (b *build) checkEnv(c imageConfig) error {
 	if names := envWidening(c); len(names) > 0 {
-		return refused(fmt.Errorf(textEnvImage, printables(names)))
+		return configRefused(fmt.Errorf(textEnvImage, printables(names)))
 	}
 	if b.certs == "" {
 		return nil
 	}
 	if names := certsLeftInEnv(c.Env); len(names) > 0 {
-		return refused(fmt.Errorf(textCertsEnv, printables(names)))
+		return configRefused(fmt.Errorf(textCertsEnv, printables(names)))
 	}
 	return nil
 }
@@ -1097,8 +1112,10 @@ func (b *build) runCommands(ctx context.Context, top string) error {
 	lines.flush()
 	var f *failed
 	if errors.As(err, &f) {
-		if f.code == 1 && lines.last != "" {
-			return &ShownError{Line: exports.HideValues(strings.TrimPrefix(lines.last, prefix))}
+		// The seed step's status says its cause, [SeedStatus]: a status it does not exit with
+		// is the machine's, such as a container the engine killed.
+		if cause, printed := seedCause(f.code); printed && lines.last != "" {
+			return withCause(cause, &ShownError{Line: exports.HideValues(strings.TrimPrefix(lines.last, prefix))})
 		}
 		return fmt.Errorf(textCommandsExit, f.code)
 	}
@@ -1229,7 +1246,7 @@ func (b *build) finish(ctx context.Context, start time.Time) error {
 		return err
 	}
 	if added := addedProxies(b.top.Env, final.Env); len(added) > 0 {
-		return refused(fmt.Errorf(textProxyBaked, printables(added)))
+		return configRefused(fmt.Errorf(textProxyBaked, printables(added)))
 	}
 	b.line(textCommitted, seconds(time.Since(at)))
 	size, err := b.imageSize(ctx, b.o.Tag)

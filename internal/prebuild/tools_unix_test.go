@@ -169,6 +169,14 @@ func TestBuildRefusesABaseItCannotAddTheToolsTo(t *testing.T) {
 			if strings.ContainsRune(err.Error(), 0x1b) {
 				t.Errorf("the refusal has an escape: %q", err.Error())
 			}
+			// The base is the configuration's; the parsers and node are the prebuild image's.
+			cause := prebuild.CauseConfigRefused
+			if name == "no parsers" || name == "no node" {
+				cause = prebuild.CausePlatformFailed
+			}
+			if got := prebuild.CauseOf(err); got != cause {
+				t.Errorf("the cause is %q, want %q", got, cause)
+			}
 			if f.called("docker", "build --tag "+toolsTag) || f.called("docker", "create") {
 				t.Errorf("docker ran\n%s", f.read("docker.log"))
 			}
@@ -182,6 +190,35 @@ func TestBuildRefusesABaseItCannotAddTheToolsTo(t *testing.T) {
 				t.Errorf("the images are not removed:\n%s", f.read("docker.log"))
 			}
 		})
+	}
+}
+
+// TestBuildRefusesAnEnvironmentImageItCannotAddTheToolsTo is an environment image that
+// the tools step refuses, an Alpine one, or that docker cannot start sh in: the image
+// comes from Qory Apiary's documents, so the cause is platform_failed. docker run's
+// status 125, the engine's, is platform_failed for any base.
+func TestBuildRefusesAnEnvironmentImageItCannotAddTheToolsTo(t *testing.T) {
+	env := testRegistry + "/acme/environments/0123456789abcdef@" + pinnedDigest
+	for _, probe := range []string{"id=alpine\napt=no\nnode=no\n", ""} {
+		f := newFakes(t)
+		if probe != "" {
+			f.set(t, "probe", probe)
+		} else {
+			f.set(t, "probe-fail", "1")
+		}
+		o := options(t, repository(t, shopConfig), io.Discard, io.Discard)
+		o.EnvironmentImage = env
+		_, err := prebuild.Build(t.Context(), o)
+		if got := prebuild.CauseOf(err); err == nil || got != prebuild.CausePlatformFailed {
+			t.Errorf("%q: %v, cause %q", probe, err, got)
+		}
+	}
+	f := newFakes(t)
+	f.set(t, "probe-fail", "1")
+	f.set(t, "run.sh", "echo 'docker: Error response from daemon: failed to create task' >&2; exit 125\n")
+	_, err := prebuild.Build(t.Context(), options(t, repository(t, shopConfig), io.Discard, io.Discard))
+	if got := prebuild.CauseOf(err); err == nil || got != prebuild.CausePlatformFailed {
+		t.Errorf("status 125: %v, cause %q", err, got)
 	}
 }
 
@@ -255,8 +292,8 @@ func TestBuildFailsInTheToolsStepWithItsFix(t *testing.T) {
 	f.set(t, "build-fails", toolsTag)
 	var out bytes.Buffer
 	_, err := prebuild.Build(t.Context(), options(t, repository(t, shopConfig), &out, io.Discard))
-	if err == nil || !strings.HasPrefix(err.Error(), "read the build log for the step that failed, adding Chromium, ffmpeg and the parsers\nERROR: failed to solve") {
-		t.Fatalf("Build: %v", err)
+	if err == nil || !strings.HasPrefix(err.Error(), "read the build log for the step that failed, adding Chromium, ffmpeg and the parsers\nERROR: failed to solve") || prebuild.CauseOf(err) != prebuild.CausePlatformFailed {
+		t.Fatalf("Build: %v, cause %q", err, prebuild.CauseOf(err))
 	}
 	if first, _, _ := strings.Cut(err.Error(), "\n"); len(first) > 100 {
 		t.Errorf("line 1 has %d characters", len(first))

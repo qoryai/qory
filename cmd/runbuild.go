@@ -179,7 +179,9 @@ var errFetchLimit = errors.New("the fetch for the build ran past its limit")
 // lines and a line before it, [textBuildFetch], to w, the fetch step's writer. system is
 // the host of the run's repositories. It reads the commit the build builds, before the
 // build session can write the folder's .git. [runBuild.remove] removes the folder. A
-// fetch at its limit is a [*buildPastLimit].
+// fetch at its limit is a [*buildPastLimit]. A target that is not a repository on system
+// ends the run with build_platform_failed, and any other failure of the folder, the fetch
+// or the commit's read with target_fetch_failed.
 func (b *runBuild) fetch(ctx context.Context, h hostProxy, system string, w io.Writer) error {
 	b.settings.Log = func(line string) { fmt.Fprintln(w, "qory run:", line) }
 	if b.target != nil && b.target.Address != nil {
@@ -189,7 +191,7 @@ func (b *runBuild) fetch(ctx context.Context, h hostProxy, system string, w io.W
 	defer cancel()
 	parent := explore.RunsDir(b.state)
 	if err := os.MkdirAll(parent, 0o700); err != nil {
-		return &runLineError{err}
+		return &runLineError{&reasonError{code: string(contracts.EndCodeTargetFetchFailed), text: err.Error()}}
 	}
 	dir, err := b.settings.MakeDir(fetchCtx, parent, b.runID)
 	b.dir = dir
@@ -205,8 +207,12 @@ func (b *runBuild) fetch(ctx context.Context, h hostProxy, system string, w io.W
 		return nil
 	case ctx.Err() == nil && errors.Is(context.Cause(fetchCtx), errFetchLimit):
 		return &buildPastLimit{step: stepBuildFetch, limit: prebuild.FetchLimit, err: err}
+	case ctx.Err() != nil:
+		return &runLineError{err}
+	case prebuild.NotRepository(err):
+		return &runLineError{&reasonError{code: string(contracts.EndCodeBuildPlatformFailed), text: err.Error()}}
 	}
-	return &runLineError{err}
+	return &runLineError{&reasonError{code: string(contracts.EndCodeTargetFetchFailed), text: err.Error()}}
 }
 
 // join runs the build in the run's build join, behind its wall, with the build's lines
@@ -228,7 +234,7 @@ func (b *runBuild) join(ctx context.Context, run openedRun, log func(string), re
 		if closed := endedAtGateway(err); closed != nil {
 			return closed
 		}
-		return &runLineError{&reasonError{code: string(contracts.EndCodePrebuildFailed), text: err.Error()}}
+		return &runLineError{&reasonError{code: string(contracts.EndCodeBuildPlatformFailed), text: err.Error()}}
 	case joined.RunClosed:
 		return &buildRunClosed{res: closedBuild(joined)}
 	case joined.TimedOut:
@@ -253,7 +259,7 @@ func (b *runBuild) join(ctx context.Context, run openedRun, log func(string), re
 	}
 	built.Commit, built.EnvironmentRef = b.commit, b.build.EnvironmentRef
 	if err := prebuild.Report(run, built); err != nil {
-		return &runLineError{&reasonError{code: string(contracts.EndCodePrebuildFailed), text: err.Error()}}
+		return &runLineError{&reasonError{code: string(contracts.EndCodeBuildPlatformFailed), text: err.Error()}}
 	}
 	if err := switchImage(ctx, run, built.Image); err != nil {
 		var refusal *accesskey.Refusal
@@ -266,9 +272,9 @@ func (b *runBuild) join(ctx context.Context, run openedRun, log func(string), re
 			return &runLineError{&reasonError{code: string(contracts.EndCodeMachineSetupInvalid), text: fmt.Sprintf(textBuildAllow, integration.Printable(exports.Value(b.build.ImageDestination, false)))}}
 		case errors.Is(err, wall.ErrContainerKept):
 			// Forager's words of the kept container are for its caller, not the person.
-			return &runLineError{&reasonError{code: string(contracts.EndCodePrebuildFailed), text: textSwitchKept}}
+			return &runLineError{&reasonError{code: string(contracts.EndCodeBuildPlatformFailed), text: textSwitchKept}}
 		}
-		return &runLineError{&reasonError{code: string(contracts.EndCodePrebuildFailed), text: textSwitchFailed}}
+		return &runLineError{&reasonError{code: string(contracts.EndCodeBuildPlatformFailed), text: textSwitchFailed}}
 	}
 	return nil
 }

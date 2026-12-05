@@ -170,12 +170,17 @@ func (e engine) lookPath(name string) (string, bool) {
 
 // failed is a program that did not succeed: its name and first argument, then the
 // status it exited with and the last line it wrote on its standard error, cut to one
-// printable line in last, and as written in raw.
+// printable line in last, and as written in raw. For the devcontainer command, solve is
+// the last line of BuildKit or docker in its log that says why the build or a pull
+// failed, as [failureLine] has it, "" for none, and feature the cause of a feature the
+// command could not fetch, as [cliLog] reads it, "" for none.
 type failed struct {
-	what string
-	code int
-	last string
-	raw  string
+	what    string
+	code    int
+	last    string
+	raw     string
+	solve   string
+	feature Cause
 }
 
 // Error names the program, its status and its last line.
@@ -230,7 +235,11 @@ func (e engine) run(ctx context.Context, stdin io.Reader, stdout io.Writer, name
 	}
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
-		return &failed{what: what, code: ee.ExitCode(), last: tail.String(), raw: tail.rawLine()}
+		f := &failed{what: what, code: ee.ExitCode(), last: tail.String(), raw: tail.rawLine()}
+		if l, ok := tail.(*cliLog); ok {
+			f.solve, f.feature = l.solve, l.feature
+		}
+		return f
 	}
 	if errors.Is(err, exec.ErrNotFound) {
 		return fmt.Errorf("no %s command on the PATH", name)
@@ -285,6 +294,16 @@ var escapes = regexp.MustCompile("(\u009b|\x1b\\[)[0-?]*[ -/]*[@-~]")
 // before a start event's text. It writes no stop or progress event, and no event below
 // info. A line that is not one of these events goes to log unchanged.
 //
+// It keeps in solve BuildKit's or docker's last line of why the build or a pull failed:
+// a line of a raw event, the output of a program the command runs, that [failureLine]
+// reports, or the first line of a text event that starts "Error response from daemon: ".
+// It takes none from another event, whose text may hold what a registry answered, nor
+// from a line that is not an event. A raw event is a chunk of the program's output,
+// which may end inside a line: the rest of that line comes in the next raw event, also
+// after other events. A line longer than [maxPart], or the rest of a line it cut at
+// [maxEventLine], is read from its next line break, so no line is read without its
+// start.
+//
 // For the failure line it keeps the text of the last event of level error or higher
 // after which the command wrote no text, raw or start event of level info or higher,
 // else the newer of the last text event of a lower level and the last line that is not
@@ -303,6 +322,136 @@ type cliLog struct {
 	// plain says the last line that is not an event, in rest, came after the kept text.
 	plain bool
 	rest  lastLine
+	// solve is the last line [failureLine] reports, and part the start of a line that a
+	// raw event ended inside. skip says the raw events are inside a line whose start is
+	// lost: they are read from the next line break.
+	solve, part string
+	skip        bool
+	// fetched is the cause of the last feature the command could not fetch, and feature
+	// that cause once the command stopped at a feature it could not process, as
+	// [cliLog.keepFeature] reads them. Of solve and feature, the one the log has last is
+	// set, and the other is "": the command stopped at that one.
+	fetched, feature Cause
+	// refused says the command's last status of a registry's answer was 401 or 403.
+	refused bool
+}
+
+// maxPart is the most bytes of a line that [cliLog] keeps across raw events.
+const maxPart = 64 << 10
+
+// keepRaw keeps in solve each line of text, a raw event's, that [failureLine] reports,
+// without its terminal control sequences and the spaces around it. text goes on from
+// part, and its last line, when it has no line break, waits in part for the next raw
+// event; one longer than [maxPart] sets skip.
+func (c *cliLog) keepRaw(text string) {
+	text = escapes.ReplaceAllString(text, "")
+	if c.skip {
+		i := strings.IndexByte(text, '\n')
+		if i < 0 {
+			return
+		}
+		text, c.skip = text[i+1:], false
+	}
+	text, c.part = c.part+text, ""
+	if i := strings.LastIndexByte(text, '\n'); i < len(text)-1 {
+		if part := text[i+1:]; len(part) <= maxPart {
+			c.part = part
+		} else {
+			c.skip = true
+		}
+		text = text[:i+1]
+	}
+	for l := range strings.Lines(text) {
+		if l = strings.TrimSpace(l); failureLine(l) {
+			c.solve, c.feature = l, ""
+		}
+	}
+}
+
+// The devcontainer command's text events of a feature it could not fetch or process,
+// in @devcontainers/cli 0.89.0: the registry's answer to a request for the feature's
+// manifest or blob that did not succeed, after the line; a request with no answer; and
+// the error it stops with, also for a feature another one depends on.
+var (
+	featureNotFetched = regexp.MustCompile(`^Did not fetch target with expected mimetype '[^'\n]*': `)
+	featureNoAnswer   = regexp.MustCompile(`^Request '[^'\n]*' failed$`)
+	featureStopped    = regexp.MustCompile(`^(?:Error: )?ERR: Feature '[^'\n]*' could not be processed\.`)
+	// featureStatus is the status of the registry's answer, as the command writes it
+	// before the first ": ": `[httpOci] 404 (NoAuth): <url>`, or `[httpOci] 401 on
+	// reattempt after auth: <url>` for an answer to the token it got.
+	featureStatus = regexp.MustCompile(`^\[httpOci\] ([0-9]{3})(?: \((?:Cached|NoAuth)\)| on reattempt after auth): `)
+)
+
+// featureCodes are the codes of a registry's answer, as the OCI distribution
+// specification has them, for a feature the configuration names that its registry does
+// not have or denies.
+var featureCodes = []string{"MANIFEST_UNKNOWN", "NAME_UNKNOWN", "DENIED", "UNAUTHORIZED"}
+
+// keepFeature reads text, a text event's, for a feature the command could not fetch:
+// the registry's answer after [featureNotFetched] is [CauseCommandsFailed] when its
+// errors have one of [featureCodes] and none is TOOMANYREQUESTS, and
+// [CausePlatformFailed] otherwise, as is a request with no answer. The cause of the last
+// one goes to feature when the command stops at a feature it could not process,
+// [featureStopped]; with none read, the cause is [CausePlatformFailed]. Only the
+// command's words start these events, so the answer, which the registry writes, is
+// read only for its codes. A status of 401 or 403 that the command writes for the answer,
+// [featureStatus], is a registry that refused the configuration's feature or the token
+// for it: [CauseCommandsFailed], whatever the answer's body says. Each such status
+// starts a new request, so it clears the cause of the fetch before it.
+func (c *cliLog) keepFeature(text string) {
+	first, _, _ := strings.Cut(text, "\n")
+	switch {
+	case featureStatus.MatchString(first):
+		status := featureStatus.FindStringSubmatch(first)[1]
+		c.refused, c.fetched = status == "401" || status == "403", ""
+	case featureNotFetched.MatchString(text):
+		c.fetched = registryCause(text[len(featureNotFetched.FindString(text)):])
+		if c.refused {
+			c.fetched = CauseCommandsFailed
+		}
+	case featureNoAnswer.MatchString(strings.TrimSpace(first)):
+		c.fetched = CausePlatformFailed
+	case featureStopped.MatchString(first):
+		c.feature, c.solve = c.fetched, ""
+		if c.feature == "" {
+			c.feature = CausePlatformFailed
+		}
+	}
+}
+
+// registryCause is the cause of body, a registry's answer that did not succeed: see
+// [cliLog.keepFeature].
+func registryCause(body string) Cause {
+	var answer struct {
+		Errors []struct {
+			Code string `json:"code"`
+		} `json:"errors"`
+	}
+	if json.Unmarshal([]byte(strings.TrimSpace(body)), &answer) != nil {
+		return CausePlatformFailed
+	}
+	cause := CausePlatformFailed
+	for _, e := range answer.Errors {
+		switch {
+		case e.Code == "TOOMANYREQUESTS":
+			return CausePlatformFailed
+		case slices.Contains(featureCodes, e.Code):
+			cause = CauseCommandsFailed
+		}
+	}
+	return cause
+}
+
+// daemonPrefix starts docker's line of an error of its engine.
+const daemonPrefix = "Error response from daemon: "
+
+// keepDaemon keeps in solve the first line of text, a text event's, when it is docker's
+// line of an error of its engine, [daemonPrefix].
+func (c *cliLog) keepDaemon(text string) {
+	first, _, _ := strings.Cut(escapes.ReplaceAllString(text, ""), "\n")
+	if first = strings.TrimRight(first, " \t\r"); strings.HasPrefix(first, daemonPrefix) {
+		c.solve, c.feature = first, ""
+	}
 }
 
 // nodeWarning reports whether l is a line of a warning node writes to standard error:
@@ -334,6 +483,8 @@ func (c *cliLog) Write(p []byte) (int, error) {
 		c.buf = c.buf[i+1:]
 	}
 	if len(c.buf) > maxEventLine {
+		// The event is cut: a raw event's rest is read from its next line break.
+		c.part, c.skip = "", true
 		if err := c.line(c.buf); err != nil {
 			return len(p), err
 		}
@@ -344,11 +495,14 @@ func (c *cliLog) Write(p []byte) (int, error) {
 
 // flush handles the rest after the last line break.
 func (c *cliLog) flush() error {
-	if len(c.buf) == 0 {
-		return nil
+	var err error
+	if len(c.buf) > 0 {
+		err = c.line(c.buf)
+		c.buf = nil
 	}
-	err := c.line(c.buf)
-	c.buf = nil
+	if c.part != "" {
+		c.keepRaw("\n")
+	}
 	return err
 }
 
@@ -371,6 +525,13 @@ func (c *cliLog) line(l []byte) error {
 		return nil
 	}
 	text := escapes.ReplaceAllString(*e.Text, "")
+	switch e.Type {
+	case "raw":
+		c.keepRaw(text)
+	case "text":
+		c.keepDaemon(text)
+		c.keepFeature(text)
+	}
 	if strings.TrimSpace(text) != "" {
 		if *e.Level >= levelError {
 			c.err, c.plain = text, false

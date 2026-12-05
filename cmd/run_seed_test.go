@@ -27,6 +27,52 @@ func TestRunSeedIsHidden(t *testing.T) {
 	lacks(t, out, "seed")
 }
 
+// TestRunSeedExitsWithItsCause is the seed verb's failures: a refusal of the image, the
+// tree or the configuration, such as a seed folder a command wrote in, exits 3; a failed
+// lifecycle command, also one a signal to the verb stopped, 4; and any other failure 1,
+// so the build can tell them apart.
+func TestRunSeedExitsWithItsCause(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		config string
+		seeded bool
+		exit   int
+	}{
+		{"no configuration", "", false, 3},
+		{"a failed command", `{"image": "alpine", "onCreateCommand": "exit 2"}`, false, 4},
+		{"a seed folder that holds files", `{"image": "alpine", "onCreateCommand": "true"}`, true, 1},
+		// The verb is the container's first process: a command that signals it stops the
+		// commands, and the verb ends with their failure, never killed by the signal.
+		{"a command that signals the verb", `{"image": "alpine", "onCreateCommand": "kill -HUP $PPID; sleep 5"}`, false, 4},
+		{"a command that writes in the seed folder", `{"image": "alpine", "onCreateCommand": "mkdir ../seed/x"}`, false, 3},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root := t.TempDir()
+			p := devimage.SeedPaths{Workspace: filepath.Join(root, "workspace"), Seed: filepath.Join(root, "seed"), Hooks: filepath.Join(root, "hooks"),
+				ManagedSettings: filepath.Join(root, "managed"), Proxy: filepath.Join(root, "proxy")}
+			for _, dir := range []string{filepath.Join(p.Workspace, ".devcontainer"), p.Seed} {
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.config != "" {
+				if err := os.WriteFile(filepath.Join(p.Workspace, ".devcontainer", "devcontainer.json"), []byte(c.config), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.seeded {
+				if err := os.WriteFile(filepath.Join(p.Seed, "x"), nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Cleanup(cmd.SetSeedPaths(p))
+			if _, err := run(t, "run", "seed"); cmd.ExitCode(err) != c.exit {
+				t.Errorf("qory run seed: %v, exit %d, want %d", err, cmd.ExitCode(err), c.exit)
+			}
+		})
+	}
+}
+
 // TestRunPrebuildAndFetchOnlyAreGone checks that qory run has no prebuild verb and no
 // --fetch-only flag, and qory run prepare no --fetch-only flag: a pool fetches and
 // builds a prebuild in its process.

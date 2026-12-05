@@ -1,0 +1,28 @@
+{"type":"text","level":3,"timestamp":1796500555645,"text":"@devcontainers/cli 0.89.0. Node.js v24.22.3. linux 6.12.0 arm64."}
+{"type":"start","level":2,"timestamp":1796500555645,"text":"Run: docker buildx version"}
+{"type":"stop","level":2,"timestamp":1796500555694,"text":"Run: docker buildx version","startTimestamp":1796500555645}
+{"type":"text","level":2,"timestamp":1796500555695,"text":"github.com/docker/buildx v0.37.2 2d379c0c3f22da0d2759d132a0ec81ca949098f0\r\n"}
+{"type":"text","level":2,"timestamp":1796500555695,"text":"\u001b[1m\u001b[31m\u001b[39m\u001b[22m\r\n"}
+{"type":"start","level":2,"timestamp":1796500555695,"text":"Run: docker -v"}
+{"type":"stop","level":2,"timestamp":1796500555709,"text":"Run: docker -v","startTimestamp":1796500555695}
+{"type":"start","level":2,"timestamp":1796500555709,"text":"Run: docker version --format {{.Server.Version}}"}
+{"type":"stop","level":2,"timestamp":1796500555728,"text":"Run: docker version --format {{.Server.Version}}","startTimestamp":1796500555709}
+{"type":"text","level":2,"timestamp":1796500555728,"text":"29.8.2\r\n"}
+{"type":"text","level":2,"timestamp":1796500555728,"text":"\u001b[1m\u001b[31m\u001b[39m\u001b[22m\r\n"}
+{"type":"start","level":2,"timestamp":1796500555730,"text":"Run: docker inspect --type image registry.example/acme/base:1"}
+{"type":"stop","level":2,"timestamp":1796500555751,"text":"Run: docker inspect --type image registry.example/acme/base:1","startTimestamp":1796500555730}
+{"type":"text","level":1,"timestamp":1796500555752,"text":"workspace root: /ws"}
+{"type":"text","level":1,"timestamp":1796500555752,"text":"No user features to update"}
+{"type":"start","level":3,"timestamp":1796500555752,"text":"Run: docker buildx build --load --build-arg BUILDKIT_INLINE_CACHE=1 -f /tmp/devcontainercli/container-features/0.89.0-1796500555751/Dockerfile-with-features -t acme/shop:prebuild --target dev_containers_target_stage --build-arg _DEV_CONTAINERS_BASE_IMAGE=dev_container_auto_added_stage_label /ws/.devcontainer"}
+{"type":"raw","level":3,"timestamp":1796500556001,"text":"#0 building with \"default\" instance using docker driver\n\n#1 [internal] load build definition from Dockerfile-with-features\n#1 transferring dockerfile: 254B done\n#1 DONE 0.0s\n\n#2 [internal] load metadata for registry.example/acme/base:1\n"}
+{"type":"raw","level":3,"timestamp":1796500556001,"text":"#2 DONE 0.0s\n\n#3 [internal] load .dockerignore\n#3 transferring context: 2B done\n#3 DONE 0.0s\n\n#4 [dev_container_auto_added_stage_label 1/2] FROM registry.example/acme/base:1@sha256:f99d436e577af15693e74caa71fb240f09d1fbf00f5072315d24343e734dd973\n#4 resolve registry.example/acme/base:1@sha256:f99d436e577af15693e74caa71fb240f09d1fbf00f5072315d24343e734dd973 0.0s done\n#4 CACHED\n\n#5 [internal] load build context\n#5 transferring context: 2B done\n#5 DONE 0.0s\n\n#6 [dev_container_auto_added_stage_label 2/2] COPY setup.sh /setup.sh\n#6 ERROR: failed to calculate checksum of ref zwez0n1ukx90y9207xrdvzj22::pfc0boit5omm4a49sog0idgxe: \"/setup.sh\": not found\n------\n > [dev_container_auto_added_stage_label 2/2] COPY setup.sh /setup.sh:\n------\n"}
+{"type":"raw","level":3,"timestamp":1796500556003,"text":"Dockerfile-with-features:4\n--------------------\n   2 |         ARG _DEV_CONTAINERS_BASE_IMAGE=scratch\n   3 |     FROM registry.example/acme/base:1 AS dev_container_auto_added_stage_label\n   4 | >>> COPY setup.sh /setup.sh\n   5 |     \n   6 |     \n--------------------\n"}
+{"type":"raw","level":3,"timestamp":1796500556003,"text":"ERROR: failed to build: failed to solve: failed to compute cache key: failed to calculate checksum of ref zwez0n1ukx90y9207xrdvzj22::pfc0boit5omm4a49sog0idgxe: \"/setup.sh\": not found\n"}
+{"type":"stop","level":3,"timestamp":1796500556007,"text":"Run: docker buildx build --load --build-arg BUILDKIT_INLINE_CACHE=1 -f /tmp/devcontainercli/container-features/0.89.0-1796500555751/Dockerfile-with-features -t acme/shop:prebuild --target dev_containers_target_stage --build-arg _DEV_CONTAINERS_BASE_IMAGE=dev_container_auto_added_stage_label /ws/.devcontainer","startTimestamp":1796500555752}
+Error: Command failed: docker buildx build --load --build-arg BUILDKIT_INLINE_CACHE=1 -f /tmp/devcontainercli/container-features/0.89.0-1796500555751/Dockerfile-with-features -t acme/shop:prebuild --target dev_containers_target_stage --build-arg _DEV_CONTAINERS_BASE_IMAGE=dev_container_auto_added_stage_label /ws/.devcontainer
+    at IW (/usr/local/lib/node_modules/@devcontainers/cli/dist/spec-node/devContainersSpecCLI.js:470:2009)
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+    at async Sp (/usr/local/lib/node_modules/@devcontainers/cli/dist/spec-node/devContainersSpecCLI.js:469:1910)
+    at async f9 (/usr/local/lib/node_modules/@devcontainers/cli/dist/spec-node/devContainersSpecCLI.js:671:2524)
+    at async h9 (/usr/local/lib/node_modules/@devcontainers/cli/dist/spec-node/devContainersSpecCLI.js:670:5791)
+    at async /usr/local/lib/node_modules/@devcontainers/cli/dist/spec-node/devContainersSpecCLI.js:488:1917

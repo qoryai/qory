@@ -48,7 +48,7 @@ func confine(repo string, c *devcontainer.Config) (string, error) {
 	dockerfile, context := c.Build.Dockerfile, c.Build.Context
 	for _, m := range [][2]string{{"build.dockerfile", dockerfile}, {"build.context", context}} {
 		if strings.Contains(m[1], "${") {
-			return "", refused(fmt.Errorf(textPathVariable, c.Path, m[0]))
+			return "", configRefused(fmt.Errorf(textPathVariable, c.Path, m[0]))
 		}
 	}
 	type place struct{ member, rel string }
@@ -68,13 +68,13 @@ func confine(repo string, c *devcontainer.Config) (string, error) {
 			raw = context
 		}
 		if path.IsAbs(raw) || strings.HasPrefix(raw, `\`) {
-			return "", refused(fmt.Errorf(textOutside, c.Path, p.member))
+			return "", configRefused(fmt.Errorf(textOutside, c.Path, p.member))
 		}
 		switch inside, err := inside(repo, p.rel); {
 		case err != nil:
-			return "", refused(fmt.Errorf(textUnresolved, c.Path, p.member))
+			return "", configRefused(fmt.Errorf(textUnresolved, c.Path, p.member))
 		case !inside:
-			return "", refused(fmt.Errorf(textOutside, c.Path, p.member))
+			return "", configRefused(fmt.Errorf(textOutside, c.Path, p.member))
 		}
 	}
 	if dockerfile == "" {

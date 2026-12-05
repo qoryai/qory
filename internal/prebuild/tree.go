@@ -77,7 +77,7 @@ func writeTree(w io.Writer, root string, uid, gid int, home bool) error {
 			}
 			return copyFile(tw, p)
 		}
-		return refused(fmt.Errorf(textOddFile, integration.Printable(exports.HidePath(filepath.ToSlash(rel)))))
+		return configRefused(fmt.Errorf(textOddFile, integration.Printable(exports.HidePath(filepath.ToSlash(rel)))))
 	})
 	if err != nil {
 		return err
