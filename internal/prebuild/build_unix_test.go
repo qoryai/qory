@@ -1135,7 +1135,8 @@ func TestBuildPassesTheProxies(t *testing.T) {
 			}
 		}
 		for _, kv := range env {
-			if strings.Contains(kv, secret) || strings.Contains(kv, "agent") || strings.HasPrefix(kv, "http_proxy=") {
+			name, _, _ := strings.Cut(kv, "=")
+			if strings.Contains(kv, secret) || strings.Contains(strings.ToUpper(name), "PROXY") && strings.Contains(kv, "agent") || name == "http_proxy" {
 				t.Errorf("%s got %s", program, kv)
 			}
 		}

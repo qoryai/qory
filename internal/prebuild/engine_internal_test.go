@@ -1,6 +1,9 @@
 package prebuild
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 )
@@ -85,5 +88,56 @@ func TestAllowedStripsAProxysUser(t *testing.T) {
 	}
 	if !reflect.DeepEqual(withheld, []string{"all_proxy"}) {
 		t.Errorf("withheld is %v", withheld)
+	}
+}
+
+// TestWallProxiesStripTheUser is the proxies of a docker configuration as the seed
+// step's entries and the build's docker configuration have them: a value with a user
+// without it, a value without one as it is, and a value with an @ that is not such a
+// URL left out, of the entries with its name.
+func TestWallProxiesStripTheUser(t *testing.T) {
+	proxies := json.RawMessage(`{"default":{"httpProxy":"http://proxy.example.com:3128","httpsProxy":"http://qory:pw@proxy.example.com:3128",` +
+		`"noProxy":"localhost","allProxy":"http:/qory:pw@proxy.example.com:3128"}}`)
+	entries, withheld, err := proxyEntries(proxies)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"HTTP_PROXY=http://proxy.example.com:3128", "http_proxy=http://proxy.example.com:3128",
+		"HTTPS_PROXY=http://proxy.example.com:3128", "https_proxy=http://proxy.example.com:3128",
+		"NO_PROXY=localhost", "no_proxy=localhost",
+	}
+	if !reflect.DeepEqual(entries, want) || withheld != nil {
+		t.Errorf("the entries are %v, withheld %v; want %v", entries, withheld, want)
+	}
+	entries, withheld, _ = proxyEntries(json.RawMessage(`{"default":{"httpProxy":"http:/qory:pw@proxy.example.com:3128"}}`))
+	if entries != nil || !reflect.DeepEqual(withheld, []string{"HTTP_PROXY"}) {
+		t.Errorf("the entries are %v, withheld %v", entries, withheld)
+	}
+	dir := t.TempDir()
+	folder := filepath.Join(dir, "docker")
+	if err := writeDockerConfig(folder, map[string]json.RawMessage{"auths": json.RawMessage(`{}`)}, ""); err != nil {
+		t.Fatal(err)
+	}
+	out, err := buildConfig(dir, folder, "", proxies)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(out, dockerConfigFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Auths   map[string]any               `json:"auths"`
+		Proxies map[string]map[string]string `json:"proxies"`
+	}
+	if err := json.Unmarshal(data, &got); err != nil || got.Auths == nil {
+		t.Fatalf("the build's docker configuration is %s: %v", data, err)
+	}
+	wantProxies := map[string]map[string]string{"default": {
+		"httpProxy": "http://proxy.example.com:3128", "httpsProxy": "http://proxy.example.com:3128", "noProxy": "localhost",
+	}}
+	if !reflect.DeepEqual(got.Proxies, wantProxies) {
+		t.Errorf("the build's proxies are %v, want %v", got.Proxies, wantProxies)
 	}
 }
