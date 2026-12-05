@@ -1,16 +1,24 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/signal"
+	"slices"
+	"strings"
 	"syscall"
 
 	"github.com/spf13/cobra"
 
 	"github.com/qoryai/qory/internal/pool/prebuild"
+	devimage "github.com/qoryai/qory/internal/prebuild"
 	"github.com/qoryai/qory/internal/secretmask"
 )
+
+// buildPrebuildStep builds the image of prebuild-step, [prebuild.StepSettings.Build]; nil
+// is [devimage.Build]. A test replaces it.
+var buildPrebuildStep func(ctx context.Context, o devimage.Options) (devimage.Result, error)
 
 // newPrebuildStep builds the hidden prebuild-step verb: what a prebuild from a run code
 // runs from the qory helper behind the wall of its run, as the wall user, in the working
@@ -39,12 +47,18 @@ func newPrebuildStep() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			// Its lines and the programs' output are masked with the process's mask list,
-			// which replaces the value of a URL's signature or token.
+			// Its lines, the programs' output and its result are masked with the process's
+			// mask list, which replaces the value of a URL's signature or token, and the
+			// password of each proxy in its environment.
+			for _, kv := range os.Environ() {
+				if name, value, ok := strings.Cut(kv, "="); ok && slices.Contains(devimage.ProxyEnv, name) {
+					secretmask.Default().AddURLPassword(value)
+				}
+			}
 			out, log := secretmask.Default().Writer(cmd.OutOrStdout()), secretmask.Default().Writer(cmd.ErrOrStderr())
 			defer out.Flush()
 			defer log.Flush()
-			err = prebuild.RunStep(ctx, step, prebuild.StepSettings{Dir: dir, Env: os.Environ(), Out: out, Log: log})
+			err = prebuild.RunStep(ctx, step, prebuild.StepSettings{Dir: dir, Env: os.Environ(), Out: out, Log: log, Build: buildPrebuildStep})
 			if err != nil {
 				fmt.Fprintln(log, "qory run prebuild-step:", err)
 				return reported(err)

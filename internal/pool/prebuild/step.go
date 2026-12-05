@@ -225,8 +225,9 @@ type stepResult struct {
 // its tag's digest in the registry, from docker image inspect's RepoDigests, and the
 // target image's size is the sum of the config's and the layers' sizes of its manifest,
 // which docker buildx imagetools inspect --raw reads from the registry. It writes
-// [ResultFile] in st.Out, a new file, with what it pushed, or with its error, and returns
-// the error. The nested Docker's images and cache go with the wall.
+// [ResultFile] in st.Out, a new file, with what it pushed, or with its error masked by
+// [secretmask.Default], and returns the error. The nested Docker's images and cache go
+// with the wall.
 func RunStep(ctx context.Context, st Step, s StepSettings) error {
 	if err := checkStep(st); err != nil {
 		return err
@@ -234,7 +235,7 @@ func RunStep(ctx context.Context, st Step, s StepSettings) error {
 	var res stepResult
 	stopped, err := s.run(ctx, st, &res)
 	if err != nil {
-		res = stepResult{Error: err.Error(), ImageMissing: errors.Is(err, devimage.ErrImageMissing), ImageTooLarge: errors.Is(err, devimage.ErrImageTooLarge)}
+		res = stepResult{Error: secretmask.Default().Replace(err.Error()), ImageMissing: errors.Is(err, devimage.ErrImageMissing), ImageTooLarge: errors.Is(err, devimage.ErrImageTooLarge)}
 		if ctx.Err() != nil {
 			res.Stopped = stopped
 		}

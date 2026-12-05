@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -1099,9 +1100,9 @@ func TestBuildRefusesAnImageEnvironmentThatWidensTheAgent(t *testing.T) {
 }
 
 // TestBuildPassesTheProxies is a machine with proxies and certificate authorities: the
-// devcontainer command and docker get them, but a proxy whose URL carries a user, which
-// a line names and no output quotes; and docker create gets none, so the commands'
-// container has none.
+// devcontainer command and docker get them, a proxy whose URL has a user without the
+// user, and not a proxy that has an @ but is not such a URL, which a line names and no
+// output quotes; and docker create gets none, so the commands' container has none.
 func TestBuildPassesTheProxies(t *testing.T) {
 	f := newFakes(t)
 	t.Setenv("HTTPS_PROXY", "http://proxy.example.com:3128")
@@ -1109,17 +1110,15 @@ func TestBuildPassesTheProxies(t *testing.T) {
 	t.Setenv("SSL_CERT_FILE", "/etc/ssl/certs/ca.pem")
 	t.Setenv("HTTP_PROXY", "http://agent:pw-"+secret+"@proxy.example.com:3128")
 	t.Setenv("all_proxy", "socks5://agent-"+secret+"@proxy.example.com:1080")
+	t.Setenv("http_proxy", "http:/agent:pw-"+secret+"@proxy.example.com:3128")
 	var out, log bytes.Buffer
 	_, err := prebuild.Build(t.Context(), options(t, repository(t, shopConfig), &out, &log))
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
 	lines := strings.Split(out.String(), "\n")
-	want := []string{
-		"prebuild: HTTP_PROXY holds an @, which can put a user name or a password in a URL, a secret; the build runs without it",
-		"prebuild: all_proxy holds an @, which can put a user name or a password in a URL, a secret; the build runs without it",
-	}
-	if len(lines) < 2 || !slices.Equal(lines[:2], want) {
+	want := "prebuild: http_proxy has an @ but is not a URL such as http://user:password@host:port; the build runs without it"
+	if len(lines) < 2 || lines[0] != want || strings.Contains(lines[1], "_PROXY") || strings.Contains(lines[1], "_proxy") {
 		t.Errorf("printed\n%s", out.String())
 	}
 	if strings.Contains(out.String()+log.String(), secret) {
@@ -1127,13 +1126,16 @@ func TestBuildPassesTheProxies(t *testing.T) {
 	}
 	for _, program := range []string{"docker", "devcontainer"} {
 		env := strings.Split(f.read(program+".env"), "\n")
-		for _, kv := range []string{"HTTPS_PROXY=http://proxy.example.com:3128", "no_proxy=localhost,.example.com", "SSL_CERT_FILE=/etc/ssl/certs/ca.pem"} {
+		for _, kv := range []string{
+			"HTTPS_PROXY=http://proxy.example.com:3128", "no_proxy=localhost,.example.com", "SSL_CERT_FILE=/etc/ssl/certs/ca.pem",
+			"HTTP_PROXY=http://proxy.example.com:3128", "all_proxy=socks5://proxy.example.com:1080",
+		} {
 			if !slices.Contains(env, kv) {
 				t.Errorf("%s did not get %s", program, kv)
 			}
 		}
 		for _, kv := range env {
-			if strings.Contains(kv, secret) || strings.HasPrefix(kv, "HTTP_PROXY=") || strings.HasPrefix(kv, "all_proxy=") {
+			if strings.Contains(kv, secret) || strings.Contains(kv, "agent") || strings.HasPrefix(kv, "http_proxy=") {
 				t.Errorf("%s got %s", program, kv)
 			}
 		}
@@ -1432,10 +1434,13 @@ func TestBuildPinsBuildKit(t *testing.T) {
 // steps; every other docker command reads one without them, so docker create puts none
 // in the commands' container; and that container gets the proxies' variables and the
 // bundle, in both cases, from a folder bound read-only at /qory/proxy. A proxy with a
-// user is left out, with its line. A build that is not walled binds no such folder.
+// user comes without it, in the folder and in the build's docker configuration, of
+// every host; a proxy that has an @ but is not such a URL is left out of both, with its
+// line. A build that is not walled binds no such folder.
 func TestBuildBehindAWallPassesTheWallsProxies(t *testing.T) {
 	f := newFakes(t)
-	original := originalDockerConfig(t, `{"proxies":{"default":{"httpProxy":"http://172.30.0.1:3128","httpsProxy":"http://agent:`+secret+`@172.30.0.1:3128","noProxy":"localhost"}}}`)
+	original := originalDockerConfig(t, `{"proxies":{"default":{"httpProxy":"http:/agent:`+secret+`@172.30.0.1:3128","httpsProxy":"http://agent:`+secret+`@172.30.0.1:3128","noProxy":"localhost","allProxy":"socks5://agent-`+secret+`@172.30.0.1:1080","ftpProxy":5},`+
+		`"tcp://docker.example:2376":{"HTTPProxy":"http://qory:`+secret+`@172.30.0.1:3128"}}}`)
 	t.Setenv("DOCKER_CONFIG", original)
 	bundle := filepath.Join(t.TempDir(), "ca-bundle.pem")
 	if err := os.WriteFile(bundle, []byte("-----BEGIN CERTIFICATE-----\n"), 0o600); err != nil {
@@ -1443,11 +1448,16 @@ func TestBuildBehindAWallPassesTheWallsProxies(t *testing.T) {
 	}
 	t.Setenv("SSL_CERT_FILE", bundle)
 	t.Setenv("NODE_EXTRA_CA_CERTS", bundle)
+	// The build's temporary folder, with every file qory writes for the build, is in
+	// TMPDIR: the seed step lists the files there that have the password.
+	t.Setenv("TMPDIR", t.TempDir())
 	f.set(t, "build.sh", `cat "$DOCKER_CONFIG/config.json" > `+f.dir+`/build-docker-config.json
 `)
 	f.set(t, "start.sh", `src=$(grep '^create' `+f.dir+`/docker.log | sed -n 's/.*source=\([^,]*\),target=\/qory\/proxy,readonly.*/\1/p')
 cat "$src/env" > `+f.dir+`/proxy-env
 cat "$src/ca.pem" > `+f.dir+`/proxy-ca
+grep -rlF `+secret+` "$TMPDIR" > `+f.dir+`/with-password
+ls "$TMPDIR"/*/docker-build/config.json "$TMPDIR"/*/proxy/env > `+f.dir+`/written
 `)
 	var out, log bytes.Buffer
 	o := options(t, repository(t, shopConfig), &out, &log)
@@ -1455,24 +1465,37 @@ cat "$src/ca.pem" > `+f.dir+`/proxy-ca
 	if _, err := prebuild.Build(t.Context(), o); err != nil {
 		t.Fatalf("Build: %v\n%s", err, out.String())
 	}
-	var built map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(f.read("build-docker-config.json")), &built); err != nil || built["proxies"] == nil {
+	var built struct {
+		Proxies map[string]map[string]string `json:"proxies"`
+	}
+	if err := json.Unmarshal([]byte(f.read("build-docker-config.json")), &built); err != nil {
 		t.Errorf("devcontainer build read %q: %v", f.read("build-docker-config.json"), err)
+	}
+	wantProxies := map[string]map[string]string{
+		"default":                   {"httpsProxy": "http://172.30.0.1:3128", "noProxy": "localhost", "allProxy": "socks5://172.30.0.1:1080"},
+		"tcp://docker.example:2376": {"HTTPProxy": "http://172.30.0.1:3128"},
+	}
+	if !reflect.DeepEqual(built.Proxies, wantProxies) {
+		t.Errorf("devcontainer build read the proxies %v, want %v", built.Proxies, wantProxies)
 	}
 	if strings.Contains(f.read("docker-config.json"), "proxies") {
 		t.Errorf("docker read %q", f.read("docker-config.json"))
 	}
-	wantEnv := "HTTP_PROXY=http://172.30.0.1:3128\nhttp_proxy=http://172.30.0.1:3128\nNO_PROXY=localhost\nno_proxy=localhost\n"
+	wantEnv := "HTTPS_PROXY=http://172.30.0.1:3128\nhttps_proxy=http://172.30.0.1:3128\nNO_PROXY=localhost\nno_proxy=localhost\n"
 	got := f.read("proxy-env")
 	if !strings.HasPrefix(got, wantEnv) || !strings.Contains(got, "SSL_CERT_FILE=/qory/proxy/ca.pem\n") || !strings.Contains(got, "NODE_EXTRA_CA_CERTS=/qory/proxy/ca.pem\n") ||
-		strings.Contains(got, "HTTPS_PROXY") || strings.Contains(got, secret) {
+		strings.Contains(got, "HTTP_PROXY") || strings.Contains(got, secret) {
 		t.Errorf("the commands' proxy file is %q", got)
 	}
 	if f.read("proxy-ca") != "-----BEGIN CERTIFICATE-----\n" {
 		t.Errorf("the commands' bundle is %q", f.read("proxy-ca"))
 	}
-	if !strings.Contains(out.String(), "prebuild: HTTPS_PROXY holds an @") || strings.Contains(out.String()+log.String(), secret) {
+	if !strings.Contains(out.String(), "prebuild: HTTP_PROXY has an @ but is not a URL such as http://user:password@host:port; the build runs without it\n") ||
+		strings.Contains(out.String(), "HTTPS_PROXY") || strings.Contains(out.String()+log.String(), secret) {
 		t.Errorf("printed\n%s", out.String())
+	}
+	if got := f.read("with-password"); got != "" || strings.Count(f.read("written"), "\n") != 2 {
+		t.Errorf("files with the password: %q, of the files %q", got, f.read("written"))
 	}
 	for _, l := range f.calls("docker") {
 		if strings.HasPrefix(l, "create") && (strings.Contains(l, "HTTP") || strings.Contains(l, "172.30.0.1")) {

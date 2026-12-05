@@ -2850,6 +2850,15 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- A prebuild uses a proxy whose URL has a user name and password, such as the run's
+  proxy behind a wall, without them: the `devcontainer` command, the build's steps and
+  the configuration's commands reach the outside through the proxy, and the password
+  reaches none of them, no image and no file that qory writes for the build. Until this
+  fix, the `devcontainer` command and the configuration's commands ran with no proxy,
+  and the build's steps got the password as a build argument. A proxy value that has an `@` but is not such a URL
+  is still left out, with the line `prebuild: <name> has an @ but is not a URL such as
+  http://user:password@host:port; the build runs without it`. The output of `qory run
+  prebuild-step` and its `out/result.json` show the proxy's password as `***`.
 - When the `devcontainer` command of a prebuild fails, the error ends with the command's
   error, such as `devcontainer read-configuration exited with status 1: Command failed:
   id -u -n`, also when the command logged it below the info level. Until this fix, the

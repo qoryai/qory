@@ -95,10 +95,48 @@ func TestCLILogWritesTheTextLog(t *testing.T) {
 		if got, want := strings.TrimRight(log, "\n"), strings.TrimRight(strings.ReplaceAll(text, "\r", ""), "\n"); got != want {
 			t.Errorf("in writes of %d bytes the log is\n%s\nwant\n%s", size, got, want)
 		}
-		// Had the build failed, the event of level error would be its line, though
-		// debug events come after it.
-		if got := c.String(); got != "Failed to fetch control manifest: getaddrinfo EAI_AGAIN features.example.com" {
+		// Had the build failed, its line would be the last text event: the build went
+		// on after the event of level error.
+		if got := c.String(); got != "No user features to update" {
 			t.Errorf("the failure line is %q", got)
+		}
+	}
+}
+
+// TestCLILogLeavesOutAnErrorTheBuildWentOnFrom is the failed fetch of the control
+// manifest, as the build of devcontainer-build.jsonl writes it at level error: the
+// failure line while no event of level info or higher comes after it, with stop and
+// debug events after it; not once a start, raw or text event of level info comes after
+// it, when the line is the last text event before the error's; and not when a later
+// event of level error comes after it.
+func TestCLILogLeavesOutAnErrorTheBuildWentOnFrom(t *testing.T) {
+	const manifest = "Failed to fetch control manifest: getaddrinfo EAI_AGAIN features.example.com"
+	var head []string
+	for l := range strings.Lines(string(fixture(t, "devcontainer-build.jsonl"))) {
+		head = append(head, l)
+		if strings.Contains(l, manifest) {
+			break
+		}
+	}
+	data := strings.Join(head, "")
+	if !strings.Contains(data, `"level":5`) {
+		t.Fatal("the fixture has no event of level error")
+	}
+	debug := `{"type":"text","level":1,"timestamp":2,"text":"workspace root: /ws"}` + "\n" +
+		`{"type":"stop","level":3,"timestamp":2,"text":"Run: docker inspect"}` + "\n"
+	for _, c := range []struct {
+		name, after, want string
+	}{
+		{"nothing after it", "", manifest},
+		{"debug and stop events after it", debug, manifest},
+		{"a start event", debug + `{"type":"start","level":3,"timestamp":3,"text":"Run: docker build"}` + "\n", "workspace root: /ws"},
+		{"a raw event", `{"type":"raw","level":3,"timestamp":3,"text":"#1 building\n"}` + "\n", "29.0.0"},
+		{"a text event", `{"type":"text","level":3,"timestamp":3,"text":"Resolving"}` + "\n", "Resolving"},
+		{"a later error", `{"type":"text","level":3,"timestamp":3,"text":"Resolving"}` + "\n" + `{"type":"text","level":5,"timestamp":4,"text":"Error: no space left on device"}` + "\n", "Error: no space left on device"},
+	} {
+		got, _ := logOf(t, []byte(data+c.after), 4096)
+		if got.String() != c.want {
+			t.Errorf("%s: the failure line is %q, want %q", c.name, got.String(), c.want)
 		}
 	}
 }

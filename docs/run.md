@@ -2809,11 +2809,12 @@ is set to, with no agent:
    and the wall user added, tagged `<image_destination>:<run id>`. The build keeps the environment image
    apart only when the image depends on the configuration's bytes alone. When the
    documents set `environment_image`, the build starts the target image from that image
-   and builds no environment image. The build's steps get the run's proxy as Docker's
-   predefined build arguments, `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, which the
-   image does not keep. The configuration's commands get the proxy and the run's
-   authorities from a folder bound read-only at `/qory/proxy`, never from the
-   container's environment.
+   and builds no environment image. The `devcontainer` command, the build's steps and
+   the configuration's commands get the run's proxy without its user name and password.
+   The build's steps get it as Docker's predefined build arguments, `HTTP_PROXY`,
+   `HTTPS_PROXY` and `NO_PROXY`, which the image does not keep. The configuration's
+   commands get the proxy and the run's authorities from a folder bound read-only at
+   `/qory/proxy`, never from the container's environment.
 5. The helper pushes the environment image, when the build kept one apart, then the
    target image, with `docker push` through the run's proxy and a docker configuration
    that has no login. It writes what it pushed to `out/result.json`.

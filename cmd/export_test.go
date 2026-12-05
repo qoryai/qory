@@ -31,6 +31,7 @@ import (
 	"github.com/qoryai/qory/internal/config"
 	"github.com/qoryai/qory/internal/foragerdir"
 	"github.com/qoryai/qory/internal/pool/prebuild"
+	devimage "github.com/qoryai/qory/internal/prebuild"
 	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/proxygit"
 	"github.com/qoryai/qory/internal/render/codex"
@@ -1318,6 +1319,14 @@ func SetLaunchPrebuild(f func(ctx context.Context, s prebuild.Settings, r prebui
 	before := launchPrebuild
 	launchPrebuild = f
 	return func() { launchPrebuild = before }
+}
+
+// SetBuildPrebuildStep makes qory run prebuild-step build its image with f, in place of
+// the build of internal/prebuild, and returns what restores the default.
+func SetBuildPrebuildStep(f func(ctx context.Context, o devimage.Options) (devimage.Result, error)) func() {
+	before := buildPrebuildStep
+	buildPrebuildStep = f
+	return func() { buildPrebuildStep = before }
 }
 
 // ReservedMounts is the check of a walled run's read-write mounts, other than its

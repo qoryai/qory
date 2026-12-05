@@ -101,7 +101,7 @@ var SeedArgs = []string{"run", "seed"}
 // The words of the build. Each is one format string.
 const (
 	textRead         = prefix + "read %s in %s"
-	textProxyUser    = prefix + "%s holds an @, which can put a user name or a password in a URL, a secret; the build runs without it"
+	textProxyUser    = prefix + "%s has an @ but is not a URL such as http://user:password@host:port; the build runs without it"
 	textNone         = prefix + "the repository has no development container configuration, .devcontainer/devcontainer.json or .devcontainer.json; no image is built"
 	textFolder       = prefix + "workspaceFolder is %s; the image is built at " + Workspace + ", where a run mounts its working folder, and the lifecycle commands see ${containerWorkspaceFolder} as " + Workspace
 	textInitialize   = prefix + initializeMember + " is not run; the image is built without it"
