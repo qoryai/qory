@@ -1359,8 +1359,8 @@ the reason `timeout`, and `qory run` exits 124 with a line that names the step (
 does](#what-qory-run-does)). The compose stops at the limit too: qory stops the git command
 that fetches a source of the harness. Setup commands that run inside the agent's container, with
 `wall.setup: inside`, run in the join, so the session's time limit covers them in place of
-this one. The fetch and the build of a run that builds its target's image have limits of
-their own, and do not count in this one: see [The build of the target's
+this one. The fetch and the build of a run that builds its target's image each have a
+separate limit, and do not count in this one: see [The build of the target's
 image](#the-build-of-the-targets-image).
 
 A walled write run in a copy can run past the limit: its setup removal has up to 2 minutes, and its git session
@@ -2875,16 +2875,23 @@ the built image.
 1. The run opens in the image that `wall.prebuild_image` names: an entry of
    `wall.images` with `docker: true` and a runtime such as `sysbox-runc`. `wall.image`
    stays the run's default image, and the push checks run in it. The machine also needs
-   `wall.user`, and, when `pool.registry` is set, both places of `build` under it.
+   `wall.user`, `wall.images_allow` covering `build.image_destination`, and, when
+   `pool.registry` is set, both places of `build` under it. A run with no wall stops
+   with `set wall.adapter to docker in forager.yaml, with no --wall none: a run that
+   builds its target's image runs behind a wall; the code is used`, and one whose
+   `wall.images_allow` does not cover the place with `add <image_destination> to
+   wall.images_allow in forager.yaml: a run that builds its target's image starts in the
+   image it pushes there; the code is used`. Both close the run `failed` with
+   `machine_setup_invalid` before any container starts.
 2. The run stops before the build when its policy selects another image, with `ask Qory
    Apiary's instance admin: the run's policy selects the image <image>, and a run that
    builds its target's image starts in wall.prebuild_image; the code is used` and the
    reason `machine_setup_invalid`. It also stops when its policy is not the one of the
    server's run configuration, with `build: set a run configuration for the run's
    workspace in Qory Apiary: the build runs under its policy alone, and the run's policy
-   is <source>`.
+   is <source>; the code is used` and the reason `machine_setup_invalid`.
 3. The fetch step fetches the head of the target's default branch, after the run's
-   repositories, into a folder of its own: `pool/runs/<run id>` in qory's state
+   repositories, into a separate folder: `pool/runs/<run id>` in qory's state
    directory, outside the working folder. The step's log says `fetching <repository> at
    its default branch's head to build the environment image` first. A run that fetches
    none of its repositories still has the fetch step, for this fetch alone.
@@ -2893,14 +2900,19 @@ the built image.
    server's, of `--env` or of `wall.env`. It gets the proxy, without its password, and
    `QORY_RUN_ID`.
 5. qory checks the build's result, writes `dev.qory.run.built`, and switches the run to
-   the built image, `<build.image_destination>@<digest>`. `wall.images_allow` must cover
-   `build.image_destination`. While the gateway answers the switch with 503, qory sends
-   the same image again, 3 times in all.
+   the built image, `<build.image_destination>@<digest>`. While the gateway answers that
+   it may take the switch later, such as with 503, qory sends the same image again,
+   waiting longer each time, for up to 2 minutes. A switch still refused ends the run
+   `failed` with `prebuild_failed` and `take the work item in again in Qory Apiary: the
+   run built its image, and could not start in it; the code is used`. A switch to an
+   image outside `wall.images_allow` ends it with `machine_setup_invalid` and the line of
+   step 1.
 6. The run then goes on as any run, in the built image: the read rules of a read run
    check that image, then come the image's fetch, the hooks, the setup and the sessions.
 
 The fetch for the build may take 15 minutes and the build 30 minutes. Neither counts in
-the 30 minutes of the steps before the agent's start. Past its limit, the run ends
+the 30 minutes of the steps before the agent's start. The build's session, with the push
+of its images, may take 40 minutes. Past its limit, the run ends
 `cancelled` with the reason `timeout` and exits 124, with `the run was cancelled during
 the fetch of the target's default branch for the build:` or `the run was cancelled
 during the build of the environment image:`, then `the fetch for the build may take at
@@ -2910,9 +2922,16 @@ is used`.
 A build that fails ends the run `failed`, with its line, which starts with `build: `, and
 one of these reasons: `environment_image_missing` when the environment image is not in its
 registry, `prebuilt_image_too_large` when the image is larger than the run allows, and
-`prebuild_failed` for any other failure. When the build wrote no cause, the line after it,
-`the build's last line: <line>`, quotes the last line the build wrote. A run stopped during
-the build ends as any run stopped before its session.
+`prebuild_failed` for any other failure. When the build wrote no error to its result, the
+line after it, `the build's last line: <line>`, quotes the last line the build wrote. A
+build join that the gateway refused ends the run `failed` with `prebuild_failed` and
+`build: the gateway did not start the build: <refusal>`; one it did not answer, with
+`build: take the work item in again in Qory Apiary: the gateway did not answer the start
+of the build, so qory cannot tell whether the build ran`. A run stopped during the fetch
+or the build ends as any run stopped before its session, and a run the control plane
+closes during the build ends as one it closes during a session, with `and the build was
+stopped`. The build's lines go to stderr and the step's log, never to the status
+descriptor.
 
 #### The run's harness
 
