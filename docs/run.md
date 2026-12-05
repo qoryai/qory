@@ -2905,8 +2905,10 @@ the built image.
    waiting longer each time, for up to 2 minutes. A switch still refused ends the run
    `failed` with `prebuild_failed` and `take the work item in again in Qory Apiary: the
    run built its image, and could not start in it; the code is used`. When a container
-   of the run may still run after the failed switch, the line names the cause before
-   `; the code is used`. A switch to an image outside `wall.images_allow` ends it with
+   of the run may still run after the failed switch, the line is `take the work item in
+   again in Qory Apiary: the run built its image, and could not start in it; a container
+   of the run may still run, so ask Qory Apiary's instance admin to remove it; the code
+   is used`. A switch to an image outside `wall.images_allow` ends it with
    `machine_setup_invalid` and the line of step 1.
 6. The run then goes on as any run, in the built image: the read rules of a read run
    check that image, then come the image's fetch, the hooks, the setup and the sessions.
@@ -2918,8 +2920,8 @@ reason `timeout` and exits 124, with `the run was cancelled during the fetch of 
 target's default branch for the build:` or `the run was cancelled during the build of
 the environment image:`, then the limit it ran past: `the fetch for the build may take
 at most 15 minutes; the code is used`, `the build may take at most 30 minutes; the code
-is used`, or, for the build's session, `the build may take at most 40 minutes; the code
-is used`.
+is used`, or, for the build's session, `the build and its push may take at most 40
+minutes; the code is used`.
 
 A build that fails ends the run `failed`, with its line, which starts with `build: `, and
 one of these reasons: `environment_image_missing` when the environment image is not in its

@@ -201,10 +201,11 @@ type Joiner interface {
 // r's RunID, places and LargestImageBytes alone, and of s, RunConfig, User, Exec, Limits
 // and Log; the caller checks that User is set. It returns the
 // session's result, and the error of a session that did not start or that ctx's end
-// stopped, a failure of [contracts.EndCodePrebuildFailed]: [textRefused] for a join the
-// gateway refused, [textNoAnswer] for one it may have taken with no answer, and
-// [textNotJoined] for a session that did not start. [ReadBuild] then reads what the
-// build wrote.
+// stopped, a failure of [contracts.EndCodePrebuildFailed], see [joinError]:
+// [textRefused] for a join the gateway returned an error for, [textNoAnswer] for one
+// that got no response, which the gateway may have taken, [textGatewayKey] for one whose
+// gateway did not prove the key the run key names, and [textNotJoined] for a session
+// that did not start. [ReadBuild] then reads what the build wrote.
 func (s Settings) JoinBuild(ctx context.Context, j Joiner, r Run, dir string) (*session.Result, error) {
 	work, out := filepath.Join(dir, "work"), filepath.Join(dir, "out")
 	if err := os.Mkdir(out, 0o700); err != nil {

@@ -84,10 +84,16 @@ func installs(runtime string) bool {
 // cause alone, see [causeOnly]. The cause's first line has no runtime's name, so its
 // length does not depend on one.
 func setupPassed(step prepStep, runtime string, limit time.Duration, dispatched bool) error {
+	return setupPassedAs(step, setupSteps[step].limited, runtime, limit, dispatched)
+}
+
+// setupPassedAs is [setupPassed] with limited, "" for none, as what the last line says
+// may take limit in place of the step's.
+func setupPassedAs(step prepStep, limited, runtime string, limit time.Duration, dispatched bool) error {
 	s := setupSteps[step]
 	cause := fmt.Sprintf("the run was cancelled during %s:\nthe steps before %s starts may take at most %s", s.name, agentName(runtime), limitText(limit))
-	if s.limited != "" {
-		cause = fmt.Sprintf("the run was cancelled during %s:\n%s may take at most %s", s.name, s.limited, limitText(limit))
+	if limited != "" {
+		cause = fmt.Sprintf("the run was cancelled during %s:\n%s may take at most %s", s.name, limited, limitText(limit))
 	}
 	err := errors.New(s.fix + "\n" + cause)
 	if dispatched {

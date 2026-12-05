@@ -346,8 +346,8 @@ func TestARunBuildsOnceForAllItsSessions(t *testing.T) {
 
 // TestARunWhoseBuildFailsEndsBeforeItsSession is a run whose build join fails: the gateway
 // refuses it, it gets no answer, the session does not start, the build writes an error,
-// it writes no result or one that is a FIFO or a link, it runs past its limit, its session runs past its outer bound, or
-// the control plane closes the run during it. Each ends the run before its session, with
+// it writes no result or one that is a FIFO or a link, it runs past its limit, its
+// session runs past its outer bound, or the control plane closes the run during it. Each ends the run before its session, with
 // its line once, writes no dev.qory.run.built and switches to no image. The build's last
 // line in the record joins the line only when the build wrote no error.
 func TestARunWhoseBuildFailsEndsBeforeItsSession(t *testing.T) {
@@ -437,7 +437,7 @@ func TestARunWhoseBuildFailsEndsBeforeItsSession(t *testing.T) {
 		}, event.ReasonTimeout, event.StateCancelled, 124,
 			"the run was cancelled during the build of the environment image:\n  the build may take at most 30 minutes; the code is used\n", ""},
 		{"session past its bound", ends(session.Result{State: event.StateCancelled, Reason: event.ReasonTimeout, TimedOut: true, ExitCode: -1}), event.ReasonTimeout, event.StateCancelled, 124,
-			"the run was cancelled during the build of the environment image:\n  the build may take at most 40 minutes; the code is used\n", ""},
+			"the run was cancelled during the build of the environment image:\n  the build and its push may take at most 40 minutes; the code is used\n", ""},
 		{"run closed, stopped", ends(session.Result{RunClosed: true, ClosedReason: event.ReasonStopped, State: event.StateCancelled, ExitCode: -1}), "", event.StateFailed, 1,
 			"the run was cancelled, with no outcome given, and the build was stopped\n", "out/result.json"},
 		{"run closed, session lost", ends(session.Result{RunClosed: true, ClosedReason: event.ReasonSessionLost, State: event.StateCancelled, ExitCode: -1}), "", event.StateFailed, 1,
@@ -515,7 +515,8 @@ func TestARunStoppedDuringItsBuildEndsAsAStop(t *testing.T) {
 //     image each time;
 //   - image_not_allowed: the run sends it once and closes failed machine_setup_invalid;
 //   - a 410: the run ended at the control plane, and ends as a run it closed;
-//   - an error that may have left a container running: the line names its cause;
+//   - an error that may have left a container running, in Forager's words: qory's line
+//     says so, with none of Forager's words;
 //   - another error: the run sends it once and closes failed prebuild_failed.
 func TestTheSwitchIsSentAgainWithTheSameImage(t *testing.T) {
 	busy := &server.StatusError{What: "the switch", Status: http.StatusServiceUnavailable}
@@ -524,7 +525,10 @@ func TestTheSwitchIsSentAgainWithTheSameImage(t *testing.T) {
 	wrapped := fmt.Errorf("Call SwitchImage again with the same reference: %w", &server.StatusError{What: "the switch", Status: http.StatusBadGateway})
 	wrappedRefusal := fmt.Errorf("Call SwitchImage again with the same reference: %w", &accesskey.Refusal{Code: "too_many", Status: http.StatusTooManyRequests})
 	hang := errors.New("no answer")
-	const failedLine = "qory run: take the work item in again in Qory Apiary: the run built its image, and could not start in it; the code is used\n"
+	const (
+		failedLine = "qory run: take the work item in again in Qory Apiary: the run built its image, and could not start in it; the code is used\n"
+		keptLine   = "qory run: take the work item in again in Qory Apiary: the run built its image, and could not start in it; a container of the run may still run, so ask Qory Apiary's instance admin to remove it; the code is used\n"
+	)
 	for _, c := range []struct {
 		name    string
 		errs    []error
@@ -541,8 +545,12 @@ func TestTheSwitchIsSentAgainWithTheSameImage(t *testing.T) {
 		{"a send with no answer", []error{hang}, false, 1, false, string(contracts.EndCodePrebuildFailed), failedLine},
 		{"a 410", []error{&accesskey.Refusal{Code: event.ReasonBatchRefused, Status: http.StatusGone, Text: "the image was not switched: the run has ended already"}}, false, 1, false, "",
 			"the run failed: its events could not be recorded, and the build was stopped\n"},
-		{"a container kept", []error{wall.ContainerKeptError(errors.New("the wall's container did not stop"))}, false, 1, false, string(contracts.EndCodePrebuildFailed),
-			"qory run: take the work item in again in Qory Apiary: the run built its image, and could not start in it: the wall's container did not stop; the code is used\n"},
+		{"a container kept, named", []error{wall.ContainerKeptError(errors.New("Remove the kept container, then close the run: Forager could not remove it, and it may still run.\nThe kept container is qory-step-1; remove it with \"docker rm -f qory-step-1\"."))}, false, 1, false,
+			string(contracts.EndCodePrebuildFailed), keptLine},
+		{"a container kept", []error{wall.ContainerKeptError(errors.New("Close the run: a container of the run could not be removed and may still run."))}, false, 1, false,
+			string(contracts.EndCodePrebuildFailed), keptLine},
+		{"a container of the opening wall kept", []error{wall.ContainerKeptError(errors.New("Close the run: a container of the opening image's wall could not be removed and may still run."))}, false, 1, false,
+			string(contracts.EndCodePrebuildFailed), keptLine},
 		{"image not allowed", []error{&accesskey.Refusal{Code: "image_not_allowed", Status: http.StatusForbidden}}, false, 1, false, string(contracts.EndCodeMachineSetupInvalid),
 			"qory run: add registry.example.com/targets/0123456789abcdef to wall.images_allow in forager.yaml: a run that builds its target's image starts in the image it pushes there; the code is used\n"},
 		{"another error", []error{errors.New("Open a new run to switch to another image: the run switched to x, and switches once.")}, false, 1, false, string(contracts.EndCodePrebuildFailed), failedLine},
@@ -587,7 +595,7 @@ func TestTheSwitchIsSentAgainWithTheSameImage(t *testing.T) {
 				t.Errorf("the run closed with %+v, want %s", r.closes, c.reason)
 			}
 			wants(t, r.out, c.want)
-			lacks(t, r.out, "SwitchImage", "Open a new run")
+			lacks(t, r.out, "SwitchImage", "Open a new run", "Close the run", "Forager", "kept container", ".;")
 		})
 	}
 }

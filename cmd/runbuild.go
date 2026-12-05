@@ -50,8 +50,11 @@ const (
 	// textSwitchFailed ends a run that built its image and could not switch to it.
 	textSwitchFailed = "take the work item in again in Qory Apiary: the run built its image, and could not start in it" + codeUsed
 	// textSwitchKept ends a run that built its image and could not switch to it, with a
-	// container of the run that may still run, and the switch's cause.
-	textSwitchKept = "take the work item in again in Qory Apiary: the run built its image, and could not start in it: %s" + codeUsed
+	// container of the run that may still run.
+	textSwitchKept = "take the work item in again in Qory Apiary: the run built its image, and could not start in it; a container of the run may still run, so ask Qory Apiary's instance admin to remove it" + codeUsed
+	// textBuildPushLimited is what the line of a build session past [prebuild.JoinLimit]
+	// says may take that limit.
+	textBuildPushLimited = "the build and its push"
 	// textBuildAllow stops a run that builds whose wall.images_allow does not cover the
 	// place of the built image, with that place.
 	textBuildAllow = "add %s to wall.images_allow in forager.yaml: a run that builds its target's image starts in the image it pushes there" + codeUsed
@@ -155,12 +158,14 @@ func (b *runBuild) checkOpen(run openedRun, record string) error {
 }
 
 // buildPastLimit is the error of a part of the build that ran past its limit, step the
-// part, [stepBuildFetch] or [stepBuild], and limit the limit it ran past: the run ends as
-// a setup past its limit does.
+// part, [stepBuildFetch] or [stepBuild], limit the limit it ran past, and limited what
+// the line says may take it, "" for the step's: the run ends as a setup past its limit
+// does.
 type buildPastLimit struct {
-	step  prepStep
-	limit time.Duration
-	err   error
+	step    prepStep
+	limit   time.Duration
+	limited string
+	err     error
 }
 
 func (e *buildPastLimit) Error() string { return e.err.Error() }
@@ -227,7 +232,7 @@ func (b *runBuild) join(ctx context.Context, run openedRun, log func(string), re
 	case joined.RunClosed:
 		return &buildRunClosed{res: closedBuild(joined)}
 	case joined.TimedOut:
-		return &buildPastLimit{step: stepBuild, limit: prebuild.JoinLimit, err: errors.New("the build's session ran past its limit")}
+		return &buildPastLimit{step: stepBuild, limit: prebuild.JoinLimit, limited: textBuildPushLimited, err: errors.New("the build's session ran past its limit")}
 	}
 	built, code, err := prebuild.ReadBuild(ctx, r, b.dir, joined)
 	switch {
@@ -260,7 +265,8 @@ func (b *runBuild) join(ctx context.Context, run openedRun, log func(string), re
 		case errors.As(err, &refusal) && refusal.Code == codeImageNotAllowed:
 			return &runLineError{&reasonError{code: string(contracts.EndCodeMachineSetupInvalid), text: fmt.Sprintf(textBuildAllow, integration.Printable(exports.Value(b.build.ImageDestination, false)))}}
 		case errors.Is(err, wall.ErrContainerKept):
-			return &runLineError{&reasonError{code: string(contracts.EndCodePrebuildFailed), text: fmt.Sprintf(textSwitchKept, integration.Printable(exports.HideError(err).Error()))}}
+			// Forager's words of the kept container are for its caller, not the person.
+			return &runLineError{&reasonError{code: string(contracts.EndCodePrebuildFailed), text: textSwitchKept}}
 		}
 		return &runLineError{&reasonError{code: string(contracts.EndCodePrebuildFailed), text: textSwitchFailed}}
 	}
@@ -414,5 +420,9 @@ func buildCause(record string) string {
 // buildPastLimitLine is the error of a run whose part of the build, e, ran past its
 // limit, see [setupPassed].
 func buildPastLimitLine(e *buildPastLimit, runtime string, dispatched bool) error {
-	return setupPassed(e.step, runtime, e.limit, dispatched)
+	limited := e.limited
+	if limited == "" {
+		limited = setupSteps[e.step].limited
+	}
+	return setupPassedAs(e.step, limited, runtime, e.limit, dispatched)
 }
