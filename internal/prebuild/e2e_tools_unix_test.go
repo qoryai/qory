@@ -201,7 +201,7 @@ func TestBuildAddsTheToolsWithDocker(t *testing.T) {
 	if res.Environment != "" {
 		t.Cleanup(func() { _ = exec.Command("docker", "image", "rm", "--force", res.Environment).Run() })
 	}
-	if !strings.Contains(out.String(), "prebuild: added Chromium, ffmpeg and the parsers in ") {
+	if !strings.Contains(out.String(), "build: added Chromium, ffmpeg and the parsers in ") {
 		t.Errorf("the tools step printed no line:\n%s", out.String())
 	}
 	runFilm(t, tag, nil)

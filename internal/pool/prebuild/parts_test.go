@@ -66,8 +66,8 @@ func TestCheckRegistryTakesValues(t *testing.T) {
 	}
 }
 
-// TestCheckEnvironmentRefTakesAValue checks an environment_ref given as a value as the
-// inputs' is checked: 1 to 200 characters, with the same error.
+// TestCheckEnvironmentRefTakesAValue checks the build's environment_ref given as a
+// value: 1 to 200 characters pass, and an empty or longer one gives the error.
 func TestCheckEnvironmentRefTakesAValue(t *testing.T) {
 	for _, ref := range []string{"a", "3f2a1b0c9d8e", strings.Repeat("é", 200)} {
 		if err := prebuild.CheckEnvironmentRef(ref); err != nil {
@@ -75,8 +75,8 @@ func TestCheckEnvironmentRefTakesAValue(t *testing.T) {
 		}
 	}
 	for _, ref := range []string{"", strings.Repeat("é", 201)} {
-		_, want := prebuild.EnvironmentRef([]byte(`{"version":1,"environment_ref":"` + ref + `"}`))
-		if err := prebuild.CheckEnvironmentRef(ref); err == nil || want == nil || err.Error() != want.Error() {
+		const want = "build.environment_ref is not 1 to 200 characters"
+		if err := prebuild.CheckEnvironmentRef(ref); err == nil || err.Error() != want {
 			t.Errorf("%.20q: %v, want %v", ref, err, want)
 		}
 	}

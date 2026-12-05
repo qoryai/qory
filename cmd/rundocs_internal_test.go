@@ -793,8 +793,8 @@ func TestARunCodesWorkflowStartsOnEachRuntimesHeadlessStart(t *testing.T) {
 // and with run settings that set no runtime: each is refused with the runtimes that a
 // run from a run code runs on, claude and codex, exit 1. codeDocumentsOf refuses explore documents with no run
 // settings, null ones, or run settings whose runtime is missing, empty or null, before
-// the schema check, since explore starts an agent session, and leaves a prebuild's
-// documents to that check. A step or run_settings member in another case is not read.
+// the schema check, since explore starts an agent session, and leaves documents of another
+// step to that check. A step or run_settings member in another case is not read.
 func TestDocumentsWithNoRuntimeAreRefused(t *testing.T) {
 	want := "The run settings set no runtime, so the run did not start; the code is used.\n  qory runs one of claude and codex."
 	for name, settings := range map[string]*contracts.RunSettings{"no run settings": nil, "no runtime": {Model: "opus"}} {
@@ -826,7 +826,7 @@ func TestDocumentsWithNoRuntimeAreRefused(t *testing.T) {
 		}
 	}
 	if _, err := codeDocumentsOf(json.RawMessage(`{"step":"prebuild","run_settings":{}}`)); err == nil || !strings.Contains(err.Error(), "documents.schema.json") {
-		t.Errorf("a prebuild with run settings and no runtime: %v", err)
+		t.Errorf("the step prebuild with run settings and no runtime: %v", err)
 	}
 }
 

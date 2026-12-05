@@ -207,48 +207,6 @@ func TestARootQoryNeverReachesAScopeCheck(t *testing.T) {
 	}
 }
 
-// TestAPrebuildNeedsOneOrdinaryUser is a prebuild from a run code, with qory as root, as
-// another uid than wall.user's, and with a name in wall.user: it stops after the redemption
-// with the cause alone, exit 1, the engine's program does not run, and the prebuild, whose
-// first steps open the run and fetch the target, does not start. Qory's uid starts it.
-func TestAPrebuildNeedsOneOrdinaryUser(t *testing.T) {
-	for _, c := range []struct {
-		name string
-		uid  int
-		user string
-		// line2 is line 2 of the stop, "" for a prebuild that starts.
-		line2 string
-	}{
-		{"root", 0, "1000:1000", oneUserUIDs("0", "1000")},
-		{"root with wall.user root", 0, "0:0", oneUserUIDs("0", "0")},
-		{"another uid", 2000, "1000:1000", oneUserUIDs("2000", "1000")},
-		{"wall.user a name", 1000, "agent", oneUserLine("1000", "agent")},
-		{"wall.user no gid after the colon", 1000, "1000:", oneUserLine("1000", "1000:")},
-		{"qory's uid", 1000, "1000:1000", ""},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			docker, log := fakeDocker(t)
-			t.Cleanup(cmd.SetQoryUID(c.uid))
-			got, out, err, _ := prebuildFromCode(t, prebuildDocuments(t, "prebuild.json"), "wall:\n  adapter: docker\n  image: "+prebuildAgent+"\n  images_allow: [registry.example.com/agents/]\n  command: "+docker+"\n  helper: "+staticELF(t)+"\n  user: \""+c.user+"\"\n"+prebuildImages, nil)
-			wantsNoEngineCommand(t, log)
-			if c.line2 == "" {
-				if err != nil || got.calls != 1 {
-					t.Errorf("%v, %d prebuilds, want one\n%s", err, got.calls, out)
-				}
-				return
-			}
-			want := strings.TrimSuffix(strings.TrimPrefix(oneUserCause, "qory run: ")+c.line2, "\n")
-			if err == nil || err.Error() != want || cmd.ExitCode(err) != 1 {
-				t.Errorf("%v (exit %d), want %q, exit 1\n%s", err, cmd.ExitCode(err), want, out)
-			}
-			if got.calls != 0 {
-				t.Error("the prebuild started")
-			}
-			lacks(t, out, "through the gateway")
-		})
-	}
-}
-
 // wantsMachineSetupInvalid fails the test unless the run closed once, failed
 // machine_setup_invalid, with no image fetch, setup or join among calls.
 func wantsMachineSetupInvalid(t *testing.T, closes []session.Outcome, calls []string) {

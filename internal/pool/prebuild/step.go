@@ -31,14 +31,14 @@ import (
 // them.
 var StepArgs = []string{"run", "prebuild-step"}
 
-// ResultFile is the file in the out folder that [RunStep] writes and [Launch] reads:
+// ResultFile is the file in the out folder that [RunStep] writes and [ReadBuild] reads:
 // what the step built and pushed, or why it did not, as [stepResult] has it.
 const ResultFile = "result.json"
 
-// maxResult is the most bytes [Launch] reads of [ResultFile]: 1 MiB.
+// maxResult is the most bytes [ReadBuild] reads of [ResultFile]: 1 MiB.
 const maxResult = 1 << 20
 
-// maxResultError is the most characters of a step's error [Launch] takes from
+// maxResultError is the most characters of a step's error [ReadBuild] takes from
 // [ResultFile].
 const maxResultError = 2000
 
@@ -95,7 +95,7 @@ func (s Step) Args() []string {
 }
 
 // ParseStep reads the arguments of qory run prebuild-step after [StepArgs], as [Step.Args]
-// writes them, and checks them as [Launch] checks the run: a flag it does not know, one
+// writes them, and checks them as [checkStep] does: a flag it does not know, one
 // given twice or without a value, and a step for which [checkStep] returns an error are
 // errors.
 func ParseStep(args []string) (Step, error) {
@@ -148,20 +148,27 @@ func largestBytes(v string) (int64, error) {
 	return n, nil
 }
 
-// checkStep returns an error for a step for which [checkRun] returns one as a run, and for
-// an out folder that is not an absolute path.
+// checkStep returns an error for a step whose run id is not a UUID in the canonical
+// lower-case form, whose places [CheckPlaces] refuses, with no user, with a
+// --largest-image-bytes that [largestBytes] refuses, or with an out folder that is not an
+// absolute path.
 func checkStep(s Step) error {
 	if !filepath.IsAbs(s.Out) {
 		return errors.New("give qory run prebuild-step --out with an absolute path: it writes its result there")
 	}
-	largest, err := largestBytes(s.LargestImageBytes)
-	if err != nil {
+	if _, err := largestBytes(s.LargestImageBytes); err != nil {
 		return err
 	}
-	_, err = checkRun(Settings{State: "/", RunConfig: "/", User: s.User},
-		Run{RunID: s.RunID, Inputs: []byte(`{"version":1,"environment_ref":"step"}`), ImageDestination: s.ImageDestination,
-			EnvironmentDestination: s.EnvironmentDestination, EnvironmentImage: s.EnvironmentImage, LargestImageBytes: largest})
-	return err
+	if !runIDShape.MatchString(s.RunID) {
+		return errors.New("the run id is not a UUID in the canonical lower-case form")
+	}
+	if err := CheckPlaces(Places{ImageDestination: s.ImageDestination, EnvironmentDestination: s.EnvironmentDestination, EnvironmentImage: s.EnvironmentImage}); err != nil {
+		return err
+	}
+	if s.User == "" {
+		return errors.New("the wall's user is needed to build")
+	}
+	return nil
 }
 
 // StepSettings are what the step takes from the wall it runs behind.
@@ -488,7 +495,7 @@ func writeResult(out string, res stepResult) error {
 	return err
 }
 
-// readResult reads [ResultFile] in out as [Launch] takes it from behind the wall, which
+// readResult reads [ResultFile] in out as [ReadBuild] takes it from behind the wall, which
 // may have written anything there: a path whose last part is a link, a file that is not
 // regular or is larger than [maxResult], and one that is not exactly a [stepResult] are
 // refused. It opens the file without following a link, and checks what it opened.
@@ -514,7 +521,7 @@ func readResult(out string) (stepResult, error) {
 	return res, nil
 }
 
-// shownError is a step's error as [Launch] returns it: printable, with its line feeds
+// shownError is a step's error as [ReadBuild] returns it: printable, with its line feeds
 // kept, what looks like a secret or a URL's password hidden, and at most
 // [maxResultError] characters.
 func shownError(text string) string {

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/qoryai/forager/accesskey"
+	"github.com/qoryai/forager/policy"
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/integrations/contracts"
 	"github.com/spf13/cobra"
@@ -21,6 +22,7 @@ import (
 	"github.com/qoryai/qory/internal/config"
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/integration"
+	"github.com/qoryai/qory/internal/pool/prebuild"
 	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/provisioner"
 	"github.com/qoryai/qory/internal/render"
@@ -151,6 +153,9 @@ type codeRun struct {
 	snapshot  *runapi.Snapshot
 	// targetRef is the documents' target, nil for none: the target of a delivered output.
 	targetRef *contracts.Target
+	// build is the documents' build, nil for none: the run builds the environment image of
+	// its target, see [codeRun.buildOn].
+	build *contracts.Build
 }
 
 // The harness of a run from a run code as a text shows it: the documents' harness
@@ -173,10 +178,9 @@ const harnessFile = "harness.yaml"
 // detail on line 3.
 const textDocumentsBroken = "update qory, or ask an instance admin of Qory Apiary:\n  the response to the run code does not pass qory's checks: %v%s"
 
-// codeDocumentsOf reads documents, the documents of the answer to a run code, for a
-// step qory runs: workflow, which [codeRunOf] reads further, or prebuild, which
-// [runCodePrebuild] runs. The schema allows these two steps alone, so the check of the
-// step is a guard. Each error is exit 1. Each ends with [codeUsed], except
+// codeDocumentsOf reads documents, the documents of the answer to a run code, for the
+// step qory runs, workflow, which [codeRunOf] reads further. The schema allows this step
+// alone, so the check of the step is a guard. Each error is exit 1. Each ends with [codeUsed], except
 // [textNoRuntime] and the error of another step, whose first lines end with it. Workflow
 // documents start an agent session, so they require run settings with a runtime.
 // Documents with no run settings, or with run settings whose runtime is missing, empty or
@@ -192,8 +196,8 @@ func codeDocumentsOf(documents json.RawMessage) (contracts.Documents, error) {
 		return doc, fmt.Errorf(textDocumentsBroken+"\n  %s", err, codeUsed, broken.Detail)
 	case err != nil:
 		return doc, fmt.Errorf(textDocumentsBroken, err, codeUsed)
-	case doc.Step != provisioner.StepWorkflow && doc.Step != provisioner.StepPrebuild:
-		return doc, fmt.Errorf("update qory: the run code's response has a step qory does not run%s.\n  qory runs a run code's run for the steps workflow and prebuild only, and the step is %s.", codeUsed, integration.Printable(exports.Value(doc.Step, false)))
+	case doc.Step != provisioner.StepWorkflow:
+		return doc, fmt.Errorf("update qory: the run code's response has a step qory does not run%s.\n  qory runs a run code's run for the step workflow only, and the step is %s.", codeUsed, integration.Printable(exports.Value(doc.Step, false)))
 	}
 	return doc, nil
 }
@@ -253,7 +257,63 @@ func codeRunOf(doc contracts.Documents) (*codeRun, error) {
 		r.named = source.NewNamed(r.phrase())
 	}
 	r.deliver = doc.Deliver
+	if doc.Build != nil {
+		if err := buildChecked(doc.Build); err != nil {
+			return nil, err
+		}
+		r.build = doc.Build
+	}
 	return r, nil
+}
+
+// buildChecked checks b, the documents' build, before anything is fetched: its places, as
+// [prebuild.CheckPlaces] checks them, and its environment_ref, as
+// [prebuild.CheckEnvironmentRef] checks it. Each error is exit 1 and ends with [codeUsed].
+func buildChecked(b *contracts.Build) error {
+	if err := prebuild.CheckPlaces(buildPlaces(b)); err != nil {
+		return errors.New(err.Error() + codeUsed)
+	}
+	if err := prebuild.CheckEnvironmentRef(b.EnvironmentRef); err != nil {
+		return fmt.Errorf(textDocumentsBroken, err, codeUsed)
+	}
+	return nil
+}
+
+// buildPlaces are the places of b, the documents' build.
+func buildPlaces(b *contracts.Build) prebuild.Places {
+	return prebuild.Places{ImageDestination: b.ImageDestination, EnvironmentDestination: b.EnvironmentDestination, EnvironmentImage: b.EnvironmentImage}
+}
+
+// textBuildWall is the line of a run whose documents have a build, on a machine whose
+// forager.yaml does not set the wall settings the build takes.
+const textBuildWall = "set wall.image, pinned by its digest, wall.user and wall.prebuild_image in forager.yaml: a run that builds its target's image needs them" + codeUsed
+
+// buildOn stops a run whose documents have a build that the machine of f cannot run, nil
+// for a run with no build: f sets no wall.image pinned by its digest, no wall.user or no
+// wall.prebuild_image, [textBuildWall], or the build's image_destination or
+// environment_destination is not under pool.registry, as [prebuild.CheckRegistry]
+// checks it. It is checked before the open, which then starts no container, and the error
+// closes the run machine_setup_invalid.
+func (r *codeRun) buildOn(f *config.Forager) error {
+	if r == nil || r.build == nil {
+		return nil
+	}
+	stop := func(text string) error {
+		return &runLineError{&reasonError{code: string(contracts.EndCodeMachineSetupInvalid), text: text}}
+	}
+	var w *config.ForagerWall
+	if f != nil {
+		w = f.Wall
+	}
+	if w == nil || !policy.ImageReference(w.Image) || w.User == "" || w.PrebuildImage == "" {
+		return stop(textBuildWall)
+	}
+	if f.Pool != nil {
+		if err := prebuild.CheckRegistry(buildPlaces(r.build), f.Pool.Registry); err != nil {
+			return stop(err.Error() + codeUsed)
+		}
+	}
+	return nil
 }
 
 // fullSuiteIn is full_suite of settings, the type_settings of the documents or of a
@@ -1265,8 +1325,7 @@ func noRuntime() error {
 // lacksRuntime reports whether documents are for the step workflow, which starts an agent
 // session and so requires run settings with a runtime, and have no run_settings, a null
 // one, or run settings with no runtime, an empty one or a null one. Any other form, such as run
-// settings that are no object, is left to the schema check. A prebuild starts no agent
-// session, and the schema refuses run settings in its documents.
+// settings that are no object, and documents of another step, are left to the schema check.
 func lacksRuntime(documents json.RawMessage) bool {
 	var d struct {
 		Step        string          `json:"step,case:strict"`

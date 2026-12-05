@@ -30,7 +30,6 @@ import (
 	"github.com/qoryai/qory/internal/compose"
 	"github.com/qoryai/qory/internal/config"
 	"github.com/qoryai/qory/internal/foragerdir"
-	"github.com/qoryai/qory/internal/pool/prebuild"
 	devimage "github.com/qoryai/qory/internal/prebuild"
 	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/proxygit"
@@ -1311,14 +1310,6 @@ func SetRunCodePause(d time.Duration) func() {
 	before := runCodePause
 	runCodePause = d
 	return func() { runCodePause = before }
-}
-
-// SetLaunchPrebuild makes qory run run the prebuild of a run code with f, in place of
-// prebuild.Launch, and returns what restores the default.
-func SetLaunchPrebuild(f func(ctx context.Context, s prebuild.Settings, r prebuild.Run) (prebuild.Result, error)) func() {
-	before := launchPrebuild
-	launchPrebuild = f
-	return func() { launchPrebuild = before }
 }
 
 // SetBuildPrebuildStep makes qory run prebuild-step build its image with f, in place of

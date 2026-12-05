@@ -95,7 +95,7 @@ func TestBuildKeepsTheEnvironmentImageByTheSharingRule(t *testing.T) {
 				if res.Environment != testName+":environment" || !f.called("docker", "tag "+testName+":base "+testName+":environment") {
 					t.Errorf("kept %q; docker ran\n%s", res.Environment, f.read("docker.log"))
 				}
-				if !strings.Contains(out.String(), "prebuild: kept the environment image as "+testName+":environment\n") {
+				if !strings.Contains(out.String(), "build: kept the environment image as "+testName+":environment\n") {
 					t.Errorf("printed\n%s", out.String())
 				}
 				if strings.Contains(removed, ":environment") {
@@ -106,7 +106,7 @@ func TestBuildKeepsTheEnvironmentImageByTheSharingRule(t *testing.T) {
 			if res.Environment != "" || f.called("docker", "tag") {
 				t.Errorf("kept %q; docker ran\n%s", res.Environment, f.read("docker.log"))
 			}
-			want := "prebuild: kept no separate environment image, since " + c.reason + "; the target image contains the whole build\n"
+			want := "build: kept no separate environment image, since " + c.reason + "; the target image contains the whole build\n"
 			if !strings.Contains(out.String(), want) {
 				t.Errorf("printed\n%s\nwant\n%s", out.String(), want)
 			}
@@ -160,7 +160,7 @@ func TestBuildStartsFromAStandardImage(t *testing.T) {
 		if !strings.HasPrefix(f.read("dockerfiles"), prebuild.ToolsDockerfile(base, "debian", "1234:2345", false)+"FROM "+testName+":tools\nUSER 1234:2345\n") {
 			t.Errorf("the Dockerfiles are\n%s", f.read("dockerfiles"))
 		}
-		if !strings.Contains(out.String(), "prebuild: pulled the standard image "+base+" in ") ||
+		if !strings.Contains(out.String(), "build: pulled the standard image "+base+" in ") ||
 			!strings.Contains(out.String(), "; the environment step adds nothing to it\n") ||
 			strings.Contains(out.String(), "development container image") {
 			t.Errorf("printed\n%s", out.String())
@@ -216,7 +216,7 @@ func TestBuildStartsFromAnEnvironmentImage(t *testing.T) {
 	if !strings.HasPrefix(f.read("dockerfiles"), prebuild.ToolsDockerfile(env, "debian", "1234:2345", false)+"FROM "+testName+":tools\nUSER 1234:2345\n") {
 		t.Errorf("the Dockerfiles are\n%s", f.read("dockerfiles"))
 	}
-	if want := "prebuild: pulled the environment image " + env + " in "; !strings.Contains(out.String(), want) {
+	if want := "build: pulled the environment image " + env + " in "; !strings.Contains(out.String(), want) {
 		t.Errorf("printed\n%s\nwant %q", out.String(), want)
 	}
 }
@@ -367,7 +367,7 @@ func TestBuildPullsTheBaseForTheBuildsPlatform(t *testing.T) {
 	if res, err = prebuild.Build(t.Context(), options(t, repo, &out, io.Discard)); err != nil || res.Base != "" || f.called("docker", "pull") {
 		t.Fatalf("Build: %v, base %q", err, res.Base)
 	}
-	if want := "prebuild: no base image to report: the Dockerfile starts FROM scratch, or from an image whose name or platform is known only during the build\n"; !strings.Contains(out.String(), want) {
+	if want := "build: no base image to report: the Dockerfile starts FROM scratch, or from an image whose name or platform is known only during the build\n"; !strings.Contains(out.String(), want) {
 		t.Errorf("printed\n%s\nwant %q", out.String(), want)
 	}
 }

@@ -1,8 +1,7 @@
 // Package machinestep writes the machine step of a run: the steps of the start of the
 // machine the run runs on, which the machine's start script writes to a file, as one
 // step of the run's record of kind machine. qory run writes it for a run from a run code
-// given --machine-steps-file, and a prebuild for one of the step prebuild, each right
-// after the run opens.
+// given --machine-steps-file, right after the run opens.
 package machinestep
 
 import (

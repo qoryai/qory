@@ -46,7 +46,6 @@ import (
 	"github.com/qoryai/qory/internal/hostgit"
 	"github.com/qoryai/qory/internal/image"
 	"github.com/qoryai/qory/internal/preparation"
-	"github.com/qoryai/qory/internal/provisioner"
 	"github.com/qoryai/qory/internal/proxygit"
 	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/render/claude"
@@ -523,25 +522,6 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if doc, err = codeDocumentsOf(documents); err != nil {
 					return err
 				}
-				// A prebuild opens the run itself, with the wall of wall.prebuild_image and
-				// one session behind it, which builds and pushes, and ends with the build.
-				// Its fetch runs git on this machine, outside the wall, so it starts as an
-				// unwalled run does: startRun stops it on a machine with an access key, and
-				// marks its lock file unwalled, so a command that makes a key exits with an
-				// error while the prebuild runs. prebuildKeyed stops it there first, with a
-				// line of a prebuild: the fix in startRun's line, a wall, does not apply to
-				// a prebuild.
-				if doc.Step == provisioner.StepPrebuild {
-					if err := prebuildKeyed(machine, id); err != nil {
-						return err
-					}
-					runLock, err := startRun(machine, spec.RunID, false, id)
-					if err != nil {
-						return err
-					}
-					defer runLock.Release()
-					return runCodePrebuild(ctx, stderr, streams.errOut, conf.Forager, state, user, exe, key, doc, spec.RunID, machineSteps)
-				}
 				if fromCode, err = codeRunOf(doc); err != nil {
 					return err
 				}
@@ -740,6 +720,13 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			var userErr error
 			if walled {
 				if userErr = oneUser(spec.Wall, code != nil); userErr != nil {
+					spec.Wall = noContainers{spec.Wall}
+				}
+			}
+			// A run whose documents have a build that this machine's settings cannot run
+			// opens with no container too, and closes machine_setup_invalid.
+			if userErr == nil {
+				if userErr = fromCode.buildOn(conf.Forager); userErr != nil && walled {
 					spec.Wall = noContainers{spec.Wall}
 				}
 			}
@@ -2714,7 +2701,7 @@ type openedRun interface {
 	// or copy.
 	StartStep(kind, name string) (hostStep, error)
 	// HostProxy starts the run's host proxy, for the fetch of the run's repositories on
-	// this machine, the runtime's install, and a prebuild. It sets no push credential.
+	// this machine and the runtime's install. It sets no push credential.
 	HostProxy() (hostProxy, error)
 	// PushProxy starts the run's push proxy, for the push step's git push. It sets the
 	// run configuration's push credentials alone. It returns an error while a session or a

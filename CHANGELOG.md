@@ -18,6 +18,13 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Added
 
+- qory reads the `build` member of a run code's documents: the places of the run's images
+  at a registry and the `environment_ref`. It stops a run whose `build` has a place it
+  cannot write to Qory Apiary, before anything is fetched. A run whose `build` this
+  machine cannot run closes as failed with the reason `machine_setup_invalid` before any
+  container starts: `forager.yaml` must set `wall.image`, pinned by its digest,
+  `wall.user` and `wall.prebuild_image`, and the places must be under `pool.registry`
+  when it is set.
 - An entry of `exports.modules` may be a map, `{name: nextjs, path:
   software-factory/technologies/nextjs}`, so a repository can keep a module in a folder
   inside another module. The module is read from the folder at `path` under the modules
@@ -685,7 +692,7 @@ release may change what an existing document does, and states it under Upgrading
   `arm64`, qory downloads Chrome for Testing 159.0.8154.6, the Chromium of Playwright
   1.65.1, from `storage.googleapis.com`, checks its sha256 sum and extracts it to
   `/opt/qory/chromium`, because Ubuntu's package is a snap. qory copies the parsers from the `prebuild` image, and `node` from it
-  when the base image has none. It prints `prebuild: added Chromium, ffmpeg and the
+  when the base image has none. It prints `build: added Chromium, ffmpeg and the
   parsers in <time>`. See `docs/run.md`.
 - A run takes the lower of its workflow's `access` and `access` in its documents, in
   the order `read`, `write-no-push`, `write`. A workflow's `access` in a stack takes
@@ -2420,7 +2427,7 @@ release may change what an existing document does, and states it under Upgrading
   digest when one was pushed or the build started from `environment_image`; and with the
   base image by digest when the build resolved the image its target step starts from.
   Then it closes the run. The build pulls the base image by digest first, with
-  `prebuild: pulled the base image <name>@sha256:<digest> in <n>s`. This machine's
+  `build: pulled the base image <name>@sha256:<digest> in <n>s`. This machine's
   Docker engine builds and keeps none of the images, and its registry logins are not
   read. The build's steps get the run's proxy as Docker's predefined build arguments,
   and the configuration's commands from a folder bound read-only at `/qory/proxy`, so
@@ -2844,6 +2851,8 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Removed
 
+- The separate run that built the environment image of a run's target, a run from a run
+  code whose documents have the step `prebuild`. qory now runs the step `workflow` alone.
 - `--agent-image` of `qory run prebuild-step`, the helper that a prebuild runs behind its
   wall. The step uses no agent image. A prebuild also no longer stops with `the agent
   image is not pinned by digest`.
@@ -2856,9 +2865,9 @@ release may change what an existing document does, and states it under Upgrading
   and no file that qory writes for the build. Until this fix, the `devcontainer` command
   and the configuration's commands ran with no proxy, and the build's steps and `docker
   push` got the password. Behind a wall, a proxy value that has an `@` but is not such a
-  URL is left out, with the line `prebuild: <name> has an @ but is not a URL such as
+  URL is left out, with the line `build: <name> has an @ but is not a URL such as
   http://user:password@host:port; the build runs without it`. A `NO_PROXY` with an `@`
-  is left out with the line `prebuild: NO_PROXY has an @, which a list of host names
+  is left out with the line `build: NO_PROXY has an @, which a list of host names
   does not have; the build runs without it`. The output of `qory run prebuild-step` and
   its `out/result.json` show the proxy's password as `***`.
 - When the `devcontainer` command of a prebuild fails, the error ends with the command's

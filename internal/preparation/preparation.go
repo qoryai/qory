@@ -241,9 +241,6 @@ type Target struct {
 	// The fetch takes its list from the documents, see [Target.Repositories], never from
 	// [EnvRepositories].
 	FromCode bool
-	// Prebuild is a prebuild from a run code: with FromCode, a stop has the line that
-	// [prebuildLine] makes, since a prebuild has no work item to take in again.
-	Prebuild bool
 }
 
 // Read is the address of a read target of a run's documents: a host name and a path.
@@ -264,8 +261,8 @@ func (l *runLine) Error() string { return fmt.Sprintf(l.text, l.args...) }
 func lineOf(text string, args ...any) *runLine { return &runLine{text, args} }
 
 // stop is err as the run t fetches for prints it: a [runLine] with a line in
-// [fromCodeLines] has that line for a run from a run code, and [prebuildLine]'s for a
-// prebuild. Any other error, and any error of another run, stays as it is.
+// [fromCodeLines] has that line for a run from a run code. Any other error, and any error
+// of another run, stays as it is.
 func (t Target) stop(err error) error {
 	var line *runLine
 	if !t.FromCode || !errors.As(err, &line) {
@@ -275,19 +272,7 @@ func (t Target) stop(err error) error {
 	if !ok {
 		return err
 	}
-	if t.Prebuild {
-		text = prebuildLine(text)
-	}
 	return fmt.Errorf(text, line.args...)
-}
-
-// prebuildLine is text, a line of [fromCodeLines], for a prebuild from a run code: its fix
-// is to start the run again with a new run code.
-func prebuildLine(text string) string {
-	return strings.NewReplacer(
-		"take the work item in again in Qory Apiary, and start its run in", "start the run again with a new run code, in",
-		"then take the work item in again in Qory Apiary", "then start the run again with a new run code",
-	).Replace(text)
 }
 
 // RunAt fetches the run's repositories into dir, the working folder, on this machine
@@ -351,11 +336,11 @@ func FetchCommit(ctx context.Context, dir string, base []string, system, path, c
 	return nil
 }
 
-// RunPrebuild is [RunAt] for the prebuild from a run code, of the target at, at the head
-// of its default branch: the prebuild fetches the target's repository alone, and a stop
-// has the line of [Target.stop] for a prebuild.
+// RunPrebuild is [RunAt] for the build of the image of a run's target from a run code, of
+// the target at, at the head of its default branch: it fetches the target's repository
+// alone, and a stop has the line of [Target.stop] for a run from a run code.
 func RunPrebuild(ctx context.Context, dir string, base []string, getenv func(string) string, at Target, p proxygit.Proxy, report io.Writer) (bool, error) {
-	at.Version, at.Reads, at.Branch, at.FromCode, at.Prebuild = "", nil, nil, true, true
+	at.Version, at.Reads, at.Branch, at.FromCode = "", nil, nil, true
 	return RunAt(ctx, dir, base, getenv, at, p, report)
 }
 

@@ -177,7 +177,8 @@ func TestAReadTargetOnAnotherSystemStopsBeforeAnyFetch(t *testing.T) {
 }
 
 // TestTheTargetAloneIsPrebuilt is [RunPrebuild] of a target with read targets, and a
-// variable that lists another repository: the target's repository alone is fetched.
+// variable that lists another repository: the target's repository alone is fetched, for
+// the build of its image.
 func TestTheTargetAloneIsPrebuilt(t *testing.T) {
 	needGit(t)
 	base := t.TempDir()
@@ -195,7 +196,7 @@ func TestTheTargetAloneIsPrebuilt(t *testing.T) {
 		t.Errorf("the line is %q", line)
 	}
 	if readFetched(t, dir, "acme/api") {
-		t.Error("the prebuild fetched a read target")
+		t.Error("the fetch for the build fetched a read target")
 	}
 	if got := run(t, dir, "remote", "get-url", "origin"); !strings.HasSuffix(got, "/acme/shop.git") {
 		t.Errorf("the working folder is of %s", got)

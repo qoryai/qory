@@ -154,7 +154,7 @@ func TestARunGoesThroughEveryRequest(t *testing.T) {
 	if d, _ := srv.Dispatch(cl.DispatchID); d.State != provisionertest.StateDispatched || d.Dispatched != 2 {
 		t.Errorf("after dispatched: %+v", d)
 	}
-	other := claimed(t, srv, c, provisionertest.Run{Step: provisioner.StepPrebuild})
+	other := claimed(t, srv, c, provisionertest.Run{})
 	if other.Machine != "" {
 		t.Errorf("a run with no machine is claimed with %q", other.Machine)
 	}

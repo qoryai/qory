@@ -146,8 +146,8 @@ tag) ;;
 cp) cat > `+d+`/tree.tar ;;
 start)
 	if [ -f `+d+`/start.sh ]; then . `+d+`/start.sh; fi
-	echo "prebuild: ran onCreateCommand in 1.0s"
-	echo "prebuild: moved /workspace to /qory/seed in 0.1s" ;;
+	echo "build: ran onCreateCommand in 1.0s"
+	echo "build: moved /workspace to /qory/seed in 0.1s" ;;
 commit|rm) ;;
 *) exit 64 ;;
 esac
@@ -301,18 +301,18 @@ func TestBuildBuildsTheImage(t *testing.T) {
 	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
 	wantStarts := []string{
-		"prebuild: read .devcontainer/devcontainer.json in ",
-		"prebuild: read the configuration merged with its features and base image in ",
-		"prebuild: pulled the base image example.com/acme/shop-dev@sha256:" + baseDigest + " in ",
-		"prebuild: built the development container image in ",
-		"prebuild: kept the environment image as " + testName + ":environment",
-		"prebuild: added Chromium, ffmpeg and the parsers in ",
-		"prebuild: made the wall user the image's user in ",
-		"prebuild: copied the repository to /workspace in ",
-		"prebuild: ran onCreateCommand in 1.0s",
-		"prebuild: moved /workspace to /qory/seed in 0.1s",
-		"prebuild: committed the image in ",
-		"prebuild: built acme/shop:prebuild in ",
+		"build: read .devcontainer/devcontainer.json in ",
+		"build: read the configuration merged with its features and base image in ",
+		"build: pulled the base image example.com/acme/shop-dev@sha256:" + baseDigest + " in ",
+		"build: built the development container image in ",
+		"build: kept the environment image as " + testName + ":environment",
+		"build: added Chromium, ffmpeg and the parsers in ",
+		"build: made the wall user the image's user in ",
+		"build: copied the repository to /workspace in ",
+		"build: ran onCreateCommand in 1.0s",
+		"build: moved /workspace to /qory/seed in 0.1s",
+		"build: committed the image in ",
+		"build: built acme/shop:prebuild in ",
 	}
 	if len(lines) != len(wantStarts) {
 		t.Fatalf("printed %d lines, want %d:\n%s", len(lines), len(wantStarts), out.String())
@@ -688,7 +688,7 @@ func TestBuildPrintsAWorkspaceFolderElsewhere(t *testing.T) {
 	if _, err := prebuild.Build(t.Context(), o); err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	want := "prebuild: workspaceFolder is /workspaces/shop; the image is built at /workspace, where a run mounts its working folder, and the lifecycle commands see ${containerWorkspaceFolder} as /workspace\n"
+	want := "build: workspaceFolder is /workspaces/shop; the image is built at /workspace, where a run mounts its working folder, and the lifecycle commands see ${containerWorkspaceFolder} as /workspace\n"
 	if !strings.Contains(out.String(), want) {
 		t.Errorf("printed\n%s\nwant\n%s", out.String(), want)
 	}
@@ -702,7 +702,7 @@ func TestBuildWithoutConfiguration(t *testing.T) {
 	if !errors.Is(err, prebuild.ErrNoConfiguration) {
 		t.Fatalf("Build: %v", err)
 	}
-	want := "prebuild: the repository has no development container configuration, .devcontainer/devcontainer.json or .devcontainer.json; no image is built\n"
+	want := "build: the repository has no development container configuration, .devcontainer/devcontainer.json or .devcontainer.json; no image is built\n"
 	if out.String() != want {
 		t.Errorf("printed %q, want %q", out.String(), want)
 	}
@@ -731,7 +731,7 @@ func TestBuildRefusesTheLabelOfTheBuiltImage(t *testing.T) {
 // the images are removed.
 func TestBuildFailsWithTheSeedStepsLine(t *testing.T) {
 	f := newFakes(t)
-	f.set(t, "start.sh", `echo "prebuild: onCreateCommand exited with status 2"; echo "make: no rule" >&2; exit 1
+	f.set(t, "start.sh", `echo "build: onCreateCommand exited with status 2"; echo "make: no rule" >&2; exit 1
 `)
 	var out bytes.Buffer
 	_, err := prebuild.Build(t.Context(), options(t, repository(t, shopConfig), &out, io.Discard))
@@ -814,7 +814,7 @@ func TestBuildKeepsAnImageOfAnySize(t *testing.T) {
 		t.Errorf("the result is %+v", res)
 	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if last := lines[len(lines)-1]; !strings.HasPrefix(last, "prebuild: built acme/shop:prebuild in ") || !strings.HasSuffix(last, ": 5.0 GiB (5368709120 bytes)") {
+	if last := lines[len(lines)-1]; !strings.HasPrefix(last, "build: built acme/shop:prebuild in ") || !strings.HasSuffix(last, ": 5.0 GiB (5368709120 bytes)") {
 		t.Errorf("the last line is %q", last)
 	}
 	for _, l := range f.calls("docker") {
@@ -1127,16 +1127,16 @@ func TestBuildPassesTheProxies(t *testing.T) {
 				withheld = append(withheld, strings.TrimSuffix(l, "\n"))
 			}
 		}
-		noProxy := "prebuild: NO_PROXY has an @, which a list of host names does not have; the build runs without it"
+		noProxy := "build: NO_PROXY has an @, which a list of host names does not have; the build runs without it"
 		want := []string{
-			"prebuild: HTTP_PROXY holds an @, which can put a user name or a password in a URL, a secret; the build runs without it",
+			"build: HTTP_PROXY holds an @, which can put a user name or a password in a URL, a secret; the build runs without it",
 			noProxy,
-			"prebuild: all_proxy holds an @, which can put a user name or a password in a URL, a secret; the build runs without it",
-			"prebuild: http_proxy holds an @, which can put a user name or a password in a URL, a secret; the build runs without it",
+			"build: all_proxy holds an @, which can put a user name or a password in a URL, a secret; the build runs without it",
+			"build: http_proxy holds an @, which can put a user name or a password in a URL, a secret; the build runs without it",
 		}
 		passed := []string{"HTTPS_PROXY=http://proxy.example.com:3128", "no_proxy=localhost,.example.com", "SSL_CERT_FILE=/etc/ssl/certs/ca.pem"}
 		if walled {
-			want = []string{noProxy, "prebuild: http_proxy has an @ but is not a URL such as http://user:password@host:port; the build runs without it"}
+			want = []string{noProxy, "build: http_proxy has an @ but is not a URL such as http://user:password@host:port; the build runs without it"}
 			passed = append(passed, "HTTP_PROXY=http://proxy.example.com:3128", "all_proxy=socks5://proxy.example.com:1080")
 		}
 		slices.Sort(withheld)
@@ -1513,7 +1513,7 @@ ls "$TMPDIR"/*/docker-build/config.json "$TMPDIR"/*/proxy/env > `+f.dir+`/writte
 	if f.read("proxy-ca") != "-----BEGIN CERTIFICATE-----\n" {
 		t.Errorf("the commands' bundle is %q", f.read("proxy-ca"))
 	}
-	if !strings.Contains(out.String(), "prebuild: HTTP_PROXY has an @ but is not a URL such as http://user:password@host:port; the build runs without it\n") ||
+	if !strings.Contains(out.String(), "build: HTTP_PROXY has an @ but is not a URL such as http://user:password@host:port; the build runs without it\n") ||
 		strings.Contains(out.String(), "HTTPS_PROXY") || strings.Contains(out.String()+log.String(), secret) {
 		t.Errorf("printed\n%s", out.String())
 	}

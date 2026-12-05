@@ -89,7 +89,7 @@ const proxyBundle = "ca.pem"
 const Limit = 30 * time.Minute
 
 // Prefix starts every line of the build, and every line its seed step prints.
-const Prefix = "prebuild: "
+const Prefix = "build: "
 
 // prefix is [Prefix], as the texts below use it.
 const prefix = Prefix

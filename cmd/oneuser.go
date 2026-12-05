@@ -47,8 +47,7 @@ func wallUserUID(user string) (int, bool) {
 // oneUser stops a walled run, before any container of it starts, when qory runs as root or
 // as another uid than the wall's user; the error closes the run machine_setup_invalid. An
 // empty wall.user is qory's uid:gid, and a wall.user that does not match [numericUserShape],
-// such as a name, is another uid. The gid is not compared. A prebuild stops with it before
-// its run opens, so with no end code.
+// such as a name, is another uid. The gid is not compared.
 func oneUser(w wall.Wall, fromCode bool) error {
 	uid := qoryUID()
 	user, same := "uid "+strconv.Itoa(uid), true

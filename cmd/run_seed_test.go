@@ -76,7 +76,7 @@ func TestRunPrebuildStepHidesTheProxysPassword(t *testing.T) {
 	old := secretmask.SetDefault(secretmask.New())
 	defer secretmask.SetDefault(old)
 	defer cmd.SetBuildPrebuildStep(func(_ context.Context, o devimage.Options) (devimage.Result, error) {
-		fmt.Fprintln(o.Out, "prebuild: through "+password)
+		fmt.Fprintln(o.Out, "build: through "+password)
 		fmt.Fprintln(o.Log, "docker: through "+password)
 		return devimage.Result{}, errors.New("no route through " + password)
 	})()
@@ -95,7 +95,7 @@ func TestRunPrebuildStepHidesTheProxysPassword(t *testing.T) {
 	}
 	lacks(t, printed+string(result), password)
 	hidden := secretmask.Placeholder
-	for _, want := range []string{"prebuild: through " + hidden, "docker: through " + hidden, "no route through " + hidden} {
+	for _, want := range []string{"build: through " + hidden, "docker: through " + hidden, "no route through " + hidden} {
 		if !strings.Contains(printed, want) {
 			t.Errorf("printed\n%s\nwithout %q", printed, want)
 		}
