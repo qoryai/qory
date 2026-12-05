@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -77,8 +78,9 @@ const baseDigest = "ba5eba5eba5eba5eba5eba5eba5eba5eba5eba5eba5eba5eba5eba5eba5e
 
 // newFakes puts fake docker and devcontainer programs first on the PATH, and a secret
 // in the environment. Each logs its command lines and its environment. devcontainer
-// reports version 0.89.0, or the file version; read-configuration prints the file
-// merged as the merged configuration, {} without it; and build prints success. Each
+// reports version 0.89.0, or the file version; read-configuration runs the file read.sh,
+// then prints the file merged as the merged configuration, {} without it; and build runs
+// the file build.sh, then prints success. Each
 // keeps the configuration its --config names, in the file read-configuration.config or
 // build.config. docker runs an engine for linux/amd64, or the file platform; image inspect prints the file
 // config as a configuration, the file size, 1 MiB without it, as a size, and the file
@@ -97,6 +99,7 @@ if [ -n "$config" ]; then cat "$config" > `+d+`/$1.config; fi
 case "$1" in
 --version) if [ -f `+d+`/version ]; then cat `+d+`/version; else echo 0.89.0; fi ;;
 read-configuration)
+	if [ -f `+d+`/read.sh ]; then . `+d+`/read.sh; fi
 	echo "[read] some log line" >&2
 	printf '{"configuration":{},"mergedConfiguration":%s}\n' "$(cat `+d+`/merged 2>/dev/null || echo '{}')" ;;
 build)
@@ -143,8 +146,8 @@ tag) ;;
 cp) cat > `+d+`/tree.tar ;;
 start)
 	if [ -f `+d+`/start.sh ]; then . `+d+`/start.sh; fi
-	echo "prebuild: ran onCreateCommand in 1.0s"
-	echo "prebuild: moved /workspace to /qory/seed in 0.1s" ;;
+	echo "build: ran onCreateCommand in 1.0s"
+	echo "build: moved /workspace to /qory/seed in 0.1s" ;;
 commit|rm) ;;
 *) exit 64 ;;
 esac
@@ -298,18 +301,18 @@ func TestBuildBuildsTheImage(t *testing.T) {
 	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
 	wantStarts := []string{
-		"prebuild: read .devcontainer/devcontainer.json in ",
-		"prebuild: read the configuration merged with its features and base image in ",
-		"prebuild: pulled the base image example.com/acme/shop-dev@sha256:" + baseDigest + " in ",
-		"prebuild: built the development container image in ",
-		"prebuild: kept the environment image as " + testName + ":environment",
-		"prebuild: added Chromium, ffmpeg and the parsers in ",
-		"prebuild: made the wall user the image's user in ",
-		"prebuild: copied the repository to /workspace in ",
-		"prebuild: ran onCreateCommand in 1.0s",
-		"prebuild: moved /workspace to /qory/seed in 0.1s",
-		"prebuild: committed the image in ",
-		"prebuild: built acme/shop:prebuild in ",
+		"build: read .devcontainer/devcontainer.json in ",
+		"build: read the configuration merged with its features and base image in ",
+		"build: pulled the base image example.com/acme/shop-dev@sha256:" + baseDigest + " in ",
+		"build: built the development container image in ",
+		"build: kept the environment image as " + testName + ":environment",
+		"build: added Chromium, ffmpeg and the parsers in ",
+		"build: made the wall user the image's user in ",
+		"build: copied the repository to /workspace in ",
+		"build: ran onCreateCommand in 1.0s",
+		"build: moved /workspace to /qory/seed in 0.1s",
+		"build: committed the image in ",
+		"build: built acme/shop:prebuild in ",
 	}
 	if len(lines) != len(wantStarts) {
 		t.Fatalf("printed %d lines, want %d:\n%s", len(lines), len(wantStarts), out.String())
@@ -327,8 +330,8 @@ func TestBuildBuildsTheImage(t *testing.T) {
 	cfg := filepath.Join(repo, ".devcontainer", "devcontainer.json")
 	wantDev := []string{
 		"--version",
-		"read-configuration --workspace-folder " + repo + " --config " + cfg + " --include-merged-configuration --log-format text",
-		"build --workspace-folder " + repo + " --config " + cfg + " --image-name " + testName + ":base --no-lockfile --log-format text",
+		"read-configuration --workspace-folder " + repo + " --config " + cfg + " --include-merged-configuration --log-format json",
+		"build --workspace-folder " + repo + " --config " + cfg + " --image-name " + testName + ":base --no-lockfile --log-format json",
 	}
 	if got := f.calls("devcontainer"); !slices.Equal(got, wantDev) {
 		t.Errorf("devcontainer ran\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(wantDev, "\n"))
@@ -685,7 +688,7 @@ func TestBuildPrintsAWorkspaceFolderElsewhere(t *testing.T) {
 	if _, err := prebuild.Build(t.Context(), o); err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	want := "prebuild: workspaceFolder is /workspaces/shop; the image is built at /workspace, where a run mounts its working folder, and the lifecycle commands see ${containerWorkspaceFolder} as /workspace\n"
+	want := "build: workspaceFolder is /workspaces/shop; the image is built at /workspace, where a run mounts its working folder, and the lifecycle commands see ${containerWorkspaceFolder} as /workspace\n"
 	if !strings.Contains(out.String(), want) {
 		t.Errorf("printed\n%s\nwant\n%s", out.String(), want)
 	}
@@ -699,7 +702,7 @@ func TestBuildWithoutConfiguration(t *testing.T) {
 	if !errors.Is(err, prebuild.ErrNoConfiguration) {
 		t.Fatalf("Build: %v", err)
 	}
-	want := "prebuild: the repository has no development container configuration, .devcontainer/devcontainer.json or .devcontainer.json; no image is built\n"
+	want := "build: the repository has no development container configuration, .devcontainer/devcontainer.json or .devcontainer.json; no image is built\n"
 	if out.String() != want {
 		t.Errorf("printed %q, want %q", out.String(), want)
 	}
@@ -728,7 +731,7 @@ func TestBuildRefusesTheLabelOfTheBuiltImage(t *testing.T) {
 // the images are removed.
 func TestBuildFailsWithTheSeedStepsLine(t *testing.T) {
 	f := newFakes(t)
-	f.set(t, "start.sh", `echo "prebuild: onCreateCommand exited with status 2"; echo "make: no rule" >&2; exit 1
+	f.set(t, "start.sh", `echo "build: onCreateCommand exited with status 2"; echo "make: no rule" >&2; exit 1
 `)
 	var out bytes.Buffer
 	_, err := prebuild.Build(t.Context(), options(t, repository(t, shopConfig), &out, io.Discard))
@@ -741,6 +744,47 @@ func TestBuildFailsWithTheSeedStepsLine(t *testing.T) {
 	}
 	if !f.called("docker", "rm --force --volumes "+testName) || !f.called("docker", "image rm --force "+testName+":base "+testName+":tools "+testName+":top") || f.called("docker", "commit") {
 		t.Errorf("docker ran\n%s", f.read("docker.log"))
+	}
+}
+
+// TestBuildFailsWithTheDevcontainerCommandsError is read-configuration that exits 1 with
+// the events @devcontainers/cli 0.89.0 writes for a user with no passwd entry: the
+// failure is the error of its debug event, not its version line, and the step's log has
+// the version line as the text log has it.
+func TestBuildFailsWithTheDevcontainerCommandsError(t *testing.T) {
+	f := newFakes(t)
+	events, err := filepath.Abs(filepath.Join("testdata", "devcontainer-read-configuration-user.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.set(t, "read.sh", "cat '"+events+"' >&2; exit 1\n")
+	var log bytes.Buffer
+	_, err = prebuild.Build(t.Context(), options(t, repository(t, shopConfig), io.Discard, &log))
+	if err == nil || err.Error() != "devcontainer read-configuration exited with status 1: Command failed: id -u -n" {
+		t.Fatalf("Build: %v", err)
+	}
+	if !strings.Contains(log.String(), "[2026-12-05T00:40:53.069Z] @devcontainers/cli 0.89.0. Node.js v24.22.3. linux 6.12.0 arm64.\n") ||
+		strings.Contains(log.String(), `"type"`) || strings.Contains(log.String(), "id -u -n") {
+		t.Errorf("the step's log is\n%s", log.String())
+	}
+}
+
+// TestBuildFailsWithTheMessageOfDevcontainerBuild is devcontainer build that exits 1: the
+// message of its result on standard output is the failure, with a URL's password
+// hidden; without a result, the last error event of its log is.
+func TestBuildFailsWithTheMessageOfDevcontainerBuild(t *testing.T) {
+	events := `{"type":"text","level":5,"timestamp":1,"text":"Command failed: docker pull registry.example/acme/base:1"}`
+	for _, c := range []struct{ result, want string }{
+		{result: `{"outcome":"error","message":"Command failed: docker pull http://user:pa55word@registry.example/acme/base:1","description":"An error occurred building the container."}`,
+			want: "devcontainer build did not build the image: Command failed: docker pull http://user:(hidden)@registry.example/acme/base:1"},
+		{want: "devcontainer build exited with status 1: Command failed: docker pull registry.example/acme/base:1"},
+	} {
+		f := newFakes(t)
+		f.set(t, "build.sh", "echo '"+events+"' >&2; echo '"+c.result+"'; exit 1\n")
+		_, err := prebuild.Build(t.Context(), options(t, repository(t, shopConfig), io.Discard, io.Discard))
+		if err == nil || err.Error() != c.want {
+			t.Errorf("Build: %v, want %s", err, c.want)
+		}
 	}
 }
 
@@ -770,7 +814,7 @@ func TestBuildKeepsAnImageOfAnySize(t *testing.T) {
 		t.Errorf("the result is %+v", res)
 	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if last := lines[len(lines)-1]; !strings.HasPrefix(last, "prebuild: built acme/shop:prebuild in ") || !strings.HasSuffix(last, ": 5.0 GiB (5368709120 bytes)") {
+	if last := lines[len(lines)-1]; !strings.HasPrefix(last, "build: built acme/shop:prebuild in ") || !strings.HasSuffix(last, ": 5.0 GiB (5368709120 bytes)") {
 		t.Errorf("the last line is %q", last)
 	}
 	for _, l := range f.calls("docker") {
@@ -1056,48 +1100,72 @@ func TestBuildRefusesAnImageEnvironmentThatWidensTheAgent(t *testing.T) {
 }
 
 // TestBuildPassesTheProxies is a machine with proxies and certificate authorities: the
-// devcontainer command and docker get them, but a proxy whose URL carries a user, which
-// a line names and no output quotes; and docker create gets none, so the commands'
-// container has none.
+// devcontainer command and docker get them, and docker create gets none, so the
+// commands' container has none. Behind a wall, a proxy whose URL has a user comes
+// without the user, and a proxy that has an @ but is not such a URL is left out, which
+// a line names. Without a wall, every proxy with an @ is left out, which a line names.
+// No output quotes a proxy's value, and a NO_PROXY with an @ is left out with its line.
 func TestBuildPassesTheProxies(t *testing.T) {
-	f := newFakes(t)
-	t.Setenv("HTTPS_PROXY", "http://proxy.example.com:3128")
-	t.Setenv("no_proxy", "localhost,.example.com")
-	t.Setenv("SSL_CERT_FILE", "/etc/ssl/certs/ca.pem")
-	t.Setenv("HTTP_PROXY", "http://agent:pw-"+secret+"@proxy.example.com:3128")
-	t.Setenv("all_proxy", "socks5://agent-"+secret+"@proxy.example.com:1080")
-	var out, log bytes.Buffer
-	_, err := prebuild.Build(t.Context(), options(t, repository(t, shopConfig), &out, &log))
-	if err != nil {
-		t.Fatalf("Build: %v", err)
-	}
-	lines := strings.Split(out.String(), "\n")
-	want := []string{
-		"prebuild: HTTP_PROXY holds an @, which can put a user name or a password in a URL, a secret; the build runs without it",
-		"prebuild: all_proxy holds an @, which can put a user name or a password in a URL, a secret; the build runs without it",
-	}
-	if len(lines) < 2 || !slices.Equal(lines[:2], want) {
-		t.Errorf("printed\n%s", out.String())
-	}
-	if strings.Contains(out.String()+log.String(), secret) {
-		t.Error("the output quotes a proxy's value")
-	}
-	for _, program := range []string{"docker", "devcontainer"} {
-		env := strings.Split(f.read(program+".env"), "\n")
-		for _, kv := range []string{"HTTPS_PROXY=http://proxy.example.com:3128", "no_proxy=localhost,.example.com", "SSL_CERT_FILE=/etc/ssl/certs/ca.pem"} {
-			if !slices.Contains(env, kv) {
-				t.Errorf("%s did not get %s", program, kv)
+	for _, walled := range []bool{false, true} {
+		f := newFakes(t)
+		t.Setenv("HTTPS_PROXY", "http://proxy.example.com:3128")
+		t.Setenv("no_proxy", "localhost,.example.com")
+		t.Setenv("NO_PROXY", "localhost,agent@example.com")
+		t.Setenv("SSL_CERT_FILE", "/etc/ssl/certs/ca.pem")
+		t.Setenv("HTTP_PROXY", "http://agent:pw-"+secret+"@proxy.example.com:3128")
+		t.Setenv("all_proxy", "socks5://agent-"+secret+"@proxy.example.com:1080")
+		t.Setenv("http_proxy", "http:/agent:pw-"+secret+"@proxy.example.com:3128")
+		var out, log bytes.Buffer
+		o := options(t, repository(t, shopConfig), &out, &log)
+		o.Walled = walled
+		if _, err := prebuild.Build(t.Context(), o); err != nil {
+			t.Fatalf("walled %v: Build: %v", walled, err)
+		}
+		var withheld []string
+		for l := range strings.Lines(out.String()) {
+			if strings.Contains(strings.ToUpper(l), "_PROXY") {
+				withheld = append(withheld, strings.TrimSuffix(l, "\n"))
 			}
 		}
-		for _, kv := range env {
-			if strings.Contains(kv, secret) || strings.HasPrefix(kv, "HTTP_PROXY=") || strings.HasPrefix(kv, "all_proxy=") {
-				t.Errorf("%s got %s", program, kv)
+		noProxy := "build: NO_PROXY has an @, which a list of host names does not have; the build runs without it"
+		want := []string{
+			"build: HTTP_PROXY holds an @, which can put a user name or a password in a URL, a secret; the build runs without it",
+			noProxy,
+			"build: all_proxy holds an @, which can put a user name or a password in a URL, a secret; the build runs without it",
+			"build: http_proxy holds an @, which can put a user name or a password in a URL, a secret; the build runs without it",
+		}
+		passed := []string{"HTTPS_PROXY=http://proxy.example.com:3128", "no_proxy=localhost,.example.com", "SSL_CERT_FILE=/etc/ssl/certs/ca.pem"}
+		if walled {
+			want = []string{noProxy, "build: http_proxy has an @ but is not a URL such as http://user:password@host:port; the build runs without it"}
+			passed = append(passed, "HTTP_PROXY=http://proxy.example.com:3128", "all_proxy=socks5://proxy.example.com:1080")
+		}
+		slices.Sort(withheld)
+		slices.Sort(want)
+		if !slices.Equal(withheld, want) {
+			t.Errorf("walled %v: printed\n%s", walled, out.String())
+		}
+		if strings.Contains(out.String()+log.String(), secret) {
+			t.Errorf("walled %v: the output quotes a proxy's value", walled)
+		}
+		for _, program := range []string{"docker", "devcontainer"} {
+			env := strings.Split(f.read(program+".env"), "\n")
+			for _, kv := range passed {
+				if !slices.Contains(env, kv) {
+					t.Errorf("walled %v: %s did not get %s", walled, program, kv)
+				}
+			}
+			for _, kv := range env {
+				name, _, _ := strings.Cut(kv, "=")
+				if strings.Contains(kv, secret) || strings.Contains(strings.ToUpper(name), "PROXY") && strings.Contains(kv, "agent") ||
+					name == "http_proxy" || name == "NO_PROXY" || !walled && (name == "HTTP_PROXY" || name == "all_proxy") {
+					t.Errorf("walled %v: %s got %s", walled, program, kv)
+				}
 			}
 		}
-	}
-	for _, l := range f.calls("docker") {
-		if strings.HasPrefix(l, "create") && strings.Contains(strings.ToLower(l), "proxy") {
-			t.Errorf("docker %s", l)
+		for _, l := range f.calls("docker") {
+			if strings.HasPrefix(l, "create") && strings.Contains(strings.ToLower(l), "proxy") {
+				t.Errorf("walled %v: docker %s", walled, l)
+			}
 		}
 	}
 }
@@ -1389,10 +1457,13 @@ func TestBuildPinsBuildKit(t *testing.T) {
 // steps; every other docker command reads one without them, so docker create puts none
 // in the commands' container; and that container gets the proxies' variables and the
 // bundle, in both cases, from a folder bound read-only at /qory/proxy. A proxy with a
-// user is left out, with its line. A build that is not walled binds no such folder.
+// user comes without it, in the folder and in the build's docker configuration, of
+// every host; a proxy that has an @ but is not such a URL is left out of both, with one
+// line for its variable. A build that is not walled binds no such folder.
 func TestBuildBehindAWallPassesTheWallsProxies(t *testing.T) {
 	f := newFakes(t)
-	original := originalDockerConfig(t, `{"proxies":{"default":{"httpProxy":"http://172.30.0.1:3128","httpsProxy":"http://agent:`+secret+`@172.30.0.1:3128","noProxy":"localhost"}}}`)
+	original := originalDockerConfig(t, `{"proxies":{"default":{"httpProxy":"http:/agent:`+secret+`@172.30.0.1:3128","httpsProxy":"http://agent:`+secret+`@172.30.0.1:3128","noProxy":"localhost","allProxy":"socks5://agent-`+secret+`@172.30.0.1:1080","ftpProxy":"ftp:/agent:`+secret+`@172.30.0.1:21"},`+
+		`"tcp://docker.example:2376":{"HTTPProxy":"http://qory:`+secret+`@172.30.0.1:3128"}}}`)
 	t.Setenv("DOCKER_CONFIG", original)
 	bundle := filepath.Join(t.TempDir(), "ca-bundle.pem")
 	if err := os.WriteFile(bundle, []byte("-----BEGIN CERTIFICATE-----\n"), 0o600); err != nil {
@@ -1400,11 +1471,16 @@ func TestBuildBehindAWallPassesTheWallsProxies(t *testing.T) {
 	}
 	t.Setenv("SSL_CERT_FILE", bundle)
 	t.Setenv("NODE_EXTRA_CA_CERTS", bundle)
+	// The build's temporary folder, with every file qory writes for the build, is in
+	// TMPDIR: the seed step lists the files there that have the password.
+	t.Setenv("TMPDIR", t.TempDir())
 	f.set(t, "build.sh", `cat "$DOCKER_CONFIG/config.json" > `+f.dir+`/build-docker-config.json
 `)
 	f.set(t, "start.sh", `src=$(grep '^create' `+f.dir+`/docker.log | sed -n 's/.*source=\([^,]*\),target=\/qory\/proxy,readonly.*/\1/p')
 cat "$src/env" > `+f.dir+`/proxy-env
 cat "$src/ca.pem" > `+f.dir+`/proxy-ca
+grep -rlF `+secret+` "$TMPDIR" > `+f.dir+`/with-password
+ls "$TMPDIR"/*/docker-build/config.json "$TMPDIR"/*/proxy/env > `+f.dir+`/written
 `)
 	var out, log bytes.Buffer
 	o := options(t, repository(t, shopConfig), &out, &log)
@@ -1412,24 +1488,46 @@ cat "$src/ca.pem" > `+f.dir+`/proxy-ca
 	if _, err := prebuild.Build(t.Context(), o); err != nil {
 		t.Fatalf("Build: %v\n%s", err, out.String())
 	}
-	var built map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(f.read("build-docker-config.json")), &built); err != nil || built["proxies"] == nil {
+	var built struct {
+		Proxies map[string]map[string]string `json:"proxies"`
+	}
+	if err := json.Unmarshal([]byte(f.read("build-docker-config.json")), &built); err != nil {
 		t.Errorf("devcontainer build read %q: %v", f.read("build-docker-config.json"), err)
+	}
+	wantProxies := map[string]map[string]string{
+		"default":                   {"httpsProxy": "http://172.30.0.1:3128", "noProxy": "localhost", "allProxy": "socks5://172.30.0.1:1080"},
+		"tcp://docker.example:2376": {"HTTPProxy": "http://172.30.0.1:3128"},
+	}
+	if !reflect.DeepEqual(built.Proxies, wantProxies) {
+		t.Errorf("devcontainer build read the proxies %v, want %v", built.Proxies, wantProxies)
 	}
 	if strings.Contains(f.read("docker-config.json"), "proxies") {
 		t.Errorf("docker read %q", f.read("docker-config.json"))
 	}
-	wantEnv := "HTTP_PROXY=http://172.30.0.1:3128\nhttp_proxy=http://172.30.0.1:3128\nNO_PROXY=localhost\nno_proxy=localhost\n"
+	wantEnv := "HTTPS_PROXY=http://172.30.0.1:3128\nhttps_proxy=http://172.30.0.1:3128\nNO_PROXY=localhost\nno_proxy=localhost\n"
 	got := f.read("proxy-env")
 	if !strings.HasPrefix(got, wantEnv) || !strings.Contains(got, "SSL_CERT_FILE=/qory/proxy/ca.pem\n") || !strings.Contains(got, "NODE_EXTRA_CA_CERTS=/qory/proxy/ca.pem\n") ||
-		strings.Contains(got, "HTTPS_PROXY") || strings.Contains(got, secret) {
+		strings.Contains(got, "HTTP_PROXY") || strings.Contains(got, secret) {
 		t.Errorf("the commands' proxy file is %q", got)
 	}
 	if f.read("proxy-ca") != "-----BEGIN CERTIFICATE-----\n" {
 		t.Errorf("the commands' bundle is %q", f.read("proxy-ca"))
 	}
-	if !strings.Contains(out.String(), "prebuild: HTTPS_PROXY holds an @") || strings.Contains(out.String()+log.String(), secret) {
+	var proxyLines []string
+	for l := range strings.Lines(out.String()) {
+		if strings.Contains(l, "_PROXY") {
+			proxyLines = append(proxyLines, l)
+		}
+	}
+	wantLines := []string{
+		"build: HTTP_PROXY has an @ but is not a URL such as http://user:password@host:port; the build runs without it\n",
+		"build: FTP_PROXY has an @ but is not a URL such as http://user:password@host:port; the build runs without it\n",
+	}
+	if !slices.Equal(proxyLines, wantLines) || strings.Contains(out.String()+log.String(), secret) {
 		t.Errorf("printed\n%s", out.String())
+	}
+	if got := f.read("with-password"); got != "" || strings.Count(f.read("written"), "\n") != 2 {
+		t.Errorf("files with the password: %q, of the files %q", got, f.read("written"))
 	}
 	for _, l := range f.calls("docker") {
 		if strings.HasPrefix(l, "create") && (strings.Contains(l, "HTTP") || strings.Contains(l, "172.30.0.1")) {

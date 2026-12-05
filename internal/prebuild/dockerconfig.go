@@ -111,20 +111,63 @@ func writeDockerConfig(folder string, members map[string]json.RawMessage, origin
 
 // buildConfig makes, in the folder dir, the docker configuration devcontainer build reads
 // behind a wall: the build's, folder, with the original's proxies, so docker passes them
-// to the build's steps as Docker's predefined build arguments, HTTP_PROXY, HTTPS_PROXY
-// and NO_PROXY in both cases, which the image does not keep. It returns its folder.
-func buildConfig(dir, folder, original string, proxies json.RawMessage) (string, error) {
+// to the build's steps as Docker's predefined build arguments, HTTP_PROXY, HTTPS_PROXY,
+// NO_PROXY, ALL_PROXY and FTP_PROXY in both cases, which the image does not keep. Each
+// proxy, under every host, is as [ProxyValue] has it for its variable, so no step gets a
+// proxy's user name or password. A proxy it leaves out is left out, and its variable's
+// name is in withheld, once, in the order of [proxyNames]. A proxy that is not a string
+// is refused, as the docker command does not read it. A member that is none of the five
+// proxies is left out too: docker reads none. It returns its folder.
+func buildConfig(dir, folder, original string, proxies json.RawMessage) (out string, withheld []string, err error) {
 	data, err := os.ReadFile(filepath.Join(folder, dockerConfigFile))
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	members := map[string]json.RawMessage{}
 	if err := json.Unmarshal(data, &members); err != nil {
-		return "", err
+		return "", nil, err
 	}
-	members["proxies"] = proxies
-	out := filepath.Join(dir, "docker-build")
-	return out, writeDockerConfig(out, members, original)
+	var hosts map[string]map[string]json.RawMessage
+	if err := json.Unmarshal(proxies, &hosts); err != nil {
+		return "", nil, refused(errors.New(textProxiesUnread))
+	}
+	left := map[string]bool{}
+	for _, host := range hosts {
+		for name, raw := range host {
+			variable, ok := configProxyNames[strings.ToLower(name)]
+			if !ok {
+				delete(host, name)
+				continue
+			}
+			var value string
+			if json.Unmarshal(raw, &value) != nil {
+				return "", nil, refused(errors.New(textProxiesUnread))
+			}
+			v, ok := ProxyValue(variable, value)
+			if !ok {
+				delete(host, name)
+				left[variable] = true
+				continue
+			}
+			host[name], _ = json.Marshal(v)
+		}
+	}
+	for _, name := range proxyNames {
+		if left[name] {
+			withheld = append(withheld, name)
+		}
+	}
+	if members["proxies"], err = json.Marshal(hosts); err != nil {
+		return "", nil, err
+	}
+	out = filepath.Join(dir, "docker-build")
+	return out, withheld, writeDockerConfig(out, members, original)
+}
+
+// configProxyNames are the proxies of a host in a docker configuration's proxies member,
+// in lower case, as the docker command reads them in any case, with their variables.
+var configProxyNames = map[string]string{
+	"httpproxy": "HTTP_PROXY", "httpsproxy": "HTTPS_PROXY", "noproxy": "NO_PROXY", "allproxy": "ALL_PROXY", "ftpproxy": "FTP_PROXY",
 }
 
 // configProxies are the default proxies of a docker configuration's proxies member, as
@@ -140,20 +183,20 @@ type configProxies struct {
 // proxyEntries are the default proxies of a docker configuration's proxies member as
 // variables, NAME=value, in both cases, in the order HTTP_PROXY, HTTPS_PROXY, NO_PROXY:
 // what the seed step's commands get behind a wall. A member that does not read is
-// refused. A value that may carry user information, as [carriesUser] has it, is left
-// out, and its name is in withheld.
+// refused. Each value is as [ProxyValue] has it; a value it leaves out is left out,
+// and its name is in withheld.
 func proxyEntries(proxies json.RawMessage) (entries, withheld []string, err error) {
 	var p configProxies
 	if err := json.Unmarshal(proxies, &p); err != nil {
 		return nil, nil, refused(errors.New(textProxiesUnread))
 	}
 	for _, v := range []struct{ name, value string }{{"HTTP_PROXY", p.Default.HTTPProxy}, {"HTTPS_PROXY", p.Default.HTTPSProxy}, {"NO_PROXY", p.Default.NoProxy}} {
+		value, ok := ProxyValue(v.name, v.value)
 		switch {
-		case v.value == "":
-		case carriesUser(v.value):
+		case !ok:
 			withheld = append(withheld, v.name)
-		default:
-			entries = append(entries, v.name+"="+v.value, strings.ToLower(v.name)+"="+v.value)
+		case value != "":
+			entries = append(entries, v.name+"="+value, strings.ToLower(v.name)+"="+value)
 		}
 	}
 	return entries, withheld, nil

@@ -210,7 +210,7 @@ func TestNoSessionVerdict(t *testing.T) {
 			{Path: "/verdict", Body: []byte(`{"verdict":"` + v + `"}`)},
 			{Path: "/artifacts", Body: verdictPush(t, "verdict", `{"verdict":"`+v+`"}`)},
 		} {
-			wantRefusal(t, v+" on "+req.Path, NoSessionVerdict(req), noSessionFixText, "The run takes no verdict between its sessions or from a setup command.")
+			wantRefusal(t, v+" on "+req.Path, NoSessionVerdict(req), noSessionFixText, "The run takes no verdict between its sessions.")
 		}
 	}
 	// A verdict that cannot be read has the same refusal.
@@ -219,7 +219,7 @@ func TestNoSessionVerdict(t *testing.T) {
 		{Path: "/verdict", Body: []byte(`{}`)},
 		{Path: "/artifacts", Body: verdictPush(t, "verdict", `nope`)},
 	} {
-		wantRefusal(t, string(req.Body)+" on "+req.Path, NoSessionVerdict(req), noSessionFixText, "The run takes no verdict between its sessions or from a setup command.")
+		wantRefusal(t, string(req.Body)+" on "+req.Path, NoSessionVerdict(req), noSessionFixText, "The run takes no verdict between its sessions.")
 	}
 	for _, req := range []session.RunAPIRequest{
 		{Path: "/pushed-commits", Body: []byte(`nope`)},

@@ -1,0 +1,22 @@
+{"type":"text","level":3,"timestamp":1796431309741,"text":"@devcontainers/cli 0.89.0. Node.js v24.22.3. linux 6.12.0 arm64."}
+{"type":"start","level":2,"timestamp":1796431309741,"text":"Run: docker buildx version"}
+{"type":"stop","level":2,"timestamp":1796431309746,"text":"Run: docker buildx version","startTimestamp":1796431309741}
+{"type":"text","level":2,"timestamp":1796431309746,"text":""}
+{"type":"text","level":2,"timestamp":1796431309746,"text":"\u001b[1m\u001b[31mdocker: unknown command: docker buildx\u001b[39m\u001b[22m\r\n\u001b[1m\u001b[31m\u001b[39m\u001b[22m\r\n"}
+{"type":"text","level":2,"timestamp":1796431309746,"text":"Exit code 1"}
+{"type":"start","level":2,"timestamp":1796431309746,"text":"Run: docker -v"}
+{"type":"stop","level":2,"timestamp":1796431309748,"text":"Run: docker -v","startTimestamp":1796431309746}
+{"type":"start","level":2,"timestamp":1796431309748,"text":"Run: docker version --format {{.Server.Version}}"}
+{"type":"stop","level":2,"timestamp":1796431309750,"text":"Run: docker version --format {{.Server.Version}}","startTimestamp":1796431309748}
+{"type":"text","level":2,"timestamp":1796431309750,"text":"29.0.0\r\n"}
+{"type":"text","level":2,"timestamp":1796431309750,"text":"\u001b[1m\u001b[31m\u001b[39m\u001b[22m\r\n"}
+(node:1) [DEP0169] DeprecationWarning: `url.parse()` behavior is not standardized and prone to errors that have security implications. Use the WHATWG URL API instead. CVEs are not issued for `url.parse()` vulnerabilities.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+{"type":"text","level":5,"timestamp":1796431309770,"text":"Failed to fetch control manifest: getaddrinfo EAI_AGAIN features.example.com"}
+{"type":"start","level":2,"timestamp":1796431309774,"text":"Run: docker inspect --type image registry.example/acme/base:1"}
+{"type":"stop","level":2,"timestamp":1796431309776,"text":"Run: docker inspect --type image registry.example/acme/base:1","startTimestamp":1796431309774}
+{"type":"text","level":1,"timestamp":1796431309777,"text":"workspace root: /ws"}
+{"type":"text","level":1,"timestamp":1796431309777,"text":"No user features to update"}
+{"type":"start","level":3,"timestamp":1796431309778,"text":"Run: docker build -f /tmp/devcontainercli-node/container-features/0.89.0-1796431309776/Dockerfile-with-features -t shop-dev:base --target dev_containers_target_stage --build-arg _DEV_CONTAINERS_BASE_IMAGE=dev_container_auto_added_stage_label /ws/.devcontainer"}
+{"type":"raw","level":3,"timestamp":1796431309780,"text":"#0 building with \"default\" instance using docker driver\n\n#1 [internal] load build definition from Dockerfile\n#1 transferring dockerfile: 112B done\n#1 DONE 0.0s\n\n#2 [1/2] FROM registry.example/acme/base:1\n#2 DONE 0.0s\n\n#3 [2/2] RUN echo hello\n#3 0.211 hello\n#3 DONE 0.3s\n\n#4 exporting to image\n#4 writing image sha256:2222222222222222222222222222222222222222222222222222222222222222 done\n#4 naming to docker.io/library/shop-dev:base done\n#4 DONE 0.0s\n"}
+{"type":"stop","level":3,"timestamp":1796431309780,"text":"Run: docker build -f /tmp/devcontainercli-node/container-features/0.89.0-1796431309776/Dockerfile-with-features -t shop-dev:base --target dev_containers_target_stage --build-arg _DEV_CONTAINERS_BASE_IMAGE=dev_container_auto_added_stage_label /ws/.devcontainer","startTimestamp":1796431309778}

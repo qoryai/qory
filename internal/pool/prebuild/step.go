@@ -31,14 +31,14 @@ import (
 // them.
 var StepArgs = []string{"run", "prebuild-step"}
 
-// ResultFile is the file in the out folder that [RunStep] writes and [Launch] reads:
+// ResultFile is the file in the out folder that [RunStep] writes and [ReadBuild] reads:
 // what the step built and pushed, or why it did not, as [stepResult] has it.
 const ResultFile = "result.json"
 
-// maxResult is the most bytes [Launch] reads of [ResultFile]: 1 MiB.
+// maxResult is the most bytes [ReadBuild] reads of [ResultFile]: 1 MiB.
 const maxResult = 1 << 20
 
-// maxResultError is the most characters of a step's error [Launch] takes from
+// maxResultError is the most characters of a step's error [ReadBuild] takes from
 // [ResultFile].
 const maxResultError = 2000
 
@@ -95,7 +95,7 @@ func (s Step) Args() []string {
 }
 
 // ParseStep reads the arguments of qory run prebuild-step after [StepArgs], as [Step.Args]
-// writes them, and checks them as [Launch] checks the run: a flag it does not know, one
+// writes them, and checks them as [checkStep] does: a flag it does not know, one
 // given twice or without a value, and a step for which [checkStep] returns an error are
 // errors.
 func ParseStep(args []string) (Step, error) {
@@ -148,20 +148,27 @@ func largestBytes(v string) (int64, error) {
 	return n, nil
 }
 
-// checkStep returns an error for a step for which [checkRun] returns one as a run, and for
-// an out folder that is not an absolute path.
+// checkStep returns an error for a step whose run id is not a UUID in the canonical
+// lower-case form, whose places [CheckPlaces] refuses, with no user, with a
+// --largest-image-bytes that [largestBytes] refuses, or with an out folder that is not an
+// absolute path.
 func checkStep(s Step) error {
 	if !filepath.IsAbs(s.Out) {
 		return errors.New("give qory run prebuild-step --out with an absolute path: it writes its result there")
 	}
-	largest, err := largestBytes(s.LargestImageBytes)
-	if err != nil {
+	if _, err := largestBytes(s.LargestImageBytes); err != nil {
 		return err
 	}
-	_, err = checkRun(Settings{State: "/", RunConfig: "/", User: s.User},
-		Run{RunID: s.RunID, Inputs: []byte(`{"version":1,"environment_ref":"step"}`), ImageDestination: s.ImageDestination,
-			EnvironmentDestination: s.EnvironmentDestination, EnvironmentImage: s.EnvironmentImage, LargestImageBytes: largest})
-	return err
+	if !runIDShape.MatchString(s.RunID) {
+		return errors.New("the run id is not a UUID in the canonical lower-case form")
+	}
+	if err := CheckPlaces(Places{ImageDestination: s.ImageDestination, EnvironmentDestination: s.EnvironmentDestination, EnvironmentImage: s.EnvironmentImage}); err != nil {
+		return err
+	}
+	if s.User == "" {
+		return errors.New("the wall's user is needed to build")
+	}
+	return nil
 }
 
 // StepSettings are what the step takes from the wall it runs behind.
@@ -170,7 +177,8 @@ type StepSettings struct {
 	Dir string
 	// Env is the step's environment, the session's: the build's programs get
 	// [devimage.AllowedEnv] of it, and docker's push the same with a docker
-	// configuration that has no login in place of DOCKER_CONFIG.
+	// configuration that has no login in place of DOCKER_CONFIG; each gets the proxies
+	// without their user name and password.
 	Env []string
 	// Helper is the qory helper's path behind the wall, which the build's seed step runs
 	// from; empty is [wall.HelperPath].
@@ -209,11 +217,13 @@ type stepResult struct {
 	Base        string     `json:"base,omitempty"`
 	// Error is why the step did not push, "" when it did; ImageMissing is true
 	// when the environment image is not in its registry; ImageTooLarge is true when the
-	// repository's image is over the limit; Stopped is the step a stop ended,
-	// [stoppedBuild] or [stoppedPush], "" for none.
+	// repository's image is over the limit; TimedOut is true when the build ran past
+	// its limit, [devimage.Limit]; Stopped is the step a stop ended, [stoppedBuild] or
+	// [stoppedPush], "" for none.
 	Error         string `json:"error,omitempty"`
 	ImageMissing  bool   `json:"image_missing,omitempty"`
 	ImageTooLarge bool   `json:"image_too_large,omitempty"`
+	TimedOut      bool   `json:"timed_out,omitempty"`
 	Stopped       string `json:"stopped,omitempty"`
 }
 
@@ -225,8 +235,9 @@ type stepResult struct {
 // its tag's digest in the registry, from docker image inspect's RepoDigests, and the
 // target image's size is the sum of the config's and the layers' sizes of its manifest,
 // which docker buildx imagetools inspect --raw reads from the registry. It writes
-// [ResultFile] in st.Out, a new file, with what it pushed, or with its error, and returns
-// the error. The nested Docker's images and cache go with the wall.
+// [ResultFile] in st.Out, a new file, with what it pushed, or with its error masked by
+// [secretmask.Default], and returns the error. The nested Docker's images and cache go
+// with the wall.
 func RunStep(ctx context.Context, st Step, s StepSettings) error {
 	if err := checkStep(st); err != nil {
 		return err
@@ -234,7 +245,7 @@ func RunStep(ctx context.Context, st Step, s StepSettings) error {
 	var res stepResult
 	stopped, err := s.run(ctx, st, &res)
 	if err != nil {
-		res = stepResult{Error: err.Error(), ImageMissing: errors.Is(err, devimage.ErrImageMissing), ImageTooLarge: errors.Is(err, devimage.ErrImageTooLarge)}
+		res = stepResult{Error: secretmask.Default().Replace(err.Error()), ImageMissing: errors.Is(err, devimage.ErrImageMissing), ImageTooLarge: errors.Is(err, devimage.ErrImageTooLarge), TimedOut: errors.Is(err, devimage.ErrLimit)}
 		if ctx.Err() != nil {
 			res.Stopped = stopped
 		}
@@ -339,7 +350,8 @@ func (p pusher) lines() *child.LineWriter {
 // pusher is the push's docker commands, with a docker configuration that has no login,
 // an empty config.json in a temporary folder, in place of DOCKER_CONFIG, and done, which
 // removes that folder. The commands run in the folder, and get the variables of
-// [devimage.AllowedEnv] of the step's environment.
+// [devimage.AllowedEnv] of the step's environment, each proxy as [devimage.ProxyValue]
+// has it, so no command gets a proxy's user name or password.
 func (s StepSettings) pusher() (pusher, func(), error) {
 	dir, err := os.MkdirTemp("", "qory-push-")
 	if err != nil {
@@ -352,10 +364,18 @@ func (s StepSettings) pusher() (pusher, func(), error) {
 	}
 	var env []string
 	for _, kv := range s.Env {
-		name, _, _ := strings.Cut(kv, "=")
-		if slices.Contains(devimage.AllowedEnv, name) && name != "DOCKER_CONFIG" && name != "DOCKER_CERT_PATH" {
-			env = append(env, kv)
+		name, value, _ := strings.Cut(kv, "=")
+		if !slices.Contains(devimage.AllowedEnv, name) || name == "DOCKER_CONFIG" || name == "DOCKER_CERT_PATH" {
+			continue
 		}
+		if slices.Contains(devimage.ProxyEnv, name) {
+			v, ok := devimage.ProxyValue(name, value)
+			if !ok {
+				continue
+			}
+			kv = name + "=" + v
+		}
+		env = append(env, kv)
 	}
 	docker := s.Docker
 	if docker == "" {
@@ -477,7 +497,7 @@ func writeResult(out string, res stepResult) error {
 	return err
 }
 
-// readResult reads [ResultFile] in out as [Launch] takes it from behind the wall, which
+// readResult reads [ResultFile] in out as [ReadBuild] takes it from behind the wall, which
 // may have written anything there: a path whose last part is a link, a file that is not
 // regular or is larger than [maxResult], and one that is not exactly a [stepResult] are
 // refused. It opens the file without following a link, and checks what it opened.
@@ -503,7 +523,7 @@ func readResult(out string) (stepResult, error) {
 	return res, nil
 }
 
-// shownError is a step's error as [Launch] returns it: printable, with its line feeds
+// shownError is a step's error as [ReadBuild] returns it: printable, with its line feeds
 // kept, what looks like a secret or a URL's password hidden, and at most
 // [maxResultError] characters.
 func shownError(text string) string {

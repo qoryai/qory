@@ -1,6 +1,6 @@
 // Package prebuild builds a repository's development container into the image a walled
-// run starts from: what a pool's prebuild runs, in the pool's process, on a repository
-// it fetched. It builds local images and never pushes one or logs in.
+// run starts from: what the build join of a run runs behind its wall, on a repository
+// the run fetched. It builds local images and never pushes one or logs in.
 //
 // [Build] reads the configuration with internal/devcontainer and refuses, before
 // anything is built or run, what the image cannot be built from, and a repository whose
@@ -89,7 +89,7 @@ const proxyBundle = "ca.pem"
 const Limit = 30 * time.Minute
 
 // Prefix starts every line of the build, and every line its seed step prints.
-const Prefix = "prebuild: "
+const Prefix = "build: "
 
 // prefix is [Prefix], as the texts below use it.
 const prefix = Prefix
@@ -102,6 +102,8 @@ var SeedArgs = []string{"run", "seed"}
 const (
 	textRead         = prefix + "read %s in %s"
 	textProxyUser    = prefix + "%s holds an @, which can put a user name or a password in a URL, a secret; the build runs without it"
+	textProxyNotURL  = prefix + "%s has an @ but is not a URL such as http://user:password@host:port; the build runs without it"
+	textNoProxyAt    = prefix + "%s has an @, which a list of host names does not have; the build runs without it"
 	textNone         = prefix + "the repository has no development container configuration, .devcontainer/devcontainer.json or .devcontainer.json; no image is built"
 	textFolder       = prefix + "workspaceFolder is %s; the image is built at " + Workspace + ", where a run mounts its working folder, and the lifecycle commands see ${containerWorkspaceFolder} as " + Workspace
 	textInitialize   = prefix + initializeMember + " is not run; the image is built without it"
@@ -380,12 +382,12 @@ func Build(ctx context.Context, o Options) (Result, error) {
 	}
 	ctx, cancel := context.WithTimeoutCause(ctx, limit, ErrLimit)
 	defer cancel()
-	env, withheld := allowed(o.Env)
+	env, withheld := allowed(o.Env, o.Walled)
 	name, value, _ := strings.Cut(BuildKit, "=")
 	env = withValue(env, name, value)
 	b := &build{o: o, e: engine{env: env, log: o.Log}}
 	for _, name := range withheld {
-		b.line(textProxyUser, name)
+		b.withheldLine(name)
 	}
 	err := b.run(ctx)
 	b.clean(ctx)
@@ -760,7 +762,7 @@ func (b *build) checkMerged(ctx context.Context) error {
 	start := time.Now()
 	out, err := b.e.output(ctx, "devcontainer", "read-configuration",
 		"--workspace-folder", b.repo, "--config", b.configPath(),
-		"--include-merged-configuration", "--log-format", "text")
+		"--include-merged-configuration", "--log-format", "json")
 	if err != nil {
 		return err
 	}
@@ -850,7 +852,7 @@ func (b *build) buildBase(ctx context.Context, base string) error {
 	b.images = append(b.images, base)
 	out, err := engine{env: b.buildEnv, log: b.e.log}.output(ctx, "devcontainer", "build",
 		"--workspace-folder", b.repo, "--config", b.configPath(),
-		"--image-name", base, "--no-lockfile", "--log-format", "text")
+		"--image-name", base, "--no-lockfile", "--log-format", "json")
 	if err != nil {
 		var result struct{ Message string }
 		if json.Unmarshal(lastJSON(out), &result) == nil && result.Message != "" {
@@ -1072,18 +1074,24 @@ func (b *build) runCommands(ctx context.Context, top string) error {
 // step's container gets at [ProxyPath], [ProxyFile] with the proxies' variables and the
 // variables of Env set to CABundle, then ca.pem, a copy of CABundle. The folder is in
 // the temporary folder, which the nested engine reads, and its files are mode 0644: the
-// seed step runs as the wall user, and they contain no password.
+// seed step runs as the wall user, and they contain no password. It prints the line of
+// each proxy that the entries or the build's docker configuration leave out, once.
 func (b *build) wallProxies(config, original string, proxies json.RawMessage) error {
 	entries, withheld, err := proxyEntries(proxies)
 	if err != nil {
 		return err
 	}
-	for _, name := range withheld {
-		b.line(textProxyUser, name)
-	}
-	folder, err := buildConfig(b.tmp, config, original, proxies)
+	folder, left, err := buildConfig(b.tmp, config, original, proxies)
 	if err != nil {
 		return err
+	}
+	for _, name := range left {
+		if !slices.Contains(withheld, name) {
+			withheld = append(withheld, name)
+		}
+	}
+	for _, name := range withheld {
+		b.withheldLine(name)
 	}
 	b.buildEnv = withValue(slices.Clone(b.e.env), "DOCKER_CONFIG", folder)
 	dir := filepath.Join(b.tmp, "proxy")
@@ -1116,6 +1124,20 @@ func (b *build) wallProxies(config, original string, proxies json.RawMessage) er
 	}
 	b.proxyDir = dir
 	return nil
+}
+
+// withheldLine prints the line of the proxy variable name, which the build runs
+// without: of a NO_PROXY with an @; behind a wall, of a value that is not a URL with a
+// user, [ProxyValue]; elsewhere, of a value with an @, [allowed].
+func (b *build) withheldLine(name string) {
+	switch {
+	case strings.EqualFold(name, "NO_PROXY"):
+		b.line(textNoProxyAt, name)
+	case b.o.Walled:
+		b.line(textProxyNotURL, name)
+	default:
+		b.line(textProxyUser, name)
+	}
 }
 
 // writePublic writes data to the new file p, mode 0644 whatever the umask.

@@ -80,7 +80,7 @@ func TestEveryDocumentsFixtureIsRead(t *testing.T) {
 			}
 			if doc.Step != want.Step || doc.Domain != want.Domain || doc.Workflow != want.Workflow || !reflect.DeepEqual(doc.Harness, want.Harness) ||
 				!reflect.DeepEqual(doc.Subject, want.Subject) || doc.Trigger != want.Trigger ||
-				(doc.Target == nil) != (doc.Access == "") || doc.ImageDestination != want.ImageDestination {
+				(doc.Target == nil) != (doc.Access == "") || !reflect.DeepEqual(doc.Build, want.Build) {
 				t.Errorf("read %+v", doc)
 			}
 			if !bytes.Contains(raw, doc.Inputs) {
@@ -205,7 +205,7 @@ func TestBrokenDocumentsAreRefused(t *testing.T) {
 		{"access empty", documentsOf(t, "explore-without-target.json", func(d map[string]any) { d["access"] = "" }), broken},
 		{"access without target", documentsOf(t, "explore-without-target.json", func(d map[string]any) { d["access"] = "read" }), broken},
 		{"domain empty", documentsOf(t, "explore-without-target.json", func(d map[string]any) { d["domain"] = "" }), broken},
-		{"a prebuild with run settings", documentsOf(t, "prebuild.json", func(d map[string]any) { d["run_settings"] = map[string]any{"runtime": "claude"} }), broken},
+		{"a build without a target", documentsOf(t, "build.json", func(d map[string]any) { delete(d, "target"); delete(d, "access"); delete(d, "target_version") }), broken},
 		{"run settings null", withSettings(func(d map[string]any) { d["run_settings"] = nil }), broken},
 		{"a model with a trailing line feed", withSettings(func(d map[string]any) {
 			s := settings(d)
@@ -218,7 +218,7 @@ func TestBrokenDocumentsAreRefused(t *testing.T) {
 		{"a time limit of 1441 minutes", withSettings(func(d map[string]any) { d["time_limit_minutes"] = 1441 }), broken},
 		{"a time limit with a fraction", withSettings(func(d map[string]any) { d["time_limit_minutes"] = 45.5 }), broken},
 		{"shared_run that is not a boolean", withSettings(func(d map[string]any) { d["shared_run"] = "yes" }), broken},
-		{"a prebuild with a time limit", documentsOf(t, "prebuild.json", func(d map[string]any) { d["time_limit_minutes"] = 45 }), broken},
+		{"the step prebuild", documentsOf(t, "build.json", func(d map[string]any) { d["step"] = "prebuild" }), broken},
 		{"a model not listed", withSettings(func(d map[string]any) { settings(d)["model"] = "example-tiny" }), broken},
 		{"an effort not listed for the model", withSettings(func(d map[string]any) { settings(d)["effort"] = "huge" }), broken},
 		{"an effort for a model with none", withSettings(func(d map[string]any) {
@@ -262,7 +262,7 @@ func TestDocumentsWithMembersTheSchemaDoesNotDefineAreRead(t *testing.T) {
 		{"a run id", "explore-workflow.json", func(d map[string]any) { d["run_id"] = "0192f0c1-7d4e-7a2b-8c3d-4e5f6a7b8c9d" }},
 		{"a key in the run settings", "explore-run-settings.json", func(d map[string]any) { settings(d)["api_key"] = "example-key" }},
 		{"a time limit in the run settings", "explore-run-settings.json", func(d map[string]any) { settings(d)["time_limit_minutes"] = 45 }},
-		{"a prebuild with full_suite", "prebuild.json", func(d map[string]any) { d["full_suite"] = true }},
+		{"a build with full_suite", "build.json", func(d map[string]any) { d["full_suite"] = true }},
 		{"a must_understand of members the schema defines", "explore-run-settings.json", func(d map[string]any) {
 			d["must_understand"] = []any{"/run_settings/runtime", "/subject/kind", "/inputs/work_item"}
 		}},
@@ -303,30 +303,35 @@ func TestADocumentsMemberInAnotherCaseIsNotRead(t *testing.T) {
 	}
 }
 
-// TestLargestPrebuiltImageBytes reads largest_prebuilt_image_bytes of a prebuild's
+// TestLargestPrebuiltImageBytes reads build.largest_prebuilt_image_bytes of a run's
 // documents as an integer of 1 or more within int64, and nil when the member is absent,
-// which is no limit. A value that is 0, below 0, a string, a fraction or above int64,
-// and the member in the documents of another step, break the schema.
+// which is no limit. A value that is 0, below 0, a string, a fraction or above int64, and
+// the member at the top of the documents, break the schema.
 func TestLargestPrebuiltImageBytes(t *testing.T) {
 	const broken = "it breaks documents.schema.json"
+	largest := func(v any) func(d map[string]any) {
+		return func(d map[string]any) { d["build"].(map[string]any)["largest_prebuilt_image_bytes"] = v }
+	}
 	for _, c := range []struct {
 		name string
 		raw  json.RawMessage
 		want int64
 	}{
-		{"absent", documentsOf(t, "prebuild.json", nil), 0},
-		{"10 GB", documentsOf(t, "prebuild.json", func(d map[string]any) { d["largest_prebuilt_image_bytes"] = json.Number("10000000000") }), 10000000000},
-		{"1", documentsOf(t, "prebuild.json", func(d map[string]any) { d["largest_prebuilt_image_bytes"] = 1 }), 1},
-		{"the largest int64", documentsOf(t, "prebuild.json", func(d map[string]any) { d["largest_prebuilt_image_bytes"] = json.Number("9223372036854775807") }), 9223372036854775807},
+		{"absent", documentsOf(t, "build.json", nil), 0},
+		{"10 GB", documentsOf(t, "build.json", largest(json.Number("10000000000"))), 10000000000},
+		{"1", documentsOf(t, "build.json", largest(1)), 1},
+		{"the largest int64", documentsOf(t, "build.json", largest(json.Number("9223372036854775807"))), 9223372036854775807},
 	} {
 		doc, err := provisioner.ReadDocuments(c.raw)
 		switch {
 		case err != nil:
 			t.Errorf("%s: %v", c.name, err)
-		case c.want == 0 && doc.LargestPrebuiltImageBytes != nil:
-			t.Errorf("%s: read %d, want none", c.name, *doc.LargestPrebuiltImageBytes)
-		case c.want != 0 && (doc.LargestPrebuiltImageBytes == nil || *doc.LargestPrebuiltImageBytes != c.want):
-			t.Errorf("%s: read %v, want %d", c.name, doc.LargestPrebuiltImageBytes, c.want)
+		case doc.Build == nil:
+			t.Errorf("%s: read no build", c.name)
+		case c.want == 0 && doc.Build.LargestPrebuiltImageBytes != nil:
+			t.Errorf("%s: read %d, want none", c.name, *doc.Build.LargestPrebuiltImageBytes)
+		case c.want != 0 && (doc.Build.LargestPrebuiltImageBytes == nil || *doc.Build.LargestPrebuiltImageBytes != c.want):
+			t.Errorf("%s: read %v, want %d", c.name, doc.Build.LargestPrebuiltImageBytes, c.want)
 		}
 	}
 	for _, c := range []struct {
@@ -340,14 +345,21 @@ func TestLargestPrebuiltImageBytes(t *testing.T) {
 		{"above int64", json.Number("9223372036854775808")},
 		{"null", nil},
 	} {
-		raw := documentsOf(t, "prebuild.json", func(d map[string]any) { d["largest_prebuilt_image_bytes"] = c.value })
+		raw := documentsOf(t, "build.json", largest(c.value))
 		if _, err := provisioner.ReadDocuments(raw); err == nil || err.Error() != broken {
 			t.Errorf("%s: %v, want %q", c.name, err, broken)
 		}
 	}
-	raw := documentsOf(t, "explore-workflow.json", func(d map[string]any) { d["largest_prebuilt_image_bytes"] = 10000000000 })
+	raw := documentsOf(t, "build.json", func(d map[string]any) { d["largest_prebuilt_image_bytes"] = 10000000000 })
+	if _, err := provisioner.ReadDocuments(raw); err != nil {
+		t.Errorf("the member at the top, which the schema does not define: %v", err)
+	}
+	raw = documentsOf(t, "build.json", func(d map[string]any) {
+		d["largest_prebuilt_image_bytes"] = 10000000000
+		d["must_understand"] = []any{"/largest_prebuilt_image_bytes"}
+	})
 	if _, err := provisioner.ReadDocuments(raw); err == nil || err.Error() != broken {
-		t.Errorf("an explore run: %v, want %q", err, broken)
+		t.Errorf("the member at the top in must_understand: %v, want %q", err, broken)
 	}
 }
 

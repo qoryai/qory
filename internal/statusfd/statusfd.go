@@ -7,8 +7,8 @@
 // their continuations, its "qory run:" lines, Forager's lines among them, and the last
 // error line, an error of qory run's flags included, each only when stderr shows it too,
 // see [Shown]. Output that qory forwards from a program it starts, such as the agent,
-// never goes there, and neither do the lines of a prebuild, which contain the output of
-// its build.
+// never goes there, and neither do the lines of the build of a run's target image, which
+// are the output of its build.
 //
 // [Claim] reads the variable once, first in the main package, and [Setup] starts the
 // writes: the main package calls it for qory run before cobra parses the flags. [Line]

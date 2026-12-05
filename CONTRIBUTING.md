@@ -150,7 +150,7 @@ The same run publishes three more images of the pushed commit, each tagged
 - `images/gateway`, which runs `qory gateway` as the user 65532, to the public package
   `ghcr.io/qoryai/qory-gateway-prerelease`. It is built FROM the image of qory's build, by
   digest.
-- `images/prebuild`, the image a pool's prebuild runs in, to the public package
+- `images/prebuild`, the image a run builds its target's image in, to the public package
   `ghcr.io/qoryai/qory-prebuild-prerelease`. It is built FROM `images/agent-docker`, which
   is built FROM the agent image of the same run, by digest, and is not pushed. Each
   platform's image is built on a runner of that platform and passes `qory image check`,

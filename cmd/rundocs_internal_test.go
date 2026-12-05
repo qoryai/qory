@@ -26,7 +26,8 @@ import (
 // "qory run: ", which is longer than "✗ ", and the cause names the step, then the runtime
 // and the limit. A dispatched run shows the cause alone, whose line 1 has at most 100
 // characters too, also for a runtime not known yet or with a long name, and no line names
-// Qory Apiary.
+// Qory Apiary. A step of a run's build has a separate limit, which the last line says
+// of the step's part in place of the runtime.
 func TestASetupPastItsLimitNamesItsStep(t *testing.T) {
 	if setupLimit != 30*time.Minute {
 		t.Errorf("the setup's limit is %s, want 30m0s", setupLimit)
@@ -39,6 +40,9 @@ func TestASetupPastItsLimitNamesItsStep(t *testing.T) {
 		}
 		for runtime, shown := range runtimes {
 			cause := "the run was cancelled during " + s.name + ":\nthe steps before " + shown + " starts may take at most 30 minutes"
+			if s.limited != "" {
+				cause = "the run was cancelled during " + s.name + ":\n" + s.limited + " may take at most 30 minutes"
+			}
 			for _, dispatched := range []bool{false, true} {
 				got := setupPassed(step, runtime, 30*time.Minute, dispatched).Error()
 				want := s.fix + "\n" + cause
@@ -793,8 +797,8 @@ func TestARunCodesWorkflowStartsOnEachRuntimesHeadlessStart(t *testing.T) {
 // and with run settings that set no runtime: each is refused with the runtimes that a
 // run from a run code runs on, claude and codex, exit 1. codeDocumentsOf refuses explore documents with no run
 // settings, null ones, or run settings whose runtime is missing, empty or null, before
-// the schema check, since explore starts an agent session, and leaves a prebuild's
-// documents to that check. A step or run_settings member in another case is not read.
+// the schema check, since explore starts an agent session, and leaves documents of another
+// step to that check. A step or run_settings member in another case is not read.
 func TestDocumentsWithNoRuntimeAreRefused(t *testing.T) {
 	want := "The run settings set no runtime, so the run did not start; the code is used.\n  qory runs one of claude and codex."
 	for name, settings := range map[string]*contracts.RunSettings{"no run settings": nil, "no runtime": {Model: "opus"}} {
@@ -826,7 +830,7 @@ func TestDocumentsWithNoRuntimeAreRefused(t *testing.T) {
 		}
 	}
 	if _, err := codeDocumentsOf(json.RawMessage(`{"step":"prebuild","run_settings":{}}`)); err == nil || !strings.Contains(err.Error(), "documents.schema.json") {
-		t.Errorf("a prebuild with run settings and no runtime: %v", err)
+		t.Errorf("the step prebuild with run settings and no runtime: %v", err)
 	}
 }
 

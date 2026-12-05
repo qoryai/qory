@@ -1,0 +1,23 @@
+[2026-12-05T00:41:49.741Z] @devcontainers/cli 0.89.0. Node.js v24.22.3. linux 6.12.0 arm64.
+(node:1) [DEP0169] DeprecationWarning: `url.parse()` behavior is not standardized and prone to errors that have security implications. Use the WHATWG URL API instead. CVEs are not issued for `url.parse()` vulnerabilities.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+[2026-12-05T00:41:49.770Z] Failed to fetch control manifest: getaddrinfo EAI_AGAIN features.example.com
+[2026-12-05T00:41:49.778Z] Start: Run: docker build -f /tmp/devcontainercli-node/container-features/0.89.0-1796431309776/Dockerfile-with-features -t shop-dev:base --target dev_containers_target_stage --build-arg _DEV_CONTAINERS_BASE_IMAGE=dev_container_auto_added_stage_label /ws/.devcontainer
+[2026-12-05T00:41:49.780Z] #0 building with "default" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 112B done
+#1 DONE 0.0s
+
+#2 [1/2] FROM registry.example/acme/base:1
+#2 DONE 0.0s
+
+#3 [2/2] RUN echo hello
+#3 0.211 hello
+#3 DONE 0.3s
+
+#4 exporting to image
+#4 writing image sha256:2222222222222222222222222222222222222222222222222222222222222222 done
+#4 naming to docker.io/library/shop-dev:base done
+#4 DONE 0.0s
+

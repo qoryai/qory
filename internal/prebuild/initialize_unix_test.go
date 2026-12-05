@@ -16,7 +16,7 @@ import (
 )
 
 // initializeLine is the line that says initializeCommand is not run.
-const initializeLine = "prebuild: initializeCommand is not run; the image is built without it\n"
+const initializeLine = "build: initializeCommand is not run; the image is built without it\n"
 
 // configArg is the --config of the devcontainer command line that starts with verb.
 func configArg(t *testing.T, f fakes, verb string) string {

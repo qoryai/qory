@@ -438,18 +438,16 @@ var (
 	outcomePathShape  = regexp.MustCompile(`^` + RunPath + `/([^/]+)/outcome$`)
 )
 
-// fixtureDocuments are the contract's documents fixtures of the steps workflow and
-// prebuild, by step: explore.json is the contract's fixture of the step workflow.
+// fixtureDocuments are the contract's documents fixtures by step: explore.json, the
+// contract's fixture of the step workflow.
 var fixtureDocuments = map[string]json.RawMessage{}
 
 func init() {
-	for step, name := range map[string]string{provisioner.StepWorkflow: "explore", provisioner.StepPrebuild: "prebuild"} {
-		b, err := fs.ReadFile(contracts.RunFS, "fixtures/documents/"+name+".json")
-		if err != nil {
-			panic(err)
-		}
-		fixtureDocuments[step] = b
+	b, err := fs.ReadFile(contracts.RunFS, "fixtures/documents/explore.json")
+	if err != nil {
+		panic(err)
 	}
+	fixtureDocuments[provisioner.StepWorkflow] = b
 }
 
 // filled is r with every empty member filled in, as [Run] describes.

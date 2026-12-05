@@ -1,4 +1,4 @@
-# prebuild: the image a pool's prebuild runs in, behind the wall of its run. It is
+# prebuild: the image a run builds its target's image in, behind the wall of its run. It is
 # agent-docker with the reference devcontainer command, @devcontainers/cli at the version
 # qory's prebuild runs, and Docker's buildx plugin, which the devcontainer command builds
 # with. qory run prebuild-step, qory's helper, runs in it as the wall's user: it builds the

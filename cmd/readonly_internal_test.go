@@ -85,7 +85,7 @@ func TestTheNestedDockerLineShowsTheImage(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			spec := &runSpec{}
 			spec.Wall = &wall.Docker{}
-			err := readOnlyCheckout(spec, "/checkout", "hello", c.img, startedRun)
+			err := readOnlyCheckout(spec, "/checkout", "hello", &c.img, startedRun)
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Errorf("the line is %v, want %q in it", err, c.want)
 			}
@@ -114,7 +114,7 @@ func TestTheStopsOfAReadCheckoutEndWithTheSubject(t *testing.T) {
 		{"nested Docker", func() *runSpec { s := &runSpec{}; s.Wall = &wall.Docker{}; return s }, session.Image{Name: "nested", Docker: true}},
 	} {
 		for subject, want := range map[string]string{startedRun: "so the run did not start", startedReview: "so the review did not start"} {
-			err := readOnlyCheckout(c.spec(), "/checkout", "hello", c.img, subject)
+			err := readOnlyCheckout(c.spec(), "/checkout", "hello", &c.img, subject)
 			if err == nil || !strings.Contains(strings.ReplaceAll(err.Error(), ",\n  so", ", so"), want) {
 				t.Errorf("%s, %s: the line is %v, want %q in it", c.name, subject, err, want)
 			}

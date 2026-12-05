@@ -276,8 +276,7 @@ and for a git source that is not https, and 1 for any other failed fetch:
 
 A run from a run code has used its one-use code by the time it fetches. In such a run, each
 line of a failed fetch of the run's repositories has `then take the work item in again in
-Qory Apiary` in place of `then run again`, and ends with `; the code is used`. In a prebuild
-from a run code, it has `then start the run again with a new run code`.
+Qory Apiary` in place of `then run again`, and ends with `; the code is used`.
 
 A starter gives the run an empty folder or an empty git working tree that git init made.
 In an empty folder, qory runs `git init` with no template. The run stops with exit 1 before
@@ -309,9 +308,7 @@ if:
 Start the run in a new empty folder or a new empty git working tree. In a run from a run
 code, the lines for the git configuration, for the files under `.git`, and for a hard link
 under `.qory` start with `take the work item in again in Qory Apiary, and start its run in
-a new empty git working tree`, and end with `; the code is used`. In a prebuild from a run
-code, they start with `start the run again with a new run code, in a new empty git working
-tree`.
+a new empty git working tree`, and end with `; the code is used`.
 
 A source that breaks a rule stops the run with exit 2 before the agent starts. A stack
 given to `-f` from outside the checkout is not a file in the checkout: its paths resolve
@@ -1362,7 +1359,9 @@ the reason `timeout`, and `qory run` exits 124 with a line that names the step (
 does](#what-qory-run-does)). The compose stops at the limit too: qory stops the git command
 that fetches a source of the harness. Setup commands that run inside the agent's container, with
 `wall.setup: inside`, run in the join, so the session's time limit covers them in place of
-this one.
+this one. The fetch and the build of a run that builds its target's image each have a
+separate limit, and do not count in this one: see [The build of the target's
+image](#the-build-of-the-targets-image).
 
 A walled write run in a copy can run past the limit: its setup removal has up to 2 minutes, and its git session
 up to 5 minutes, plus a minute for each 20,000 files, folders and links in the copy and a minute for each 2 GiB
@@ -2322,8 +2321,7 @@ then also writes each of its lines there, one line per write, masked as
 start with `✓`, `✗` or `⚠` and their continuations; every `qory run:` line, Forager's
 lines among them; and the last error line, an error of the flags included. Each of these
 lines goes there only when qory prints it on stderr too. The output of the programs that
-qory starts, the agent and git among them, does not go there, and neither do the lines of
-a prebuild, which contain the output of its build. As it starts, before it opens any
+qory starts, the agent and git among them, does not go there. As it starts, before it opens any
 file, every qory command removes `QORY_STATUS_FD` from its environment and marks the
 descriptor close-on-exec, so no program that it starts receives either. A value that is not a number, is 0, 1 or 2, or is not an
 open descriptor gets one line on stderr from `qory run`, which then writes its lines to
@@ -2333,11 +2331,10 @@ writes nothing more there; the run goes on. The descriptor works on Linux and ma
 #### What the run takes from the response
 
 Qory Apiary's signed response to the code contains the run's documents beside the run key:
-the step, the domain and the inputs; for the step `workflow`, the `subject`, the run
-settings, the time limit, the harness, the workflow and `harness_hidden`; for the step
-`prebuild`, the target and the places of its images at a registry. qory runs the steps
-`workflow` and `prebuild`. A run of the step `workflow` runs the workflow that the
-documents set, whichever workflow of the process Qory Apiary starts. The `subject` is
+the step, the domain and the inputs; the `subject`, the run settings, the time limit, the
+harness, the workflow and `harness_hidden`; and, for a run that builds the image of its
+target, `build`, with the places of the images at a registry. qory runs the step
+`workflow`. A run of the step `workflow` runs the workflow that the documents set, whichever workflow of the process Qory Apiary starts. The `subject` is
 what the run is for: its `kind`, such as `work_item` or `ticket`, its `id`, and, when
 Qory Apiary has them, its `url` and `title`. The documents may also contain a `trigger`,
 what started the run, such as `take_in`; qory reads it and changes nothing for it.
@@ -2783,201 +2780,6 @@ run as failed with no session. `<commit>` is the commit's first 12 characters:
   allow a fetch of a commit it does not list. Over protocol version 2, which git uses by
   default, git's server needs no such setting.
 
-A run of the step prebuild builds the image that the runs of its target start from. It
-runs behind the wall of its run, in the image of `wall.images` that `wall.prebuild_image`
-is set to, with no agent:
-
-1. qory opens the run at its gateway, with the wall. When the run's policy is not the
-   one of the run configuration Qory Apiary serves for the workspace, qory stops here with
-   `set a run configuration for the run's workspace in Qory Apiary: a prebuild runs under
-   its policy alone, and the run's policy is <source>`, where `<source>` is `the gateway's
-   machine's`, `none` or `not recorded`.
-2. qory fetches the repository of the documents' target through the run's host proxy into
-   an empty working folder under `pool/runs/<run id>` in qory's state directory. git runs
-   on this machine for the fetch, outside the wall. A target that is not a repository on
-   the run's host stops the prebuild with `The run's target is not a repository, so the
-   prebuild did not start`, then `The target has no address on <host>, the host of the
-   run's repositories, and a prebuild builds a repository.` indented by two spaces. With
-   no `QORY_RUN_SYSTEM`, line 2 is `The run has no host for its repositories, and a
-   prebuild builds a repository.`
-3. One session joins the run, with qory's helper, `qory run prebuild-step`, as its
-   command, the working folder as its folder and a writable `out` folder beside it. The
-   session gets none of this machine's variables and no model key.
-4. Behind the wall, the helper builds the development container configuration on the
-   wall's nested Docker, in two steps: the environment image, tagged
-   `<environment_destination>:<run id>`, then the target image from it, with the tools
-   and the wall user added, tagged `<image_destination>:<run id>`. The build keeps the environment image
-   apart only when the image depends on the configuration's bytes alone. When the
-   documents set `environment_image`, the build starts the target image from that image
-   and builds no environment image. The build's steps get the run's proxy as Docker's
-   predefined build arguments, `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, which the
-   image does not keep. The configuration's commands get the proxy and the run's
-   authorities from a folder bound read-only at `/qory/proxy`, never from the
-   container's environment.
-5. The helper pushes the environment image, when the build kept one apart, then the
-   target image, with `docker push` through the run's proxy and a docker configuration
-   that has no login. It writes what it pushed to `out/result.json`.
-6. qory reads `out/result.json`: a regular file of at most 1 MiB, opened without
-   following a link, whose images are under `image_destination` and
-   `environment_destination`. Then qory writes the run's `dev.qory.run.built`: the target
-   image by digest, its size, the commit and the inputs' `environment_ref`. The event has
-   the environment image by digest when the helper pushed one, or the build started from
-   `environment_image`. It has the base image by digest when the build resolved the
-   image its target step starts from, and none when the build started from
-   `environment_image`, from scratch, or from an image it cannot resolve before it
-   builds. Then qory closes the run as succeeded, and exits 0.
-
-The target step adds these tools to the image its target starts from, whether the image is a
-prebuilt one, such as `mcr.microsoft.com/devcontainers/base`, or one the configuration
-builds, and the run's session finds them without a download:
-
-- Chromium at `/usr/bin/chromium`, and `ffmpeg` with `ffprobe`, with Noto's fonts for
-  Latin and other scripts, CJK, and color emoji. Where Chromium comes from depends on the
-  base image:
-  - **Debian**, any release: `apt-get` installs the `chromium` package.
-  - **Ubuntu 22.04 and 24.04**, `amd64` and `arm64`: Ubuntu's `chromium` package is a
-    snap, which does not run in a container, so the step downloads Chrome for Testing
-    159.0.8154.6, the Chromium of Playwright 1.65.1 (browser revision 1255), from
-    `https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.6/`, the
-    addresses Google lists for that version. `curl` allows `https` only and follows no
-    redirect. The step checks the archive's sha256 sum, which is in
-    `internal/prebuild/tools.go`, before it extracts it to `/opt/qory/chromium`, owned by
-    root, and links `/usr/bin/chromium` to it. It installs the libraries Playwright's
-    `install-deps` lists for the release, `curl`, and `unzip` with `apt-get`. A base that
-    has a file at `/usr/bin/chromium` stops the step.
-
-  `apt-get` installs `ffmpeg`, the fonts and the libraries with no recommended packages
-  from the apt sources the base image has, and removes its archives and lists in the same
-  layer. Their versions are the ones the base image's suite serves on the day of the
-  build, so they differ between builds: the log of the step prints each version.
-- The Node packages `typescript`, `libpg-query`, `parse5`, `postcss` and `postcss-scss` in
-  `/opt/qory/parsers`, as in the `agent` image: a copy of the folder of the same path in
-  the `prebuild` image, installed there from `images/agent/parsers/package-lock.json`. The
-  folder belongs to root and is read-only for every other user.
-- `node`, when the base image has none on its PATH: a copy of the `prebuild` image's
-  `/usr/local/bin/node`, Node 24. An image that has `node` keeps it, and the step checks
-  that it loads each parser, which needs Node 20.19 or later.
-
-The step runs the programs as the wall user and checks that Chromium starts, `ffmpeg` and
-`ffprobe` run, each parser loads at the version of `package.json`, and the wall user
-cannot write to `/opt/qory/parsers`. A failed check prints its fix first in the build's
-log. Behind the wall, `apt-get` reaches the base image's apt sources, and on Ubuntu `curl`
-reaches `storage.googleapis.com`, through the run's proxy, so the run's egress must
-include them. `storage.googleapis.com` is the one host of the download.
-
-The step reads `ID`, `VERSION_ID` and `apt-get` in a container of the base image with no
-network, and stops before it builds a layer when the base is none of the above. The first
-line of the error is the fix, and the second line has the image's value, at most 32
-characters of it:
-
-- `use a Debian or Ubuntu image: the build adds Chromium only to these`, then `this
-  image's ID is "<ID>"`;
-- `use Ubuntu 22.04 or 24.04, or Debian: the build adds Chromium only to these`, then
-  `this image is Ubuntu "<VERSION_ID>"`;
-- `use an amd64 or arm64 Ubuntu image: the build adds Chromium only for these`, then
-  `this image's architecture is "<architecture>"`;
-- `use a Debian or Ubuntu image that has apt-get: the build installs ffmpeg and fonts with
-  it`.
-
-An Alpine base, or an Ubuntu base of another release, stops the prebuild this way.
-A prebuild whose `prebuild` image is
-not built FROM the `agent` image stops with `build the prebuild image FROM Qory's agent
-image, which has the parsers`, then `the folder /opt/qory/parsers has none`.
-
-The step adds about 1.6 GiB to the image, measured on
-`mcr.microsoft.com/devcontainers/base` for arm64 (1.3 GiB before, 3.0 GiB after), and
-about 1.4 GiB on `mcr.microsoft.com/devcontainers/typescript-node` (2.7 GiB before, 4.1 GiB
-after). The build sets no limit on the image's size unless the run's documents have
-`largest_prebuilt_image_bytes`.
-
-When the documents of a prebuild have `largest_prebuilt_image_bytes`, an integer of 1 or
-more in decimal bytes, as `docker image ls` shows sizes (10 GB is `10000000000`), the
-build reads the size of the repository's image with `docker image inspect`. The
-repository's image is the one the development container configuration builds, or the
-prebuilt image it names or the environment image the build starts from, as it exists
-before qory adds Chromium, ffmpeg and the parsers. The limit does not count what qory
-adds. On `mcr.microsoft.com/devcontainers/typescript-node`, a repository image of 2.7
-GiB (2.9 GB) is under a limit of `3000000000`, and is kept although the final image is
-4.1 GiB. When the size is greater than the member, the build stops before the tools
-step. It removes an image it built, and leaves an image the engine pulled, which the
-engine may have held before the build. Nothing is pushed. The run closes as failed, and
-qory exits 1 with these lines, the first after the prefix `prebuild: `:
-
-```text
-prebuild: The repository's image is over the limit for a prebuilt image.
-  The image is 5.0 GB (5000000001 bytes), before qory adds Chromium, ffmpeg and the parsers.
-  The limit is 5.0 GB (5000000000 bytes). The image is removed.
-```
-
-The run closes `failed` with the reason `prebuilt_image_too_large`. The last line has no
-`The image is removed.` when the engine pulled the image. A
-repository image of exactly the limit is kept. The last line of a successful prebuild
-prints the size of the final image. Without the member, the build keeps an image of any
-size. The member is set only for a prebuild started from Qory Apiary, from the
-instance's Largest prebuilt image setting. `qory prebuild` on this machine has no limit.
-A run stops when its documents set the member to anything but an integer from 1 to
-9223372036854775807, or set it for a run of another step.
-
-The build takes the user from `wall.user` in `forager.yaml`. The wall's helper is
-`wall.helper`, or on Linux the `qory` you run. When `forager.yaml` sets `pool.registry`,
-qory stops a run whose `image_destination` or `environment_destination` is not under it,
-before anything is made, with `set pool.registry to the registry of Qory Apiary's
-QORY_REGISTRY, or ask its instance admin: the run's <member> is not under <registry>`.
-
-The nested Docker's images, its build cache and the container the configuration's
-commands ran in go with the wall when the run closes. This machine's Docker engine
-builds and keeps none of them, and its registry logins are not read. Each prebuild pulls
-and builds from the start.
-
-What the instance admin installs on the machine:
-
-- Linux, with [Sysbox](https://github.com/nestybox/sysbox) registered as `sysbox-runc`;
-- Docker Engine 28 or later;
-- a file with the machine's certificate authorities, which the wall joins with the run's
-  authorities;
-- [Qory's](#qorys-images) `prebuild` image, or one built FROM it, defined in
-  `wall.images` with `runtime: sysbox-runc` and `docker: true`, and named in
-  `wall.prebuild_image`.
-
-The nested containers reach the outside only through the run's proxy, so these build
-steps fail behind the wall:
-
-- `ssh`, `git://` and anything over UDP;
-- a pull of a base image, or of the `docker/dockerfile` frontend, from a host that is not
-  in the run's egress.
-
-The build pulls each image and each feature of the development container configuration
-from its registry: Docker Hub for a name with no host, such as `debian:12`. Add the
-hosts of each of those registries to each allow list that is under `enforce`: the one of
-the workspace's run configuration in Qory Apiary, and `gateway.egress.allow` of the
-gateway's `forager.yaml`. A pull from these registries needs these hosts:
-
-- Docker Hub: `registry-1.docker.io`, `auth.docker.io` and
-  `production.cloudfront.docker.com`;
-- GitHub's registry, which serves the features under `ghcr.io/devcontainers/features`:
-  `ghcr.io` and `pkg-containers.githubusercontent.com`;
-- Microsoft's registry: `mcr.microsoft.com` and `*.data.mcr.microsoft.com`;
-- Quay: `quay.io` and `*.quay.io`.
-
-Allowing a registry's hosts lets every run of the workspace, the runs of agents included,
-reach that registry and upload to it. Docker Hub, GitHub's registry and Quay accept
-uploads from anyone with an account. So allow only the registries that your builds read
-from.
-
-After the redemption, qory prints `qory run: through the gateway <host>, run <run id>`,
-with `:<port>` after the host when the gateway's URL has a port. Then it prints each line
-of the fetch, and of the session behind the wall, after `qory run: <run id>: `. When the
-registry of `environment_image` has no such image, qory closes the run as failed with the
-reason `environment_image_missing`. A fetch past its 15 minutes closes the run as cancelled
-with the reason `timeout`, a signal as cancelled with the reason `interrupted`, and any
-other failure as failed. In each case qory exits 1. When events of the run did not reach the
-gateway at the close, qory keeps the run's folder under `pool/runs/<run id>`, the record and
-those events in it. After a prebuild that succeeded, qory exits 1 with `check that this
-machine reaches the run's gateway: <n> events of the run did not reach it;
-<record>/undelivered contains them`, with `1 event` for one. After a failure, qory prints
-that line as `qory run: <run id>: check that this machine reaches the run's gateway: …`, and
-exits 1 with the failure's error. qory removes the run's folder in every other case.
-
 Each of these errors stops the run before the code is sent, exit 2:
 
 - `leave out -f: a run from a run code composes the harness in Qory Apiary's response to
@@ -2996,32 +2798,39 @@ These stop it after the redemption, exit 1. The code is used, so each needs a ne
   to the run code does not pass qory's checks: <reason>; the code is used`, where
   `<reason>` is a check that failed, such as `it breaks documents.schema.json`, and
   contains no value of the response but a member's name, an id, a revision or a byte
-  count. Documents with a step other than `workflow` and `prebuild`, documents of the step
+  count. Documents with a step other than `workflow`, documents of the step
   `workflow` with no `workflow`, and documents whose `must_understand` lists a member that
   the schema does not define, stop with `it breaks documents.schema.json`. Documents that
   pass the schema and break one of its rules that the schema cannot state stop with the
   same lines, then the rule on a third line indented by two spaces: `deliver lists <type>
   twice`, with `<type>` cut to 19 characters, or `read_targets or the destinations list
   one entry twice`
-- `set wall.image, pinned by its digest, wall.user and wall.prebuild_image in
-  forager.yaml: a prebuild from a run code builds with them; the code is used`
+- `ask Qory Apiary's instance admin: the run's <member> …; the code is used`, for
+  documents whose `build` has a place that `dev.qory.run.built` cannot take: one with
+  `qak_`, `qrk_`, `qecr_`, `qecn_`, `qecp_`, `qecg_` or `qeci_` in it. The schema
+  refuses every other wrong place first, one with upper-case letters among them, with
+  `it breaks documents.schema.json`
+- `set wall.image, wall.user and wall.prebuild_image in forager.yaml: a run that builds
+  its target's image needs them; the code is used`, for
+  documents with `build`, before any container starts, which closes the run with the
+  reason `machine_setup_invalid`
+- `set pool.registry to the registry of Qory Apiary's QORY_REGISTRY, or ask its instance
+  admin: the run's <member> is not under <registry>; the code is used`, for documents
+  whose `build.image_destination` or `build.environment_destination` is not under
+  `pool.registry`, before any container starts, which closes the run with the reason
+  `machine_setup_invalid`
 - `qory and the wall user are not one ordinary user, so the run stopped; the code is used`
   and the next line `qory runs as uid <uid> and the wall user is uid <uid>; a walled
   run needs one ordinary user for both.`, where a `wall.user` that is not `<uid>` or
   `<uid>:<gid>` prints, cleaned, in place of the second `uid <uid>`: see
   [The wall](#the-wall)
-- `run the prebuild on a machine without an access key: this machine has an access key in
-  <path>, and a prebuild fetches the target's code with git on this machine, outside the
-  wall; the code is used`, when a file with an access key's secret appeared beside `forager.yaml` while
-  the code was redeemed
 - `The run settings set no runtime, so the run did not start; the code is used.` and the
   next line `qory runs one of claude and codex.`, when the documents
   contain no `run_settings`, a null one, or `run_settings` whose `runtime` is missing,
   empty or null, before anything is installed or fetched. Documents of the step workflow start an
   agent session, so they require `run_settings` with a `runtime`; qory checks for them
   before the schema check. Qory Apiary sends the runtime of the workspace, or of the
-  workflow's settings when they set one; qory sets no default runtime. The documents of
-  a prebuild start no agent session and contain no `run_settings`
+  workflow's settings when they set one; qory sets no default runtime
 - `qory runs a run code's workflow on one of claude and codex,` and the next line `and
   not on <runtime>; the code is used`, before anything is fetched
 - `add a <kind> workflow-<workflow> to <harness>, or set another workflow in Qory
@@ -3056,6 +2865,217 @@ These stop it after the redemption, exit 1. The code is used, so each needs a ne
   fetches the run's repositories, did not open: <error>; the code is used`, where a run
   without a run code prints `run again: the run's host proxy, through which qory fetches
   the run's code, did not open: <error>`
+
+#### The build of the target's image
+
+A run whose documents have `build` builds its target's image first, and then works in
+that image. The build runs once per run, before session 1. Later sessions and reviews use
+the built image.
+
+1. The run opens in the image that `wall.prebuild_image` names: an entry of
+   `wall.images` with `docker: true` and a runtime such as `sysbox-runc`. `wall.image`
+   stays the run's default image, and the push checks run in it. The machine also needs
+   `wall.user`, `wall.images_allow` covering `build.image_destination`, and, when
+   `pool.registry` is set, both places of `build` under it. A run with no wall stops
+   with `set wall.adapter to docker in forager.yaml, with no --wall none: a run that
+   builds its target's image runs behind a wall; the code is used`, and one whose
+   `wall.images_allow` does not cover the place with `add <image_destination> to
+   wall.images_allow in forager.yaml: a run that builds its target's image starts in the
+   image it pushes there; the code is used`. Both close the run `failed` with
+   `machine_setup_invalid` before any container starts.
+2. The run stops before the build when its policy selects another image, with `ask Qory
+   Apiary's instance admin: the run's policy selects the image <image>, and a run that
+   builds its target's image starts in wall.prebuild_image; the code is used` and the
+   reason `machine_setup_invalid`. It also stops when its policy is not the one of the
+   server's run configuration, with `build: set a run configuration for the run's
+   workspace in Qory Apiary: the build runs under its policy alone, and the run's policy
+   is <source>; the code is used` and the reason `machine_setup_invalid`.
+3. The fetch step fetches the head of the target's default branch, after the run's
+   repositories, into a separate folder: `pool/runs/<run id>` in qory's state
+   directory, outside the working folder. The step's log says `fetching <repository> at
+   its default branch's head to build the environment image` first. A run that fetches
+   none of its repositories still has the fetch step, for this fetch alone.
+4. After the compose, Forager's `build join` step runs `qory run prebuild-step` behind
+   the wall, in that folder. The build gets none of the run's variables: none of the
+   server's, of `--env` or of `wall.env`. It gets the proxy, without its password, and
+   `QORY_RUN_ID`.
+5. qory checks the build's result, writes `dev.qory.run.built`, and switches the run to
+   the built image, `<build.image_destination>@<digest>`. While the gateway answers that
+   it may take the switch later, such as with 503, qory sends the same image again,
+   waiting longer each time, for up to 2 minutes. A switch still refused ends the run
+   `failed` with `prebuild_failed` and `take the work item in again in Qory Apiary: the
+   run built its image, and could not start in it; the code is used`. When a container
+   of the run may still run after the failed switch, the line is `take the work item in
+   again in Qory Apiary: the run built its image, and could not start in it; a container
+   of the run may still run, so ask Qory Apiary's instance admin to remove it; the code
+   is used`. A switch to an image outside `wall.images_allow` ends it with
+   `machine_setup_invalid` and the line of step 1.
+6. The run then goes on as any run, in the built image: the read rules of a read run
+   check that image, then come the image's fetch, the hooks, the setup and the sessions.
+
+The fetch for the build may take 15 minutes and the build 30 minutes. Neither counts in
+the 30 minutes of the steps before the agent's start. The build's session, with the push
+of its images, may take 40 minutes. Past its limit, the run ends `cancelled` with the
+reason `timeout` and exits 124, with `the run was cancelled during the fetch of the
+target's default branch for the build:` or `the run was cancelled during the build of
+the environment image:`, then the limit it ran past: `the fetch for the build may take
+at most 15 minutes; the code is used`, `the build may take at most 30 minutes; the code
+is used`, or, for the build's session, `the build and its push may take at most 40
+minutes; the code is used`.
+
+A build that fails ends the run `failed`, with its line, which starts with `build: `, and
+one of these reasons: `environment_image_missing` when the environment image is not in its
+registry, `prebuilt_image_too_large` when the image is larger than the run allows, and
+`prebuild_failed` for any other failure. When the build wrote no error to its result, the
+line after it, `the build's last line: <line>`, quotes the last line the build wrote.
+qory reads the result only when it is a regular file of at most 1 MiB. A build join
+the gateway returned an error for ends the run `failed` with `prebuild_failed` and
+`build: take the work item in again in Qory Apiary: the gateway returned an error for
+the start of the build: <error>`; one that got no response, with `build: take the work
+item in again in Qory Apiary: the start of the build got no response from the gateway,
+so qory cannot tell whether the build ran`; one whose gateway did not prove the key
+that the run key names, with `build: ask Qory Apiary's instance admin to check the
+run's gateway: <cause>, so qory cannot tell whether the build ran`. A run stopped
+during the fetch or the build ends as any run stopped before its session. A run the
+control plane closes during the build, or ends before the build join or the switch,
+ends as one it closes during a session, with the control plane's reason and `and the
+build was stopped`. The build's lines go to stderr and the step's log as the build
+wrote them, with no `qory run: ` before them, and never to the status descriptor.
+
+**The build's two steps.** `qory run prebuild-step` builds the development container
+configuration of the fetched repository on the wall's nested Docker, in two steps:
+
+1. The environment step builds the environment image from the configuration. The build
+   keeps this image apart, tagged `<build.environment_destination>:<run id>`, and
+   pushes it, only when the image depends on the configuration alone: no
+   Dockerfile, build context or local feature outside `.devcontainer/`, and no
+   `${localEnv:…}`, `${env:…}`, `${localWorkspaceFolder…}` or `${devcontainerId}` in
+   `image`, `build` or `features`. Otherwise it prints `build: kept no separate
+   environment image, since <reason>; the target image contains the whole build`. When
+   the documents set `build.environment_image`, the build skips this step and pulls that
+   image, with `build: pulled the environment image <image> in <seconds>s; the
+   environment step is skipped`.
+2. The target step builds the target image from the environment image, tagged
+   `<build.image_destination>:<run id>`. It adds Chromium, ffmpeg and the parsers, as
+   **The tools step** in this section describes, and makes the wall user, `wall.user` in
+   `forager.yaml`, the image's user. Then it copies the repository to `/workspace` and
+   runs the configuration's commands there, as the wall user.
+
+The `docker build` steps get the run's proxy as Docker's predefined build arguments,
+`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY` and `FTP_PROXY`, which the image does
+not keep. The configuration's commands get the proxy, and the run's authorities as
+`ca.pem` when the run has them, from a folder bound read-only at `/qory/proxy`, never from
+the container's environment. So `ssh`, `git://`, anything over UDP, and a pull from a
+registry outside the run's egress fail in the build. [Nested Docker](#nested-docker) lists
+the hosts that a pull from Docker Hub needs.
+
+The helper then pushes the environment image, when the build kept one apart, then the
+target image, with `docker push` through the run's proxy and a docker configuration that
+has no login. It writes what it pushed, or why it did not, to `out/result.json`. From the
+result, qory writes `dev.qory.run.built` with the target image by digest, its size in the
+registry, the commit the build fetched, and `build.environment_ref`. The event has the
+environment image by digest when the build pushed one or started from
+`build.environment_image`. It has the configuration's base image by digest when the build
+resolved it, and none when the build started from `build.environment_image`, or when the
+Dockerfile starts `FROM scratch` or from an image whose name or platform is known only
+during the build. The build's last line is `build: built <image> in <seconds>s: <size>`,
+with the size such as `4.1 GiB (4400000000 bytes)`.
+
+**The tools step.** The target step adds these tools to the image it starts from, whether
+the configuration builds that image or names a prebuilt one, such as
+`mcr.microsoft.com/devcontainers/base`. The run's sessions find them without a download:
+
+- Chromium at `/usr/bin/chromium`, and `ffmpeg` with `ffprobe`, with Noto's fonts for
+  Latin and other scripts, CJK, and color emoji. Where Chromium comes from depends on the
+  base image:
+  - **Debian**, any release: `apt-get` installs the `chromium` package.
+  - **Ubuntu 22.04 and 24.04**, `amd64` and `arm64`: Ubuntu's `chromium` package is a
+    snap, which does not run in a container, so the step downloads Chrome for Testing
+    159.0.8154.6, the Chromium of Playwright 1.65.1 (browser revision 1255), from
+    `https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.6/`. `curl`
+    allows `https` only and follows no redirect. The step checks the archive's sha256
+    sum, which is in `internal/prebuild/tools.go`, before it extracts the archive to
+    `/opt/qory/chromium`, owned by root, and links `/usr/bin/chromium` to it. It installs
+    the libraries that Playwright's `install-deps` lists for the release, `curl`, and
+    `unzip` with `apt-get`. A base that has a file at `/usr/bin/chromium` stops the step,
+    and the build's log has `Remove /usr/bin/chromium from the base image: the build links
+    it to Chromium in /opt/qory/chromium`.
+
+  `apt-get` installs `ffmpeg`, the fonts and the libraries with no recommended packages
+  from the apt sources that the base image has, and removes its archives and lists in the
+  same layer. Their versions are the ones the base image's suite serves on the day of the
+  build, so they differ between builds.
+- The Node parsers in `/opt/qory/parsers`, as in the `agent` image (see [Qory's
+  images](#qorys-images)): a copy of the folder of the same path in the `prebuild` image.
+  The folder belongs to root and is read-only for every other user.
+- `node`, when the base image has none on its `PATH`: a copy of the `prebuild` image's
+  `/usr/local/bin/node`, Node 24. An image that has `node` keeps it. The parsers need
+  Node 20.19 or later.
+
+Then the step checks, as the wall user, that Chromium starts, `ffmpeg`, `ffprobe` and
+`node` run, each parser loads at the version of `package.json`, and the wall user cannot
+write to `/opt/qory/parsers`. The build's log prints the versions of Chromium, ffmpeg,
+ffprobe, node and each parser. A failed check prints its fix first in the build's log, and
+the run stops with `build: read the build log for the step that failed, adding Chromium,
+ffmpeg and the parsers`, then the last line that `docker build` wrote to stderr. Behind
+the wall, `apt-get` reaches the base image's apt sources, and on Ubuntu `curl` reaches
+`storage.googleapis.com`, through the run's proxy, so the run's egress must include them.
+`storage.googleapis.com` is the one host of the download.
+
+Before it builds a layer, the step reads `ID` and `VERSION_ID` of `/etc/os-release`, the
+architecture, and whether `apt-get` and `node` are on the `PATH`, in a container of the
+base image with no network. It stops when the base is not Debian, or Ubuntu 22.04 or 24.04
+for `amd64` or `arm64`, with `apt-get`. The line after `build: ` is the fix, and the next
+line has the image's value in quotes, at most 32 characters of it, or `empty`:
+
+- `use a Debian or Ubuntu image: the build adds Chromium only to these`, then `this
+  image's ID is "<ID>"`;
+- `use Ubuntu 22.04 or 24.04, or Debian: the build adds Chromium only to these`, then
+  `this image is Ubuntu "<VERSION_ID>"`;
+- `use an amd64 or arm64 Ubuntu image: the build adds Chromium only for these`, then
+  `this image's architecture is "<architecture>"`;
+- `use a Debian or Ubuntu image that has apt-get: the build installs ffmpeg and fonts
+  with it`, with no next line;
+- `use a base image with sh and /etc/os-release: the build could not read its system`,
+  then the last line that the container wrote to stderr, when the container fails.
+
+An Alpine base, or an Ubuntu base of another release, stops the build this way. A
+`prebuild` image that is not built FROM the `agent` image stops the build with `build the
+prebuild image FROM Qory's agent image, which has the parsers`, then `the folder
+/opt/qory/parsers has none`. When neither the base image nor the `prebuild` image has
+`node`, the build stops with `use a base image that has node, or build the prebuild image
+FROM Qory's agent image`, then `there is no node program at /usr/local/bin/node`.
+
+The step adds about 1.6 GiB to the image, measured on
+`mcr.microsoft.com/devcontainers/base` for arm64 (1.3 GiB before, 3.0 GiB after), and
+about 1.4 GiB on `mcr.microsoft.com/devcontainers/typescript-node` (2.7 GiB before, 4.1
+GiB after).
+
+**The size limit.** The build keeps an image of any size, unless the documents' `build`
+has `largest_prebuilt_image_bytes`: an integer of 1 or more, in decimal bytes, as Docker
+shows sizes (10 GB is `10000000000`). With the member, the build reads the size of the
+repository's image with `docker image inspect`. The repository's image is the image of
+the environment step, or the image of `build.environment_image`, before the tools step:
+the limit does not count what qory adds. On
+`mcr.microsoft.com/devcontainers/typescript-node`, a repository image of 2.7 GiB (2.9 GB)
+is under a limit of `3000000000`, and is kept although the final image is 4.1 GiB.
+
+When the size is greater than the limit, the build stops before the tools step, and
+pushes nothing. It removes an image it built, and leaves the image of
+`build.environment_image`. The run closes `failed` with the reason
+`prebuilt_image_too_large`, and qory exits 1 with these lines:
+
+```text
+qory run: build: The repository's image is over the limit for a prebuilt image.
+  The image is 5.0 GB (5000000001 bytes), before qory adds Chromium, ffmpeg and the parsers.
+  The limit is 5.0 GB (5000000000 bytes). The image is removed.
+```
+
+The last line has no `The image is removed.` when the build started from
+`build.environment_image`. A repository image of exactly the limit is kept. Documents
+that set the member to anything but an integer from 1 to 9223372036854775807, `null`
+included, stop the run with `it breaks documents.schema.json`: see [What the run takes
+from the response](#what-the-run-takes-from-the-response).
 
 #### The run's harness
 
@@ -3461,10 +3481,12 @@ stack that the document extends.
   line 1 is `Record the verdict with no track: a later workflow of the stage judges this
   work.` and line 2 is `The session sent a track, and only a session that judges proposes
   one.` A `track` of `null` is no track.
-- While no session runs, such as in a setup command or between two sessions, every verdict
-  gets 422 `push_check_failed`, `escalate` too: line 1 is `Post the verdict from a
-  session of the run.` and line 2 is `The run takes no verdict between its sessions or
-  from a setup command.`
+- A request to the run API that no running session sent, such as one from the setup
+  container, from a container that the agent starts or between two sessions, gets 403
+  `run_api_no_session` from Forager, and nothing of it is stored. A verdict that a session
+  sent and that is checked only after that session ended gets 422 `push_check_failed`,
+  `escalate` too: line 1 is `Post the verdict from a session of the run.` and line 2 is
+  `The run takes no verdict between its sessions.`
 - A POST that cannot be read in one way gets 422 `push_check_failed` too, for a session
   with `judges: false` and while no session runs: a verdict with a member
   twice or a member in another case, a push with a member twice, or with a
@@ -4500,8 +4522,8 @@ If the check cannot run, the pool exits 1 and claims no run, with one of these e
 
 The runs of a pool on one machine share these:
 
-- **The kernel and the Docker engine.** Every run's containers, and a prebuild's nested
-  Docker inside its container, run on this machine's kernel and its Docker engine. An
+- **The kernel and the Docker engine.** Every run's containers, and the nested Docker
+  inside a container of an image with `docker: true`, run on this machine's kernel and its Docker engine. An
   escape from a container to the kernel or to the engine reaches every run on the
   machine.
 - **The user.** Every run's `qory run` runs as the user the pool runs as, with a separate
@@ -4510,26 +4532,22 @@ The runs of a pool on one machine share these:
 - **The machine's resources.** With `pool.runs` above 1, runs at the same time share the
   processors, memory, disk and network bandwidth. `wall.pids_limit` and `wall.memory`
   limit the processes and memory of the container each session of a run runs in. No
-  setting limits a run's disk or bandwidth, or the size of a prebuild's nested Docker.
+  setting limits a run's disk or bandwidth, or the size of a run's nested Docker.
 
 The runs of a pool share none of these:
 
 - **The run's folder**: its checkout, state, harness home and `HOME`. The pool removes the
   folder when the run ends.
-- **A registry login.** A prebuild pushes its images from behind its wall, with `docker
-  push` through the run's proxy and a Docker configuration that has no login. When the
-  run's policy has a credential for the registry, the run's gateway sets it on the
-  requests the credential covers. No run reads `~/.docker/config.json` of the user the
-  pool runs as.
-- **A prebuild's nested Docker**: its images, its build cache and the container the
-  configuration's commands ran in. They go with the wall when the run closes, and this
-  machine's Docker engine holds none of them. The images a prebuild pushed stay in the
-  registry; qory deletes none of them.
+- **A registry login.** No run reads `~/.docker/config.json` of the user the pool runs
+  as. When the run's policy has a credential for a registry, the run's gateway sets it on
+  the requests the credential covers.
+- **A run's nested Docker**: its images, its build cache and its containers. They go with
+  the wall when the run closes, and this machine's Docker engine holds none of them.
 
 [Sysbox](https://github.com/nestybox/sysbox) runs on Linux only, and nested Docker needs
-Docker Engine 28 or later. A pool needs Sysbox for its prebuilds, which run in the image
-that `wall.prebuild_image` is set to, and for a run whose image sets `docker: true`. A pool
-whose runs use neither needs no Sysbox.
+Docker Engine 28 or later. A pool needs Sysbox for a run whose image sets `docker: true`,
+and for a run that builds its target's image, which opens in the image of
+`wall.prebuild_image`. A pool whose runs use no such image needs no Sysbox.
 
 ### A machine with a separate access key, behind a gateway
 
@@ -5478,13 +5496,10 @@ of the session's workflow:
   fetch of the run's image and before the setup commands start the setup container, so no
   process of the setup runs beside it. The hooks at session 1's start count in the setup's
   limit of 30 minutes (see [Time limits](#time-limits)): a hook that runs at that limit is
-  stopped and red, `it ran past the setup's limit`, and the run ends. In a run given a run
-  code or a run key, such a hook and a setup command store nothing in Qory Apiary: each push,
-  verdict and other POST to the run API before session 1's `inputs.json` exists is refused
-  with `Run this from the session, not from a setup command or a hook at its start.`, and
-  `qory checks what a run stores once the session's inputs.json exists, and it does not yet.`
-  on the next line. A person's run has no such rule, also when it registers itself through
-  `gateway.server.via`. The pushes from the session are checked as before.
+  stopped and red, `it ran past the setup's limit`, and the run ends. Such a hook and a
+  setup command in the setup container store nothing in Qory Apiary: no session runs yet, and Forager answers
+  each request to the run API that no running session sent with 403
+  `run_api_no_session`. The pushes from the session are checked as before.
 - in a later session of a shared run, the setup container runs from session 1 on, and Forager
   cannot pause it. A hook at the start of a later session is red, never skipped, and its program
   does not run: `A later session's start hooks are red: its setup container is already
@@ -6322,8 +6337,9 @@ A walled run needs qory to run as an ordinary user whose uid is the wall user's 
 qory as a dedicated user, and set `wall.user` in forager.yaml to its uid:gid or leave it
 empty. `wall.user` is numeric, `<uid>` or `<uid>:<gid>`: a name, or any other value, stops
 the run. A walled run that this rule stops closes `failed` with `machine_setup_invalid` before
-any container starts. A prebuild from a run code stops before its run opens, so it has no end
-code.
+any container starts. With `<uid>:<gid>`, an image whose `/etc/passwd` has no line for that
+uid needs none: the agent's container, the setup container and the step containers find
+the user and its group under the name `qory`, so `whoami`, `git` and `ssh` work.
 
 A wall needs the `docker` command, and an engine behind it. It also needs an image that
 contains the runtime: Qory's, or yours FROM it. See [Qory's images](#qorys-images).
@@ -6464,9 +6480,7 @@ What to know:
   run's image step. A run whose agent or relay image the engine does not have fails with
   Forager's line `Pull the image on this machine before you set the engine proxy: the
   engine has no image <image>, and under an engine proxy the wall pulls only in a run's
-  image step.` A prebuild whose image the engine does not have fails with the engine's
-  error for the pull, since the engine sends every pull to a run's proxy, which listens
-  only during that run's image step.
+  image step.`
 - **Limits.** `--cpus`, `--memory`, `--pids-limit` and `--shm-size`, or the keys of those
   names under `wall`, limit what the container uses. Sizes are written the way Docker
   writes them: a number and `b`, `k`, `m` or `g`, in either case. So `14g` is 14 GB and
@@ -8366,8 +8380,8 @@ see [A review after Verify](#a-review-after-verify).
 
 ### Qory's images
 
-`qory`'s repository defines two images for the agent under `images/`, and one a prebuild
-runs in, for `linux/amd64` and `linux/arm64`. They are not published for you to pull: you build them, by hand as
+`qory`'s repository defines two images for the agent under `images/`, and one a run
+builds its target's image in, for `linux/amd64` and `linux/arm64`. They are not published for you to pull: you build them, by hand as
 below, and a workflow of the repository builds and checks them on a change. Build them
 from a checkout of `qory` at the commit `qory version` prints, since each commit pins the
 versions of the images' tools:
@@ -8384,7 +8398,7 @@ docker build -t qory-prebuild --build-arg BASE=qory-agent-docker images/prebuild
 |---|---|
 | `agent` | `git`, `gh`, Node, the system's authorities, Chromium, and the tools under **Tools** below |
 | `agent-docker` | `agent`, and Docker's daemon and command |
-| `prebuild` | `agent-docker`, the `devcontainer` command `@devcontainers/cli` 0.89.0, and Docker's `buildx` plugin: the image a prebuild runs in behind its wall |
+| `prebuild` | `agent-docker`, the `devcontainer` command `@devcontainers/cli` 0.89.0, and Docker's `buildx` plugin: the image a run builds its target's image in, behind its wall |
 
 Every version and every download's sum is a build argument, with its default in the
 Dockerfile. Debian's packages follow the snapshot date. A build checks each download against its sum, and installs Debian's packages
@@ -8573,6 +8587,9 @@ How it works:
   with no capabilities.
 - The daemon gets none of the run's environment but the proxy and, when the run has
   one, its certificate bundle. The agent gets the run's environment.
+- The daemon and the agent's docker configuration get the proxy with no user name or
+  password. A container the agent starts and a `docker build` get the proxy from them, so
+  they do not get the session's proxy password and cannot write it into an image.
 - The helper writes the agent's docker configuration, which gives the containers the
   agent starts the proxy, to `/run/qory/docker`: the agent's alone, mode `0700`, in a
   `/run/qory` that is root's, mode `0755`, so the agent's `docker` command reads it. A
@@ -8583,7 +8600,9 @@ How it works:
   the container's root: inside the container, and nowhere else.
 - The containers the agent starts are inside the wall. A plain one, one on the host's
   network and a privileged one all reach the proxy and nothing else. What they reach is
-  decided and recorded like the agent's traffic.
+  decided and recorded like the agent's traffic, apart from the run API and the route to
+  qory: through the proxy that the docker configuration gives them, their requests to the
+  run API get 403 `run_api_no_session`, and the proxy denies `host.qory.invalid` to them.
 - The daemon pulls through the proxy, so allow the registries it pulls from. For Docker
   Hub: `registry-1.docker.io`, `auth.docker.io`, and the hosts it sends the layers from,
   such as `production.cloudfront.docker.com`. The record lists the ones it was denied.

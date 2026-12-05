@@ -1,0 +1,9 @@
+{"type":"text","level":3,"timestamp":1796431253069,"text":"@devcontainers/cli 0.89.0. Node.js v24.22.3. linux 6.12.0 arm64."}
+{"type":"start","level":2,"timestamp":1796431253069,"text":"Run: git rev-parse --show-cdup"}
+{"type":"stop","level":2,"timestamp":1796431253072,"text":"Run: git rev-parse --show-cdup","startTimestamp":1796431253069}
+{"type":"start","level":2,"timestamp":1796431253073,"text":"Run: docker ps -q -a --filter label=devcontainer.local_folder=/ws --filter label=devcontainer.config_file=/ws/.devcontainer/devcontainer.json"}
+{"type":"stop","level":2,"timestamp":1796431253077,"text":"Run: docker ps -q -a --filter label=devcontainer.local_folder=/ws --filter label=devcontainer.config_file=/ws/.devcontainer/devcontainer.json","startTimestamp":1796431253073}
+{"type":"start","level":2,"timestamp":1796431253078,"text":"Run: docker ps -q -a --filter label=devcontainer.local_folder=/ws"}
+{"type":"stop","level":2,"timestamp":1796431253079,"text":"Run: git rev-parse --show-cdup","startTimestamp":1796431253069}
+{"type":"stop","level":2,"timestamp":1796431253079,"text":"Run: docker ps -q -a --filter label=devcontainer.local_folder=/ws","startTimestamp":1796431253078}
+{"type":"text","level":2,"timestamp":1796431253090,"text":"Command failed: id -u -n"}

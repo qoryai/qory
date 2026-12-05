@@ -56,7 +56,7 @@ func TestBuildAddsTheToolsToTheImage(t *testing.T) {
 	if strings.Contains(dockerfile, "COPY --chown=0:0 --chmod=0755 node") {
 		t.Error("the step copies node into an image that has it")
 	}
-	if !strings.Contains(out.String(), "prebuild: added Chromium, ffmpeg and the parsers in ") {
+	if !strings.Contains(out.String(), "build: added Chromium, ffmpeg and the parsers in ") {
 		t.Errorf("printed\n%s", out.String())
 	}
 }

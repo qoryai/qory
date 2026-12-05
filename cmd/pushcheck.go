@@ -257,9 +257,12 @@ func (p *runPushChecks) set(run openedRun, always bool) error {
 // status line.
 func (p *runPushChecks) runAPICheck(ctx context.Context, req session.RunAPIRequest) (*session.RunAPIRefusal, error) {
 	// A dispatched run's checks read the session's inputs, which qory writes after session
-	// 1's setup: a POST of its setup commands or of the hooks at its start, before then,
-	// stores nothing. Only setInputs sets p.inputs, and it is never "" again, so the rule
-	// ends with session 1's inputs; a person's run gets no inputs and no such rule.
+	// 1's setup and before its join. Forager answers 403 run_api_no_session to every POST
+	// that no running session sent, so a POST before session 1's join, such as one of a
+	// setup command, does not reach this check; the rule makes sure that such a POST
+	// stores nothing all the same. Only setInputs sets p.inputs, and it is never "" again,
+	// so the rule ends with session 1's inputs; a person's run gets no inputs and no such
+	// rule.
 	p.mu.Lock()
 	waiting := p.dispatched && p.inputs == ""
 	p.mu.Unlock()

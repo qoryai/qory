@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/qoryai/forager/session"
+	"github.com/qoryai/integrations/contracts"
 
 	"github.com/qoryai/qory/internal/pool/prebuild"
 	devimage "github.com/qoryai/qory/internal/prebuild"
@@ -103,6 +103,27 @@ func TestRunStepWritesAnImageOverTheLimit(t *testing.T) {
 	}
 }
 
+// TestRunStepWritesABuildPastItsLimit writes a build that ran past its limit to the result
+// with timed_out, which the run reads as a time-out, not as a failed build.
+func TestRunStepWritesABuildPastItsLimit(t *testing.T) {
+	out := t.TempDir()
+	st := prebuild.Step{Out: out, RunID: testRunID, ImageDestination: testDestination, EnvironmentDestination: testEnvironmentDestination, User: "1000:1000"}
+	settings := prebuild.StepSettings{Dir: t.TempDir(), Build: func(context.Context, devimage.Options) (devimage.Result, error) {
+		return devimage.Result{}, devimage.ErrLimit
+	}}
+	if err := prebuild.RunStep(context.Background(), st, settings); !errors.Is(err, devimage.ErrLimit) {
+		t.Fatalf("%v, want the build past its limit", err)
+	}
+	var res map[string]any
+	data, rerr := os.ReadFile(filepath.Join(out, prebuild.ResultFile))
+	if rerr != nil || json.Unmarshal(data, &res) != nil {
+		t.Fatalf("the result %q: %v", data, rerr)
+	}
+	if res["timed_out"] != true || res["image_too_large"] == true || res["target"] != nil {
+		t.Errorf("the result is %v", res)
+	}
+}
+
 // TestRunStepWritesItsError writes the build's error to the result, image_missing for
 // an environment image not in its registry, and a new result file alone: a result left
 // in out, or a link there, fails the step.
@@ -125,7 +146,7 @@ func TestRunStepWritesItsError(t *testing.T) {
 	if rerr != nil || json.Unmarshal(data, &res) != nil {
 		t.Fatalf("the result %q: %v", data, rerr)
 	}
-	if res["image_missing"] != true || !strings.HasPrefix(res["error"].(string), "prebuild: check that the Docker engine reaches the registry of r.example/env:1") || res["target"] != nil {
+	if res["image_missing"] != true || !strings.HasPrefix(res["error"].(string), "build: check that the Docker engine reaches the registry of r.example/env:1") || res["target"] != nil {
 		t.Errorf("the result is %v", res)
 	}
 	if got := e.tags(t, "pushed"); len(got) != 0 {
@@ -140,10 +161,11 @@ func TestRunStepWritesItsError(t *testing.T) {
 	}
 }
 
-// TestLaunchResultErrors gives the error of each result Launch does not take from
-// behind the wall, its fix first; the run closes failed and nothing is reported.
-func TestLaunchResultErrors(t *testing.T) {
-	const prefix = "check the prebuild's lines behind the wall: "
+// TestBuildResultErrors gives the error of each result the build does not take from
+// behind the wall, its fix first; the end code is prebuild_failed and nothing is
+// reported.
+func TestBuildResultErrors(t *testing.T) {
+	const prefix = "build: check the build's lines behind the wall: "
 	for _, c := range []struct{ result, want string }{
 		{"link", prefix + "its result, out/result.json, could not be read: "},
 		{"large", prefix + "its result, out/result.json, could not be read: it is not a regular file of at most 1 MiB"},
@@ -155,43 +177,48 @@ func TestLaunchResultErrors(t *testing.T) {
 		t.Run(c.result, func(t *testing.T) {
 			e := newEnv(t)
 			e.script.Result = c.result
-			_, err := e.launch(t, false)
+			res, err := e.launch(t, false)
 			if err == nil || !strings.HasPrefix(err.Error(), c.want) {
 				t.Errorf("%v, want %q", err, c.want)
 			}
-			if len(e.reported()) != 0 || !slices.Equal(e.closed(), []session.Outcome{closedFailed}) {
-				t.Errorf("reported %+v, closed %+v", e.reported(), e.closed())
+			if len(e.reported()) != 0 || res.Code != contracts.EndCodePrebuildFailed {
+				t.Errorf("reported %+v, end code %q", e.reported(), res.Code)
 			}
 			e.noLeak(t, err)
 		})
 	}
 	e := newEnv(t)
 	e.script.Exit = 3
-	if _, err := e.launch(t, false); err == nil || err.Error() != "check the prebuild's lines behind the wall: the step exited 3 and wrote no error" {
+	if _, err := e.launch(t, false); err == nil || err.Error() != "build: check the build's lines behind the wall: the step exited 3 and wrote no error" {
 		t.Errorf("exit 3: %v", err)
 	}
 	e = newEnv(t)
 	e.script.Join = "fail"
-	want := "check the wall and wall.prebuild_image in the run configuration's forager.yaml: the prebuild's session behind the wall did not start: the image prebuild of the wall could not start"
+	want := "build: check the wall and wall.prebuild_image in the run configuration's forager.yaml: the build's session behind the wall did not start: the image prebuild of the wall could not start"
 	if _, err := e.launch(t, false); err == nil || err.Error() != want {
 		t.Errorf("join failed: %v, want %q", err, want)
 	}
 }
 
-// TestLaunchNeedsTheServersPolicy stops a run whose policy is not the server's run
-// configuration's, as the run's record has it, before anything is fetched: the error
-// starts with its fix, the run closes failed, and no session joins.
-func TestLaunchNeedsTheServersPolicy(t *testing.T) {
-	const prefix = "set a run configuration for the run's workspace in Qory Apiary: a prebuild runs under its policy alone, and the run's policy is "
-	for policy, want := range map[string]string{"config": "the gateway's machine's", "none": "none", "-": "not recorded"} {
-		e := newEnv(t)
-		e.script.Policy = policy
-		_, err := e.launch(t, false)
-		if err == nil || err.Error() != prefix+want {
-			t.Errorf("%s: %v, want %q", policy, err, prefix+want)
+// TestCheckPolicyNeedsTheServersPolicy refuses a run whose policy is not the server's
+// run configuration's, as the run's record has it: the error starts with its fix. The
+// server's policy passes.
+func TestCheckPolicyNeedsTheServersPolicy(t *testing.T) {
+	const prefix = "build: set a run configuration for the run's workspace in Qory Apiary: the build runs under its policy alone, and the run's policy is "
+	for policy, want := range map[string]string{"config": "the gateway's machine's", "none": "none", "-": "not recorded", "fetched": ""} {
+		record := t.TempDir()
+		if policy != "-" {
+			line := `{"type":"dev.qory.run.started","data":{}}` + "\n" + `{"type":"dev.qory.run.policy_applied","data":{"mode":"enforce","source":"` + policy + `"}}` + "\n"
+			if err := os.WriteFile(filepath.Join(record, "session.jsonl"), []byte(line), 0o600); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if len(e.fetched) != 0 || len(e.joins) != 0 || !slices.Equal(e.closed(), []session.Outcome{closedFailed}) {
-			t.Errorf("%s: fetched %d, joined %d, closed %+v", policy, len(e.fetched), len(e.joins), e.closed())
+		err := prebuild.CheckPolicy(record)
+		switch {
+		case want == "" && err != nil:
+			t.Errorf("%s: %v", policy, err)
+		case want != "" && (err == nil || err.Error() != prefix+want):
+			t.Errorf("%s: %v, want %q", policy, err, prefix+want)
 		}
 	}
 }
@@ -214,48 +241,9 @@ func TestPolicySourceReadsTheLastPolicy(t *testing.T) {
 	}
 }
 
-// TestLaunchNeedsTheRegistry stops a run whose image_destination or
-// environment_destination is not under pool.registry, when it is set, before anything
-// is made; one under it, or the registry itself, runs.
-func TestLaunchNeedsTheRegistry(t *testing.T) {
-	const want = "set pool.registry to the registry of Qory Apiary's QORY_REGISTRY, or ask its instance admin: the run's %s is not under %s"
-	for _, c := range []struct{ registry, member string }{
-		{"localhost:5001/targets", "environment_destination"},
-		{"localhost:5001/environments", "image_destination"},
-		{"localhost:5001/targets/0123", "image_destination"},
-		{"registry.example.com", "image_destination"},
-	} {
-		e := newEnv(t)
-		e.settings.Registry = c.registry
-		r := testRun(&holder{b: []byte(testKey)}, "")
-		_, err := prebuild.Launch(context.Background(), e.settings, r)
-		w := strings.Replace(strings.Replace(want, "%s", c.member, 1), "%s", `"`+c.registry+`"`, 1)
-		if err == nil || err.Error() != w {
-			t.Errorf("%s: %v, want %q", c.registry, err, w)
-		}
-		if len(e.specs) != 0 {
-			t.Errorf("%s: the run opened", c.registry)
-		}
-	}
-	for _, registry := range []string{"localhost:5001", testDestination[:strings.LastIndex(testDestination, "/targets")]} {
-		e := newEnv(t)
-		e.settings.Registry = registry
-		if _, err := e.launch(t, false); err != nil {
-			t.Errorf("%s: %v", registry, err)
-		}
-	}
-	// An environment image from elsewhere is not pushed, so the registry does not apply.
-	e := newEnv(t)
-	e.settings.Registry = "localhost:5001/targets"
-	e.script.EnvironmentImage = testEnvImage
-	if _, err := e.launch(t, false); err != nil {
-		t.Errorf("from an environment image: %v", err)
-	}
-}
-
-// TestLaunchPassesTheLargestImageToTheBuild is a run with LargestImageBytes: the step's
+// TestBuildPassesTheLargestImageToTheBuild is a run with LargestImageBytes: the step's
 // build is given it, and a run without it gives the build 0, no limit.
-func TestLaunchPassesTheLargestImageToTheBuild(t *testing.T) {
+func TestBuildPassesTheLargestImageToTheBuild(t *testing.T) {
 	for _, largest := range []int64{10000000000, 1, 0} {
 		e := newEnv(t)
 		e.largest = largest
@@ -268,22 +256,22 @@ func TestLaunchPassesTheLargestImageToTheBuild(t *testing.T) {
 	}
 }
 
-// TestLaunchStopsAtAnImageOverTheLargestSize is a build that refuses its image as over the
-// run's limit: the prebuild stops with the build's lines as they are, line 1 first, after
-// the prefix, and the run closes failed with prebuilt_image_too_large and nothing reported.
-func TestLaunchStopsAtAnImageOverTheLargestSize(t *testing.T) {
+// TestBuildStopsAtAnImageOverTheLargestSize is a build that refuses its image as over the
+// run's limit: the build stops with the build's lines as they are, line 1 first, after
+// the prefix, with the end code prebuilt_image_too_large and nothing reported.
+func TestBuildStopsAtAnImageOverTheLargestSize(t *testing.T) {
 	e := newEnv(t)
 	e.largest = 5000000000
 	e.script.Build = "toobig"
-	_, err := e.launch(t, false)
-	if err == nil || err.Error() != "prebuild: "+testTooBig {
-		t.Fatalf("%q, want %q", err, "prebuild: "+testTooBig)
+	res, err := e.launch(t, false)
+	if err == nil || err.Error() != "build: "+testTooBig {
+		t.Fatalf("%q, want %q", err, "build: "+testTooBig)
 	}
 	if line, _, _ := strings.Cut(err.Error(), "\n"); len(line) > 100 {
 		t.Errorf("line 1 is %d characters", len(line))
 	}
-	if len(e.reported()) != 0 || !slices.Equal(e.closed(), []session.Outcome{closedTooLarge}) {
-		t.Errorf("reported %+v, closed %+v", e.reported(), e.closed())
+	if len(e.reported()) != 0 || res.Code != contracts.EndCodePrebuiltImageTooLarge {
+		t.Errorf("reported %+v, end code %q", e.reported(), res.Code)
 	}
 }
 

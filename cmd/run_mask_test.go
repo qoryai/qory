@@ -3,7 +3,6 @@
 package cmd_test
 
 import (
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -12,7 +11,6 @@ import (
 	"github.com/qoryai/forager/session"
 
 	"github.com/qoryai/qory/cmd"
-	"github.com/qoryai/qory/internal/pool/prebuild"
 )
 
 // TestARunMasksTheAgentsOutput is a fake runtime on pipes that prints a value of --env
@@ -43,28 +41,6 @@ exit 0
 	}
 	wants(t, out, "out ***\n", "err ***\n", "split *** done\n", "✓ claude exited 0\n")
 	lacks(t, out, value, "shop-token-")
-}
-
-// TestAPrebuildsLinesAreMasked is a prebuild from a run code whose lines contain the run
-// key and a signed URL: qory run prints both as ***.
-func TestAPrebuildsLinesAreMasked(t *testing.T) {
-	docker, _ := fakeDocker(t)
-	helper := staticELF(t)
-	runKeyCheckout(t)
-	writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml"),
-		"wall:\n  adapter: docker\n  image: "+prebuildAgent+"\n  command: "+docker+"\n  helper: "+helper+"\n  user: \"1000:1000\"\n"+prebuildImages)
-	g := newCodeRelay(t)
-	g.documents = prebuildDocuments(t, "prebuild.json")
-	t.Cleanup(cmd.SetLaunchPrebuild(func(_ context.Context, s prebuild.Settings, r prebuild.Run) (prebuild.Result, error) {
-		s.Log(r.RunID + ": docker push failed for https://blob.example/x?X-Amz-Signature=abc123def456 with " + string(r.Key.Bytes()))
-		return prebuild.Result{}, nil
-	}))
-	out, err := run(t, "run", "--run-code-file", codeFile(t, g.code()), "--gateway", g.URL)
-	if err != nil {
-		t.Fatalf("%v\n%s", err, out)
-	}
-	wants(t, out, "?X-Amz-Signature=*** with ***\n")
-	lacks(t, out, g.runKey(), "abc123def456")
 }
 
 // TestRunPrepareMasksTheStartCommandsOutput is a start command that prints a signed URL:

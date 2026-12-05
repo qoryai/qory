@@ -1,47 +1,39 @@
-// Package prebuild runs a run of the step prebuild, for qory run once it redeemed a run
-// code whose documents have step prebuild: it builds the environment of the run's target
-// into images behind the wall of the run, pushes them to the places the documents set,
-// and writes the run's dev.qory.run.built. Each run gets a run directory,
-// <state>/pool/runs/<run_id>, mode 0700, holding:
+// Package prebuild has the parts of the build of a run's environment image, for qory run
+// once it redeemed a run code whose documents have build: they build the environment of
+// the run's target into images behind the wall of the run, push them to the places the
+// documents set, and write the run's dev.qory.run.built. The caller opens and closes the
+// run. The parts, in the order a caller runs them:
 //
-//	work/   an empty git working tree, into which the run's code is fetched
-//	state/  XDG_STATE_HOME of every command, mode 0700, and the folder of the run's record
-//	out/    where the step behind the wall writes its result, [ResultFile]
-//
-// The steps:
-//
-//  1. The open: the run opens at the gateway of its run key, with the wall of
-//     [Settings.Wall] and the image [Settings.Image] is set to, and its record in the folder
-//     that [explore.RecordDir] returns for work. A run whose policy is not the one of the
-//     server's run configuration, as the record's dev.qory.run.policy_applied has it,
-//     stops here. The run stays open until Launch returns. Whether the run started is
-//     whether the open made its record. With [Settings.MachineSteps], the run's machine
-//     step comes right after the open, before the check of the policy.
-//  2. The fetch, in qory run's process: through the run's host proxy, [preparation.RunPrebuild]
-//     fetches the repository of the documents' target into work, as qory run does once a
-//     run is open. The
-//     fetch has [fetchTimeout], counted from the open. Every git of the fetch starts from
-//     the environment of [child.Env], so git is found on its PATH.
-//  3. The commit: [Commit] reads it from work/.git, with no git run.
-//  4. The step, behind the wall: one session joins the run, with the qory helper's
-//     [StepArgs] and the [Step] as its command, work as its working folder and out
-//     mounted writable. [RunStep] builds work on the wall's nested Docker and pushes the
-//     images through the run's proxy, with no login: the target image as
-//     <image_destination>:<run_id>, and the environment image the build keeps apart as
-//     <environment_destination>:<run_id>. A run with environment_image builds the target
-//     image from it, and builds no environment image. The session gets no variable of
-//     this machine's and no model key. Its lines go to the log.
-//  5. The report: Launch reads out/result.json, [readResult], and checks each image's
-//     name against the run's destinations, then [session.Run.Built] writes
-//     dev.qory.run.built with the target image, its size, the commit and the inputs'
-//     environment_ref; the environment image, by its digest, when the build kept one
-//     apart and it was pushed, or the build started from environment_image; and the base
-//     image, by its digest, when the build resolved the image its target step starts
-//     from. Then the run closes succeeded.
+//  1. The checks before anything is made: [CheckPlaces], [CheckRegistry] and
+//     [CheckEnvironmentRef] take the documents' values and the machine's registry, and
+//     [CheckPolicy] reads the run's record once the run is open: a run whose policy is
+//     not the one of the server's run configuration does not build.
+//  2. The build folder: [Settings.MakeDir] makes <parent>/<run_id>, mode 0700, with
+//     state/, the XDG_STATE_HOME of every command, and work/, an empty git working tree.
+//  3. The fetch, in qory run's process: through the run's host proxy,
+//     [Settings.FetchHead] fetches the repository of the documents' target into work,
+//     at the head of its default branch, with [preparation.RunPrebuild]. Every git of the
+//     fetch starts from the environment of [child.Env], so git is found on its PATH.
+//  4. The commit: [Commit] reads it from work/.git, with no git run.
+//  5. The step, behind the wall: [Settings.JoinBuild] joins the run's build join, a
+//     session with [session.SessionSpec.Build], with the qory helper's [StepArgs] and
+//     the [Step] as its command, work as its working
+//     folder and out mounted writable. [RunStep] builds work on the wall's nested
+//     Docker and pushes the images through the run's proxy, with no login: the target
+//     image as <image_destination>:<run_id>, and the environment image the build keeps
+//     apart as <environment_destination>:<run_id>. A run with environment_image builds
+//     the target image from it, and builds no environment image. The session gets no
+//     variable of this machine's, none of the run's and no model key. Its lines go to
+//     the log.
+//  6. The report: [ReadBuild] reads out/result.json and checks each image's name
+//     against the run's destinations, then [Report] writes dev.qory.run.built with the
+//     target image, its size, the commit and the build's environment_ref; the
+//     environment image, by its digest, when the build kept one apart and it was
+//     pushed, or the build started from environment_image; and the base image, by its
+//     digest, when the build resolved the image its target step starts from.
 //
 // The nested Docker's images and build cache go with the wall when the run closes; this
-// machine's Docker has none of them, and the registry keeps the images pushed. The run
-// directory is removed at the end, unless events of the run did not reach its gateway.
+// machine's Docker has none of them, and the registry keeps the images pushed.
 package prebuild
 
 import (
@@ -51,6 +43,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -63,8 +57,8 @@ import (
 
 	"github.com/qoryai/forager/accesskey"
 	"github.com/qoryai/forager/event"
-	"github.com/qoryai/forager/mask"
 	"github.com/qoryai/forager/policy"
+	"github.com/qoryai/forager/server"
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/forager/sink"
 	"github.com/qoryai/forager/wall"
@@ -72,72 +66,55 @@ import (
 
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/integration"
-	"github.com/qoryai/qory/internal/machinestep"
 	"github.com/qoryai/qory/internal/pool/child"
 	"github.com/qoryai/qory/internal/pool/explore"
+	devimage "github.com/qoryai/qory/internal/prebuild"
 	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/proxygit"
 	"github.com/qoryai/qory/internal/secretmask"
 )
 
-// exitTimeout is the exit code of a run closed at its time limit.
-const exitTimeout = 124
+// FetchLimit is the time limit of the fetch, [Settings.FetchHead], which the caller sets.
+const FetchLimit = 15 * time.Minute
 
-// fetchTimeout is the fetch's time limit, counted from the run's open: 15 minutes. A
-// test shortens it.
-var fetchTimeout = 15 * time.Minute
+// JoinLimit is the time limit of the build's session, [Settings.JoinBuild]: the build's
+// limit, [devimage.Limit], and 10 minutes for the push of its images and the read of
+// their digests.
+const JoinLimit = devimage.Limit + 10*time.Minute
 
 // fetchPrefix starts each line and error of [preparation.RunPrebuild].
 const fetchPrefix = "qory run: "
 
-// errFetchLimit is the cause of a fetch stopped at [fetchTimeout].
-var errFetchLimit = errors.New("the fetch ran past its time limit")
-
-// The words of a run stopped by the end of Launch's context: the fix, the step, then the
+// The words of a build stopped by the end of its context: the fix, the step, then the
 // cause.
 const (
 	textStoppedBuild = "start the run again with a new run code: the run was cancelled during the build: %v"
 	textStoppedPush  = "start the run again with a new run code: the run was cancelled during the push: %v"
 )
 
-// The words of the fetch and of the close. Each is one format string.
+// The words of the parts. Each is one format string. Those a run prints during its build
+// start with [buildPrefix], as the build's lines do.
 const (
-	// textNoTarget and textNoSystem are the cause alone, since a prebuild is a dispatched
-	// run.
-	textNoTarget     = "The run's target is not a repository, so the prebuild did not start\n  The target has no address on %s, the host of the run's repositories, and a prebuild builds a repository."
-	textNoSystem     = "The run's target is not a repository, so the prebuild did not start\n  The run has no host for its repositories, and a prebuild builds a repository."
-	textNoKey        = "give the prebuild its run key: it has none"
-	textNotOpened    = "check that this machine reaches the run's gateway: the run did not open there: %s"
-	textNoHostProxy  = "check that qory run can listen on a port of 127.0.0.1: the run's host proxy, through which qory run fetches the run's code, did not open: %s"
-	textNotClosed    = "update qory: the run could not be closed: %s"
-	textClosedBefore = "check the run's record in Qory Apiary: the gateway closed the run as %s before qory run closed it"
-	textNoRecord     = "check that this machine can write qory run's state directory: the run opened and made no record"
-	textNotReported  = "update qory: the build's result could not be written to the run: %v"
-	textPlaceSecret  = "ask Qory Apiary's instance admin: the run's %s contains qak_, qrk_, qecr_, qecn_, qecp_, qecg_ or qeci_, which start a secret, and qory writes no image with them to dev.qory.run.built"
-	textPlaceCase    = "ask Qory Apiary's instance admin: the run's %s has upper-case letters, and qory writes images to dev.qory.run.built by lower-case references alone"
-	textUndelivered  = "check that this machine reaches the run's gateway: %s of the run did not reach it; %s/undelivered contains them"
-	textNotServer    = "set a run configuration for the run's workspace in Qory Apiary: a prebuild runs under its policy alone, and the run's policy is %s"
-	textNotRegistry  = "set pool.registry to the registry of Qory Apiary's QORY_REGISTRY, or ask its instance admin: the run's %s is not under %s"
-	textNotJoined    = "check the wall and wall.prebuild_image in the run configuration's forager.yaml: the prebuild's session behind the wall did not start: %s"
-	textNoResult     = "check the prebuild's lines behind the wall: its result, out/" + ResultFile + ", could not be read: %s"
-	textStepExited   = "check the prebuild's lines behind the wall: the step %s and wrote no error"
-	textResultPlace  = "check the prebuild's lines behind the wall: its result has the image %s for the run's %s, which is %s"
+	// textNoTarget and textNoSystem are the cause alone, since a build runs in a
+	// dispatched run.
+	textNoTarget    = buildPrefix + "The run's target is not a repository, so the build did not start\n  The target has no address on %s, the host of the run's repositories, and the build builds a repository."
+	textNoSystem    = buildPrefix + "The run's target is not a repository, so the build did not start\n  The run has no host for its repositories, and the build builds a repository."
+	textNotReported = "update qory: the build's result could not be written to the run: %v"
+	textPlaceSecret = "ask Qory Apiary's instance admin: the run's %s contains qak_, qrk_, qecr_, qecn_, qecp_, qecg_ or qeci_, which start a secret, and qory writes no image with them to dev.qory.run.built"
+	textPlaceCase   = "ask Qory Apiary's instance admin: the run's %s has upper-case letters, and qory writes images to dev.qory.run.built by lower-case references alone"
+	textNotServer   = buildPrefix + "set a run configuration for the run's workspace in Qory Apiary: the build runs under its policy alone, and the run's policy is %s"
+	textNotRegistry = "set pool.registry to the registry of Qory Apiary's QORY_REGISTRY, or ask its instance admin: the run's %s is not under %s"
+	textNotJoined   = buildPrefix + "check the wall and wall.prebuild_image in the run configuration's forager.yaml: the build's session behind the wall did not start: %s"
+	textRefused     = buildPrefix + "take the work item in again in Qory Apiary: the gateway returned an error for the start of the build: %s"
+	textNoAnswer    = buildPrefix + "take the work item in again in Qory Apiary: the start of the build got no response from the gateway, so qory cannot tell whether the build ran"
+	textGatewayKey  = buildPrefix + "ask Qory Apiary's instance admin to check the run's gateway: %s, so qory cannot tell whether the build ran"
+	textNoResult    = buildPrefix + "check the build's lines behind the wall: its result, out/" + ResultFile + ", could not be read: %s"
+	textStepExited  = buildPrefix + "check the build's lines behind the wall: the step %s and wrote no error"
+	textResultPlace = buildPrefix + "check the build's lines behind the wall: its result has the image %s for the run's %s, which is %s"
 )
 
-// undeliveredError is a close that left n events of the run that its gateway did not
-// accept, in the run's record at record: the record stays.
-type undeliveredError struct {
-	n      int
-	record string
-}
-
-func (e *undeliveredError) Error() string {
-	events := strconv.Itoa(e.n) + " events"
-	if e.n == 1 {
-		events = "1 event"
-	}
-	return fmt.Sprintf(textUndelivered, events, exports.Value(e.record, false))
-}
+// buildPrefix starts the words of the parts a run prints during its build: [devimage.Prefix].
+const buildPrefix = devimage.Prefix
 
 // maxInspect is the most bytes read of docker image inspect's answer.
 const maxInspect = 1 << 20
@@ -158,41 +135,20 @@ var (
 	destinationShape = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+(?::[0-9]{1,5})?|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?:[0-9]{1,5}|localhost)(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)+$`)
 )
 
-// Settings are what every prebuild takes from qory run's settings.
+// Settings are what the parts of a build take from qory run's settings.
 type Settings struct {
-	// State is qory run's state directory, an absolute path. The run directories are
-	// under <State>/pool/runs, as [explore.Dir] has them.
+	// State is qory run's state directory, an absolute path. Every command's PATH leaves
+	// out <State>/pool/runs, as [explore.RunsDir] has it.
 	State string
 	// RunConfig is the XDG_CONFIG_HOME of every command, an absolute directory: the
 	// configuration directory whose qory/forager.yaml sets the wall.
 	RunConfig string
 	// User is wall.user of RunConfig's forager.yaml: the wall user the image runs as.
 	User string
-	// Wall is the wall the run opens with, its helper wall.helper; Image is the name of
-	// the image it starts, wall.prebuild_image, and Images that image's definition alone,
-	// so a policy that selects another image is refused. CAEnv is wall.ca_env, Exec the
-	// helper's exec verb behind the wall, and Limits the wall's limits, wall.cpus,
-	// wall.memory, wall.pids_limit and wall.shm_size.
-	Wall   wall.Wall
-	Image  string
-	Images []session.Image
-	CAEnv  []string
+	// Exec is the helper's exec verb behind the wall, and Limits the wall's limits,
+	// wall.cpus, wall.memory, wall.pids_limit and wall.shm_size.
 	Exec   []string
 	Limits wall.Limits
-	// Registry is pool.registry, the image name the prebuild's images must be pushed
-	// under; empty checks no destination against it.
-	Registry string
-	// Version is the version the run's events report, qory's.
-	Version string
-	// Machine is machine of forager.yaml, the adapter that made the machine, which
-	// run.started reports; empty leaves it out.
-	Machine string
-	// MachineSteps is the path of the file of the steps of the machine's start, from
-	// which the run's machine step is written right after the open, as
-	// [machinestep.Write] writes it; empty writes none.
-	MachineSteps string
-	// Open opens the run at its gateway; nil is [session.Open]. A test replaces it.
-	Open func(ctx context.Context, spec session.OpenSpec) (Opened, error)
 	// Fetch fetches the target's repository, as [preparation.RunPrebuild]; nil is
 	// preparation.RunPrebuild. A test replaces it.
 	Fetch func(ctx context.Context, dir string, base []string, getenv func(string) string, at preparation.Target, p proxygit.Proxy, report io.Writer) (bool, error)
@@ -200,204 +156,60 @@ type Settings struct {
 	// with no path separator is found on the PATH every command gets, as
 	// [child.Program] has it.
 	Git string
-	// Log takes each line the commands write, after the run id, and each failure.
+	// Log takes each line the commands write, and each failure.
 	Log func(line string)
-	// Masker is the run's mask list, OpenSpec.Masker of the run's session, which masks
-	// the run's record, events and lines with it. It is required: qory does not mask the
-	// step's output again, so with nil, Forager's session makes a masker without qory's
-	// values, and those values stay unmasked.
-	Masker *mask.Masker
 }
 
-// Run is one run of the step prebuild, as the documents of its run code set it.
+// Run is the build of one run, as the build member of the documents of its run code
+// sets it.
 type Run struct {
 	// RunID is the run's id.
 	RunID string
-	// Key is the run key. Launch clears it on every path.
-	Key child.Secret
-	// Inputs are the documents' inputs, the bytes as they came: exactly version, 1,
-	// and environment_ref.
-	Inputs []byte
-	// Target is the documents' target, nil for none: the prebuild fetches the repository
+	// Target is the documents' target, nil for none: the build fetches the repository
 	// at its address, on the run's system.
 	Target *contracts.Target
-	// ImageDestination is the documents' image_destination: where the target image is
+	// ImageDestination is the build's image_destination: where the target image is
 	// pushed, as <ImageDestination>:<RunID>.
 	ImageDestination string
-	// EnvironmentDestination is the documents' environment_destination: where the
+	// EnvironmentDestination is the build's environment_destination: where the
 	// environment image the build keeps apart is pushed, as
 	// <EnvironmentDestination>:<RunID>. It is "" when EnvironmentImage is set.
 	EnvironmentDestination string
-	// EnvironmentImage is the documents' environment_image: the image the build's target
+	// EnvironmentImage is the build's environment_image: the image the build's target
 	// step starts from, by digest, as [devimage.Options.EnvironmentImage]; "" builds the
-	// environment step. A run whose environment image is not in its registry closes
-	// failed with environment_image_missing and -1.
+	// environment step. A build whose environment image is not in its registry ends
+	// with environment_image_missing, see [ReadBuild].
 	EnvironmentImage string
-	// LargestImageBytes is the documents' largest_prebuilt_image_bytes: the largest size
+	// LargestImageBytes is the build's largest_prebuilt_image_bytes: the largest size
 	// of the repository's image, before qory adds its tools, in decimal bytes, as docker
-	// image inspect reports it. A larger image stops the prebuild. 0 is no limit. Only
-	// the documents of a run code set it.
+	// image inspect reports it. A larger image stops the build. 0 is no limit.
 	LargestImageBytes int64
 }
 
-// Opened is a run open at its gateway, as the prebuild uses it: a [*session.Run].
-type Opened interface {
-	HostProxy() (session.HostProxy, error)
-	// StartStep starts a step of the run's host work, as [session.Run.StartStep]: the
-	// machine step.
-	StartStep(kind, name string) (*session.Step, error)
-	// Join runs the step's session behind the wall, as [session.Run.Join].
+// Joiner runs a session behind the wall of an open run, as [session.Run.Join].
+type Joiner interface {
 	Join(ctx context.Context, spec session.SessionSpec) (*session.Result, error)
-	// System is the server's value of [preparation.EnvSystem], "" when it sets none.
-	System() string
-	// Built writes the run's dev.qory.run.built, as [session.Run.Built].
-	Built(b session.Built) error
-	Close(ctx context.Context, out session.Outcome) (*session.Closed, error)
 }
 
-// Result is how a prebuild ended.
-type Result struct {
-	// Dir is the run directory, "" when it was not made. Launch removes it.
-	Dir string
-	// Record reports whether the open made the run's record: the run started.
-	Record bool
-	// Image is what dev.qory.run.built was written with, or what was built so far.
-	Image session.Built
-}
-
-// Launch runs the prebuild r, until it ends or ctx ends; at ctx's end the step running
-// is stopped, behind the wall too. The error is why it did not succeed. Once the run is
-// open, it closes once, as Launch returns:
-//
-//	step                                     the run closes
-//	the fetch at its time limit              cancelled, timeout, 124
-//	ctx ended                                cancelled, interrupted, -1
-//	the build: environment image not in      failed, environment_image_missing, -1
-//	  its registry
-//	the build: repository image over the     failed, prebuilt_image_too_large, -1
-//	  limit
-//	any other failure                        failed, -1
-//	dev.qory.run.built written               succeeded, -1
-//
-// A failed close is the error of a prebuild that succeeded; after a failure, it is
-// logged, and the error is the failure's. A close that left events the gateway did not
-// accept, on a run the gateway did not close, is a failed close, and the run directory
-// stays, with the record's delivered.log and undelivered/, as qory run leaves the
-// checkout and the record of an explore run in that case. Otherwise the run directory is
-// removed before Launch returns.
-func Launch(ctx context.Context, s Settings, r Run) (res Result, err error) {
-	if r.Key != nil {
-		defer r.Key.Clear()
-	}
-	// qory run sets both once it checked wall.prebuild_image, so no person reaches this
-	// check.
-	if s.Wall == nil || s.Image == "" {
-		return res, errors.New("the prebuild needs the wall and the image it runs in behind it")
-	}
-	envRef, err := checkRun(s, r)
-	if err != nil {
-		return res, err
-	}
-	res.Image.EnvironmentRef = envRef
-	dir, err := makeDir(ctx, s, r.RunID)
-	res.Dir = dir
-	// keep is set once the close left events in the run's record that its gateway did
-	// not accept: then the run directory stays.
-	keep := false
-	if dir != "" {
-		defer func() {
-			if keep {
-				return
-			}
-			if rmErr := explore.Remove(s.State, r.RunID); rmErr != nil {
-				s.logError(r.RunID, "the run directory could not be removed: ", rmErr)
-			}
-		}()
-	}
-	if err != nil {
-		return res, err
-	}
-	work, state := filepath.Join(dir, "work"), filepath.Join(dir, "state")
-	record, err := explore.RecordDir(state, work, r.RunID)
-	if err != nil {
-		return res, err
-	}
-	// The fetch.
-	run, out, err := s.fetch(ctx, r, work, state, record)
-	_, statErr := os.Stat(record)
-	res.Record = statErr == nil
-	// The run key opens nothing more.
-	if r.Key != nil {
-		r.Key.Clear()
-	}
-	if run == nil {
-		return res, err
-	}
-	// The run is open: it closes with out once the rest is done, cancelled when ctx
-	// ended during a step after the fetch.
-	fetched := err == nil
-	defer func() {
-		if fetched && err != nil && ctx.Err() != nil {
-			out = session.Outcome{State: event.StateCancelled, Reason: event.ReasonInterrupted, ExitCode: -1}
-		}
-		closeErr := s.closeRun(ctx, run, out, record)
-		var undelivered *undeliveredError
-		keep = errors.As(closeErr, &undelivered)
-		switch {
-		case closeErr == nil:
-		case err == nil:
-			err = closeErr
-		default:
-			s.logError(r.RunID, "", closeErr)
-		}
-	}()
-	if err != nil {
-		return res, err
-	}
-	out = session.Outcome{State: event.StateFailed, ExitCode: -1}
-	if !res.Record {
-		return res, errors.New(textNoRecord)
-	}
-	// The commit, from this run's fetch alone.
-	if res.Image.Commit, err = Commit(work); err != nil {
-		return res, err
-	}
-	// The step, behind the wall.
-	got, err := s.step(ctx, run, r, dir)
-	switch {
-	case got.ImageMissing:
-		out = session.Outcome{State: event.StateFailed, Reason: string(contracts.EndCodeEnvironmentImageMissing), ExitCode: -1}
-	case got.ImageTooLarge:
-		out = session.Outcome{State: event.StateFailed, Reason: string(contracts.EndCodePrebuiltImageTooLarge), ExitCode: -1}
-	}
-	if err != nil {
-		return res, err
-	}
-	res.Image.Image = r.ImageDestination + "@" + got.Target.Digest
-	res.Image.Size = got.Target.Size
-	res.Image.EnvironmentImage = r.EnvironmentImage
-	if got.Environment != nil {
-		res.Image.EnvironmentImage = r.EnvironmentDestination + "@" + got.Environment.Digest
-	}
-	res.Image.Base = got.Base
-	// The report.
-	if err = run.Built(res.Image); err != nil {
-		return res, fmt.Errorf(textNotReported, err)
-	}
-	out = session.Outcome{State: event.StateSucceeded, ExitCode: -1}
-	return res, nil
-}
-
-// step runs the prebuild's step of r behind the wall of run, in one session: the qory
-// helper's [StepArgs] and [Step.Args], in dir/work, with dir/out, empty, mounted
-// writable, as places a walled run writes. The session gets no variable of this
-// machine's, none of the run's and no model key: the wall gives it the run's proxy and
-// bundle, and nothing else. Its output goes to the log. It returns the result the step
-// wrote, checked against r, and the error of a step that did not push.
-func (s Settings) step(ctx context.Context, run Opened, r Run, dir string) (stepResult, error) {
+// JoinBuild runs the build of r behind the wall of the run j joins, in one session: the
+// qory helper's [StepArgs] and [Step.Args], in dir/work, with dir/out, which it makes
+// empty, mounted writable, as places a walled run writes. dir is the build folder, as
+// [Settings.MakeDir] makes it, with the build's code fetched into work. The session gets
+// no variable of this machine's, none of the run's and no model key: the wall gives it
+// the run's proxy and bundle, and nothing else. It may take [JoinLimit]: past it, the
+// result has TimedOut. Its output goes to the log. It reads
+// r's RunID, places and LargestImageBytes alone, and of s, RunConfig, User, Exec, Limits
+// and Log; the caller checks that User is set. It returns the
+// session's result, and the error of a session that did not start or that ctx's end
+// stopped, a failure of [contracts.EndCodePrebuildFailed], see [joinError]:
+// [textRefused] for a join the gateway returned an error for, [textNoAnswer] for one
+// that got no response, which the gateway may have taken, [textGatewayKey] for one whose
+// gateway did not prove the key the run key names, and [textNotJoined] for a session
+// that did not start. [ReadBuild] then reads what the build wrote.
+func (s Settings) JoinBuild(ctx context.Context, j Joiner, r Run, dir string) (*session.Result, error) {
 	work, out := filepath.Join(dir, "work"), filepath.Join(dir, "out")
 	if err := os.Mkdir(out, 0o700); err != nil {
-		return stepResult{}, err
+		return nil, err
 	}
 	st := Step{
 		Out: out, RunID: r.RunID, ImageDestination: r.ImageDestination, EnvironmentDestination: r.EnvironmentDestination,
@@ -406,37 +218,153 @@ func (s Settings) step(ctx context.Context, run Opened, r Run, dir string) (step
 	if r.LargestImageBytes > 0 {
 		st.LargestImageBytes = strconv.FormatInt(r.LargestImageBytes, 10)
 	}
-	// The session masks its output with s.Masker, so lines gets it as it is: a second
-	// pass would mask inside a placeholder, such as qory-proxy-password.
-	lines := s.lines(r.RunID)
-	joined, err := run.Join(ctx, session.SessionSpec{
+	// The session masks its output with the run's mask list, so lines gets it as it is: a
+	// second pass would mask inside a placeholder, such as qory-proxy-password.
+	lines := s.lines()
+	// A build session takes none of the server's variables by Forager's rule; it sets no
+	// Run, Machine, LaunchDefaults or LaunchFixed, and Env has nothing. The wall's and
+	// Forager's names stay: the proxy, with no password in a build session, NO_PROXY,
+	// the bundle's variables and QORY_RUN_ID.
+	joined, err := j.Join(ctx, session.SessionSpec{
 		Command: wall.HelperPath, Args: append(slices.Clone(StepArgs), st.Args()...), Dir: work,
 		Mounts: []wall.Mount{{Path: out}}, Written: []string{work, out},
 		ForagerFiles: []string{filepath.Join(s.RunConfig, "qory")},
-		Exec:         s.Exec, Limits: s.Limits,
+		Exec:         s.Exec, Limits: s.Limits, Build: true, Timeout: JoinLimit,
+		Env:   []string{},
 		Stdin: strings.NewReader(""), Stdout: lines, Stderr: lines,
 	})
 	lines.Flush()
 	if err != nil {
 		if ctx.Err() != nil {
-			return stepResult{}, fmt.Errorf(textStoppedBuild, context.Cause(ctx))
+			return nil, fmt.Errorf(textStoppedBuild, context.Cause(ctx))
 		}
-		return stepResult{}, fmt.Errorf(textNotJoined, integration.Printable(exports.HideError(err).Error()))
+		return nil, joinError(err)
 	}
-	got, readErr := readResult(out)
+	return joined, nil
+}
+
+// joinError is the error of a build join that failed with err, which it wraps: the
+// gateway returned a status or a coded refusal, [textRefused]; the gateway at the run
+// key's address did not prove its key, [textGatewayKey]; it got no response, or one that
+// could not be read, so the gateway may have taken it, as Forager has it,
+// [textNoAnswer]; or the session did not start behind the wall, after the gateway's
+// answer or before the request, [textNotJoined]. A refusal with no status is the
+// session's, from before any request: a session that did not start.
+func joinError(err error) error {
+	var (
+		status   *server.StatusError
+		refusal  *accesskey.Refusal
+		document *server.DocumentError
+		key      *server.GatewayKeyError
+		link     *url.Error
+		network  net.Error
+	)
+	shown := func() string { return integration.Printable(exports.HideError(err).Error()) }
+	switch {
+	case errors.As(err, &status) || errors.As(err, &refusal) && refusal.Status != 0:
+		return &joinFailed{text: fmt.Sprintf(textRefused, shown()), err: err}
+	case errors.As(err, &key):
+		return &joinFailed{text: fmt.Sprintf(textGatewayKey, integration.Printable(key.Error())), err: err}
+	case errors.As(err, &document) || errors.As(err, &link) || errors.As(err, &network) ||
+		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF):
+		return &joinFailed{text: textNoAnswer, err: err}
+	}
+	return &joinFailed{text: fmt.Sprintf(textNotJoined, shown()), err: err}
+}
+
+// joinFailed is the error of a build join that failed: its line, and the join's error,
+// which a caller reads with errors.As, a 410 of a run that ended say.
+type joinFailed struct {
+	text string
+	err  error
+}
+
+func (e *joinFailed) Error() string { return e.text }
+func (e *joinFailed) Unwrap() error { return e.err }
+
+// ReadBuild reads the result the build of r wrote in dir/out, after [Settings.JoinBuild]
+// joined its session with the result joined, and checks it against r's places. It
+// returns the images for dev.qory.run.built: Image, the target image by its digest, and
+// Size; EnvironmentImage, the environment image the build kept apart by its digest, or
+// r's environment_image; and Base, the base image by its digest, when the build resolved
+// it. It reads r's places alone. With an error, it returns the end code of the failure:
+// [contracts.EndCodeEnvironmentImageMissing] when the environment image is not in its
+// registry, [contracts.EndCodePrebuiltImageTooLarge] when the repository's image is over
+// the limit, and [contracts.EndCodePrebuildFailed] for any other. A build that ran past
+// its limit returns an error for which [PastLimit] is true, and a stop at ctx's end its
+// error, with that code too: the caller ends such a run as a time-out or a stop. A
+// failure the build wrote to its result, the error it read there, returns an error for
+// which [WroteError] is true. It reads the result as readResult does, never a file
+// that is not regular or is too large.
+func ReadBuild(ctx context.Context, r Run, dir string, joined *session.Result) (session.Built, contracts.EndCode, error) {
+	failed := contracts.EndCodePrebuildFailed
+	got, readErr := readResult(filepath.Join(dir, "out"))
 	switch {
 	case ctx.Err() != nil && got.Stopped == stoppedPush:
-		return stepResult{}, fmt.Errorf(textStoppedPush, context.Cause(ctx))
+		return session.Built{}, failed, fmt.Errorf(textStoppedPush, context.Cause(ctx))
 	case ctx.Err() != nil:
-		return stepResult{}, fmt.Errorf(textStoppedBuild, context.Cause(ctx))
+		return session.Built{}, failed, fmt.Errorf(textStoppedBuild, context.Cause(ctx))
 	case readErr != nil:
-		return stepResult{}, readErr
+		return session.Built{}, failed, readErr
+	case got.Error != "" && got.TimedOut:
+		return session.Built{}, failed, &pastLimit{text: shownError(got.Error)}
 	case got.Error != "":
-		return stepResult{ImageMissing: got.ImageMissing, ImageTooLarge: got.ImageTooLarge}, errors.New(shownError(got.Error))
+		switch {
+		case got.ImageMissing:
+			failed = contracts.EndCodeEnvironmentImageMissing
+		case got.ImageTooLarge:
+			failed = contracts.EndCodePrebuiltImageTooLarge
+		}
+		return session.Built{}, failed, &wroteError{text: shownError(got.Error)}
 	case joined != nil && joined.ExitCode != 0:
-		return stepResult{}, fmt.Errorf(textStepExited, ended(child.Result{ExitCode: joined.ExitCode}))
+		return session.Built{}, failed, fmt.Errorf(textStepExited, ended(child.Result{ExitCode: joined.ExitCode}))
 	}
-	return got, checkResult(got, r)
+	if err := checkResult(got, r); err != nil {
+		return session.Built{}, failed, err
+	}
+	b := session.Built{Image: r.ImageDestination + "@" + got.Target.Digest, Size: got.Target.Size, EnvironmentImage: r.EnvironmentImage, Base: got.Base}
+	if got.Environment != nil {
+		b.EnvironmentImage = r.EnvironmentDestination + "@" + got.Environment.Digest
+	}
+	return b, "", nil
+}
+
+// pastLimit is the error of a build that ran past its limit, with the step's words.
+type pastLimit struct{ text string }
+
+func (e *pastLimit) Error() string { return e.text }
+
+// Is matches [devimage.ErrLimit].
+func (e *pastLimit) Is(target error) bool { return target == devimage.ErrLimit }
+
+// wroteError is the error of a build that wrote its failure to its result.
+type wroteError struct{ text string }
+
+func (e *wroteError) Error() string { return e.text }
+
+// WroteError reports whether err, an error of [ReadBuild], is the failure the build wrote
+// to its result: the cause from the build, which needs no other line.
+func WroteError(err error) bool {
+	var w *wroteError
+	return errors.As(err, &w)
+}
+
+// PastLimit reports whether err is of a build that ran past its limit, [devimage.Limit],
+// as the step's result says.
+func PastLimit(err error) bool { return errors.Is(err, devimage.ErrLimit) }
+
+// Reporter writes a run's dev.qory.run.built, as [session.Run.Built].
+type Reporter interface {
+	Built(b session.Built) error
+}
+
+// Report writes dev.qory.run.built with b to the run of to: the error says that the
+// build's result could not be written to the run.
+func Report(to Reporter, b session.Built) error {
+	if err := to.Built(b); err != nil {
+		return fmt.Errorf(textNotReported, err)
+	}
+	return nil
 }
 
 // checkResult returns an error for a result of the step that is not one of r: a target image that is
@@ -479,109 +407,23 @@ func checkResult(got stepResult, r Run) error {
 	return nil
 }
 
-// fetch opens the run r at the gateway of its run key, with the wall and its record at
-// record, checks that the run's policy is the server's run configuration's, and fetches the run's repositories into work through the run's host proxy.
-// It returns the run, open, for the caller to close, nil when it did not open, and the
-// outcome a fetch that failed closes it with: cancelled with timeout and 124 at
-// [fetchTimeout], counted from the open; cancelled with interrupted when ctx ended;
-// failed otherwise. The error is why the fetch did not succeed: the open, a policy that
-// is not the server's, the host proxy, the fetch, or a run configuration that lists no
-// repository. No line and no
-// error contains the host proxy's password. Every git of the fetch starts from the
-// environment of [child.Env] with XDG_STATE_HOME at state, as the build's programs do.
-func (s Settings) fetch(ctx context.Context, r Run, work, state, record string) (Opened, session.Outcome, error) {
-	out := session.Outcome{State: event.StateFailed, ExitCode: -1}
-	if r.Key == nil || len(r.Key.Bytes()) == 0 {
-		return nil, out, errors.New(textNoKey)
-	}
-	runs := filepath.Dir(record)
-	if err := os.MkdirAll(runs, 0o700); err != nil {
-		return nil, out, err
-	}
-	fetchCtx, cancel := context.WithTimeoutCause(ctx, fetchTimeout, errFetchLimit)
-	defer cancel()
-	open := s.Open
-	if open == nil {
-		open = func(ctx context.Context, spec session.OpenSpec) (Opened, error) {
-			run, err := session.Open(ctx, spec)
-			if err != nil {
-				return nil, err
-			}
-			return run, nil
-		}
-	}
-	run, err := open(fetchCtx, session.OpenSpec{
-		Gateway: session.RemoteGateway{RunKey: string(r.Key.Bytes())}, RunsDir: runs, ForagerVersion: s.Version, RunID: r.RunID,
-		Machine: s.Machine, Masker: s.Masker, Report: func(line string) { s.log(r.RunID, line) },
-		Wall: s.Wall, Image: s.Image, Images: s.Images, CAEnv: s.CAEnv,
-	})
-	if err != nil {
-		return nil, out, fmt.Errorf(textNotOpened, integration.Printable(exports.HideURLError(err).Error()))
-	}
-	// The start of the machine comes first in the run's record, before the fetch.
-	if s.MachineSteps != "" {
-		machinestep.Write(func(kind, name string) (machinestep.Step, error) {
-			step, err := run.StartStep(kind, name)
-			if err != nil {
-				return nil, err
-			}
-			return step, nil
-		}, s.MachineSteps, func(line string) { s.log(r.RunID, line) })
-	}
-	// The run's policy is the server's run configuration's, or nothing is fetched: the
-	// machine's policy has none of its rules for the registry.
-	if source := policySourceOf(record); source != policyFetched {
-		return run, out, fmt.Errorf(textNotServer, policyShown(source))
-	}
-	fetchErr := s.fetchThrough(fetchCtx, run, r, work, state)
-	switch {
-	case fetchErr == nil:
-	case errors.Is(context.Cause(fetchCtx), errFetchLimit):
-		out = session.Outcome{State: event.StateCancelled, Reason: event.ReasonTimeout, ExitCode: exitTimeout}
-	case ctx.Err() != nil:
-		out = session.Outcome{State: event.StateCancelled, Reason: event.ReasonInterrupted, ExitCode: -1}
-	}
-	return run, out, fetchErr
-}
-
-// closeRun closes run, whose record is at record, with out: the error is a close
-// Forager did not take, a run the gateway closed before, as other than succeeded, or
-// events the gateway did not accept, on a run it did not close, an [undeliveredError].
-// Run.Close sends nothing it waits on longer than its flush, so no error of it is a
-// gateway this machine does not reach: Closed.Undelivered counts what did not reach it.
-func (s Settings) closeRun(ctx context.Context, run Opened, out session.Outcome, record string) error {
-	closed, err := run.Close(context.WithoutCancel(ctx), out)
-	switch {
-	case err != nil:
-		return fmt.Errorf(textNotClosed, integration.Printable(exports.HideError(err).Error()))
-	case closed == nil:
-	case closed.RunClosed && closed.State != event.StateSucceeded:
-		return fmt.Errorf(textClosedBefore, closed.State)
-	case closed.Undelivered > 0 && !closed.RunClosed:
-		return &undeliveredError{n: closed.Undelivered, record: record}
-	}
-	return nil
-}
-
-// fetchThrough fetches the repository of r's target into work through the run's host
-// proxy, which it closes before it returns, with a line for what it fetched, and git
-// started from the environment of [child.Env] with XDG_STATE_HOME at state. The host is
-// the run's system. A target that is not a repository on that system is an error: a
-// prebuild builds a repository.
-func (s Settings) fetchThrough(ctx context.Context, run Opened, r Run, work, state string) error {
-	runID := r.RunID
-	h, err := run.HostProxy()
-	if err != nil {
-		return fmt.Errorf(textNoHostProxy, integration.Printable(exports.HideURLError(err).Error()))
-	}
-	defer h.Close()
+// FetchHead fetches the repository of r's target, at the head of its default branch,
+// into work through the run's host proxy h, as [Settings.Fetch] does, with a line for
+// what it fetched, and git started from the environment of [child.Env] with
+// XDG_STATE_HOME at state. system is the host of the run's repositories, the server's
+// value of [preparation.EnvSystem], "" when it sets none. It reads r's Target alone,
+// and of s, State, RunConfig, Fetch and Log. It sets no time limit: ctx carries
+// the caller's. h stays open: the caller closes it. A target that is not a repository
+// on system is an error: a build builds a repository. No line and no error contains h's
+// password. The caller gives the fetch its time limit, [FetchLimit].
+func (s Settings) FetchHead(ctx context.Context, h session.HostProxy, system string, r Run, work, state string) error {
 	fetch := s.Fetch
 	if fetch == nil {
 		fetch = preparation.RunPrebuild
 	}
 	values := func(name string) string {
 		if name == preparation.EnvSystem {
-			return run.System()
+			return system
 		}
 		return ""
 	}
@@ -589,50 +431,59 @@ func (s Settings) fetchThrough(ctx context.Context, run Opened, r Run, work, sta
 	if r.Target != nil && r.Target.Address != nil {
 		at.System, at.Path = r.Target.Address.System, r.Target.Address.Path
 	}
-	// The fetch's lines and errors start with qory run's prefix, which the prebuild's
-	// lines leave out: the run id comes first there.
+	// The fetch's lines and errors start with qory run's prefix, which Log adds.
 	log := s.logf()
-	lines, flush := maskedLines(child.NewLineWriter("", func(line string) { log(runID + ": " + strings.TrimPrefix(line, fetchPrefix)) }))
+	lines, flush := maskedLines(child.NewLineWriter("", func(line string) { log(strings.TrimPrefix(line, fetchPrefix)) }))
 	p := proxygit.Proxy{URL: h.ProxyURL, CABundle: h.CABundle}
 	fetched, err := fetch(ctx, work, child.Env(s.RunConfig, state, explore.RunsDir(s.State)), values, at, p, lines)
 	flush()
 	switch {
 	case err != nil:
 		return errors.New(proxygit.Hide(strings.TrimPrefix(err.Error(), fetchPrefix), &p))
-	case !fetched && run.System() == "":
+	case !fetched && system == "":
 		return errors.New(textNoSystem)
 	case !fetched:
-		return fmt.Errorf(textNoTarget, integration.Printable(exports.Value(run.System(), false)))
+		return fmt.Errorf(textNoTarget, integration.Printable(exports.Value(system, false)))
 	}
 	return nil
 }
 
-// checkRun checks the settings and the run before anything is made, and returns the
-// inputs' environment_ref.
-func checkRun(s Settings, r Run) (string, error) {
-	if !runIDShape.MatchString(r.RunID) {
-		return "", errors.New("the run id is not a UUID in the canonical lower-case form")
+// Places are the places of a build's images, as the documents set them:
+// image_destination, where the target image is pushed; environment_destination, where
+// the environment image the build keeps apart is pushed; and environment_image, the
+// image the build's target step starts from, by digest. A build has exactly one of
+// environment_destination and environment_image.
+type Places struct {
+	ImageDestination       string
+	EnvironmentDestination string
+	EnvironmentImage       string
+}
+
+// members are the places p sets, each with the name of its documents' member, in the
+// order the checks take them.
+func (p Places) members() []struct{ member, value string } {
+	places := []struct{ member, value string }{{"image_destination", p.ImageDestination}}
+	if p.EnvironmentDestination != "" {
+		places = append(places, struct{ member, value string }{"environment_destination", p.EnvironmentDestination})
 	}
-	for _, d := range []struct{ name, path string }{{"the state directory", s.State}, {"the runs' configuration directory", s.RunConfig}} {
-		if !filepath.IsAbs(d.path) {
-			return "", fmt.Errorf("%s %s is not an absolute path", d.name, exports.Value(d.path, true))
-		}
+	if p.EnvironmentImage != "" {
+		places = append(places, struct{ member, value string }{"environment_image", p.EnvironmentImage})
 	}
-	if (r.EnvironmentDestination == "") == (r.EnvironmentImage == "") {
-		return "", errors.New("ask Qory Apiary's instance admin: the run has both or neither of environment_destination and environment_image, and a prebuild takes one")
+	return places
+}
+
+// CheckPlaces checks the places p of a build before anything is built or pushed: it has
+// exactly one of environment_destination and environment_image, each destination is a
+// place at a registry, and environment_image is pinned by digest.
+func CheckPlaces(p Places) error {
+	if (p.EnvironmentDestination == "") == (p.EnvironmentImage == "") {
+		return errors.New("ask Qory Apiary's instance admin: the run has both or neither of environment_destination and environment_image, and a build takes one")
 	}
 	// Each image the run reports goes into dev.qory.run.built, which takes a lower-case
 	// reference pinned by digest, of at most 255 characters before the digest, with no
 	// qak_, qrk_, qecr_, qecn_, qecp_, qecg_ or qeci_ in it: a value that the event
 	// cannot take stops the run here, before anything is built or pushed.
-	places := []struct{ member, value string }{{"image_destination", r.ImageDestination}}
-	if r.EnvironmentDestination != "" {
-		places = append(places, struct{ member, value string }{"environment_destination", r.EnvironmentDestination})
-	}
-	if r.EnvironmentImage != "" {
-		places = append(places, struct{ member, value string }{"environment_image", r.EnvironmentImage})
-	}
-	for _, d := range places {
+	for _, d := range p.members() {
 		image, place := d.value, d.member != "environment_image"
 		if place {
 			image += "@sha256:" + strings.Repeat("0", 64)
@@ -640,26 +491,31 @@ func checkRun(s Settings, r Run) (string, error) {
 		_, noRegistry := registryOf(d.value)
 		switch {
 		case accesskey.ContainsSecret(d.value):
-			return "", fmt.Errorf(textPlaceSecret, d.member)
+			return fmt.Errorf(textPlaceSecret, d.member)
 		case strings.ToLower(d.value) != d.value:
-			return "", fmt.Errorf(textPlaceCase, d.member)
+			return fmt.Errorf(textPlaceCase, d.member)
 		case !place && !policy.ImageReference(image):
-			return "", errors.New("ask Qory Apiary's instance admin: the run's environment_image is not an image pinned by digest, NAME@sha256: and 64 hexadecimal digits with no tag, NAME at most 255 characters")
+			return errors.New("ask Qory Apiary's instance admin: the run's environment_image is not an image pinned by digest, NAME@sha256: and 64 hexadecimal digits with no tag, NAME at most 255 characters")
 		case place && (noRegistry != nil || !destinationShape.MatchString(d.value) || !policy.ImageReference(image)):
-			return "", fmt.Errorf("ask Qory Apiary's instance admin: the run's %s is not a place at a registry, a host and a path of at most 255 characters with no tag and no digest", d.member)
+			return fmt.Errorf("ask Qory Apiary's instance admin: the run's %s is not a place at a registry, a host and a path of at most 255 characters with no tag and no digest", d.member)
 		}
 	}
-	if s.User == "" {
-		return "", errors.New("the wall's user is needed to build")
+	return nil
+}
+
+// CheckRegistry checks that the places p pushes to, image_destination and
+// environment_destination, are registry or under it, before anything is built or pushed.
+// An empty registry checks none. environment_image is not checked: the build pulls it.
+func CheckRegistry(p Places, registry string) error {
+	if registry == "" {
+		return nil
 	}
-	if s.Registry != "" {
-		for _, d := range places {
-			if d.member != "environment_image" && d.value != s.Registry && !strings.HasPrefix(d.value, s.Registry+"/") {
-				return "", fmt.Errorf(textNotRegistry, d.member, exports.Value(s.Registry, true))
-			}
+	for _, d := range p.members() {
+		if d.member != "environment_image" && d.value != registry && !strings.HasPrefix(d.value, registry+"/") {
+			return fmt.Errorf(textNotRegistry, d.member, exports.Value(registry, true))
 		}
 	}
-	return EnvironmentRef(r.Inputs)
+	return nil
 }
 
 // policyFetched is the source of dev.qory.run.policy_applied of a run whose policy is
@@ -696,8 +552,16 @@ func policySource(record string) string {
 	return source
 }
 
-// policySourceOf is [policySource]; a test replaces it.
-var policySourceOf = policySource
+// CheckPolicy checks that the policy of the run whose record is at record, as the open
+// wrote it, is the server's run configuration's: the machine's policy has none of its
+// rules for the registry, so a run under another policy builds nothing. The error says
+// which policy the record has.
+func CheckPolicy(record string) error {
+	if source := policySource(record); source != policyFetched {
+		return fmt.Errorf(textNotServer, policyShown(source))
+	}
+	return nil
+}
 
 // policyShown is a policy's source as [textNotServer] says it.
 func policyShown(source string) string {
@@ -710,44 +574,28 @@ func policyShown(source string) string {
 	return "not recorded"
 }
 
-// prebuildInputs is a prebuild's inputs: exactly version and environment_ref.
-type prebuildInputs struct {
-	Version        *int    `json:"version"`
-	EnvironmentRef *string `json:"environment_ref"`
+// CheckEnvironmentRef checks a build's environment_ref, ref: a string of 1 to 200
+// characters, as dev.qory.run.built takes it.
+func CheckEnvironmentRef(ref string) error {
+	if ref == "" || utf8.RuneCountInString(ref) > 200 {
+		return errors.New("build.environment_ref is not 1 to 200 characters")
+	}
+	return nil
 }
 
-// EnvironmentRef is the environment_ref of a prebuild's inputs, which must be exactly
-// {"version":1,"environment_ref":…}: one JSON object, no member twice and no other
-// member, version 1, and environment_ref a string of 1 to 200 characters.
-func EnvironmentRef(inputs []byte) (string, error) {
-	var in prebuildInputs
-	if err := jsonv2.Unmarshal(inputs, &in, jsonv2.RejectUnknownMembers(true)); err != nil {
-		return "", errors.New("the inputs are not one JSON object of version and environment_ref alone")
+// MakeDir makes the build folder of the run runID, <parent>/<runID>, mode 0700, in
+// parent, a folder that exists; and in it state/, mode 0700, the XDG_STATE_HOME of
+// every command, and work/, an empty git working tree, into which the build's code is
+// fetched. The git of [Settings.Git] makes work/ with the environment of [child.Env].
+// It reads State, RunConfig, Git and Log of s; the caller checks that State and
+// RunConfig are absolute paths. It returns the folder, links
+// resolved, or "" when it was not made; with an error, the folder when it was made, for
+// the caller to remove.
+func (s Settings) MakeDir(ctx context.Context, parent, runID string) (string, error) {
+	if !runIDShape.MatchString(runID) {
+		return "", errors.New("the run id is not a UUID in the canonical lower-case form")
 	}
-	switch {
-	case in.Version == nil || *in.Version != 1:
-		return "", errors.New("the inputs' version is not 1")
-	case in.EnvironmentRef == nil:
-		return "", errors.New("the inputs have no environment_ref")
-	case *in.EnvironmentRef == "" || utf8.RuneCountInString(*in.EnvironmentRef) > 200:
-		return "", errors.New("the inputs' environment_ref is not 1 to 200 characters")
-	}
-	return *in.EnvironmentRef, nil
-}
-
-// makeDir makes the run directory and its state/ and work/, an empty git working tree,
-// and returns the directory, links resolved, or "" when it was not made.
-func makeDir(ctx context.Context, s Settings, runID string) (string, error) {
-	runs := explore.RunsDir(s.State)
-	if err := os.MkdirAll(runs, 0o700); err != nil {
-		return "", err
-	}
-	for _, d := range []string{filepath.Join(s.State, "pool"), runs} {
-		if err := os.Chmod(d, 0o700); err != nil {
-			return "", err
-		}
-	}
-	made := explore.Dir(s.State, runID)
+	made := filepath.Join(parent, runID)
 	if err := os.Mkdir(made, 0o700); err != nil {
 		return "", err
 	}
@@ -768,7 +616,7 @@ func makeDir(ctx context.Context, s Settings, runID string) (string, error) {
 	}
 	cmd := exec.CommandContext(ctx, git, "init", "--quiet", filepath.Join(dir, "work"))
 	cmd.Env = append(child.Env(s.RunConfig, state, explore.RunsDir(s.State)), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
-	out, flush := maskedLines(s.lines(runID))
+	out, flush := maskedLines(s.lines())
 	cmd.Stdout, cmd.Stderr = out, out
 	err = cmd.Run()
 	flush()
@@ -789,23 +637,9 @@ func maskedLines(w *child.LineWriter) (io.Writer, func()) {
 	}
 }
 
-// lines is the writer of a command's output: each line after the run id.
-func (s Settings) lines(runID string) *child.LineWriter {
-	return child.NewLineWriter(runID+": ", s.logf())
-}
-
-// log writes one line after the run id, as a command's line is written: a line that
-// holds what starts a secret is left out.
-func (s Settings) log(runID, line string) {
-	w := s.lines(runID)
-	_, _ = io.WriteString(w, line)
-	w.Flush()
-}
-
-// logError writes what, then err as [exports.HideError] prints it, as one line after the
-// run id, as [Settings.log] writes one.
-func (s Settings) logError(runID, what string, err error) {
-	s.log(runID, what+exports.HideError(err).Error())
+// lines is the writer of a command's output, a line at a time.
+func (s Settings) lines() *child.LineWriter {
+	return child.NewLineWriter("", s.logf())
 }
 
 // logf is the Log, or one that drops every line.

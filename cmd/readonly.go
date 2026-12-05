@@ -73,22 +73,23 @@ func readsOnly(r *codeRun, workflows map[string]stack.Workflow) bool {
 // the policy, --image or wall.image. Three kinds of run stop here, before the join, with
 // a [*reasonError], each line ending with [codeUsed]: one with no wall, read_needs_wall;
 // one with wall.setup inside, read_needs_setup_outside; and one whose image sets
-// docker: true, read_needs_no_nested_docker. An image selected by its reference runs no
-// nested Docker. A walled run with no image fails at the open and never gets here. The
-// caller stops a run with any other writable mount, see [writableMount]. subject is
-// [startedRun] or [startedReview], as the three texts end.
-func readOnlyCheckout(spec *runSpec, root, workflow string, img session.Image, subject string) error {
+// docker: true, read_needs_no_nested_docker, see [readImageChecked]. An image selected by
+// its reference runs no nested Docker. A walled run with no image fails at the open and
+// never gets here. A nil img leaves the image's check to the caller: a run that builds its
+// image opens in the build's image and checks the image it switches to. The caller stops
+// a run with any other writable mount, see [writableMount]. subject is [startedRun] or
+// [startedReview], as the three texts end.
+func readOnlyCheckout(spec *runSpec, root, workflow string, img *session.Image, subject string) error {
 	switch {
 	case spec.Wall == nil:
 		return refusedBeforeJoin(event.ReasonReadNeedsWall, fmt.Sprintf(textReadNeedsWall, workflow, subject), textReadNeedsWallDetail)
 	case spec.setupWhere == config.SetupInside:
 		return refusedBeforeJoin(event.ReasonReadNeedsSetupOutside, fmt.Sprintf(textReadNeedsSetupOutside, workflow, subject), textReadNeedsSetupOutsideDetail)
-	case img.Docker:
-		shown := img.Name
-		if shown == "" {
-			shown = img.Ref
+	}
+	if img != nil {
+		if err := readImageChecked(workflow, *img, subject); err != nil {
+			return err
 		}
-		return refusedBeforeJoin(event.ReasonReadNeedsNoNestedDocker, fmt.Sprintf(textReadNeedsNoNestedDocker, workflow, subject), fmt.Sprintf(textReadNeedsNoNestedDockerDetail, accesskey.ShownName(shown, false)))
 	}
 	spec.WorkspaceReadOnly = true
 	for i := range spec.Mounts {
@@ -97,6 +98,19 @@ func readOnlyCheckout(spec *runSpec, root, workflow string, img session.Image, s
 		}
 	}
 	return nil
+}
+
+// readImageChecked stops a run that only reads the checkout whose image img sets
+// docker: true, read_needs_no_nested_docker, as [readOnlyCheckout] has it.
+func readImageChecked(workflow string, img session.Image, subject string) error {
+	if !img.Docker {
+		return nil
+	}
+	shown := img.Name
+	if shown == "" {
+		shown = img.Ref
+	}
+	return refusedBeforeJoin(event.ReasonReadNeedsNoNestedDocker, fmt.Sprintf(textReadNeedsNoNestedDocker, workflow, subject), fmt.Sprintf(textReadNeedsNoNestedDockerDetail, accesskey.ShownName(shown, false)))
 }
 
 // refusedBeforeJoin is the error of a run from a run code that stops before the join,
