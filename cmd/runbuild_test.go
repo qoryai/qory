@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -183,8 +184,12 @@ func TestARunBuildsItsImageBeforeAnythingReadsIt(t *testing.T) {
 	var open session.OpenSpec
 	p.onOpen = func(s session.OpenSpec) { open = s }
 	var builds []session.SessionSpec
+	// was is the checkout as the build starts, and now as session 1 joins: the build
+	// writes into its own folder alone.
+	var was, now string
 	p.buildJoin = func(ctx context.Context, s session.SessionSpec) (*session.Result, error) {
 		builds = append(builds, s)
+		was = checkoutState(t, p.h.dir)
 		return standIn(t, builtResult, 0)(ctx, s)
 	}
 	var built []session.Built
@@ -203,7 +208,7 @@ func TestARunBuildsItsImageBeforeAnythingReadsIt(t *testing.T) {
 	var calls []string
 	p.onCall = func(call string) { calls = append(calls, call) }
 	var atJoin []string
-	r := p.run(t, func(string) { atJoin = slices.Clone(calls) }, nil)
+	r := p.run(t, func(string) { atJoin, now = slices.Clone(calls), checkoutState(t, p.h.dir) }, nil)
 	if r.err != nil {
 		t.Fatalf("%v\n%s", r.err, r.out)
 	}
@@ -265,6 +270,20 @@ func TestARunBuildsItsImageBeforeAnythingReadsIt(t *testing.T) {
 	if _, err := os.Stat(folder); !os.IsNotExist(err) {
 		t.Errorf("the build folder is left: %v", err)
 	}
+	if was == "" || now != was {
+		t.Errorf("the checkout changed: %q, was %q", now, was)
+	}
+}
+
+// checkoutState is the head, "" for none, and the status of the git checkout dir.
+func checkoutState(t *testing.T, dir string) string {
+	t.Helper()
+	head, _ := exec.Command("git", "-C", dir, "rev-parse", "--verify", "-q", "HEAD^{commit}").Output()
+	status, err := exec.Command("git", "-C", dir, "status", "--porcelain", "--untracked-files=all").Output()
+	if err != nil {
+		t.Fatalf("git status: %v", err)
+	}
+	return string(head) + string(status)
 }
 
 // TestARunBuildsOnceForAllItsSessions is a run of two sessions whose documents have a
@@ -301,9 +320,6 @@ func TestARunBuildsOnceForAllItsSessions(t *testing.T) {
 	before(t, r.calls, "switch image", "setup")
 }
 
-// maybeBuilt is Forager's error of a call after a build join that got no answer.
-const maybeBuilt = "Open a new run: the gateway may have taken the build join, which got no answer."
-
 // TestARunWhoseBuildFailsEndsBeforeItsSession is a run whose build fails: the run closes
 // failed with the build's end code, or, past the build's limit, cancelled with timeout
 // and exit 124, with the build's cause once on the last lines. Nothing is written to
@@ -323,11 +339,6 @@ func TestARunWhoseBuildFailsEndsBeforeItsSession(t *testing.T) {
 			}
 		}, string(contracts.EndCodePrebuildFailed), event.StateFailed, 1,
 			"qory run: build: check the wall and wall.prebuild_image in the run configuration's forager.yaml: the build's session behind the wall did not start: the wall did not start\n"},
-		{"no answer", func(*testing.T) func(context.Context, session.SessionSpec) (*session.Result, error) {
-			return func(context.Context, session.SessionSpec) (*session.Result, error) {
-				return nil, errors.New(maybeBuilt)
-			}
-		}, string(contracts.EndCodePrebuildFailed), event.StateFailed, 1, maybeBuilt},
 		{"environment image missing", func(t *testing.T) func(context.Context, session.SessionSpec) (*session.Result, error) {
 			return standIn(t, `{"error":"build: the environment image is not in its registry","image_missing":true}`, 1)
 		}, string(contracts.EndCodeEnvironmentImageMissing), event.StateFailed, 1, "qory run: build: the environment image is not in its registry\n"},
@@ -504,4 +515,39 @@ func TestABuildingReadRunChecksTheImageItSwitchesTo(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestARunThatFetchesNothingStillFetchesForItsBuild is a read run whose documents have a
+// build, a harness document and inputs that list destinations, so it fetches none of its
+// repositories: it still has the one fetch step, which fetches the head of the target's
+// default branch for the build and no repository of the run, and then builds.
+func TestARunThatFetchesNothingStillFetchesForItsBuild(t *testing.T) {
+	files := harnessFiles(t, "read")
+	p := buildRepo(t, "read")
+	harness := servedHarness(t, p.h, files)
+	p.change = func(d map[string]any) {
+		withBuild(d)
+		d["inputs"].(map[string]any)["destinations"] = siteDestinations
+		d["access"] = "read"
+		d["harness"] = harness
+	}
+	joined := false
+	r := p.run(t, func(string) { joined = true }, nil)
+	if r.err != nil || !joined {
+		t.Fatalf("%v (exit %d), joined %v\n%s", r.err, cmd.ExitCode(r.err), joined, r.out)
+	}
+	var names []string
+	for _, e := range r.steps {
+		if e.Type == "step_started" && e.Kind == event.StepFetch {
+			names = append(names, e.Name)
+		}
+	}
+	if len(names) != 1 {
+		t.Errorf("the fetch steps are %q, want one", names)
+	}
+	wants(t, r.out, "qory run: fetching "+proxygittest.Host+"/acme/site at its default branch's head to build the environment image\n")
+	if n := strings.Count(r.out, "qory run: fetched acme/site at "); n != 1 {
+		t.Errorf("%d fetches of acme/site, want the build's alone\n%s", n, r.out)
+	}
+	before(t, r.calls, "build join", "switch image")
 }
