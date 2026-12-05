@@ -347,8 +347,9 @@ func TestARunBuildsOnceForAllItsSessions(t *testing.T) {
 // TestARunWhoseBuildFailsEndsBeforeItsSession is a run whose build join fails: the gateway
 // refuses it, it gets no answer, the session does not start, the build writes an error,
 // it writes no result or one that is a FIFO or a link, it runs past its limit, its
-// session runs past its outer bound, or the control plane closes the run during it. Each ends the run before its session, with
-// its line once, writes no dev.qory.run.built and switches to no image. The build's last
+// session runs past its outer bound, or the control plane closes the run during it.
+// Each ends the run before its session, with its line once, writes no
+// dev.qory.run.built and switches to no image. The build's last
 // line in the record joins the line only when the build wrote no error.
 func TestARunWhoseBuildFailsEndsBeforeItsSession(t *testing.T) {
 	type join = func(context.Context, session.SessionSpec) (*session.Result, error)
