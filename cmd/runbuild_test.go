@@ -61,6 +61,14 @@ func withBuild(d map[string]any) {
 	}
 }
 
+// withBuildSet is [withBuild] with the build's member set to value.
+func withBuildSet(member string, value any) func(map[string]any) {
+	return func(d map[string]any) {
+		withBuild(d)
+		d["build"].(map[string]any)[member] = value
+	}
+}
+
 // buildYAML is a forager.yaml whose wall runs the fake docker docker, with every setting a
 // run that builds takes, and wall.image image.
 func buildYAML(t *testing.T, docker, image string) string {
@@ -397,23 +405,47 @@ func TestARunWhoseBuildFailsEndsBeforeItsSession(t *testing.T) {
 		want   string
 		lacks  string
 	}{
-		{"refused", fails(&accesskey.Refusal{Code: "build_join_used", Status: http.StatusConflict}), string(contracts.EndCodePrebuildFailed), event.StateFailed, 1,
+		{"refused", fails(&accesskey.Refusal{Code: "build_join_used", Status: http.StatusConflict}), string(contracts.EndCodeBuildPlatformFailed), event.StateFailed, 1,
 			"qory run: build: take the work item in again in Qory Apiary: the gateway returned an error for the start of the build: build_join_used", ""},
-		{"no answer", fails(&url.Error{Op: "Post", URL: "http://127.0.0.1:9/runs", Err: io.EOF}), string(contracts.EndCodePrebuildFailed), event.StateFailed, 1, noAnswer, "Open a new run"},
-		{"no session", fails(errors.New("the wall did not start")), string(contracts.EndCodePrebuildFailed), event.StateFailed, 1,
+		{"no answer", fails(&url.Error{Op: "Post", URL: "http://127.0.0.1:9/runs", Err: io.EOF}), string(contracts.EndCodeBuildPlatformFailed), event.StateFailed, 1, noAnswer, "Open a new run"},
+		{"no session", fails(errors.New("the wall did not start")), string(contracts.EndCodeBuildPlatformFailed), event.StateFailed, 1,
 			"qory run: build: check the wall and wall.prebuild_image in the run configuration's forager.yaml: the build's session behind the wall did not start: the wall did not start\n", ""},
-		{"environment image missing", func(t *testing.T, _ *pushRepo) join {
+		{"environment image missing", func(t *testing.T, p *pushRepo) join {
+			p.change = func(d map[string]any) {
+				withBuildSet("environment_image", buildEnvironment+"@"+buildEnvDigest)(d)
+				delete(d["build"].(map[string]any), "environment_destination")
+			}
 			return standIn(t, `{"error":"build: the environment image is not in its registry","image_missing":true}`, 1)
 		}, string(contracts.EndCodeEnvironmentImageMissing), event.StateFailed, 1, "qory run: build: the environment image is not in its registry\n", ""},
-		{"image too large", func(t *testing.T, _ *pushRepo) join {
+		{"image too large", func(t *testing.T, p *pushRepo) join {
+			p.change = withBuildSet("largest_prebuilt_image_bytes", 1000)
 			return standIn(t, `{"error":"build: the image is too large","image_too_large":true}`, 1)
 		}, string(contracts.EndCodePrebuiltImageTooLarge), event.StateFailed, 1, "qory run: build: the image is too large\n", ""},
+		// A flag the run's documents do not back is Qory's side.
+		{"a forged environment image missing", func(t *testing.T, _ *pushRepo) join {
+			return standIn(t, `{"error":"build: the environment image is not in its registry","image_missing":true}`, 1)
+		}, string(contracts.EndCodeBuildPlatformFailed), event.StateFailed, 1, "qory run: build: the environment image is not in its registry\n", ""},
+		{"a forged image too large", func(t *testing.T, _ *pushRepo) join {
+			return standIn(t, `{"error":"build: the image is too large","image_too_large":true}`, 1)
+		}, string(contracts.EndCodeBuildPlatformFailed), event.StateFailed, 1, "qory run: build: the image is too large\n", ""},
 		{"build failed", func(t *testing.T, p *pushRepo) join {
 			return lastLine(p, standIn(t, `{"error":"build: the devcontainer build failed"}`, 1))
-		}, string(contracts.EndCodePrebuildFailed), event.StateFailed, 1, "qory run: build: the devcontainer build failed\n", "the build's last line"},
+		}, string(contracts.EndCodeBuildPlatformFailed), event.StateFailed, 1, "qory run: build: the devcontainer build failed\n", "the build's last line"},
+		{"no configuration", func(t *testing.T, _ *pushRepo) join {
+			return standIn(t, `{"error":"build: add .devcontainer/devcontainer.json","cause":"config_missing"}`, 1)
+		}, string(contracts.EndCodeBuildConfigMissing), event.StateFailed, 1, "qory run: build: add .devcontainer/devcontainer.json\n", ""},
+		{"configuration refused", func(t *testing.T, _ *pushRepo) join {
+			return standIn(t, `{"error":"build: remove dockerComposeFile","cause":"config_refused"}`, 1)
+		}, string(contracts.EndCodeBuildConfigRefused), event.StateFailed, 1, "qory run: build: remove dockerComposeFile\n", ""},
+		{"commands failed", func(t *testing.T, _ *pushRepo) join {
+			return standIn(t, `{"error":"build: onCreateCommand exited with status 2","cause":"commands_failed"}`, 1)
+		}, string(contracts.EndCodeBuildCommandsFailed), event.StateFailed, 1, "qory run: build: onCreateCommand exited with status 2\n", ""},
+		{"a cause it does not know", func(t *testing.T, _ *pushRepo) join {
+			return standIn(t, `{"error":"build: the devcontainer build failed","cause":"build_config_refused"}`, 1)
+		}, string(contracts.EndCodeBuildPlatformFailed), event.StateFailed, 1, "qory run: build: the devcontainer build failed\n", ""},
 		{"no result", func(t *testing.T, _ *pushRepo) join {
 			return standIn(t, "", 3)
-		}, string(contracts.EndCodePrebuildFailed), event.StateFailed, 1, "qory run: build: check the build's lines behind the wall: its result, out/result.json, could not be read: ", "the build's last line"},
+		}, string(contracts.EndCodeBuildPlatformFailed), event.StateFailed, 1, "qory run: build: check the build's lines behind the wall: its result, out/result.json, could not be read: ", "the build's last line"},
 		{"a FIFO for its result", func(t *testing.T, _ *pushRepo) join {
 			return func(_ context.Context, spec session.SessionSpec) (*session.Result, error) {
 				if err := syscall.Mkfifo(filepath.Join(spec.Mounts[0].Path, "result.json"), 0o600); err != nil {
@@ -421,7 +453,7 @@ func TestARunWhoseBuildFailsEndsBeforeItsSession(t *testing.T) {
 				}
 				return &session.Result{State: event.StateSucceeded}, nil
 			}
-		}, string(contracts.EndCodePrebuildFailed), event.StateFailed, 1, "qory run: build: check the build's lines behind the wall: its result, out/result.json, could not be read: ", ""},
+		}, string(contracts.EndCodeBuildPlatformFailed), event.StateFailed, 1, "qory run: build: check the build's lines behind the wall: its result, out/result.json, could not be read: ", ""},
 		{"a link for its result", func(t *testing.T, _ *pushRepo) join {
 			return func(_ context.Context, spec session.SessionSpec) (*session.Result, error) {
 				if err := os.Symlink("/dev/zero", filepath.Join(spec.Mounts[0].Path, "result.json")); err != nil {
@@ -429,10 +461,10 @@ func TestARunWhoseBuildFailsEndsBeforeItsSession(t *testing.T) {
 				}
 				return &session.Result{State: event.StateSucceeded}, nil
 			}
-		}, string(contracts.EndCodePrebuildFailed), event.StateFailed, 1, "qory run: build: check the build's lines behind the wall: its result, out/result.json, could not be read: ", ""},
+		}, string(contracts.EndCodeBuildPlatformFailed), event.StateFailed, 1, "qory run: build: check the build's lines behind the wall: its result, out/result.json, could not be read: ", ""},
 		{"no result, a last line", func(t *testing.T, p *pushRepo) join {
 			return lastLine(p, standIn(t, "", 3))
-		}, string(contracts.EndCodePrebuildFailed), event.StateFailed, 1, "\n  the build's last line: ERROR: failed to solve: exit code 1\n", ""},
+		}, string(contracts.EndCodeBuildPlatformFailed), event.StateFailed, 1, "\n  the build's last line: ERROR: failed to solve: exit code 1\n", ""},
 		{"past its limit", func(t *testing.T, _ *pushRepo) join {
 			return standIn(t, `{"error":"build: the build ran past its limit of 30 minutes and was stopped","timed_out":true}`, 1)
 		}, event.ReasonTimeout, event.StateCancelled, 124,
@@ -512,13 +544,13 @@ func TestARunStoppedDuringItsBuildEndsAsAStop(t *testing.T) {
 //     same switch again, also when they wrap a 502 or a 429: the run sends the same image
 //     again, and goes on to its session;
 //   - 503s until the time for the switch is over, or a send that gets no answer: the run
-//     closes failed prebuild_failed, with a line for the person, having sent the same
+//     closes failed build_platform_failed, with a line for the person, having sent the same
 //     image each time;
 //   - image_not_allowed: the run sends it once and closes failed machine_setup_invalid;
 //   - a 410: the run ended at the control plane, and ends as a run it closed;
 //   - an error that may have left a container running, in Forager's words: qory's line
 //     says so, with none of Forager's words;
-//   - another error: the run sends it once and closes failed prebuild_failed.
+//   - another error: the run sends it once and closes failed build_platform_failed.
 func TestTheSwitchIsSentAgainWithTheSameImage(t *testing.T) {
 	busy := &server.StatusError{What: "the switch", Status: http.StatusServiceUnavailable}
 	again := errors.New("Call SwitchImage again with the same reference: the wall did not start in the switched image.")
@@ -542,19 +574,19 @@ func TestTheSwitchIsSentAgainWithTheSameImage(t *testing.T) {
 		{"two 503s", []error{busy, busy}, false, 3, true, "", ""},
 		{"Forager's errors", []error{again, back}, false, 3, true, "", ""},
 		{"Forager's errors around a 502 and a 429", []error{wrapped, wrappedRefusal}, false, 3, true, "", ""},
-		{"503s until the time is over", []error{busy}, true, 0, false, string(contracts.EndCodePrebuildFailed), failedLine},
-		{"a send with no answer", []error{hang}, false, 1, false, string(contracts.EndCodePrebuildFailed), failedLine},
+		{"503s until the time is over", []error{busy}, true, 0, false, string(contracts.EndCodeBuildPlatformFailed), failedLine},
+		{"a send with no answer", []error{hang}, false, 1, false, string(contracts.EndCodeBuildPlatformFailed), failedLine},
 		{"a 410", []error{&accesskey.Refusal{Code: event.ReasonBatchRefused, Status: http.StatusGone, Text: "the image was not switched: the run has ended already"}}, false, 1, false, "",
 			"the run failed: its events could not be recorded, and the build was stopped\n"},
 		{"a container kept, named", []error{wall.ContainerKeptError(errors.New("Remove the kept container, then close the run: Forager could not remove it, and it may still run.\nThe kept container is qory-step-1; remove it with \"docker rm -f qory-step-1\"."))}, false, 1, false,
-			string(contracts.EndCodePrebuildFailed), keptLine},
+			string(contracts.EndCodeBuildPlatformFailed), keptLine},
 		{"a container kept", []error{wall.ContainerKeptError(errors.New("Close the run: a container of the run could not be removed and may still run."))}, false, 1, false,
-			string(contracts.EndCodePrebuildFailed), keptLine},
+			string(contracts.EndCodeBuildPlatformFailed), keptLine},
 		{"a container of the opening wall kept", []error{wall.ContainerKeptError(errors.New("Close the run: a container of the opening image's wall could not be removed and may still run."))}, false, 1, false,
-			string(contracts.EndCodePrebuildFailed), keptLine},
+			string(contracts.EndCodeBuildPlatformFailed), keptLine},
 		{"image not allowed", []error{&accesskey.Refusal{Code: "image_not_allowed", Status: http.StatusForbidden}}, false, 1, false, string(contracts.EndCodeMachineSetupInvalid),
 			"qory run: add registry.example.com/targets/0123456789abcdef to wall.images_allow in forager.yaml: a run that builds its target's image starts in the image it pushes there; the code is used\n"},
-		{"another error", []error{errors.New("Open a new run to switch to another image: the run switched to x, and switches once.")}, false, 1, false, string(contracts.EndCodePrebuildFailed), failedLine},
+		{"another error", []error{errors.New("Open a new run to switch to another image: the run switched to x, and switches once.")}, false, 1, false, string(contracts.EndCodeBuildPlatformFailed), failedLine},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Cleanup(cmd.SetSwitchWait(time.Millisecond, 300*time.Millisecond))
@@ -701,6 +733,64 @@ func TestARunThatFetchesNothingStillFetchesForItsBuild(t *testing.T) {
 		t.Errorf("%d fetches of acme/site, want the build's alone\n%s", n, r.out)
 	}
 	before(t, r.calls, "build join", "switch image")
+}
+
+// TestABuildsFailedFetchEndsTheRun is a run whose fetch for the build fails: the run
+// closes failed target_fetch_failed, exit 1, with the fetch's line once. A target the
+// fetch finds no repository for, as when the run has no system for it, closes failed
+// build_platform_failed. Neither builds nor joins.
+func TestABuildsFailedFetchEndsTheRun(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		fetched bool
+		err     error
+		reason  contracts.EndCode
+		want    string
+	}{
+		{"the fetch failed", false, errors.New("git fetch exited with status 128"), contracts.EndCodeTargetFetchFailed, "git fetch exited with status 128"},
+		{"no repository", false, nil, contracts.EndCodeBuildPlatformFailed, "qory run: build: "},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := buildRepo(t, "read")
+			t.Cleanup(cmd.SetBuildFetch(time.Minute, func(context.Context, string, []string, func(string) string, preparation.Target, proxygit.Proxy, io.Writer) (bool, error) {
+				return c.fetched, c.err
+			}))
+			p.buildJoin = func(context.Context, session.SessionSpec) (*session.Result, error) {
+				t.Error("the run built")
+				return nil, errors.New("built")
+			}
+			r := p.run(t, func(string) { t.Error("the session joined") }, nil)
+			if cmd.ExitCode(r.err) != 1 {
+				t.Errorf("%v (exit %d), want 1\n%s", r.err, cmd.ExitCode(r.err), r.out)
+			}
+			if len(r.closes) != 1 || r.closes[0].State != event.StateFailed || r.closes[0].Reason != string(c.reason) {
+				t.Errorf("the run closed with %+v, want failed %s", r.closes, c.reason)
+			}
+			if n := strings.Count(r.out, c.want); n != 1 {
+				t.Errorf("the output has %q %d times:\n%s", c.want, n, r.out)
+			}
+		})
+	}
+}
+
+// TestABuildsRunWithNoHostProxyEndsTheRun is a run that builds its image whose host
+// proxy does not open: the fetch for the build fails, and the run closes failed
+// target_fetch_failed, exit 1, with the line of a run whose host proxy did not open.
+func TestABuildsRunWithNoHostProxyEndsTheRun(t *testing.T) {
+	p := buildRepo(t, "read")
+	p.proxyErr = func() error { return errors.New("the run's session is joining") }
+	p.buildJoin = func(context.Context, session.SessionSpec) (*session.Result, error) {
+		t.Error("the run built")
+		return nil, errors.New("built")
+	}
+	r := p.run(t, func(string) { t.Error("the session joined") }, nil)
+	if cmd.ExitCode(r.err) != 1 {
+		t.Errorf("%v (exit %d), want 1\n%s", r.err, cmd.ExitCode(r.err), r.out)
+	}
+	if len(r.closes) != 1 || r.closes[0].State != event.StateFailed || r.closes[0].Reason != string(contracts.EndCodeTargetFetchFailed) {
+		t.Errorf("the run closed with %+v, want failed %s", r.closes, contracts.EndCodeTargetFetchFailed)
+	}
+	wants(t, r.out, "did not open: the run's session is joining")
 }
 
 // TestABuildsFetchPastItsLimitOrStoppedEndsTheRun is a run whose fetch for the build runs

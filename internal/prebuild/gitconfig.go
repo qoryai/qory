@@ -82,7 +82,7 @@ func (b *build) checkGitConfig(ctx context.Context) error {
 		var ee *exec.ExitError
 		switch {
 		case errors.As(err, &ee):
-			return refused(fmt.Errorf(textGitUnread, repo, shown))
+			return configRefused(fmt.Errorf(textGitUnread, repo, shown))
 		case err != nil:
 			return fmt.Errorf("git could not start: %s", integration.Printable(err.Error()))
 		}
@@ -96,7 +96,7 @@ func (b *build) checkGitConfig(ctx context.Context) error {
 				if include {
 					text = textGitInclude
 				}
-				return refused(fmt.Errorf(text, repo, shown, accesskey.ShownName(key, false)))
+				return configRefused(fmt.Errorf(text, repo, shown, accesskey.ShownName(key, false)))
 			}
 		}
 	}

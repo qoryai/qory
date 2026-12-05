@@ -20,6 +20,16 @@ import (
 //   - devcontainer-build.jsonl: a build of a Dockerfile, which succeeds, with a docker
 //     that prints a build's lines; devcontainer-build.txt is the same build's log with
 //     --log-format text, with the times and the folder of the JSON run.
+//
+// These were written by @devcontainers/cli 0.89.0 build, run as qory runs it, with
+// Docker Engine 29.8.2 and buildx 0.37.2 on the docker driver, from a base image the
+// engine had, so nothing was pulled. buildx's output was not a terminal, so it wrote its
+// progress as plain lines. The folders, the image names, the node version and the
+// kernel are replaced:
+//
+//   - devcontainer-build-run-failed.jsonl: a Dockerfile whose RUN step exits 1;
+//   - devcontainer-build-copy-missing.jsonl: a Dockerfile that copies a file the
+//     context does not have.
 
 // fixture is the file name in testdata.
 func fixture(t *testing.T, name string) []byte {
@@ -236,5 +246,26 @@ func TestCLILogHidesAProxyPassword(t *testing.T) {
 	want := "devcontainer build exited with status 1: Error: tunneling socket could not be established through http://qory:(hidden)@proxy.example.com:3128"
 	if f.Error() != want {
 		t.Errorf("the error is %q, want %q", f.Error(), want)
+	}
+}
+
+// TestCLILogReadsTheCauseOfARealFailedBuild reads the logs of two builds that failed in
+// the repository's Dockerfile: a RUN step that exited 1, and a COPY of a file the context
+// does not have. Each keeps BuildKit's last line, with the cause commands_failed. The
+// RUN step's output, which the summary repeats after its time, is never that line.
+func TestCLILogReadsTheCauseOfARealFailedBuild(t *testing.T) {
+	for name, want := range map[string]string{
+		"devcontainer-build-run-failed.jsonl":   `ERROR: failed to build: failed to solve: process "/bin/sh -c echo preparing the shop && exit 1" did not complete successfully: exit code: 1`,
+		"devcontainer-build-copy-missing.jsonl": `ERROR: failed to build: failed to solve: failed to compute cache key: failed to calculate checksum of ref zwez0n1ukx90y9207xrdvzj22::pfc0boit5omm4a49sog0idgxe: "/setup.sh": not found`,
+	} {
+		for _, size := range []int{1, 7, 4096} {
+			c, _ := logOf(t, fixture(t, name), size)
+			if c.solve != want {
+				t.Errorf("%s in writes of %d: kept %q", name, size, c.solve)
+			}
+			if got := cliCause(&failed{solve: c.solve, feature: c.feature}); got != CauseCommandsFailed {
+				t.Errorf("%s: the cause is %q", name, got)
+			}
+		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -84,27 +85,55 @@ func TestCheckEnvironmentRefTakesAValue(t *testing.T) {
 
 // TestReadBuildEndCodes reads a build's result from a build folder: a result that
 // passes gives the images for dev.qory.run.built and no end code; a missing environment
-// image and a repository image over the limit give their end codes; any other failure
-// gives prebuild_failed. Only a build past its limit is [prebuild.PastLimit].
+// image and a repository image over the limit give their end codes, whatever the cause;
+// a failure with a cause gives the cause's code; and any other failure, a cause qory
+// does not know, or none, gives build_platform_failed. Only a build past its limit is
+// [prebuild.PastLimit].
 func TestReadBuildEndCodes(t *testing.T) {
 	const digest = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
 	pushed := `{"target":{"name":"` + testDestination + `","digest":"` + digest + `","size":42},"base":"` + testBase + `"}`
-	r := prebuild.Run{RunID: testRunID, ImageDestination: testDestination, EnvironmentImage: testEnvImage}
+	r := prebuild.Run{RunID: testRunID, ImageDestination: testDestination, EnvironmentImage: testEnvImage, LargestImageBytes: 100}
+	failedAt := func(size int) string {
+		return `{"error":"the image is too large","image_too_large":true,"target":{"name":"` + testDestination + `","digest":"` + digest + `","size":` + strconv.Itoa(size) + `}}`
+	}
 	for _, c := range []struct {
 		name   string
 		result string
 		exit   int
 		code   contracts.EndCode
 		want   string
+		// docs changes the run's documents.
+		docs func(*prebuild.Run)
 	}{
-		{"pushed", pushed, 0, "", ""},
-		{"environment image missing", `{"error":"the image is not there","image_missing":true}`, 1, contracts.EndCodeEnvironmentImageMissing, "the image is not there"},
-		{"image too large", `{"error":"the image is too large","image_too_large":true}`, 1, contracts.EndCodePrebuiltImageTooLarge, "the image is too large"},
-		{"other failure", `{"error":"the build failed"}`, 1, contracts.EndCodePrebuildFailed, "the build failed"},
-		{"past its limit", `{"error":"the build ran past its limit","timed_out":true}`, 1, contracts.EndCodePrebuildFailed, "the build ran past its limit"},
-		{"exited with no error", pushed, 2, contracts.EndCodePrebuildFailed, "build: check the build's lines behind the wall: the step exited 2 and wrote no error"},
-		{"no result", "", 0, contracts.EndCodePrebuildFailed, "build: check the build's lines behind the wall: its result, out/result.json, could not be read: "},
-		{"another image", strings.Replace(pushed, testDestination, testDestination+"x", 1), 0, contracts.EndCodePrebuildFailed, "build: check the build's lines behind the wall: its result has the image "},
+		{"pushed", pushed, 0, "", "", nil},
+		{"environment image missing", `{"error":"the image is not there","image_missing":true}`, 1, contracts.EndCodeEnvironmentImageMissing, "the image is not there", nil},
+		{"image too large", `{"error":"the image is too large","image_too_large":true}`, 1, contracts.EndCodePrebuiltImageTooLarge, "the image is too large", nil},
+		{"missing beside a cause", `{"error":"the image is not there","cause":"commands_failed","image_missing":true}`, 1, contracts.EndCodeEnvironmentImageMissing, "the image is not there", nil},
+		{"too large beside a cause", `{"error":"the image is too large","cause":"config_refused","image_too_large":true}`, 1, contracts.EndCodePrebuiltImageTooLarge, "the image is too large", nil},
+		{"no configuration", `{"error":"add a configuration","cause":"config_missing"}`, 1, contracts.EndCodeBuildConfigMissing, "add a configuration", nil},
+		{"configuration refused", `{"error":"the configuration sets dockerComposeFile","cause":"config_refused"}`, 1, contracts.EndCodeBuildConfigRefused, "the configuration sets", nil},
+		{"commands failed", `{"error":"onCreateCommand failed","cause":"commands_failed"}`, 1, contracts.EndCodeBuildCommandsFailed, "onCreateCommand failed", nil},
+		{"platform failed", `{"error":"docker push exited 1","cause":"platform_failed"}`, 1, contracts.EndCodeBuildPlatformFailed, "docker push exited 1", nil},
+		{"no cause", `{"error":"the build failed"}`, 1, contracts.EndCodeBuildPlatformFailed, "the build failed", nil},
+		{"empty cause", `{"error":"the build failed","cause":""}`, 1, contracts.EndCodeBuildPlatformFailed, "the build failed", nil},
+		{"unknown cause", `{"error":"the build failed","cause":"network_failed"}`, 1, contracts.EndCodeBuildPlatformFailed, "the build failed", nil},
+		{"an end code as the cause", `{"error":"the build failed","cause":"build_commands_failed"}`, 1, contracts.EndCodeBuildPlatformFailed, "the build failed", nil},
+		{"a cause in another case", `{"error":"the build failed","cause":"Commands_Failed"}`, 1, contracts.EndCodeBuildPlatformFailed, "the build failed", nil},
+		{"a cause that is not a string", `{"error":"the build failed","cause":3}`, 1, contracts.EndCodeBuildPlatformFailed, "build: check the build's lines behind the wall: its result, out/result.json, could not be read: ", nil},
+		{"past its limit", `{"error":"the build ran past its limit","cause":"commands_failed","timed_out":true}`, 1, contracts.EndCodeBuildPlatformFailed, "the build ran past its limit", nil},
+		{"exited with no error", pushed, 2, contracts.EndCodeBuildPlatformFailed, "build: check the build's lines behind the wall: the step exited 2 and wrote no error", nil},
+		{"a cause beside a pushed target", strings.Replace(pushed, `"base"`, `"cause":"commands_failed","base"`, 1), 0, "", "", nil},
+		{"a cause with no error", strings.Replace(pushed, `"base"`, `"cause":"commands_failed","base"`, 1), 2, contracts.EndCodeBuildPlatformFailed, "build: check the build's lines behind the wall: the step exited 2 and wrote no error", nil},
+		{"no result", "", 0, contracts.EndCodeBuildPlatformFailed, "build: check the build's lines behind the wall: its result, out/result.json, could not be read: ", nil},
+		{"another image", strings.Replace(pushed, testDestination, testDestination+"x", 1), 0, contracts.EndCodeBuildPlatformFailed, "build: check the build's lines behind the wall: its result has the image ", nil},
+		// The flags count only where the run's documents back them.
+		{"missing with no environment image", `{"error":"the image is not there","cause":"commands_failed","image_missing":true}`, 1, contracts.EndCodeBuildPlatformFailed, "the image is not there",
+			func(r *prebuild.Run) { r.EnvironmentImage = "" }},
+		{"too large with no largest size", `{"error":"the image is too large","cause":"config_refused","image_too_large":true}`, 1, contracts.EndCodeBuildPlatformFailed, "the image is too large",
+			func(r *prebuild.Run) { r.LargestImageBytes = 0 }},
+		{"too large at a size under the largest", failedAt(42), 1, contracts.EndCodeBuildPlatformFailed, "the image is too large", nil},
+		{"too large at the largest size", failedAt(100), 1, contracts.EndCodeBuildPlatformFailed, "the image is too large", nil},
+		{"too large at a size over the largest", failedAt(101), 1, contracts.EndCodePrebuiltImageTooLarge, "the image is too large", nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -116,6 +145,10 @@ func TestReadBuildEndCodes(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(out, prebuild.ResultFile), []byte(c.result), 0o600); err != nil {
 					t.Fatal(err)
 				}
+			}
+			r := r
+			if c.docs != nil {
+				c.docs(&r)
 			}
 			built, code, err := prebuild.ReadBuild(context.Background(), r, dir, &session.Result{ExitCode: c.exit})
 			if code != c.code {

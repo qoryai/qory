@@ -90,7 +90,7 @@ func checkFrontend(repo string, c *devcontainer.Config, dockerfile string) error
 		}
 		ref, _, _ := strings.Cut(strings.TrimSpace(v), " ")
 		if !officialFrontend.MatchString(ref) {
-			return refused(fmt.Errorf(textSyntaxArg, c.Path, integration.Printable(accesskey.ShownName(name, false))))
+			return configRefused(fmt.Errorf(textSyntaxArg, c.Path, integration.Printable(accesskey.ShownName(name, false))))
 		}
 	}
 	if dockerfile == "" {
@@ -98,11 +98,11 @@ func checkFrontend(repo string, c *devcontainer.Config, dockerfile string) error
 	}
 	data, err := readDockerfile(repo, dockerfile)
 	if err != nil {
-		return refused(fmt.Errorf(textDockerfileUnread, c.Path, integration.Printable(exports.Value(dockerfile, false)), integration.Printable(exports.HideError(err).Error())))
+		return configRefused(fmt.Errorf(textDockerfileUnread, c.Path, integration.Printable(exports.Value(dockerfile, false)), integration.Printable(exports.HideError(err).Error())))
 	}
 	for _, ref := range syntaxes(data) {
 		if !officialFrontend.MatchString(ref) {
-			return refused(fmt.Errorf(textSyntax, c.Path, integration.Printable(exports.Value(dockerfile, false))))
+			return configRefused(fmt.Errorf(textSyntax, c.Path, integration.Printable(exports.Value(dockerfile, false))))
 		}
 	}
 	return nil

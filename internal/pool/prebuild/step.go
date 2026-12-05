@@ -215,12 +215,14 @@ type stepResult struct {
 	Target      *stepImage `json:"target,omitempty"`
 	Environment *stepImage `json:"environment,omitempty"`
 	Base        string     `json:"base,omitempty"`
-	// Error is why the step did not push, "" when it did; ImageMissing is true
-	// when the environment image is not in its registry; ImageTooLarge is true when the
-	// repository's image is over the limit; TimedOut is true when the build ran past
-	// its limit, [devimage.Limit]; Stopped is the step a stop ended, [stoppedBuild] or
-	// [stoppedPush], "" for none.
+	// Error is why the step did not push, "" when it did; Cause is the error's side, a
+	// [devimage.Cause] as [devimage.CauseOf] reads it, platform_failed for a failure of
+	// the push; ImageMissing is true when the environment image is not in its registry;
+	// ImageTooLarge is true when the repository's image is over the limit; TimedOut is
+	// true when the build ran past its limit, [devimage.Limit]; Stopped is the step a
+	// stop ended, [stoppedBuild] or [stoppedPush], "" for none.
 	Error         string `json:"error,omitempty"`
+	Cause         string `json:"cause,omitempty"`
 	ImageMissing  bool   `json:"image_missing,omitempty"`
 	ImageTooLarge bool   `json:"image_too_large,omitempty"`
 	TimedOut      bool   `json:"timed_out,omitempty"`
@@ -236,8 +238,8 @@ type stepResult struct {
 // target image's size is the sum of the config's and the layers' sizes of its manifest,
 // which docker buildx imagetools inspect --raw reads from the registry. It writes
 // [ResultFile] in st.Out, a new file, with what it pushed, or with its error masked by
-// [secretmask.Default], and returns the error. The nested Docker's images and cache go
-// with the wall.
+// [secretmask.Default], and its cause, and returns the error. The nested Docker's images
+// and cache go with the wall.
 func RunStep(ctx context.Context, st Step, s StepSettings) error {
 	if err := checkStep(st); err != nil {
 		return err
@@ -245,7 +247,10 @@ func RunStep(ctx context.Context, st Step, s StepSettings) error {
 	var res stepResult
 	stopped, err := s.run(ctx, st, &res)
 	if err != nil {
-		res = stepResult{Error: secretmask.Default().Replace(err.Error()), ImageMissing: errors.Is(err, devimage.ErrImageMissing), ImageTooLarge: errors.Is(err, devimage.ErrImageTooLarge), TimedOut: errors.Is(err, devimage.ErrLimit)}
+		res = stepResult{
+			Error: secretmask.Default().Replace(err.Error()), Cause: string(devimage.CauseOf(err)),
+			ImageMissing: errors.Is(err, devimage.ErrImageMissing), ImageTooLarge: errors.Is(err, devimage.ErrImageTooLarge), TimedOut: errors.Is(err, devimage.ErrLimit),
+		}
 		if ctx.Err() != nil {
 			res.Stopped = stopped
 		}

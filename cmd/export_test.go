@@ -1761,6 +1761,13 @@ func SetScopeChecksFromSession2() func() {
 	return func() { loadScopeChecks = before }
 }
 
+// SetSeedPaths sets the seed verb's paths, and returns what restores the container's.
+func SetSeedPaths(p devimage.SeedPaths) func() {
+	before := seedPaths
+	seedPaths = p
+	return func() { seedPaths = before }
+}
+
 // SetBuildFetch sets the time limit of the build's fetch, and the fetch itself, as
 // prebuild.Settings.Fetch, and returns what restores the defaults.
 func SetBuildFetch(limit time.Duration, fetch func(ctx context.Context, dir string, base []string, getenv func(string) string, at preparation.Target, p proxygit.Proxy, report io.Writer) (bool, error)) func() {

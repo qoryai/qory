@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -86,7 +87,8 @@ const baseDigest = "ba5eba5eba5eba5eba5eba5eba5eba5eba5eba5eba5eba5eba5eba5eba5e
 // config as a configuration, the file size, 1 MiB without it, as a size, and the file
 // digests, or the image's name at [baseDigest], as its RepoDigests, and fails for an
 // image's .Id when the file absent is there and the file pulled is not; buildx runs the
-// file buildx.sh; pull runs the file pull.sh; cp keeps the tar stream, or, with
+// file buildx.sh; pull runs the file pull.sh; run runs the file run.sh, then fails as a
+// base with no sh with the file probe-fail; cp keeps the tar stream, or, with
 // --follow-link, prints the file cp and the path with each / as _, failing without it;
 // start runs the
 // file start.sh, or prints the seed step's lines.
@@ -127,7 +129,8 @@ build) if [ -f `+d+`/build-fails ] && [ "$3" = "$(cat `+d+`/build-fails)" ]; the
 	cp -Rp "$ctx" `+d+`/ctx-$key
 	(cd "$ctx" && find . ! -type d | sort) > `+d+`/context-$key
 	cat "$DOCKER_CONFIG/config.json" > `+d+`/build-config-$key ;;
-run) if [ -f `+d+`/probe-fail ]; then echo "exec: sh: not found" >&2; exit 126; fi
+run) if [ -f `+d+`/run.sh ]; then . `+d+`/run.sh; fi
+	if [ -f `+d+`/probe-fail ]; then echo "exec: sh: not found" >&2; exit 126; fi
 	if [ -f `+d+`/probe ]; then cat `+d+`/probe; else printf 'id=debian\napt=yes\nnode=yes\n'; fi ;;
 image)
 	case "$2" in
@@ -480,26 +483,30 @@ func TestBuildPassesNoSecret(t *testing.T) {
 }
 
 // TestBuildRefusesBeforeBuilding is each refusal: a refusal, and nothing built, created
-// or run.
+// or run. A refusal of the configuration or the repository has the cause config_refused,
+// and one of qory's options or of the machine platform_failed.
 func TestBuildRefusesBeforeBuilding(t *testing.T) {
 	cases := []struct {
 		name   string
 		config string
 		setup  func(t *testing.T, f fakes, o *prebuild.Options)
 		want   string
+		// platform is a refusal of qory's options or of the machine, not of the
+		// repository.
+		platform bool
 	}{
-		{name: "root", setup: func(_ *testing.T, _ fakes, o *prebuild.Options) { o.User = "0:1000" }, want: "set wall.user to uid:gid"},
-		{name: "root written long", setup: func(_ *testing.T, _ fakes, o *prebuild.Options) { o.User = "00:0" }, want: "set wall.user to uid:gid"},
+		{name: "root", setup: func(_ *testing.T, _ fakes, o *prebuild.Options) { o.User = "0:1000" }, platform: true, want: "set wall.user to uid:gid"},
+		{name: "root written long", setup: func(_ *testing.T, _ fakes, o *prebuild.Options) { o.User = "00:0" }, platform: true, want: "set wall.user to uid:gid"},
 		{name: "root's group", setup: func(_ *testing.T, _ fakes, o *prebuild.Options) { o.User = "1000:0" },
-			want: "set wall.user to uid:gid, two numbers, neither of them 0"},
-		{name: "root's group written long", setup: func(_ *testing.T, _ fakes, o *prebuild.Options) { o.User = "1000:000" }, want: "set wall.user to uid:gid"},
-		{name: "a name", setup: func(_ *testing.T, _ fakes, o *prebuild.Options) { o.User = "agent:agent" }, want: "set wall.user to uid:gid"},
-		{name: "a uid alone", setup: func(_ *testing.T, _ fakes, o *prebuild.Options) { o.User = "1000" }, want: "set wall.user to uid:gid"},
-		{name: "tag with digest", setup: func(_ *testing.T, _ fakes, o *prebuild.Options) { o.Tag = digestTag }, want: "set pool.registry to an image name with no tag and no digest"},
-		{name: "tag as flag", setup: func(_ *testing.T, _ fakes, o *prebuild.Options) { o.Tag = "--privileged" }, want: "set pool.registry to an image name with no tag and no digest"},
-		{name: "no repository", setup: func(_ *testing.T, _ fakes, o *prebuild.Options) { o.Repository = "" }, want: "give the build the folder of the repository"},
+			platform: true, want: "set wall.user to uid:gid, two numbers, neither of them 0"},
+		{name: "root's group written long", setup: func(_ *testing.T, _ fakes, o *prebuild.Options) { o.User = "1000:000" }, platform: true, want: "set wall.user to uid:gid"},
+		{name: "a name", setup: func(_ *testing.T, _ fakes, o *prebuild.Options) { o.User = "agent:agent" }, platform: true, want: "set wall.user to uid:gid"},
+		{name: "a uid alone", setup: func(_ *testing.T, _ fakes, o *prebuild.Options) { o.User = "1000" }, platform: true, want: "set wall.user to uid:gid"},
+		{name: "tag with digest", setup: func(_ *testing.T, _ fakes, o *prebuild.Options) { o.Tag = digestTag }, platform: true, want: "set pool.registry to an image name with no tag and no digest"},
+		{name: "tag as flag", setup: func(_ *testing.T, _ fakes, o *prebuild.Options) { o.Tag = "--privileged" }, platform: true, want: "set pool.registry to an image name with no tag and no digest"},
+		{name: "no repository", setup: func(_ *testing.T, _ fakes, o *prebuild.Options) { o.Repository = "" }, platform: true, want: "give the build the folder of the repository"},
 		{name: "repository missing", setup: func(_ *testing.T, _ fakes, o *prebuild.Options) { o.Repository = filepath.Join(o.Repository, "nope") },
-			want: "is not a folder"},
+			platform: true, want: "is not a folder"},
 		{name: "legacy dockerFile", config: `{"dockerFile": "Dockerfile"}`, want: ".devcontainer/devcontainer.json sets dockerFile, an earlier form of build.dockerfile"},
 		{name: "legacy context with image", config: `{"image": "alpine", "context": ".."}`, want: "sets context, an earlier form"},
 		{name: "compose", config: `{"dockerComposeFile": "compose.yaml", "service": "app"}`, want: "sets dockerComposeFile"},
@@ -592,18 +599,18 @@ func TestBuildRefusesBeforeBuilding(t *testing.T) {
 		{name: "run args", config: `{"image": "alpine", "runArgs": ["--network=host"]}`, want: "sets runArgs"},
 		{name: "not JSON", config: `{"image": `, want: "is not JSON with comments"},
 		{name: "another version", setup: func(t *testing.T, f fakes, _ *prebuild.Options) { f.set(t, "version", "0.88.0\n") },
-			want: "the devcontainer command is 0.88.0, and the build runs @devcontainers/cli 0.89.0 exactly"},
+			platform: true, want: "the devcontainer command is 0.88.0, and the build runs @devcontainers/cli 0.89.0 exactly"},
 		{name: "no devcontainer command", setup: func(t *testing.T, f fakes, o *prebuild.Options) {
 			if err := os.Remove(f.path("devcontainer")); err != nil {
 				t.Fatal(err)
 			}
 			t.Setenv("PATH", f.dir)
 			o.Env = append(o.Env, "PATH="+f.dir)
-		}, want: "no devcontainer command on the PATH"},
+		}, platform: true, want: "no devcontainer command on the PATH"},
 		{name: "helper not Linux", setup: func(t *testing.T, f fakes, o *prebuild.Options) { o.Helper = f.path("docker") },
-			want: "qory's Linux build"},
+			platform: true, want: "qory's Linux build"},
 		{name: "helper for another architecture", setup: func(t *testing.T, f fakes, _ *prebuild.Options) { f.set(t, "platform", "linux/arm64\n") },
-			want: "is for amd64, and the engine runs linux/arm64"},
+			platform: true, want: "is for amd64, and the engine runs linux/arm64"},
 		{name: "feature asks for privileged", setup: func(t *testing.T, f fakes, _ *prebuild.Options) {
 			f.set(t, "merged", `{"privileged":true,"capAdd":["SYS_PTRACE"],"entrypoints":["/x.sh"],"init":true}`)
 		}, want: "the features or the base image of .devcontainer/devcontainer.json ask for privileged, capAdd, entrypoint and init"},
@@ -630,6 +637,13 @@ func TestBuildRefusesBeforeBuilding(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), c.want) {
 				t.Errorf("the refusal is %q, want %q in it", err, c.want)
+			}
+			want := prebuild.CauseConfigRefused
+			if c.platform {
+				want = prebuild.CausePlatformFailed
+			}
+			if got := prebuild.CauseOf(err); got != want {
+				t.Errorf("the cause is %q, want %q", got, want)
 			}
 			if f.called("devcontainer", "build") || f.called("docker", "build") || f.called("docker", "create") || f.called("docker", "start") {
 				t.Errorf("something was built or run:\n%s\n%s", f.read("devcontainer.log"), f.read("docker.log"))
@@ -710,8 +724,8 @@ func TestBuildWithoutConfiguration(t *testing.T) {
 	f := newFakes(t)
 	var out bytes.Buffer
 	_, err := prebuild.Build(t.Context(), options(t, t.TempDir(), &out, io.Discard))
-	if !errors.Is(err, prebuild.ErrNoConfiguration) {
-		t.Fatalf("Build: %v", err)
+	if !errors.Is(err, prebuild.ErrNoConfiguration) || prebuild.CauseOf(err) != prebuild.CauseConfigMissing {
+		t.Fatalf("Build: %v, cause %q", err, prebuild.CauseOf(err))
 	}
 	want := "build: the repository has no development container configuration, .devcontainer/devcontainer.json or .devcontainer.json; no image is built\n"
 	if out.String() != want {
@@ -729,32 +743,60 @@ func TestBuildRefusesTheLabelOfTheBuiltImage(t *testing.T) {
 	f := newFakes(t)
 	f.set(t, "config", `{"Labels":{"devcontainer.metadata":"[{\"id\":\"x\"},{\"capAdd\":[\"NET_ADMIN\"]}]"}}`)
 	_, err := prebuild.Build(t.Context(), options(t, repository(t, shopConfig), io.Discard, io.Discard))
-	if err == nil || err.Error() != "the built image's devcontainer.metadata asks for capAdd, which give the container access to the host; the image is removed" {
-		t.Fatalf("Build: %v", err)
+	if err == nil || err.Error() != "the built image's devcontainer.metadata asks for capAdd, which give the container access to the host; the image is removed" || prebuild.CauseOf(err) != prebuild.CauseConfigRefused {
+		t.Fatalf("Build: %v, cause %q", err, prebuild.CauseOf(err))
 	}
 	if f.called("docker", "create") || !f.called("docker", "image rm --force "+testName+":base") {
 		t.Errorf("docker ran\n%s", f.read("docker.log"))
 	}
 }
 
-// TestBuildFailsWithTheSeedStepsLine is a lifecycle command that failed in the
-// container: its line, printed once by the step, is the failure, and the container and
-// the images are removed.
+// TestBuildFailsWithTheSeedStepsLine is a seed step that failed in the container: its
+// line, printed once by the step, is the failure, and the container and the images are
+// removed. The step's status is the cause, as [prebuild.SeedStatus] sets it: 4 a
+// lifecycle command, 3 a refusal, 1 anything else.
 func TestBuildFailsWithTheSeedStepsLine(t *testing.T) {
-	f := newFakes(t)
-	f.set(t, "start.sh", `echo "build: onCreateCommand exited with status 2"; echo "make: no rule" >&2; exit 1
+	for _, c := range []struct {
+		status int
+		env    bool
+		cause  prebuild.Cause
+	}{
+		{4, false, prebuild.CauseCommandsFailed},
+		{3, false, prebuild.CauseConfigRefused},
+		{1, false, prebuild.CausePlatformFailed},
+		// On the environment image, which comes from Qory Apiary's documents, the seed step's
+		// causes stay as on any image: the configuration's commands can cause a refusal.
+		{4, true, prebuild.CauseCommandsFailed},
+		{3, true, prebuild.CauseConfigRefused},
+	} {
+		t.Run(fmt.Sprintf("%d, environment image %v", c.status, c.env), func(t *testing.T) {
+			f := newFakes(t)
+			f.set(t, "start.sh", `echo "build: onCreateCommand exited with status 2"; echo "make: no rule" >&2; exit `+strconv.Itoa(c.status)+`
 `)
-	var out bytes.Buffer
-	_, err := prebuild.Build(t.Context(), options(t, repository(t, shopConfig), &out, io.Discard))
-	var shown *prebuild.ShownError
-	if !errors.As(err, &shown) || shown.Line != "onCreateCommand exited with status 2" {
-		t.Fatalf("Build: %v", err)
-	}
-	if strings.Count(out.String(), "onCreateCommand exited with status 2") != 1 || strings.Contains(out.String(), "make setup") {
-		t.Errorf("printed\n%s", out.String())
-	}
-	if !f.called("docker", "rm --force --volumes "+testName) || !f.called("docker", "image rm --force "+testName+":base "+testName+":tools "+testName+":top") || f.called("docker", "commit") {
-		t.Errorf("docker ran\n%s", f.read("docker.log"))
+			var out bytes.Buffer
+			o := options(t, repository(t, shopConfig), &out, io.Discard)
+			if c.env {
+				o.EnvironmentImage = testRegistry + "/acme/environments/0123456789abcdef@" + pinnedDigest
+			}
+			_, err := prebuild.Build(t.Context(), o)
+			var shown *prebuild.ShownError
+			if !errors.As(err, &shown) || shown.Line != "onCreateCommand exited with status 2" {
+				t.Fatalf("Build: %v", err)
+			}
+			if got := prebuild.CauseOf(err); got != c.cause {
+				t.Errorf("the cause is %q, want %q", got, c.cause)
+			}
+			if strings.Count(out.String(), "onCreateCommand exited with status 2") != 1 || strings.Contains(out.String(), "make setup") {
+				t.Errorf("printed\n%s", out.String())
+			}
+			images := "image rm --force " + testName + ":base " + testName + ":tools " + testName + ":top"
+			if c.env {
+				images = "image rm --force " + testName + ":tools " + testName + ":top"
+			}
+			if !f.called("docker", "rm --force --volumes "+testName) || !f.called("docker", images) || f.called("docker", "commit") {
+				t.Errorf("docker ran\n%s", f.read("docker.log"))
+			}
+		})
 	}
 }
 
@@ -771,8 +813,8 @@ func TestBuildFailsWithTheDevcontainerCommandsError(t *testing.T) {
 	f.set(t, "read.sh", "cat '"+events+"' >&2; exit 1\n")
 	var log bytes.Buffer
 	_, err = prebuild.Build(t.Context(), options(t, repository(t, shopConfig), io.Discard, &log))
-	if err == nil || err.Error() != "devcontainer read-configuration exited with status 1: Command failed: id -u -n" {
-		t.Fatalf("Build: %v", err)
+	if err == nil || err.Error() != "devcontainer read-configuration exited with status 1: Command failed: id -u -n" || prebuild.CauseOf(err) != prebuild.CausePlatformFailed {
+		t.Fatalf("Build: %v, cause %q", err, prebuild.CauseOf(err))
 	}
 	if !strings.Contains(log.String(), "[2026-12-05T00:40:53.069Z] @devcontainers/cli 0.89.0. Node.js v24.22.3. linux 6.12.0 arm64.\n") ||
 		strings.Contains(log.String(), `"type"`) || strings.Contains(log.String(), "id -u -n") {
@@ -799,14 +841,115 @@ func TestBuildFailsWithTheMessageOfDevcontainerBuild(t *testing.T) {
 	}
 }
 
+// TestBuildNamesTheCauseOfAFailedDevcontainerBuild is devcontainer build and
+// read-configuration that exit 1 after BuildKit's or docker's line of why: a RUN step that
+// exited, or an image its registry does not have or denies, is the configuration's,
+// commands_failed; an unreachable registry, or no such line, is qory's side,
+// platform_failed. A RUN step's output, which starts with its step's number, is never
+// that line.
+func TestBuildNamesTheCauseOfAFailedDevcontainerBuild(t *testing.T) {
+	const (
+		exited      = `ERROR: failed to solve: process \"/bin/sh -c make deps\" did not complete successfully: exit code: 2`
+		notFound    = `ERROR: failed to solve: registry.example/acme/base:9: failed to resolve source metadata for registry.example/acme/base:9: registry.example/acme/base:9: not found`
+		unreachable = `ERROR: failed to solve: registry.example/acme/base:1: failed to resolve source metadata for registry.example/acme/base:1: failed to do request: Head \"https://registry.example/v2/acme/base/manifests/1\": dial tcp: lookup registry.example on 127.0.0.11:53: no such host`
+	)
+	raw := func(lines ...string) string {
+		return `{"type":"raw","level":3,"timestamp":1,"text":"` + strings.Join(lines, `\n`) + `\n"}`
+	}
+	for _, c := range []struct {
+		name, program, events string
+		want                  prebuild.Cause
+	}{
+		{"a step exited", "build.sh", raw("#3 [2/2] RUN make deps", "#3 0.2 "+unreachable, exited), prebuild.CauseCommandsFailed},
+		{"a base not found", "build.sh", raw(notFound), prebuild.CauseCommandsFailed},
+		{"a registry not reached", "build.sh", raw("#3 0.2 "+exited, unreachable), prebuild.CausePlatformFailed},
+		{"no line of why", "build.sh", `{"type":"text","level":5,"timestamp":1,"text":"Error: Command failed: docker buildx build"}`, prebuild.CausePlatformFailed},
+		{"a pull of read-configuration denied", "read.sh", `{"type":"text","level":5,"timestamp":1,"text":"Error response from daemon: pull access denied for registry.example/acme/private, repository does not exist or may require 'docker login': denied: requested access to the resource is denied"}`, prebuild.CauseCommandsFailed},
+		{"a feature its registry does not have", "read.sh", `{"type":"text","level":1,"timestamp":1,"text":"Did not fetch target with expected mimetype 'application/vnd.oci.image.manifest.v1+json': {\"errors\":[{\"code\":\"MANIFEST_UNKNOWN\",\"message\":\"manifest unknown\"}]}"}
+{"type":"text","level":5,"timestamp":2,"text":"ERR: Feature 'registry.example/acme/features/tool:1' could not be processed.  You may not have permission to access this Feature, or may not be logged in.  If the issue persists, report this to the Feature author."}`, prebuild.CauseCommandsFailed},
+		{"a feature's registry rate limited", "read.sh", `{"type":"text","level":1,"timestamp":1,"text":"Did not fetch target with expected mimetype 'application/vnd.oci.image.manifest.v1+json': {\"errors\":[{\"code\":\"TOOMANYREQUESTS\"}]}"}
+{"type":"text","level":5,"timestamp":2,"text":"ERR: Feature 'registry.example/acme/features/tool:1' could not be processed."}`, prebuild.CausePlatformFailed},
+		{"a registry's answer in a feature's fetch", "build.sh", `{"type":"text","level":1,"timestamp":1,"text":"Did not fetch target with expected mimetype 'application/vnd.oci.image.manifest.v1+json': \\n  ` + exited + `"}`, prebuild.CausePlatformFailed},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFakes(t)
+			f.set(t, c.program, "cat >&2 <<'EOF'\n"+c.events+"\nEOF\nexit 1\n")
+			_, err := prebuild.Build(t.Context(), options(t, repository(t, shopConfig), io.Discard, io.Discard))
+			if got := prebuild.CauseOf(err); err == nil || got != c.want {
+				t.Errorf("Build: %v, cause %q, want %q", err, got, c.want)
+			}
+		})
+	}
+}
+
+// TestBuildNamesTheSideOfAStandardImageBuildKitPulls is devcontainer build that exits 1
+// after BuildKit's line for a standard image, shared/<name> in the instance's registry,
+// that a stage starts FROM, a COPY --from names, or the last stage starts FROM by
+// digest: a denied pull is Qory's side, platform_failed, as qory's pull of one is; one
+// its registry does not have stays the configuration's, commands_failed. A denial of
+// another registry's shared/, or with no registry for the instance, stays the
+// configuration's, as does a denial of another image whose line has a standard image
+// only where its registry or the repository writes: the registry's challenge, the
+// token's realm, docker's denied message, or a stage name an ARG made.
+func TestBuildNamesTheSideOfAStandardImageBuildKitPulls(t *testing.T) {
+	const standard = testRegistry + "/shared/factory"
+	denied := func(ref string) string {
+		return "ERROR: failed to build: failed to solve: " + ref + ": failed to resolve source metadata for " + ref +
+			": pull access denied, repository does not exist or may require authorization: server message: insufficient_scope: authorization failed"
+	}
+	for _, c := range []struct {
+		name, line string
+		registry   string
+		want       prebuild.Cause
+	}{
+		{"another stage's FROM, denied", denied(standard + ":1"), testRegistry, prebuild.CausePlatformFailed},
+		{"a COPY --from, denied", "ERROR: failed to build: failed to solve: failed to load cache key: " + standard + ":2: pull access denied, repository does not exist or may require authorization: server message: insufficient_scope: authorization failed", testRegistry, prebuild.CausePlatformFailed},
+		{"the last stage's base by digest, denied", denied(standard + "@sha256:" + baseDigest), testRegistry, prebuild.CausePlatformFailed},
+		{"a docker line, denied", "Error response from daemon: pull access denied for " + standard + ", repository does not exist or may require 'docker login': denied: requested access to the resource is denied", testRegistry, prebuild.CausePlatformFailed},
+		{"not found", "ERROR: failed to build: failed to solve: " + standard + ":9: failed to resolve source metadata for " + standard + ":9: " + standard + ":9: not found", testRegistry, prebuild.CauseCommandsFailed},
+		{"another registry's shared/", denied("mirror." + standard + ":1"), testRegistry, prebuild.CauseCommandsFailed},
+		{"no registry", denied(standard + ":1"), "", prebuild.CauseCommandsFailed},
+		// A standard image only where the repository's chosen registry, or the repository,
+		// writes in the line.
+		{"a challenge that names it", "ERROR: failed to build: failed to solve: evil.example/acme/base:1: failed to resolve source metadata for evil.example/acme/base:1: pull access denied, repository does not exist or may require authorization: server message: insufficient_scope " + standard + ":1: authorization failed", testRegistry, prebuild.CauseCommandsFailed},
+		{"a realm that names it", "ERROR: failed to build: failed to solve: evil.example/acme/base:1: failed to resolve source metadata for evil.example/acme/base:1: failed to authorize: failed to fetch oauth token: unexpected status from GET request to https://evil.example/=" + standard + ":1?scope=repository%3Aacme%2Fbase%3Apull&service=evil.example: 401 Unauthorized", testRegistry, prebuild.CauseCommandsFailed},
+		{"a docker message that names it", "Error response from daemon: pull access denied for evil.example/acme/base, repository does not exist or may require 'docker login': denied: see " + standard + ":1", testRegistry, prebuild.CauseCommandsFailed},
+		{"a stage name an ARG made", `ERROR: failed to build: failed to solve: failed to parse stage name "x pull access denied ` + standard + `:1": invalid reference format`, testRegistry, prebuild.CauseCommandsFailed},
+		{"a stage name that reads as a stage's FROM", `ERROR: failed to build: failed to solve: failed to parse stage name "a failed to solve: ` + testRegistry + `/shared/x:1: failed to resolve source metadata for ` + testRegistry + `/shared/x:1: pull access denied": invalid reference format`, testRegistry, prebuild.CauseCommandsFailed},
+		{"a stage name that reads as a COPY --from", `ERROR: failed to build: failed to solve: failed to parse stage name "a failed to load cache key: ` + testRegistry + `/shared/x:1: pull access denied": invalid reference format`, testRegistry, prebuild.CauseCommandsFailed},
+		{"a path under another registry", denied("evil.example/" + standard + ":1"), testRegistry, prebuild.CauseCommandsFailed},
+		{"a step that exited", `ERROR: failed to build: failed to solve: process "/bin/sh -c docker pull ` + standard + `:1 || echo pull access denied" did not complete successfully: exit code: 1`, testRegistry, prebuild.CauseCommandsFailed},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			event, err := json.Marshal(map[string]any{"type": "raw", "level": 3, "timestamp": 1, "text": "#4 ERROR: x\n" + c.line + "\n"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.HasPrefix(c.line, "Error response from daemon: ") {
+				if event, err = json.Marshal(map[string]any{"type": "text", "level": 5, "timestamp": 1, "text": c.line}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f := newFakes(t)
+			f.set(t, "build.sh", "cat >&2 <<'EOF'\n"+string(event)+"\nEOF\nexit 1\n")
+			o := options(t, repository(t, shopConfig), io.Discard, io.Discard)
+			o.Registry = c.registry
+			_, err = prebuild.Build(t.Context(), o)
+			if got := prebuild.CauseOf(err); err == nil || got != c.want {
+				t.Errorf("Build: %v, cause %q, want %q", err, got, c.want)
+			}
+		})
+	}
+}
+
 // TestBuildFailsWhenTheContainerDies is a container that exited without the step's
 // line: its status.
 func TestBuildFailsWhenTheContainerDies(t *testing.T) {
 	f := newFakes(t)
 	f.set(t, "start.sh", "exit 137\n")
 	_, err := prebuild.Build(t.Context(), options(t, repository(t, shopConfig), io.Discard, io.Discard))
-	if err == nil || err.Error() != "the container of the lifecycle commands exited with status 137" {
-		t.Fatalf("Build: %v", err)
+	if err == nil || err.Error() != "the container of the lifecycle commands exited with status 137" || prebuild.CauseOf(err) != prebuild.CausePlatformFailed {
+		t.Fatalf("Build: %v, cause %q", err, prebuild.CauseOf(err))
 	}
 }
 

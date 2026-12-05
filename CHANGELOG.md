@@ -76,20 +76,20 @@ release may change what an existing document does, and states it under Upgrading
     resolved the image its target step starts from. Then it switches the run to the
     target image by digest. While the gateway answers that it may take the switch later,
     such as with 503, qory sends the same image again, waiting longer each time, for up
-    to 2 minutes. A switch still refused closes the run `failed` with `prebuild_failed`
-    and `take the work item in again in Qory Apiary: the run built its image, and could
-    not start in it; the code is used`; a switch to an image outside
-    `wall.images_allow` closes it with `machine_setup_invalid`. The read rules of a read
-    run check the built image; the image's fetch, the hooks, the setup and the sessions
-    follow in it.
+    to 2 minutes. A switch still refused closes the run `failed` with
+    `build_platform_failed` and `take the work item in again in Qory Apiary: the run
+    built its image, and could not start in it; the code is used`; a switch to an image
+    outside `wall.images_allow` closes it with `machine_setup_invalid`. The read rules of
+    a read run check the built image; the image's fetch, the hooks, the setup and the
+    sessions follow in it.
   - The fetch for the build may take 15 minutes and the build 30 minutes, and neither
     counts in the 30 minutes of the steps before the agent's start; the build's session,
     with the push, may take 40 minutes. Past its limit, the run closes `cancelled` with
     `timeout` and exits 124, and the line names the limit it ran past, for the session
     `the build and its push may take at most 40 minutes`. A build join the
-    gateway returned an error for closes the run `failed` with `prebuild_failed` and
-    `build: take the work item in again in Qory Apiary: the gateway returned an error for
-    the start of the build: <error>`; one that got no response, with `build: take the
+    gateway returned an error for closes the run `failed` with `build_platform_failed`
+    and `build: take the work item in again in Qory Apiary: the gateway returned an error
+    for the start of the build: <error>`; one that got no response, with `build: take the
     work item in again in Qory Apiary: the start of the build got no response from the
     gateway, so qory cannot tell whether the build ran`; one whose gateway did not prove
     the key the run key names, with `build: ask Qory Apiary's instance admin to check the
@@ -102,11 +102,13 @@ release may change what an existing document does, and states it under Upgrading
     with the control plane's reason. A build that fails closes the run `failed` with
     `environment_image_missing` when the documents' `environment_image` is not in its
     registry, `prebuilt_image_too_large` when the repository's image is over the limit,
-    and `prebuild_failed` otherwise. When the `devcontainer` command fails, the error ends
-    with the command's error, such as `devcontainer read-configuration exited with status
-    1: Command failed: id -u -n`, also when the command logged it below the info level;
-    node's warnings are never that line. When the build wrote no error to its result,
-    the next line, `the build's last line: <line>`, quotes the last line it wrote. qory
+    and otherwise with the reason of its side: `build_config_missing`,
+    `build_config_refused`, `build_commands_failed` or `build_platform_failed`. When the
+    `devcontainer` command fails, the error ends with the command's error, such as
+    `devcontainer read-configuration exited with status 1: Command failed: id -u -n`,
+    also when the command logged it below the info level; node's warnings are never that
+    line. When the build wrote no error to its result, the next line, `the build's last
+    line: <line>`, quotes the last line it wrote. qory
     does not read a result that is not a regular file. The build's lines show as the
     build wrote them, with no `qory run: ` before them, and never reach the descriptor of
     `QORY_STATUS_FD`. In the step's log, docker's lines do not end with a carriage return
@@ -587,12 +589,14 @@ release may change what an existing document does, and states it under Upgrading
   where it closed with no reason before: `push_credential_missing` for a run configuration
   with no push credential, `push_refused` for a push that got 403, `push_not_recorded` for a
   push that Qory Apiary did not record, and, for a run that builds its target's image,
-  `prebuild_failed`, `prebuilt_image_too_large` and `environment_image_missing`. The codes
-  are the end codes of the run outcome contract of the integrations repository. The line qory prints has
-  the cause alone. When the next-session request gets a refusal or a status below 500
-  other than 429 with no coded refusal, from Qory Apiary or the gateway, or no answer, the
-  run closes `failed` with `next_session_failed`. An output check before the push, or
-  before any version is stored in a run with no repository, that finds an output that fails
+  `build_config_missing`, `build_config_refused`, `build_commands_failed`,
+  `build_platform_failed`, `prebuilt_image_too_large` and `environment_image_missing`.
+  The codes are the end codes of the run outcome contract of the integrations repository.
+  The line qory prints has the cause alone. When the next-session request gets a refusal
+  or a status below 500 other than 429 with no coded refusal, from Qory Apiary or the
+  gateway, or no answer, the run closes `failed` with `next_session_failed`. An output
+  check before the push, or before any version is stored in a run with no repository,
+  that finds an output that fails
   its read, fill, schema or size check, closes the run `failed` with `outputs_invalid`; the
   same failure after the push has no end code. A call
   from qory to the run API that fails closes the run `failed` with `run_api_failed`: the read
@@ -1434,6 +1438,22 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
+- A run whose build of its target's image fails now closes with a reason that names the
+  failed side, in place of `prebuild_failed`, so Qory Apiary can tell the repository's
+  part from Qory's. `build_config_missing` is a target with no development container
+  configuration. `build_config_refused` is a configuration that asks for what the build
+  does not take, such as `dockerComposeFile`. `build_commands_failed` is a failed `RUN`
+  step or lifecycle command, a `COPY` of a file the repository does not have, or a pull
+  of a base image or feature that its registry does not have or denies.
+  `build_platform_failed` is Qory's side, such as the push, the gateway, an unreachable
+  registry or a denied pull of a standard image, `<pool.registry>/shared/<name>`, and any
+  failure qory cannot place. qory takes only these causes from the build's result and
+  ends any other with `build_platform_failed`, as it does `environment_image_missing` or
+  `prebuilt_image_too_large` that the run's documents do not back. A fetch for the build
+  that fails, also when the run's host proxy does not open, closes the run with
+  `target_fetch_failed`, and a target with no repository on the run's host with
+  `build_platform_failed`, where both closed with no reason before. See "The build of the
+  target's image" in docs/run.md.
 - A copy of a module in the home leaves out each folder below the module's top that
   contains a `qory-module.yaml`, and those files no longer count against the limit of
   10,000 entries. Such a folder is another module. A stack composes that module when
