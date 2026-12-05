@@ -296,7 +296,7 @@ func (s StepSettings) run(ctx context.Context, st Step, res *stepResult) (string
 	switch {
 	case ctx.Err() != nil:
 		return stoppedBuild, fmt.Errorf(textStoppedBuild, context.Cause(ctx))
-	case errors.Is(err, devimage.ErrNoConfiguration), errors.Is(err, devimage.ErrLimit):
+	case errors.Is(err, devimage.ErrLimit):
 		return stoppedBuild, err
 	case err != nil:
 		return stoppedBuild, fmt.Errorf(devimage.Prefix+"%w", err)

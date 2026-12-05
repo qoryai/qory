@@ -177,8 +177,8 @@ var (
 )
 
 // ErrNoConfiguration is a repository with no configuration: nothing is built, and a
-// line says so.
-var ErrNoConfiguration = errors.New("no development container configuration")
+// line says so. Its text is the fix the run prints after [Prefix].
+var ErrNoConfiguration = errors.New("add a development container configuration, such as .devcontainer/devcontainer.json, to the target's default branch: the build found none")
 
 // ErrLimit is a build that ran past [Limit]; ErrStopped one whose context ended
 // otherwise, by a signal. Either way, what it started is ended and removed.

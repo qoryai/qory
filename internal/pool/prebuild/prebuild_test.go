@@ -1201,6 +1201,29 @@ func TestBuildEnvironmentPushFails(t *testing.T) {
 	e.noLeak(t, err)
 }
 
+// TestBuildWithoutConfiguration is a repository with no development container
+// configuration: the build's line, through the step and its result, is the fix after
+// build: , nothing is pushed or reported, and the end code is prebuild_failed.
+func TestBuildWithoutConfiguration(t *testing.T) {
+	e := newEnv(t)
+	e.script.Build = "none"
+	res, err := e.launch(t, false)
+	const want = "build: add a development container configuration, such as .devcontainer/devcontainer.json, to the target's default branch: the build found none"
+	if err == nil || err.Error() != want {
+		t.Errorf("%v, want %q", err, want)
+	}
+	if !prebuild.WroteError(err) {
+		t.Errorf("%v is not the error the step wrote to its result", err)
+	}
+	if got := e.tags(t, "pushed"); len(got) != 0 {
+		t.Errorf("docker push pushed %q", got)
+	}
+	if len(e.reported()) != 0 || res.Code != contracts.EndCodePrebuildFailed {
+		t.Errorf("reported %+v, end code %q", e.reported(), res.Code)
+	}
+	e.noLeak(t, err)
+}
+
 // TestBuildPushNotStarted is a step whose docker does not exist: docker push does not
 // start, nothing is pushed or reported, and the error starts with the fix, the image of
 // wall.prebuild_image.
