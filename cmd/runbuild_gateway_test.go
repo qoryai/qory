@@ -127,7 +127,7 @@ func TestARunBuildsItsImageAtARealGateway(t *testing.T) {
 		}
 	}
 	if len(build) == 0 {
-		t.Fatalf("the build's container had no environment file:\n%s", data)
+		t.Fatal("the build's container had no environment file")
 	}
 	has := func(name string) (string, bool) {
 		for _, kv := range build {

@@ -2875,7 +2875,7 @@ the built image.
 1. The run opens in the image that `wall.prebuild_image` names: an entry of
    `wall.images` with `docker: true` and a runtime such as `sysbox-runc`. `wall.image`
    stays the run's default image, and the push checks run in it. The machine also needs
-   `wall.user`, and `pool.registry` above both places of `build`.
+   `wall.user`, and, when `pool.registry` is set, both places of `build` under it.
 2. The run stops before the build when its policy selects another image, with `ask Qory
    Apiary's instance admin: the run's policy selects the image <image>, and a run that
    builds its target's image starts in wall.prebuild_image; the code is used` and the
