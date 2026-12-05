@@ -124,7 +124,7 @@ func TestARunMasksItsLinesOnTheStatusDescriptor(t *testing.T) {
 
 // TestABuildsLinesReachNoStatusDescriptor is a run that builds its target's image, with
 // QORY_STATUS_FD set, whose build writes a line that looks like one of qory's: the line
-// reaches the output as the build wrote it, and not the descriptor, which gets qory's own
+// reaches the output as the build wrote it, and not the descriptor, which gets qory's
 // lines.
 func TestABuildsLinesReachNoStatusDescriptor(t *testing.T) {
 	const line = "qory run: the build wrote this line"

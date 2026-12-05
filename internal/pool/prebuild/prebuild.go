@@ -248,7 +248,7 @@ func (s Settings) JoinBuild(ctx context.Context, j Joiner, r Run, dir string) (*
 // could not be read, so the gateway may have taken it, as Forager has it,
 // [textNoAnswer]; or the session did not start behind the wall, after the gateway's
 // answer or before the request, [textNotJoined]. A refusal with no status is the
-// session's own, before any request: a session that did not start.
+// session's, from before any request: a session that did not start.
 func joinError(err error) error {
 	var (
 		status   *server.StatusError
@@ -342,7 +342,7 @@ type wroteError struct{ text string }
 func (e *wroteError) Error() string { return e.text }
 
 // WroteError reports whether err, an error of [ReadBuild], is the failure the build wrote
-// to its result: the build's own cause, which needs no other line.
+// to its result: the cause from the build, which needs no other line.
 func WroteError(err error) bool {
 	var w *wroteError
 	return errors.As(err, &w)
