@@ -2913,6 +2913,19 @@ the built image.
 6. The run then goes on as any run, in the built image: the read rules of a read run
    check that image, then come the image's fetch, the hooks, the setup and the sessions.
 
+**What the instance admin installs.** A machine that runs builds needs:
+
+- Linux, with Sysbox and Docker Engine 28 or later, as [Nested Docker](#nested-docker)
+  describes;
+- Qory's `prebuild` image, or an image built FROM it, as [Qory's images](#qorys-images)
+  shows, defined in `wall.images` and set in `wall.prebuild_image` as step 1 describes;
+- a CA bundle at `/etc/ssl/certs/ca-certificates.crt`, or at another path that [TLS on
+  credential hosts](#tls-on-credential-hosts) lists, when the run has an authority made
+  for it. The fetch for the build runs on the machine through the run's host proxy, which
+  does not start without the bundle. The run then stops with `take the work item in again
+  in Qory Apiary: the run's host proxy, through which qory fetches the run's repositories,
+  did not open: install a CA bundle at …`.
+
 The fetch for the build may take 15 minutes and the build 30 minutes. Neither counts in
 the 30 minutes of the steps before the agent's start. The build's session, with the push
 of its images, may take 40 minutes. Past its limit, the run ends `cancelled` with the
@@ -2942,6 +2955,19 @@ ends as one it closes during a session, with the control plane's reason and `and
 build was stopped`. The build's lines go to stderr and the step's log as the build
 wrote them, with no `qory run: ` before them, and never to the status descriptor.
 
+The build fetches the target's repository from the host of the run's repositories,
+`QORY_RUN_SYSTEM`. When the target has no address on that host, the fetch step stops the
+run before the build. The run closes `failed` with `no_session`, and qory exits 1 with
+these lines, then `qory run: the record is in <record>`:
+
+```text
+qory run: build: The run's target is not a repository, so the build did not start
+  The target has no address on <host>, the host of the run's repositories, and the build builds a repository.
+```
+
+With no `QORY_RUN_SYSTEM`, line 2 is `The run has no host for its repositories, and the
+build builds a repository.`, indented by two spaces as well.
+
 **The build's two steps.** `qory run prebuild-step` builds the development container
 configuration of the fetched repository on the wall's nested Docker, in two steps:
 
@@ -2966,8 +2992,25 @@ The `docker build` steps get the run's proxy as Docker's predefined build argume
 not keep. The configuration's commands get the proxy, and the run's authorities as
 `ca.pem` when the run has them, from a folder bound read-only at `/qory/proxy`, never from
 the container's environment. So `ssh`, `git://`, anything over UDP, and a pull from a
-registry outside the run's egress fail in the build. [Nested Docker](#nested-docker) lists
-the hosts that a pull from Docker Hub needs.
+registry outside the run's egress fail in the build.
+
+The build pulls each image and each feature of the development container configuration
+from its registry: Docker Hub for a name with no host, such as `debian:12`. Add the hosts
+of each of those registries to each allow list that is under `enforce`: the
+`security_policy` of the workspace's run configuration in Qory Apiary, and
+`gateway.egress.allow` in the gateway's `forager.yaml` (see [A run's policy
+file](#a-runs-policy-file)). A pull from these registries needs these hosts:
+
+- Docker Hub: `registry-1.docker.io`, `auth.docker.io` and
+  `production.cloudfront.docker.com`;
+- GitHub's registry, which serves the features under `ghcr.io/devcontainers/features`:
+  `ghcr.io` and `pkg-containers.githubusercontent.com`;
+- Microsoft's registry: `mcr.microsoft.com` and `*.data.mcr.microsoft.com`;
+- Quay: `quay.io` and `*.quay.io`.
+
+Allowing a registry's hosts lets every run of the workspace, the runs of agents included,
+reach that registry and upload to it. Docker Hub, GitHub's registry and Quay accept uploads
+from anyone with an account. So allow only the registries that your builds read from.
 
 The helper then pushes the environment image, when the build kept one apart, then the
 target image, with `docker push` through the run's proxy and a docker configuration that
