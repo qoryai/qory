@@ -600,8 +600,8 @@ type StepEvent struct {
 // returns the calls the runs got, in order: "host proxy" for each HostProxy, "host
 // proxy closed" for each close of one, "push proxy" and "push proxy closed" for each
 // PushProxy and close of one, "stack proxy" and "stack proxy closed" for each
-// StackProxy and close of one, "set run API check", "fetch image", "setup", "remove setup"
-// and "join".
+// StackProxy and close of one, "set run API check", "fetch image", "switch image",
+// "setup", "remove setup" and "join".
 func OpenNowhereWith(n Nowhere) (outcomes func() []session.Outcome, calls func() []string, restore func()) {
 	before := openRun
 	var mu sync.Mutex
@@ -1037,6 +1037,18 @@ func (n *nowhere) FetchImage(ctx context.Context) error {
 		return n.values.FetchImage(ctx)
 	}
 	return nil
+}
+
+// SwitchImage is Forager's of a run opened at a gateway, and an error for any other run.
+func (n *nowhere) SwitchImage(ctx context.Context, ref string) (session.Image, error) {
+	if n.open != nil {
+		return session.Image{}, fmt.Errorf("exit step %d before the image's switch", n.open.n)
+	}
+	n.note("switch image")
+	if n.at == nil {
+		return session.Image{}, errors.New("the run has no gateway to switch its image")
+	}
+	return n.at.run.SwitchImage(ctx, ref)
 }
 
 func (n *nowhere) SetupEnv(spec session.SessionSpec) ([]string, error) {

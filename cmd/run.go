@@ -2696,6 +2696,9 @@ type openedRun interface {
 	// FetchImage fetches a walled run's image by reference as the run's image step,
 	// before the first join; see [fetchImage].
 	FetchImage(ctx context.Context) error
+	// SwitchImage switches a walled run, once, to the image ref that its build join made,
+	// pinned by digest, after that join and before any other; see [session.Run.SwitchImage].
+	SwitchImage(ctx context.Context, ref string) (session.Image, error)
 	Close(ctx context.Context, out session.Outcome) (*session.Closed, error)
 	// StartStep starts a step of the run's host work, of kind fetch, compose, push, machine
 	// or copy.

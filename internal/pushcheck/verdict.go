@@ -86,9 +86,12 @@ func ReviewVerdict(req session.RunAPIRequest) *session.RunAPIRefusal {
 	return verdictFailure(notPassed, req).Refusal()
 }
 
-// NoSessionVerdict is the check of [SessionVerdict] for a POST that arrives while no
-// session runs, such as one of a setup command: every verdict is a refusal, escalate
-// too, and the same POSTs are read.
+// NoSessionVerdict is the check of [SessionVerdict] for a POST that is checked while no
+// session runs: every verdict is a refusal, escalate too, and the same POSTs are read.
+// Behind a wall, Forager answers 403 run_api_no_session to a POST that no running session
+// sent, such as one of a setup command, before any check. A POST that a session sent
+// still reaches this check when Forager checks it after that session's join returned:
+// Forager reads the session from the POST's head and may check its body later.
 func NoSessionVerdict(req session.RunAPIRequest) *session.RunAPIRefusal {
 	return verdictFailure(noSession, req).Refusal()
 }
