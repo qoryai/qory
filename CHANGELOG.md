@@ -2861,7 +2861,8 @@ release may change what an existing document does, and states it under Upgrading
 
 - Behind a wall, `whoami`, `git`, `ssh` and Node's `os.userInfo()` work in an image whose
   `/etc/passwd` has no line for the wall's user: when `wall.user` is `<uid>:<gid>`, the
-  run's containers find that user and group under the name `qory`.
+  agent's container, the setup container and the step containers find that user and
+  group under the name `qory`.
 - A prebuild behind a wall uses the run's proxy without its user name and password: the
   `devcontainer` command, the build's steps, the configuration's commands and the push
   reach the outside through the proxy, and the password reaches none of them, no image
@@ -3123,8 +3124,9 @@ release may change what an existing document does, and states it under Upgrading
   withdraw a version of that entry's `artifact`. Any other session, and a run with no
   workflow, gets `Leave <artifact> to a session of <pushed_by>.`, from the run API and from
   the push step alike.
-- A setup command or a hook at session 1's start stores nothing in Qory Apiary: no session
-  runs yet, and Forager answers each request to the run API that no running session sent
+- A setup command in the setup container or a hook at session 1's start stores nothing in
+  Qory Apiary: no session runs yet, and Forager answers each request to the run API that
+  no running session sent
   with 403 `run_api_no_session`. Before, such a push reached the push checks without
   `--inputs`. A walled run given a run code or a run key now has the run API check also
   when its harness declares no push check, so each connection from behind the wall

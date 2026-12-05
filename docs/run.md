@@ -3268,8 +3268,8 @@ stack that the document extends.
   line 1 is `Record the verdict with no track: a later workflow of the stage judges this
   work.` and line 2 is `The session sent a track, and only a session that judges proposes
   one.` A `track` of `null` is no track.
-- A request to the run API that no running session sent, such as one from a setup command,
-  from a container that the agent starts or between two sessions, gets 403
+- A request to the run API that no running session sent, such as one from the setup
+  container, from a container that the agent starts or between two sessions, gets 403
   `run_api_no_session` from Forager, and nothing of it is stored. A verdict that a session
   sent and that is checked only after that session ended gets 422 `push_check_failed`,
   `escalate` too: line 1 is `Post the verdict from a session of the run.` and line 2 is
@@ -5283,7 +5283,7 @@ of the session's workflow:
   process of the setup runs beside it. The hooks at session 1's start count in the setup's
   limit of 30 minutes (see [Time limits](#time-limits)): a hook that runs at that limit is
   stopped and red, `it ran past the setup's limit`, and the run ends. Such a hook and a
-  setup command store nothing in Qory Apiary: no session runs yet, and Forager answers
+  setup command in the setup container store nothing in Qory Apiary: no session runs yet, and Forager answers
   each request to the run API that no running session sent with 403
   `run_api_no_session`. The pushes from the session are checked as before.
 - in a later session of a shared run, the setup container runs from session 1 on, and Forager
@@ -6124,8 +6124,8 @@ qory as a dedicated user, and set `wall.user` in forager.yaml to its uid:gid or 
 empty. `wall.user` is numeric, `<uid>` or `<uid>:<gid>`: a name, or any other value, stops
 the run. A walled run that this rule stops closes `failed` with `machine_setup_invalid` before
 any container starts. With `<uid>:<gid>`, an image whose `/etc/passwd` has no line for that
-uid needs none: the run's containers find the user and its group under the name `qory`, so
-`whoami`, `git` and `ssh` work.
+uid needs none: the agent's container, the setup container and the step containers find
+the user and its group under the name `qory`, so `whoami`, `git` and `ssh` work.
 
 A wall needs the `docker` command, and an engine behind it. It also needs an image that
 contains the runtime: Qory's, or yours FROM it. See [Qory's images](#qorys-images).
@@ -8374,8 +8374,8 @@ How it works:
 - The daemon gets none of the run's environment but the proxy and, when the run has
   one, its certificate bundle. The agent gets the run's environment.
 - The daemon and the agent's docker configuration get the proxy with no user name or
-  password, so no container the agent starts and no `docker build` gets the session's
-  proxy password, and none can write it into an image.
+  password. A container the agent starts and a `docker build` get the proxy from them, so
+  they do not get the session's proxy password and cannot write it into an image.
 - The helper writes the agent's docker configuration, which gives the containers the
   agent starts the proxy, to `/run/qory/docker`: the agent's alone, mode `0700`, in a
   `/run/qory` that is root's, mode `0755`, so the agent's `docker` command reads it. A
@@ -8387,8 +8387,8 @@ How it works:
 - The containers the agent starts are inside the wall. A plain one, one on the host's
   network and a privileged one all reach the proxy and nothing else. What they reach is
   decided and recorded like the agent's traffic, apart from the run API and the route to
-  qory: their requests to the run API get 403 `run_api_no_session`, and the proxy denies
-  `host.qory.invalid` to them.
+  qory: through the proxy that the docker configuration gives them, their requests to the
+  run API get 403 `run_api_no_session`, and the proxy denies `host.qory.invalid` to them.
 - The daemon pulls through the proxy, so allow the registries it pulls from. For Docker
   Hub: `registry-1.docker.io`, `auth.docker.io`, and the hosts it sends the layers from,
   such as `production.cloudfront.docker.com`. The record lists the ones it was denied.
