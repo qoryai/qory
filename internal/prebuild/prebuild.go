@@ -1128,8 +1128,7 @@ func (b *build) wallProxies(config, original string, proxies json.RawMessage) er
 
 // withheldLine prints the line of the proxy variable name, which the build runs
 // without: of a NO_PROXY with an @; behind a wall, of a value that is not a URL with a
-// user, [ProxyValue], or a proxy of the docker configuration that is not a string;
-// elsewhere, of a value with an @, [allowed].
+// user, [ProxyValue]; elsewhere, of a value with an @, [allowed].
 func (b *build) withheldLine(name string) {
 	switch {
 	case strings.EqualFold(name, "NO_PROXY"):

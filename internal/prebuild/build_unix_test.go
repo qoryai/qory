@@ -1458,12 +1458,11 @@ func TestBuildPinsBuildKit(t *testing.T) {
 // in the commands' container; and that container gets the proxies' variables and the
 // bundle, in both cases, from a folder bound read-only at /qory/proxy. A proxy with a
 // user comes without it, in the folder and in the build's docker configuration, of
-// every host; a proxy that has an @ but is not such a URL, or that is not a string, is
-// left out of both, with one line for its variable. A build that is not walled binds no
-// such folder.
+// every host; a proxy that has an @ but is not such a URL is left out of both, with one
+// line for its variable. A build that is not walled binds no such folder.
 func TestBuildBehindAWallPassesTheWallsProxies(t *testing.T) {
 	f := newFakes(t)
-	original := originalDockerConfig(t, `{"proxies":{"default":{"httpProxy":"http:/agent:`+secret+`@172.30.0.1:3128","httpsProxy":"http://agent:`+secret+`@172.30.0.1:3128","noProxy":"localhost","allProxy":"socks5://agent-`+secret+`@172.30.0.1:1080","ftpProxy":5},`+
+	original := originalDockerConfig(t, `{"proxies":{"default":{"httpProxy":"http:/agent:`+secret+`@172.30.0.1:3128","httpsProxy":"http://agent:`+secret+`@172.30.0.1:3128","noProxy":"localhost","allProxy":"socks5://agent-`+secret+`@172.30.0.1:1080","ftpProxy":"ftp:/agent:`+secret+`@172.30.0.1:21"},`+
 		`"tcp://docker.example:2376":{"HTTPProxy":"http://qory:`+secret+`@172.30.0.1:3128"}}}`)
 	t.Setenv("DOCKER_CONFIG", original)
 	bundle := filepath.Join(t.TempDir(), "ca-bundle.pem")

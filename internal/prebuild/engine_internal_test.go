@@ -2,6 +2,7 @@ package prebuild
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -157,14 +158,14 @@ func TestWallProxiesStripTheUser(t *testing.T) {
 
 // TestBuildConfigNamesWhatItLeavesOut is the build's docker configuration of proxies
 // that it leaves out, under every host and in any case: a noProxy with an @, an
-// allProxy and an ftpProxy that have an @ but are not such a URL, a proxy that is not a
-// string, and a member that is none of the proxies, which docker does not read. Each
-// proxy's variable is named once, in the order of [proxyNames]; the other member is
-// not named.
+// allProxy, an ftpProxy and an httpsProxy that have an @ but are not such a URL, and a
+// member that is none of the proxies, which docker does not read. Each proxy's variable
+// is named once, in the order of [proxyNames]; the other member is not named. A proxy
+// that is not a string, under any host, refuses the configuration.
 func TestBuildConfigNamesWhatItLeavesOut(t *testing.T) {
 	proxies := json.RawMessage(`{"default":{"httpProxy":"http://proxy.example.com:3128","noProxy":"localhost,qory@example.com",` +
 		`"FTPProxy":"ftp:/qory:pw@proxy.example.com:21","allProxy":"socks5:/qory:pw@proxy.example.com:1080","extraProxy":"http://proxy.example.com:3128"},` +
-		`"tcp://docker.example:2376":{"httpsProxy":5,"NoProxy":"a@b","httpProxy":"http://qory:pw@proxy.example.com:3128"}}`)
+		`"tcp://docker.example:2376":{"httpsProxy":"http:/qory:pw@proxy.example.com:3128","NoProxy":"a@b","httpProxy":"http://qory:pw@proxy.example.com:3128"}}`)
 	dir := t.TempDir()
 	folder := filepath.Join(dir, "docker")
 	if err := writeDockerConfig(folder, map[string]json.RawMessage{}, ""); err != nil {
@@ -193,5 +194,11 @@ func TestBuildConfigNamesWhatItLeavesOut(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got.Proxies, want) {
 		t.Errorf("the build's proxies are %v, want %v", got.Proxies, want)
+	}
+	for _, p := range []string{`{"default":{"ftpProxy":5}}`, `{"tcp://docker.example:2376":{"HTTPProxy":["http://proxy.example.com:3128"]}}`} {
+		var refusal *RefusedError
+		if _, _, err := buildConfig(t.TempDir(), folder, "", json.RawMessage(p)); !errors.As(err, &refusal) || err.Error() != textProxiesUnread {
+			t.Errorf("%s: %v, want %q", p, err, textProxiesUnread)
+		}
 	}
 }

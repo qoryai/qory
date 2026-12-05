@@ -114,10 +114,10 @@ func writeDockerConfig(folder string, members map[string]json.RawMessage, origin
 // to the build's steps as Docker's predefined build arguments, HTTP_PROXY, HTTPS_PROXY,
 // NO_PROXY, ALL_PROXY and FTP_PROXY in both cases, which the image does not keep. Each
 // proxy, under every host, is as [ProxyValue] has it for its variable, so no step gets a
-// proxy's user name or password. A proxy it leaves out, and a proxy that is not a
-// string, is left out, and its variable's name is in withheld, once, in the order of
-// [proxyNames]. A member that is none of the five proxies is left out too: docker
-// reads none. It returns its folder.
+// proxy's user name or password. A proxy it leaves out is left out, and its variable's
+// name is in withheld, once, in the order of [proxyNames]. A proxy that is not a string
+// is refused, as the docker command does not read it. A member that is none of the five
+// proxies is left out too: docker reads none. It returns its folder.
 func buildConfig(dir, folder, original string, proxies json.RawMessage) (out string, withheld []string, err error) {
 	data, err := os.ReadFile(filepath.Join(folder, dockerConfigFile))
 	if err != nil {
@@ -141,9 +141,7 @@ func buildConfig(dir, folder, original string, proxies json.RawMessage) (out str
 			}
 			var value string
 			if json.Unmarshal(raw, &value) != nil {
-				delete(host, name)
-				left[variable] = true
-				continue
+				return "", nil, refused(errors.New(textProxiesUnread))
 			}
 			v, ok := ProxyValue(variable, value)
 			if !ok {
