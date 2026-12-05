@@ -2,10 +2,13 @@ package cmd_test
 
 import (
 	"context"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -43,7 +46,7 @@ func buildControl(t *testing.T) *gateway.Server {
 			return []byte(doc), digest(doc)
 		},
 		RunConfiguration: func(receiver.Run) ([]byte, string, *receiver.Refusal) {
-			doc := `{"version":1,"security_policy":{"version":1,"egress":{"mode":"observe"}},"variables":{"SERVER_VALUE":{"value":"from-the-server"},"AGENT_SERVER_VALUE":{"value":"from-the-server"}}}`
+			doc := `{"version":1,"security_policy":{"version":1,"egress":{"mode":"observe","allow":["localhost"]}},"variables":{"SERVER_VALUE":{"value":"from-the-server"},"AGENT_SERVER_VALUE":{"value":"from-the-server"}}}`
 			return []byte(doc), digest(doc), nil
 		},
 	}
@@ -56,7 +59,8 @@ func buildControl(t *testing.T) *gateway.Server {
 // buildingDocker writes a program in place of docker that stands in for the build: a
 // container whose command runs qory run prebuild-step logs its environment file to the
 // log of the [fakeDocker] it wraps, each line after "build env: ", writes result to out,
-// the build's out folder, and exits 0. Any other command is fakeDocker's.
+// the build's out folder, and exits 0. The engine holds the built image, under
+// qory/targets/, by its digest, and it runs as the wall's user. Any other command is fakeDocker's.
 func buildingDocker(t *testing.T, out, result string) (string, string) {
 	t.Helper()
 	inner, log := fakeDocker(t)
@@ -69,6 +73,15 @@ case "$*" in
 		prev="$a"
 	done
 	printf '%s' '`+result+`' > `+filepath.Join(out, "result.json")+`
+	exit 0 ;;
+"run --detach "*)
+	echo 5e7c0ffee
+	exit 0 ;;
+"image inspect --format {{json .RepoDigests}} "*/qory/targets/*)
+	printf '["%s"]\n' "$5"
+	exit 0 ;;
+"image inspect --format {{json .Config}} "*/qory/targets/*)
+	echo '{"User":"1000:1000","Env":["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin","HOME=/home/agent"]}'
 	exit 0 ;;
 esac
 exec `+inner+` "$@"
@@ -94,23 +107,27 @@ func builtRegistry(t *testing.T) string {
 		w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
 	}))
 	t.Cleanup(srv.Close)
-	return srv.Listener.Addr().String()
+	_, port, err := net.SplitHostPort(srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "localhost:" + port
 }
 
 // TestARunBuildsItsImageAtARealGateway is a read run whose documents have a build, at a
 // gateway of Forager's in this process whose control plane's run configuration has a
 // security policy and the variables SERVER_VALUE and AGENT_SERVER_VALUE; --env passes
-// ENV_VALUE and AGENT_ENV_VALUE. The run opens in wall.prebuild_image's image, the build
-// join runs a stand-in of qory run prebuild-step that writes a valid result, and the run
-// writes dev.qory.run.built, switches to the built image, sets its run API check, which
-// the gateway takes after the build join and the switch, then fetches the image and
-// starts the setup. Nothing joins and no step runs before the switch. The build's
+// ENV_VALUE and AGENT_ENV_VALUE. The build pushes to a registry on loopback, named
+// localhost, which the machine's policy and the server's policy allow, so the run's
+// proxy reaches it. The run opens in wall.prebuild_image's image, the build join runs a
+// stand-in of qory run prebuild-step that writes a valid result, and the run writes
+// dev.qory.run.built, switches to the built image, sets its run API check, which the
+// gateway takes after the build join and the switch, fetches the image, which the
+// gateway checks at the registry, runs the setup and joins session 1 in the built image,
+// whose container exits 4. Nothing joins and no step runs before the switch. The build's
 // container gets QORY_RUN_ID and the proxy with no password, and none of the run's
-// variables, from the server or --env, AGENT_ names included.
-//
-// The run stops at the setup, before session 1: Forager checks the built image's
-// manifest at its registry through the run's proxy, which needs the network for any
-// registry but one on loopback, and refuses loopback under a server's policy.
+// variables, from the server or --env, AGENT_ names included. The check the gateway
+// holds answers a POST of session 1, as the forwarder would ask it.
 func TestARunBuildsItsImageAtARealGateway(t *testing.T) {
 	t.Setenv("ENV_VALUE", "from-env")
 	t.Setenv("AGENT_ENV_VALUE", "from-env")
@@ -128,18 +145,41 @@ func TestARunBuildsItsImageAtARealGateway(t *testing.T) {
 	}
 	p.real = true
 	p.gatewayServer = buildControl(t)
+	p.gatewayAllow, p.gatewayObserve = []string{"localhost"}, true
 	p.flags = append(p.flags, "--env", "ENV_VALUE", "--env", "AGENT_ENV_VALUE")
 	var calls []string
-	p.onCall = func(call string) { calls = append(calls, call) }
-	set := false
-	p.onSetCheck = func(func(context.Context, session.RunAPIRequest) (*session.RunAPIRefusal, error)) error {
-		set = true
+	var check func(context.Context, session.RunAPIRequest) (*session.RunAPIRefusal, error)
+	p.onSetCheck = func(c func(context.Context, session.RunAPIRequest) (*session.RunAPIRefusal, error)) error {
+		check = c
 		return nil
+	}
+	// At session 1's join, the check answers what the forwarder would ask it of a POST
+	// from session 1's container.
+	var answers []string
+	var refused *session.RunAPIRefusal
+	p.onCall = func(call string) {
+		calls = append(calls, call)
+		if call != "join" || check == nil {
+			return
+		}
+		for _, req := range []session.RunAPIRequest{
+			{Path: "/verdict", Body: []byte(`{"verdict":"passed"}`)},
+			{Path: "/artifacts", Body: []byte(`not json`)},
+		} {
+			refusal, err := check(context.Background(), req)
+			if req.Path == "/artifacts" {
+				refused = refusal
+			}
+			answers = append(answers, fmt.Sprintf("POST %s %s: refusal %+v, error %v", req.Path, req.Body, refusal, err))
+		}
 	}
 	r := p.run(t, nil, nil)
 	t.Logf("calls: %q", calls)
+	for _, a := range answers {
+		t.Log("session 1:", a)
+	}
 	t.Logf("output:\n%s", r.out)
-	for _, pair := range [][2]string{{"build join", "built"}, {"built", "switch image"}, {"switch image", "set run API check"}, {"set run API check", "fetch image"}, {"fetch image", "setup"}} {
+	for _, pair := range [][2]string{{"build join", "built"}, {"built", "switch image"}, {"switch image", "set run API check"}, {"set run API check", "fetch image"}, {"fetch image", "setup"}, {"setup", "join"}} {
 		before(t, calls, pair[0], pair[1])
 	}
 	switched := strings.Join(calls[:max(slices.Index(calls, "switch image"), 0)], "\n")
@@ -150,12 +190,19 @@ func TestARunBuildsItsImageAtARealGateway(t *testing.T) {
 	}
 	// The gateway took the check: a refusal stops the run before the setup, with
 	// "Turning on the push checks".
-	if !set || strings.Contains(r.out, "Turning on the push checks") {
+	if check == nil || strings.Contains(r.out, "Turning on the push checks") {
 		t.Errorf("the run API check was not set after the switch\n%s", r.out)
 	}
+	if cmd.ExitCode(r.err) != 4 || !strings.Contains(r.out, "claude exited 4") {
+		t.Fatalf("session 1 did not run: %v (exit %d)\n%s", r.err, cmd.ExitCode(r.err), r.out)
+	}
+	// The push check refuses a push that does not read, from session 1 as from any.
+	if refused == nil || refused.Code != "push_check_failed" {
+		t.Errorf("session 1's push that does not read got %+v", refused)
+	}
 	built := host + "/qory/targets/0123456789abcdef@" + buildDigest
-	if slices.Contains(calls, "join") || cmd.ExitCode(r.err) != 1 || !strings.Contains(r.out, "image_access_denied: "+built) {
-		t.Errorf("the run did not stop at the check of %s: %v (exit %d)\n%s", built, r.err, cmd.ExitCode(r.err), r.out)
+	if docker, err := os.ReadFile(log); err != nil || !regexp.MustCompile(`(?m)^run --rm --interactive --name qory-\S+-agent .* `+regexp.QuoteMeta(built)+` `).Match(docker) {
+		t.Errorf("session 1's container did not run in %s: %v", built, err)
 	}
 	data, err := os.ReadFile(log)
 	if err != nil {
@@ -202,7 +249,8 @@ func TestARunBuildsItsImageAtARealGateway(t *testing.T) {
 			t.Errorf("the build gets the run's variable %s", name)
 		}
 	}
-	if strings.Contains(string(data), "from-the-server") || strings.Contains(string(data), "from-env") {
+	// The docker log has session 1's environment too, which gets the run's variables.
+	if lines := strings.Join(build, "\n"); strings.Contains(lines, "from-the-server") || strings.Contains(lines, "from-env") {
 		t.Error("a value of the run's variables reached the build")
 	}
 }
