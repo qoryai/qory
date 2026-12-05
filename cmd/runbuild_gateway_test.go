@@ -86,11 +86,11 @@ exec `+inner+` "$@"
 // and no step runs before the switch. The build's container gets QORY_RUN_ID and the
 // proxy with no password, and none of the run's variables, from the server or --env.
 //
-// It is skipped: Forager refuses the build join's deny list, *, which a pattern of
-// nothing but * cannot be, and refuses SetRunAPICheck after the build join, so the run
-// stops before its push checks are on.
+// It is skipped until qory pins the Forager whose build session takes none of the
+// server's variables, AGENT_ names included, and whose build join leaves SetRunAPICheck
+// open until the first numbered join.
 func TestARunBuildsItsImageAtARealGateway(t *testing.T) {
-	t.Skip("Forager refuses the build join's Variables.Deny [*] and SetRunAPICheck after the build join")
+	t.Skip("waits for the Forager whose build session takes no server variable and whose build join leaves SetRunAPICheck open")
 	t.Setenv("ENV_VALUE", "from-env")
 	t.Setenv("AGENT_ENV_VALUE", "from-env")
 	p := newPushRepo(t, "read")
