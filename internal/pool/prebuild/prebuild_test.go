@@ -328,8 +328,12 @@ func (e *env) join(ctx context.Context, spec session.SessionSpec) (*session.Resu
 	if err != nil {
 		return nil, err
 	}
+	docker := e.docker
+	if docker == "" {
+		docker = os.Args[0]
+	}
 	stepErr := prebuild.RunStep(ctx, st, prebuild.StepSettings{
-		Dir: spec.Dir, Env: e.stepEnv(), Docker: os.Args[0], Build: e.build, Out: spec.Stdout, Log: spec.Stderr, Grace: time.Second,
+		Dir: spec.Dir, Env: e.stepEnv(), Docker: docker, Build: e.build, Out: spec.Stdout, Log: spec.Stderr, Grace: time.Second,
 	})
 	code := e.script.Exit
 	if stepErr != nil && code == 0 {
@@ -549,6 +553,8 @@ type env struct {
 	joins []session.SessionSpec
 	// largest is the run's LargestImageBytes, 0 for none.
 	largest int64
+	// docker is the step's StepSettings.Docker; "" is this test program, the fake docker.
+	docker string
 }
 
 func (e *env) log(line string) { e.mu.Lock(); e.logs = append(e.logs, line); e.mu.Unlock() }
@@ -1193,6 +1199,50 @@ func TestBuildEnvironmentPushFails(t *testing.T) {
 		t.Errorf("reported %+v, end code %q", e.reported(), res.Code)
 	}
 	e.noLeak(t, err)
+}
+
+// TestBuildPushNotStarted is a step whose docker does not exist: docker push does not
+// start, nothing is pushed or reported, and the error starts with the fix, the image of
+// wall.prebuild_image.
+func TestBuildPushNotStarted(t *testing.T) {
+	e := newEnv(t)
+	e.docker = filepath.Join(t.TempDir(), "docker")
+	res, err := e.launch(t, false)
+	const want = "check that the image of wall.prebuild_image has docker on its PATH: docker push could not be started: "
+	if err == nil || !strings.HasPrefix(err.Error(), want) {
+		t.Errorf("%v, want it to start with %q", err, want)
+	}
+	if len(e.reported()) != 0 || res.Code != contracts.EndCodePrebuildFailed {
+		t.Errorf("reported %+v, end code %q", e.reported(), res.Code)
+	}
+	e.noLeak(t, err)
+}
+
+// TestBuildImageInspectNotRead is a docker image inspect of the pushed image whose
+// output is not one image, or lists two digests of it under its name: the store fails
+// with the fix, docker in the image of wall.prebuild_image, and nothing is reported.
+func TestBuildImageInspectNotRead(t *testing.T) {
+	two, _ := json.Marshal(map[string]any{
+		"repo_digests": []string{testDestination + "@sha256:" + strings.Repeat("a", 64), testDestination + "@sha256:" + strings.Repeat("b", 64)},
+		"os":           "linux", "architecture": "arm64",
+	})
+	for _, c := range []struct{ name, inspect, want string }{
+		{"not JSON", "not an image", "check docker in the image of wall.prebuild_image: docker image inspect printed no image that qory reads"},
+		{"two digests", string(two), "check docker in the image of wall.prebuild_image: docker image inspect lists two digests of the image in the registry"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.script.Inspect = c.inspect
+			res, err := e.launch(t, false)
+			if err == nil || err.Error() != c.want {
+				t.Errorf("%v, want %q", err, c.want)
+			}
+			if len(e.reported()) != 0 || res.Code != contracts.EndCodePrebuildFailed {
+				t.Errorf("reported %+v, end code %q", e.reported(), res.Code)
+			}
+			e.noLeak(t, err)
+		})
+	}
 }
 
 func TestBuildIndex(t *testing.T) {
