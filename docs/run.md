@@ -3041,10 +3041,11 @@ line has the image's value in quotes, at most 32 characters of it, or `empty`:
 
 An Alpine base, or an Ubuntu base of another release, stops the build this way. A
 `prebuild` image that is not built FROM the `agent` image stops the build with `build the
-prebuild image FROM Qory's agent image, which has the parsers`, then `the folder
-/opt/qory/parsers has none`. When neither the base image nor the `prebuild` image has
-`node`, the build stops with `use a base image that has node, or build the prebuild image
-FROM Qory's agent image`, then `there is no node program at /usr/local/bin/node`.
+image of wall.prebuild_image FROM Qory's agent image, which has the parsers`, then `the
+folder /opt/qory/parsers has none`. When neither the base image nor the `prebuild` image
+has `node`, the build stops with `use a base image with node, or build the image of
+wall.prebuild_image FROM Qory's agent image`, then `there is no node program at
+/usr/local/bin/node`.
 
 The step adds about 1.6 GiB to the image, measured on
 `mcr.microsoft.com/devcontainers/base` for arm64 (1.3 GiB before, 3.0 GiB after), and

@@ -138,10 +138,10 @@ func TestBuildRefusesABaseItCannotAddTheToolsTo(t *testing.T) {
 		"no apt":           {probe: "id=debian\napt=no\nnode=yes\n", first: noApt},
 		"odd id":           {probe: "id=\x1b[31mred\napt=yes\nnode=yes\n", first: notServed, second: `this image's ID is "`},
 		"no shell":         {noShell: true, first: "use a base image with sh and /etc/os-release: the build could not read its system", second: "exec: sh: not found"},
-		"no parsers": {early: true, first: "build the prebuild image FROM Qory's agent image, which has the parsers", second: "the folder ", prepare: func(o *prebuild.Options) {
+		"no parsers": {early: true, first: "build the image of wall.prebuild_image FROM Qory's agent image, which has the parsers", second: "the folder ", prepare: func(o *prebuild.Options) {
 			o.Parsers = deep(t)
 		}},
-		"no node": {probe: "id=debian\napt=yes\nnode=no\n", first: "use a base image that has node, or build the prebuild image FROM Qory's agent image", second: "there is no node program at ", prepare: func(o *prebuild.Options) {
+		"no node": {probe: "id=debian\napt=yes\nnode=no\n", first: "use a base image with node, or build the image of wall.prebuild_image FROM Qory's agent image", second: "there is no node program at ", prepare: func(o *prebuild.Options) {
 			o.Node = filepath.Join(deep(t), "node")
 		}},
 	} {
@@ -317,7 +317,7 @@ func checkDownloadErrors(t *testing.T, dockerfile string) {
 			t.Fatalf("status %s: the check exited with %v, want status 1\nstderr: %s", status, err, stderr.String())
 		}
 		first, rest, _ := strings.Cut(strings.TrimSuffix(stderr.String(), "\n"), "\n")
-		if first != "Check that the prebuild can reach storage.googleapis.com." || len(first) > 100 {
+		if first != "Check that the build can reach storage.googleapis.com." || len(first) > 100 {
 			t.Errorf("status %s: line 1 of stderr is %q (%d characters)", status, first, len(first))
 		}
 		want := "the download of https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.6/linux64/chrome-linux64.zip returned status " + status + ", not 200"

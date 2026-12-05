@@ -1325,7 +1325,7 @@ func TestBuildManifestReadAtItsTimeLimit(t *testing.T) {
 	e := newEnv(t)
 	e.script.Block = "manifest"
 	_, err := e.launch(t, false)
-	want := "check that the prebuild image has docker buildx and that the run's egress reaches the registry localhost:5001: docker buildx imagetools inspect --raw of the pushed image failed: it ran past its time limit of 200ms"
+	want := "check that the image of wall.prebuild_image has docker buildx and that the run's egress reaches the registry localhost:5001: docker buildx imagetools inspect --raw of the pushed image failed: it ran past its time limit of 200ms"
 	if err == nil || err.Error() != want {
 		t.Errorf("%v, want %q", err, want)
 	}
@@ -1340,7 +1340,7 @@ func TestBuildManifestNotRead(t *testing.T) {
 	missing := "sha256:" + strings.Repeat("0", 64)
 	e.inspect(missing, "linux", "arm64", "")
 	_, err := e.launch(t, false)
-	want := "check that the prebuild image has docker buildx and that the run's egress reaches the registry localhost:5001: docker buildx imagetools inspect --raw of the pushed image failed: exit status 1"
+	want := "check that the image of wall.prebuild_image has docker buildx and that the run's egress reaches the registry localhost:5001: docker buildx imagetools inspect --raw of the pushed image failed: exit status 1"
 	if err == nil || err.Error() != want {
 		t.Errorf("%v, want %q", err, want)
 	}
