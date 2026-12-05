@@ -3,6 +3,7 @@ package prebuild
 import (
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"testing"
@@ -21,10 +22,12 @@ func TestAFailedBuildJoinSaysWhatHappened(t *testing.T) {
 		err  error
 		want string
 	}{
-		"a status":        {&server.StatusError{What: "the join", Status: http.StatusConflict}, "build: the gateway did not start the build: "},
-		"a refusal":       {&accesskey.Refusal{Code: "build_join_used", Status: http.StatusConflict}, "build: the gateway did not start the build: "},
+		"a status":        {&server.StatusError{What: "the join", Status: http.StatusConflict}, "build: take the work item in again in Qory Apiary: the gateway refused the start of the build: "},
+		"a refusal":       {&accesskey.Refusal{Code: "build_join_used", Status: http.StatusConflict}, "build: take the work item in again in Qory Apiary: the gateway refused the start of the build: "},
 		"no answer":       {&url.Error{Op: "Post", URL: "http://127.0.0.1:9/sessions", Err: io.EOF}, noAnswer},
 		"a cut answer":    {io.ErrUnexpectedEOF, noAnswer},
+		"a lost link":     {&net.OpError{Op: "read", Net: "tcp", Err: errors.New("connection reset")}, noAnswer},
+		"no proven key":   {&server.GatewayKeyError{Unproven: true}, noAnswer},
 		"no start behind": {errors.New("the image prebuild of the wall could not start"), "build: check the wall and wall.prebuild_image in the run configuration's forager.yaml: the build's session behind the wall did not start: "},
 	} {
 		got := joinError(c.err).Error()

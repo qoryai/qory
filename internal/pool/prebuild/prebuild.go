@@ -43,6 +43,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"os/exec"
@@ -104,7 +105,7 @@ const (
 	textNotServer   = buildPrefix + "set a run configuration for the run's workspace in Qory Apiary: the build runs under its policy alone, and the run's policy is %s"
 	textNotRegistry = "set pool.registry to the registry of Qory Apiary's QORY_REGISTRY, or ask its instance admin: the run's %s is not under %s"
 	textNotJoined   = buildPrefix + "check the wall and wall.prebuild_image in the run configuration's forager.yaml: the build's session behind the wall did not start: %s"
-	textRefused     = buildPrefix + "the gateway did not start the build: %s"
+	textRefused     = buildPrefix + "take the work item in again in Qory Apiary: the gateway refused the start of the build: %s"
 	textNoAnswer    = buildPrefix + "take the work item in again in Qory Apiary: the gateway did not answer the start of the build, so qory cannot tell whether the build ran"
 	textNoResult    = buildPrefix + "check the build's lines behind the wall: its result, out/" + ResultFile + ", could not be read: %s"
 	textStepExited  = buildPrefix + "check the build's lines behind the wall: the step %s and wrote no error"
@@ -242,20 +243,24 @@ func (s Settings) JoinBuild(ctx context.Context, j Joiner, r Run, dir string) (*
 
 // joinError is the error of a build join that failed with err: the gateway refused it
 // with a status or a coded refusal, [textRefused]; it got no answer, or an answer that
-// could not be read, so the gateway may have taken it, [textNoAnswer]; or the session did
-// not start behind the wall, [textNotJoined].
+// could not be read or proven to be the gateway's, so the gateway may have taken it, as
+// Forager has it, [textNoAnswer]; or the session did not start behind the wall, after
+// the gateway's answer or before the request, [textNotJoined].
 func joinError(err error) error {
 	var (
 		status   *server.StatusError
 		refusal  *accesskey.Refusal
 		refused  *session.Refusal
 		document *server.DocumentError
+		key      *server.GatewayKeyError
 		link     *url.Error
+		network  net.Error
 	)
 	switch {
 	case errors.As(err, &status) || errors.As(err, &refusal) || errors.As(err, &refused):
 		return fmt.Errorf(textRefused, integration.Printable(exports.HideError(err).Error()))
-	case errors.As(err, &document) || errors.As(err, &link) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF):
+	case errors.As(err, &document) || errors.As(err, &key) || errors.As(err, &link) || errors.As(err, &network) ||
+		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF):
 		return errors.New(textNoAnswer)
 	}
 	return fmt.Errorf(textNotJoined, integration.Printable(exports.HideError(err).Error()))

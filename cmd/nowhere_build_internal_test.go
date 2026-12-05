@@ -25,7 +25,8 @@ type (
 // Forager's rules of a build join, as Forager has them: it refuses a build join with a
 // runtime, a setup or after-steps, or in a run with no wall, Deny "*" on any session, the
 // setup's environment between the build join and the switch, a switch to a reference not
-// pinned by its digest, and, after a build join with no answer, every call but Close. It
+// pinned by its digest, and, after a build join with no answer, the calls that wait for the
+// image. It
 // takes SetRunAPICheck after the build join and the switch, and refuses it after a
 // session's join.
 func TestTheFakeRunKeepsForagersBuildRules(t *testing.T) {
@@ -110,7 +111,9 @@ func TestTheFakeRunKeepsForagersBuildRules(t *testing.T) {
 	if err != nil && !strings.HasPrefix(err.Error(), "Open a new run") {
 		t.Errorf("the switch after no answer: %v", err)
 	}
-	refused(t, "the run API check after no answer", run.SetRunAPICheck(nil))
+	_, err = run.SetupEnv(session.SessionSpec{})
+	refused(t, "the setup's environment after no answer", err)
+	refused(t, "the image's fetch after no answer", run.FetchImage(ctx))
 	if _, err := run.Close(ctx, session.Outcome{State: event.StateFailed, ExitCode: -1}); err != nil {
 		t.Errorf("Close after no answer: %v", err)
 	}

@@ -1039,9 +1039,15 @@ func (n *nowhere) Join(ctx context.Context, spec session.SessionSpec) (*session.
 	}
 	if spec.Build && n.values.BuildJoin != nil {
 		res, err := n.values.BuildJoin(ctx, spec)
-		// A join with no answer, as Forager tells it, leaves the run to Close alone.
-		var link *url.Error
-		n.maybeBuilt = errors.As(err, &link)
+		// A join with no answer, or with an answer that does not read, leaves the run to
+		// Close alone, as Forager has it; a status, a refusal or a session that did not
+		// start after the answer do not.
+		var (
+			link     *url.Error
+			document *server.DocumentError
+			key      *server.GatewayKeyError
+		)
+		n.maybeBuilt = errors.As(err, &link) || errors.As(err, &document) || errors.As(err, &key)
 		return res, err
 	}
 	return nil, ErrJoinedNowhere
@@ -1068,17 +1074,13 @@ func (n *nowhere) Built(b session.Built) error {
 }
 
 // SetRunAPICheck is [Nowhere.SetRunAPICheck], and Forager's of a run at a gateway. Any
-// other run refuses it, as Forager does, after a session's join, and after a build join
-// with no answer; it takes it after the build join and the switch.
+// other run refuses it, as Forager does, after a session's join; it takes it after the
+// build join and the switch, as Forager does once the build join no longer shuts the
+// check.
 func (n *nowhere) SetRunAPICheck(check func(context.Context, session.RunAPIRequest) (*session.RunAPIRefusal, error)) error {
 	n.note("set run API check")
-	if !n.values.Real {
-		switch {
-		case n.maybeBuilt:
-			return errMaybeBuilt
-		case n.joined:
-			return errors.New("Call SetRunAPICheck before the first Join: a session joined the run.")
-		}
+	if !n.values.Real && n.joined {
+		return errors.New("Call SetRunAPICheck before the first Join: a session joined the run.")
 	}
 	if n.values.SetRunAPICheck != nil {
 		if err := n.values.SetRunAPICheck(check); err != nil {
@@ -1225,8 +1227,11 @@ func (n *nowhere) SetupEnv(spec session.SessionSpec) ([]string, error) {
 		return nil, fmt.Errorf("exit step %d before the setup's environment", n.open.n)
 	}
 	n.note("setup env")
-	if err := n.waitsForSwitch("the setup's environment"); err != nil {
-		return nil, err
+	// A run at a gateway checks this itself: its switch does not pass through n.
+	if n.at == nil {
+		if err := n.waitsForSwitch("the setup's environment"); err != nil {
+			return nil, err
+		}
 	}
 	if n.values.RealEnv {
 		if n.values.OnAgentEnv != nil {

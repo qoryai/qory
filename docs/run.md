@@ -2925,13 +2925,13 @@ registry, `prebuilt_image_too_large` when the image is larger than the run allow
 `prebuild_failed` for any other failure. When the build wrote no error to its result, the
 line after it, `the build's last line: <line>`, quotes the last line the build wrote. A
 build join that the gateway refused ends the run `failed` with `prebuild_failed` and
-`build: the gateway did not start the build: <refusal>`; one it did not answer, with
-`build: take the work item in again in Qory Apiary: the gateway did not answer the start
-of the build, so qory cannot tell whether the build ran`. A run stopped during the fetch
-or the build ends as any run stopped before its session, and a run the control plane
-closes during the build ends as one it closes during a session, with `and the build was
-stopped`. The build's lines go to stderr and the step's log, never to the status
-descriptor.
+`build: take the work item in again in Qory Apiary: the gateway refused the start of the
+build: <refusal>`; one it did not answer, with `build: take the work item in again in
+Qory Apiary: the gateway did not answer the start of the build, so qory cannot tell
+whether the build ran`. A run stopped during the fetch or the build ends as any run
+stopped before its session, and a run the control plane closes during the build ends as
+one it closes during a session, with `and the build was stopped`. The build's lines go to
+stderr and the step's log, never to the status descriptor.
 
 #### The run's harness
 

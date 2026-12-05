@@ -395,7 +395,7 @@ func TestARunWhoseBuildFailsEndsBeforeItsSession(t *testing.T) {
 		lacks  string
 	}{
 		{"refused", fails(&accesskey.Refusal{Code: "build_join_used", Status: http.StatusConflict}), string(contracts.EndCodePrebuildFailed), event.StateFailed, 1,
-			"qory run: build: the gateway did not start the build: build_join_used", ""},
+			"qory run: build: take the work item in again in Qory Apiary: the gateway refused the start of the build: build_join_used", ""},
 		{"no answer", fails(&url.Error{Op: "Post", URL: "http://127.0.0.1:9/runs", Err: io.EOF}), string(contracts.EndCodePrebuildFailed), event.StateFailed, 1, noAnswer, "Open a new run"},
 		{"no session", fails(errors.New("the wall did not start")), string(contracts.EndCodePrebuildFailed), event.StateFailed, 1,
 			"qory run: build: check the wall and wall.prebuild_image in the run configuration's forager.yaml: the build's session behind the wall did not start: the wall did not start\n", ""},

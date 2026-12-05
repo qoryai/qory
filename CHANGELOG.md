@@ -84,8 +84,8 @@ release may change what an existing document does, and states it under Upgrading
     counts in the 30 minutes of the steps before the agent's start; the build's session,
     with the push, may take 40 minutes. Past its limit, the run closes `cancelled` with
     `timeout` and exits 124. A build join the gateway refused closes the run `failed`
-    with `prebuild_failed` and `build: the gateway did not start the build: <refusal>`;
-    one it did not answer, with `build: take the work item in again in Qory Apiary: the
+    with `prebuild_failed` and `build: take the work item in again in Qory Apiary: the
+    gateway refused the start of the build: <refusal>`; one it did not answer, with `build: take the work item in again in Qory Apiary: the
     gateway did not answer the start of the build, so qory cannot tell whether the build
     ran`. A run the control plane closes during the build ends as one it closes during a
     session does. A build that fails closes the run
