@@ -80,7 +80,7 @@ func readOnlyJoin(spec runSpec, root, workflow, runtime string, img session.Imag
 	}
 	spec.SessionSpec = read
 	spec.Mounts = slices.Clone(spec.Mounts)
-	if err := readOnlyCheckout(&spec, root, workflow, img, startedReview); err != nil {
+	if err := readOnlyCheckout(&spec, root, workflow, &img, startedReview); err != nil {
 		return runSpec{}, err
 	}
 	return spec, nil
