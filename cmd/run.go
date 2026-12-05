@@ -1381,12 +1381,14 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				return nil
 			}
 			// installWork installs the program of the session's runtime, see [installRuntime],
-			// within the run's setup, prints the installed version, and gives the
-			// session the install, see [useInstalledRuntime].
+			// within the run's setup, writes its progress and the installed version to w, the
+			// compose step's writer, and gives the session the install, see
+			// [useInstalledRuntime]. Its error is the line that ends the compose step.
 			// installed has the install of each runtime the run installed, nil for one with no
 			// install: a later session of a runtime the run has installed takes that install.
 			installed := map[string]*runtimeinstall.Installed{}
-			installWork := func(stepCtx context.Context) error {
+			installWork := func(stepCtx context.Context, w io.Writer) error {
+				report := func(line string) { fmt.Fprintln(w, "qory run:", line) }
 				if in, ok := installed[name]; ok {
 					if in != nil {
 						useInstalledRuntime(&spec, in)
@@ -1400,16 +1402,12 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if code != nil {
 					machine = code.machine
 				}
-				in, err := installRuntime(stepCtx, run, conf.Forager, machine, walled || remote, name, pins[name], pinFile, state, said)
+				in, err := installRuntime(stepCtx, run, conf.Forager, machine, walled || remote, name, pins[name], pinFile, state, report)
 				if err != nil {
-					err = installFailed(err)
-					if dispatched {
-						err = causeOnly(err)
-					}
-					return &runLineError{codeLine(err)}
+					return &runLineError{installError(err, dispatched, codeLine)}
 				}
 				if in != nil {
-					said(installedLine(*in))
+					report(installedLine(*in))
 					useInstalledRuntime(&spec, in)
 				} else if installStandIn != nil && name == claude.Runtime {
 					stood, err := installStandIn(spec.Command)
@@ -1433,7 +1431,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// proxy, and fetches every git source of the harness through it, into the run's
 			// cache: the base, its modules and the modules the checkout's file lists. So no
 			// harness source is fetched with a credential of the run's work. A run whose
-			// harness is hidden prints lines that show names in place of addresses. Both
+			// harness is hidden prints lines that show names in place of addresses. Once the
+			// stack proxy closes, the compose step installs the session's runtime, see
+			// [installWork], so the step's log has the install's lines and its error. Both
 			// proxies close before the session joins; Join closes them too. A run with no
 			// control plane opens neither, and composes with the person's git. A run from a
 			// run code fetches its documents' target and read targets, never the run
@@ -1483,57 +1483,62 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				var freshHome bool
 				enter(stepCompose)
 				err := inStep(run, streams.errOut, event.StepCompose, composeStepName(runtime), stopped, func(w io.Writer) error {
-					var n *source.Named
-					if fromCode != nil {
-						if err := fromCode.noHarness(at.root); err != nil {
-							return err
-						}
-						if n = fromCode.named; n != nil {
-							lines := &namedLines{w: w, n: n}
-							defer lines.flush()
-							w = lines
-						}
-					}
-					if remote {
-						harness := runHarness
+					// The compose's stack proxy closes as compose returns, before the install opens
+					// the host proxy.
+					compose := func(w io.Writer) error {
+						var n *source.Named
 						if fromCode != nil {
-							harness = fromCode.phrase()
-						}
-						if fromCode != nil && fromCode.harness != nil {
-							file, err := fromCode.writeHarness(run.Dir())
-							if err != nil {
+							if err := fromCode.noHarness(at.root); err != nil {
 								return err
 							}
-							composing.file, composing.fromDocuments = file, true
+							if n = fromCode.named; n != nil {
+								lines := &namedLines{w: w, n: n}
+								defer lines.flush()
+								w = lines
+							}
 						}
-						s, err := run.StackProxy()
-						if err != nil {
-							return &runLineError{noStackProxy(harness, err, code != nil)}
+						if remote {
+							harness := runHarness
+							if fromCode != nil {
+								harness = fromCode.phrase()
+							}
+							if fromCode != nil && fromCode.harness != nil {
+								file, err := fromCode.writeHarness(run.Dir())
+								if err != nil {
+									return err
+								}
+								composing.file, composing.fromDocuments = file, true
+							}
+							s, err := run.StackProxy()
+							if err != nil {
+								return &runLineError{noStackProxy(harness, err, code != nil)}
+							}
+							secretmask.Default().AddURLPassword(s.proxy.URL)
+							defer s.close()
+							composing.checkedAs = harness
+							composing.git = proxyGit(s, w)
+							if n != nil {
+								composing.git = namedGit(s, w, n)
+							}
+							composing.cache = filepath.Join(run.Dir(), runSources)
 						}
-						secretmask.Default().AddURLPassword(s.proxy.URL)
-						defer s.close()
-						composing.checkedAs = harness
-						composing.git = proxyGit(s, w)
-						if n != nil {
-							composing.git = namedGit(s, w, n)
+						// The compose checks the hooks' programs in the commit that every session's hooks
+						// read them from, HEAD before the switch to the work branch, pinned here.
+						if fromCode != nil {
+							composing.hooksAt = hookHead.head(at.root)
 						}
-						composing.cache = filepath.Join(run.Dir(), runSources)
+						var err error
+						freshHome, err = prepareLaunch(setupCtx, w, 1)
+						return err
 					}
-					// The compose checks the hooks' programs in the commit that every session's hooks
-					// read them from, HEAD before the switch to the work branch, pinned here.
-					if fromCode != nil {
-						composing.hooksAt = hookHead.head(at.root)
+					if err := compose(w); err != nil {
+						return err
 					}
-					var err error
-					freshHome, err = prepareLaunch(setupCtx, w, 1)
-					return err
+					// A run installs its runtime once the compose named it, and before
+					// prepareSession wraps the session's command for the wall.
+					return installWork(setupCtx, w)
 				})
 				if err != nil {
-					return err
-				}
-				// A run installs its runtime once the compose named it, and before
-				// prepareSession wraps the session's command for the wall.
-				if err := installWork(setupCtx); err != nil {
 					return err
 				}
 				// A home whose push checks qory cannot run stops the run here, before the
@@ -2009,48 +2014,52 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				enter(stepCompose)
 				cut := func() bool { return ctx.Err() != nil || laterCtx.Err() != nil }
 				err := inStep(run, streams.errOut, event.StepCompose, composeStepName(runtime), cut, func(w io.Writer) error {
-					if n := fromCode.named; n != nil {
-						lines := &namedLines{w: w, n: n}
-						defer lines.flush()
-						w = lines
-					}
-					if fromCode.harness == nil {
-						root, err := laterAt.root(laterCtx, run, w)
-						if err != nil {
-							return err
+					// The compose's lines are all written as compose returns, before the install's.
+					compose := func(w io.Writer) error {
+						if n := fromCode.named; n != nil {
+							lines := &namedLines{w: w, n: n}
+							defer lines.flush()
+							w = lines
 						}
-						// The copy is target_version, the commit of the hooks' programs, and session 1
-						// checked them there, so the compose checks none again, see [composeOptions.root].
-						composing.root, composing.hooksAt = root, ""
-					} else {
-						// The compose would check the hooks' programs in the commit that every
-						// session's hooks read them from. It runs no git for them: the document is
-						// in the run's folder, under qory's state directory, and a hook's run is a
-						// path from there with no "..", so the compose refuses it as outside the
-						// checkout first. A write run from a run code stops before session 1 when
-						// its checkout holds the state directory, see [bindsReserved], and a read
-						// run's sessions cannot write the checkout's .git.
-						composing.hooksAt = hookHead.head(at.root)
-						dir := filepath.Join(run.Dir(), fmt.Sprintf(laterHarnessDir, n))
-						if err := os.Mkdir(dir, 0o700); err != nil {
-							return fmt.Errorf("Check the run's folder.\n  qory run could not write the workspace's harness in %s: %w%s", exports.Value(run.Dir(), false), exports.HideError(err), codeUsed)
+						if fromCode.harness == nil {
+							root, err := laterAt.root(laterCtx, run, w)
+							if err != nil {
+								return err
+							}
+							// The copy is target_version, the commit of the hooks' programs, and session 1
+							// checked them there, so the compose checks none again, see [composeOptions.root].
+							composing.root, composing.hooksAt = root, ""
+						} else {
+							// The compose would check the hooks' programs in the commit that every
+							// session's hooks read them from. It runs no git for them: the document is
+							// in the run's folder, under qory's state directory, and a hook's run is a
+							// path from there with no "..", so the compose refuses it as outside the
+							// checkout first. A write run from a run code stops before session 1 when
+							// its checkout holds the state directory, see [bindsReserved], and a read
+							// run's sessions cannot write the checkout's .git.
+							composing.hooksAt = hookHead.head(at.root)
+							dir := filepath.Join(run.Dir(), fmt.Sprintf(laterHarnessDir, n))
+							if err := os.Mkdir(dir, 0o700); err != nil {
+								return fmt.Errorf("Check the run's folder.\n  qory run could not write the workspace's harness in %s: %w%s", exports.Value(run.Dir(), false), exports.HideError(err), codeUsed)
+							}
+							file, err := fromCode.writeHarness(dir)
+							if err != nil {
+								return err
+							}
+							composing.file, composing.fromDocuments = file, true
 						}
-						file, err := fromCode.writeHarness(dir)
-						if err != nil {
-							return err
+						if composing.git != nil {
+							composing.git = &source.Git{Named: composing.git.Named}
 						}
-						composing.file, composing.fromDocuments = file, true
+						freshHome, err = prepareLaunch(laterCtx, w, n)
+						return err
 					}
-					if composing.git != nil {
-						composing.git = &source.Git{Named: composing.git.Named}
+					if err := compose(w); err != nil {
+						return err
 					}
-					freshHome, err = prepareLaunch(laterCtx, w, n)
-					return err
+					return installWork(laterCtx, w)
 				})
 				if err != nil {
-					return err
-				}
-				if err := installWork(laterCtx); err != nil {
 					return err
 				}
 				// A later session of a workflow with steps before it gets the results of

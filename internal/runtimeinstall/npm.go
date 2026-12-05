@@ -202,11 +202,11 @@ func (n *npm) get(ctx context.Context, u, accept, what string) (*http.Response, 
 	case resp.StatusCode == http.StatusOK:
 		return resp, nil
 	}
-	drain(resp)
+	lines := refusedBody(resp)
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, &npmNotFound{fmt.Sprintf(textRelease(n.runtime)+"\n  %s returned 404: npm has no such %s release.", upper(what), n.runtime)}
 	}
-	return nil, fmt.Errorf("Check that this machine reaches %s\n%s returned %d", n.root.Host, what, resp.StatusCode)
+	return nil, withGateway(fmt.Errorf("Check that this machine reaches %s\n%s returned %d", n.root.Host, what, resp.StatusCode), lines)
 }
 
 // npmNotFound is the error of a request that npm returned 404 to.
@@ -217,10 +217,10 @@ func (e *npmNotFound) Error() string { return e.text }
 // noRegistry is the error of a run whose proxy returned 403 or 407 to the CONNECT to
 // npm's host, which a run with no registry reaches only through its proxy: the run's
 // policy does not allow npm, or the proxy's password is wrong. Its first line is the
-// fix; the second is the cause.
+// fix; the second is the cause, and the gateway's lines of the refusal follow.
 func (n *npm) noRegistry(c *connectRefused) error {
-	return fmt.Errorf("Set up the instance's registry for this machine, or allow %s in the run's policy.\n"+
-		"The run's proxy returned %d to the CONNECT to %s.", n.root.Hostname(), c.status, c.host)
+	return withGateway(fmt.Errorf("Set up the instance's registry for this machine, or allow %s in the run's policy.\n"+
+		"The run's proxy returned %d to the CONNECT to %s.", n.root.Hostname(), c.status, c.host), c.lines)
 }
 
 // errOtherHost is the error of a redirect to a host or a scheme other than npm's.

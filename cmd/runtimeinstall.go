@@ -24,13 +24,14 @@ import (
 )
 
 // A run of Claude Code or Codex installs its runtime's program before its first session,
-// once the compose named the runtime: [installRuntime] reads the release of the runtime
-// that the composed stack pins, or else its newest release, from the runtime cache of
-// the instance's registry when the machine has one, and from npm otherwise, and keeps
-// each version in the runtimes folder, so a later run on the machine with the same
-// version reads no tarball. qory run prints one line,
-// "qory run: installed claude 2.1.320", and the session gets the version's folder,
-// [useInstalledRuntime]. The run holds the version's folder until it ends.
+// in the compose step, once the compose named the runtime: [installRuntime] reads the
+// release of the runtime that the composed stack pins, or else its newest release, from
+// the runtime cache of the instance's registry when the machine has one, and from npm
+// otherwise, and keeps each version in the runtimes folder, so a later run on the machine
+// with the same version reads no tarball. qory run prints one line, "qory run: installed
+// claude 2.1.320", which the compose step's log has too, and the session gets the
+// version's folder, [useInstalledRuntime]. The run holds the version's folder until it
+// ends.
 
 // textNotPublished is the error of a run whose stack pins a version of its runtime that
 // the source of the releases does not have: the fix, with the runtime and the name of the
@@ -166,6 +167,31 @@ func installFailed(err error) error {
 		lines[i] = integration.Printable(exports.HideValues(l))
 	}
 	return errors.New(strings.Join(lines, "\n"))
+}
+
+// installError is err, an error of [installRuntime], as the line that ends the compose
+// step and that qory run prints: [installFailed], the cause alone for a dispatched run,
+// see [causeOnly], and then mark, which ends a line of a run from a run code with
+// [codeUsed]. The gateway's lines that err ends with, see [runtimeinstall.GatewayPrefix],
+// follow on the lines after it, whole: neither the cut of a long line nor mark changes
+// them.
+func installError(err error, dispatched bool, mark func(error) error) error {
+	lines := strings.Split(strings.TrimSuffix(err.Error(), "\n"), "\n")
+	i := len(lines)
+	for i > 1 && strings.HasPrefix(lines[i-1], runtimeinstall.GatewayPrefix) {
+		i--
+	}
+	err = installFailed(errors.New(strings.Join(lines[:i], "\n")))
+	if dispatched {
+		err = causeOnly(err)
+	}
+	err = mark(err)
+	for _, l := range lines[i:] {
+		// The install reads at most 2 KiB of the gateway's lines, so none is cut.
+		l = exports.HideValues(l)
+		err = fmt.Errorf("%w\n%s", err, integration.PrintableWithin(l, len(l)))
+	}
+	return err
 }
 
 // causeOnly is err, an install's error of a fix line and the cause on the lines after it,

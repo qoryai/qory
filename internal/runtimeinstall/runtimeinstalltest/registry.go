@@ -284,13 +284,20 @@ func (r *Registry) Paths() []string {
 
 // Proxy stands in for the run's host proxy: it forwards each request in absolute form
 // to a loopback address that carries its password, and counts the requests it passed
-// and refused. [Proxy.Deny] makes it refuse every request, a CONNECT included.
+// and refused. [Proxy.Deny] and [Proxy.Refuse] make it refuse every request, a CONNECT
+// included.
 type Proxy struct {
 	srv              *httptest.Server
 	mu               sync.Mutex
 	passed, refusals int
 	deny             int
+	// body is the body of each refusal of [Proxy.Refuse], "" for [Proxy.Deny]'s.
+	body string
 }
+
+// GatewayRefusal is the body of the run's gateway's 403 to a request for a host on a
+// private network address that the node's policy does not list.
+const GatewayRefusal = "qory: egress to registry.example:443 denied by the gateway: to reach the gateway's machine or a private network address, list the host itself, not a *. pattern, in the allow list of the node's policy, and allow it in the run's policy; the gateway reaches either only for such a host, and never a link-local or cloud metadata address\n"
 
 // StartProxy starts a proxy on loopback until the test ends.
 func StartProxy(t *testing.T) *Proxy {
@@ -305,9 +312,15 @@ func (p *Proxy) serve(w http.ResponseWriter, req *http.Request) {
 	user, pass, ok := auth.BasicAuth()
 	p.mu.Lock()
 	if p.deny != 0 {
-		status := p.deny
+		status, body := p.deny, p.body
 		p.refusals++
 		p.mu.Unlock()
+		if body != "" {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, body)
+			return
+		}
 		http.Error(w, "the run's policy does not allow "+req.Host, status)
 		return
 	}
@@ -352,7 +365,16 @@ func (p *Proxy) serve(w http.ResponseWriter, req *http.Request) {
 func (p *Proxy) Deny(status int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.deny = status
+	p.deny, p.body = status, ""
+}
+
+// Refuse makes the proxy return 403 to every request from now on, a CONNECT included,
+// with body as text/plain, as the run's gateway refuses a request with its lines, such
+// as [GatewayRefusal]; Deny(0) ends it.
+func (p *Proxy) Refuse(body string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.deny, p.body = http.StatusForbidden, body
 }
 
 // URL is the proxy's URL with the user qory and [ProxyPassword].
