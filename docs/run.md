@@ -3000,6 +3000,102 @@ not keep. The configuration's commands get the proxy, and the run's authorities 
 the container's environment. So `ssh`, `git://`, anything over UDP, and a pull from a
 registry outside the run's egress fail in the build.
 
+**The run's certificates in each step.** Behind the wall, the run's proxy ends TLS for
+each host that the run holds a credential for, such as the host of the run's
+repositories, with a certificate of the run's authority. So each `RUN` step of the build
+gets the run's bundle of authorities, for that step only:
+
+- The bundle is a secret mount at `/run/qory/ca.pem`, which every user of the step can
+  read, and `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`,
+  `NODE_EXTRA_CA_CERTS` and `GIT_SSL_CAINFO` are set to that path. curl, git, Node,
+  Python's `requests` and the other programs that read these variables trust the run's
+  certificates.
+- Every `RUN` of the Dockerfile gets them, in every stage, `ONBUILD RUN` included, and so
+  do the features' install scripts and the tools step. qory runs `devcontainer build`
+  with a `docker` program that qory provides, which adds the mounts to a copy of the
+  Dockerfile that `devcontainer build` writes, in a folder of the build, and removes the
+  copy after the build. The repository's files do not change. The `ONBUILD` triggers
+  that come with a base image, from the build that made it, run without the mounts.
+- The bundle contains the authorities of the base image, then the run's. The base image
+  is the image of `image`, or the image that the Dockerfile's `build.target` stage
+  starts from, or its last stage when `build.target` is not set. So a step trusts what
+  the base image trusts, as it does without the wall, and the hosts that the proxy
+  answers for. qory reads the base image's authorities from the first of
+  `/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt`,
+  `/etc/ssl/ca-bundle.pem` and `/etc/ssl/cert.pem` that has one, as the wall does for the
+  agent's container.
+- Every stage gets the same bundle. A stage that starts from another image trusts the
+  base image's authorities, not that image's: a fetch from a host whose certificate only
+  that image trusts fails.
+- When the base image is not known before the build, such as `FROM scratch` or a name
+  with a build argument, or it has no authority at those paths, the bundle is the run's
+  bundle: the `prebuild` image's authorities and the run's. A base image that the engine
+  does not have before the build, such as one pinned by digest, qory pulls first, as the
+  build pulls it, and shows `build: pulled the base image <image> in <seconds>`. When
+  that pull fails, or qory cannot read the base image, the bundle is the run's bundle
+  too, and the build's log shows `build: RUN steps trust the run's bundle, not the
+  authorities of <image>, which qory could not read: <reason>`, where the reason is the
+  last line of the failed `docker` command.
+- BuildKit takes a secret of at most 500 KiB. When the base image's authorities and the
+  run's are larger, the bundle is the run's bundle, and the reason in that line is `its
+  authorities and the run's are larger than 500 KiB, the most a build secret can be`.
+- An authority that a `RUN` step or a feature adds to the image is not in the bundle, so
+  a later step that sets one of the five variables does not trust it.
+- Nothing stays in the image: a secret mount is in no layer, and the variables are in
+  neither the image's environment nor its history. An image may set the five variables
+  to files in the image. The build stops on an image whose environment sets one of them
+  to a path under `/run/qory/`, which an `ENV` line that reads the `ARG` lines below
+  writes, with `build: remove the ENV lines that set <names> to a path under /run/qory/:
+  that folder exists only during a RUN step; the image is removed`.
+- Programs that read only the system's store of certificates, or a separate store, do
+  not trust the run's certificates: `apt-get` over `https`, Debian's `wget`, which uses
+  GnuTLS, and Java's `cacerts`, with Maven and Gradle. Nor do commands that clear the
+  environment, such as `env -i`, `su -` and `sudo` with its default `env_reset`. On a
+  host that the proxy ends TLS for, these fail with a certificate error.
+- The mounts change each `RUN` step's cache key once: a cache of a build without them,
+  such as one that `build.cacheFrom` names, does not match, and the next build's cache
+  does. The bundle's content is not in the key.
+
+A Dockerfile that pins its frontend with a syntax line, such as `# syntax=docker/dockerfile:1.4`,
+or with `build.args.BUILDKIT_SYNTAX`, needs a `docker/dockerfile` with secret mounts,
+which BuildKit added in 1.2. Before 1.10, where BuildKit added `env=` on a secret mount,
+the frontend cannot set a variable from a secret, so each stage
+gets the five variables as `ARG` lines set to `/run/qory/ca.pem`: `docker history`
+shows that path, never the bundle. Before 1.2, the build stops before it builds, with
+`build: raise the syntax line of .devcontainer/Dockerfile to docker/dockerfile:1 or later:
+the build gives each RUN step the run's certificates through a secret mount, which
+docker/dockerfile:1.1 does not have`, or, for the build argument, `build: raise
+build.args.BUILDKIT_SYNTAX in .devcontainer/devcontainer.json to docker/dockerfile:1 or
+later: …`. A Dockerfile with no syntax line builds with the frontend of the wall's Docker
+Engine.
+
+When qory cannot give each `RUN` step the mounts, the build stops before any step runs,
+with one of these lines:
+
+- `build: keep RUN keywords on one line and heredocs as <<NAME: qory could not mount the
+  run's certificates`, when a `RUN` keyword is split across a continued line, such as
+  `RU\` then `N` on the next line, or a here-document ends with a word other than
+  letters, digits, `_`, `.` and `-`, such as `<<EOF;` or `<<-` with no word, since qory
+  cannot then tell which lines are instructions.
+- `build: install Docker's buildx plugin in the prebuild image: qory gives certificates
+  only to buildx builds`, when `devcontainer build` runs another build, such as `docker
+  build` when the `prebuild` image has no buildx plugin.
+- `build: check that qory and devcontainer build share TMPDIR: buildx did not get one
+  Dockerfile under it`, when `docker buildx build` gets no Dockerfile, more than one, a
+  file that is not in the folder `TMPDIR` names, or `/tmp` when it is not set, or an
+  option without its value.
+- `build: check the folder TMPDIR is set to: qory could not read the Dockerfile
+  devcontainer build wrote: <reason>`, such as `it is larger than 16 MiB`.
+- `build: check the build's temporary folder: qory could not write the Dockerfile with
+  the run's certificates: <reason>`.
+
+A `build.cacheFrom` entry, or a field of one, that starts with `-` stops every build,
+with or without the wall, since `docker buildx build` can read it as an option:
+`build: start each build.cacheFrom entry with an image or type=registry, not with -, in
+.devcontainer/devcontainer.json`.
+
+A build without the run's bundle, `/qory/ca-bundle.pem`, adds no mount.
+
 The build pulls each image and each feature of the development container configuration
 from its registry: Docker Hub for a name with no host, such as `debian:12`. Add the hosts
 of each of those registries to each allow list that is under `enforce`: the

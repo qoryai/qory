@@ -84,9 +84,12 @@ const baseDigest = "ba5eba5eba5eba5eba5eba5eba5eba5eba5eba5eba5eba5eba5eba5eba5e
 // keeps the configuration its --config names, in the file read-configuration.config or
 // build.config. docker runs an engine for linux/amd64, or the file platform; image inspect prints the file
 // config as a configuration, the file size, 1 MiB without it, as a size, and the file
-// digests, or the image's name at [baseDigest], as its RepoDigests; pull runs the file
-// pull.sh; cp keeps the tar stream; start runs the file start.sh, or prints the seed
-// step's lines.
+// digests, or the image's name at [baseDigest], as its RepoDigests, and fails for an
+// image's .Id when the file absent is there and the file pulled is not; buildx runs the
+// file buildx.sh; pull runs the file pull.sh; cp keeps the tar stream, or, with
+// --follow-link, prints the file cp and the path with each / as _, failing without it;
+// start runs the
+// file start.sh, or prints the seed step's lines.
 func newFakes(t *testing.T) fakes {
 	t.Helper()
 	f := fakes{dir: t.TempDir()}
@@ -132,6 +135,8 @@ image)
 		case "$*" in
 		*.Size*) ref=$(echo "$last" | tr ':/' '__')
 			if [ -f `+d+`/size-$ref ]; then cat `+d+`/size-$ref; elif [ -f `+d+`/size ]; then cat `+d+`/size; else echo 1048576; fi ;;
+		*{{.Id}}*) if [ -f `+d+`/absent ] && [ ! -f `+d+`/pulled ]; then echo "Error: No such image: $last" >&2; exit 1; fi
+			echo sha256:`+baseDigest+` ;;
 		*RepoDigests*) name=$last; case "${last##*/}" in *:*) name=${last%:*} ;; esac
 			if [ -f `+d+`/digests ]; then cat `+d+`/digests; else echo "[\"$name@sha256:`+baseDigest+`\"]"; fi ;;
 		*) ref=$(echo "$last" | tr ':/' '__')
@@ -140,10 +145,16 @@ image)
 	rm) ;;
 	*) exit 64 ;;
 	esac ;;
-create) echo c0ffee ;;
+create) case "$3" in *-ca) if [ -f `+d+`/create-ca-fails ]; then echo "Error response from daemon: No such image" >&2; exit 1; fi ;; esac
+	echo c0ffee ;;
+buildx) if [ -f `+d+`/buildx.sh ]; then . `+d+`/buildx.sh; fi ;;
 pull) if [ -f `+d+`/pull.sh ]; then . `+d+`/pull.sh; fi ;;
 tag) ;;
-cp) cat > `+d+`/tree.tar ;;
+cp) case "$2" in
+	--follow-link) src=$(echo "${3#*:}" | tr '/' '_')
+		if [ -f `+d+`/cp$src ]; then cat `+d+`/cp$src; else echo "Error response from daemon: Could not find the file" >&2; exit 1; fi ;;
+	*) cat > `+d+`/tree.tar ;;
+	esac ;;
 start)
 	if [ -f `+d+`/start.sh ]; then . `+d+`/start.sh; fi
 	echo "build: ran onCreateCommand in 1.0s"

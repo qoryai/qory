@@ -81,3 +81,23 @@ func TestCheckCacheFromRefusesAnotherForm(t *testing.T) {
 		}
 	}
 }
+
+// TestCheckCacheFromRefusesAnOption is an entry, or a field of one, that starts with -,
+// which buildx or the shim that reads its arguments may take as an option such as -f:
+// refused with the line that says what to write instead.
+func TestCheckCacheFromRefusesAnOption(t *testing.T) {
+	want := "start each build.cacheFrom entry with an image or type=registry, not with -, in " + configAt
+	for _, raw := range []string{
+		`"-f"`,
+		`["acme/shop:cache", "--file=/w"]`,
+		`"--file=w,type=registry,ref=acme/shop:cache"`,
+		`"type=registry, -f,ref=acme/shop:cache"`,
+		`" -t"`,
+	} {
+		err := checkCacheFrom(configAt, json.RawMessage(raw))
+		var refusal *RefusedError
+		if !errors.As(err, &refusal) || err.Error() != want {
+			t.Errorf("%s: %v", raw, err)
+		}
+	}
+}

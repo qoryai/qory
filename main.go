@@ -9,6 +9,7 @@ import (
 	"github.com/qoryai/forager/gateway"
 
 	"github.com/qoryai/qory/cmd"
+	"github.com/qoryai/qory/internal/prebuild"
 	"github.com/qoryai/qory/internal/secretmask"
 	"github.com/qoryai/qory/internal/statusfd"
 	"github.com/qoryai/qory/internal/ui"
@@ -36,6 +37,12 @@ func main() {
 		startStatus()
 		fail(err)
 		os.Exit(cmd.ExitCode(err))
+	}
+	// Run as a link named docker in a build's folder, qory is the build's docker shim,
+	// which passes each command on to docker and runs no command of qory. The build
+	// gives devcontainer build no status descriptor.
+	if code, ok := prebuild.Shim(os.Args); ok {
+		os.Exit(code)
 	}
 	// Next, before qory opens a file: a file that took the number of a status
 	// descriptor that was never passed would look like that descriptor.

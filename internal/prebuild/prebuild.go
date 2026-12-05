@@ -349,6 +349,9 @@ type build struct {
 	// at [ProxyPath] in the seed step's container, "" for none: [build.wallProxies].
 	buildEnv []string
 	proxyDir string
+	// certs is the folder of the docker shim, which gives each RUN step of the build the
+	// run's bundle, [build.writeShim]; "" for a build without one.
+	certs string
 
 	// source is what the target step starts from.
 	source source
@@ -467,6 +470,11 @@ func (b *build) run(ctx context.Context) error {
 	if err := b.checkPrograms(ctx); err != nil {
 		return err
 	}
+	if b.o.Walled && b.o.CABundle != "" {
+		if err := b.writeShim(); err != nil {
+			return err
+		}
+	}
 	from, top := b.name+":base", b.name+":top"
 	switch b.source {
 	case fromEnvironment:
@@ -480,6 +488,9 @@ func (b *build) run(ctx context.Context) error {
 		if err := b.checkLargest(ctx, from, false); err != nil {
 			return err
 		}
+		if err := b.trustBase(ctx, from, ""); err != nil {
+			return err
+		}
 	case fromStandard:
 		if from, err = b.takePulled(ctx, b.cfg.Image, textStandard); err != nil {
 			return err
@@ -488,11 +499,21 @@ func (b *build) run(ctx context.Context) error {
 		if err := b.checkLargest(ctx, from, false); err != nil {
 			return err
 		}
+		if err := b.trustBase(ctx, from, ""); err != nil {
+			return err
+		}
 	default:
+		if err := b.checkFrontends(); err != nil {
+			return err
+		}
 		if err := b.checkMerged(ctx); err != nil {
 			return err
 		}
 		if err := b.resolveBase(ctx); err != nil {
+			return err
+		}
+		_, platform, _ := b.baseRef()
+		if err := b.trustBase(ctx, b.res.Base, platform); err != nil {
 			return err
 		}
 		if err := b.buildBase(ctx, from); err != nil {
@@ -850,13 +871,23 @@ func lastJSON(out []byte) []byte {
 func (b *build) buildBase(ctx context.Context, base string) error {
 	start := time.Now()
 	b.images = append(b.images, base)
-	out, err := engine{env: b.buildEnv, log: b.e.log}.output(ctx, "devcontainer", "build",
-		"--workspace-folder", b.repo, "--config", b.configPath(),
-		"--image-name", base, "--no-lockfile", "--log-format", "json")
+	args := []string{"build", "--workspace-folder", b.repo, "--config", b.configPath(),
+		"--image-name", base, "--no-lockfile", "--log-format", "json"}
+	if b.certs != "" {
+		args = append(args, "--docker-path", filepath.Join(b.certs, shimName))
+	}
+	out, err := engine{env: b.buildEnv, log: b.e.log}.output(ctx, "devcontainer", args...)
+	b.removeWritten()
 	if err != nil {
+		if line := b.shimFailure(); line != "" {
+			return errors.New(line)
+		}
 		var result struct{ Message string }
 		if json.Unmarshal(lastJSON(out), &result) == nil && result.Message != "" {
-			return fmt.Errorf(textBuildFailed, integration.Printable(exports.HideValues(exports.HideURLs(result.Message))))
+			return fmt.Errorf(textBuildFailed, integration.Printable(exports.HideValues(exports.HideURLs(b.unshimmed(result.Message)))))
+		}
+		if f, ok := errors.AsType[*failed](err); ok {
+			f.last = b.unshimmed(f.last)
 		}
 		return err
 	}
@@ -901,7 +932,7 @@ func (b *build) checkLabel(ctx context.Context, ref string) error {
 	if err != nil {
 		return err
 	}
-	if err := checkEnv(c); err != nil {
+	if err := b.checkEnv(c); err != nil {
 		return err
 	}
 	b.homeSet = homeSet(c.Env)
@@ -934,10 +965,17 @@ func (b *build) labelAsks(c imageConfig) (asked []string, ok bool) {
 }
 
 // checkEnv refuses an image whose environment sets a variable [agentenv.Widens]
-// names, naming each, never its value.
-func checkEnv(c imageConfig) error {
-	if widening := envWidening(c); len(widening) > 0 {
-		return refused(fmt.Errorf(textEnvImage, printables(widening)))
+// names, and, in a build that gives its steps the run's bundle, one that
+// [certsLeftInEnv] returns, naming each, never its value.
+func (b *build) checkEnv(c imageConfig) error {
+	if names := envWidening(c); len(names) > 0 {
+		return refused(fmt.Errorf(textEnvImage, printables(names)))
+	}
+	if b.certs == "" {
+		return nil
+	}
+	if names := certsLeftInEnv(c.Env); len(names) > 0 {
+		return refused(fmt.Errorf(textCertsEnv, printables(names)))
 	}
 	return nil
 }
@@ -995,7 +1033,7 @@ func (b *build) addUser(ctx context.Context, base, top string) error {
 	if err != nil {
 		return err
 	}
-	if err := checkEnv(c); err != nil {
+	if err := b.checkEnv(c); err != nil {
 		return err
 	}
 	b.top = c
@@ -1187,7 +1225,7 @@ func (b *build) finish(ctx context.Context, start time.Time) error {
 	if err != nil {
 		return err
 	}
-	if err := checkEnv(final); err != nil {
+	if err := b.checkEnv(final); err != nil {
 		return err
 	}
 	if added := addedProxies(b.top.Env, final.Env); len(added) > 0 {

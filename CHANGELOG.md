@@ -2895,6 +2895,23 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- Behind a wall, each `RUN` step of a run's build trusts the run's certificates: a
+  feature's install script or a Dockerfile's `RUN` that fetched over HTTPS from a host
+  the run holds a credential for failed with curl's exit 60. Each step gets the base
+  image's authorities and the run's as a secret mount at `/run/qory/ca.pem`, and
+  `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS` and
+  `GIT_SSL_CAINFO` set to it, for that step only; nothing stays in the image. `apt-get`
+  over `https`, GnuTLS `wget` and Java do not read these variables. Each `RUN` step's
+  cache key changes once. New lines:
+  - `build: raise the syntax line of <Dockerfile> to docker/dockerfile:1 or later: the
+    build gives each RUN step the run's certificates through a secret mount, which
+    <frontend> does not have`, for a frontend pinned before 1.2;
+  - `build: keep RUN keywords on one line and heredocs as <<NAME: qory could not mount
+    the run's certificates`, and one line for each other build qory cannot mount;
+  - `build: remove the ENV lines that set <names> to a path under /run/qory/: that
+    folder exists only during a RUN step; the image is removed`;
+  - `build: start each build.cacheFrom entry with an image or type=registry, not with
+    -, in <config>`, with or without a wall.
 - Behind a wall, `whoami`, `git`, `ssh` and Node's `os.userInfo()` work in an image whose
   `/etc/passwd` has no line for the wall's user: when `wall.user` is `<uid>:<gid>`, the
   agent's container, the setup container and the step containers find that user and

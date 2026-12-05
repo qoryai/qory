@@ -252,16 +252,21 @@ func pinnedRef(ref string) (string, bool) {
 	return name + r.digest(), true
 }
 
-// pull pulls ref with docker pull, for platform when it is not "", its output to the
-// log, and returns it by digest: pinned, or as docker image inspect's RepoDigests has it
-// for ref's name.
-func (b *build) pull(ctx context.Context, ref, platform string) (string, error) {
-	shown := integration.Printable(exports.Value(ref, false))
+// pullImage runs docker pull of ref, for platform when it is not "", its output to the
+// log, and returns the command's error as it is.
+func (b *build) pullImage(ctx context.Context, ref, platform string) error {
 	args := []string{"pull"}
 	if platform != "" {
 		args = append(args, "--platform", platform)
 	}
-	if err := b.e.run(ctx, nil, b.o.Log, "docker", append(args, ref)...); err != nil {
+	return b.e.run(ctx, nil, b.o.Log, "docker", append(args, ref)...)
+}
+
+// pull pulls ref with [build.pullImage] and returns it by digest: pinned, or as docker
+// image inspect's RepoDigests has it for ref's name.
+func (b *build) pull(ctx context.Context, ref, platform string) (string, error) {
+	shown := integration.Printable(exports.Value(ref, false))
+	if err := b.pullImage(ctx, ref, platform); err != nil {
 		if ctx.Err() != nil {
 			return "", err
 		}

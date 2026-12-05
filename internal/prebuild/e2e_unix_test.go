@@ -219,6 +219,16 @@ func TestBuildWithDocker(t *testing.T) {
 // apply to no host, and links to its contexts and plugins, and returns it.
 func proxiedDockerConfig(t *testing.T) string {
 	t.Helper()
+	return dockerConfigWith(t, map[string]string{
+		"httpProxy": "http://agent:pw@proxy.example.com:3128", "httpsProxy": "http://agent:pw@proxy.example.com:3128", "noProxy": "*",
+	})
+}
+
+// dockerConfigWith writes a docker configuration folder that is the machine's, the
+// folder DOCKER_CONFIG names or ~/.docker, with proxies as its default proxies, and
+// links to its contexts and plugins, and returns it.
+func dockerConfigWith(t *testing.T, proxies map[string]string) string {
+	t.Helper()
 	original := os.Getenv("DOCKER_CONFIG")
 	if original == "" {
 		home, err := os.UserHomeDir()
@@ -233,9 +243,7 @@ func proxiedDockerConfig(t *testing.T) string {
 			t.Fatal(err)
 		}
 	}
-	config["proxies"] = map[string]any{"default": map[string]string{
-		"httpProxy": "http://agent:pw@proxy.example.com:3128", "httpsProxy": "http://agent:pw@proxy.example.com:3128", "noProxy": "*",
-	}}
+	config["proxies"] = map[string]any{"default": proxies}
 	data, err := json.Marshal(config)
 	if err != nil {
 		t.Fatal(err)

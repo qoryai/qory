@@ -76,20 +76,66 @@ func cutName(ref string) (name, rest string, ok bool) {
 	return name, rest, name != "" && !strings.HasPrefix(name, "/")
 }
 
-// heredocStart is a word that starts a here-document in an instruction, as BuildKit
+// heredocStart is a word that starts a here-document in an instruction, as the scan
 // reads one: a file descriptor or none, <<, or <<- which strips the tabs before each
 // line, and a word, quoted or not, that ends it.
 var heredocStart = regexp.MustCompile(`^\d*<<(-?)(["']?)([A-Za-z0-9_.-]+)(["']?)$`)
 
+// heredocWord is a word that BuildKit reads as the start of a here-document
+// (frontend/dockerfile/parser/parser.go, ParseHeredoc): a file descriptor or none, <<,
+// an optional -, and a name with no <. One that [heredocStart] does not take, such as
+// <<EOF; or <<"EOF', is a here-document whose end the scan cannot find; so is <<- with
+// no name, which BuildKit reads as no here-document at all while the shell reads one.
+var heredocWord = regexp.MustCompile(`^\d*<<-?[^<]+$`)
+
+// heredocNoName is <<- with no name, which [heredocStart] would take as a here-document
+// named -.
+var heredocNoName = regexp.MustCompile(`^\d*<<-$`)
+
 // dockerfileInstructions are the instructions of data, a Dockerfile, each as its words,
-// its keyword first, as BuildKit reads the lines (buildkit v0.34.0
-// frontend/dockerfile/parser/parser.go, Parse): an instruction runs on past each line
-// that ends with the escape character, \ or the one the escape directive sets, and
-// spaces or tabs, and the next line is joined to it in the escape character's place. A
-// comment line or an empty line among them is left out. The bodies of here-documents in
-// RUN, COPY and ADD are skipped. A word runs to the next space or tab; quotes are not
-// read, which no image reference in FROM needs.
+// its keyword first, as [scanDockerfile] reads them.
 func dockerfileInstructions(data []byte) [][]string {
+	var out [][]string
+	for _, in := range scanDockerfile(data) {
+		out = append(out, in.words)
+	}
+	return out
+}
+
+// dfInstruction is an instruction of a Dockerfile: its words, its keyword first, and
+// where it is in the Dockerfile's bytes.
+type dfInstruction struct {
+	words []string
+	// at is the offset of each word's first byte, -1 for a word that runs on past a
+	// line's end, which the escape character joins.
+	at []int
+	// end is the offset after the instruction's last line, its line break included:
+	// where a line after it starts. The bodies of its here-documents come after end.
+	end int
+	// unread is an instruction with a here-document whose end the scan cannot find: the
+	// lines after it may be the here-document's, not instructions.
+	unread bool
+}
+
+// wordEnd is the offset after the instruction's word i, -1 when the instruction has no
+// such word or the word runs on past a line's end.
+func (in dfInstruction) wordEnd(i int) int {
+	if i >= len(in.words) || in.at[i] < 0 {
+		return -1
+	}
+	return in.at[i] + len(in.words[i])
+}
+
+// scanDockerfile reads the instructions of data, a Dockerfile, as BuildKit reads the
+// lines (buildkit v0.34.0 frontend/dockerfile/parser/parser.go, Parse): an instruction
+// runs on past each line that ends with the escape character, \ or the one the escape
+// directive sets, and spaces or tabs, and the next line is joined to it in the escape
+// character's place. A comment line or an empty line among them is left out. The bodies
+// of here-documents in RUN, COPY and ADD, ONBUILD's included, are skipped; the words that
+// start one are read with quotes, as BuildKit's shell lexer reads them, so a << inside
+// quotes starts none. Other words run to the next space or tab; quotes are not read,
+// which no image reference in FROM and no flag of RUN needs.
+func scanDockerfile(data []byte) []dfInstruction {
 	escape := byte('\\')
 	for line := range bytes.Lines(data) {
 		rest, ok := bytes.CutPrefix(bytes.TrimLeft(line, " \t"), []byte("#"))
@@ -105,8 +151,9 @@ func dockerfileInstructions(data []byte) [][]string {
 		}
 	}
 	var (
-		out       [][]string
+		out       []dfInstruction
 		joined    []byte
+		pieces    []piece
 		going     bool
 		heredocs  []string
 		stripTabs []bool
@@ -118,6 +165,7 @@ func dockerfileInstructions(data []byte) [][]string {
 			end, next = len(data)-off, len(data)
 		}
 		line := bytes.TrimSuffix(data[off:off+end], []byte("\r"))
+		at := off
 		off = next
 		if !going && len(heredocs) > 0 {
 			body := string(line)
@@ -134,6 +182,7 @@ func dockerfileInstructions(data []byte) [][]string {
 			continue
 		}
 		if !going {
+			at += len(line) - len(trimmed)
 			line = trimmed
 		}
 		body := bytes.TrimRight(line, " \t")
@@ -141,33 +190,125 @@ func dockerfileInstructions(data []byte) [][]string {
 		if going {
 			line = body[:len(body)-1]
 		}
+		pieces = append(pieces, piece{from: len(joined), at: at, n: len(line)})
 		joined = append(joined, line...)
 		if going {
 			continue
 		}
-		if cur := words(joined); len(cur) > 0 {
-			switch strings.ToUpper(cur[0]) {
-			case "RUN", "COPY", "ADD":
-				for _, w := range cur[1:] {
-					if m := heredocStart.FindStringSubmatch(w); m != nil && m[2] == m[4] {
+		if in := instruction(joined, pieces, off); len(in.words) > 0 {
+			if heredocKeyword(in.words) {
+				for _, w := range shellWords(string(joined)) {
+					if !heredocWord.MatchString(w) {
+						continue
+					}
+					if m := heredocStart.FindStringSubmatch(w); m != nil && m[2] == m[4] && !heredocNoName.MatchString(w) {
 						heredocs = append(heredocs, m[3])
 						stripTabs = append(stripTabs, m[1] == "-")
+					} else {
+						in.unread = true
 					}
 				}
 			}
-			out = append(out, cur)
+			out = append(out, in)
 		}
-		joined = nil
+		joined, pieces = nil, nil
 	}
-	if cur := words(joined); len(cur) > 0 {
-		out = append(out, cur)
+	if in := instruction(joined, pieces, len(data)); len(in.words) > 0 {
+		out = append(out, in)
 	}
 	return out
+}
+
+// heredocKeyword reports whether an instruction's words, its keyword first, are of an
+// instruction that can have here-documents: RUN, COPY or ADD, or ONBUILD followed by one
+// of them, in any case.
+func heredocKeyword(words []string) bool {
+	k := strings.ToUpper(words[0])
+	if k == "ONBUILD" && len(words) > 1 {
+		k = strings.ToUpper(words[1])
+	}
+	return k == "RUN" || k == "COPY" || k == "ADD"
+}
+
+// shellWords are the words of line as BuildKit's shell lexer reads them for
+// here-documents, with its quotes and escapes kept: a space or tab ends a word outside
+// quotes; within single quotes nothing is escaped; elsewhere a backslash keeps the
+// character after it in the word. Variables are not expanded.
+func shellWords(line string) []string {
+	var (
+		out   []string
+		word  strings.Builder
+		in    bool
+		quote byte
+	)
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		switch {
+		case quote == '\'':
+			if c == '\'' {
+				quote = 0
+			}
+		case c == '\\' && i+1 < len(line):
+			word.WriteByte(c)
+			i++
+			c = line[i]
+		case quote == '"':
+			if c == '"' {
+				quote = 0
+			}
+		case c == '\'' || c == '"':
+			quote = c
+		case c == ' ' || c == '\t':
+			if in {
+				out = append(out, word.String())
+				word.Reset()
+				in = false
+			}
+			continue
+		}
+		word.WriteByte(c)
+		in = true
+	}
+	if in {
+		out = append(out, word.String())
+	}
+	return out
+}
+
+// piece is a line's part of an instruction: it starts at from in the joined text and at
+// at in the Dockerfile, and is n bytes long.
+type piece struct{ from, at, n int }
+
+// instruction is the instruction of joined, the joined text of its lines, whose pieces
+// are pieces and whose last line ends at end.
+func instruction(joined []byte, pieces []piece, end int) dfInstruction {
+	in := dfInstruction{end: end}
+	for _, span := range wordSpans(joined) {
+		in.words = append(in.words, string(joined[span[0]:span[1]]))
+		at := -1
+		for _, p := range pieces {
+			if span[0] >= p.from && span[1] <= p.from+p.n {
+				at = p.at + span[0] - p.from
+				break
+			}
+		}
+		in.at = append(in.at, at)
+	}
+	return in
 }
 
 // words are the words of line, cut at spaces and tabs.
 func words(line []byte) []string {
 	var out []string
+	for _, span := range wordSpans(line) {
+		out = append(out, string(line[span[0]:span[1]]))
+	}
+	return out
+}
+
+// wordSpans are where the words of line start and end, cut at spaces and tabs.
+func wordSpans(line []byte) [][2]int {
+	var out [][2]int
 	for i := 0; i < len(line); {
 		if line[i] == ' ' || line[i] == '\t' {
 			i++
@@ -177,7 +318,7 @@ func words(line []byte) []string {
 		for j < len(line) && line[j] != ' ' && line[j] != '\t' {
 			j++
 		}
-		out = append(out, string(line[i:j]))
+		out = append(out, [2]int{i, j})
 		i = j
 	}
 	return out

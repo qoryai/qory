@@ -113,3 +113,46 @@ jobs:
         with:
           path: ${{ steps.gocache.outputs.dir }}
           key: ${{ steps.restore-gocache.outputs.cache-primary-key }}
+
+  proxy:
+    # One test, on the runner itself, which has docker with its buildx plugin: it builds
+    # a development container with a public feature behind a proxy in the test that ends
+    # TLS for every host, and needs the network. The Go tests' container has no docker,
+    # so this test skips there. Skipped like the Go tests for a pull request from this
+    # repository's next.
+    name: Build behind a proxy that ends TLS
+    if: github.event_name != 'pull_request' || github.head_ref != 'next' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    # The job runs the devcontainer command's npm packages on the runner: it gets read
+    # access alone, and the checkout keeps no token.
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          # A pull request saves no cache, and the job's compile is small.
+          cache: false
+
+      - name: Install the devcontainer command
+        # At the one version the build runs.
+        run: |
+          version=$(sed -n 's/^const CLIVersion = "\(.*\)"$/\1/p' internal/prebuild/prebuild.go)
+          test -n "$version"
+          npm install --global --no-audit --no-fund "@devcontainers/cli@$version"
+          devcontainer --version
+
+      - name: Test
+        # A skipped test passes too, so the step looks for the test's PASS line.
+        env:
+          QORY_TEST_DOCKER: "1"
+          QORY_TEST_NETWORK: "1"
+        run: |
+          set -o pipefail
+          go test -count=1 -v -timeout 30m -run '^TestBuildTrustsTheRunsCertificatesBehindAnInterceptingProxy$' ./internal/prebuild/ | tee "$RUNNER_TEMP/proxy.log"
+          grep -q '^--- PASS: TestBuildTrustsTheRunsCertificatesBehindAnInterceptingProxy ' "$RUNNER_TEMP/proxy.log"
