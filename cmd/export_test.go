@@ -1194,7 +1194,13 @@ func (n *nowhere) SwitchImage(ctx context.Context, ref string) (session.Image, e
 	}
 	n.note("switch image")
 	if n.at != nil {
-		return n.at.run.SwitchImage(ctx, ref)
+		// The run at the gateway switches; n keeps the image, so its own rules of the
+		// calls that wait for the switch pass after it.
+		img, err := n.at.run.SwitchImage(ctx, ref)
+		if err == nil {
+			n.switched = ref
+		}
+		return img, err
 	}
 	switch {
 	case n.maybeBuilt:
@@ -1227,11 +1233,8 @@ func (n *nowhere) SetupEnv(spec session.SessionSpec) ([]string, error) {
 		return nil, fmt.Errorf("exit step %d before the setup's environment", n.open.n)
 	}
 	n.note("setup env")
-	// A run at a gateway checks this itself: its switch does not pass through n.
-	if n.at == nil {
-		if err := n.waitsForSwitch("the setup's environment"); err != nil {
-			return nil, err
-		}
+	if err := n.waitsForSwitch("the setup's environment"); err != nil {
+		return nil, err
 	}
 	if n.values.RealEnv {
 		if n.values.OnAgentEnv != nil {
