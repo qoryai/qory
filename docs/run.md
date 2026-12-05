@@ -2942,6 +2942,141 @@ ends as one it closes during a session, with the control plane's reason and `and
 build was stopped`. The build's lines go to stderr and the step's log as the build
 wrote them, with no `qory run: ` before them, and never to the status descriptor.
 
+**The build's two steps.** `qory run prebuild-step` builds the development container
+configuration of the fetched repository on the wall's nested Docker, in two steps:
+
+1. The environment step builds the environment image from the configuration, tagged
+   `<build.environment_destination>:<run id>`. The build keeps this image apart, and
+   pushes it, only when the image depends on the files in `.devcontainer/` alone: no
+   Dockerfile, build context or local feature outside `.devcontainer/`, and no
+   `${localEnv:…}`, `${env:…}`, `${localWorkspaceFolder…}` or `${devcontainerId}` in
+   `image`, `build` or `features`. Otherwise it prints `build: kept no separate
+   environment image, since <reason>; the target image contains the whole build`. When
+   the documents set `build.environment_image`, the build skips this step and pulls that
+   image, with `build: pulled the environment image <image> in <seconds>s; the
+   environment step is skipped`.
+2. The target step builds the target image from the environment image, tagged
+   `<build.image_destination>:<run id>`. It adds Chromium, ffmpeg and the parsers, as
+   **The tools step** in this section describes, and makes the wall user, `wall.user` in
+   `forager.yaml`, the image's user. Then it copies the repository to `/workspace` and
+   runs the configuration's commands there, as the wall user.
+
+The `docker build` steps get the run's proxy as Docker's predefined build arguments,
+`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY` and `FTP_PROXY`, which the image does
+not keep. The configuration's commands get the proxy, and the run's authorities as
+`ca.pem` when the run has them, from a folder bound read-only at `/qory/proxy`, never from
+the container's environment. So `ssh`, `git://`, anything over UDP, and a pull from a
+registry outside the run's egress fail in the build. [Nested Docker](#nested-docker) lists
+the hosts that a pull from Docker Hub needs.
+
+The helper then pushes the environment image, when the build kept one apart, then the
+target image, with `docker push` through the run's proxy and a docker configuration that
+has no login. It writes what it pushed, or why it did not, to `out/result.json`. From the
+result, qory writes `dev.qory.run.built` with the target image by digest, its size in the
+registry, the commit the build fetched, and `build.environment_ref`. The event has the
+environment image by digest when the build pushed one or started from
+`build.environment_image`. It has the configuration's base image by digest when the build
+resolved it, and none when the build started from `build.environment_image`, or when the
+Dockerfile starts `FROM scratch` or from an image whose name or platform is known only
+during the build. The build's last line is `build: built <image> in <seconds>s: <size>`,
+with the size such as `4.1 GiB (4400000000 bytes)`.
+
+**The tools step.** The target step adds these tools to the image it starts from, whether
+the configuration builds that image or names a prebuilt one, such as
+`mcr.microsoft.com/devcontainers/base`. The run's sessions find them without a download:
+
+- Chromium at `/usr/bin/chromium`, and `ffmpeg` with `ffprobe`, with Noto's fonts for
+  Latin and other scripts, CJK, and color emoji. Where Chromium comes from depends on the
+  base image:
+  - **Debian**, any release: `apt-get` installs the `chromium` package.
+  - **Ubuntu 22.04 and 24.04**, `amd64` and `arm64`: Ubuntu's `chromium` package is a
+    snap, which does not run in a container, so the step downloads Chrome for Testing
+    159.0.8154.6, the Chromium of Playwright 1.65.1 (browser revision 1255), from
+    `https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.6/`. `curl`
+    allows `https` only and follows no redirect. The step checks the archive's sha256
+    sum, which is in `internal/prebuild/tools.go`, before it extracts the archive to
+    `/opt/qory/chromium`, owned by root, and links `/usr/bin/chromium` to it. It installs
+    the libraries that Playwright's `install-deps` lists for the release, `curl`, and
+    `unzip` with `apt-get`. A base that has a file at `/usr/bin/chromium` stops the step,
+    and the build's log has `Remove /usr/bin/chromium from the base image: the build links
+    it to Chromium in /opt/qory/chromium`.
+
+  `apt-get` installs `ffmpeg`, the fonts and the libraries with no recommended packages
+  from the apt sources that the base image has, and removes its archives and lists in the
+  same layer. Their versions are the ones the base image's suite serves on the day of the
+  build, so they differ between builds.
+- The Node parsers in `/opt/qory/parsers`, as in the `agent` image (see [Qory's
+  images](#qorys-images)): a copy of the folder of the same path in the `prebuild` image.
+  The folder belongs to root and is read-only for every other user.
+- `node`, when the base image has none on its `PATH`: a copy of the `prebuild` image's
+  `/usr/local/bin/node`, Node 24. An image that has `node` keeps it. The parsers need
+  Node 20.19 or later.
+
+Then the step checks, as the wall user, that Chromium starts, `ffmpeg`, `ffprobe` and
+`node` run, each parser loads at the version of `package.json`, and the wall user cannot
+write to `/opt/qory/parsers`. The build's log prints the versions of Chromium, ffmpeg,
+ffprobe, node and each parser. A failed check prints its fix first in the build's log, and
+the run stops with `build: read the build log for the step that failed, adding Chromium,
+ffmpeg and the parsers`, then the last line that `docker build` wrote to stderr. Behind
+the wall, `apt-get` reaches the base image's apt sources, and on Ubuntu `curl` reaches
+`storage.googleapis.com`, through the run's proxy, so the run's egress must include them.
+`storage.googleapis.com` is the one host of the download.
+
+Before it builds a layer, the step reads `ID` and `VERSION_ID` of `/etc/os-release`, the
+architecture, and whether `apt-get` and `node` are on the `PATH`, in a container of the
+base image with no network. It stops when the base is not Debian, or Ubuntu 22.04 or 24.04
+for `amd64` or `arm64`, with `apt-get`. The line after `build: ` is the fix, and the next
+line has the image's value in quotes, at most 32 characters of it, or `empty`:
+
+- `use a Debian or Ubuntu image: the build adds Chromium only to these`, then `this
+  image's ID is "<ID>"`;
+- `use Ubuntu 22.04 or 24.04, or Debian: the build adds Chromium only to these`, then
+  `this image is Ubuntu "<VERSION_ID>"`;
+- `use an amd64 or arm64 Ubuntu image: the build adds Chromium only for these`, then
+  `this image's architecture is "<architecture>"`;
+- `use a Debian or Ubuntu image that has apt-get: the build installs ffmpeg and fonts
+  with it`, with no next line;
+- `use a base image with sh and /etc/os-release: the build could not read its system`,
+  then the last line that the container wrote to stderr, when the container fails.
+
+An Alpine base, or an Ubuntu base of another release, stops the build this way. A
+`prebuild` image that is not built FROM the `agent` image stops the build with `build the
+prebuild image FROM Qory's agent image, which has the parsers`, then `the folder
+/opt/qory/parsers has none`. When neither the base image nor the `prebuild` image has
+`node`, the build stops with `use a base image that has node, or build the prebuild image
+FROM Qory's agent image`, then `there is no node program at /usr/local/bin/node`.
+
+The step adds about 1.6 GiB to the image, measured on
+`mcr.microsoft.com/devcontainers/base` for arm64 (1.3 GiB before, 3.0 GiB after), and
+about 1.4 GiB on `mcr.microsoft.com/devcontainers/typescript-node` (2.7 GiB before, 4.1
+GiB after).
+
+**The size limit.** The build keeps an image of any size, unless the documents' `build`
+has `largest_prebuilt_image_bytes`: an integer of 1 or more, in decimal bytes, as Docker
+shows sizes (10 GB is `10000000000`). With the member, the build reads the size of the
+repository's image with `docker image inspect`. The repository's image is the image of
+the environment step, or the image of `build.environment_image`, before the tools step:
+the limit does not count what qory adds. On
+`mcr.microsoft.com/devcontainers/typescript-node`, a repository image of 2.7 GiB (2.9 GB)
+is under a limit of `3000000000`, and is kept although the final image is 4.1 GiB.
+
+When the size is greater than the limit, the build stops before the tools step, and
+pushes nothing. It removes an image it built, and leaves the image of
+`build.environment_image`. The run closes `failed` with the reason
+`prebuilt_image_too_large`, and qory exits 1 with these lines:
+
+```text
+qory run: build: The repository's image is over the limit for a prebuilt image.
+  The image is 5.0 GB (5000000001 bytes), before qory adds Chromium, ffmpeg and the parsers.
+  The limit is 5.0 GB (5000000000 bytes). The image is removed.
+```
+
+The last line has no `The image is removed.` when the build started from
+`build.environment_image`. A repository image of exactly the limit is kept. Documents
+that set the member to anything but an integer from 1 to 9223372036854775807, `null`
+included, stop the run with `it breaks documents.schema.json`: see [What the run takes
+from the response](#what-the-run-takes-from-the-response).
+
 #### The run's harness
 
 The documents contain the harness, a harness document like a checkout's `harness.yaml`,

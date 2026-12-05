@@ -47,13 +47,14 @@ release may change what an existing document does, and states it under Upgrading
     Forager's build join runs `qory run prebuild-step` behind the wall, with none of the
     run's variables. It builds on the wall's nested Docker in two steps: the environment
     image from the development container configuration, tagged
-    `<environment_destination>:<run id>`, then the target image from it, with the agent
-    added, tagged `<image_destination>:<run id>`. It pushes the environment image, when
-    the build keeps one apart and the documents set no `environment_image`, then the
-    target image, through the run's proxy with no login, and writes the result to
-    `out/result.json`. The build pulls the base image by digest first, with `build:
-    pulled the base image <name>@sha256:<digest> in <n>s`. This machine's Docker engine
-    builds and keeps none of the images, and its registry logins are not read.
+    `<environment_destination>:<run id>`, then the target image from it, with the tools
+    and the wall user added, tagged `<image_destination>:<run id>`. It pushes the
+    environment image, when the build keeps one apart and the documents set no
+    `environment_image`, then the target image, through the run's proxy with no login,
+    and writes the result to `out/result.json`. The build pulls the base image by
+    digest first, with `build: pulled the base image <name>@sha256:<digest> in <n>s`.
+    This machine's Docker engine builds and keeps none of the images, and its registry
+    logins are not read.
   - The build uses the run's proxy without its user name and password: the
     `devcontainer` command, the build's steps, the configuration's commands and the push
     reach the outside through the proxy, and the password reaches none of them, no image
@@ -99,8 +100,8 @@ release may change what an existing document does, and states it under Upgrading
     before the build join or the switch, ends as one it closes during a session does,
     with the control plane's reason. A build that fails closes the run `failed` with
     `environment_image_missing` when the documents' `environment_image` is not in its
-    registry, `prebuilt_image_too_large` when the target image is over the limit, and
-    `prebuild_failed` otherwise. When the `devcontainer` command fails, the error ends
+    registry, `prebuilt_image_too_large` when the repository's image is over the limit,
+    and `prebuild_failed` otherwise. When the `devcontainer` command fails, the error ends
     with the command's error, such as `devcontainer read-configuration exited with status
     1: Command failed: id -u -n`, also when the command logged it below the info level;
     node's warnings are never that line. When the build wrote no error to its result,
@@ -1959,7 +1960,7 @@ release may change what an existing document does, and states it under Upgrading
   has no push credential, so qory pushed nothing.` The fetch, the
   runtime's install, and the build of the target's image stay on the run's proxy.
 - The build of a run's target image applies the instance's Largest prebuilt image
-  setting, which the run documents carry as `largest_prebuilt_image_bytes`, in decimal
+  setting, which the run documents carry as `build.largest_prebuilt_image_bytes`, in decimal
   bytes. The limit applies to the repository's image, before qory adds Chromium, ffmpeg
   and the parsers. When that image is larger, the build stops before the tools step with
   `The repository's image is over the limit for a prebuilt image.` on line 1,
