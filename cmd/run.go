@@ -726,9 +726,17 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// A run whose documents have a build that this machine's settings cannot run
 			// opens with no container too, and closes machine_setup_invalid.
 			if userErr == nil {
-				if userErr = fromCode.buildOn(conf.Forager); userErr != nil && walled {
+				if userErr = fromCode.buildOn(conf.Forager, walled); userErr != nil && walled {
 					spec.Wall = noContainers{spec.Wall}
 				}
+			}
+			// building is the build of a run whose documents have one, nil for any other run:
+			// the run opens in the image of wall.prebuild_image, which has nested Docker, and
+			// switches to the image it builds, see [runBuild].
+			var building *runBuild
+			if userErr == nil && fromCode != nil && fromCode.build != nil {
+				building = newRunBuild(fromCode, spec.RunID, state, user, conf.Forager.Wall, spec.Limits)
+				spec.StartImage = building.startImage
 			}
 			run, err := openRun(ctx, spec.OpenSpec)
 			if err != nil {
@@ -1184,7 +1192,14 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				case later:
 					// Session 1 made the checkout's mounts, and checked them.
 				case readOnly:
-					if err := readOnlyCheckout(&spec, at.root, fromCode.workflow, run.Image(), startedRun); err != nil {
+					// A run that builds opens in the build's image, which has nested Docker: its
+					// read rules check the image it switches to, see buildWork.
+					img := run.Image()
+					opened := &img
+					if building != nil {
+						opened = nil
+					}
+					if err := readOnlyCheckout(&spec, at.root, fromCode.workflow, opened, startedRun); err != nil {
 						return false, err
 					}
 					// The checkout's mount is read-only by now, so any other mount that writes stops.
@@ -1409,6 +1424,31 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				installed[name] = in
 				return nil
 			}
+			// leaveOut moves setupDeadline on by the time since started, for a step that does
+			// not count in the setup's limit: the steps before session 1, and the fetch and the
+			// build of a run that builds its image.
+			leaveOut := func(started time.Time) {
+				cancelSetup()
+				setupDeadline = setupDeadline.Add(time.Since(started))
+				setupCtx, cancelSetup = context.WithDeadline(ctx, setupDeadline)
+			}
+			// buildWork runs the build of a run that builds its image, once the harness is
+			// composed, see [runBuild.join]: the build join, dev.qory.run.built and the switch to
+			// the built image, and then, for a read run, the read rules' check of that image. No
+			// setup container runs yet, and no host step is open: the setup starts after the
+			// image's fetch, and the compose step has exited. The build has its own limit, and
+			// does not count in the setup's.
+			buildWork := func() error {
+				enter(stepBuild)
+				defer leaveOut(time.Now())
+				if err := building.join(ctx, run, said, record); err != nil {
+					return err
+				}
+				if readOnly {
+					return readImageChecked(fromCode.workflow, run.Image(), startedRun)
+				}
+				return nil
+			}
 			// hostWork is the run's work on this machine before its session joins, in two
 			// steps of the run's record: the fetch, when the run configuration lists
 			// repositories, and the compose. When the run configuration lists repositories,
@@ -1440,13 +1480,22 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if err := fromCode.readWorkItem(ctx, run, setupDeadline); err != nil {
 					return &runLineError{err}
 				}
-				if fetches {
-					var err error
-					if branch, err = fromCode.readBranch(ctx, run, setupDeadline); err != nil {
-						return &runLineError{err}
+				// A run that builds its image fetches the head of its target's default branch for
+				// the build in the same fetch step, after the run's repositories, also when it
+				// fetches none of them.
+				if fetches || building != nil {
+					if fetches {
+						var err error
+						if branch, err = fromCode.readBranch(ctx, run, setupDeadline); err != nil {
+							return &runLineError{err}
+						}
 					}
 					enter(stepFetch)
-					err = inStep(run, streams.errOut, event.StepFetch, fetchStepNameOn(branch, fromCode, listed), stopped, func(w io.Writer) error {
+					// A fetch for the build past its limit ends the step cancelled, as a step past
+					// the setup's limit does.
+					past := false
+					fetchStopped := func() bool { return past || stopped() }
+					err := inStep(run, streams.errOut, event.StepFetch, fetchStepNameOn(branch, fromCode, listed), fetchStopped, func(w io.Writer) error {
 						h, err := run.HostProxy()
 						if err != nil {
 							return &runLineError{noHostProxy(err, code != nil)}
@@ -1454,14 +1503,24 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						secretmask.Default().AddURLPassword(h.proxy.URL)
 						// The host proxy closes with the fetch, before the compose starts.
 						defer h.close()
-						target := fromCode.fetchTarget()
-						target.Branch = branch
-						if _, err := preparation.RunAt(setupCtx, cwd, os.Environ(), runValues(run), target, h.proxy, w); err != nil {
-							return &runLineError{err}
+						if fetches {
+							target := fromCode.fetchTarget()
+							target.Branch = branch
+							if _, err := preparation.RunAt(setupCtx, cwd, os.Environ(), runValues(run), target, h.proxy, w); err != nil {
+								return &runLineError{err}
+							}
+							// A failed capture stops a later session alone, see [laterTarget.ready].
+							laterAt.capture(setupCtx, fromCode, run, cwd, h.proxy, w)
 						}
-						// A failed capture stops a later session alone, see [laterTarget.ready].
-						laterAt.capture(setupCtx, fromCode, run, cwd, h.proxy, w)
-						return nil
+						if building == nil {
+							return nil
+						}
+						enter(stepBuildFetch)
+						defer leaveOut(time.Now())
+						err = building.fetch(ctx, h, run.System(), w)
+						var limit *buildPastLimit
+						past = errors.As(err, &limit)
+						return err
 					})
 					if err != nil {
 						return err
@@ -1527,6 +1586,12 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				})
 				if err != nil {
 					return err
+				}
+				// The build join comes before anything that reads the run's image.
+				if building != nil {
+					if err := buildWork(); err != nil {
+						return err
+					}
 				}
 				// A home whose push checks qory cannot run stops the run here, before the
 				// setup and the agent. The run's forwarder checks the POSTs from behind the
@@ -1730,9 +1795,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				}
 				defer cancelSteps()
 				folder, err := runPlannedSteps(stepsCtx, steps, run, &spec, 1, said)
-				cancelSetup()
-				setupDeadline = setupDeadline.Add(time.Since(started))
-				setupCtx, cancelSetup = context.WithDeadline(ctx, setupDeadline)
+				leaveOut(started)
 				if err != nil {
 					return &runLineError{err}
 				}
@@ -1839,6 +1902,15 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				said("the record is in " + record)
 				return reported(&exitError{code: exitTimeout})
 			}
+			// buildTimedOut closes a run whose fetch or build for its image, step, passed that
+			// part's limit, as a setup past its limit ends: cancelled with timeout, exit 124.
+			buildTimedOut := func(step prepStep) error {
+				closeRun(session.Outcome{State: event.StateCancelled, Reason: event.ReasonTimeout, ExitCode: exitTimeout})
+				lines.done(nil)
+				u.Fail(codeLine(buildPastLimitLine(step, name, dispatched)))
+				said("the record is in " + record)
+				return reported(&exitError{code: exitTimeout})
+			}
 			// stepsTimedOut closes a run whose steps before session 1 used its whole time limit,
 			// as a session at its time limit ends: cancelled with timeout, exit 124.
 			stepsTimedOut := func() error {
@@ -1877,6 +1949,11 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				prepErr = userErr
 				if prepErr == nil && walled && in != "" {
 					prepErr = fromCode.inputsMounted(in, spec.given)
+				}
+				// A run that builds checks its image and its policy before it fetches anything.
+				if prepErr == nil && building != nil {
+					cleanups = append(cleanups, func() { building.remove(said) })
+					prepErr = building.checkOpen(run, record)
 				}
 				if prepErr == nil {
 					prepErr = hostWork()
@@ -1934,11 +2011,14 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			if firstHooks != nil && (ctx.Err() != nil || !time.Now().Before(setupDeadline) || prepErr != nil) {
 				firstHooks.write()
 			}
+			var buildPast *buildPastLimit
 			switch {
 			case ctx.Err() != nil:
 				return stoppedBeforeJoin(1)
 			case errors.Is(prepErr, errStepsUsedTheLimit):
 				return stepsTimedOut()
+			case errors.As(prepErr, &buildPast):
+				return buildTimedOut(buildPast.step)
 			case !time.Now().Before(setupDeadline):
 				return setupTimedOut()
 			case prepErr != nil:
@@ -2699,6 +2779,9 @@ type openedRun interface {
 	// SwitchImage switches a walled run, once, to the image ref that its build join made,
 	// pinned by digest, after that join and before any other; see [session.Run.SwitchImage].
 	SwitchImage(ctx context.Context, ref string) (session.Image, error)
+	// Built writes the run's dev.qory.run.built, once, with no host step open; see
+	// [session.Run.Built].
+	Built(b session.Built) error
 	Close(ctx context.Context, out session.Outcome) (*session.Closed, error)
 	// StartStep starts a step of the run's host work, of kind fetch, compose, push, machine
 	// or copy.
