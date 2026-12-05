@@ -1359,7 +1359,9 @@ the reason `timeout`, and `qory run` exits 124 with a line that names the step (
 does](#what-qory-run-does)). The compose stops at the limit too: qory stops the git command
 that fetches a source of the harness. Setup commands that run inside the agent's container, with
 `wall.setup: inside`, run in the join, so the session's time limit covers them in place of
-this one.
+this one. The fetch and the build of a run that builds its target's image have limits of
+their own, and do not count in this one: see [The build of the target's
+image](#the-build-of-the-targets-image).
 
 A walled write run in a copy can run past the limit: its setup removal has up to 2 minutes, and its git session
 up to 5 minutes, plus a minute for each 20,000 files, folders and links in the copy and a minute for each 2 GiB
@@ -2864,6 +2866,54 @@ These stop it after the redemption, exit 1. The code is used, so each needs a ne
   without a run code prints `run again: the run's host proxy, through which qory fetches
   the run's code, did not open: <error>`
 
+#### The build of the target's image
+
+A run whose documents have `build` builds its target's image first, and then works in
+that image. The build runs once per run, before session 1. Later sessions and reviews use
+the built image.
+
+1. The run opens in the image that `wall.prebuild_image` names: an entry of
+   `wall.images` with `docker: true` and a runtime such as `sysbox-runc`. `wall.image`
+   stays the run's default image, and the push checks run in it. The machine also needs
+   `wall.user`, and `pool.registry` above both places of `build`.
+2. The run stops before the build when its policy selects another image, with `ask Qory
+   Apiary's instance admin: the run's policy selects the image <image>, and a run that
+   builds its target's image starts in wall.prebuild_image; the code is used` and the
+   reason `machine_setup_invalid`. It also stops when its policy is not the one of the
+   server's run configuration, with `build: set a run configuration for the run's
+   workspace in Qory Apiary: the build runs under its policy alone, and the run's policy
+   is <source>`.
+3. The fetch step fetches the head of the target's default branch, after the run's
+   repositories, into a folder of its own: `pool/runs/<run id>` in qory's state
+   directory, outside the working folder. The step's log says `fetching <repository> at
+   its default branch's head to build the environment image` first. A run that fetches
+   none of its repositories still has the fetch step, for this fetch alone.
+4. After the compose, Forager's `build join` step runs `qory run prebuild-step` behind
+   the wall, in that folder. The build gets none of the run's variables: none of the
+   server's, of `--env` or of `wall.env`. It gets the proxy, without its password, and
+   `QORY_RUN_ID`.
+5. qory checks the build's result, writes `dev.qory.run.built`, and switches the run to
+   the built image, `<build.image_destination>@<digest>`. `wall.images_allow` must cover
+   `build.image_destination`. While the gateway answers the switch with 503, qory sends
+   the same image again, 3 times in all.
+6. The run then goes on as any run, in the built image: the read rules of a read run
+   check that image, then come the image's fetch, the hooks, the setup and the sessions.
+
+The fetch for the build may take 15 minutes and the build 30 minutes. Neither counts in
+the 30 minutes of the steps before the agent's start. Past its limit, the run ends
+`cancelled` with the reason `timeout` and exits 124, with `the run was cancelled during
+the fetch of the target's default branch for the build:` or `the run was cancelled
+during the build of the environment image:`, then `the fetch for the build may take at
+most 15 minutes; the code is used` or `the build may take at most 30 minutes; the code
+is used`.
+
+A build that fails ends the run `failed`, with its line, which starts with `build: `, and
+one of these reasons: `environment_image_missing` when the environment image is not in its
+registry, `prebuilt_image_too_large` when the image is larger than the run allows, and
+`prebuild_failed` for any other failure. When the build wrote no cause, the line after it,
+`the build's last line: <line>`, quotes the last line the build wrote. A run stopped during
+the build ends as any run stopped before its session.
+
 #### The run's harness
 
 The documents contain the harness, a harness document like a checkout's `harness.yaml`,
@@ -4332,8 +4382,9 @@ The runs of a pool share none of these:
   the wall when the run closes, and this machine's Docker engine holds none of them.
 
 [Sysbox](https://github.com/nestybox/sysbox) runs on Linux only, and nested Docker needs
-Docker Engine 28 or later. A pool needs Sysbox for a run whose image sets `docker: true`.
-A pool whose runs use no such image needs no Sysbox.
+Docker Engine 28 or later. A pool needs Sysbox for a run whose image sets `docker: true`,
+and for a run that builds its target's image, which opens in the image of
+`wall.prebuild_image`. A pool whose runs use no such image needs no Sysbox.
 
 ### A machine with a separate access key, behind a gateway
 
