@@ -43,6 +43,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -56,6 +57,7 @@ import (
 	"github.com/qoryai/forager/accesskey"
 	"github.com/qoryai/forager/event"
 	"github.com/qoryai/forager/policy"
+	"github.com/qoryai/forager/server"
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/forager/sink"
 	"github.com/qoryai/forager/wall"
@@ -73,6 +75,11 @@ import (
 
 // FetchLimit is the time limit of the fetch, [Settings.FetchHead], which the caller sets.
 const FetchLimit = 15 * time.Minute
+
+// JoinLimit is the time limit of the build's session, [Settings.JoinBuild]: the build's
+// limit, [devimage.Limit], and 10 minutes for the push of its images and the read of
+// their digests.
+const JoinLimit = devimage.Limit + 10*time.Minute
 
 // fetchPrefix starts each line and error of [preparation.RunPrebuild].
 const fetchPrefix = "qory run: "
@@ -97,6 +104,8 @@ const (
 	textNotServer   = buildPrefix + "set a run configuration for the run's workspace in Qory Apiary: the build runs under its policy alone, and the run's policy is %s"
 	textNotRegistry = "set pool.registry to the registry of Qory Apiary's QORY_REGISTRY, or ask its instance admin: the run's %s is not under %s"
 	textNotJoined   = buildPrefix + "check the wall and wall.prebuild_image in the run configuration's forager.yaml: the build's session behind the wall did not start: %s"
+	textRefused     = buildPrefix + "the gateway did not start the build: %s"
+	textNoAnswer    = buildPrefix + "take the work item in again in Qory Apiary: the gateway did not answer the start of the build, so qory cannot tell whether the build ran"
 	textNoResult    = buildPrefix + "check the build's lines behind the wall: its result, out/" + ResultFile + ", could not be read: %s"
 	textStepExited  = buildPrefix + "check the build's lines behind the wall: the step %s and wrote no error"
 	textResultPlace = buildPrefix + "check the build's lines behind the wall: its result has the image %s for the run's %s, which is %s"
@@ -185,12 +194,15 @@ type Joiner interface {
 // empty, mounted writable, as places a walled run writes. dir is the build folder, as
 // [Settings.MakeDir] makes it, with the build's code fetched into work. The session gets
 // no variable of this machine's, none of the run's and no model key: the wall gives it
-// the run's proxy and bundle, and nothing else. Its output goes to the log. It reads
+// the run's proxy and bundle, and nothing else. It may take [JoinLimit]: past it, the
+// result has TimedOut. Its output goes to the log. It reads
 // r's RunID, places and LargestImageBytes alone, and of s, RunConfig, User, Exec, Limits
 // and Log; the caller checks that User is set. It returns the
 // session's result, and the error of a session that did not start or that ctx's end
-// stopped, a failure of [contracts.EndCodePrebuildFailed]; [ReadBuild] then reads what
-// the build wrote.
+// stopped, a failure of [contracts.EndCodePrebuildFailed]: [textRefused] for a join the
+// gateway refused, [textNoAnswer] for one it may have taken with no answer, and
+// [textNotJoined] for a session that did not start. [ReadBuild] then reads what the
+// build wrote.
 func (s Settings) JoinBuild(ctx context.Context, j Joiner, r Run, dir string) (*session.Result, error) {
 	work, out := filepath.Join(dir, "work"), filepath.Join(dir, "out")
 	if err := os.Mkdir(out, 0o700); err != nil {
@@ -206,16 +218,16 @@ func (s Settings) JoinBuild(ctx context.Context, j Joiner, r Run, dir string) (*
 	// The session masks its output with the run's mask list, so lines gets it as it is: a
 	// second pass would mask inside a placeholder, such as qory-proxy-password.
 	lines := s.lines()
-	// Deny "*" leaves out every variable of the server's, the run's and the machine's; the
-	// session sets no Run, Machine, LaunchDefaults or LaunchFixed, and Env has nothing.
-	// The wall's and Forager's names stay: the proxy, with no password in a build
-	// session, NO_PROXY, the bundle's variables and QORY_RUN_ID.
+	// A build session takes none of the server's variables by Forager's rule; it sets no
+	// Run, Machine, LaunchDefaults or LaunchFixed, and Env has nothing. The wall's and
+	// Forager's names stay: the proxy, with no password in a build session, NO_PROXY,
+	// the bundle's variables and QORY_RUN_ID.
 	joined, err := j.Join(ctx, session.SessionSpec{
 		Command: wall.HelperPath, Args: append(slices.Clone(StepArgs), st.Args()...), Dir: work,
 		Mounts: []wall.Mount{{Path: out}}, Written: []string{work, out},
 		ForagerFiles: []string{filepath.Join(s.RunConfig, "qory")},
-		Exec:         s.Exec, Limits: s.Limits, Build: true,
-		Env: []string{}, Variables: session.Variables{Deny: []string{"*"}},
+		Exec:         s.Exec, Limits: s.Limits, Build: true, Timeout: JoinLimit,
+		Env:   []string{},
 		Stdin: strings.NewReader(""), Stdout: lines, Stderr: lines,
 	})
 	lines.Flush()
@@ -223,9 +235,30 @@ func (s Settings) JoinBuild(ctx context.Context, j Joiner, r Run, dir string) (*
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf(textStoppedBuild, context.Cause(ctx))
 		}
-		return nil, fmt.Errorf(textNotJoined, integration.Printable(exports.HideError(err).Error()))
+		return nil, joinError(err)
 	}
 	return joined, nil
+}
+
+// joinError is the error of a build join that failed with err: the gateway refused it
+// with a status or a coded refusal, [textRefused]; it got no answer, or an answer that
+// could not be read, so the gateway may have taken it, [textNoAnswer]; or the session did
+// not start behind the wall, [textNotJoined].
+func joinError(err error) error {
+	var (
+		status   *server.StatusError
+		refusal  *accesskey.Refusal
+		refused  *session.Refusal
+		document *server.DocumentError
+		link     *url.Error
+	)
+	switch {
+	case errors.As(err, &status) || errors.As(err, &refusal) || errors.As(err, &refused):
+		return fmt.Errorf(textRefused, integration.Printable(exports.HideError(err).Error()))
+	case errors.As(err, &document) || errors.As(err, &link) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF):
+		return errors.New(textNoAnswer)
+	}
+	return fmt.Errorf(textNotJoined, integration.Printable(exports.HideError(err).Error()))
 }
 
 // ReadBuild reads the result the build of r wrote in dir/out, after [Settings.JoinBuild]

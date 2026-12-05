@@ -1054,9 +1054,10 @@ func TestBuildCommands(t *testing.T) {
 		t.Errorf("the session's mounts %+v, written %q, exec %q, limits %+v, forager files %q", j.Mounts, j.Written, j.Exec, j.Limits, j.ForagerFiles)
 	}
 	// The session is the run's build join, and gets nothing of this machine's or the
-	// run's: an empty environment, every variable denied, no launch values and no model
-	// key, which a bare runtime behind a wall does not take.
-	if !j.Build || j.Env == nil || len(j.Env) != 0 || !reflect.DeepEqual(j.Variables, session.Variables{Deny: []string{"*"}}) ||
+	// run's: an empty environment, no variable, no launch values and no model key, which
+	// a bare runtime behind a wall does not take; Forager leaves the server's variables
+	// out of a build session. It may take the build's limit and the time of its push.
+	if !j.Build || j.Env == nil || len(j.Env) != 0 || !reflect.DeepEqual(j.Variables, session.Variables{}) || j.Timeout != prebuild.JoinLimit ||
 		j.LaunchFixed != nil || j.LaunchDefaults != nil || j.ModelProviderCredentialName != "" || j.HarnessHome != "" || len(j.Harness) != 0 || len(j.Setup) != 0 || j.Interactive {
 		t.Errorf("the session got build %v, env %q, variables %+v, launch %q %q, model key %v, harness %q %v, setup %v", j.Build, j.Env, j.Variables, j.LaunchFixed, j.LaunchDefaults, j.ModelProviderCredentialName != "", j.HarnessHome, j.Harness, j.Setup)
 	}
