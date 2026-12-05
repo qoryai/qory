@@ -4931,31 +4931,39 @@ func toolFixes(dir string, err error) []string {
 		return nil
 	}
 	var fixes []string
-	data, readErr := os.ReadFile(filepath.Join(dir, "session.jsonl"))
-	if readErr == nil {
-		var text []byte
-		for line := range bytes.Lines(data) {
-			var ev struct {
-				Type string `json:"type"`
-				Data struct {
-					Stream string `json:"stream"`
-					Bytes  string `json:"bytes"`
-					Step   int    `json:"step"`
-				} `json:"data"`
-			}
-			if json.Unmarshal(line, &ev) != nil || ev.Type != event.RunLog || ev.Data.Step != exited.Step || ev.Data.Stream != "stderr" {
-				continue
-			}
-			if chunk, err := base64.StdEncoding.DecodeString(ev.Data.Bytes); err == nil {
-				text = append(text, chunk...)
-			}
-		}
+	if text, ok := stepStderr(dir, exited.Step); ok {
 		fixes = image.SessionCheckFixes(string(text))
 	}
 	if fixes == nil && exited.ExitCode == 127 {
 		fixes = []string{image.SessionShellFix()}
 	}
 	return fixes
+}
+
+// stepStderr is the stderr of the step numbered step of the run with the record dir, from
+// its session.jsonl; ok is false when that file cannot be read.
+func stepStderr(dir string, step int) (text []byte, ok bool) {
+	data, err := os.ReadFile(filepath.Join(dir, "session.jsonl"))
+	if err != nil {
+		return nil, false
+	}
+	for line := range bytes.Lines(data) {
+		var ev struct {
+			Type string `json:"type"`
+			Data struct {
+				Stream string `json:"stream"`
+				Bytes  string `json:"bytes"`
+				Step   int    `json:"step"`
+			} `json:"data"`
+		}
+		if json.Unmarshal(line, &ev) != nil || ev.Type != event.RunLog || ev.Data.Step != step || ev.Data.Stream != "stderr" {
+			continue
+		}
+		if chunk, err := base64.StdEncoding.DecodeString(ev.Data.Bytes); err == nil {
+			text = append(text, chunk...)
+		}
+	}
+	return text, true
 }
 
 // runSetup makes the setup of a walled run whose run configuration lists repositories,

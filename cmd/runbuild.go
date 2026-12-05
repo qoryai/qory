@@ -3,7 +3,6 @@ package cmd
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -268,40 +267,29 @@ func buildCause(record string) string {
 		return ""
 	}
 	step := 0
-	var text []byte
 	for line := range bytes.Lines(data) {
 		var ev struct {
 			Type string `json:"type"`
 			Data struct {
-				Kind   string `json:"kind"`
-				Stream string `json:"stream"`
-				Bytes  string `json:"bytes"`
-				Step   int    `json:"step"`
+				Kind string `json:"kind"`
+				Step int    `json:"step"`
 			} `json:"data"`
 		}
-		if json.Unmarshal(line, &ev) != nil {
-			continue
-		}
-		switch {
-		case ev.Type == event.StepStarted && ev.Data.Kind == event.StepBuildJoin:
-			step, text = ev.Data.Step, nil
-		case ev.Type == event.RunLog && step > 0 && ev.Data.Step == step && ev.Data.Stream == "stderr":
-			if chunk, err := base64.StdEncoding.DecodeString(ev.Data.Bytes); err == nil {
-				text = append(text, chunk...)
-			}
+		if json.Unmarshal(line, &ev) == nil && ev.Type == event.StepStarted && ev.Data.Kind == event.StepBuildJoin {
+			step = ev.Data.Step
 		}
 	}
+	if step == 0 {
+		return ""
+	}
+	text, _ := stepStderr(record, step)
 	last := ""
 	for l := range strings.Lines(string(text)) {
 		if l = strings.TrimSpace(l); l != "" {
 			last = l
 		}
 	}
-	last = integration.Printable(last)
-	if r := []rune(last); len(r) > maxCauseLine {
-		last = string(r[:maxCauseLine]) + "..."
-	}
-	return last
+	return integration.PrintableWithin(last, maxCauseLine)
 }
 
 // buildPastLimitLine is the error of a run whose build ran past the limit of step, see
