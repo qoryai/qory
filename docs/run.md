@@ -2904,34 +2904,41 @@ the built image.
    it may take the switch later, such as with 503, qory sends the same image again,
    waiting longer each time, for up to 2 minutes. A switch still refused ends the run
    `failed` with `prebuild_failed` and `take the work item in again in Qory Apiary: the
-   run built its image, and could not start in it; the code is used`. A switch to an
-   image outside `wall.images_allow` ends it with `machine_setup_invalid` and the line of
-   step 1.
+   run built its image, and could not start in it; the code is used`. When a container
+   of the run may still run after the failed switch, the line names the cause before
+   `; the code is used`. A switch to an image outside `wall.images_allow` ends it with
+   `machine_setup_invalid` and the line of step 1.
 6. The run then goes on as any run, in the built image: the read rules of a read run
    check that image, then come the image's fetch, the hooks, the setup and the sessions.
 
 The fetch for the build may take 15 minutes and the build 30 minutes. Neither counts in
 the 30 minutes of the steps before the agent's start. The build's session, with the push
-of its images, may take 40 minutes. Past its limit, the run ends
-`cancelled` with the reason `timeout` and exits 124, with `the run was cancelled during
-the fetch of the target's default branch for the build:` or `the run was cancelled
-during the build of the environment image:`, then `the fetch for the build may take at
-most 15 minutes; the code is used` or `the build may take at most 30 minutes; the code
+of its images, may take 40 minutes. Past its limit, the run ends `cancelled` with the
+reason `timeout` and exits 124, with `the run was cancelled during the fetch of the
+target's default branch for the build:` or `the run was cancelled during the build of
+the environment image:`, then the limit it ran past: `the fetch for the build may take
+at most 15 minutes; the code is used`, `the build may take at most 30 minutes; the code
+is used`, or, for the build's session, `the build may take at most 40 minutes; the code
 is used`.
 
 A build that fails ends the run `failed`, with its line, which starts with `build: `, and
 one of these reasons: `environment_image_missing` when the environment image is not in its
 registry, `prebuilt_image_too_large` when the image is larger than the run allows, and
 `prebuild_failed` for any other failure. When the build wrote no error to its result, the
-line after it, `the build's last line: <line>`, quotes the last line the build wrote. A
-build join that the gateway refused ends the run `failed` with `prebuild_failed` and
-`build: take the work item in again in Qory Apiary: the gateway refused the start of the
-build: <refusal>`; one it did not answer, with `build: take the work item in again in
-Qory Apiary: the gateway did not answer the start of the build, so qory cannot tell
-whether the build ran`. A run stopped during the fetch or the build ends as any run
-stopped before its session, and a run the control plane closes during the build ends as
-one it closes during a session, with `and the build was stopped`. The build's lines go to
-stderr and the step's log, never to the status descriptor.
+line after it, `the build's last line: <line>`, quotes the last line the build wrote.
+qory reads the result only when it is a regular file of at most 1 MiB. A build join
+the gateway returned an error for ends the run `failed` with `prebuild_failed` and
+`build: take the work item in again in Qory Apiary: the gateway returned an error for
+the start of the build: <error>`; one that got no response, with `build: take the work
+item in again in Qory Apiary: the start of the build got no response from the gateway,
+so qory cannot tell whether the build ran`; one whose gateway did not prove the key
+that the run key names, with `build: ask Qory Apiary's instance admin to check the
+run's gateway: <cause>, so qory cannot tell whether the build ran`. A run stopped
+during the fetch or the build ends as any run stopped before its session. A run the
+control plane closes during the build, or ends before the build join or the switch,
+ends as one it closes during a session, with the control plane's reason and `and the
+build was stopped`. The build's lines go to stderr and the step's log as the build
+wrote them, with no `qory run: ` before them, and never to the status descriptor.
 
 #### The run's harness
 

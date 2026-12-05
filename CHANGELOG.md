@@ -83,21 +83,30 @@ release may change what an existing document does, and states it under Upgrading
   - The fetch for the build may take 15 minutes and the build 30 minutes, and neither
     counts in the 30 minutes of the steps before the agent's start; the build's session,
     with the push, may take 40 minutes. Past its limit, the run closes `cancelled` with
-    `timeout` and exits 124. A build join the gateway refused closes the run `failed`
-    with `prebuild_failed` and `build: take the work item in again in Qory Apiary: the
-    gateway refused the start of the build: <refusal>`; one it did not answer, with `build: take the work item in again in Qory Apiary: the
-    gateway did not answer the start of the build, so qory cannot tell whether the build
-    ran`. A run the control plane closes during the build ends as one it closes during a
-    session does. A build that fails closes the run
-    `failed` with `environment_image_missing` when the documents' `environment_image` is
-    not in its registry, `prebuilt_image_too_large` when the target image is over the
-    limit, and `prebuild_failed` otherwise. When the `devcontainer` command fails, the
-    error ends with the command's error, such as `devcontainer read-configuration exited
-    with status 1: Command failed: id -u -n`, also when the command logged it below the
-    info level; node's warnings are never that line. When the build wrote no error to
-    its result, the next line, `the build's last line: <line>`, quotes the last line it wrote. In the
-    step's log, docker's lines do not end with a carriage return or a blank line, and a
-    failed docker command adds no line `Exit code <n>`.
+    `timeout` and exits 124, and the line names the limit it ran past. A build join the
+    gateway returned an error for closes the run `failed` with `prebuild_failed` and
+    `build: take the work item in again in Qory Apiary: the gateway returned an error for
+    the start of the build: <error>`; one that got no response, with `build: take the
+    work item in again in Qory Apiary: the start of the build got no response from the
+    gateway, so qory cannot tell whether the build ran`; one whose gateway did not prove
+    the key the run key names, with `build: ask Qory Apiary's instance admin to check the
+    run's gateway: <cause>, so qory cannot tell whether the build ran`. A switch that
+    failed and may have left a container of the run running ends with `take the work
+    item in again in Qory Apiary: the run built its image, and could not start in it:
+    <cause>; the code is used`. A run the control plane closes during the build, or ends
+    before the build join or the switch, ends as one it closes during a session does,
+    with the control plane's reason. A build that fails closes the run `failed` with
+    `environment_image_missing` when the documents' `environment_image` is not in its
+    registry, `prebuilt_image_too_large` when the target image is over the limit, and
+    `prebuild_failed` otherwise. When the `devcontainer` command fails, the error ends
+    with the command's error, such as `devcontainer read-configuration exited with status
+    1: Command failed: id -u -n`, also when the command logged it below the info level;
+    node's warnings are never that line. When the build wrote no error to its result,
+    the next line, `the build's last line: <line>`, quotes the last line it wrote. qory
+    does not read a result that is not a regular file. The build's lines show as the
+    build wrote them, with no `qory run: ` before them, and never reach the descriptor of
+    `QORY_STATUS_FD`. In the step's log, docker's lines do not end with a carriage return
+    or a blank line, and a failed docker command adds no line `Exit code <n>`.
 - An entry of `exports.modules` may be a map, `{name: nextjs, path:
   software-factory/technologies/nextjs}`, so a repository can keep a module in a folder
   inside another module. The module is read from the folder at `path` under the modules
