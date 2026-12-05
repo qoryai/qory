@@ -3,6 +3,8 @@
 package cmd_test
 
 import (
+	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,6 +15,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/qoryai/forager/session"
 
 	"github.com/qoryai/qory/internal/statusfd"
 )
@@ -116,4 +120,44 @@ func TestARunMasksItsLinesOnTheStatusDescriptor(t *testing.T) {
 		t.Errorf("the descriptor got %q, want the record's line with the value as ***", status)
 	}
 	lacks(t, out, value)
+}
+
+// TestABuildsLinesReachNoStatusDescriptor is a run that builds its target's image, with
+// QORY_STATUS_FD set, whose build writes a line that looks like one of qory's: the line
+// reaches the output as the build wrote it, and not the descriptor, which gets qory's own
+// lines.
+func TestABuildsLinesReachNoStatusDescriptor(t *testing.T) {
+	const line = "qory run: the build wrote this line"
+	p := buildRepo(t, "read")
+	built := p.buildJoin
+	p.buildJoin = func(ctx context.Context, spec session.SessionSpec) (*session.Result, error) {
+		fmt.Fprintln(spec.Stderr, line)
+		return built(ctx, spec)
+	}
+	const fd = 239
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if err := unix.Dup2(int(w.Fd()), fd); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	defer statusfd.Close()
+	t.Setenv(statusfd.Env, strconv.Itoa(fd))
+	got := p.run(t, func(string) {}, nil)
+	if got.err != nil {
+		t.Fatalf("%v\n%s", got.err, got.out)
+	}
+	statusfd.Close()
+	r.SetReadDeadline(time.Now().Add(10 * time.Second))
+	status, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wants(t, got.out, line+"\n")
+	if strings.Contains(string(status), "the build wrote this line") || !strings.Contains(string(status), "qory run: ") {
+		t.Errorf("the descriptor got %q, want qory's lines and none of the build's", status)
+	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -23,6 +24,7 @@ import (
 	"github.com/qoryai/forager/event"
 	"github.com/qoryai/forager/server"
 	"github.com/qoryai/forager/session"
+	"github.com/qoryai/forager/wall"
 	"github.com/qoryai/integrations/contracts"
 
 	"github.com/qoryai/qory/cmd"
@@ -344,7 +346,7 @@ func TestARunBuildsOnceForAllItsSessions(t *testing.T) {
 
 // TestARunWhoseBuildFailsEndsBeforeItsSession is a run whose build join fails: the gateway
 // refuses it, it gets no answer, the session does not start, the build writes an error,
-// it writes no result, it runs past its limit, its session runs past its outer bound, or
+// it writes no result or one that is a FIFO or a link, it runs past its limit, its session runs past its outer bound, or
 // the control plane closes the run during it. Each ends the run before its session, with
 // its line once, writes no dev.qory.run.built and switches to no image. The build's last
 // line in the record joins the line only when the build wrote no error.
@@ -384,7 +386,7 @@ func TestARunWhoseBuildFailsEndsBeforeItsSession(t *testing.T) {
 			return func(context.Context, session.SessionSpec) (*session.Result, error) { return &res, nil }
 		}
 	}
-	const noAnswer = "qory run: build: take the work item in again in Qory Apiary: the gateway did not answer the start of the build, so qory cannot tell whether the build ran\n"
+	const noAnswer = "qory run: build: take the work item in again in Qory Apiary: the start of the build got no response from the gateway, so qory cannot tell whether the build ran\n"
 	for _, c := range []struct {
 		name   string
 		join   func(*testing.T, *pushRepo) join
@@ -395,7 +397,7 @@ func TestARunWhoseBuildFailsEndsBeforeItsSession(t *testing.T) {
 		lacks  string
 	}{
 		{"refused", fails(&accesskey.Refusal{Code: "build_join_used", Status: http.StatusConflict}), string(contracts.EndCodePrebuildFailed), event.StateFailed, 1,
-			"qory run: build: take the work item in again in Qory Apiary: the gateway refused the start of the build: build_join_used", ""},
+			"qory run: build: take the work item in again in Qory Apiary: the gateway returned an error for the start of the build: build_join_used", ""},
 		{"no answer", fails(&url.Error{Op: "Post", URL: "http://127.0.0.1:9/runs", Err: io.EOF}), string(contracts.EndCodePrebuildFailed), event.StateFailed, 1, noAnswer, "Open a new run"},
 		{"no session", fails(errors.New("the wall did not start")), string(contracts.EndCodePrebuildFailed), event.StateFailed, 1,
 			"qory run: build: check the wall and wall.prebuild_image in the run configuration's forager.yaml: the build's session behind the wall did not start: the wall did not start\n", ""},
@@ -411,6 +413,22 @@ func TestARunWhoseBuildFailsEndsBeforeItsSession(t *testing.T) {
 		{"no result", func(t *testing.T, _ *pushRepo) join {
 			return standIn(t, "", 3)
 		}, string(contracts.EndCodePrebuildFailed), event.StateFailed, 1, "qory run: build: check the build's lines behind the wall: its result, out/result.json, could not be read: ", "the build's last line"},
+		{"a FIFO for its result", func(t *testing.T, _ *pushRepo) join {
+			return func(_ context.Context, spec session.SessionSpec) (*session.Result, error) {
+				if err := syscall.Mkfifo(filepath.Join(spec.Mounts[0].Path, "result.json"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return &session.Result{State: event.StateSucceeded}, nil
+			}
+		}, string(contracts.EndCodePrebuildFailed), event.StateFailed, 1, "qory run: build: check the build's lines behind the wall: its result, out/result.json, could not be read: ", ""},
+		{"a link for its result", func(t *testing.T, _ *pushRepo) join {
+			return func(_ context.Context, spec session.SessionSpec) (*session.Result, error) {
+				if err := os.Symlink("/dev/zero", filepath.Join(spec.Mounts[0].Path, "result.json")); err != nil {
+					t.Fatal(err)
+				}
+				return &session.Result{State: event.StateSucceeded}, nil
+			}
+		}, string(contracts.EndCodePrebuildFailed), event.StateFailed, 1, "qory run: build: check the build's lines behind the wall: its result, out/result.json, could not be read: ", ""},
 		{"no result, a last line", func(t *testing.T, p *pushRepo) join {
 			return lastLine(p, standIn(t, "", 3))
 		}, string(contracts.EndCodePrebuildFailed), event.StateFailed, 1, "\n  the build's last line: ERROR: failed to solve: exit code 1\n", ""},
@@ -419,9 +437,15 @@ func TestARunWhoseBuildFailsEndsBeforeItsSession(t *testing.T) {
 		}, event.ReasonTimeout, event.StateCancelled, 124,
 			"the run was cancelled during the build of the environment image:\n  the build may take at most 30 minutes; the code is used\n", ""},
 		{"session past its bound", ends(session.Result{State: event.StateCancelled, Reason: event.ReasonTimeout, TimedOut: true, ExitCode: -1}), event.ReasonTimeout, event.StateCancelled, 124,
-			"the run was cancelled during the build of the environment image:\n  the build may take at most 30 minutes; the code is used\n", ""},
-		{"run closed", ends(session.Result{RunClosed: true, ClosedReason: event.ReasonStopped, State: event.StateCancelled, Reason: event.ReasonStopped, ExitCode: -1}), "", event.StateFailed, 1,
+			"the run was cancelled during the build of the environment image:\n  the build may take at most 40 minutes; the code is used\n", ""},
+		{"run closed, stopped", ends(session.Result{RunClosed: true, ClosedReason: event.ReasonStopped, State: event.StateCancelled, ExitCode: -1}), "", event.StateFailed, 1,
 			"the run was cancelled, with no outcome given, and the build was stopped\n", "out/result.json"},
+		{"run closed, session lost", ends(session.Result{RunClosed: true, ClosedReason: event.ReasonSessionLost, State: event.StateCancelled, ExitCode: -1}), "", event.StateFailed, 1,
+			"the run was lost: it lost contact with the gateway for ", "out/result.json"},
+		{"run closed, batch refused", ends(session.Result{RunClosed: true, ClosedReason: event.ReasonBatchRefused, State: event.StateCancelled, ExitCode: -1}), "", event.StateFailed, 1,
+			"the run failed: its events could not be recorded, and the build was stopped\n", "out/result.json"},
+		{"run ended at the build join", fails(&accesskey.Refusal{Code: event.ReasonStopped, Status: http.StatusGone, Text: "the run has ended already"}), "", event.StateFailed, 1,
+			"the run was cancelled, with no outcome given, and the build was stopped\n", "build: "},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := buildRepo(t, "read")
@@ -484,15 +508,22 @@ func TestARunStoppedDuringItsBuildEndsAsAStop(t *testing.T) {
 // TestTheSwitchIsSentAgainWithTheSameImage is a run whose gateway answers the switch to the
 // built image in turn with errors, then with the image:
 //   - two 503s, as while the gateway reopens the run, or Forager's errors that ask for the
-//     same switch again: the run sends the same image again, and goes on to its session;
-//   - 503s until the time for the switch is over: the run closes failed prebuild_failed,
-//     with a line for the person, having sent the same image each time;
+//     same switch again, also when they wrap a 502 or a 429: the run sends the same image
+//     again, and goes on to its session;
+//   - 503s until the time for the switch is over, or a send that gets no answer: the run
+//     closes failed prebuild_failed, with a line for the person, having sent the same
+//     image each time;
 //   - image_not_allowed: the run sends it once and closes failed machine_setup_invalid;
+//   - a 410: the run ended at the control plane, and ends as a run it closed;
+//   - an error that may have left a container running: the line names its cause;
 //   - another error: the run sends it once and closes failed prebuild_failed.
 func TestTheSwitchIsSentAgainWithTheSameImage(t *testing.T) {
 	busy := &server.StatusError{What: "the switch", Status: http.StatusServiceUnavailable}
 	again := errors.New("Call SwitchImage again with the same reference: the wall did not start in the switched image.")
 	back := errors.New("Switch the image again once the gateway is back: it did not accept the build join's last events within 10s.")
+	wrapped := fmt.Errorf("Call SwitchImage again with the same reference: %w", &server.StatusError{What: "the switch", Status: http.StatusBadGateway})
+	wrappedRefusal := fmt.Errorf("Call SwitchImage again with the same reference: %w", &accesskey.Refusal{Code: "too_many", Status: http.StatusTooManyRequests})
+	hang := errors.New("no answer")
 	const failedLine = "qory run: take the work item in again in Qory Apiary: the run built its image, and could not start in it; the code is used\n"
 	for _, c := range []struct {
 		name    string
@@ -505,7 +536,13 @@ func TestTheSwitchIsSentAgainWithTheSameImage(t *testing.T) {
 	}{
 		{"two 503s", []error{busy, busy}, false, 3, true, "", ""},
 		{"Forager's errors", []error{again, back}, false, 3, true, "", ""},
+		{"Forager's errors around a 502 and a 429", []error{wrapped, wrappedRefusal}, false, 3, true, "", ""},
 		{"503s until the time is over", []error{busy}, true, 0, false, string(contracts.EndCodePrebuildFailed), failedLine},
+		{"a send with no answer", []error{hang}, false, 1, false, string(contracts.EndCodePrebuildFailed), failedLine},
+		{"a 410", []error{&accesskey.Refusal{Code: event.ReasonBatchRefused, Status: http.StatusGone, Text: "the image was not switched: the run has ended already"}}, false, 1, false, "",
+			"the run failed: its events could not be recorded, and the build was stopped\n"},
+		{"a container kept", []error{wall.ContainerKeptError(errors.New("the wall's container did not stop"))}, false, 1, false, string(contracts.EndCodePrebuildFailed),
+			"qory run: take the work item in again in Qory Apiary: the run built its image, and could not start in it: the wall's container did not stop; the code is used\n"},
 		{"image not allowed", []error{&accesskey.Refusal{Code: "image_not_allowed", Status: http.StatusForbidden}}, false, 1, false, string(contracts.EndCodeMachineSetupInvalid),
 			"qory run: add registry.example.com/targets/0123456789abcdef to wall.images_allow in forager.yaml: a run that builds its target's image starts in the image it pushes there; the code is used\n"},
 		{"another error", []error{errors.New("Open a new run to switch to another image: the run switched to x, and switches once.")}, false, 1, false, string(contracts.EndCodePrebuildFailed), failedLine},
@@ -515,11 +552,18 @@ func TestTheSwitchIsSentAgainWithTheSameImage(t *testing.T) {
 			p := buildRepo(t, "read")
 			var mu sync.Mutex
 			var refs []string
-			p.switchImage = func(_ context.Context, ref string) (session.Image, error) {
+			p.switchImage = func(ctx context.Context, ref string) (session.Image, error) {
 				mu.Lock()
 				defer mu.Unlock()
 				refs = append(refs, ref)
 				switch {
+				case c.errs[0] == hang:
+					select {
+					case <-ctx.Done():
+					case <-time.After(30 * time.Second):
+						t.Error("the switch's send did not end at the time for the switch")
+					}
+					return session.Image{}, ctx.Err()
 				case c.always:
 					return session.Image{}, c.errs[0]
 				case len(refs) <= len(c.errs):

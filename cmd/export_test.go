@@ -718,6 +718,17 @@ type nowhere struct {
 	// it, and walled whether the run opened with a wall.
 	buildJoined, joined, built, maybeBuilt, walled bool
 	switched                                       string
+	// checkShut is Forager's error of SetRunAPICheck once the setup, a step container or a
+	// numbered join started, the first of them; nil before.
+	checkShut error
+}
+
+// shutCheck makes every later SetRunAPICheck return err, unless an earlier call shut it,
+// as Forager's run does.
+func (n *nowhere) shutCheck(err error) {
+	if n.checkShut == nil {
+		n.checkShut = err
+	}
 }
 
 // errMaybeBuilt is Forager's error of every call but Close after a build join that got
@@ -1033,6 +1044,7 @@ func (n *nowhere) Join(ctx context.Context, spec session.SessionSpec) (*session.
 	} else {
 		n.note("join")
 		n.joined = true
+		n.shutCheck(errors.New("Call SetRunAPICheck before the first numbered Join: a session joined the run."))
 	}
 	if n.values.Real {
 		return n.at.run.Join(ctx, spec)
@@ -1079,8 +1091,8 @@ func (n *nowhere) Built(b session.Built) error {
 // check.
 func (n *nowhere) SetRunAPICheck(check func(context.Context, session.RunAPIRequest) (*session.RunAPIRefusal, error)) error {
 	n.note("set run API check")
-	if !n.values.Real && n.joined {
-		return errors.New("Call SetRunAPICheck before the first Join: a session joined the run.")
+	if !n.values.Real && n.checkShut != nil {
+		return n.checkShut
 	}
 	if n.values.SetRunAPICheck != nil {
 		if err := n.values.SetRunAPICheck(check); err != nil {
@@ -1102,6 +1114,7 @@ func (n *nowhere) Setup(ctx context.Context, spec session.SetupSpec) error {
 	}
 	n.note("setup")
 	n.setupUp, n.unprivileged = true, spec.Unprivileged
+	n.shutCheck(errors.New("Call SetRunAPICheck before Setup: the setup started."))
 	if n.values.Real {
 		return n.at.run.Setup(ctx, spec)
 	}
@@ -1153,6 +1166,7 @@ func (n *nowhere) RunStep(ctx context.Context, spec session.StepSpec) (*session.
 		return nil, errors.New("Start the setup with Unprivileged to run steps beside it.")
 	}
 	n.note("run " + spec.Name)
+	n.shutCheck(errors.New("Call SetRunAPICheck before the first step: a step container ran."))
 	if n.values.RunStep != nil {
 		return n.values.RunStep(ctx, spec)
 	}
@@ -1194,7 +1208,7 @@ func (n *nowhere) SwitchImage(ctx context.Context, ref string) (session.Image, e
 	}
 	n.note("switch image")
 	if n.at != nil {
-		// The run at the gateway switches; n keeps the image, so its own rules of the
+		// The run at the gateway switches; n keeps the image, so the fake's rules of the
 		// calls that wait for the switch pass after it.
 		img, err := n.at.run.SwitchImage(ctx, ref)
 		if err == nil {

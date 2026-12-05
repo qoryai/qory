@@ -1908,12 +1908,12 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				said("the record is in " + record)
 				return reported(&exitError{code: exitTimeout})
 			}
-			// buildTimedOut closes a run whose fetch or build for its image, step, passed that
+			// buildTimedOut closes a run whose fetch or build for its image, e, passed that
 			// part's limit, as a setup past its limit ends: cancelled with timeout, exit 124.
-			buildTimedOut := func(step prepStep) error {
+			buildTimedOut := func(e *buildPastLimit) error {
 				closeRun(session.Outcome{State: event.StateCancelled, Reason: event.ReasonTimeout, ExitCode: exitTimeout})
 				lines.done(nil)
-				u.Fail(codeLine(buildPastLimitLine(step, name, dispatched)))
+				u.Fail(codeLine(buildPastLimitLine(e, name, dispatched)))
 				said("the record is in " + record)
 				return reported(&exitError{code: exitTimeout})
 			}
@@ -2027,7 +2027,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			case errors.Is(prepErr, errStepsUsedTheLimit):
 				return stepsTimedOut()
 			case errors.As(prepErr, &buildPast):
-				return buildTimedOut(buildPast.step)
+				return buildTimedOut(buildPast)
 			case errors.As(prepErr, &buildClosed):
 				// The control plane closed the run during the build: the run ends as a
 				// session's run that it closed does, with the build where the runtime would be.

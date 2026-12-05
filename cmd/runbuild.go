@@ -49,6 +49,9 @@ const (
 	textBuildLastLine = "%s\n  the build's last line: %s"
 	// textSwitchFailed ends a run that built its image and could not switch to it.
 	textSwitchFailed = "take the work item in again in Qory Apiary: the run built its image, and could not start in it" + codeUsed
+	// textSwitchKept ends a run that built its image and could not switch to it, with a
+	// container of the run that may still run, and the switch's cause.
+	textSwitchKept = "take the work item in again in Qory Apiary: the run built its image, and could not start in it: %s" + codeUsed
 	// textBuildAllow stops a run that builds whose wall.images_allow does not cover the
 	// place of the built image, with that place.
 	textBuildAllow = "add %s to wall.images_allow in forager.yaml: a run that builds its target's image starts in the image it pushes there" + codeUsed
@@ -152,10 +155,12 @@ func (b *runBuild) checkOpen(run openedRun, record string) error {
 }
 
 // buildPastLimit is the error of a part of the build that ran past its limit, step the
-// part, [stepBuildFetch] or [stepBuild]: the run ends as a setup past its limit does.
+// part, [stepBuildFetch] or [stepBuild], and limit the limit it ran past: the run ends as
+// a setup past its limit does.
 type buildPastLimit struct {
-	step prepStep
-	err  error
+	step  prepStep
+	limit time.Duration
+	err   error
 }
 
 func (e *buildPastLimit) Error() string { return e.err.Error() }
@@ -194,7 +199,7 @@ func (b *runBuild) fetch(ctx context.Context, h hostProxy, system string, w io.W
 	case err == nil:
 		return nil
 	case ctx.Err() == nil && errors.Is(context.Cause(fetchCtx), errFetchLimit):
-		return &buildPastLimit{step: stepBuildFetch, err: err}
+		return &buildPastLimit{step: stepBuildFetch, limit: prebuild.FetchLimit, err: err}
 	}
 	return &runLineError{err}
 }
@@ -204,8 +209,9 @@ func (b *runBuild) fetch(ctx context.Context, h hostProxy, system string, w io.W
 // to the built image: image_destination, pinned by the digest of the checked result,
 // see [switchImage]. A build that failed is the run's failure, with the build's end code,
 // see [prebuild.ReadBuild]; a build past its limit is a [*buildPastLimit], and a run the
-// control plane closed during the build a [*buildRunClosed]. A stop at ctx's end
-// returns ctx's error. record is the run's record, which [buildCause] reads.
+// control plane closed during the build, or ended before the build join or the switch,
+// a [*buildRunClosed]. A stop at ctx's end returns ctx's error. record is the run's
+// record, which [buildCause] reads.
 func (b *runBuild) join(ctx context.Context, run openedRun, log func(string), record string) error {
 	b.settings.Log = log
 	r := b.part()
@@ -214,23 +220,26 @@ func (b *runBuild) join(ctx context.Context, run openedRun, log func(string), re
 	case ctx.Err() != nil:
 		return ctx.Err()
 	case err != nil:
+		if closed := endedAtGateway(err); closed != nil {
+			return closed
+		}
 		return &runLineError{&reasonError{code: string(contracts.EndCodePrebuildFailed), text: err.Error()}}
 	case joined.RunClosed:
-		return &buildRunClosed{res: joined}
+		return &buildRunClosed{res: closedBuild(joined)}
 	case joined.TimedOut:
-		return &buildPastLimit{step: stepBuild, err: errors.New("the build's session ran past its limit")}
+		return &buildPastLimit{step: stepBuild, limit: prebuild.JoinLimit, err: errors.New("the build's session ran past its limit")}
 	}
 	built, code, err := prebuild.ReadBuild(ctx, r, b.dir, joined)
 	switch {
 	case ctx.Err() != nil:
 		return ctx.Err()
 	case prebuild.PastLimit(err):
-		return &buildPastLimit{step: stepBuild, err: err}
+		return &buildPastLimit{step: stepBuild, limit: devimage.Limit, err: err}
 	case err != nil:
 		text := err.Error()
 		// The error the build wrote is the line; the record's last line says more only when
 		// the build wrote none.
-		if !wroteError(b.dir) {
+		if !prebuild.WroteError(err) {
 			if last := buildCause(record); last != "" {
 				text = fmt.Sprintf(textBuildLastLine, text, last)
 			}
@@ -246,8 +255,12 @@ func (b *runBuild) join(ctx context.Context, run openedRun, log func(string), re
 		switch {
 		case ctx.Err() != nil:
 			return ctx.Err()
+		case endedAtGateway(err) != nil:
+			return endedAtGateway(err)
 		case errors.As(err, &refusal) && refusal.Code == codeImageNotAllowed:
 			return &runLineError{&reasonError{code: string(contracts.EndCodeMachineSetupInvalid), text: fmt.Sprintf(textBuildAllow, integration.Printable(exports.Value(b.build.ImageDestination, false)))}}
+		case errors.Is(err, wall.ErrContainerKept):
+			return &runLineError{&reasonError{code: string(contracts.EndCodePrebuildFailed), text: fmt.Sprintf(textSwitchKept, integration.Printable(exports.HideError(err).Error()))}}
 		}
 		return &runLineError{&reasonError{code: string(contracts.EndCodePrebuildFailed), text: textSwitchFailed}}
 	}
@@ -264,6 +277,32 @@ const codeImageNotAllowed = "image_not_allowed"
 type buildRunClosed struct{ res *session.Result }
 
 func (e *buildRunClosed) Error() string { return "the run was closed during the build" }
+
+// closedBuild is res, the result of a build session the control plane closed, with the
+// reason of the run's end: Forager's build session has the control plane's code in
+// ClosedReason alone, and run_closed stands for a code qory has no outcome for, as
+// [gatewayEndedResend] reads it.
+func closedBuild(res *session.Result) *session.Result {
+	r := *res
+	if r.Reason == "" {
+		r.Reason = r.ClosedReason
+		if !outcomeOf("", r.Reason).known {
+			r.Reason = event.ReasonRunClosed
+		}
+	}
+	return &r
+}
+
+// endedAtGateway is the [*buildRunClosed] of err, the error of the build join or of the
+// switch, when it is the gateway's 410: the run ended at the control plane, with the
+// 410's code. It is nil for any other error.
+func endedAtGateway(err error) *buildRunClosed {
+	var refusal *accesskey.Refusal
+	if !errors.As(err, &refusal) || refusal.Status != http.StatusGone {
+		return nil
+	}
+	return &buildRunClosed{res: closedBuild(&session.Result{RunClosed: true, State: event.StateCancelled, ClosedReason: refusal.Code, ExitCode: -1})}
+}
 
 // fetchStepName is the name of the fetch step of a run that fetches none of its
 // repositories and fetches its target for the build alone, as [fetchStepName] names the
@@ -292,28 +331,18 @@ func (b *runBuild) remove(said func(string)) {
 	}
 }
 
-// wroteError reports whether the build folder dir has the build's result file with an
-// error in it: the cause the build wrote.
-func wroteError(dir string) bool {
-	data, err := os.ReadFile(filepath.Join(dir, "out", prebuild.ResultFile))
-	if err != nil {
-		return false
-	}
-	var got struct {
-		Error string `json:"error"`
-	}
-	return json.Unmarshal(data, &got) == nil && got.Error != ""
-}
-
 // switchImage switches the run's image to ref, the built image pinned by its digest.
 // While the gateway answers that it may take the switch later, see [switchAgain], it
 // sends the same ref again for up to [switchFor], waiting longer each time; never
-// another ref. The error is the last send's.
+// another ref. Each send ends at the end of switchFor, so a send that hangs does not
+// keep the run past it. The error is the last send's.
 func switchImage(ctx context.Context, run openedRun, ref string) error {
 	deadline := time.Now().Add(switchFor)
 	wait := switchWait
 	for {
-		_, err := run.SwitchImage(ctx, ref)
+		sendCtx, cancel := context.WithDeadline(ctx, deadline)
+		_, err := run.SwitchImage(sendCtx, ref)
+		cancel()
 		if err == nil || !switchAgain(err) || time.Now().Add(wait).After(deadline) {
 			return err
 		}
@@ -327,9 +356,14 @@ func switchImage(ctx context.Context, run openedRun, ref string) error {
 }
 
 // switchAgain reports whether err, a switch's error, says the same switch may pass if
-// sent again: a 503 from the gateway, as while it closes or reopens the run, or one of
-// Forager's errors that asks for the same switch again, whose fix starts its text.
+// sent again: one of Forager's errors that asks for the same switch again, whose fix
+// starts its text, whatever cause it wraps; or a 503 from the gateway, as while it
+// closes or reopens the run.
 func switchAgain(err error) bool {
+	text := err.Error()
+	if strings.HasPrefix(text, "Call SwitchImage again with the same reference") || strings.HasPrefix(text, "Switch the image again once the gateway is back") {
+		return true
+	}
 	var (
 		status  *server.StatusError
 		refusal *accesskey.Refusal
@@ -340,8 +374,7 @@ func switchAgain(err error) bool {
 	case errors.As(err, &refusal):
 		return refusal.Status == http.StatusServiceUnavailable
 	}
-	text := err.Error()
-	return strings.HasPrefix(text, "Call SwitchImage again with the same reference") || strings.HasPrefix(text, "Switch the image again once the gateway is back")
+	return false
 }
 
 // buildCause is the last line the run's build join wrote to stderr, as the record at
@@ -378,12 +411,8 @@ func buildCause(record string) string {
 	return integration.PrintableWithin(last, maxCauseLine)
 }
 
-// buildPastLimitLine is the error of a run whose build ran past the limit of step, see
-// [setupPassed].
-func buildPastLimitLine(step prepStep, runtime string, dispatched bool) error {
-	limit := prebuild.FetchLimit
-	if step == stepBuild {
-		limit = devimage.Limit
-	}
-	return setupPassed(step, runtime, limit, dispatched)
+// buildPastLimitLine is the error of a run whose part of the build, e, ran past its
+// limit, see [setupPassed].
+func buildPastLimitLine(e *buildPastLimit, runtime string, dispatched bool) error {
+	return setupPassed(e.step, runtime, e.limit, dispatched)
 }
