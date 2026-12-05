@@ -288,7 +288,8 @@ var escapes = regexp.MustCompile("(\u009b|\x1b\\[)[0-?]*[ -/]*[@-~]")
 // such as read-configuration writes the error it stops with as a text event of level
 // debug, which the text log at info leaves out. node writes a crash, such as "FATAL
 // ERROR: ... heap limit", or an uncaught exception's stack, as lines that are not
-// events, after the text events, the version line among them.
+// events, after the text events, the version line among them. node's warnings, lines
+// that start "(node:" or "(Use `node --trace-", are never the failure line.
 type cliLog struct {
 	log  io.Writer
 	buf  []byte
@@ -297,6 +298,13 @@ type cliLog struct {
 	// plain says the last line that is not an event, in rest, came after the kept text.
 	plain bool
 	rest  lastLine
+}
+
+// nodeWarning reports whether l is a line of a warning node writes to standard error:
+// "(node:<pid>) ..." and the hint after it, "(Use `node --trace-...".
+func nodeWarning(l []byte) bool {
+	t := bytes.TrimSpace(l)
+	return bytes.HasPrefix(t, []byte("(node:")) || bytes.HasPrefix(t, []byte("(Use `node --trace-"))
 }
 
 // event is a line of the devcontainer command's JSON log.
@@ -344,6 +352,10 @@ func (c *cliLog) flush() error {
 func (c *cliLog) line(l []byte) error {
 	var e event
 	if json.Unmarshal(bytes.TrimRight(l, "\r\n"), &e) != nil || !e.known() {
+		// node's warnings, such as a deprecation, are never the failure line.
+		if nodeWarning(l) {
+			return c.write(l)
+		}
 		_, _ = c.rest.Write(l)
 		if len(bytes.TrimSpace(l)) > 0 {
 			c.plain = true

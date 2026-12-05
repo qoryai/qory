@@ -84,6 +84,25 @@ func TestCLILogKeepsTheFirstLineOfAnError(t *testing.T) {
 	}
 }
 
+// TestCLILogSkipsNodesWarnings is a log whose last lines are node's deprecation warning,
+// after a text event and a plain line: the failure line is the plain line, and the log
+// has the warning.
+func TestCLILogSkipsNodesWarnings(t *testing.T) {
+	const warning = "(node:42) [DEP0040] DeprecationWarning: The `punycode` module is deprecated.\n(Use `node --trace-deprecation ...` to show where the warning was created)\n"
+	data := `{"type":"text","level":3,"timestamp":1764895253069,"text":"Resolving features"}` + "\nError: the build stopped\n" + warning
+	c, log := logOf(t, []byte(data), 5)
+	if got := c.String(); got != "Error: the build stopped" {
+		t.Errorf("the failure line is %q", got)
+	}
+	if !strings.HasSuffix(log, warning) {
+		t.Errorf("the log is\n%s", log)
+	}
+	c, _ = logOf(t, []byte(`{"type":"text","level":3,"timestamp":1764895253069,"text":"Resolving features"}`+"\n"+warning), 5)
+	if got := c.String(); got != "Resolving features" {
+		t.Errorf("with a warning alone after the text, the failure line is %q", got)
+	}
+}
+
 // TestCLILogWritesTheTextLog is the log of a successful build: the lines --log-format
 // text writes. The two differ only where docker's output is: the text log ends each of
 // its lines with \r\n and adds a blank line after them, and the JSON log has the lines
