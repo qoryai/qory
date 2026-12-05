@@ -96,7 +96,7 @@ func TestARunBuildsItsImageAtARealGateway(t *testing.T) {
 	p := newPushRepo(t, "read")
 	out := filepath.Join(os.Getenv("XDG_STATE_HOME"), "qory", "pool", "runs", keyRunID, "out")
 	docker, log := buildingDocker(t, out)
-	writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml"), buildYAML(t, docker, buildAgent)+"  images_allow: [registry.example.com/targets/]\n")
+	writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml"), buildYAML(t, docker, buildAgent))
 	p.change = withBuild
 	p.real = true
 	p.gatewayServer = buildControl(t)

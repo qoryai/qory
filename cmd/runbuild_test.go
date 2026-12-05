@@ -2,8 +2,12 @@ package cmd_test
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,21 +19,26 @@ import (
 	"testing"
 	"time"
 
+	"github.com/qoryai/forager/accesskey"
 	"github.com/qoryai/forager/event"
 	"github.com/qoryai/forager/server"
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/integrations/contracts"
 
 	"github.com/qoryai/qory/cmd"
+	"github.com/qoryai/qory/internal/pool/prebuild"
+	"github.com/qoryai/qory/internal/preparation"
+	"github.com/qoryai/qory/internal/proxygit"
 	"github.com/qoryai/qory/internal/proxygit/proxygittest"
 )
 
 // buildAgent is a wall.image pinned by its digest.
 const buildAgent = "registry.example.com/agents/qory@sha256:1111111111111111111111111111111111111111111111111111111111111111"
 
-// buildImages are wall.images with the image a build runs in, and wall.prebuild_image
-// naming it, as lines of the wall section.
-const buildImages = "  images:\n    prebuild: {ref: registry.example.com/agents/prebuild@sha256:3333333333333333333333333333333333333333333333333333333333333333, runtime: sysbox-runc, docker: true}\n  prebuild_image: prebuild\n"
+// buildImages are wall.images with the image a build runs in, wall.prebuild_image
+// naming it, and wall.images_allow covering the built image's place, as lines of the
+// wall section.
+const buildImages = "  images:\n    prebuild: {ref: registry.example.com/agents/prebuild@sha256:3333333333333333333333333333333333333333333333333333333333333333, runtime: sysbox-runc, docker: true}\n  prebuild_image: prebuild\n  images_allow: [registry.example.com/targets/]\n"
 
 // The places of the documents' build, see [withBuild], the digests a build's result has
 // for them, and the result, as qory run prebuild-step writes it.
@@ -114,6 +123,8 @@ func TestARunWithABuildNeedsTheMachinesBuildSettings(t *testing.T) {
 		{"no prebuild image", "", "  image: " + buildAgent + "\n  user: \"1000:1000\"\n", wallLine},
 		{"places off the registry", registry, "  image: " + buildAgent + "\n  user: \"1000:1000\"\n" + buildImages,
 			"qory run: set pool.registry to the registry of Qory Apiary's QORY_REGISTRY, or ask its instance admin: the run's environment_destination is not under \"registry.example.com/targets\"; the code is used\n"},
+		{"no images_allow for the built image", "", "  image: " + buildAgent + "\n  user: \"1000:1000\"\n" + strings.Replace(buildImages, "registry.example.com/targets/", "registry.example.com/other/", 1),
+			"qory run: add registry.example.com/targets/0123456789abcdef to wall.images_allow in forager.yaml: a run that builds its target's image starts in the image it pushes there; the code is used\n"},
 		{"every setting", "pool:\n  registry: registry.example.com\n  run_config: /srv/pool/runs\n", "  image: " + buildAgent + "\n  user: \"1000:1000\"\n" + buildImages, ""},
 		{"image by tag", "", "  image: example.com/agent:1\n  user: \"1000:1000\"\n" + buildImages, ""},
 	} {
@@ -154,19 +165,30 @@ func TestARunWithABuildNeedsTheMachinesBuildSettings(t *testing.T) {
 }
 
 // TestARunWithABuildNeedsTheMachinesBuildSettingsWithNoWall is a run from a run code whose
-// documents have a build, on a machine whose forager.yaml has no wall section: the run
-// stops with the fix on its line, exit 1, closes failed machine_setup_invalid, and its
-// session never joins.
+// documents have a build, on a machine whose forager.yaml has no wall section, or with the
+// build's settings and --wall none: the run stops with the line that it needs a wall,
+// exit 1, closes failed machine_setup_invalid, and its session never joins.
 func TestARunWithABuildNeedsTheMachinesBuildSettingsWithNoWall(t *testing.T) {
-	p := newPushRepo(t, "read")
-	writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml"), "pool:\n  registry: registry.example.com\n  run_config: /srv/pool/runs\n")
-	p.change = withBuild
-	r := p.run(t, func(string) { t.Error("the session joined") }, nil)
-	if cmd.ExitCode(r.err) != 1 {
-		t.Errorf("%v (exit %d), want 1\n%s", r.err, cmd.ExitCode(r.err), r.out)
+	const pool = "pool:\n  registry: registry.example.com\n  run_config: /srv/pool/runs\n"
+	for name, flags := range map[string][]string{"no wall section": nil, "--wall none": {"--wall", "none"}} {
+		t.Run(name, func(t *testing.T) {
+			p := newPushRepo(t, "read")
+			yaml := pool
+			if flags != nil {
+				docker, _ := fakeDocker(t)
+				yaml = buildYAML(t, docker, buildAgent)
+			}
+			writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml"), yaml)
+			p.flags = append(p.flags, flags...)
+			p.change = withBuild
+			r := p.run(t, func(string) { t.Error("the session joined") }, nil)
+			if cmd.ExitCode(r.err) != 1 {
+				t.Errorf("%v (exit %d), want 1\n%s", r.err, cmd.ExitCode(r.err), r.out)
+			}
+			wants(t, r.out, "qory run: set wall.adapter to docker in forager.yaml, with no --wall none: a run that builds its target's image runs behind a wall; the code is used\n")
+			wantsMachineSetupInvalid(t, r.closes, r.calls)
+		})
 	}
-	wants(t, r.out, "qory run: set wall.image, wall.user and wall.prebuild_image in forager.yaml: a run that builds its target's image needs them; the code is used\n")
-	wantsMachineSetupInvalid(t, r.closes, r.calls)
 }
 
 // TestARunBuildsItsImageBeforeAnythingReadsIt is a read run whose documents have a build.
@@ -185,7 +207,7 @@ func TestARunBuildsItsImageBeforeAnythingReadsIt(t *testing.T) {
 	p.onOpen = func(s session.OpenSpec) { open = s }
 	var builds []session.SessionSpec
 	// was is the checkout as the build starts, and now as session 1 joins: the build
-	// writes into its own folder alone.
+	// writes into the build folder alone.
 	var was, now string
 	p.buildJoin = func(ctx context.Context, s session.SessionSpec) (*session.Result, error) {
 		builds = append(builds, s)
@@ -251,8 +273,8 @@ func TestARunBuildsItsImageBeforeAnythingReadsIt(t *testing.T) {
 	if b.Dir != filepath.Join(real, r.runID, "work") || !slices.Equal(b.Written, []string{b.Dir, filepath.Join(real, r.runID, "out")}) || len(b.Mounts) != 1 || b.Mounts[0].Path != filepath.Join(real, r.runID, "out") {
 		t.Errorf("the build join works in %s, writes %q, mounts %+v", b.Dir, b.Written, b.Mounts)
 	}
-	if !b.Build || b.Runtime != nil || b.Env == nil || len(b.Env) != 0 || !reflect.DeepEqual(b.Variables, session.Variables{Deny: []string{"*"}}) || b.LaunchFixed != nil || b.LaunchDefaults != nil {
-		t.Errorf("the build join has build %v, env %q, variables %+v, launch %q %q", b.Build, b.Env, b.Variables, b.LaunchFixed, b.LaunchDefaults)
+	if !b.Build || b.Runtime != nil || b.Env == nil || len(b.Env) != 0 || !reflect.DeepEqual(b.Variables, session.Variables{}) || b.LaunchFixed != nil || b.LaunchDefaults != nil || b.Timeout != prebuild.JoinLimit {
+		t.Errorf("the build join has build %v, env %q, variables %+v, launch %q %q, time limit %s", b.Build, b.Env, b.Variables, b.LaunchFixed, b.LaunchDefaults, b.Timeout)
 	}
 	if !slices.Equal(b.ForagerFiles, []string{filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory")}) {
 		t.Errorf("the build join's Forager files are %q", b.ForagerFiles)
@@ -320,45 +342,90 @@ func TestARunBuildsOnceForAllItsSessions(t *testing.T) {
 	before(t, r.calls, "switch image", "setup")
 }
 
-// TestARunWhoseBuildFailsEndsBeforeItsSession is a run whose build fails: the run closes
-// failed with the build's end code, or, past the build's limit, cancelled with timeout
-// and exit 124, with the build's cause once on the last lines. Nothing is written to
-// dev.qory.run.built, the image is not switched or fetched, and no session joins.
+// TestARunWhoseBuildFailsEndsBeforeItsSession is a run whose build join fails: the gateway
+// refuses it, it gets no answer, the session does not start, the build writes an error,
+// it writes no result, it runs past its limit, its session runs past its outer bound, or
+// the control plane closes the run during it. Each ends the run before its session, with
+// its line once, writes no dev.qory.run.built and switches to no image. The build's last
+// line in the record joins the line only when the build wrote no error.
 func TestARunWhoseBuildFailsEndsBeforeItsSession(t *testing.T) {
+	type join = func(context.Context, session.SessionSpec) (*session.Result, error)
+	// lastLine is a build join that writes the build's last line to the run's record, as
+	// Forager writes the session's output, then joins as j does.
+	lastLine := func(p *pushRepo, j join) join {
+		return func(ctx context.Context, spec session.SessionSpec) (*session.Result, error) {
+			f, err := os.OpenFile(p.record(), os.O_APPEND|os.O_WRONLY, 0)
+			if err != nil {
+				return nil, err
+			}
+			defer f.Close()
+			for _, e := range []map[string]any{
+				{"type": event.StepStarted, "data": map[string]any{"step": 1, "kind": event.StepBuildJoin}},
+				{"type": event.RunLog, "data": map[string]any{"step": 1, "stream": "stderr", "bytes": base64.StdEncoding.EncodeToString([]byte("ERROR: failed to solve: exit code 1\n"))}},
+			} {
+				line, err := json.Marshal(e)
+				if err != nil {
+					return nil, err
+				}
+				if _, err := f.Write(append(line, '\n')); err != nil {
+					return nil, err
+				}
+			}
+			return j(ctx, spec)
+		}
+	}
+	fails := func(err error) func(*testing.T, *pushRepo) join {
+		return func(*testing.T, *pushRepo) join {
+			return func(context.Context, session.SessionSpec) (*session.Result, error) { return nil, err }
+		}
+	}
+	ends := func(res session.Result) func(*testing.T, *pushRepo) join {
+		return func(*testing.T, *pushRepo) join {
+			return func(context.Context, session.SessionSpec) (*session.Result, error) { return &res, nil }
+		}
+	}
+	const noAnswer = "qory run: build: take the work item in again in Qory Apiary: the gateway did not answer the start of the build, so qory cannot tell whether the build ran\n"
 	for _, c := range []struct {
 		name   string
-		join   func(t *testing.T) func(context.Context, session.SessionSpec) (*session.Result, error)
+		join   func(*testing.T, *pushRepo) join
 		reason string
 		state  string
 		exit   int
 		want   string
+		lacks  string
 	}{
-		{"no session", func(*testing.T) func(context.Context, session.SessionSpec) (*session.Result, error) {
-			return func(context.Context, session.SessionSpec) (*session.Result, error) {
-				return nil, errors.New("the wall did not start")
-			}
-		}, string(contracts.EndCodePrebuildFailed), event.StateFailed, 1,
-			"qory run: build: check the wall and wall.prebuild_image in the run configuration's forager.yaml: the build's session behind the wall did not start: the wall did not start\n"},
-		{"environment image missing", func(t *testing.T) func(context.Context, session.SessionSpec) (*session.Result, error) {
+		{"refused", fails(&accesskey.Refusal{Code: "build_join_used", Status: http.StatusConflict}), string(contracts.EndCodePrebuildFailed), event.StateFailed, 1,
+			"qory run: build: the gateway did not start the build: build_join_used", ""},
+		{"no answer", fails(&url.Error{Op: "Post", URL: "http://127.0.0.1:9/runs", Err: io.EOF}), string(contracts.EndCodePrebuildFailed), event.StateFailed, 1, noAnswer, "Open a new run"},
+		{"no session", fails(errors.New("the wall did not start")), string(contracts.EndCodePrebuildFailed), event.StateFailed, 1,
+			"qory run: build: check the wall and wall.prebuild_image in the run configuration's forager.yaml: the build's session behind the wall did not start: the wall did not start\n", ""},
+		{"environment image missing", func(t *testing.T, _ *pushRepo) join {
 			return standIn(t, `{"error":"build: the environment image is not in its registry","image_missing":true}`, 1)
-		}, string(contracts.EndCodeEnvironmentImageMissing), event.StateFailed, 1, "qory run: build: the environment image is not in its registry\n"},
-		{"image too large", func(t *testing.T) func(context.Context, session.SessionSpec) (*session.Result, error) {
+		}, string(contracts.EndCodeEnvironmentImageMissing), event.StateFailed, 1, "qory run: build: the environment image is not in its registry\n", ""},
+		{"image too large", func(t *testing.T, _ *pushRepo) join {
 			return standIn(t, `{"error":"build: the image is too large","image_too_large":true}`, 1)
-		}, string(contracts.EndCodePrebuiltImageTooLarge), event.StateFailed, 1, "qory run: build: the image is too large\n"},
-		{"build failed", func(t *testing.T) func(context.Context, session.SessionSpec) (*session.Result, error) {
-			return standIn(t, `{"error":"build: the devcontainer build failed"}`, 1)
-		}, string(contracts.EndCodePrebuildFailed), event.StateFailed, 1, "qory run: build: the devcontainer build failed\n"},
-		{"no result", func(t *testing.T) func(context.Context, session.SessionSpec) (*session.Result, error) {
+		}, string(contracts.EndCodePrebuiltImageTooLarge), event.StateFailed, 1, "qory run: build: the image is too large\n", ""},
+		{"build failed", func(t *testing.T, p *pushRepo) join {
+			return lastLine(p, standIn(t, `{"error":"build: the devcontainer build failed"}`, 1))
+		}, string(contracts.EndCodePrebuildFailed), event.StateFailed, 1, "qory run: build: the devcontainer build failed\n", "the build's last line"},
+		{"no result", func(t *testing.T, _ *pushRepo) join {
 			return standIn(t, "", 3)
-		}, string(contracts.EndCodePrebuildFailed), event.StateFailed, 1, "qory run: build: check the build's lines behind the wall: its result, out/result.json, could not be read: "},
-		{"past its limit", func(t *testing.T) func(context.Context, session.SessionSpec) (*session.Result, error) {
+		}, string(contracts.EndCodePrebuildFailed), event.StateFailed, 1, "qory run: build: check the build's lines behind the wall: its result, out/result.json, could not be read: ", "the build's last line"},
+		{"no result, a last line", func(t *testing.T, p *pushRepo) join {
+			return lastLine(p, standIn(t, "", 3))
+		}, string(contracts.EndCodePrebuildFailed), event.StateFailed, 1, "\n  the build's last line: ERROR: failed to solve: exit code 1\n", ""},
+		{"past its limit", func(t *testing.T, _ *pushRepo) join {
 			return standIn(t, `{"error":"build: the build ran past its limit of 30 minutes and was stopped","timed_out":true}`, 1)
 		}, event.ReasonTimeout, event.StateCancelled, 124,
-			"the run was cancelled during the build of the environment image:\n  the build may take at most 30 minutes; the code is used\n"},
+			"the run was cancelled during the build of the environment image:\n  the build may take at most 30 minutes; the code is used\n", ""},
+		{"session past its bound", ends(session.Result{State: event.StateCancelled, Reason: event.ReasonTimeout, TimedOut: true, ExitCode: -1}), event.ReasonTimeout, event.StateCancelled, 124,
+			"the run was cancelled during the build of the environment image:\n  the build may take at most 30 minutes; the code is used\n", ""},
+		{"run closed", ends(session.Result{RunClosed: true, ClosedReason: event.ReasonStopped, State: event.StateCancelled, Reason: event.ReasonStopped, ExitCode: -1}), "", event.StateFailed, 1,
+			"the run was cancelled, with no outcome given, and the build was stopped\n", "out/result.json"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := buildRepo(t, "read")
-			p.buildJoin = c.join(t)
+			p.buildJoin = c.join(t, p)
 			p.built = func(session.Built) error {
 				t.Error("the run wrote dev.qory.run.built")
 				return nil
@@ -373,6 +440,9 @@ func TestARunWhoseBuildFailsEndsBeforeItsSession(t *testing.T) {
 			wants(t, r.out, c.want)
 			if n := strings.Count(r.out, c.want); n != 1 {
 				t.Errorf("the output has %q %d times:\n%s", c.want, n, r.out)
+			}
+			if c.lacks != "" {
+				lacks(t, r.out, c.lacks)
 			}
 			for _, call := range []string{"switch image", "fetch image", "setup"} {
 				if slices.Contains(r.calls, call) {
@@ -411,21 +481,37 @@ func TestARunStoppedDuringItsBuildEndsAsAStop(t *testing.T) {
 	}
 }
 
-// TestTheSwitchIsSentAgainWithTheSameImage is a run whose gateway answers the switch 503
-// twice, as it does while it reopens the run: the run sends the same image three times,
-// and then goes on to its session. A gateway that answers 503 a third time ends the run
-// failed, with no fourth switch and no session.
+// TestTheSwitchIsSentAgainWithTheSameImage is a run whose gateway answers the switch to the
+// built image in turn with errors, then with the image:
+//   - two 503s, as while the gateway reopens the run, or Forager's errors that ask for the
+//     same switch again: the run sends the same image again, and goes on to its session;
+//   - 503s until the time for the switch is over: the run closes failed prebuild_failed,
+//     with a line for the person, having sent the same image each time;
+//   - image_not_allowed: the run sends it once and closes failed machine_setup_invalid;
+//   - another error: the run sends it once and closes failed prebuild_failed.
 func TestTheSwitchIsSentAgainWithTheSameImage(t *testing.T) {
-	t.Cleanup(cmd.SetSwitchWait(time.Millisecond))
+	busy := &server.StatusError{What: "the switch", Status: http.StatusServiceUnavailable}
+	again := errors.New("Call SwitchImage again with the same reference: the wall did not start in the switched image.")
+	back := errors.New("Switch the image again once the gateway is back: it did not accept the build join's last events within 10s.")
+	const failedLine = "qory run: take the work item in again in Qory Apiary: the run built its image, and could not start in it; the code is used\n"
 	for _, c := range []struct {
 		name    string
-		busy    int
+		errs    []error
+		always  bool
+		sends   int
 		session bool
+		reason  string
+		want    string
 	}{
-		{"two 503s", 2, true},
-		{"three 503s", 3, false},
+		{"two 503s", []error{busy, busy}, false, 3, true, "", ""},
+		{"Forager's errors", []error{again, back}, false, 3, true, "", ""},
+		{"503s until the time is over", []error{busy}, true, 0, false, string(contracts.EndCodePrebuildFailed), failedLine},
+		{"image not allowed", []error{&accesskey.Refusal{Code: "image_not_allowed", Status: http.StatusForbidden}}, false, 1, false, string(contracts.EndCodeMachineSetupInvalid),
+			"qory run: add registry.example.com/targets/0123456789abcdef to wall.images_allow in forager.yaml: a run that builds its target's image starts in the image it pushes there; the code is used\n"},
+		{"another error", []error{errors.New("Open a new run to switch to another image: the run switched to x, and switches once.")}, false, 1, false, string(contracts.EndCodePrebuildFailed), failedLine},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Cleanup(cmd.SetSwitchWait(time.Millisecond, 300*time.Millisecond))
 			p := buildRepo(t, "read")
 			var mu sync.Mutex
 			var refs []string
@@ -433,20 +519,31 @@ func TestTheSwitchIsSentAgainWithTheSameImage(t *testing.T) {
 				mu.Lock()
 				defer mu.Unlock()
 				refs = append(refs, ref)
-				if len(refs) <= c.busy {
-					return session.Image{}, &server.StatusError{What: "the switch", Status: http.StatusServiceUnavailable}
+				switch {
+				case c.always:
+					return session.Image{}, c.errs[0]
+				case len(refs) <= len(c.errs):
+					return session.Image{}, c.errs[len(refs)-1]
 				}
 				return session.Image{Ref: ref}, nil
 			}
 			joined := false
 			r := p.run(t, func(string) { joined = true }, nil)
 			want := buildTarget + "@" + buildDigest
-			if len(refs) != 3 || slices.ContainsFunc(refs, func(ref string) bool { return ref != want }) {
+			if slices.ContainsFunc(refs, func(ref string) bool { return ref != want }) || c.sends > 0 && len(refs) != c.sends || c.always && len(refs) < 3 {
 				t.Errorf("switched to %q", refs)
 			}
 			if joined != c.session || (r.err == nil) != c.session {
 				t.Errorf("joined %v, %v\n%s", joined, r.err, r.out)
 			}
+			if c.session {
+				return
+			}
+			if len(r.closes) != 1 || r.closes[0].State != event.StateFailed || r.closes[0].Reason != c.reason {
+				t.Errorf("the run closed with %+v, want %s", r.closes, c.reason)
+			}
+			wants(t, r.out, c.want)
+			lacks(t, r.out, "SwitchImage", "Open a new run")
 		})
 	}
 }
@@ -454,15 +551,15 @@ func TestTheSwitchIsSentAgainWithTheSameImage(t *testing.T) {
 // TestARunWithABuildStopsBeforeItWhenItCannotBuild is a run whose documents have a build:
 // with a policy that selects another image than wall.prebuild_image, the run closes failed
 // machine_setup_invalid; with a policy that is not the server's run configuration, it
-// closes failed. Neither fetches nor builds.
+// closes failed machine_setup_invalid too. Neither fetches nor builds.
 func TestARunWithABuildStopsBeforeItWhenItCannotBuild(t *testing.T) {
 	for _, c := range []struct {
 		name, image, source, reason, want string
 	}{
 		{"another image", "example.com/other:1", "fetched", string(contracts.EndCodeMachineSetupInvalid),
 			"qory run: ask Qory Apiary's instance admin: the run's policy selects the image example.com/other:1, and a run that builds its target's image starts in wall.prebuild_image; the code is used\n"},
-		{"the machine's policy", "", "config", "",
-			"qory run: build: set a run configuration for the run's workspace in Qory Apiary: the build runs under its policy alone, and the run's policy is the gateway's machine's\n"},
+		{"the machine's policy", "", "config", string(contracts.EndCodeMachineSetupInvalid),
+			"qory run: build: set a run configuration for the run's workspace in Qory Apiary: the build runs under its policy alone, and the run's policy is the gateway's machine's; the code is used\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := buildRepo(t, "read")
@@ -519,8 +616,9 @@ func TestABuildingReadRunChecksTheImageItSwitchesTo(t *testing.T) {
 
 // TestARunThatFetchesNothingStillFetchesForItsBuild is a read run whose documents have a
 // build, a harness document and inputs that list destinations, so it fetches none of its
-// repositories: it still has the one fetch step, which fetches the head of the target's
-// default branch for the build and no repository of the run, and then builds.
+// repositories: it still has the one fetch step, named for the target, which fetches the
+// head of the target's default branch for the build and no repository of the run, and
+// then builds.
 func TestARunThatFetchesNothingStillFetchesForItsBuild(t *testing.T) {
 	files := harnessFiles(t, "read")
 	p := buildRepo(t, "read")
@@ -542,12 +640,61 @@ func TestARunThatFetchesNothingStillFetchesForItsBuild(t *testing.T) {
 			names = append(names, e.Name)
 		}
 	}
-	if len(names) != 1 {
-		t.Errorf("the fetch steps are %q, want one", names)
+	if len(names) != 1 || names[0] != "fetch "+proxygittest.Host+"/acme/site" {
+		t.Errorf("the fetch steps are %q, want one, for the target", names)
 	}
 	wants(t, r.out, "qory run: fetching "+proxygittest.Host+"/acme/site at its default branch's head to build the environment image\n")
 	if n := strings.Count(r.out, "qory run: fetched acme/site at "); n != 1 {
 		t.Errorf("%d fetches of acme/site, want the build's alone\n%s", n, r.out)
 	}
 	before(t, r.calls, "build join", "switch image")
+}
+
+// TestABuildsFetchPastItsLimitOrStoppedEndsTheRun is a run whose fetch for the build runs
+// past its limit: the run closes cancelled timeout, exit 124, with the line that names the
+// fetch's limit; or one that qory run's SIGTERM stops during that fetch: the run closes
+// cancelled interrupted, exit 1. Neither builds nor joins.
+func TestABuildsFetchPastItsLimitOrStoppedEndsTheRun(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		stop   bool
+		reason string
+		exit   int
+		want   string
+	}{
+		{"past its limit", false, event.ReasonTimeout, 124,
+			"the run was cancelled during the fetch of the target's default branch for the build:\n  the fetch for the build may take at most 15 minutes; the code is used\n"},
+		{"stopped", true, event.ReasonInterrupted, 1, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := buildRepo(t, "read")
+			t.Cleanup(cmd.SetBuildFetch(200*time.Millisecond, func(ctx context.Context, _ string, _ []string, _ func(string) string, _ preparation.Target, _ proxygit.Proxy, _ io.Writer) (bool, error) {
+				if c.stop {
+					if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+						t.Error(err)
+					}
+				}
+				select {
+				case <-ctx.Done():
+				case <-time.After(30 * time.Second):
+					t.Error("the fetch was not stopped")
+				}
+				return false, ctx.Err()
+			}))
+			p.buildJoin = func(context.Context, session.SessionSpec) (*session.Result, error) {
+				t.Error("the run built")
+				return nil, errors.New("built")
+			}
+			r := p.run(t, func(string) { t.Error("the session joined") }, nil)
+			if cmd.ExitCode(r.err) != c.exit {
+				t.Errorf("%v (exit %d), want %d\n%s", r.err, cmd.ExitCode(r.err), c.exit, r.out)
+			}
+			if len(r.closes) != 1 || r.closes[0].State != event.StateCancelled || r.closes[0].Reason != c.reason {
+				t.Errorf("the run closed with %+v, want %s", r.closes, c.reason)
+			}
+			if c.want != "" {
+				wants(t, r.out, c.want)
+			}
+		})
+	}
 }

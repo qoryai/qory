@@ -13,8 +13,9 @@ import (
 // its agent's start, such as the fetch of its repositories, the compose, the install of
 // its runtime, the copy, the fetch of its image and the setup commands. It is fixed, and
 // no setting changes it. The steps before session 1, and the fetch and the build of a run
-// that builds its image, do not count in it: each has its own limit. Session 1's time limit counts from the agent's start, see
-// [sessionDeadline], so the setup's time is not in it.
+// that builds its image, do not count in it: each has a separate limit. Session 1's time
+// limit counts from the agent's start, see [sessionDeadline], so the setup's time is not
+// in it.
 const setupLimit = 30 * time.Minute
 
 // setupBound is [setupLimit]; a test sets a shorter one.
@@ -47,8 +48,8 @@ const (
 
 // setupSteps has each step's name in the line of a setup past its limit, and the fix that
 // is line 1 of that line for a run that is not dispatched. Line 1 has at most 100
-// characters with "✗ " or "qory run: ". limited is set for a step that has a limit of its
-// own and does not count in [setupLimit]: what the line says may take that limit.
+// characters with "✗ " or "qory run: ". limited is set for a step that has a separate
+// limit and does not count in [setupLimit]: what the line says may take that limit.
 var setupSteps = map[prepStep]struct{ name, fix, limited string }{
 	stepNone:          {name: "the start of its setup", fix: "start the run again"},
 	stepBranchRead:    {name: "the read of the work item", fix: "check this machine's connection to the gateway, then start the run again"},
@@ -78,7 +79,7 @@ func installs(runtime string) bool {
 // setupPassed is the error of a run whose setup passed its limit, limit, in step, before
 // runtime, "" when it is not known yet, started. Line 1 is the step's fix, and the cause
 // names the step and then the runtime and the limit on the two lines after it, which
-// [ui.UI.Fail] indents; for a step with a limit of its own, limit is that limit, and the
+// [ui.UI.Fail] indents; for a step with a separate limit, limit is that limit, and the
 // last line names the step's part in place of the runtime. A dispatched run shows the
 // cause alone, see [causeOnly]. The cause's first line has no runtime's name, so its
 // length does not depend on one.

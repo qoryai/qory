@@ -26,7 +26,7 @@ import (
 // "qory run: ", which is longer than "✗ ", and the cause names the step, then the runtime
 // and the limit. A dispatched run shows the cause alone, whose line 1 has at most 100
 // characters too, also for a runtime not known yet or with a long name, and no line names
-// Qory Apiary. A step of a run's build has a limit of its own, which the last line says
+// Qory Apiary. A step of a run's build has a separate limit, which the last line says
 // of the step's part in place of the runtime.
 func TestASetupPastItsLimitNamesItsStep(t *testing.T) {
 	if setupLimit != 30*time.Minute {

@@ -1436,12 +1436,14 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// composed, see [runBuild.join]: the build join, dev.qory.run.built and the switch to
 			// the built image, and then, for a read run, the read rules' check of that image. No
 			// setup container runs yet, and no host step is open: the setup starts after the
-			// image's fetch, and the compose step has exited. The build has its own limit, and
-			// does not count in the setup's.
+			// image's fetch, and the compose step has exited. The build has a separate limit,
+			// [devimage.Limit], and does not count in the setup's.
 			buildWork := func() error {
 				enter(stepBuild)
 				defer leaveOut(time.Now())
-				if err := building.join(ctx, run, said, record); err != nil {
+				// The build's lines are its program's output: they go to stderr, masked, never to
+				// the status descriptor, as a hook's output does.
+				if err := building.join(ctx, run, buildLog(streams.errOut), record); err != nil {
 					return err
 				}
 				if readOnly {
@@ -1495,7 +1497,11 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					// the setup's limit does.
 					past := false
 					fetchStopped := func() bool { return past || stopped() }
-					err := inStep(run, streams.errOut, event.StepFetch, fetchStepNameOn(branch, fromCode, listed), fetchStopped, func(w io.Writer) error {
+					stepName := fetchStepNameOn(branch, fromCode, listed)
+					if !fetches {
+						stepName = building.fetchStepName()
+					}
+					err := inStep(run, streams.errOut, event.StepFetch, stepName, fetchStopped, func(w io.Writer) error {
 						h, err := run.HostProxy()
 						if err != nil {
 							return &runLineError{noHostProxy(err, code != nil)}
@@ -2011,7 +2017,10 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			if firstHooks != nil && (ctx.Err() != nil || !time.Now().Before(setupDeadline) || prepErr != nil) {
 				firstHooks.write()
 			}
-			var buildPast *buildPastLimit
+			var (
+				buildPast   *buildPastLimit
+				buildClosed *buildRunClosed
+			)
 			switch {
 			case ctx.Err() != nil:
 				return stoppedBeforeJoin(1)
@@ -2019,6 +2028,14 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				return stepsTimedOut()
 			case errors.As(prepErr, &buildPast):
 				return buildTimedOut(buildPast.step)
+			case errors.As(prepErr, &buildClosed):
+				// The control plane closed the run during the build: the run ends as a
+				// session's run that it closed does, with the build where the runtime would be.
+				closeRun(sessionOutcome(buildClosed.res, nil))
+				lines.done(func(kind int) bool { return kind == heldRunEnds })
+				ended := runEnded(u, buildClosed.res, runEnd{runtime: "the build"})
+				said("the record is in " + record)
+				return ended
 			case !time.Now().Before(setupDeadline):
 				return setupTimedOut()
 			case prepErr != nil:

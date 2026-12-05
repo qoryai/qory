@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -659,7 +660,7 @@ func OpenNowhereWith(n Nowhere) (outcomes func() []session.Outcome, calls func()
 				return nil, err
 			}
 		}
-		return &nowhere{id: spec.RunID, dir: dir, values: n, image: answeredImage(spec, n.PolicyImage), images: spec.Images, defaultImage: spec.Image, note: note, at: at, closed: func(o session.Outcome) {
+		return &nowhere{id: spec.RunID, dir: dir, values: n, image: answeredImage(spec, n.PolicyImage), images: spec.Images, defaultImage: spec.Image, walled: spec.Wall != nil, note: note, at: at, closed: func(o session.Outcome) {
 			mu.Lock()
 			got = append(got, o)
 			mu.Unlock()
@@ -713,13 +714,23 @@ type nowhere struct {
 	defaultImage string
 	// buildJoined is whether the run had its build join, joined whether a session joined,
 	// switched the image the run switched to, "" for none, and built whether Built wrote.
-	buildJoined, joined, built bool
-	switched                   string
+	// maybeBuilt is whether the build join got no answer, so the gateway may have taken
+	// it, and walled whether the run opened with a wall.
+	buildJoined, joined, built, maybeBuilt, walled bool
+	switched                                       string
 }
 
+// errMaybeBuilt is Forager's error of every call but Close after a build join that got
+// no answer.
+var errMaybeBuilt = errors.New("Open a new run: the gateway may have taken the build join, which got no answer.")
+
 // waitsForSwitch is Forager's error of a call that must wait for the switch of the run's
-// image after its build join, what the call, nil when it need not.
+// image after its build join, what the call, nil when it need not; after a build join
+// with no answer, it is [errMaybeBuilt].
 func (n *nowhere) waitsForSwitch(what string) error {
+	if n.maybeBuilt {
+		return errMaybeBuilt
+	}
 	if n.buildJoined && n.switched == "" {
 		return fmt.Errorf("Call SwitchImage before %s: the run had its build join, and runs nothing else until it switches to the image the build made.", what)
 	}
@@ -987,6 +998,16 @@ func (noRunAPI) RoundTrip(r *http.Request) (*http.Response, error) {
 func (n *nowhere) Join(ctx context.Context, spec session.SessionSpec) (*session.Result, error) {
 	if !n.values.Real {
 		switch {
+		case n.maybeBuilt:
+			return nil, errMaybeBuilt
+		case slices.Contains(spec.Variables.Deny, "*"):
+			return nil, errors.New(`variables.deny: "*" is neither a variable's name nor a pattern of letters, digits, underscores and *`)
+		case spec.Build && !n.walled:
+			return nil, errors.New("Open the run with a wall for the build join: a run without a wall cannot switch to the image the build makes.")
+		case spec.Build && spec.Runtime != nil:
+			return nil, errors.New("Leave SessionSpec.Runtime nil for the build join: the build session starts a command, with no runtime and no model key.")
+		case spec.Build && (len(spec.Setup) > 0 || len(spec.After) > 0):
+			return nil, errors.New("Leave SessionSpec.Setup and SessionSpec.After empty for the build join: the build join writes one step, build_join, around the whole build session.")
 		case spec.Build && n.buildJoined:
 			return nil, errors.New("Open a new run to build again: the run had its build join, and takes one.")
 		case spec.Build && n.joined:
@@ -1017,7 +1038,11 @@ func (n *nowhere) Join(ctx context.Context, spec session.SessionSpec) (*session.
 		return n.at.run.Join(ctx, spec)
 	}
 	if spec.Build && n.values.BuildJoin != nil {
-		return n.values.BuildJoin(ctx, spec)
+		res, err := n.values.BuildJoin(ctx, spec)
+		// A join with no answer, as Forager tells it, leaves the run to Close alone.
+		var link *url.Error
+		n.maybeBuilt = errors.As(err, &link)
+		return res, err
 	}
 	return nil, ErrJoinedNowhere
 }
@@ -1042,9 +1067,19 @@ func (n *nowhere) Built(b session.Built) error {
 	return nil
 }
 
-// SetRunAPICheck is [Nowhere.SetRunAPICheck], and Forager's of a run at a gateway.
+// SetRunAPICheck is [Nowhere.SetRunAPICheck], and Forager's of a run at a gateway. Any
+// other run refuses it, as Forager does, after a session's join, and after a build join
+// with no answer; it takes it after the build join and the switch.
 func (n *nowhere) SetRunAPICheck(check func(context.Context, session.RunAPIRequest) (*session.RunAPIRefusal, error)) error {
 	n.note("set run API check")
+	if !n.values.Real {
+		switch {
+		case n.maybeBuilt:
+			return errMaybeBuilt
+		case n.joined:
+			return errors.New("Call SetRunAPICheck before the first Join: a session joined the run.")
+		}
+	}
 	if n.values.SetRunAPICheck != nil {
 		if err := n.values.SetRunAPICheck(check); err != nil {
 			return err
@@ -1160,8 +1195,12 @@ func (n *nowhere) SwitchImage(ctx context.Context, ref string) (session.Image, e
 		return n.at.run.SwitchImage(ctx, ref)
 	}
 	switch {
+	case n.maybeBuilt:
+		return session.Image{}, errMaybeBuilt
 	case !n.buildJoined:
 		return session.Image{}, errors.New("Join the build session first, with SessionSpec.Build, then switch the image: the run had no build join.")
+	case !strings.Contains(ref, "@sha256:"):
+		return session.Image{}, &accesskey.Refusal{Code: "image_not_pinned", Status: http.StatusForbidden, From: accesskey.FromGateway}
 	case n.switched != "" && ref != n.switched:
 		return session.Image{}, errors.New("Open a new run to switch to another image: the run switches once.")
 	case n.setupUp:
@@ -1186,6 +1225,9 @@ func (n *nowhere) SetupEnv(spec session.SessionSpec) ([]string, error) {
 		return nil, fmt.Errorf("exit step %d before the setup's environment", n.open.n)
 	}
 	n.note("setup env")
+	if err := n.waitsForSwitch("the setup's environment"); err != nil {
+		return nil, err
+	}
 	if n.values.RealEnv {
 		if n.values.OnAgentEnv != nil {
 			n.values.OnAgentEnv(n.at.run.AgentEnv(spec))
@@ -1692,10 +1734,18 @@ func SetScopeChecksFromSession2() func() {
 	return func() { loadScopeChecks = before }
 }
 
-// SetSwitchWait sets the wait between two sends of the switch to the built image, and
-// returns what restores the default.
-func SetSwitchWait(d time.Duration) func() {
-	before := switchWait
-	switchWait = d
-	return func() { switchWait = before }
+// SetBuildFetch sets the time limit of the build's fetch, and the fetch itself, as
+// prebuild.Settings.Fetch, and returns what restores the defaults.
+func SetBuildFetch(limit time.Duration, fetch func(ctx context.Context, dir string, base []string, getenv func(string) string, at preparation.Target, p proxygit.Proxy, report io.Writer) (bool, error)) func() {
+	beforeLimit, beforeFetch := buildFetchLimit, buildFetch
+	buildFetchLimit, buildFetch = limit, fetch
+	return func() { buildFetchLimit, buildFetch = beforeLimit, beforeFetch }
+}
+
+// SetSwitchWait sets the first wait between two sends of the switch to the built image,
+// and how long the switch is sent again, and returns what restores the defaults.
+func SetSwitchWait(wait, total time.Duration) func() {
+	beforeWait, beforeTotal := switchWait, switchFor
+	switchWait, switchFor = wait, total
+	return func() { switchWait, switchFor = beforeWait, beforeTotal }
 }

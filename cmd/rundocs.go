@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/qoryai/forager/accesskey"
+	"github.com/qoryai/forager/policy"
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/integrations/contracts"
 	"github.com/spf13/cobra"
@@ -284,18 +285,27 @@ func buildPlaces(b *contracts.Build) prebuild.Places {
 }
 
 // textBuildWall is the line of a run whose documents have a build, on a machine whose
-// forager.yaml does not set the wall settings the build takes.
-const textBuildWall = "set wall.image, wall.user and wall.prebuild_image in forager.yaml: a run that builds its target's image needs them" + codeUsed
+// forager.yaml does not set the wall settings the build takes, and textBuildNoWall the
+// line of one whose run has no wall.
+const (
+	textBuildWall   = "set wall.image, wall.user and wall.prebuild_image in forager.yaml: a run that builds its target's image needs them" + codeUsed
+	textBuildNoWall = "set wall.adapter to docker in forager.yaml, with no --wall none: a run that builds its target's image runs behind a wall" + codeUsed
+)
+
+// sampleDigest stands in for the digest of a built image, for the check of
+// wall.images_allow before the build.
+const sampleDigest = "@sha256:0000000000000000000000000000000000000000000000000000000000000000"
 
 // buildOn stops a run whose documents have a build that the machine of f cannot run, nil
-// for a run with no build: f sets no wall.image, no wall.user or no wall.prebuild_image,
-// [textBuildWall], or the build's image_destination or environment_destination is not
-// under pool.registry, as [prebuild.CheckRegistry] checks it. The run opens in
-// wall.prebuild_image's image, and wall.image is its default: the image it switches to
-// takes the default's runtime, and wall.images_allow needs a default, which need not be
-// pinned by its digest. A run with no wall stops too: walled is false. It is checked
-// before the open, which then starts no container, and the error closes the run
-// machine_setup_invalid.
+// for a run with no build: the run has no wall, walled is false, [textBuildNoWall]; f sets
+// no wall.image, no wall.user or no wall.prebuild_image, [textBuildWall]; the build's
+// image_destination or environment_destination is not under pool.registry, as
+// [prebuild.CheckRegistry] checks it; or wall.images_allow does not cover
+// image_destination, [textBuildAllow], so the run could not switch to the built image.
+// The run opens in wall.prebuild_image's image, and wall.image is its default: the
+// image it switches to takes the default's runtime, and wall.images_allow needs a
+// default, which need not be pinned by its digest. It is checked before the open, which
+// then starts no container, and the error closes the run machine_setup_invalid.
 func (r *codeRun) buildOn(f *config.Forager, walled bool) error {
 	if r == nil || r.build == nil {
 		return nil
@@ -307,13 +317,19 @@ func (r *codeRun) buildOn(f *config.Forager, walled bool) error {
 	if f != nil {
 		w = f.Wall
 	}
-	if !walled || w == nil || w.Image == "" || w.User == "" || w.PrebuildImage == "" {
+	switch {
+	case !walled:
+		return stop(textBuildNoWall)
+	case w == nil || w.Image == "" || w.User == "" || w.PrebuildImage == "":
 		return stop(textBuildWall)
 	}
 	if f.Pool != nil {
 		if err := prebuild.CheckRegistry(buildPlaces(r.build), f.Pool.Registry); err != nil {
 			return stop(err.Error() + codeUsed)
 		}
+	}
+	if _, ok := policy.ImageAllowed(w.ImagesAllow, r.build.ImageDestination+sampleDigest); !ok {
+		return stop(fmt.Sprintf(textBuildAllow, integration.Printable(exports.Value(r.build.ImageDestination, false))))
 	}
 	return nil
 }
