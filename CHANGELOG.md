@@ -18,13 +18,71 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Added
 
-- qory reads the `build` member of a run code's documents: the places of the run's images
-  at a registry and the `environment_ref`. It stops a run whose `build` has a place it
-  cannot write to Qory Apiary, before anything is fetched. A run whose `build` this
-  machine cannot run closes as failed with the reason `machine_setup_invalid` before any
-  container starts: `forager.yaml` must set `wall.image`, pinned by its digest,
-  `wall.user` and `wall.prebuild_image`, and the places must be under `pool.registry`
-  when it is set.
+- A run from a run code whose documents have `build` builds the image of its target
+  inside the run, once, before session 1, and then works in that image. `build` has the
+  places of the run's images at a registry and the `environment_ref`. qory stops a run
+  whose `build` has a place it cannot write to Qory Apiary, before anything is fetched. A
+  run whose `build` this machine cannot run closes as failed with the reason
+  `machine_setup_invalid` before any container starts: `forager.yaml` must set
+  `wall.image`, `wall.user` and `wall.prebuild_image`, and the places must be under
+  `pool.registry` when it is set; the line is `set wall.image, wall.user and
+  wall.prebuild_image in forager.yaml: a run that builds its target's image needs them;
+  the code is used`.
+  - The run opens in the image of `wall.images` that the new setting
+    `wall.prebuild_image` names, one with `docker: true` and a runtime such as
+    `sysbox-runc`; `images/prebuild` defines Qory's, `agent-docker` with the
+    `devcontainer` command 0.89.0 and Docker's `buildx` plugin. `wall.image` stays the
+    run's default image, in which the push checks run. A run whose policy selects another
+    image closes `failed` with `machine_setup_invalid`, and a run whose policy is not the
+    one of the run configuration Qory Apiary serves for the workspace closes `failed`,
+    both before anything is fetched.
+  - The run's fetch step also fetches the head of the target's default branch into a
+    folder of its own in qory's state directory, after the line `fetching <repository> at
+    its default branch's head to build the environment image`. After the compose,
+    Forager's build join runs `qory run prebuild-step` behind the wall, with none of the
+    run's variables. It builds on the wall's nested Docker in two steps: the environment
+    image from the development container configuration, tagged
+    `<environment_destination>:<run id>`, then the target image from it, with the agent
+    added, tagged `<image_destination>:<run id>`. It pushes the environment image, when
+    the build keeps one apart and the documents set no `environment_image`, then the
+    target image, through the run's proxy with no login, and writes the result to
+    `out/result.json`. The build pulls the base image by digest first, with `build:
+    pulled the base image <name>@sha256:<digest> in <n>s`. This machine's Docker engine
+    builds and keeps none of the images, and its registry logins are not read.
+  - The build uses the run's proxy without its user name and password: the
+    `devcontainer` command, the build's steps, the configuration's commands and the push
+    reach the outside through the proxy, and the password reaches none of them, no image
+    and no file that qory writes for the build. The build's steps get the proxy as
+    Docker's predefined build arguments, and the configuration's commands from a folder
+    bound read-only at `/qory/proxy`, so `ssh`, `git://`, UDP and a base image from a host
+    outside the run's egress fail. A proxy value that has an `@` but is not such a URL is
+    left out, with the line `build: <name> has an @ but is not a URL such as
+    http://user:password@host:port; the build runs without it`. A `NO_PROXY` with an `@`
+    is left out with the line `build: NO_PROXY has an @, which a list of host names does
+    not have; the build runs without it`. The output of `qory run prebuild-step` and its
+    `out/result.json` show the proxy's password as `***`. An environment image or
+    standard image that the build starts from must not set access to the host in its
+    `devcontainer.metadata` label, nor the variables that change what the agent does.
+  - qory reads the result and writes the run's `dev.qory.run.built` with the target image
+    by digest; with the environment image by digest when one was pushed or the build
+    started from `environment_image`; and with the base image by digest when the build
+    resolved the image its target step starts from. Then it switches the run to the
+    target image by digest, which `wall.images_allow` must cover, and sends the same
+    image again while the gateway answers 503, 3 times in all. The read rules of a read
+    run check the built image; the image's fetch, the hooks, the setup and the sessions
+    follow in it.
+  - The fetch for the build may take 15 minutes and the build 30 minutes, and neither
+    counts in the 30 minutes of the steps before the agent's start. Past its limit, the
+    run closes `cancelled` with `timeout` and exits 124. A build that fails closes the run
+    `failed` with `environment_image_missing` when the documents' `environment_image` is
+    not in its registry, `prebuilt_image_too_large` when the target image is over the
+    limit, and `prebuild_failed` otherwise. When the `devcontainer` command fails, the
+    error ends with the command's error, such as `devcontainer read-configuration exited
+    with status 1: Command failed: id -u -n`, also when the command logged it below the
+    info level; node's warnings are never that line. When the build wrote no cause, the
+    next line, `the build's last line: <line>`, quotes the last line it wrote. In the
+    step's log, docker's lines do not end with a carriage return or a blank line, and a
+    failed docker command adds no line `Exit code <n>`.
 - An entry of `exports.modules` may be a map, `{name: nextjs, path:
   software-factory/technologies/nextjs}`, so a repository can keep a module in a folder
   inside another module. The module is read from the folder at `path` under the modules
@@ -495,16 +553,14 @@ release may change what an existing document does, and states it under Upgrading
 - A walled run needs qory to run as an ordinary user whose uid is the wall user's uid. A
   walled run whose qory is root, or whose `wall.user` has another uid than qory's or is not
   `<uid>` or `<uid>:<gid>` in digits, such as a name, closes `failed` with
-  `machine_setup_invalid` before any container starts. A prebuild from a run code stops
-  before its run opens, so it has no end code. An empty `wall.user` is qory's uid:gid.
+  `machine_setup_invalid` before any container starts. An empty `wall.user` is qory's
+  uid:gid.
 - A run from a run code whose step fails closes `failed` with an end code as the reason,
   where it closed with no reason before: `push_credential_missing` for a run configuration
   with no push credential, `push_refused` for a push that got 403, `push_not_recorded` for a
-  push that Qory Apiary did not record, and `prebuilt_image_too_large` for a prebuild whose
-  repository image is over the limit. A prebuild whose environment image is not in its
-  registry closes `failed` with `environment_image_missing`, where it closed with
-  `image_missing`, which Forager takes only for a close before a join. The codes are the end
-  codes of the run outcome contract of the integrations repository. The line qory prints has
+  push that Qory Apiary did not record, and, for a run that builds its target's image,
+  `prebuild_failed`, `prebuilt_image_too_large` and `environment_image_missing`. The codes
+  are the end codes of the run outcome contract of the integrations repository. The line qory prints has
   the cause alone. When the next-session request gets a refusal or a status below 500
   other than 429 with no coded refusal, from Qory Apiary or the gateway, or no answer, the
   run closes `failed` with `next_session_failed`. An output check before the push, or
@@ -2308,8 +2364,8 @@ release may change what an existing document does, and states it under Upgrading
 - With `wall.engine_proxy_file` set, a run's wall creates the agent's and the relay's
   containers with `--pull=never`: a missing one of those images fails the run with
   `Pull the image on this machine before you set the engine proxy: …`. Pull them, and
-  the image of `wall.prebuild_image`, on the host before a run; a missing prebuild image
-  fails the prebuild with the engine's error for the pull. See The engine proxy in
+  the image of `wall.prebuild_image`, on the host before a run; a missing image of
+  `wall.prebuild_image` fails the build with the engine's error for the pull. See The engine proxy in
   `docs/run.md`.
 - The steps of a run before the agent's start, from the fetch of its repositories to the
   setup commands, may take 30 minutes together, and no setting changes that. A run past
@@ -2410,38 +2466,6 @@ release may change what an existing document does, and states it under Upgrading
   `[hidden]` in place of a message or value that contains one, the pool leaves out a
   line of a run's output that contains one, and it sends Qory Apiary no request that
   contains one.
-- A run from a run code whose documents have the step `prebuild` builds the image of the
-  run's target behind the wall of its run, on a machine without an access key. qory
-  opens the run with the wall, in the image of `wall.images` that the new setting
-  `wall.prebuild_image` is set to, one with `docker: true` and a runtime such as
-  `sysbox-runc`; `images/prebuild` defines Qory's, `agent-docker` with the `devcontainer`
-  command 0.89.0 and Docker's `buildx` plugin. qory fetches the run's repositories on this
-  machine, then one session runs `qory run prebuild-step` behind the wall, which builds
-  on the wall's nested Docker in two steps: the environment image from the development
-  container configuration, tagged `<environment_destination>:<run id>`, then the target
-  image from it, with the agent added, tagged `<image_destination>:<run id>`. It pushes
-  the environment image, when the build keeps one apart and the documents set no
-  `environment_image`, then the target image, through the run's proxy with no login, and
-  writes the result to `out/result.json`. qory reads the result and writes the run's
-  `dev.qory.run.built` with the target image by digest; with the environment image by
-  digest when one was pushed or the build started from `environment_image`; and with the
-  base image by digest when the build resolved the image its target step starts from.
-  Then it closes the run. The build pulls the base image by digest first, with
-  `build: pulled the base image <name>@sha256:<digest> in <n>s`. This machine's
-  Docker engine builds and keeps none of the images, and its registry logins are not
-  read. The build's steps get the run's proxy as Docker's predefined build arguments,
-  and the configuration's commands from a folder bound read-only at `/qory/proxy`, so
-  `ssh`, `git://`, UDP and a base image from a host outside the run's egress fail.
-  An environment image or standard image that the build starts from must not set access
-  to the host in its `devcontainer.metadata` label, nor the variables that change what the
-  agent does. When the documents' `environment_image` is not in its registry, qory closes
-  the run as failed with the reason `environment_image_missing`. qory stops a prebuild whose
-  policy is not the one of the run configuration Qory Apiary serves for the workspace,
-  before anything is fetched, and, when `forager.yaml` sets `pool.registry`, one whose
-  destinations are not under it. The build takes `wall.image`, pinned by its digest,
-  `wall.user` and `wall.prebuild_image` from `forager.yaml`; without them, qory stops with
-  `set wall.image, pinned by its digest, wall.user and wall.prebuild_image in
-  forager.yaml: a prebuild from a run code builds with them; the code is used`.
 - `qory run` composes the harness before the agent starts, as `qory harness compose`
   does, into the same home, and takes its `-f`/`--file`, `--model` and `--tier`. It prints
   `qory run: composed <n> entries from <m> modules for <runtime>` on stderr. You no longer
@@ -2849,37 +2873,12 @@ release may change what an existing document does, and states it under Upgrading
   whose qory and wall user are not one ordinary user stays its cause and ends `so the run
   stopped; the code is used`.
 
-### Removed
-
-- The separate run that built the environment image of a run's target, a run from a run
-  code whose documents have the step `prebuild`. qory now runs the step `workflow` alone.
-- `--agent-image` of `qory run prebuild-step`, the helper that a prebuild runs behind its
-  wall. The step uses no agent image. A prebuild also no longer stops with `the agent
-  image is not pinned by digest`.
-
 ### Fixed
 
 - Behind a wall, `whoami`, `git`, `ssh` and Node's `os.userInfo()` work in an image whose
   `/etc/passwd` has no line for the wall's user: when `wall.user` is `<uid>:<gid>`, the
   agent's container, the setup container and the step containers find that user and
   group under the name `qory`.
-- A prebuild behind a wall uses the run's proxy without its user name and password: the
-  `devcontainer` command, the build's steps, the configuration's commands and the push
-  reach the outside through the proxy, and the password reaches none of them, no image
-  and no file that qory writes for the build. Until this fix, the `devcontainer` command
-  and the configuration's commands ran with no proxy, and the build's steps and `docker
-  push` got the password. Behind a wall, a proxy value that has an `@` but is not such a
-  URL is left out, with the line `build: <name> has an @ but is not a URL such as
-  http://user:password@host:port; the build runs without it`. A `NO_PROXY` with an `@`
-  is left out with the line `build: NO_PROXY has an @, which a list of host names
-  does not have; the build runs without it`. The output of `qory run prebuild-step` and
-  its `out/result.json` show the proxy's password as `***`.
-- When the `devcontainer` command of a prebuild fails, the error ends with the command's
-  error, such as `devcontainer read-configuration exited with status 1: Command failed:
-  id -u -n`, also when the command logged it below the info level. Until this fix, the
-  error ended with the command's version line. In the step's log, docker's lines no
-  longer end with a carriage return or a blank line, and a failed docker command no
-  longer adds the line `Exit code <n>`.
 - When the runtime install fails, the compose step's log ends with the error, and the step
   ends `failed`. When the run's gateway returned 403 to the install, the error ends with
   the gateway's line, such as `qory: egress to registry.example:443 denied by the gateway:
