@@ -1,0 +1,30 @@
+{"type":"text","level":3,"timestamp":1796431573955,"text":"@devcontainers/cli 0.89.0. Node.js v24.22.3. linux 6.12.0 arm64."}
+{"type":"start","level":2,"timestamp":1796431573955,"text":"Run: git rev-parse --show-cdup"}
+{"type":"stop","level":2,"timestamp":1796431573957,"text":"Run: git rev-parse --show-cdup","startTimestamp":1796431573955}
+{"type":"start","level":2,"timestamp":1796431573958,"text":"Run: docker ps -q -a --filter label=devcontainer.local_folder=/ws --filter label=devcontainer.config_file=/ws/.devcontainer/devcontainer.json"}
+{"type":"stop","level":2,"timestamp":1796431573961,"text":"Run: docker ps -q -a --filter label=devcontainer.local_folder=/ws --filter label=devcontainer.config_file=/ws/.devcontainer/devcontainer.json","startTimestamp":1796431573958}
+{"type":"start","level":2,"timestamp":1796431573962,"text":"Run: docker ps -q -a --filter label=devcontainer.local_folder=/ws"}
+{"type":"stop","level":2,"timestamp":1796431573963,"text":"Run: git rev-parse --show-cdup","startTimestamp":1796431573955}
+{"type":"stop","level":2,"timestamp":1796431573963,"text":"Run: docker ps -q -a --filter label=devcontainer.local_folder=/ws","startTimestamp":1796431573962}
+{"type":"text","level":1,"timestamp":1796431573965,"text":"workspace root: /ws"}
+{"type":"text","level":1,"timestamp":1796431573965,"text":"configPath: /ws/.devcontainer/devcontainer.json"}
+{"type":"text","level":1,"timestamp":1796431573966,"text":"--- Processing User Features ----"}
+{"type":"text","level":1,"timestamp":1796431573966,"text":"[* user-provided] registry.example/acme/features/tool:1"}
+{"type":"text","level":3,"timestamp":1796431573966,"text":"Resolving Feature dependencies for 'registry.example/acme/features/tool:1'..."}
+{"type":"text","level":2,"timestamp":1796431573966,"text":"* Processing feature: registry.example/acme/features/tool:1"}
+{"type":"text","level":1,"timestamp":1796431573967,"text":"> input: registry.example/acme/features/tool:1"}
+{"type":"text","level":1,"timestamp":1796431573967,"text":">"}
+{"type":"text","level":1,"timestamp":1796431573967,"text":"> resource: registry.example/acme/features/tool"}
+{"type":"text","level":1,"timestamp":1796431573967,"text":"> id: tool"}
+{"type":"text","level":1,"timestamp":1796431573967,"text":"> owner: acme"}
+{"type":"text","level":1,"timestamp":1796431573967,"text":"> namespace: acme/features"}
+{"type":"text","level":1,"timestamp":1796431573967,"text":"> registry: registry.example"}
+{"type":"text","level":1,"timestamp":1796431573967,"text":"> path: acme/features/tool"}
+{"type":"text","level":1,"timestamp":1796431573967,"text":">"}
+{"type":"text","level":1,"timestamp":1796431573967,"text":"> version: 1"}
+{"type":"text","level":1,"timestamp":1796431573967,"text":"> tag?: 1"}
+{"type":"text","level":1,"timestamp":1796431573967,"text":"> digest?: undefined"}
+{"type":"text","level":1,"timestamp":1796431573967,"text":"manifest url: https://registry.example/v2/acme/features/tool/manifests/1"}
+(node:1) [DEP0169] DeprecationWarning: `url.parse()` behavior is not standardized and prone to errors that have security implications. Use the WHATWG URL API instead. CVEs are not issued for `url.parse()` vulnerabilities.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+{"type":"text","level":2,"timestamp":1796431573978,"text":"Error: getaddrinfo EAI_AGAIN registry.example\n    at GetAddrInfoReqWrap.onlookupall [as oncomplete] (node:dns:123:26)"}

@@ -760,7 +760,7 @@ func (b *build) checkMerged(ctx context.Context) error {
 	start := time.Now()
 	out, err := b.e.output(ctx, "devcontainer", "read-configuration",
 		"--workspace-folder", b.repo, "--config", b.configPath(),
-		"--include-merged-configuration", "--log-format", "text")
+		"--include-merged-configuration", "--log-format", "json")
 	if err != nil {
 		return err
 	}
@@ -850,7 +850,7 @@ func (b *build) buildBase(ctx context.Context, base string) error {
 	b.images = append(b.images, base)
 	out, err := engine{env: b.buildEnv, log: b.e.log}.output(ctx, "devcontainer", "build",
 		"--workspace-folder", b.repo, "--config", b.configPath(),
-		"--image-name", base, "--no-lockfile", "--log-format", "text")
+		"--image-name", base, "--no-lockfile", "--log-format", "json")
 	if err != nil {
 		var result struct{ Message string }
 		if json.Unmarshal(lastJSON(out), &result) == nil && result.Message != "" {

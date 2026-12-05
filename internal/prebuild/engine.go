@@ -3,12 +3,14 @@ package prebuild
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -142,8 +144,9 @@ func (f *failed) Error() string {
 }
 
 // run runs name with args, stdin as its standard input and stdout as its standard
-// output. When ctx ends, the program's group gets SIGTERM, and SIGKILL [grace] later;
-// run then returns ctx's error.
+// output. Its standard error goes to the engine's log, the devcontainer command's as
+// [cliLog] writes it. When ctx ends, the program's group gets SIGTERM, and SIGKILL
+// [grace] later; run then returns ctx's error.
 func (e engine) run(ctx context.Context, stdin io.Reader, stdout io.Writer, name string, args ...string) error {
 	path, ok := e.lookPath(name)
 	if !ok {
@@ -153,15 +156,24 @@ func (e engine) run(ctx context.Context, stdin io.Reader, stdout io.Writer, name
 	c.Env = append([]string{}, e.env...)
 	c.Stdin = stdin
 	c.Stdout = stdout
-	tail := &lastLine{}
-	if e.log != nil {
+	var tail stderrTail = &lastLine{}
+	switch {
+	case name == "devcontainer":
+		tail = &cliLog{log: e.log}
+		c.Stderr = tail
+	case e.log != nil:
 		c.Stderr = io.MultiWriter(e.log, tail)
-	} else {
+	default:
 		c.Stderr = tail
 	}
 	c.WaitDelay = grace
 	group(c)
 	err := c.Run()
+	if l, ok := tail.(*cliLog); ok {
+		if ferr := l.flush(); err == nil {
+			err = ferr
+		}
+	}
 	if ctx.Err() != nil {
 		endGroup(c, time.Now().Add(grace))
 		return ctx.Err()
@@ -197,6 +209,177 @@ func (e engine) clean(ctx context.Context, args ...string) {
 	defer cancel()
 	e.log = nil
 	_ = e.run(ctx, nil, nil, "docker", args...)
+}
+
+// stderrTail is what run keeps of a program's standard error for its failure:
+// [lastLine], or [cliLog] for the devcontainer command.
+type stderrTail interface {
+	io.Writer
+	// String is the failure line, cut to one printable line.
+	String() string
+	// rawLine is the failure line as the program wrote it.
+	rawLine() string
+}
+
+// maxEventLine is the most bytes of a line without a line break that [cliLog] holds;
+// it writes a longer one to its log unchanged.
+const maxEventLine = 1 << 20
+
+// levelInfo and levelError are the devcontainer command's log levels info and error.
+const (
+	levelInfo  = 3
+	levelError = 5
+)
+
+// escapes are the terminal control sequences the devcontainer command removes from
+// its text log: spec-utils/log.ts, terminalEscapeSequences.
+var escapes = regexp.MustCompile("(\u009b|\x1b\\[)[0-?]*[ -/]*[@-~]")
+
+// cliLog is the standard error of the devcontainer command run with --log-format json:
+// one event per line, as @devcontainers/cli 0.89.0 writes them (spec-utils/log.ts). It
+// writes to log what --log-format text writes at the default level, info: each text,
+// raw and start event of level info or higher, as "[<UTC time>] <text>", "Start: "
+// before a start event's text. It writes no stop or progress event, and no event below
+// info. A line that is not one of these events goes to log unchanged.
+//
+// For the failure line it keeps the text of the last event of level error or higher,
+// else of the last text event of any level. A command such as read-configuration
+// writes the error it stops with as a text event of level debug, which the text log at
+// info leaves out. With no such event, the failure line is the last line that is not
+// an event, as [lastLine] keeps it.
+type cliLog struct {
+	log  io.Writer
+	buf  []byte
+	err  string
+	text string
+	rest lastLine
+}
+
+// event is a line of the devcontainer command's JSON log.
+type event struct {
+	Type      string  `json:"type"`
+	Level     *int    `json:"level"`
+	Timestamp *int64  `json:"timestamp"`
+	Text      *string `json:"text"`
+}
+
+// Write handles each complete line of p, and keeps the rest for the next write.
+func (c *cliLog) Write(p []byte) (int, error) {
+	c.buf = append(c.buf, p...)
+	for {
+		i := bytes.IndexByte(c.buf, '\n')
+		if i < 0 {
+			break
+		}
+		if err := c.line(c.buf[:i+1]); err != nil {
+			return len(p), err
+		}
+		c.buf = c.buf[i+1:]
+	}
+	if len(c.buf) > maxEventLine {
+		if err := c.line(c.buf); err != nil {
+			return len(p), err
+		}
+		c.buf = nil
+	}
+	return len(p), nil
+}
+
+// flush handles the rest after the last line break.
+func (c *cliLog) flush() error {
+	if len(c.buf) == 0 {
+		return nil
+	}
+	err := c.line(c.buf)
+	c.buf = nil
+	return err
+}
+
+// line writes one line, with its line break if it has one, to log, and keeps the
+// failure line's text.
+func (c *cliLog) line(l []byte) error {
+	var e event
+	if json.Unmarshal(bytes.TrimRight(l, "\r\n"), &e) != nil || !e.known() {
+		_, _ = c.rest.Write(l)
+		return c.write(l)
+	}
+	if e.Type == "progress" {
+		return nil
+	}
+	text := escapes.ReplaceAllString(*e.Text, "")
+	if strings.TrimSpace(text) != "" {
+		if *e.Level >= levelError {
+			c.err = text
+		}
+		if e.Type == "text" {
+			c.text = text
+		}
+	}
+	if *e.Level < levelInfo || e.Type == "stop" {
+		return nil
+	}
+	prefix := ""
+	if e.Type == "start" {
+		prefix = "Start: "
+	}
+	if t, ok := strings.CutSuffix(text, "\n"); ok {
+		text = strings.TrimSuffix(t, "\r")
+	}
+	stamp := time.UnixMilli(*e.Timestamp).UTC().Format("2006-01-02T15:04:05.000Z")
+	return c.write([]byte("[" + stamp + "] " + prefix + text + "\n"))
+}
+
+// known reports whether e is an event the devcontainer command writes: progress, or
+// text, raw, start or stop with a level, a time and a text.
+func (e event) known() bool {
+	switch e.Type {
+	case "progress":
+		return true
+	case "text", "raw", "start", "stop":
+		return e.Level != nil && e.Timestamp != nil && e.Text != nil
+	}
+	return false
+}
+
+// write writes p to log, when there is one.
+func (c *cliLog) write(p []byte) error {
+	if c.log == nil {
+		return nil
+	}
+	_, err := c.log.Write(p)
+	return err
+}
+
+// kept is the first line of the kept text that holds more than spaces, without the
+// spaces around it.
+func (c *cliLog) kept() string {
+	text := c.err
+	if text == "" {
+		text = c.text
+	}
+	for l := range strings.Lines(text) {
+		if l = strings.TrimSpace(l); l != "" {
+			return l
+		}
+	}
+	return ""
+}
+
+// String is the failure line, cut to one printable line, with its secrets hidden as
+// [lastLine.String] hides them.
+func (c *cliLog) String() string {
+	if l := c.kept(); l != "" {
+		return integration.Printable(hidden(l))
+	}
+	return c.rest.String()
+}
+
+// rawLine is the failure line before it is cut.
+func (c *cliLog) rawLine() string {
+	if l := c.kept(); l != "" {
+		return l
+	}
+	return c.rest.rawLine()
 }
 
 // lastLine keeps the last line written to it that holds more than spaces, cut to one

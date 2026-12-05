@@ -77,8 +77,9 @@ const baseDigest = "ba5eba5eba5eba5eba5eba5eba5eba5eba5eba5eba5eba5eba5eba5eba5e
 
 // newFakes puts fake docker and devcontainer programs first on the PATH, and a secret
 // in the environment. Each logs its command lines and its environment. devcontainer
-// reports version 0.89.0, or the file version; read-configuration prints the file
-// merged as the merged configuration, {} without it; and build prints success. Each
+// reports version 0.89.0, or the file version; read-configuration runs the file read.sh,
+// then prints the file merged as the merged configuration, {} without it; and build runs
+// the file build.sh, then prints success. Each
 // keeps the configuration its --config names, in the file read-configuration.config or
 // build.config. docker runs an engine for linux/amd64, or the file platform; image inspect prints the file
 // config as a configuration, the file size, 1 MiB without it, as a size, and the file
@@ -97,6 +98,7 @@ if [ -n "$config" ]; then cat "$config" > `+d+`/$1.config; fi
 case "$1" in
 --version) if [ -f `+d+`/version ]; then cat `+d+`/version; else echo 0.89.0; fi ;;
 read-configuration)
+	if [ -f `+d+`/read.sh ]; then . `+d+`/read.sh; fi
 	echo "[read] some log line" >&2
 	printf '{"configuration":{},"mergedConfiguration":%s}\n' "$(cat `+d+`/merged 2>/dev/null || echo '{}')" ;;
 build)
@@ -327,8 +329,8 @@ func TestBuildBuildsTheImage(t *testing.T) {
 	cfg := filepath.Join(repo, ".devcontainer", "devcontainer.json")
 	wantDev := []string{
 		"--version",
-		"read-configuration --workspace-folder " + repo + " --config " + cfg + " --include-merged-configuration --log-format text",
-		"build --workspace-folder " + repo + " --config " + cfg + " --image-name " + testName + ":base --no-lockfile --log-format text",
+		"read-configuration --workspace-folder " + repo + " --config " + cfg + " --include-merged-configuration --log-format json",
+		"build --workspace-folder " + repo + " --config " + cfg + " --image-name " + testName + ":base --no-lockfile --log-format json",
 	}
 	if got := f.calls("devcontainer"); !slices.Equal(got, wantDev) {
 		t.Errorf("devcontainer ran\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(wantDev, "\n"))
@@ -741,6 +743,47 @@ func TestBuildFailsWithTheSeedStepsLine(t *testing.T) {
 	}
 	if !f.called("docker", "rm --force --volumes "+testName) || !f.called("docker", "image rm --force "+testName+":base "+testName+":tools "+testName+":top") || f.called("docker", "commit") {
 		t.Errorf("docker ran\n%s", f.read("docker.log"))
+	}
+}
+
+// TestBuildFailsWithTheDevcontainerCommandsError is read-configuration that exits 1 with
+// the events @devcontainers/cli 0.89.0 writes for a user with no passwd entry: the
+// failure is the error of its debug event, not its version line, and the step's log has
+// the version line as the text log has it.
+func TestBuildFailsWithTheDevcontainerCommandsError(t *testing.T) {
+	f := newFakes(t)
+	events, err := filepath.Abs(filepath.Join("testdata", "devcontainer-read-configuration-user.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.set(t, "read.sh", "cat '"+events+"' >&2; exit 1\n")
+	var log bytes.Buffer
+	_, err = prebuild.Build(t.Context(), options(t, repository(t, shopConfig), io.Discard, &log))
+	if err == nil || err.Error() != "devcontainer read-configuration exited with status 1: Command failed: id -u -n" {
+		t.Fatalf("Build: %v", err)
+	}
+	if !strings.Contains(log.String(), "[2026-12-05T00:40:53.069Z] @devcontainers/cli 0.89.0. Node.js v24.22.3. linux 6.12.0 arm64.\n") ||
+		strings.Contains(log.String(), `"type"`) || strings.Contains(log.String(), "id -u -n") {
+		t.Errorf("the step's log is\n%s", log.String())
+	}
+}
+
+// TestBuildFailsWithTheMessageOfDevcontainerBuild is devcontainer build that exits 1: the
+// message of its result on standard output is the failure, with a URL's password
+// hidden; without a result, the last error event of its log is.
+func TestBuildFailsWithTheMessageOfDevcontainerBuild(t *testing.T) {
+	events := `{"type":"text","level":5,"timestamp":1,"text":"Command failed: docker pull registry.example/acme/base:1"}`
+	for _, c := range []struct{ result, want string }{
+		{result: `{"outcome":"error","message":"Command failed: docker pull http://user:pa55word@registry.example/acme/base:1","description":"An error occurred building the container."}`,
+			want: "devcontainer build did not build the image: Command failed: docker pull http://user:(hidden)@registry.example/acme/base:1"},
+		{want: "devcontainer build exited with status 1: Command failed: docker pull registry.example/acme/base:1"},
+	} {
+		f := newFakes(t)
+		f.set(t, "build.sh", "echo '"+events+"' >&2; echo '"+c.result+"'; exit 1\n")
+		_, err := prebuild.Build(t.Context(), options(t, repository(t, shopConfig), io.Discard, io.Discard))
+		if err == nil || err.Error() != c.want {
+			t.Errorf("Build: %v, want %s", err, c.want)
+		}
 	}
 }
 
