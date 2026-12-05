@@ -35,6 +35,14 @@ var FixedEnvironment = []string{
 	// TestARealWalledCodexRunsTheReportsGuardOfTheHarness composes. Without it that test
 	// skips.
 	"QORY_TEST_HARNESS",
+	// QORY_TEST_AGENT_IMAGE is a local image of images/agent, which
+	// TestBuildGivesEachStepTheRunsAuthorityWithDocker builds from. Without it that test
+	// skips.
+	"QORY_TEST_AGENT_IMAGE",
+	// QORY_TEST_NETWORK=1 switches on
+	// TestBuildTrustsTheRunsCertificatesBehindAnInterceptingProxy, which fetches from
+	// public registries. Without it that test skips.
+	"QORY_TEST_NETWORK",
 	// The docker command reads the address of its engine and its configuration from these.
 	"DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG",
 	// The go build in realWallImage reads the location of the toolchain, its caches and its

@@ -11,6 +11,7 @@ import (
 const (
 	textCacheFrom     = "%s sets build.cacheFrom to a cache other than an image in a registry; the build takes its cache only from a registry"
 	textCacheFromForm = "%s sets build.cacheFrom to something other than a string or an array of strings"
+	textCacheFromFlag = "start each build.cacheFrom entry with an image or type=registry, not with -, in %s"
 	textCacheFromRead = "%s sets build.cacheFrom to an entry that holds ${, a quote or a line break, which devcontainer build or buildx may read other than as written; no image is built from it"
 )
 
@@ -51,11 +52,26 @@ func checkCacheFrom(where string, raw json.RawMessage) error {
 		if strings.Contains(e, "${") || strings.ContainsAny(e, "\"\r\n") {
 			return refused(fmt.Errorf(textCacheFromRead, where))
 		}
+		if optionLike(e) {
+			return refused(fmt.Errorf(textCacheFromFlag, where))
+		}
 		if !registryCache(e) {
 			return refused(fmt.Errorf(textCacheFrom, where))
 		}
 	}
 	return nil
+}
+
+// optionLike reports whether entry, or one of its comma-separated fields, starts with
+// -, after spaces: a word that docker buildx build, or the shim that reads its
+// arguments, may take as an option, such as -f or --file=, rather than a cache.
+func optionLike(entry string) bool {
+	for _, f := range strings.Split(entry, ",") {
+		if strings.HasPrefix(strings.TrimSpace(f), "-") {
+			return true
+		}
+	}
+	return false
 }
 
 // registryCache reports whether entry, one --cache-from that holds no ${, quote or line

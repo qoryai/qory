@@ -137,6 +137,11 @@ type engine struct {
 	log io.Writer
 }
 
+// errNoCommand is the error of a command, name, that the engine's PATH does not have.
+func errNoCommand(name string) error {
+	return fmt.Errorf("no %s command on the PATH", name)
+}
+
 // lookPath is the program name as run starts it: name when it contains a path
 // separator, else the first executable regular file of that name in an absolute entry
 // of the PATH of env, the programs' environment, not of this process's. ok is false
@@ -188,7 +193,7 @@ func (f *failed) Error() string {
 func (e engine) run(ctx context.Context, stdin io.Reader, stdout io.Writer, name string, args ...string) error {
 	path, ok := e.lookPath(name)
 	if !ok {
-		return fmt.Errorf("no %s command on the PATH", name)
+		return errNoCommand(name)
 	}
 	c := exec.CommandContext(ctx, path, args...)
 	c.Env = append([]string{}, e.env...)

@@ -12,6 +12,21 @@ func ShortenGrace(t *testing.T, d time.Duration) {
 	t.Cleanup(func() { grace, cleanWait = oldGrace, oldClean })
 }
 
+// SetLocalBundles makes paths the files where the system the build runs on keeps its
+// authorities, for the test.
+func SetLocalBundles(t *testing.T, paths ...string) {
+	old := localBundles
+	localBundles = func() []string { return paths }
+	t.Cleanup(func() { localBundles = old })
+}
+
+// SetShimProgram makes path the program the docker shim's link names, for the test.
+func SetShimProgram(t *testing.T, path string) {
+	old := shimProgram
+	shimProgram = func() (string, error) { return path, nil }
+	t.Cleanup(func() { shimProgram = old })
+}
+
 // ToolsDockerfile is the Dockerfile of the tools step for the wall user user, uid:gid,
 // which adds node from the context when copyNode is set.
 func ToolsDockerfile(base, kind, user string, copyNode bool) string {

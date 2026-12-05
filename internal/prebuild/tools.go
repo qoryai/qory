@@ -207,11 +207,18 @@ func (b *build) addTools(ctx context.Context, base, tools string) error {
 	if err := writeToolsContext(dir, base, kind, b.u, b.parsersPath(), node, !facts.node); err != nil {
 		return err
 	}
+	dockerfile := filepath.Join(dir, "Dockerfile")
+	args := []string{"build", "--tag", tools, "--file", dockerfile}
+	if b.certs != "" {
+		if err := b.mountTools(dockerfile); err != nil {
+			return err
+		}
+		args = append(args, certsArgs(formEnv, filepath.Join(b.certs, shimBundle), filepath.Join(b.certs, shimPath))...)
+	}
 	b.images = append(b.images, tools)
 	// The environment of the step that builds the base: its docker configuration has the
 	// proxies of a build behind a wall, which apt reaches the base's sources through.
-	err = engine{env: b.buildEnv, log: b.e.log}.run(ctx, nil, io.Discard, "docker", "build",
-		"--tag", tools, "--file", filepath.Join(dir, "Dockerfile"), dir)
+	err = engine{env: b.buildEnv, log: b.e.log}.run(ctx, nil, io.Discard, "docker", append(args, dir)...)
 	var f *failed
 	if errors.As(err, &f) {
 		return fmt.Errorf(textToolsFailed, f.last)
@@ -221,6 +228,22 @@ func (b *build) addTools(ctx context.Context, base, tools string) error {
 	}
 	b.line(textTools, seconds(time.Since(start)))
 	return nil
+}
+
+// mountTools adds the mounts of the run's bundle to each RUN step of the tools step's
+// Dockerfile, as [addMounts] adds them. The Dockerfile has no syntax line, so the
+// engine's frontend builds it: Docker Engine 28 and later, which nested Docker needs,
+// read env= on a secret mount.
+func (b *build) mountTools(dockerfile string) error {
+	data, err := os.ReadFile(dockerfile)
+	if err != nil {
+		return err
+	}
+	mounted, err := addMounts(data, formEnv)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(dockerfile, mounted, 0o600)
 }
 
 // writeToolsContext writes the build context of the tools step to the new folder dir:
