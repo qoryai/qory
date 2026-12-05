@@ -1964,7 +1964,7 @@ release may change what an existing document does, and states it under Upgrading
   setting, which the run documents carry as `build.largest_prebuilt_image_bytes`, in decimal
   bytes. The limit applies to the repository's image, before qory adds Chromium, ffmpeg
   and the parsers. When that image is larger, the build stops before the tools step with
-  `The repository's image is over the limit for a prebuilt image.` on line 1,
+  `The repository's image is over the limit for an environment image.` on line 1,
   then the size and the limit in GB and in bytes, and removes an image the build made. An
   image of exactly the limit is kept, and without the member any size is kept. The last
   line of a successful build still prints the final size.

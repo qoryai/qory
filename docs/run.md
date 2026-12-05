@@ -3117,7 +3117,7 @@ pushes nothing. It removes an image it built, and leaves the image of
 `prebuilt_image_too_large`, and qory exits 1 with these lines:
 
 ```text
-qory run: build: The repository's image is over the limit for a prebuilt image.
+qory run: build: The repository's image is over the limit for an environment image.
   The image is 5.0 GB (5000000001 bytes), before qory adds Chromium, ffmpeg and the parsers.
   The limit is 5.0 GB (5000000000 bytes). The image is removed.
 ```
