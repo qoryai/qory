@@ -2892,8 +2892,8 @@ release may change what an existing document does, and states it under Upgrading
   `Check the artifact index of this run.`. The first line of a walled run from a run code
   whose qory and wall user are not one ordinary user stays its cause and ends `so the run
   stopped; the code is used`.
-- The fixes in the build's lines say "the build" or "the image of wall.prebuild_image"
-  where they said "the prebuild": `Check that the prebuild can reach
+- The build prints "the build" or "the image of wall.prebuild_image" in its fixes where
+  it printed "the prebuild": `Check that the prebuild can reach
   storage.googleapis.com.` is now `Check that the build can reach
   storage.googleapis.com.`; `check that the prebuild image has docker` is now `check that
   the image of wall.prebuild_image has docker`, before `on its PATH` and before `buildx`;

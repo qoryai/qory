@@ -2921,10 +2921,12 @@ the built image.
   shows, defined in `wall.images` and set in `wall.prebuild_image` as step 1 describes;
 - a CA bundle at `/etc/ssl/certs/ca-certificates.crt`, or at another path that [TLS on
   credential hosts](#tls-on-credential-hosts) lists, when the run has an authority made
-  for it. The fetch for the build runs on the machine through the run's host proxy, which
-  does not start without the bundle. The run then stops with `take the work item in again
-  in Qory Apiary: the run's host proxy, through which qory fetches the run's repositories,
-  did not open: install a CA bundle at …`.
+  for it.
+
+The fetch for the build runs on the machine through the run's host proxy, which does not
+start without that CA bundle. The run then stops with `take the work item in again in Qory
+Apiary: the run's host proxy, through which qory fetches the run's repositories, did not
+open: install a CA bundle at …`.
 
 The fetch for the build may take 15 minutes and the build 30 minutes. Neither counts in
 the 30 minutes of the steps before the agent's start. The build's session, with the push
@@ -3008,8 +3010,8 @@ file](#a-runs-policy-file)). A pull from these registries needs these hosts:
 - Microsoft's registry: `mcr.microsoft.com` and `*.data.mcr.microsoft.com`;
 - Quay: `quay.io` and `*.quay.io`.
 
-Allowing a registry's hosts lets every run of the workspace, the runs of agents included,
-reach that registry and upload to it. Docker Hub, GitHub's registry and Quay accept uploads
+Allowing a registry's hosts lets every run of the workspace reach that registry and upload
+to it, the agent's sessions of the run that builds included. Docker Hub, GitHub's registry and Quay accept uploads
 from anyone with an account. So allow only the registries that your builds read from.
 
 The helper then pushes the environment image, when the build kept one apart, then the
