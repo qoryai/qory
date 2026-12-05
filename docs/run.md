@@ -3011,8 +3011,9 @@ file](#a-runs-policy-file)). A pull from these registries needs these hosts:
 - Quay: `quay.io` and `*.quay.io`.
 
 Allowing a registry's hosts lets every run of the workspace reach that registry and upload
-to it, the agent's sessions of the run that builds included. Docker Hub, GitHub's registry and Quay accept uploads
-from anyone with an account. So allow only the registries that your builds read from.
+to it, the agent's sessions of the run that builds included. Docker Hub, GitHub's registry
+and Quay accept uploads from anyone with an account. So allow only the registries that
+your builds read from.
 
 The helper then pushes the environment image, when the build kept one apart, then the
 target image, with `docker push` through the run's proxy and a docker configuration that
