@@ -103,6 +103,27 @@ func TestRunStepWritesAnImageOverTheLimit(t *testing.T) {
 	}
 }
 
+// TestRunStepWritesABuildPastItsLimit writes a build that ran past its limit to the result
+// with timed_out, which the run reads as a time-out, not as a failed build.
+func TestRunStepWritesABuildPastItsLimit(t *testing.T) {
+	out := t.TempDir()
+	st := prebuild.Step{Out: out, RunID: testRunID, ImageDestination: testDestination, EnvironmentDestination: testEnvironmentDestination, User: "1000:1000"}
+	settings := prebuild.StepSettings{Dir: t.TempDir(), Build: func(context.Context, devimage.Options) (devimage.Result, error) {
+		return devimage.Result{}, devimage.ErrLimit
+	}}
+	if err := prebuild.RunStep(context.Background(), st, settings); !errors.Is(err, devimage.ErrLimit) {
+		t.Fatalf("%v, want the build past its limit", err)
+	}
+	var res map[string]any
+	data, rerr := os.ReadFile(filepath.Join(out, prebuild.ResultFile))
+	if rerr != nil || json.Unmarshal(data, &res) != nil {
+		t.Fatalf("the result %q: %v", data, rerr)
+	}
+	if res["timed_out"] != true || res["image_too_large"] == true || res["target"] != nil {
+		t.Errorf("the result is %v", res)
+	}
+}
+
 // TestRunStepWritesItsError writes the build's error to the result, image_missing for
 // an environment image not in its registry, and a new result file alone: a result left
 // in out, or a link there, fails the step.
@@ -144,7 +165,7 @@ func TestRunStepWritesItsError(t *testing.T) {
 // behind the wall, its fix first; the end code is prebuild_failed and nothing is
 // reported.
 func TestBuildResultErrors(t *testing.T) {
-	const prefix = "check the prebuild's lines behind the wall: "
+	const prefix = "build: check the build's lines behind the wall: "
 	for _, c := range []struct{ result, want string }{
 		{"link", prefix + "its result, out/result.json, could not be read: "},
 		{"large", prefix + "its result, out/result.json, could not be read: it is not a regular file of at most 1 MiB"},
@@ -168,12 +189,12 @@ func TestBuildResultErrors(t *testing.T) {
 	}
 	e := newEnv(t)
 	e.script.Exit = 3
-	if _, err := e.launch(t, false); err == nil || err.Error() != "check the prebuild's lines behind the wall: the step exited 3 and wrote no error" {
+	if _, err := e.launch(t, false); err == nil || err.Error() != "build: check the build's lines behind the wall: the step exited 3 and wrote no error" {
 		t.Errorf("exit 3: %v", err)
 	}
 	e = newEnv(t)
 	e.script.Join = "fail"
-	want := "check the wall and wall.prebuild_image in the run configuration's forager.yaml: the prebuild's session behind the wall did not start: the image prebuild of the wall could not start"
+	want := "build: check the wall and wall.prebuild_image in the run configuration's forager.yaml: the build's session behind the wall did not start: the image prebuild of the wall could not start"
 	if _, err := e.launch(t, false); err == nil || err.Error() != want {
 		t.Errorf("join failed: %v, want %q", err, want)
 	}
@@ -183,7 +204,7 @@ func TestBuildResultErrors(t *testing.T) {
 // run configuration's, as the run's record has it: the error starts with its fix. The
 // server's policy passes.
 func TestCheckPolicyNeedsTheServersPolicy(t *testing.T) {
-	const prefix = "set a run configuration for the run's workspace in Qory Apiary: a prebuild runs under its policy alone, and the run's policy is "
+	const prefix = "build: set a run configuration for the run's workspace in Qory Apiary: the build runs under its policy alone, and the run's policy is "
 	for policy, want := range map[string]string{"config": "the gateway's machine's", "none": "none", "-": "not recorded", "fetched": ""} {
 		record := t.TempDir()
 		if policy != "-" {

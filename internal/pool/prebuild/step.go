@@ -217,11 +217,13 @@ type stepResult struct {
 	Base        string     `json:"base,omitempty"`
 	// Error is why the step did not push, "" when it did; ImageMissing is true
 	// when the environment image is not in its registry; ImageTooLarge is true when the
-	// repository's image is over the limit; Stopped is the step a stop ended,
-	// [stoppedBuild] or [stoppedPush], "" for none.
+	// repository's image is over the limit; TimedOut is true when the build ran past
+	// its limit, [devimage.Limit]; Stopped is the step a stop ended, [stoppedBuild] or
+	// [stoppedPush], "" for none.
 	Error         string `json:"error,omitempty"`
 	ImageMissing  bool   `json:"image_missing,omitempty"`
 	ImageTooLarge bool   `json:"image_too_large,omitempty"`
+	TimedOut      bool   `json:"timed_out,omitempty"`
 	Stopped       string `json:"stopped,omitempty"`
 }
 
@@ -243,7 +245,7 @@ func RunStep(ctx context.Context, st Step, s StepSettings) error {
 	var res stepResult
 	stopped, err := s.run(ctx, st, &res)
 	if err != nil {
-		res = stepResult{Error: secretmask.Default().Replace(err.Error()), ImageMissing: errors.Is(err, devimage.ErrImageMissing), ImageTooLarge: errors.Is(err, devimage.ErrImageTooLarge)}
+		res = stepResult{Error: secretmask.Default().Replace(err.Error()), ImageMissing: errors.Is(err, devimage.ErrImageMissing), ImageTooLarge: errors.Is(err, devimage.ErrImageTooLarge), TimedOut: errors.Is(err, devimage.ErrLimit)}
 		if ctx.Err() != nil {
 			res.Stopped = stopped
 		}

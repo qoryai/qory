@@ -881,8 +881,8 @@ func TestFetchHeadErrors(t *testing.T) {
 		edit func(*env)
 		want string
 	}{
-		{func(e *env) { e.script.Fetch = "none" }, "The run's target is not a repository, so the prebuild did not start\n  The target has no address on github.com, the host of the run's repositories, and a prebuild builds a repository."},
-		{func(e *env) { e.script.Fetch, e.script.NoSystem = "none", true }, "The run's target is not a repository, so the prebuild did not start\n  The run has no host for its repositories, and a prebuild builds a repository."},
+		{func(e *env) { e.script.Fetch = "none" }, "build: The run's target is not a repository, so the build did not start\n  The target has no address on github.com, the host of the run's repositories, and the build builds a repository."},
+		{func(e *env) { e.script.Fetch, e.script.NoSystem = "none", true }, "build: The run's target is not a repository, so the build did not start\n  The run has no host for its repositories, and the build builds a repository."},
 	} {
 		e := newEnv(t)
 		c.edit(e)
@@ -1053,10 +1053,12 @@ func TestBuildCommands(t *testing.T) {
 		!slices.Equal(j.ForagerFiles, []string{filepath.Join(e.settings.RunConfig, "qory")}) {
 		t.Errorf("the session's mounts %+v, written %q, exec %q, limits %+v, forager files %q", j.Mounts, j.Written, j.Exec, j.Limits, j.ForagerFiles)
 	}
-	// The session gets nothing of this machine's: no environment, no variable and no
-	// model key, which a bare runtime behind a wall does not take.
-	if j.Env != nil || !reflect.ValueOf(j.Variables).IsZero() || j.ModelProviderCredentialName != "" || j.HarnessHome != "" || len(j.Harness) != 0 || len(j.Setup) != 0 || j.Interactive {
-		t.Errorf("the session got env %q, variables %+v, model key %v, harness %q %v, setup %v", j.Env, j.Variables, j.ModelProviderCredentialName != "", j.HarnessHome, j.Harness, j.Setup)
+	// The session is the run's build join, and gets nothing of this machine's or the
+	// run's: an empty environment, every variable denied, no launch values and no model
+	// key, which a bare runtime behind a wall does not take.
+	if !j.Build || j.Env == nil || len(j.Env) != 0 || !reflect.DeepEqual(j.Variables, session.Variables{Deny: []string{"*"}}) ||
+		j.LaunchFixed != nil || j.LaunchDefaults != nil || j.ModelProviderCredentialName != "" || j.HarnessHome != "" || len(j.Harness) != 0 || len(j.Setup) != 0 || j.Interactive {
+		t.Errorf("the session got build %v, env %q, variables %+v, launch %q %q, model key %v, harness %q %v, setup %v", j.Build, j.Env, j.Variables, j.LaunchFixed, j.LaunchDefaults, j.ModelProviderCredentialName != "", j.HarnessHome, j.Harness, j.Setup)
 	}
 	if len(e.built) != 1 {
 		t.Fatalf("built %d times", len(e.built))
@@ -1123,7 +1125,7 @@ func TestBuildCommands(t *testing.T) {
 		t.Errorf("docker buildx imagetools inspect ran with %q", got)
 	}
 	lines := e.lines()
-	for _, want := range []string{testRunID + ": fetched acme/shop at 8c9d0e1f2a3b in 0.1s", testRunID + ": build: built " + tag + " in 1.0s: 123 B", testRunID + ": build warns", testRunID + ": push warns"} {
+	for _, want := range []string{"fetched acme/shop at 8c9d0e1f2a3b in 0.1s", "build: built " + tag + " in 1.0s: 123 B", "build warns", "push warns"} {
 		if !slices.Contains(lines, want) {
 			t.Errorf("no log line %q in %q", want, lines)
 		}
@@ -1344,7 +1346,7 @@ func TestBuildManifestNotRead(t *testing.T) {
 	if len(e.reported()) != 0 {
 		t.Errorf("reported %+v", e.reported())
 	}
-	line := testRunID + ": ERROR: " + testDestination + "@" + missing + ": not found"
+	line := "ERROR: " + testDestination + "@" + missing + ": not found"
 	if !slices.Contains(e.lines(), line) {
 		t.Errorf("no log line %q in %q", line, e.lines())
 	}
@@ -1418,7 +1420,7 @@ func TestCheckPlacesRefuses(t *testing.T) {
 		{"upper-case path", func(r *prebuild.Run) { r.EnvironmentDestination = "registry.example.com/Environments/x" }, fmt.Sprintf(upper, "environment_destination")},
 		{"qak_", func(r *prebuild.Run) { r.ImageDestination = "registry.example.com/qak_x" }, fmt.Sprintf(secret, "image_destination")},
 		{"qecr_", func(r *prebuild.Run) { r.EnvironmentDestination = "registry.example.com/qecr_x" }, fmt.Sprintf(secret, "environment_destination")},
-		{"both", func(r *prebuild.Run) { r.EnvironmentImage = testEnvImage }, "ask Qory Apiary's instance admin: the run has both or neither of environment_destination and environment_image, and a prebuild takes one"},
+		{"both", func(r *prebuild.Run) { r.EnvironmentImage = testEnvImage }, "ask Qory Apiary's instance admin: the run has both or neither of environment_destination and environment_image, and a build takes one"},
 		{"environment image by tag", fromImage("r.example/env:1"), notPinned},
 		{"environment image with tag and digest", fromImage("r.example/env:1" + digest), notPinned},
 		{"environment image upper-case host", fromImage("Registry.example.com/env" + digest), fmt.Sprintf(upper, "environment_image")},

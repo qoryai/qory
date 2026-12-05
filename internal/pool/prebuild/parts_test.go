@@ -20,7 +20,7 @@ import (
 // environment_destination and environment_image passes, both or neither does not, and a
 // place that dev.qory.run.built cannot take gives its error.
 func TestCheckPlacesTakesValues(t *testing.T) {
-	const both = "ask Qory Apiary's instance admin: the run has both or neither of environment_destination and environment_image, and a prebuild takes one"
+	const both = "ask Qory Apiary's instance admin: the run has both or neither of environment_destination and environment_image, and a build takes one"
 	for _, c := range []struct {
 		name   string
 		places prebuild.Places
@@ -85,7 +85,7 @@ func TestCheckEnvironmentRefTakesAValue(t *testing.T) {
 // TestReadBuildEndCodes reads a build's result from a build folder: a result that
 // passes gives the images for dev.qory.run.built and no end code; a missing environment
 // image and a repository image over the limit give their end codes; any other failure
-// gives prebuild_failed.
+// gives prebuild_failed. Only a build past its limit is [prebuild.PastLimit].
 func TestReadBuildEndCodes(t *testing.T) {
 	const digest = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
 	pushed := `{"target":{"name":"` + testDestination + `","digest":"` + digest + `","size":42},"base":"` + testBase + `"}`
@@ -101,9 +101,10 @@ func TestReadBuildEndCodes(t *testing.T) {
 		{"environment image missing", `{"error":"the image is not there","image_missing":true}`, 1, contracts.EndCodeEnvironmentImageMissing, "the image is not there"},
 		{"image too large", `{"error":"the image is too large","image_too_large":true}`, 1, contracts.EndCodePrebuiltImageTooLarge, "the image is too large"},
 		{"other failure", `{"error":"the build failed"}`, 1, contracts.EndCodePrebuildFailed, "the build failed"},
-		{"exited with no error", pushed, 2, contracts.EndCodePrebuildFailed, "check the prebuild's lines behind the wall: the step exited 2 and wrote no error"},
-		{"no result", "", 0, contracts.EndCodePrebuildFailed, "check the prebuild's lines behind the wall: its result, out/result.json, could not be read: "},
-		{"another image", strings.Replace(pushed, testDestination, testDestination+"x", 1), 0, contracts.EndCodePrebuildFailed, "check the prebuild's lines behind the wall: its result has the image "},
+		{"past its limit", `{"error":"the build ran past its limit","timed_out":true}`, 1, contracts.EndCodePrebuildFailed, "the build ran past its limit"},
+		{"exited with no error", pushed, 2, contracts.EndCodePrebuildFailed, "build: check the build's lines behind the wall: the step exited 2 and wrote no error"},
+		{"no result", "", 0, contracts.EndCodePrebuildFailed, "build: check the build's lines behind the wall: its result, out/result.json, could not be read: "},
+		{"another image", strings.Replace(pushed, testDestination, testDestination+"x", 1), 0, contracts.EndCodePrebuildFailed, "build: check the build's lines behind the wall: its result has the image "},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -122,6 +123,9 @@ func TestReadBuildEndCodes(t *testing.T) {
 			}
 			if got := errText(err); c.want == "" && got != "" || !strings.HasPrefix(got, c.want) {
 				t.Errorf("error %q, want %q", got, c.want)
+			}
+			if past := prebuild.PastLimit(err); past != (c.name == "past its limit") {
+				t.Errorf("past its limit: %t", past)
 			}
 			want := session.Built{}
 			if c.code == "" {
@@ -186,8 +190,8 @@ func TestFetchHeadTakesTheHostProxy(t *testing.T) {
 	}
 	fetched = false
 	for system, want := range map[string]string{
-		"":            "The run's target is not a repository, so the prebuild did not start\n  The run has no host for its repositories, and a prebuild builds a repository.",
-		"git.example": "The run's target is not a repository, so the prebuild did not start\n  The target has no address on git.example, the host of the run's repositories, and a prebuild builds a repository.",
+		"":            "build: The run's target is not a repository, so the build did not start\n  The run has no host for its repositories, and the build builds a repository.",
+		"git.example": "build: The run's target is not a repository, so the build did not start\n  The target has no address on git.example, the host of the run's repositories, and the build builds a repository.",
 	} {
 		err := s.FetchHead(context.Background(), h, system, r, t.TempDir(), t.TempDir())
 		if errText(err) != want || strings.Contains(errText(err), "hostproxypassword") {

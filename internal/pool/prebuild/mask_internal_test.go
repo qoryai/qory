@@ -71,7 +71,7 @@ func TestTheStepsOutputIsMaskedOnce(t *testing.T) {
 	if _, err := s.JoinBuild(context.Background(), run, Run{RunID: "run-1"}, t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"run-1: step: *** via http://qory:qory-proxy-password@127.0.0.1:3128"}
+	want := []string{"step: *** via http://qory:qory-proxy-password@127.0.0.1:3128"}
 	if strings.Join(lines, "\n") != strings.Join(want, "\n") {
 		t.Errorf("the log got %q, want %q", lines, want)
 	}
