@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -584,6 +585,22 @@ type Nowhere struct {
 	// refusals that Forager makes: an open host step, a join, a closed run, and a setup
 	// container that is up and started without Unprivileged.
 	RunStep func(ctx context.Context, spec session.StepSpec) (*session.StepResult, error)
+	// BuildJoin, when not nil, is the build join of a run without Real, a Join with
+	// SessionSpec.Build, called after the refusals Forager makes; nil returns
+	// [ErrJoinedNowhere]. With RealEnv and OnAgentEnv, OnAgentEnv gets the AgentEnv of the
+	// run at the gateway for the build join's spec first.
+	BuildJoin func(ctx context.Context, spec session.SessionSpec) (*session.Result, error)
+	// Built, when not nil, gets each dev.qory.run.built of a run without AtGateway, and its
+	// error is the call's.
+	Built func(session.Built) error
+	// SwitchImage, when not nil, is each SwitchImage of a run without AtGateway, called
+	// after the refusals Forager makes; its image is the run's from then on. nil switches
+	// to the ref by reference, under the default's runtime, with no nested Docker.
+	SwitchImage func(ctx context.Context, ref string) (session.Image, error)
+	// PolicySource, when not "", is the source of the dev.qory.run.policy_applied that the
+	// open of a run without AtGateway writes to the run's record, session.jsonl in
+	// <RunsDir>/<RunID>: "fetched" for the server's run configuration.
+	PolicySource string
 }
 
 // StepEvent is one event of a host step of a run [OpenNowhereWith] opened: Type is
@@ -637,7 +654,12 @@ func OpenNowhereWith(n Nowhere) (outcomes func() []session.Outcome, calls func()
 			made = append(made, dir)
 			mu.Unlock()
 		}
-		return &nowhere{id: spec.RunID, dir: dir, values: n, image: answeredImage(spec, n.PolicyImage), note: note, at: at, closed: func(o session.Outcome) {
+		if n.PolicySource != "" && at == nil {
+			if err := writePolicyApplied(filepath.Join(spec.RunsDir, spec.RunID), n.PolicySource); err != nil {
+				return nil, err
+			}
+		}
+		return &nowhere{id: spec.RunID, dir: dir, values: n, image: answeredImage(spec, n.PolicyImage), images: spec.Images, defaultImage: spec.Image, note: note, at: at, closed: func(o session.Outcome) {
 			mu.Lock()
 			got = append(got, o)
 			mu.Unlock()
@@ -686,6 +708,35 @@ type nowhere struct {
 	// setupUp is whether the setup container is up: Setup starts it, RemoveSetup removes it.
 	// unprivileged is whether the last Setup had Unprivileged.
 	setupUp, unprivileged bool
+	// images and defaultImage are the open's Images and Image, which a switch reads.
+	images       []session.Image
+	defaultImage string
+	// buildJoined is whether the run had its build join, joined whether a session joined,
+	// switched the image the run switched to, "" for none, and built whether Built wrote.
+	buildJoined, joined, built bool
+	switched                   string
+}
+
+// waitsForSwitch is Forager's error of a call that must wait for the switch of the run's
+// image after its build join, what the call, nil when it need not.
+func (n *nowhere) waitsForSwitch(what string) error {
+	if n.buildJoined && n.switched == "" {
+		return fmt.Errorf("Call SwitchImage before %s: the run had its build join, and runs nothing else until it switches to the image the build made.", what)
+	}
+	return nil
+}
+
+// writePolicyApplied writes a record at record with one dev.qory.run.policy_applied of
+// source, as the open of a run writes one.
+func writePolicyApplied(record, source string) error {
+	if err := os.MkdirAll(record, 0o700); err != nil {
+		return err
+	}
+	line, err := json.Marshal(map[string]any{"type": event.PolicyApplied, "data": map[string]any{"source": source}})
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(record, "session.jsonl"), append(line, '\n'), 0o600)
 }
 
 // startJoin checks a join of spec against Forager's rules of an open host step, and marks
@@ -718,13 +769,14 @@ type gatewayRun struct {
 
 // answeredImage is the image a gateway's run answer sets for the run of spec under a
 // policy that selects selected, "" for none: the entry of spec.Images of that name, or
-// of the default's, or the name as a reference; the zero Image with no wall.
+// of the start image's, or of the default's, or the name as a reference; the zero Image
+// with no wall.
 func answeredImage(spec session.OpenSpec, selected string) session.Image {
 	if spec.Wall == nil {
 		return session.Image{}
 	}
 	if selected == "" {
-		selected = spec.Image
+		selected = cmp.Or(spec.StartImage, spec.Image)
 	}
 	if i := slices.IndexFunc(spec.Images, func(d session.Image) bool { return d.Name == selected }); i >= 0 {
 		return spec.Images[i]
@@ -929,16 +981,65 @@ func (noRunAPI) RoundTrip(r *http.Request) (*http.Response, error) {
 	}, nil
 }
 
+// Join is Forager's of a run with Real. Any other run keeps Forager's rules of a build
+// join: it comes first, once, with no setup container up, and no other join comes before
+// the switch; then it is [Nowhere.BuildJoin] for a build join.
 func (n *nowhere) Join(ctx context.Context, spec session.SessionSpec) (*session.Result, error) {
+	if !n.values.Real {
+		switch {
+		case spec.Build && n.buildJoined:
+			return nil, errors.New("Open a new run to build again: the run had its build join, and takes one.")
+		case spec.Build && n.joined:
+			return nil, errors.New("Send the build join before any other join: a session joined the run already.")
+		case spec.Build && n.setupUp:
+			return nil, errors.New("Call RemoveSetup before the build join.")
+		case !spec.Build:
+			if err := n.waitsForSwitch("the join"); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if err := n.startJoin(spec); err != nil {
 		return nil, err
 	}
 	defer n.endJoin()
-	n.note("join")
+	if spec.Build {
+		n.note("build join")
+		n.buildJoined = true
+		if n.values.RealEnv && n.values.OnAgentEnv != nil {
+			n.values.OnAgentEnv(n.at.run.AgentEnv(spec))
+		}
+	} else {
+		n.note("join")
+		n.joined = true
+	}
 	if n.values.Real {
 		return n.at.run.Join(ctx, spec)
 	}
+	if spec.Build && n.values.BuildJoin != nil {
+		return n.values.BuildJoin(ctx, spec)
+	}
 	return nil, ErrJoinedNowhere
+}
+
+// Built is Forager's of a run at a gateway. Any other run refuses it while a host step is
+// open and after one Built, as Forager does, and then it is [Nowhere.Built].
+func (n *nowhere) Built(b session.Built) error {
+	n.note("built")
+	if n.at != nil {
+		return n.at.run.Built(b)
+	}
+	switch {
+	case n.open != nil:
+		return fmt.Errorf("exit step %d before you write the build's result", n.open.n)
+	case n.built:
+		return errors.New("write the build's result once per run")
+	}
+	n.built = true
+	if n.values.Built != nil {
+		return n.values.Built(b)
+	}
+	return nil
 }
 
 // SetRunAPICheck is [Nowhere.SetRunAPICheck], and Forager's of a run at a gateway.
@@ -958,6 +1059,9 @@ func (n *nowhere) SetRunAPICheck(check func(context.Context, session.RunAPIReque
 func (n *nowhere) Setup(ctx context.Context, spec session.SetupSpec) error {
 	if n.open != nil {
 		return fmt.Errorf("exit step %d before the setup", n.open.n)
+	}
+	if err := n.waitsForSwitch("the setup"); err != nil && !n.values.Real {
+		return err
 	}
 	n.note("setup")
 	n.setupUp, n.unprivileged = true, spec.Unprivileged
@@ -1002,6 +1106,8 @@ func (n *nowhere) RunStep(ctx context.Context, spec session.StepSpec) (*session.
 	switch {
 	case n.open != nil:
 		return nil, fmt.Errorf("exit step %d before the step", n.open.n)
+	case n.waitsForSwitch("the step") != nil:
+		return nil, n.waitsForSwitch("the step")
 	case n.joining:
 		return nil, errors.New("run the step between joins")
 	case n.ended:
@@ -1032,6 +1138,9 @@ func (n *nowhere) FetchImage(ctx context.Context) error {
 	if n.open != nil {
 		return fmt.Errorf("exit step %d before the image's fetch", n.open.n)
 	}
+	if err := n.waitsForSwitch("the image's fetch"); err != nil {
+		return err
+	}
 	n.note("fetch image")
 	if n.values.FetchImage != nil {
 		return n.values.FetchImage(ctx)
@@ -1039,16 +1148,37 @@ func (n *nowhere) FetchImage(ctx context.Context) error {
 	return nil
 }
 
-// SwitchImage is Forager's of a run opened at a gateway, and an error for any other run.
+// SwitchImage is Forager's of a run opened at a gateway. Any other run refuses it as
+// Forager does: with a host step open, before the build join, and to another ref once
+// switched; then it is [Nowhere.SwitchImage], and the image it returns is the run's.
 func (n *nowhere) SwitchImage(ctx context.Context, ref string) (session.Image, error) {
 	if n.open != nil {
 		return session.Image{}, fmt.Errorf("exit step %d before the image's switch", n.open.n)
 	}
 	n.note("switch image")
-	if n.at == nil {
-		return session.Image{}, errors.New("the run has no gateway to switch its image")
+	if n.at != nil {
+		return n.at.run.SwitchImage(ctx, ref)
 	}
-	return n.at.run.SwitchImage(ctx, ref)
+	switch {
+	case !n.buildJoined:
+		return session.Image{}, errors.New("Join the build session first, with SessionSpec.Build, then switch the image: the run had no build join.")
+	case n.switched != "" && ref != n.switched:
+		return session.Image{}, errors.New("Open a new run to switch to another image: the run switches once.")
+	case n.setupUp:
+		return session.Image{}, errors.New("Call RemoveSetup before the switch.")
+	}
+	img := session.Image{Ref: ref}
+	if i := slices.IndexFunc(n.images, func(d session.Image) bool { return d.Name == n.defaultImage }); i >= 0 {
+		img.Runtime = n.images[i].Runtime
+	}
+	if n.values.SwitchImage != nil {
+		var err error
+		if img, err = n.values.SwitchImage(ctx, ref); err != nil {
+			return session.Image{}, err
+		}
+	}
+	n.switched, n.image = ref, img
+	return img, nil
 }
 
 func (n *nowhere) SetupEnv(spec session.SessionSpec) ([]string, error) {
@@ -1560,4 +1690,12 @@ func SetScopeChecksFromSession2() func() {
 		return before(home)
 	}
 	return func() { loadScopeChecks = before }
+}
+
+// SetSwitchWait sets the wait between two sends of the switch to the built image, and
+// returns what restores the default.
+func SetSwitchWait(d time.Duration) func() {
+	before := switchWait
+	switchWait = d
+	return func() { switchWait = before }
 }
