@@ -528,6 +528,11 @@ type pushRepo struct {
 	// gatewayServer, when set, is the control plane of the gateway of a run with real,
 	// see [cmd.Nowhere] GatewayServer.
 	gatewayServer *gateway.Server
+	// gatewayAllow and gatewayObserve are the allow list of the machine's policy of the
+	// gateway of a run with real, and whether it observes, see [cmd.Nowhere]
+	// GatewayAllow.
+	gatewayAllow   []string
+	gatewayObserve bool
 	// runStep, when set, is the run's RunStep, see [cmd.Nowhere].
 	runStep func(ctx context.Context, spec session.StepSpec) (*session.StepResult, error)
 }
@@ -749,7 +754,7 @@ func (p *pushRepo) run(t *testing.T, agent func(dir string), result func() (*ses
 		PostFindings: p.postFindings,
 		RunStep:      p.runStep,
 		BuildJoin:    p.buildJoin, Built: p.built, SwitchImage: p.switchImage, PolicySource: p.policySource,
-		GatewayServer: p.gatewayServer,
+		GatewayServer: p.gatewayServer, GatewayAllow: p.gatewayAllow, GatewayObserve: p.gatewayObserve,
 	}
 	if p.stackProxy {
 		nowhere.StackProxy, nowhere.StackCABundle = p.h.server.Proxy.URL, p.h.server.Proxy.CABundle

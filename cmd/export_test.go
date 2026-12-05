@@ -534,10 +534,12 @@ type Nowhere struct {
 	// each run to and takes each run's configuration from; nil starts it with none.
 	GatewayServer *gateway.Server
 	// GatewayAllow, when not empty, is the allow list of the policy of the machine the
-	// gateway of AtGateway starts with, under enforce: the gateway's proxy dials a
-	// private network address only when an entry of that list allows it.
-	GatewayAllow []string
-	Real         bool
+	// gateway of AtGateway starts with, under enforce, or under observe with
+	// GatewayObserve: the gateway's proxy dials a private network address only when an
+	// entry of that list allows it.
+	GatewayAllow   []string
+	GatewayObserve bool
+	Real           bool
 	// RealEnv, which needs AtGateway, makes SetupEnv the run's at that gateway, and
 	// OnAgentEnv, when not nil, gets what that run's AgentEnv returns for the same spec.
 	RealEnv     bool
@@ -641,7 +643,7 @@ func OpenNowhereWith(n Nowhere) (outcomes func() []session.Outcome, calls func()
 		var at *gatewayRun
 		if n.AtGateway {
 			var err error
-			if at, err = openAtGateway(ctx, spec, n.PolicyImage, n.GatewayAllow, n.GatewayServer); err != nil {
+			if at, err = openAtGateway(ctx, spec, n.PolicyImage, n.GatewayAllow, n.GatewayObserve, n.GatewayServer); err != nil {
 				return nil, err
 			}
 		}
@@ -811,11 +813,14 @@ func answeredImage(spec session.OpenSpec, selected string) session.Image {
 // and runs each under a policy that selects image and, under enforce, allows the hosts
 // of allow; with neither, under no policy. It opens the run of spec there, over the
 // gateway's local link.
-func openAtGateway(ctx context.Context, spec session.OpenSpec, image string, allow []string, srv *gateway.Server) (*gatewayRun, error) {
+func openAtGateway(ctx context.Context, spec session.OpenSpec, image string, allow []string, observe bool, srv *gateway.Server) (*gatewayRun, error) {
 	var pol *gateway.Policy
 	if image != "" || len(allow) > 0 {
 		egress := gateway.PolicyEgress{Mode: "observe"}
-		if len(allow) > 0 {
+		switch {
+		case len(allow) > 0 && observe:
+			egress.Allow = allow
+		case len(allow) > 0:
 			egress = gateway.PolicyEgress{Mode: "enforce", Allow: allow}
 		}
 		pol = &gateway.Policy{Version: 1, Image: image, Egress: egress}
