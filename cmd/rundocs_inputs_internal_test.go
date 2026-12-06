@@ -94,7 +94,7 @@ func TestTheAgentsInputsShowEachHiddenCharacter(t *testing.T) {
 	inputs := "{\"ticket\": {\"title\": \"Fix ‮the cart\"},\n \"comments\": [{\"body\": \"ok\\udb40\\udc41\", \"n\": 1.50}]}"
 	q := qoryInputs{RunID: "run_1", HarnessExtensions: map[string]any{"x": "a‮b"}}
 	qory := `"qory":{"run_id":"run_1","harness_extensions":{"x":"a` + "‮" + `b"},"outputs":[],"start_commits":[],"start_artifacts":""}}` + "\n"
-	path, data, raw, err := (&codeRun{inputs: []byte(inputs)}).writeInputs(t.TempDir(), q)
+	path, data, raw, err := (&codeRun{inputs: []byte(inputs)}).writeInputs(t.TempDir(), q, q)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,6 +112,85 @@ func TestTheAgentsInputsShowEachHiddenCharacter(t *testing.T) {
 	}
 	if copied, err := os.ReadFile(filepath.Join(home, inputsFile)); err != nil || string(copied) != want {
 		t.Errorf("the copy in the home is %q, want %q (%v)", copied, want, err)
+	}
+}
+
+// TestTheSessionsInputsHaveItsPaths is inputs.json of a session with an outbox and a
+// target and a read target in /srv/work, as written by writeInputs with insideInputs of
+// two mappings. With the path as it is, as in a run whose image the machine names, the
+// file, its bytes and the raw bytes have the same paths. With the checkout at
+// /workspace, as in a run whose image is by reference, the file and its bytes have the
+// paths below /workspace and the raw bytes, for the push checks, the paths on this
+// machine. A path outside the checkout and the folder of the launch snapshot stay as
+// they are.
+func TestTheSessionsInputsHaveItsPaths(t *testing.T) {
+	branch := &preparation.WorkBranch{Repositories: []preparation.WorkRepository{
+		{Path: "acme/site", Dir: ".", Commit: "1111111111111111111111111111111111111111"},
+		{Path: "acme/docs", Dir: ".qory/repositories/acme/docs", Commit: "2222222222222222222222222222222222222222", ReadOnly: true},
+	}}
+	q := qoryInputs{RunID: "run_1", Outbox: outboxPath("/srv/work"), StartCommits: startCommits(branch, "/srv/work"), StartArtifacts: "/tmp/in/start-artifacts"}
+	qory := func(work string) string {
+		return `"qory":{"run_id":"run_1","harness_extensions":{},"outputs":[],"outbox":"` + work + `/.qory/outbox",` +
+			`"start_commits":[{"path":"` + work + `","commit":"1111111111111111111111111111111111111111"},` +
+			`{"path":"` + work + `/.qory/repositories/acme/docs","commit":"2222222222222222222222222222222222222222","read_only":true}],` +
+			`"start_artifacts":"/tmp/in/start-artifacts"}}` + "\n"
+	}
+	atWorkspace := func(p string) string {
+		if p == "/srv/work" || strings.HasPrefix(p, "/srv/work/") {
+			return "/workspace" + strings.TrimPrefix(p, "/srv/work")
+		}
+		return p
+	}
+	for _, c := range []struct {
+		name   string
+		inside func(string) string
+		agent  string
+	}{
+		{"by name", func(p string) string { return p }, "/srv/work"},
+		{"by reference", atWorkspace, "/workspace"},
+	} {
+		path, data, raw, err := (&codeRun{inputs: []byte(`{"version":1}`)}).writeInputs(t.TempDir(), insideInputs(q, c.inside), q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := `{"version":1,` + qory(c.agent)
+		if written, err := os.ReadFile(path); err != nil || string(written) != want || string(data) != want {
+			t.Errorf("%s: inputs.json is %q and its bytes %q, want %q (%v)", c.name, written, data, want, err)
+		}
+		if wantRaw := `{"version":1,` + qory("/srv/work"); string(raw) != wantRaw {
+			t.Errorf("%s: the raw bytes are %q, want %q", c.name, raw, wantRaw)
+		}
+	}
+	if q.Outbox != "/srv/work/.qory/outbox" || q.StartCommits[0].Path != "/srv/work" || q.StartCommits[1].Path != "/srv/work/.qory/repositories/acme/docs" {
+		t.Errorf("insideInputs changed its argument: %+v", q)
+	}
+	if got := insideInputs(qoryInputs{}, atWorkspace); got.Outbox != "" || got.StartCommits != nil {
+		t.Errorf("a session with no outbox and no branch: %+v", got)
+	}
+}
+
+// TestBelowRootSpellsTheFolderFromTheRoot is [belowRoot]: a working folder reached through
+// a link is spelled from the checkout's root, a folder below the root keeps its names below
+// it, and a folder outside the root stays as it is.
+func TestBelowRootSpellsTheFolderFromTheRoot(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "checkout")
+	if err := os.MkdirAll(filepath.Join(root, "pkg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	for _, c := range []struct{ cwd, want string }{
+		{root, root},
+		{link, root},
+		{filepath.Join(link, "pkg"), filepath.Join(root, "pkg")},
+		{outside, outside},
+	} {
+		if got := belowRoot(root, c.cwd); got != c.want {
+			t.Errorf("belowRoot(%s, %s) = %s, want %s", root, c.cwd, got, c.want)
+		}
 	}
 }
 

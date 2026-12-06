@@ -298,3 +298,98 @@ func TestARunsPolicyNamesAnImageByReference(t *testing.T) {
 		t.Errorf("a list without a default: %v (exit %d), want %q", err, cmd.ExitCode(err), want)
 	}
 }
+
+// TestAWriteRunSeesItsPathsAsItsImageShowsThem is a write run from a run code at a
+// gateway in this process with a control plane, whose policy selects the wall's default image by its name or
+// an image by a reference pinned by digest: as the session joins, the inputs.json it reads,
+// in its inputs folder and in its home, has qory.outbox and qory.start_commits at the
+// checkout's paths on this machine for the image by name, and below /workspace, where
+// Forager shows the checkout, for the image by reference. A run started in the checkout
+// through a link to a folder above it gets the same paths.
+func TestAWriteRunSeesItsPathsAsItsImageShowsThem(t *testing.T) {
+	for _, c := range []struct {
+		name            string
+		reference, link bool
+	}{
+		{"by name", false, false},
+		{"by reference", true, false},
+		{"by name through a link", false, true},
+		{"by reference through a link", true, true},
+	} {
+		reference := c.reference
+		t.Run(c.name, func(t *testing.T) {
+			p := newPushRepo(t, "write")
+			if c.link {
+				above := filepath.Join(tempDir(t), "above")
+				if err := os.Symlink(filepath.Dir(p.h.dir), above); err != nil {
+					t.Fatal(err)
+				}
+				t.Chdir(filepath.Join(above, filepath.Base(p.h.dir)))
+			}
+			// The setup container starts, the engine holds the image by reference, which runs as
+			// the wall's user, and the session's container exits 4.
+			inner, _ := fakeDocker(t)
+			docker := filepath.Join(tempDir(t), "docker")
+			writeFile(t, docker, `#!/bin/sh
+case "$*" in
+"run --detach "*) echo 5e7c0ffee; exit 0 ;;
+"image inspect --format {{json .RepoDigests}} "*/agents/go@*) printf '["%s"]\n' "$5"; exit 0 ;;
+"image inspect --format {{json .Config}} "*/agents/go@*) echo '{"User":"1000:1000","Env":["HOME=/home/agent"]}'; exit 0 ;;
+esac
+exec `+inner+` "$@"
+`)
+			if err := os.Chmod(docker, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			walledBy(t, docker)
+			image, _, allowed, _ := localImage(t)
+			file := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml")
+			data, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, file, string(data)+allowed)
+			p.real = true
+			if reference {
+				p.policyImage = image
+			}
+			p.gatewayServer = buildControl(t)
+			p.gatewayAllow, p.gatewayObserve = []string{"localhost"}, true
+			home := p.flags[len(p.flags)-1]
+			// read is the member qory of each inputs.json the session reads as it joins: in
+			// the inputs folder that this run made, and in its home.
+			before := inputsFolders(t)
+			var read []map[string]any
+			p.onCall = func(call string) {
+				if call != "join" {
+					return
+				}
+				files, err := filepath.Glob(filepath.Join(home, "*", "inputs.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, in := range inputsFolders(t) {
+					if !slices.Contains(before, in) {
+						files = append(files, filepath.Join(in, "inputs.json"))
+					}
+				}
+				for _, f := range files {
+					read = append(read, qoryOfFile(t, f))
+				}
+			}
+			r := p.run(t, nil, nil)
+			if len(read) != 2 {
+				t.Fatalf("the session read %d inputs.json, want 2: %v (exit %d)\n%s", len(read), r.err, cmd.ExitCode(r.err), r.out)
+			}
+			work := p.h.dir
+			if reference {
+				work = "/workspace"
+			}
+			for _, qory := range read {
+				if outbox, starts := sessionPaths(qory); outbox != filepath.Join(work, ".qory", "outbox") || !slices.Equal(starts, []string{work}) {
+					t.Errorf("the session reads the outbox %q and start_commits %q, want %s/.qory/outbox and [%s]", outbox, starts, work, work)
+				}
+			}
+		})
+	}
+}

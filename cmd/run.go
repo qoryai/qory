@@ -879,7 +879,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			var inputsPending qoryInputs
 			// previous is how the session before the next one ended, nil before session 2.
 			var previous *previousSession
-			writeSessionInputs := func() error {
+			// join is the spec of the session's join, after the image's switch, as
+			// [session.Run.Inside] reads it.
+			writeSessionInputs := func(join session.SessionSpec) error {
 				// A person's run gets its inputs folder here, also one that registers itself
 				// through gateway.server.via: only a run given a run key or a run code has one
 				// from the start.
@@ -901,7 +903,31 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if startSnapshot != "" {
 					q.StartArtifacts = filepath.Join(in, startArtifactsDir)
 				}
-				file, data, raw, err := fromCode.writeInputs(in, q)
+				// The session reads its outbox and its repositories' folders as its wall shows
+				// them, and the push checks read the paths on this machine. An error is the one
+				// the join would return.
+				agent := q
+				if walled {
+					inside, err := run.Inside(join)
+					if err != nil {
+						bound := at.root
+						if copied != nil {
+							bound = copied.dir.Work()
+						}
+						if m := mountRefused(err, passed{foragerDir: foragerDir, stateDir: state, spec: &spec, root: bound, own: own}); m != nil {
+							return m
+						}
+						return err
+					}
+					// A session that binds the checkout sees it at at.root, the mount's path,
+					// which Inside writes inside: cwd may reach it through a link. A review
+					// join and a copy bind another folder.
+					if copied == nil && bindsAt(join.Mounts, at.root) {
+						agent.StartCommits = startCommits(branch, belowRoot(at.root, cwd))
+					}
+					agent = insideInputs(agent, inside)
+				}
+				file, data, raw, err := fromCode.writeInputs(in, agent, q)
 				if err != nil {
 					return keyedError(fromCode, inputsNotWritten(err))
 				}
@@ -1113,7 +1139,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				// [reviewJoinPlan], after the setup container is removed.
 				reviewNext := later && fromCode != nil && joinsAsReview(workflows, fromCode.workflow, accessOf(fromCode, workflows), level)
 				if dispatched && later && !reviewNext {
-					if err := writeSessionInputs(); err != nil {
+					if err := writeSessionInputs(spec.SessionSpec); err != nil {
 						return false, err
 					}
 				}
@@ -1271,7 +1297,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					if review != nil {
 						readRoot = review.copy.Commit()
 					}
-					if launchArgs, err = inlineSettings(s.SettingsFlag(), launch.Args, extra, at.home, readRoot, folders); err != nil {
+					if launchArgs, err = inlineSettings(s.SettingsFlag(), launch.Args, extra, at.home, readRoot, folders, walled); err != nil {
 						return false, err
 					}
 				}
@@ -2004,7 +2030,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				// After the setup, qory writes the session's inputs.json; a step that adds to
 				// inputs.json goes before this one.
 				if prepErr == nil {
-					prepErr = writeSessionInputs()
+					prepErr = writeSessionInputs(spec.SessionSpec)
 				}
 				// The last check of the step results, on the session's final mounts.
 				if prepErr == nil && stepResults != "" {
@@ -2190,7 +2216,13 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					if err := review.noteVerdict(laterCtx); err != nil {
 						return &runLineError{err}
 					}
-					if err := writeSessionInputs(); err != nil {
+					// The review join binds its working folder in place of the checkout, so
+					// Inside reads the join's spec.
+					join, err := reviewJoinSpec(spec, at.root, fromCode.workflow, name, run.Image(), review.workspace())
+					if err != nil {
+						return err
+					}
+					if err := writeSessionInputs(join); err != nil {
 						return err
 					}
 				}
@@ -2825,6 +2857,10 @@ type openedRun interface {
 	// server's, --env's and wall.env's values under their names; see
 	// [session.Run.SetupEnv]. qory run gives it to the setup container outside.
 	SetupEnv(spec session.SessionSpec) ([]string, error)
+	// Inside is how the session of spec sees a path on this machine: the path itself, or,
+	// in a run whose image is by reference, a path in the bind that holds the workspace
+	// below /workspace; see [session.Run.Inside]. qory run writes inputs.json with it.
+	Inside(spec session.SessionSpec) (func(string) string, error)
 	// System and Repositories are the server's values of [preparation.EnvSystem] and
 	// [preparation.EnvRepositories], "" when it sets none; the fetch on this machine
 	// reads them.

@@ -15,6 +15,7 @@ import (
 	"github.com/qoryai/forager/accesskey"
 	"github.com/qoryai/forager/policy"
 	"github.com/qoryai/forager/session"
+	"github.com/qoryai/forager/wall"
 	"github.com/qoryai/integrations/contracts"
 	"github.com/spf13/cobra"
 
@@ -883,12 +884,13 @@ type qoryInputs struct {
 	// Outputs is the outputs of the run's stage, in the stage's order, [] for none, as
 	// [codeRun.outputs] has them.
 	Outputs []inputOutput `json:"outputs"`
-	// Outbox is the absolute path of the session's outbox, see [outboxPath], and no member
-	// for a run with no outbox.
+	// Outbox is the absolute path of the session's outbox, see [outboxPath], as the session
+	// sees it ([insideInputs]), and no member for a run with no outbox.
 	Outbox string `json:"outbox,omitempty"`
 	// StartCommits is the commit each repository of the run's branch is at when the session
 	// starts, a read target marked read-only, [] for a run with no branch, and StartArtifacts the folder of the session's launch
-	// snapshot, see [startArtifacts]. The push step's scope check reads the same values.
+	// snapshot, see [startArtifacts]. The push step's scope check reads the same values,
+	// with the folders' paths on this machine.
 	StartCommits   []inputCommit `json:"start_commits"`
 	StartArtifacts string        `json:"start_artifacts"`
 	// BranchBase is the commit where the run's work branch was cut from the target's history,
@@ -929,7 +931,8 @@ func runtimeLimitsOf(d time.Duration) *runtimeLimits {
 }
 
 // inputCommit is one entry of [qoryInputs.StartCommits]: the repository's folder, as an
-// absolute path, its [preparation.WorkRepository.Commit], and ReadOnly for a read target,
+// absolute path that the session sees ([insideInputs]), its
+// [preparation.WorkRepository.Commit], and ReadOnly for a read target,
 // which the run does not push; an entry of any other repository has no member read_only.
 type inputCommit struct {
 	Path     string `json:"path"`
@@ -965,6 +968,41 @@ func startCommits(branch *preparation.WorkBranch, cwd string) []inputCommit {
 		out = append(out, inputCommit{Path: filepath.Join(cwd, filepath.FromSlash(r.Dir)), Commit: r.Commit, ReadOnly: r.ReadOnly})
 	}
 	return out
+}
+
+// belowRoot is cwd, a folder in the checkout at root, spelled from root: root with the
+// names of cwd below it, also when cwd reaches the checkout through a link. A cwd outside
+// root stays as it is.
+func belowRoot(root, cwd string) string {
+	rel, err := filepath.Rel(realPath(root), realPath(cwd))
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return cwd
+	}
+	return filepath.Join(root, rel)
+}
+
+// bindsAt reports whether mounts bind the folder root at its path, as a session that
+// works in the checkout at root does.
+func bindsAt(mounts []wall.Mount, root string) bool {
+	return slices.ContainsFunc(mounts, func(m wall.Mount) bool { return m.Path == root && m.Target == "" })
+}
+
+// insideInputs is q as the session reads it: Outbox and each StartCommits[].Path written by
+// inside, which writes a path on this machine as the session's wall shows it, see
+// [session.Run.Inside]. q stays as it is.
+func insideInputs(q qoryInputs, inside func(string) string) qoryInputs {
+	if q.Outbox != "" {
+		q.Outbox = inside(q.Outbox)
+	}
+	if q.StartCommits != nil {
+		commits := make([]inputCommit, len(q.StartCommits))
+		for i, c := range q.StartCommits {
+			c.Path = inside(c.Path)
+			commits[i] = c
+		}
+		q.StartCommits = commits
+	}
+	return q
 }
 
 // inputOutput is one output of the run's stage in [qoryInputs]: its type, whether the
@@ -1139,13 +1177,14 @@ func harnessTypes(rep report.Report) (types []exports.ProcessType, found bool) {
 
 // writeInputs writes inputs.json, mode 0600, into in, the folder of [codeRun.inputsDir]:
 // r's inputs with each hidden character written as `<U+XXXX>` ([sourcetext.EscapeJSON]),
-// since the agent reads them, with the member [inputsMember] set to q added after the
+// since the agent reads them, with the member [inputsMember] set to agent added after the
 // others. It returns the file's path and the bytes it wrote, which the copy in the home
 // takes from memory: a read of the file could return what something else wrote there.
-// raw is the same file with r's inputs as they came, for the push checks, which are
-// programs. A nil r, a run with no run code, has no inputs, so the file has the member
-// qory alone.
-func (r *codeRun) writeInputs(in string, q qoryInputs) (path string, data, raw []byte, err error) {
+// raw is the same file with r's inputs as they came and the member set to checks, for
+// the push checks, which are programs that read the paths on this machine: agent is
+// checks with the paths as the session sees them, see [insideInputs]. A nil r, a run
+// with no run code, has no inputs, so the file has the member qory alone.
+func (r *codeRun) writeInputs(in string, agent, checks qoryInputs) (path string, data, raw []byte, err error) {
 	inputs := []byte("{}")
 	if r != nil {
 		inputs = r.inputs
@@ -1154,10 +1193,10 @@ func (r *codeRun) writeInputs(in string, q qoryInputs) (path string, data, raw [
 	if err != nil {
 		return "", nil, nil, err
 	}
-	if data, err = withQoryMember(escaped, q); err != nil {
+	if data, err = withQoryMember(escaped, agent); err != nil {
 		return "", nil, nil, err
 	}
-	if raw, err = withQoryMember(inputs, q); err != nil {
+	if raw, err = withQoryMember(inputs, checks); err != nil {
 		return "", nil, nil, err
 	}
 	path = filepath.Join(in, inputsFile)

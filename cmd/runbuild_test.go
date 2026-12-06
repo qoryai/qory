@@ -22,6 +22,7 @@ import (
 
 	"github.com/qoryai/forager/accesskey"
 	"github.com/qoryai/forager/event"
+	codes "github.com/qoryai/forager/refusal"
 	"github.com/qoryai/forager/server"
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/forager/wall"
@@ -338,6 +339,112 @@ func checkoutState(t *testing.T, dir string) string {
 	return string(head) + string(status)
 }
 
+// qoryOfFile is the member qory of the inputs.json at path; nil when the file has none.
+func qoryOfFile(t *testing.T, path string) map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	qory, _ := doc["qory"].(map[string]any)
+	return qory
+}
+
+// sessionPaths is qory.outbox and the path of each entry of qory.start_commits of qory.
+func sessionPaths(qory map[string]any) (outbox string, starts []string) {
+	outbox, _ = qory["outbox"].(string)
+	commits, _ := qory["start_commits"].([]any)
+	for _, c := range commits {
+		entry, _ := c.(map[string]any)
+		path, _ := entry["path"].(string)
+		starts = append(starts, path)
+	}
+	return outbox, starts
+}
+
+// TestAWriteRunThatBuildsGetsItsPathsInTheWall is a write run whose documents have a
+// build, so its session runs in the built image, by reference, which shows the checkout
+// at /workspace: the inputs.json the session reads, in its inputs folder and in its home,
+// has qory.outbox and qory.start_commits below /workspace. The push's scope check reads
+// the paths on this machine, so it finds the target's entry and reads it at its clone.
+func TestAWriteRunThatBuildsGetsItsPathsInTheWall(t *testing.T) {
+	docker, log := scopeDocker(t, "exit 0", "")
+	p := newPushRepoWith(t, "write", buildFiles())
+	writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml"), buildYAML(t, docker, buildAgent))
+	p.change = withBuild
+	p.policySource = "fetched"
+	p.buildJoin = standIn(t, builtResult, 0)
+	p.noOutput = true
+	// read is the member qory of the session's inputs.json, in its inputs folder and in its
+	// home, as the session starts.
+	var agent session.SessionSpec
+	var read []map[string]any
+	p.mountsOf = func(s session.SessionSpec) {
+		agent = s
+		read = append(read, inputsOf(s), qoryOfFile(t, filepath.Join(s.HarnessHome, "inputs.json")))
+	}
+	r := p.run(t, func(dir string) {
+		leavesApp(t)(dir)
+		writeFile(t, filepath.Join(dir, ".qory", "outbox", "pull-request", "pull-request.json"), `{"title":"Add a page"}`)
+	}, nil)
+	r.wantsClose(t, event.StateSucceeded, 0)
+	if !slices.Contains(r.calls, "switch image") || agent.Dir != p.h.dir {
+		t.Fatalf("the run did not switch, or the session works in %s: %q", agent.Dir, r.calls)
+	}
+	if len(read) != 2 {
+		t.Fatalf("%d sessions read inputs.json", len(read)/2)
+	}
+	for _, qory := range read {
+		if outbox, starts := sessionPaths(qory); outbox != "/workspace/.qory/outbox" || !slices.Equal(starts, []string{"/workspace"}) {
+			t.Errorf("the session reads the outbox %q and start_commits %q, want /workspace/.qory/outbox and [/workspace]", outbox, starts)
+		}
+	}
+	if _, starts := sessionPaths(qoryOfFile(t, filepath.Join(filepath.Dir(log), "inputs.json"))); !slices.Equal(starts, []string{"/qory-push-check/artifacts"}) {
+		t.Errorf("the scope check reads start_commits %q, want [/qory-push-check/artifacts]", starts)
+	}
+}
+
+// TestAWriteRunStopsWhenItsPathsInTheWallAreRefused is a write run whose documents have a
+// build, whose Inside fails after the switch: a refusal of the mounts and a plain error
+// each stop the run before its session joins, as an error of the steps before the join
+// does: the error's line, failed with no end code, and exit 1.
+func TestAWriteRunStopsWhenItsPathsInTheWallAreRefused(t *testing.T) {
+	conflict := &session.Refusal{Code: codes.MountTargetConflict, Names: []string{"/srv/cache", "/srv/work"},
+		Detail: "Set the target of the mount /srv/cache outside /workspace, the workspace inside"}
+	for _, c := range []struct {
+		name string
+		err  error
+		line string
+	}{
+		{"a refusal", conflict, "Set the target of the mount /srv/cache outside /workspace, the workspace inside: mount_target_conflict: /srv/cache, /srv/work"},
+		{"an error", errors.New("open a new run for the session's paths: the run is closed"), "open a new run for the session's paths: the run is closed"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			docker, _ := scopeDocker(t, "exit 0", "")
+			p := newPushRepoWith(t, "write", buildFiles())
+			writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml"), buildYAML(t, docker, buildAgent))
+			p.change = withBuild
+			p.policySource = "fetched"
+			p.buildJoin = standIn(t, builtResult, 0)
+			p.insideErr = c.err
+			r := p.run(t, nil, nil)
+			if r.err == nil || r.err.Error() != c.line {
+				t.Errorf("the run ended with %v, want %q\n%s", r.err, c.line, r.out)
+			}
+			wants(t, r.out, "✗ "+c.line+"\n")
+			r.wantsClose(t, event.StateFailed, 1)
+			r.wantsReason(t, "")
+			if !slices.Contains(r.calls, "switch image") || slices.Contains(r.calls, "join") {
+				t.Errorf("the run did not switch, or its session joined: %q", r.calls)
+			}
+		})
+	}
+}
+
 // TestARunBuildsOnceForAllItsSessions is a run of two sessions whose documents have a
 // build: the build join, dev.qory.run.built and the switch come once, before session 1.
 func TestARunBuildsOnceForAllItsSessions(t *testing.T) {
@@ -370,6 +477,40 @@ func TestARunBuildsOnceForAllItsSessions(t *testing.T) {
 		t.Errorf("%d sessions, the calls are %q", sessions, r.calls)
 	}
 	before(t, r.calls, "switch image", "setup")
+}
+
+// TestALaterSessionOfARunThatBuildsGetsItsPathsInTheWall is a run of two sessions whose
+// documents have a build, so each session runs in the built image, by reference: the
+// inputs.json that session 2 reads, in its inputs folder and in its home, has qory.outbox
+// and qory.start_commits below /workspace, as session 1's has.
+func TestALaterSessionOfARunThatBuildsGetsItsPathsInTheWall(t *testing.T) {
+	p, _ := sharedPushRepoWith(t, buildFiles(), nil, laterAnswer(2, "claude", "example-provider-2", 30))
+	docker, _ := fakeDocker(t)
+	writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml"), buildYAML(t, docker, buildAgent))
+	shared := p.change
+	p.change = func(d map[string]any) {
+		shared(d)
+		withBuild(d)
+	}
+	p.policySource = "fetched"
+	p.buildJoin = standIn(t, builtResult, 0)
+	p.noOutput = true
+	var read []map[string]any
+	p.mountsOf = func(s session.SessionSpec) {
+		read = append(read, inputsOf(s), qoryOfFile(t, filepath.Join(s.HarnessHome, "inputs.json")))
+	}
+	r := p.run(t, nil, numbered())
+	if r.err != nil {
+		t.Fatalf("%v\n%s", r.err, r.out)
+	}
+	if len(read) != 4 {
+		t.Fatalf("%d sessions read inputs.json, want 2", len(read)/2)
+	}
+	for i, qory := range read {
+		if outbox, starts := sessionPaths(qory); outbox != "/workspace/.qory/outbox" || !slices.Equal(starts, []string{"/workspace"}) {
+			t.Errorf("session %d reads the outbox %q and start_commits %q, want /workspace/.qory/outbox and [/workspace]", i/2+1, outbox, starts)
+		}
+	}
 }
 
 // TestABuildWithARefNotOfGitSharesNoEnvironmentImage is a run whose build's

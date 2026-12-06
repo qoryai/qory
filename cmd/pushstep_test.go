@@ -525,6 +525,8 @@ type pushRepo struct {
 	built        func(session.Built) error
 	switchImage  func(ctx context.Context, ref string) (session.Image, error)
 	policySource string
+	// insideErr, when set, is the error of each Inside of the run, see [cmd.Nowhere].
+	insideErr error
 	// gatewayServer, when set, is the control plane of the gateway of a run with real,
 	// see [cmd.Nowhere] GatewayServer.
 	gatewayServer *gateway.Server
@@ -753,7 +755,7 @@ func (p *pushRepo) run(t *testing.T, agent func(dir string), result func() (*ses
 		Findings:     p.findings,
 		PostFindings: p.postFindings,
 		RunStep:      p.runStep,
-		BuildJoin:    p.buildJoin, Built: p.built, SwitchImage: p.switchImage, PolicySource: p.policySource,
+		BuildJoin:    p.buildJoin, Built: p.built, SwitchImage: p.switchImage, InsideErr: p.insideErr, PolicySource: p.policySource,
 		GatewayServer: p.gatewayServer, GatewayAllow: p.gatewayAllow, GatewayObserve: p.gatewayObserve,
 	}
 	if p.stackProxy {

@@ -129,7 +129,7 @@ func TestAReadRunSeesTheCheckoutReadOnly(t *testing.T) {
 				`"Bash(/qory/qory artifact *)"`, `"Bash(/qory/qory run verdict *)"`, `"Bash(/qory/qory work-item *)"`,
 				`"Read(//tmp/qory-artifacts/**)"`, `"Edit(//tmp/qory-artifacts/**)"`, `"defaultMode": "dontAsk"`,
 				`"Bash(/qory/qory destination *)"`, `"Read(//tmp/qory-destinations/**)"`)
-			lacks(t, settings, `"Edit"`, `"Write"`, `"Bash(/qory/qory *)"`, `"Edit(//tmp/qory-destinations/**)"`)
+			lacks(t, settings, `"Edit"`, `"Write"`, `"Bash(/qory/qory *)"`, `"Edit(//tmp/qory-destinations/**)"`, `"bypassPermissions"`)
 		})
 	}
 }
@@ -156,7 +156,7 @@ func TestAReadRunOpensTheStoreToAComposedBlock(t *testing.T) {
 // TestAWriteWorkflowSeesTheCheckoutWritable is a walled run from a run code whose
 // workflow the stack declares with access write and whose documents have access write:
 // the workspace and the checkout's mount stay writable, and Claude Code's settings get
-// no rules from qory.
+// defaultMode bypassPermissions and no rules from qory.
 func TestAWriteWorkflowSeesTheCheckoutWritable(t *testing.T) {
 	r := runFromCodeWith(t, func(string) []string {
 		docker, _ := fakeDocker(t)
@@ -173,7 +173,9 @@ func TestAWriteWorkflowSeesTheCheckoutWritable(t *testing.T) {
 	if got := checkoutMounts(r.spec); len(got) != 1 || got[0] != (wall.Mount{Path: r.spec.Dir}) {
 		t.Errorf("the mounts of the checkout are %+v, want %s writable alone", got, r.spec.Dir)
 	}
-	lacks(t, settingsOf(t, r.spec.Args), "/qory/qory", "dontAsk", "NotebookEdit", "additionalDirectories", "qory-destinations")
+	settings := settingsOf(t, r.spec.Args)
+	wants(t, settings, `"defaultMode": "bypassPermissions"`)
+	lacks(t, settings, "/qory/qory", "dontAsk", "NotebookEdit", "additionalDirectories", "qory-destinations")
 }
 
 // noTarget leaves out the target of a run's documents, and with it access and
