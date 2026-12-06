@@ -600,6 +600,9 @@ type Nowhere struct {
 	// after the refusals Forager makes; its image is the run's from then on. nil switches
 	// to the ref by reference, under the default's runtime, with no nested Docker.
 	SwitchImage func(ctx context.Context, ref string) (session.Image, error)
+	// InsideErr, when not nil, is the error of each Inside of a run without AtGateway,
+	// returned after the refusals Forager makes.
+	InsideErr error
 	// PolicySource, when not "", is the source of the dev.qory.run.policy_applied that the
 	// open of a run without AtGateway writes to the run's record, session.jsonl in
 	// <RunsDir>/<RunID>: "fetched" for the server's run configuration.
@@ -1245,6 +1248,38 @@ func (n *nowhere) SwitchImage(ctx context.Context, ref string) (session.Image, e
 	}
 	n.switched, n.image = ref, img
 	return img, nil
+}
+
+// Inside is Forager's of a run at a gateway. Any other run refuses it before the switch
+// after a build join, as Forager does; after the switch, the run's image is by reference,
+// so the function writes each path in the outermost mount with no Target that holds
+// spec.Dir, or in spec.Dir with none, below /workspace, at whole components. Before any
+// switch it returns its argument.
+func (n *nowhere) Inside(spec session.SessionSpec) (func(string) string, error) {
+	if n.at != nil {
+		return n.at.run.Inside(spec)
+	}
+	if err := n.waitsForSwitch("Inside"); err != nil {
+		return nil, err
+	}
+	if n.values.InsideErr != nil {
+		return nil, n.values.InsideErr
+	}
+	if n.switched == "" {
+		return func(p string) string { return p }, nil
+	}
+	root := spec.Dir
+	for _, m := range spec.Mounts {
+		if m.Target == "" && len(m.Path) < len(root) && within(m.Path, spec.Dir) {
+			root = m.Path
+		}
+	}
+	return func(p string) string {
+		if within(root, p) {
+			return "/workspace" + strings.TrimPrefix(p, root)
+		}
+		return p
+	}, nil
 }
 
 func (n *nowhere) SetupEnv(spec session.SessionSpec) ([]string, error) {

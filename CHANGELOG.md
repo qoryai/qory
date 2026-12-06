@@ -2915,6 +2915,25 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- A session in the image that its run built, or in one that the run's policy names by a
+  reference, now finds its outbox and its repositories. The wall shows the checkout at
+  `/workspace` there, and `inputs.json` has `qory.outbox` and the paths of
+  `qory.start_commits` below `/workspace`, in the inputs folder and in the composed home.
+  Before, both had the paths on the machine, which do not exist inside the wall: the
+  harness's commands that read the start commits exited 3, and the outputs and the build
+  report that the session wrote never reached qory. The push checks still read the paths
+  on the machine.
+- A walled session on Claude Code that may write no longer asks approval for its edits and
+  commands. In a run with no one to answer, such as a run from a run code, Claude Code
+  refused every `Write` and `Edit` and every command that no allow rule names, such as
+  `touch` or `git commit`. qory now sets `permissions.defaultMode` to `bypassPermissions`
+  in the settings of every walled session that writes, also when a person is at its
+  terminal, removes `permissions.disableBypassPermissionsMode` there, and sets
+  `disableAllHooks` to `false`. The wall, the deny rules and the PreToolUse hooks are the
+  limit. The harness home stays read-only, except on an image with nested Docker, where a
+  read-only mount protects nothing from the agent. An image that the run builds has no
+  nested Docker. A read run, a review session and the session that writes the locked
+  checks keep `dontAsk` and their rules, and a run with no wall is unchanged.
 - A run that builds its target's image no longer shares an environment image built from a
   development container configuration that changed after Qory Apiary read it. When the
   configuration at the fetched commit is not `build.environment_ref`, the build pushes

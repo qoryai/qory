@@ -143,7 +143,7 @@ func TestReviewJoinSettingsDisableSkillShellLines(t *testing.T) {
 	if !strings.Contains(string(data), `"model": "m"`) {
 		t.Errorf("another key of the harness is gone:\n%s", data)
 	}
-	args, err := inlineSettings("--settings", []string{"--verbose"}, nil, "/h", "/work", &reviewDirs)
+	args, err := inlineSettings("--settings", []string{"--verbose"}, nil, "/h", "/work", &reviewDirs, false)
 	if err != nil || len(args) != 3 || args[1] != "--settings" {
 		t.Fatalf("no settings flag: %q, %v", args, err)
 	}
@@ -219,7 +219,7 @@ func TestAReviewSessionGetsItsRulesWithNoReadRoot(t *testing.T) {
 		"JSON":             {"--settings", `{"model": "m"}`},
 		"a file":           {"--settings", file},
 	} {
-		args, err := inlineSettings("--settings", launch, nil, home, "", &reviewDirs)
+		args, err := inlineSettings("--settings", launch, nil, home, "", &reviewDirs, false)
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %q, %v, want an error with %q", name, args, err, want)
 		}

@@ -20,6 +20,16 @@ func permissionsOf(t *testing.T, data string) map[string]any {
 	return s.Permissions
 }
 
+// hooksOffOf is the disableAllHooks of the settings JSON data, nil when it has none.
+func hooksOffOf(t *testing.T, data string) any {
+	t.Helper()
+	var s map[string]any
+	if err := json.Unmarshal([]byte(data), &s); err != nil {
+		t.Fatalf("%v\n%s", err, data)
+	}
+	return s["disableAllHooks"]
+}
+
 // The rules of a read run for the store's folder.
 const (
 	readStoreRule = "Read(//tmp/qory-artifacts/**)"
@@ -140,7 +150,7 @@ func TestReadAllowOpensOnlyTheCommandsOfAWorkItem(t *testing.T) {
 func TestInlineSettingsAddsTheReadRules(t *testing.T) {
 	content := `{"model": "a-model", "hooks": {"Stop": "a && b <c>"}, "permissions": {"allow": ["WebSearch", "Bash(/qory/qory artifact *)"], "deny": ["Bash", "Write"], "defaultMode": "acceptEdits"}}`
 	home, file := settingsHome(t, content)
-	got, err := inlineSettings("--settings", []string{"--settings", file}, []string{"-p", "hi"}, home, "/co", nil)
+	got, err := inlineSettings("--settings", []string{"--settings", file}, []string{"-p", "hi"}, home, "/co", nil, false)
 	if err != nil || len(got) != 4 || got[0] != "--settings" || !slices.Equal(got[2:], []string{"-p", "hi"}) {
 		t.Fatalf("got %q, %v", got, err)
 	}
@@ -159,7 +169,7 @@ func TestInlineSettingsAddsTheReadRules(t *testing.T) {
 		t.Errorf("the other keys changed:\n%s", got[1])
 	}
 
-	got, err = inlineSettings("--settings", []string{"--settings=" + `{"model":"x"}`}, nil, home, "/co", nil)
+	got, err = inlineSettings("--settings", []string{"--settings=" + `{"model":"x"}`}, nil, home, "/co", nil, false)
 	if err != nil || len(got) != 1 || !strings.HasPrefix(got[0], "--settings={") {
 		t.Fatalf("JSON already: got %q, %v", got, err)
 	}
@@ -174,7 +184,7 @@ func TestInlineSettingsAddsTheReadRules(t *testing.T) {
 		t.Errorf("JSON already: permissions %v, want %v", p, want)
 	}
 
-	got, err = inlineSettings("--settings", []string{"--verbose"}, []string{"-p", "hi"}, home, "/co", nil)
+	got, err = inlineSettings("--settings", []string{"--verbose"}, []string{"-p", "hi"}, home, "/co", nil, false)
 	if err != nil || len(got) != 5 || !slices.Equal(got[:2], []string{"--verbose", "--settings"}) || !slices.Equal(got[3:], []string{"-p", "hi"}) {
 		t.Fatalf("no settings: got %q, %v", got, err)
 	}
@@ -183,18 +193,105 @@ func TestInlineSettingsAddsTheReadRules(t *testing.T) {
 	}
 }
 
-// TestInlineSettingsLeavesAWriteRunsSettings is the settings of a run that is not a read
-// workflow's: the file's bytes, unchanged, and no --settings for a launch with none.
+// TestInlineSettingsLeavesAWriteRunsSettings is the settings of an unwalled run that is not
+// a read workflow's: the file's bytes, unchanged, and no --settings for a launch with none.
 func TestInlineSettingsLeavesAWriteRunsSettings(t *testing.T) {
 	content := `{"permissions": {"deny": ["Bash"]}}`
 	home, file := settingsHome(t, content)
-	got, err := inlineSettings("--settings", []string{"--settings", file}, nil, home, "", nil)
+	got, err := inlineSettings("--settings", []string{"--settings", file}, nil, home, "", nil, false)
 	if err != nil || !slices.Equal(got, []string{"--settings", content}) {
 		t.Errorf("got %q, %v", got, err)
 	}
-	got, err = inlineSettings("--settings", []string{"--verbose"}, nil, home, "", nil)
+	got, err = inlineSettings("--settings", []string{"--verbose"}, nil, home, "", nil, false)
 	if err != nil || !slices.Equal(got, []string{"--verbose"}) {
 		t.Errorf("no settings: got %q, %v", got, err)
+	}
+}
+
+// TestInlineSettingsOfAWalledWriteSession is the settings of a walled session that writes:
+// the file's permissions get defaultMode bypassPermissions in place of the file's, with
+// allow and deny as they are and no disableBypassPermissionsMode, and disableAllHooks is
+// false in place of the file's true; every other key stays, < > & as they are. Settings
+// the launch passes as JSON get the same, and a launch with no settings gets --settings
+// with that mode and that key alone. Permissions that is no object, and settings of the
+// launch that are no JSON object, stop the run with their lines.
+func TestInlineSettingsOfAWalledWriteSession(t *testing.T) {
+	content := `{"model": "a-model", "disableAllHooks": true, "hooks": {"Stop": "a && b <c>"}, "permissions": {"allow": ["WebSearch"], "deny": ["Read(./.env)"], "defaultMode": "dontAsk", "disableBypassPermissionsMode": "disable"}}`
+	home, file := settingsHome(t, content)
+	got, err := inlineSettings("--settings", []string{"--settings", file}, []string{"-p", "hi"}, home, "", nil, true)
+	if err != nil || len(got) != 4 || got[0] != "--settings" || !slices.Equal(got[2:], []string{"-p", "hi"}) {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	want := map[string]any{"allow": []any{"WebSearch"}, "deny": []any{"Read(./.env)"}, "defaultMode": "bypassPermissions"}
+	if p := permissionsOf(t, got[1]); !reflect.DeepEqual(p, want) {
+		t.Errorf("permissions %v, want %v", p, want)
+	}
+	if !strings.Contains(got[1], `"model": "a-model"`) || !strings.Contains(got[1], `"Stop": "a && b <c>"`) {
+		t.Errorf("the other keys changed:\n%s", got[1])
+	}
+	if hooksOff := hooksOffOf(t, got[1]); hooksOff != false {
+		t.Errorf("disableAllHooks %v, want false", hooksOff)
+	}
+
+	got, err = inlineSettings("--settings", []string{"--settings=" + `{"model":"x","permissions":{"disableBypassPermissionsMode":"disable"}}`}, nil, home, "", nil, true)
+	if err != nil || len(got) != 1 || !strings.HasPrefix(got[0], "--settings={") {
+		t.Fatalf("JSON already: got %q, %v", got, err)
+	}
+	alone := map[string]any{"defaultMode": "bypassPermissions"}
+	if p := permissionsOf(t, strings.TrimPrefix(got[0], "--settings=")); !reflect.DeepEqual(p, alone) || !strings.Contains(got[0], `"model": "x"`) || hooksOffOf(t, strings.TrimPrefix(got[0], "--settings=")) != false {
+		t.Errorf("JSON already: %s", got[0])
+	}
+
+	got, err = inlineSettings("--settings", []string{"--verbose"}, []string{"-p", "hi"}, home, "", nil, true)
+	if err != nil || len(got) != 5 || !slices.Equal(got[:2], []string{"--verbose", "--settings"}) || !slices.Equal(got[3:], []string{"-p", "hi"}) {
+		t.Fatalf("no settings: got %q, %v", got, err)
+	}
+	var only map[string]any
+	if err := json.Unmarshal([]byte(got[2]), &only); err != nil || !reflect.DeepEqual(only, map[string]any{"permissions": alone, "disableAllHooks": false}) {
+		t.Errorf("no settings: %s, %v", got[2], err)
+	}
+
+	home, file = settingsHome(t, `{"permissions": []}`)
+	_, err = inlineSettings("--settings", []string{"--settings", file}, nil, home, "", nil, true)
+	if want := "set permissions in the Claude Code settings " + file + " to a JSON object: a walled run that writes sets the permission mode in it, so the run does not start"; err == nil || err.Error() != want || ExitCode(err) != ExitInput {
+		t.Errorf("permissions that is no object: %v (exit %d), want %q", err, ExitCode(err), want)
+	}
+	_, err = inlineSettings("--settings", []string{"--settings", `{"a": 1} {}`}, nil, home, "", nil, true)
+	if want := "pass one JSON object to --settings in harness.launch: a walled run that writes sets the permission mode in it, and the value is not one JSON object, so the run does not start"; err == nil || err.Error() != want || ExitCode(err) != ExitInput {
+		t.Errorf("JSON of the launch: %v (exit %d), want %q", err, ExitCode(err), want)
+	}
+}
+
+// TestInlineSettingsOfWalledLimitedSessionsKeepTheirRules is the settings of a walled read
+// run, review session and check-writer session: the same as without the wall, with
+// defaultMode dontAsk, and for the review and the check-writer session
+// disableBypassPermissionsMode disable, from settings that ask for bypassPermissions.
+func TestInlineSettingsOfWalledLimitedSessionsKeepTheirRules(t *testing.T) {
+	content := `{"permissions": {"defaultMode": "bypassPermissions", "disableBypassPermissionsMode": "allow"}}`
+	home, file := settingsHome(t, content)
+	for name, c := range map[string]struct {
+		readRoot string
+		review   *reviewFolders
+		disable  bool
+	}{
+		"read run":             {readRoot: "/co"},
+		"review session":       {readRoot: "/work", review: &reviewDirs, disable: true},
+		"check-writer session": {review: checkWriterFolders(t), disable: true},
+	} {
+		for _, launch := range [][]string{{"--settings", file}, {"--settings", content}, {"--verbose"}} {
+			walled, err := inlineSettings("--settings", launch, nil, home, c.readRoot, c.review, true)
+			if err != nil {
+				t.Fatalf("%s, %q: %v", name, launch, err)
+			}
+			unwalled, err := inlineSettings("--settings", launch, nil, home, c.readRoot, c.review, false)
+			if err != nil || !slices.Equal(walled, unwalled) {
+				t.Errorf("%s, %q: walled %q, unwalled %q, %v", name, launch, walled, unwalled, err)
+			}
+			p := permissionsOf(t, walled[len(walled)-1])
+			if p["defaultMode"] != "dontAsk" || c.disable != (p["disableBypassPermissionsMode"] == "disable") {
+				t.Errorf("%s, %q: permissions %v", name, launch, p)
+			}
+		}
 	}
 }
 
@@ -209,13 +306,13 @@ func TestInlineSettingsRefusesReadRulesItCannotAdd(t *testing.T) {
 		`{"permissions": {"allow": {}}}`:    "set permissions.allow in the Claude Code settings %s to a JSON array: a run of a read workflow adds rules to it, so the run does not start",
 	} {
 		home, file := settingsHome(t, content)
-		_, err := inlineSettings("--settings", []string{"--settings", file}, nil, home, "/co", nil)
+		_, err := inlineSettings("--settings", []string{"--settings", file}, nil, home, "/co", nil, false)
 		if err == nil || err.Error() != strings.Replace(want, "%s", file, 1) || ExitCode(err) != ExitInput {
 			t.Errorf("%s: %v (exit %d)", content, err, ExitCode(err))
 		}
 	}
 	home, _ := settingsHome(t, "{}")
-	_, err := inlineSettings("--settings", []string{"--settings", `{"a": 1} {}`}, nil, home, "/co", nil)
+	_, err := inlineSettings("--settings", []string{"--settings", `{"a": 1} {}`}, nil, home, "/co", nil, false)
 	if want := "pass one JSON object to --settings in harness.launch: a run of a read workflow adds rules to it, and the value is not one JSON object, so the run does not start"; err == nil || err.Error() != want {
 		t.Errorf("JSON of the launch: %v, want %q", err, want)
 	}

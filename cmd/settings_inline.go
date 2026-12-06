@@ -65,13 +65,18 @@ func setsSettings(flag string, args []string) bool {
 // guard writes, in place of [readRules], also with no readRoot, which the guard stops.
 // With review.writer, the folders of the session that writes the locked checks, the
 // settings, or the flag with these alone, get [checkWriterRules] of home, which the
-// runtime's check-writer guard writes.
-func inlineSettings(flag string, launch, extra []string, home, readRoot string, review *reviewFolders) ([]string, error) {
+// runtime's check-writer guard writes. With walled, a session behind a wall that is none
+// of these, the settings, or the flag with these alone, get [writeRules].
+func inlineSettings(flag string, launch, extra []string, home, readRoot string, review *reviewFolders, walled bool) ([]string, error) {
 	// limited is whether the settings get rules: those of a read run, of a review session,
-	// or of the session that writes the locked checks.
-	limited, who := readRoot != "" || review != nil, "a run of a read workflow"
-	if review != nil && review.writer != nil {
-		who = "the session that writes the locked checks"
+	// of the session that writes the locked checks, or of a walled session that writes.
+	// who is the run and what it does to the settings, as a stop's text shows it.
+	limited, who := readRoot != "" || review != nil || walled, readWho
+	switch {
+	case review != nil && review.writer != nil:
+		who = "the session that writes the locked checks adds rules to it"
+	case readRoot == "" && review == nil:
+		who = writeWho
 	}
 	rules := func(object map[string]any, shown string) ([]byte, error) {
 		switch {
@@ -79,6 +84,8 @@ func inlineSettings(flag string, launch, extra []string, home, readRoot string, 
 			return checkWriterRules(object, shown, home, *review)
 		case review != nil:
 			return reviewRules(object, shown, readRoot, home, *review)
+		case readRoot == "":
+			return writeRules(object, shown)
 		}
 		return readRules(object, shown, readRoot)
 	}
@@ -114,7 +121,7 @@ func inlineSettings(flag string, launch, extra []string, home, readRoot string, 
 		}
 		object, ok := oneObject([]byte(value))
 		if !ok {
-			return nil, refuse("pass one JSON object to %s in harness.launch: %s adds rules to it, and the value is not one JSON object", flag, who)
+			return nil, refuse("pass one JSON object to %s in harness.launch: %s, and the value is not one JSON object", flag, who)
 		}
 		data, err := rules(object, "of the launch")
 		if err != nil {
@@ -237,12 +244,43 @@ const readDefaultMode = "dontAsk"
 // permissions that is no object, and an allow, a deny or an additionalDirectories that is
 // no array, stop the run.
 func readRules(object map[string]any, shown, root string) ([]byte, error) {
-	permissions, err := addPermissions(object, shown, "a run of a read workflow",
+	permissions, err := addPermissions(object, shown, readWho,
 		[]ruleList{{"deny", readDeny(root)}, {"allow", readAllow()}, {"additionalDirectories", []string{tempStoreDir, destinationsDir}}})
 	if err != nil {
 		return nil, err
 	}
 	permissions["defaultMode"] = readDefaultMode
+	return encodeSettings(object)
+}
+
+// readWho is a run of a read workflow and what it does to the settings, as the text of a
+// stop shows it.
+const readWho = "a run of a read workflow adds rules to it"
+
+// writeDefaultMode is the permissions.defaultMode of a walled session that writes, also
+// when a person is at its terminal: Claude Code asks no approval for an edit or a
+// command. The wall, the deny rules and the PreToolUse hooks are the limit in this mode.
+const writeDefaultMode = "bypassPermissions"
+
+// writeWho is a walled session that writes and what it does to the settings, as the text
+// of a stop shows it.
+const writeWho = "a walled run that writes sets the permission mode in it"
+
+// writeRules is object, Claude Code's settings, as JSON with permissions.defaultMode set
+// to [writeDefaultMode], permissions.disableBypassPermissionsMode removed and
+// disableAllHooks set to false; every other key stays as it is, and < > & stay unescaped.
+// shown is as at [readRules]. A permissions that is no object stops the run. A composed
+// disableBypassPermissionsMode would turn the mode off, and Claude Code would refuse the
+// session's edits again. The settings of the launch win over the user settings, which the
+// agent can write, so the agent cannot turn the hooks off there.
+func writeRules(object map[string]any, shown string) ([]byte, error) {
+	permissions, err := addPermissions(object, shown, writeWho, nil)
+	if err != nil {
+		return nil, err
+	}
+	permissions["defaultMode"] = writeDefaultMode
+	delete(permissions, "disableBypassPermissionsMode")
+	object["disableAllHooks"] = false
 	return encodeSettings(object)
 }
 
@@ -254,8 +292,8 @@ type ruleList struct {
 
 // addPermissions adds each list of adds to the permissions of object, Claude Code's
 // settings, each rule once, creating the permissions or the list when it is missing, and
-// returns the permissions. Every other key stays as it is. who is the run that adds the
-// rules, as the text of a stop shows it, and shown is the settings file as that text
+// returns the permissions. Every other key stays as it is. who is the run and what it
+// does to the settings, as the text of a stop shows it, and shown is the settings file as that text
 // shows it, "" for settings that the launch passes as JSON. A permissions that is no
 // object, and a list that is no array, stop the run.
 func addPermissions(object map[string]any, shown, who string, adds []ruleList) (map[string]any, error) {
@@ -266,14 +304,14 @@ func addPermissions(object map[string]any, shown, who string, adds []ruleList) (
 	permissions := map[string]any{}
 	if p, ok := object["permissions"]; ok {
 		if permissions, ok = p.(map[string]any); !ok {
-			return nil, input(fmt.Errorf("set permissions in %s to a JSON object: %s adds rules to it, so the run does not start", at, who))
+			return nil, input(fmt.Errorf("set permissions in %s to a JSON object: %s, so the run does not start", at, who))
 		}
 	}
 	for _, add := range adds {
 		var list []any
 		if v, ok := permissions[add.key]; ok {
 			if list, ok = v.([]any); !ok {
-				return nil, input(fmt.Errorf("set permissions.%s in %s to a JSON array: %s adds rules to it, so the run does not start", add.key, at, who))
+				return nil, input(fmt.Errorf("set permissions.%s in %s to a JSON array: %s, so the run does not start", add.key, at, who))
 			}
 		}
 		for _, rule := range add.rules {

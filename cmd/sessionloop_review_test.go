@@ -562,6 +562,31 @@ func TestAReviewSessionJoinsReadOnlyBetweenTwoWriteSessions(t *testing.T) {
 	}
 }
 
+// TestAWriteSessionAfterAReviewJoinGetsTheCheckoutsPaths is a write run of three sessions,
+// hello, review-changes and hello, started in the checkout through a link to a folder
+// above it: sessions 1 and 3, which bind the checkout, read qory.start_commits at the
+// checkout's path, the path of its mount, not at the linked path.
+func TestAWriteSessionAfterAReviewJoinGetsTheCheckoutsPaths(t *testing.T) {
+	var root string
+	r, joins, _ := reviewRunWith(t, reviewCfg{setup: func(p *pushRepo) {
+		root = p.h.dir
+		above := filepath.Join(tempDir(t), "above")
+		if err := os.Symlink(filepath.Dir(root), above); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(filepath.Join(above, filepath.Base(root)))
+	}}, answerFor(2, "review-changes"), answerFor(3, "hello"))
+	r.wantsClose(t, event.StateSucceeded, 0)
+	if len(joins) != 3 {
+		t.Fatalf("%d joins, want 3\n%s", len(joins), r.out)
+	}
+	for _, i := range []int{0, 2} {
+		if _, starts := sessionPaths(joins[i].qory); len(starts) != 1 || starts[0] != root {
+			t.Errorf("session %d reads start_commits %q, want [%s]", i+1, starts, root)
+		}
+	}
+}
+
 // TestAReviewJoinComposesWithTheConfigurationOfSession1 is a write run whose checkout's
 // qory.yaml maps the tier balanced to example-first at the effort low, and whose session 1
 // commits a qory.yaml that maps it to example-later at the effort high. The reviewer's

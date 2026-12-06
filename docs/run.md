@@ -2379,11 +2379,11 @@ kind. Then a run of the step `workflow`:
   variable that Forager gives each session with the run's id. `harness_extensions` is the
   harness report's `extensions`, or `{}` when the harness has none. `outputs` is the outputs
   of the work item's stage, or `[]` for none and for a run with no run API, and `outbox` the
-  absolute path of the session's outbox, left out for a run with no outbox (see [The outputs
-  of a session](#the-outputs-of-a-session)).
+  absolute path of the session's outbox as the session sees it, left out for a run with no
+  outbox (see [The outputs of a session](#the-outputs-of-a-session)).
   `start_commits` has, for each repository of the run's branch that the run may push,
-  `{"path": <the repository's folder, absolute>, "commit": <the commit the session starts
-  at>}`, and for each read target `{"path": …, "commit": <the commit the run fetched>,
+  `{"path": <the repository's folder, absolute, as the session sees it>, "commit": <the
+  commit the session starts at>}`, and for each read target `{"path": …, "commit": <the commit the run fetched>,
   "read_only": true}`, which the push and its checks skip; it is `[]` for a run with no
   branch. A session of a workflow with steps before it also has `step_results`, the folder
   of their results (see [The steps before the
@@ -4088,7 +4088,12 @@ artifact type and whether the stage requires it (see
 has `[]`.
 
 A session writes each output to the outbox, the folder whose absolute path `inputs.json`
-has as `qory.outbox`, a string. A run from a run code at the access `write` has the member
+has as `qory.outbox`, a string, as the session sees it. If the session's image is the one
+the run built (see [The build of the target's image](#the-build-of-the-targets-image)), or
+one that the run's policy names by a reference, the wall shows the checkout at
+`/workspace`. Then `qory.outbox` is `/workspace/.qory/outbox`, and each path of
+`qory.start_commits` in the checkout is below `/workspace`; the push checks read the
+paths on the machine. A run from a run code at the access `write` has `qory.outbox`
 when it read its work item at the start, as every run of a work item does on an instance
 with the feature `workflow_model`: `.qory/outbox` at the top of the checkout, or of the
 working folder of a run with no repository. A run with neither a run code nor a run key has
@@ -7416,6 +7421,20 @@ A `write-no-push` run has a writable checkout, no push step, no outbox, and stor
 output: qory pushes no commit and creates no branch on the forge. This holds also for a run
 whose documents have `access: write` and whose workflow is declared `write-no-push`. With no
 wall, such a run stops with `write_needs_wall`, as a write run does.
+
+On Claude Code, every walled session that may write runs with `permissions.defaultMode`
+set to `bypassPermissions`, over the mode of the composed settings, also when a person is
+at its terminal: Claude Code asks no approval for an edit or a command. The wall, the deny
+rules and the PreToolUse hooks of the composed settings are the limit. qory removes
+`permissions.disableBypassPermissionsMode`, which would turn the mode off, from those
+settings, and sets `disableAllHooks` to `false`, so the agent cannot turn the hooks off in
+`/tmp/qory-agent-home/settings.json`, which it can write. A deny rule stops only the tool
+call it names, not the same action through the shell: a deny of `Edit(//workspace/a/**)`
+does not stop `echo x > /workspace/a/f` in `Bash`. The agent's container has the harness
+home read-only, except on an image with [nested Docker](#nested-docker): there a read-only
+mount protects nothing from the agent, which can replace it through the Docker daemon in
+its container. An image that the run builds is used by its reference and has no nested
+Docker.
 
 A read run is a run whose level is `read`: either value is `read`. A workflow declared
 `write` with `access: read` in the documents gives a read run, and so does a workflow
