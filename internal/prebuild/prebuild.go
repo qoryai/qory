@@ -258,6 +258,9 @@ type Options struct {
 	// EnvironmentTag is the name of the environment image the build keeps apart; ""
 	// is <Name>:environment.
 	EnvironmentTag string
+	// NoEnvironment is true for a build that keeps no environment image apart, whatever
+	// the sharing rule says: it tags none and prints no line about one.
+	NoEnvironment bool
 	// LargestImageBytes is the largest size of the repository's image, in decimal bytes,
 	// as docker image inspect reports it: the image the development container
 	// configuration builds, or the prebuilt image it names, which the build measures
@@ -289,8 +292,8 @@ type Result struct {
 	// Environment is the environment image the build kept apart, a local reference:
 	// [Options.EnvironmentTag], or <Name>:environment. It is "" when the build kept
 	// none: it started from [Options.EnvironmentImage] or a standard image, or the
-	// environment image depends on more than the definition's bytes. The caller pushes
-	// it or removes it.
+	// environment image depends on more than the definition's bytes, or
+	// [Options.NoEnvironment] is set. The caller pushes it or removes it.
 	Environment string
 	// Target is the target image, a local reference: [Options.Tag].
 	Target string

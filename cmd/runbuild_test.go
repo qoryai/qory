@@ -52,10 +52,23 @@ const (
 	builtResult      = `{"target":{"name":"` + buildTarget + `","digest":"` + buildDigest + `","size":42},"environment":{"name":"` + buildEnvironment + `","digest":"` + buildEnvDigest + `"}}`
 )
 
-// withBuild sets the documents' build, with its places under registry.example.com.
+// The development container configuration of the target of a run that builds, see
+// [buildFiles], and its environment_ref: the id of the blob .devcontainer.json, as git
+// hash-object gives it.
+const (
+	buildConfig = `{"image":"registry.example.com/base:1"}` + "\n"
+	buildEnvRef = "c17c9c60fb533e2c1e89cea4e91faa994bc43b63"
+)
+
+// buildFiles are the files a target that builds has besides the module hello: its
+// configuration, [buildConfig], as .devcontainer.json.
+func buildFiles() map[string]string { return map[string]string{".devcontainer.json": buildConfig} }
+
+// withBuild sets the documents' build, with its places under registry.example.com and the
+// environment_ref of [buildFiles].
 func withBuild(d map[string]any) {
 	d["build"] = map[string]any{
-		"environment_ref":         "env-3f2a91c4",
+		"environment_ref":         buildEnvRef,
 		"image_destination":       buildTarget,
 		"environment_destination": buildEnvironment,
 	}
@@ -97,7 +110,13 @@ func standIn(t *testing.T, result string, code int) func(context.Context, sessio
 // [builtResult].
 func buildRepo(t *testing.T, access string) *pushRepo {
 	t.Helper()
-	p := newPushRepo(t, access)
+	return buildRepoWith(t, access, buildFiles())
+}
+
+// buildRepoWith is [buildRepo] with the files in the target in place of [buildFiles].
+func buildRepoWith(t *testing.T, access string, files map[string]string) *pushRepo {
+	t.Helper()
+	p := newPushRepoWith(t, access, files)
 	docker, _ := fakeDocker(t)
 	writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml"), buildYAML(t, docker, buildAgent))
 	p.change = withBuild
@@ -139,7 +158,7 @@ func TestARunWithABuildNeedsTheMachinesBuildSettings(t *testing.T) {
 		{"image by tag", "", "  image: example.com/agent:1\n  user: \"1000:1000\"\n" + buildImages, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			p := newPushRepo(t, "read")
+			p := newPushRepoWith(t, "read", buildFiles())
 			docker, log := fakeDocker(t)
 			writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml"),
 				c.pool+"wall:\n  adapter: docker\n  command: "+docker+"\n  helper: "+staticELF(t)+"\n"+c.wall)
@@ -274,6 +293,7 @@ func TestARunBuildsItsImageBeforeAnythingReadsIt(t *testing.T) {
 		t.Errorf("the steps are %q", kinds)
 	}
 	wants(t, fetchLog, "qory run: fetching "+proxygittest.Host+"/acme/site at its default branch's head to build the environment image\n")
+	lacks(t, r.out, "development container configuration changed", "shares none")
 	if len(builds) != 1 {
 		t.Fatalf("%d build joins", len(builds))
 	}
@@ -289,7 +309,7 @@ func TestARunBuildsItsImageBeforeAnythingReadsIt(t *testing.T) {
 	if !slices.Equal(b.ForagerFiles, []string{filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory")}) {
 		t.Errorf("the build join's Forager files are %q", b.ForagerFiles)
 	}
-	want := session.Built{Image: buildTarget + "@" + buildDigest, Size: 42, Commit: p.first, EnvironmentRef: "env-3f2a91c4", EnvironmentImage: buildEnvironment + "@" + buildEnvDigest}
+	want := session.Built{Image: buildTarget + "@" + buildDigest, Size: 42, Commit: p.first, EnvironmentRef: buildEnvRef, EnvironmentImage: buildEnvironment + "@" + buildEnvDigest}
 	if len(built) != 1 || built[0] != want {
 		t.Errorf("built %+v, want %+v", built, want)
 	}
@@ -321,7 +341,7 @@ func checkoutState(t *testing.T, dir string) string {
 // TestARunBuildsOnceForAllItsSessions is a run of two sessions whose documents have a
 // build: the build join, dev.qory.run.built and the switch come once, before session 1.
 func TestARunBuildsOnceForAllItsSessions(t *testing.T) {
-	p, _ := sharedPushRepo(t, laterAnswer(2, "claude", "example-provider-2", 30))
+	p, _ := sharedPushRepoWith(t, buildFiles(), nil, laterAnswer(2, "claude", "example-provider-2", 30))
 	docker, _ := fakeDocker(t)
 	writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml"), buildYAML(t, docker, buildAgent))
 	shared := p.change
@@ -350,6 +370,214 @@ func TestARunBuildsOnceForAllItsSessions(t *testing.T) {
 		t.Errorf("%d sessions, the calls are %q", sessions, r.calls)
 	}
 	before(t, r.calls, "switch image", "setup")
+}
+
+// TestABuildWithARefNotOfGitSharesNoEnvironmentImage is a run whose build's
+// environment_ref is not a git object id, as for a place that is not a git repository:
+// with an environment destination or an environment image, the build join gets neither
+// --environment-destination nor --environment-image, dev.qory.run.built has no
+// environment image and the documents' environment_ref, and no line says why.
+func TestABuildWithARefNotOfGitSharesNoEnvironmentImage(t *testing.T) {
+	const (
+		listed     = "env-3f2a91c4"
+		targetOnly = `{"target":{"name":"` + buildTarget + `","digest":"` + buildDigest + `","size":42}}`
+	)
+	for name, image := range map[string]bool{"with an environment destination": false, "with an environment image": true} {
+		t.Run(name, func(t *testing.T) {
+			p := buildRepo(t, "read")
+			p.change = func(d map[string]any) {
+				withBuildSet("environment_ref", listed)(d)
+				if image {
+					b := d["build"].(map[string]any)
+					b["environment_image"] = buildEnvironment + "@" + buildEnvDigest
+					delete(b, "environment_destination")
+				}
+			}
+			var args []string
+			p.buildJoin = func(ctx context.Context, s session.SessionSpec) (*session.Result, error) {
+				args = s.Args
+				return standIn(t, targetOnly, 0)(ctx, s)
+			}
+			var built []session.Built
+			p.built = func(b session.Built) error {
+				built = append(built, b)
+				return nil
+			}
+			r := p.run(t, nil, nil)
+			if r.err != nil {
+				t.Fatalf("%v\n%s", r.err, r.out)
+			}
+			if len(args) == 0 || slices.Contains(args, "--environment-destination") || slices.Contains(args, "--environment-image") {
+				t.Errorf("the build join got %q", args)
+			}
+			lacks(t, r.out, "development container configuration changed", "shares none", "environment image with other builds")
+			want := session.Built{Image: buildTarget + "@" + buildDigest, Size: 42, Commit: p.first, EnvironmentRef: listed}
+			if len(built) != 1 || built[0] != want {
+				t.Errorf("built %+v, want %+v", built, want)
+			}
+		})
+	}
+}
+
+// TestABuildWhoseConfigurationChangedSharesNoEnvironmentImage is a run whose build's
+// environment_ref is not the one of the configuration at the fetched commit, as when a
+// member pushed another configuration after Qory Apiary listed it. The fetch step says so
+// in one line. The build join gets neither --environment-destination nor
+// --environment-image, and dev.qory.run.built has no environment image and the
+// documents' environment_ref. A result with an environment image fails the build, and an
+// environment image missing from its registry ends with build_platform_failed, not
+// environment_image_missing.
+func TestABuildWhoseConfigurationChangedSharesNoEnvironmentImage(t *testing.T) {
+	const (
+		listed     = "0123456789abcdef0123456789abcdef01234567"
+		targetOnly = `{"target":{"name":"` + buildTarget + `","digest":"` + buildDigest + `","size":42}}`
+		line       = "qory run: no action needed: the target's development container configuration changed after Qory Apiary read it, so this build shares no environment image with other builds\n"
+	)
+	withDestination := withBuildSet("environment_ref", listed)
+	withImage := func(d map[string]any) {
+		withBuildSet("environment_ref", listed)(d)
+		b := d["build"].(map[string]any)
+		b["environment_image"] = buildEnvironment + "@" + buildEnvDigest
+		delete(b, "environment_destination")
+	}
+	for _, c := range []struct {
+		name   string
+		change func(map[string]any)
+		result string
+		code   int
+		// reason is the reason of the run's close, "" for a build that passed.
+		reason string
+	}{
+		{"with an environment destination", withDestination, targetOnly, 0, ""},
+		{"with an environment image", withImage, targetOnly, 0, ""},
+		{"a result with an environment image", withDestination, builtResult, 0, string(contracts.EndCodeBuildPlatformFailed)},
+		{"an environment image missing", withImage, `{"error":"build: the environment image is not in its registry","image_missing":true}`, 1, string(contracts.EndCodeBuildPlatformFailed)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := buildRepo(t, "read")
+			p.change = c.change
+			var args []string
+			p.buildJoin = func(ctx context.Context, s session.SessionSpec) (*session.Result, error) {
+				args = s.Args
+				return standIn(t, c.result, c.code)(ctx, s)
+			}
+			var built []session.Built
+			p.built = func(b session.Built) error {
+				built = append(built, b)
+				return nil
+			}
+			r := p.run(t, nil, nil)
+			if len(args) == 0 || slices.Contains(args, "--environment-destination") || slices.Contains(args, "--environment-image") {
+				t.Errorf("the build join got %q", args)
+			}
+			fetchLog := ""
+			kinds := 0
+			for _, e := range r.steps {
+				switch {
+				case e.Type == "step_started":
+					kinds++
+				case e.Type == "log" && kinds == 1:
+					fetchLog += e.Line
+				}
+			}
+			if n := strings.Count(fetchLog, line); n != 1 {
+				t.Errorf("the fetch step has the line %d times:\n%s", n, fetchLog)
+			}
+			if c.reason != "" {
+				if len(r.closes) != 1 || r.closes[0].Reason != c.reason || len(built) != 0 {
+					t.Errorf("the run closed with %+v, built %+v; want %s", r.closes, built, c.reason)
+				}
+				return
+			}
+			if r.err != nil {
+				t.Fatalf("%v\n%s", r.err, r.out)
+			}
+			want := session.Built{Image: buildTarget + "@" + buildDigest, Size: 42, Commit: p.first, EnvironmentRef: listed}
+			if len(built) != 1 || built[0] != want {
+				t.Errorf("built %+v, want %+v", built, want)
+			}
+		})
+	}
+}
+
+// TestABuildFromFilesOutsideItsRefSharesNoEnvironmentImage is a run whose build's
+// environment_ref is the one at the fetched commit, of a target whose environment image
+// is built from a file outside the folder or file that ref is the id of: a configuration
+// at the root beside a folder .devcontainer with none, a Dockerfile beside
+// .devcontainer.json, or a build context outside .devcontainer/; or of a target whose
+// .devcontainer on disk is not that object, by a .gitattributes rule that changes a file
+// in it on checkout. The fetch step says which in one line, the build join gets neither
+// --environment-destination nor --environment-image, and dev.qory.run.built has no
+// environment image.
+func TestABuildFromFilesOutsideItsRefSharesNoEnvironmentImage(t *testing.T) {
+	const (
+		dockerfile = "FROM registry.example.com/base:1\n"
+		targetOnly = `{"target":{"name":"` + buildTarget + `","digest":"` + buildDigest + `","size":42}}`
+		outside    = "qory run: keep devcontainer.json, its Dockerfile, build context and local features in .devcontainer/ to share the environment image with other builds: this build reads files outside .devcontainer/, so it shares none\n"
+		onDisk     = "qory run: remove the .gitattributes rules, submodules and outward links that change .devcontainer/ or .devcontainer.json on checkout to share the environment image with other builds: the checked-out files differ from the commit, so this build shares none\n"
+	)
+	for _, c := range []struct {
+		name, object string
+		files        map[string]string
+		image        bool
+		line         string
+	}{
+		{"a configuration at the root beside a folder", ".devcontainer", map[string]string{".devcontainer/README.md": "notes\n", ".devcontainer.json": buildConfig}, false, outside},
+		{"a configuration at the root beside a folder, with an environment image", ".devcontainer", map[string]string{".devcontainer/README.md": "notes\n", ".devcontainer.json": buildConfig}, true, outside},
+		{"a Dockerfile beside .devcontainer.json", ".devcontainer.json", map[string]string{".devcontainer.json": `{"build":{"dockerfile":"Dockerfile"}}`, "Dockerfile": dockerfile}, false, outside},
+		{"a build context outside .devcontainer", ".devcontainer", map[string]string{
+			".devcontainer/devcontainer.json": `{"build":{"dockerfile":"Dockerfile","context":".."}}`, ".devcontainer/Dockerfile": dockerfile}, false, outside},
+		{"a .gitattributes rule that changes .devcontainer on checkout", ".devcontainer", map[string]string{
+			".devcontainer/devcontainer.json": buildConfig, ".devcontainer/notes.txt": "notes\n", ".gitattributes": ".devcontainer/notes.txt text eol=crlf\n"}, false, onDisk},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := buildRepoWith(t, "read", c.files)
+			ref := proxygittest.Git(t, p.bare, "rev-parse", "main:"+c.object)
+			p.change = func(d map[string]any) {
+				withBuildSet("environment_ref", ref)(d)
+				if c.image {
+					b := d["build"].(map[string]any)
+					b["environment_image"] = buildEnvironment + "@" + buildEnvDigest
+					delete(b, "environment_destination")
+				}
+			}
+			var args []string
+			p.buildJoin = func(ctx context.Context, s session.SessionSpec) (*session.Result, error) {
+				args = s.Args
+				return standIn(t, targetOnly, 0)(ctx, s)
+			}
+			var built []session.Built
+			p.built = func(b session.Built) error {
+				built = append(built, b)
+				return nil
+			}
+			r := p.run(t, nil, nil)
+			if r.err != nil {
+				t.Fatalf("%v\n%s", r.err, r.out)
+			}
+			if len(args) == 0 || slices.Contains(args, "--environment-destination") || slices.Contains(args, "--environment-image") {
+				t.Errorf("the build join got %q", args)
+			}
+			fetchLog := ""
+			kinds := 0
+			for _, e := range r.steps {
+				switch {
+				case e.Type == "step_started":
+					kinds++
+				case e.Type == "log" && kinds == 1:
+					fetchLog += e.Line
+				}
+			}
+			other := map[string]string{outside: onDisk, onDisk: outside}[c.line]
+			if n := strings.Count(fetchLog, c.line); n != 1 || strings.Contains(fetchLog, other) || strings.Contains(fetchLog, "changed after Qory Apiary read it") {
+				t.Errorf("the fetch step has the line %d times:\n%s", n, fetchLog)
+			}
+			want := session.Built{Image: buildTarget + "@" + buildDigest, Size: 42, Commit: p.first, EnvironmentRef: ref}
+			if len(built) != 1 || built[0] != want {
+				t.Errorf("built %+v, want %+v", built, want)
+			}
+		})
+	}
 }
 
 // TestARunWhoseBuildFailsEndsBeforeItsSession is a run whose build join fails: the gateway
@@ -749,10 +977,22 @@ func TestABuildsFailedFetchEndsTheRun(t *testing.T) {
 	}{
 		{"the fetch failed", false, errors.New("git fetch exited with status 128"), contracts.EndCodeTargetFetchFailed, "git fetch exited with status 128"},
 		{"no repository", false, nil, contracts.EndCodeBuildPlatformFailed, "qory run: build: "},
+		// The fetch leaves HEAD at a commit the repository does not have, so git cannot
+		// read its environment_ref.
+		{"no commit to read the environment_ref of", true, nil, contracts.EndCodeTargetFetchFailed,
+			"qory run: check that git on this machine can read the fetched repository, then take the work item in again in Qory Apiary: git ls-tree: exit status 128; the code is used\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := buildRepo(t, "read")
-			t.Cleanup(cmd.SetBuildFetch(time.Minute, func(context.Context, string, []string, func(string) string, preparation.Target, proxygit.Proxy, io.Writer) (bool, error) {
+			t.Cleanup(cmd.SetBuildFetch(time.Minute, func(_ context.Context, dir string, _ []string, _ func(string) string, _ preparation.Target, _ proxygit.Proxy, _ io.Writer) (bool, error) {
+				if c.fetched {
+					head, err := os.ReadFile(filepath.Join(dir, ".git", "HEAD"))
+					if err != nil {
+						return false, err
+					}
+					ref := strings.TrimSpace(strings.TrimPrefix(string(head), "ref: "))
+					writeFile(t, filepath.Join(dir, ".git", filepath.FromSlash(ref)), strings.Repeat("ab", 20)+"\n")
+				}
 				return c.fetched, c.err
 			}))
 			p.buildJoin = func(context.Context, session.SessionSpec) (*session.Result, error) {

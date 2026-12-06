@@ -25,10 +25,12 @@ func testStep(out string) prebuild.Step {
 }
 
 // TestStepArgsReadBack writes a step as the helper's arguments and reads them back the
-// same; a step from an environment image leaves out --environment-destination.
+// same; a step from an environment image leaves out --environment-destination, and a
+// step with neither environment place leaves out both.
 func TestStepArgsReadBack(t *testing.T) {
 	for _, st := range []prebuild.Step{
 		testStep("/w/out"),
+		{Out: "/w/out", RunID: testRunID, ImageDestination: testDestination, User: "1000:1000"},
 		{Out: "/w/out", RunID: testRunID, ImageDestination: testDestination, EnvironmentImage: testEnvImage, User: "1000:1000"},
 		{Out: "/w/out", RunID: testRunID, ImageDestination: testDestination, EnvironmentDestination: testEnvironmentDestination, User: "1000:1000", LargestImageBytes: "9223372036854775807"},
 	} {

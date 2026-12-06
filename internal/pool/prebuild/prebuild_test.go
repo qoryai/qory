@@ -559,6 +559,10 @@ type env struct {
 	largest int64
 	// docker is the step's StepSettings.Docker; "" is this test program, the fake docker.
 	docker string
+	// changed takes the run's environment places away after the commit's read, as qory
+	// run does for a build whose environment definition changed after Qory Apiary listed
+	// it.
+	changed bool
 }
 
 func (e *env) log(line string) { e.mu.Lock(); e.logs = append(e.logs, line); e.mu.Unlock() }
@@ -685,6 +689,9 @@ func (e *env) buildParts(ctx context.Context, r prebuild.Run) (res buildEnd, err
 	commit, err := prebuild.Commit(work)
 	if err != nil {
 		return fetchFailed(err)
+	}
+	if e.changed {
+		r.EnvironmentDestination, r.EnvironmentImage = "", ""
 	}
 	joined, err := e.settings.JoinBuild(ctx, e.run, r, res.Dir)
 	if err != nil {
@@ -1200,7 +1207,7 @@ func TestBuildFromAnEnvironmentImagePushesNoEnvironmentImage(t *testing.T) {
 	if _, err := e.launch(t, false); err != nil {
 		t.Fatal(err)
 	}
-	if len(e.built) != 1 || e.built[0].EnvironmentImage != testEnvImage || e.built[0].EnvironmentTag != "" || e.built[0].Tag != testTag {
+	if len(e.built) != 1 || e.built[0].EnvironmentImage != testEnvImage || e.built[0].EnvironmentTag != "" || e.built[0].NoEnvironment || e.built[0].Tag != testTag {
 		t.Errorf("the build was given %+v", e.built)
 	}
 	if got := e.tags(t, "pushed"); !slices.Equal(got, []string{testTag}) {
@@ -1209,6 +1216,44 @@ func TestBuildFromAnEnvironmentImagePushesNoEnvironmentImage(t *testing.T) {
 	if r := e.reported(); len(r) != 1 || r[0].EnvironmentImage != testEnvImage || r[0].Base != "" {
 		t.Errorf("Built with %+v", r)
 	}
+}
+
+// TestBuildWithAChangedDefinitionKeepsNoEnvironmentImage is a run that gets neither
+// environment place, as one whose environment definition changed after Qory Apiary
+// listed it: the step takes it, the build gets no environment tag and no environment
+// image, the step pushes the target image alone though the build kept an environment
+// image apart, and dev.qory.run.built has no environment image. The build is told to
+// keep no environment image. An environment image
+// missing from its registry is then build_platform_failed.
+func TestBuildWithAChangedDefinitionKeepsNoEnvironmentImage(t *testing.T) {
+	for name, envImage := range map[string]string{"environment destination": "", "environment image": testEnvImage} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			e.changed = true
+			e.script.EnvironmentImage, e.script.Environment = envImage, testEnvironmentTag
+			if _, err := e.launch(t, false); err != nil {
+				t.Fatal(err)
+			}
+			if len(e.built) != 1 || e.built[0].EnvironmentImage != "" || e.built[0].EnvironmentTag != "" || !e.built[0].NoEnvironment || e.built[0].Tag != testTag {
+				t.Errorf("the build was given %+v", e.built)
+			}
+			if got := e.tags(t, "pushed"); !slices.Equal(got, []string{testTag}) {
+				t.Errorf("docker push pushed %q, want the target image alone", got)
+			}
+			if r := e.reported(); len(r) != 1 || r[0].EnvironmentImage != "" || r[0].Image == "" {
+				t.Errorf("Built with %+v", r)
+			}
+		})
+	}
+	t.Run("environment image missing", func(t *testing.T) {
+		e := newEnv(t)
+		e.changed = true
+		e.script.EnvironmentImage, e.script.Build = testEnvImage, "missing"
+		res, err := e.launch(t, false)
+		if err == nil || res.Code != contracts.EndCodeBuildPlatformFailed || len(e.reported()) != 0 {
+			t.Errorf("%v, end code %q, reported %+v", err, res.Code, e.reported())
+		}
+	})
 }
 
 // TestBuildEnvironmentPushFails is a push of the environment image that fails: the

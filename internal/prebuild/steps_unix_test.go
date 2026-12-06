@@ -7,10 +7,12 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/qoryai/qory/internal/prebuild"
 )
@@ -112,6 +114,230 @@ func TestBuildKeepsTheEnvironmentImageByTheSharingRule(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestBuildWithNoEnvironmentKeepsNone is a build with NoEnvironment, of a definition the
+// sharing rule keeps and of one it does not: it tags no environment image and prints no
+// line about one.
+func TestBuildWithNoEnvironmentKeepsNone(t *testing.T) {
+	for name, files := range map[string]map[string]string{
+		"kept by the rule": {".devcontainer/devcontainer.json": `{"image": "alpine:3.20"}`},
+		"not kept by the rule": {
+			".devcontainer/devcontainer.json": `{"build": {"dockerfile": "Dockerfile", "context": ".."}}`, ".devcontainer/Dockerfile": "FROM alpine:3.20\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakes(t)
+			repo := t.TempDir()
+			writeFiles(t, repo, files)
+			var out bytes.Buffer
+			o := options(t, repo, &out, io.Discard)
+			o.NoEnvironment = true
+			res, err := prebuild.Build(t.Context(), o)
+			if err != nil {
+				t.Fatalf("Build: %v\n%s", err, out.String())
+			}
+			if res.Environment != "" || res.Target == "" || f.called("docker", "tag") {
+				t.Errorf("result %+v; docker ran\n%s", res, f.read("docker.log"))
+			}
+			if strings.Contains(out.String(), "environment image") {
+				t.Errorf("printed\n%s", out.String())
+			}
+		})
+	}
+}
+
+// committedRef commits every file of repo, a new git repository, and returns the git
+// object id of object in that commit, "" when it has none.
+func committedRef(t *testing.T, repo, object string, initArgs ...string) string {
+	t.Helper()
+	git := func(args ...string) (string, error) {
+		c := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		c.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + repo, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull,
+			"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.com", "GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.com"}
+		out, err := c.CombinedOutput()
+		return strings.TrimSpace(string(out)), err
+	}
+	for _, args := range [][]string{append([]string{"init", "--quiet"}, initArgs...), {"add", "--all"}, {"commit", "--quiet", "-m", "first"}} {
+		if out, err := git(args...); err != nil {
+			t.Fatalf("git %q: %v\n%s", args, err, out)
+		}
+	}
+	ref, err := git("rev-parse", "--verify", "--quiet", "HEAD:"+object)
+	if err != nil {
+		return ""
+	}
+	return ref
+}
+
+// TestBuiltWithin is whether the files an environment image is built from are all in the
+// object an environment_ref is the id of, and that object is on disk what the ref is the
+// id of: the folder .devcontainer, where the configuration, Dockerfile, context and
+// local features must be, with no link out of it; or the file .devcontainer.json, which
+// must be the configuration and read no other file. A repository with no configuration
+// the build takes passes, since its build stops first. Each ref is the one git commits,
+// so an executable file and a link inside the folder hash as git hashes them.
+func TestBuiltWithin(t *testing.T) {
+	const dockerfile = "FROM alpine:3.20\n"
+	image := `{"image": "alpine:3.20", "features": {"ghcr.io/devcontainers/features/node:1": {}}}`
+	for _, c := range []struct {
+		name, object string
+		files        map[string]string
+		link         [2]string
+		want         error
+	}{
+		{"folder: image form", ".devcontainer", map[string]string{".devcontainer/devcontainer.json": image}, [2]string{}, nil},
+		{"folder: a script, a nested folder and a link inside", ".devcontainer", map[string]string{
+			".devcontainer/devcontainer.json": image, ".devcontainer/x/y/z.sh": "true\n", ".devcontainer/x.json": "{}"},
+			[2]string{"x/y/z.sh", ".devcontainer/link.sh"}, nil},
+		{"folder: a link out of it", ".devcontainer", map[string]string{
+			".devcontainer/devcontainer.json": image, "ignore": "*\n"}, [2]string{"../ignore", ".devcontainer/.dockerignore"}, prebuild.ErrNotOnDisk},
+		{"folder: build and local feature in it", ".devcontainer", map[string]string{
+			".devcontainer/devcontainer.json": `{"build": {"dockerfile": "Dockerfile"}, "features": {"./feature": {}}}`,
+			".devcontainer/Dockerfile":        dockerfile, ".devcontainer/feature/install.sh": "true\n"}, [2]string{}, nil},
+		{"folder: no configuration in it, one at the root", ".devcontainer", map[string]string{
+			".devcontainer/README.md": "notes\n", ".devcontainer.json": image}, [2]string{}, prebuild.ErrOutside},
+		{"folder: context at the root", ".devcontainer", map[string]string{
+			".devcontainer/devcontainer.json": `{"build": {"dockerfile": "Dockerfile", "context": ".."}}`, ".devcontainer/Dockerfile": dockerfile}, [2]string{}, prebuild.ErrOutside},
+		{"folder: Dockerfile at the root", ".devcontainer", map[string]string{
+			".devcontainer/devcontainer.json": `{"build": {"dockerfile": "../Dockerfile", "context": "."}}`, "Dockerfile": dockerfile}, [2]string{}, prebuild.ErrOutside},
+		{"folder: Dockerfile through a link to the root", ".devcontainer", map[string]string{
+			".devcontainer/devcontainer.json": `{"build": {"dockerfile": "Dockerfile"}}`, "Dockerfile": dockerfile}, [2]string{"../Dockerfile", ".devcontainer/Dockerfile"}, prebuild.ErrNotOnDisk},
+		{"folder: local feature at the root", ".devcontainer", map[string]string{
+			".devcontainer/devcontainer.json": `{"image": "alpine:3.20", "features": {"../feature": {}}}`, "feature/install.sh": "true\n"}, [2]string{}, prebuild.ErrOutside},
+		{"file: image form", ".devcontainer.json", map[string]string{".devcontainer.json": image}, [2]string{}, nil},
+		{"file: a Dockerfile", ".devcontainer.json", map[string]string{
+			".devcontainer.json": `{"build": {"dockerfile": "Dockerfile"}}`, "Dockerfile": dockerfile}, [2]string{}, prebuild.ErrOutside},
+		{"file: a Dockerfile in .devcontainer", ".devcontainer.json", map[string]string{
+			".devcontainer.json": `{"build": {"dockerfile": ".devcontainer/Dockerfile", "context": ".devcontainer"}}`, ".devcontainer/Dockerfile": dockerfile}, [2]string{}, prebuild.ErrOutside},
+		{"file: a local feature", ".devcontainer.json", map[string]string{
+			".devcontainer.json": `{"image": "alpine:3.20", "features": {"./feature": {}}}`, "feature/install.sh": "true\n"}, [2]string{}, prebuild.ErrOutside},
+		{"file: the configuration in the folder", ".devcontainer.json", map[string]string{".devcontainer/devcontainer.json": image}, [2]string{}, prebuild.ErrNotOnDisk},
+		{"no object", "", map[string]string{".devcontainer/devcontainer.json": image}, [2]string{}, prebuild.ErrNotOnDisk},
+		{"no configuration", ".devcontainer", map[string]string{".devcontainer/README.md": "notes\n"}, [2]string{}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			repo := t.TempDir()
+			writeFiles(t, repo, c.files)
+			if c.link[0] != "" {
+				if err := os.Symlink(c.link[0], filepath.Join(repo, filepath.FromSlash(c.link[1]))); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.name == "folder: a script, a nested folder and a link inside" {
+				if err := os.Chmod(filepath.Join(repo, ".devcontainer/x/y/z.sh"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ref := committedRef(t, repo, c.object)
+			if got := prebuild.BuiltWithin(repo, c.object, ref); !errors.Is(got, c.want) {
+				t.Errorf("%v, want %v (ref %q)", got, c.want, ref)
+			}
+			if c.want == nil {
+				changed := map[string]string{".devcontainer/extra.txt": "x\n"}
+				if c.object == ".devcontainer.json" {
+					changed = map[string]string{".devcontainer.json": image + " "}
+				}
+				writeFiles(t, repo, changed)
+				if err := prebuild.BuiltWithin(repo, c.object, ref); !errors.Is(err, prebuild.ErrNotOnDisk) {
+					t.Errorf("a changed file on disk: %v, want %v", err, prebuild.ErrNotOnDisk)
+				}
+			}
+		})
+	}
+}
+
+// TestBuiltWithinOnDisk is a folder .devcontainer checked against the ref git commits for
+// it: in a repository of SHA-256 ids it is taken, and hashed as SHA-1 it would not be; an
+// empty folder in it, and a link whose text leads out of it and back in through a link
+// at the root, are each another object on disk, as are links in a loop. Links that go
+// up and stay in it are taken.
+func TestBuiltWithinOnDisk(t *testing.T) {
+	const config = `{"image": "alpine:3.20"}`
+	t.Run("a repository of SHA-256 ids", func(t *testing.T) {
+		repo := t.TempDir()
+		writeFiles(t, repo, map[string]string{".devcontainer/devcontainer.json": config, ".devcontainer/x/y.sh": "true\n"})
+		ref := committedRef(t, repo, ".devcontainer", "--object-format=sha256")
+		if len(ref) != 64 {
+			t.Fatalf("ref %q is not a SHA-256 id", ref)
+		}
+		if err := prebuild.BuiltWithin(repo, ".devcontainer", ref); err != nil {
+			t.Errorf("%v, want nil (ref %q)", err, ref)
+		}
+		writeFiles(t, repo, map[string]string{".devcontainer/x/y.sh": "false\n"})
+		if err := prebuild.BuiltWithin(repo, ".devcontainer", ref); !errors.Is(err, prebuild.ErrNotOnDisk) {
+			t.Errorf("a changed file on disk: %v, want %v", err, prebuild.ErrNotOnDisk)
+		}
+	})
+	t.Run("an empty folder in it", func(t *testing.T) {
+		repo := t.TempDir()
+		writeFiles(t, repo, map[string]string{".devcontainer/devcontainer.json": config})
+		ref := committedRef(t, repo, ".devcontainer")
+		// git commits no empty folder, and checks one out only as the place of a
+		// submodule, here one the ref does not name.
+		if err := os.MkdirAll(filepath.Join(repo, ".devcontainer", "empty", "inner"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := prebuild.BuiltWithin(repo, ".devcontainer", ref); !errors.Is(err, prebuild.ErrNotOnDisk) {
+			t.Errorf("%v, want %v", err, prebuild.ErrNotOnDisk)
+		}
+	})
+	t.Run("links that go up and stay in it", func(t *testing.T) {
+		repo := t.TempDir()
+		writeFiles(t, repo, map[string]string{".devcontainer/devcontainer.json": config, ".devcontainer/f.json": "{}"})
+		if err := os.MkdirAll(filepath.Join(repo, ".devcontainer", "a"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, l := range [][2]string{{"..", ".devcontainer/a/x"}, {"x/f.json", ".devcontainer/a/l.json"},
+			{"../.devcontainer/f.json", ".devcontainer/up.json"}} {
+			if err := os.Symlink(l[0], filepath.Join(repo, filepath.FromSlash(l[1]))); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ref := committedRef(t, repo, ".devcontainer")
+		if err := prebuild.BuiltWithin(repo, ".devcontainer", ref); err != nil {
+			t.Errorf("%v, want nil (ref %q)", err, ref)
+		}
+	})
+	for name, links := range map[string][][2]string{
+		"a link to itself":        {{"m", ".devcontainer/m"}},
+		"two links to each other": {{"n", ".devcontainer/m"}, {"m", ".devcontainer/n"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := t.TempDir()
+			writeFiles(t, repo, map[string]string{".devcontainer/devcontainer.json": config})
+			for _, l := range links {
+				if err := os.Symlink(l[0], filepath.Join(repo, filepath.FromSlash(l[1]))); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ref := committedRef(t, repo, ".devcontainer")
+			// The walk stops after its limit of links; without one it would never end,
+			// so the test fails after a while instead of waiting for it.
+			done := make(chan error, 1)
+			go func() { done <- prebuild.BuiltWithin(repo, ".devcontainer", ref) }()
+			select {
+			case err := <-done:
+				if !errors.Is(err, prebuild.ErrNotOnDisk) {
+					t.Errorf("%v, want %v", err, prebuild.ErrNotOnDisk)
+				}
+			case <-time.After(30 * time.Second):
+				t.Fatal("the walk of a link loop did not end")
+			}
+		})
+	}
+	t.Run("a link out and back in through a link at the root", func(t *testing.T) {
+		repo := t.TempDir()
+		writeFiles(t, repo, map[string]string{".devcontainer/devcontainer.json": config, ".devcontainer/x.json": "{}"})
+		for _, l := range [][2]string{{".devcontainer", "o"}, {"../o/x.json", ".devcontainer/link.json"}} {
+			if err := os.Symlink(l[0], filepath.Join(repo, filepath.FromSlash(l[1]))); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ref := committedRef(t, repo, ".devcontainer")
+		if err := prebuild.BuiltWithin(repo, ".devcontainer", ref); !errors.Is(err, prebuild.ErrNotOnDisk) {
+			t.Errorf("%v, want %v", err, prebuild.ErrNotOnDisk)
+		}
+	})
 }
 
 // TestBuildRemovesTheEnvironmentImageOnFailure is a build that kept the environment

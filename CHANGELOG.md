@@ -2915,6 +2915,29 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- A run that builds its target's image no longer shares an environment image built from a
+  development container configuration that changed after Qory Apiary read it. When the
+  configuration at the fetched commit is not `build.environment_ref`, the build pushes
+  nothing to `build.environment_destination`, does not start from
+  `build.environment_image`, and reports no environment image. The fetch step's log says
+  `no action needed: the target's development container configuration changed after Qory
+  Apiary read it, so this build shares no environment image with other builds`. The build
+  shares none either when the environment image is built from a file outside the folder
+  `.devcontainer` or the file `.devcontainer.json` that `build.environment_ref` is the id
+  of, such as a build context of `..` or a `.devcontainer.json` beside a `.devcontainer`
+  folder that has no `devcontainer.json`. The line is then `keep devcontainer.json, its
+  Dockerfile, build context and local features in .devcontainer/ to share the environment
+  image with other builds: this build reads files outside .devcontainer/, so it shares
+  none`. It shares none either when the files on disk after the checkout are not that
+  object, through `.gitattributes`, a submodule, an empty folder, a link out of
+  `.devcontainer/` or names that differ only in case. The line is then `remove the
+  .gitattributes rules, submodules and outward links that change .devcontainer/ or
+  .devcontainer.json on checkout to share the environment image with other builds: the
+  checked-out files differ from the commit, so this build shares none`. A
+  `build.environment_ref` that is not a git object id shares none, with no line. A build
+  that shares no environment image prints neither `build: kept the environment image as …`
+  nor `build: kept no separate environment image, …`.
+
 - Behind a wall, each `RUN` step of a run's build trusts the run's certificates: a
   feature's install script or a Dockerfile's `RUN` that fetched over HTTPS from a host
   the run holds a credential for failed with curl's exit 60. Each step gets the base
