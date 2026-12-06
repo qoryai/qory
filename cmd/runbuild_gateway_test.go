@@ -131,7 +131,7 @@ func builtRegistry(t *testing.T) string {
 func TestARunBuildsItsImageAtARealGateway(t *testing.T) {
 	t.Setenv("ENV_VALUE", "from-env")
 	t.Setenv("AGENT_ENV_VALUE", "from-env")
-	p := newPushRepo(t, "read")
+	p := newPushRepoWith(t, "read", buildFiles())
 	out := filepath.Join(os.Getenv("XDG_STATE_HOME"), "qory", "pool", "runs", keyRunID, "out")
 	host := builtRegistry(t)
 	at := func(v string) string { return strings.ReplaceAll(v, "registry.example.com/", host+"/qory/") }

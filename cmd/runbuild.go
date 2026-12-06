@@ -58,6 +58,20 @@ const (
 	// textBuildAllow stops a run that builds whose wall.images_allow does not cover the
 	// place of the built image, with that place.
 	textBuildAllow = "add %s to wall.images_allow in forager.yaml: a run that builds its target's image starts in the image it pushes there" + codeUsed
+	// textEnvironmentChanged is the line in the fetch step of a build whose environment
+	// definition at the fetched commit is not build.environment_ref.
+	textEnvironmentChanged = "no action needed: the target's development container configuration changed after Qory Apiary read it, so this build shares no environment image with other builds"
+	// textEnvironmentOutside is the line in the fetch step of a build whose environment
+	// image is built from a file outside the folder or file build.environment_ref is the
+	// id of, see [devimage.ErrOutside].
+	textEnvironmentOutside = "keep devcontainer.json, its Dockerfile, build context and local features in .devcontainer/ to share the environment image with other builds: this build reads files outside .devcontainer/, so it shares none"
+	// textEnvironmentOnDisk is the line in the fetch step of a build whose folder or file
+	// build.environment_ref is the id of is not that object on disk after the checkout,
+	// see [devimage.ErrNotOnDisk].
+	textEnvironmentOnDisk = "remove the .gitattributes rules, submodules and outward links that change .devcontainer/ or .devcontainer.json on checkout to share the environment image with other builds: the checked-out files differ from the commit, so this build shares none"
+	// textRefFailed ends a build whose environment_ref could not be read from the fetched
+	// commit, with git's error.
+	textRefFailed = "check that git on this machine can read the fetched repository, then take the work item in again in Qory Apiary: %s" + codeUsed
 )
 
 // switchFor is how long the switch to the built image is sent again while the gateway
@@ -99,6 +113,15 @@ type runBuild struct {
 	// dir is the build folder, "" before [runBuild.fetch] made it, and commit the commit
 	// of its fetch.
 	dir, commit string
+	// noShare is true for a build that shares no environment image: its
+	// build.environment_ref is not a git object id, the environment definition at commit
+	// is not build.environment_ref, it is not that definition on disk, or the
+	// environment image is built from a file outside it. The build then gets neither
+	// environment place, see [runBuild.part]. noShareLine is the line that says why,
+	// [textEnvironmentChanged], [textEnvironmentOnDisk] or [textEnvironmentOutside], ""
+	// for none.
+	noShare     bool
+	noShareLine string
 }
 
 // buildFetchLimit is the time limit of the build's fetch, [prebuild.FetchLimit], and
@@ -126,11 +149,15 @@ func newRunBuild(r *codeRun, runID, state, user string, w *config.ForagerWall, l
 	}
 }
 
-// part is the build of the run as the build parts take it.
+// part is the build of the run as the build parts take it. A build that shares no
+// environment image, see [runBuild.noShare], gets neither environment_destination nor
+// environment_image: an image built from files the environment_ref does not stand for
+// is never pushed to the environment image's place, and the build never starts from an
+// image of another definition.
 func (b *runBuild) part() prebuild.Run {
-	r := prebuild.Run{
-		RunID: b.runID, Target: b.target, ImageDestination: b.build.ImageDestination,
-		EnvironmentDestination: b.build.EnvironmentDestination, EnvironmentImage: b.build.EnvironmentImage,
+	r := prebuild.Run{RunID: b.runID, Target: b.target, ImageDestination: b.build.ImageDestination}
+	if !b.noShare {
+		r.EnvironmentDestination, r.EnvironmentImage = b.build.EnvironmentDestination, b.build.EnvironmentImage
 	}
 	if b.build.LargestPrebuiltImageBytes != nil {
 		r.LargestImageBytes = *b.build.LargestPrebuiltImageBytes
@@ -177,11 +204,14 @@ var errFetchLimit = errors.New("the fetch for the build ran past its limit")
 // fetch fetches the target's repository at the head of its default branch into a new
 // build folder, through the run's host proxy h, under [prebuild.FetchLimit], with its
 // lines and a line before it, [textBuildFetch], to w, the fetch step's writer. system is
-// the host of the run's repositories. It reads the commit the build builds, before the
-// build session can write the folder's .git. [runBuild.remove] removes the folder. A
+// the host of the run's repositories. It reads the commit the build builds, and the
+// environment_ref of that commit, before the build session can write the folder's .git;
+// when the build may not share its environment image, it sets noShare and writes
+// noShareLine, if any, see [runBuild.checkShare]. [runBuild.remove] removes the folder. A
 // fetch at its limit is a [*buildPastLimit]. A target that is not a repository on system
-// ends the run with build_platform_failed, and any other failure of the folder, the fetch
-// or the commit's read with target_fetch_failed.
+// ends the run with build_platform_failed, and any other failure of the folder, the
+// fetch, the commit's read or the ref's read with target_fetch_failed, the ref's with
+// [textRefFailed].
 func (b *runBuild) fetch(ctx context.Context, h hostProxy, system string, w io.Writer) error {
 	b.settings.Log = func(line string) { fmt.Fprintln(w, "qory run:", line) }
 	if b.target != nil && b.target.Address != nil {
@@ -201,9 +231,15 @@ func (b *runBuild) fetch(ctx context.Context, h hostProxy, system string, w io.W
 		if err == nil {
 			b.commit, err = prebuild.Commit(work)
 		}
+		if err == nil {
+			err = b.checkShare(fetchCtx, work, state)
+		}
 	}
 	switch {
 	case err == nil:
+		if b.noShareLine != "" {
+			b.settings.Log(b.noShareLine)
+		}
 		return nil
 	case ctx.Err() == nil && errors.Is(context.Cause(fetchCtx), errFetchLimit):
 		return &buildPastLimit{step: stepBuildFetch, limit: prebuild.FetchLimit, err: err}
@@ -213,6 +249,36 @@ func (b *runBuild) fetch(ctx context.Context, h hostProxy, system string, w io.W
 		return &runLineError{&reasonError{code: string(contracts.EndCodeBuildPlatformFailed), text: err.Error()}}
 	}
 	return &runLineError{&reasonError{code: string(contracts.EndCodeTargetFetchFailed), text: err.Error()}}
+}
+
+// checkShare sets noShare and noShareLine from the fetched commit in work. A
+// build.environment_ref that is not a git object id is the id of a place that is not a
+// git repository, which qory cannot check: the build shares no environment image, with
+// no line. Otherwise the line is [textEnvironmentChanged] when the commit's
+// environment_ref is not build.environment_ref, [textEnvironmentOnDisk] when the object
+// that ref is the id of is not that object on disk, and [textEnvironmentOutside] when its
+// environment image is built from a file outside that object. A ref git could not read
+// is an error with [textRefFailed].
+func (b *runBuild) checkShare(ctx context.Context, work, state string) error {
+	if !prebuild.GitObjectID(b.build.EnvironmentRef) {
+		b.noShare = true
+		return nil
+	}
+	ref, object, err := b.settings.EnvironmentRef(ctx, work, state, b.commit)
+	switch {
+	case err != nil:
+		return fmt.Errorf(textRefFailed, integration.Printable(err.Error()))
+	case ref != b.build.EnvironmentRef:
+		b.noShare, b.noShareLine = true, textEnvironmentChanged
+	default:
+		switch err := devimage.BuiltWithin(work, object, ref); {
+		case errors.Is(err, devimage.ErrNotOnDisk):
+			b.noShare, b.noShareLine = true, textEnvironmentOnDisk
+		case err != nil:
+			b.noShare, b.noShareLine = true, textEnvironmentOutside
+		}
+	}
+	return nil
 }
 
 // join runs the build in the run's build join, behind its wall, with the build's lines

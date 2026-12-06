@@ -2895,6 +2895,47 @@ the built image.
    directory, outside the working folder. The step's log says `fetching <repository> at
    its default branch's head to build the environment image` first. A run that fetches
    none of its repositories still has the fetch step, for this fetch alone.
+
+   qory then reads the environment_ref of the fetched commit: the git object id of the
+   folder `.devcontainer`, or, when `.devcontainer` is not a folder, of the file
+   `.devcontainer.json`. When it is not `build.environment_ref`, someone changed the
+   configuration after Qory Apiary read it, and the step's log says `no action needed:
+   the target's development container configuration changed after Qory Apiary read it,
+   so this build shares no environment image with other builds`. The build then makes
+   the target image from the fetched commit alone: it pushes nothing to
+   `build.environment_destination` and does not start from `build.environment_image`.
+   `dev.qory.run.built` then has no environment image, and such a run never ends with
+   `environment_image_missing`. The build prints neither `build: kept the environment
+   image as …` nor `build: kept no separate environment image, …`.
+
+   The build also shares no environment image when the image is built from a file
+   outside the folder or file that the environment_ref is the id of. For the folder
+   `.devcontainer`, `devcontainer.json`, the Dockerfile, the build context and every
+   local feature must be in `.devcontainer/`. For the file `.devcontainer.json`, the
+   configuration must use `image`, with no Dockerfile and no local feature. The step's
+   log then says `keep devcontainer.json, its Dockerfile, build context and local
+   features in .devcontainer/ to share the environment image with other builds: this
+   build reads files outside .devcontainer/, so it shares none`, and the build goes on
+   as above.
+
+   The files on disk after the checkout must also be that folder or file byte for byte. A
+   `.gitattributes` rule that changes their line ends or encoding, a submodule or an empty
+   folder in `.devcontainer`, a link in it that is absolute, that does not resolve, or
+   that leaves it at any step as the system follows it, even to come back (a link may pass
+   through the repository's root and back in, as `../.devcontainer/x` does), and two names
+   that differ only in case on a disk that ignores case, as on macOS, each stop the
+   sharing. The step's log then says `remove the .gitattributes rules, submodules and
+   outward links that change .devcontainer/ or .devcontainer.json on checkout to share the
+   environment image with other builds: the checked-out files differ from the commit, so
+   this build shares none`, and the build goes on as above.
+
+   When `build.environment_ref` is not a git object id, the target is not a git
+   repository qory can check, so the build shares no environment image, with no line.
+
+   When git cannot read the environment_ref of the fetched commit, the run closes
+   `failed` with `target_fetch_failed` and `check that git on this machine can read the
+   fetched repository, then take the work item in again in Qory Apiary: git ls-tree:
+   <cause>; the code is used`.
 4. After the compose, Forager's `build join` step runs `qory run prebuild-step` behind
    the wall, in that folder. The build gets none of the run's variables: none of the
    server's, of `--env` or of `wall.env`. It gets the proxy, without its password, and
@@ -3001,7 +3042,9 @@ configuration of the fetched repository on the wall's nested Docker, in two step
    Dockerfile, build context or local feature outside `.devcontainer/`, and no
    `${localEnv:…}`, `${env:…}`, `${localWorkspaceFolder…}` or `${devcontainerId}` in
    `image`, `build` or `features`. Otherwise it prints `build: kept no separate
-   environment image, since <reason>; the target image contains the whole build`. When
+   environment image, since <reason>; the target image contains the whole build`, but
+   not when the fetch step found that the build shares no environment image, as step 3
+   of [The build of the target's image](#the-build-of-the-targets-image) says. When
    the documents set `build.environment_image`, the build skips this step and pulls that
    image, with `build: pulled the environment image <image> in <seconds>s; the
    environment step is skipped`.

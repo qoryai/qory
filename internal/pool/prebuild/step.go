@@ -57,7 +57,8 @@ type Step struct {
 	// RunID, ImageDestination, EnvironmentDestination and EnvironmentImage are the
 	// run's, as [Run] has them: the target image is pushed as
 	// <ImageDestination>:<RunID>, the environment image the build keeps apart as
-	// <EnvironmentDestination>:<RunID>.
+	// <EnvironmentDestination>:<RunID>. A step has at most one of EnvironmentDestination
+	// and EnvironmentImage; with neither, it pushes the target image alone.
 	RunID, ImageDestination, EnvironmentDestination, EnvironmentImage string
 	// User is the build's, as [Settings] has it.
 	User string
@@ -151,7 +152,8 @@ func largestBytes(v string) (int64, error) {
 // checkStep returns an error for a step whose run id is not a UUID in the canonical
 // lower-case form, whose places [CheckPlaces] refuses, with no user, with a
 // --largest-image-bytes that [largestBytes] refuses, or with an out folder that is not an
-// absolute path.
+// absolute path. Unlike [CheckPlaces], it takes a step with neither
+// environment_destination nor environment_image.
 func checkStep(s Step) error {
 	if !filepath.IsAbs(s.Out) {
 		return errors.New("give qory run prebuild-step --out with an absolute path: it writes its result there")
@@ -162,7 +164,14 @@ func checkStep(s Step) error {
 	if !runIDShape.MatchString(s.RunID) {
 		return errors.New("the run id is not a UUID in the canonical lower-case form")
 	}
-	if err := CheckPlaces(Places{ImageDestination: s.ImageDestination, EnvironmentDestination: s.EnvironmentDestination, EnvironmentImage: s.EnvironmentImage}); err != nil {
+	// qory run sends neither to a build whose environment definition changed after Qory
+	// Apiary listed it.
+	p := Places{ImageDestination: s.ImageDestination, EnvironmentDestination: s.EnvironmentDestination, EnvironmentImage: s.EnvironmentImage}
+	check := CheckPlaces
+	if p.EnvironmentDestination == "" && p.EnvironmentImage == "" {
+		check = checkPlaceValues
+	}
+	if err := check(p); err != nil {
 		return err
 	}
 	if s.User == "" {
@@ -229,10 +238,10 @@ type stepResult struct {
 	Stopped       string `json:"stopped,omitempty"`
 }
 
-// RunStep is the prebuild's step behind the wall, in the working folder s.Dir: the
-// build of internal/prebuild, on the wall's nested Docker, as [devimage.Options.Walled]
-// has it; then the push of the environment image the build kept apart, unless the run
-// has environment_image, then of the target image, by docker from the PATH of s.Env,
+// RunStep is the prebuild's step behind the wall, in the working folder s.Dir: the build
+// of internal/prebuild, on the wall's nested Docker, as [devimage.Options.Walled] has it;
+// then the push of the environment image the build kept apart, when the run has
+// environment_destination, then of the target image, by docker from the PATH of s.Env,
 // with a docker configuration that has no login, through the run's proxy. Each image is
 // its tag's digest in the registry, from docker image inspect's RepoDigests, and the
 // target image's size is the sum of the config's and the layers' sizes of its manifest,
@@ -296,7 +305,8 @@ func (s StepSettings) run(ctx context.Context, st Step, res *stepResult) (string
 	built, err := build(ctx, devimage.Options{
 		Repository: s.Dir, User: st.User, Tag: tag, Helper: helper, SeedArgs: devimage.SeedArgs,
 		EnvironmentImage: st.EnvironmentImage, EnvironmentTag: envTag, LargestImageBytes: largest,
-		Env: s.Env, Out: s.Out, Log: s.Log, Walled: true, CABundle: bundle,
+		NoEnvironment: st.EnvironmentDestination == "" && st.EnvironmentImage == "",
+		Env:           s.Env, Out: s.Out, Log: s.Log, Walled: true, CABundle: bundle,
 	})
 	switch {
 	case ctx.Err() != nil:
@@ -312,7 +322,7 @@ func (s StepSettings) run(ctx context.Context, st Step, res *stepResult) (string
 		return stoppedPush, err
 	}
 	defer done()
-	if env := built.Environment; env != "" && st.EnvironmentImage == "" {
+	if env := built.Environment; env != "" && st.EnvironmentDestination != "" && st.EnvironmentImage == "" {
 		if err := p.push(ctx, env); err != nil {
 			return stoppedPush, err
 		}

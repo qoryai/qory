@@ -14,7 +14,8 @@
 //     [Settings.FetchHead] fetches the repository of the documents' target into work,
 //     at the head of its default branch, with [preparation.RunPrebuild]. Every git of the
 //     fetch starts from the environment of [child.Env], so git is found on its PATH.
-//  4. The commit: [Commit] reads it from work/.git, with no git run.
+//  4. The commit: [Commit] reads it from work/.git, with no git run, and
+//     [Settings.EnvironmentRef] the environment_ref of its environment definition.
 //  5. The step, behind the wall: [Settings.JoinBuild] joins the run's build join, a
 //     session with [session.SessionSpec.Build], with the qory helper's [StepArgs] and
 //     the [Step] as its command, work as its working
@@ -22,9 +23,11 @@
 //     Docker and pushes the images through the run's proxy, with no login: the target
 //     image as <image_destination>:<run_id>, and the environment image the build keeps
 //     apart as <environment_destination>:<run_id>. A run with environment_image builds
-//     the target image from it, and builds no environment image. The session gets no
-//     variable of this machine's, none of the run's and no model key. Its lines go to
-//     the log.
+//     the target image from it, and builds no environment image. A run whose
+//     environment definition at the fetched commit, [Settings.EnvironmentRef], is not
+//     its environment_ref gets neither place, and pushes the target image alone. The
+//     session gets no variable of this machine's, none of the run's and no model key.
+//     Its lines go to the log.
 //  6. The report: [ReadBuild] reads out/result.json and checks each image's name
 //     against the run's destinations, then [Report] writes dev.qory.run.built with the
 //     target image, its size, the commit and the build's environment_ref; the
@@ -178,7 +181,10 @@ type Run struct {
 	// EnvironmentImage is the build's environment_image: the image the build's target
 	// step starts from, by digest, as [devimage.Options.EnvironmentImage]; "" builds the
 	// environment step. A build whose environment image is not in its registry ends
-	// with environment_image_missing, see [ReadBuild].
+	// with environment_image_missing, see [ReadBuild]. Both EnvironmentDestination and
+	// EnvironmentImage are "" for a build whose environment definition at the fetched
+	// commit is not the build's environment_ref, see [Settings.EnvironmentRef]: it
+	// pushes the target image alone and reports no environment image.
 	EnvironmentImage string
 	// LargestImageBytes is the build's largest_prebuilt_image_bytes: the largest size
 	// of the repository's image, before qory adds its tools, in decimal bytes, as docker
@@ -526,6 +532,12 @@ func CheckPlaces(p Places) error {
 	if (p.EnvironmentDestination == "") == (p.EnvironmentImage == "") {
 		return errors.New("ask Qory Apiary's instance admin: the run has both or neither of environment_destination and environment_image, and a build takes one")
 	}
+	return checkPlaceValues(p)
+}
+
+// checkPlaceValues checks each place p sets, as [CheckPlaces] does, whichever of
+// environment_destination and environment_image p sets.
+func checkPlaceValues(p Places) error {
 	// Each image the run reports goes into dev.qory.run.built, which takes a lower-case
 	// reference pinned by digest, of at most 255 characters before the digest, with no
 	// qak_, qrk_, qecr_, qecn_, qecp_, qecg_ or qeci_ in it: a value that the event

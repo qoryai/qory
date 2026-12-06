@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/qoryai/qory/internal/devcontainer"
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/image"
 	"github.com/qoryai/qory/internal/integration"
@@ -128,32 +129,53 @@ func (b *build) chooseSource() {
 			return
 		}
 	}
+	if reason := outsideDefinition(b.repo, c, b.dockerfile); reason != "" {
+		b.share, b.notShared = false, reason
+	}
+}
+
+// outsideDefinition is why the environment image of c, whose Dockerfile [confine]
+// resolved to dockerfile, reads a file of repo outside [definitionFolder]: a local
+// feature, the Dockerfile or the build context outside it, as [textNotKept] says it; ""
+// when it reads none. The configuration's own path is not checked.
+func outsideDefinition(repo string, c *devcontainer.Config, dockerfile string) string {
 	folder := path.Dir(c.Path)
-	for _, id := range c.Features {
-		if (strings.HasPrefix(id, "./") || strings.HasPrefix(id, "../")) && !b.inDefinition(path.Join(folder, id)) {
-			b.share, b.notShared = false, reasonFeature
-			return
-		}
+	if localFeature(c, func(rel string) bool { return !inDefinition(repo, rel) }) {
+		return reasonFeature
 	}
-	if imageForm {
-		return
+	if c.Build == nil || c.Build.Dockerfile == "" {
+		return ""
 	}
-	context := path.Dir(b.dockerfile)
+	context := path.Dir(dockerfile)
 	if c.Build.Context != "" {
 		context = path.Join(folder, c.Build.Context)
 	}
 	switch {
-	case !b.inDefinition(b.dockerfile):
-		b.share, b.notShared = false, reasonDockerfile
-	case !b.inDefinition(context):
-		b.share, b.notShared = false, reasonContext
+	case !inDefinition(repo, dockerfile):
+		return reasonDockerfile
+	case !inDefinition(repo, context):
+		return reasonContext
 	}
+	return ""
 }
 
-// inDefinition reports whether rel, a path relative to the repository with slashes, is
+// localFeature reports whether c has a local feature, ./ or ../ and a path from the
+// configuration's folder, whose path relative to the repository, with slashes, outside
+// reports true for.
+func localFeature(c *devcontainer.Config, outside func(rel string) bool) bool {
+	folder := path.Dir(c.Path)
+	for _, id := range c.Features {
+		if (strings.HasPrefix(id, "./") || strings.HasPrefix(id, "../")) && outside(path.Join(folder, id)) {
+			return true
+		}
+	}
+	return false
+}
+
+// inDefinition reports whether rel, a path relative to repo with slashes, is
 // [definitionFolder] or in it, as written and with its links followed, as [inside] has
 // it.
-func (b *build) inDefinition(rel string) bool {
+func inDefinition(repo, rel string) bool {
 	rel = path.Clean(rel)
 	sub := "."
 	if rel != definitionFolder {
@@ -162,8 +184,57 @@ func (b *build) inDefinition(rel string) bool {
 			return false
 		}
 	}
-	in, err := inside(filepath.Join(b.repo, definitionFolder), sub)
+	in, err := inside(filepath.Join(repo, definitionFolder), sub)
 	return err == nil && in
+}
+
+// definitionFile is the configuration at the repository's root, the other object an
+// environment_ref can be the id of.
+const definitionFile = ".devcontainer.json"
+
+// The errors of [BuiltWithin].
+var (
+	// ErrNotOnDisk is an object whose files on disk are not what the ref is the id of.
+	ErrNotOnDisk = errors.New("the files on disk are not the object the environment_ref is the id of")
+	// ErrOutside is an environment image built from a file outside the object.
+	ErrOutside = errors.New("the environment image is built from a file outside the object the environment_ref is the id of")
+)
+
+// BuiltWithin returns nil when every file of repo that the environment image of its
+// configuration is built from is in object, the repository's entry whose git object id
+// is ref, the environment_ref: the folder .devcontainer, or the file .devcontainer.json.
+// Only then does ref stand for the environment image, so a build may start from an image
+// of that ref, or push one for it. It returns [ErrNotOnDisk] when object is not on disk
+// what ref is the id of, by [onDisk]. It returns [ErrOutside] when the image reads
+// another file: in the folder, the configuration, its Dockerfile, build context and
+// local features must all be in .devcontainer/, links followed; as the file, the
+// configuration is .devcontainer.json, with no Dockerfile and no local feature, since
+// each is another file. Past the check on disk, it returns nil when repo has no
+// configuration [Build] takes, since the build then stops before it starts from or keeps
+// an environment image.
+func BuiltWithin(repo, object, ref string) error {
+	if !onDisk(repo, object, ref) {
+		return ErrNotOnDisk
+	}
+	c, _, err := devcontainer.LoadMembers(repo, buildMembers)
+	if err != nil || c == nil {
+		return nil
+	}
+	dockerfile, err := confine(repo, c)
+	if err != nil {
+		return nil
+	}
+	within := false
+	switch object {
+	case definitionFolder:
+		within = inDefinition(repo, c.Path) && outsideDefinition(repo, c, dockerfile) == ""
+	case definitionFile:
+		within = c.Path == definitionFile && dockerfile == "" && !localFeature(c, func(string) bool { return true })
+	}
+	if !within {
+		return ErrOutside
+	}
+	return nil
 }
 
 // jsonStrings are the strings of raw, a JSON value: each member's name and each string,
@@ -439,8 +510,12 @@ func (b *build) checkPulled(ctx context.Context, ref string) error {
 }
 
 // keepEnvironment tags base, the environment step's image, as the environment image
-// the build keeps, when the sharing rule allows, and prints a line either way.
+// the build keeps, when the sharing rule allows, and prints a line either way. With
+// [Options.NoEnvironment] it does neither.
 func (b *build) keepEnvironment(ctx context.Context, base string) error {
+	if b.o.NoEnvironment {
+		return nil
+	}
 	if !b.share {
 		b.line(textNotKept, b.notShared)
 		return nil
