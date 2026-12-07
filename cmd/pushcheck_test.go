@@ -155,7 +155,8 @@ func TestNotesThatAreNotAListStopTheFetch(t *testing.T) {
 // TestAPushCheckReadsTheWorkItemsStage is stage.json in the working folder of a push
 // check: the stage of the work item's snapshot byte for byte as the run API returned it,
 // with members that qory does not read, also for a stage whose members are all null. A
-// snapshot with no stage or with null gets no stage.json.
+// snapshot with no stage, with null, or with a member Stage in another letter case gets no
+// stage.json.
 func TestAPushCheckReadsTheWorkItemsStage(t *testing.T) {
 	inCheckout(t)
 	for _, c := range []struct{ stage, want string }{
@@ -166,6 +167,7 @@ func TestAPushCheckReadsTheWorkItemsStage(t *testing.T) {
 		{`,"stage":{"id":null,"name":null,"slug":null,"round":null,"rounds":null,"state":null}`,
 			`{"id":null,"name":null,"slug":null,"round":null,"rounds":null,"state":null}`},
 		{`,"stage":null`, ""},
+		{`,"Stage":{"id":"st_1"}`, ""},
 		{"", ""},
 	} {
 		server := startRunAPI(t)

@@ -597,7 +597,8 @@ func checkNotes(raw json.RawMessage) ([]byte, error) {
 
 // stageForCheck is the content of stage.json for raw, the work item's snapshot: its member
 // stage byte for byte as the run API returned it, or nil when the snapshot has none or
-// null. The snapshot's decode has refused a stage that is not a JSON object.
+// null. A stage that is not a JSON object fails the read of the work item before this
+// function runs.
 func stageForCheck(raw json.RawMessage) ([]byte, error) {
 	var snapshot struct {
 		Stage json.RawMessage `json:"stage,case:strict"`
