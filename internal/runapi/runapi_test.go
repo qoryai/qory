@@ -251,6 +251,33 @@ func TestWorkItemReadsAnyShapeOfPoints(t *testing.T) {
 	}
 }
 
+// TestWorkItemReadsAStageWithMembersItDoesNotName reads a work item whose stage has
+// members that Snapshot does not name, such as criteria_locked: the read keeps the named
+// members, and Raw has the stage as the run API returned it.
+func TestWorkItemReadsAStageWithMembersItDoesNotName(t *testing.T) {
+	for _, locked := range []string{"true", "false"} {
+		old := `"stage": {"id": "st_1",`
+		stage := `"stage": {"criteria_locked": ` + locked + `, "later": {"a": [1]}, "id": "st_1",`
+		if strings.Count(snapshotExample, old) != 1 {
+			t.Fatalf("the example has %d of %s, want 1", strings.Count(snapshotExample, old), old)
+		}
+		other := strings.Replace(snapshotExample, old, stage, 1)
+
+		snapshot, err := serve(t, respond(http.StatusOK, other)).WorkItem(context.Background())
+		if err != nil {
+			t.Fatalf("criteria_locked %s: %v", locked, err)
+		}
+
+		if *snapshot.Stage.ID != "st_1" || *snapshot.Stage.Slug != "build" || *snapshot.Stage.Rounds != 3 {
+			t.Errorf("criteria_locked %s: stage = %+v", locked, snapshot.Stage)
+		}
+
+		if string(snapshot.Raw) != other {
+			t.Errorf("criteria_locked %s: Raw = %s", locked, snapshot.Raw)
+		}
+	}
+}
+
 func TestWorkItemReadsAWorkItemInNoStage(t *testing.T) {
 	snapshot, err := serve(t, respond(http.StatusOK, noStageExample)).WorkItem(context.Background())
 	if err != nil {

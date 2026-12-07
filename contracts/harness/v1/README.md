@@ -877,8 +877,9 @@ hidden character is a control character other than tab and line feed, a format c
 other than U+200C and U+200D, or U+2028 or U+2029. A carriage return before a line feed
 stays as it is. The member `qory` of `inputs.json` is as qory writes it. A pulled file that
 is not valid UTF-8, or that has a NUL byte, stays as it is, so a hidden character in such a
-file reaches the agent. A push check gets `inputs.json`, `notes.json` and `index.json` with
-the text as Qory Apiary sent it. The full rule is in docs/run.md, §Hidden characters.
+file reaches the agent. A push check gets `inputs.json`, `notes.json`, `stage.json` and
+`index.json` with the text as Qory Apiary sent it. The full rule is in docs/run.md,
+§Hidden characters.
 
 ## The acceptance criteria format
 
@@ -1561,10 +1562,12 @@ container that a stopped qory left. The container gets three read-only folders:
 - the home, at its path, so the program's absolute path in `push-checks.json` is valid;
 - the working folder: the work item's artifact index, `index.json`; the work item's notes,
   `notes.json`, the `notes` array of the work item that `qory work-item show` prints,
-  oldest first, or `[]` when the work item has none; and the newest version of each
-  artifact of the type and of each `reads` type that the index does not mark
-  `cancelled`, in the layout of `qory artifact pull`, `<type>/<name>/v<N>/<files>`; an
-  artifact with no such version has no folder;
+  oldest first, or `[]` when the work item has none; the work item's stage, `stage.json`,
+  the `stage` object of the work item as the run API returned it, and no `stage.json` when
+  the run API sent no `stage` or `null`; and the newest version of each artifact of the
+  type and of each `reads` type that the index does not mark `cancelled`, in the layout of
+  `qory artifact pull`, `<type>/<name>/v<N>/<files>`; an artifact with no such version has
+  no folder;
 - the pushed files, under their names, whose paths follow the command's arguments.
 
 In a run from Qory Apiary, from a run code or a run key, the container also mounts a copy

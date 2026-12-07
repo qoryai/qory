@@ -5209,7 +5209,10 @@ when the run API returns 422 `unknown_decision`: the id is not the id of a perso
 on the run's work item. Outside a run, the store keeps no note and no decision.
 
 In a walled run whose modules declare a push check for the type, the check runs before the
-push reaches Qory Apiary (see Push checks in `contracts/harness/v1/README.md`). A check
+push reaches Qory Apiary (see Push checks in `contracts/harness/v1/README.md`). Beside the
+work item's notes in `notes.json`, qory writes the work item's `stage` to `stage.json` in
+the check's folder, byte for byte as the run API returned it. When the run API's response
+has no `stage`, or a `stage` that is `null`, the folder has no `stage.json`. A check
 that does not pass stops the push with 422 `push_check_failed`, and `qory artifact push`
 exits 4. `qory artifact push` prints the fix line, such as `Fix each finding below and push
 again.`, then `The check for spec failed:` and each finding of the check on a separate line:
@@ -5287,8 +5290,9 @@ These stay as they are:
   A `.json` file that reads as JSON is escaped also when a string in it is not valid UTF-8.
   In a string of that file with a hidden character, each sequence that is not valid UTF-8
   becomes U+FFFD; a string with no hidden character keeps its bytes.
-- A push check gets the run's inputs as they came, and the notes and the artifact index as
-  the run API returned them, because a check is a program that compares them byte for byte.
+- A push check gets the run's inputs as they came, and the notes, the stage and the
+  artifact index as the run API returned them, because a check is a program that compares
+  them byte for byte.
 
 A pulled file with a hidden character is downloaded again on each pull, because its escaped
 copy no longer matches the SHA-256 in the index.
