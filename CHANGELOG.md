@@ -18,6 +18,10 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Added
 
+- A push check gets the work item's `stage` in `stage.json`, beside `notes.json`, byte
+  for byte as the run API returned it. qory writes no `stage.json` when the response has
+  no `stage`, or a `stage` that is `null`. See [Commands of a work
+  item](docs/run.md#commands-of-a-work-item).
 - A run from a run code whose documents have `build` builds the image of its target
   inside the run, once, before session 1, and then works in that image. `build` has the
   places of the run's images at a registry and the `environment_ref`. qory stops a run
