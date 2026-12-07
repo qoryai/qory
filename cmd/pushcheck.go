@@ -519,17 +519,20 @@ func engineShown(id string) string {
 // notesFile is the file of a push check's working folder with the work item's notes.
 const notesFile = "notes.json"
 
+// stageFile is the file of a push check's working folder with the work item's stage.
+const stageFile = "stage.json"
+
 // textNotesNotList is the error of a work item whose notes in the run API's response are
 // not a JSON array.
 const textNotesNotList = "The notes in the run API's response are not a JSON array."
 
 // artifactsForCheck is the fetch of a push check through client: the work item's notes
-// as notes.json, the artifact index, and the newest version of each artifact of the
-// types that is neither cancelled nor a withdrawal, laid out as qory artifact pull writes
-// them into its store, with raw bytes and names where the pull escapes hidden
-// characters. For a withdrawn name that is the version before the withdrawal, so
-// a later push of the name is checked against what it had before; qory artifact pull
-// leaves the name out.
+// as notes.json, its stage as stage.json when the snapshot has one, the artifact index,
+// and the newest version of each artifact of the types that is neither cancelled nor a
+// withdrawal, laid out as qory artifact pull writes them into its store, with raw bytes
+// and names where the pull escapes hidden characters. For a withdrawn name that is the
+// version before the withdrawal, so a later push of the name is checked against what it
+// had before; qory artifact pull leaves the name out.
 func artifactsForCheck(client *runapi.Client) pushcheck.Fetch {
 	return func(ctx context.Context, dir string, types []string) error {
 		snapshot, err := client.WorkItem(ctx)
@@ -537,6 +540,10 @@ func artifactsForCheck(client *runapi.Client) pushcheck.Fetch {
 			return err
 		}
 		notes, err := checkNotes(snapshot.Notes)
+		if err != nil {
+			return err
+		}
+		stage, err := stageForCheck(snapshot.Raw)
 		if err != nil {
 			return err
 		}
@@ -563,6 +570,14 @@ func artifactsForCheck(client *runapi.Client) pushcheck.Fetch {
 		}); err != nil {
 			return err
 		}
+		if stage != nil {
+			if err := store.write(dir, stageFile, func(w io.Writer) error {
+				_, err := w.Write(stage)
+				return err
+			}); err != nil {
+				return err
+			}
+		}
 		return store.writeIndex(index.Raw)
 	}
 }
@@ -576,6 +591,23 @@ func checkNotes(raw json.RawMessage) ([]byte, error) {
 	}
 	if trimmed[0] != '[' {
 		return nil, errors.New(textNotesNotList)
+	}
+	return trimmed, nil
+}
+
+// stageForCheck is the content of stage.json for raw, the work item's snapshot: its member
+// stage byte for byte as the run API returned it, or nil when the snapshot has none or
+// null. The snapshot's decode has refused a stage that is not a JSON object.
+func stageForCheck(raw json.RawMessage) ([]byte, error) {
+	var snapshot struct {
+		Stage json.RawMessage `json:"stage,case:strict"`
+	}
+	if err := json.Unmarshal(raw, &snapshot); err != nil {
+		return nil, err
+	}
+	trimmed := bytes.TrimSpace(snapshot.Stage)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		return nil, nil
 	}
 	return trimmed, nil
 }

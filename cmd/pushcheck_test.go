@@ -152,6 +152,74 @@ func TestNotesThatAreNotAListStopTheFetch(t *testing.T) {
 	}
 }
 
+// TestAPushCheckReadsTheWorkItemsStage is stage.json in the working folder of a push
+// check: the stage of the work item's snapshot byte for byte as the run API returned it,
+// with members that qory does not read, also for a stage whose members are all null. A
+// snapshot with no stage or with null gets no stage.json.
+func TestAPushCheckReadsTheWorkItemsStage(t *testing.T) {
+	inCheckout(t)
+	for _, c := range []struct{ stage, want string }{
+		{`,"stage":{"criteria_locked":true, "id":"st_1","slug":"build","later":{"a":[1, 2]}}`,
+			`{"criteria_locked":true, "id":"st_1","slug":"build","later":{"a":[1, 2]}}`},
+		{`,"stage": {"slug":"plan","criteria_locked":false,"name":"Plan"} `,
+			`{"slug":"plan","criteria_locked":false,"name":"Plan"}`},
+		{`,"stage":{"id":null,"name":null,"slug":null,"round":null,"rounds":null,"state":null}`,
+			`{"id":null,"name":null,"slug":null,"round":null,"rounds":null,"state":null}`},
+		{`,"stage":null`, ""},
+		{"", ""},
+	} {
+		server := startRunAPI(t)
+		server.snapshot = `{"version":1,"work_item":{"id":"wi_1","number":12},"inputs":[],"outputs":[]` + c.stage + `}`
+		fetch, err := cmd.ArtifactsForCheck(server.URL + "/v1/runs/run-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		if err := fetch(context.Background(), dir, []string{"build-plan"}); err != nil {
+			t.Fatalf("stage %q: %v", c.stage, err)
+		}
+		got, err := os.ReadFile(filepath.Join(dir, "stage.json"))
+		if c.want == "" {
+			if !os.IsNotExist(err) {
+				t.Errorf("stage %q: stage.json is there: %q, %v", c.stage, got, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != c.want {
+			t.Errorf("stage %q: stage.json is\n%s\nwant\n%s", c.stage, got, c.want)
+		}
+	}
+}
+
+// TestAStageThatIsNotAnObjectStopsTheFetch is a work item whose stage in the run API's
+// response is not a JSON object: the read of the work item fails, so the fetch of a push
+// check fails with the run API's error and writes neither stage.json nor notes.json.
+func TestAStageThatIsNotAnObjectStopsTheFetch(t *testing.T) {
+	inCheckout(t)
+	for _, stage := range []string{`"build"`, `["build"]`, `3`, `true`} {
+		server := startRunAPI(t)
+		server.snapshot = `{"version":1,"work_item":{"id":"wi_1","number":12},"inputs":[],"outputs":[],"stage":` + stage + `}`
+		fetch, err := cmd.ArtifactsForCheck(server.URL + "/v1/runs/run-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		err = fetch(context.Background(), dir, []string{"build-plan"})
+		want := "Check the run's gateway. The response to GET /work-item is not the run API's JSON: "
+		if err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("stage %s: the fetch = %v, want %q and the cause", stage, err, want)
+		}
+		for _, name := range []string{"stage.json", "notes.json"} {
+			if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+				t.Errorf("stage %s: %s is there: %v", stage, name, err)
+			}
+		}
+	}
+}
+
 // TestAPushCheckSkipsCancelledVersions is the working folder of a push check of spec
 // when the index marks versions cancelled: spec/main has v2, its newest version that is
 // not cancelled, and spec/other, whose versions are all cancelled, has no folder.
