@@ -39,11 +39,12 @@ const (
 // processFile is a process.yaml as written: the texts a list of templates shows, the
 // workspace type, the stack of the same repository its workflows run on, the process
 // document, and optionally the artifact types the workspaces use and the schema of a run's
-// type settings. In the document, qory checks the schema,
-// that the stages are a list, that each workflow of a stage is a non-empty string of one
-// line that the stack declares, and that each stage name has no line break or other
-// control character, and checks nothing else in it. In artifact_types, qory checks each
-// entry as [checkArtifactType] has it, and type_settings as [checkTypeSettings] has it.
+// type settings. In the document, qory checks the schema, that the stages are a list,
+// that each workflow of a stage is a non-empty string of one line that the stack
+// declares, that each stage name has no line break or other control character, that each
+// stage's outputs are as [checkOutputs] has them, and that each hands_over is true or
+// false, and checks nothing else in it. In artifact_types, qory checks each entry as
+// [checkArtifactType] has it, and type_settings as [checkTypeSettings] has it.
 //
 //	apiVersion: qory.dev/v1alpha1
 //	name: Support desk
@@ -130,7 +131,8 @@ func escapes(root *os.Root, err error) bool {
 // stages, every workflow of a stage's sequence, a loop's body included, is declared
 // under workflows in the stack's qory-stack.yaml, as [Exports.checkWorkflows] checks,
 // artifact_types, when it is set, is as [checkArtifactTypes] checks, type_settings, when
-// it is set, is as [checkTypeSettings] checks. The JSON Schemas of the artifact types and of type_settings
+// it is set, is as [checkTypeSettings] checks, and each hands_over is as [checkHandsOver]
+// checks. The JSON Schemas of the artifact types and of type_settings
 // share one [patternBudget]. Each refusal has the file in it; for the workflows and the
 // artifact types the error has one refusal for each entry.
 func (e *Exports) checkProcess(path string, data []byte) error {
@@ -219,7 +221,22 @@ func (e *Exports) checkProcess(path string, data []byte) error {
 	if err := checkTypeSettings(shown, &t.TypeSettings, patterns); err != nil {
 		return err
 	}
-	return checkOutputs(shown, stages, &t.ArtifactTypes)
+	if err := checkOutputs(shown, stages, &t.ArtifactTypes); err != nil {
+		return err
+	}
+	return checkHandsOver(shown, stages)
+}
+
+// checkHandsOver checks hands_over of each stage of stages, which [checkProcess] has
+// checked is a list, in the process.yaml shown: true or false, and false when left out. A
+// stage that is not an object is not checked, as [Exports.checkWorkflows] does not check it.
+func checkHandsOver(shown string, stages *yaml.Node) error {
+	for i, stage := range stages.Content {
+		if v := value(stage, "hands_over"); v != nil && !isBool(v) {
+			return processRefusal(shown, "Set hands_over of the stage to true or false.", "hands_over of stage "+stageLabel(i, stage)+" is "+boolText(v)+".")
+		}
+	}
+	return nil
 }
 
 // checkTypeSettings checks type_settings in the process.yaml shown, which may be left out:
@@ -318,7 +335,7 @@ func checkOutputs(shown string, stages, types *yaml.Node) error {
 				return processRefusal(shown, "Add "+typ.Value+" to artifact_types.", "Stage "+label+" has the output "+typ.Value+", and no entry of artifact_types is called "+typ.Value+".")
 			}
 			if req := value(entry, "required"); req != nil && !isBool(req) {
-				return processRefusal(shown, "Set required of the entry of outputs to true or false.", "required of "+at+" is "+nodeKind(req)+".")
+				return processRefusal(shown, "Set required of the entry of outputs to true or false.", "required of "+at+" is "+boolText(req)+".")
 			}
 			if once[typ.Value] {
 				fix := fmt.Sprintf("List each output type of stage %s once: %s appears twice.", label, typ.Value)
@@ -517,6 +534,16 @@ func value(m *yaml.Node, key string) *yaml.Node {
 func scalarText(n *yaml.Node) string {
 	if n.Kind == yaml.ScalarNode {
 		return Value(n.Value, true)
+	}
+	return nodeKind(n)
+}
+
+// boolText is a value in the place of true or false, for which [isBool] is false, for a
+// message: a value with the tag !!bool that is no boolean, such as !!bool yes, quoted as
+// [scalarText] prints it, and any other value by its kind, as [nodeKind] has it.
+func boolText(n *yaml.Node) string {
+	if n.Kind == yaml.ScalarNode && n.Tag == "!!bool" {
+		return scalarText(n)
 	}
 	return nodeKind(n)
 }

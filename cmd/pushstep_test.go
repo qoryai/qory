@@ -1445,6 +1445,37 @@ func TestTheOutputIsStoredWithItsMarksFilled(t *testing.T) {
 	}
 }
 
+// TestAPullRequestOutputWithNoDraftMemberIsStored is a pull-request type that lists no draft
+// member and allows no other member, and a session whose output has no draft: qory checks the
+// output against the schema as given, stores the version, and adds no draft to it. The forge's
+// adapter decides whether the pull request opens as a draft.
+func TestAPullRequestOutputWithNoDraftMemberIsStored(t *testing.T) {
+	process := strings.Replace(pullRequestProcess, "      required: [target, title]\n", "      required: [target, title, text, commits, head, base, branch, base_branch, steps]\n      additionalProperties: false\n", 1)
+	process = strings.Replace(process, "        base_branch: {type: string, x-qory-fill: pushed-base-branch}\n", "        base_branch: {type: string, x-qory-fill: pushed-base-branch}\n"+
+		"        steps: {type: array, items: {type: object, required: [commit, step], additionalProperties: false, properties: {commit: {type: string}, step: {type: string}}}}\n", 1)
+	if !strings.Contains(process, "additionalProperties: false\n") || !strings.Contains(process, "steps: {type: array") {
+		t.Fatal("the process of the test did not change")
+	}
+	p := newPushRepoWith(t, "write", map[string]string{"modules/hello/process.yaml": process})
+	p.noOutput = true
+	var first string
+	r := p.run(t, func(dir string) {
+		writeFile(t, filepath.Join(dir, "committed.txt"), "committed\n")
+		commitAll(t, dir, "Add a file")
+		first = gitHead(t, dir)
+		writeFile(t, filepath.Join(dir, ".qory", "outbox", "pull-request", "pull-request.json"),
+			`{"title":"Add a file","text":"A file.","steps":[{"commit":"`+first+`","step":"plan"}]}`)
+	}, nil)
+	r.wantsClose(t, event.StateSucceeded, 0)
+	if _, _, stored := p.api.counts(); stored != 1 {
+		t.Fatalf("%d versions, want 1\n%s", stored, r.out)
+	}
+	doc := p.api.document(t, 1)
+	if _, ok := doc["draft"]; ok || doc["title"] != "Add a file" || doc["steps"] == nil || headOf(doc) == "" {
+		t.Errorf("the version is %+v, want the session's title and steps, the marks and no draft", doc)
+	}
+}
+
 // TestAFileBesideTheOutputStaysInTheOutbox is a session that writes notes.md beside its
 // pull-request output: the version is stored with pull-request.json alone, which leaves the
 // outbox, and notes.md stays.

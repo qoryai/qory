@@ -23,13 +23,13 @@ import (
 // of the program's standard error, masked.
 const (
 	textProgramLine     = "qory run: submit program: %s"
-	textProgramFailed   = "qory run: The submit program failed, so a repository it did not finish has no draft.\n  Exit code: %d.\n  Draft of the repository: program-failed."
-	textProgramTimeout  = "qory run: The submit program ran past its limit, so a repository it did not finish has no draft.\n  Limit: %s.\n  Draft of the repository: program-timeout."
-	textProgramNoStart  = "qory run: The submit program did not start, so a repository has no draft.\n  Cause: %s\n  Draft of the repository: program-failed."
-	textProgramTooMany  = "qory run: The submit program did not run, so a repository has no draft.\n  Cause: the repository has %d commits, and the program takes at most %d.\n  Draft of the repository: program-failed."
-	textProgramNoDraft  = "qory run: The submit program printed no whole draft, so a repository has no draft.\n  Exit code: %d.\n  Draft of the repository: program-failed."
+	textProgramFailed   = "qory run: The submit program failed, so qory has no pull request address.\n  Exit code: %d.\n  Pull request of the repository: program-failed."
+	textProgramTimeout  = "qory run: The submit program ran past its limit, so qory has no pull request address.\n  Limit: %s.\n  Pull request of the repository: program-timeout."
+	textProgramNoStart  = "qory run: The submit program did not start, so a repository has no pull request.\n  Cause: %s\n  Pull request of the repository: program-failed."
+	textProgramTooMany  = "qory run: The submit program did not run, so a repository has no pull request.\n  Cause: the repository has %d commits, and the program takes at most %d.\n  Pull request of the repository: program-failed."
+	textProgramNoDraft  = "qory run: The submit program did not print all pull request lines, so qory has no address.\n  Exit code: %d.\n  Pull request of the repository: program-failed."
 	textProgramLeftOut  = "qory run: The submit program printed a line that qory cannot use, so qory left it out.\n  Line %d: %s."
-	textProgramNoFolder = "qory run: The submit program did not run, so a repository has no draft.\n  Cause: %s\n  Draft of the repository: program-failed."
+	textProgramNoFolder = "qory run: The submit program did not run, so a repository has no pull request.\n  Cause: %s\n  Pull request of the repository: program-failed."
 )
 
 // maxProgramLines is how many lines of the program's standard error the step prints, and
@@ -54,7 +54,7 @@ var submitLimit time.Duration
 // home's path in it, which runs on the person's machine, outside the wall, once for each
 // repository of the draft document. The program uses the login of the forge's command line that the
 // person has, and gets no credential from qory. A run with a run code has none: the forge's
-// adapter opens its draft from the stored pull-request output.
+// adapter opens the pull request from the stored pull-request output.
 type submitProgram struct {
 	command []string
 	limit   time.Duration

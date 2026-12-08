@@ -4162,7 +4162,7 @@ then start the run again: a session starts with no outbox.`, then `Emptying the 
 <folder> failed: <cause>. The run code is used up.` indented by two spaces. A run that you
 start with no run code, whose harness has a submit program, removes the outbox of its copy
 the same way before the session: a text that a commit of the checkout has under
-`.qory/outbox` opens no draft. Its second line ends after `<cause>.`
+`.qory/outbox` opens no pull request. Its second line ends after `<cause>.`
 
 A type has `deliver` when `deliver` of the run documents lists it, with the `send` from
 there. The composed `process.yaml` sets no `deliver` of a run from a run code: where it
@@ -4308,7 +4308,7 @@ copy once the session ends. With the file there, the run's commits come
 back to your repository, and qory runs no push check, pushes nothing and starts no program.
 The run's record closes it `failed` with `harness_invalid`, as above, and qory exits 1, or
 with the session's exit status when that is not 0. Line 2 of the line is `The harness left
-.qory/outbox/fault.json, so qory pushed nothing and opened no draft.` Such a run has no push
+.qory/outbox/fault.json, so qory pushed nothing and opened no pull request.` Such a run has no push
 step, so the line goes to qory's output alone.
 
 #### The submit program
@@ -4316,8 +4316,8 @@ step, so the line goes to qory's output alone.
 A run from a run code runs no submit program. Its push step pushes, and stores the outputs of
 the session (see [The outputs of a session](#the-outputs-of-a-session)). qory starts no
 program, no container, no relay and no write token for the forge's API: the push proxy serves
-git's push alone, and the forge's adapter opens or updates the draft pull request from the
-stored version of the pull-request output.
+git's push alone, and the forge's adapter opens or updates the pull request from the stored
+version of the pull-request output.
 
 A run with no run code has no work item and no run API, so qory stores no output for it. The
 steps below are for a run with neither a run code nor a run key. A run with a run key and no run
@@ -4333,7 +4333,8 @@ The remote must have one push address. With two or more, qory pushes nothing and
 run: Remove the extra push addresses of remote origin, so it has one.`, then these lines
 indented by two spaces:
 
-- `The remote origin has <n> push addresses, so qory pushed nothing and opened no draft.`
+- `The remote origin has <n> push addresses, so qory pushed nothing and opened no pull
+  request.`
 - `Branch: <branch>.`
 - `List the configured addresses and the file of each with git config --show-origin --get-all
   remote.origin.pushurl, or with git config --show-origin --get-all remote.origin.url when that
@@ -4368,25 +4369,25 @@ a regular expression that matches part of an address, so deleting `.../p1` also 
 
 If qory cannot read the branch or the push address of `origin`, it pushes nothing and prints `qory
 run: Fix the cause below, then run again: qory could not read the branch or its origin.`, then
-`qory pushed nothing and opened no draft.`, `Branch: <branch>.` and `Cause: <cause>` on lines
-indented by two spaces.
+`qory pushed nothing and opened no pull request.`, `Branch: <branch>.` and `Cause: <cause>` on
+lines indented by two spaces.
 
 The push address must be a
 host and a repository path of a forge, over `https`, `http`, `ssh`, `git` or the form
 `git@host:owner/repo`, with a host name of dotted labels of letters, digits and hyphens, which qory writes in lower case, so `GitHub.com` is `github.com`. Any other address, such as
 `file://`, a path or a host with no dot, stops the run the same way with `qory run: Set remote
 origin to a forge repository address, then run again; qory pushed nothing.`, then `qory opened
-no draft.`, the branch and the cause on lines indented by two spaces. No line contains the
+no pull request.`, the branch and the cause on lines indented by two spaces. No line contains the
 address. `QORY_SUBMIT_SYSTEM` and
 `QORY_SUBMIT_PATH` come from that address.
 
 The order is fixed: the checks of every repository, then the pushes of every repository, then
-the program of each pushed repository. The program never pushes: it opens the draft and prints
-the address of each commit. This holds whether the session passed or not, as for a run from a run
-code. A session that did not pass, or that wrote no text in its pull-request output, gets the
-draft `none`.
+the program of each pushed repository. The program never pushes: it opens the pull request and prints
+the address of each commit. This holds whether the session passed or not, as for a run from a run code. For a session that did not pass, or that
+wrote no text in its pull-request output, the program gets `QORY_SUBMIT_DRAFT` `none` and opens
+no pull request.
 
-The session writes the draft's text and the ledger step of each commit to the pull-request
+The session writes the pull request's text and the ledger step of each commit to the pull-request
 output, `.qory/outbox/pull-request/pull-request.json` in the copy, under the folder in
 `qory.outbox`. qory reads `title`, `text` and `steps` of this JSON, and no other member:
 
@@ -4407,36 +4408,36 @@ qory reads the file only when it is a regular file of at most 262144 bytes, and 
 inside the copy: a link at any part of the path that leads out of the copy ends the read. A
 link inside the copy is followed, and the file at the end must itself be a regular file: a
 link as the file ends the read as well. qory never waits on a pipe at the path: it reads the
-kind of the file first and opens it without blocking. With no file, the draft has no text,
-and each commit is `unreviewed`. With a file that qory cannot read, the draft has no text
-and no steps, and qory prints `qory run: Fix the pull-request output: qory cannot read it, so
-the draft has no text.`, then two lines indented by two spaces: `File:
+kind of the file first and opens it without blocking. With no file, the pull request has no text,
+so qory opens none, and each commit is `unreviewed`. With a file that qory cannot read, the
+pull request has no text and no steps, and qory prints `qory run: Fix the pull-request output:
+qory cannot read it, so qory opens no pull request.`, then two lines indented by two spaces: `File:
 .qory/outbox/pull-request/pull-request.json.` and `Cause: <cause>`. `<cause>` is `the path is
 not a regular file`, `the file has more than 262144 bytes, and qory reads at most 262144`,
 `the file is not JSON: syntax error at byte <n>`, `the member <text or steps> of the file has
 the wrong type`, `the file is not JSON of the form of the pull-request output`, or the error
 of the file read. The cause has no character or value of the file.
 
-qory also checks the file against the limits of a draft, and drops the part that is over a
+qory also checks the file against the limits of a pull request, and drops the part that is over a
 limit and keeps the rest. The text is dropped whole when its `title` has more than 256
 characters, has a control character (Unicode category Cc, such as a tab or a line end), a
 format character (category Cf, such as a bidirectional control, a zero-width space or a tag
 character) other than U+200C and U+200D, or U+2028 or U+2029, or has no character that is
 not a space, U+200C or U+200D. U+200C and U+200D, as in an emoji sequence, stay in a title.
 The text is dropped whole too when its `text` has more than 20000 characters, a NUL
-character, a marker line of the draft's block (`<!-- qory:start -->` or `<!-- qory:end -->`,
+character, a marker line of the pull request's block (`<!-- qory:start -->` or `<!-- qory:end -->`,
 alone on a line, or followed by spaces, tabs or a carriage return), a control character
 other than tab, line feed and carriage return, a format character other than U+200C and
 U+200D, U+2028 or U+2029. A step is dropped when it has more than 128 characters or one of
 these characters, and so is a step whose `commit` is not a full commit id of 40 or 64
 lower-case hexadecimal digits. Its commit is then `unreviewed`. qory prints `qory run: Fix
-the pull-request output: qory dropped a part that a draft does not allow.`, then one line
+the pull-request output: qory dropped a part that a pull request does not allow.`, then one line
 indented by two spaces for each part: `Title: <n> characters, over the limit of 256. qory
 dropped the text.`, `Description: <n> characters, over the limit of 20000. qory dropped the
 text.`, `Title: has a control character at character <n>. qory dropped the text.`,
 `Description: has a NUL character at character <n>. qory dropped the text.`, `Remove the
 character <U+code point> at character <n> of the description. qory dropped the text.`,
-`Description: line <n> is a marker line of the draft's block. qory dropped the text.`, `Step
+`Description: line <n> is a marker line of the pull request's block. qory dropped the text.`, `Step
 of commit <commit>: has a control, invisible, direction or separator character. qory dropped
 the step.`, `<n> further steps have a control, invisible, direction or separator character.
 qory dropped them.`, `Title: has no character that is not a space, U+200C or U+200D. qory
@@ -4449,38 +4450,38 @@ run never fails because of the file.
 Two push checks must be registered by name before qory pushes: `key` (a key or a secret value in
 the run's commits) and `scope` (a change to a file that the session may not change). If one
 fails, qory pushes nothing and runs no program, and prints `qory run: Fix the cause below, then run
-again: a push check stopped the push.`, then `qory pushed nothing and opened no draft.`,
-`Branch: <branch>.` and `Cause: <cause>` on lines indented by two spaces. A push that fails prints `qory run: Fix the cause below, then run
-again: the push failed, so qory opened no draft.` and leaves that repository out of the program.
+again: a push check stopped the push.`, then `qory pushed nothing and opened no pull
+request.`, `Branch: <branch>.` and `Cause: <cause>` on lines indented by two spaces. A push that fails prints `qory run: Fix the cause below, then run
+again: the push failed, so qory opened no pull request.` and leaves that repository out of the program.
 
 If the push lands and qory then cannot list the run's commits on the branch, it runs no program
-for that repository and prints `qory run: Open a draft by hand if you want one: qory pushed the
-branch but could not list commits.`, then `qory ran no program for that repository, so it
-opened no draft for it.`, `Branch: <branch> in <folder>.` and `Cause: <cause>` on lines
+for that repository and prints `qory run: Open a pull request by hand if you want one: qory could
+not list the pushed commits.`, then `qory ran no program for that repository, so it opened no pull
+request for it.`, `Branch: <branch> in <folder>.` and `Cause: <cause>` on lines
 indented by two spaces. Programs of other repositories of the run may have run. The branch is
 on the forge with the run's commits. A second run does the work again on a new branch, so open
-the draft for this branch by hand.
+the pull request for this branch by hand.
 
 In this build neither check is registered, so a run with no run code and no run key pushes
 nothing, runs no program and prints `qory run: Push each branch by hand: the key and scope push
-checks of qory run are not registered.`, then `qory pushed nothing and opened no draft; open each
-draft by hand if you want one.` and one line `Branch: <branch> in <folder>.` for each repository
+checks of qory run are not registered.`, then `qory pushed nothing and opened no pull request; open
+each pull request by hand if you want one.` and one line `Branch: <branch> in <folder>.` for each repository
 with commits, on lines indented by two spaces. `<branch>` and `<folder>` are the values of the line
 `the run's commits are on <branch> in <folder>.` for that repository. These are the two checks
 that `qory run` needs for a run with no run code, not the push checks that `push-checks.json`
-lists for a run from a run code. A run with no run code and no run key opens no draft until
-the checks are registered.
+lists for a run from a run code. A run with no run code and no run key opens no pull request
+until the checks are registered.
 
-When the program returns a draft for a repository, qory prints `Draft: <address>` on standard
-output, one line for each such repository in the order of the repositories, as the last lines of
+When the program returns a pull request for a repository, qory prints `Pull request: <address>`
+on standard output, one line for each such repository in the order of the repositories, as the last lines of
 `qory run`, after the line `qory run: the record is in <folder>`. The address is the `draft_url`
 that qory accepted: `https` on the repository's system, of the characters that RFC 3986 allows,
-so it has no control character. A repository whose draft is `none`, whose program failed or
-timed out with no whole draft, or whose lines qory could not use, prints no line. A program that
-printed all five lines and then exited with 1 or 2 has a draft, so its line is printed. The
-`Draft:` lines are for a person to read. Standard output also has the output of the session, which
-can print a line that looks the same, so a script must not take a `Draft:` line as the record of a
-draft.
+so it has no control character. A repository with no pull request, whose program failed before it
+printed all five `draft_` lines, whose program timed out, was killed or exited with a status
+other than 0, 1 or 2, whatever it printed, or whose lines qory could not use, prints no line. A program that printed all five lines and then exited with 1 or 2 has a pull request, so
+its line is printed. The `Pull request:` lines are for a person to read. Standard output also has
+the output of the session, which can print a line that looks the same, so a script must not take
+a `Pull request:` line as the record of a pull request.
 
 qory runs the command once for each repository that it pushed, in a new empty folder, with the
 arguments that the manifest's `submit_program.command` lists after the program's path, and with
@@ -4496,8 +4497,8 @@ integrations repository lists them (`contracts/run/v1/submit-program/README.md`)
 | Variable | Value |
 |---|---|
 | `QORY_SUBMIT_SYSTEM`, `QORY_SUBMIT_PATH` | The repository's `system` and `path`. |
-| `QORY_SUBMIT_BRANCH` | The branch that qory pushed, the head of the draft. The program reads the name and assumes none. |
-| `QORY_SUBMIT_BASE_BRANCH` | `base.branch`, the branch that the draft is based on: the branch that your checkout of the repository is on when the run ends. Not set for a detached HEAD. |
+| `QORY_SUBMIT_BRANCH` | The branch that qory pushed, the head of the pull request. The program reads the name and assumes none. |
+| `QORY_SUBMIT_BASE_BRANCH` | `base.branch`, the branch that the pull request is based on: the branch that your checkout of the repository is on when the run ends. Not set for a detached HEAD. |
 | `QORY_SUBMIT_BASE_COMMIT` | `base.commit`. |
 | `QORY_SUBMIT_COMMITS` | The commits of the repository, oldest first, the head last, separated by single spaces. The program is not run for a repository with more than 100 commits. |
 | `QORY_SUBMIT_DRAFT` | `open`, or `none` when the session did not pass or wrote no text in its pull-request output. |
@@ -4509,9 +4510,9 @@ run for 120 seconds. qory prints at most 20 lines of its standard error, masked 
 output. The program prints its result on standard output, one line for each fact, each ending in
 a line feed or a carriage return and a line feed: `draft_number`, `draft_url`, `draft_title`,
 `draft_state` (`draft`, `open`, `closed` or `merged`) and `draft_action` (`opened`, `updated`
-or `kept`, and `kept` for a draft that is `closed` or `merged`), each with its value after one
+or `kept`, and `kept` for a pull request that is `closed` or `merged`), each with its value after one
 space, and `commit_url <commit> <address>` for the base and each commit. qory takes the five
-draft lines as the draft, only when each is there once and valid, and each address as the
+`draft_` lines as the pull request, only when each is there once and valid, and each address as the
 `commit_url` of the repository, its `base` or its commit. A run with no run code and no run key keeps no record
 of them. A number is a whole number from 1 to
 9223372036854775807 with no leading zero, a title is UTF-8 of at most 256 characters with a character that is not a space,
@@ -4523,27 +4524,26 @@ repository's `system`, with a path, at most 2048 characters, of the ASCII charac
 3986 allows, and with no user, port, query or fragment. qory leaves out a line, and prints
 `qory run: The submit program printed a line that qory cannot use, so qory left it out.` with
 `Line <n>: <reason>.` on a second line, for at most 5 lines: a line with a key that is not
-listed, no value, a control character or no final line feed, a repeated draft key or address, an
-address of a commit that qory did not give the program, any draft line when `QORY_SUBMIT_DRAFT`
+listed, no value, a control character or no final line feed, a repeated `draft_` key or address, an
+address of a commit that qory did not give the program, any `draft_` line when `QORY_SUBMIT_DRAFT`
 is `none`, each `draft_title` line with a control or format character other than U+200C and
 U+200D, or with only spaces, U+200C and U+200D (the cause is `the title has a control or format
-character, or only spaces, U+200C and U+200D`), and each draft line of a draft
-that lacks one of the five, which includes the draft lines of a draft whose title qory left
+character, or only spaces, U+200C and U+200D`), and each `draft_` line of a pull
+request that lacks one of the five, which includes the `draft_` lines of a pull request whose title qory left
 out. When the program ends, qory
 prints one of these, each with line 1 as the cause, then lines indented by two spaces:
 
-- `qory run: The submit program failed, so a repository it did not finish has no draft.`,
-  `Exit code: <code>.`, `Draft of the repository: program-failed.`
-- `qory run: The submit program ran past its limit, so a repository it did not finish has no
-  draft.`, `Limit: <limit>.`, `Draft of the repository: program-timeout.`
-- `qory run: The submit program did not start, so a repository has no draft.`, `Cause:
-  <cause>`, `Draft of the repository: program-failed.`
-- `qory run: The submit program did not run, so a repository has no draft.`, `Cause:
-  <cause>`, `Draft of the repository: program-failed.` The cause is a repository with more than
-  100 commits, or a folder or file that qory could not make. The draft has `"exit": 1`, as for
-  a program that did not start.
-- `qory run: The submit program printed no whole draft, so a repository has no draft.`,
-  `Exit code: <code>.`, `Draft of the repository: program-failed.`
+- `qory run: The submit program failed, so qory has no pull request address.`, `Exit code: <code>.`, `Pull request of the repository: program-failed.`
+- `qory run: The submit program ran past its limit, so qory has no pull request address.`,
+  `Limit: <limit>.`, `Pull request of the repository: program-timeout.`
+- `qory run: The submit program did not start, so a repository has no pull request.`, `Cause:
+  <cause>`, `Pull request of the repository: program-failed.`
+- `qory run: The submit program did not run, so a repository has no pull request.`, `Cause:
+  <cause>`, `Pull request of the repository: program-failed.` The cause is a repository with
+  more than 100 commits, or a folder or file that qory could not make. The reason has `"exit":
+  1`, as for a program that did not start.
+- `qory run: The submit program did not print all pull request lines, so qory has no
+  address.`, `Exit code: <code>.`, `Pull request of the repository: program-failed.`
 
 After exit 3 qory prints no more than the program's standard error lines, which start with the
 login command, so the person sees `qory run: submit program: Run `gh auth login`, then `qory run`
@@ -4551,16 +4551,16 @@ again.` for a forge whose command line is `gh`.
 
 The program's exit status shows how it ended:
 
-| Exit | The draft of the repository |
+| Exit | The pull request of the repository |
 |---|---|
-| 0 | The addresses and the draft of the lines. With no whole draft, `{"none": "program-failed", "exit": 0}` in place of `no-program`. |
-| 1 | The addresses and the draft of the lines, a call to the forge having failed. With no whole draft, `{"none": "program-failed", "exit": 1}` in place of `no-program`. |
+| 0 | The addresses and the pull request of the lines. With no pull request in the lines, `{"none": "program-failed", "exit": 0}` in place of `no-program`. |
+| 1 | The addresses and the pull request of the lines, a call to the forge having failed. With no pull request in the lines, `{"none": "program-failed", "exit": 1}` in place of `no-program`. |
 | 2 | The same as 1 with `"exit": 2`: the program found its input wrong. |
 | 3 | No line is read, and `{"none": "login-needed", "exit": 3}`: the person has no login of the forge's command line. The program prints the command that logs in as the first line of its standard error, for `gh`: ``Run `gh auth login`, then `qory run` again.`` The branch stays pushed. |
 | another status, a signal, or the program did not start | No line is read, and `{"none": "program-failed", "exit": 1}`. |
 | it ran past 120 seconds | No line is read, and `{"none": "program-timeout"}`. |
 
-A repository whose draft is not `no-program` keeps its draft and gets the addresses alone. The
+A repository whose pull request is not `no-program` keeps that value and gets the addresses alone. The
 program cannot change the branch, the verdict, the text, a commit or a step: qory reads
 nothing back from it but the lines of its standard output.
 

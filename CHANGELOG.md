@@ -18,6 +18,8 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Added
 
+- A stage in `process.yaml` can have `hands_over`, `true` or `false`, and `false` when
+  left out. qory refuses any other value.
 - An artifact type in `process.yaml` can say who it is for with `audience`: `people`,
   the default, or `agents`. qory passes the key on unchanged.
 - A harness can end a run on a fault of its setup by leaving `fault.json` in the outbox;
@@ -1449,6 +1451,9 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
+- The lines of a local run's submit step say "pull request" where they said "draft", as a
+  forge without drafts opens a ready pull request: `Pull request: <address>` in place of
+  `Draft: <address>`, and "opened no pull request" in place of "opened no draft".
 - A run whose build of its target's image fails now closes with a reason that names the
   failed side, in place of `prebuild_failed`, so Qory Apiary can tell the repository's
   part from Qory's. `build_config_missing` is a target with no development container
@@ -1898,9 +1903,9 @@ release may change what an existing document does, and states it under Upgrading
   line, in a new session with no terminal, with the person's environment without any `QORY_`
   variable, and with `GIT_TERMINAL_PROMPT=0` and `GH_PROMPT_DISABLED=1`. The program never
   pushes. A run whose session did not pass, or that wrote no text in its pull-request
-  output, gets the draft `none`. For each repository whose program returned a draft, `qory
+  output, gets the draft `none`. For each repository whose program returned a pull request, `qory
   run` prints
-  `Draft: <address>` as its last lines. The program gets the inputs `QORY_SUBMIT_*` and
+  `Pull request: <address>` as its last lines. The program gets the inputs `QORY_SUBMIT_*` and
   prints plain lines: the five `draft_` lines and a `commit_url` line for each commit. qory
   takes the draft from them, checks each line, and leaves out a line that it cannot use; it
   keeps no commit address. A program that ends with status 3 means that the person has no login of
@@ -1918,8 +1923,8 @@ release may change what an existing document does, and states it under Upgrading
   quotes), what to do for a value that shows as `command line:` (unset `GIT_CONFIG_COUNT` and
   `GIT_CONFIG_PARAMETERS`, with the fish form, then run qory again), and `git remote set-url
   --push origin <address>`. A push that landed, followed by a failure to list the run's commits,
-  gets `qory run: Open a draft by hand if you want one: qory pushed the branch but could not
-  list commits.`, and the next line is that qory ran no program for that repository. A second
+  gets `qory run: Open a pull request by hand if you want one: qory could not list the pushed
+  commits.`, and the next line is that qory ran no program for that repository. A second
   run does the work again on a new branch. See The submit program in `docs/run.md`.
 - A push that landed with no version stored has one way out in the line of `qory run`:
   `delete branch qory/<work item id> of <path> on <system>`. A branch whose head is not the

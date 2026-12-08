@@ -164,7 +164,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			var drafts []string
 			defer func() {
 				for _, address := range drafts {
-					fmt.Fprintln(streams.out, textDraftLine+address)
+					fmt.Fprintln(streams.out, textPullRequestLine+address)
 				}
 			}()
 			// The access key's descriptor is read and closed first, whatever comes next, so
@@ -1117,7 +1117,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				// The composed harness's submit program runs on a run with neither a run code nor a
 				// run key, on the person's machine and with the person's login of the forge's
 				// command line. A run with a run code or a run key has none: it is a dispatched run,
-				// and the forge's adapter opens its draft from the stored pull-request output.
+				// and the forge's adapter opens the pull request from the stored pull-request output.
 				// Everything of the local submit step follows from program: the outbox exclusion
 				// and qory.outbox of the copy, copied.submits and submitLocal.
 				if code == nil && key == nil && c.submitProgram != nil {
