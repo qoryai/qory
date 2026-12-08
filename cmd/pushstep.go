@@ -199,6 +199,9 @@ type sessionPush struct {
 	shared bool
 	// outputs is what the step stores the session's outputs from, nil for none.
 	outputs *runOutputs
+	// fault is the fault file that the session left in its outbox, as [readFault] read it
+	// when the session ended; nil for none.
+	fault error
 	// ended is the line that says the report of pushed commits found the run over, Qory
 	// Apiary's run_ended or the gateway's 410, see [runEndedLine]: no later push and no later
 	// session of the run goes on. It is "" while the run goes on. A loop over the run's
@@ -228,7 +231,7 @@ func (p *sessionPush) after(ending *pushEnding, out session.Outcome) (session.Ou
 	ctx, cancel := pushContext(p.ctx, p.again, p.limit, pushTimes.limit, pushTimes.signal)
 	defer cancel()
 	var err error
-	ending.noStep, err = removeThenPush(ctx, p.ctx, p.run, p.stderr, p.branch, p.dir, p.runID, p.runNumber, out, p.agentStopped, p.checks, &p.ended, p.outputs)
+	ending.noStep, err = removeThenPush(ctx, p.ctx, p.run, p.stderr, p.branch, p.dir, p.runID, p.runNumber, out, p.agentStopped, p.checks, &p.ended, p.outputs, p.fault)
 	ending.settle(p.stopNow())
 	ending.cut = ctx.Err() != nil
 	if p.ended != "" {
@@ -255,11 +258,11 @@ var pushAfterSession = func(p *sessionPush, ending *pushEnding, out session.Outc
 // working folder, so the check of the step is valid only once the container is gone. After a
 // failed removal [openedRun.PushProxy] fails and [openedRun.StartStep] still works, so this
 // check alone stops the push, and the run has no step.
-func removeThenPush(ctx, signal context.Context, run openedRun, stderr io.Writer, branch *preparation.WorkBranch, dir, runID string, runNumber int, out session.Outcome, agentStopped bool, checks *runPushChecks, ended *string, outputs *runOutputs) (noStep bool, err error) {
+func removeThenPush(ctx, signal context.Context, run openedRun, stderr io.Writer, branch *preparation.WorkBranch, dir, runID string, runNumber int, out session.Outcome, agentStopped bool, checks *runPushChecks, ended *string, outputs *runOutputs, fault error) (noStep bool, err error) {
 	if err := run.RemoveSetup(ctx); err != nil {
 		return true, fmt.Errorf(textSetupStays, shownError(err))
 	}
-	return false, pushWork(ctx, signal, run, stderr, branch, dir, runID, runNumber, out, agentStopped, checks, ended, outputs)
+	return false, pushWork(ctx, signal, run, stderr, branch, dir, runID, runNumber, out, agentStopped, checks, ended, outputs, fault)
 }
 
 // pushWork is the run's step of kind push: it pushes what the agent left, through the
@@ -277,11 +280,17 @@ func removeThenPush(ctx, signal context.Context, run openedRun, stderr io.Writer
 // error stays the step's. *ended is set to the line of [runEndedLine] when the report found
 // the run over, Qory Apiary's run_ended or the gateway's 410, also when the push failed.
 // The step then stores no version, and ends with no error unless the push failed. A
-// session that did not succeed stores no version. signal is qory run's context, which a
-// first signal ends.
-func pushWork(ctx, signal context.Context, run openedRun, stderr io.Writer, branch *preparation.WorkBranch, dir, runID string, runNumber int, out session.Outcome, agentStopped bool, checks *runPushChecks, ended *string, outputs *runOutputs) error {
+// session that did not succeed stores no version. fault, the fault file that the session left
+// in its outbox as [readFault] read it, fails the step before all of this, so it pushes and
+// stores nothing. signal is qory run's context, which a first signal ends.
+func pushWork(ctx, signal context.Context, run openedRun, stderr io.Writer, branch *preparation.WorkBranch, dir, runID string, runNumber int, out session.Outcome, agentStopped bool, checks *runPushChecks, ended *string, outputs *runOutputs, fault error) error {
 	cut := func() bool { return ctx.Err() != nil }
 	return inStep(run, stderr, event.StepPush, pushStepName(branch, run.System()), cut, func(w io.Writer) error {
+		// A fault file comes before any git and any output: the step then pushes and stores
+		// nothing, and fails with the harness's reason, which the step's log gets.
+		if fault != nil {
+			return &runLineError{fault}
+		}
 		httpClient, base, err := run.RunAPI()
 		if err != nil {
 			return &runLineError{fmt.Errorf(textPushNoRunAPI, shownError(err))}
@@ -773,12 +782,14 @@ func (e *pushEnding) settle(now stopRead) {
 // the work item needs that code; after a session that failed or timed out, the close keeps the
 // session's exit code. The run's time limit that cuts the step after the refusal does not change
 // that close. A stop that landed after the refusal still wins, and a session that was
-// interrupted, cancelled or paused keeps its end. Any other failure after a session that did not
-// succeed keeps the session's end, whatever the step did. After a session that succeeded, a cut
+// interrupted, cancelled or paused keeps its end. A fault file of the harness
+// ([*harnessFault]) closes the run as [faultOutcome] has it, unless a stop landed during the
+// step. Any other failure after a session that did not succeed keeps the session's end,
+// whatever the step did. After a session that succeeded, a cut
 // step with no refusal closes the run as a stop does, and a failed one closes it failed with the
 // status of err, and with the end code of err as the reason when err has one:
-// push_credential_missing, push_refused, push_not_recorded, outputs_invalid or
-// run_api_failed, see [endCodeOf].
+// push_credential_missing, push_refused, push_not_recorded, outputs_invalid, harness_invalid
+// or run_api_failed, see [endCodeOf].
 func (e pushEnding) outcome(err error) session.Outcome {
 	changed := errors.As(err, new(*preparation.HeadChanged))
 	switch {
@@ -787,6 +798,9 @@ func (e pushEnding) outcome(err error) session.Outcome {
 			e.session.State == event.StateCancelled && e.session.Reason == event.ReasonTimeout
 		if changed && failedOrTimedOut && !(e.cut && e.stopped) {
 			return session.Outcome{State: event.StateFailed, ExitCode: e.session.ExitCode, Reason: string(contracts.EndCodePushHeadChanged)}
+		}
+		if errors.As(err, new(*harnessFault)) && !(e.cut && e.stopped) {
+			return faultOutcome(e.session)
 		}
 		return e.session
 	case e.cut && e.stopped:

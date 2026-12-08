@@ -97,10 +97,11 @@ func mustJSON(t *testing.T, v any) string {
 }
 
 // TestProcessTypesReadsEachTypeWithItsDeliverSchemaAndMarks is a process.yaml with a
-// delivered structured type with marks and a size limit, a type with no deliver, schema or
-// size limit, and an entry with no name: the two types are read in order, the first with its
-// send, its size limit, its schema with the primitives written out, and its marks; the entry with no name is left out. A folder
-// with no process.yaml is not ok.
+// delivered structured type with marks and a size limit, a type with audience agents and
+// no deliver, schema or size limit, and an entry with no name: the two types are read in
+// order, the first with its send, its size limit, its schema with the primitives written
+// out, and its marks; the entry with no name is left out. A folder with no process.yaml
+// is not ok.
 func TestProcessTypesReadsEachTypeWithItsDeliverSchemaAndMarks(t *testing.T) {
 	dir := t.TempDir()
 	if _, ok := exports.ProcessTypes(dir); ok {
@@ -120,6 +121,7 @@ func TestProcessTypesReadsEachTypeWithItsDeliverSchemaAndMarks(t *testing.T) {
         commits: {type: array, x-qory-fill: pushed-commits}
   - name: notes
     base_view: document
+    audience: agents
   - base_view: document
 `
 	if err := os.WriteFile(filepath.Join(dir, exports.ProcessFileName), []byte(body), 0o600); err != nil {

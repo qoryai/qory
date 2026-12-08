@@ -43,11 +43,11 @@ func personsInputs(t *testing.T, inputs []byte, runID string) {
 
 // TestAPersonsUnwalledRunGetsInputsWithTheRunsID is a run with no run key and no run code,
 // no wall and no submit program: the checkout's .qory/harness has inputs.json while the agent
-// runs, with the member qory alone, the run's id as run_id and "" as start_artifacts, and no
-// inputs.json after the run, also when the agent fails. An inputs.json that was in the home
-// before the run, as a killed run leaves one, goes with the home, which the compose replaces.
-// While the run is open, qory harness compose --check reports inputs.json extra and exits 6,
-// and it passes after the run.
+// runs, with the member qory alone, the run's id as run_id and "" as start_artifacts, and
+// outputs.json beside it with [], and neither file after the run, also when the agent fails.
+// An inputs.json that was in the home before the run, as a killed run leaves one, goes with
+// the home, which the compose replaces. While the run is open, qory harness compose --check
+// reports inputs.json extra and outputs.json extra and exits 6, and it passes after the run.
 func TestAPersonsUnwalledRunGetsInputsWithTheRunsID(t *testing.T) {
 	const id = "0192f0c1-7d4e-7a2b-8c3d-555555555555"
 	for name, exit := range map[string]int{"the agent exits 0": 0, "the agent exits 7": 7} {
@@ -56,7 +56,7 @@ func TestAPersonsUnwalledRunGetsInputsWithTheRunsID(t *testing.T) {
 			home := filepath.Join(root, ".qory", "harness")
 			writeFile(t, filepath.Join(home, "inputs.json"), "{}\n")
 			var at, checked string
-			var data []byte
+			var data, outputs []byte
 			var readErr, checkErr error
 			t.Cleanup(cmd.SetJoinResult(func(s session.SessionSpec) (*session.Result, error) {
 				if s.OnVariables != nil {
@@ -64,6 +64,7 @@ func TestAPersonsUnwalledRunGetsInputsWithTheRunsID(t *testing.T) {
 				}
 				at = s.HarnessHome
 				data, readErr = os.ReadFile(filepath.Join(s.HarnessHome, "inputs.json"))
+				outputs, _ = os.ReadFile(filepath.Join(s.HarnessHome, "outputs.json"))
 				checked, checkErr = run(t, "harness", "compose", "--check")
 				if exit != 0 {
 					return &session.Result{State: event.StateFailed, ExitCode: exit}, nil
@@ -78,20 +79,56 @@ func TestAPersonsUnwalledRunGetsInputsWithTheRunsID(t *testing.T) {
 			if readErr != nil {
 				t.Fatalf("the home has no inputs.json while the agent runs: %v", readErr)
 			}
-			if want := `{"qory":{"run_id":"` + id + `","harness_extensions":{},"outputs":[],"start_commits":[],"start_artifacts":""}}` + "\n"; string(data) != want {
+			if want := `{"qory":{"run_id":"` + id + `","harness_extensions":{},"start_commits":[],"start_artifacts":""}}` + "\n"; string(data) != want {
 				t.Errorf("inputs.json is\n%s\nwant\n%s", data, want)
 			}
 			personsInputs(t, data, id)
-			if cmd.ExitCode(checkErr) != 6 || !regexp.MustCompile(`(?m)^\s*inputs\.json\s+extra$`).MatchString(checked) {
-				t.Errorf("the check while the run was open: %v (exit %d), want exit 6 and inputs.json extra\n%s", checkErr, cmd.ExitCode(checkErr), checked)
+			if string(outputs) != "[]\n" {
+				t.Errorf("outputs.json is %q, want []", outputs)
 			}
-			if _, err := os.Lstat(filepath.Join(home, "inputs.json")); !os.IsNotExist(err) {
-				t.Errorf("the home has inputs.json after the run: %v", err)
+			for _, file := range []string{"inputs", "outputs"} {
+				if cmd.ExitCode(checkErr) != 6 || !regexp.MustCompile(`(?m)^\s*`+file+`\.json\s+extra$`).MatchString(checked) {
+					t.Errorf("the check while the run was open: %v (exit %d), want exit 6 and %s.json extra\n%s", checkErr, cmd.ExitCode(checkErr), file, checked)
+				}
+				if _, err := os.Lstat(filepath.Join(home, file+".json")); !os.IsNotExist(err) {
+					t.Errorf("the home has %s.json after the run: %v", file, err)
+				}
 			}
 			if out, err := run(t, "harness", "compose", "--check"); err != nil {
 				t.Errorf("the check after the run: %v\n%s", err, out)
 			}
 		})
+	}
+}
+
+// TestASecondRunInAHomeGetsOutputsJSONAgain is two person's runs, one after the other,
+// without a wall in one checkout: each finds outputs.json with [] in .qory/harness while the
+// agent runs, and neither leaves outputs.json or inputs.json there after the run, so the
+// second run writes both again.
+func TestASecondRunInAHomeGetsOutputsJSONAgain(t *testing.T) {
+	root, _ := committedFixture(t)
+	home := filepath.Join(root, ".qory", "harness")
+	var outputs []byte
+	t.Cleanup(cmd.SetJoinResult(func(s session.SessionSpec) (*session.Result, error) {
+		if s.OnVariables != nil {
+			s.OnVariables(session.Applied{})
+		}
+		outputs, _ = os.ReadFile(filepath.Join(s.HarnessHome, "outputs.json"))
+		return &session.Result{}, nil
+	}))
+	for _, n := range []string{"first", "second"} {
+		outputs = nil
+		if out, err := run(t, "run", "claude", "--wall", "none", "--", "-p", "hi"); err != nil {
+			t.Fatalf("the %s run: %v\n%s", n, err, out)
+		}
+		if string(outputs) != "[]\n" {
+			t.Errorf("the %s run: outputs.json is %q while the agent runs, want []", n, outputs)
+		}
+		for _, file := range []string{"inputs.json", "outputs.json"} {
+			if _, err := os.Lstat(filepath.Join(home, file)); !os.IsNotExist(err) {
+				t.Errorf("the %s run left %s in the home: %v", n, file, err)
+			}
+		}
 	}
 }
 
@@ -208,7 +245,7 @@ func TestAPersonsUnwalledRunWithASubmitProgramGetsInputsWithNoOutbox(t *testing.
 	if readErr != nil {
 		t.Fatalf("the home has no inputs.json while the agent runs: %v", readErr)
 	}
-	want := regexp.MustCompile(`^\{"qory":\{"run_id":"[0-9a-f-]{36}","harness_extensions":\{\},"outputs":\[\],"start_commits":\[\],"start_artifacts":""\}\}\n$`)
+	want := regexp.MustCompile(`^\{"qory":\{"run_id":"[0-9a-f-]{36}","harness_extensions":\{\},"start_commits":\[\],"start_artifacts":""\}\}\n$`)
 	if !want.Match(data) {
 		t.Errorf("inputs.json is\n%s\nwant\n%s", data, want)
 	}
@@ -252,8 +289,9 @@ func TestAPersonsLocalRunWithASubmitProgramGetsTheRunsID(t *testing.T) {
 // TestAPersonsRunThatCannotWriteItsInputsStops is a person's run with a submit program that
 // cannot write inputs.json to its .qory/harness: an inputs.json appears there between the
 // compose, which replaces the home, and qory's write, while the runtime installs, or the home
-// becomes read-only then. The run stops before the join with exit 1 and the fix for the person,
-// and the file that appeared stays as it was.
+// becomes read-only then, so outputs.json, the first file qory writes there, fails. The run
+// stops before the join with exit 1 and the fix for the person, and the file that appeared
+// stays as it was.
 func TestAPersonsRunThatCannotWriteItsInputsStops(t *testing.T) {
 	for name, c := range map[string]struct {
 		meanwhile func(t *testing.T, home string)
@@ -262,7 +300,7 @@ func TestAPersonsRunThatCannotWriteItsInputsStops(t *testing.T) {
 	}{
 		"a file appears after the compose": {
 			meanwhile: func(t *testing.T, home string) { writeFile(t, filepath.Join(home, "inputs.json"), "{}\n") },
-			want:      "Remove inputs.json from the harness home, then run the command again.\nThe home %s has inputs.json, where qory writes the run's inputs.",
+			want:      "Remove inputs.json from the harness home, then run the command again.\nThe home %s has inputs.json, where qory writes the run's files.",
 			left:      "{}\n",
 		},
 		"the home becomes read-only": {
@@ -274,7 +312,7 @@ func TestAPersonsRunThatCannotWriteItsInputsStops(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
-			want: "Make the harness home writable for you, then run the command again.\nWriting the run's inputs to %s/inputs.json failed: ",
+			want: "Make the harness home writable for you, then run the command again.\nWriting the run's files to %s/outputs.json failed: ",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -313,7 +351,7 @@ func TestAPersonsWalledRunThatCannotWriteItsInputsStops(t *testing.T) {
 	if cmd.ExitCode(err) != 1 || joined {
 		t.Fatalf("%v (exit %d), joined %v, want exit 1 before the join\n%s", err, cmd.ExitCode(err), joined, out)
 	}
-	wants(t, err.Error(), "Remove inputs.json from the harness home, then run the command again.\nThe home "+home+" has inputs.json, where qory writes the run's inputs.")
+	wants(t, err.Error(), "Remove inputs.json from the harness home, then run the command again.\nThe home "+home+" has inputs.json, where qory writes the run's files.")
 	lacks(t, out+err.Error(), "the code is used", "work item")
 }
 
@@ -393,7 +431,7 @@ func personsWalledRunsPushCheck(t *testing.T, program bool) {
 	if copied != nil {
 		t.Fatalf("the home had no inputs.json while the agent ran: %v", copied)
 	}
-	if want := `{"qory":{"run_id":"` + api.runID + `","harness_extensions":{},"outputs":[],`; api.runID == "" || !strings.HasPrefix(string(inputs), want) {
+	if want := `{"qory":{"run_id":"` + api.runID + `","harness_extensions":{},`; api.runID == "" || !strings.HasPrefix(string(inputs), want) {
 		t.Errorf("inputs.json is\n%s\nwant it to start\n%s", inputs, want)
 	}
 	personsInputs(t, inputs, api.runID)
@@ -498,7 +536,7 @@ func checksCheckout(t *testing.T, extra string) string {
 
 // workflowInputsWant matches the inputs.json of a run with no run code whose prompt starts
 // with the command of write-acceptance-checks in the checkout of [workflowCheckout].
-var workflowInputsWant = regexp.MustCompile(`^\{"qory":\{"run_id":"[0-9a-f-]{36}","harness_extensions":\{"software-factory":\{"command_limits_minutes":\{"test":10\}\}\},"outputs":\[\],"start_commits":\[\],"start_artifacts":"","workflow":\{"judges":false,"name":"write-acceptance-checks"\}\}\}\n$`)
+var workflowInputsWant = regexp.MustCompile(`^\{"qory":\{"run_id":"[0-9a-f-]{36}","harness_extensions":\{"software-factory":\{"command_limits_minutes":\{"test":10\}\}\},"start_commits":\[\],"start_artifacts":"","workflow":\{"judges":false,"name":"write-acceptance-checks"\}\}\}\n$`)
 
 // workflowCheckout adds to root, a checkout of the two-modules fixture, the skill
 // workflow-write-acceptance-checks, the workflow write-acceptance-checks with judges false

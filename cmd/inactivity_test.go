@@ -23,7 +23,7 @@ const inactiveLine = "Find what the agent waited for in output.log of the run's 
 // exits 1 for the signal that stopped the runtime.
 func TestARunGetsTheInactivityLimitOfForagerYAML(t *testing.T) {
 	const id = "0192f0c1-7d4e-7a2b-8c3d-777777777777"
-	const before = `{"qory":{"run_id":"` + id + `","harness_extensions":{},"outputs":[],"start_commits":[],"start_artifacts":""`
+	const before = `{"qory":{"run_id":"` + id + `","harness_extensions":{},"start_commits":[],"start_artifacts":""`
 	for name, c := range map[string]struct {
 		forager string
 		res     *session.Result

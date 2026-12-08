@@ -18,6 +18,12 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Added
 
+- An artifact type in `process.yaml` can say who it is for with `audience`: `people`,
+  the default, or `agents`. qory passes the key on unchanged.
+- A harness can end a run on a fault of its setup by leaving `fault.json` in the outbox;
+  qory then pushes nothing, stores no output and ends the run `failed` with
+  `harness_invalid`, with the harness's reason in the run's log. See [A fault file of the
+  harness](docs/run.md#a-fault-file-of-the-harness).
 - A push check gets the work item's `stage` in `stage.json`, beside `notes.json`, byte
   for byte as the run API returned it. qory writes no `stage.json` when the response has
   no `stage`, or a `stage` that is `null`. See [Commands of a work
@@ -927,11 +933,12 @@ release may change what an existing document does, and states it under Upgrading
   documents.schema.json; the code is used` on line 2, and `deliver lists <type> twice` on
   line 3. See
   What the run takes from the response in `docs/run.md`.
-- A stage's outputs reach the session: `inputs.json` of a run from a run code has
-  `qory.outputs`, the stage's outputs in order, each with `type`, `required` and `schema`,
-  the type's `json_schema` with the primitives written out, or `null` for a type that the
-  composed `process.yaml` does not define. A stage with no output, and a run with a run key
-  and no run code, have `[]`. See The outputs of a session in `docs/run.md`.
+- A stage's outputs reach the session in `outputs.json`, beside `inputs.json` in the
+  inputs folder, mode 0600, and in the composed home, mode 0644: the stage's outputs in
+  order, each with `type`, `required` and `schema`, the type's `json_schema` with the
+  primitives written out, or `null` for a type that the composed `process.yaml` does not
+  define. A stage with no output, and a run with no run API, have `[]`. See The outputs of
+  a session in `docs/run.md`.
 - A session writes each output to the outbox, the folder whose absolute path `inputs.json`
   has as `qory.outbox`: `.qory/outbox` of the checkout, or of the working folder of a run
   with no repository. A run with no outbox has no `qory.outbox`. After a session
@@ -1854,7 +1861,8 @@ release may change what an existing document does, and states it under Upgrading
   its session starts, and a hook of the harness finds the run's id in `qory.run_id`. In the
   file of such a run, `qory.start_artifacts` is `""`. While such a run without a wall, or
   one with `--home` or `harness.home`, is open, `qory harness compose --check` reports
-  `inputs.json extra` and exits 6. It passes again when the run ends.
+  `inputs.json extra` and `outputs.json extra` and exits 6. It passes again when the run
+  ends.
   Such a run has `qory.outbox`, the outbox in its copy, when its harness has a submit
   program and the run may write and works in a copy of a git checkout; a person's unwalled
   run and a read run have no `qory.outbox`.
@@ -2919,6 +2927,16 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- A full suite whose own command writes `skipped` to the suite's status no longer counts as
+  skipped: qory posts `escalate` with the point `The agents' tests changed the full suite's
+  result, so Qory can't trust it.` and the fix `Run another round to have them fix it.` See
+  [The full suite](docs/run.md#the-full-suite).
+- The session that writes the locked checks can now check its reports and points and
+  escalate when its checkout keeps the artifact files in `.qory/artifacts`. Its rules
+  allowed these commands only on files in `/tmp/qory-artifacts`.
+- The session that writes the locked checks now allows `ls -a`, `find … -name …` and
+  `grep -r`, so its agent can list and search files with the shell; `grep -r` skips the
+  files that the harness lists as secret, such as `.env`.
 - A session in the image that its run built, or in one that the run's policy names by a
   reference, now finds its outbox and its repositories. The wall shows the checkout at
   `/workspace` there, and `inputs.json` has `qory.outbox` and the paths of
@@ -3047,11 +3065,12 @@ release may change what an existing document does, and states it under Upgrading
   run passed what a compose refused. It still takes no hold on the home and writes nothing
   to the checkout or the home. So it does not show what stops a compose at those steps,
   such as a file where a link would go or a run that uses the home.
-- `qory harness remove --runtime <name>` removes `inputs.json` from the home when other
-  runtimes stay composed, as `qory harness remove` does with the whole home. A copy that
-  a run left there, such as a run that was killed, made `qory harness compose --check`
-  report `inputs.json  extra` and exit 6 until the next compose. A folder at that path
-  stops the remove before it removes anything, with exit 4:
+- `qory harness remove --runtime <name>` removes `inputs.json` and `outputs.json` from the
+  home when other runtimes stay composed, as `qory harness remove` does with the whole
+  home. A copy that a run left there, such as a run that was killed, made `qory harness
+  compose --check` report `inputs.json  extra` or `outputs.json  extra` and exit 6 until
+  the next compose. A folder at either path stops the remove before it removes anything,
+  with exit 4:
   `Remove the folder <path>, then run the command again.`
 - Session 1 of a run from a run code checks its hooks' programs in the commit that every
   session reads them from, `target_version`, or the commit its fetch checked out when the

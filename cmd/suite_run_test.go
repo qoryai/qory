@@ -107,6 +107,11 @@ type suiteEnd struct {
 	events []string
 	// seen is what the fake join sees of the spec: After and AfterTimeout.
 	seen *session.SessionSpec
+	// fault is whether the agent leaves .qory/outbox/fault.json in the workspace.
+	fault bool
+	// status, when not "", is what the session writes to the status file of the suite's
+	// script, as a suite's command can: use it with after, since the script clears the file.
+	status string
 }
 
 // suiteRun runs qory run behind the fake wall in a checkout whose agent commits and ends. The after
@@ -150,6 +155,12 @@ func suiteRun(t *testing.T, api *suiteAPI, e suiteEnd) (string, error, session.O
 		}
 		if !e.stay {
 			gitOutput(t, spec.Dir, "-c", "user.name=Agent", "-c", "user.email=agent@example.com", "commit", "--quiet", "--allow-empty", "-m", "agent")
+		}
+		if e.fault {
+			writeFile(t, filepath.Join(spec.Dir, ".qory", "outbox", "fault.json"), faultFile(faultReason))
+		}
+		if e.status != "" {
+			writeFile(t, filepath.Join(spec.Dir, ".git", "qory-suite", "status"), e.status)
 		}
 		res := &session.Result{State: event.StateSucceeded}
 		if len(spec.After) == 0 {
@@ -319,7 +330,7 @@ func TestASessionWithNoCommitRunsTheSuiteWhenTheRunHasNoResult(t *testing.T) {
 	if posted := api.posted(); len(posted) != 1 || posted[0] != changesRequested {
 		t.Errorf("posted %q, want one changes-requested", posted)
 	}
-	if len(seen.After) != 9 || seen.After[7] != "" {
+	if len(seen.After) != 10 || seen.After[7] != "" {
 		t.Errorf("After = %q, want 9 words and no tested commit", seen.After)
 	}
 	wants(t, out, "the full suite failed on ")

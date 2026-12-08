@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://qory.dev/contracts/harness/v1/fault.schema.json",
+  "title": "The fault file, version 1",
+  "description": "The file fault.json in the outbox, which a session writes in place of a verdict when it stopped on a fault of the harness's setup. reason says what the person who runs the harness fixes. When the file is there, qory pushes no commit, stores no output, starts no later session of the run, and ends the run failed with the end code harness_invalid. No object has a member this schema does not define.",
+  "type": "object",
+  "required": ["reason"],
+  "additionalProperties": false,
+  "properties": {
+    "reason": {"description": "One line for the person who reads the run's log: 1 to 500 characters, with no control character, so no line break, and no U+2028 or U+2029.", "type": "string", "minLength": 1, "maxLength": 500, "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]*$"}
+  }
+}

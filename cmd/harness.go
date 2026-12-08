@@ -2444,7 +2444,7 @@ that run to end.`,
 			return unlinkErr
 		},
 	}
-	c.Flags().StringVar(&runtime, "runtime", "", "remove this runtime's links and directory, and a run's inputs.json in the home, and keep the rest composed; the last composed runtime removes the whole home")
+	c.Flags().StringVar(&runtime, "runtime", "", "remove this runtime's links and directory, and a run's inputs.json and outputs.json in the home, and keep the rest composed; the last composed runtime removes the whole home")
 	homeFlags(c, &h)
 	return c
 }
@@ -2493,14 +2493,15 @@ func removeOutside(u *ui.UI, at places) error {
 }
 
 // textInputsFolder stops a remove --runtime that finds a folder, %s, where a run keeps
-// its copy of inputs.json.
+// its copy of inputs.json or outputs.json.
 const textInputsFolder = "Remove the folder %s, then run the command again.\n" +
-	"  A run keeps its inputs in a file there, and qory removes only that file."
+	"  A run keeps a file of that name there, and qory removes only that file."
 
 // removeRuntime takes one runtime out of a composed checkout: its links, except the ones
 // another runtime in the home shares, its directory in the home, and its name in the
-// report's target, and the copy of a run's inputs.json in the home. When it was the last
-// runtime in the home, the whole harness goes, the way remove without --runtime takes it.
+// report's target, and the copies of a run's inputs.json and outputs.json in the home.
+// When it was the last runtime in the home, the whole harness goes, the way remove
+// without --runtime takes it.
 // A replaced file whose link went is named with the git command that restores it, and
 // drops out of the report.
 func removeRuntime(u *ui.UI, at places, rt render.Runtime) error {
@@ -2518,15 +2519,17 @@ func removeRuntime(u *ui.UI, at places, rt render.Runtime) error {
 			composed = true
 		}
 	}
-	// A folder where a run keeps its copy of inputs.json is not one qory wrote, so a
-	// remove that would take the copy stops before it removes anything, with
+	// A folder where a run keeps its copy of inputs.json or outputs.json is not one qory
+	// wrote, so a remove that would take the copy stops before it removes anything, with
 	// [ExitForeign]: one that takes the whole home takes the folder with it, and one for
 	// a runtime the home does not hold removes nothing.
-	inputs := filepath.Join(at.home, inputsFile)
-	if info, err := os.Lstat(inputs); err == nil && info.IsDir() && composed && len(others) > 0 {
-		return &foreignError{
-			err:  &render.ForeignPathError{Path: inputs},
-			text: fmt.Sprintf(textInputsFolder, exports.Value(ui.Short(inputs, at.root), false)),
+	copies := []string{filepath.Join(at.home, inputsFile), filepath.Join(at.home, outputsFile)}
+	for _, copied := range copies {
+		if info, err := os.Lstat(copied); err == nil && info.IsDir() && composed && len(others) > 0 {
+			return &foreignError{
+				err:  &render.ForeignPathError{Path: copied},
+				text: fmt.Sprintf(textInputsFolder, exports.Value(ui.Short(copied, at.root), false)),
+			}
 		}
 	}
 	rep, _ := report.Read(at.report)
@@ -2596,17 +2599,19 @@ func removeRuntime(u *ui.UI, at places, rt render.Runtime) error {
 			return err
 		}
 	}
-	// A copy of inputs.json that a run left in the home, such as a run that was killed,
-	// makes --check report the home as stale until the next compose, so it goes as it
-	// goes with the whole home. It goes after the report is written, so the report is
-	// right even when its removal fails. The remove holds the home's lock, so no run reads
-	// the copy while it goes. A folder there stays: qory did not write it, and the stop
-	// above names it whenever the runtime is in the home.
-	if info, err := os.Lstat(inputs); err == nil && !info.IsDir() {
-		if err := os.Remove(inputs); err != nil {
-			return err
+	// A copy of inputs.json or outputs.json that a run left in the home, such as a run
+	// that was killed, makes --check report the home as stale until the next compose, so
+	// it goes as it goes with the whole home. It goes after the report is written, so the
+	// report is right even when its removal fails. The remove holds the home's lock, so no
+	// run reads the copy while it goes. A folder there stays: qory did not write it, and
+	// the stop above names it whenever the runtime is in the home.
+	for _, copied := range copies {
+		if info, err := os.Lstat(copied); err == nil && !info.IsDir() {
+			if err := os.Remove(copied); err != nil {
+				return err
+			}
+			u.Success("removed %s", exports.Value(ui.Short(copied, at.root), false))
 		}
-		u.Success("removed %s", exports.Value(ui.Short(inputs, at.root), false))
 	}
 	return nil
 }

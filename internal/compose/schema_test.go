@@ -1691,6 +1691,40 @@ func TestVerificationSchema(t *testing.T) {
 	}
 }
 
+// TestProcessSchemaKnowsAudience is each artifact type of a fixture, two standard types, a
+// custom document and a custom structured type, with audience people, agents, none, and
+// other values: people, agents and none pass, and any other value fails.
+func TestProcessSchemaKnowsAudience(t *testing.T) {
+	schema, err := jsonschema.NewCompiler().Compile("../../contracts/harness/v1/process.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(fixtures, "factory-process-artifact-types", "modules", "support-desk", "process.yaml")
+	for entry := range 4 {
+		for _, c := range []struct {
+			audience any
+			valid    bool
+		}{
+			{"people", true},
+			{"agents", true},
+			{nil, true},
+			{"machines", false},
+			{"", false},
+			{"Agents", false},
+			{true, false},
+		} {
+			doc := document(t, path).(map[string]any)
+			typ := doc["artifact_types"].([]any)[entry].(map[string]any)
+			if c.audience != nil {
+				typ["audience"] = c.audience
+			}
+			if err := schema.Validate(doc); (err == nil) != c.valid {
+				t.Errorf("%s with audience %v: valid=%v, err=%v", typ["name"], c.audience, c.valid, err)
+			}
+		}
+	}
+}
+
 // TestConfigSchemaTakesAModuleWithAPath is exports.modules in config.schema.json: a name
 // and a map with a name and a path pass, and a map whose path leads up, is absolute, has
 // an empty or a "." folder or a backslash, a map without a path, one with another key, and

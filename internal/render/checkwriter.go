@@ -25,6 +25,11 @@ const (
 	exploringSkill   = "software-factory/skills/exploring-code/SKILL.md"
 )
 
+// SecretFilesFolder is the folder of the harness home, with forward slashes, whose
+// secret-files.txt lists the files of secrets that the grep line of [checkWriterForms]
+// leaves out. A runtime that blocks reads outside the working folders opens it.
+const SecretFilesFolder = "modules/core/skills/run-artifacts"
+
 // The git commands of the session whose last argument is a commit: the diff of the start
 // commit, and the reset to a commit that the checks script prints.
 const (
@@ -42,9 +47,14 @@ const notInACommitID = "ghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ~^@/._{}"
 // checkWriterForms are the commands of the session that writes the locked checks: the forms
 // of the checks script, the qory commands of the workflow, each in the one form that its
 // skills write, with the lock types pulled by name; the versions script's compare of
-// questions; the four git commands of the skills, as they write them; and the two find
-// lines that list the links of a folder, which every agent with a shell types. No form runs
-// a command of the build plan other than the targeted and the locked checks;
+// questions; the four git commands of the skills, as they write them; the two find lines
+// that list the links of a folder, one level of it or all of it, which every agent with a
+// shell types; and the three lines with which the agent that writes the checks lists and
+// searches files, as it has no Glob or Grep tool: ls -a of a folder, find of a name in a
+// folder, and grep -r of a word that leaves out the files of secrets that the harness
+// lists. The grep line keeps $QORY_HARNESS_HOME as it is, as the harness writes it, so the
+// agent types the variable and the shell reads the list from the home. No form runs a
+// command of the build plan other than the targeted and the locked checks;
 // [checkWriterDenied] are the forms that the session does not type.
 var checkWriterForms = []CheckForm{
 	{"{checks} resume", writeChecksSkill, ""},
@@ -82,9 +92,15 @@ var checkWriterForms = []CheckForm{
 	{gitDiff + " *", "", "any one word typed with no leading -, such as HEAD~1, and a word in quotes"},
 	{"git stash push --include-untracked -- ':/' ':!/.qory'", "", ""},
 	{gitReset + " *", "", "a short commit id, such as 0123abc, a name of hex digits and -, and a word in quotes"},
-	{`find . \( -name .git -o -name .qory \) -prune -o -type l -print`, exploringSkill, ""},
 	{"find * -name .git -prune -o -type l -print", exploringSkill,
 		"any text for the folder; a find action that runs, deletes or writes is denied"},
+	{"find * -maxdepth 1 -name .git -prune -o -type l -print", exploringSkill,
+		"any text for the folder; a find action that runs, deletes or writes is denied"},
+	{"ls -a *", checkWriterAgent, "any folder, outside the checkout too"},
+	{"find * -name *", checkWriterAgent,
+		"any folder and any name, outside the checkout too; a find action that runs, deletes or writes is denied"},
+	{"grep -r -n -I --exclude-from=$QORY_HARNESS_HOME/" + SecretFilesFolder + "/secret-files.txt -- *", checkWriterAgent,
+		"any word and any folder, outside the checkout too"},
 }
 
 // checkWriterDenied are the forms that the session does not type, which a runtime denies
@@ -135,8 +151,9 @@ func CheckWriterForms() []CheckForm {
 // Commands is f's command for p, with skills the folder of the harness's skill
 // running-a-workflow in the runtime's home: {checks} and {versions}, its checks.cjs and
 // versions.cjs; {qory}, qory in the wall; {inputs}, the run's inputs.json; {in}, the inputs
-// folder; {folder}, the artifact folder; {workflow}, the session's workflow; {lock}, each
-// lock type of p, one command per type, none with no lock type.
+// folder; {folder}, each artifact folder of p, one command per folder; {workflow}, the
+// session's workflow; {lock}, each lock type of p, one command per type, none with no lock
+// type.
 func (f CheckForm) Commands(p CheckWriterPlaces, skills string) []string {
 	return expandForms([]string{f.Form}, p, skills)
 }
@@ -157,16 +174,21 @@ func CheckWriterCommands(p CheckWriterPlaces, skills string) (allow, deny []stri
 func expandForms(forms []string, p CheckWriterPlaces, skills string) []string {
 	var out []string
 	for _, form := range forms {
-		locks := []string{""}
+		folders, locks := []string{""}, []string{""}
+		if strings.Contains(form, "{folder}") {
+			folders = p.Artifacts
+		}
 		if strings.Contains(form, "{lock}") {
 			locks = p.Locks
 		}
-		for _, lock := range locks {
-			c := strings.NewReplacer("{checks}", skills+"/checks.cjs", "{versions}", skills+"/versions.cjs",
-				"{qory}", wall.HelperPath, "{inputs}", p.Inputs+"/inputs.json", "{in}", p.Inputs,
-				"{folder}", p.Artifacts, "{workflow}", p.Workflow, "{lock}", lock).Replace(form)
-			if !slices.Contains(out, c) {
-				out = append(out, c)
+		for _, folder := range folders {
+			for _, lock := range locks {
+				c := strings.NewReplacer("{checks}", skills+"/checks.cjs", "{versions}", skills+"/versions.cjs",
+					"{qory}", wall.HelperPath, "{inputs}", p.Inputs+"/inputs.json", "{in}", p.Inputs,
+					"{folder}", folder, "{workflow}", p.Workflow, "{lock}", lock).Replace(form)
+				if !slices.Contains(out, c) {
+					out = append(out, c)
+				}
 			}
 		}
 	}

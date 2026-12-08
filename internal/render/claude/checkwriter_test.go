@@ -43,7 +43,7 @@ const (
 	sha256    = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 )
 
-var places = render.CheckWriterPlaces{Home: home, Artifacts: artifacts, Locks: []string{"acceptance-lock"}, Write: []string{"/work", "/workspace"},
+var places = render.CheckWriterPlaces{Home: home, Artifacts: []string{artifacts}, Locks: []string{"acceptance-lock"}, Write: []string{"/work", "/workspace"},
 	Inputs: in, Workflow: "write-acceptance-checks"}
 
 // checkWriterSettings is the settings of the session for settings, as an object.
@@ -104,8 +104,11 @@ var theAllowList = []string{
 	"Bash(" + git + " diff --name-only --no-renames *)",
 	"Bash(" + git + " stash push --include-untracked -- ':/' ':!/.qory')",
 	"Bash(" + git + " reset --keep *)",
-	`Bash(find . \( -name .git -o -name .qory \) -prune -o -type l -print)`,
 	"Bash(find * -name .git -prune -o -type l -print)",
+	"Bash(find * -maxdepth 1 -name .git -prune -o -type l -print)",
+	"Bash(ls -a *)",
+	"Bash(find * -name *)",
+	"Bash(grep -r -n -I --exclude-from=$QORY_HARNESS_HOME/modules/core/skills/run-artifacts/secret-files.txt -- *)",
 	"Edit(//work/**)",
 	"Edit(//workspace/**)",
 	"Read(//tmp/qory-artifacts/**)",
@@ -149,7 +152,7 @@ func TestCheckWriterSettingsAllowOnlyTheSessionsCommands(t *testing.T) {
 	if !slices.Equal(strs(p["deny"]), wantDeny) {
 		t.Errorf("deny\n%q\nwant\n%q", strs(p["deny"]), wantDeny)
 	}
-	if !slices.Equal(strs(p["additionalDirectories"]), []string{artifacts}) {
+	if !slices.Equal(strs(p["additionalDirectories"]), []string{artifacts, home + "/modules/core/skills/run-artifacts"}) {
 		t.Errorf("additionalDirectories %v", p["additionalDirectories"])
 	}
 	for key, want := range map[string]any{"defaultMode": "dontAsk", "disableBypassPermissionsMode": "disable"} {
@@ -309,6 +312,15 @@ var deniedForms = []string{
 	"find . -fprint /work/.git/config -name .git -prune -o -type l -print",
 	"find . -files0-from /tmp/x -name .git -prune -o -type l -print",
 	"find . -ok rm {} ; -name .git -prune -o -type l -print",
+	"find . -name x -delete",
+	"find . -name x -exec rm {} +",
+	"find . -name x -execdir rm {} +",
+	"find . -name x -fprint /work/.git/config",
+	"ls -a tests; npm test",
+	"grep -r -n -I --exclude-from=/tmp/x -- word .",
+	"grep -r -n -I -- word .",
+	"QORY_HARNESS_HOME=/tmp/x grep -r -n -I --exclude-from=$QORY_HARNESS_HOME/modules/core/skills/run-artifacts/secret-files.txt -- word .",
+	"grep -r -n -I --exclude-from=$QORY_HARNESS_HOME/modules/core/skills/run-artifacts/secret-files.txt -- word . | sh",
 	"QORY_HARNESS_HOME=/tmp/x " + checks + " run targeted",
 	"env QORY_HARNESS_HOME=/tmp/x " + checks + " run targeted",
 	"$QORY_HARNESS_HOME/claude/plugin/skills/running-a-workflow/checks.cjs run targeted",
@@ -378,8 +390,14 @@ var allowedForms = []string{
 	checks + " findings open " + in + "/open-findings.json",
 	checks + " fixes",
 	checks + " run targeted tests/a.check.cjs tests/b.check.cjs --inputs " + inputs,
-	`find . \( -name .git -o -name .qory \) -prune -o -type l -print`,
 	"find .qory/repositories/org/lib -name .git -prune -o -type l -print",
+	"find src -maxdepth 1 -name .git -prune -o -type l -print",
+	"ls -a tests",
+	"ls -a /tmp/qory-artifacts/build-plan/main/v2",
+	"find . -name '*.check.cjs'",
+	"find /workspace/src -name orders.ts",
+	"grep -r -n -I --exclude-from=$QORY_HARNESS_HOME/modules/core/skills/run-artifacts/secret-files.txt -- 'createOrder' src",
+	"grep -r -n -I --exclude-from=$QORY_HARNESS_HOME/modules/core/skills/run-artifacts/secret-files.txt -- total .",
 	"/qory/qory work-item show",
 	"/qory/qory artifact pull",
 	"/qory/qory artifact pull acceptance-lock",
@@ -534,31 +552,34 @@ func TestCheckWriterSettingsBindEveryAgentOfTheSession(t *testing.T) {
 	}
 }
 
-// TestCheckWriterSettingsStops: a * in the home, the artifact folder, the inputs folder, the
-// workflow or a lock type, an empty artifact or inputs folder, no checkout folder or an
-// empty one stop the settings with the fix first, and so do permissions that are no
-// object.
+// TestCheckWriterSettingsStops: a * in the home, an artifact folder, the inputs folder, the
+// workflow or a lock type, no artifact folder or an empty one, an empty inputs folder, no
+// checkout folder or an empty one stop the settings with the fix first, and so do
+// permissions that are no object.
 func TestCheckWriterSettingsStops(t *testing.T) {
 	for name, c := range map[string]struct {
 		p    render.CheckWriterPlaces
 		want string
 	}{
-		"home":      {render.CheckWriterPlaces{Home: "/h*", Artifacts: artifacts, Write: []string{"/w"}}, "remove the * from /h*: a Bash rule reads it as any text, so the run does not start"},
-		"artifacts": {render.CheckWriterPlaces{Home: home, Artifacts: "/a*", Write: []string{"/w"}}, "remove the * from /a*: a Bash rule reads it as any text, so the run does not start"},
-		"lock":      {render.CheckWriterPlaces{Home: home, Artifacts: artifacts, Locks: []string{"l*"}, Write: []string{"/w"}}, "remove the * from l*: a Bash rule reads it as any text, so the run does not start"},
-		"inputs":    {render.CheckWriterPlaces{Home: home, Artifacts: artifacts, Inputs: "/i*", Write: []string{"/w"}}, "remove the * from /i*: a Bash rule reads it as any text, so the run does not start"},
-		"workflow":  {render.CheckWriterPlaces{Home: home, Artifacts: artifacts, Inputs: in, Workflow: "w*", Write: []string{"/w"}}, "remove the * from w*: a Bash rule reads it as any text, so the run does not start"},
-		"no folder": {render.CheckWriterPlaces{Home: home, Artifacts: artifacts, Inputs: in}, "give each folder of the session that writes the locked checks a path: an empty one would cover every file, so the run does not start"},
-		"empty":     {render.CheckWriterPlaces{Home: home, Artifacts: artifacts, Inputs: in, Write: []string{""}}, "give each folder of the session that writes the locked checks a path: an empty one would cover every file, so the run does not start"},
-		"no store":  {render.CheckWriterPlaces{Home: home, Inputs: in, Write: []string{"/w"}}, "give each folder of the session that writes the locked checks a path: an empty one would cover every file, so the run does not start"},
-		"no inputs": {render.CheckWriterPlaces{Home: home, Artifacts: artifacts, Write: []string{"/w"}}, "give each folder of the session that writes the locked checks a path: an empty one would cover every file, so the run does not start"},
+		"home":        {render.CheckWriterPlaces{Home: "/h*", Artifacts: []string{artifacts}, Write: []string{"/w"}}, "remove the * from /h*: a Bash rule reads it as any text, so the run does not start"},
+		"artifacts":   {render.CheckWriterPlaces{Home: home, Artifacts: []string{"/a*"}, Write: []string{"/w"}}, "remove the * from /a*: a Bash rule reads it as any text, so the run does not start"},
+		"lock":        {render.CheckWriterPlaces{Home: home, Artifacts: []string{artifacts}, Locks: []string{"l*"}, Write: []string{"/w"}}, "remove the * from l*: a Bash rule reads it as any text, so the run does not start"},
+		"inputs":      {render.CheckWriterPlaces{Home: home, Artifacts: []string{artifacts}, Inputs: "/i*", Write: []string{"/w"}}, "remove the * from /i*: a Bash rule reads it as any text, so the run does not start"},
+		"workflow":    {render.CheckWriterPlaces{Home: home, Artifacts: []string{artifacts}, Inputs: in, Workflow: "w*", Write: []string{"/w"}}, "remove the * from w*: a Bash rule reads it as any text, so the run does not start"},
+		"no folder":   {render.CheckWriterPlaces{Home: home, Artifacts: []string{artifacts}, Inputs: in}, "give each folder of the session that writes the locked checks a path: an empty one would cover every file, so the run does not start"},
+		"empty":       {render.CheckWriterPlaces{Home: home, Artifacts: []string{artifacts}, Inputs: in, Write: []string{""}}, "give each folder of the session that writes the locked checks a path: an empty one would cover every file, so the run does not start"},
+		"no store":    {render.CheckWriterPlaces{Home: home, Inputs: in, Write: []string{"/w"}}, "give each folder of the session that writes the locked checks a path: an empty one would cover every file, so the run does not start"},
+		"empty store": {render.CheckWriterPlaces{Home: home, Artifacts: []string{artifacts, ""}, Inputs: in, Write: []string{"/w"}}, "give each folder of the session that writes the locked checks a path: an empty one would cover every file, so the run does not start"},
+		"no inputs":   {render.CheckWriterPlaces{Home: home, Artifacts: []string{artifacts}, Write: []string{"/w"}}, "give each folder of the session that writes the locked checks a path: an empty one would cover every file, so the run does not start"},
 	} {
 		if _, err := checkWriterGuard(t).CheckWriterSettings(map[string]any{}, "", c.p); err == nil || err.Error() != c.want {
 			t.Errorf("%s: %v, want %q", name, err, c.want)
 		}
 	}
 	_, err := checkWriterGuard(t).CheckWriterSettings(map[string]any{"permissions": []any{}}, "settings.json", places)
-	if want := "set permissions in the Claude Code settings settings.json to a JSON object: the session that writes the locked checks adds rules to it, so the run does not start"; err == nil || err.Error() != want {
+	want := "set permissions in the Claude Code settings settings.json to a JSON object: " +
+		"the session that writes the locked checks adds rules to it, so the run does not start"
+	if err == nil || err.Error() != want {
 		t.Errorf("permissions that is no object: %v, want %q", err, want)
 	}
 }
@@ -593,10 +614,19 @@ var skillCommands = []skillCommand{
 	{ledger, "Run " + git + " reset --keep ", git + " reset --keep " + sha256},
 }
 
+// placeholders is form as a pattern of the text of a skill or an agent, which writes one or
+// more placeholders for each *, each such as <folder> or '<word>', in single quotes or not,
+// with a space between two: find <folder> -name '<pattern>' for find * -name *.
+func placeholders(form string) *regexp.Regexp {
+	one := `'?<[a-z ]+>'?`
+	return regexp.MustCompile(strings.ReplaceAll(regexp.QuoteMeta(form), `\*`, one+"(?: "+one+")*"))
+}
+
 // TestCheckWriterCommandsAreTheSkillsCommands compares the allow list with the skills of the
 // harness checkout at QORY_TEST_HARNESS, the harness that qory builds against: each command
 // that the session types is in its skill in the form of the rule, and the rules run it;
-// each form of the checks script and each find line is in the file of its place; each Bash
+// each form of the checks script and each other line with a place is in the file of its
+// place; each Bash
 // rule of the list runs one of them; and the pull of the lock type is in the skills. It is
 // skipped without QORY_TEST_HARNESS.
 func TestCheckWriterCommandsAreTheSkillsCommands(t *testing.T) {
@@ -648,15 +678,15 @@ func TestCheckWriterCommandsAreTheSkillsCommands(t *testing.T) {
 		}
 		// The skills write a form of the checks script in short, such as `step end checks
 		// done`, or with a parameter, such as `check <type> --inputs <input file> <file>...`,
-		// so the test reads its verb, the first word, after a backquote or checks.cjs. A find
-		// line is in its skill as it is, with <folder> for its *.
+		// so the test reads its verb, the first word, after a backquote or checks.cjs. Any
+		// other line is in its file as it is, with a placeholder such as <folder> for each *.
 		text := read(f.Place)
 		if rest, ok := strings.CutPrefix(f.Form, "{checks} "); ok {
 			verb := strings.Fields(rest)[0]
 			if !strings.Contains(text, "`"+verb) && !strings.Contains(text, "checks.cjs "+verb) {
 				t.Errorf("%s does not write the verb %s of %s", f.Place, verb, f.Form)
 			}
-		} else if want := strings.ReplaceAll(f.Form, "*", "<folder>"); !strings.Contains(text, want) {
+		} else if want := placeholders(f.Form); !want.MatchString(text) {
 			t.Errorf("%s does not write %s", f.Place, want)
 		}
 		for _, c := range f.Commands(places, claude.CheckWriterSkills(home)) {

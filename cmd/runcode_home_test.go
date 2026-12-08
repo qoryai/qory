@@ -291,8 +291,37 @@ func TestARunFromARunCodeWithAGivenHomeRemovesTheCopyOfItsInputs(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(home, "claude")); err != nil {
 		t.Errorf("the given home is gone after the run: %v", err)
 	}
-	if _, err := os.Lstat(filepath.Join(home, "inputs.json")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the copy of the inputs stays in the given home: %v", err)
+	for _, file := range []string{"inputs.json", "outputs.json"} {
+		if _, err := os.Lstat(filepath.Join(home, file)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the copy of %s stays in the given home: %v", file, err)
+		}
+	}
+}
+
+// TestARunFromARunCodeStopsAtAnOutputsFileInItsHome is a run from a run code with --home,
+// where an outputs.json alone appears in the home between the compose and qory's write: the
+// run stops before the join with the fix that names outputs.json, and the file stays as it
+// was, as an inputs.json there does.
+func TestARunFromARunCodeStopsAtAnOutputsFileInItsHome(t *testing.T) {
+	given := filepath.Join(tempDir(t), "homes")
+	var left string
+	t.Cleanup(cmd.BeforeInstallStandIn(func() {
+		homes, err := filepath.Glob(filepath.Join(given, "*", "claude"))
+		if err != nil || len(homes) != 1 {
+			t.Errorf("the composed homes are %v (%v), want one", homes, err)
+			return
+		}
+		left = filepath.Join(filepath.Dir(homes[0]), "outputs.json")
+		writeFile(t, left, "[]\n")
+	}))
+	r := codeHarness{before: func() []string { return []string{"--home", given} }}.run(t)
+	if r.joined || r.err == nil {
+		t.Fatalf("%v, joined %v, want a stop before the join\n%s", r.err, r.joined, r.out)
+	}
+	wants(t, r.err.Error(), "Remove outputs.json from the home or omit --home and harness.home, then take the work item in again.",
+		" has outputs.json, where qory writes the run's files.", "the code is used")
+	if data, err := os.ReadFile(left); err != nil || string(data) != "[]\n" {
+		t.Errorf("outputs.json in the home is %q after the run (%v), want it as it was", data, err)
 	}
 }
 
@@ -312,7 +341,7 @@ func TestADispatchedRunWhoseHomeGetsAnInputsFileKeepsItsText(t *testing.T) {
 	}))
 	check := func(t *testing.T, got string, code bool) {
 		t.Helper()
-		wants(t, got, "Remove inputs.json from the home, or omit --home and harness.home, then take the work item in again.")
+		wants(t, got, "Remove inputs.json from the home or omit --home and harness.home, then take the work item in again.")
 		lacks(t, got, "run the command again")
 		if strings.Contains(got, "the code is used") != code {
 			t.Errorf("the text ends with the code is used: %v, want %v\n%s", !code, code, got)
@@ -377,7 +406,9 @@ func TestARunFromARunCodeWithAGivenHomeRemovesTheCopyAfterAFailure(t *testing.T)
 	if _, err := os.Stat(filepath.Join(homes[0], "AGENTS.md")); err != nil {
 		t.Errorf("the run did not compose the home before it failed: %v", err)
 	}
-	if _, err := os.Lstat(filepath.Join(homes[0], "inputs.json")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the copy of the inputs stays in the given home after the failure: %v", err)
+	for _, file := range []string{"inputs.json", "outputs.json"} {
+		if _, err := os.Lstat(filepath.Join(homes[0], file)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the copy of %s stays in the given home after the failure: %v", file, err)
+		}
 	}
 }

@@ -3,6 +3,7 @@ package cmd_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/qoryai/qory/cmd"
@@ -42,8 +43,35 @@ func TestASessionThatWritesTheLockedChecksGetsTheWallsSettings(t *testing.T) {
 		`/claude/plugin/skills/running-a-workflow/checks.cjs probe *)"`, `"Bash(/qory/qory artifact pull check-lock)"`,
 		`"Bash(git reset --keep *)"`, `"Bash(git reset --keep *~*)"`,
 		`"Bash(git stash push --include-untracked -- ':/' ':!/.qory')"`,
-		`"Edit(/`+r.spec.Dir+`/**/.git/**)"`, `"Edit(//workspace/**/.git/**)"`, `"Edit(/`+r.spec.Dir+`/**)"`)
+		`"Edit(/`+r.spec.Dir+`/**/.git/**)"`, `"Edit(//workspace/**/.git/**)"`, `"Edit(/`+r.spec.Dir+`/**)"`,
+		`/claude/plugin/skills/running-a-workflow/checks.cjs lock `+r.spec.Dir+`/.qory/artifacts/check-lock.json --inputs `,
+		`/claude/plugin/skills/running-a-workflow/checks.cjs lock /workspace/.qory/artifacts/check-lock.json --inputs `,
+		`"Bash(grep -r -n -I --exclude-from=$QORY_HARNESS_HOME/modules/core/skills/run-artifacts/secret-files.txt -- *)"`,
+		`/modules/core/skills/run-artifacts"`)
 	lacks(t, settings, `"Bash(/qory/qory artifact *)"`, `"Bash(/qory/qory artifact push *)"`, `checks.cjs *)"`)
+}
+
+// TestASessionThatWritesTheLockedChecksOfAReadWorkflowKeepsTheTempStore is the run of
+// [TestASessionThatWritesTheLockedChecksGetsTheWallsSettings] with the workflow hello
+// declared read: the checkout is read-only, so artifact pull writes in /tmp/qory-artifacts,
+// and the settings name no .qory/artifacts.
+func TestASessionThatWritesTheLockedChecksOfAReadWorkflowKeepsTheTempStore(t *testing.T) {
+	r := runFromCodeLinks(t, func(string) []string {
+		docker, _ := fakeDocker(t)
+		writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml"),
+			"wall:\n  adapter: docker\n  command: "+docker+"\n  helper: "+staticELF(t)+"\n  user: \"1000:1000\"\n  image: "+readImage+"\n")
+		return nil
+	}, []string{"--home", filepath.Join(tempDir(t), "home")}, func(f string) string {
+		return strings.Replace(writesTheLockedChecks(f), "  hello:\n    access: write\n", "  hello:\n    access: read\n", 1)
+	}, nil, map[string]string{"examples/hello/modules/hello/skills/workflow-verify/SKILL.md": "---\nname: workflow-verify\ndescription: Verify.\n---\n\nVerify.\n"}, nil)
+	if !r.joined {
+		t.Fatalf("%v (exit %d), want the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
+	}
+	settings := settingsOf(t, r.spec.Args)
+	wants(t, settings, `"defaultMode": "dontAsk"`,
+		`/claude/plugin/skills/running-a-workflow/checks.cjs lock /tmp/qory-artifacts/check-lock.json --inputs `,
+		`/modules/core/skills/run-artifacts"`)
+	lacks(t, settings, `.qory/artifacts`)
 }
 
 // TestAWriteWorkflowThatNoPushedByNamesGetsNoWall is a walled run from a run code of a write

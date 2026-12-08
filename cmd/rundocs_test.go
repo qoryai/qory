@@ -241,6 +241,10 @@ type codeRun struct {
 	closes   []session.Outcome
 	// image is the last value the run's Image returned, the zero Image when nothing read it.
 	image session.Image
+	// outputs is in/outputs.json at the join and homeOutputs the home's copy, each with
+	// its mode in outputModes.
+	outputs, homeOutputs string
+	outputModes          [2]fs.FileMode
 }
 
 // codeSetup is the Setup of each run [runFromCodeGiven] opens; nil is one that succeeds. A
@@ -283,6 +287,15 @@ var codeReal bool
 // codeRemoveSetup is the RemoveSetup of each run [runFromCodeGiven] opens; nil is one
 // that succeeds. A test sets it.
 var codeRemoveSetup func(context.Context) error
+
+// fileAndMode is the text of the file at path and its mode, "" and 0 for no file.
+func fileAndMode(path string) (string, fs.FileMode) {
+	data, _ := os.ReadFile(path)
+	if info, err := os.Stat(path); err == nil {
+		return string(data), info.Mode().Perm()
+	}
+	return string(data), 0
+}
 
 // runFromCode runs qory run from a run code whose documents start the workflow of a
 // harness document that extends the stack examples/hello of a repository that the
@@ -348,6 +361,8 @@ func runFromCodeGiven(t *testing.T, before func(code string) []string, args []st
 					r.modes[j] = st.Mode().Perm()
 				}
 			}
+			r.outputs, r.outputModes[0] = fileAndMode(filepath.Join(r.inputDir, "outputs.json"))
+			r.homeOutputs, r.outputModes[1] = fileAndMode(filepath.Join(s.HarnessHome, "outputs.json"))
 		}
 	}))
 	t.Setenv("QORY_RUN_KEY", "")
@@ -417,9 +432,12 @@ func TestARunCodeStartsItsWorkflow(t *testing.T) {
 	if !slices.Contains(r.spec.Args, "--strict-mcp-config") {
 		t.Errorf("not a dispatched run's arguments: %q", r.spec.Args)
 	}
-	inputs := strings.TrimSuffix(string(doc.Inputs), "}") + `,"qory":{"run_id":"` + keyRunID + `","harness_extensions":{},"outputs":[],"start_commits":[],"start_artifacts":"` + filepath.Join(r.inputDir, "start-artifacts") + `","workflow":{"judges":true,"name":"hello"}}}` + "\n"
+	inputs := strings.TrimSuffix(string(doc.Inputs), "}") + `,"qory":{"run_id":"` + keyRunID + `","harness_extensions":{},"start_commits":[],"start_artifacts":"` + filepath.Join(r.inputDir, "start-artifacts") + `","workflow":{"judges":true,"name":"hello"}}}` + "\n"
 	if r.inputs != inputs || r.modes != [2]fs.FileMode{0o700, 0o600} {
 		t.Errorf("inputs.json %q, modes %v", r.inputs, r.modes)
+	}
+	if r.outputs != "[]\n" || r.homeOutputs != r.outputs || r.outputModes != [2]fs.FileMode{0o600, 0o644} {
+		t.Errorf("outputs.json %q, in the home %q, modes %v, want [] in both, modes 0600 and 0644", r.outputs, r.homeOutputs, r.outputModes)
 	}
 	if _, err := os.Stat(r.inputDir); !os.IsNotExist(err) {
 		t.Errorf("the inputs are left after the run: %v", err)

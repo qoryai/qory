@@ -194,7 +194,7 @@ func TestTheHarnessScopeVerbAcceptsTheCopyOfTheInputs(t *testing.T) {
 	if err := preparation.ScopeClone(context.Background(), os.Environ(), work, clone, preparation.WorkRepository{Commit: start}, git(work, "rev-parse", "HEAD")); err != nil {
 		t.Fatal(err)
 	}
-	original, err := json.Marshal(map[string]any{"qory": map[string]any{"harness_extensions": map[string]any{}, "outputs": []any{},
+	original, err := json.Marshal(map[string]any{"qory": map[string]any{"harness_extensions": map[string]any{},
 		"start_commits": []any{map[string]any{"path": work, "commit": start}}, "start_artifacts": runSnapshot}})
 	if err != nil {
 		t.Fatal(err)

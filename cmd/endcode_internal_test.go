@@ -141,7 +141,7 @@ func TestForagersCloseTakesTheEndCodesAfterAJoin(t *testing.T) {
 		contracts.EndCodePushCredentialMissing, contracts.EndCodePushRefused,
 		contracts.EndCodePrebuiltImageTooLarge, contracts.EndCodePushNotRecorded,
 		contracts.EndCodeNextSessionFailed, contracts.EndCodeOutputsInvalid,
-		contracts.EndCodeRunAPIFailed,
+		contracts.EndCodeRunAPIFailed, contracts.EndCodeHarnessInvalid,
 	} {
 		t.Run(string(code), func(t *testing.T) {
 			ctx := context.Background()

@@ -70,9 +70,9 @@ func TestTheInputsGetTheMemberQory(t *testing.T) {
 		ext          map[string]any
 		want         string
 	}{
-		{"members and extensions", "{\"version\": 1,\n \"b\": [2]}\n", ext, "{\"version\": 1,\n \"b\": [2]," + `"qory":{"run_id":"` + runID + `","harness_extensions":{"software-factory":{"command_limits_minutes":{"test":10}}},"outputs":[],"start_commits":[],"start_artifacts":""}}` + "\n"},
-		{"no extensions", `{"version":1}`, nil, `{"version":1,"qory":{"run_id":"` + runID + `","harness_extensions":{},"outputs":[],"start_commits":[],"start_artifacts":""}}` + "\n"},
-		{"no member", " { } ", map[string]any{}, `{ "qory":{"run_id":"` + runID + `","harness_extensions":{},"outputs":[],"start_commits":[],"start_artifacts":""}}` + "\n"},
+		{"members and extensions", "{\"version\": 1,\n \"b\": [2]}\n", ext, "{\"version\": 1,\n \"b\": [2]," + `"qory":{"run_id":"` + runID + `","harness_extensions":{"software-factory":{"command_limits_minutes":{"test":10}}},"start_commits":[],"start_artifacts":""}}` + "\n"},
+		{"no extensions", `{"version":1}`, nil, `{"version":1,"qory":{"run_id":"` + runID + `","harness_extensions":{},"start_commits":[],"start_artifacts":""}}` + "\n"},
+		{"no member", " { } ", map[string]any{}, `{ "qory":{"run_id":"` + runID + `","harness_extensions":{},"start_commits":[],"start_artifacts":""}}` + "\n"},
 	} {
 		got, err := withQoryMember([]byte(c.inputs), qoryInputs{RunID: runID, HarnessExtensions: c.ext})
 		if err != nil || string(got) != c.want {
@@ -93,8 +93,8 @@ func TestTheInputsGetTheMemberQory(t *testing.T) {
 func TestTheAgentsInputsShowEachHiddenCharacter(t *testing.T) {
 	inputs := "{\"ticket\": {\"title\": \"Fix ‮the cart\"},\n \"comments\": [{\"body\": \"ok\\udb40\\udc41\", \"n\": 1.50}]}"
 	q := qoryInputs{RunID: "run_1", HarnessExtensions: map[string]any{"x": "a‮b"}}
-	qory := `"qory":{"run_id":"run_1","harness_extensions":{"x":"a` + "‮" + `b"},"outputs":[],"start_commits":[],"start_artifacts":""}}` + "\n"
-	path, data, raw, err := (&codeRun{inputs: []byte(inputs)}).writeInputs(t.TempDir(), q, q)
+	qory := `"qory":{"run_id":"run_1","harness_extensions":{"x":"a` + "‮" + `b"},"start_commits":[],"start_artifacts":""}}` + "\n"
+	path, data, outputs, raw, err := (&codeRun{inputs: []byte(inputs)}).writeInputs(t.TempDir(), q, q)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestTheAgentsInputsShowEachHiddenCharacter(t *testing.T) {
 		t.Errorf("the raw bytes are %q, want %q", raw, wantRaw)
 	}
 	home := t.TempDir()
-	if err := copyInputs(home, data); err != nil {
+	if _, err := copyInputs(home, data, outputs); err != nil {
 		t.Fatal(err)
 	}
 	if copied, err := os.ReadFile(filepath.Join(home, inputsFile)); err != nil || string(copied) != want {
@@ -130,7 +130,7 @@ func TestTheSessionsInputsHaveItsPaths(t *testing.T) {
 	}}
 	q := qoryInputs{RunID: "run_1", Outbox: outboxPath("/srv/work"), StartCommits: startCommits(branch, "/srv/work"), StartArtifacts: "/tmp/in/start-artifacts"}
 	qory := func(work string) string {
-		return `"qory":{"run_id":"run_1","harness_extensions":{},"outputs":[],"outbox":"` + work + `/.qory/outbox",` +
+		return `"qory":{"run_id":"run_1","harness_extensions":{},"outbox":"` + work + `/.qory/outbox",` +
 			`"start_commits":[{"path":"` + work + `","commit":"1111111111111111111111111111111111111111"},` +
 			`{"path":"` + work + `/.qory/repositories/acme/docs","commit":"2222222222222222222222222222222222222222","read_only":true}],` +
 			`"start_artifacts":"/tmp/in/start-artifacts"}}` + "\n"
@@ -149,7 +149,7 @@ func TestTheSessionsInputsHaveItsPaths(t *testing.T) {
 		{"by name", func(p string) string { return p }, "/srv/work"},
 		{"by reference", atWorkspace, "/workspace"},
 	} {
-		path, data, raw, err := (&codeRun{inputs: []byte(`{"version":1}`)}).writeInputs(t.TempDir(), insideInputs(q, c.inside), q)
+		path, data, _, raw, err := (&codeRun{inputs: []byte(`{"version":1}`)}).writeInputs(t.TempDir(), insideInputs(q, c.inside), q)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -261,81 +261,101 @@ func TestTheInputsAreCheckedBeforeTheRunOpens(t *testing.T) {
 	}
 }
 
-// TestACopyOfTheInputsOverAFileInTheHomeStops is a home that has inputs.json when qory
-// writes the copy of the run's inputs: the file stays as it was, and the error's first line,
-// at most 100 characters, is the fix, with the home's path on the next line. Any other
-// failure of the write has a first line of at most 100 characters too.
+// TestACopyOfTheInputsOverAFileInTheHomeStops is a home that has inputs.json, or
+// outputs.json, when qory writes the copies of the run's inputs: the file stays as it was,
+// the other file is not in the home, and the error's first line, at most 100 characters,
+// is the fix that names the file, with the home's path and the file on the next line. Any
+// other failure of the write has a first line of at most 100 characters too.
 func TestACopyOfTheInputsOverAFileInTheHomeStops(t *testing.T) {
-	home := t.TempDir()
-	path := filepath.Join(home, inputsFile)
-	if err := os.WriteFile(path, []byte("{}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	err := copyInputs(home, []byte(`{"qory":{"harness_extensions":{}}}`+"\n"))
-	if err == nil {
-		t.Fatal("the copy over a file in the home went through")
-	}
-	if data, _ := os.ReadFile(path); string(data) != "{}\n" {
-		t.Errorf("the file in the home is %q, want it as it was", data)
-	}
-	lines := strings.Split(inputsNotCopied(home, err).Error(), "\n")
-	want := "Remove inputs.json from the home, or omit --home and harness.home, then take the work item in again."
-	if len(lines) != 2 || lines[0] != want || !strings.Contains(lines[1], home) || !strings.HasSuffix(lines[1], codeUsed) {
-		t.Errorf("the error's lines are %q, want %q, then a line with %s", lines, want, home)
-	}
-	other := strings.Split(inputsNotCopied(home, os.ErrPermission).Error(), "\n")
-	for _, first := range []string{lines[0], other[0]} {
-		if len(first) > 100 {
-			t.Errorf("the first line %q has %d characters, want at most 100", first, len(first))
+	for _, c := range []struct{ there, other string }{{inputsFile, outputsFile}, {outputsFile, inputsFile}} {
+		home := t.TempDir()
+		path := filepath.Join(home, c.there)
+		if err := os.WriteFile(path, []byte("{}\n"), 0o600); err != nil {
+			t.Fatal(err)
 		}
-	}
-	if len(other) != 2 || !strings.Contains(other[1], path) {
-		t.Errorf("the lines of another failure are %q, want a second line with %s", other, path)
+		name, err := copyInputs(home, []byte(`{"qory":{"harness_extensions":{}}}`+"\n"), []byte("[]\n"))
+		if err == nil || name != c.there {
+			t.Fatalf("the copy over %s in the home returned %q, %v", c.there, name, err)
+		}
+		if data, _ := os.ReadFile(path); string(data) != "{}\n" {
+			t.Errorf("%s in the home is %q, want it as it was", c.there, data)
+		}
+		if _, err := os.Lstat(filepath.Join(home, c.other)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("with %s in the home, the copy left %s there: %v", c.there, c.other, err)
+		}
+		lines := strings.Split(inputsNotCopied(home, name, err).Error(), "\n")
+		want := "Remove " + c.there + " from the home or omit --home and harness.home, then take the work item in again."
+		if len(lines) != 2 || lines[0] != want || !strings.Contains(lines[1], home+" has "+c.there+",") || !strings.HasSuffix(lines[1], codeUsed) {
+			t.Errorf("the error's lines are %q, want %q, then a line with %s", lines, want, home)
+		}
+		other := strings.Split(inputsNotCopied(home, name, os.ErrPermission).Error(), "\n")
+		for _, first := range []string{lines[0], other[0]} {
+			if len(first) > 100 {
+				t.Errorf("the first line %q has %d characters, want at most 100", first, len(first))
+			}
+		}
+		if len(other) != 2 || !strings.Contains(other[1], path) {
+			t.Errorf("the lines of another failure are %q, want a second line with %s", other, path)
+		}
 	}
 }
 
-// TestAPersonsRunsInputsErrorsAreForThePerson is the two errors of a person's run whose home
-// has inputs.json or takes no file: the fix is for the person, and no line is about a work
-// item or a run code.
+// TestAPersonsRunsInputsErrorsAreForThePerson is the errors of a person's run whose home
+// has inputs.json or outputs.json or takes no file: the fix is for the person, and no line
+// is about a work item or a run code.
 func TestAPersonsRunsInputsErrorsAreForThePerson(t *testing.T) {
 	home := t.TempDir()
 	path := filepath.Join(home, inputsFile)
 	for name, c := range map[string]struct {
+		file string
 		err  error
 		want string
 	}{
-		"the home has inputs.json": {os.ErrExist,
-			"Remove inputs.json from the harness home, then run the command again.\nThe home " + home + " has inputs.json, where qory writes the run's inputs."},
-		"the write failed": {os.ErrPermission,
-			"Make the harness home writable for you, then run the command again.\nWriting the run's inputs to " + path + " failed: permission denied"},
+		"the home has inputs.json": {inputsFile, os.ErrExist,
+			"Remove inputs.json from the harness home, then run the command again.\nThe home " + home + " has inputs.json, where qory writes the run's files."},
+		"the home has outputs.json": {outputsFile, os.ErrExist,
+			"Remove outputs.json from the harness home, then run the command again.\nThe home " + home + " has outputs.json, where qory writes the run's files."},
+		"the write failed": {inputsFile, os.ErrPermission,
+			"Make the harness home writable for you, then run the command again.\nWriting the run's files to " + path + " failed: permission denied"},
 	} {
-		if got := personsInputsNotCopied(home, c.err).Error(); got != c.want {
+		if got := personsInputsNotCopied(home, c.file, c.err).Error(); got != c.want {
 			t.Errorf("%s:\n%s\nwant\n%s", name, got, c.want)
 		}
 	}
 }
 
 // TestACopyOfTheInputsThatFailsAfterItsCreationLeavesNoFile is a copy whose mode or write
-// fails once qory created inputs.json in the home: the file is gone, so the next run in a
-// given home does not stop at it. A file that was in the home before stays as it was.
+// fails once qory created outputs.json or inputs.json in the home: neither file stays, so
+// the next run in a given home does not stop at one. A file that was in the home before
+// stays as it was.
 func TestACopyOfTheInputsThatFailsAfterItsCreationLeavesNoFile(t *testing.T) {
 	data := []byte(`{"qory":{"harness_extensions":{}}}` + "\n")
+	outputs := []byte("[]\n")
 	failing := errors.New("the disk is full")
-	for name, fill := range map[string]func(*os.File, []byte) error{
-		"the mode fails":  func(*os.File, []byte) error { return failing },
-		"the write fails": func(f *os.File, d []byte) error { f.Write(d[:4]); return failing },
-	} {
-		t.Run(name, func(t *testing.T) {
-			home := t.TempDir()
-			path := filepath.Join(home, inputsFile)
-			err := copyInputsVia(home, data, fill)
-			if !errors.Is(err, failing) {
-				t.Fatalf("the copy returned %v, want %v", err, failing)
-			}
-			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("the partial copy stays in the home: %v", err)
-			}
-		})
+	for _, failed := range []string{outputsFile, inputsFile} {
+		for name, fail := range map[string]func(*os.File, []byte) error{
+			"the mode fails":  func(*os.File, []byte) error { return failing },
+			"the write fails": func(f *os.File, d []byte) error { f.Write(d[:2]); return failing },
+		} {
+			t.Run(failed+", "+name, func(t *testing.T) {
+				home := t.TempDir()
+				fill := func(f *os.File, d []byte) error {
+					if filepath.Base(f.Name()) == failed {
+						return fail(f, d)
+					}
+					return fillCopy(f, d)
+				}
+				got, err := copyInputsVia(home, data, outputs, fill)
+				if !errors.Is(err, failing) || got != failed {
+					t.Fatalf("the copy returned %q, %v, want %q, %v", got, err, failed, failing)
+				}
+				for _, file := range []string{inputsFile, outputsFile} {
+					if _, err := os.Lstat(filepath.Join(home, file)); !errors.Is(err, os.ErrNotExist) {
+						t.Errorf("%s stays in the home: %v", file, err)
+					}
+				}
+			})
+		}
 	}
 	home := t.TempDir()
 	path := filepath.Join(home, inputsFile)
@@ -343,7 +363,13 @@ func TestACopyOfTheInputsThatFailsAfterItsCreationLeavesNoFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	called := false
-	err := copyInputsVia(home, data, func(*os.File, []byte) error { called = true; return failing })
+	_, err := copyInputsVia(home, data, outputs, func(f *os.File, d []byte) error {
+		if filepath.Base(f.Name()) == inputsFile {
+			called = true
+			return failing
+		}
+		return fillCopy(f, d)
+	})
 	if !errors.Is(err, fs.ErrExist) || called {
 		t.Errorf("the copy over a file returned %v (fill called: %v), want %v", err, called, fs.ErrExist)
 	}

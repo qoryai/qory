@@ -2373,14 +2373,15 @@ kind. Then a run of the step `workflow`:
   read-only at the same path. The file has the inputs' members, with each hidden character
   in their text written as `<U+XXXX>` (see [Hidden characters](#hidden-characters)), then one
   member that qory adds once the harness is composed, `qory`:
-  `{"run_id": "…", "harness_extensions": {…}, "outputs": […], "outbox": "…",
+  `{"run_id": "…", "harness_extensions": {…}, "outbox": "…",
   "start_commits": […], "start_artifacts": "…", "branch_base": {…}, "workflow": {"judges":
   true, "name": "…"}}`. `run_id` is the id of the run, the same as `QORY_RUN_ID`, the
   variable that Forager gives each session with the run's id. `harness_extensions` is the
-  harness report's `extensions`, or `{}` when the harness has none. `outputs` is the outputs
-  of the work item's stage, or `[]` for none and for a run with no run API, and `outbox` the
+  harness report's `extensions`, or `{}` when the harness has none. `outbox` is the
   absolute path of the session's outbox as the session sees it, left out for a run with no
-  outbox (see [The outputs of a session](#the-outputs-of-a-session)).
+  outbox. Beside `inputs.json`, qory writes `outputs.json`, mode 0600: the outputs of the
+  work item's stage, or `[]` for none and for a run with no run API (see [The outputs of a
+  session](#the-outputs-of-a-session)).
   `start_commits` has, for each repository of the run's branch that the run may push,
   `{"path": <the repository's folder, absolute, as the session sees it>, "commit": <the
   commit the session starts at>}`, and for each read target `{"path": …, "commit": <the commit the run fetched>,
@@ -2446,24 +2447,29 @@ kind. Then a run of the step `workflow`:
   same path after `--inputs`, at a copy that has the inputs as they came (see Push checks in
   `contracts/harness/v1/README.md`). qory
   also writes the session's file, with its escapes, to `inputs.json` in the composed home,
-  mode 0644, so the harness's hooks read it as `$QORY_HARNESS_HOME/inputs.json`. In a home from `--home` or
-  `harness.home`, and in an unwalled run's `.qory/harness`, qory removes that copy when the
-  run ends, also after a failure or a stop; a home for that run alone goes as a whole. While
-  a person's run without a wall, or one with `--home` or `harness.home`, is open, `qory
-  harness compose --check` reports `inputs.json extra` and exits 6. It passes again when the
-  run ends. After a run that was killed, it reports the file until the next `qory harness
-  compose` or `qory harness remove`. A run with a run key and no run code gets the same
-  files, with the member `qory` alone, since it has no inputs: `{"qory": {"run_id": "…",
-  "harness_extensions": {…}, "outputs": [], "start_commits": […], "start_artifacts": "…"}}`
+  mode 0644, so the harness's hooks read it as `$QORY_HARNESS_HOME/inputs.json`, and
+  `outputs.json` beside it, mode 0644, with the bytes of `outputs.json` in `in/`. In a home
+  from `--home` or `harness.home`, and in an unwalled run's `.qory/harness`, qory removes
+  those copies when the run ends, also after a failure or a stop; a home for that run alone
+  goes as a whole. While a person's run without a wall, or one with `--home` or
+  `harness.home`, is open, `qory harness compose --check` reports `inputs.json extra` and
+  `outputs.json extra` and exits 6. It passes again when the run ends. After a run that was
+  killed, it reports the files until the next `qory harness compose` or `qory harness
+  remove`. A run with a run key and no run code gets the same
+  `inputs.json`, with the member `qory` alone, since it has no inputs: `{"qory": {"run_id": "…",
+  "harness_extensions": {…}, "start_commits": […], "start_artifacts": "…"}}`
   in `in/` (read-only behind a wall), in the composed home, and after `--inputs` of its push
-  checks. A run with neither a run code nor a run key, also one that registers itself
+  checks, and `outputs.json` with `[]` beside it in `in/` and in the composed home. A run
+  with neither a run code nor a run key, also one that registers itself
   through `gateway.server.via`, gets the file with the member `qory` alone in the composed
   home only, the run's id as its `run_id`, `[]` as its `start_commits`, `""` as its
   `start_artifacts`, `qory.outbox` when its harness has a submit program (see [The submit
   program](#the-submit-program)) and the run has an outbox, and `qory.workflow` when its
   prompt starts with the command of a workflow of the table; qory adds no path of the file
-  to its prompt, and its push checks get no `--inputs`. The compose replaces the home, so it
-  deletes an `inputs.json` that is already there. Inputs that have a member `qory` stop the
+  to its prompt, and its push checks get no `--inputs`. Beside it, in the composed home,
+  qory writes `outputs.json` with `[]`.
+  The compose replaces the home, so it deletes an `inputs.json` or `outputs.json` that is
+  already there. Inputs that have a member `qory` stop the
   run before it opens, with exit 1: `remove the input qory: qory adds that member to
   inputs.json; the code is used`, and so do inputs that are not a JSON object: `ask Qory
   Apiary's instance admin: the run code's inputs are not a JSON object; the code is used`;
@@ -3777,6 +3783,9 @@ A run has no step in these cases, and what the agent left stays in the working f
   and is deleted with it, so nothing reaches the branch.
 - A run on a machine that is lost: nothing is left to run the step.
 
+When the session left a fault file in the outbox, the step stops before anything else: see [A
+fault file of the harness](#a-fault-file-of-the-harness).
+
 The step does this, in order, for the target, the one repository it pushes. The step leaves
 each read target's checkout as the agent left it: no check, commit or push.
 
@@ -3896,6 +3905,9 @@ The run closes as its last session ended, whatever the step did:
 - A session that failed because the model provider rejected every model key of the run
   closes `failed` with the reason `model_key_unauthorized` and the runtime's exit status.
 - Any other session that failed closes `failed`.
+
+A fault file of the harness changes this close, see [A fault file of the
+harness](#a-fault-file-of-the-harness).
 
 The line of a failed step is printed after the run's end. After a session that succeeded,
 the step sets the close:
@@ -4081,11 +4093,14 @@ a stop or the time limit cut closes the run as the sections above say.
 
 The stage of a dispatched run lists its outputs in the factory's `process.yaml`, each an
 artifact type and whether the stage requires it (see
-[Outputs](../contracts/harness/v1/README.md#outputs)). `inputs.json` has them as
-`qory.outputs`: a list in the stage's order, each with `type`, `required` and `schema`.
-`schema` is the type's `json_schema` with each `$ref` to the primitives written out, or
-`null` for a type that the composed `process.yaml` does not define. A stage with no output
-has `[]`.
+[Outputs](../contracts/harness/v1/README.md#outputs)). qory writes them to `outputs.json`,
+beside each `inputs.json` of the session: in the inputs folder `in/`, mode 0600, and in the
+composed home, mode 0644. The push checks' copy of `inputs.json` has no `outputs.json`
+beside it. The file is a list
+in the stage's order, each entry with `type`, `required` and `schema`. `schema` is the
+type's `json_schema` with each `$ref` to the primitives written out, or `null` for a type
+that the composed `process.yaml` does not define. A stage with no output, and a run with no
+run API, have `[]`. `inputs.json` has no `qory.outputs`.
 
 A session writes each output to the outbox, the folder whose absolute path `inputs.json`
 has as `qory.outbox`, a string, as the session sees it. If the session's image is the one
@@ -4244,6 +4259,57 @@ contract for the program is `contracts/run/v1/submit-program/README.md`, with it
 `contracts/submit_program.go`. A run with neither a run code nor a run key gets the program
 from a module that the `qory.yaml` of the person's checkout composes, and a run from a run code
 runs no program.
+
+#### A fault file of the harness
+
+A session that stopped on a fault of the harness's setup, such as a checks script that cannot
+run, writes `fault.json` to the outbox in place of a verdict: one JSON object with one member,
+`reason`, one line of 1 to 500 characters, such as `{"reason": "The checks script exited 2:
+install the test runner in the stack's image."}`. The schema is
+`contracts/harness/v1/fault.schema.json`. The outbox is out of every commit, and the next
+session starts with an empty outbox.
+
+qory reads the file once the session ends, before the full suite and the hooks at the
+session's end. With the file there, qory reads no result of the full suite and posts no
+verdict for it, runs no hook at the session's end, and the push step fails first, before any
+check, commit, push or output: qory commits nothing, pushes nothing, stores no output and
+starts no later session of the run. What the agent left stays in the working folder. The step fails, and its log and
+qory's output get the reason:
+
+```text
+qory run: Fix the fault that the harness reports: <reason>
+  The harness left .qory/outbox/fault.json, so qory pushed nothing and stored no output.
+```
+
+The run closes `failed` with the end code `harness_invalid`: exit 1 after a session that
+succeeded, and the session's exit code after one that failed. A session that timed out, was
+cancelled or paused, or failed with a reason such as `model_key_unauthorized`, keeps its
+close. A signal that cuts the step keeps the close that the step would have without
+the fault file: `cancelled` with `interrupted` after a session that succeeded, and the
+session's close after one that did not.
+
+qory reads at most 10485760 bytes of the file, as for an output. A file that breaks the
+schema, a link, a file that is not a regular file and a larger file close the run the same
+way, with this line 1 in place of the reason's:
+
+```text
+qory run: Fix the fault file of the harness to match contracts/harness/v1/fault.schema.json. The harness left a fault file that qory cannot read: <cause>.
+```
+
+`<cause>` is one of `the file is not JSON`, `the file is not one JSON object`, `the file has
+no reason`, `the file has a member other than reason`, `the reason is not a string`, `the
+reason is empty`, `the reason has more than 500 characters`, `the reason is more than one
+line, or has a control character`, `the file is a link, or not a regular file` and `the file
+has more than 10485760 bytes`. A `.qory` or an outbox that is not a folder or that is a link
+has no fault file. A review session has no outbox, so qory reads no fault file after it.
+
+A run with neither a run code nor a run key that has a submit program reads the file in its
+copy once the session ends. With the file there, the run's commits come
+back to your repository, and qory runs no push check, pushes nothing and starts no program.
+The run's record closes it `failed` with `harness_invalid`, as above, and qory exits 1, or
+with the session's exit status when that is not 0. Line 2 of the line is `The harness left
+.qory/outbox/fault.json, so qory pushed nothing and opened no draft.` Such a run has no push
+step, so the line goes to qory's output alone.
 
 #### The submit program
 
@@ -5454,7 +5520,11 @@ egress policy, none of the run's variables and no route to qory. The container r
 of qory:
 
 1. It deletes `.git/qory-suite` in the workspace and makes it again, with an empty file
-   `git-error` in it. When it cannot, it exits 70.
+   `git-error` in it. When it cannot, it exits 70. When qory reads a fault file for the
+   session and the harness has left `.qory/outbox/fault.json`, as a file, a folder or a link,
+   in a `.qory` and an outbox that are folders and not links, the suite command does not
+   run: the script writes `skipped` to `.git/qory-suite/status` and exits 0 (see [A fault file of the harness](#a-fault-file-of-the-harness)). In a run
+   where qory reads no fault file, the file changes nothing for the suite.
 2. When git cannot read HEAD, or HEAD has no commit but the session started at one, it prints
    `qory: git could not read HEAD of the workspace.` and git's error, then exits 72.
 3. When HEAD is the tested commit (or has no commit and the session started at none), it
@@ -5465,7 +5535,13 @@ of qory:
    finding, only the base of a Build run (see [The findings of a run](#the-findings-of-a-run)), and prints
    `the full suite did not run: the run has a suite result for the commit of HEAD` (for a
    workflow with no plan type, `the full suite did not run: the session left HEAD at the
-   commit it started at`).
+   commit it started at`). qory counts a `skipped` status only when HEAD, as qory reads it
+   after the session, is the tested commit or has no commit. Any other `skipped` was
+   written by the suite's own command, which the script cannot stop: qory takes the suite
+   as one that did not start, prints `The full suite's command wrote its status to
+   .git/qory-suite, so qory could not trust the suite's result.` and posts `escalate` with
+   the point `The agents' tests changed the full suite's result, so Qory can't trust it.`
+   and the fix `Run another round to have them fix it.`
 4. Otherwise it runs `git clone --no-local --no-hardlinks --no-checkout` of the workspace
    into a new folder of the container, then checks out HEAD there. The clone does not copy
    the workspace's `.git/config`. The script runs each of its git commands, the read of
@@ -5569,6 +5645,10 @@ a cause that the next table lists for a plan the agent wrote (the fix is then `M
 back to the stage that writes the <type>, and run that stage.`), qory cannot reach the run API,
 the workflow of a session that moved HEAD has no plan type in
 the stack, or the session succeeded and its after step did not run because the run closed.
+
+A session that left a fault file in the outbox gets no suite verdict: qory reads no result of
+the suite, prints no suite line and posts nothing for it, also when the after step ran the
+command (see [A fault file of the harness](#a-fault-file-of-the-harness)).
 
 | The agent's newest verdict in this run | What qory posts |
 |---|---|
@@ -5732,7 +5812,9 @@ work branch the push step pushes. A failed session in a run with no work branch 
 its end, also when it wrote outputs: it stores no version of them. The hooks at the end also run
 after an error of the suite when the push step pushes the work branch. When an end hook fails or
 stops, qory pushes the branch with the failed end line and stores no output version. Here an end
-hook fails when qory cannot post its verdict. A red hook, such as a program that exits 1, changes
+hook fails when qory cannot post its verdict. After a session that left a fault file in the
+outbox, no hook at the end runs and qory posts nothing for them (see [A fault file of the
+harness](#a-fault-file-of-the-harness)). A red hook, such as a program that exits 1, changes
 neither the push nor the store. A restore that fails after a hook stops the push instead, see
 **After each hook**. After a stop of qory run the hooks at the end do not run: each is red,
 stopped, and qory posts no verdict for them. The hooks of a point run one after another, in the
@@ -8238,9 +8320,13 @@ On Claude Code, qory changes the session's composed settings:
 - The composed `Bash` allow rules are removed. The session may run only these commands,
   each in this one form. `<checks>` is the checks script of the harness home at
   `<home>/claude/plugin/skills/running-a-workflow/checks.cjs`, `<versions>` the
-  `versions.cjs` in the same folder, `<folder>` the artifact folder,
-  `/tmp/qory-artifacts`, `<in>` the run's inputs folder, `<inputs>` its `inputs.json`,
-  `<workflow>` the session's workflow and `<lock>` each locked type. `…` is any text:
+  `versions.cjs` in the same folder, `<in>` the run's inputs folder, `<inputs>` its
+  `inputs.json`, `<workflow>` the session's workflow and `<lock>` each locked type. `…` is
+  any text. `<folder>` is each artifact folder, where `qory artifact pull` may keep the
+  session's files: the checkout's `.qory/artifacts`, at its path and in `/workspace`, and
+  `/tmp/qory-artifacts`. When the session cannot write the checkout, it is
+  `/tmp/qory-artifacts` alone. A checkout whose path has a `*` gets no rules for its
+  `.qory/artifacts`; move it to a path without one:
   - `<checks> resume`, `<checks> changes`, `<checks> begin`, `<checks> fixes`;
   - `<checks> step begin checks <workflow> --inputs <inputs> …`;
   - `<checks> step end checks done`, `<checks> step end checks done --report …
@@ -8256,9 +8342,17 @@ On Claude Code, qory changes the session's composed settings:
     and `<checks> findings open <in>/open-findings.json`;
   - no other form of the checks script, so `probe`, `run lint`, `run types`, `run build`,
     `lock --verify`, `check <lock>` and `notes --tree` are refused;
-  - `find . \( -name .git -o -name .qory \) -prune -o -type l -print`, and
+  - `find … -maxdepth 1 -name .git -prune -o -type l -print`, and
     `find … -name .git -prune -o -type l -print`. A `find` that runs, deletes or writes,
     such as one with `-exec` or `-delete`, is refused;
+  - `ls -a …`, `find … -name …`, and `grep -r -n -I
+    --exclude-from=$QORY_HARNESS_HOME/modules/core/skills/run-artifacts/secret-files.txt --
+    …`, with which the agent that writes the checks lists and searches files. The rule
+    keeps `$QORY_HARNESS_HOME` as it is written, so the agent types the variable. The grep
+    leaves out only the files that `secret-files.txt` names, by name, and a `find …
+    -name …` that runs, deletes or writes, such as one with `-exec` or `-delete`, is
+    refused. qory adds `<home>/modules/core/skills/run-artifacts` to
+    `permissions.additionalDirectories`;
   - `/qory/qory work-item show`, `/qory/qory artifact pull`, and
     `/qory/qory artifact pull <type>` for each locked type;
   - `/qory/qory run verdict passed`, and
@@ -8278,7 +8372,7 @@ On Claude Code, qory changes the session's composed settings:
 - A command that sets a variable first, such as `QORY_HARNESS_HOME=/tmp/x <checks> …`,
   matches no rule, so the session cannot run the checks script of another home. Claude
   Code splits a command at `&&`, `;`, `|` and the like, and each part must match a rule.
-- The file tools may write the checkout, `/workspace` and the artifact folder, but no
+- The file tools may write the checkout, `/workspace` and the artifact folders, but no
   `.git` folder or `.git` file at any depth, those of the repositories under
   `.qory/repositories` included.
 

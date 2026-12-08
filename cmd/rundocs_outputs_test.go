@@ -3,6 +3,7 @@ package cmd_test
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -35,8 +36,9 @@ func outputsAPI(t *testing.T, outputs string) (string, *atomic.Int32) {
 // TestADispatchedRunWithNoRepositoryWritesTheStagesOutputs is a run from a run code whose
 // run configuration lists no repository, of a work item whose stage has the output reply,
 // required, which the module hello's process.yaml defines with a $ref to the primitives:
-// the run reads the work item once, and the member qory of inputs.json lists reply with
-// required true and its schema with the primitive written out.
+// the run reads the work item once, and outputs.json beside inputs.json lists reply with
+// required true and its schema with the primitive written out, mode 0600 in in/ and with
+// the same bytes, mode 0644, in the home. The member qory of inputs.json has no outputs.
 func TestADispatchedRunWithNoRepositoryWritesTheStagesOutputs(t *testing.T) {
 	api, reads := outputsAPI(t, `[{"type":"reply","required":true,"version":null,"check":null}]`)
 	codeRunAPI = api
@@ -49,7 +51,10 @@ func TestADispatchedRunWithNoRepositoryWritesTheStagesOutputs(t *testing.T) {
 	if n := reads.Load(); n != 1 {
 		t.Errorf("the run read the work item %d times, want 1", n)
 	}
-	member := qoryMember(t, r.inputs)
-	wants(t, member, `"outputs":[{"type":"reply","required":true,"schema":{`, `"allOf":[`)
-	lacks(t, member, primitives.URL)
+	wants(t, r.outputs, `[{"type":"reply","required":true,"schema":{`, `"allOf":[`)
+	lacks(t, r.outputs, primitives.URL)
+	if r.homeOutputs != r.outputs || r.outputModes != [2]fs.FileMode{0o600, 0o644} {
+		t.Errorf("outputs.json in the home is %q, want %q; modes %v, want 0600 and 0644", r.homeOutputs, r.outputs, r.outputModes)
+	}
+	lacks(t, qoryMember(t, r.inputs), `"outputs"`)
 }
