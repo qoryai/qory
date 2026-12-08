@@ -55,6 +55,10 @@ const codeUsedStartStage = codeUsed + ", so start the stage again from the work 
 // inputsFile is the file of a run code's inputs, in the run's inputs folder.
 const inputsFile = "inputs.json"
 
+// outputsFile is the file of the outputs of the run's stage, beside each [inputsFile]
+// that qory writes, see [codeRun.writeInputs] and [copyInputs].
+const outputsFile = "outputs.json"
+
 // The lines of [checkInputs]: inputs that have the member [inputsMember], which qory
 // adds, and inputs that are not a JSON object, which qory cannot add it to.
 const (
@@ -875,15 +879,17 @@ const inputsMember = "qory"
 // qoryInputs is the value of [inputsMember]: what qory adds to the inputs of a run from
 // a run code, and all that inputs.json has for a run with a run key and no run code, or
 // for a person's run. Each field is one member, always written, except BranchBase,
-// Workflow, ReviewSession, StepResults, Outbox, RuntimeLimits and PreviousSession.
+// Workflow, ReviewSession, StepResults, Outbox, RuntimeLimits and PreviousSession, and
+// Outputs, which is no member.
 type qoryInputs struct {
 	// RunID is the id of the run, the same as the session's QORY_RUN_ID.
 	RunID string `json:"run_id"`
 	// HarnessExtensions is the harness report's extensions, {} for none.
 	HarnessExtensions map[string]any `json:"harness_extensions"`
-	// Outputs is the outputs of the run's stage, in the stage's order, [] for none, as
-	// [codeRun.outputs] has them.
-	Outputs []inputOutput `json:"outputs"`
+	// Outputs is the outputs of the run's stage, in the stage's order, as
+	// [codeRun.outputs] has them. They go to [outputsFile], see [outputsJSON], and not
+	// into inputs.json.
+	Outputs []inputOutput `json:"-"`
 	// Outbox is the absolute path of the session's outbox, see [outboxPath], as the session
 	// sees it ([insideInputs]), and no member for a run with no outbox.
 	Outbox string `json:"outbox,omitempty"`
@@ -1005,7 +1011,7 @@ func insideInputs(q qoryInputs, inside func(string) string) qoryInputs {
 	return q
 }
 
-// inputOutput is one output of the run's stage in [qoryInputs]: its type, whether the
+// inputOutput is one output of the run's stage in [outputsFile]: its type, whether the
 // stage requires it, and the type's JSON Schema from the composed harness's process.yaml
 // with the primitives written out, null for a type with none there.
 type inputOutput struct {
@@ -1183,47 +1189,92 @@ func harnessTypes(rep report.Report) (types []exports.ProcessType, found bool) {
 // raw is the same file with r's inputs as they came and the member set to checks, for
 // the push checks, which are programs that read the paths on this machine: agent is
 // checks with the paths as the session sees them, see [insideInputs]. A nil r, a run
-// with no run code, has no inputs, so the file has the member qory alone.
-func (r *codeRun) writeInputs(in string, agent, checks qoryInputs) (path string, data, raw []byte, err error) {
+// with no run code, has no inputs, so the file has the member qory alone. Before
+// inputs.json, it writes [outputsFile], mode 0600, into in, with agent's outputs as
+// [outputsJSON] has them, and returns those bytes as outputs, so inputs.json is never in
+// in without it.
+func (r *codeRun) writeInputs(in string, agent, checks qoryInputs) (path string, data, outputs, raw []byte, err error) {
 	inputs := []byte("{}")
 	if r != nil {
 		inputs = r.inputs
 	}
 	escaped, err := sourcetext.EscapeJSON(inputs)
 	if err != nil {
-		return "", nil, nil, err
+		return "", nil, nil, nil, err
 	}
 	if data, err = withQoryMember(escaped, agent); err != nil {
-		return "", nil, nil, err
+		return "", nil, nil, nil, err
 	}
 	if raw, err = withQoryMember(inputs, checks); err != nil {
-		return "", nil, nil, err
+		return "", nil, nil, nil, err
+	}
+	if outputs, err = outputsJSON(agent.Outputs); err != nil {
+		return "", nil, nil, nil, err
+	}
+	if err := createFile(filepath.Join(in, outputsFile), outputs); err != nil {
+		return "", nil, nil, nil, err
 	}
 	path = filepath.Join(in, inputsFile)
+	if err := createFile(path, data); err != nil {
+		return "", nil, nil, nil, err
+	}
+	return path, data, outputs, raw, nil
+}
+
+// createFile writes data to a new file at path, mode 0600. A file at path stops it.
+func createFile(path string, data []byte) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return "", nil, nil, err
+		return err
 	}
 	if _, err := f.Write(data); err != nil {
 		f.Close()
-		return "", nil, nil, err
+		return err
 	}
-	return path, data, raw, f.Close()
+	return f.Close()
 }
 
-// copyInputs writes data, the bytes of the run's inputs.json, to inputs.json in home,
-// the composed home, mode 0644 whatever the umask, so the run's user can read it as
-// $QORY_HARNESS_HOME/inputs.json. A file of that name in the home stops the run and stays
-// as it was. When a step after the file's creation fails, copyInputs removes the file it
-// created, so the next run in a given home finds none.
-func copyInputs(home string, data []byte) error {
-	return copyInputsVia(home, data, fillCopy)
+// outputsJSON is the content of [outputsFile]: outputs as a JSON list, [] for nil, and a
+// newline.
+func outputsJSON(outputs []inputOutput) ([]byte, error) {
+	if outputs == nil {
+		outputs = []inputOutput{}
+	}
+	data, err := json.Marshal(outputs)
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
 }
 
-// copyInputsVia is [copyInputs] with fill, the steps that set the mode of the new file f
+// copyInputs writes outputs, the bytes of the run's [outputsFile], then data, the bytes of
+// the run's inputs.json, to files of those names in home, the composed home, each mode
+// 0644 whatever the umask, so the run's user can read them as
+// $QORY_HARNESS_HOME/outputs.json and $QORY_HARNESS_HOME/inputs.json. A file of either
+// name in the home stops the run and stays as it was. When a step fails, copyInputs
+// removes each file it created, so the next run in a given home finds none. It returns the
+// name of the file whose write failed, "" when none did.
+func copyInputs(home string, data, outputs []byte) (string, error) {
+	return copyInputsVia(home, data, outputs, fillCopy)
+}
+
+// copyInputsVia is [copyInputs] with fill, the steps that set the mode of a new file f
 // and write data to it, as an argument, so a test can make them fail.
-func copyInputsVia(home string, data []byte, fill func(f *os.File, data []byte) error) error {
-	path := filepath.Join(home, inputsFile)
+func copyInputsVia(home string, data, outputs []byte, fill func(f *os.File, data []byte) error) (string, error) {
+	if err := copyFileVia(home, outputsFile, outputs, fill); err != nil {
+		return outputsFile, err
+	}
+	if err := copyFileVia(home, inputsFile, data, fill); err != nil {
+		os.Remove(filepath.Join(home, outputsFile))
+		return inputsFile, err
+	}
+	return "", nil
+}
+
+// copyFileVia writes data to a new file name in home with fill, see [copyInputsVia], and
+// removes the file when a step after its creation fails.
+func copyFileVia(home, name string, data []byte, fill func(f *os.File, data []byte) error) error {
+	path := filepath.Join(home, name)
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return err
@@ -1250,13 +1301,10 @@ func fillCopy(f *os.File, data []byte) error {
 
 // withQoryMember is inputs, a JSON object, with the member [inputsMember] set to q added
 // after its last member. The bytes of inputs from its opening brace to its last member
-// stay as given, a nil map of q is written as {}, and nil outputs as [].
+// stay as given, and a nil map of q is written as {}.
 func withQoryMember(inputs []byte, q qoryInputs) ([]byte, error) {
 	if q.HarnessExtensions == nil {
 		q.HarnessExtensions = map[string]any{}
-	}
-	if q.Outputs == nil {
-		q.Outputs = []inputOutput{}
 	}
 	if q.StartCommits == nil {
 		q.StartCommits = []inputCommit{}

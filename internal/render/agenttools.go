@@ -129,15 +129,16 @@ type CheckWriterGuard interface {
 type CheckWriterPlaces struct {
 	// Home is the harness's home.
 	Home string
-	// Artifacts is the folder of the run's artifact files, where artifact pull writes.
-	Artifacts string
+	// Artifacts are the folders of the run's artifact files, where artifact pull writes:
+	// the session may use any of them, so each gets the rules of the artifact folder.
+	Artifacts []string
 	// Locks are the artifact types whose versions the session pushes, each the
 	// before_session.artifact of a workflow whose pushed_by is the session's workflow.
 	Locks []string
 	// Write are the folders of the checkout that the session edits, in this order.
 	Write []string
-	// Inputs is the run's inputs folder, with inputs.json and open-findings.json, at the
-	// same path in the wall.
+	// Inputs is the run's inputs folder, with inputs.json, outputs.json and
+	// open-findings.json, at the same path in the wall.
 	Inputs string
 	// Workflow is the name of the session's workflow.
 	Workflow string

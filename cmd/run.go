@@ -874,8 +874,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// workflow declares before_session and reads the results of the steps before
 			// session 1, see [beforeSessionLater]. A review join gets them from its plan.
 			var laterSteps bool
-			// inputsPending is what qory adds to the session's inputs.json, set by
-			// prepareLaunch, which writeSessionInputs writes with the session's start values.
+			// inputsPending is what qory adds to the session's inputs.json, and the stage's
+			// outputs for outputs.json, set by prepareLaunch, which writeSessionInputs writes
+			// with the session's start values.
 			var inputsPending qoryInputs
 			// previous is how the session before the next one ended, nil before session 2.
 			var previous *previousSession
@@ -927,7 +928,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					}
 					agent = insideInputs(agent, inside)
 				}
-				file, data, raw, err := fromCode.writeInputs(in, agent, q)
+				file, data, outputs, raw, err := fromCode.writeInputs(in, agent, q)
 				if err != nil {
 					return keyedError(fromCode, inputsNotWritten(err))
 				}
@@ -935,17 +936,19 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if dispatched {
 					checks.setInputs(file, raw)
 				}
-				if err := copyInputs(at.home, data); err != nil {
+				if name, err := copyInputs(at.home, data, outputs); err != nil {
 					if !dispatched {
-						return personsInputsNotCopied(at.home, err)
+						return personsInputsNotCopied(at.home, name, err)
 					}
-					return keyedError(fromCode, inputsNotCopied(at.home, err))
+					return keyedError(fromCode, inputsNotCopied(at.home, name, err))
 				}
 				// A home that is not this run's alone, from --home or harness.home, or an
 				// unwalled run's .qory/harness, keeps no copy once the run is over.
 				if runHome == "" {
-					copied := filepath.Join(at.home, inputsFile)
-					cleanups = append(cleanups, func() { removeInputsCopy(copied, said) })
+					for _, name := range []string{inputsFile, outputsFile} {
+						copied := filepath.Join(at.home, name)
+						cleanups = append(cleanups, func() { removeInputsCopy(copied, said) })
+					}
 				}
 				return nil
 			}
@@ -998,7 +1001,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						return false, input(fmt.Errorf("correct %s, then take the work item in again in Qory Apiary: %s%s", fromCode.phrase(), strings.TrimSuffix(err.Error(), "."), codeUsed))
 					}
 				}
-				// types are the artifact types of the composed process.yaml, which inputs.json
+				// types are the artifact types of the composed process.yaml, which outputs.json
 				// and the submit step read; the send of each comes from the documents' deliver.
 				types, _ := harnessTypes(rep)
 				if err := fromCode.checkOutputTypes(types); err != nil {
@@ -1277,7 +1280,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					locks = lockTypes(workflows, fromCode.workflow)
 				}
 				if len(locks) > 0 {
-					if folders, err = checkWriterFoldersOf(renderer, name, locks, at.root, in, fromCode.workflow); err != nil {
+					if folders, err = checkWriterFoldersOf(renderer, name, locks, at.root, in, fromCode.workflow, readOnly); err != nil {
 						return false, err
 					}
 				}
@@ -2109,9 +2112,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						return laterCodexHomeStop(n, stayed, err)
 					}
 				}
-				// The session's inputs.json replaces the one before, in the inputs folder and in
-				// the home, which qory wrote and the compose would find.
-				for _, f := range []string{filepath.Join(in, inputsFile), filepath.Join(at.home, inputsFile)} {
+				// The session's inputs.json and outputs.json replace the ones before, in the
+				// inputs folder and in the home, which qory wrote and the compose would find.
+				for _, f := range []string{filepath.Join(in, inputsFile), filepath.Join(at.home, inputsFile), filepath.Join(in, outputsFile), filepath.Join(at.home, outputsFile)} {
 					if err := os.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
 						return &runLineError{keyedError(fromCode, inputsNotWritten(err))}
 					}
@@ -2293,6 +2296,8 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			var res *session.Result
 			var out session.Outcome
 			var suiteErr, pushErr, sessionErr error
+			// sessionFault is the fault file that the last session left, see [readFault].
+			var sessionFault error
 			var ending pushEnding
 			var returns, afterClose, returnFailed bool
 			var backCtx context.Context
@@ -2332,7 +2337,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						break
 					}
 				}
-				suites := openSuites(ctx, suiteSetup{findings: findings, run: run, spec: &spec, runID: spec.RunID, walled: walled, readOnly: readOnly || reviewJoin, fullSuite: fullSuiteOf(fromCode), workflow: planWorkflow, plan: planType, written: writtenOf(fromCode, planType), extensions: extensions, said: said, last: lastSuite, session: number})
+				suites := openSuites(ctx, suiteSetup{findings: findings, run: run, spec: &spec, runID: spec.RunID, walled: walled, readOnly: readOnly || reviewJoin, fullSuite: fullSuiteOf(fromCode), workflow: planWorkflow, plan: planType, written: writtenOf(fromCode, planType), extensions: extensions, said: said, last: lastSuite, session: number, readsFault: outputs != nil || copied != nil && copied.submits})
 				closeRoute := route.open(number)
 				// The session's time limit counts from the agent's start, here, see [sessionDeadline].
 				deadline := sessionDeadline(time.Now(), left)
@@ -2362,8 +2367,24 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if timeout > 0 {
 					suiteLimit = deadline
 				}
-				out, suiteErr = suites.after(ctx, again, suiteLimit, res, out)
-				lastSuite = suites.kept(ctx, lastSuite)
+				// The fault file of a session with an outbox is read once, as the session ends. With
+				// one, neither the full suite nor the hooks at the session's end run, and the push
+				// step, or the close of a local run, ends the run with it.
+				sessionFault = nil
+				if !reviewJoin && err == nil && res != nil && !res.RunClosed {
+					switch {
+					case outputs != nil:
+						sessionFault = readFault(outputs.root, textFaultPushed)
+					case copied != nil && copied.submits:
+						sessionFault = readFault(copied.dir.Work(), textFaultLocal)
+					}
+				}
+				if sessionFault == nil {
+					out, suiteErr = suites.after(ctx, again, suiteLimit, res, out)
+					lastSuite = suites.kept(ctx, lastSuite)
+				} else {
+					suites.clearAfterFault()
+				}
 				// The hooks at the session's end run once its suite's result is posted, before the
 				// push step, which follows only when the checkout is as before the hooks.
 				// The hooks run before any push of the session's work, also after an error of the
@@ -2374,9 +2395,11 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if out.State == event.StateSucceeded {
 					keptOutputs = outputs
 				}
-				hookOut, hookErr := hooks.after(ctx, again, suiteLimit, out, !reviewJoin && keepsWork(fromCode, level, branch, keptOutputs, res, err))
-				if suiteErr == nil {
-					out, suiteErr = hookOut, hookErr
+				if sessionFault == nil {
+					hookOut, hookErr := hooks.after(ctx, again, suiteLimit, out, !reviewJoin && keepsWork(fromCode, level, branch, keptOutputs, res, err))
+					if suiteErr == nil {
+						out, suiteErr = hookOut, hookErr
+					}
 				}
 				// pushWork is the push step of a run with an agent session that may write, see
 				// [keepsWork], before the close: Qory Apiary takes no version of a run that ended.
@@ -2453,7 +2476,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						ctx: ctx, again: again, limit: limit, stopNow: stopNow,
 						run: run, stderr: streams.errOut, branch: branch, dir: cwd, runID: spec.RunID,
 						runNumber: fromCode.runNumber, agentStopped: walled, checks: checks,
-						shared: fromCode.shared, outputs: outputs,
+						shared: fromCode.shared, outputs: outputs, fault: sessionFault,
 					}
 					out, pushErr = pushAfterSession(push, &ending, out)
 				}
@@ -2548,6 +2571,14 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			case laterErr != nil:
 				return noJoin(laterErr)
 			}
+			// A local run whose harness left a fault file in the copy's outbox closes as
+			// [faultOutcome] has it, and pushes and submits nothing.
+			var fault error
+			if program != nil && copied != nil && copied.submits && !returnFailed && sessionErr == nil {
+				if fault = sessionFault; fault != nil {
+					out = faultOutcome(out)
+				}
+			}
 			closed := closeRun(out)
 			// Nothing of the copy comes back when a process of the run could have written it past
 			// its session's end: a close that failed may leave a container, and with WallKept
@@ -2612,6 +2643,12 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			if suiteErr != nil && ExitCode(ended) == 0 {
 				ended = reported(suiteErr)
 			}
+			if fault != nil {
+				said(fault.Error())
+				if ExitCode(ended) == 0 {
+					ended = reported(&exitError{code: 1})
+				}
+			}
 			if pushErr != nil {
 				return ending.ended(u, said, pushErr, branch, ended)
 			}
@@ -2633,7 +2670,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// A local run that came back whole submits, as a run from a run code does however its
 			// session ended: it pushes its branches and runs the harness's submit program. The
 			// program opens a draft only after a session that passed.
-			if back && copied.submits && program != nil {
+			if back && copied.submits && program != nil && fault == nil {
 				drafts = copied.submitLocal(backCtx, streams.errOut, program, ExitCode(ended) == 0)
 			}
 			// A run the gateway closed as completed ends with an exit status of 0 that is not nil.
@@ -3404,42 +3441,44 @@ func keyedError(fromCode *codeRun, err error) error {
 }
 
 // The lines of [inputsNotCopied]: the first line is the fix, the second the cause.
+// %[1]s is the file, inputs.json or outputs.json, and %[2]s the home.
 const (
-	textInputsCopyExists = "Remove inputs.json from the home, or omit --home and harness.home, then take the work item in again.\n" +
-		"The home %s has inputs.json, where qory writes the run's inputs. With no --home or harness.home, a run gets a home for that run alone"
+	textInputsCopyExists = "Remove %[1]s from the home or omit --home and harness.home, then take the work item in again.\n" +
+		"The home %[2]s has %[1]s, where qory writes the run's files. With no --home or harness.home, a run gets a home for that run alone"
 	textInputsNotCopied = "Make the run's home writable for qory, then take the work item in again in Qory Apiary.\n" +
-		"Writing the run's inputs to %s failed: %s"
+		"Writing the run's files to %s failed: %s"
 )
 
-// inputsNotCopied is the error of a run from Qory Apiary whose copy of inputs.json could
-// not be written into the home at home, see [copyInputs].
-func inputsNotCopied(home string, err error) error {
+// inputsNotCopied is the error of a run from Qory Apiary whose copy of name, inputs.json
+// or outputs.json, could not be written into the home at home, see [copyInputs].
+func inputsNotCopied(home, name string, err error) error {
 	if errors.Is(err, fs.ErrExist) {
-		return fmt.Errorf(textInputsCopyExists+codeUsed, exports.Value(home, false))
+		return fmt.Errorf(textInputsCopyExists+codeUsed, name, exports.Value(home, false))
 	}
-	return fmt.Errorf(textInputsNotCopied+codeUsed, exports.Value(filepath.Join(home, inputsFile), false), exports.HideError(err))
+	return fmt.Errorf(textInputsNotCopied+codeUsed, exports.Value(filepath.Join(home, name), false), exports.HideError(err))
 }
 
 // The lines of [personsInputsNotCopied]: the first line is the fix, the second the cause.
+// %[1]s is the file, inputs.json or outputs.json, and %[2]s the home.
 const (
-	textPersonsInputsCopyExists = "Remove inputs.json from the harness home, then run the command again.\n" +
-		"The home %s has inputs.json, where qory writes the run's inputs."
+	textPersonsInputsCopyExists = "Remove %[1]s from the harness home, then run the command again.\n" +
+		"The home %[2]s has %[1]s, where qory writes the run's files."
 	textPersonsInputsNotCopied = "Make the harness home writable for you, then run the command again.\n" +
-		"Writing the run's inputs to %s failed: %s"
+		"Writing the run's files to %s failed: %s"
 )
 
 // personsInputsNotCopied is [inputsNotCopied] for a person's run, which has no work item to
 // take in again and no run code.
-func personsInputsNotCopied(home string, err error) error {
+func personsInputsNotCopied(home, name string, err error) error {
 	if errors.Is(err, fs.ErrExist) {
-		return fmt.Errorf(textPersonsInputsCopyExists, exports.Value(home, false))
+		return fmt.Errorf(textPersonsInputsCopyExists, name, exports.Value(home, false))
 	}
-	return fmt.Errorf(textPersonsInputsNotCopied, exports.Value(filepath.Join(home, inputsFile), false), exports.HideError(err))
+	return fmt.Errorf(textPersonsInputsNotCopied, exports.Value(filepath.Join(home, name), false), exports.HideError(err))
 }
 
-// removeInputsCopy removes copied, the copy of inputs.json in a home that is not the run's
-// alone, from --home or harness.home or an unwalled run's .qory/harness, when the run ends.
-// report prints a line of qory run.
+// removeInputsCopy removes copied, the copy of inputs.json or outputs.json in a home that
+// is not the run's alone, from --home or harness.home or an unwalled run's .qory/harness,
+// when the run ends. report prints a line of qory run.
 func removeInputsCopy(copied string, report func(string)) {
 	if err := os.Remove(copied); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		report(fmt.Sprintf(textCopyNoRemove, exports.Value(copied, false), shownError(err)))

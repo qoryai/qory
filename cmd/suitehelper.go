@@ -79,6 +79,14 @@ const (
 	textPointNoStartHead   = "The full suite did not start: git could not read HEAD of the workspace."
 	textPointNoStartShell  = "The full suite did not start: the image may lack sh or git (exit 127)."
 	textPointNoStartExit   = "The full suite did not start, because its container exited with status %d."
+	// textPointOwnStatus is the point of a suite whose command wrote the status file of the
+	// script, "skipped", at a HEAD that the script runs the command for: a member of the
+	// workspace reads it. textShownOwnStatus is qory's line for it, which names the file.
+	textPointOwnStatus = "The agents' tests changed the full suite's result, so Qory can't trust it."
+	textShownOwnStatus = "The full suite's command wrote its status to .git/qory-suite, so qory could not trust the suite's result."
+	// textFixOwnStatus is the fix of that point, which Qory Apiary shows in place of the
+	// sentence of the action run_again.
+	textFixOwnStatus = "Run another round to have them fix it."
 )
 
 // suiteMinutes is the time the suite's cap counts in: the cap is limit minutes.
@@ -128,6 +136,9 @@ type suiteSetup struct {
 	// findings is the run's findings, nil for a run that has none: the suite's finding is
 	// posted with them.
 	findings *findingsRun
+	// readsFault is whether qory reads the session's fault file once it ends: the after step
+	// then runs no suite command when the workspace has the file.
+	readsFault bool
 }
 
 // suiteRun is the full suite of one session: the after step that runs it, and the judgement of
@@ -154,6 +165,8 @@ type suiteRun struct {
 	// noPlan is set for a session whose workflow has no plan type: the fault that a session
 	// whose HEAD moved gets. A session whose HEAD did not move is skipped.
 	noPlan *suiteFault
+	// tested is the commit that the after step skips the suite for, see [suite.Command].
+	tested string
 }
 
 // openSuites sets the after step of the full suite on the session's spec and returns the run that
@@ -194,13 +207,14 @@ func openSuites(ctx context.Context, s suiteSetup) *suiteRun {
 	if r.noPlan != nil {
 		tested = start
 	}
-	after, err := suite.Command(start, tested, r.full)
+	after, err := suite.Command(start, tested, r.full, s.readsFault)
 	if err != nil {
 		r.fault = faultOf(err, s.plan, s.written)
 		s.said(r.fault.line())
 		return r
 	}
 	s.spec.After, s.spec.AfterTimeout = after, afterLimit(r.minutes)
+	r.tested = tested
 	return r
 }
 
@@ -445,6 +459,8 @@ func (r *suiteRun) after(ctx, again context.Context, limit time.Time, res *sessi
 	}
 	var got suite.Outcome
 	var point *runapi.Point
+	// ownStatus is whether the suite's command wrote the status file "skipped".
+	var ownStatus bool
 	kind := kindRed
 	if fault == nil {
 		a := res.After
@@ -454,6 +470,12 @@ func (r *suiteRun) after(ctx, again context.Context, limit time.Time, res *sessi
 			TimedOut:  a.Reason == event.ReasonTimeout,
 			ExitCode:  a.ExitCode,
 		})
+		// A skip holds only when HEAD is the tested commit, or has no commit. Any other
+		// "skipped" is a status file that the suite's command wrote: a suite that did not
+		// start, which never counts as passed.
+		if got.State == suite.Skipped && !r.skipHolds(ctx) {
+			got.State, ownStatus = suite.Failed, true
+		}
 		// A workflow with no plan type has no suite: a session that moved HEAD gets the fault, and
 		// one that did not is skipped. A step that did not get as far as its command, or a stop
 		// that cut it, is judged as it is with a plan.
@@ -465,7 +487,10 @@ func (r *suiteRun) after(ctx, again context.Context, limit time.Time, res *sessi
 		point, kind = &fault.point, fault.kind()
 	} else {
 		a := res.After
-		if got.State.Red() {
+		switch {
+		case ownStatus:
+			point = &runapi.Point{Text: textPointOwnStatus, Action: "run_again", Fix: textFixOwnStatus}
+		case got.State.Red():
 			refused := suite.Refused{Local: true}
 			if got.Started && got.State != suite.Stopped {
 				refused = suite.ReadRefused(filepath.Join(r.run.Dir(), sink.EventsFile), a.Step)
@@ -495,6 +520,8 @@ func (r *suiteRun) after(ctx, again context.Context, limit time.Time, res *sessi
 	case got.State == suite.Passed:
 		r.said(endedLine(got))
 		r.said(textSuiteGreen)
+	case ownStatus:
+		r.said(textShownOwnStatus)
 	case got.NotStarted():
 		r.said(shownLine(point.Text))
 	default:

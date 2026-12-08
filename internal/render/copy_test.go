@@ -465,6 +465,22 @@ func TestCopyOfAModuleLeavesOutANestedModule(t *testing.T) {
 	wantError(t, render.CopyModule(m, filepath.Join(t.TempDir(), "app")), "module app: Remove technologies/top, or point it at a directory that is not above it. It leads to a directory above it, which qory cannot copy into the home.")
 }
 
+// TestCopyOfAModuleKeepsTheProcessFileAsItIs is a factory module whose process.yaml has
+// one artifact type with audience and one without: the copy in the home has the file byte
+// for byte, so audience stays where it is set and is not added where it is not.
+func TestCopyOfAModuleKeepsTheProcessFileAsItIs(t *testing.T) {
+	m := appModule(t)
+	const process = "artifact_types:\n  - name: review-notes\n    audience: agents\n  - name: screenshot\n"
+	write(t, filepath.Join(m.Dir, "process.yaml"), process)
+	dst := filepath.Join(t.TempDir(), "app")
+	if err := render.CopyModule(m, dst); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(dst, "process.yaml")); err != nil || string(data) != process {
+		t.Errorf("process.yaml in the home = %q (%v), want %q", data, err, process)
+	}
+}
+
 // TestCopyOfAModuleLeavesOutQoryAtTheTop is a module that is a checkout, with the qory
 // directory at its top and a folder of that name deeper down: the copy leaves out the
 // first and keeps the second, which is the module's content.

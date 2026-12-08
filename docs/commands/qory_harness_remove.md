@@ -24,7 +24,7 @@ qory harness remove [flags]
 ```
   -h, --help             help for remove
       --home string      where the harness is composed: a directory outside the checkout, one home per checkout under it, or .qory/harness (qory.yaml: harness.home)
-      --runtime string   remove this runtime's links and directory, and a run's inputs.json in the home, and keep the rest composed; the last composed runtime removes the whole home
+      --runtime string   remove this runtime's links and directory, and a run's inputs.json and outputs.json in the home, and keep the rest composed; the last composed runtime removes the whole home
 ```
 
 ### Options inherited from parent commands

@@ -154,10 +154,10 @@ func TestRemoveOneRuntimeKeepsTheOther(t *testing.T) {
 	}
 }
 
-// TestRemoveOneRuntimeTakesTheInputsCopy leaves a run's copy of inputs.json in a home
-// composed for both runtimes, as a run that was killed does, so a check reports the home
-// as stale. remove --runtime codex takes the copy, the check is up to date again, and
-// Claude Code stays composed.
+// TestRemoveOneRuntimeTakesTheInputsCopy leaves a run's copies of inputs.json and
+// outputs.json in a home composed for both runtimes, as a run that was killed does, so a
+// check reports the home as stale. remove --runtime codex takes the copies, the check is up
+// to date again, and Claude Code stays composed.
 func TestRemoveOneRuntimeTakesTheInputsCopy(t *testing.T) {
 	root := newCheckout(t)
 	copyFixture(t, "two-modules", root)
@@ -165,17 +165,20 @@ func TestRemoveOneRuntimeTakesTheInputsCopy(t *testing.T) {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	writeFile(t, filepath.Join(root, ".qory", "harness", "inputs.json"), `{"qory": {}}`+"\n")
+	writeFile(t, filepath.Join(root, ".qory", "harness", "outputs.json"), "[]\n")
 	out, err := run(t, "hc", "--check")
 	if cmd.ExitCode(err) != cmd.ExitStale {
 		t.Fatalf("check with the copy: exit %d, want %d\n%s", cmd.ExitCode(err), cmd.ExitStale, out)
 	}
 	wantsRow(t, out, "inputs.json", "extra")
+	wantsRow(t, out, "outputs.json", "extra")
 	out, err = run(t, "hr", "--runtime", "codex")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	wants(t, out, "removed .qory/harness/codex", "removed .qory/harness/inputs.json")
+	wants(t, out, "removed .qory/harness/codex", "removed .qory/harness/inputs.json", "removed .qory/harness/outputs.json")
 	gone(t, root, ".qory/harness/inputs.json")
+	gone(t, root, ".qory/harness/outputs.json")
 	linkedFor(t, root, "claude")
 	if out, err := run(t, "hc", "--check"); err != nil {
 		t.Errorf("check after the remove: %v\n%s", err, out)
@@ -183,28 +186,33 @@ func TestRemoveOneRuntimeTakesTheInputsCopy(t *testing.T) {
 }
 
 // TestRemoveOneRuntimeStopsAtAFolderForTheInputsCopy puts a folder with a file in it where
-// a run keeps its copy of inputs.json: remove --runtime codex stops with its fix and exit
-// 4 before it removes anything, so codex stays composed and the report still lists it.
+// a run keeps its copy of inputs.json, or of outputs.json: remove --runtime codex stops
+// with its fix and exit 4 before it removes anything, so codex stays composed and the
+// report still lists it.
 func TestRemoveOneRuntimeStopsAtAFolderForTheInputsCopy(t *testing.T) {
-	root := newCheckout(t)
-	copyFixture(t, "two-modules", root)
-	if out, err := run(t, "hc", "--runtime", "claude,codex"); err != nil {
-		t.Fatalf("%v\n%s", err, out)
-	}
-	writeFile(t, filepath.Join(root, ".qory", "harness", "inputs.json", "kept"), "a file\n")
-	out, err := run(t, "hr", "--runtime", "codex")
-	want := "Remove the folder .qory/harness/inputs.json, then run the command again.\n" +
-		"  A run keeps its inputs in a file there, and qory removes only that file."
-	if err == nil || err.Error() != want || cmd.ExitCode(err) != cmd.ExitForeign {
-		t.Errorf("remove: %v (exit %d)\nwant: %s (exit %d)\n%s", err, cmd.ExitCode(err), want, cmd.ExitForeign, out)
-	}
-	lacks(t, out, "removed")
-	linkedFor(t, root, "claude", "codex")
-	if _, err := os.Stat(filepath.Join(root, ".qory", "harness", "inputs.json", "kept")); err != nil {
-		t.Errorf("the folder lost its file: %v", err)
-	}
-	if rep := readReport(t, root); !slices.Equal(rep.Target.Runtimes, []string{"claude", "codex"}) {
-		t.Errorf("report runtimes = %q, want claude and codex", rep.Target.Runtimes)
+	for _, file := range []string{"inputs.json", "outputs.json"} {
+		t.Run(file, func(t *testing.T) {
+			root := newCheckout(t)
+			copyFixture(t, "two-modules", root)
+			if out, err := run(t, "hc", "--runtime", "claude,codex"); err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			writeFile(t, filepath.Join(root, ".qory", "harness", file, "kept"), "a file\n")
+			out, err := run(t, "hr", "--runtime", "codex")
+			want := "Remove the folder .qory/harness/" + file + ", then run the command again.\n" +
+				"  A run keeps a file of that name there, and qory removes only that file."
+			if err == nil || err.Error() != want || cmd.ExitCode(err) != cmd.ExitForeign {
+				t.Errorf("remove: %v (exit %d)\nwant: %s (exit %d)\n%s", err, cmd.ExitCode(err), want, cmd.ExitForeign, out)
+			}
+			lacks(t, out, "removed")
+			linkedFor(t, root, "claude", "codex")
+			if _, err := os.Stat(filepath.Join(root, ".qory", "harness", file, "kept")); err != nil {
+				t.Errorf("the folder lost its file: %v", err)
+			}
+			if rep := readReport(t, root); !slices.Equal(rep.Target.Runtimes, []string{"claude", "codex"}) {
+				t.Errorf("report runtimes = %q, want claude and codex", rep.Target.Runtimes)
+			}
+		})
 	}
 }
 

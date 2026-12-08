@@ -44,7 +44,7 @@ func TestAFirstSessionWithNoCommitRunsTheSuiteOnTheUnchangedCommit(t *testing.T)
 		t.Fatalf("%d joins, want 2\n%s", len(joins), r.out)
 	}
 	after := joins[0].spec.After
-	if len(after) != 9 || after[6] != p.first || after[7] != "" {
+	if len(after) != 10 || after[6] != p.first || after[7] != "" {
 		t.Errorf("session 1 has the after step %q, want the start commit %s and no tested commit", after, p.first)
 	}
 	if len(joins[1].spec.After) != 0 {
@@ -73,7 +73,7 @@ func TestASecondSessionWithNoCommitRunsNoSuiteAndKeepsTheFirstsRecord(t *testing
 	if len(joins) != 3 {
 		t.Fatalf("%d joins, want 3\n%s", len(joins), r.out)
 	}
-	if after := joins[1].spec.After; len(after) != 9 || after[7] != p.first {
+	if after := joins[1].spec.After; len(after) != 10 || after[7] != p.first {
 		t.Errorf("session 2 has the after step %q, want the tested commit %s", after, p.first)
 	}
 	if got := suiteFilesOf(t, p.h.runDir); !slices.Equal(got, []string{"suite-1.json"}) {
@@ -110,7 +110,7 @@ func TestARedSuiteOfAFirstRoundWithNoCommitDoesNotHoldBackTheNextRound(t *testin
 	if len(joins) != 3 {
 		t.Fatalf("%d joins, want 3\n%s", len(joins), r.out)
 	}
-	if after := joins[1].spec.After; len(after) != 9 || after[6] != p.first || after[7] != p.first {
+	if after := joins[1].spec.After; len(after) != 10 || after[6] != p.first || after[7] != p.first {
 		t.Errorf("session 2 has the after step %q, want the start and the tested commit %s", after, p.first)
 	}
 	if got := suiteFilesOf(t, p.h.runDir); !slices.Equal(got, []string{"suite-1.json", "suite-2.json"}) {
@@ -144,7 +144,7 @@ func TestARunThatStartsAtAnEarlierRunsCommitRunsTheSuiteAlthoughHeadDoesNotMove(
 	p.noOutput = true
 	r := p.run(t, nil, suiteResultsIn(t, &spec, func() string { return p.h.runDir }))
 	r.wantsClose(t, event.StateSucceeded, 0)
-	if len(spec.After) != 9 || spec.After[6] != old || spec.After[7] != "" {
+	if len(spec.After) != 10 || spec.After[6] != old || spec.After[7] != "" {
 		t.Fatalf("the after step is %q, want the start commit %s and no tested commit\n%s", spec.After, old, r.out)
 	}
 	file, err := os.ReadFile(filepath.Join(p.h.runDir, "review", "suite-1.json"))
@@ -187,7 +187,7 @@ func TestAFailedSessionWithNoCommitRunsTheSuiteButGetsNoVerdictForIt(t *testing.
 	if len(joins) == 0 {
 		t.Fatalf("no session joined\n%s", r.out)
 	}
-	if after := joins[0].spec.After; len(after) != 9 || after[6] != p.first || after[7] != "" {
+	if after := joins[0].spec.After; len(after) != 10 || after[6] != p.first || after[7] != "" {
 		t.Errorf("session 1 has the after step %q, want the start commit %s and no tested commit", after, p.first)
 	}
 	if got := suiteFilesOf(t, p.h.runDir); !slices.Equal(got, []string{"suite-1.json"}) {

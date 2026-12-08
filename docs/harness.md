@@ -153,7 +153,8 @@ A listed module with a `process.yaml` at its folder root is a factory. The file 
 process template: a name, a summary, a description, a workspace type, a stack that
 `exports.stacks` lists, a `qory.process/v1` process, and optionally `artifact_types`, the
 artifact types the workspaces use, and `type_settings`, the JSON Schema of a run's type
-settings. Every command
+settings. An artifact type may set `audience` to say who it is for: `people`, the default,
+or `agents`. qory passes the key on unchanged. Every command
 that reads the configuration, `qory config` among them, checks the file, and checks that
 the stack declares under `workflows` each workflow that the process runs. The fields
 and their limits are in [the contract's section on a factory's
@@ -962,11 +963,11 @@ in the checkout goes with the whole `.qory` directory, also `.qory/artifacts` an
 
 - A home outside the checkout is removed with its report. The checkout is not touched:
   nothing was written there.
-- `--runtime <name>` removes that runtime's links and directory, and `inputs.json` from
-  the home: a copy that a run left there, such as a run that was killed, makes
-  `qory harness compose --check` report the home as stale. The rest stays composed.
-  While other runtimes stay composed, a folder at the home's `inputs.json` stops the
-  remove before it removes anything, with exit 4 and
+- `--runtime <name>` removes that runtime's links and directory, and `inputs.json` and
+  `outputs.json` from the home: a copy that a run left there, such as a run that was
+  killed, makes `qory harness compose --check` report the home as stale. The rest stays
+  composed. While other runtimes stay composed, a folder at the home's `inputs.json` or
+  `outputs.json` stops the remove before it removes anything, with exit 4 and
   `Remove the folder <path>, then run the command again.` For the last composed runtime,
   it removes the whole home, as above.
 

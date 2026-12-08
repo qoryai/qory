@@ -76,7 +76,10 @@ const typeSchemaURL = "https://qory.dev/contracts/harness/v1/artifact-type"
 const maxSchemaError = 300
 
 // typeKeys is every key an entry of artifact_types may have.
-var typeKeys = []string{"name", "base_view", "size_limit", "max_files", "json_schema", "withdrawable", "deliver"}
+var typeKeys = []string{"name", "base_view", "size_limit", "max_files", "json_schema", "withdrawable", "deliver", "audience"}
+
+// audiences is each value audience of an artifact type may have: who the type is for.
+var audiences = []string{"people", "agents"}
 
 // typeSchemaDrafts is what $schema may be set to in a custom type's JSON Schema, each
 // with and without a # at its end.
@@ -124,7 +127,8 @@ func checkArtifactTypes(shown string, list *yaml.Node, patterns *patternBudget) 
 // checkArtifactType checks entry i of artifact_types, counted from 0. An entry is a
 // name alone, or a name with base_view, size_limit and max_files, and with json_schema
 // exactly when base_view is structured. Either also may have withdrawable, true or
-// false, and a structured type may have deliver ([checkDeliver]). It returns the
+// false, and audience, people or agents, which qory passes on and does not act on, and
+// a structured type may have deliver ([checkDeliver]). It returns the
 // entry's name, "" for none of the right form, and the first thing to fix in the entry,
 // for a message, with [FilePlace] for the file, fix first; "" for an entry that passes.
 // qory has no list of standard types, so a name alone passes in any name of the right
@@ -138,7 +142,7 @@ func checkArtifactType(entry *yaml.Node, i int, patterns *patternBudget) (name, 
 	for j := 0; j+1 < len(entry.Content); j += 2 {
 		key := entry.Content[j]
 		if key.Kind != yaml.ScalarNode || !slices.Contains(typeKeys, key.Value) {
-			return "", fmt.Sprintf("Remove the key %s from %s.\n  An artifact type has only name, base_view, size_limit, max_files, json_schema, withdrawable, and deliver.\n  The entry is in %s.", scalarText(key), label, FilePlace)
+			return "", fmt.Sprintf("Remove the key %s from %s.\n  An artifact type has only name, base_view, size_limit, max_files, json_schema, withdrawable, audience, and deliver.\n  The entry is in %s.", scalarText(key), label, FilePlace)
 		}
 		if seen[key.Value] {
 			return "", fmt.Sprintf("Remove the second %s from %s.\n  The entry has the key twice.\n  The entry is in %s.", key.Value, label, FilePlace)
@@ -167,6 +171,13 @@ func checkArtifactType(entry *yaml.Node, i int, patterns *patternBudget) (name, 
 			shown = "null"
 		}
 		return name, fmt.Sprintf("Set withdrawable of %s to true or false.\n  withdrawable is %s.\n  The type is in %s.", label, shown, FilePlace)
+	}
+	if a := value(entry, "audience"); a != nil && (a.Kind != yaml.ScalarNode || a.Tag != "!!str" || !slices.Contains(audiences, a.Value)) {
+		shown := scalarText(a)
+		if a.Tag == "!!null" {
+			shown = "null"
+		}
+		return name, fmt.Sprintf("Set audience of %s to people or agents, or remove it.\n  audience is %s.\n  The type is in %s.", label, shown, FilePlace)
 	}
 	deliver := value(entry, "deliver")
 	if deliver != nil {

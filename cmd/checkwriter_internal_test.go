@@ -51,7 +51,7 @@ func TestACheckWriterSessionStopsOnARuntimeWithNoGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, rt := range map[string]render.Runtime{"codex": codexRT, "fake": inlinerOnly{}, "plain": guardOnly{}} {
-		folders, err := checkWriterFoldersOf(rt, name, []string{"check-lock"}, "/work", "/in", "write-checks")
+		folders, err := checkWriterFoldersOf(rt, name, []string{"check-lock"}, "/work", "/in", "write-checks", false)
 		want := "qory run: Use Claude Code for this workflow. Only on Claude Code can qory limit the commands of the session that writes the locked checks; " + name + " has no such limit."
 		if folders != nil || err == nil || "qory run: "+err.Error() != want {
 			t.Errorf("%s: folders %v and %v, want the line %q", name, folders, err, want)
@@ -64,12 +64,12 @@ func TestACheckWriterSessionStopsOnARuntimeWithNoGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	folders, err := checkWriterFoldersOf(claudeRT, "claude", []string{"check-lock"}, "/work", "/in", "write-checks")
+	folders, err := checkWriterFoldersOf(claudeRT, "claude", []string{"check-lock"}, "/work", "/in", "write-checks", false)
 	if err != nil || folders == nil || folders.writer == nil || !slices.Equal(folders.writer.write, []string{"/work", workspaceInWall}) ||
 		!slices.Equal(folders.writer.locks, []string{"check-lock"}) || folders.writer.in != "/in" || folders.writer.workflow != "write-checks" {
 		t.Errorf("claude: %+v, %v", folders, err)
 	}
-	if folders, _ := checkWriterFoldersOf(claudeRT, "claude", nil, workspaceInWall, "/in", "write-checks"); !slices.Equal(folders.writer.write, []string{workspaceInWall}) {
+	if folders, _ := checkWriterFoldersOf(claudeRT, "claude", nil, workspaceInWall, "/in", "write-checks", false); !slices.Equal(folders.writer.write, []string{workspaceInWall}) {
 		t.Errorf("a checkout at %s: %q", workspaceInWall, folders.writer.write)
 	}
 }
@@ -83,7 +83,7 @@ func checkWriterFolders(t *testing.T) *reviewFolders {
 	if err != nil {
 		t.Fatal(err)
 	}
-	folders, err := checkWriterFoldersOf(rt, "claude", []string{"check-lock"}, "/work", "/in", "write-checks")
+	folders, err := checkWriterFoldersOf(rt, "claude", []string{"check-lock"}, "/work", "/in", "write-checks", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,20 +91,24 @@ func checkWriterFolders(t *testing.T) *reviewFolders {
 }
 
 // TestInlineSettingsOfACheckWriterSession: the file's settings lose their Bash rules and get
-// the session's rules and dontAsk; settings that the launch passes as JSON get the same; a
-// launch with no settings gets --settings with the rules alone. A write session that writes
-// no locked checks keeps the file's bytes.
+// the session's rules and dontAsk, the grep rule with $QORY_HARNESS_HOME as it is written;
+// settings that the launch passes as JSON get the same; a launch with no settings gets
+// --settings with the rules alone. A write session that writes no locked checks keeps the
+// file's bytes.
 func TestInlineSettingsOfACheckWriterSession(t *testing.T) {
 	content := `{"permissions": {"allow": ["Skill(a)", "Bash($QORY_HARNESS_HOME/claude/plugin/skills/running-a-workflow/checks.cjs *)"]}}`
 	home, file := settingsHome(t, content)
 	checks := "Bash(" + filepath.Join(home, "claude", "plugin", "skills", "running-a-workflow", "checks.cjs") +
 		" step begin checks write-checks --inputs /in/inputs.json *)"
+	grep := "Bash(grep -r -n -I --exclude-from=$QORY_HARNESS_HOME/modules/core/skills/run-artifacts/secret-files.txt -- *)"
 	check := func(name, settings string) {
 		t.Helper()
 		p := permissionsOf(t, settings)
 		allow := p["allow"].([]any)
-		if p["defaultMode"] != "dontAsk" || !slices.Contains(allow, any(checks)) || !slices.Contains(allow, any("Bash(/qory/qory artifact pull check-lock)")) ||
-			!slices.Contains(p["deny"].([]any), any("Edit(//work/**/.git/**)")) || strings.Contains(settings, "$QORY_HARNESS_HOME") {
+		if p["defaultMode"] != "dontAsk" || !slices.Contains(allow, any(checks)) ||
+			!slices.Contains(allow, any("Bash(/qory/qory artifact pull check-lock)")) ||
+			!slices.Contains(p["deny"].([]any), any("Edit(//work/**/.git/**)")) ||
+			strings.Contains(settings, "$QORY_HARNESS_HOME/claude") || !slices.Contains(allow, any(grep)) {
 			t.Errorf("%s: settings %s", name, settings)
 		}
 	}
@@ -129,6 +133,81 @@ func TestInlineSettingsOfACheckWriterSession(t *testing.T) {
 	_, err = inlineSettings("--settings", []string{"--settings", `{"permissions": []}`}, nil, home, "", checkWriterFolders(t), false)
 	if want := "set permissions in the Claude Code settings of the launch to a JSON object: the session that writes the locked checks adds rules to it, so the run does not start"; err == nil || err.Error() != want || ExitCode(err) != ExitInput {
 		t.Errorf("permissions that is no object: %v (exit %d), want %q", err, ExitCode(err), want)
+	}
+}
+
+// TestACheckWriterSessionGetsTheArtifactFolderItUses: the settings that qory run passes
+// allow report, check points and run verdict escalate on the folder where artifact pull
+// writes in the session. A checkout that the session can write keeps its artifacts in
+// .qory/artifacts, at each path of the checkout, and /tmp/qory-artifacts stays for a
+// session that has pulled nothing; a checkout that it cannot write uses
+// /tmp/qory-artifacts alone. A checkout path with a *, which a rule reads as any text, gets
+// no rules for its .qory/artifacts, and the run still starts. The additional directories
+// are /tmp/qory-artifacts and the folder of the home with the list of secret files that
+// the grep line reads.
+func TestACheckWriterSessionGetsTheArtifactFolderItUses(t *testing.T) {
+	rt, err := render.Lookup("claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, _ := settingsHome(t, "{}")
+	checks := filepath.Join(home, "claude", "plugin", "skills", "running-a-workflow", "checks.cjs")
+	rules := func(folder string) []string {
+		return []string{
+			"Bash(" + checks + " report * " + folder + "/.reports/*)",
+			"Bash(" + checks + " check points " + folder + "/points.json)",
+			"Bash(/qory/qory run verdict escalate --points " + folder + "/points.json)",
+			"Read(/" + folder + "/**)",
+			"Edit(/" + folder + "/**)",
+		}
+	}
+	for name, c := range map[string]struct {
+		root     string
+		readOnly bool
+		allowed  []string
+		refused  []string
+	}{
+		"a writable checkout in the wall": {workspaceInWall, false,
+			[]string{"/workspace/.qory/artifacts", "/tmp/qory-artifacts"}, []string{"/work/.qory/artifacts"}},
+		"a writable checkout at its path": {"/work", false,
+			[]string{"/work/.qory/artifacts", "/workspace/.qory/artifacts", "/tmp/qory-artifacts"}, nil},
+		"a checkout path with a *": {"/wo*rk", false,
+			[]string{"/workspace/.qory/artifacts", "/tmp/qory-artifacts"}, []string{"/wo*rk/.qory/artifacts"}},
+		"a read-only checkout": {"/work", true,
+			[]string{"/tmp/qory-artifacts"}, []string{"/work/.qory/artifacts", "/workspace/.qory/artifacts"}},
+	} {
+		folders, err := checkWriterFoldersOf(rt, "claude", []string{"check-lock"}, c.root, "/in", "write-checks", c.readOnly)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		got, err := inlineSettings("--settings", []string{"--verbose"}, nil, home, "", folders, true)
+		if err != nil || len(got) != 3 {
+			t.Fatalf("%s: %q, %v", name, got, err)
+		}
+		p := permissionsOf(t, got[2])
+		allow := p["allow"].([]any)
+		dirs := p["additionalDirectories"].([]any)
+		for _, folder := range c.allowed {
+			for _, rule := range rules(folder) {
+				if !slices.Contains(allow, any(rule)) {
+					t.Errorf("%s: no rule %s in %s", name, rule, got[2])
+				}
+			}
+			// Only a folder outside the checkout is an additional directory: one on that list
+			// must exist when Claude Code starts, and .qory/artifacts may not.
+			if outside := folder == "/tmp/qory-artifacts"; slices.Contains(dirs, any(folder)) != outside {
+				t.Errorf("%s: %s outside the checkout %v, additional directories %v", name, folder, outside, dirs)
+			}
+		}
+		want := filepath.Join(home, "modules", "core", "skills", "run-artifacts")
+		if !slices.Contains(dirs, any(want)) || len(dirs) != 2 {
+			t.Errorf("%s: additional directories %v, want /tmp/qory-artifacts and %s", name, dirs, want)
+		}
+		for _, folder := range c.refused {
+			if strings.Contains(got[2], folder) {
+				t.Errorf("%s: the settings name %s: %s", name, folder, got[2])
+			}
+		}
 	}
 }
 

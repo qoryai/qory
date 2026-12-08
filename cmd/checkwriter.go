@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/qoryai/qory/internal/checkout"
 	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/stack"
@@ -34,12 +35,13 @@ func lockTypes(workflows map[string]stack.Workflow, name string) []string {
 
 // checkWriter is what the settings of the session that writes the locked checks need:
 // guard, the runtime's [render.CheckWriterGuard]; locks, the types of [lockTypes]; write,
-// the folders of the checkout that the session edits; in, the run's inputs folder, at the
-// same path in the wall; and workflow, the session's workflow.
+// the folders of the checkout that the session edits; artifacts, the folders where
+// artifact pull may write in the session; in, the run's inputs folder, at the same path in
+// the wall; and workflow, the session's workflow.
 type checkWriter struct {
-	guard        render.CheckWriterGuard
-	locks, write []string
-	in, workflow string
+	guard                   render.CheckWriterGuard
+	locks, write, artifacts []string
+	in, workflow            string
 }
 
 // checkWriterFoldersOf is the folders of the session of workflow that writes the locked
@@ -48,7 +50,18 @@ type checkWriter struct {
 // reference, and whose inputs folder is in. A runtime with no [render.CheckWriterGuard],
 // or one that inlines no settings, stops the session before it starts, with
 // [textNoCheckWriterGuard]: qory cannot limit its commands.
-func checkWriterFoldersOf(rt render.Runtime, runtime string, locks []string, root, in, workflow string) (*reviewFolders, error) {
+//
+// The artifact folders are those of [openArtifactStore] in the session: with readOnly, a
+// checkout that the session cannot write, [tempStoreDir] alone; otherwise the checkout's
+// .qory/artifacts at each path of the checkout, then [tempStoreDir], where a session that
+// has pulled nothing writes its points. The session sees the checkout at [workspaceInWall]
+// when the run's policy names its image by its reference, and at root otherwise. A
+// checkout path with a *, which a rule reads as any text, gets no rules for its
+// .qory/artifacts: there the session's report, points check and escalate are refused, as
+// before the session got the checkout's store. The run still starts, and the rules of
+// /workspace/.qory/artifacts and [tempStoreDir] stay.
+func checkWriterFoldersOf(rt render.Runtime, runtime string, locks []string, root, in, workflow string,
+	readOnly bool) (*reviewFolders, error) {
 	guard, ok := render.CheckWriterGuardOf(rt)
 	if !ok {
 		return nil, &runLineError{fmt.Errorf(textNoCheckWriterGuard, runtime)}
@@ -57,17 +70,25 @@ func checkWriterFoldersOf(rt render.Runtime, runtime string, locks []string, roo
 	if root != workspaceInWall {
 		write = append(write, workspaceInWall)
 	}
-	return &reviewFolders{writer: &checkWriter{guard: guard, locks: locks, write: write, in: in, workflow: workflow}}, nil
+	var artifacts []string
+	for _, dir := range write {
+		if !readOnly && !strings.Contains(dir, "*") {
+			artifacts = append(artifacts, filepath.Join(checkout.QoryDir(dir), artifactsDir))
+		}
+	}
+	artifacts = append(artifacts, tempStoreDir)
+	writer := &checkWriter{guard: guard, locks: locks, write: write, artifacts: artifacts, in: in, workflow: workflow}
+	return &reviewFolders{writer: writer}, nil
 }
 
 // checkWriterRules is the settings of the session that writes the locked checks, the JSON
 // that the guard of f.writer makes of object, the runtime's settings, see
-// [render.CheckWriterGuard]: the session runs only its commands, reads and writes
-// [tempStoreDir], where artifact pull writes, and edits the folders of f.writer but no git
-// folder. The error of the guard stops the run.
+// [render.CheckWriterGuard]: the session runs only its commands, reads and writes the
+// artifact folders of f.writer, where artifact pull writes, see [checkWriterFoldersOf], and
+// edits the folders of f.writer but no git folder. The error of the guard stops the run.
 func checkWriterRules(object map[string]any, shown, home string, f reviewFolders) ([]byte, error) {
 	data, err := f.writer.guard.CheckWriterSettings(object, shown, render.CheckWriterPlaces{
-		Home: home, Artifacts: tempStoreDir, Locks: f.writer.locks, Write: f.writer.write,
+		Home: home, Artifacts: f.writer.artifacts, Locks: f.writer.locks, Write: f.writer.write,
 		Inputs: f.writer.in, Workflow: f.writer.workflow,
 	})
 	if err != nil {

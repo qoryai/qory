@@ -79,10 +79,17 @@ func runScriptWith(t *testing.T, dir, start, tested string, full suite.Full, hoo
 	return 0, out.String()
 }
 
-// scriptCommand is the command of [runScriptWith], not yet started.
+// scriptCommand is the command of [runScriptWith], not yet started, for a session whose
+// fault file qory does not read.
 func scriptCommand(t *testing.T, dir, start, tested string, full suite.Full, hooksPath bool, extra ...string) *exec.Cmd {
 	t.Helper()
-	words, err := suite.Command(start, tested, full)
+	return scriptCommandOf(t, dir, start, tested, full, hooksPath, false, extra...)
+}
+
+// scriptCommandOf is [scriptCommand] with fault, whether qory reads the session's fault file.
+func scriptCommandOf(t *testing.T, dir, start, tested string, full suite.Full, hooksPath, fault bool, extra ...string) *exec.Cmd {
+	t.Helper()
+	words, err := suite.Command(start, tested, full, fault)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -428,9 +435,9 @@ func TestEachGitOfTheScriptFetchesNoMissingObject(t *testing.T) {
 			t.Errorf("the clone's upload-pack does not have the name %s: %q", name, args)
 		}
 	}
-	if a, _ := suite.Command("", "", suite.Full{Command: "true"}); a != nil {
-		if b, _ := suite.Command("", "", suite.Full{Command: "true"}); b[len(b)-1] == a[len(a)-1] {
-			t.Errorf("two scripts have the same protocol name %s", a[len(a)-1])
+	if a, _ := suite.Command("", "", suite.Full{Command: "true"}, false); a != nil {
+		if b, _ := suite.Command("", "", suite.Full{Command: "true"}, false); b[len(b)-2] == a[len(a)-2] {
+			t.Errorf("two scripts have the same protocol name %s", a[len(a)-2])
 		}
 	}
 }
@@ -540,12 +547,12 @@ func TestCommandRefusesWhatTheScriptCannotTake(t *testing.T) {
 		"a result option": {first, suite.Full{Command: "true", ResultFile: "-x.xml"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if words, err := suite.Command(c.start, "", c.full); err == nil {
+			if words, err := suite.Command(c.start, "", c.full, false); err == nil {
 				t.Errorf("Command = %q, want an error", words)
 			}
 		})
 	}
-	words, err := suite.Command("", first, suite.Full{Command: "make test; echo '$(x)'", ResultFile: "junit.xml"})
+	words, err := suite.Command("", first, suite.Full{Command: "make test; echo '$(x)'", ResultFile: "junit.xml"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

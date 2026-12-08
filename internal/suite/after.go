@@ -32,6 +32,11 @@ const (
 	maxGitErrorLines = 20
 )
 
+// faultFile is the fault file that a session leaves in the outbox of the workspace, see
+// contracts/harness/v1/fault.schema.json: when qory reads it for the session, the script runs
+// no command while it is there.
+const faultFile = ".qory/outbox/fault.json"
+
 // HeadMarker is the start of the first line that the script prints to standard output once
 // it has cloned HEAD, before the suite's command runs and before anything else reaches
 // standard output: HeadMarker and the commit that the suite runs on. The status file has
@@ -58,16 +63,19 @@ const (
 
 // script is the shell script of the after step. Its arguments are the full row's command,
 // its result file ("" for none), the commit that the session started at ("" for none), the
-// commit that the run has a suite result for ("" for none) and the protocol name of
-// [scriptGit]. The command and the result file are arguments, never part of the script's
-// text.
+// commit that the run has a suite result for ("" for none), the protocol name of
+// [scriptGit], and "1" when qory reads the session's fault file ("" when it does not). The
+// command and the result file are arguments, never part of the script's text.
 //
-// The script clears [StateFolder]. When git cannot read HEAD, or HEAD has no commit but
-// the session started at one, it exits 72. When HEAD is the tested commit, or has no
-// commit and the session started at none, it writes "skipped" to the status file and exits
-// 0. Otherwise it clones HEAD into a new folder of the container with git, hooks off and
-// no hard link, so no file that the agent left untracked or ignored reaches the suite.
-// Each git of the script starts with [scriptGit]. The read of HEAD keeps its standard
+// The script clears [StateFolder]. When qory reads the session's fault file and the
+// workspace has [faultFile], as a file, a folder or a link, in a .qory and an outbox that are
+// folders and no links, as qory reads it, it writes "skipped" to the status file and exits 0: the harness stopped on a fault of its setup, and qory ends the run on the
+// file before it reads the suite. When git cannot read HEAD, or HEAD has no commit but the
+// session started at one, it exits 72. When HEAD is the tested commit, or has no commit and
+// the session started at none, it writes "skipped" to the status file and exits 0.
+// Otherwise it clones HEAD into a new folder of the container with git, hooks off and no
+// hard link, so no file that the agent left untracked or ignored reaches the suite. Each
+// git of the script starts with [scriptGit]. The read of HEAD keeps its standard
 // output, the commit. The clone and the checkout send theirs to /dev/null. Each sends its
 // standard error to [gitError]. So no filter, attribute or file name of the commit reaches
 // the step's standard output before the marker. When the script exits 71 or 72, it prints
@@ -77,12 +85,17 @@ const (
 // standard output, writes "ran <commit>" to the status file and runs the command with a
 // home folder that the command can write. It copies the result file to the folder, and
 // exits with the command's status.
-var script = `cmd=$1; file=$2; start=$3; tested=$4; proto=$5
+var script = `cmd=$1; file=$2; start=$3; tested=$4; proto=$5; fault=$6
 d=` + StateFolder + `
 err=` + gitError + `
 if ! rm -rf "$d" || ! mkdir -m 700 "$d" || ! true >"$err"; then
   echo "qory: could not make the folder $d in the workspace." >&2
   exit 70
+fi
+if [ -n "$fault" ] && [ -d .qory ] && [ ! -L .qory ] && [ -d .qory/outbox ] && [ ! -L .qory/outbox ] &&
+  { [ -e ` + faultFile + ` ] || [ -L ` + faultFile + ` ]; }; then
+  echo skipped >"$d/status"
+  exit 0
 fi
 reason() {
   n=0
@@ -175,12 +188,14 @@ var (
 // Command is the command of the session's after step, SessionSpec.After, that runs the
 // full suite of full on the commit that HEAD has in the workspace when the session ends,
 // unless HEAD is tested, the commit that the run has a suite result for, or "" for none.
-// start is the commit the session started at, or "" for none. The script is described at
+// start is the commit the session started at, or "" for none. With fault, the session's
+// fault file is one that qory reads, and the script runs no command when the workspace has
+// it; without, a fault file in the workspace changes nothing. The script is described at
 // [script]; each call makes a new protocol name for it.
 // shortcut: tested is not checked for its form, since a value that is no commit id never
 // equals HEAD and the suite runs; replace it when a caller passes a value that is not
 // from a marker line.
-func Command(start, tested string, full Full) ([]string, error) {
+func Command(start, tested string, full Full, fault bool) ([]string, error) {
 	switch {
 	case len(full.Command) > MaxCommandBytes || strings.ContainsRune(full.Command, 0):
 		return nil, ErrBadCommand
@@ -189,7 +204,11 @@ func Command(start, tested string, full Full) ([]string, error) {
 	case full.ResultFile != "" && !CleanResultPath(full.ResultFile):
 		return nil, ErrBadResultFile
 	}
-	return []string{"sh", "-c", script, "sh", full.Command, full.ResultFile, start, tested, hostgit.NoProtocolName()}, nil
+	armed := ""
+	if fault {
+		armed = "1"
+	}
+	return []string{"sh", "-c", script, "sh", full.Command, full.ResultFile, start, tested, hostgit.NoProtocolName(), armed}, nil
 }
 
 // State is how a suite ended. Failed, Timeout and Stopped are red; Skipped is no suite.

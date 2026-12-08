@@ -1068,7 +1068,7 @@ func TestTheTestedCommitIsTheMarkerCommitOfALastSuiteWithAResultFile(t *testing.
 				workflow: "fix", plan: "build-plan", written: true, last: c.last,
 				run: apiRun{api: api, dir: t.TempDir()}, spec: spec, runID: "r1", walled: true, fullSuite: true, said: func(string) {},
 			})
-			if r == nil || len(spec.After) != 9 || spec.After[7] != c.want || len(spec.After[6]) != 40 {
+			if r == nil || len(spec.After) != 10 || spec.After[7] != c.want || len(spec.After[6]) != 40 {
 				t.Errorf("suite %v, After %q, want the tested commit %q after the start commit", r, spec.After, c.want)
 			}
 		})
@@ -1213,9 +1213,9 @@ func TestAPushedProposalChangesNoSuiteCommandOfALaterSession(t *testing.T) {
 	}
 	before := after()
 	api.add(fakeVersion{artifact: "proposal", name: "main", number: 2, runID: "r1", file: "proposal.md", content: strings.Replace(buildPlanText, "make test", "true", 1)})
-	// The last argument is the script's random protocol name, new for each call.
-	last := len(before) - 1
-	if got := after(); before[4] != "make test" || len(got) != len(before) || !slices.Equal(got[:last], before[:last]) {
+	// The argument before the last is the script's random protocol name, new for each call.
+	proto := len(before) - 2
+	if got := after(); before[4] != "make test" || len(got) != len(before) || !slices.Equal(got[:proto], before[:proto]) || got[proto+1] != before[proto+1] {
 		t.Errorf("After = %q, want %q", got, before)
 	}
 }
@@ -1486,7 +1486,7 @@ func TestAWorkflowWithNoPlanGetsTheAfterStepThatChecksWhetherHeadMoved(t *testin
 		run: apiRun{api: api, dir: t.TempDir()}, spec: spec, runID: "r1", walled: true, fullSuite: true,
 		workflow: "fix", said: func(string) {}, last: &suiteRecord{path: "/x/suite-1.json", head: suiteSHA},
 	})
-	if r == nil || r.fault != nil || r.noPlan == nil || len(spec.After) != 9 || spec.After[4] != noPlanCommand || spec.After[5] != "" || spec.After[7] != spec.After[6] || spec.After[6] == "" {
+	if r == nil || r.fault != nil || r.noPlan == nil || len(spec.After) != 10 || spec.After[4] != noPlanCommand || spec.After[5] != "" || spec.After[7] != spec.After[6] || spec.After[6] == "" {
 		t.Fatalf("suite %+v, After %q", r, spec.After)
 	}
 	if api.indexCalls != 0 {

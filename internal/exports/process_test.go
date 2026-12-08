@@ -378,6 +378,11 @@ func TestProcessSchemaMatchesTheReader(t *testing.T) {
 		{strings.Replace(process, "name: Answer", "name: 3", 1), true},
 		{strings.Replace(process, "name: Answer", `name: ""`, 1), true},
 		{process + structured("submission") + "submit: {type: submission, send: end_of_run}\n", false},
+		{process + "artifact_types:\n  - {name: review-notes, audience: agents}\n  - {name: mockup, audience: people}\n  - {name: screenshot}\n", true},
+		{process + "artifact_types:\n  - {name: a-type, base_view: file, size_limit: 1, max_files: 1, audience: agents}\n", true},
+		{process + "artifact_types:\n  - {name: review-notes, audience: machines}\n", false},
+		{process + "artifact_types:\n  - {name: a-type, base_view: file, size_limit: 1, max_files: 1, audience: machines}\n", false},
+		{process + "artifact_types:\n  - {name: review-notes, audience: ~}\n", false},
 		{process + "type_settings: {json_schema: {type: object, required: [full_suite], properties: {full_suite: {type: boolean}}}}\n", true},
 		{process + "type_settings: {json_schema: {}}\n", true},
 		{process + "type_settings: {}\n", false},
@@ -548,14 +553,17 @@ func custom(view, rest string) string {
 }
 
 // TestVerifyPassesArtifactTypes is each shape of artifact_types that passes: a name
-// alone, a custom type of each base view at its limits, a list with no entries, and a
-// JSON Schema in each draft that a custom type may use.
+// alone, a name with withdrawable or audience, a custom type of each base view at its
+// limits, a list with no entries, and a JSON Schema in each draft that a custom type may
+// use.
 func TestVerifyPassesArtifactTypes(t *testing.T) {
 	for _, body := range []string{
 		" []",
 		"\n  - name: mockup",
 		"\n  - {name: acceptance-lock, withdrawable: false}\n  - {name: build-ledger, withdrawable: true}",
 		custom("document", "size_limit: 10485760, max_files: 20, withdrawable: false"),
+		"\n  - {name: review-notes, audience: agents}\n  - {name: mockup, audience: people, withdrawable: false}",
+		custom("structured", "size_limit: 1, max_files: 1, json_schema: {}, audience: agents"),
 		"\n  - name: \"t-123\"\n  - name: a-1-b",
 		"\n  - name: " + strings.Repeat("a", 64),
 		custom("document", "size_limit: 10485760, max_files: 20"),
@@ -605,14 +613,21 @@ func TestVerifyChecksArtifactTypes(t *testing.T) {
 		{"\n  - {name: -a}", "Rename entry 1 of artifact_types.\n  A name is lowercase letters and digits in groups joined by single hyphens, starting with a letter, at most 64 bytes.\n  The name is " + `"-a"` + ".\n  The entry is in {file}."},
 		{"\n  - {name: \"a\\n\"}", "Rename entry 1 of artifact_types.\n  A name is lowercase letters and digits in groups joined by single hyphens, starting with a letter, at most 64 bytes.\n  The name is " + `"a\n"` + ".\n  The entry is in {file}."},
 		{"\n  - {name: " + strings.Repeat("a", 65) + "}", "Rename entry 1 of artifact_types.\n  A name is lowercase letters and digits in groups joined by single hyphens, starting with a letter, at most 64 bytes.\n  The name is " + `"` + strings.Repeat("a", 65) + `"` + ".\n  The entry is in {file}."},
-		{"\n  - {name: mockup, owner: acme}", "Remove the key \"owner\" from entry 1 of artifact_types.\n  An artifact type has only name, base_view, size_limit, max_files, json_schema, withdrawable, and deliver.\n  The entry is in {file}."},
-		{"\n  - {name: mockup, [a]: b}", "Remove the key a list from entry 1 of artifact_types.\n  An artifact type has only name, base_view, size_limit, max_files, json_schema, withdrawable, and deliver.\n  The entry is in {file}."},
+		{"\n  - {name: mockup, owner: acme}", "Remove the key \"owner\" from entry 1 of artifact_types.\n  An artifact type has only name, base_view, size_limit, max_files, json_schema, withdrawable, audience, and deliver.\n  The entry is in {file}."},
+		{"\n  - {name: mockup, [a]: b}", "Remove the key a list from entry 1 of artifact_types.\n  An artifact type has only name, base_view, size_limit, max_files, json_schema, withdrawable, audience, and deliver.\n  The entry is in {file}."},
 		{"\n  - {name: mockup, withdrawable: \"no\"}", "Set withdrawable of artifact type mockup to true or false.\n  withdrawable is \"no\".\n  The type is in {file}."},
 		{"\n  - {name: mockup, withdrawable: !!bool no}", "Set withdrawable of artifact type mockup to true or false.\n  withdrawable is \"no\".\n  The type is in {file}."},
 		{"\n  - {name: mockup, withdrawable: !!bool off}", "Set withdrawable of artifact type mockup to true or false.\n  withdrawable is \"off\".\n  The type is in {file}."},
 		{"\n  - {name: mockup, withdrawable: ~}", "Set withdrawable of artifact type mockup to true or false.\n  withdrawable is null.\n  The type is in {file}."},
 		{"\n  - {name: mockup, withdrawable: [a]}", "Set withdrawable of artifact type mockup to true or false.\n  withdrawable is a list.\n  The type is in {file}."},
-		{"\n  - {name: mockup, withdrawable: false, owner: acme}", "Remove the key \"owner\" from entry 1 of artifact_types.\n  An artifact type has only name, base_view, size_limit, max_files, json_schema, withdrawable, and deliver.\n  The entry is in {file}."},
+		{"\n  - {name: mockup, audience: machines}", "Set audience of artifact type mockup to people or agents, or remove it.\n  audience is \"machines\".\n  The type is in {file}."},
+		{"\n  - {name: mockup, audience: Agents}", "Set audience of artifact type mockup to people or agents, or remove it.\n  audience is \"Agents\".\n  The type is in {file}."},
+		{"\n  - {name: mockup, audience: \"\"}", "Set audience of artifact type mockup to people or agents, or remove it.\n  audience is \"\".\n  The type is in {file}."},
+		{"\n  - {name: mockup, audience: ~}", "Set audience of artifact type mockup to people or agents, or remove it.\n  audience is null.\n  The type is in {file}."},
+		{"\n  - {name: mockup, audience: [agents]}", "Set audience of artifact type mockup to people or agents, or remove it.\n  audience is a list.\n  The type is in {file}."},
+		{"\n  - {name: mockup, audience: true}", "Set audience of artifact type mockup to people or agents, or remove it.\n  audience is \"true\".\n  The type is in {file}."},
+		{"\n  - {name: mockup, audience: agents, audience: people}", "Remove the second audience from entry 1 of artifact_types.\n  The entry has the key twice.\n  The entry is in {file}."},
+		{"\n  - {name: mockup, withdrawable: false, owner: acme}", "Remove the key \"owner\" from entry 1 of artifact_types.\n  An artifact type has only name, base_view, size_limit, max_files, json_schema, withdrawable, audience, and deliver.\n  The entry is in {file}."},
 		{"\n  - {name: mockup, withdrawable: false, size_limit: 1}", "Add base_view and max_files to artifact type mockup, or leave only its name.\n  A custom type has base_view, size_limit, and max_files.\n  The type is in {file}."},
 		{"\n  - {name: mockup, name: screenshot}", "Remove the second name from entry 1 of artifact_types.\n  The entry has the key twice.\n  The entry is in {file}."},
 		{"\n  - {name: a-type, size_limit: 1}", "Add base_view and max_files to " + name + ", or leave only its name.\n  A custom type has base_view, size_limit, and max_files.\n  The type is in {file}."},

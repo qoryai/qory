@@ -43,12 +43,14 @@ func laterAnswer(n int, runtime, credential string, minutes int) string {
 
 // loopJoin is one join of a [loopRun]: the session's spec, the route's status for a
 // request of the session's number and of the number before it, during the join, and the
-// harness report and inputs.json of the run's home then.
+// harness report and inputs.json of the run's home then, and outputs.json of the home and of
+// the inputs folder in/ that the session mounts.
 type loopJoin struct {
 	spec              session.SessionSpec
 	served, servedOld int
 	report            report.Report
 	inputs            string
+	outputs, inOutput string
 }
 
 // loopRun is what a run of several sessions came to.
@@ -109,6 +111,14 @@ func runLoop(t *testing.T, s loopSetup) loopRun {
 		if found, _ := filepath.Glob(filepath.Join(r.home, "*", "inputs.json")); len(found) == 1 {
 			b, _ := os.ReadFile(found[0])
 			j.inputs = string(b)
+			b, _ = os.ReadFile(filepath.Join(filepath.Dir(found[0]), "outputs.json"))
+			j.outputs = string(b)
+		}
+		for _, m := range spec.Mounts {
+			if filepath.Base(m.Path) == "in" && m.ReadOnly {
+				b, _ := os.ReadFile(filepath.Join(m.Path, "outputs.json"))
+				j.inOutput = string(b)
+			}
 		}
 		r.joins = append(r.joins, j)
 		mu.Unlock()
@@ -1021,6 +1031,25 @@ func qoryMembers(t *testing.T, inputs string) map[string]json.RawMessage {
 		t.Fatalf("inputs.json %q: %v", inputs, err)
 	}
 	return doc.Qory
+}
+
+// TestEachSessionGetsOutputsJSONBesideItsInputs is a run of two sessions with no run API:
+// each session finds outputs.json with [] beside inputs.json in its home and in its inputs
+// folder. Session 2 gets the files again, since qory removed session 1's before it wrote
+// them.
+func TestEachSessionGetsOutputsJSONBesideItsInputs(t *testing.T) {
+	r := runLoop(t, loopSetup{answers: []string{laterAnswer(2, "claude", "example-provider-2", 30)}})
+	if r.err != nil || len(r.joins) != 2 {
+		t.Fatalf("%d joins, %v (exit %d)\n%s", len(r.joins), r.err, cmd.ExitCode(r.err), r.out)
+	}
+	for i, j := range r.joins {
+		if j.outputs != "[]\n" || j.inOutput != "[]\n" {
+			t.Errorf("session %d: outputs.json is %q in the home and %q in the inputs folder, want [] in both", i+1, j.outputs, j.inOutput)
+		}
+		if _, ok := qoryMembers(t, j.inputs)["outputs"]; ok {
+			t.Errorf("session %d: inputs.json has qory.outputs: %s", i+1, j.inputs)
+		}
+	}
 }
 
 // TestASessionStoppedForNoProgressIsInTheNextSessionsInputs is a run of two sessions on a

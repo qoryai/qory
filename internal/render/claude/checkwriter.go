@@ -26,8 +26,8 @@ func checkWriterSkills(home string) string {
 //   - Claude Code splits a command at &&, ||, ;, |, |&, & and newlines, and every part must
 //     match a rule, so "<checks script> resume; npm test" needs a rule for npm test.
 //   - An allow rule does not match past a leading assignment, other than of a variable that
-//     Claude Code lists as known-safe. Each command starts with an absolute path, git or
-//     find, never with *, so QORY_HARNESS_HOME=/x <checks script> matches no rule. A deny
+//     Claude Code lists as known-safe. Each command starts with an absolute path, git, find,
+//     ls or grep, never with *, so QORY_HARNESS_HOME=/x <checks script> matches no rule. A deny
 //     rule matches past any leading assignment.
 //   - A subagent gets the session's rules (https://code.claude.com/docs/en/sub-agents,
 //     "Built-in subagents" and "Restrict which tools a subagent can use"), so the rule of
@@ -73,11 +73,18 @@ func gitFolderRules(dir string) []string {
 //   - permissions.allow: every Bash rule of settings removed, so the composed settings add
 //     no command; then the [bashRules] of the allowed commands of
 //     [render.CheckWriterCommands] for p, an Edit rule for each folder of p.Write, and a
-//     Read and an Edit rule for p.Artifacts.
+//     Read and an Edit rule for each folder of p.Artifacts.
 //   - permissions.deny: the [bashRules] of its denied commands, and [gitFolderRules] of
 //     each folder of p.Write, so no file tool writes a hook or a config entry of a .git;
 //     a program that the session runs can still write one, see [bashRules].
-//   - permissions.additionalDirectories: p.Artifacts.
+//   - permissions.additionalDirectories: each folder of p.Artifacts outside the folders of
+//     p.Write, such as /tmp/qory-artifacts, then the folder of the home with the list of
+//     secret files, [render.SecretFilesFolder], which the grep line reads when
+//     permissions.blockReadsOutsideWorkingDirectories is set. The checkout's
+//     .qory/artifacts is left out, as it lies in the checkout, where the session starts.
+//     qory's note at preparation.FreshHome (internal/preparation/home.go) says that Claude
+//     Code reads the list when it starts and leaves out a folder that does not exist then;
+//     FreshHome makes /tmp/qory-artifacts only for a run that cannot write its checkout.
 //   - permissions.defaultMode: dontAsk, which denies every command and edit that no rule
 //     allows, without a prompt, and permissions.disableBypassPermissionsMode, with
 //     disableAutoMode, "disable", so no mode of the session runs a tool that no rule allows.
@@ -86,17 +93,17 @@ func gitFolderRules(dir string) []string {
 //     them.
 //
 // A home, an artifact folder, an inputs folder, a workflow or a lock type with a * stops
-// it, because a Bash rule reads the * as any text. An empty p.Artifacts or p.Inputs, no
-// p.Write or an empty folder of it stops it, because its rule would cover every file. A
+// it, because a Bash rule reads the * as any text. An empty p.Inputs, no p.Artifacts or
+// p.Write, or an empty folder of either stops it, because its rule would cover every file. A
 // permissions that is no object, and an allow, a deny or an additionalDirectories that is
 // no array, stop it.
 func (claude) CheckWriterSettings(settings map[string]any, shown string, p render.CheckWriterPlaces) ([]byte, error) {
-	for _, v := range append([]string{p.Home, p.Artifacts, p.Inputs, p.Workflow}, p.Locks...) {
+	for _, v := range slices.Concat([]string{p.Home}, p.Artifacts, []string{p.Inputs, p.Workflow}, p.Locks) {
 		if strings.Contains(v, "*") {
 			return nil, fmt.Errorf("remove the * from %s: a Bash rule reads it as any text, so the run does not start", v)
 		}
 	}
-	if p.Artifacts == "" || p.Inputs == "" || len(p.Write) == 0 || slices.Contains(p.Write, "") {
+	if p.Inputs == "" || len(p.Artifacts) == 0 || slices.Contains(p.Artifacts, "") || len(p.Write) == 0 || slices.Contains(p.Write, "") {
 		return nil, errors.New("give each folder of the session that writes the locked checks a path: an empty one would cover every file, so the run does not start")
 	}
 	commands, denied := render.CheckWriterCommands(p, checkWriterSkills(p.Home))
@@ -109,12 +116,20 @@ func (claude) CheckWriterSettings(settings map[string]any, shown string, p rende
 		}
 		allow = append(allow, pathRule("Edit", dir))
 	}
-	allow = append(allow, pathRule("Read", p.Artifacts), pathRule("Edit", p.Artifacts))
+	var outside []string
+	for _, dir := range p.Artifacts {
+		allow = append(allow, pathRule("Read", dir), pathRule("Edit", dir))
+		if !slices.ContainsFunc(p.Write, func(w string) bool { return dir == w || strings.HasPrefix(dir, strings.TrimSuffix(w, "/")+"/") }) {
+			outside = append(outside, dir)
+		}
+	}
 	withoutBashRules(settings)
 	settings["disableSkillShellExecution"] = true
 	settings["disableBundledSkills"] = true
 	settings["disableAutoMode"] = "disable"
-	return withRules(settings, shown, "the session that writes the locked checks", deny, allow, []string{p.Artifacts})
+	// The grep line reads the list of secret files in the home, outside the working folders.
+	outside = append(outside, filepath.Join(p.Home, filepath.FromSlash(render.SecretFilesFolder)))
+	return withRules(settings, shown, "the session that writes the locked checks", deny, allow, outside)
 }
 
 // withoutBashRules removes each Bash rule from permissions.allow of settings: the tool name

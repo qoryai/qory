@@ -2,7 +2,7 @@
 
 What `qory harness compose` reads and what it writes.
 
-## Thirteen files
+## Fourteen files
 
 | File | Lives in | Defines |
 |---|---|---|
@@ -12,6 +12,7 @@ What `qory harness compose` reads and what it writes.
 | a role contract | optional; a file of a module that declares an agents role, at the path that `roles.agents.<role>.contract` in the module's `qory-module.yaml` is set to | the parts an agent needs to fill the role: level-2 headings, front-matter keys, tools, a tier, and the form of its report (§The role contract). The compose checks every agent that fills the role against it; the harness's checks read the report's form |
 | `qory.yaml`, or `harness.yaml` | the repository root, committed; the user's configuration directory and the checkout's ancestor directories, for the machine | the repository's document and the machine's: under `harness`, this repository's stack, its target and modules, or the stack it extends, the target it composes it for, the modules it appends and the workflow hooks it adds, and the runtime and model this machine composes for; under `worktree`, what a worktree of the repository needs and where the machine puts one; under `exports`, the stacks and modules this repository publishes for others, by name (§Exports); `git` and `env` (§The configuration) |
 | an output | `.qory/outbox/<type>/` of the checkout, or of the working folder of a run with no repository | what a session writes for a type of its stage's outputs, which qory stores as a version of the type (§Outputs). No compose reads it |
+| a fault file | `.qory/outbox/fault.json` of the checkout, or of the working folder of a run with no repository | the reason of a session that stopped on a fault of the harness's setup, which ends the run failed with `harness_invalid` (§Outputs). No compose reads it |
 | an acceptance criteria document | the file of a version of a structured artifact type for a work item's acceptance criteria | a summary of what the work item must achieve and the criteria that say when it is achieved, each with its check (§The acceptance criteria format). No compose reads it |
 | a verification document | the file of a version of a structured artifact type for a work item's verification | the result of checking the criteria against one version of the work (§The verification format). No compose reads it |
 | a questions document | the file of a version of the artifact type `questions` | a work item's questions, their answers and the decisions of its runs (§The questions format). No compose reads it |
@@ -713,7 +714,7 @@ module's other files (§The module manifest).
 #### Artifact types
 
 An artifact is a typed, versioned result of a work item. Each entry of `artifact_types`
-is a standard type, `name` alone or with `withdrawable`, or a custom type, with these keys and no others:
+is a standard type, `name` alone or with `withdrawable`, `audience` or both, or a custom type, with these keys and no others:
 
 | Key | Meaning |
 |---|---|
@@ -723,11 +724,12 @@ is a standard type, `name` alone or with `withdrawable`, or a custom type, with 
 | `max_files` | the most files of one version, a whole number from 1 to 20; exactly 1 for `structured` |
 | `json_schema` | the JSON Schema of the file, exactly when `base_view` is `structured` |
 | `withdrawable` | optional, `true` or `false`, and `true` when the entry has none: whether a run may withdraw a name of the type with `qory artifact push --withdraw`. A standard type and a custom type may both set it. qory refuses any other value, such as `"no"`, with the fix on the first line and the file on the last |
+| `audience` | optional, `people` or `agents`, and `people` when the entry has none: who the type is for. A standard type and a custom type may both set it. qory passes the key on unchanged, and refuses any other value, such as `machines` |
 | `deliver` | optional, an object with one required member `send`, `end_of_run` or `after_gate`. `deliver` marks a type that Apiary delivers to the target in the run documents: `end_of_run` at the end of the run, and `after_gate` after the gate of the run's stage passes, and until then qory stores the version. A type without `deliver` is stored and never delivered. Only a custom structured type has `deliver`, with a `size_limit` of at most 786432 bytes, and its `json_schema` has the root `type` `object`, so that no value but an object validates, and a top-level property `target` that is the primitive `reference`: a `$ref` to `https://qory.dev/contracts/harness/v1/primitives.schema.json#/$defs/reference`, or a copy of that definition written out under `$defs`, where each definition that it refers to under `$defs` is the definition of that name in the primitives, each directly, in an `allOf`, or through a `$ref` to a definition under `$defs`. The `target` has no `type` beside the reference but `object`, on the property or in an `allOf` entry. Its name is in the `required` list of the root, and only the root list counts. A schema fails when `$id`, `$anchor` or `$dynamicAnchor` is a key anywhere in it, also as the name of a property or a definition, because `$id` changes where a `$ref` points. It fails when the root `$schema` is anything other than `https://json-schema.org/draft/2020-12/schema`, with or without a final `#`, because draft-07 ignores the keys next to a `$ref`; a `$schema` below the root is no draft and passes. It fails when the `$ref` that leads to the `target` goes through a `$defs` name with a character other than a letter, a digit, `_` or `-`, because the compiler decodes `%`, `~0` and `~1` and splits a name at `/`. A top-level property may have the keyword `x-qory-fill` with one of these values, each on one property at most: `pushed-commits` on a list whose `items` are the primitive `reference` (the commits qory pushed to the target, oldest first), `pushed-head` and `pushed-base` on a `reference` (the last pushed commit, and the commit the run started at), which a property with a mark takes through a `$ref`, to the primitives or to a local `$defs` `reference`, because a written-out copy with the mark is not the primitive `reference`, and with no `type` beside the `$ref` but `object`, `pushed-branch` and `pushed-base-branch` on a string, and `pushed-commits-left-out` on an integer. `x-qory-fill` fails on `target`, because `target` is the destination and qory fills only other members, and below the top level (the root, `$defs`, `items`, a nested property), on a property of another shape, with another value, and in a type without `deliver`, because qory fills a member only for a type that Apiary delivers. A nested property or a definition named `x-qory-fill` fails too, as does a property of that name in a type without `deliver`, because qory reads the name as the mark. qory checks the `target` and the marks, and fills both when it stores an output (§Outputs) |
 
 A custom type has `base_view`, `size_limit` and `max_files`. qory has no list of standard
-types: a name alone, or a name with `withdrawable` alone, passes for any name of the right
-form.
+types: a name alone, or a name with `withdrawable`, `audience` or both, passes for any name
+of the right form.
 
 ```yaml
 artifact_types:
@@ -837,10 +839,13 @@ output to the outbox, the folder whose absolute path `inputs.json` has as `qory.
 string: `.qory/outbox` at the top of the checkout, or in the working folder of a run with no
 repository. A run with no outbox has no `qory.outbox`. The outbox
 is in the checkout's `.git/info/exclude`, and a push whose commits have a path under it
-stops. `inputs.json` has the stage's outputs as `qory.outputs`: a list in the stage's
-order, each with `type`, `required` and `schema`, the type's `json_schema` with each
-`$ref` to the primitives written out, or `null` for a type that the composed
-`process.yaml` does not define, and `[]` for a stage with none.
+stops. The stage's outputs are in `outputs.json`, which qory writes beside each
+`inputs.json` of the session: in the inputs folder, mode 0600, and in the home, mode 0644.
+The push checks' copy of `inputs.json` has no `outputs.json` beside it. The file is a
+JSON list in the stage's order, each entry with `type`, `required` and `schema`: the
+type's `json_schema` with each `$ref` to the primitives written out, or `null` for a type
+that the composed `process.yaml` does not define. The list is `[]` for a stage with no
+output and for a run with no run API. `inputs.json` has no `qory.outputs`.
 
 | Type | The session writes |
 |---|---|
@@ -862,6 +867,21 @@ SHA-256 of the target's `collection`, such as `t-e047707709a59e682f6b3df0e394d0b
 goes from the outbox. A session that did not succeed stores nothing. qory checks an output
 that exists. Qory Apiary checks that the required outputs exist when the stage's last session
 succeeds, so a session may end with no output: qory pushes its commits, as after every session.
+
+A session that stopped on a fault of the harness's setup writes `fault.json` to the outbox
+in place of a verdict: one JSON object with one member, `reason`, one line of 1 to 500
+characters for the person who reads the run's log, such as `{"reason": "The checks script
+exited 2: install the test runner in the stack's image."}`. Its schema is
+[fault.schema.json](fault.schema.json). qory reads the file once the session ends, before the
+full suite and the hooks at the session's end. With the file there, qory posts no suite
+verdict, runs no hook at the session's end, pushes no commit, stores no output, starts no
+later session of the run, and writes the reason to the run's log and to qory's output. The run closes `failed` with `harness_invalid` after a
+session that succeeded or failed. A session that timed out, was cancelled or paused, or failed
+with a reason such as `model_key_unauthorized`, keeps its end. A file that breaks the schema,
+a link and a file that is not a regular file count as a fault too, with the cause in place of
+the reason. A local run with a submit program does the same: it pushes nothing and opens no
+draft. A review session has no outbox, so qory reads no fault file after it. The outbox is out
+of every commit, and the next session starts with an empty outbox.
 
 The next run of the work item starts at the head of the version of the target's artifact
 that the stage wrote last, or the version that a gate approved: the newest commit that
@@ -1600,11 +1620,13 @@ it once, before any session. It is absent for a run with no branch and with no o
 bases. The file of a run
 key has only the member `qory`, since that run has no run documents. The home of such a
 run also contains `inputs.json` with the same bytes, mode 0644, which a hook reads as
-`$QORY_HARNESS_HOME/inputs.json`. A person's run, also one that registers itself through
-`gateway.server.via`, has that file in its home too, with only the member `qory`:
-`qory.run_id` is the run's id, and `qory.start_artifacts` is `""`, since the run has no
-launch snapshot. Its check gets no `--inputs`. A run with no run code whose prompt starts
-with the skill or command of a workflow in the composed stack's `workflows` table, such as
+`$QORY_HARNESS_HOME/inputs.json`, and beside it `outputs.json`, mode 0644, with the bytes
+of `outputs.json` in the inputs folder (§Outputs). A person's run, also one that
+registers itself through `gateway.server.via`, has `inputs.json` in its home too, with
+only the member `qory`: `qory.run_id` is the run's id, and `qory.start_artifacts` is
+`""`, since the run has no launch snapshot. Its check gets no `--inputs`. A run with no
+run code whose prompt starts with the skill or command of a workflow in the composed
+stack's `workflows` table, such as
 `qory run -- /workflow-write-acceptance-checks 123`, also has `qory.workflow` set to that
 workflow (docs/run.md, §What the run takes from the response). When the machine sets
 `session.run.inactivity`, `qory.runtime_limits` is `{"inactivity_ms": <n>}`, that limit in
@@ -2874,6 +2896,6 @@ not read does. The schema is [forager.schema.json](forager.schema.json). The sch
 | 1 | anything not listed below: a file that could not be written, a git source that could not be fetched |
 | 2 | a mistake in the input: the command line, the stack, a module, a fragment |
 | 3 | a collision, printed with the excludes that resolve it |
-| 4 | a path qory did not write standing where a link goes, which `--force` may replace, or a folder at the home's `inputs.json` that stops `remove --runtime` |
+| 4 | a path qory did not write standing where a link goes, which `--force` may replace, or a folder at the home's `inputs.json` or `outputs.json` that stops `remove --runtime` |
 | 5 | the running qory is outside the range a document's `qory` key declares |
 | 6 | `--check`: the home does not match what the stack and modules define, or nothing is composed |
