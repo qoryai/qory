@@ -14,7 +14,7 @@
     "type": {"description": "The workspace type a workspace made from the template has: a workspace type key, such as qory.software.", "type": "string", "pattern": "\\S"},
     "stack": {"description": "The stack the template's workflows run on: a name that exports.stacks of the same repository lists. Each workflow of a stage is declared under workflows in that stack's qory-stack.yaml.", "type": "string", "pattern": "^[^./\\\\@\\p{Cc}][^/\\\\@\\p{Cc}]*$", "allOf": [{"$ref": "#/$defs/line"}]},
     "process": {
-      "description": "The process document of a workspace made from the template, a qory.process/v1 document. qory checks its schema, that its stages are a list, that each workflow of a stage is a non-empty string of one line of text that the stack declares, and that each stage name is one line of text (no control character, no U+2028 or U+2029, and no format character but U+200C and U+200D), and checks nothing else in it. This schema checks the same, except whether the stack declares a workflow.",
+      "description": "The process document of a workspace made from the template, a qory.process/v1 document. qory checks its schema, that its stages are a list, that each workflow of a stage is a non-empty string of one line of text that the stack declares, that each stage name is one line of text (no control character, no U+2028 or U+2029, and no format character but U+200C and U+200D), that each stage's outputs are as outputs has them, and that each hands_over is true or false, and checks nothing else in it. This schema checks the same, except whether the stack declares a workflow, and the rules of outputs that outputs says this schema cannot state.",
       "type": "object",
       "required": ["schema", "stages"],
       "properties": {
@@ -24,6 +24,7 @@
           "items": {
             "properties": {
               "name": {"description": "A stage name is one line of text, as $defs line defines it.", "$ref": "#/$defs/line"},
+              "hands_over": {"description": "Whether the change is handed over for people to review from this stage on. The first stage with true hands it over, and every later stage keeps it handed over. Optional: true or false, false when left out.", "type": "boolean", "default": false},
               "outputs": {
                 "description": "The artifact types the stage produces. Optional. Each type is listed in artifact_types of the same file and once in the stage, which qory checks and this schema cannot state. when, unless and check are optional, as Qory Apiary's process schema defines them; qory checks no value of them.",
                 "type": "array",

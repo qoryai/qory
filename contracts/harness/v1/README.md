@@ -681,7 +681,7 @@ type_settings:                   # optional; the schema of a run's type settings
 | `description` | how such a workspace works, at most 1200 characters and at most 80 words |
 | `type` | the workspace type of a workspace made from the template: a workspace type key, such as `qory.software` |
 | `stack` | the stack the workspace's workflows run on, one that `exports.stacks` of the same repository lists |
-| `process` | the workspace's process, a `qory.process/v1` document. qory checks that it is an object with `schema: qory.process/v1` and a list of `stages`; that each `workflow` of a stage's `sequence`, a loop's `body` included, is a non-empty string of one line of text that the stack's `qory-stack.yaml` declares under `workflows`; and that each stage `name` is one line of text. A stage may have `outputs`, a list of objects with `type`, the name of an entry of `artifact_types`, which qory checks with the stage and the type in the message, and that the stage lists each type once, and `required`, `true` or `false`, and `false` when left out. An output may also have `when` and `unless`, each a condition, and `check`, as [process.schema.json](process.schema.json) defines them after the process schema of Qory Apiary; qory checks no value of them, and an output has no other key. qory checks nothing else in it |
+| `process` | the workspace's process, a `qory.process/v1` document. qory checks that it is an object with `schema: qory.process/v1` and a list of `stages`; that each `workflow` of a stage's `sequence`, a loop's `body` included, is a non-empty string of one line of text that the stack's `qory-stack.yaml` declares under `workflows`; and that each stage `name` is one line of text. A stage may have `hands_over`: whether the change is handed over for people to review from this stage on. The first stage with `true` hands it over, and every later stage keeps it handed over. It is `true` or `false`, and `false` when left out; qory refuses any other value. A stage may have `outputs`, a list of objects with `type`, the name of an entry of `artifact_types`, which qory checks with the stage and the type in the message, and that the stage lists each type once, and `required`, `true` or `false`, and `false` when left out. An output may also have `when` and `unless`, each a condition, and `check`, as [process.schema.json](process.schema.json) defines them after the process schema of Qory Apiary; qory checks no value of them, and an output has no other key. qory checks nothing else in it |
 | `artifact_types` | optional; the list of the artifact types the workspaces use, as [Artifact types](#artifact-types) has it. A list with no entries is valid |
 | `type_settings` | optional; the JSON Schema of a run's type settings, as [Type settings](#type-settings) has it |
 
@@ -880,7 +880,7 @@ session that succeeded or failed. A session that timed out, was cancelled or pau
 with a reason such as `model_key_unauthorized`, keeps its end. A file that breaks the schema,
 a link and a file that is not a regular file count as a fault too, with the cause in place of
 the reason. A local run with a submit program does the same: it pushes nothing and opens no
-draft. A review session has no outbox, so qory reads no fault file after it. The outbox is out
+pull request. A review session has no outbox, so qory reads no fault file after it. The outbox is out
 of every commit, and the next session starts with an empty outbox.
 
 The next run of the work item starts at the head of the version of the target's artifact
@@ -1484,7 +1484,7 @@ line 1 past 98 characters. The home contains
 absolute path in the home; a harness whose modules declare no check has no such file.
 
 `submit_program`, optional, declares the program of the submit step: a forge's module ships
-the program that opens or updates the draft pull request and prints the forge's address of
+the program that opens or updates the pull request and prints the forge's address of
 each commit. `command` is the program, a file in the module and a relative path with no `..`
 part, then its arguments. A composed harness has at most one: two modules that declare
 one fail the compose, `Remove submit_program from module core or module web.` with `A
@@ -1493,12 +1493,13 @@ An empty command, a word that is not a string, and a program that is not a file 
 module, or is in an entry an `exclude` or an `only` of the module leaves out, fail the
 compose as they do for a push check, with `submit_program` in place of the push check.
 A run from a run code, or with a run key, runs no submit program: the forge's adapter opens the
-draft from the stored pull-request output. A run with neither a run code nor a run key runs the program on
+pull request from the stored pull-request output. A run with neither a run code nor a run key runs the program on
 the person's machine, outside the wall, once for each repository after the push, with the person's login of the forge's command
 line. The program gets the inputs `QORY_SUBMIT_*` and prints result lines on its standard output,
 as the submit program contract of the integrations repository lists them
 (`contracts/run/v1/submit-program/README.md`). qory reads the lines and checks each value,
-prints the draft's address as a `Draft: <address>` line, and stores nothing of them.
+prints the pull request's address as a `Pull request: <address>` line, and stores nothing of
+them.
 Exit 0 is done, exit 1 a failed call to the forge, and exit 2 an input the program cannot use.
 See docs/run.md, §The submit program.
 `scope_checks`, optional, declares the checks of the plan of an artifact type, the plan type

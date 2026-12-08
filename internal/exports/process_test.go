@@ -141,6 +141,11 @@ func TestVerifyChecksTheProcessFields(t *testing.T) {
 		{with("process", "{schema: [a], stages: []}"), "Set process.schema to qory.process/v1.\n  process.schema is a list.\n  The file is {file}."},
 		{with("process", "{schema: qory.process/v1}"), "Add stages under process, the list of the process's stages.\n  process has no stages.\n  The file is {file}."},
 		{with("process", "{schema: qory.process/v1, stages: {a: 1}}"), "Set process.stages to a list of stages.\n  process.stages is an object.\n  The file is {file}."},
+		{strings.Replace(process, "    - name: Check\n", "    - name: Check\n      hands_over: yes\n", 1), "Set hands_over of the stage to true or false.\n  hands_over of stage Check is a string.\n  The file is {file}."},
+		{strings.Replace(process, "    - name: Check\n", "    - name: Check\n      hands_over: 1\n", 1), "Set hands_over of the stage to true or false.\n  hands_over of stage Check is a number.\n  The file is {file}."},
+		{strings.Replace(process, "    - name: Check\n", "    - name: Check\n      hands_over: ~\n", 1), "Set hands_over of the stage to true or false.\n  hands_over of stage Check is null.\n  The file is {file}."},
+		{strings.Replace(process, "    - name: Check\n", "    - name: Check\n      hands_over: !!bool yes\n", 1), "Set hands_over of the stage to true or false.\n  hands_over of stage Check is \"yes\".\n  The file is {file}."},
+		{strings.Replace(process, "    - name: Answer\n", "    - name: Answer\n      hands_over: yes\n", 1), "Set hands_over of the stage to true or false.\n  hands_over of stage Answer is a string.\n  The file is {file}."},
 		{process + "owner: acme\n", "Remove the key \"owner\" from line 15 of process.yaml.\n  process.yaml has no key `owner`.\n  The file is {file}."},
 	} {
 		e := factory(t, c.body)
@@ -217,6 +222,7 @@ func TestVerifyKeepsTheFixLineShortUnderALongPath(t *testing.T) {
 		"a schema number":         withTypes(custom("structured", "size_limit: 1, max_files: 1, json_schema: {const: .inf}")),
 		"a schema draft":          withTypes(custom("structured", "size_limit: 1, max_files: 1, json_schema: {$schema: 'http://json-schema.org/draft-04/schema#'}")),
 		"a schema too big":        withTypes(custom("structured", "size_limit: 1, max_files: 1, json_schema: {x-a: ["+strings.Repeat("1, ", 1100)+"1]}")),
+		"a hands_over not a bool": strings.Replace(process, "    - name: Check\n", "    - name: Check\n      hands_over: yes\n", 1),
 	} {
 		root := filepath.Join(t.TempDir(), strings.Repeat("d", 150))
 		err := factoryIn(t, root, body).Verify()
@@ -391,6 +397,13 @@ func TestProcessSchemaMatchesTheReader(t *testing.T) {
 		{process + "type_settings: {json_schema: {}, owner: acme}\n", false},
 		{process + "type_settings: {json_schema: [a]}\n", false},
 		{process + "type_settings: {json_schema: ~}\n", false},
+		{strings.Replace(process, "    - name: Check\n", "    - name: Check\n      hands_over: true\n", 1), true},
+		{strings.Replace(process, "    - name: Check\n", "    - name: Check\n      hands_over: false\n", 1), true},
+		{strings.Replace(process, "    - name: Check\n", "    - name: Check\n      hands_over: yes\n", 1), false},
+		{strings.Replace(process, "    - name: Check\n", "    - name: Check\n      hands_over: \"true\"\n", 1), false},
+		{strings.Replace(process, "    - name: Check\n", "    - name: Check\n      hands_over: 1\n", 1), false},
+		{strings.Replace(process, "    - name: Check\n", "    - name: Check\n      hands_over: ~\n", 1), false},
+		{strings.Replace(process, "    - name: Check\n", "    - name: Check\n      hands_over: [true]\n", 1), false},
 	} {
 		var doc any
 		if err := yaml.Unmarshal([]byte(c.body), &doc); err != nil {
@@ -1600,6 +1613,12 @@ func TestVerifyChecksOutputs(t *testing.T) {
 	want := "List each output type of the stage once.\n  Entry 2 of outputs of stage " + long + " has the type mockup, which an earlier entry has.\n  The file is " + filepath.Join(e.Root, "modules", "desk", exports.ProcessFileName) + "."
 	if err := e.Verify(); err == nil || err.Error() != want {
 		t.Errorf("a long stage name: %v\nwant:\n%s", err, want)
+	}
+	// A value with the tag !!bool that is no boolean is shown as written, not as a boolean.
+	e = factory(t, withOutputs("[{type: mockup, required: !!bool yes}]", types))
+	want = "Set required of the entry of outputs to true or false.\n  required of entry 1 of outputs of stage Check is \"yes\".\n  The file is " + filepath.Join(e.Root, "modules", "desk", exports.ProcessFileName) + "."
+	if err := e.Verify(); err == nil || err.Error() != want {
+		t.Errorf("!!bool yes: %v\nwant:\n%s", err, want)
 	}
 }
 

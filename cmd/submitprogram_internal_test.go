@@ -128,7 +128,7 @@ func TestAProgramByHowItEnded(t *testing.T) {
 		printed           []string
 	}{
 		{"finished with no draft", `echo done >&2`, `{"none":"program-failed","exit":0}`,
-			[]string{"qory run: submit program: done", "qory run: The submit program printed no whole draft, so a repository has no draft.", "  Exit code: 0.", "  Draft of the repository: program-failed."}},
+			[]string{"qory run: submit program: done", "qory run: The submit program did not print all pull request lines, so qory has no address.", "  Exit code: 0.", "  Pull request of the repository: program-failed."}},
 		{"closed draft", `echo "draft_number 7"
 echo "draft_url https://git.example.com/acme/shop/pull/7"
 echo "draft_title T"
@@ -138,15 +138,15 @@ echo "draft_action kept"
 		{"failed call after its lines", fillScript + "echo 'no permission' >&2\nexit 1", `{"number":7,"url":"https://git.example.com/acme/shop/pull/7","title":"Add a page","state":"draft","action":"opened"}`,
 			[]string{"qory run: submit program: no permission"}},
 		{"failed call, no draft", "echo 'no permission' >&2\nexit 1", `{"none":"program-failed","exit":1}`,
-			[]string{"qory run: submit program: no permission", "qory run: The submit program failed, so a repository it did not finish has no draft.", "  Exit code: 1.", "  Draft of the repository: program-failed."}},
+			[]string{"qory run: submit program: no permission", "qory run: The submit program failed, so qory has no pull request address.", "  Exit code: 1.", "  Pull request of the repository: program-failed."}},
 		{"bad input", "exit 2", `{"none":"program-failed","exit":2}`,
-			[]string{"qory run: The submit program failed, so a repository it did not finish has no draft.", "  Exit code: 2.", "  Draft of the repository: program-failed."}},
+			[]string{"qory run: The submit program failed, so qory has no pull request address.", "  Exit code: 2.", "  Pull request of the repository: program-failed."}},
 		{"another status", fillScript + "exit 137", `{"none":"program-failed","exit":1}`,
-			[]string{"qory run: The submit program failed, so a repository it did not finish has no draft.", "  Exit code: 137.", "  Draft of the repository: program-failed."}},
+			[]string{"qory run: The submit program failed, so qory has no pull request address.", "  Exit code: 137.", "  Pull request of the repository: program-failed."}},
 		{"no login", fillScript + "echo 'Run `gh auth login`, then `qory run` again.' >&2\nexit 3", `{"none":"login-needed","exit":3}`,
 			[]string{"qory run: submit program: Run `gh auth login`, then `qory run` again."}},
 		{"ended by a signal", fillScript + "kill -9 $$", `{"none":"program-failed","exit":1}`,
-			[]string{"qory run: The submit program failed, so a repository it did not finish has no draft.", "  Exit code: -1.", "  Draft of the repository: program-failed."}},
+			[]string{"qory run: The submit program failed, so qory has no pull request address.", "  Exit code: -1.", "  Pull request of the repository: program-failed."}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got, printed := runProgram(t, &submitProgram{command: []string{programScript(t, c.body)}}, passedDocument())
@@ -178,9 +178,9 @@ func TestATitleWithAZeroWidthJoinerPassesTheHandoffAndTheProgramRead(t *testing.
 	}
 }
 
-// TestAProgramPastItsLimitHasNoDraft is a program that sleeps past the limit: it is stopped,
-// the draft is program-timeout, and the step prints the limit.
-func TestAProgramPastItsLimitHasNoDraft(t *testing.T) {
+// TestAProgramPastItsLimitHasNoPullRequestAddress is a program that sleeps past the limit: it
+// is stopped, the draft is program-timeout, and the step prints line 1 and the limit.
+func TestAProgramPastItsLimitHasNoPullRequestAddress(t *testing.T) {
 	program := &submitProgram{command: []string{programScript(t, "exec sleep 30\n")}, limit: 300 * time.Millisecond}
 	started := time.Now()
 	got, printed := runProgram(t, program, passedDocument())
@@ -190,7 +190,7 @@ func TestAProgramPastItsLimitHasNoDraft(t *testing.T) {
 	if string(got.Repositories[0].Draft) != `{"none":"program-timeout"}` {
 		t.Errorf("the draft is %s", got.Repositories[0].Draft)
 	}
-	if !strings.Contains(printed, "Limit: 300ms.") {
+	if !strings.Contains(printed, "qory run: The submit program ran past its limit, so qory has no pull request address.\n") || !strings.Contains(printed, "Limit: 300ms.") {
 		t.Errorf("the step printed %q", printed)
 	}
 }
@@ -202,7 +202,7 @@ func TestAProgramThatDoesNotStartHasNoDraft(t *testing.T) {
 	if string(got.Repositories[0].Draft) != `{"none":"program-failed","exit":1}` {
 		t.Errorf("the draft is %s", got.Repositories[0].Draft)
 	}
-	if !strings.HasPrefix(printed, "qory run: The submit program did not start, so a repository has no draft.\n  Cause: ") {
+	if !strings.HasPrefix(printed, "qory run: The submit program did not start, so a repository has no pull request.\n  Cause: ") {
 		t.Errorf("the step printed %q", printed)
 	}
 }

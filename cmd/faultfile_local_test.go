@@ -12,7 +12,7 @@ import (
 )
 
 // faultLocalDid is line 2 of a local run's line for a fault file.
-const faultLocalDid = "\n  The harness left .qory/outbox/fault.json, so qory pushed nothing and opened no draft.\n"
+const faultLocalDid = "\n  The harness left .qory/outbox/fault.json, so qory pushed nothing and opened no pull request.\n"
 
 // TestALocalRunWithAFaultFilePushesNothingAndEndsHarnessInvalid is a local run with a submit
 // program whose session commits, writes a hand-off and leaves a fault file, and ends with exit 0
@@ -49,7 +49,7 @@ func TestALocalRunWithAFaultFilePushesNothingAndEndsHarnessInvalid(t *testing.T)
 				t.Errorf("pushed %q after %d checks, and the program started %d times, want nothing", got, *calls, timesStarted(t, started))
 			}
 			wants(t, out, "qory run: "+faultLine+faultLocalDid)
-			lacks(t, out, "Draft: ")
+			lacks(t, out, "Pull request: ")
 			if state, reason, _ := exitedOf(t, root); state != "failed" || reason != "harness_invalid" {
 				t.Errorf("the record's run.exited is %s, %q, want failed, harness_invalid", state, reason)
 			}
