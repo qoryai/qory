@@ -61,21 +61,34 @@ var escapes = regexp.MustCompile("\x1b\\[[0-9;?]*[ -/]*[@-~]")
 type Step interface {
 	Log(b []byte) error
 	Exit(state string, exitCode int) error
+	ExitAt(state string, exitCode int, at time.Time) error
 }
 
-// Write writes the run's machine step from the file at path: start starts a step of
-// kind machine, named [Name], then the step gets one Log per line that [Lines] returns,
-// and exits succeeded with -1. A file that Lines returns an error for, or a step that
-// start returns an error for, writes no step; a Log or an Exit that returns an error
-// leaves the step incomplete. Each of these prints one line through said, with the
+// Run starts the steps of a run's host work, as a [*session.Run] does.
+type Run interface {
+	StartStep(kind, name string) (Step, error)
+	StartStepAt(kind, name string, at time.Time) (Step, error)
+}
+
+// Write writes the run's machine step from the file at path, as the run's first step:
+// run starts a step of kind machine, named [Name], at the earliest started of the file's
+// entries, then the step gets one Log per line that [Lines] returns, and exits succeeded
+// with -1 at the latest ended, so the step lasts as long as the machine's start did. When
+// run refuses either time, such as one after this machine's clock, the step starts or
+// exits at the time of the call instead. A file that Lines returns an error for, or a
+// step that run returns an error for, writes no step; a Log or an Exit that returns an
+// error leaves the step incomplete. Each of these prints one line through said, with the
 // Log's error when there is one, and the run goes on.
-func Write(start func(kind, name string) (Step, error), path string, said func(string)) {
-	lines, err := Lines(path)
+func Write(run Run, path string, said func(string)) {
+	lines, started, ended, err := Lines(path)
 	if err != nil {
 		said(fmt.Sprintf(textNoStep, err))
 		return
 	}
-	step, err := start(event.StepMachine, Name)
+	step, err := run.StartStepAt(event.StepMachine, Name, started)
+	if err != nil {
+		step, err = run.StartStep(event.StepMachine, Name)
+	}
 	if err != nil {
 		said(fmt.Sprintf(textNoStep, fmt.Sprintf(textWriteFailed, err)))
 		return
@@ -86,7 +99,10 @@ func Write(start func(kind, name string) (Step, error), path string, said func(s
 			break
 		}
 	}
-	exitErr := step.Exit(event.StateSucceeded, -1)
+	exitErr := step.ExitAt(event.StateSucceeded, -1, ended)
+	if exitErr != nil {
+		exitErr = step.Exit(event.StateSucceeded, -1)
+	}
 	switch {
 	case logErr != nil:
 		said(fmt.Sprintf(textIncomplete, logErr))
@@ -96,8 +112,8 @@ func Write(start func(kind, name string) (Step, error), path string, said func(s
 }
 
 // Lines reads the file at path, as the machine's start script writes it, and returns
-// the machine step's line for each entry. The file has one JSON object per line, in the
-// order the steps ran:
+// the machine step's line for each entry, the earliest started of the entries and the
+// latest ended. The file has one JSON object per line, in the order the steps ran:
 //
 //	{"name":"start Docker","started":"2026-11-06T00:31:58.904Z","ended":"2026-11-06T00:32:02.104Z"}
 //
@@ -111,70 +127,76 @@ func Write(start func(kind, name string) (Step, error), path string, said func(s
 // file that is missing, cannot be read, is not a regular file, is larger than 64 KiB,
 // has no line or more than 64, or has a line that is not such an object, with a time
 // that does not parse, that ended before it started, or more than 24 hours after.
-func Lines(path string) ([]string, error) {
+func Lines(path string) (lines []string, started, ended time.Time, err error) {
 	shown := exports.Value(path, false)
 	// The open does not wait on a FIFO at the path; the check after it reads a regular
 	// file alone.
 	f, err := os.OpenFile(path, os.O_RDONLY|openFlags, 0)
 	if err != nil {
-		return nil, fmt.Errorf(textUnreadable, shown, pathCause(err))
+		return nil, started, ended, fmt.Errorf(textUnreadable, shown, pathCause(err))
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return nil, fmt.Errorf(textUnreadable, shown, pathCause(err))
+		return nil, started, ended, fmt.Errorf(textUnreadable, shown, pathCause(err))
 	}
 	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf(textNotRegular, shown)
+		return nil, started, ended, fmt.Errorf(textNotRegular, shown)
 	}
 	b, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf(textUnreadable, shown, pathCause(err))
+		return nil, started, ended, fmt.Errorf(textUnreadable, shown, pathCause(err))
 	}
 	if len(b) > maxBytes {
-		return nil, fmt.Errorf(textTooLarge, shown)
+		return nil, started, ended, fmt.Errorf(textTooLarge, shown)
 	}
 	if len(b) == 0 {
-		return nil, fmt.Errorf(textNoSteps, shown)
+		return nil, started, ended, fmt.Errorf(textNoSteps, shown)
 	}
 	raws := bytes.Split(bytes.TrimSuffix(b, []byte("\n")), []byte("\n"))
 	if len(raws) > maxEntries {
-		return nil, fmt.Errorf(textTooMany, shown)
+		return nil, started, ended, fmt.Errorf(textTooMany, shown)
 	}
-	lines := make([]string, 0, len(raws))
+	lines = make([]string, 0, len(raws))
 	for i, raw := range raws {
 		n := i + 1
 		var obj map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
-			return nil, fmt.Errorf(textBadLine, n, shown)
+			return nil, started, ended, fmt.Errorf(textBadLine, n, shown)
 		}
 		name, okName := jsonString(obj["name"])
-		started, okStarted := jsonString(obj["started"])
-		ended, okEnded := jsonString(obj["ended"])
+		fromText, okStarted := jsonString(obj["started"])
+		toText, okEnded := jsonString(obj["ended"])
 		if !okName || !okStarted || !okEnded {
-			return nil, fmt.Errorf(textBadLine, n, shown)
+			return nil, started, ended, fmt.Errorf(textBadLine, n, shown)
 		}
-		from, err := time.Parse(time.RFC3339Nano, started)
+		from, err := time.Parse(time.RFC3339Nano, fromText)
 		if err != nil {
-			return nil, fmt.Errorf(textBadTime, n, shown, "started")
+			return nil, started, ended, fmt.Errorf(textBadTime, n, shown, "started")
 		}
-		to, err := time.Parse(time.RFC3339Nano, ended)
+		to, err := time.Parse(time.RFC3339Nano, toText)
 		if err != nil {
-			return nil, fmt.Errorf(textBadTime, n, shown, "ended")
+			return nil, started, ended, fmt.Errorf(textBadTime, n, shown, "ended")
 		}
 		if to.Before(from) {
-			return nil, fmt.Errorf(textEndedFirst, n, shown)
+			return nil, started, ended, fmt.Errorf(textEndedFirst, n, shown)
 		}
 		// Sub returns the largest Duration for times further apart than it holds, which
 		// is past the limit too, so the milliseconds are at most 86,400,000.
 		span := to.Sub(from)
 		if span > maxSpan {
-			return nil, fmt.Errorf(textTooLongAfter, n, shown)
+			return nil, started, ended, fmt.Errorf(textTooLongAfter, n, shown)
+		}
+		if started.IsZero() || from.Before(started) {
+			started = from
+		}
+		if to.After(ended) {
+			ended = to
 		}
 		tenths := (span.Milliseconds() + 50) / 100
 		lines = append(lines, fmt.Sprintf(textLine, cleanName(name), tenths/10, tenths%10))
 	}
-	return lines, nil
+	return lines, started, ended, nil
 }
 
 // jsonString is the string raw is, and whether raw is a JSON string: null, a number or

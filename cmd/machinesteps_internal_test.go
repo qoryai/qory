@@ -22,9 +22,11 @@ const machineSecret = "machine-secret-value-7d3f"
 
 // TestForagerRecordsTheMachineStep is the machine step of a run that Forager opens at a
 // gateway in this process, with machineSecret in the run's mask list and in the second
-// name: the gateway's record has step 1 of kind machine, start machine, with one run.log
-// per entry, the secret replaced with ***, which exits succeeded with -1. No event
-// contains the secret.
+// name: the gateway's record has step 1 of kind machine, start machine, that started at
+// the first entry's start, with one run.log per entry, the secret replaced with ***,
+// which exits succeeded with -1 and lasts until the last entry's end. Forager refuses
+// none of the times, and a step started after it, at the time of the call, follows. No
+// event contains the secret.
 func TestForagerRecordsTheMachineStep(t *testing.T) {
 	ctx := context.Background()
 	runs := t.TempDir()
@@ -43,6 +45,14 @@ func TestForagerRecordsTheMachineStep(t *testing.T) {
 	}
 	var said []string
 	writeMachineStep(foragerRun{at.run}, path, func(l string) { said = append(said, l) })
+	// A step after it, started at the time of the call, follows the machine step.
+	next, err := foragerRun{at.run}.StartStep(event.StepFetch, "fetch github.com/example-org/app")
+	if err != nil {
+		t.Fatalf("the step after the machine step: %v", err)
+	}
+	if err := next.Exit(event.StateSucceeded, 0); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := at.run.Close(ctx, session.Outcome{State: event.StateSucceeded}); err != nil {
 		t.Fatal(err)
 	}
@@ -61,13 +71,15 @@ func TestForagerRecordsTheMachineStep(t *testing.T) {
 		var ev struct {
 			Type string `json:"type"`
 			Data struct {
-				Step     int    `json:"step"`
-				Name     string `json:"name"`
-				Kind     string `json:"kind"`
-				State    string `json:"state"`
-				ExitCode int    `json:"exit_code"`
-				Bytes    []byte `json:"bytes"`
-				Stream   string `json:"stream"`
+				Step       int    `json:"step"`
+				Name       string `json:"name"`
+				StartedAt  string `json:"started_at"`
+				DurationMS *int64 `json:"duration_ms"`
+				Kind       string `json:"kind"`
+				State      string `json:"state"`
+				ExitCode   int    `json:"exit_code"`
+				Bytes      []byte `json:"bytes"`
+				Stream     string `json:"stream"`
 			} `json:"data"`
 		}
 		if err := json.Unmarshal([]byte(l), &ev); err != nil {
@@ -76,9 +88,13 @@ func TestForagerRecordsTheMachineStep(t *testing.T) {
 		d := ev.Data
 		switch ev.Type {
 		case event.StepStarted:
-			got = append(got, fmt.Sprintf("%d started %s: %s", d.Step, d.Kind, d.Name))
+			got = append(got, fmt.Sprintf("%d started %s: %s, at %q", d.Step, d.Kind, d.Name, d.StartedAt))
 		case event.StepExited:
-			got = append(got, fmt.Sprintf("%d exited %s %d", d.Step, d.State, d.ExitCode))
+			line := fmt.Sprintf("%d exited %s %d", d.Step, d.State, d.ExitCode)
+			if d.Step == 1 && d.DurationMS != nil {
+				line += fmt.Sprintf(" in %d ms", *d.DurationMS)
+			}
+			got = append(got, line)
 		case event.RunLog:
 			got = append(got, fmt.Sprintf("%d log %s: %s", d.Step, d.Stream, d.Bytes))
 			if strings.Contains(string(d.Bytes), machineSecret) {
@@ -86,7 +102,8 @@ func TestForagerRecordsTheMachineStep(t *testing.T) {
 			}
 		}
 	}
-	want := []string{"1 started machine: start machine", "1 log stderr: boot  14.8 s\n", "1 log stderr: start Docker ***  3.2 s\n", "1 exited succeeded -1"}
+	want := []string{"1 started machine: start machine, at \"2026-11-06T00:31:44.104Z\"", "1 log stderr: boot  14.8 s\n", "1 log stderr: start Docker ***  3.2 s\n", "1 exited succeeded -1 in 18000 ms",
+		"2 started fetch: fetch github.com/example-org/app, at \"\"", "2 exited succeeded 0"}
 	if !slices.Equal(got, want) {
 		t.Errorf("the record:\n%q\nwant\n%q", got, want)
 	}

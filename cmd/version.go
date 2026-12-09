@@ -165,3 +165,33 @@ func pseudo(v string) bool {
 	}
 	return pseudoVersion.MatchString(v)
 }
+
+// foragerModule is the module path of Forager, whose version [foragerVersion] reads.
+const foragerModule = "github.com/qoryai/forager"
+
+// foragerVersion is the version of Forager built into this qory, as the run's record
+// reports it in forager_version: the version of the module [foragerModule] in info, without
+// the leading v. A build that replaces the module, such as with a local folder, one from a
+// go.work, which Go records as (devel), and one with no build info or without the module,
+// is "dev".
+func foragerVersion(info *debug.BuildInfo) string {
+	if info == nil {
+		return "dev"
+	}
+	for _, d := range info.Deps {
+		if d.Path != foragerModule {
+			continue
+		}
+		if d.Replace != nil || d.Version == "" || d.Version == "(devel)" {
+			return "dev"
+		}
+		return strings.TrimPrefix(d.Version, "v")
+	}
+	return "dev"
+}
+
+// builtForager is [foragerVersion] of this binary's build info.
+func builtForager() string {
+	info, _ := debug.ReadBuildInfo()
+	return foragerVersion(info)
+}

@@ -144,8 +144,9 @@ func pushNewer(t *testing.T) string {
 	return gitOut(t, work, "rev-parse", "HEAD")
 }
 
-// prepareTimes are the times in the lines of qory run prepare.
-var prepareTimes = regexp.MustCompile(`(?m) in [0-9]+\.[0-9]s$`)
+// prepareTimes are the times in the lines of qory run prepare, after " in" or, on the line
+// of the files it added, after a comma.
+var prepareTimes = regexp.MustCompile(`(?m)( in|,) [0-9]+\.[0-9]s$`)
 
 // setupLogs matches the path in the line of qory run prepare that names the file of the
 // start commands' output.
@@ -157,7 +158,7 @@ const setupLogLine = "qory run prepare: LOG in the container that runs the setup
 // shownPrepare is out, the lines of qory run prepare, with X in place of each time and
 // LOG in place of the path of the file of the start commands' output.
 func shownPrepare(out string) string {
-	return setupLogs.ReplaceAllString(prepareTimes.ReplaceAllString(out, " in Xs"), "qory run prepare: LOG in the container that runs the setup contains")
+	return setupLogs.ReplaceAllString(prepareTimes.ReplaceAllString(out, "$1 Xs"), "qory run prepare: LOG in the container that runs the setup contains")
 }
 
 // imageCopy makes the image's copy of acme/shop: a clone at depth one, with an ignored
@@ -217,7 +218,7 @@ func TestRunPrepareStartsFromTheImagesCopy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("qory run prepare: %v\n%s", err, out)
 	}
-	want := "qory run prepare: added from the image's copy the files that the commit of acme/shop does not track\n" +
+	want := "qory run prepare: 2 files, 1 KB, Xs\n" +
 		"create " + filepath.Base(dir) + " given container container-remote\nlib.js\n" +
 		"start " + dir + "\n" +
 		"qory run prepare: ran postCreateCommand and postStartCommand in Xs\n" + setupLogLine
@@ -288,7 +289,7 @@ func TestRunPrepareSaysWhichCommandFailed(t *testing.T) {
 	fetchedOnHost(t, dir)
 	out, err := run(t, "run", "prepare")
 	want := "qory run prepare: postCreateCommand exited with status 7\n"
-	if got := prepareTimes.ReplaceAllString(out, " in Xs"); got != want {
+	if got := prepareTimes.ReplaceAllString(out, "$1 Xs"); got != want {
 		t.Errorf("printed %q, want %q", got, want)
 	}
 	if !errors.Is(err, cmd.ErrReported) || cmd.ExitCode(err) == 0 {
@@ -396,9 +397,9 @@ func TestRunPrepareRunsNoConfigurationOfTheCopy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("qory run prepare: %v\n%s", err, out)
 	}
-	want := "qory run prepare: added from the image's copy the files that the commit of acme/shop does not track\n" +
+	want := "qory run prepare: 3 files, 1 KB, Xs\n" +
 		"qory run prepare: .devcontainer.json is not in the run's commit; no start command runs from it\n"
-	if got := prepareTimes.ReplaceAllString(out, " in Xs"); got != want {
+	if got := prepareTimes.ReplaceAllString(out, "$1 Xs"); got != want {
 		t.Errorf("printed %q, want %q", got, want)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "ran")); !os.IsNotExist(err) {

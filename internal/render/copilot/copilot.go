@@ -29,6 +29,8 @@ package copilot
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/qoryai/qory/internal/compose"
 	"github.com/qoryai/qory/internal/render"
@@ -110,10 +112,63 @@ func (copilot) Reserved() []render.Reserved {
 // effortKey is the frontmatter key a Copilot CLI agent file takes its effort value in.
 const effortKey = "reasoning-effort"
 
+// editTools are the tool names that Copilot CLI maps to its edit tools, as an agent's
+// tools key writes them, in any case. The harness's guard of the files an agent writes
+// takes the same Copilot tools as writes.
+var editTools = []string{"Write", "Edit", "MultiEdit", "NotebookEdit", "edit", "create", "apply_patch", "str_replace_editor"}
+
+// isEdit reports whether the tool t is one of [editTools], in any case.
+func isEdit(t string) bool {
+	return slices.ContainsFunc(editTools, func(e string) bool { return strings.EqualFold(e, t) })
+}
+
+// noEdit takes the tools in [editTools] out of front's tools when src has writes: [], an
+// agent that may write no file. Claude Code and Codex keep such an agent from writing,
+// and Copilot CLI has nothing that does, so the agent gets no tool that edits files.
+// tools keeps its form, a comma-separated string or a list, and is an empty list when
+// nothing is left. A tools key that is missing, null or * stays as it is, and so does a
+// string with no such tool.
+//
+// shortcut: an agent with no tools key, or *, keeps every tool on Copilot CLI, the edit
+// tools too; replace when qory knows every tool of Copilot CLI.
+func noEdit(src, front map[string]any) {
+	if writes, ok := src["writes"].([]any); !ok || len(writes) != 0 {
+		return
+	}
+	switch tools := front["tools"].(type) {
+	case string:
+		var kept []string
+		dropped := false
+		for _, t := range strings.Split(tools, ",") {
+			if t = strings.TrimSpace(t); isEdit(t) {
+				dropped = true
+			} else if t != "" {
+				kept = append(kept, t)
+			}
+		}
+		switch {
+		case !dropped:
+		case len(kept) == 0:
+			front["tools"] = []any{}
+		default:
+			front["tools"] = strings.Join(kept, ", ")
+		}
+	case []any:
+		kept := []any{}
+		for _, t := range tools {
+			if s, ok := t.(string); !ok || !isEdit(s) {
+				kept = append(kept, t)
+			}
+		}
+		front["tools"] = kept
+	}
+}
+
 // Render writes agents/<name>.agent.md per agent with the agent's name, description,
 // tools and model, and the effort of the agent's tier entry as reasoning-effort, and each
 // settings/copilot/<name> file into hooks/ under the name [hookFile] returns, so
 // settings/copilot/hooks.json reaches .github/hooks/qory-hooks.json.
+// An agent with writes: [] gets no tool that edits files, see [noEdit].
 // Both directories are created even when nothing goes in them. The target model reaches
 // no file, because Copilot keeps the model in a user setting.
 func (copilot) Render(res *compose.Result, dir, home string) error {
@@ -122,7 +177,7 @@ func (copilot) Render(res *compose.Result, dir, home string) error {
 			return err
 		}
 	}
-	if err := render.WriteAgentsEffort(res, render.Bare, dir, "agents", ".agent.md", effortKey, "name", "description", "tools", "model"); err != nil {
+	if err := render.WriteAgentsEffort(res, render.Bare, dir, "agents", ".agent.md", effortKey, noEdit, "name", "description", "tools", "model"); err != nil {
 		return err
 	}
 	if err := render.WriteSettingsAs(res, Runtime, filepath.Join(dir, "hooks"), home, nil, nil, hookFile); err != nil {
@@ -137,7 +192,7 @@ func (copilot) Render(res *compose.Result, dir, home string) error {
 	if err := render.PlaceEntries(copilot{}, res, github, render.Bare, "skills"); err != nil {
 		return err
 	}
-	return render.WriteAgentsEffort(res, render.Bare, github, "agents", ".agent.md", effortKey, "name", "description", "tools", "model")
+	return render.WriteAgentsEffort(res, render.Bare, github, "agents", ".agent.md", effortKey, noEdit, "name", "description", "tools", "model")
 }
 
 // Template starts Copilot CLI with the workspace directory for the skills and agents,

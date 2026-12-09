@@ -2732,13 +2732,15 @@ func tables(v any) any {
 // the entry's name fills it. The keys come out in alphabetical order, not the order of
 // keep.
 func WriteAgents(res *compose.Result, addr Address, dir, sub, suffix string, keep ...string) error {
-	return WriteAgentsEffort(res, addr, dir, sub, suffix, "", keep...)
+	return WriteAgentsEffort(res, addr, dir, sub, suffix, "", nil, keep...)
 }
 
 // WriteAgentsEffort is [WriteAgents] for a runtime whose agent file takes an effort value
 // in the frontmatter key effortKey: an agent whose tier's entry sets an effort gets it
 // there, beside the tier's model. An empty effortKey writes no effort, as WriteAgents.
-func WriteAgentsEffort(res *compose.Result, addr Address, dir, sub, suffix, effortKey string, keep ...string) error {
+// When adjust is not nil, it gets the source agent's frontmatter as src and may change
+// front, the keys to write, before they are written.
+func WriteAgentsEffort(res *compose.Result, addr Address, dir, sub, suffix, effortKey string, adjust func(src, front map[string]any), keep ...string) error {
 	for _, e := range res.Entries {
 		if e.Kind != "agents" {
 			continue
@@ -2764,6 +2766,9 @@ func WriteAgentsEffort(res *compose.Result, addr Address, dir, sub, suffix, effo
 					front[effortKey] = t.Effort
 				}
 			}
+		}
+		if adjust != nil {
+			adjust(doc.Front, front)
 		}
 		var b bytes.Buffer
 		b.WriteString("---\n")

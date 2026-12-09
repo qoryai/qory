@@ -375,7 +375,8 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			spec := runSpec{
 				OpenSpec: session.OpenSpec{
 					RunsDir:        runs,
-					ForagerVersion: build().title(),
+					ForagerVersion: builtForager(),
+					QoryVersion:    build().title(),
 					RunID:          runID,
 					Labels:         named,
 					About:          about,
@@ -416,7 +417,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// access key. --local runs with the files alone. Its link is served in memory
 			// alone, to the session in this process: no socket, which another process could
 			// reach.
-			gw := gateway.Config{Policy: pol, Version: build().title(), RunDir: func(id string) string { return filepath.Join(spec.RunsDir, id) }, NoLinkSocket: true, Heartbeat: runHeartbeat}
+			gw := gateway.Config{Policy: pol, Version: builtForager(), QoryVersion: build().title(), RunDir: func(id string) string { return filepath.Join(spec.RunsDir, id) }, NoLinkSocket: true, Heartbeat: runHeartbeat}
 			if id != nil {
 				gw.Server = server
 				gw.Server.AccessKey, gw.Server.InstanceID, gw.Server.InstanceName = id.key.key, id.instanceID, id.instanceName
@@ -1545,7 +1546,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					// the setup's limit does.
 					past := false
 					fetchStopped := func() bool { return past || stopped() }
-					stepName := fetchStepNameOn(branch, fromCode, listed)
+					stepName := fetchStepNameOn(branch, listed)
 					if !fetches {
 						stepName = building.fetchStepName()
 					}
@@ -3059,6 +3060,9 @@ type openedRun interface {
 	// StartStep starts a step of the run's host work, of kind fetch, compose, push, machine
 	// or copy.
 	StartStep(kind, name string) (hostStep, error)
+	// StartStepAt is StartStep for a step that started at at, before the call, such as the
+	// start of the machine; see [session.Run.StartStepAt].
+	StartStepAt(kind, name string, at time.Time) (timedStep, error)
 	// HostProxy starts the run's host proxy, for the fetch of the run's repositories on
 	// this machine and the runtime's install. It sets no push credential.
 	HostProxy() (hostProxy, error)
@@ -3122,6 +3126,15 @@ type foragerRun struct{ *session.Run }
 // StartStep is [session.Run.StartStep].
 func (r foragerRun) StartStep(kind, name string) (hostStep, error) {
 	s, err := r.Run.StartStep(kind, name)
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// StartStepAt is [session.Run.StartStepAt].
+func (r foragerRun) StartStepAt(kind, name string, at time.Time) (timedStep, error) {
+	s, err := r.Run.StartStepAt(kind, name, at)
 	if err != nil {
 		return nil, err
 	}
@@ -4781,7 +4794,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md#resending-a-runs-reco
 			spec := gateway.ResendConfig{
 				Dir:     filepath.Join(runs, args[0]),
 				Server:  server,
-				Version: build().title(),
+				Version: builtForager(),
 				Report:  lines.line,
 			}
 			sig, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)

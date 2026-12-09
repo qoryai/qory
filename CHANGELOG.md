@@ -1472,9 +1472,28 @@ release may change what an existing document does, and states it under Upgrading
   a case-sensitive disk image, `~/Library/Caches/qory/step-volume.sparsebundle`, so the steps
   run instead of stopping. If qory cannot make the image, each step stops as before, and the
   last line of the stop has the cause.
+- `dev.qory.run.started` and `dev.qory.run.registered` have `qory_version`, the version
+  that `qory version` shows.
+- The line of the setup step `prepare` says how many files the image's copy added, their
+  size and the time it took: `qory run prepare: 1,204 files, 38 MB, 44.4s`.
 
 ### Changed
 
+- `forager_version` in `dev.qory.run.started`, in `dev.qory.run.registered` and in the user
+  agent of Forager's requests is the version of Forager that qory is built with, or `dev`
+  for a build that replaces Forager. It was qory's version.
+- The machine step lasts as long as the machine took to start: it starts when the earliest
+  entry of `--machine-steps-file` started, with `started_at`, and ends when the latest
+  ended. When Forager refuses a time, such as one ahead of this machine's clock, the step
+  starts or ends when qory writes it. It showed 0 ms.
+- A run on a work branch that starts on another commit of the branch shows that commit in
+  the fetch line, then the target version: `qory run: fetched example-org/shop at
+  7aa0a0103d7f, base 0d62793fbf11, in 3.2s`. The line showed the target version alone. The
+  fetch step's name has the branch and no commit: `fetch github.com/example-org/shop at
+  qory/wi_x`.
+- qory pins Forager main ee18255b. The record has `dev.qory.run.egress_ended` for each
+  connection that the run's proxy allowed, and one `dev.qory.runtime.tool_denied` for each
+  tool call of Claude Code that was denied, right after its `dev.qory.runtime.tool_result`.
 - Every qory command that describes an integration, such as `qory run`, `qory gateway`
   and `qory config`, refuses a description whose `source` role lists one kind in two items
   of `event_kinds`, as the integration contract does. The refusal names the item to
@@ -3274,6 +3293,7 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Security
 
+- On Copilot CLI, an agent with `writes: []` loses the tools in its list that edit files.
 - Only a session of the workflow that a `before_session.pushed_by` names may push or
   withdraw a version of that entry's `artifact`. Any other session, and a run with no
   workflow, gets `Leave <artifact> to a session of <pushed_by>.`, from the run API and from
