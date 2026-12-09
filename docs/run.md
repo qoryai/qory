@@ -8506,8 +8506,9 @@ On Claude Code, qory changes the session's composed settings:
     `permissions.additionalDirectories`;
   - `/qory/qory work-item show`, `/qory/qory artifact pull`, and
     `/qory/qory artifact pull <type>` for each locked type;
-  - `/qory/qory run verdict passed`, and
-    `/qory/qory run verdict escalate --points <folder>/points.json`;
+  - `/qory/qory run verdict passed`,
+    `/qory/qory run verdict escalate --points <folder>/points.json`, and
+    `/qory/qory run verdict changes-requested --points <folder>/points.json`;
   - `/qory/qory artifact push questions <folder>/questions.json`. No other type is pushed
     from the session: the checks script pushes the lock;
   - `<versions> compare questions <N> <folder>/questions.json`;

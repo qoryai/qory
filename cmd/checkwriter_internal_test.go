@@ -137,11 +137,11 @@ func TestInlineSettingsOfACheckWriterSession(t *testing.T) {
 }
 
 // TestACheckWriterSessionGetsTheArtifactFolderItUses: the settings that qory run passes
-// allow report, check points and run verdict escalate on the folder where artifact pull
-// writes in the session. A checkout that the session can write keeps its artifacts in
-// .qory/artifacts, at each path of the checkout, and /tmp/qory-artifacts stays for a
-// session that has pulled nothing; a checkout that it cannot write uses
-// /tmp/qory-artifacts alone. A checkout path with a *, which a rule reads as any text, gets
+// allow report, check points, run verdict escalate and run verdict changes-requested on
+// the folder where artifact pull writes in the session. A checkout that the session can
+// write keeps its artifacts in .qory/artifacts, at each path of the checkout, and
+// /tmp/qory-artifacts stays for a session that has pulled nothing; a checkout that it
+// cannot write uses /tmp/qory-artifacts alone. A checkout path with a *, which a rule reads as any text, gets
 // no rules for its .qory/artifacts, and the run still starts. The additional directories
 // are /tmp/qory-artifacts and the folder of the home with the list of secret files that
 // the grep line reads.
@@ -157,6 +157,7 @@ func TestACheckWriterSessionGetsTheArtifactFolderItUses(t *testing.T) {
 			"Bash(" + checks + " report * " + folder + "/.reports/*)",
 			"Bash(" + checks + " check points " + folder + "/points.json)",
 			"Bash(/qory/qory run verdict escalate --points " + folder + "/points.json)",
+			"Bash(/qory/qory run verdict changes-requested --points " + folder + "/points.json)",
 			"Read(/" + folder + "/**)",
 			"Edit(/" + folder + "/**)",
 		}
