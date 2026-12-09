@@ -88,7 +88,8 @@ func composeStepName(runtime string) string {
 // when work returns nil; cancelled with -1 when work fails once stopped reports true,
 // which is when qory run was stopped or ran out of time; and otherwise failed with the
 // status qory run exits with, after the error's line, as [stepFailure] has it, goes into
-// the step's log. The error is work's, or the step's when work succeeded.
+// the step's log. The error is work's, or the step's when work succeeded. When work moved the
+// writer to a further step, see [stepLines.switchTo], that step is the one that ends here.
 func inStep(run openedRun, stderr io.Writer, kind, name string, stopped func() bool, work func(io.Writer) error) error {
 	step, err := run.StartStep(kind, name)
 	if err != nil {
@@ -96,6 +97,22 @@ func inStep(run openedRun, stderr io.Writer, kind, name string, stopped func() b
 	}
 	w := &stepLines{stderr: stderr, step: step}
 	workErr := work(w)
+	exitErr := w.end(workErr, stopped)
+	w.mu.Lock()
+	logErr := w.err
+	w.mu.Unlock()
+	switch {
+	case workErr != nil:
+		return workErr
+	case logErr != nil:
+		return logErr
+	}
+	return exitErr
+}
+
+// end ends the step that w writes, as [inStep] ends it after work returned workErr, and
+// returns the error of its Exit.
+func (w *stepLines) end(workErr error, stopped func() bool) error {
 	w.flush()
 	state, code := event.StateSucceeded, 0
 	switch {
@@ -110,17 +127,28 @@ func inStep(run openedRun, stderr io.Writer, kind, name string, stopped func() b
 			w.mu.Unlock()
 		}
 	}
-	exitErr := step.Exit(state, code)
 	w.mu.Lock()
-	logErr := w.err
-	w.mu.Unlock()
-	switch {
-	case workErr != nil:
-		return workErr
-	case logErr != nil:
-		return logErr
+	defer w.mu.Unlock()
+	return w.step.Exit(state, code)
+}
+
+// switchTo ends the step that w writes as [inStep] ends it after work returned ended, then
+// starts a step of run's host work, of kind and named name, which w writes from then on, and
+// which inStep ends. Forager keeps one host step open at a time, so a step's work that has
+// parts of other kinds moves from one step to the next this way. An error is that of the Exit
+// or the start: w then writes the step it wrote before.
+func (w *stepLines) switchTo(run openedRun, ended error, stopped func() bool, kind, name string) error {
+	if err := w.end(ended, stopped); err != nil {
+		return err
 	}
-	return exitErr
+	step, err := run.StartStep(kind, name)
+	if err != nil {
+		return err
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.step = step
+	return nil
 }
 
 // stepFailure is the line of err, the error that ended a step of the host work, as the

@@ -3,6 +3,7 @@ package provisioner
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -34,13 +35,38 @@ var compiledRequest = sync.OnceValues(func() (*jsonschema.Schema, error) {
 	return s, nil
 })
 
+// DraftFacts are the members of the next-session request about the work item's draft,
+// each left out of the request when "": the draft's version when the session ended, and
+// the result of the merge of the base, one of [contracts.NextSessionBaseCurrent],
+// [contracts.NextSessionBaseMerged] or [contracts.NextSessionBaseConflicted], with the
+// version of the base that qory merged or tried to merge.
+type DraftFacts struct {
+	DraftVersion, Base, BaseVersion string
+}
+
 // NextSessionBody is the body of the next-session request after the session numbered
-// session by Forager, which ended in state with reason, "" for none: run/v1
-// next-session-request.schema.json, checked against that schema before it is sent.
-func NextSessionBody(session int, state, reason string) ([]byte, error) {
-	req := contracts.NextSessionRequest{Session: session, State: state}
+// session by Forager, which ended in state with reason, "" for none, and with the facts d
+// about the draft. Session 0 is the request before the first session, with state and
+// reason "", which the body writes as null, and no DraftVersion. Each member of d that is
+// sent is listed in must_understand. The body is run/v1 next-session-request.schema.json,
+// checked against that schema before it is sent.
+func NextSessionBody(session int, state, reason string, d DraftFacts) ([]byte, error) {
+	// The schema cannot express it: before the first session no session ended, so there
+	// is no draft version. A merge of the base before it is reported.
+	if session == 0 && d.DraftVersion != "" {
+		return nil, errors.New("the request before the first session has a draft version, which only a session that ended has")
+	}
+	req := contracts.NextSessionRequest{Session: session, DraftVersion: d.DraftVersion, Base: d.Base, BaseVersion: d.BaseVersion}
+	if state != "" {
+		req.State = &state
+	}
 	if reason != "" {
 		req.Reason = &reason
+	}
+	for _, m := range []struct{ value, pointer string }{{d.DraftVersion, "/draft_version"}, {d.Base, "/base"}, {d.BaseVersion, "/base_version"}} {
+		if m.value != "" {
+			req.MustUnderstand = append(req.MustUnderstand, m.pointer)
+		}
 	}
 	body, err := json.Marshal(req)
 	if err != nil {

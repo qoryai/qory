@@ -24,10 +24,11 @@ import (
 const (
 	textLaterStarts = "session %d starts the workflow %s on %s"
 	textLaterEnd    = "Qory Apiary starts no session after session %d, so the run ends"
-	// textLaterAccess has the later session's workflow, its access, session 1's access and
-	// [codeUsed]. Only a dispatched run reaches it, so it is the cause alone, with no full
-	// stop at the end of line 1.
-	textLaterAccess = "The workflow %s has access %s and session 1 has %s, so the session did not start\n  Only a read workflow with a review_group may have less access than session 1%s"
+	// textWorkflowAccess has the workflow of a session whose access is not the run's, that
+	// access, the run's and [codeUsed]: of the answer before the first session, or of a later
+	// session that is no review join. Only a dispatched run reaches it, so it is the cause
+	// alone, and [codeUsed] takes the place of its full stop.
+	textWorkflowAccess = "Workflow %s needs %s access; the run has %s%s"
 	// textLaterNoCommit is the line of a later session, with its number and [codeUsed], of
 	// a run whose harness is the checkout's file and whose fetch took the repository at no
 	// commit that the documents set: the session has no commit to read the file at.

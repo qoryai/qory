@@ -79,19 +79,19 @@ func TestChangedPathFindsTheFirstChange(t *testing.T) {
 	start := commitIn(t, dir, "a.txt", "a\n")
 	run(t, dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "--allow-empty", "-m", "empty")
 	empty := run(t, dir, "rev-parse", "HEAD")
-	if c, p, err := ChangedPath(t.Context(), os.Environ(), dir, start, empty); c != "" || p != "" || err != nil {
+	if c, p, err := ChangedPath(t.Context(), os.Environ(), dir, WorkRepository{Commit: start}, empty); c != "" || p != "" || err != nil {
 		t.Errorf("an empty commit: %q, %q, %v", c, p, err)
 	}
 	if err := os.MkdirAll(filepath.Join(dir, ".qory", "build"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	inside := commitIn(t, dir, ".qory/build/notes.md", "notes\n")
-	if c, p, err := ChangedPath(t.Context(), os.Environ(), dir, start, inside); c != "" || p != "" || err != nil {
+	if c, p, err := ChangedPath(t.Context(), os.Environ(), dir, WorkRepository{Commit: start}, inside); c != "" || p != "" || err != nil {
 		t.Errorf("a commit under .qory/: %q, %q, %v", c, p, err)
 	}
 	first := commitIn(t, dir, "src.go", "package src\n")
 	commitIn(t, dir, "z.txt", "z\n")
-	if c, p, err := ChangedPath(t.Context(), os.Environ(), dir, start, run(t, dir, "rev-parse", "HEAD")); c != first || p != "src.go" || err != nil {
+	if c, p, err := ChangedPath(t.Context(), os.Environ(), dir, WorkRepository{Commit: start}, run(t, dir, "rev-parse", "HEAD")); c != first || p != "src.go" || err != nil {
 		t.Errorf("got %q, %q, %v, want %s, src.go", c, p, err, first)
 	}
 }
@@ -107,7 +107,7 @@ func TestChangedPathSeesEveryParentOfAMerge(t *testing.T) {
 	tree := run(t, dir, "rev-parse", before+"^{tree}")
 	x := run(t, dir, append(id, "commit-tree", tree, "-p", before, "-m", "x")...)
 	m := run(t, dir, append(id, "commit-tree", tree, "-p", x, "-p", start, "-m", "m")...)
-	if c, p, err := ChangedPath(t.Context(), os.Environ(), dir, start, m); c != m || p != "a.txt" || err != nil {
+	if c, p, err := ChangedPath(t.Context(), os.Environ(), dir, WorkRepository{Commit: start}, m); c != m || p != "a.txt" || err != nil {
 		t.Errorf("got %q, %q, %v, want %s, a.txt", c, p, err, m)
 	}
 }
@@ -119,7 +119,7 @@ func TestChangedPathReadsEachPathWhole(t *testing.T) {
 	start := commitIn(t, dir, "a.txt", "a\n")
 	name := "\x01" + start + "\x02" + start
 	head := commitIn(t, dir, name, "x\n")
-	if c, p, err := ChangedPath(t.Context(), os.Environ(), dir, start, head); c != head || p != name || err != nil {
+	if c, p, err := ChangedPath(t.Context(), os.Environ(), dir, WorkRepository{Commit: start}, head); c != head || p != name || err != nil {
 		t.Errorf("got %q, %q, %v, want %s, %q", c, p, err, head, name)
 	}
 }
@@ -132,7 +132,7 @@ func TestChangedPathStopsOnACommitWithNoParent(t *testing.T) {
 	id := []string{"-c", "user.name=t", "-c", "user.email=t@example.com"}
 	root := run(t, dir, append(id, "commit-tree", run(t, dir, "rev-parse", start+"^{tree}"), "-m", "root")...)
 	m := run(t, dir, append(id, "commit-tree", run(t, dir, "rev-parse", start+"^{tree}"), "-p", start, "-p", root, "-m", "m")...)
-	if _, _, err := ChangedPath(t.Context(), os.Environ(), dir, start, m); err == nil || !strings.Contains(err.Error(), "has no parent") {
+	if _, _, err := ChangedPath(t.Context(), os.Environ(), dir, WorkRepository{Commit: start}, m); err == nil || !strings.Contains(err.Error(), "has no parent") {
 		t.Errorf("got %v, want an error on the commit with no parent", err)
 	}
 }

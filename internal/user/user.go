@@ -24,7 +24,7 @@ import (
 //   - the login of the github.com account in gh's hosts file
 //
 // The result is a first name only when git's user.name begins with one, and a gh login is
-// returned whole. Name reports no error. A missing git, a git older than 2.36, an unset
+// returned whole. Name reports no error. A missing git, a git older than 2.38, an unset
 // user.name and an unreadable hosts file each fall through to the next source, and the
 // last of them returns "".
 func Name() string {

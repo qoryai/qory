@@ -159,7 +159,13 @@ func ceiling(dir string) string { return "GIT_CEILING_DIRECTORIES=" + filepath.D
 //
 // After the commit and before the head check, check, when not nil, gets the version that
 // the push leaves when the target lands, [WorkBranch.Version] when it has no new commits.
-// An error of check stops the push and is Push's error: the commits stay local.
+// An error of check stops the push and is Push's error: the commits stay local. Then
+// [WorkBranch.Merge], when not nil, runs, and the heads, the commits and the version are read
+// again, so a merge commit that it made is pushed, also after a session that left no commit.
+// When Merge fails, the commits from before it are pushed all the same, so the session's work
+// is kept, and Merge's error is Push's error, with the version that the push left.
+// The commits of the version leave out each base version that [MergeBase] merged or tried to
+// merge, with their history.
 func Push(ctx context.Context, dir string, base []string, b *WorkBranch, message string, read, p proxygit.Proxy, agentStopped bool, check func(version []Repository) error, report io.Writer) ([]Repository, error) {
 	// A Push that stops before its first push leaves no repository of an earlier Push listed.
 	b.landed, b.pushed = nil, nil
@@ -194,8 +200,22 @@ func Push(ctx context.Context, dir string, base []string, b *WorkBranch, message
 	heads := make([]string, len(b.Repositories))
 	for _, i := range work {
 		r := b.Repositories[i]
-		if err := commitLeft(ctx, folders[i], r, b.setupChanges[r.Dir], message, report); err != nil {
-			return nil, fmt.Errorf(textNoCommitLeft, shownPath(r.Path), integration.Printable(exports.HideURLError(err).Error()))
+		open, err := commitLeft(ctx, folders[i], r, b.setupChanges[r.Dir], b.mergeHistory, message, report)
+		if err != nil {
+			return nil, noCommitLeft(r, err)
+		}
+		// commitLeft took the merge that MergeBase left in progress, found none, or kept it open
+		// with a commit of an unfinished resolution, which the merge's commit has as its parent.
+		c := &b.Repositories[i].conflict
+		c.open = open
+		if open {
+			out, err := stepGit(noRemote, "")(ctx, folders[i], "rev-parse", "--verify", "HEAD")
+			if err != nil {
+				return nil, fmt.Errorf(textNoCommitLeft, shownPath(r.Path), integration.Printable(exports.HideURLError(err).Error()))
+			}
+			if head := strings.TrimSpace(out); head != c.head {
+				c.head, c.kept = head, c.kept+head+" "
+			}
 		}
 		if heads[i], err = headPast(ctx, stepGit(noRemote, ""), folders[i], r); err != nil {
 			return nil, err
@@ -217,7 +237,7 @@ func Push(ctx context.Context, dir string, base []string, b *WorkBranch, message
 		if heads[i] == "" {
 			continue
 		}
-		if commits[i], err = runCommits(ctx, stepGit(noRemote, ""), folders[i], r.Start, heads[i]); err != nil {
+		if commits[i], err = runCommits(ctx, stepGit(noRemote, ""), folders[i], r, heads[i]); err != nil {
 			return nil, listFailed(true, r, r.Start, heads[i], err)
 		}
 		version = withCommit(version, b.system, r.Path, heads[i], r.Start, baseBranch(r.DefaultBranch), commits[i])
@@ -225,6 +245,28 @@ func Push(ctx context.Context, dir string, base []string, b *WorkBranch, message
 	if check != nil {
 		if err := check(slices.Clone(version)); err != nil {
 			return nil, err
+		}
+	}
+	// A merge that fails changes no commit to push: the session's commits are pushed as they
+	// are, by the heads read before it, and the merge's error ends the push after them.
+	var mergeErr error
+	if b.Merge != nil {
+		mergeErr = b.Merge(ctx, dir, base, read)
+	}
+	if b.Merge != nil && mergeErr == nil {
+		version = b.withoutReads(b.Version)
+		for _, i := range work {
+			r := b.Repositories[i]
+			if heads[i], err = headPast(ctx, stepGit(noRemote, ""), folders[i], r); err != nil {
+				return nil, err
+			}
+			if heads[i] == "" {
+				continue
+			}
+			if commits[i], err = runCommits(ctx, stepGit(noRemote, ""), folders[i], r, heads[i]); err != nil {
+				return nil, listFailed(true, r, r.Start, heads[i], err)
+			}
+			version = withCommit(version, b.system, r.Path, heads[i], r.Start, baseBranch(r.DefaultBranch), commits[i])
 		}
 	}
 	leases := make([]string, len(b.Repositories))
@@ -254,10 +296,13 @@ func Push(ctx context.Context, dir string, base []string, b *WorkBranch, message
 		b.Version = withCommit(slices.Clone(b.Version), b.system, r.Path, heads[i], r.Start, baseBranch(r.DefaultBranch), commits[i])
 	}
 	if len(b.pushed) == 0 {
+		if mergeErr != nil {
+			return nil, mergeErr
+		}
 		fmt.Fprintln(report, textNoNewCommits)
 		return nil, nil
 	}
-	return b.withoutReads(b.Version), nil
+	return b.withoutReads(b.Version), mergeErr
 }
 
 // ReadProjectBase sets [WorkRepository.ProjectBase] of the run's target in dir, the
@@ -305,10 +350,11 @@ func listFailed(fromCode bool, r WorkRepository, start, head string, err error) 
 	return fmt.Errorf(text, shownPath(r.Path), shortCommit(start), shortCommit(head), integration.Printable(exports.HideURLError(err).Error()))
 }
 
-// runCommits lists the commits from start, not included, to head, included, of the
-// repository at dir, oldest first: the commits that the run pushed.
-func runCommits(ctx context.Context, git gitRunner, dir, start, head string) ([]Commit, error) {
-	out, err := git(ctx, dir, "rev-list", "--reverse", start+".."+head)
+// runCommits lists the commits from r's [WorkRepository.Start], not included, to head,
+// included, of the repository r at dir, oldest first, with no commit of the history of a base
+// version that [MergeBase] merged or tried to merge: the commits that the run pushed.
+func runCommits(ctx context.Context, git gitRunner, dir string, r WorkRepository, head string) ([]Commit, error) {
+	out, err := git(ctx, dir, slices.Concat([]string{"rev-list", "--reverse", head, "^" + r.Start}, excluded(presentCommits(ctx, git, dir, r.baseVersions())), []string{"--"})...)
 	if err != nil {
 		return nil, err
 	}
@@ -362,12 +408,16 @@ func notSafe(r WorkRepository, err error) error { return checkFailed(textNotSafe
 
 // checkFailed is the line text for the failed check of r, with what the folder has.
 func checkFailed(text string, r WorkRepository, err error) error {
-	cause := strings.TrimPrefix(err.Error(), "qory run: ")
+	return fmt.Errorf(text, shownPath(r.Path), unsafeCause(err))
+}
+
+// unsafeCause is what the folder has, for err, a stop of [safeRepository].
+func unsafeCause(err error) string {
 	var unsafe *unsafeError
 	if errors.As(err, &unsafe) {
-		cause = unsafe.cause
+		return unsafe.cause
 	}
-	return fmt.Errorf(text, shownPath(r.Path), cause)
+	return strings.TrimPrefix(err.Error(), "qory run: ")
 }
 
 // shownPath is path as a line shows a repository.
@@ -384,15 +434,67 @@ func ShownPath(path string) string { return shownPath(path) }
 // what HEAD has there. A path of [isReplaced] goes out of the index by its name, since git
 // add fails on a path behind a link. A path of [leftOut] that a commit of the agent changed
 // goes back to what r.Commit has, because a branch with another .qory stops the later runs
-// of its work item. With no change from HEAD, nothing is committed.
-func commitLeft(ctx context.Context, dir string, r WorkRepository, setup map[string]string, message string, report io.Writer) error {
+// of its work item. With no change from HEAD, nothing is committed, unless the merge that
+// [MergeBase] left in progress is still there: then MERGE_HEAD, read before anything else, must
+// name the recorded base version, and the commit has it as its second parent; any other
+// MERGE_HEAD is an error. With no merge left in progress, MERGE_HEAD is not read.
+// The commit of that merge takes a path of [leftOut] from the merge-start commit, so a .qory
+// that the base changed comes with it. A resolution that still has the conflict markers of the
+// merge-start commit, see [unfinished], is committed with one parent, as a session's work with
+// no merge, and MERGE_HEAD is written again: open is then true, and the merge stays open. The
+// commit of the merge, and that of an unfinished resolution, take the setup's files from the
+// merge-start commit, see [restoreSetup]; after the session's own merge, a setup file that the
+// agent committed stays.
+// A merge that the session committed itself, with the base in HEAD's history and no MERGE_HEAD,
+// is held to the same rule when a commit since the conflict's head with the base as a parent,
+// or HEAD, still has such a conflict: HEAD goes back to the conflict's head, keeping the files,
+// and the merge is committed as above. history is the history repository of [MergeBase], from
+// which the merge-start commit is read.
+func commitLeft(ctx context.Context, dir string, r WorkRepository, setup map[string]string, history, message string, report io.Writer) (open bool, err error) {
 	git := stepGit(noRemote, "")
+	// The merge that MergeBase left in progress: git reset removes MERGE_HEAD, so it is read
+	// first. Only the recorded base version may be the second parent, since the agent could
+	// write MERGE_HEAD.
+	var merging string
+	if r.conflict.open {
+		got, err := readMergeHead(dir)
+		switch {
+		case err != nil:
+			return false, err
+		case got == r.conflict.base:
+			merging = got
+		case got != "":
+			return false, &mergeError{contracts.EndCodeRepositoryCheckFailed, fmt.Sprintf(textMergeHeadOther, shortCommit(got), shortCommit(r.conflict.base))}
+		}
+	}
+	// own is a session that committed the merge itself: the base is in HEAD's history, and
+	// MERGE_HEAD is gone.
+	own := false
+	if r.conflict.open && merging == "" {
+		_, err := git(ctx, dir, "merge-base", "--is-ancestor", r.conflict.base, "HEAD")
+		if ge := (*gitError)(nil); err != nil && (!errors.As(err, &ge) || ge.exit != 1) {
+			return false, err
+		}
+		own = err == nil
+	}
+	if own {
+		left, err := ownMarkers(ctx, git, dir, history, r.conflict)
+		if err != nil {
+			return false, err
+		}
+		if left {
+			if _, err := git(ctx, dir, "reset", "--quiet", "--soft", r.conflict.head); err != nil {
+				return false, err
+			}
+			own, merging = false, r.conflict.base
+		}
+	}
 	if _, err := git(ctx, dir, "reset", "--quiet"); err != nil {
-		return err
+		return false, err
 	}
 	changed, err := changedPaths(ctx, git, dir)
 	if err != nil {
-		return err
+		return false, err
 	}
 	printed := map[string]bool{}
 	line := func(path string) {
@@ -410,7 +512,7 @@ func commitLeft(ctx context.Context, dir string, r WorkRepository, setup map[str
 		}
 		switch {
 		case err != nil:
-			return err
+			return false, err
 		case out:
 		case repository != "":
 			line(repository)
@@ -418,7 +520,7 @@ func commitLeft(ctx context.Context, dir string, r WorkRepository, setup map[str
 			replaced, stays, err := isReplaced(dir, path, setup)
 			switch {
 			case err != nil:
-				return err
+				return false, err
 			case !replaced:
 				paths = append(paths, path)
 			case !stays:
@@ -427,30 +529,113 @@ func commitLeft(ctx context.Context, dir string, r WorkRepository, setup map[str
 		}
 	}
 	if err := reportGitlinks(ctx, git, dir, line); err != nil {
-		return err
+		return false, err
 	}
 	if len(gone) > 0 {
 		if _, err := stepGit(noRemote, strings.Join(gone, "\x00")+"\x00")(ctx, dir, "update-index", "--force-remove", "-z", "--stdin"); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if len(paths) > 0 {
 		added, err := addLeft(ctx, dir, paths)
 		if err != nil {
-			return err
+			return false, err
 		}
 		for _, path := range added {
 			line(path)
 		}
 		if len(added) > 0 {
 			if err := resetPaths(ctx, dir, "HEAD", added); err != nil {
-				return err
+				return false, err
 			}
 		}
 	}
-	if err := restoreLeftOut(ctx, git, dir, r.Commit); err != nil {
+	if merging != "" {
+		left, err := unfinished(ctx, git, dir, history, r.conflict.start, r.conflict.paths, "")
+		if err != nil {
+			return false, err
+		}
+		if !left {
+			if err := restoreLeftOut(ctx, git, dir, r.conflict.start); err != nil {
+				return false, err
+			}
+			if err := restoreSetup(ctx, git, dir, r.conflict, setup); err != nil {
+				return false, err
+			}
+			// The merge is committed with no change from HEAD too: its second parent is the change.
+			return false, commitMerge(ctx, dir, message, merging)
+		}
+	}
+	from := r.Commit
+	if own {
+		from = r.conflict.start
+	}
+	if err := restoreLeftOut(ctx, git, dir, from); err != nil {
+		return false, err
+	}
+	// A commit of an unfinished resolution has the base's changes, and merge_start's version of
+	// the setup's files with them. After the session's own merge, a setup file that the agent
+	// committed stays as it committed it, as in a session with no merge.
+	if merging != "" {
+		if err := restoreSetup(ctx, git, dir, r.conflict, setup); err != nil {
+			return false, err
+		}
+	}
+	if err := commitIndex(ctx, git, dir, message); err != nil {
+		return false, err
+	}
+	if merging == "" {
+		return false, nil
+	}
+	// git reset removed MERGE_HEAD: the merge stays open for the next session. git update-ref
+	// writes no MERGE_HEAD, so the file is written as git merge writes it.
+	if err := writeMergeHead(dir, merging); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// ownMarkers reports whether a merge of c that the session committed itself in the repository
+// at dir still has a conflict of the merge-start commit, see [unfinished]: in a commit from
+// c.head to HEAD with c.base as a parent, or in HEAD.
+func ownMarkers(ctx context.Context, git gitRunner, dir, history string, c mergeConflict) (bool, error) {
+	out, err := git(ctx, dir, "rev-list", "--parents", "HEAD", "^"+c.head, "--")
+	if err != nil {
+		return false, err
+	}
+	for line := range strings.Lines(out) {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || !slices.Contains(fields[1:], c.base) {
+			continue
+		}
+		if left, err := unfinished(ctx, git, dir, history, c.start, c.paths, fields[0]); err != nil || left {
+			return left, err
+		}
+	}
+	return unfinished(ctx, git, dir, history, c.start, c.paths, "HEAD")
+}
+
+// writeMergeHead writes .git/MERGE_HEAD of the repository at dir with commit, in place of
+// a file there and never through a link.
+func writeMergeHead(dir, commit string) error {
+	path := filepath.Join(dir, ".git", "MERGE_HEAD")
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|render.OpenFlags, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(commit + "\n")
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// commitIndex commits the index of the repository at dir with message, as [commitName], when
+// it differs from HEAD.
+func commitIndex(ctx context.Context, git gitRunner, dir, message string) error {
 	// hostgit sets diff.ignoreSubmodules=all, which would hide a repository in the repository.
 	if _, err := git(ctx, dir, "diff", "--cached", "--quiet", "--no-ext-diff", "--ignore-submodules=none"); err == nil {
 		return nil
@@ -459,7 +644,7 @@ func commitLeft(ctx context.Context, dir string, r WorkRepository, setup map[str
 	}
 	commit := stepGit(noRemote, "", "GIT_AUTHOR_NAME="+commitName, "GIT_AUTHOR_EMAIL="+commitEmail, "GIT_COMMITTER_NAME="+commitName, "GIT_COMMITTER_EMAIL="+commitEmail)
 	// The diff found a change, and git commit counts none in a gitlink alone.
-	_, err = commit(ctx, dir, "commit", "--quiet", "--allow-empty", "--no-verify", "--no-gpg-sign", "-m", message)
+	_, err := commit(ctx, dir, "commit", "--quiet", "--allow-empty", "--no-verify", "--no-gpg-sign", "-m", message)
 	return err
 }
 
@@ -631,6 +816,39 @@ func restoreLeftOut(ctx context.Context, git gitRunner, dir, start string) error
 	return resetPaths(ctx, dir, start, paths)
 }
 
+// restoreSetup sets each file of setup that [leftOut] keeps out, outside .qory/, in the index of
+// the repository at dir to what c's merge-start commit has, when it differs there, so a commit
+// that qory makes with the base's changes has the merge-start commit's version of the setup's
+// files. A path with a conflict of c keeps the index's entry, so no commit takes the
+// conflict markers of the merge-start commit.
+func restoreSetup(ctx context.Context, git gitRunner, dir string, c mergeConflict, setup map[string]string) error {
+	if len(setup) == 0 {
+		return nil
+	}
+	differs, err := git(ctx, dir, "diff", "--cached", "--name-only", "-z", "--no-renames", "--ignore-submodules=none", c.start, "--")
+	if err != nil {
+		return err
+	}
+	conflicted := strings.Split(c.paths, "\x00")
+	var paths []string
+	for path := range strings.SplitSeq(differs, "\x00") {
+		if _, ok := setup[path]; !ok || slices.Contains(conflicted, path) || strings.HasPrefix(path, checkout.Dir+"/") {
+			continue
+		}
+		out, err := leftOut(dir, path, setup)
+		if err != nil {
+			return err
+		}
+		if out {
+			paths = append(paths, path)
+		}
+	}
+	if len(paths) == 0 {
+		return nil
+	}
+	return resetPaths(ctx, dir, c.start, paths)
+}
+
 // changedPaths is each path git status lists in dir, with no rename, so a moved file is
 // two paths. With a gitlink, .gitmodules can make git status run git status in the
 // repository there, and with it a program set in that repository's configuration, which
@@ -715,20 +933,30 @@ func recordWith(ctx context.Context, dir string, base []string, b *WorkBranch, s
 // setupPaths is each path [changedPaths] lists for the repository r at folder in the
 // working folder root, read through a [privateGitDir] that exists for this call alone.
 // That folder is in this machine's temporary folder, which a run's container does not
-// mount unless a mount of the run lists it.
+// mount unless a mount of the run lists it. While the merge that [MergeBase] left in progress
+// is open, git status reads from the merge-start commit, not from r.Commit, so the base's
+// changes are not the setup's, and a path with a conflict is not one: the session resolves it.
 func setupPaths(ctx context.Context, root, folder string, r WorkRepository, status func(env ...string) gitRunner) ([]string, error) {
 	private, err := os.MkdirTemp("", "qory-record-")
 	if err != nil {
 		return nil, checkFailed(textSetupNotSafe, r, local(err))
 	}
 	defer os.RemoveAll(private)
-	if err := privateGitDir(ctx, root, folder, private, r.Commit, false); err != nil {
+	from := r.Commit
+	if r.conflict.open && r.conflict.start != "" {
+		from = r.conflict.start
+	}
+	if err := privateGitDir(ctx, root, folder, private, from, false); err != nil {
 		return nil, checkFailed(textSetupNotSafe, r, err)
 	}
 	git := status("GIT_DIR="+private, "GIT_WORK_TREE="+folder, "GIT_OBJECT_DIRECTORY="+filepath.Join(folder, ".git", "objects"))
 	paths, err := changedPaths(ctx, git, folder)
 	if err != nil {
 		return nil, fmt.Errorf(textNoSetupRecord, shownPath(r.Path), integration.Printable(exports.HideURLError(err).Error()))
+	}
+	if from != r.Commit {
+		conflicted := strings.Split(r.conflict.paths, "\x00")
+		paths = slices.DeleteFunc(paths, func(p string) bool { return slices.Contains(conflicted, p) })
 	}
 	return paths, nil
 }
@@ -819,6 +1047,17 @@ func readsAhead(ctx context.Context, dir string, b *WorkBranch, report io.Writer
 		b.readsShown[r.Dir] = true
 		fmt.Fprintf(report, textReadAhead+"\n", shownPath(r.Path))
 	}
+}
+
+// noCommitLeft is the error of [Push] when commitLeft failed with err in the repository r:
+// [textNoCommitLeft]. A refusal of the merge, a *mergeError, keeps its end code under the same
+// text; any other error has none.
+func noCommitLeft(r WorkRepository, err error) error {
+	text := fmt.Sprintf(textNoCommitLeft, shownPath(r.Path), integration.Printable(exports.HideURLError(err).Error()))
+	if m := (*mergeError)(nil); errors.As(err, &m) {
+		return &mergeError{m.code, text}
+	}
+	return errors.New(text)
 }
 
 // headPast is HEAD of the repository r at dir when it is past [WorkRepository.Commit], ""

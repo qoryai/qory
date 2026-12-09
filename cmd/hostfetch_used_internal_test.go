@@ -59,7 +59,7 @@ func TestAComposeLineOfAHiddenHarnessEndsWithTheUsedCode(t *testing.T) {
 		{"exit 1, a line that starts with a fix", errors.New("module tools: Ship fewer files. It contains more than 10,000 files, the most qory copies into the home."),
 			"fix the cause" + takeIn + "module tools: Ship fewer files. It contains more than 10,000 files, the most qory copies into the home" + used, 1},
 		{"exit 1, a git that is too old", fmt.Errorf("module tools: %w", &hostgit.GitVersionError{Version: "2.34.1"}),
-			"fix the cause" + takeIn + "module tools: Install git 2.36 or later. qory reads git's worktree list in a form that git 2.34.1 does not print" + used, 1},
+			"fix the cause" + takeIn + "module tools: Install git 2.38 or later. This machine has git 2.34.1" + used, 1},
 		{"a line that has the end", input(errors.New("Set harness.home to a folder outside the checkout" + used)),
 			"Set harness.home to a folder outside the checkout" + used, ExitInput},
 		{"a collision that was printed", printed, printed.Error(), ExitCollision},

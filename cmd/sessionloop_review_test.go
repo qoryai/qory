@@ -655,14 +655,14 @@ func TestAReviewJoinWhoseSetupRemovalFailsStopsTheRun(t *testing.T) {
 
 // TestAReadSessionWithNoReviewGroupStopsAWriteRun is a write run whose next session
 // is plain-read, read with no review_group: the run stops before session 2 with the line
-// about the access, and session 1's push stays.
+// about the access and the end code run_documents_invalid, and session 1's push stays.
 func TestAReadSessionWithNoReviewGroupStopsAWriteRun(t *testing.T) {
 	r, joins, p := reviewRun(t, nil, answerFor(2, "plain-read"))
 	if len(joins) != 1 {
 		t.Fatalf("%d joins, want 1\n%s", len(joins), r.out)
 	}
-	r.wantsClose(t, event.StateFailed, 1)
-	wants(t, r.out, "The workflow plain-read has access read and session 1 has write, so the session did not start\n  Only a read workflow with a review_group may have less access than session 1; the code is used\n")
+	r.wantsReason(t, "run_documents_invalid")
+	wants(t, r.out, "Workflow plain-read needs read access; the run has write; the code is used\n")
 	if posts, _, stored := p.api.counts(); posts != 1 || stored != 1 {
 		t.Errorf("%d POST and %d versions, want session 1's alone", posts, stored)
 	}

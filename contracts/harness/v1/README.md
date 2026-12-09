@@ -681,7 +681,7 @@ type_settings:                   # optional; the schema of a run's type settings
 | `description` | how such a workspace works, at most 1200 characters and at most 80 words |
 | `type` | the workspace type of a workspace made from the template: a workspace type key, such as `qory.software` |
 | `stack` | the stack the workspace's workflows run on, one that `exports.stacks` of the same repository lists |
-| `process` | the workspace's process, a `qory.process/v1` document. qory checks that it is an object with `schema: qory.process/v1` and a list of `stages`; that each `workflow` of a stage's `sequence`, a loop's `body` included, is a non-empty string of one line of text that the stack's `qory-stack.yaml` declares under `workflows`; and that each stage `name` is one line of text. A stage may have `hands_over`: whether the change is handed over for people to review from this stage on. The first stage with `true` hands it over, and every later stage keeps it handed over. It is `true` or `false`, and `false` when left out; qory refuses any other value. A stage may have `outputs`, a list of objects with `type`, the name of an entry of `artifact_types`, which qory checks with the stage and the type in the message, and that the stage lists each type once, and `required`, `true` or `false`, and `false` when left out. An output may also have `when` and `unless`, each a condition, and `check`, as [process.schema.json](process.schema.json) defines them after the process schema of Qory Apiary; qory checks no value of them, and an output has no other key. qory checks nothing else in it |
+| `process` | the workspace's process, a `qory.process/v1` document. qory checks that it is an object with `schema: qory.process/v1` and a list of `stages`; that each `workflow` of a stage's `sequence`, a loop's `body` included, is a non-empty string of one line of text that the stack's `qory-stack.yaml` declares under `workflows`; and that each stage `name` is one line of text. A stage may have an `id`, a stage id: `st_` and 10 characters of `0-9` and `a-z` but `i`, `l`, `o` and `u`, such as `st_0000000001`; qory checks that no other stage has the same id. The document may have `work_stage`, which qory checks is the `id` of one of its stages. A stage may have `hands_over`: whether the change is handed over for people to review from this stage on. The first stage with `true` hands it over, and every later stage keeps it handed over. It is `true` or `false`, and `false` when left out; qory refuses any other value. A stage may have `outputs`, a list of objects with `type`, the name of an entry of `artifact_types`, which qory checks with the stage and the type in the message, and that the stage lists each type once, and `required`, `true` or `false`, and `false` when left out. An output may also have `when` and `unless`, each a condition, and `check`, as [process.schema.json](process.schema.json) defines them after the process schema of Qory Apiary; qory checks no value of them, and an output has no other key. qory checks nothing else in it |
 | `artifact_types` | optional; the list of the artifact types the workspaces use, as [Artifact types](#artifact-types) has it. A list with no entries is valid |
 | `type_settings` | optional; the JSON Schema of a run's type settings, as [Type settings](#type-settings) has it |
 
@@ -797,6 +797,59 @@ Fix json_schema of type_settings so that it compiles as a JSON Schema.
   The schema does not compile: at '/type': value must be one of 'array', 'boolean', 'integer', 'null', 'number', 'object', 'string'; at '/type': got string, want array
   type_settings is in /src/acme-harness/harness/modules/support-desk/process.yaml.
 ```
+
+### A factory's side-workflows.yaml
+
+A factory may have a `side-workflows.yaml` beside its `process.yaml`
+([side-workflows.schema.json](side-workflows.schema.json)). It lists the side workflows of
+a workspace made from the factory: workflows that run on a work item apart from the stages'
+sequences, on an event of a given kind or on new feedback from a member. A factory without
+the file has no side workflows. Every command that reads the configuration checks the file
+after the `process.yaml` beside it, and a run from a run code checks it in each exported
+module that it fetched. qory refuses the file in a module that `exports.modules` lists and
+that has no `process.yaml`, and a file that is a link to a place outside the module's folder.
+
+```yaml
+# harness/modules/support-desk/side-workflows.yaml
+schema: qory.side-workflows/v1
+side_workflows:                  # 0 to 20 entries; the order is the rank
+  - id: answer-a-reply
+    workflow: draft-an-answer    # declared under workflows in harness/stacks/support/qory-stack.yaml
+    when: {event: case.replied}
+  - id: check-again
+    workflow: check-the-tone
+    when: {feedback: new}
+    round_limit: 2
+    machine: large
+    access: read
+  - id: note-a-reopen            # an event entry may leave out workflow
+    when: {event: case.reopened}
+```
+
+| Key | Meaning |
+|---|---|
+| `schema` | `qory.side-workflows/v1` |
+| `side_workflows` | the list of entries, at most 20. The order of the list is its rank |
+| `id` | required: lower-case letters and digits in groups joined by single hyphens, starting with a letter, at most 40 characters, such as `fix-checks`. Each id is used once in the list |
+| `when` | required, exactly one of `{event: <kind>}` and `{feedback: new}`. A kind is 1 to 64 characters in groups joined by single dots; a group starts with a lower-case letter and has lower-case letters, digits and underscores, such as `case.replied`, as `event_kind` of the integration contract has it. Each `when` is used once in the list. An entry with the kind `change.review_commented` or `change.base_failed` is refused, because those events start no run |
+| `workflow` | one line of text, a workflow that the stack of the `process.yaml` declares under `workflows`, as for a stage. Only an entry whose `when` is an event may leave it out |
+| `round_limit` | optional, a whole number from 1 to 10, and 3 when the entry has none |
+| `machine` | optional, the machine type of a run that the entry starts, by its key: a lower-case letter, then up to 63 lower-case letters, digits and hyphens, such as `large` |
+| `access` | optional, `read` or `write-no-push`: it lowers the access level that the stack declares for the workflow, for a run that the entry starts |
+
+An entry has no other key, and the file has no key but `schema` and `side_workflows`. A
+file that breaks a rule stops the command with a refusal of three lines: the fix, the
+cause, and the file:
+
+```text
+Change the id of entry 3 of side_workflows, or remove the entry.
+  Entries 1 and 3 both have the id answer-a-reply; each id may appear in one entry only.
+  The file is /src/acme-harness/harness/modules/support-desk/side-workflows.yaml.
+```
+
+A workflow that the stack does not declare is refused as for a stage, with the entry in
+place of the stage. The compose does not read the file: in the composed tree it is one of
+the module's other files (§The module manifest).
 
 ## The primitives
 
@@ -1616,9 +1669,14 @@ finding that a person closed has `"closed_by": "person"`, and its `state` is `ac
 or `dismissed`; any other finding has no `closed_by`. A reviewer raises no new
 finding for the problem of such a finding: a run cannot open it again
 (docs/run.md, §The findings of a run). `qory.branch_base` is `{"commit": <id>, "tree": <id>}`:
-the commit where the work branch was cut from the target's history, and its tree id. qory computes
-it once, before any session. It is absent for a run with no branch and with no or several merge
-bases. The file of a run
+the commit where the work branch was cut from the target's history, and its tree id, or the
+base's head after a merge of the base with no conflict, or one that finds the base's head in
+the history already. It is absent for a run with no branch
+and with no or several merge bases. After a merge of the base with conflicts,
+`qory.merge_start` is the merge-start commit, and `qory.unfinished_merge_commits` the commits
+that qory made of a session that left conflict markers. How a scope check measures each
+commit with these ids is in docs/run.md, §The merge of the base.
+The file of a run
 key has only the member `qory`, since that run has no run documents. The home of such a
 run also contains `inputs.json` with the same bytes, mode 0644, which a hook reads as
 `$QORY_HARNESS_HOME/inputs.json`, and beside it `outputs.json`, mode 0644, with the bytes
@@ -1702,6 +1760,7 @@ mcp/<name>.json                  atomic; one MCP server: the object a runtime's 
 files/<runtime>/<path>           atomic; one file the runtime reads at <path> under its directory, any depth
 settings/<runtime>/<file>       merged; one fragment per target file of one runtime, in that runtime's format
 process.yaml                     a factory's process template, checked when exports.modules lists the module (§Exports); composed as one of the other files
+side-workflows.yaml              a factory's side workflows, beside process.yaml and checked with it (§Exports); composed as one of the other files
 <anything else>                  the module's other files, reached as $QORY_HARNESS_HOME/modules/<name>/<path>
 ```
 

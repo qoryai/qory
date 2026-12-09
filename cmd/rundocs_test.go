@@ -337,6 +337,9 @@ func runFromCodeGiven(t *testing.T, before func(code string) []string, args []st
 	commit := h.server.RepositoryWithLinks(t, "example-org/hello", "main", files, links)
 	url := h.server.URL("example-org/hello")
 	g := newCodeRelay(t)
+	// A shared run asks Qory Apiary before its first session: the answer starts session 1 as
+	// the documents do, see [answerOfDocuments], and a request after a session ends the run.
+	var nextSession func(context.Context, []byte) ([]byte, error)
 	g.documents = codeDocuments(t, func(d map[string]any) {
 		d["harness"] = map[string]any{"harness": map[string]any{"extends": map[string]any{"git": url, "ref": commit, "path": "examples/hello"}}}
 		// A run from a run code fetches its documents' target, so a run that lists
@@ -347,6 +350,22 @@ func runFromCodeGiven(t *testing.T, before func(code string) []string, args []st
 		}
 		if change != nil {
 			change(d)
+		}
+		if shared, _ := d["shared_run"].(bool); shared {
+			documents, err := json.Marshal(d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			first := answerOfDocuments(documents)
+			nextSession = func(_ context.Context, body []byte) ([]byte, error) {
+				var req struct {
+					Session int `json:"session"`
+				}
+				if json.Unmarshal(body, &req) == nil && req.Session == 0 {
+					return first, nil
+				}
+				return []byte(`{"next":"end"}`), nil
+			}
 		}
 	})
 	r := codeRun{commit: commit}
@@ -384,6 +403,7 @@ func runFromCodeGiven(t *testing.T, before func(code string) []string, args []st
 		PolicyImage:   codePolicyImage,
 		OnImage:       func(i session.Image) { r.image = i },
 		RunAPI:        codeRunAPI,
+		NextSession:   nextSession,
 	})
 	defer restore()
 	if given == nil {

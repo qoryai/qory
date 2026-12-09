@@ -860,7 +860,7 @@ func oneLine(text string) string {
 
 // NotWithdrawable returns the names of the artifact types that the process.yaml of any
 // exported module sets withdrawable: false for, in the order of the modules, each once. A
-// module with no process.yaml, or one with no artifact_types, adds none. A file that
+// module with no process.yaml, or one with no artifact_types, adds none. A process.yaml that
 // [Exports.Verify] would refuse is an error, which starts with the file and the fix.
 func (e *Exports) NotWithdrawable() ([]string, error) {
 	var names []string

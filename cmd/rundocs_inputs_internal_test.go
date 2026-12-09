@@ -213,6 +213,32 @@ func TestInputsHaveNoBranchBaseForARunWithNoBranch(t *testing.T) {
 	}
 }
 
+// TestInputsHaveTheMergeStartOnlyWithOne is the members merge_start and
+// unfinished_merge_commits of qory: a run with no branch, and a branch with no merge start, have
+// neither; a merge start comes alone or with its list of commits, oldest first.
+func TestInputsHaveTheMergeStartOnlyWithOne(t *testing.T) {
+	for _, branch := range []*preparation.WorkBranch{nil, {}, {Repositories: []preparation.WorkRepository{{Dir: "."}}}} {
+		if start, unfinished := mergeInputs(branch); start != "" || unfinished != nil {
+			t.Errorf("%+v: %q, %v, want none", branch, start, unfinished)
+		}
+	}
+	for _, c := range []struct {
+		name       string
+		start      string
+		unfinished []string
+		want       string
+	}{
+		{"none", "", nil, ``},
+		{"a start", "s1", nil, `,"merge_start":"s1"`},
+		{"a start and its commits", "s1", []string{"c1", "c2"}, `,"merge_start":"s1","unfinished_merge_commits":["c1","c2"]`},
+	} {
+		got, err := withQoryMember([]byte(`{}`), qoryInputs{StartArtifacts: "a", MergeStart: c.start, UnfinishedMergeCommits: c.unfinished})
+		if err != nil || !strings.HasSuffix(string(got), `"start_artifacts":"a"`+c.want+"}}\n") {
+			t.Errorf("%s: %q, %v", c.name, got, err)
+		}
+	}
+}
+
 // TestTheScopeChecksCheckerGetsTheSessionsInputs is the inputs.json that a session writes after its
 // scope checker loaded: the push checks' checker and the scope check's checker both get its path
 // and bytes.

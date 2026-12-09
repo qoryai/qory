@@ -114,19 +114,156 @@ func TestANextSessionAnswerMemberThatIsNotDefinedIsNotRead(t *testing.T) {
 }
 
 // TestTheNextSessionBodyPassesItsSchema is the body of the request after a session that
-// succeeded with no reason, and after one cancelled at its time limit: each passes the
-// schema, reason null for none.
+// succeeded with no reason, after one cancelled at its time limit, and before the first
+// session: each passes the schema, reason null for none, and state and reason null before
+// the first session. The bodies with no facts about the draft are the bytes that qory
+// sent before the draft facts existed. A state for session 0, no state for session 1, and
+// a reason for session 0 are refused.
 func TestTheNextSessionBodyPassesItsSchema(t *testing.T) {
-	body, err := provisioner.NextSessionBody(1, "succeeded", "")
-	if err != nil || string(body) != `{"session":1,"state":"succeeded","reason":null}` {
-		t.Errorf("NextSessionBody = %s, %v", body, err)
+	for _, c := range []struct {
+		session       int
+		state, reason string
+		want          string
+	}{
+		{1, "succeeded", "", `{"session":1,"state":"succeeded","reason":null}`},
+		{2, "cancelled", "timeout", `{"session":2,"state":"cancelled","reason":"timeout"}`},
+		{0, "", "", `{"session":0,"state":null,"reason":null}`},
+	} {
+		body, err := provisioner.NextSessionBody(c.session, c.state, c.reason, provisioner.DraftFacts{})
+		if err != nil || string(body) != c.want {
+			t.Errorf("NextSessionBody(%d, %q, %q) = %s, %v, want %s", c.session, c.state, c.reason, body, err, c.want)
+		}
 	}
-	body, err = provisioner.NextSessionBody(2, "cancelled", "timeout")
-	if err != nil || string(body) != `{"session":2,"state":"cancelled","reason":"timeout"}` {
-		t.Errorf("NextSessionBody = %s, %v", body, err)
+	for _, c := range []struct {
+		session       int
+		state, reason string
+	}{{0, "succeeded", ""}, {1, "", ""}, {0, "", "timeout"}} {
+		if body, err := provisioner.NextSessionBody(c.session, c.state, c.reason, provisioner.DraftFacts{}); err == nil {
+			t.Errorf("NextSessionBody(%d, %q, %q) = %s, want a refusal", c.session, c.state, c.reason, body)
+		}
 	}
-	if _, err := provisioner.NextSessionBody(0, "succeeded", ""); err == nil {
-		t.Error("a request for session 0 passed")
+}
+
+// TestEachDraftFactSentIsListedInMustUnderstand is the request with each fact about the
+// draft set or not: a fact that is "" is left out, each fact sent is listed in
+// must_understand, in the order of the members, and each body passes the schema.
+func TestEachDraftFactSentIsListedInMustUnderstand(t *testing.T) {
+	const draft, base = "0123456789abcdef0123456789abcdef01234567", "89abcdef0123456789abcdef0123456789abcdef"
+	for _, c := range []struct {
+		session int
+		state   string
+		d       provisioner.DraftFacts
+		want    string
+	}{
+		{1, "succeeded", provisioner.DraftFacts{DraftVersion: draft},
+			`{"session":1,"state":"succeeded","reason":null,"draft_version":"` + draft + `","must_understand":["/draft_version"]}`},
+		{1, "succeeded", provisioner.DraftFacts{Base: contracts.NextSessionBaseCurrent},
+			`{"session":1,"state":"succeeded","reason":null,"base":"current","must_understand":["/base"]}`},
+		{1, "succeeded", provisioner.DraftFacts{BaseVersion: base},
+			`{"session":1,"state":"succeeded","reason":null,"base_version":"` + base + `","must_understand":["/base_version"]}`},
+		{2, "failed", provisioner.DraftFacts{DraftVersion: draft, Base: contracts.NextSessionBaseConflicted, BaseVersion: base},
+			`{"session":2,"state":"failed","reason":null,"draft_version":"` + draft + `","base":"conflicted","base_version":"` + base + `","must_understand":["/draft_version","/base","/base_version"]}`},
+		{0, "", provisioner.DraftFacts{Base: contracts.NextSessionBaseMerged, BaseVersion: base},
+			`{"session":0,"state":null,"reason":null,"base":"merged","base_version":"` + base + `","must_understand":["/base","/base_version"]}`},
+	} {
+		body, err := provisioner.NextSessionBody(c.session, c.state, "", c.d)
+		if err != nil || string(body) != c.want {
+			t.Errorf("NextSessionBody(%d, %+v) = %s, %v, want %s", c.session, c.d, body, err, c.want)
+		}
+	}
+}
+
+// TestTheRequestBeforeTheFirstSessionHasNoDraftVersion is session 0 with a draft
+// version, alone and beside a merge of the base: each is refused with no value of the
+// request in the error. Session 0 with a merge of the base alone passes.
+func TestTheRequestBeforeTheFirstSessionHasNoDraftVersion(t *testing.T) {
+	const base = "89abcdef0123456789abcdef0123456789abcdef"
+	for _, d := range []provisioner.DraftFacts{
+		{DraftVersion: "abc"},
+		{DraftVersion: "abc", Base: contracts.NextSessionBaseMerged, BaseVersion: base},
+	} {
+		body, err := provisioner.NextSessionBody(0, "", "", d)
+		if err == nil {
+			t.Errorf("%+v: %s passed, want a refusal", d, body)
+			continue
+		}
+		if strings.Contains(err.Error(), "abc") || strings.Contains(err.Error(), base) {
+			t.Errorf("%+v: the error %q contains a value of the request", d, err)
+		}
+	}
+	if _, err := provisioner.NextSessionBody(0, "", "", provisioner.DraftFacts{Base: contracts.NextSessionBaseMerged, BaseVersion: base}); err != nil {
+		t.Errorf("session 0 with a merge of the base: %v", err)
+	}
+}
+
+// TestTheBaseOfTheNextSessionRequestIsOneOfThree is the request with each value of base
+// that the contract defines, each passing, and with other values and a draft version
+// outside the contract's limits, each refused with no value of the request in the error.
+func TestTheBaseOfTheNextSessionRequestIsOneOfThree(t *testing.T) {
+	for _, b := range []string{contracts.NextSessionBaseCurrent, contracts.NextSessionBaseMerged, contracts.NextSessionBaseConflicted} {
+		if _, err := provisioner.NextSessionBody(1, "succeeded", "", provisioner.DraftFacts{Base: b}); err != nil {
+			t.Errorf("base %q: %v", b, err)
+		}
+	}
+	for name, d := range map[string]provisioner.DraftFacts{
+		"base rebased":                    {Base: "rebased"},
+		"base Merged":                     {Base: "Merged"},
+		"draft version of 257 characters": {DraftVersion: "rebased" + strings.Repeat("a", 250)},
+		"draft version with a line feed":  {DraftVersion: "rebased\n"},
+		"base version with a line feed":   {BaseVersion: "rebased\n"},
+	} {
+		body, err := provisioner.NextSessionBody(1, "succeeded", "", d)
+		if err == nil {
+			t.Errorf("%s: %s passed, want a refusal", name, body)
+			continue
+		}
+		if strings.Contains(err.Error(), "rebased") || strings.Contains(err.Error(), "Merged") {
+			t.Errorf("%s: the error %q contains a value of the request", name, err)
+		}
+	}
+}
+
+// TestEveryNextSessionRequestFixtureIsWrittenAsIs writes each of the contract's
+// next-session request fixtures with no must_understand through NextSessionBody, from its
+// members: the body is the fixture, compacted, so qory writes the members as the contract
+// does.
+func TestEveryNextSessionRequestFixtureIsWrittenAsIs(t *testing.T) {
+	names, err := fs.Glob(contracts.RunFS, "fixtures/next-session-request/*.json")
+	if err != nil || len(names) == 0 {
+		t.Fatalf("no fixtures: %v", err)
+	}
+	written := 0
+	for _, name := range names {
+		b, err := fs.ReadFile(contracts.RunFS, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var r contracts.NextSessionRequest
+		if err := json.Unmarshal(b, &r); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(r.MustUnderstand) > 0 || r.DraftVersion != "" || r.Base != "" || r.BaseVersion != "" {
+			continue
+		}
+		var state, reason string
+		if r.State != nil {
+			state = *r.State
+		}
+		if r.Reason != nil {
+			reason = *r.Reason
+		}
+		body, err := provisioner.NextSessionBody(r.Session, state, reason, provisioner.DraftFacts{})
+		var want bytes.Buffer
+		if cerr := json.Compact(&want, b); cerr != nil {
+			t.Fatal(cerr)
+		}
+		if err != nil || string(body) != want.String() {
+			t.Errorf("%s: %s, %v, want %s", name, body, err, want.String())
+		}
+		written++
+	}
+	if written == 0 {
+		t.Error("no fixture without draft facts")
 	}
 }
 

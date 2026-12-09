@@ -196,3 +196,48 @@ func TestAReviewJoinThatRecordsChangesRequestedWithNoReportGetsNoFindingsAndNoVe
 		t.Errorf("the verdicts that Qory Apiary got are %v, want none", p.api.verdicts)
 	}
 }
+
+// TestAReviewJoinChecksPassedAgainstTheHeadItReviews is a review session that records
+// passed while the work item's newest verdict is passed: the check of the run stores it
+// when that verdict is from the same workflow, in the stage st_a, the work item's, on the
+// commit that the session reviews, and refuses it, as without that verdict, on another
+// commit or from another workflow.
+func TestAReviewJoinChecksPassedAgainstTheHeadItReviews(t *testing.T) {
+	type sent struct {
+		refusal *session.RunAPIRefusal
+		err     error
+	}
+	got := map[string]sent{}
+	var head string
+	_, r, _ := reviewSending(t, "", func(p *pushRepo, send func(string, []byte) (*session.RunAPIRefusal, error)) {
+		head = p.branchHead(t)
+		for _, c := range []struct{ name, draft, workflow string }{
+			{"the same head", head, "review-changes"},
+			{"another head", strings.Repeat("0", 40), "review-changes"},
+			{"another workflow", head, "build"},
+		} {
+			p.api.mu.Lock()
+			p.api.verdict, p.api.verdictExtra = "passed", fmt.Sprintf(`,"draft_version":%q,"workflow":%q,"stage":"st_a"`, c.draft, c.workflow)
+			p.api.mu.Unlock()
+			refusal, err := send("/verdict", []byte(passedBody))
+			got[c.name] = sent{refusal, err}
+		}
+		p.api.mu.Lock()
+		p.api.verdict, p.api.verdictExtra = "", ""
+		p.api.mu.Unlock()
+	})
+	r.wantsClose(t, event.StateSucceeded, 0)
+	if len(head) != 40 {
+		t.Fatalf("the branch head is %q, want a commit", head)
+	}
+	if s := got["the same head"]; s.err != nil || s.refusal != nil {
+		t.Errorf("the same head: the check returned the refusal %+v and the error %v, want neither", s.refusal, s.err)
+	}
+	for _, name := range []string{"another head", "another workflow"} {
+		s := got[name]
+		if s.err != nil || s.refusal == nil || s.refusal.Status != http.StatusUnprocessableEntity ||
+			!strings.HasPrefix(s.refusal.Message, "Record changes-requested, escalate or no verdict: qory sends passed after the round.") {
+			t.Errorf("%s: the check returned the refusal %+v and the error %v, want today's refusal", name, s.refusal, s.err)
+		}
+	}
+}

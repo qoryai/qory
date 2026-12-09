@@ -12,12 +12,31 @@ release may change what an existing document does, and states it under Upgrading
   that has variables to unset, as every run of Claude Code has, starts its launch through
   a step of that build; an earlier release's build does not have the step, so with one
   such a run fails as it starts.
-- qory needs git 2.36 or later.
+- qory needs git 2.38 or later.
 - Compose again each home outside the checkout that has a module in the checkout. Until
   then, `--check` exits 6 with a `kind` row for each of the module's entries.
 
 ### Added
 
+- A run whose documents set `shared_run` and that pushes a work branch merges the target's
+  default branch into it before the first session and after each session, in a step of
+  kind `merge`, unless `base_held` is true. A conflict prints `qory run: Conflicts with <base> in:
+  <files>.` and stays open for the next session; a run that ends with it open aborts it.
+  After a session, the commit and its checks are a step of kind `commit` before the merge.
+  See [The merge of the base](docs/run.md#the-merge-of-the-base).
+- A run whose documents set `shared_run` sends the next-session request before the first
+  session too, with session `0`. Session 1 runs as its answer sets, and an answer that ends
+  the run closes it with no session: `qory run: No session to run.`
+- The next-session request has `draft_version`, `base` and `base_version`.
+- `inputs.json` has `qory.merge_start` and `qory.unfinished_merge_commits` after a merge of
+  the base with conflicts.
+- A factory module can list its side workflows in `side-workflows.yaml` beside
+  `process.yaml`. Every command that reads the configuration checks it, and so does a run
+  from a run code for each exported module that it fetched. See [A factory's
+  side-workflows.yaml](contracts/harness/v1/README.md#a-factorys-side-workflowsyaml).
+- `process.yaml` takes a stage `id` and a process `work_stage`. qory refuses an id or a
+  `work_stage` that is not a stage id, two stages with the same id, and a `work_stage`
+  that no stage has.
 - A stage in `process.yaml` can have `hands_over`, `true` or `false`, and `false` when
   left out. qory refuses any other value.
 - An artifact type in `process.yaml` can say who it is for with `audience`: `people`,
@@ -241,8 +260,9 @@ release may change what an existing document does, and states it under Upgrading
   ends at the file qory wrote. Before, the build stopped with exit status 1 and a `file
   exists` or `not a directory` error that had the path of the staging folder.
 - `qory.branch_base` in `inputs.json` is the commit where the work branch was cut and its
-  tree id. qory computes it once at the start of the run. After a failed read of the
-  commit, or a read of the history that takes longer than 60 seconds, `branch_base` is
+  tree id. qory computes it at the start of the run, and after a merge of the base with no
+  conflict, or one that finds the base's head in the history already, it is the base's
+  head. After a failed read of the commit, or a read of the history that takes longer than 60 seconds, `branch_base` is
   absent, qory prints a line with the cause, and the run goes on.
 - Before a review after Verify, qory writes `second/put-back.json` into the step results
   when the step manifest has a `put_back`: for each repository of `put_back.base`, its
@@ -499,7 +519,9 @@ release may change what an existing document does, and states it under Upgrading
   `qory.outbox`. The session has no push step, stores no output, and runs no full suite.
   The next session joins writable again and pushes. Any other later
   session whose access differs from the run's level, including a read session in a run at
-  `write-no-push`, still stops the run. See docs/run.md, §A review session in a run that
+  `write-no-push`, still stops the run, with `run_documents_invalid` and `Workflow
+  <workflow> needs <access> access; the run has <access>; the code is used`. See
+  docs/run.md, §A review session in a run that
   writes.
 - A review join reads a fresh copy of the commit that the run pushed, in place of the
   checkout: qory copies the commit's files, with no `.git`, and the diff from the base
@@ -718,8 +740,9 @@ release may change what an existing document does, and states it under Upgrading
   run documents set `full_suite` and whose workflow has `write-no-push` access stops before the
   join with `The run documents ask for the full suite in a write-no-push workflow.` and `The run
   did not start: <name> has write-no-push access, so it has no plan to read the full suite from;
-  the code is used`. For a session after session 1, line 1 is `The next-session answer asks for the
-  full suite in a write-no-push workflow.` and line 2 starts with `The session did not start:`.
+  the code is used`. When the next-session answer sets `full_suite`, line 1 is `The next-session
+  answer asks for the full suite in a write-no-push workflow.`, and for a session after session 1
+  line 2 starts with `The session did not start:`.
 - A skill with the frontmatter keys `notes_for` (a role or a list of roles) and `paths` (one
   glob or more from the checkout root) is a note. The compose exits 2, with the fix as
   line 1, for a note with any of these:
@@ -1435,10 +1458,14 @@ release may change what an existing document does, and states it under Upgrading
   reviewer from the reports folder, posts the raise, repeat and close events in batches of at
   most 100 events and 8 MiB, and sends the verdict: `passed` when the answer lists no open
   blocking finding of the stage, `changes-requested` otherwise. A reviewer with no valid report
-  gets a blocking check finding `report-<role>`. When a session records a verdict, qory posts
-  the events and sends none; when it records one and leaves no report, qory posts nothing. A
-  `report-<role>` finding of a reviewer that no file of the change needs is closed as fixed,
-  only when the work item has a base for the target and the changed files were read in full.
+  gets a blocking check finding `report-<role>`. When a session records `changes-requested`
+  or `escalate`, qory posts the events and sends no verdict; when it records a verdict and
+  leaves no report, qory posts nothing. A `report-<role>` finding of a reviewer that no file
+  of the change needs is closed as fixed, only when the work item has a base for the target
+  and the changed files were read in full.
+- A review session may record `passed` when the work item's last verdict is `passed`, from
+  the same workflow, in the current stage, on the commit that the session reviews. qory
+  then sends the verdict of the round too.
 - The full suite raises or repeats the check finding `suite` when it is red, does not start or
   is stopped, and closes it when it is green, where qory posts the verdict of the suite.
 - On a Mac whose disk ignores letter case, qory keeps the step copies of a Verify session on
@@ -1448,6 +1475,10 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
+- Every qory command that describes an integration, such as `qory run`, `qory gateway`
+  and `qory config`, refuses a description whose `source` role lists one kind in two items
+  of `event_kinds`, as the integration contract does. The refusal names the item to
+  remove.
 - The lines of a local run's submit step say "pull request" where they said "draft", as a
   forge without drafts opens a ready pull request: `Pull request: <address>` in place of
   `Draft: <address>`, and "opened no pull request" in place of "opened no draft".

@@ -99,7 +99,9 @@ var contract = sync.OnceValues(func() (*jsonschema.Schema, error) {
 // rule broken is the one refusal: the raw size; UTF-8; the JSON; a lone surrogate
 // escaped in a string or a member name repeated in one object, the first in the
 // document, as [scan] has them; the values the document holds, how deep it nests, and
-// the first string or member name too long, as [beyond] has them; then the schema.
+// the first string or member name too long, as [beyond] has them; then the schema; then
+// a kind listed twice in event_kinds of the source role, as [contracts.CheckDescription]
+// has it.
 func Describe(ctx context.Context, program string) (*Description, error) {
 	ctx, cancel := context.WithTimeout(ctx, describeWait)
 	defer cancel()
@@ -155,6 +157,11 @@ func Describe(ctx context.Context, program string) (*Description, error) {
 	}
 	if err := schema.Validate(doc); err != nil {
 		return nil, fmt.Errorf("%s describe printed a description the integration contract refuses: %s", shown, failures(err, true))
+	}
+	// After the checks above, the one rule of [contracts.CheckDescription] left to break
+	// is a kind listed twice in event_kinds of the source role.
+	if err := contracts.CheckDescription(raw); err != nil {
+		return nil, fmt.Errorf("%s describe: %w", shown, err)
 	}
 	d, err := read(doc.(map[string]any))
 	if err != nil {

@@ -202,6 +202,9 @@ type sessionPush struct {
 	// fault is the fault file that the session left in its outbox, as [readFault] read it
 	// when the session ended; nil for none.
 	fault error
+	// merge is the merge of the base after the session's commit and checks, see
+	// [baseMerge.inPush]; nil for a run that merges no base.
+	merge *baseMerge
 	// ended is the line that says the report of pushed commits found the run over, Qory
 	// Apiary's run_ended or the gateway's 410, see [runEndedLine]: no later push and no later
 	// session of the run goes on. It is "" while the run goes on. A loop over the run's
@@ -231,7 +234,7 @@ func (p *sessionPush) after(ending *pushEnding, out session.Outcome) (session.Ou
 	ctx, cancel := pushContext(p.ctx, p.again, p.limit, pushTimes.limit, pushTimes.signal)
 	defer cancel()
 	var err error
-	ending.noStep, err = removeThenPush(ctx, p.ctx, p.run, p.stderr, p.branch, p.dir, p.runID, p.runNumber, out, p.agentStopped, p.checks, &p.ended, p.outputs, p.fault)
+	ending.noStep, err = removeThenPush(ctx, p.ctx, p.run, p.stderr, p.branch, p.dir, p.runID, p.runNumber, out, p.agentStopped, p.checks, &p.ended, p.outputs, p.fault, p.merge)
 	ending.settle(p.stopNow())
 	ending.cut = ctx.Err() != nil
 	if p.ended != "" {
@@ -258,11 +261,11 @@ var pushAfterSession = func(p *sessionPush, ending *pushEnding, out session.Outc
 // working folder, so the check of the step is valid only once the container is gone. After a
 // failed removal [openedRun.PushProxy] fails and [openedRun.StartStep] still works, so this
 // check alone stops the push, and the run has no step.
-func removeThenPush(ctx, signal context.Context, run openedRun, stderr io.Writer, branch *preparation.WorkBranch, dir, runID string, runNumber int, out session.Outcome, agentStopped bool, checks *runPushChecks, ended *string, outputs *runOutputs, fault error) (noStep bool, err error) {
+func removeThenPush(ctx, signal context.Context, run openedRun, stderr io.Writer, branch *preparation.WorkBranch, dir, runID string, runNumber int, out session.Outcome, agentStopped bool, checks *runPushChecks, ended *string, outputs *runOutputs, fault error, merge *baseMerge) (noStep bool, err error) {
 	if err := run.RemoveSetup(ctx); err != nil {
 		return true, fmt.Errorf(textSetupStays, shownError(err))
 	}
-	return false, pushWork(ctx, signal, run, stderr, branch, dir, runID, runNumber, out, agentStopped, checks, ended, outputs, fault)
+	return false, pushWork(ctx, signal, run, stderr, branch, dir, runID, runNumber, out, agentStopped, checks, ended, outputs, fault, merge)
 }
 
 // pushWork is the run's step of kind push: it pushes what the agent left, through the
@@ -282,10 +285,21 @@ func removeThenPush(ctx, signal context.Context, run openedRun, stderr io.Writer
 // The step then stores no version, and ends with no error unless the push failed. A
 // session that did not succeed stores no version. fault, the fault file that the session left
 // in its outbox as [readFault] read it, fails the step before all of this, so it pushes and
-// stores nothing. signal is qory run's context, which a first signal ends.
-func pushWork(ctx, signal context.Context, run openedRun, stderr io.Writer, branch *preparation.WorkBranch, dir, runID string, runNumber int, out session.Outcome, agentStopped bool, checks *runPushChecks, ended *string, outputs *runOutputs, fault error) error {
+// stores nothing. signal is qory run's context, which a first signal ends. With merge, the
+// merge of the base after a session that pushes a branch, the step is of kind [commitStepKind]
+// up to the merge, which moves its lines to a merge step and then a push step, see
+// [baseMerge.inPush].
+func pushWork(ctx, signal context.Context, run openedRun, stderr io.Writer, branch *preparation.WorkBranch, dir, runID string, runNumber int, out session.Outcome, agentStopped bool, checks *runPushChecks, ended *string, outputs *runOutputs, fault error, merge *baseMerge) error {
 	cut := func() bool { return ctx.Err() != nil }
-	return inStep(run, stderr, event.StepPush, pushStepName(branch, run.System()), cut, func(w io.Writer) error {
+	name, kind, stepName := pushStepName(branch, run.System()), event.StepPush, pushStepName(branch, run.System())
+	if merge != nil && branch != nil {
+		kind, stepName = commitStepKind, commitStepName(branch)
+		merge.result, merge.err, merge.committed = preparation.MergeResult{}, nil, false
+	}
+	// mergeErr is the error of a merge that the push step ran, which the run ends with after
+	// the step: the push itself carries its result.
+	var mergeErr error
+	work := func(w io.Writer) error {
 		// A fault file comes before any git and any output: the step then pushes and stores
 		// nothing, and fails with the harness's reason, which the step's log gets.
 		if fault != nil {
@@ -318,12 +332,45 @@ func pushWork(ctx, signal context.Context, run openedRun, stderr io.Writer, bran
 				}
 				return outputsBeforePush(outputs, branch.Ref, version)
 			}
+			// After the checks, the merge moves the lines from this step to a merge step, then
+			// to a push step, see [baseMerge.inPush].
+			if lines, ok := w.(*stepLines); ok && merge != nil {
+				branch.Merge = merge.inPush(lines, cut, name)
+				defer func() { branch.Merge = nil }()
+			}
 			runEnded, err := pushWorkBranch(ctx, signal, run, w, branch, dir, runNumber, end, agentStopped, check, store)
 			*ended = runEnded
+			// A merge that failed, after a push that passed, ends the run, and leaves the push
+			// step succeeded: its step has the merge's failure. The session's outputs are
+			// stored first, unless the run is over; a store that fails is the step's error, and
+			// the run ends with it.
+			var line *runLineError
+			if merge != nil && merge.err != nil && errors.As(err, &line) && line.err == merge.err {
+				if runEnded == "" {
+					if err := store(); err != nil {
+						return err
+					}
+				}
+				mergeErr = err
+				return nil
+			}
 			return err
 		}
 		return store()
+	}
+	err := inStep(run, stderr, kind, stepName, cut, func(w io.Writer) error {
+		err := work(w)
+		// A commit step that failed aborts the merge with conflicts that is still in
+		// progress, and keeps its own failure.
+		if err != nil && merge != nil && branch != nil && !merge.committed && !cut() {
+			merge.abortInStep(ctx, w)
+		}
+		return err
 	})
+	if err == nil {
+		return mergeErr
+	}
+	return err
 }
 
 // pushWorkBranch pushes what the agent left on branch, as [pushWork] has it, and reports what

@@ -54,13 +54,13 @@ func runs(t *testing.T, log string) []string {
 	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 }
 
-// TestAGitOlderThan236StopsEveryCommandThatReadsGit runs commands that read git with a
+// TestAGitOlderThan238StopsEveryCommandThatReadsGit runs commands that read git with a
 // git that prints 2.34.1 and refuses git worktree list -z, as git 2.34 does: each stops
 // with the line that names the version, with exit status 1, before it runs any git but
 // git version, and neither its output nor its error says the folder is outside a git
 // working tree.
-func TestAGitOlderThan236StopsEveryCommandThatReadsGit(t *testing.T) {
-	want := "Install git 2.36 or later. qory reads git's worktree list in a form that git 2.34.1 does not print."
+func TestAGitOlderThan238StopsEveryCommandThatReadsGit(t *testing.T) {
+	want := "Install git 2.38 or later. This machine has git 2.34.1."
 	for _, args := range [][]string{
 		{"worktree", "list"},
 		{"harness", "compose"},
@@ -89,14 +89,14 @@ func TestAGitOlderThan236StopsEveryCommandThatReadsGit(t *testing.T) {
 	}
 }
 
-// TestAGitOf236OrLaterRunsTheCommands lists the worktrees with a git that prints 2.36
+// TestAGitOf238OrLaterRunsTheCommands lists the worktrees with a git that prints 2.38
 // or later, in the forms git prints on macOS and Windows, and with output qory cannot
 // read: the command runs.
-func TestAGitOf236OrLaterRunsTheCommands(t *testing.T) {
+func TestAGitOf238OrLaterRunsTheCommands(t *testing.T) {
 	for _, printed := range []string{
-		"git version 2.36.0",
+		"git version 2.38.0",
 		"git version 2.39.5 (Apple Git-154)",
-		"git version 2.36.0.windows.1",
+		"git version 2.38.0.windows.1",
 		"not a version",
 	} {
 		t.Run(printed, func(t *testing.T) {

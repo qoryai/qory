@@ -534,7 +534,7 @@ func git(ctx context.Context, gitDir, workTree string, input []byte, args ...str
 	}
 	cmd, err := hostgit.Isolated(ctx, dir, slices.Concat(pre, args)...)
 	if err != nil {
-		return nil, fmt.Errorf("Install git 2.36 or later on this machine.\n%w", err)
+		return nil, fmt.Errorf("Install git 2.38 or later on this machine.\n%w", err)
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdin = bytes.NewReader(input)

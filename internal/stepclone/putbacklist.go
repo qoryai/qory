@@ -205,7 +205,7 @@ func binaryBlob(ctx context.Context, r Repository, id string) (bool, error) {
 	}
 	cmd, err := hostgit.Isolated(ctx, r.Source, "--git-dir="+r.Source, "cat-file", "blob", id)
 	if err != nil {
-		return false, fmt.Errorf("Install git 2.36 or later on this machine.\n%w", err)
+		return false, fmt.Errorf("Install git 2.38 or later on this machine.\n%w", err)
 	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

@@ -632,15 +632,19 @@ func TestTheScanOfAHostileDescriptionIsQuick(t *testing.T) {
 	}
 }
 
-// TestTheContractsReaderFixturesAreRefused describes the contract's three fixtures the
-// schema accepts once they are read and a reader refuses on their raw bytes, each
-// printed byte for byte: invalid UTF-8, a lone surrogate escape and a repeated member.
+// TestTheContractsReaderFixturesAreRefused describes the contract's fixtures the schema
+// accepts once they are read and a reader refuses, each printed byte for byte: invalid
+// UTF-8, a lone surrogate escape, a repeated member, and a kind listed twice in
+// event_kinds of the source role, with the same label and with another.
 func TestTheContractsReaderFixturesAreRefused(t *testing.T) {
 	u := string([]byte{0x5c, 'u'})
+	const eventKindTwice = ` describe: Remove event_kinds[1] of the source role: its kind "case.replied" is also that of event_kinds[0], and each kind is in one item only.`
 	want := map[string]string{
-		"description-string-invalid-utf-8.json":  " describe did not print one JSON document: it is not valid UTF-8",
-		"description-string-lone-surrogate.json": " describe printed a description the integration contract refuses: the string at /title holds a " + u + " escape of a lone surrogate",
-		"description-member-repeated.json":       " describe printed a description the integration contract refuses: the object at /settings names \"type\" twice",
+		"description-string-invalid-utf-8.json":         " describe did not print one JSON document: it is not valid UTF-8",
+		"description-string-lone-surrogate.json":        " describe printed a description the integration contract refuses: the string at /title holds a " + u + " escape of a lone surrogate",
+		"description-member-repeated.json":              " describe printed a description the integration contract refuses: the object at /settings names \"type\" twice",
+		"description-source-event-kinds-same-item.json": eventKindTwice,
+		"description-source-event-kinds-same-kind.json": eventKindTwice,
 	}
 	read := fixtures(t, "refused-by-reader", "*.json")
 	if len(read) != len(want) {

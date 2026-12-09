@@ -132,9 +132,11 @@ type pushAPI struct {
 	rows     []recordedRow
 	// pushedCommits is the work item's list of pushed commits, as JSON, "[]" with none, and
 	// verdict the newest verdict the work item has, "" for none: a verdict that this run
-	// wrote, as a version of the artifact verdict.
+	// wrote, as a version of the artifact verdict. verdictExtra is more members of that
+	// verdict, as JSON that starts with a comma, such as `,"workflow":"build"`.
 	pushedCommits string
 	verdict       string
+	verdictExtra  string
 	record        func(n int, w http.ResponseWriter) bool
 	index         func(n int, w http.ResponseWriter) bool
 	// workItemFails has each GET of the work item end with a 500.
@@ -172,7 +174,7 @@ func (a *pushAPI) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		verdict := "null"
 		if a.verdict != "" {
-			verdict = fmt.Sprintf(`{"verdict":%q,"version":{"id":"vd_1","number":1}}`, a.verdict)
+			verdict = fmt.Sprintf(`{"verdict":%q,"version":{"id":"vd_1","number":1}%s}`, a.verdict, a.verdictExtra)
 		}
 		pushed := cmp.Or(a.pushedCommits, a.pushedRows())
 		outputs := cmp.Or(a.outputs, pullRequestOutputs)
@@ -510,6 +512,12 @@ type pushRepo struct {
 	// modules the compose fetches.
 	nextSession func(ctx context.Context, body []byte) ([]byte, error)
 	stackProxy  bool
+	// sessionZero, when set, answers the request before the first session of a run with
+	// nextSession; otherwise that request gets session 1 of the documents' workflow, see
+	// [firstAnswer]. nextSession gets the requests after a session alone. zeroBodies are the
+	// bodies of the requests before the first session.
+	sessionZero func(ctx context.Context, body []byte) ([]byte, error)
+	zeroBodies  [][]byte
 	// findings and postFindings, when set, are the run's Findings and PostFindings, see
 	// [cmd.Nowhere].
 	findings     func(ctx context.Context) ([]byte, error)
@@ -751,7 +759,7 @@ func (p *pushRepo) run(t *testing.T, agent func(dir string), result func() (*ses
 			defer p.api.mu.Unlock()
 			p.api.runID = spec.RunID
 		},
-		NextSession:  p.nextSession,
+		NextSession:  p.nextOf(g.documents),
 		Findings:     p.findings,
 		PostFindings: p.postFindings,
 		RunStep:      p.runStep,
@@ -769,6 +777,63 @@ func (p *pushRepo) run(t *testing.T, agent func(dir string), result func() (*ses
 	got.out, got.err = run(t, append([]string{"run", "--run-code-file", codeFile(t, g.code()), "--gateway", g.URL}, p.flags...)...)
 	got.closes, got.calls = closes(), calls()
 	return got
+}
+
+// nextOf is the run's next-session request: p.nextSession, with the request before the first
+// session answered as p.sessionZero answers it, else with [answerOfDocuments]; nil when
+// p.nextSession is.
+func (p *pushRepo) nextOf(documents json.RawMessage) func(ctx context.Context, body []byte) ([]byte, error) {
+	if p.nextSession == nil {
+		return nil
+	}
+	first := answerOfDocuments(documents)
+	return func(ctx context.Context, body []byte) ([]byte, error) {
+		var req struct {
+			Session int `json:"session"`
+		}
+		if err := json.Unmarshal(body, &req); err != nil || req.Session != 0 {
+			return p.nextSession(ctx, body)
+		}
+		p.linkMu.Lock()
+		p.zeroBodies = append(p.zeroBodies, slices.Clone(body))
+		p.linkMu.Unlock()
+		if p.sessionZero != nil {
+			return p.sessionZero(ctx, body)
+		}
+		return first, nil
+	}
+}
+
+// answerOfDocuments is the answer to the request before the first session that starts
+// session 1 as documents start it: their workflow, time limit, type_settings and inputs, and
+// their run settings as the model choice. A member that documents do not have is
+// [firstAnswer]'s, but for the model choice: with no run settings there is none.
+func answerOfDocuments(documents json.RawMessage) []byte {
+	var a, d map[string]json.RawMessage
+	_ = json.Unmarshal([]byte(firstAnswer("")), &a)
+	_ = json.Unmarshal(documents, &d)
+	delete(a, "model_choice")
+	if v, ok := d["run_settings"]; ok {
+		a["model_choice"] = v
+	}
+	for _, key := range []string{"workflow", "time_limit_minutes", "type_settings", "inputs"} {
+		if v, ok := d[key]; ok {
+			a[key] = v
+		}
+	}
+	b, _ := json.Marshal(a)
+	return b
+}
+
+// firstAnswer is the answer to the request before the first session that starts session 1 of
+// workflow on claude.
+func firstAnswer(workflow string) string {
+	b, _ := json.Marshal(map[string]any{
+		"next": "session", "session": 1, "workflow": workflow,
+		"model_choice":       map[string]any{"runtime": "claude"},
+		"time_limit_minutes": 30, "type_settings": map[string]any{"full_suite": false}, "inputs": map[string]any{"version": 1, "work_item": map[string]any{"id": workItem}},
+	})
+	return string(b)
 }
 
 // again gives the next run a new, empty working folder and run directory.

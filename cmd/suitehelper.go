@@ -251,29 +251,33 @@ var planOf = func(c *codeRun, workflows map[string]stack.Workflow) (workflow, pl
 }
 
 // textFullSuiteNoPlan is the refusal of a session whose full_suite flag is set and whose workflow
-// has write-no-push access. The flag comes from the run documents for session 1 and from the
-// next-session answer for a later session. That access allows no plan, see [stack.Workflow], so
-// no plan type could give the suite its full command. Line 1 is the cause and has no fix, since
-// the reader cannot change full_suite. The first %s is "The run documents ask" for session 1 and
-// "The next-session answer asks" for a later session, the second is "run" for session 1 and
+// has write-no-push access. The flag comes from the run documents, or from the next-session
+// answer: the one before session 1, or the one before a later session. That access allows no
+// plan, see [stack.Workflow], so no plan type could give the suite its full command. Line 1 is
+// the cause and has no fix, since the reader cannot change full_suite. The first %s is "The run
+// documents ask" or "The next-session answer asks", the second is "run" for session 1 and
 // "session" for a later session, the third is the workflow.
 const textFullSuiteNoPlan = "%s for the full suite in a write-no-push workflow.\n  The %s did not start: %s has write-no-push access, so it has no plan to read the full suite from" + codeUsed
 
 // fullSuiteNoPlan is the error of a run from a run code whose full_suite flag is set and whose
-// workflow, in workflows, has write-no-push access, nil for any other run. The flag comes from the
-// run documents for session 1 and from the next-session answer for a later session (later is
-// true). A run that only reads the checkout runs no suite and is not refused. The error is exit 1
-// and closes the run failed before the join. Line 1 is the cause. For a later session line 1
-// starts "The next-session answer asks", not "The run documents ask", and line 2 says "The
-// session did not start", not "The run did not start".
-func fullSuiteNoPlan(c *codeRun, workflows map[string]stack.Workflow, later bool) error {
+// workflow, in workflows, has write-no-push access, nil for any other run. answered is whether
+// the flag comes from a next-session answer, not from the run documents: the answer before
+// session 1, or the one before a later session (later is true). A run that only reads the
+// checkout runs no suite and is not refused. The error is exit 1 and closes the run failed before
+// the join. Line 1 is the cause: it starts "The next-session answer asks" for a flag from an
+// answer, and "The run documents ask" otherwise. Line 2 says "The session did not start" for a
+// later session, and "The run did not start" for session 1.
+func fullSuiteNoPlan(c *codeRun, workflows map[string]stack.Workflow, answered, later bool) error {
 	declared := (&stack.Stack{Workflows: workflows}).AccessOf(c.workflow)
 	if !fullSuiteOf(c) || declared != stack.AccessWriteNoPush || readsOnly(c, workflows) {
 		return nil
 	}
 	asks, started := "The run documents ask", "run"
+	if answered || later {
+		asks = "The next-session answer asks"
+	}
 	if later {
-		asks, started = "The next-session answer asks", "session"
+		started = "session"
 	}
 	return fmt.Errorf(textFullSuiteNoPlan, asks, started, c.workflow)
 }

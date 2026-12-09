@@ -93,6 +93,9 @@ type loopSetup struct {
 	result  func(n int) (*session.Result, error)
 	change  func(map[string]any)
 	nowhere func(*cmd.Nowhere)
+	// first, when set, is the answer to the request before the first session, of the run's
+	// documents; else [answerOfDocuments].
+	first func(documents json.RawMessage) []byte
 }
 
 // runLoop runs qory run from a run code whose documents set shared_run, on claude with a
@@ -136,6 +139,9 @@ func runLoop(t *testing.T, s loopSetup) loopRun {
 		return &session.Result{State: event.StateSucceeded, Session: n}, nil
 	}))
 	r.home = filepath.Join(tempDir(t), "home")
+	// documents is the run's documents, as whose session 1 the request before the first
+	// session is answered.
+	var documents json.RawMessage
 	defines := map[string]any{"hello": map[string]any{"access": "read"}, "edit": map[string]any{"access": "read"}}
 	if s.extends {
 		defines = nil
@@ -158,6 +164,7 @@ func runLoop(t *testing.T, s loopSetup) loopRun {
 			if s.change != nil {
 				s.change(d)
 			}
+			documents, _ = json.Marshal(d)
 		},
 		perRunHome: s.perRun,
 		before: func() []string {
@@ -192,9 +199,32 @@ func runLoop(t *testing.T, s loopSetup) loopRun {
 			if s.nowhere != nil {
 				s.nowhere(n)
 			}
+			n.NextSession = answersFirst(n.NextSession, func() []byte {
+				if s.first != nil {
+					return s.first(documents)
+				}
+				return answerOfDocuments(documents)
+			})
 		},
 	}.run(t)
 	return r
+}
+
+// answersFirst is next, the next-session request of a run, with the request before the first
+// session answered with what first returns; nil when next is.
+func answersFirst(next func(context.Context, []byte) ([]byte, error), first func() []byte) func(context.Context, []byte) ([]byte, error) {
+	if next == nil {
+		return nil
+	}
+	return func(ctx context.Context, body []byte) ([]byte, error) {
+		var req struct {
+			Session int `json:"session"`
+		}
+		if err := json.Unmarshal(body, &req); err != nil || req.Session != 0 {
+			return next(ctx, body)
+		}
+		return first(), nil
+	}
 }
 
 // routeStatus is the status of the route's answer to a request of session n, 0 with no
@@ -447,7 +477,7 @@ func TestARunOfSeveralSessionsEndsAsItsAnswersAndSessionsSay(t *testing.T) {
 			d["access"] = "write"
 			d["harness"].(map[string]any)["harness"].(map[string]any)["workflows"].(map[string]any)["edit"] = map[string]any{"access": "write"}
 		}}, joins: 1, requests: 1, state: event.StateFailed, exit: 1,
-			line: "qory run: The workflow edit has access write and session 1 has read, so the session did not start\n  Only a read workflow with a review_group may have less access than session 1; the code is used\n"},
+			line: "qory run: Workflow edit needs write access; the run has read; the code is used\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := runLoop(t, c.s)
@@ -1021,6 +1051,51 @@ func TestALaterSessionWithFullSuiteAndAWorkflowThatCannotPlanStopsTheRun(t *test
 	}
 }
 
+// TestAnAnswerBeforeSession1WithFullSuiteAndAWorkflowThatCannotPlanStopsTheRun is a run of the
+// workflow hello, which has write-no-push access, whose run documents leave full_suite unset and
+// whose answer before the first session sets it true: the run stops before session 1 joins, exit
+// 1, with the cause "The next-session answer asks" as line 1, not "The run documents ask", and
+// "The run did not start" in line 2. The same answer without full_suite starts session 1.
+func TestAnAnswerBeforeSession1WithFullSuiteAndAWorkflowThatCannotPlanStopsTheRun(t *testing.T) {
+	for _, full := range []bool{true, false} {
+		t.Run("full_suite "+strconv.FormatBool(full), func(t *testing.T) {
+			r := runLoop(t, loopSetup{
+				change: func(d map[string]any) {
+					d["access"] = "write"
+					d["harness"].(map[string]any)["harness"].(map[string]any)["workflows"].(map[string]any)["hello"] = map[string]any{"access": "write-no-push"}
+				},
+				first: func(documents json.RawMessage) []byte {
+					var a map[string]any
+					if err := json.Unmarshal(answerOfDocuments(documents), &a); err != nil {
+						t.Fatal(err)
+					}
+					if full {
+						a["type_settings"] = map[string]any{"full_suite": true}
+					}
+					b, err := json.Marshal(a)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return b
+				},
+			})
+			if !full {
+				if r.err != nil || len(r.joins) != 1 {
+					t.Fatalf("%d joins, %v (exit %d), want 1 join\n%s", len(r.joins), r.err, cmd.ExitCode(r.err), r.out)
+				}
+				return
+			}
+			if len(r.joins) != 0 || cmd.ExitCode(r.err) != 1 {
+				t.Fatalf("%d joins, %v (exit %d), want none and exit 1\n%s", len(r.joins), r.err, cmd.ExitCode(r.err), r.out)
+			}
+			wants(t, r.out+r.err.Error(), "The next-session answer asks for the full suite in a write-no-push workflow.\n  The run did not start: hello has write-no-push access, so it has no plan to read the full suite from; the code is used")
+			if len(r.closes) != 1 || r.closes[0].State != event.StateFailed {
+				t.Errorf("the run closed with %+v, want failed", r.closes)
+			}
+		})
+	}
+}
+
 // qoryMembers is the members of the member qory of the inputs.json text, nil when it has none.
 func qoryMembers(t *testing.T, inputs string) map[string]json.RawMessage {
 	t.Helper()
@@ -1124,4 +1199,43 @@ func TestTheNextSessionsInputsSayHowTheSessionBeforeEnded(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestSession1TakesTheAnswerBeforeItWithTheSameWorkflow is a run on claude whose answer before
+// the first session keeps the documents' workflow and gives another runtime, model key,
+// inputs and time limit: session 1 composes again for codex, and joins with the answer's
+// model key, inputs and time limit.
+func TestSession1TakesTheAnswerBeforeItWithTheSameWorkflow(t *testing.T) {
+	r := runLoop(t, loopSetup{first: func(documents json.RawMessage) []byte {
+		var a map[string]any
+		if err := json.Unmarshal(answerOfDocuments(documents), &a); err != nil {
+			t.Fatal(err)
+		}
+		a["model_choice"] = map[string]any{"runtime": "codex"}
+		a["model_provider_credential_name"] = "example-provider-2"
+		a["time_limit_minutes"] = 20
+		a["inputs"].(map[string]any)["instruction"].(map[string]any)["text"] = "Look at the checkout page."
+		b, err := json.Marshal(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}})
+	if r.err != nil || len(r.joins) != 1 {
+		t.Fatalf("%d joins, %v (exit %d)\n%s", len(r.joins), r.err, cmd.ExitCode(r.err), r.out)
+	}
+	j := r.joins[0]
+	if j.spec.ModelProviderCredentialName != "example-provider-2" {
+		t.Errorf("session 1 joined with the model key %q, want example-provider-2", j.spec.ModelProviderCredentialName)
+	}
+	if j.spec.Timeout != 20*time.Minute {
+		t.Errorf("session 1 joined with the limit %v, want 20m", j.spec.Timeout)
+	}
+	if !strings.Contains(j.inputs, "Look at the checkout page.") {
+		t.Errorf("session 1's inputs.json is %s, want the answer's instruction", j.inputs)
+	}
+	if len(j.report.Sessions) == 0 || j.report.Sessions[0].Runtime != "codex" {
+		t.Errorf("the report's sessions are %+v, want session 1 on codex", j.report.Sessions)
+	}
+	wants(t, r.out, "qory run: session 1 starts the workflow hello on codex\n")
 }

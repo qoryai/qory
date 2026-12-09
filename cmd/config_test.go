@@ -1,10 +1,13 @@
 package cmd_test
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/qoryai/integrations/contracts"
 
 	"github.com/qoryai/qory/cmd"
 )
@@ -65,6 +68,38 @@ func TestConfigRefusesAMistake(t *testing.T) {
 	_, err := run(t, "config")
 	if err == nil || !strings.Contains(err.Error(), "qory.yaml") || cmd.ExitCode(err) != cmd.ExitInput {
 		t.Fatalf("err = %v, exit %d", err, cmd.ExitCode(err))
+	}
+}
+
+// TestConfigRefusesAnIntegrationThatListsAnEventKindTwice is an integration whose program
+// describes a source role that lists the kind case.replied in two items of event_kinds,
+// the contract's fixture: qory config stops with the fix, the contract's line and the
+// file, and exits as an input error.
+func TestConfigRefusesAnIntegrationThatListsAnEventKindTwice(t *testing.T) {
+	newCheckout(t)
+	doc, err := fs.ReadFile(contracts.FS, "fixtures/refused-by-reader/description-source-event-kinds-same-kind.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	writeFile(t, filepath.Join(bin, "description.json"), string(doc))
+	program := filepath.Join(bin, "qory-desk")
+	writeFile(t, program, "#!/bin/sh\ntest \"$1\" = describe || exit 64\ncat '"+filepath.Join(bin, "description.json")+"'\n")
+	if err := os.Chmod(program, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	shown, err := filepath.EvalSymlinks(program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml")
+	writeFile(t, file, "apiVersion: qory.dev/v1alpha1\ngateway:\n  integrations:\n    desk: {program: "+program+"}\n")
+	want := "Fix the program of gateway.integrations.desk.\n" +
+		"  " + shown + ` describe: Remove event_kinds[1] of the source role: its kind "case.replied" is also that of event_kinds[0], and each kind is in one item only.` + "\n" +
+		"  gateway.integrations.desk is in " + file + "."
+	out, err := run(t, "config")
+	if err == nil || err.Error() != want || cmd.ExitCode(err) != cmd.ExitInput {
+		t.Errorf("config: %v (exit %d), want %q\n%s", err, cmd.ExitCode(err), want, out)
 	}
 }
 

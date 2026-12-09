@@ -1091,7 +1091,7 @@ func git(dir string, opts Options, args ...string) ([]byte, error) {
 // It runs git on dir alone, so changes elsewhere in the same repository do not count.
 // A directory outside a git working tree, and a host without git, read as clean, because
 // the dirty mark is a note in the report and not a reason to refuse a compose. The error
-// is a git older than 2.36, see [hostgit.Ready], which is one.
+// is a git older than 2.38, see [hostgit.Ready], which is one.
 func dirty(dir string) (bool, error) {
 	cmd, err := hostgit.Command(context.Background(), dir, "status", "--porcelain", "--", ".")
 	if err != nil {

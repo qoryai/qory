@@ -9,15 +9,16 @@ import (
 	"sync"
 )
 
-// GitVersionError is a git older than 2.36 on this machine: qory reads git worktree
-// list --porcelain -z, which git prints from 2.36 on.
+// GitVersionError is a git older than 2.38 on this machine: qory reads git worktree
+// list --porcelain -z, which git prints from 2.36 on, and merges a work branch's base with
+// git merge-tree --write-tree, which git has from 2.38 on.
 type GitVersionError struct {
 	// Version is the version as git version printed it, such as 2.34.1.
 	Version string
 }
 
 func (e *GitVersionError) Error() string {
-	return "Install git 2.36 or later. qory reads git's worktree list in a form that git " + e.Version + " does not print."
+	return "Install git 2.38 or later. This machine has git " + e.Version + "."
 }
 
 // versions are the results of [Ready] by the path of the git program, so that git
@@ -28,7 +29,7 @@ var versions struct {
 }
 
 // Ready returns a [*GitVersionError] when the git that [Command] runs is older than
-// 2.36. It returns nil when there is no git, which [Command] then reports, and when git
+// 2.38. It returns nil when there is no git, which [Command] then reports, and when git
 // version fails or prints a line qory cannot read. [Command] calls Ready first, and
 // [Unchecked] runs the same check on the git that its environment finds.
 func Ready(ctx context.Context) error { return ready(ctx, envOf(ctx)) }
@@ -73,8 +74,8 @@ func known(path string) error {
 }
 
 // tooOld reads the first line git version prints, such as "git version 2.39.5 (Apple
-// Git-154)" or "git version 2.36.0.windows.1", and returns a [*GitVersionError] for a
-// version older than 2.36, nil for a later one or a line it cannot read.
+// Git-154)" or "git version 2.38.0.windows.1", and returns a [*GitVersionError] for a
+// version older than 2.38, nil for a later one or a line it cannot read.
 func tooOld(out string) error {
 	line, _, _ := strings.Cut(out, "\n")
 	rest, ok := strings.CutPrefix(strings.TrimRight(line, "\r"), "git version ")
@@ -94,7 +95,7 @@ func tooOld(out string) error {
 	if err != nil {
 		return nil
 	}
-	if major > 2 || major == 2 && minor >= 36 {
+	if major > 2 || major == 2 && minor >= 38 {
 		return nil
 	}
 	return &GitVersionError{Version: version}

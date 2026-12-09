@@ -28,6 +28,7 @@ var ruleSchemas = []struct {
 	{"verdict", false},
 	{"review-report", false},
 	{"process", false},
+	{"side-workflows", false},
 }
 
 // patternOf is the pattern of $defs name in the schema file at path, decoded.

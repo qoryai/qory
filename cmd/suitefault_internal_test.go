@@ -360,22 +360,25 @@ func TestAnUnreadableStatusFileUnderTheCapIsNotStarted(t *testing.T) {
 // TestTheFullSuiteRefusalIsCauseFirstAsPrinted: the refusal of full_suite on a write-no-push
 // workflow, as [ui.UI.Fail] prints it, has the cause as line 1 and, as line 2, the line that has
 // the workflow's name and ends with the code used. Line 1 has no name, so with its mark it has 71
-// characters for session 1 ("The run documents ask") and 78 for a later session ("The
-// next-session answer asks"), for a workflow of 1, 24 and 64 characters. Line 2 says "The run did
-// not start" for session 1 and "The session did not start" for a later session.
+// characters for a flag of the run documents ("The run documents ask") and 78 for one of a
+// next-session answer ("The next-session answer asks"), before session 1 or a later session, for
+// a workflow of 1, 24 and 64 characters. Line 2 says "The run did not start" for session 1 and
+// "The session did not start" for a later session.
 func TestTheFullSuiteRefusalIsCauseFirstAsPrinted(t *testing.T) {
 	for _, name := range []string{"a", strings.Repeat("w", 24), strings.Repeat("w", 64)} {
 		for _, c := range []struct {
-			later bool
-			line1 string
-			runes int
-			start string
+			answered, later bool
+			line1           string
+			runes           int
+			start           string
 		}{
-			{false, "✗ The run documents ask for the full suite in a write-no-push workflow.", 71, "The run did not start: "},
-			{true, "✗ The next-session answer asks for the full suite in a write-no-push workflow.", 78, "The session did not start: "},
+			{false, false, "✗ The run documents ask for the full suite in a write-no-push workflow.", 71, "The run did not start: "},
+			{true, false, "✗ The next-session answer asks for the full suite in a write-no-push workflow.", 78, "The run did not start: "},
+			{true, true, "✗ The next-session answer asks for the full suite in a write-no-push workflow.", 78, "The session did not start: "},
+			{false, true, "✗ The next-session answer asks for the full suite in a write-no-push workflow.", 78, "The session did not start: "},
 		} {
 			workflows := map[string]stack.Workflow{name: {Access: stack.AccessWriteNoPush}}
-			err := fullSuiteNoPlan(&codeRun{workflow: name, fullSuite: true}, workflows, c.later)
+			err := fullSuiteNoPlan(&codeRun{workflow: name, fullSuite: true}, workflows, c.answered, c.later)
 			if err == nil {
 				t.Fatalf("the workflow %q is not refused", name)
 			}

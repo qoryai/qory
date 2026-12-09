@@ -546,6 +546,12 @@ func (p *reviewJoinPlan) noteVerdict(ctx context.Context) error {
 	return nil
 }
 
+// reviewed is the head that the session of p reviews, for the check of its verdict, see
+// [reviewedHead.hadPassed].
+func (p *reviewJoinPlan) reviewed() *reviewedHead {
+	return &reviewedHead{head: p.commit, checkout: filepath.Dir(p.source), workflow: p.workflow, client: p.client}
+}
+
 // hasReports reports whether the reports folder has a file whose name ends in .json.
 func hasReports(dir string) bool {
 	entries, err := os.ReadDir(dir)
@@ -589,10 +595,11 @@ func (f *findingsRun) roundEvents(p *reviewJoinPlan, found contracts.Findings) (
 
 // finishReview posts the findings of the review round and sends its verdict, after the
 // review session ended and succeeded. It reads the report of each expected role and posts
-// the events. If the session recorded a verdict, qory sends none, and when the session
-// also left no report, qory posts nothing. Otherwise the verdict is passed when no open
-// blocking finding of the stage is left, and changes-requested when one is. The round of
-// the review join after Verify sends no base, since its run pushed nothing.
+// the events. If the session recorded a verdict and left no report, qory posts nothing.
+// If it recorded a verdict other than passed, qory sends none. Otherwise the verdict is
+// passed when no open blocking finding of the stage is left, and changes-requested when
+// one is: a passed that the session recorded came before the findings of its reports. The
+// round of the review join after Verify sends no base, since its run pushed nothing.
 func (f *findingsRun) finishReview(ctx context.Context, p *reviewJoinPlan) error {
 	if f == nil || p.findings == nil {
 		return nil
@@ -604,6 +611,13 @@ func (f *findingsRun) finishReview(ctx context.Context, p *reviewJoinPlan) error
 	recorded := id != p.verdictBefore
 	if recorded && !hasReports(p.reports) {
 		return nil
+	}
+	if recorded {
+		own, err := agentVerdict(ctx, p.client, f.runID)
+		if err != nil {
+			return withCause(reviewStop("Reading the run's verdict failed, so the review did not end", shownError(err)), err)
+		}
+		recorded = own == nil || own.verdict != runapi.VerdictPassed
 	}
 	answer, after, err := f.poster.round(ctx, f.occasion(), "the review did not end", func(found contracts.Findings) ([]contracts.FindingBase, []contracts.FindingsPostEvent, error) {
 		events, err := f.roundEvents(p, found)

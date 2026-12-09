@@ -349,7 +349,7 @@ func checkName(branch string) error {
 
 // Main returns the main checkout of the repository containing dir: the first worktree git
 // lists, the one whose git directory is the repository's. An error before git ran, a
-// git older than 2.36, is returned as it is: no git ran, so it says nothing of whether
+// git older than 2.38, is returned as it is: no git ran, so it says nothing of whether
 // dir is in a working tree.
 func Main(dir string) (string, error) {
 	// -z ends each line with a NUL byte, so a path with a line end in it stays whole.

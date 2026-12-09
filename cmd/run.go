@@ -46,6 +46,7 @@ import (
 	"github.com/qoryai/qory/internal/hostgit"
 	"github.com/qoryai/qory/internal/image"
 	"github.com/qoryai/qory/internal/preparation"
+	"github.com/qoryai/qory/internal/provisioner"
 	"github.com/qoryai/qory/internal/proxygit"
 	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/render/claude"
@@ -781,9 +782,17 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					step = s
 				}
 			}
+			// beforeClose, when set, runs as the run closes, before the close, with the outcome
+			// the run closes with: the abort of a merge of the base that is still in progress,
+			// see [baseMerge.atClose], which can change it.
+			var beforeClose func(*session.Outcome)
 			// closeRun closes the run with out, and returns what the close came to, nil when
-			// it failed, which Forager's line says.
-			closeRun := func(out session.Outcome) *session.Closed {
+			// it failed, which Forager's line says, and the outcome it closed with: out, or
+			// failed after an abort at the close that failed.
+			closeRun := func(out session.Outcome) (*session.Closed, session.Outcome) {
+				if beforeClose != nil {
+					beforeClose(&out)
+				}
 				closed, err := run.Close(ctx, out)
 				if err != nil {
 					lines.line(err.Error())
@@ -792,7 +801,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if kept && nothingLeftToSend(record, closed) {
 					dropKeptRunKey(spec.RunID, said)
 				}
-				return closed
+				return closed, out
 			}
 			name := ""
 			// copied is the copy that a walled run with no run code, or a read run with a setup,
@@ -811,6 +820,11 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// is back at the run's level.
 			var readOnly, reviewJoin bool
 			var level string
+			// answeredFirst is whether the answer before the first session changed the workflow,
+			// runtime, settings or full suite of the documents, which session 1 composes again:
+			// that workflow keeps the run's access, level and readOnly, and its full_suite is
+			// the answer's.
+			var answeredFirst bool
 			// lastSuite is the suite of the last session of the run that ran one, or that qory
 			// could not start: the suite result file's path, the commit the suite ran on and how it
 			// ended. A session that ran no suite, or whose HEAD is the commit of the one before,
@@ -899,6 +913,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				q.RunID = spec.RunID
 				q.StartCommits = startCommits(branch, cwd)
 				q.BranchBase = branchBase(branch)
+				q.MergeStart, q.UnfinishedMergeCommits = mergeInputs(branch)
 				q.RuntimeLimits = runtimeLimitsOf(inactivity)
 				q.PreviousSession = previous
 				if startSnapshot != "" {
@@ -1010,7 +1025,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				extensions, pins, pinFile = rep.Extensions, c.runtimes, c.pinFile
 				planWorkflow, planType = planOf(fromCode, workflows)
 				if fromCode != nil {
-					if err := fullSuiteNoPlan(fromCode, workflows, later); err != nil {
+					if err := fullSuiteNoPlan(fromCode, workflows, answeredFirst, later); err != nil {
 						return false, err
 					}
 					// The steps before a session run before session 1 alone, behind the docker
@@ -1165,12 +1180,16 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					case joinsAsReview(workflows, fromCode.workflow, got, level):
 						reviewJoin = true
 					default:
-						return false, &runLineError{fmt.Errorf(textLaterAccess, fromCode.workflow, got, level, codeUsed)}
+						return false, &runLineError{&reasonError{code: string(contracts.EndCodeRunDocumentsInvalid), text: fmt.Sprintf(textWorkflowAccess, fromCode.workflow, got, level, codeUsed)}}
 					}
 				} else {
 					// A run that only reads the checkout sees it read-only, or stops here, before
 					// the image's fetch and the setup.
-					level = accessOf(fromCode, workflows)
+					got := accessOf(fromCode, workflows)
+					if answeredFirst && (got != level || readsOnly(fromCode, workflows) != readOnly) {
+						return false, &runLineError{&reasonError{code: string(contracts.EndCodeRunDocumentsInvalid), text: fmt.Sprintf(textWorkflowAccess, fromCode.workflow, got, level, codeUsed)}}
+					}
+					level = got
 					readOnly = readsOnly(fromCode, workflows)
 					if fromCode != nil && verifiesAsReview(workflows, fromCode.workflow, level) {
 						return false, &runLineError{&reasonError{code: string(contracts.EndCodeHarnessInvalid), text: fmt.Sprintf(textReviewersWrite, fromCode.workflow)}}
@@ -1680,6 +1699,11 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					}
 					findings.begin(branch, canPush(fromCode, level, branch))
 				}
+				return nil
+			}
+			// afterSwitch is the rest of hostWork, after the request before the first session,
+			// see beforeFirstSession, which may compose another workflow.
+			afterSwitch := func() error {
 				// The steps before session 1 read their manifest and copy the commits they run on
 				// now, before the setup or a session can write a checkout's .git.
 				if stepsBefore != nil {
@@ -1982,99 +2006,6 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			if fromCode != nil && fromCode.shared {
 				composing.memo = source.NewMemo()
 			}
-			// A run stopped, or past setupDeadline, before its session joins prepares nothing
-			// more.
-			var prepErr error
-			if ctx.Err() == nil && time.Now().Before(setupDeadline) {
-				prepErr = userErr
-				if prepErr == nil && walled && in != "" {
-					prepErr = fromCode.inputsMounted(in, spec.given)
-				}
-				// A run that builds checks its image and its policy before it fetches anything.
-				if prepErr == nil && building != nil {
-					cleanups = append(cleanups, func() { building.remove(said) })
-					prepErr = building.checkOpen(run, record)
-				}
-				if prepErr == nil {
-					prepErr = hostWork()
-				}
-				if prepErr == nil && walled && name == codex.Runtime {
-					prepErr = codexHomeWork()
-				}
-				if prepErr == nil && walled {
-					prepErr = imageWork()
-				}
-				if prepErr == nil {
-					firstHooks, prepErr = hooksOf(1)
-				}
-				if prepErr == nil && walled && fetches {
-					prepErr = setupWork()
-				}
-				// The steps before the session run beside the setup container, which goes after
-				// them, once, also in a read run; then the session's artifact folder is emptied.
-				// A run from a run code always has a control plane, so the emptied folder holds
-				// no person's artifacts to copy in again.
-				if prepErr == nil && steps != nil {
-					prepErr = stepsWork()
-				}
-				if prepErr == nil && readOnly && stepsBefore == nil {
-					prepErr = removeSetupWork()
-				}
-				if prepErr == nil {
-					prepErr = closeSetup(stepsBefore != nil, removeSetupWork, sessionCheckout())
-				}
-				if prepErr == nil && copied == nil && walled &&
-					spec.setupWhere != config.SetupInside && canPush(fromCode, level, branch) {
-					prepErr = recordSetupWork()
-				}
-				if prepErr == nil && copied != nil && !copied.plain && !copied.readOnly && fetches && spec.setupWhere != config.SetupInside {
-					prepErr = recordSetupWork()
-				}
-				// After the setup, qory writes the session's inputs.json; a step that adds to
-				// inputs.json goes before this one.
-				if prepErr == nil {
-					prepErr = writeSessionInputs(spec.SessionSpec)
-				}
-				// The last check of the step results, on the session's final mounts.
-				if prepErr == nil && stepResults != "" {
-					root := sessionCheckout()
-					if err := checkStepResults(stepResults, root, filepath.Join(checkout.QoryDir(root), artifactsDir), at.home, spec.Mounts, os.Geteuid()); err != nil {
-						prepErr = &runLineError{codeLine(err)}
-					}
-				}
-				if beforeJoin != nil {
-					beforeJoin()
-				}
-			}
-			composing.memo.Seal()
-			// A session 1 that does not join keeps the records of the hooks at its start.
-			if firstHooks != nil && (ctx.Err() != nil || !time.Now().Before(setupDeadline) || prepErr != nil) {
-				firstHooks.write()
-			}
-			var (
-				buildPast   *buildPastLimit
-				buildClosed *buildRunClosed
-			)
-			switch {
-			case ctx.Err() != nil:
-				return stoppedBeforeJoin(1)
-			case errors.Is(prepErr, errStepsUsedTheLimit):
-				return stepsTimedOut()
-			case errors.As(prepErr, &buildPast):
-				return buildTimedOut(buildPast)
-			case errors.As(prepErr, &buildClosed):
-				// The control plane closed the run during the build: the run ends as a
-				// session's run that it closed does, with the build where the runtime would be.
-				closeRun(sessionOutcome(buildClosed.res, nil))
-				lines.done(func(kind int) bool { return kind == heldRunEnds })
-				ended := runEnded(u, buildClosed.res, runEnd{runtime: "the build"})
-				said("the record is in " + record)
-				return ended
-			case !time.Now().Before(setupDeadline):
-				return setupTimedOut()
-			case prepErr != nil:
-				return noJoin(prepErr)
-			}
 			// prepareLater makes the spec of session n, a later session of a run whose documents
 			// set shared_run, once fromCode has the session's next-session answer: it takes out
 			// the mounts and the wrap of the session before, composes the harness for the
@@ -2089,10 +2020,15 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// run with no such copy stops here. The steps before a later session
 			// have the setup's limit, setupBound, from their start, as session 1's have from the
 			// run's open: setupCtx and setupDeadline are the later session's from here on.
+			// Session 1 comes here when the answer before it sets another workflow than the
+			// documents' one, see beforeFirstSession: its steps keep session 1's limit, and the
+			// steps after hostWork write its Codex home.
 			prepareLater := func(n int) error {
-				cancelSetup()
-				setupDeadline = time.Now().Add(setupBound)
-				setupCtx, cancelSetup = context.WithDeadline(ctx, setupDeadline)
+				if n > 1 {
+					cancelSetup()
+					setupDeadline = time.Now().Add(setupBound)
+					setupCtx, cancelSetup = context.WithDeadline(ctx, setupDeadline)
+				}
 				laterCtx := setupCtx
 				if fromCode.harness == nil {
 					if err := laterAt.ready(n); err != nil {
@@ -2245,7 +2181,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if err := prepareSession(freshHome); err != nil {
 					return err
 				}
-				if walled && name == codex.Runtime {
+				if walled && name == codex.Runtime && n > 1 {
 					return codexHomeWork()
 				}
 				if walled {
@@ -2269,6 +2205,194 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					}
 				}
 				return nil
+			}
+			// merges is the merge of the base into the run's work branch, see [baseMerge]; nil
+			// for a run that merges none, see [mergesBase]. beforeFirstSession sets it.
+			var merges *baseMerge
+			// beforeFirstSession sends the request before the first session, session 0, of a run
+			// whose documents set shared_run, once the work branch is checked out. A run that
+			// merges the base merges it first, unless the documents set base_held, and pushes
+			// qory's merge commit, so the request has the merge's state and base version. The
+			// answer's base_held holds the merge after session 1. When the answer sets another
+			// workflow than the documents' one, session 1 runs that workflow, composed as a later
+			// session is. When it ends the run, it returns [errNoSession]. A request that fails
+			// ends the run, with next_session_failed after a refusal or no answer.
+			beforeFirstSession := func() error {
+				if fromCode == nil || !fromCode.shared {
+					return nil
+				}
+				var facts provisioner.DraftFacts
+				if mergesBase(fromCode, level, branch) {
+					merges = &baseMerge{run: run, stderr: streams.errOut, branch: branch, dir: cwd, held: fromCode.baseHeld}
+					// A merge with conflicts that is still in progress when the run ends goes
+					// before the close, even after a stop.
+					beforeClose = func(out *session.Outcome) {
+						abortCtx, cancel := pushContext(ctx, again, time.Time{}, pushTimes.limit, pushTimes.signal)
+						defer cancel()
+						merges.atClose(abortCtx, out)
+					}
+					if !merges.held {
+						if err := merges.step(setupCtx, stopped); err != nil {
+							return err
+						}
+						findings.begin(branch, true)
+						var ended string
+						if err := merges.pushMerge(setupCtx, ctx, fromCode.runNumber, true, &ended); err != nil {
+							return err
+						}
+						if ended != "" {
+							fmt.Fprintln(streams.errOut, ended)
+							return errNoSession
+						}
+						facts = merges.firstFacts()
+					}
+				}
+				a, endLine, err := askNextSession(ctx, run.NextSession, 0, session.Outcome{}, facts)
+				switch {
+				case err != nil:
+					return &runLineError{err}
+				case endLine != "":
+					fmt.Fprintln(streams.errOut, endLine)
+					return errNoSession
+				case a.Next == contracts.NextSessionKindEnd:
+					said(textNoSession)
+					return errNoSession
+				}
+				if merges != nil {
+					merges.held = a.BaseHeld
+				}
+				// Session 1 takes the answer's workflow, runtime, model key, inputs, time limit
+				// and full suite, also when the workflow is the documents' one. It composes again
+				// only when what the compose read changed: the workflow, the runtime, its
+				// settings or the full suite.
+				workflow, runtime, settings, fullSuite := fromCode.workflow, fromCode.runtime, fromCode.settings, fromCode.fullSuite
+				if err := fromCode.next(a); err != nil {
+					return &runLineError{err}
+				}
+				timeout = fromCode.sessionLimit()
+				if fromCode.workflow == workflow && fromCode.runtime == runtime && slices.Equal(fromCode.settings, settings) && fromCode.fullSuite == fullSuite {
+					return nil
+				}
+				said(fmt.Sprintf(textLaterStarts, 1, fromCode.workflow, fromCode.runtime))
+				// The compose of session 1 is done: the new one reads the run's cache alone.
+				composedSessions = nil
+				composing.memo.Seal()
+				answeredFirst = true
+				return prepareLater(1)
+			}
+			// noSession closes a run whose request before the first session got the end of the
+			// run: succeeded, with no session, exit 0; failed, exit 1, when the abort at the close
+			// failed.
+			noSession := func() error {
+				_, closedAs := closeRun(session.Outcome{State: event.StateSucceeded})
+				lines.done(nil)
+				said("the record is in " + record)
+				// An abort at the close that failed closed the run failed.
+				if closedAs.ExitCode != 0 {
+					return reported(&exitError{code: closedAs.ExitCode})
+				}
+				return nil
+			}
+			// A run stopped, or past setupDeadline, before its session joins prepares nothing
+			// more.
+			var prepErr error
+			if ctx.Err() == nil && time.Now().Before(setupDeadline) {
+				prepErr = userErr
+				if prepErr == nil && walled && in != "" {
+					prepErr = fromCode.inputsMounted(in, spec.given)
+				}
+				// A run that builds checks its image and its policy before it fetches anything.
+				if prepErr == nil && building != nil {
+					cleanups = append(cleanups, func() { building.remove(said) })
+					prepErr = building.checkOpen(run, record)
+				}
+				if prepErr == nil {
+					prepErr = hostWork()
+				}
+				if prepErr == nil {
+					prepErr = beforeFirstSession()
+				}
+				if prepErr == nil {
+					prepErr = afterSwitch()
+				}
+				if prepErr == nil && walled && name == codex.Runtime {
+					prepErr = codexHomeWork()
+				}
+				if prepErr == nil && walled {
+					prepErr = imageWork()
+				}
+				if prepErr == nil {
+					firstHooks, prepErr = hooksOf(1)
+				}
+				if prepErr == nil && walled && fetches {
+					prepErr = setupWork()
+				}
+				// The steps before the session run beside the setup container, which goes after
+				// them, once, also in a read run; then the session's artifact folder is emptied.
+				// A run from a run code always has a control plane, so the emptied folder holds
+				// no person's artifacts to copy in again.
+				if prepErr == nil && steps != nil {
+					prepErr = stepsWork()
+				}
+				if prepErr == nil && readOnly && stepsBefore == nil {
+					prepErr = removeSetupWork()
+				}
+				if prepErr == nil {
+					prepErr = closeSetup(stepsBefore != nil, removeSetupWork, sessionCheckout())
+				}
+				if prepErr == nil && copied == nil && walled &&
+					spec.setupWhere != config.SetupInside && canPush(fromCode, level, branch) {
+					prepErr = recordSetupWork()
+				}
+				if prepErr == nil && copied != nil && !copied.plain && !copied.readOnly && fetches && spec.setupWhere != config.SetupInside {
+					prepErr = recordSetupWork()
+				}
+				// After the setup, qory writes the session's inputs.json; a step that adds to
+				// inputs.json goes before this one.
+				if prepErr == nil {
+					prepErr = writeSessionInputs(spec.SessionSpec)
+				}
+				// The last check of the step results, on the session's final mounts.
+				if prepErr == nil && stepResults != "" {
+					root := sessionCheckout()
+					if err := checkStepResults(stepResults, root, filepath.Join(checkout.QoryDir(root), artifactsDir), at.home, spec.Mounts, os.Geteuid()); err != nil {
+						prepErr = &runLineError{codeLine(err)}
+					}
+				}
+				if beforeJoin != nil {
+					beforeJoin()
+				}
+			}
+			composing.memo.Seal()
+			// A session 1 that does not join keeps the records of the hooks at its start.
+			if firstHooks != nil && (ctx.Err() != nil || !time.Now().Before(setupDeadline) || prepErr != nil) {
+				firstHooks.write()
+			}
+			var (
+				buildPast   *buildPastLimit
+				buildClosed *buildRunClosed
+			)
+			switch {
+			case ctx.Err() != nil:
+				return stoppedBeforeJoin(1)
+			case errors.Is(prepErr, errStepsUsedTheLimit):
+				return stepsTimedOut()
+			case errors.As(prepErr, &buildPast):
+				return buildTimedOut(buildPast)
+			case errors.As(prepErr, &buildClosed):
+				// The control plane closed the run during the build: the run ends as a
+				// session's run that it closed does, with the build where the runtime would be.
+				closeRun(sessionOutcome(buildClosed.res, nil))
+				lines.done(func(kind int) bool { return kind == heldRunEnds })
+				ended := runEnded(u, buildClosed.res, runEnd{runtime: "the build"})
+				said("the record is in " + record)
+				return ended
+			case errors.Is(prepErr, errNoSession):
+				return noSession()
+			case !time.Now().Before(setupDeadline):
+				return setupTimedOut()
+			case prepErr != nil:
+				return noJoin(prepErr)
 			}
 			// Forager's session masks the runtime's output with the run's masker, on a
 			// terminal and on pipes.
@@ -2314,6 +2438,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			for {
 				cancelBack()
 				joined = false
+				if merges != nil {
+					merges.result, merges.err = preparation.MergeResult{}, nil
+				}
 				// Forager's limit of the session is its time limit, less the time of the steps
 				// before session 1, which share it: the setup's time, and the steps between two
 				// sessions, are not in it.
@@ -2352,7 +2479,11 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				}
 				if joinErr == nil {
 					func() {
-						checks.joining(joinModeOf(sessionJudges, reviewJoin))
+						var reviewed *reviewedHead
+						if reviewJoin {
+							reviewed = review.reviewed()
+						}
+						checks.joining(joinModeOf(sessionJudges, reviewJoin), reviewed)
 						defer checks.joined()
 						res, err = joinSession(run, ctx, joinSpec)
 					}()
@@ -2476,9 +2607,13 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						ctx: ctx, again: again, limit: limit, stopNow: stopNow,
 						run: run, stderr: streams.errOut, branch: branch, dir: cwd, runID: spec.RunID,
 						runNumber: fromCode.runNumber, agentStopped: walled, checks: checks,
-						shared: fromCode.shared, outputs: outputs, fault: sessionFault,
+						shared: fromCode.shared, outputs: outputs, fault: sessionFault, merge: merges,
 					}
 					out, pushErr = pushAfterSession(push, &ending, out)
+					// The findings base moves with the work branch's base, see [preparation.MergeBase].
+					if merges != nil && merges.result.State != "" {
+						findings.begin(branch, true)
+					}
 				}
 				// A Build run posts its base once its session ended, also when no step had a
 				// finding to post: a later post of the run sends it no more, see
@@ -2515,9 +2650,48 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					laterErr = &runLineError{laterErr}
 					break
 				}
+				// A review join pushes nothing, so the merge of the base after it runs here, and
+				// its push pushes qory's merge commit alone.
+				// They run under [pushContext], as the push step after a session does.
+				if reviewJoin && merges != nil && !merges.held {
+					if laterErr = agentStopProof(walled, run.ContainerKept(), "qory merged nothing"); laterErr != nil {
+						break
+					}
+					var limit time.Time
+					if timeout > 0 {
+						limit = deadline
+					}
+					var ended string
+					laterErr = func() error {
+						mergeCtx, cancel := pushContext(ctx, again, limit, pushTimes.limit, pushTimes.signal)
+						defer cancel()
+						if err := merges.step(mergeCtx, func() bool { return mergeCtx.Err() != nil }); err != nil {
+							return err
+						}
+						if merges.result.State != "" {
+							findings.begin(branch, true)
+						}
+						return merges.pushMerge(mergeCtx, ctx, fromCode.runNumber, walled, &ended)
+					}()
+					if laterErr != nil {
+						break
+					}
+					if ended != "" {
+						fmt.Fprintln(streams.errOut, ended)
+						break
+					}
+				}
+				// The draft's facts: none for a target that is not a repository the run pushes.
+				var facts provisioner.DraftFacts
+				switch {
+				case merges != nil:
+					facts = merges.facts()
+				case draftsRepository(fromCode, level, branch):
+					facts = provisioner.DraftFacts{DraftVersion: branch.Repositories[0].Commit}
+				}
 				// From here on number is the session that joins next.
 				number = res.Session + 1
-				a, endLine, nextErr := askNextSession(ctx, run.NextSession, res.Session, asked)
+				a, endLine, nextErr := askNextSession(ctx, run.NextSession, res.Session, asked, facts)
 				switch {
 				case nextErr != nil:
 					laterErr = &runLineError{nextErr}
@@ -2528,6 +2702,10 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				case a.Next == contracts.NextSessionKindEnd:
 					said(fmt.Sprintf(textLaterEnd, res.Session))
 					break sessions
+				}
+				// The answer that starts a session decides the merge after it.
+				if merges != nil {
+					merges.held = a.BaseHeld
 				}
 				// No process of the session may run on when qory composes, installs or runs git
 				// on this machine for the next session, a run with no push step too.
@@ -2579,7 +2757,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					out = faultOutcome(out)
 				}
 			}
-			closed := closeRun(out)
+			closed, closedAs := closeRun(out)
 			// Nothing of the copy comes back when a process of the run could have written it past
 			// its session's end: a close that failed may leave a container, and with WallKept
 			// a container of the run could not be removed at some point of the run.
@@ -2648,6 +2826,10 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if ExitCode(ended) == 0 {
 					ended = reported(&exitError{code: 1})
 				}
+			}
+			// An abort at the close that failed closed the run failed, so qory run fails too.
+			if closedAs != out && ExitCode(ended) == 0 {
+				ended = reported(&exitError{code: closedAs.ExitCode})
 			}
 			if pushErr != nil {
 				return ending.ended(u, said, pushErr, branch, ended)

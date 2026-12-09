@@ -1080,25 +1080,29 @@ func TestAHiddenHarnessShowsNoFolderOfASourceOrAnExport(t *testing.T) {
 }
 
 // TestARunChecksTheProcessOfAFetchedExportedModule is a run from a run code whose harness
-// document lists the module tools as an export of another repository, with a process.yaml.
-// A file that the check passes lets the run join. One that is no process stops the run
-// before the join, exit 2, with one line for a shown and a hidden harness: the fix of the
-// workspace's harness first, then the refusal, with the module in place of the file's
-// folder in the cache, and the used code.
+// document lists the module tools as an export of another repository, with a process.yaml
+// and a side-workflows.yaml. Files that the check passes let the run join. A process.yaml
+// that is no process stops the run before the join, exit 2, with one line for a shown and a
+// hidden harness: the fix of the workspace's harness first, then the refusal, with the
+// module in place of the file's folder in the cache, and the used code. A
+// side-workflows.yaml with an id twice, or with no process.yaml beside it, stops the run the
+// same way.
 func TestARunChecksTheProcessOfAFetchedExportedModule(t *testing.T) {
 	const valid = "apiVersion: qory.dev/v1alpha1\nname: Support desk\nsummary: Agents draft answers to support tickets.\n" +
 		"description: An agent drafts each answer, and a person checks it.\ntype: customer-care\nstack: support\n" +
 		"process:\n  schema: qory.process/v1\n  stages:\n    - name: Answer\n      sequence:\n        - workflow: draft-an-answer\n"
+	const sideWorkflows = "schema: qory.side-workflows/v1\nside_workflows:\n  - {id: answer-a-reply, workflow: draft-an-answer, when: {event: case.replied}}\n"
 	exported := func(process string, shown bool) codeHarness {
 		return codeHarness{
 			shown:   shown,
 			modules: []map[string]any{{"name": "tools", "source": map[string]any{"git": toolsURL, "ref": toolsRef, "module": "tools"}}},
 			tools: map[string]string{
-				"qory.yaml":                      "apiVersion: qory.dev/v1alpha1\nexports:\n  stacks: [support]\n  modules: [tools]\n",
-				"stacks/support/qory-stack.yaml": "apiVersion: qory.dev/v1alpha1\nmodules: [{name: tools}]\nworkflows:\n  draft-an-answer: {access: read}\n",
-				"modules/tools/qory-module.yaml": "apiVersion: qory.dev/v1alpha1\nname: tools\n",
-				"modules/tools/AGENTS.md":        "# Tools\n",
-				"modules/tools/process.yaml":     process,
+				"qory.yaml":                         "apiVersion: qory.dev/v1alpha1\nexports:\n  stacks: [support]\n  modules: [tools]\n",
+				"stacks/support/qory-stack.yaml":    "apiVersion: qory.dev/v1alpha1\nmodules: [{name: tools}]\nworkflows:\n  draft-an-answer: {access: read}\n",
+				"modules/tools/qory-module.yaml":    "apiVersion: qory.dev/v1alpha1\nname: tools\n",
+				"modules/tools/AGENTS.md":           "# Tools\n",
+				"modules/tools/process.yaml":        process,
+				"modules/tools/side-workflows.yaml": sideWorkflows,
 			},
 		}
 	}
@@ -1118,6 +1122,32 @@ func TestARunChecksTheProcessOfAFetchedExportedModule(t *testing.T) {
 			}
 			const want = "correct " + workspaceHarness + ", then take the work item in again in Qory Apiary: Add apiVersion: qory.dev/v1alpha1 to process.yaml.\n" +
 				"  The file has no apiVersion.\n  The file is process.yaml in the module tools; the code is used"
+			if got := strings.TrimPrefix(r.err.Error(), "qory run: "); got != want {
+				t.Errorf("the line is\n%s\nwant\n%s", got, want)
+			}
+		})
+		t.Run(fmt.Sprintf("a side-workflows.yaml with an id twice, shown %v", shown), func(t *testing.T) {
+			c := exported(valid, shown)
+			c.tools["modules/tools/side-workflows.yaml"] = sideWorkflows + "  - {id: answer-a-reply, when: {event: case.reopened}}\n"
+			r := c.run(t)
+			if r.joined || cmd.ExitCode(r.err) != cmd.ExitInput {
+				t.Fatalf("%v (exit %d), want exit 2 before the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
+			}
+			const want = "correct " + workspaceHarness + ", then take the work item in again in Qory Apiary: Change the id of entry 2 of side_workflows, or remove the entry.\n" +
+				"  Entries 1 and 2 both have the id answer-a-reply; each id may appear in one entry only.\n  The file is side-workflows.yaml in the module tools; the code is used"
+			if got := strings.TrimPrefix(r.err.Error(), "qory run: "); got != want {
+				t.Errorf("the line is\n%s\nwant\n%s", got, want)
+			}
+		})
+		t.Run(fmt.Sprintf("a side-workflows.yaml with no process.yaml, shown %v", shown), func(t *testing.T) {
+			c := exported(valid, shown)
+			delete(c.tools, "modules/tools/process.yaml")
+			r := c.run(t)
+			if r.joined || cmd.ExitCode(r.err) != cmd.ExitInput {
+				t.Fatalf("%v (exit %d), want exit 2 before the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
+			}
+			const want = "correct " + workspaceHarness + ", then take the work item in again in Qory Apiary: Add process.yaml beside side-workflows.yaml, or remove side-workflows.yaml.\n" +
+				"  The module has side-workflows.yaml and no process.yaml.\n  The file is side-workflows.yaml in the module tools; the code is used"
 			if got := strings.TrimPrefix(r.err.Error(), "qory run: "); got != want {
 				t.Errorf("the line is\n%s\nwant\n%s", got, want)
 			}

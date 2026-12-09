@@ -33,7 +33,7 @@ curl -fsSL https://raw.githubusercontent.com/qoryai/qory/main/install.sh | sh
 go install github.com/qoryai/qory@latest
 ```
 
-qory needs git 2.36 or later.
+qory needs git 2.38 or later.
 
 `qory update` installs the newest release, the same way this `qory` was installed. Every
 command tells you when a newer release is out. `QORY_NO_UPDATE_CHECK=1` turns that off.
