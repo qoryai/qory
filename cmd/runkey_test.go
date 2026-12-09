@@ -656,3 +656,24 @@ func TestResendTakesTheRunKeyFromADescriptor(t *testing.T) {
 	}
 	lacks(t, out+err.Error(), key[4:40])
 }
+
+// TestResendThroughAGatewaySendsForagersVersion is qory run resend of a run behind a
+// separate gateway: the session's requests carry Forager's version in their User-Agent,
+// not qory's.
+func TestResendThroughAGatewaySendsForagersVersion(t *testing.T) {
+	root := runKeyCheckout(t)
+	gw := newKeyedGateway(t)
+	behindRecord(t, root, keyRunID, true)
+	t.Setenv("QORY_RUN_KEY", mintRunKey(t, keyRunID, gw.url()))
+	var got *session.ResendSpec
+	t.Cleanup(cmd.SetResendSession(func(spec session.ResendSpec) (session.ResendResult, error) {
+		got = &spec
+		return session.ResendResult{}, nil
+	}))
+	if out, err := run(t, "run", "resend", keyRunID); got == nil {
+		t.Fatalf("the resend did not reach the session: %v\n%s", err, out)
+	}
+	if agent, want := accesskey.UserAgent(got.ForagerVersion), "qory-forager/"+cmd.ForagerVersion(); agent != want {
+		t.Errorf("User-Agent %q, want %q", agent, want)
+	}
+}

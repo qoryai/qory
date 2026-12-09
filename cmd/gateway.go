@@ -146,12 +146,13 @@ More: ` + gatewayDocs,
 				return err
 			}
 			gw := gateway.Config{
-				Server:  gatewayServer(r.Server),
-				Policy:  machinePolicy(r),
-				Version: build().title(),
-				Dir:     dir,
-				Listen:  addr,
-				Report:  func(line string) { fmt.Fprintln(stderr, "qory gateway:", line) },
+				Server:      gatewayServer(r.Server),
+				Policy:      machinePolicy(r),
+				Version:     builtForager(),
+				QoryVersion: build().title(),
+				Dir:         dir,
+				Listen:      addr,
+				Report:      func(line string) { fmt.Fprintln(stderr, "qory gateway:", line) },
 				// Nothing on this machine uses the local link: no socket for it.
 				NoLinkSocket: true,
 				Heartbeat:    runHeartbeat,

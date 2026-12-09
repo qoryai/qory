@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -794,5 +795,66 @@ func TestTheRefusalOfAMovedBranchSaysWhatIsLostAndWhatApiaryRecorded(t *testing.
 		if got := c.err.Error(); got != c.want {
 			t.Errorf("%s: the refusal is\n%s\nwant\n%s", c.name, got, c.want)
 		}
+	}
+}
+
+// TestTheFetchLineShowsTheStartAndTheBase is the fetch line of a run on a work branch: with
+// no commit of the branch, the line shows the target version; with a pushed commit that
+// descends from it, and with a version's commit cut from an older commit of the target's
+// history, the line shows the commit the run starts on, then the target version as its base.
+func TestTheFetchLineShowsTheStartAndTheBase(t *testing.T) {
+	needGit(t)
+	for _, c := range []struct {
+		name   string
+		pushed bool
+		older  bool
+	}{
+		{"no commit of the branch", false, false},
+		{"a pushed commit that descends", true, false},
+		{"a version's commit off the target's history", false, true},
+	} {
+		for _, further := range []bool{false, true} {
+			name := c.name
+			if further {
+				name += ", with a further repository"
+			}
+			t.Run(name, func(t *testing.T) { fetchLineOnBranch(t, c.pushed, c.older, further) })
+		}
+	}
+}
+
+// fetchLineOnBranch is a case of [TestTheFetchLineShowsTheStartAndTheBase], with a further
+// repository acme/lib when further.
+func fetchLineOnBranch(t *testing.T, pushed, older, further bool) {
+	base, dir := t.TempDir(), emptyFolder(t)
+	remote(t, base, "acme/shop", "main", nil)
+	list, rest := "acme/shop", " in Xs"
+	if further {
+		remote(t, base, "acme/lib", "main", nil)
+		list, rest = "acme/shop,acme/lib", " and 1 further repository in Xs"
+	}
+	bare := filepath.Join(base, "acme", "shop.git")
+	target := run(t, bare, "rev-parse", "main")
+	b := &WorkBranch{Ref: testRef}
+	start := target
+	switch {
+	case pushed:
+		start = bareCommit(t, bare, "qory/wi_1", target, "an earlier run")
+		b.Version = []Repository{{System: "git.example.com", Path: "acme/shop", Commit: target}}
+		b.Pushed = []Landed{{System: "git.example.com", Path: "acme/shop", Commit: start}}
+	case older:
+		start = bareCommit(t, bare, "qory/wi_1", run(t, bare, "rev-parse", "main~1"), "an earlier run")
+		b.Version = []Repository{{System: "git.example.com", Path: "acme/shop", Commit: start}}
+	}
+	report, err := fetchListAt(dir, list, Target{System: "git.example.com", Path: "acme/shop", Version: target, Branch: b})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "qory run: fetched acme/shop at " + target[:12] + rest
+	if start != target {
+		want = "qory run: fetched acme/shop at " + start[:12] + ", base " + target[:12] + "," + rest
+	}
+	if !slices.Contains(strings.Split(report, "\n"), want) {
+		t.Errorf("the lines %q have no %q", report, want)
 	}
 }

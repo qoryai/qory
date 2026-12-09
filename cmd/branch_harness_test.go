@@ -140,7 +140,7 @@ func TestABranchCommitDoesNotChangeTheHarnessOfTheNextRun(t *testing.T) {
 			if !n.joined {
 				t.Fatalf("%v (exit %d), want the join\n%s", err, cmd.ExitCode(err), out)
 			}
-			wants(t, out, "qory run: fetched acme/site at "+first[:12]+" in ", "qory run: on branch qory/"+workItem+" at "+changed[:12])
+			wants(t, out, "qory run: fetched acme/site at "+changed[:12]+", base "+first[:12]+", in ", "qory run: on branch qory/"+workItem+" at "+changed[:12])
 			if got := gitOut(t, h.dir, "rev-parse", "HEAD"); got != changed {
 				t.Errorf("the working folder is at %s, want %s", got, changed)
 			}

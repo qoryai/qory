@@ -443,22 +443,13 @@ func lowerCommitID(v string) bool { return preparation.CommitID(v) && strings.To
 // shownCommitID is the first 12 characters of commit, a full commit id.
 func shownCommitID(commit string) string { return commit[:min(12, len(commit))] }
 
-// fetchStepNameOn is [fetchStepName] with the branch and the commit a run starts at, for
-// a run with branch set: the version's commit of the target, or the target version.
-func fetchStepNameOn(branch *preparation.WorkBranch, r *codeRun, l runList) string {
+// fetchStepNameOn is [fetchStepName] with the work branch of a run with branch set. The
+// name has no commit: the fetch line shows the commit the run starts on, once the fetch
+// knows it.
+func fetchStepNameOn(branch *preparation.WorkBranch, l runList) string {
 	name := fetchStepName(l)
 	if branch == nil {
 		return name
 	}
-
-	commit := branch.CommitOf(r.target.System, r.target.Path)
-	if commit == "" {
-		commit = r.target.Version
-	}
-
-	if len(commit) > 7 {
-		commit = commit[:7]
-	}
-
-	return fmt.Sprintf(textFetchStepBranch, name, branch.Ref, commit)
+	return fmt.Sprintf(textFetchStepBranch, name, branch.Ref)
 }

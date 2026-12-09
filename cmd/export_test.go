@@ -56,6 +56,14 @@ func SetAfterStep(f func(step string) error) func() {
 	return func() { afterStep = func(string) error { return nil } }
 }
 
+// SetResendSession makes qory run resend of a run behind a separate gateway hand the spec
+// of its resend to f in place of sending, and end with what f returns; it returns what
+// restores the default.
+func SetResendSession(f func(session.ResendSpec) (session.ResendResult, error)) func() {
+	resendSession = func(_ context.Context, spec session.ResendSpec) (session.ResendResult, error) { return f(spec) }
+	return func() { resendSession = session.Resend }
+}
+
 // SetStartGateway makes qory gateway, and a qory run with no separate gateway, hand the
 // configuration of the gateway to f in place of starting it, and end with what f returns;
 // it returns what restores the default.
@@ -1428,6 +1436,15 @@ func (n *nowhere) StartStep(kind, name string) (hostStep, error) {
 	return n.open, nil
 }
 
+// StartStepAt is StartStep: the fake keeps no step times.
+func (n *nowhere) StartStepAt(kind, name string, _ time.Time) (timedStep, error) {
+	step, err := n.StartStep(kind, name)
+	if err != nil {
+		return nil, err
+	}
+	return step.(*nowhereStep), nil
+}
+
 // event passes e to OnStep, when the run has one.
 func (n *nowhere) event(e StepEvent) {
 	if n.values.OnStep != nil {
@@ -1470,6 +1487,11 @@ func (s *nowhereStep) Exit(state string, exitCode int) error {
 	s.r.open = nil
 	s.r.event(StepEvent{Type: "step_exited", Step: s.n, State: state, ExitCode: exitCode})
 	return nil
+}
+
+// ExitAt is Exit: the fake keeps no step times.
+func (s *nowhereStep) ExitAt(state string, exitCode int, _ time.Time) error {
+	return s.Exit(state, exitCode)
 }
 
 // Image is the image of the gateway's run answer: with AtGateway, the answer of the
@@ -1818,3 +1840,9 @@ func SetSwitchWait(wait, total time.Duration) func() {
 	switchWait, switchFor = wait, total
 	return func() { switchWait, switchFor = beforeWait, beforeTotal }
 }
+
+// ForagerVersion is the forager_version this qory reports, [builtForager].
+func ForagerVersion() string { return builtForager() }
+
+// QoryVersion is the qory_version this qory reports, its version's title.
+func QoryVersion() string { return build().title() }

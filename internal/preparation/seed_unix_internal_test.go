@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -65,7 +66,8 @@ func TestStartsFromTheImagesCopy(t *testing.T) {
 	if got := run(t, dir, "config", "core.logallrefupdates"); got != "false" {
 		t.Errorf("the working folder's repository is not the runner's: core.logallrefupdates is %q", got)
 	}
-	if want := "qory run: fetched acme/shop at C and 1 further repository in Xs\nqory run prepare: added from the image's copy the files that the commit of acme/shop does not track"; lines != want {
+	lines = prepareTime.ReplaceAllString(lines, ", Xs")
+	if want := "qory run: fetched acme/shop at C and 1 further repository in Xs\nqory run prepare: 2 files, 1 KB, Xs"; lines != want {
 		t.Errorf("the lines are %q, want %q", lines, want)
 	}
 	if got := run(t, dir, "rev-parse", "HEAD"); got != head {
@@ -542,7 +544,7 @@ func TestSeedFilesCountAsWhatTheSetupLeft(t *testing.T) {
 			dir, b := onBranch(t, "acme/shop")
 			seed := t.TempDir()
 			write(t, filepath.Join(seed, "notes.txt"), "untracked\n")
-			if err := copySeed(dir, seed, nil); err != nil {
+			if err := copySeed(dir, seed, nil, &copied{}); err != nil {
 				t.Fatal(err)
 			}
 			recordSetup(t, dir, b)
@@ -559,5 +561,53 @@ func TestSeedFilesCountAsWhatTheSetupLeft(t *testing.T) {
 				t.Errorf("the commit has %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+// TestCopySeedCountsTheFilesItAdds is a copy with two files in a folder, a file the working
+// folder has already, and a link: the count has the two files it added and their bytes,
+// and neither the folder, the link nor the file that stays.
+func TestCopySeedCountsTheFilesItAdds(t *testing.T) {
+	dir, seed := t.TempDir(), t.TempDir()
+	write(t, filepath.Join(seed, "deps", "a.js"), strings.Repeat("a", 1_000_000))
+	write(t, filepath.Join(seed, "deps", "b.js"), strings.Repeat("b", 500_001))
+	write(t, filepath.Join(seed, "README.md"), "from the copy\n")
+	write(t, filepath.Join(dir, "README.md"), "tracked\n")
+	if err := os.Symlink("deps/a.js", filepath.Join(seed, "main.js")); err != nil {
+		t.Fatal(err)
+	}
+	var n copied
+	if err := copySeed(dir, seed, nil, &n); err != nil {
+		t.Fatal(err)
+	}
+	if n != (copied{files: 2, bytes: 1_500_001}) {
+		t.Errorf("the count is %+v, want 2 files and 1500001 bytes", n)
+	}
+}
+
+// prepareTime matches the time at the end of the prepare line.
+var prepareTime = regexp.MustCompile(`, [0-9]+\.[0-9]s$`)
+
+// TestSizeShowsWholeMegabytesOrKilobytes is the size as the prepare line shows it: whole
+// kilobytes below 1 MB, rounded up, so that only 0 bytes is 0 KB, and whole megabytes
+// from there, rounded to the nearest.
+func TestSizeShowsWholeMegabytesOrKilobytes(t *testing.T) {
+	for n, want := range map[int64]string{0: "0 KB", 1: "1 KB", 1000: "1 KB", 1001: "2 KB", 512_000: "512 KB", 999_000: "999 KB", 999_001: "1 MB", 999_999: "1 MB", 1_499_999: "1 MB", 38_200_000: "38 MB", 38_600_000: "39 MB", 1_234_000_000: "1,234 MB"} {
+		if got := size(n); got != want {
+			t.Errorf("size(%d) = %q, want %q", n, got, want)
+		}
+	}
+}
+
+// TestGroupedPutsACommaEveryThreeDigits is the number of files as the prepare line shows
+// it, and the word for one file and for any other count.
+func TestGroupedPutsACommaEveryThreeDigits(t *testing.T) {
+	for n, want := range map[int]string{0: "0", 7: "7", 999: "999", 1000: "1,000", 41000: "41,000", 1234567: "1,234,567"} {
+		if got := grouped(n); got != want {
+			t.Errorf("grouped(%d) = %q, want %q", n, got, want)
+		}
+	}
+	if plural(1, "file", "files") != "file" || plural(0, "file", "files") != "files" || plural(2, "file", "files") != "files" {
+		t.Errorf("plural gives the wrong word")
 	}
 }

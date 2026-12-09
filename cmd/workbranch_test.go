@@ -175,14 +175,14 @@ func TestARunWorksOnTheBranchAndComposesTheTargetVersion(t *testing.T) {
 		t.Fatalf("%v (exit %d), want the join\n%s", err, cmd.ExitCode(err), out)
 	}
 	ref := "qory/" + workItem
-	wants(t, out, "qory run: fetched acme/site at "+first[:12]+" in ", "qory run: composed ", "qory run: on branch "+ref+" at "+head[:12])
+	wants(t, out, "qory run: fetched acme/site at "+head[:12]+", base "+first[:12]+", in ", "qory run: composed ", "qory run: on branch "+ref+" at "+head[:12])
 	if got := gitOut(t, h.dir, "rev-parse", "HEAD"); got != head {
 		t.Errorf("the working folder is at %s, want %s", got, head)
 	}
 	if got := gitOut(t, h.dir, "symbolic-ref", "--short", "HEAD"); got != ref {
 		t.Errorf("the branch is %s, want %s", got, ref)
 	}
-	if want := "fetch " + proxygittest.Host + "/acme/site at " + ref + " " + head[:7]; !stepNamed(steps, "fetch", want) {
+	if want := "fetch " + proxygittest.Host + "/acme/site at " + ref; !stepNamed(steps, "fetch", want) {
 		t.Errorf("no fetch step %q in %+v", want, steps)
 	}
 }
@@ -202,7 +202,7 @@ func TestARunWithNoBranchVersionCreatesTheBranch(t *testing.T) {
 	if got := gitOut(t, h.dir, "rev-parse", "HEAD"); got != first {
 		t.Errorf("the working folder is at %s, want %s", got, first)
 	}
-	if want := "fetch " + proxygittest.Host + "/acme/site at " + ref + " " + first[:7]; !stepNamed(steps, "fetch", want) {
+	if want := "fetch " + proxygittest.Host + "/acme/site at " + ref; !stepNamed(steps, "fetch", want) {
 		t.Errorf("no fetch step %q in %+v", want, steps)
 	}
 }
@@ -258,9 +258,10 @@ func TestARunStartsAtAVersionOfADeliveredTypeAlone(t *testing.T) {
 		d["deliver"] = []any{map[string]any{"type": "pull-request", "send": "after_gate"}}
 	})
 	// The harness of the fixture defines no type pull-request, so the run stops after the
-	// compose: the fetch step before it shows the start.
+	// compose: the fetch line before it shows the start.
 	lacks(t, out, "no start found")
-	if want := "fetch " + proxygittest.Host + "/acme/site at qory/" + workItem + " " + head[:7]; !stepNamed(steps, "fetch", want) {
+	wants(t, out, "qory run: fetched acme/site at "+head[:12]+", base "+first[:12]+", in ")
+	if want := "fetch " + proxygittest.Host + "/acme/site at qory/" + workItem; !stepNamed(steps, "fetch", want) {
 		t.Errorf("no fetch step %q in %+v\n%s", want, steps, out)
 	}
 }

@@ -326,6 +326,9 @@ func registeredAlready(names []string) error {
 	return fmt.Errorf("%s %s into the run's registration, and %s: its starter registered the run already, so give %s to qory run register", joined, goes, runKeyGiven, it)
 }
 
+// resendSession is [session.Resend], which a test replaces to read the spec qory gives it.
+var resendSession = session.Resend
+
 // resendThroughGateway sends the separate gateway a run spoke to what the session of the
 // run runID did not deliver to it, from dir, the run's directory, with the run key k, nil
 // when QORY_RUN_KEY is unset, within wait of sig: Forager's session then says the run key
@@ -343,10 +346,10 @@ func resendThroughGateway(sig context.Context, wait time.Duration, w io.Writer, 
 	if k != nil {
 		gw = k.remoteGateway()
 	}
-	res, err := session.Resend(ctx, session.ResendSpec{
+	res, err := resendSession(ctx, session.ResendSpec{
 		Gateway:        gw,
 		Dir:            dir,
-		ForagerVersion: build().title(),
+		ForagerVersion: builtForager(),
 		Report:         lines.line,
 	})
 	lines.done(func(kind int) bool {

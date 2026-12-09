@@ -257,6 +257,12 @@ qory run: composed 12 entries from 1 module for claude
 
 A run from a run code whose documents set `target_version` fetches the target's
 repository at that commit: see [What the run takes from the response](#what-the-run-takes-from-the-response).
+A run on a work branch that starts on another commit of the branch shows that commit, then
+the target version as its base:
+
+```text
+qory run: fetched example-org/shop at 7aa0a0103d7f, base 0d62793fbf11, in 3.2s
+```
 
 A fetch that fails stops the run before the agent starts, and the run's record shows it
 as failed with no session, `no_session`. The line starts with the fix: add a credential
@@ -634,13 +640,18 @@ how it ended:
 1. For a run from a run code given `--machine-steps-file <file>`, which a machine's start
    script passes, the step `start machine`, of kind `machine`, right after the run opens:
    one line per entry of the file, such as `start Docker  3.2 s`, and it ends `succeeded`.
+   It is the run's first step. It starts when the earliest entry started, its `started_at`,
+   and ends when the latest entry ended, so its time is the time the machine took to start.
+   When Forager refuses a time, such as one ahead of this machine's clock, the step starts
+   or ends when qory writes it.
    With a bad file the run has no such step, qory prints one line, and the run goes on. A
    name loses its terminal escape sequences, its control characters, its format characters
    other than U+200C and U+200D, and U+2028 and U+2029, and is cut to 100 characters.
 2. When the run has repositories, the fetch, named after the run's repository, such as
    `fetch github.com/example-org/shop`, with `and 1 further repository` when there are
    two. A run from a run code has `and 1 read-only repository` in its place, and with read
-   targets and no target, the step is `fetch 2 read-only repositories`.
+   targets and no target, the step is `fetch 2 read-only repositories`. A run on a work
+   branch adds the branch: `fetch github.com/example-org/shop at qory/wi_x`.
 3. The compose, `compose the harness for claude`, or `compose the harness` when you name
    no runtime. The step ends once `qory run` has read the agent's launch from the
    composed home and, for Claude Code and Codex, installed the runtime's program (see
@@ -658,7 +669,10 @@ how it ended:
    `wall.engine_proxy_file`, the pull goes through the run's proxy: see [The
    wall](#the-wall). The setup and the agent then start from that image.
 
-Forager's steps of the session's start come next, such as `join session 1`. Each line
+Forager's steps of the session's start come next, such as `join session 1`. In the setup
+step `prepare`, a run whose image has a copy of the repository prints the files that the copy
+adds to the working folder, their size and the time the copy took:
+`qory run prepare: 1,204 files, 38 MB, 44.4s`. Each line
 the fetch or the compose prints on stderr is in that step's lines too. A fetch or a
 compose that fails ends `failed` with the exit status of `qory run`, and its log ends with
 the error. An image step that fails ends `failed` with -1, and its last line is
@@ -1721,6 +1735,10 @@ Once the server accepts the registration, the gateway writes the record's first 
 `dev.qory.run.registered`. It names the run's `workspace`, its `node_id` and its
 `instance_id`, the instance id the registration was signed with. This line stays on this
 machine: it is never sent to the server.
+
+This line and `dev.qory.run.started` have `forager_version`, the version of Forager that
+qory is built with, or `dev` for a build that replaces Forager, and `qory_version`, the
+version that `qory version` shows.
 
 `--local` runs with the files alone and the machine's policy. The server is not
 contacted. While `access-key-secret`, a key file beside it or `QORY_ACCESS_KEY_SECRET`

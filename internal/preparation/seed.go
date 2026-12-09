@@ -9,7 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/qoryai/qory/internal/checkout"
 	"github.com/qoryai/qory/internal/exports"
@@ -24,12 +26,12 @@ const Seed = "/qory/seed"
 // The words of a run that starts from the image's copy. The first %s is the copy's
 // folder.
 const (
-	textSeedNotDir   = "qory run prepare: %s is a file or a link; the image's copy of the run's repository is taken only from a folder"
-	textSeedNoGit    = "qory run prepare: %s has no .git folder with a config file; the image's copy of the run's repository is a git working tree"
-	textSeedConfig   = "qory run prepare: the configuration of the image's copy in %s could not be read: %s"
-	textSeedOrigin   = "qory run prepare: the image's copy in %s is not of %s: its origin is not %s"
-	textSeedEntry    = "qory run prepare: the image's copy in %s holds %s, which is not a file, a folder or a link; nothing is copied from it"
-	textSeedReplaced = "qory run prepare: added from the image's copy the files that the commit of %s does not track"
+	textSeedNotDir = "qory run prepare: %s is a file or a link; the image's copy of the run's repository is taken only from a folder"
+	textSeedNoGit  = "qory run prepare: %s has no .git folder with a config file; the image's copy of the run's repository is a git working tree"
+	textSeedConfig = "qory run prepare: the configuration of the image's copy in %s could not be read: %s"
+	textSeedOrigin = "qory run prepare: the image's copy in %s is not of %s: its origin is not %s"
+	textSeedEntry  = "qory run prepare: the image's copy in %s holds %s, which is not a file, a folder or a link; nothing is copied from it"
+	textSeedAdded  = "qory run prepare: %s %s, %s, %s"
 )
 
 // notCopied are the entries at the top of the image's copy that are never copied: its
@@ -46,7 +48,9 @@ var notCopied = []string{".git", checkout.Dir}
 // the setup starts. When seed, a prebuilt image's
 // copy of the run's repository such as [Seed], is there, it adds the copy's files that
 // the fetched commit does not track to dir, the working folder qory run fetched the
-// run's repository into, as [fromSeed] has it, and prints a line that says so on report.
+// run's repository into, as [fromSeed] has it, and prints a line on report with the number
+// of files it added, their size and the time it took, such as "qory run prepare: 1,204
+// files, 38 MB, 44.4s".
 // It returns true. Every error's text is one line, ready for stderr.
 func Prepare(ctx context.Context, dir, seed string, getenv func(string) string, report io.Writer) (bool, error) {
 	list := getenv(EnvRepositories)
@@ -61,14 +65,54 @@ func Prepare(ctx context.Context, dir, seed string, getenv func(string) string, 
 	if dir, err = filepath.Abs(dir); err != nil {
 		return false, localIn(err)
 	}
-	seeded, err := fromSeed(ctx, dir, seed, system, paths[0])
+	start := time.Now()
+	var n copied
+	seeded, err := fromSeed(ctx, dir, seed, system, paths[0], &n)
 	if err != nil {
 		return false, err
 	}
 	if seeded {
-		fmt.Fprintf(report, textSeedReplaced+"\n", integration.Printable(exports.Value(paths[0], false)))
+		fmt.Fprintf(report, textSeedAdded+"\n", grouped(n.files), plural(n.files, "file", "files"), size(n.bytes), seconds(time.Since(start)))
 	}
 	return true, nil
+}
+
+// copied counts what a copy from the image's copy added: its regular files and their
+// bytes.
+type copied struct {
+	files int
+	bytes int64
+}
+
+// grouped is n with a comma between each group of three digits, such as 41,000.
+func grouped(n int) string {
+	digits := strconv.Itoa(n)
+	var b strings.Builder
+	for i, d := range digits {
+		if i > 0 && (len(digits)-i)%3 == 0 {
+			b.WriteByte(',')
+		}
+		b.WriteRune(d)
+	}
+	return b.String()
+}
+
+// size is n bytes as the prepare line shows it: whole kilobytes below 1 MB, rounded up, so
+// that only 0 bytes is 0 KB, such as 512 KB; else whole megabytes, rounded to the nearest,
+// such as 38 MB.
+func size(n int64) string {
+	if kb := (n + 999) / 1000; kb < 1000 {
+		return fmt.Sprintf("%d KB", kb)
+	}
+	return fmt.Sprintf("%s MB", grouped(int((n+500_000)/1_000_000)))
+}
+
+// plural is one for a count of 1 and many for any other.
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
 }
 
 // fromSeed adds to dir the files of the copy in seed that the fetched commit of the run's
@@ -83,8 +127,8 @@ func Prepare(ctx context.Context, dir, seed string, getenv func(string) string, 
 // [notCopied] that dir does not have, as [addTree] adds it: the files the fetched commit
 // tracks are in dir already and stay as they are, and the untracked and ignored ones of
 // the copy, the installed dependencies, are added. A file that a work item's branch
-// removed, as [removedByBranch] finds it, stays out.
-func fromSeed(ctx context.Context, dir, seed, system, path string) (bool, error) {
+// removed, as [removedByBranch] finds it, stays out. n counts what it added.
+func fromSeed(ctx context.Context, dir, seed, system, path string, n *copied) (bool, error) {
 	if seed == "" {
 		return false, nil
 	}
@@ -114,7 +158,7 @@ func fromSeed(ctx context.Context, dir, seed, system, path string) (bool, error)
 	if err != nil {
 		return false, err
 	}
-	if err := copySeed(dir, seed, removed); err != nil {
+	if err := copySeed(dir, seed, removed, n); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -161,8 +205,8 @@ func sameOrigin(github bool, url, system, path string) bool {
 // copySeed adds the entries at the top of seed but [notCopied] to dir, as [addTree]
 // adds them. Every path is opened through an [os.Root] of dir and one of seed, and every
 // entry is made new, so no link in dir is followed and nothing there is written over.
-// A path in removed is not copied.
-func copySeed(dir, seed string, removed map[string]bool) error {
+// A path in removed is not copied. n counts the regular files it adds and their bytes.
+func copySeed(dir, seed string, removed map[string]bool, n *copied) error {
 	dst, err := os.OpenRoot(dir)
 	if err != nil {
 		return localIn(err)
@@ -173,7 +217,7 @@ func copySeed(dir, seed string, removed map[string]bool) error {
 		return localIn(err)
 	}
 	defer src.Close()
-	return addTree(src, dst, seed, ".", notCopied, removed)
+	return addTree(src, dst, seed, ".", notCopied, removed, n)
 }
 
 // holdsRemoved reports whether a path in removed is below the folder p.
@@ -191,8 +235,9 @@ func holdsRemoved(removed map[string]bool, p string) bool {
 // folder of that name in dst: an entry dst does not have is copied as [copyTree] copies
 // it; a folder dst has as a folder, not a link, gets what it lacks the same way; and any
 // other entry dst has stays as it is, so no file of dst is written over. A path in
-// removed is not copied, and a folder above one is copied without it.
-func addTree(src, dst *os.Root, seed, name string, skip []string, removed map[string]bool) error {
+// removed is not copied, and a folder above one is copied without it. n counts the regular
+// files it adds and their bytes.
+func addTree(src, dst *os.Root, seed, name string, skip []string, removed map[string]bool, n *copied) error {
 	f, err := src.Open(name)
 	if err != nil {
 		return localIn(err)
@@ -217,7 +262,7 @@ func addTree(src, dst *os.Root, seed, name string, skip []string, removed map[st
 		have, err := dst.Lstat(p)
 		if errors.Is(err, fs.ErrNotExist) {
 			if !fi.IsDir() || !holdsRemoved(removed, p) {
-				if err := copyEntry(src, dst, seed, p); err != nil {
+				if err := copyEntry(src, dst, seed, p, n); err != nil {
 					return err
 				}
 				continue
@@ -225,7 +270,7 @@ func addTree(src, dst *os.Root, seed, name string, skip []string, removed map[st
 			if err := dst.Mkdir(p, 0o700); err != nil {
 				return localIn(err)
 			}
-			if err := addTree(src, dst, seed, p, nil, removed); err != nil {
+			if err := addTree(src, dst, seed, p, nil, removed, n); err != nil {
 				return err
 			}
 			if err := keepMode(dst, p, fi); err != nil {
@@ -237,7 +282,7 @@ func addTree(src, dst *os.Root, seed, name string, skip []string, removed map[st
 			return localIn(err)
 		}
 		if have.IsDir() && fi.IsDir() {
-			if err := addTree(src, dst, seed, p, nil, removed); err != nil {
+			if err := addTree(src, dst, seed, p, nil, removed, n); err != nil {
 				return err
 			}
 		}
@@ -247,8 +292,9 @@ func addTree(src, dst *os.Root, seed, name string, skip []string, removed map[st
 
 // copyTree copies the folder name of src into dst, the same name, entry by entry, as
 // the user the preparation runs as, but the entries of name that skip names, each as
-// [copyEntry] copies it. An entry is never written over.
-func copyTree(src, dst *os.Root, seed, name string, skip []string) error {
+// [copyEntry] copies it. An entry is never written over. n counts the regular files it
+// copies and their bytes.
+func copyTree(src, dst *os.Root, seed, name string, skip []string, n *copied) error {
 	f, err := src.Open(name)
 	if err != nil {
 		return localIn(err)
@@ -262,7 +308,7 @@ func copyTree(src, dst *os.Root, seed, name string, skip []string) error {
 		if slices.Contains(skip, e.Name()) {
 			continue
 		}
-		if err := copyEntry(src, dst, seed, filepath.Join(name, e.Name())); err != nil {
+		if err := copyEntry(src, dst, seed, filepath.Join(name, e.Name()), n); err != nil {
 			return err
 		}
 	}
@@ -272,8 +318,9 @@ func copyTree(src, dst *os.Root, seed, name string, skip []string) error {
 // copyEntry copies the entry p of src to a new entry of that name in dst: a folder with
 // its contents, a regular file with its bytes, each with its permission bits and its
 // time of change, and a link as a link to the same target, never followed. It fails on
-// an entry of any other kind, naming it relative to seed, src's folder.
-func copyEntry(src, dst *os.Root, seed, p string) error {
+// an entry of any other kind, naming it relative to seed, src's folder. n counts the
+// regular files it copies and their bytes.
+func copyEntry(src, dst *os.Root, seed, p string, n *copied) error {
 	fi, err := src.Lstat(p)
 	if err != nil {
 		return localIn(err)
@@ -291,16 +338,19 @@ func copyEntry(src, dst *os.Root, seed, p string) error {
 		if err := dst.Mkdir(p, 0o700); err != nil {
 			return localIn(err)
 		}
-		if err := copyTree(src, dst, seed, p, nil); err != nil {
+		if err := copyTree(src, dst, seed, p, nil, n); err != nil {
 			return err
 		}
 		if err := keepMode(dst, p, fi); err != nil {
 			return err
 		}
 	case mode.IsRegular():
-		if err := copyFile(src, dst, p); err != nil {
+		size, err := copyFile(src, dst, p)
+		if err != nil {
 			return err
 		}
+		n.files++
+		n.bytes += size
 		if err := keepMode(dst, p, fi); err != nil {
 			return err
 		}
@@ -310,29 +360,34 @@ func copyEntry(src, dst *os.Root, seed, p string) error {
 	return nil
 }
 
-// copyFile copies the regular file name of src to a new file of that name in dst.
-func copyFile(src, dst *os.Root, name string) error {
+// copyFile copies the regular file name of src to a new file of that name in dst, and
+// returns the bytes it wrote.
+func copyFile(src, dst *os.Root, name string) (int64, error) {
 	in, err := src.Open(name)
 	if err != nil {
-		return localIn(err)
+		return 0, localIn(err)
 	}
 	defer in.Close()
 	out, err := dst.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return localIn(err)
+		return 0, localIn(err)
 	}
-	if _, err := io.Copy(out, in); err != nil {
+	size, err := io.Copy(out, in)
+	if err != nil {
 		out.Close()
-		return localIn(err)
+		return 0, localIn(err)
 	}
 	if err := out.Close(); err != nil {
-		return localIn(err)
+		return 0, localIn(err)
 	}
-	return nil
+	return size, nil
 }
 
 // CopyFile is [copyFile] for a caller outside the preparation.
-func CopyFile(src, dst *os.Root, name string) error { return copyFile(src, dst, name) }
+func CopyFile(src, dst *os.Root, name string) error {
+	_, err := copyFile(src, dst, name)
+	return err
+}
 
 // KeepMode is [keepMode] for a caller outside the preparation.
 func KeepMode(dst *os.Root, name string, fi fs.FileInfo) error { return keepMode(dst, name, fi) }

@@ -295,7 +295,7 @@ func TestTheSeedLeavesOutWhatTheBranchRemoved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := copySeed(dir, seed, removed); err != nil {
+	if err := copySeed(dir, seed, removed, &copied{}); err != nil {
 		t.Fatal(err)
 	}
 

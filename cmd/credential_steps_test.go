@@ -86,3 +86,26 @@ func TestRunStopsOnStepsForagerRefuses(t *testing.T) {
 		t.Errorf("%v (exit %d, joined %v), want %q, exit 2, no join\n%s", err, cmd.ExitCode(err), joined, want, out)
 	}
 }
+
+// TestGatewayGivesForagerBothVersions is qory gateway handing the gateway it starts
+// Forager's version, which each run's dev.qory.run.registered has as forager_version and
+// each request to the server in its User-Agent, and qory's, which that event has as
+// qory_version.
+func TestGatewayGivesForagerBothVersions(t *testing.T) {
+	emptyDir(t)
+	var got gateway.Config
+	stopped := errors.New("the test stopped the gateway before it started")
+	t.Cleanup(cmd.SetStartGateway(func(cfg gateway.Config) error {
+		got = cfg
+		return stopped
+	}))
+	serverFile(t, newGatewayServer(t), "  listen: 127.0.0.1:0\n"+gatewayTLS)
+	writeCertificate(t)
+	out, err := run(t, "gateway")
+	if err == nil || !strings.Contains(err.Error(), stopped.Error()) {
+		t.Fatalf("qory gateway did not reach the gateway's start: %v\n%s", err, out)
+	}
+	if got.Version != cmd.ForagerVersion() || got.QoryVersion != cmd.QoryVersion() {
+		t.Errorf("the gateway's versions are %q and %q, want Forager's %q and qory's %q", got.Version, got.QoryVersion, cmd.ForagerVersion(), cmd.QoryVersion())
+	}
+}

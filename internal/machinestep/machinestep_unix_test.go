@@ -18,7 +18,7 @@ func TestLinesOfAFIFO(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := Lines(path)
+		_, _, _, err := Lines(path)
 		done <- err
 	}()
 	select {

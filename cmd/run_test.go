@@ -77,6 +77,8 @@ type fakeServer struct {
 	runs    map[string]bool
 	events  []map[string]any
 	refused int
+	// agents are the User-Agent of every delivery to /v1/events.
+	agents []string
 	// instances are the X-Qory-Instance-Id and X-Qory-Instance-Name of every request.
 	instances [][2]string
 	// refuse, when set, is the run endpoint's signed refusal of every registration.
@@ -201,6 +203,9 @@ func newFakeServer(t *testing.T, policy string) *fakeServer {
 		f.targets = append(f.targets, r.URL.RequestURI())
 		if body != nil {
 			f.outcomes = append(f.outcomes, string(body))
+		}
+		if r.URL.Path == "/v1/events" {
+			f.agents = append(f.agents, r.Header.Get("User-Agent"))
 		}
 		unavailable := f.unavailable && r.URL.Path == "/v1/events"
 		f.mu.Unlock()
@@ -1801,6 +1806,10 @@ func TestRunReportsToTheServer(t *testing.T) {
 	if err := json.Unmarshal([]byte(first), &line1); err != nil || line1.Type != event.RunRegistered || line1.Sequence != "0000000001" || line1.Data["contract_version"] != float64(1) || line1.Data["interval_seconds"] == nil || line1.Data["forager_version"] == nil || line1.Data["events"] == nil {
 		t.Errorf("the record's line 1: %s (%v)", first, err)
 	}
+	// Line 1 and run.started have Forager's version and qory's, each in its member.
+	if line1.Data["forager_version"] != cmd.ForagerVersion() || line1.Data["qory_version"] != cmd.QoryVersion() {
+		t.Errorf("the record's line 1 has forager_version %v and qory_version %v, want %q and %q", line1.Data["forager_version"], line1.Data["qory_version"], cmd.ForagerVersion(), cmd.QoryVersion())
+	}
 	// Line 1 also names the workspace discovery lists, its node, and the instance id
 	// the registration was signed with.
 	srv.mu.Lock()
@@ -1818,6 +1827,8 @@ func TestRunReportsToTheServer(t *testing.T) {
 	}
 	if started := got["dev.qory.run.started"]; len(started) != 1 || started[0]["labels"].(map[string]any)["issue"] != "77" || started[0]["labels"].(map[string]any)["repository"] != "acme/app" {
 		t.Errorf("the server's run.started: %v", started)
+	} else if started[0]["forager_version"] != cmd.ForagerVersion() || started[0]["qory_version"] != cmd.QoryVersion() {
+		t.Errorf("the server's run.started has forager_version %v and qory_version %v, want %q and %q", started[0]["forager_version"], started[0]["qory_version"], cmd.ForagerVersion(), cmd.QoryVersion())
 	}
 	if len(got["dev.qory.run.exited"]) != 1 || len(got["dev.qory.run.policy_applied"]) != 2 {
 		t.Errorf("the server's events: %v", got)
@@ -1888,6 +1899,13 @@ func TestResendClosesAndDeliversARunItsForagerLeft(t *testing.T) {
 	}
 	if out, err := run(t, "run", "resend", id); err != nil || !strings.Contains(out, "0 events were accepted") || len(srv.events) != len(lines) {
 		t.Errorf("a second resend: %v\n%s", err, out)
+	}
+	// Forager's requests carry Forager's version, not qory's.
+	srv.mu.Lock()
+	agents := srv.agents
+	srv.mu.Unlock()
+	if want := "qory-forager/" + cmd.ForagerVersion(); len(agents) == 0 || slices.ContainsFunc(agents, func(a string) bool { return a != want }) {
+		t.Errorf("the deliveries' User-Agent %q, want %q", agents, want)
 	}
 	if _, err := run(t, "run", "resend", "0191f2a4-3c5e-7b8d-9e0f-000000000000"); cmd.ExitCode(err) != cmd.ExitInput {
 		t.Errorf("a run that is not recorded: %v", err)

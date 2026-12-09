@@ -50,7 +50,7 @@ func TestLinesShowEachEntry(t *testing.T) {
 		`{"name":"pull image","started":"2026-11-06T01:32:02.000+01:00","ended":"2026-11-06T00:33:03.050Z"}` + "\n"
 	want := []string{"boot  14.8 s\n", "start Docker  3.2 s\n", "firewall  0.0 s\n", "pull image  61.1 s\n"}
 	for _, c := range []string{content, strings.TrimSuffix(content, "\n")} {
-		got, err := Lines(file(t, c))
+		got, _, _, err := Lines(file(t, c))
 		if err != nil || !slices.Equal(got, want) {
 			t.Errorf("%q, %v, want %q", got, err, want)
 		}
@@ -69,7 +69,7 @@ func TestLinesRoundHalfUp(t *testing.T) {
 		{350 * time.Millisecond, "0.4"}, {450 * time.Millisecond, "0.5"}, {3250 * time.Millisecond, "3.3"},
 		{3249 * time.Millisecond, "3.2"}, {59950 * time.Millisecond, "60.0"}, {24 * time.Hour, "86400.0"},
 	} {
-		got, err := Lines(file(t, after("x", c.d)))
+		got, _, _, err := Lines(file(t, after("x", c.d)))
 		if want := []string{"x  " + c.want + " s\n"}; err != nil || !slices.Equal(got, want) {
 			t.Errorf("%s: %q, %v, want %q", c.d, got, err, want)
 		}
@@ -87,7 +87,7 @@ func TestLinesCleanTheName(t *testing.T) {
 		entry("\x1b[1;31mfire\x1b[0mwall\r\n\t\x7f\u0085\u202e\u200b\ufeff\u2028\u2029\U000E0041", "2026-11-06T00:31:58.904Z", "2026-11-06T00:32:02.104Z") +
 		entry("family \U0001F468\u200d\U0001F469\u200d\U0001F467 a\u200cb", "2026-11-06T00:31:58.904Z", "2026-11-06T00:32:02.104Z") +
 		entry(long, "2026-11-06T00:31:58.904Z", "2026-11-06T00:32:02.104Z")
-	got, err := Lines(file(t, content))
+	got, _, _, err := Lines(file(t, content))
 	want := []string{"start Docker  3.2 s\n", "firewall  3.2 s\n", "family \U0001F468\u200d\U0001F469\u200d\U0001F467 a\u200cb  3.2 s\n", strings.Repeat("é", 100) + "  3.2 s\n"}
 	if err != nil || !slices.Equal(got, want) {
 		t.Errorf("%q, %v, want %q", got, err, want)
@@ -99,7 +99,7 @@ func TestLinesCleanTheName(t *testing.T) {
 func TestLinesReadTheLimits(t *testing.T) {
 	short := entry("", "2026-11-06T00:31:58.904Z", "2026-11-06T00:32:02.104Z")
 	name := strings.Repeat("a", 64<<10-len(short))
-	got, err := Lines(file(t, entry(name, "2026-11-06T00:31:58.904Z", "2026-11-06T00:32:02.104Z")))
+	got, _, _, err := Lines(file(t, entry(name, "2026-11-06T00:31:58.904Z", "2026-11-06T00:32:02.104Z")))
 	if err != nil || len(got) != 1 || got[0] != strings.Repeat("a", 100)+"  3.2 s\n" {
 		t.Errorf("a file of 64 KiB: %q, %v", got, err)
 	}
@@ -107,7 +107,7 @@ func TestLinesReadTheLimits(t *testing.T) {
 	for i := range 64 {
 		b.WriteString(after(fmt.Sprintf("step %d", i+1), 3200*time.Millisecond))
 	}
-	got, err = Lines(file(t, b.String()))
+	got, _, _, err = Lines(file(t, b.String()))
 	if err != nil || len(got) != 64 || got[0] != "step 1  3.2 s\n" || got[63] != "step 64  3.2 s\n" {
 		t.Errorf("64 entries: %d lines, %v", len(got), err)
 	}
@@ -122,10 +122,10 @@ func TestLinesOfABadFile(t *testing.T) {
 	good := entry("boot", "2026-11-06T00:31:44.104Z", "2026-11-06T00:31:58.904Z")
 	dir := t.TempDir()
 	missing := filepath.Join(dir, "missing.jsonl")
-	if _, err := Lines(missing); err == nil || err.Error() != missing+" cannot be read: no such file or directory" {
+	if _, _, _, err := Lines(missing); err == nil || err.Error() != missing+" cannot be read: no such file or directory" {
 		t.Errorf("a missing file: %v", err)
 	}
-	if _, err := Lines(dir); err == nil || err.Error() != dir+" is not a regular file" {
+	if _, _, _, err := Lines(dir); err == nil || err.Error() != dir+" is not a regular file" {
 		t.Errorf("a folder: %v", err)
 	}
 	if os.Getuid() != 0 {
@@ -133,7 +133,7 @@ func TestLinesOfABadFile(t *testing.T) {
 		if err := os.Chmod(locked, 0); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := Lines(locked); err == nil || err.Error() != locked+" cannot be read: permission denied" {
+		if _, _, _, err := Lines(locked); err == nil || err.Error() != locked+" cannot be read: permission denied" {
 			t.Errorf("a file this process may not read: %v", err)
 		}
 	}
@@ -163,22 +163,25 @@ func TestLinesOfABadFile(t *testing.T) {
 		{"times 9998 years apart", entry("boot", "0001-01-01T00:00:00Z", "9999-12-31T23:59:59.999Z"), "line %d of %s: ended is more than 24 hours after started", 1},
 	} {
 		path := file(t, c.content)
-		got, err := Lines(path)
+		got, _, _, err := Lines(path)
 		if want := fmt.Sprintf(c.want, c.line, path); err == nil || err.Error() != want || got != nil {
 			t.Errorf("%s: %q, %v, want %q", c.name, got, err, want)
 		}
 	}
 }
 
-// startedStep starts a recorded step, or returns err, and records the kind and name it
-// got.
+// startedStep is a run that starts a recorded step, or returns err, and records the kind,
+// the name and the time it got, the zero time for a step that StartStep started. With
+// refuseAt, StartStepAt returns an error, as Forager does for a time it refuses.
 type startedStep struct {
 	err        error
+	refuseAt   bool
 	step       *recordedStep
 	kind, name string
+	at         time.Time
 }
 
-func (s *startedStep) start(kind, name string) (Step, error) {
+func (s *startedStep) StartStep(kind, name string) (Step, error) {
 	s.kind, s.name = kind, name
 	if s.err != nil {
 		return nil, s.err
@@ -186,12 +189,25 @@ func (s *startedStep) start(kind, name string) (Step, error) {
 	return s.step, nil
 }
 
+func (s *startedStep) StartStepAt(kind, name string, at time.Time) (Step, error) {
+	if s.refuseAt {
+		return nil, errors.New("start the step at a time that has passed")
+	}
+	step, err := s.StartStep(kind, name)
+	if err == nil {
+		s.at = at
+	}
+	return step, err
+}
+
 // recordedStep is a [Step] that records its lines and its exit, whose Log returns logErr
-// and whose Exit returns exitErr.
+// and whose Exit returns exitErr. ExitAt records the time too, and returns atErr when it
+// is set, which leaves the step open, and exitErr otherwise.
 type recordedStep struct {
-	lines           []string
-	exit            string
-	logErr, exitErr error
+	lines                  []string
+	exit                   string
+	at                     time.Time
+	logErr, exitErr, atErr error
 }
 
 func (s *recordedStep) Log(b []byte) error {
@@ -207,11 +223,19 @@ func (s *recordedStep) Exit(state string, exitCode int) error {
 	return s.exitErr
 }
 
+func (s *recordedStep) ExitAt(state string, exitCode int, at time.Time) error {
+	if s.atErr != nil {
+		return s.atErr
+	}
+	s.at = at
+	return s.Exit(state, exitCode)
+}
+
 // write runs Write with s and the file of content, and returns the lines it said.
 func write(t *testing.T, s *startedStep, content string) (path string, said []string) {
 	t.Helper()
 	path = file(t, content)
-	Write(s.start, path, func(l string) { said = append(said, l) })
+	Write(s, path, func(l string) { said = append(said, l) })
 	return path, said
 }
 
@@ -223,6 +247,39 @@ func TestWriteWritesOneStep(t *testing.T) {
 	_, said := write(t, s, entry("boot", "2026-11-06T00:31:44.104Z", "2026-11-06T00:31:58.904Z")+entry("start Docker", "2026-11-06T00:31:58.904Z", "2026-11-06T00:32:02.104Z"))
 	if s.kind != event.StepMachine || s.name != "start machine" || !slices.Equal(s.step.lines, []string{"boot  14.8 s\n", "start Docker  3.2 s\n"}) || s.step.exit != "succeeded -1" || said != nil {
 		t.Errorf("the step %s %q, lines %q, exit %q; said %q", s.kind, s.name, s.step.lines, s.step.exit, said)
+	}
+	started, ended := time.Date(2026, 11, 6, 0, 31, 44, 104e6, time.UTC), time.Date(2026, 11, 6, 0, 32, 2, 104e6, time.UTC)
+	if !s.at.Equal(started) || !s.step.at.Equal(ended) {
+		t.Errorf("the step started at %s and ended at %s, want %s and %s", s.at, s.step.at, started, ended)
+	}
+}
+
+// TestWriteTakesTheEarliestAndLatestTimes is a file whose entries overlap and are not in
+// the order they started: the step starts at the earliest started and ends at the latest
+// ended.
+func TestWriteTakesTheEarliestAndLatestTimes(t *testing.T) {
+	s := &startedStep{step: &recordedStep{}}
+	write(t, s, entry("start Docker", "2026-11-06T00:31:58.904Z", "2026-11-06T00:32:10.000Z")+entry("boot", "2026-11-06T00:31:44.104Z", "2026-11-06T00:32:02.104Z"))
+	started, ended := time.Date(2026, 11, 6, 0, 31, 44, 104e6, time.UTC), time.Date(2026, 11, 6, 0, 32, 10, 0, time.UTC)
+	if !s.at.Equal(started) || !s.step.at.Equal(ended) {
+		t.Errorf("the step started at %s and ended at %s, want %s and %s", s.at, s.step.at, started, ended)
+	}
+}
+
+// TestWriteOfARefusedTimeUsesTheCall is a run that refuses the step's start time, and a
+// step that refuses its end time: the step starts, or exits, at the time of the call
+// instead, with every line, and no line is said.
+func TestWriteOfARefusedTimeUsesTheCall(t *testing.T) {
+	content := entry("boot", "2026-11-06T00:31:44.104Z", "2026-11-06T00:31:58.904Z")
+	s := &startedStep{refuseAt: true, step: &recordedStep{}}
+	_, said := write(t, s, content)
+	if s.kind != event.StepMachine || !s.at.IsZero() || len(s.step.lines) != 1 || s.step.exit != "succeeded -1" || said != nil {
+		t.Errorf("a refused start: the step %s at %s, lines %q, exit %q; said %q", s.kind, s.at, s.step.lines, s.step.exit, said)
+	}
+	s = &startedStep{step: &recordedStep{atErr: errors.New("exit step 1 at a time that has passed")}}
+	_, said = write(t, s, content)
+	if s.at.IsZero() || !s.step.at.IsZero() || s.step.exit != "succeeded -1" || said != nil {
+		t.Errorf("a refused end: the step started at %s and ended at %s, exit %q; said %q", s.at, s.step.at, s.step.exit, said)
 	}
 }
 

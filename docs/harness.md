@@ -936,6 +936,10 @@ On Codex, qory writes `[features]` with `shell_tool = false` into the agent's fi
 
 Codex has no setting for any other tool of an agent. An agent without `Write` or `Edit` in its `tools` key can still write files with Codex's `apply_patch` tool, because Codex cannot turn that tool off for one agent. An agent's file [cannot set the agent's sandbox](https://learn.chatgpt.com/docs/agent-configuration/subagents) either.
 
+## Agent tools on Copilot CLI
+
+On Copilot CLI, an agent with `writes: []` gets no tool that edits files. An agent whose `tools` is missing, has no value, or is `*` still gets every tool there.
+
 ## Hooks on Codex
 
 Codex reads hooks from `hooks.json` and from the `hooks` table of `config.toml`. A module ships them in `settings/codex/hooks.json` or `settings/codex/config.toml`.

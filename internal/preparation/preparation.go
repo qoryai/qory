@@ -344,6 +344,10 @@ func RunPrebuild(ctx context.Context, dir string, base []string, getenv func(str
 	return RunAt(ctx, dir, base, getenv, at, p, report)
 }
 
+// textFetchedOnBase is the commits of the fetch line of a run that starts on a commit of
+// its work branch other than the target version: that commit, then the target version.
+const textFetchedOnBase = "%s, base %s,"
+
 // fetchRepositories is [RunAt] with the lines of a run from no run code.
 func fetchRepositories(ctx context.Context, dir string, base []string, getenv func(string) string, at Target, p proxygit.Proxy, report io.Writer) (bool, error) {
 	ctx = hostgit.WithBase(ctx, base)
@@ -394,8 +398,15 @@ func fetchRepositories(ctx context.Context, dir string, base []string, getenv fu
 			}
 			branch.setBase(ctx, g, report, dir, system, paths[0], strings.TrimSpace(head))
 		}
-		// The line shows the commit HEAD is at, which is commit when it is set.
+		// The line shows the commit HEAD is at, which is commit when it is set. A run on a
+		// work branch that starts on another commit, see [WorkBranch.startOf], shows that
+		// commit, then HEAD as its base.
 		shown = shortCommit(strings.TrimSpace(head))
+		if branch != nil {
+			if start := branch.CommitOf(system, paths[0]); start != "" && !strings.EqualFold(start, strings.TrimSpace(head)) {
+				shown = fmt.Sprintf(textFetchedOnBase, shortCommit(start), shown)
+			}
+		}
 	}
 	if len(further) > 0 {
 		if err := keepRepositories(dir, working, at.FromCode); err != nil {

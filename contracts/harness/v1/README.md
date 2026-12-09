@@ -2576,7 +2576,8 @@ Per runtime, the files written into its directory:
   `settings/copilot/<name>` file written under `hooks/` as `qory-<name>`, so
   `settings/copilot/hooks.json` reaches `.github/hooks/qory-hooks.json`, and for a launch
   `workspace/.github` with the skills and agents, and `mcp.json` with the servers
-  (§Launching). Copilot CLI loads every `*.json` file in `.github/hooks`, so a
+  (§Launching). An agent with `writes: []` gets no tool that edits files. Copilot CLI
+  loads every `*.json` file in `.github/hooks`, so a
   repository's `.github/hooks/hooks.json` runs beside the harness's hooks and stays as
   the repository has it. qory passes over a file at a `qory-` name that it did not write,
   and lists it under `kept`.

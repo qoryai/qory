@@ -1,6 +1,9 @@
 package cmd
 
-import "testing"
+import (
+	"runtime/debug"
+	"testing"
+)
 
 // TestStampedReadsWhatGoRecorded pins how the version Go stamps into a source build is
 // read: the tag without its v, a pseudo-version as it is, "(devel)" and "" as no version,
@@ -61,6 +64,33 @@ func TestTitleNamesTheVersionOrTheCommit(t *testing.T) {
 	for _, tc := range tests {
 		if got := tc.b.title(); got != tc.want {
 			t.Errorf("%+v: title = %q, want %q", tc.b, got, tc.want)
+		}
+	}
+}
+
+// TestForagerVersionReadsTheModule pins forager_version: the Forager module's version as
+// go.mod pins it, without its v; "dev" for a module replaced by a local folder or another
+// version, for a go.work build, which Go records as (devel), for a build without the module
+// and for one without build info.
+func TestForagerVersionReadsTheModule(t *testing.T) {
+	const pinned = "v0.7.1-0.20261209132925-ee18255bffd3"
+	other := &debug.Module{Path: "github.com/spf13/cobra", Version: "v1.9.1"}
+	tests := []struct {
+		name string
+		info *debug.BuildInfo
+		want string
+	}{
+		{"pinned", &debug.BuildInfo{Deps: []*debug.Module{other, {Path: foragerModule, Version: pinned}}}, "0.7.1-0.20261209132925-ee18255bffd3"},
+		{"a tag", &debug.BuildInfo{Deps: []*debug.Module{{Path: foragerModule, Version: "v0.8.0"}}}, "0.8.0"},
+		{"a local replace", &debug.BuildInfo{Deps: []*debug.Module{{Path: foragerModule, Version: pinned, Replace: &debug.Module{Path: "../forager", Version: "(devel)"}}}}, "dev"},
+		{"a replace by a version", &debug.BuildInfo{Deps: []*debug.Module{{Path: foragerModule, Version: pinned, Replace: &debug.Module{Path: "example.com/fork/forager", Version: "v0.7.2"}}}}, "dev"},
+		{"a go.work build", &debug.BuildInfo{Deps: []*debug.Module{{Path: foragerModule, Version: "(devel)"}}}, "dev"},
+		{"no module", &debug.BuildInfo{Deps: []*debug.Module{other}}, "dev"},
+		{"no build info", nil, "dev"},
+	}
+	for _, tc := range tests {
+		if got := foragerVersion(tc.info); got != tc.want {
+			t.Errorf("%s: foragerVersion = %q, want %q", tc.name, got, tc.want)
 		}
 	}
 }

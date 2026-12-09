@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/qoryai/forager/accesskey"
 	"github.com/qoryai/forager/event"
@@ -26,6 +27,13 @@ type hostStep interface {
 	Exit(state string, exitCode int) error
 }
 
+// timedStep is a [hostStep] that can also end at a time before the call; see
+// [session.Step.ExitAt].
+type timedStep interface {
+	hostStep
+	ExitAt(state string, exitCode int, at time.Time) error
+}
+
 // The names of the steps of qory run's host work, as the run's record and the run page
 // show them. Each is one format string.
 const (
@@ -37,7 +45,7 @@ const (
 	textFetchStepReads    = "fetch %d read-only repositories"
 	textFetchStepAndRead  = "fetch %s and 1 read-only repository"
 	textFetchStepAndReads = "fetch %s and %d read-only repositories"
-	textFetchStepBranch   = "%s at %s %s"
+	textFetchStepBranch   = "%s at %s"
 	textComposeStep       = "compose the harness for %s"
 	textComposeStepAny    = "compose the harness"
 	textCopyStep          = "copy work out"
