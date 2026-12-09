@@ -479,7 +479,7 @@ func recordedAs(o server.Outcome) string {
 	if out.reason == "" {
 		return out.word()
 	}
-	return out.word() + ": " + out.because()
+	return out.word() + ": " + out.reason
 }
 
 // explainDiscoveryForEnd words a refusal of the discovery qory run end reads before it

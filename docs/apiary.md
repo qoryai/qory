@@ -129,8 +129,9 @@ Next page: qory apiary run list --workspace acme/web --limit 3 --before rn_01234
 The columns are the run's id, its number in the workspace, the workspace as
 `<organisation>/<workspace>`, the workflow, the work item's number, the state, when the
 run started, in UTC, and how long it ran, such as `45s`, `4m12s` or `1h02m`. A `-`
-stands for a value the run does not have. A state other than the six that `--state`
-takes is printed as Qory Apiary sent it.
+stands for a value the run does not have. A run that Qory Apiary sends as `paused`
+shows `stopped`. Any other state that `--state` does not take is printed as Qory Apiary
+sent it.
 
 Each flag selects runs, and a run is listed when it matches every flag given:
 
@@ -139,13 +140,14 @@ Each flag selects runs, and a run is listed when it matches every flag given:
 | `--workspace <org>/<workspace>` | the runs of one workspace, such as `acme/web`: two slugs of 1 to 40 characters, `a-z`, `0-9` and `-`, with no `-` at either end |
 | `--work-item <number>` | the runs of one work item, by its number in the workspace; only with `--workspace` |
 | `--workflow <name>` | the runs that start one workflow, such as `hello`: `a-z` first, then `a-z`, `0-9` and `-`, 55 characters at most |
-| `--state <state>` | the runs in one state: `pending`, `running`, `completed`, `failed`, `cancelled`, `paused` or `lost` |
+| `--state <state>` | the runs in one state: `pending`, `running`, `completed`, `failed`, `cancelled`, `stopped` or `lost` |
 | `--since <time>` | the runs created at or after a time: a duration counted back from now, such as `30m`, `1h` or `24h`, or an RFC 3339 time, such as `2026-11-01T09:00:00Z` |
 | `--limit <number>` | at most this many runs, from 1 to 100; 25 without the flag |
 | `--before <run id>` | the runs after this run in the list: the next page |
 | `--server <url>` | the runs on the server at that URL; needed when diagnostics keys for several servers are on this computer |
 
-qory checks each value before it sends anything, and sends `--since` as a time in UTC.
+qory checks each value before it sends anything, sends `--since` as a time in UTC, and
+sends `--state stopped` as `paused`.
 It sends `GET <server>/v1/runs` with the flags as its query, signed with the key, and
 waits at most 10 seconds. It reads the key of the server that `--server` selects, or
 without `--server`, of the one server it has a key for.

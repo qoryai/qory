@@ -435,19 +435,15 @@ When the run ends, qory says how, and its exit status goes with it:
 - `✓ <runtime> exited 0` or `✗ <runtime> exited <n>`: the runtime exited by itself, and
   the exit status is the runtime's.
 - `✗ <runtime> ended on the signal <signal>`, such as `SIGKILL` from elsewhere: exit 1.
-- `✗ the run was paused: every model key reached its limit`, after the runtime's line:
-  the gateway stopped the session because every model key of the run reached its limit
-  at the model provider, exit 1. qory closes the run `paused` with the reason
-  `model_key_limit` and the runtime's exit status, and a control plane can continue the
-  run.
-- `✗ the run was paused: the model provider rejected a model key, and the run can
-  continue on another key`, after the runtime's line: the gateway stopped the session
-  because the model provider rejected the session's model key, and another model key of
-  the run is usable, exit 1. qory closes the run `paused` with the reason
+- `✗ the run stopped: usage limit`, after the runtime's line: the gateway stopped the
+  session because every model key of the run reached its limit at the model provider,
+  exit 1. qory closes the run `paused` with the reason `model_key_limit` and the
+  runtime's exit status, and a control plane can continue the run.
+- `✗ the run stopped: access refused`, after the runtime's line: the gateway stopped the
+  session because the model provider rejected the session's model key, and another model
+  key of the run is usable, exit 1. qory closes the run `paused` with the reason
   `model_key_switch` and the runtime's exit status, and a control plane can continue the
-  run on the other key. When the gateway closed the run and stopped the runtime, the
-  line is `✗ the run was paused: the model provider rejected a model key, <runtime> was
-  stopped, and the run can continue on another key`, with no runtime's line before it.
+  run on the other key.
 - `✗ the run failed: the model provider rejected every model key`, after the runtime's
   line: the gateway stopped the session because the model provider rejected every model
   key of the run, exit 1. qory closes the run `failed` with the reason
@@ -495,6 +491,9 @@ When the run ends, qory says how, and its exit status goes with it:
   stopped`: exit 1.
 - `✗ the run failed: the gateway stopped during the run, and <runtime> was stopped`:
   exit 1.
+
+When the gateway closed the run and stopped the runtime, `✗ the run stopped: usage limit`
+and `✗ the run stopped: access refused` come with no runtime's line before them.
 
 When the run starts its gateway itself, the gateway may record the run's end after the runtime
 exited by itself. A second line then follows the runtime's, such as `✗ the run was lost:
@@ -3549,8 +3548,8 @@ A run whose documents set `shared_run` to `true` runs one session after another 
 checkout and its branch, until Qory Apiary ends it. After each session, once the suite's
 result is posted and the push step passed, qory sends the next-session request over the
 gateway's link: the session's number, the state the session ended in, and its reason. qory
-sends no request after a session that paused, that a stop ended, that did not join, or whose
-push step failed or found the run ended; the run closes as that session ended.
+sends no request after a session that ended `paused`, that a stop ended, that did not join,
+or whose push step failed or found the run ended; the run closes as that session ended.
 
 The next-session answer is the end of the run or the next session: its workflow, its
 runtime and model settings, its model key (`model_provider_credential_name`), its time
@@ -3769,10 +3768,10 @@ The step runs when its documents set `access` to `write`, `workflows` of the sta
 the workflow's access as `write`, an agent session ran, however it ended, and the run works
 on the branch of its work item or read its work item through the run API. A workflow that
 the stack does not declare counts as `read`.
-A session that failed, timed out, was cancelled or paused gets the same step and the same
-checks as one that succeeded, and stores no output. The commit keeps its subject and gets
-the body line `The run ended <state>: <reason>.` `<reason>` is `exit <code>` for a session
-with no reason. A session that succeeded has no such line.
+A session that failed, timed out, was cancelled or ended `paused` gets the same step and
+the same checks as one that succeeded, and stores no output. The commit keeps its subject
+and gets the body line `The run ended <state>: <reason>.` `<reason>` is `exit <code>` for
+a session with no reason. A session that succeeded has no such line.
 
 A run has no step in these cases, and what the agent left stays in the working folder only:
 
@@ -3897,10 +3896,10 @@ second signal ends the step at once. A step that one of these ended has the stat
 The run closes as its last session ended, whatever the step did:
 
 - A session that timed out closes `cancelled` with the reason `timeout`, exit 124.
-- A session that paused because the model provider rejected its model key, while another
-  model key of the run is usable, closes `paused` with the reason `model_key_switch` and
-  the runtime's exit status.
-- Any other session that paused, at the model key limit, closes `paused` with the reason
+- A session that stopped because the model provider rejected its model key, while
+  another model key of the run is usable, closes `paused` with the reason
+  `model_key_switch` and the runtime's exit status.
+- Any other session that stopped at the model key limit closes `paused` with the reason
   `model_key_limit` and the runtime's exit status.
 - A session that failed because the model provider rejected every model key of the run
   closes `failed` with the reason `model_key_unauthorized` and the runtime's exit status.
@@ -4151,8 +4150,8 @@ JSON Schema that qory can read: <cause>. The run code is used up.` indented by t
 | any other type, or a type that the composed `process.yaml` does not define | its files in the folder `<type>/` |
 
 After a session that succeeded, after the push, qory stores one version of each output of
-the stage that the outbox has. A session that failed, timed out, was cancelled or paused
-stores nothing.
+the stage that the outbox has. A session that failed, timed out, was cancelled or ended
+`paused` stores nothing.
 
 Before each session starts, session 1 and each later session of a shared run, qory removes
 the outbox, `.qory/outbox` with all it has, and nothing else: an output that an earlier
@@ -4283,8 +4282,8 @@ qory run: Fix the fault that the harness reports: <reason>
 
 The run closes `failed` with the end code `harness_invalid`: exit 1 after a session that
 succeeded, and the session's exit code after one that failed. A session that timed out, was
-cancelled or paused, or failed with a reason such as `model_key_unauthorized`, keeps its
-close. A signal that cuts the step keeps the close that the step would have without
+cancelled or ended `paused`, or failed with a reason such as `model_key_unauthorized`, keeps
+its close. A signal that cuts the step keeps the close that the step would have without
 the fault file: `cancelled` with `interrupted` after a session that succeeded, and the
 session's close after one that did not.
 
@@ -5029,7 +5028,7 @@ removes the containers and networks the run's wall left, as without a gateway.
 - `the run has ended (<outcome>[: <reason>]), so no more of its events are taken; they
   stay in <dir>`, such as `the run has ended (completed: all checks passed), so no more
   of its events are taken; they stay in <dir>`: the outcome is `completed`, `failed`,
-  `cancelled`, `paused` or `lost`, and the reason is said as `qory run` says it.
+  `cancelled`, `stopped` or `lost`, and the reason is said as `qory run` says it.
 
 Each but the first two is exit 1, and the events stay in the run directory. Without a run
 key, Forager says `resend <dir>: the run key is needed to send to its gateway; set
@@ -6816,8 +6815,8 @@ the key. With any other key, or none, qory writes no file there.
 When Forager binds the run's transcript folder at `~/.claude/projects` in the container,
 qory then makes `/tmp/qory-agent-home/projects` a symbolic link to it: Claude Code writes
 its transcripts into that folder of the run directory, Forager sends them to the control
-plane, and a continuation of a paused run resumes from them. Without the bind, qory makes
-no link, and the transcripts stay in the container.
+plane, and a continuation of a run that ended `paused` resumes from them. Without the
+bind, qory makes no link, and the transcripts stay in the container.
 
 The empty folder holds no login, so keep the model key outside: see [The model
 key](#the-model-key). `HOME` stays the image's, and Claude Code reads nothing from

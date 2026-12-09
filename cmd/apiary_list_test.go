@@ -194,16 +194,51 @@ func TestApiaryRunListTakesALimitFrom1To100(t *testing.T) {
 }
 
 // TestApiaryRunListSelectsEachState is --state with each state a run list selects by,
-// paused among them, sent as given.
+// sent as given, and stopped, sent as Qory Apiary's state paused.
 func TestApiaryRunListSelectsEachState(t *testing.T) {
 	s := listKeyed(t, "fixtures/runs/last-page.json")
-	for _, state := range []string{"pending", "running", "completed", "failed", "cancelled", "paused", "lost"} {
+	for _, state := range []string{"pending", "running", "completed", "failed", "cancelled", "lost"} {
 		if _, errOut, err := runList(t, "--state", state); err != nil {
 			t.Fatalf("--state %s: %v\n%s", state, err, errOut)
 		}
 		if s.query != "limit=25&state="+state {
 			t.Errorf("--state %s: query %q", state, s.query)
 		}
+	}
+	if _, errOut, err := runList(t, "--state", "stopped"); err != nil {
+		t.Fatalf("--state stopped: %v\n%s", err, errOut)
+	}
+	if s.query != "limit=25&state=paused" {
+		t.Errorf("--state stopped: query %q", s.query)
+	}
+}
+
+// TestApiaryRunListSaysStoppedForPaused is a run in Qory Apiary's state paused: its line
+// shows stopped, --json keeps paused as sent, and an empty list and the next page repeat
+// --state stopped as given.
+func TestApiaryRunListSaysStoppedForPaused(t *testing.T) {
+	s, _ := diagnoseKeyed(t)
+	row := `{"id":"rn_0123456789abcden","number":46,"organisation":{"slug":"example-org"},` +
+		`"workspace":{"id":"ws_0123456789abcdef","slug":"example"},"workflow":"hello","work_item_number":7,"work_item_title":"Fix the login page",` +
+		`"state":"paused","created_at":"2026-11-01T11:10:00Z"}`
+	s.set(http.StatusOK, []byte(`{"runs":[`+row+`],"next":"rn_0123456789abcden"}`), false)
+	out, errOut, err := runList(t, "--state", "stopped")
+	if err != nil {
+		t.Fatalf("list: %v\n%s", err, errOut)
+	}
+	if _, rows, _ := strings.Cut(out, "\n"); rows != "  rn_0123456789abcden  46  example-org/example  hello  7  stopped  -  -\n" {
+		t.Errorf("rows %q", rows)
+	}
+	if !strings.Contains(errOut, "--state stopped") || strings.Contains(errOut, "paused") {
+		t.Errorf("next page %q", errOut)
+	}
+	out, errOut, err = runList(t, "--json")
+	if err != nil || out != string(s.body)+"\n" || errOut != "" {
+		t.Errorf("--json: %v, stdout %q, stderr %q", err, out, errOut)
+	}
+	s.set(http.StatusOK, []byte(`{"runs":[],"next":null}`), false)
+	if _, errOut, err = runList(t, "--state", "stopped"); err != nil || !strings.Contains(errOut, "matches --state stopped.") {
+		t.Errorf("empty list: %v, stderr %q", err, errOut)
 	}
 }
 
@@ -216,7 +251,7 @@ func TestApiaryRunListStopsAtAWrongValue(t *testing.T) {
 		"--workspace": "Pass --workspace as <org>/<workspace>, such as acme/web: two slugs of a-z, 0-9 and -.",
 		"--work-item": "Pass --work-item as the work item's number in the workspace, such as 7.",
 		"--workflow":  "Pass --workflow as a workflow's name, such as hello: a-z, then a-z, 0-9 and -.",
-		"--state":     "Pass --state as one of pending, running, completed, failed, cancelled, paused or lost.",
+		"--state":     "Pass --state as one of pending, running, completed, failed, cancelled, stopped or lost.",
 		"--since":     "Pass --since as a duration, such as 1h, or a time, such as 2026-11-01T09:00:00Z.",
 		"--limit":     "Pass --limit as a number from 1 to 100.",
 		"--before":    "Pass --before as a run id, rn_ and 16 characters.",
@@ -226,7 +261,7 @@ func TestApiaryRunListStopsAtAWrongValue(t *testing.T) {
 		{"--workspace", "acme/" + strings.Repeat("w", 41)}, {"--workspace", ""},
 		{"--work-item", "0"}, {"--work-item", "07"}, {"--work-item", "9223372036854775808"}, {"--work-item", "#7"},
 		{"--workflow", "Hello"}, {"--workflow", "1hello"}, {"--workflow", "h" + strings.Repeat("e", 55)},
-		{"--state", "Failed"}, {"--state", "waiting"}, {"--state", ""},
+		{"--state", "Failed"}, {"--state", "waiting"}, {"--state", "paused"}, {"--state", ""},
 		{"--since", "yesterday"}, {"--since", "-1h"}, {"--since", "0s"}, {"--since", "2026-11-01"}, {"--since", "1d"},
 		{"--since", "9999-12-31T23:00:00-05:00"},
 		{"--limit", "0"}, {"--limit", "101"}, {"--limit", "01"}, {"--limit", "ten"}, {"--limit", ""},

@@ -34,15 +34,15 @@ const (
 )
 
 // outcome is how qory says a run ended, by the state and the reason Forager gives: the
-// outcome, as qory says it after "the run", the reason in qory's words, empty when there
-// is none to say, and what can happen next, empty when there is nothing to say.
+// outcome, as qory says it after "the run", and the reason in qory's words, empty when
+// there is none to say.
 type outcome struct {
 	// lost is the outcome of a run whose session went silent or whose end was never
 	// recorded, failed with session_lost or gateway_lost, as Qory Apiary shows it.
 	completed, failed, cancelled, lost bool
-	// paused is the outcome of a run in the state paused: every model key of the run
-	// reached its limit, the reason model_key_limit, or the model provider rejected a
-	// model key and another is usable, model_key_switch.
+	// paused is the outcome of a run in the state paused, which qory says as stopped:
+	// every model key of the run reached its limit, the reason model_key_limit, or the
+	// model provider rejected a model key and another is usable, model_key_switch.
 	paused bool
 	// keysRejected is a run failed because the model provider rejected every model key,
 	// model_key_unauthorized. Forager stopped the runtime, so the runtime's exit does not
@@ -53,9 +53,6 @@ type outcome struct {
 	// known is false when neither the state nor the reason says how the run ended.
 	known  bool
 	reason string
-	// next is what can happen to the run next, said after the reason, such as "the run
-	// can continue on another key".
-	next string
 }
 
 // outcomeOf is how the run ended, by state and reason. Forager's own reasons have the
@@ -68,9 +65,9 @@ type outcome struct {
 func outcomeOf(state, reason string) outcome {
 	o := outcome{known: true}
 	if state == event.StatePaused {
-		o.paused, o.reason = true, "every model key reached its limit"
+		o.paused, o.reason = true, "usage limit"
 		if reason == reasonModelKeySwitch {
-			o.reason, o.next = "the model provider rejected a model key", "the run can continue on another key"
+			o.reason = "access refused"
 		}
 		return o
 	}
@@ -110,13 +107,13 @@ func outcomeOf(state, reason string) outcome {
 }
 
 // word is the outcome as qory says it in a resend's line: completed, failed, cancelled,
-// paused or lost.
+// stopped, for the state paused, or lost.
 func (o outcome) word() string {
 	switch {
 	case o.completed:
 		return "completed"
 	case o.paused:
-		return "paused"
+		return "stopped"
 	case o.cancelled:
 		return "cancelled"
 	case o.lost:
@@ -125,14 +122,14 @@ func (o outcome) word() string {
 	return "failed"
 }
 
-// phrase is the outcome after "the run": completed, failed, was cancelled, was paused,
-// was lost.
+// phrase is the outcome after "the run": completed, failed, was cancelled, stopped, for
+// the state paused, was lost.
 func (o outcome) phrase() string {
 	switch {
 	case o.completed:
 		return "completed"
 	case o.paused:
-		return "was paused"
+		return "stopped"
 	case o.cancelled:
 		return "was cancelled"
 	case o.lost:
@@ -143,35 +140,26 @@ func (o outcome) phrase() string {
 
 // said is the run's end as qory says it: "the run <outcome>: <reason>", ": <reason>"
 // left out when there is none to say, and ", with no outcome given" for a run its
-// starter ended without one. A next step follows the reason after ", and ".
+// starter ended without one.
 func (o outcome) said() string {
 	s := "the run " + o.phrase()
 	switch {
 	case o.noOutcome:
 		s += ", with no outcome given"
 	case o.reason != "":
-		s += ": " + o.because()
+		s += ": " + o.reason
 	}
 	return s
 }
 
-// because is the reason, and the next step after ", and " when there is one.
-func (o outcome) because() string {
-	if o.next == "" {
-		return o.reason
-	}
-	return o.reason + ", and " + o.next
-}
-
 // stopped is the run's end as qory says it when the gateway closed the run and the
-// runtime was stopped: [outcome.said] with ", and <runtime> was stopped" after it, or, for
-// an outcome with a next step, before that step: "<reason>, <runtime> was stopped, and
-// <next>".
+// runtime was stopped: [outcome.said] with ", and <runtime> was stopped" after it. A run
+// in the state paused says only [outcome.said], which already says the run stopped.
 func (o outcome) stopped(runtime string) string {
-	if o.next == "" || o.noOutcome {
-		return o.said() + ", and " + runtime + " was stopped"
+	if o.paused {
+		return o.said()
 	}
-	return "the run " + o.phrase() + ": " + o.reason + ", " + runtime + " was stopped, and " + o.next
+	return o.said() + ", and " + runtime + " was stopped"
 }
 
 // exitCode is qory's exit status for a run with this outcome: 0 when it completed, 1
@@ -208,5 +196,5 @@ func endsAs(state, reason string) string {
 	if o.reason == "" {
 		return o.word()
 	}
-	return o.word() + ": " + o.because()
+	return o.word() + ": " + o.reason
 }

@@ -876,8 +876,8 @@ exited 2: install the test runner in the stack's image."}`. Its schema is
 full suite and the hooks at the session's end. With the file there, qory posts no suite
 verdict, runs no hook at the session's end, pushes no commit, stores no output, starts no
 later session of the run, and writes the reason to the run's log and to qory's output. The run closes `failed` with `harness_invalid` after a
-session that succeeded or failed. A session that timed out, was cancelled or paused, or failed
-with a reason such as `model_key_unauthorized`, keeps its end. A file that breaks the schema,
+session that succeeded or failed. A session that timed out, was cancelled or ended `paused`,
+or failed with a reason such as `model_key_unauthorized`, keeps its end. A file that breaks the schema,
 a link and a file that is not a regular file count as a fault too, with the cause in place of
 the reason. A local run with a submit program does the same: it pushes nothing and opens no
 pull request. A review session has no outbox, so qory reads no fault file after it. The outbox is out
