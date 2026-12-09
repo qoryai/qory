@@ -307,11 +307,11 @@ func TestAReviewRoundSendsItsVerdictAfterAPassedThatTheSessionRecorded(t *testin
 	}
 }
 
-// TestAReviewRoundThatRecordedAVerdictAndLeftNoReportPostsNothing is a review session that
-// records its verdict and starts no reviewer on purpose, so the reports folder is empty:
-// qory posts no event, so no report-code-reviewer finding is raised or repeated and none
-// is closed, and it sends no second verdict.
-func TestAReviewRoundThatRecordedAVerdictAndLeftNoReportPostsNothing(t *testing.T) {
+// TestAReviewRoundThatRecordedAVerdictAndLeftNoReportPostsNoReportEvent is a review
+// session that records its verdict and starts no reviewer on purpose, so the reports
+// folder is empty: the round has no event of a report, so no report-code-reviewer finding
+// is raised or repeated and none is closed, and qory sends no second verdict.
+func TestAReviewRoundThatRecordedAVerdictAndLeftNoReportPostsNoReportEvent(t *testing.T) {
 	l := &ledger{}
 	open := reviewerFinding("f1")
 	check := reviewerFinding("f2")

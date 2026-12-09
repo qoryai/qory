@@ -1,7 +1,11 @@
 package cmd
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,15 +13,25 @@ import (
 	"testing"
 
 	"github.com/qoryai/integrations/contracts"
+
+	"github.com/qoryai/qory/internal/runapi"
 )
 
 const verifiedCommit = "1111111111111111111111111111111111111111"
 
-// verificationOf is a verification of commit with the members rows, notVerified and
-// failed, each the items of its array.
+// runCriteria3 is the acceptance criteria version that the run of the tests reads: version 3.
+var runCriteria3 = criteriaVersion{number: 3}
+
+// verificationOf is a verification of commit on version 3 of the acceptance criteria with
+// the members rows, notVerified and failed, each the items of its array.
 func verificationOf(commit, rows, notVerified, failed string) []byte {
-	return []byte(fmt.Sprintf(`{"target_version":%q,"matrix":[%s],"not_verified":[%s],"failed_scenarios":[%s],"model_families":["example"]}`,
-		commit, rows, notVerified, failed))
+	return verificationOn(commit, 3, rows, notVerified, failed)
+}
+
+// verificationOn is [verificationOf] on version criteria of the acceptance criteria.
+func verificationOn(commit string, criteria int, rows, notVerified, failed string) []byte {
+	return []byte(fmt.Sprintf(`{"target_version":%q,"criteria_version":%d,"matrix":[%s],"not_verified":[%s],"failed_scenarios":[%s],"model_families":["example"]}`,
+		commit, criteria, rows, notVerified, failed))
 }
 
 // shownEvents is each event as "<kind> <by> <source kind>/<source name or id>".
@@ -43,8 +57,8 @@ func openFinding(id, kind, name string) contracts.Finding {
 // failed scenario; any file that is not a verification of the commit counts as none.
 func TestReadVerificationCountsOnlyAVerificationOfTheCommit(t *testing.T) {
 	met := `{"criterion":"ac-1","state":"met","evidence":"The check passed."}`
-	failures, isMet, cause := readVerification(verificationOf(verifiedCommit, met+`,{"criterion":"ac-2","state":"not_met","evidence":"The check failed: exit 1."}`,
-		`{"criterion":"ac-3","reason":"The service did not start."}`, `{"scenario":"scenario-2","cause":"The page showed an error."}`), verifiedCommit)
+	failures, isMet, _, cause := readVerification(verificationOf(verifiedCommit, met+`,{"criterion":"ac-2","state":"not_met","evidence":"The check failed: exit 1."}`,
+		`{"criterion":"ac-3","reason":"The service did not start."}`, `{"scenario":"scenario-2","cause":"The page showed an error."}`), verifiedCommit, runCriteria3)
 	if cause != "" || len(failures) != 3 || len(isMet) != 1 || !isMet["ac-1"] {
 		t.Fatalf("got %d failures, the met criteria %v and the cause %q, want 3, ac-1 and none", len(failures), isMet, cause)
 	}
@@ -59,30 +73,106 @@ func TestReadVerificationCountsOnlyAVerificationOfTheCommit(t *testing.T) {
 	if !slices.Equal(failures, want) {
 		t.Errorf("the failures are %+v, want %+v", failures, want)
 	}
-	if failures, _, cause := readVerification(verificationOf(verifiedCommit, met, "", ""), verifiedCommit); cause != "" || len(failures) != 0 {
+	if failures, _, _, cause := readVerification(verificationOf(verifiedCommit, met, "", ""), verifiedCommit, runCriteria3); cause != "" || len(failures) != 0 {
 		t.Errorf("a verification with every criterion met gave %+v, cause %q", failures, cause)
 	}
-	if _, _, cause := readVerification(verificationOf(verifiedCommit, "", `{"criterion":"ac-3","reason":"x"}`, ""), verifiedCommit); cause != "" {
+	if _, _, _, cause := readVerification(verificationOf(verifiedCommit, "", `{"criterion":"ac-3","reason":"x"}`, ""), verifiedCommit, runCriteria3); cause != "" {
 		t.Errorf("a verification with one criterion that was not verified is not read: %s", cause)
 	}
+	older := `The verification checked version 2 of the acceptance criteria, not version 3.`
 	for name, c := range map[string]struct {
-		data  []byte
-		cause string
+		data     []byte
+		criteria criteriaVersion
+		point    string
+		cause    string
 	}{
-		"no file":             {nil, "The stage has no version of the verification."},
-		"no JSON":             {[]byte("matrix"), "The newest verification is no JSON object with the members of a verification."},
-		"another commit":      {verificationOf(strings.Repeat("2", 40), met, "", ""), `The target_version of the newest verification is "` + strings.Repeat("2", 40) + `", and the review reads commit ` + verifiedCommit + "."},
-		"no failed_scenarios": {[]byte(fmt.Sprintf(`{"target_version":%q,"matrix":[],"not_verified":[]}`, verifiedCommit)), "The newest verification has no failed_scenarios."},
-		"no matrix":           {[]byte(fmt.Sprintf(`{"target_version":%q,"not_verified":[],"failed_scenarios":[]}`, verifiedCommit)), "The newest verification has no matrix."},
-		"no criterion at all": {verificationOf(verifiedCommit, "", "", ""), "The matrix and not_verified of the newest verification are both empty, so it checked no acceptance criterion."},
-		"only a scenario":     {verificationOf(verifiedCommit, "", "", `{"scenario":"scenario-1","cause":"x"}`), "The matrix and not_verified of the newest verification are both empty, so it checked no acceptance criterion."},
-		"another state":       {verificationOf(verifiedCommit, `{"criterion":"ac-1","state":"passed","evidence":"x"}`, "", ""), `The newest verification has the state "passed" for ac-1, and a state is met or not_met.`},
-		"another criterion":   {verificationOf(verifiedCommit, `{"criterion":"AC 1","state":"met","evidence":"x"}`, "", ""), `The newest verification has the criterion id "AC 1", which has another form than the format allows.`},
-		"another scenario":    {verificationOf(verifiedCommit, met, "", `{"scenario":"demo","cause":"x"}`), `The newest verification has the scenario id "demo", which has another form than the format allows.`},
+		"no file":             {nil, runCriteria3, textNoVerification, "The stage has no version of the verification."},
+		"no JSON":             {[]byte("matrix"), runCriteria3, textVerificationUnread, "The newest verification is no JSON object with the members of a verification."},
+		"another commit":      {verificationOf(strings.Repeat("2", 40), met, "", ""), runCriteria3, textVerificationUnread, `The target_version of the newest verification is "` + strings.Repeat("2", 40) + `", and the review reads commit ` + verifiedCommit + "."},
+		"no failed_scenarios": {[]byte(fmt.Sprintf(`{"target_version":%q,"criteria_version":3,"matrix":[],"not_verified":[]}`, verifiedCommit)), runCriteria3, textVerificationUnread, "The newest verification has no failed_scenarios."},
+		"no matrix":           {[]byte(fmt.Sprintf(`{"target_version":%q,"criteria_version":3,"not_verified":[],"failed_scenarios":[]}`, verifiedCommit)), runCriteria3, textVerificationUnread, "The newest verification has no matrix."},
+		"no criteria_version": {[]byte(fmt.Sprintf(`{"target_version":%q,"matrix":[%s],"not_verified":[],"failed_scenarios":[]}`, verifiedCommit, met)), runCriteria3, textVerificationUnread, "The newest verification has no criteria_version."},
+		"older criteria":      {verificationOn(verifiedCommit, 2, met, "", ""), runCriteria3, textOlderCriteria, older},
+		"newer criteria":      {verificationOn(verifiedCommit, 4, met, "", ""), runCriteria3, textOlderCriteria, `The verification checked version 4 of the acceptance criteria, not version 3.`},
+		"unread criteria":     {verificationOf(verifiedCommit, met, "", ""), criteriaVersion{number: 3, why: "Version 3 of the acceptance criteria has more than 16 MiB."}, textCriteriaUnread, "Version 3 of the acceptance criteria has more than 16 MiB."},
+		"no criterion at all": {verificationOf(verifiedCommit, "", "", ""), runCriteria3, textVerificationUnread, "The matrix and not_verified of the newest verification are both empty, so it checked no acceptance criterion."},
+		"only a scenario":     {verificationOf(verifiedCommit, "", "", `{"scenario":"scenario-1","cause":"x"}`), runCriteria3, textVerificationUnread, "The matrix and not_verified of the newest verification are both empty, so it checked no acceptance criterion."},
+		"another state":       {verificationOf(verifiedCommit, `{"criterion":"ac-1","state":"passed","evidence":"x"}`, "", ""), runCriteria3, textVerificationUnread, `The newest verification has the state "passed" for ac-1, and a state is met or not_met.`},
+		"another criterion":   {verificationOf(verifiedCommit, `{"criterion":"AC 1","state":"met","evidence":"x"}`, "", ""), runCriteria3, textVerificationUnread, `The newest verification has the criterion id "AC 1", which has another form than the format allows.`},
+		"another scenario":    {verificationOf(verifiedCommit, met, "", `{"scenario":"demo","cause":"x"}`), runCriteria3, textVerificationUnread, `The newest verification has the scenario id "demo", which has another form than the format allows.`},
 	} {
-		if failures, isMet, cause := readVerification(c.data, verifiedCommit); cause != c.cause || failures != nil || isMet != nil {
-			t.Errorf("%s: the cause is %q with %v and %v, want %q and nothing read", name, cause, failures, isMet, c.cause)
+		if failures, isMet, point, cause := readVerification(c.data, verifiedCommit, c.criteria); point != c.point || cause != c.cause || failures != nil || isMet != nil {
+			t.Errorf("%s: the point is %q and the cause %q with %v and %v, want %q, %q and nothing read", name, point, cause, failures, isMet, c.point, c.cause)
 		}
+	}
+}
+
+// TestLiveCriterionIDsLeaveOutTheRemoved: the ids are those of the criteria that are not
+// removed, in the order of the document, with the last entry of an id counting; a
+// document with no list criteria is not read.
+func TestLiveCriterionIDsLeaveOutTheRemoved(t *testing.T) {
+	for _, c := range []struct {
+		doc  string
+		ids  []string
+		read bool
+	}{
+		{`{"summary":"s","criteria":[{"id":"ac-1","text":"t","check":"c"},{"id":"ac-2","text":"t","check":"c","removed":{"reason":"r"}},{"id":"ac-3","text":"t","check":"c"}]}`, []string{"ac-1", "ac-3"}, true},
+		{`{"criteria":[{"id":"ac-1"},{"id":"ac-2"},{"id":"ac-1","removed":{"reason":"r"}}]}`, []string{"ac-2"}, true},
+		{`{"criteria":[{"id":"ac-1","removed":null}]}`, []string{"ac-1"}, true},
+		{`{"criteria":[{"id":"ac-1","removed":{"reason":"r"}}]}`, []string{}, true},
+		{`{"summary":"s"}`, nil, false},
+		{`[]`, nil, false},
+		{`not json`, nil, false},
+	} {
+		ids, ok := liveCriterionIDs([]byte(c.doc))
+		if ok != c.read || !slices.Equal(ids, c.ids) {
+			t.Errorf("%s: got %q and %v, want %q and %v", c.doc, ids, ok, c.ids, c.read)
+		}
+	}
+}
+
+// TestACriterionThatTheVerificationLeavesOutIsNotVerified: each live criterion of the
+// run's acceptance criteria that neither matrix nor not_verified lists is one failure,
+// raised once, or its open finding repeated once.
+func TestACriterionThatTheVerificationLeavesOutIsNotVerified(t *testing.T) {
+	criteria := criteriaVersion{number: 3, ids: []string{"ac-1", "ac-2", "ac-3"}}
+	data := verificationOf(verifiedCommit, `{"criterion":"ac-1","state":"met","evidence":"ok"}`, `{"criterion":"ac-3","reason":"no service"}`, "")
+	failures, met, _, cause := readVerification(data, verifiedCommit, criteria)
+	want := []verificationFailure{
+		{sourceCriterion, "ac-3", checkText{point: "Acceptance criterion ac-3 was not verified.", problem: "no service",
+			fix: "Fix what kept the check of ac-3 from running, then push the change."}},
+		{sourceCriterion, "ac-2", checkText{point: "Acceptance criterion ac-2 was not verified.", problem: "The verification does not list it.",
+			fix: "Start the stage again from the work item so that Verify checks ac-2."}},
+	}
+	if cause != "" || !met["ac-1"] || !slices.Equal(failures, want) {
+		t.Errorf("got %+v, %v and the cause %q, want %+v", failures, met, cause, want)
+	}
+	w := where{stage: "verify"}
+	if got, want := shownEvents(w.verificationEvents(&refs{}, contracts.Findings{}, data, verifiedCommit, criteria)),
+		[]string{"raise verification criterion/ac-3", "raise verification criterion/ac-2"}; !slices.Equal(got, want) {
+		t.Errorf("no open finding gave %q, want %q", got, want)
+	}
+	found := contracts.Findings{Findings: []contracts.Finding{openFinding("f2", sourceCriterion, "ac-2")}}
+	if got, want := shownEvents(w.verificationEvents(&refs{}, found, data, verifiedCommit, criteria)),
+		[]string{"raise verification criterion/ac-3", "repeat verification f2"}; !slices.Equal(got, want) {
+		t.Errorf("an open finding of ac-2 gave %q, want %q", got, want)
+	}
+}
+
+// TestTheFindingOfARemovedCriterionCloses: the open finding of a criterion that the
+// criteria of the run no longer have, or have removed, closes; with criteria that qory
+// did not read, it is repeated.
+func TestTheFindingOfARemovedCriterionCloses(t *testing.T) {
+	w := where{stage: "verify"}
+	found := contracts.Findings{Findings: []contracts.Finding{openFinding("f4", sourceCriterion, "ac-4")}}
+	data := verificationOf(verifiedCommit, `{"criterion":"ac-1","state":"met","evidence":"ok"}`, "", "")
+	events := w.verificationEvents(&refs{}, found, data, verifiedCommit, criteriaVersion{number: 3, ids: []string{"ac-1"}})
+	if got, want := shownEvents(events), []string{"close_fixed verification f4"}; !slices.Equal(got, want) ||
+		events[0].Reason != "The acceptance criteria no longer have this criterion." {
+		t.Errorf("a removed criterion gave %q: %+v, want %q", got, events, want)
+	}
+	if got, want := shownEvents(w.verificationEvents(&refs{}, found, data, verifiedCommit, runCriteria3)), []string{"repeat verification f4"}; !slices.Equal(got, want) {
+		t.Errorf("criteria with no ids gave %q, want %q", got, want)
 	}
 }
 
@@ -103,7 +193,7 @@ func TestVerificationEventsRaiseRepeatAndCloseByTheVerification(t *testing.T) {
 		openFinding("f1", sourceCriterion, "ac-1"), openFinding("f2", sourceCriterion, "ac-2"),
 		openFinding("f3", sourceScenario, "scenario-1"), openFinding("f4", sourceReviewer, "tamper-reviewer"), other,
 	}}
-	none := w.verificationEvents(&refs{}, found, nil, verifiedCommit)
+	none := w.verificationEvents(&refs{}, found, nil, verifiedCommit, runCriteria3)
 	if got, want := shownEvents(none), []string{"raise verification check/verification"}; !slices.Equal(got, want) {
 		t.Fatalf("no verification gave %q, want %q", got, want)
 	}
@@ -111,18 +201,37 @@ func TestVerificationEventsRaiseRepeatAndCloseByTheVerification(t *testing.T) {
 		e.Problem != "The stage has no version of the verification. So no acceptance criterion counts as checked." || e.Fix == "" || e.Proof == "" || e.Place == nil || e.Place.Quote != e.Point {
 		t.Errorf("the raise is %+v", e)
 	}
-	unread := w.verificationEvents(&refs{}, found, verificationOf(verifiedCommit, "", "", ""), verifiedCommit)
+	unread := w.verificationEvents(&refs{}, found, verificationOf(verifiedCommit, "", "", ""), verifiedCommit, runCriteria3)
 	if len(unread) != 1 || unread[0].Point != "The stage has no verification of this commit that qory can read." ||
 		!strings.HasPrefix(unread[0].Problem, "The matrix and not_verified of the newest verification are both empty") {
 		t.Errorf("a verification that checked no criterion gave %+v", unread)
 	}
+	// An earlier round's verification of the same commit, on criteria version 2, counts as
+	// none when the run reads version 3: the criteria of ac-1 stay open.
+	stale := w.verificationEvents(&refs{}, found, verificationOn(verifiedCommit, 2, `{"criterion":"ac-1","state":"met","evidence":"ok"}`, "", ""), verifiedCommit, runCriteria3)
+	if got, want := shownEvents(stale), []string{"raise verification check/verification"}; !slices.Equal(got, want) ||
+		stale[0].Point != "Verify stored no verification of the newest acceptance criteria." ||
+		stale[0].Problem != "The verification checked version 2 of the acceptance criteria, not version 3. So no acceptance criterion counts as checked." ||
+		stale[0].Fix != "Verify again on the newest acceptance criteria." {
+		t.Errorf("a verification of older criteria gave %q: %+v", got, stale)
+	}
+	unreadCriteria := w.verificationEvents(&refs{}, found, verificationOf(verifiedCommit, `{"criterion":"ac-1","state":"met","evidence":"ok"}`, "", ""), verifiedCommit,
+		criteriaVersion{number: 3, why: "Version 3 of the acceptance criteria has more than 16 MiB."})
+	if len(unreadCriteria) != 1 || unreadCriteria[0].Point != "The acceptance criteria could not be read." ||
+		unreadCriteria[0].Fix != "Start the stage again." {
+		t.Errorf("criteria that qory cannot read gave %+v", unreadCriteria)
+	}
 	found.Findings = append(found.Findings, openFinding("f5", sourceCheck, verificationType))
-	if got, want := shownEvents(w.verificationEvents(&refs{}, found, []byte("{}"), verifiedCommit)), []string{"repeat verification f5"}; !slices.Equal(got, want) {
+	if got, want := shownEvents(w.verificationEvents(&refs{}, found, []byte("{}"), verifiedCommit, runCriteria3)), []string{"repeat verification f5"}; !slices.Equal(got, want) {
 		t.Errorf("no verification, with the finding open, gave %q, want %q", got, want)
+	}
+	if got, want := shownEvents(w.verificationEvents(&refs{}, found, verificationOn(verifiedCommit, 2, `{"criterion":"ac-1","state":"met","evidence":"ok"}`, "", ""), verifiedCommit, runCriteria3)),
+		[]string{"repeat verification f5"}; !slices.Equal(got, want) {
+		t.Errorf("a verification of older criteria, with the finding open, gave %q, want %q", got, want)
 	}
 	data := verificationOf(verifiedCommit, `{"criterion":"ac-1","state":"met","evidence":"ok"},{"criterion":"ac-2","state":"not_met","evidence":"exit 1"}`,
 		`{"criterion":"ac-3","reason":"no service"}`, "")
-	got := shownEvents(w.verificationEvents(&refs{}, found, data, verifiedCommit))
+	got := shownEvents(w.verificationEvents(&refs{}, found, data, verifiedCommit, runCriteria3))
 	want := []string{"close_fixed verification f5", "repeat verification f2", "raise verification criterion/ac-3",
 		"close_fixed verification f1", "close_fixed verification f3"}
 	if !slices.Equal(got, want) {
@@ -130,7 +239,7 @@ func TestVerificationEventsRaiseRepeatAndCloseByTheVerification(t *testing.T) {
 	}
 	// The next verification leaves ac-2 out and has ac-1 as met: f2 stays open.
 	left := verificationOf(verifiedCommit, `{"criterion":"ac-1","state":"met","evidence":"ok"}`, "", "")
-	got = shownEvents(w.verificationEvents(&refs{}, found, left, verifiedCommit))
+	got = shownEvents(w.verificationEvents(&refs{}, found, left, verifiedCommit, runCriteria3))
 	want = []string{"close_fixed verification f5", "close_fixed verification f1", "repeat verification f2", "close_fixed verification f3"}
 	if !slices.Equal(got, want) {
 		t.Errorf("a verification that leaves ac-2 out gave %q, want %q", got, want)
@@ -226,5 +335,58 @@ func TestStepEventsRaiseOneFindingForEachFailedStepAndCloseTheRest(t *testing.T)
 	if e := events[1]; e.Point != "Locked check c failed with exit status 2." || e.Severity != "blocking" ||
 		!strings.Contains(e.Proof, "first/c/result.json") {
 		t.Errorf("the raise is %+v", e)
+	}
+}
+
+// TestCriteriaIDsReadTheFileOfTheRunsVersion: the ids come from the one file
+// check-criteria.json of the version; a version with another number of files or another
+// name, more than 16 MiB, or a file that is no document of acceptance criteria has a
+// cause, and a failed download stops the review.
+func TestCriteriaIDsReadTheFileOfTheRunsVersion(t *testing.T) {
+	const doc = `{"summary":"s","criteria":[{"id":"ac-1","text":"t","check":"c"},{"id":"ac-2","text":"t","check":"c","removed":{"reason":"r"}}]}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/runs/r/artifacts/cr_3/files/check-criteria.json":
+			_, _ = w.Write([]byte(doc))
+		case "/v1/runs/r/artifacts/cr_4/files/check-criteria.json":
+			_, _ = w.Write([]byte(`{"summary":"s"}`))
+		default:
+			http.Error(w, "storage is down", http.StatusInternalServerError)
+		}
+	}))
+	t.Cleanup(server.Close)
+	client, err := runapi.New(server.URL+"/v1/runs/r", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &reviewJoinPlan{client: client, steps: &stepsPlan{criteriaType: "check-criteria"}}
+	file := func(name, content string) runapi.File {
+		sum := sha256.Sum256([]byte(content))
+		return runapi.File{Filename: name, ContentType: "application/json", Size: int64(len(content)), SHA256: hex.EncodeToString(sum[:])}
+	}
+	for _, c := range []struct {
+		name string
+		v    runapi.Version
+		ids  []string
+		why  string
+		stop bool
+	}{
+		{"the live ids", runapi.Version{ID: "cr_3", Number: 3, Files: []runapi.File{file("check-criteria.json", doc)}}, []string{"ac-1"}, "", false},
+		{"no file", runapi.Version{ID: "cr_3", Number: 3}, nil, "Version 3 of the acceptance criteria has no one file check-criteria.json.", false},
+		{"two files", runapi.Version{ID: "cr_3", Number: 3, Files: []runapi.File{file("check-criteria.json", doc), file("notes.md", "x")}}, nil,
+			"Version 3 of the acceptance criteria has no one file check-criteria.json.", false},
+		{"another name", runapi.Version{ID: "cr_3", Number: 3, Files: []runapi.File{file("criteria.json", doc)}}, nil,
+			"Version 3 of the acceptance criteria has no one file check-criteria.json.", false},
+		{"too large", runapi.Version{ID: "cr_3", Number: 3, Files: []runapi.File{{Filename: "check-criteria.json", Size: maxLockFileBytes + 1}}}, nil,
+			"Version 3 of the acceptance criteria has more than 16 MiB.", false},
+		{"no criteria", runapi.Version{ID: "cr_4", Number: 4, Files: []runapi.File{file("check-criteria.json", `{"summary":"s"}`)}}, nil,
+			"Version 4 of the acceptance criteria is no document of acceptance criteria.", false},
+		{"a failed download", runapi.Version{ID: "cr_5", Number: 5, Files: []runapi.File{file("check-criteria.json", doc)}}, nil, "", true},
+	} {
+		ids, why, err := p.criteriaIDs(t.Context(), c.v)
+		if !slices.Equal(ids, c.ids) || why != c.why || (err != nil) != c.stop ||
+			c.stop && !strings.HasPrefix(err.Error(), "Fetching the acceptance criteria failed, so the review did not start") {
+			t.Errorf("%s: got %q, %q and %v, want %q, %q and a stop %v", c.name, ids, why, err, c.ids, c.why, c.stop)
+		}
 	}
 }

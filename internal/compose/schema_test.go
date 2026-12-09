@@ -876,6 +876,22 @@ func TestQuestionsSchema(t *testing.T) {
 		{replace(decisionRun, `"run": 0, "at": "2026-11-04T10:51:00Z"`), false},
 		{replace(decisionRun, `"run": 2.5, "at": "2026-11-04T10:51:00Z"`), false},
 		{replace(decisionRun, `"run": 2, "at": "2026-11-04T10:51:00+01:00"`), false},
+		// changed: optional, a kind that the module names: a lower-case letter, then up to 31
+		// lower-case letters, digits and _
+		{replace(decisionRun, decisionRun+`, "changed": "answer"`), true},
+		{replace(decisionRun, decisionRun+`, "changed": "criterion"`), true},
+		{replace(decisionRun, decisionRun+`, "changed": "check"`), true},
+		{replace(decisionRun, decisionRun+`, "changed": "already_met"`), true},
+		{replace(decisionRun, decisionRun+`, "changed": "spec_2"`), true},
+		{replace(decisionRun, decisionRun+`, "changed": "a`+strings.Repeat("b", 31)+`"`), true},
+		{replace(decisionRun, decisionRun+`, "changed": "a`+strings.Repeat("b", 32)+`"`), false},
+		{replace(decisionRun, decisionRun+`, "changed": "Answer"`), false},
+		{replace(decisionRun, decisionRun+`, "changed": "2check"`), false},
+		{replace(decisionRun, decisionRun+`, "changed": "-check"`), false},
+		{replace(decisionRun, decisionRun+`, "changed": "already-met"`), false},
+		{replace(decisionRun, decisionRun+`, "changed": ""`), false},
+		{replace(decisionRun, decisionRun+`, "changed": null`), false},
+		{replace(decisionRun, decisionRun+`, "changed": ["check"]`), false},
 		// id
 		{replace(`"id": "q-2"`, `"id": "`+strings.Repeat("a", 32)+`"`), true},
 		{replace(`"id": "q-2"`, `"id": "`+strings.Repeat("a", 33)+`"`), false},
@@ -1569,10 +1585,11 @@ func TestAcceptanceCriteriaSchema(t *testing.T) {
 	}
 }
 
-// verificationDocument is a document of verification.schema.json that passes: a row that
-// is met, a row that is not met, a criterion that was not verified, a scenario that
+// verificationDocument is a document of verification.schema.json that passes: version 3
+// of the criteria, a row that is met, a row that is not met, a criterion that was not verified, a scenario that
 // failed and two model families.
 const verificationDocument = `{"target_version": "5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e",
+ "criteria_version": 3,
  "matrix": [
   {"criterion": "ac-1", "state": "met", "evidence": "The price page shows 12.50."},
   {"criterion": "ac-2", "state": "not_met", "evidence": "The page still shows 10.00 in the footer."}
@@ -1610,8 +1627,16 @@ func TestVerificationSchema(t *testing.T) {
 		{verificationDocument, true},
 		{`{}`, false},
 		{`[]`, false},
-		{`{"target_version": ` + version + `, "matrix": [], "not_verified": [], "failed_scenarios": [], "model_families": ["anthropic"]}`, true},
-		{`{"target_version": ` + version + `, "matrix": [], "not_verified": [], "model_families": ["anthropic"]}`, false},
+		{`{"target_version": ` + version + `, "criteria_version": 1, "matrix": [], "not_verified": [], "failed_scenarios": [], "model_families": ["anthropic"]}`, true},
+		{`{"target_version": ` + version + `, "criteria_version": 1, "matrix": [], "not_verified": [], "model_families": ["anthropic"]}`, false},
+		// criteria_version: required, a whole number from 1
+		{replace(`"criteria_version": 3,`, ``), false},
+		{replace(`"criteria_version": 3`, `"criteria_version": 9999`), true},
+		{replace(`"criteria_version": 3`, `"criteria_version": 0`), false},
+		{replace(`"criteria_version": 3`, `"criteria_version": -1`), false},
+		{replace(`"criteria_version": 3`, `"criteria_version": 2.5`), false},
+		{replace(`"criteria_version": 3`, `"criteria_version": "3"`), false},
+		{replace(`"criteria_version": 3`, `"criteria_version": null`), false},
 		// failed_scenarios: scenario- and a number from 1 to 99, and a cause
 		{replace(`"scenario-2"`, `"scenario-99"`), true},
 		{replace(`"scenario-2"`, `"scenario-100"`), false},

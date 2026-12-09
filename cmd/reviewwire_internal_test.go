@@ -97,6 +97,17 @@ func buildReportClientWith(t *testing.T, onDownload func(http.ResponseWriter) bo
 	return client
 }
 
+// stageFileOf is [reviewJoinPlan.stageFile] on the artifact index that the client of p
+// reads.
+func stageFileOf(t *testing.T, p *reviewJoinPlan, dir, typ, what string) (string, error) {
+	t.Helper()
+	index, err := p.artifactIndex(t.Context(), what)
+	if err != nil {
+		return "", err
+	}
+	return p.stageFile(t.Context(), index, dir, typ, what)
+}
+
 // TestBuildReportPicksTheNewestVersionOfTheStage: the report is the newest version of
 // the stage that is neither cancelled nor withdrawn, newest by its time and then by its
 // number; a version of another stage does not count, and a version with two files is an
@@ -131,7 +142,7 @@ func TestBuildReportPicksTheNewestVersionOfTheStage(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			p := &reviewJoinPlan{client: buildReportClient(t, c.versions...), stage: stage}
 			dir := filepath.Join(t.TempDir(), "build-report")
-			path, err := p.stageFile(t.Context(), dir, "build-report", "build report")
+			path, err := stageFileOf(t, p, dir, "build-report", "build report")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -156,7 +167,7 @@ func TestBuildReportPicksTheNewestVersionOfTheStage(t *testing.T) {
 
 	two := reportVersion{"two", 1, "2026-11-22T10:00:01Z", stage, false, false, []string{"a.md", "b.md"}}
 	p := &reviewJoinPlan{client: buildReportClient(t, two), stage: stage}
-	_, err := p.stageFile(t.Context(), filepath.Join(t.TempDir(), "build-report"), "build-report", "build report")
+	_, err := stageFileOf(t, p, filepath.Join(t.TempDir(), "build-report"), "build-report", "build report")
 	if !hasStop(err, "Store the build report as one file with a plain name, then start the stage again "+
 		"The newest build report, the version two, has 2 files, so the review did not start") {
 		t.Errorf("a report of two files returned %v", err)
@@ -1034,7 +1045,7 @@ func TestAFailedChmodOfTheBuildReportIsAStopOfTheJoin(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "build-report")
 		path := filepath.Join(dir, "report.md")
 		p := &reviewJoinPlan{client: buildReportClientWith(t, removeOnDownload(t, path), version), stage: stage}
-		got, err := p.stageFile(t.Context(), dir, "build-report", "build report")
+		got, err := stageFileOf(t, p, dir, "build-report", "build report")
 		want := modesStopText("chmod " + path + ": no such file or directory")
 		if got != "" || err == nil || err.Error() != want {
 			t.Errorf("buildReport returned %q and %q, want no path and %q", got, err, want)
@@ -1087,7 +1098,7 @@ func TestAFailedFetchOfTheBuildReportShowsOnlyTheUnderlyingError(t *testing.T) {
 		}, version)
 		p := &reviewJoinPlan{client: client, stage: stage}
 		dir := filepath.Join(t.TempDir(), "build-report")
-		_, err := p.stageFile(t.Context(), dir, "build-report", "build report")
+		_, err := stageFileOf(t, p, dir, "build-report", "build report")
 		want := line1 + "Check the logs of the run's gateway. GET /artifacts/v1/files/report.md returned 500" + codeUsed
 		if err == nil || err.Error() != want {
 			t.Errorf("a failed download returned %q, want %q", err, want)
@@ -1101,7 +1112,7 @@ func TestAFailedFetchOfTheBuildReportShowsOnlyTheUnderlyingError(t *testing.T) {
 		name := strings.Repeat("r", runapi.MaxFilename)
 		version := reportVersion{"v1", 1, "2026-11-22T10:00:01Z", stage, false, false, []string{name}}
 		p := &reviewJoinPlan{client: buildReportClient(t, version), stage: stage}
-		_, err := p.stageFile(t.Context(), dir, "build-report", "build report")
+		_, err := stageFileOf(t, p, dir, "build-report", "build report")
 		// The path is long, so the cut drops the end of the error, which is ENAMETOOLONG.
 		want := line1 + cutDetail("open "+filepath.Join(dir, name)+": "+syscall.ENAMETOOLONG.Error()) + codeUsed
 		if err == nil || err.Error() != want {

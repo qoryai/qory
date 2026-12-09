@@ -992,6 +992,7 @@ format ([verification.schema.json](verification.schema.json)):
 
 ```json
 {"target_version": "5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e",
+ "criteria_version": 3,
  "matrix": [{"criterion": "ac-1", "state": "met", "evidence": "The price page shows 12.50."},
             {"criterion": "ac-2", "state": "not_met", "evidence": "The page still shows 10.00 in the footer."}],
  "not_verified": [{"criterion": "ac-3", "reason": "The payment sandbox was down."}],
@@ -1002,6 +1003,7 @@ format ([verification.schema.json](verification.schema.json)):
 | Member | Meaning |
 |---|---|
 | `target_version` | the exact version of the target that the verification checked, never a name that can later point to another version; for a repository, a commit. 1 to 255 letters, digits and the characters `._/-`, such as `5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e` or `2026-11-18.3` |
+| `criteria_version` | the number of the version of the work item's acceptance criteria that the verification checked, from 1 |
 | `matrix` | one row for each criterion that was checked, empty when none was |
 | `criterion` | the id of the criterion, in the form of `id` in the acceptance criteria format |
 | `state` | `met`: the check shows that the criterion is met; `not_met`: the check shows that it is not |
@@ -1012,15 +1014,21 @@ format ([verification.schema.json](verification.schema.json)):
 
 A criterion is in `matrix` or in `not_verified`, never in both, so `state` has no value for
 a criterion that was not checked. A document has no member other than those in the table. A
-JSON Schema cannot check that each id is a criterion of the newest acceptance criteria, or
-that a criterion is in only one of the two lists.
+JSON Schema cannot check that each id is a criterion of version `criteria_version` of the
+acceptance criteria, or that a criterion is in only one of the two lists.
 
 After the review after Verify (docs/run.md, §A review after Verify), qory reads the newest
 verification of the stage and raises one blocking finding for each row with the state
 `not_met`, each entry of `not_verified` and each entry of `failed_scenarios`. It raises one
 when the stage has no verification of the commit under review that it can read; a
-verification whose `matrix` and `not_verified` are both empty is one of those. A finding
-of a criterion closes only when `matrix` has the criterion as `met`. These events have
+verification whose `matrix` and `not_verified` are both empty is one of those. It raises one
+when the `criteria_version` of the newest verification is not the version of the
+acceptance criteria that the run reads, the one the lock is pinned to. When qory cannot
+read that version of the criteria, that finding has the point `The acceptance criteria could
+not be read.` It raises one for each criterion of that
+version, not removed, that neither `matrix` nor `not_verified` lists. A finding of a
+criterion closes when `matrix` has the criterion as `met`, or when that
+version no longer has the criterion or has it removed. These events have
 `by` set to `verification`. Name no agent and no report `verification` in a harness.
 
 qory also raises one blocking finding for each locked check of the first pass that did
@@ -1074,7 +1082,8 @@ The schema refuses `proposal` on an option of a question about the work item.
 
 A run that chooses an option without asking a member records a decided question: its
 `state` is `decided`, so it is not open, and it has `decision`. A decided question has at
-least one option, and none has `recommended`. `decision` has four members, all required:
+least one option, and none has `recommended`. `decision` has four required members and one
+optional member:
 
 | Member | Meaning |
 |---|---|
@@ -1082,6 +1091,7 @@ least one option, and none has `recommended`. `decision` has four members, all r
 | `reason` | why the run chose the option, plain text in 1 or 2 sentences, at most 2000 characters |
 | `run` | the run's number, as in `asked` |
 | `at` | when the run chose the option, as in `asked` |
+| `changed` | optional: the kind of change the run made to something a person approved or answered, as the module names it, such as `criterion` or `already_met`: a lower-case letter, then up to 31 lower-case letters, digits and `_` |
 
 `decision` stays on the question when its state changes. A run that withdraws a decided
 question keeps `decision`. A member changes a decision by answering the question: its
@@ -1266,13 +1276,13 @@ A step manifest ([step-manifest.schema.json](step-manifest.schema.json)) lists t
 qory runs before the session of a workflow that declares `before_session`. It is the member
 `before_session.member` of a version of the artifact type `before_session.artifact`: the
 version's one file, `<type>.json`, a JSON object of at most 16 MiB. Of the artifact named
-`main`, or the only one, qory runs the earliest version, by number, that is neither
+`main`, or the only one, qory runs the newest version, by number, that is neither
 withdrawn nor a version of a cancelled run, that a run of the workflow
 `before_session.pushed_by` wrote (`writer.workflow` in the run API), and whose member
 `before_session.pinned_by.member` is the number of the approved version of
 `before_session.pinned_by.artifact` that the session reads. A version of a person, of a run
-with no workflow, or of another workflow never counts, and a newer version for the same
-approved version never runs.
+with no workflow, or of another workflow never counts. A lock made again for the same
+approved version replaces the earlier one.
 
 The session reads the results at `qory.step_results` of `inputs.json`, a folder mounted
 read-only, with folders of mode 0555 and files of mode 0444:

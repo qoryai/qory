@@ -563,31 +563,33 @@ func hasReports(dir string) bool {
 const codeOpenBlocking = "open_blocking_findings"
 
 // roundEvents are the events of the review round of p, from found, the findings of the
-// work item: the report of each expected role, read from the reports folder, and the
-// closing of the missing-report finding of a role that is no longer expected. The round
-// of the review join after Verify also has the findings from the verification and from
-// the step results, see [where.verificationEvents] and [where.stepEvents].
-func (f *findingsRun) roundEvents(p *reviewJoinPlan, found contracts.Findings) ([]contracts.FindingsPostEvent, error) {
+// work item: with reports, the report of each expected role, read from the reports folder;
+// and the closing of the missing-report finding of a role that is no longer expected. The
+// round of the review join after Verify also has the findings from the verification and
+// from the step results, see [where.verificationEvents] and [where.stepEvents].
+func (f *findingsRun) roundEvents(p *reviewJoinPlan, found contracts.Findings, reports bool) ([]contracts.FindingsPostEvent, error) {
 	w := where{f.target, p.stageSlug}
 	// A changed-files list that was not read makes every role of the group expected.
 	byPath := p.roles
 	if p.changedErr == nil {
 		byPath = expectedReviewersFor(p.res, p.workflow, p.changed)
 	}
-	roles := expectedRoles(p.roles, byPath, found, p.stageSlug)
-	var reports []roleReport
-	for _, role := range roles {
-		report, err := reviewround.Read(p.reports, role+".json", role, maskText)
-		reports = append(reports, readRoleReport(role, report, err, found, p.stageSlug))
-	}
 	r := &refs{}
-	events, err := w.reportsEvents(r, reports, found)
-	if err != nil {
-		return nil, reviewStop("The findings of the work item do not pass qory's checks, so the review did not end", shownError(err))
+	var events []contracts.FindingsPostEvent
+	if reports {
+		var read []roleReport
+		for _, role := range expectedRoles(p.roles, byPath, found, p.stageSlug) {
+			report, err := reviewround.Read(p.reports, role+".json", role, maskText)
+			read = append(read, readRoleReport(role, report, err, found, p.stageSlug))
+		}
+		var err error
+		if events, err = w.reportsEvents(r, read, found); err != nil {
+			return nil, reviewStop("The findings of the work item do not pass qory's checks, so the review did not end", shownError(err))
+		}
 	}
 	events = append(events, w.staleReportCloses(p.roles, byPath, found, p.fromLedger, p.changedErr == nil)...)
 	if p.verify {
-		events = append(events, w.verificationEvents(r, found, p.verification, p.commit)...)
+		events = append(events, w.verificationEvents(r, found, p.verification, p.commit, p.criteria)...)
 		events = append(events, w.stepEvents(r, found, p.stepResults, p.stepIDs)...)
 	}
 	return events, nil
@@ -595,8 +597,10 @@ func (f *findingsRun) roundEvents(p *reviewJoinPlan, found contracts.Findings) (
 
 // finishReview posts the findings of the review round and sends its verdict, after the
 // review session ended and succeeded. It reads the report of each expected role and posts
-// the events. If the session recorded a verdict and left no report, qory posts nothing.
-// If it recorded a verdict other than passed, qory sends none. Otherwise the verdict is
+// the events. If the session recorded a verdict and left no report, the round has no
+// events of a report: a lead that starts no reviewer on purpose gets no missing-report
+// finding, and the other findings of the round are raised and closed all the same. If it
+// recorded a verdict other than passed, qory sends none. Otherwise the verdict is
 // passed when no open blocking finding of the stage is left, and changes-requested when
 // one is: a passed that the session recorded came before the findings of its reports. The
 // round of the review join after Verify sends no base, since its run pushed nothing.
@@ -609,9 +613,7 @@ func (f *findingsRun) finishReview(ctx context.Context, p *reviewJoinPlan) error
 		return withCause(reviewStop("Reading the run's verdict failed, so the review did not end", shownError(err)), err)
 	}
 	recorded := id != p.verdictBefore
-	if recorded && !hasReports(p.reports) {
-		return nil
-	}
+	reports := !recorded || hasReports(p.reports)
 	if recorded {
 		own, err := agentVerdict(ctx, p.client, f.runID)
 		if err != nil {
@@ -620,7 +622,7 @@ func (f *findingsRun) finishReview(ctx context.Context, p *reviewJoinPlan) error
 		recorded = own == nil || own.verdict != runapi.VerdictPassed
 	}
 	answer, after, err := f.poster.round(ctx, f.occasion(), "the review did not end", func(found contracts.Findings) ([]contracts.FindingBase, []contracts.FindingsPostEvent, error) {
-		events, err := f.roundEvents(p, found)
+		events, err := f.roundEvents(p, found, reports)
 		if p.verify {
 			return nil, events, err
 		}
