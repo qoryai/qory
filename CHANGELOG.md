@@ -2986,6 +2986,9 @@ release may change what an existing document does, and states it under Upgrading
 - The session that writes the locked checks can now check its reports and points and
   escalate when its checkout keeps the artifact files in `.qory/artifacts`. Its rules
   allowed these commands only on files in `/tmp/qory-artifacts`.
+- The session that writes the locked checks can now record `changes-requested`, with
+  `/qory/qory run verdict changes-requested --points <folder>/points.json`. Its rules
+  allowed only `passed` and `escalate`.
 - The session that writes the locked checks now allows `ls -a`, `find … -name …` and
   `grep -r`, so its agent can list and search files with the shell; `grep -r` skips the
   files that the harness lists as secret, such as `.env`.

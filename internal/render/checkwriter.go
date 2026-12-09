@@ -86,6 +86,7 @@ var checkWriterForms = []CheckForm{
 	{"{qory} artifact pull {lock}", "", ""},
 	{"{qory} run verdict passed", "", ""},
 	{"{qory} run verdict escalate --points {folder}/points.json", "", ""},
+	{"{qory} run verdict changes-requested --points {folder}/points.json", "", ""},
 	{"{qory} artifact push questions {folder}/questions.json", "", ""},
 	{"{versions} compare questions * {folder}/questions.json", "", "any text for the version"},
 	{"git status --porcelain --untracked-files=all", "", ""},
