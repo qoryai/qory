@@ -337,7 +337,7 @@ func TestCommitLeftOfAGitlinkAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := hostgit.WithBase(t.Context(), proxygit.Env(os.Environ(), nil))
-	if err := commitLeft(ctx, dir, r, nil, "left", io.Discard); err != nil {
+	if _, err := commitLeft(ctx, dir, r, nil, "", "left", io.Discard); err != nil {
 		t.Error(err)
 	}
 	if _, err := os.Lstat(marker); err == nil {

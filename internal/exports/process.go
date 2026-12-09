@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -42,8 +43,9 @@ const (
 // type settings. In the document, qory checks the schema, that the stages are a list,
 // that each workflow of a stage is a non-empty string of one line that the stack
 // declares, that each stage name has no line break or other control character, that each
-// stage's outputs are as [checkOutputs] has them, and that each hands_over is true or
-// false, and checks nothing else in it. In artifact_types, qory checks each entry as
+// stage's outputs are as [checkOutputs] has them, that each hands_over is true or false,
+// and the stage ids and work_stage as [checkStageIDs] has them, and checks nothing else
+// in it. In artifact_types, qory checks each entry as
 // [checkArtifactType] has it, and type_settings as [checkTypeSettings] has it.
 //
 //	apiVersion: qory.dev/v1alpha1
@@ -72,7 +74,22 @@ type processFile struct {
 	Process       yaml.Node `yaml:"process"`
 	ArtifactTypes yaml.Node `yaml:"artifact_types"`
 	TypeSettings  yaml.Node `yaml:"type_settings"`
+
+	// Stages and WorkStage are what [Exports.parseProcess] read from the process
+	// document; a decode leaves them empty.
+	Stages    []processStage `yaml:"-"`
+	WorkStage string         `yaml:"-"`
 }
+
+// processStage is a stage of the process document, in the order of process.stages: its
+// id, "" for a stage with none.
+type processStage struct {
+	ID string
+}
+
+// stageID is the form of a stage id, as Qory Apiary makes it: st_ and 10 characters of
+// Crockford's base32 alphabet.
+var stageID = regexp.MustCompile(`^st_[0-9a-hjkmnp-tv-z]{10}$`)
 
 // readProcess returns the process.yaml at the root of the module folder dir, relative to
 // [Exports.Root], with its path: nil data when the folder has no such file. The file is
@@ -125,20 +142,29 @@ func escapes(root *os.Root, err error) bool {
 	return sentinel != nil && errors.Is(err, sentinel)
 }
 
-// checkProcess checks data, the process.yaml at path in an exported module's folder,
-// field by field: each one is set, the texts are within their limits, stack is one of
+// checkProcess checks data, the process.yaml at path in an exported module's folder, as
+// [Exports.parseProcess] does.
+func (e *Exports) checkProcess(path string, data []byte) error {
+	_, err := e.parseProcess(path, data)
+	return err
+}
+
+// parseProcess checks data, the process.yaml at path in an exported module's folder,
+// field by field, and returns the file read, with its stages and work_stage: each field
+// is set, the texts are within their limits, stack is one of
 // [Exports.Stacks], process is an object with schema qory.process/v1 and a list of
 // stages, every workflow of a stage's sequence, a loop's body included, is declared
 // under workflows in the stack's qory-stack.yaml, as [Exports.checkWorkflows] checks,
 // artifact_types, when it is set, is as [checkArtifactTypes] checks, type_settings, when
-// it is set, is as [checkTypeSettings] checks, and each hands_over is as [checkHandsOver]
-// checks. The JSON Schemas of the artifact types and of type_settings
-// share one [patternBudget]. Each refusal has the file in it; for the workflows and the
-// artifact types the error has one refusal for each entry.
-func (e *Exports) checkProcess(path string, data []byte) error {
+// it is set, is as [checkTypeSettings] checks, each hands_over is as [checkHandsOver]
+// checks, and the stage ids and work_stage are as [checkStageIDs] checks. The JSON
+// Schemas of the artifact types and of type_settings share one [patternBudget]. Each
+// refusal has the file in it; for the workflows and the artifact types the error has one
+// refusal for each entry.
+func (e *Exports) parseProcess(path string, data []byte) (*processFile, error) {
 	shown := HidePath(path)
 	if err := RefuseAliases(shown, data); err != nil {
-		return err
+		return nil, err
 	}
 	var t processFile
 	dec := yaml.NewDecoder(strings.NewReader(string(data)))
@@ -150,81 +176,88 @@ func (e *Exports) checkProcess(path string, data []byte) error {
 			if line := strings.TrimSuffix(m[1], ": "); line != "" {
 				at = line + " of " + ProcessFileName
 			}
-			return fmt.Errorf("Remove the key %q from %s.\n  %s has no key `%s`.\n  The file is %s.", m[2], at, ProcessFileName, m[2], shown)
+			return nil, fmt.Errorf("Remove the key %q from %s.\n  %s has no key `%s`.\n  The file is %s.", m[2], at, ProcessFileName, m[2], shown)
 		}
-		return DecodeError(shown, err)
+		return nil, DecodeError(shown, err)
 	}
 	if strings.TrimSpace(t.APIVersion) == "" {
-		return processRefusal(shown, "Add apiVersion: "+APIVersion+" to "+ProcessFileName+".", "The file has no apiVersion.")
+		return nil, processRefusal(shown, "Add apiVersion: "+APIVersion+" to "+ProcessFileName+".", "The file has no apiVersion.")
 	}
 	if _, err := ResolveAPIVersion(t.APIVersion); err != nil {
-		return HideValueError(AtPath(shown, err), "")
+		return nil, HideValueError(AtPath(shown, err), "")
 	}
 	for _, f := range []struct {
 		key, value string
 		limit      int
 	}{{"name", t.Name, maxProcessName}, {"summary", t.Summary, maxProcessSummary}, {"description", t.Description, maxProcessDescription}} {
 		if strings.TrimSpace(f.value) == "" {
-			return fmt.Errorf("Add %s to %s, at most %d characters.\n  The file has no %s.\n  The file is %s.", f.key, ProcessFileName, f.limit, f.key, shown)
+			return nil, fmt.Errorf("Add %s to %s, at most %d characters.\n  The file has no %s.\n  The file is %s.", f.key, ProcessFileName, f.limit, f.key, shown)
 		}
 		if n := utf8.RuneCountInString(f.value); n > f.limit {
-			return fmt.Errorf("Shorten %s in %s to at most %d characters.\n  The %s has %d characters.\n  The file is %s.", f.key, ProcessFileName, f.limit, f.key, n, shown)
+			return nil, fmt.Errorf("Shorten %s in %s to at most %d characters.\n  The %s has %d characters.\n  The file is %s.", f.key, ProcessFileName, f.limit, f.key, n, shown)
 		}
 	}
 	if n := len(strings.Fields(t.Description)); n > maxDescriptionWords {
-		return processRefusal(shown, fmt.Sprintf("Shorten description in %s to at most %d words.", ProcessFileName, maxDescriptionWords), fmt.Sprintf("The description has %d words.", n))
+		return nil, processRefusal(shown, fmt.Sprintf("Shorten description in %s to at most %d words.", ProcessFileName, maxDescriptionWords), fmt.Sprintf("The description has %d words.", n))
 	}
 	if strings.TrimSpace(t.Type) == "" {
-		return processRefusal(shown, "Add type to "+ProcessFileName+", the workspace type the template sets up.", "The file has no type.")
+		return nil, processRefusal(shown, "Add type to "+ProcessFileName+", the workspace type the template sets up.", "The file has no type.")
 	}
 	if t.Stack == "" {
-		return processRefusal(shown, "Add stack to "+ProcessFileName+", a name that exports.stacks lists.", "The file has no stack.")
+		return nil, processRefusal(shown, "Add stack to "+ProcessFileName+", a name that exports.stacks lists.", "The file has no stack.")
 	}
 	if why := notOneLine(t.Stack); why != "" {
 		// The refusal of a stack exports.stacks does not list prints the value, so a
 		// value with a line break could start a line that looks like qory's.
-		return processRefusal(shown, "Set stack in "+ProcessFileName+" to one line of text.", "The value "+why+".")
+		return nil, processRefusal(shown, "Set stack in "+ProcessFileName+" to one line of text.", "The value "+why+".")
 	}
 	if !contains(e.Stacks, t.Stack) {
 		listed := "no stacks"
 		if len(e.Stacks) > 0 {
 			listed = strings.Join(accesskey.ShownNames(e.Stacks), ", ")
 		}
-		return fmt.Errorf("Set stack in %s to a name that exports.stacks lists.\n  The value is %s, and exports.stacks lists %s.\n  The file is %s.", ProcessFileName, accesskey.ShownName(t.Stack, false), listed, shown)
+		return nil, fmt.Errorf("Set stack in %s to a name that exports.stacks lists.\n  The value is %s, and exports.stacks lists %s.\n  The file is %s.", ProcessFileName, accesskey.ShownName(t.Stack, false), listed, shown)
 	}
 	if t.Process.Kind == 0 || t.Process.Tag == "!!null" {
-		return processRefusal(shown, "Add process to "+ProcessFileName+", the template's process document as an object.", "The file has no process.")
+		return nil, processRefusal(shown, "Add process to "+ProcessFileName+", the template's process document as an object.", "The file has no process.")
 	}
 	if t.Process.Kind != yaml.MappingNode {
-		return fmt.Errorf("Set process in %s to an object.\n  process is the template's process document, and the value is %s.\n  The file is %s.", ProcessFileName, nodeKind(&t.Process), shown)
+		return nil, fmt.Errorf("Set process in %s to an object.\n  process is the template's process document, and the value is %s.\n  The file is %s.", ProcessFileName, nodeKind(&t.Process), shown)
 	}
 	schema, stages := value(&t.Process, "schema"), value(&t.Process, "stages")
 	if schema == nil || schema.Tag == "!!null" {
-		return processRefusal(shown, "Add schema: "+ProcessSchema+" under process.", "process has no schema.")
+		return nil, processRefusal(shown, "Add schema: "+ProcessSchema+" under process.", "process has no schema.")
 	}
 	if schema.Kind != yaml.ScalarNode || schema.Value != ProcessSchema {
-		return processRefusal(shown, "Set process.schema to "+ProcessSchema+".", "process.schema is "+scalarText(schema)+".")
+		return nil, processRefusal(shown, "Set process.schema to "+ProcessSchema+".", "process.schema is "+scalarText(schema)+".")
 	}
 	if stages == nil || stages.Tag == "!!null" {
-		return processRefusal(shown, "Add stages under process, the list of the process's stages.", "process has no stages.")
+		return nil, processRefusal(shown, "Add stages under process, the list of the process's stages.", "process has no stages.")
 	}
 	if stages.Kind != yaml.SequenceNode {
-		return processRefusal(shown, "Set process.stages to a list of stages.", "process.stages is "+nodeKind(stages)+".")
+		return nil, processRefusal(shown, "Set process.stages to a list of stages.", "process.stages is "+nodeKind(stages)+".")
 	}
 	if err := e.checkWorkflows(shown, t.Stack, stages); err != nil {
-		return err
+		return nil, err
 	}
 	patterns := &patternBudget{counted: map[string]bool{}}
 	if err := checkArtifactTypes(shown, &t.ArtifactTypes, patterns); err != nil {
-		return err
+		return nil, err
 	}
 	if err := checkTypeSettings(shown, &t.TypeSettings, patterns); err != nil {
-		return err
+		return nil, err
 	}
 	if err := checkOutputs(shown, stages, &t.ArtifactTypes); err != nil {
-		return err
+		return nil, err
 	}
-	return checkHandsOver(shown, stages)
+	if err := checkHandsOver(shown, stages); err != nil {
+		return nil, err
+	}
+	var err error
+	if t.Stages, t.WorkStage, err = checkStageIDs(shown, &t.Process, stages); err != nil {
+		return nil, err
+	}
+	return &t, nil
 }
 
 // checkHandsOver checks hands_over of each stage of stages, which [checkProcess] has
@@ -348,6 +381,65 @@ func checkOutputs(shown string, stages, types *yaml.Node) error {
 		}
 	}
 	return nil
+}
+
+// checkStageIDs checks the stage ids and work_stage of process, the process document,
+// whose stages [Exports.parseProcess] has checked is a list, in the process.yaml shown,
+// and returns the stages and work_stage. A stage's id, which may be left out, is a stage
+// id, see [stageID], that no other stage has; work_stage, which may be left out, is the
+// id of a stage. A stage that is not an object is not checked, as [Exports.checkWorkflows]
+// does not check it, and is read as a stage with no id.
+func checkStageIDs(shown string, process, stages *yaml.Node) ([]processStage, string, error) {
+	const form = "a stage id is st_ and 10 characters of 0-9 and a-z but i, l, o and u"
+	var read []processStage
+	at := map[string]string{}
+	for i, stage := range stages.Content {
+		var s processStage
+		if stage.Kind != yaml.MappingNode {
+			read = append(read, s)
+			continue
+		}
+		label := stageLabel(i, stage)
+		if id := value(stage, "id"); id != nil {
+			if !isStageID(id) {
+				return nil, "", processRefusal(shown, "Set id of the stage to a stage id such as st_0000000001, or remove it.", "id of stage "+label+" is "+idText(id)+", and "+form+".")
+			}
+			if first, ok := at[id.Value]; ok {
+				return nil, "", processRefusal(shown, "Give each stage of process.stages a different id.", "Stage "+first+" and stage "+label+" both have the id "+id.Value+".")
+			}
+			at[id.Value] = label
+			s.ID = id.Value
+		}
+		read = append(read, s)
+	}
+	work := value(process, "work_stage")
+	if work == nil {
+		return read, "", nil
+	}
+	const fix = "Set process.work_stage to the id of a stage in process.stages."
+	if !isStageID(work) {
+		return nil, "", processRefusal(shown, fix, "process.work_stage is "+idText(work)+", and "+form+".")
+	}
+	if _, ok := at[work.Value]; !ok {
+		return nil, "", processRefusal(shown, fix, "process.work_stage is "+work.Value+", and no stage has that id.")
+	}
+	return read, work.Value, nil
+}
+
+// isStageID reports whether n is a string in the form of a stage id, see [stageID].
+func isStageID(n *yaml.Node) bool {
+	return n.Kind == yaml.ScalarNode && n.Tag == "!!str" && stageID.MatchString(n.Value)
+}
+
+// idText is a value in the place of a stage id, for a message: a string, or a value with
+// the tag !!bool that is no boolean, such as !!bool yes, quoted, as [scalarText] prints
+// it, and any other value by its kind, so a number is not shown as the string it is
+// written as.
+func idText(n *yaml.Node) string {
+	if n.Tag == "!!str" || n.Tag == "!!bool" && !isBool(n) {
+		return scalarText(n)
+	}
+	return nodeKind(n)
 }
 
 // processRefusal is a refusal of the process.yaml shown, fix first: the fix, the cause,

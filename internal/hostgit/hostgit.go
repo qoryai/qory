@@ -211,7 +211,7 @@ func drop(name string) bool {
 }
 
 // Command returns git with args, to run in dir. A caller sets the output, adds to Env and
-// runs it. The error is the [*GitVersionError] of a git older than 2.36; with no git, the
+// runs it. The error is the [*GitVersionError] of a git older than 2.38; with no git, the
 // returned command fails when it runs.
 func Command(ctx context.Context, dir string, args ...string) (*exec.Cmd, error) {
 	if err := Ready(ctx); err != nil {
@@ -250,7 +250,7 @@ func commandOf(ctx context.Context, dir string, env, args []string) *exec.Cmd {
 // repository, such as git config --file with GIT_CEILING_DIRECTORIES set so that dir is
 // in none. Its environment is base, as [Env] takes this process's: the git it runs is
 // the one the PATH of base finds after Env's rules, and it stops, as Command does, on a
-// git older than 2.36.
+// git older than 2.38.
 func Unchecked(ctx context.Context, dir string, base []string, args ...string) (*exec.Cmd, error) {
 	env := envFrom(base)
 	if err := ready(ctx, env); err != nil {

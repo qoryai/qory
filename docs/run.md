@@ -1369,12 +1369,12 @@ its files take on disk, at most 60 minutes.
 
 `--timeout 0` lifts the limit `forager.yaml` sets.
 
-A run from a run code takes the time limit of its session only from `time_limit_minutes`
-in the run's documents, counted from the agent's start as for any run. When the workflow
+A run from a run code takes the time limit of its session only from Qory Apiary, as
+`time_limit_minutes` in the run's documents, counted from the agent's start as for any run. When the workflow
 declares `before_session`, the limit counts from the first step before the session, and the
 session gets what the steps left (see [The steps before the
-session](#the-steps-before-the-session)). A later session of
-a run of several sessions takes it from its next-session answer (see [A run of several
+session](#the-steps-before-the-session)). Each session of a run of several sessions,
+session 1 included, takes it from its next-session answer (see [A run of several
 sessions](#a-run-of-several-sessions)). Qory Apiary writes it
 from the Time limit of the run's workflow on the Workflows page, and writes 180 minutes for
 a workflow with no Time limit. Documents with no `time_limit_minutes` give the session no
@@ -2334,15 +2334,17 @@ Qory Apiary's signed response to the code contains the run's documents beside th
 the step, the domain and the inputs; the `subject`, the run settings, the time limit, the
 harness, the workflow and `harness_hidden`; and, for a run that builds the image of its
 target, `build`, with the places of the images at a registry. qory runs the step
-`workflow`. A run of the step `workflow` runs the workflow that the documents set, whichever workflow of the process Qory Apiary starts. The `subject` is
+`workflow`. A run of the step `workflow` runs the workflow that the documents set, whichever workflow of the process Qory Apiary starts, or, with `shared_run` true, the workflow of the answer before the first session. The `subject` is
 what the run is for: its `kind`, such as `work_item` or `ticket`, its `id`, and, when
 Qory Apiary has them, its `url` and `title`. The documents may also contain a `trigger`,
 what started the run, such as `take_in`; qory reads it and changes nothing for it.
-The documents of the step `workflow` can also contain `shared_run` and `type_settings`, the
+The documents of the step `workflow` can also contain `shared_run`, `base_held` and `type_settings`, the
 settings of the workspace type, whose schema the workspace type's `process.yaml` registers.
 With `full_suite` true in `type_settings`, the session runs the full test suite when it
 ends, see [The full suite](#the-full-suite). With `shared_run` true, the run has more than
-one session, see [A run of several sessions](#a-run-of-several-sessions). qory checks no
+one session, see [A run of several sessions](#a-run-of-several-sessions). With `base_held`
+true, qory merges no base before the first session, see [The merge of the
+base](#the-merge-of-the-base). qory checks no
 member of `type_settings`: Qory Apiary checks them against that schema when it writes the
 documents.
 qory checks the documents as the run contract's `documents.schema.json`, and, for a
@@ -2393,13 +2395,22 @@ kind. Then a run of the step `workflow`:
   launch snapshot, `<in>/start-artifacts` (see [The scope check before the
   push](#the-scope-check-before-the-push)). `branch_base` is `{"commit": <id>, "tree": <id>}`:
   the commit where the work branch was cut from the target's history, and its tree id. qory
-  computes it once, before any session. It is absent for a run with no branch and with no or
+  computes it before any session. After a merge of the base that has no conflict, or that
+  finds the base's head in the work branch's history already, it is the base's head (see [The
+  merge of the base](#the-merge-of-the-base)). It is absent for a run with no branch and with no or
   several merge bases. If qory cannot read that commit, or reading the history takes longer
   than 60 seconds, `branch_base` is absent and the run goes on, with the line `qory run:
   inputs.json has no qory.branch_base; the run goes on.`, then a line indented by two spaces
   that starts with `Cause:` and has either `qory could not read the commit where the work
   branch was cut: <git line>` or `the read of the history of the work branch took longer
-  than 60 seconds`. `workflow` is the session's workflow and the
+  than 60 seconds`. `merge_start` is the full id of the merge-start commit of the last merge
+  of the base that had conflicts, and `unfinished_merge_commits` the full ids, oldest first,
+  of the commits that qory made of a session that left conflict markers of that merge, such
+  as `"merge_start": "3f9c…", "unfinished_merge_commits": ["a17e…"]`. Both are absent before
+  a merge with conflicts and after qory aborts one, and `unfinished_merge_commits` is absent
+  with no such commit. [The merge of the base](#the-merge-of-the-base) has the rule by which
+  a scope check measures each commit with these ids. `workflow` is the
+  session's workflow and the
   values of its entry in the composed stack's `workflows` table that the harness reads:
   `name` is the workflow of the session, and `judges` is `false` when the entry has `judges:
   false`, and `true` when the entry has `judges: true`, has no `judges`, or is missing. A
@@ -3552,10 +3563,20 @@ gateway's link: the session's number, the state the session ended in, and its re
 sends no request after a session that paused, that a stop ended, that did not join, or whose
 push step failed or found the run ended; the run closes as that session ended.
 
+qory also sends a request before the first session, with `"session": 0` and `"state":
+null`, after the fetch and the compose, and after the merge of the base (see [The merge of
+the base](#the-merge-of-the-base)). An answer that ends the run closes it `succeeded` with no
+session, and qory prints `qory run: No session to run.`. Otherwise session 1 takes the
+answer as a later session does, even when its workflow is the documents' one, and a workflow
+whose access is not the documents' one stops the run with `run_documents_invalid`, a read
+workflow in a run that writes included. The request
+fails as one after a session does, with `the request before the first session` in its lines
+in place of `the next-session request after session <n>`.
+
 The next-session answer is the end of the run or the next session: its workflow, its
 runtime and model settings, its model key (`model_provider_credential_name`), its time
-limit, its `type_settings`, whose `full_suite` sets the full suite, and its inputs. qory
-does not read a member of the answer that `next-session-answer.schema.json` does not
+limit, its `type_settings`, whose `full_suite` sets the full suite, its inputs, and its
+`base_held` (see [The merge of the base](#the-merge-of-the-base)). qory does not read a member of the answer that `next-session-answer.schema.json` does not
 define, and matches each member's name by exact case, so `Workflow` is not `workflow`. For
 the end, qory prints `qory run: Qory Apiary starts no session after session <n>, so the
 run ends` and closes the run as the last session ended. For a session, qory prints
@@ -3632,7 +3653,9 @@ doubles. Then:
   review join (see [A review session in a run that
   writes](#a-review-session-in-a-run-that-writes)), or a step before the
   session that fails, such as the runtime's install: the run closes `failed`, exit 1, with
-  the step's line, and the session does not join. A Codex home of the session before that
+  the step's line, and the session does not join. For the access, the reason is
+  `run_documents_invalid`, and the line `Workflow <workflow> needs <access> access; the run
+  has <access>; the code is used`. A Codex home of the session before that
   qory cannot remove ends the run so, with `qory run: Remove the Codex home of session <n-1>
   by hand, then take the work item in again.`, then `qory could not remove <folder> before
   session <n>: <error>`.
@@ -3668,9 +3691,110 @@ doubles. Then:
 Each push step stores a version of each output that the session before it wrote to the
 outbox, and removes that output from the outbox (see [The outputs of a
 session](#the-outputs-of-a-session)). An output that no session wrote again is not stored
-again. The members that `pushed-commits` marks list every commit of the run, since the
-run's start commit is set once, at session 1. The commits that earlier sessions pushed stay
+again. The members that `pushed-commits` marks list every commit of the run except the
+base's commits that a merge of the base brought in, since the run's start commit is set once,
+at session 1. The commits that earlier sessions pushed stay
 on the branch.
+
+#### The merge of the base
+
+A run whose documents set `shared_run` merges the head of the target's default branch, the
+base, into its work branch with `git merge --no-ff`, and never rebases. It does so when it
+pushes the work branch and the target is a repository with a default branch. Each merge is a
+step of kind `merge`, named `merge <base> into <branch>`:
+
+- before the first session, after the compose. A merge commit that it makes is pushed in a
+  step of kind `push`, with no scope check;
+- after each session that pushes, between the commit and the push. Items 1 to 4 of [The push
+  step of a write run](#the-push-step-of-a-write-run), the commit and its checks, are then a
+  step of kind `commit`, named `commit to <branch>`, and the step of kind `push` pushes the
+  session's commits and qory's merge commit;
+- after a review join, which pushes nothing. A merge commit that it makes is pushed in a
+  step of kind `push`.
+
+With `base_held` true, qory skips a merge: the value in the documents skips the merge before
+the first session, and the value in each next-session answer skips the merge after the
+session that the answer starts. The step of kind `commit` still comes before the push.
+
+The next-session request of a run that pushes a repository has the facts of the work branch,
+each listed in its `must_understand`:
+
+- `draft_version`, in each request after a session: the work branch's head before the merge;
+- `base` and `base_version`, after a merge step: `current` when the work branch has the
+  base's head already, `merged` after a merge with no conflict, or `conflicted` after a merge
+  with conflicts, and the base's head that qory merged or tried to merge.
+
+With no merge, because `base_held` is true or the target has no default branch, a request
+after a session has `draft_version` alone, and the request before the first session has none
+of the three.
+
+A merge with conflicts ends its step succeeded, and prints `qory run: Conflicts with <base>
+in: <files>.`, with at most 10 files, then `and <n> more`. The merge stays in progress in the
+working folder for the next session. qory also makes the merge-start commit: the commit that
+`git merge-tree --write-tree` makes of the work branch's head and the base's head, with the
+conflict markers, and those two heads as its parents. It is at `refs/qory/merge-start` in the
+repository's folder, and `inputs.json` has its id in `qory.merge_start`. qory reads the id
+that it recorded, never the ref, which the session can change. Each file with a conflict is
+as the merge-start commit has it, with its labels on the markers, so a file that the session
+leaves as it is changes nothing from that commit; the index keeps git's conflict, as `git
+status` shows it. A path that the merge-start commit has as no file or link keeps the file
+that `git merge` wrote. The commit step after the next session ends the merge so:
+
+- when the files have none of the merge-start commit's conflicts left, qory commits the merge,
+  with the base's head as its second parent. `.qory` comes from the merge-start commit, so a
+  change of the base in `.qory` comes with the merge;
+- when a file still has one, qory commits the session's work with one parent, adds the commit
+  to `qory.unfinished_merge_commits`, and keeps the merge in progress. The next merge step
+  makes no new merge, and the request has `base` `conflicted` again;
+- when the session committed the merge itself, qory keeps that commit, unless it or the
+  session's last commit still has a conflict: then qory moves the branch back to the commit
+  before the session's merge, keeps the files, and ends the merge as in the two cases before;
+- when `.git/MERGE_HEAD` has a commit other than the base's head, the step fails with
+  `repository_check_failed`.
+
+The scope check of a workflow with no `plan` (see [The scope check before the
+push](#the-scope-check-before-the-push)) skips the base's commits, and measures each other
+commit as follows. Here the draft head is the work branch's head before the merge, and a listed
+commit is one in `qory.unfinished_merge_commits`.
+
+- From the merge-start commit: a commit whose parents are exactly the draft head and the
+  base's head, in that order, as qory and `git merge` make it, and a listed commit whose one
+  parent is the draft head.
+- From that listed commit: a commit whose parents are exactly a listed commit and the base's
+  head, in that order. The listed commit has the base's changes already, so a change that
+  takes them back out counts.
+- From every parent, the base's head included: any other commit with the base's head as a
+  parent. The base's changes then count as the session's and can stop the push.
+- From its one parent: a listed commit elsewhere.
+- From each parent, as a union: every other commit.
+
+A scope check of a plan type gets the same ids in `inputs.json`: measure commits the same way.
+
+A path that the setup changed, that the commit leaves out, and that the merge changes too is
+set aside for the merge, then put back with the base's change merged in. Where the two change
+the same lines, or the base removed the file or its folder, the file goes back as the setup left
+it: the session runs in what the setup built. A file in a folder that the base made a link keeps
+the merge's link. qory's merge commit has git's merged version of a setup file. After a merge
+with conflicts, each commit that qory makes, of the merge or of a resolution that still has the
+markers, has `merge_start`'s version, outside a path with a conflict. A setup file that the
+agent commits itself, also in its own merge, stays as it committed it. A path with a conflict of
+the merge stays as the merge left it, for the session to resolve. A setup that runs while the
+merge has conflicts is read from `merge_start`, so neither the base's changes nor a path with a
+conflict count as the setup's. A link, or a path that the setup removed, stays as the merge left
+it too.
+
+A merge fails, with `repository_check_failed`, when the two branches have no commit in
+common, when the fetched history does not reach a commit that both have, when they conflict in
+`.qory/`, when the working folder has a merge in progress that qory did not start, or when
+git's merge differs from the one that qory worked out. Each such line starts with its fix. A merge that
+fails ends its step failed, and the run closes `failed` with `repository_check_failed`, or with
+`forge_unreachable` when reading the base failed. After a session, the session's commits are
+pushed and its outputs stored first.
+
+A commit step that fails aborts a merge still in progress, in that step. A run that ends with
+a merge in progress aborts it with no step, also after a stop. When that abort fails, qory
+prints its line, and a run that succeeded, or failed with no reason, closes `failed` with
+`repository_check_failed`, exit 1.
 
 #### The verdict of a session that does not judge
 
@@ -3749,7 +3873,8 @@ pushed and a person did not cancel, unless its start version is one that a gate 
 it starts at that version's commit. See [What the run takes from the response](#what-the-run-takes-from-the-response). The step runs after each session of the run, once the agent exited, and before the
 next session or the run's close. A setup container is gone by then: qory removes it before the step, in the wall step `remove the setup
 container`, so no process in it writes the working folder after the check. Its kind is `push` and its name is `push qory/<work item
-id> to <system>/<path>`. A read target of the documents is fetched and not pushed: the step
+id> to <system>/<path>`. In a run that merges the base, a step of kind `commit` and a step
+of kind `merge` come first, see [The merge of the base](#the-merge-of-the-base). A read target of the documents is fetched and not pushed: the step
 checks, commits and pushes no read target, and the version it stores has no entry of one.
 When the agent made commits in a read target, the step prints, once in the run and before
 the push of the target, which goes on:
@@ -4130,13 +4255,17 @@ then `The stage lists the output type <type>, not a name of a-z, 0-9 and single 
 starts with a letter and has at most 64 characters; the code is used` indented by two spaces.
 
 A run from a run code checks the `process.yaml` of each module that it fetched and that the
-`qory.yaml` of the module's repository lists under `exports.modules`, as every command that
-reads a checkout's `qory.yaml` checks it (see [A factory's
-process.yaml](../contracts/harness/v1/README.md#a-factorys-processyaml)). A file that does not
-pass stops the run after the compose, exit 2, with `qory run: correct <harness>, then take the
-work item in again in Qory Apiary: <refusal>; the code is used`, where `<harness>` is the
-workspace's harness or the checkout's harness. The refusal shows the file as `process.yaml in
-the module <module>`, for a shown harness too. A fetched module that no `exports.modules`
+`qory.yaml` of the module's repository lists under `exports.modules`, and the
+`side-workflows.yaml` beside it, as every command that reads a checkout's `qory.yaml` checks
+them (see [A factory's
+process.yaml](../contracts/harness/v1/README.md#a-factorys-processyaml) and [A factory's
+side-workflows.yaml](../contracts/harness/v1/README.md#a-factorys-side-workflowsyaml)). A file
+that does not pass stops the run after the compose, exit 2, with `qory run: correct <harness>,
+then take the work item in again in Qory Apiary: <refusal>; the code is used`, where
+`<harness>` is the workspace's harness or the checkout's harness. The refusal shows the file
+as `process.yaml in the module <module>` or `side-workflows.yaml in the module <module>`, for
+a shown harness too. A `side-workflows.yaml` with no `process.yaml` beside it is refused the
+same way. A fetched module that no `exports.modules`
 lists is not checked.
 
 A type that the stage's outputs or `deliver` of the run documents list, and whose
@@ -5508,9 +5637,9 @@ no suite, prints and posts
 `write-no-push` access cannot name a plan type, so a run of it whose run documents set
 `full_suite` true stops after the compose, before the join, exit 1, with two lines: `The run
 documents ask for the full suite in a write-no-push workflow.` and `The run did not start: <name>
-has write-no-push access, so it has no plan to read the full suite from; the code is used`. For a
-session after session 1, whose next-session answer sets `full_suite` true, line 1 is `The
-next-session answer asks for the full suite in a write-no-push workflow.` and line 2 starts with
+has write-no-push access, so it has no plan to read the full suite from; the code is used`. When
+the next-session answer sets `full_suite` true, line 1 is `The next-session answer asks for the
+full suite in a write-no-push workflow.`, and for a session after session 1 line 2 starts with
 `The session did not start:`. The run closes `failed` with `no_session` (exit code -1). A run that
 only reads the checkout runs no suite and is not refused.
 
@@ -7808,10 +7937,13 @@ reads a fresh copy of the commit that the run pushed, not the checkout:
   review join keeps the rules of
   [Read workflows](#read-workflows).
 - The session has no push step, stores no output and no version, and runs no full suite.
-  The commits that the sessions before it pushed stay on the branch.
-- A review session that records `changes-requested` or `escalate` keeps its verdict, and
-  `passed` is not accepted. After the session, qory reads the reports and sends the verdict
-  of the round, see [The findings of a run](#the-findings-of-a-run).
+  The commits that the sessions before it pushed stay on the branch. A run that merges the
+  base merges it after the session, see [The merge of the base](#the-merge-of-the-base).
+- A review session that records `changes-requested` or `escalate` keeps its verdict.
+  `passed` is accepted only when the work item's last verdict is `passed`, from the same
+  workflow, in the current stage, on the commit that the session reviews. After the
+  session, qory reads the reports and sends the verdict of the round, see [The findings of
+  a run](#the-findings-of-a-run).
 - A read-write mount other than the checkout, a checkout that overlaps qory's cache folder
   or the harness report, a run with `wall.setup: inside`, an image with nested Docker and a
   runtime other than Claude Code stop the run before the join. A read-write mount and an
@@ -7926,7 +8058,8 @@ qory sends no verdict after a post that failed.
 - qory then sends the verdict of the round: `passed` when the post lists no open blocking
   finding of the stage, `changes-requested` with no points otherwise. When the verdict
   `passed` gets 409 `open_blocking_findings`, qory sends `changes-requested`.
-- When the session recorded a verdict, qory posts the events and sends no verdict. When the
+- When the session recorded `changes-requested` or `escalate`, qory posts the events and
+  sends no verdict; after a `passed`, it sends the verdict of the round too. When the
   session recorded a verdict and left no report, qory posts nothing: no `report-<role>`
   finding is raised, repeated or closed.
 - The full suite of a session raises the check finding `suite` when it is red, did not
@@ -8203,8 +8336,9 @@ pass raises no finding here: the reviewers judge its results.
 
 qory then sends the verdict as for a review join: `passed` when no blocking finding of
 the stage is open, `changes-requested` otherwise, and none when the review session
-recorded one. A review session that recorded a verdict and left no report gets no round:
-qory posts none of the findings above for it, and none closes.
+recorded `changes-requested` or `escalate`. A review session that recorded a verdict and
+left no report gets no round: qory posts none of the findings above for it, and none
+closes.
 
 #### The list of changed check files
 
@@ -8450,11 +8584,16 @@ commit that the last push landed for a later session. A read target is not check
 failure stops the push, and the commits stay local.
 
 1. qory makes a fresh clone of the repository's commits in the run directory: `git init`
-   with no template, then a fetch of the head alone, by its id, with no tag and no ref, and
-   a checkout of it, detached. The clone has no branch, remote branch or hook that the
-   agent wrote. A head that does not descend from the session's start stops the push.
+   with no template, then a fetch of the head, by its id, with no tag and no ref, and
+   a checkout of it, detached. After a merge of the base with conflicts, the fetch also takes
+   the merge-start commit by the id that qory recorded, and qory sets `refs/qory/merge-start`
+   of the clone to it. The clone
+   has no branch, remote branch or hook that the agent wrote. A head that does not descend
+   from the session's start stops the push.
 2. A workflow with no `plan` may commit no file outside `.qory/`: the first commit that
-   changes another file stops the push. A merge counts by its change from each parent.
+   changes another file stops the push. A merge counts by its change from each parent, except
+   a merge that ends qory's merge of the base, see [The merge of the
+   base](#the-merge-of-the-base).
 3. Otherwise qory runs the scope check of the plan type, from `scope-checks.json` in the
    home, as `<command> --inputs <inputs.json> --base <session start> --artifacts
    /qory-push-check/files`, where `inputs.json` is read-only, a copy of the session's file

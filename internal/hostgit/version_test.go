@@ -57,24 +57,26 @@ func runs(t *testing.T, log string) []string {
 }
 
 // tooOldLine is the line for git 2.34.1.
-const tooOldLine = "Install git 2.36 or later. qory reads git's worktree list in a form that git 2.34.1 does not print."
+const tooOldLine = "Install git 2.38 or later. This machine has git 2.34.1."
 
-// TestAGitOlderThan236Stops runs git through hostgit with a git that prints each
-// version: one older than 2.36 stops with the line that names it, as git printed it, and
-// runs no git; 2.36 and later, in the forms git prints on macOS and Windows, and output
+// TestAGitOlderThan238Stops runs git through hostgit with a git that prints each
+// version: one older than 2.38 stops with the line that names it, as git printed it, and
+// runs no git; 2.38 and later, in the forms git prints on macOS and Windows, and output
 // qory cannot read, let git run.
-func TestAGitOlderThan236Stops(t *testing.T) {
+func TestAGitOlderThan238Stops(t *testing.T) {
 	for printed, version := range map[string]string{
 		"git version 2.34.1":                 "2.34.1",
 		"git version 2.35.9 (Apple Git-150)": "2.35.9",
 		"git version 2.34.1.windows.1":       "2.34.1.windows.1",
 		"git version 1.9.5":                  "1.9.5",
+		"git version 2.37.3":                 "2.37.3",
+		"git version 2.36.0":                 "2.36.0",
 	} {
 		t.Run(printed, func(t *testing.T) {
 			hermetic(t)
 			log := fakeGit(t, printed, false, true)
 			_, err := hostgit.Command(context.Background(), t.TempDir(), "status")
-			want := "Install git 2.36 or later. qory reads git's worktree list in a form that git " + version + " does not print."
+			want := "Install git 2.38 or later. This machine has git " + version + "."
 			if err == nil || err.Error() != want {
 				t.Fatalf("got %v, want %q", err, want)
 			}
@@ -84,10 +86,10 @@ func TestAGitOlderThan236Stops(t *testing.T) {
 		})
 	}
 	for _, printed := range []string{
-		"git version 2.36.0",
+		"git version 2.38.0",
 		"git version 2.47.3",
 		"git version 2.39.5 (Apple Git-154)",
-		"git version 2.36.0.windows.1",
+		"git version 2.38.0.windows.1",
 		"git version 3.0.0",
 		"not a version",
 		"git version two.forty",
@@ -109,10 +111,10 @@ func TestAGitOlderThan236Stops(t *testing.T) {
 	}
 }
 
-// TestEveryEntryStopsOnAGitOlderThan236 calls each hostgit entry that runs git, each
+// TestEveryEntryStopsOnAGitOlderThan238 calls each hostgit entry that runs git, each
 // with a different fake git that prints 2.34.1, so that no earlier call found the version:
 // each one stops with the line, and no git but git version runs.
-func TestEveryEntryStopsOnAGitOlderThan236(t *testing.T) {
+func TestEveryEntryStopsOnAGitOlderThan238(t *testing.T) {
 	hermetic(t)
 	dir := newRepo(t)
 	ctx := context.Background()

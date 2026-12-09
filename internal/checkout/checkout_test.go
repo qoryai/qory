@@ -365,7 +365,7 @@ func TestKeyNamesACheckoutOnceHoweverItIsReached(t *testing.T) {
 	}
 }
 
-// must is v, for a call whose error is a git older than 2.36, which no test here
+// must is v, for a call whose error is a git older than 2.38, which no test here
 // expects: it panics on one.
 func must[T any](v T, err error) T {
 	if err != nil {

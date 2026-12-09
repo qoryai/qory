@@ -40,6 +40,17 @@ process:
     - name: Check
 `
 
+// staged is process with an id on each stage, st_0000000001 on Answer and st_0000000002
+// on Check, and process.work_stage set to work, or left out for "".
+func staged(work string) string {
+	body := strings.Replace(process, "    - name: Answer\n", "    - id: st_0000000001\n      name: Answer\n", 1)
+	body = strings.Replace(body, "    - name: Check\n", "    - id: st_0000000002\n      name: Check\n", 1)
+	if work != "" {
+		body = strings.Replace(body, "  schema: qory.process/v1\n", "  schema: qory.process/v1\n  work_stage: "+work+"\n", 1)
+	}
+	return body
+}
+
 // supportStack is the stack file of support, with the two workflows process runs.
 const supportStack = "apiVersion: qory.dev/v1alpha1\nmodules: [{name: desk}]\nworkflows:\n  draft-an-answer: {access: read}\n  check-the-tone: {}\n"
 
@@ -222,6 +233,10 @@ func TestVerifyKeepsTheFixLineShortUnderALongPath(t *testing.T) {
 		"a schema number":         withTypes(custom("structured", "size_limit: 1, max_files: 1, json_schema: {const: .inf}")),
 		"a schema draft":          withTypes(custom("structured", "size_limit: 1, max_files: 1, json_schema: {$schema: 'http://json-schema.org/draft-04/schema#'}")),
 		"a schema too big":        withTypes(custom("structured", "size_limit: 1, max_files: 1, json_schema: {x-a: ["+strings.Repeat("1, ", 1100)+"1]}")),
+		"a stage id in no form":   strings.Replace(staged(""), "id: st_0000000002", "id: Check", 1),
+		"a stage id twice":        strings.Replace(staged(""), "id: st_0000000002", "id: st_0000000001", 1),
+		"a work_stage unknown":    staged("st_0000000003"),
+		"a work_stage in no form": staged("Build"),
 		"a hands_over not a bool": strings.Replace(process, "    - name: Check\n", "    - name: Check\n      hands_over: yes\n", 1),
 	} {
 		root := filepath.Join(t.TempDir(), strings.Repeat("d", 150))
@@ -397,6 +412,25 @@ func TestProcessSchemaMatchesTheReader(t *testing.T) {
 		{process + "type_settings: {json_schema: {}, owner: acme}\n", false},
 		{process + "type_settings: {json_schema: [a]}\n", false},
 		{process + "type_settings: {json_schema: ~}\n", false},
+		{staged(""), true},
+		{staged("st_0000000002"), true},
+		{strings.Replace(staged(""), "id: st_0000000001", "id: st_abcdefghjk", 1), true},
+		{strings.Replace(staged(""), "id: st_0000000001", "id: st_000000000i", 1), false},
+		{strings.Replace(staged(""), "id: st_0000000001", "id: st_000000000l", 1), false},
+		{strings.Replace(staged(""), "id: st_0000000001", "id: st_000000000o", 1), false},
+		{strings.Replace(staged(""), "id: st_0000000001", "id: st_000000000u", 1), false},
+		{strings.Replace(staged(""), "id: st_0000000001", "id: st_000000000A", 1), false},
+		{strings.Replace(staged(""), "id: st_0000000001", "id: st_00000000001", 1), false},
+		{strings.Replace(staged(""), "id: st_0000000001", "id: Answer", 1), false},
+		{strings.Replace(staged(""), "id: st_0000000001", "id: 3", 1), false},
+		{strings.Replace(staged(""), "id: st_0000000001", "id: ~", 1), false},
+		{strings.Replace(staged(""), "id: st_0000000001", "id: [st_0000000001]", 1), false},
+		{staged("Answer"), false},
+		{staged("3"), false},
+		{staged("~"), false},
+		{staged("[st_0000000001]"), false},
+		// A stage key that qory does not know passes both, as any unknown key of a stage does.
+		{strings.Replace(staged(""), "      name: Check\n", "      name: Check\n      note: yes\n", 1), true},
 		{strings.Replace(process, "    - name: Check\n", "    - name: Check\n      hands_over: true\n", 1), true},
 		{strings.Replace(process, "    - name: Check\n", "    - name: Check\n      hands_over: false\n", 1), true},
 		{strings.Replace(process, "    - name: Check\n", "    - name: Check\n      hands_over: yes\n", 1), false},
@@ -422,6 +456,71 @@ func TestProcessSchemaMatchesTheReader(t *testing.T) {
 		if err := factory(t, c.body).Verify(); (err == nil) != c.valid {
 			t.Errorf("reader: %q valid=%v err=%v", c.body, c.valid, err)
 		}
+	}
+}
+
+// TestVerifyChecksTheStageIDs is each mistake in the stage ids and process.work_stage: an
+// id in another form, two stages with one id, and a work_stage in another form or that no
+// stage has. Two stages with one id, and a work_stage that no stage has, pass
+// process.schema.json, which cannot state either rule.
+func TestVerifyChecksTheStageIDs(t *testing.T) {
+	schema, err := jsonschema.NewCompiler().Compile("../../contracts/harness/v1/process.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const form = "a stage id is st_ and 10 characters of 0-9 and a-z but i, l, o and u."
+	for _, c := range []struct {
+		body, want  string
+		schemaValid bool
+	}{
+		{strings.Replace(staged(""), "id: st_0000000002", "id: Check", 1), "Set id of the stage to a stage id such as st_0000000001, or remove it.\n  id of stage Check is \"Check\", and " + form + "\n  The file is {file}.", false},
+		{strings.Replace(staged(""), "id: st_0000000002", "id: 3", 1), "Set id of the stage to a stage id such as st_0000000001, or remove it.\n  id of stage Check is a number, and " + form + "\n  The file is {file}.", false},
+		{strings.Replace(staged(""), "id: st_0000000002", "id: ~", 1), "Set id of the stage to a stage id such as st_0000000001, or remove it.\n  id of stage Check is null, and " + form + "\n  The file is {file}.", false},
+		{strings.Replace(staged(""), "id: st_0000000002", "id: st_0000000001", 1), "Give each stage of process.stages a different id.\n  Stage Answer and stage Check both have the id st_0000000001.\n  The file is {file}.", true},
+		{staged("st_0000000003"), "Set process.work_stage to the id of a stage in process.stages.\n  process.work_stage is st_0000000003, and no stage has that id.\n  The file is {file}.", true},
+		{strings.Replace(process, "  schema: qory.process/v1\n", "  schema: qory.process/v1\n  work_stage: st_0000000001\n", 1), "Set process.work_stage to the id of a stage in process.stages.\n  process.work_stage is st_0000000001, and no stage has that id.\n  The file is {file}.", true},
+		{staged("Build"), "Set process.work_stage to the id of a stage in process.stages.\n  process.work_stage is \"Build\", and " + form + "\n  The file is {file}.", false},
+		{staged("true"), "Set process.work_stage to the id of a stage in process.stages.\n  process.work_stage is a boolean, and " + form + "\n  The file is {file}.", false},
+	} {
+		e := factory(t, c.body)
+		file := filepath.Join(e.Root, "modules", "desk", exports.ProcessFileName)
+		if err := e.Verify(); err == nil || err.Error() != refusalIn(file, c.want) {
+			t.Errorf("%q: %v\nwant %s", c.body, err, refusalIn(file, c.want))
+		}
+		var doc any
+		if err := yaml.Unmarshal([]byte(c.body), &doc); err != nil {
+			t.Fatal(err)
+		}
+		j, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(j, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if err := schema.Validate(doc); (err == nil) != c.schemaValid {
+			t.Errorf("schema: %q valid=%v err=%v", c.body, c.schemaValid, err)
+		}
+	}
+	// A value with the tag !!bool that is no boolean is shown as written, not as a boolean.
+	// The schema rows above cannot have one: the YAML decoder of the schema check fails on it.
+	for _, c := range []struct{ body, want string }{
+		{strings.Replace(staged(""), "id: st_0000000002", "id: !!bool yes", 1), "Set id of the stage to a stage id such as st_0000000001, or remove it.\n  id of stage Check is \"yes\", and " + form + "\n  The file is {file}."},
+		{staged("!!bool yes"), "Set process.work_stage to the id of a stage in process.stages.\n  process.work_stage is \"yes\", and " + form + "\n  The file is {file}."},
+	} {
+		e := factory(t, c.body)
+		file := filepath.Join(e.Root, "modules", "desk", exports.ProcessFileName)
+		if err := e.Verify(); err == nil || err.Error() != refusalIn(file, c.want) {
+			t.Errorf("%q: %v\nwant %s", c.body, err, refusalIn(file, c.want))
+		}
+	}
+	// A stage that is no object has no id to check, and the next stage's id is checked.
+	body := strings.Replace(staged(""), "    - id: st_0000000002\n", "    - just-a-stage\n    - id: st_0000000001\n", 1)
+	e := factory(t, body)
+	file := filepath.Join(e.Root, "modules", "desk", exports.ProcessFileName)
+	want := "Give each stage of process.stages a different id.\n  Stage Answer and stage Check both have the id st_0000000001.\n  The file is " + file + "."
+	if err := e.Verify(); err == nil || err.Error() != want {
+		t.Errorf("a stage that is no object: %v\nwant %s", err, want)
 	}
 }
 

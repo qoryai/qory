@@ -5,11 +5,13 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/qoryai/forager/session"
@@ -17,6 +19,7 @@ import (
 	"github.com/qoryai/qory/internal/compose"
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/pushcheck"
+	"github.com/qoryai/qory/internal/runapi"
 )
 
 // engineScript is a docker command whose context show prints the contexts in order,
@@ -854,23 +857,257 @@ func TestTheVerdictRuleOfARunFollowsTheSession(t *testing.T) {
 	refused("no session, passed", p, verdict("passed"), true)
 	refused("no session, escalate", p, verdict("escalate"), true)
 	refused("no session, another POST", p, other, false)
-	p.joining(joinNone)
+	p.joining(joinNone, nil)
 	refused("judges false, passed", p, verdict("passed"), true)
 	refused("judges false, escalate", p, verdict("escalate"), false)
 	refused("judges false, another POST", p, other, false)
 	p.joined()
 	refused("after the join, escalate", p, verdict("escalate"), true)
-	p.joining(joinJudges)
+	p.joining(joinJudges, nil)
 	refused("judges true, passed", p, verdict("passed"), false)
 	p.joined()
 	refused("after the join of a session that judges", p, verdict("passed"), true)
-	p.joining(joinReviews)
+	p.joining(joinReviews, nil)
 	refused("review join, passed", p, verdict("passed"), true)
 	refused("review join, changes-requested", p, verdict("changes-requested"), false)
 	refused("review join, escalate", p, verdict("escalate"), false)
 	refused("review join, another POST", p, other, false)
 	p.joined()
 	refused("after the join of a review session", p, verdict("changes-requested"), true)
+}
+
+// TestAReviewSessionRecordsPassedOnAHeadThatHadPassed is the verdict rule of a review
+// session: passed is stored only when the work item's newest verdict is passed, from the
+// same workflow, in the work item's current stage, on the head that the session reviews,
+// and the checkout's HEAD is still that head. Each other case keeps today's refusal, word for word, and changes-requested and
+// escalate need no read of the work item.
+func TestAReviewSessionRecordsPassedOnAHeadThatHadPassed(t *testing.T) {
+	const (
+		head     = "1111111111111111111111111111111111111111"
+		other    = "2222222222222222222222222222222222222222"
+		workflow = "review-a-small-change"
+	)
+	checkoutDir := t.TempDir()
+	gitDir := filepath.Join(checkoutDir, ".git")
+	for _, d := range []string{"refs/heads", "objects"} {
+		if err := os.MkdirAll(filepath.Join(gitDir, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(gitDir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile("HEAD", "ref: refs/heads/work\n")
+	writeFile("refs/heads/work", head+"\n")
+
+	var answer atomic.Value  // the verdict member of the work item, "" for a 500
+	var current atomic.Value // the stage member of the work item
+	current.Store(`{"id":"st_verify","round":1,"rounds":3}`)
+	var reads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reads.Add(1)
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/runs/run-1/work-item" {
+			t.Errorf("request %s %s", r.Method, r.URL.Path)
+		}
+		verdict := answer.Load().(string)
+		if verdict == "" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"version":1,"work_item":{"id":"wi_1","number":1,"url":"https://example.test/wi_1","take_in":{"number":1}},` +
+			`"run":{"id":"run-1","number":1},"stage":` + current.Load().(string) + `,"inputs":[],"outputs":[],"verdict":` + verdict + `}`))
+	}))
+	t.Cleanup(server.Close)
+	client, err := runapi.New(server.URL+"/v1/runs/run-1", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	post := func(v string) session.RunAPIRequest {
+		return session.RunAPIRequest{Path: "/verdict", Body: []byte(`{"verdict":"` + v + `"}`)}
+	}
+	push := session.RunAPIRequest{Path: "/artifacts", Body: []byte(`{"type":"verdict","name":"main","files":[{"filename":"verdict.json","content_base64":"` +
+		base64.StdEncoding.EncodeToString([]byte(`{"verdict":"passed"}`)) + `"}]}`)}
+	today := pushcheck.ReviewVerdict(post("passed"), false)
+	if today == nil {
+		t.Fatal("a review session's passed is not refused without a passed head")
+	}
+	// given is a verdict of the stage st_verify, the work item's current stage, with
+	// draft_version and workflow left out when "".
+	given := func(verdict, draft, flow string) string {
+		v := `{"verdict":"` + verdict + `","version":{"id":"av_1","number":1},"stage":"st_verify"`
+		if draft != "" {
+			v += `,"draft_version":"` + draft + `"`
+		}
+		if flow != "" {
+			v += `,"workflow":"` + flow + `"`
+		}
+		return v + "}"
+	}
+	p := &runPushChecks{}
+	p.limitVerdicts()
+	p.joining(joinReviews, &reviewedHead{head: head, checkout: checkoutDir, workflow: workflow, client: client})
+	check := func(what string, req session.RunAPIRequest, allowed bool) {
+		t.Helper()
+		r, err := p.runAPICheck(context.Background(), req)
+		switch {
+		case err != nil:
+			t.Errorf("%s: %v", what, err)
+		case allowed && r != nil:
+			t.Errorf("%s: refused with %q", what, r.Message)
+		case !allowed && (r == nil || r.Message != today.Message || r.Code != today.Code || r.Status != today.Status):
+			t.Errorf("%s: got %+v, want today's refusal %+v", what, r, today)
+		}
+	}
+
+	answer.Store(given("passed", head, workflow))
+	check("all three match", post("passed"), true)
+	check("all three match, a push of the type verdict", push, true)
+	for _, c := range []struct{ what, verdict string }{
+		{"the verdict is changes-requested", given("changes-requested", head, workflow)},
+		{"the verdict is escalate", given("escalate", head, workflow)},
+		{"draft_version differs", given("passed", other, workflow)},
+		{"workflow differs", given("passed", head, "build")},
+		{"draft_version is absent", given("passed", "", workflow)},
+		{"workflow is absent", given("passed", head, "")},
+		{"both are absent", given("passed", "", "")},
+		{"the work item has no verdict", "null"},
+		{"GET work-item fails", ""},
+	} {
+		answer.Store(c.verdict)
+		check(c.what, post("passed"), false)
+		check(c.what+", a push of the type verdict", push, false)
+	}
+	// raw is the verdict passed with the members draft_version, workflow and stage as given,
+	// as JSON; a stage of "" leaves the member out.
+	raw := func(draft, flow, stage string) string {
+		v := `{"verdict":"passed","version":{"id":"av_1","number":1},"draft_version":` + draft + `,"workflow":` + flow
+		if stage != "" {
+			v += `,"stage":` + stage
+		}
+		return v + "}"
+	}
+	const verify = `"st_verify"`
+	sameHead, sameFlow := `"`+head+`"`, `"`+workflow+`"`
+	for _, c := range []struct{ what, verdict string }{
+		{"draft_version is null", raw("null", `"`+workflow+`"`, verify)},
+		{"workflow is null", raw(`"`+head+`"`, "null", verify)},
+		{"draft_version is a number", raw("7", `"`+workflow+`"`, verify)},
+		{"workflow is a number", raw(`"`+head+`"`, "7", verify)},
+		{"draft_version is an object", raw(`{"id":"`+head+`"}`, `"`+workflow+`"`, verify)},
+		{"workflow is a list", raw(`"`+head+`"`, `["`+workflow+`"]`, verify)},
+		{"draft_version is empty", raw(`""`, `"`+workflow+`"`, verify)},
+		{"workflow is empty", raw(`"`+head+`"`, `""`, verify)},
+		{"stage is absent", raw(sameHead, sameFlow, "")},
+		{"stage is null", raw(sameHead, sameFlow, "null")},
+		{"stage is a number", raw(sameHead, sameFlow, "7")},
+		{"stage is an object", raw(sameHead, sameFlow, `{"id":"st_verify"}`)},
+		{"stage is empty", raw(sameHead, sameFlow, `""`)},
+		{"a passed of the Build stage, seen from the Verify stage", raw(sameHead, sameFlow, `"st_build"`)},
+	} {
+		answer.Store(c.verdict)
+		check(c.what, post("passed"), false)
+		check(c.what+", a push of the type verdict", push, false)
+	}
+
+	answer.Store(given("passed", head, workflow))
+	writeFile("refs/heads/work", other+"\n")
+	check("the checkout moved after the session started", post("passed"), false)
+	writeFile("refs/heads/work", head+"\n")
+	check("the checkout is back at the head", post("passed"), true)
+
+	answer.Store(raw(sameHead, sameFlow, verify))
+	check("all three members as strings", post("passed"), true)
+	// The work item's stage is read as the review reads it: with no id or no valid round,
+	// no verdict is of the current stage.
+	for _, c := range []struct{ what, stage string }{
+		{"the work item's stage has no id", `{"round":1,"rounds":3}`},
+		{"the work item's stage has no valid round", `{"id":"st_verify","round":4,"rounds":3}`},
+		{"the work item is in no stage", `{}`},
+	} {
+		current.Store(c.stage)
+		answer.Store(raw(sameHead, sameFlow, verify))
+		check(c.what, post("passed"), false)
+		answer.Store(raw(sameHead, sameFlow, `""`))
+		check(c.what+", a verdict of the stage \"\"", post("passed"), false)
+	}
+	answer.Store(raw(sameHead, sameFlow, verify))
+	current.Store(`{"id":"st_verify","round":1,"rounds":3}`)
+	check("the work item is back in the stage", post("passed"), true)
+
+	// A body that the rule refuses also on a head that had passed reads no work item, and
+	// changes-requested and escalate need none.
+	answer.Store(given("passed", head, workflow))
+	reads.Store(0)
+	check("changes-requested", post("changes-requested"), true)
+	check("escalate", post("escalate"), true)
+	for _, c := range []struct{ what, body string }{
+		{"approved", `{"verdict":"approved"}`},
+		{"Passed", `{"verdict":"Passed"}`},
+		{"a verdict twice", `{"verdict":"passed","verdict":"escalate"}`},
+		{"a body that is no JSON", `nope`},
+		{"a verdict that is no string", `{"verdict":7}`},
+	} {
+		req := session.RunAPIRequest{Path: "/verdict", Body: []byte(c.body)}
+		want := pushcheck.ReviewVerdict(req, false)
+		if want == nil {
+			t.Fatalf("%s: the rule of a review session allows it", c.what)
+		}
+		if r, err := p.runAPICheck(context.Background(), req); err != nil || r == nil || r.Message != want.Message {
+			t.Errorf("%s: got %+v and %v, want today's refusal %+v", c.what, r, err, want)
+		}
+	}
+	if n := reads.Load(); n != 0 {
+		t.Errorf("these POSTs read the work item %d times, want 0", n)
+	}
+	// A session with no workflow or no client of the run API never records passed, also
+	// when the work item's verdict has an empty workflow.
+	for _, c := range []struct {
+		what     string
+		reviewed *reviewedHead
+		verdict  string
+	}{
+		{"no workflow", &reviewedHead{head: head, checkout: checkoutDir, client: client}, raw(`"`+head+`"`, `""`, verify)},
+		{"no client", &reviewedHead{head: head, checkout: checkoutDir, workflow: workflow}, given("passed", head, workflow)},
+	} {
+		p.joined()
+		p.joining(joinReviews, c.reviewed)
+		answer.Store(c.verdict)
+		check(c.what, post("passed"), false)
+	}
+
+	p.joined()
+	p.joining(joinReviews, nil)
+	answer.Store(given("passed", head, workflow))
+	check("a review session with no reviewed head", post("passed"), false)
+	p.joined()
+	p.joining(joinNone, &reviewedHead{head: head, checkout: checkoutDir, workflow: workflow, client: client})
+	if r, _ := p.runAPICheck(context.Background(), post("passed")); r == nil {
+		t.Error("a session that does not judge recorded passed")
+	}
+	p.joined()
+	if r, _ := p.runAPICheck(context.Background(), post("passed")); r == nil {
+		t.Error("passed was recorded while no session runs")
+	}
+}
+
+// TestAReviewPlanGivesTheHeadItReviews is the head that a review join's check of passed
+// reads: the plan's commit, the checkout whose .git the plan reads it from, its workflow
+// and its client.
+func TestAReviewPlanGivesTheHeadItReviews(t *testing.T) {
+	client, err := runapi.New("http://run-api.qory.invalid/v1/runs/run-1", http.DefaultClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &reviewJoinPlan{commit: "1111111111111111111111111111111111111111", source: "/work/checkout/.git", workflow: "review-changes", client: client}
+	got := p.reviewed()
+	if got.head != p.commit || got.checkout != "/work/checkout" || got.workflow != p.workflow || got.client != client {
+		t.Errorf("reviewed = %+v", got)
+	}
 }
 
 // TestJoinModeOf is the mode of each pair of judges and review join: a workflow with

@@ -19,13 +19,34 @@ import (
 
 // The lines of the next-session request, which qory sends after each session of a run whose
 // documents set shared_run, see [askNextSession]. Each starts with its fix, except
-// [textNextRefused], which has the cause alone; qory run prints it after "qory run: ".
+// [textNextRefused], which has the cause alone; qory run prints it after "qory run: ". Each
+// has the request as [requestName] writes it.
 const (
-	textNextNoAnswer = "Check the gateway's connection to Qory Apiary, then take the work item in again.\n  The next-session request after session %d had no successful response within %s.\n  %s"
-	textNextRefused  = "The next-session request after session %d failed.\n  %s"
-	textNextUnread   = "Update qory.\n  The answer to the next-session request after session %d does not pass qory's checks.\n  %s."
-	textNextNoBody   = "Update qory: qory could not write the next-session request after session %d.\n  %s"
+	textNextNoAnswer = "Check the gateway's connection to Qory Apiary, then take the work item in again.\n  %s had no successful response within %s.\n  %s"
+	textNextRefused  = "%s failed.\n  %s"
+	textNextUnread   = "Update qory.\n  The answer to %s does not pass qory's checks.\n  %s."
+	textNextNoBody   = "Update qory: qory could not write %s.\n  %s"
 )
+
+// The request in the lines of the next-session request: after a session, with its number, and
+// before the first session, session 0.
+const (
+	textRequestAfter  = "the next-session request after session %d"
+	textRequestBefore = "the request before the first session"
+)
+
+// requestName is the request after session, in the words of [textRequestAfter] or
+// [textRequestBefore], with a capital first letter when first.
+func requestName(session int, first bool) string {
+	name := textRequestBefore
+	if session > 0 {
+		name = fmt.Sprintf(textRequestAfter, session)
+	}
+	if first {
+		return strings.ToUpper(name[:1]) + name[1:]
+	}
+	return name
+}
 
 // The retries of the next-session request: after a failure that leaves open whether Qory
 // Apiary has the request, qory waits nextFirstWait, doubles the wait up to nextMaxWait, and
@@ -43,7 +64,8 @@ var nextSessionLimit = 10 * time.Minute
 type nextSender func(ctx context.Context, body []byte) ([]byte, error)
 
 // askNextSession sends the next-session request after the session that Forager numbered
-// session, which ended as out has it, and reads the answer. It returns:
+// session, which ended as out has it, with the facts d about the draft, and reads the
+// answer. Session 0 is the request before the first session, with out empty. It returns:
 //
 //   - the answer, a next session or the end of the run, with ended "" and a nil error;
 //   - ended, the line of [runEndedLine], when the run is over at Qory Apiary or at the
@@ -54,10 +76,10 @@ type nextSender func(ctx context.Context, body []byte) ([]byte, error)
 //
 // A request with no response, a refusal of the gateway's, and a refusal of Qory Apiary's
 // with a status of 500 or above or the code rate_limited are sent again, see [retryNext].
-func askNextSession(ctx context.Context, send nextSender, session int, out session.Outcome) (contracts.NextSessionAnswer, string, error) {
-	body, err := provisioner.NextSessionBody(session, out.State, out.Reason)
+func askNextSession(ctx context.Context, send nextSender, session int, out session.Outcome, d provisioner.DraftFacts) (contracts.NextSessionAnswer, string, error) {
+	body, err := provisioner.NextSessionBody(session, out.State, out.Reason, d)
 	if err != nil {
-		return contracts.NextSessionAnswer{}, "", fmt.Errorf(textNextNoBody, session, shownError(err))
+		return contracts.NextSessionAnswer{}, "", fmt.Errorf(textNextNoBody, requestName(session, false), shownError(err))
 	}
 	ctx, cancel := context.WithTimeout(ctx, nextSessionLimit)
 	defer cancel()
@@ -77,13 +99,13 @@ func askNextSession(ctx context.Context, send nextSender, session int, out sessi
 		// shortcut: the link of the pinned Forager passes no Retry-After on, so every wait
 		// doubles; read Retry-After here once Forager's link error has it.
 		if ctx.Err() != nil || submissionWait(ctx, wait) != nil {
-			return contracts.NextSessionAnswer{}, "", &nextSessionFailed{fmt.Errorf(textNextNoAnswer, session, limitText(nextSessionLimit), nextDetail(err))}
+			return contracts.NextSessionAnswer{}, "", &nextSessionFailed{fmt.Errorf(textNextNoAnswer, requestName(session, true), limitText(nextSessionLimit), nextDetail(err))}
 		}
 		wait = min(2*wait, nextMaxWait)
 	}
 	a, err := provisioner.ReadNextSessionAnswer(answer)
 	if err != nil {
-		return contracts.NextSessionAnswer{}, "", fmt.Errorf(textNextUnread, session, unreadAnswer(err))
+		return contracts.NextSessionAnswer{}, "", fmt.Errorf(textNextUnread, requestName(session, false), unreadAnswer(err))
 	}
 	return a, "", nil
 }
@@ -126,7 +148,7 @@ func retryNext(err error) bool {
 // nextRefused is the error of a response that ends the run and is not sent again, see
 // [retryNext]: the cause alone, then the status and the text of Qory Apiary or the gateway.
 func nextRefused(session int, err error) error {
-	return &nextSessionFailed{fmt.Errorf(textNextRefused, session, nextDetail(err))}
+	return &nextSessionFailed{fmt.Errorf(textNextRefused, requestName(session, true), nextDetail(err))}
 }
 
 // nextSessionFailed is the error of a next-session request that was refused or had no

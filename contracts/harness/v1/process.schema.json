@@ -14,15 +14,17 @@
     "type": {"description": "The workspace type a workspace made from the template has: a workspace type key, such as qory.software.", "type": "string", "pattern": "\\S"},
     "stack": {"description": "The stack the template's workflows run on: a name that exports.stacks of the same repository lists. Each workflow of a stage is declared under workflows in that stack's qory-stack.yaml.", "type": "string", "pattern": "^[^./\\\\@\\p{Cc}][^/\\\\@\\p{Cc}]*$", "allOf": [{"$ref": "#/$defs/line"}]},
     "process": {
-      "description": "The process document of a workspace made from the template, a qory.process/v1 document. qory checks its schema, that its stages are a list, that each workflow of a stage is a non-empty string of one line of text that the stack declares, that each stage name is one line of text (no control character, no U+2028 or U+2029, and no format character but U+200C and U+200D), that each stage's outputs are as outputs has them, and that each hands_over is true or false, and checks nothing else in it. This schema checks the same, except whether the stack declares a workflow, and the rules of outputs that outputs says this schema cannot state.",
+      "description": "The process document of a workspace made from the template, a qory.process/v1 document. qory checks its schema, that its stages are a list, that each workflow of a stage is a non-empty string of one line of text that the stack declares, that each stage name is one line of text (no control character, no U+2028 or U+2029, and no format character but U+200C and U+200D), that each stage id is a stage id that no other stage has, that work_stage is the id of a stage, that each stage's outputs are as outputs has them, and that each hands_over is true or false, and checks nothing else in it. This schema checks the same, except whether the stack declares a workflow, whether two stages have the same id, whether a stage has the id in work_stage, and the rules of outputs that outputs says this schema cannot state.",
       "type": "object",
       "required": ["schema", "stages"],
       "properties": {
         "schema": {"const": "qory.process/v1"},
+        "work_stage": {"description": "Optional: the id of one of the stages in process.stages, which qory checks and this schema cannot state.", "$ref": "#/$defs/stage_id"},
         "stages": {
           "type": "array",
           "items": {
             "properties": {
+              "id": {"description": "The stage's id. Optional. No other stage has the same id, which qory checks and this schema cannot state.", "$ref": "#/$defs/stage_id"},
               "name": {"description": "A stage name is one line of text, as $defs line defines it.", "$ref": "#/$defs/line"},
               "hands_over": {"description": "Whether the change is handed over for people to review from this stage on. The first stage with true hands it over, and every later stage keeps it handed over. Optional: true or false, false when left out.", "type": "boolean", "default": false},
               "outputs": {
@@ -96,6 +98,11 @@
     }
   },
   "$defs": {
+    "stage_id": {
+      "description": "A stage id: st_ and 10 characters of 0-9 and a-z but i, l, o and u, as Qory Apiary makes it, such as st_0000000001.",
+      "type": "string",
+      "pattern": "^st_[0-9a-hjkmnp-tv-z]{10}$"
+    },
     "artifact_type_name": {
       "description": "The name of an artifact type: lowercase letters and digits in groups joined by single hyphens, starting with a letter, 1 to 64 bytes.",
       "type": "string",

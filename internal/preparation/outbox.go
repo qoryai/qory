@@ -3,6 +3,7 @@ package preparation
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -24,12 +25,13 @@ func OutboxCommitted(ctx context.Context, dir, system, path, start, head string)
 }
 
 // outboxCommitted checks the commits from start, not included, to head, included, of the
-// repository at dir, merges included, and returns the refusal for the first commit that has
+// repository at dir, merges included, but those of the history of a base version of r that
+// [MergeBase] merged or tried to merge, and returns the refusal for the first commit that has
 // a path under [outboxDir]; nil for none. A commit that adds the path and a later one that
 // removes it still count: the file stays in the history that a push sends. fromCode is a run
 // from a run code, whose failed list has [textListFailedFromCode].
 func outboxCommitted(ctx context.Context, git gitRunner, dir, system string, r WorkRepository, start, head string, fromCode bool) error {
-	out, err := git(ctx, dir, "rev-list", "--reverse", start+".."+head)
+	out, err := git(ctx, dir, slices.Concat([]string{"rev-list", "--reverse", head, "^" + start}, excluded(presentCommits(ctx, git, dir, r.baseVersions())), []string{"--"})...)
 	if err != nil {
 		return listFailed(fromCode, r, start, head, err)
 	}

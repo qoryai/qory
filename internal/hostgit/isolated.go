@@ -44,7 +44,7 @@ func Isolated(ctx context.Context, dir string, args ...string) (*exec.Cmd, error
 // missing object, for a script that runs git by its name, such as the script of
 // reviewcopy.FreshObjects: the folder of the git that Isolated runs is first on its PATH.
 // The script passes its git the -c flags it needs. The error is the [*GitVersionError] of
-// a git older than 2.36, or an [*exec.Error] when there is no git.
+// a git older than 2.38, or an [*exec.Error] when there is no git.
 func IsolatedEnv(ctx context.Context) ([]string, error) {
 	if err := Ready(ctx); err != nil {
 		return nil, err

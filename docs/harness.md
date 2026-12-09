@@ -160,6 +160,12 @@ the stack declares under `workflows` each workflow that the process runs. The fi
 and their limits are in [the contract's section on a factory's
 process.yaml](../contracts/harness/v1/README.md#a-factorys-processyaml).
 
+A factory may list its side workflows in a `side-workflows.yaml` beside `process.yaml`:
+workflows that run on a work item on an event of a given kind or on new feedback from a
+member. The same commands check it after `process.yaml`. The keys and what qory refuses are
+in [the contract's section on a factory's
+side-workflows.yaml](../contracts/harness/v1/README.md#a-factorys-side-workflowsyaml).
+
 The harness repository states the qory it needs once, in its `qory.yaml`:
 `qory: ">=0.5.0"`. That requirement applies to every stack it delivers.
 

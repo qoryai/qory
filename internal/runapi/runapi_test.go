@@ -251,6 +251,51 @@ func TestWorkItemReadsAnyShapeOfPoints(t *testing.T) {
 	}
 }
 
+// TestWorkItemReadsTheDraftVersionAndWorkflowOfTheVerdict keeps the verdict's
+// draft_version, workflow and stage as the run API sends them, nil when it sends none. A
+// value of another type, such as 7, is kept too, and the rest of the work item is read.
+func TestWorkItemReadsTheDraftVersionAndWorkflowOfTheVerdict(t *testing.T) {
+	const sha = "0123456789abcdef0123456789abcdef01234567"
+	old := `"verdict": {"verdict": "escalate",`
+	if strings.Count(snapshotExample, old) != 1 {
+		t.Fatalf("the example has %d of %s, want 1", strings.Count(snapshotExample, old), old)
+	}
+	for _, c := range []struct {
+		name, members          string
+		draft, workflow, stage string
+	}{
+		{name: "all three", members: `"draft_version": "` + sha + `", "workflow": "review-a-small-change", "stage": "st_1", `, draft: `"` + sha + `"`, workflow: `"review-a-small-change"`, stage: `"st_1"`},
+		{name: "draft_version alone", members: `"draft_version": "` + sha + `", `, draft: `"` + sha + `"`},
+		{name: "workflow alone", members: `"workflow": "review-a-small-change", `, workflow: `"review-a-small-change"`},
+		{name: "stage alone", members: `"stage": "st_1", `, stage: `"st_1"`},
+		{name: "none"},
+		{name: "null", members: `"draft_version": null, "workflow": null, "stage": null, `, draft: "null", workflow: "null", stage: "null"},
+		{name: "another type", members: `"draft_version": 7, "workflow": {"name": 7}, "stage": [7], `, draft: "7", workflow: `{"name": 7}`, stage: "[7]"},
+	} {
+		other := strings.Replace(snapshotExample, old, `"verdict": {`+c.members+`"verdict": "escalate",`, 1)
+		snapshot, err := serve(t, respond(http.StatusOK, other)).WorkItem(context.Background())
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		v := snapshot.Verdict
+		if v == nil || v.Verdict != runapi.VerdictEscalate || v.Version == nil || v.Version.ID != "av_2" {
+			t.Fatalf("%s: verdict = %+v", c.name, v)
+		}
+		if snapshot.WorkItem.ID == "" || snapshot.Run.ID == "" {
+			t.Errorf("%s: the work item %+v and the run %+v were not read", c.name, snapshot.WorkItem, snapshot.Run)
+		}
+		for _, m := range []struct {
+			member string
+			got    []byte
+			want   string
+		}{{"draft_version", v.DraftVersion, c.draft}, {"workflow", v.Workflow, c.workflow}, {"stage", v.Stage, c.stage}} {
+			if string(m.got) != m.want || (m.want == "") != (m.got == nil) {
+				t.Errorf("%s: %s = %q, want %q", c.name, m.member, m.got, m.want)
+			}
+		}
+	}
+}
+
 // TestWorkItemReadsAStageWithMembersItDoesNotName reads a work item whose stage has
 // members that Snapshot does not name, such as criteria_locked: the read keeps the named
 // members, and Raw has the stage as the run API returned it.

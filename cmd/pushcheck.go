@@ -20,6 +20,7 @@ import (
 	"github.com/qoryai/qory/internal/compose"
 	"github.com/qoryai/qory/internal/config"
 	"github.com/qoryai/qory/internal/exports"
+	"github.com/qoryai/qory/internal/hookrun"
 	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/provisioner"
 	"github.com/qoryai/qory/internal/pushcheck"
@@ -118,10 +119,12 @@ type runPushChecks struct {
 	// verdicts is whether the check limits the verdicts of each session, see
 	// [runPushChecks.limitVerdicts]. running is whether a session is joining the run, and
 	// mode is how the verdicts of that session are limited, see [runPushChecks.joining].
+	// reviewed is the head that a review session reviews, nil for any other session.
 	// They are separate from scope, which follows the session that pushes. mu guards all
-	// three.
+	// four.
 	verdicts, running bool
 	mode              joinMode
+	reviewed          *reviewedHead
 	// types are the artifact types of the latest session's composed process.yaml, which
 	// [pushcheck.FilledMember] reads the members that qory fills from. mu guards it.
 	types []exports.ProcessType
@@ -170,7 +173,8 @@ const (
 	// joinJudges is a session that judges the work: it records any verdict.
 	joinJudges
 	// joinReviews is a review session: it records changes-requested, escalate or no
-	// verdict, and qory sends passed after the round.
+	// verdict, and qory sends passed after the round. It may record passed too when the
+	// head it reviews already had the last passed review, see [reviewedHead.hadPassed].
 	joinReviews
 )
 
@@ -187,27 +191,29 @@ func joinModeOf(judges, review bool) joinMode {
 	return joinJudges
 }
 
-// joining records that a session joins the run, with the mode, see [joinModeOf]; call it
-// right before the join, and [runPushChecks.joined] as soon as the join returns, with any
-// result.
-func (p *runPushChecks) joining(mode joinMode) {
+// joining records that a session joins the run, with the mode, see [joinModeOf], and for a
+// review session the head that it reviews, nil for none; call it right before the join, and
+// [runPushChecks.joined] as soon as the join returns, with any result.
+func (p *runPushChecks) joining(mode joinMode, reviewed *reviewedHead) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.running, p.mode = true, mode
+	p.running, p.mode, p.reviewed = true, mode, reviewed
 }
 
 // joined records that no session runs.
 func (p *runPushChecks) joined() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.running, p.mode = false, joinNone
+	p.running, p.mode, p.reviewed = false, joinNone, nil
 }
 
 // verdictRefusal is the refusal of a POST by the verdict rule, nil for a POST that passes
-// or a run that has no such rule.
-func (p *runPushChecks) verdictRefusal(req session.RunAPIRequest) *session.RunAPIRefusal {
+// or a run that has no such rule. A POST of a review session that its rule refuses, and
+// that the rule of a head that had passed allows, passes when [reviewedHead.hadPassed]
+// reads that at ctx; any other POST is not read against the work item.
+func (p *runPushChecks) verdictRefusal(ctx context.Context, req session.RunAPIRequest) *session.RunAPIRefusal {
 	p.mu.Lock()
-	verdicts, running, mode := p.verdicts, p.running, p.mode
+	verdicts, running, mode, reviewed := p.verdicts, p.running, p.mode, p.reviewed
 	p.mu.Unlock()
 	switch {
 	case !verdicts:
@@ -215,9 +221,48 @@ func (p *runPushChecks) verdictRefusal(req session.RunAPIRequest) *session.RunAP
 	case !running:
 		return pushcheck.NoSessionVerdict(req)
 	case mode == joinReviews:
-		return pushcheck.ReviewVerdict(req)
+		refusal := pushcheck.ReviewVerdict(req, false)
+		if refusal != nil && pushcheck.ReviewVerdict(req, true) == nil && reviewed.hadPassed(ctx) {
+			return nil
+		}
+		return refusal
 	}
 	return pushcheck.SessionVerdict(mode == joinJudges, req)
+}
+
+// reviewedHead is the head that a review session reviews: head is the commit that qory
+// copied for the session, as its work branch records it, checkout the folder whose .git
+// has that commit, workflow the session's workflow, and client the run API's client.
+type reviewedHead struct {
+	head, checkout, workflow string
+	client                   *runapi.Client
+}
+
+// hadPassed reports whether the work item's newest verdict, read now, is passed, from a
+// session of the same workflow whose draft version is r.head, in the work item's current
+// stage, as [stageOf] reads it from the same response, and the checkout's HEAD is still
+// r.head. It is false for a nil r, an empty workflow, no client, a value it cannot read,
+// a draft_version, workflow or stage that is absent, null or not a string, and any value
+// that differs. The checkout's HEAD is never empty, so an empty r.head differs from it.
+func (r *reviewedHead) hadPassed(ctx context.Context) bool {
+	if r == nil || r.workflow == "" || r.client == nil {
+		return false
+	}
+	if head, err := hookrun.Head(r.checkout); err != nil || head != r.head {
+		return false
+	}
+	snapshot, err := r.client.WorkItem(ctx)
+	if err != nil || snapshot.Verdict == nil || snapshot.Verdict.Verdict != runapi.VerdictPassed {
+		return false
+	}
+	now, ok := stageOf(snapshot)
+	var draft, workflow, stage *string
+	if !ok || json.Unmarshal(snapshot.Verdict.DraftVersion, &draft) != nil ||
+		json.Unmarshal(snapshot.Verdict.Workflow, &workflow) != nil || json.Unmarshal(snapshot.Verdict.Stage, &stage) != nil {
+		return false
+	}
+	return draft != nil && *draft == r.head && workflow != nil && *workflow == r.workflow &&
+		stage != nil && *stage == now.id
 }
 
 // current is the checker, nil before the load or for a home with no push check.
@@ -269,7 +314,7 @@ func (p *runPushChecks) runAPICheck(ctx context.Context, req session.RunAPIReque
 	if waiting {
 		return pushcheck.BeforeInputs(), nil
 	}
-	if refusal := p.verdictRefusal(req); refusal != nil {
+	if refusal := p.verdictRefusal(ctx, req); refusal != nil {
 		return refusal, nil
 	}
 	p.mu.Lock()

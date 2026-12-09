@@ -26,7 +26,9 @@ var localFetch = []string{"-c", "protocol.file.allow=always"}
 // a path that does not exist yet: a new repository with no template, so no hook, into
 // which git fetches head alone, by its id, with no tag and no ref, and checks it out
 // detached. It holds no ref of folder, such as a remote branch that the agent wrote, and
-// its configuration is git init's. It stops when head does not descend from r's
+// its configuration is git init's. When r has a merge-start commit, see
+// [WorkBranch.MergeStart], the fetch takes it too, by the id that qory recorded, and the clone
+// has it at [MergeStartRef]. It stops when head does not descend from r's
 // [WorkRepository.Commit]. base is the environment git starts from, as [Push] takes it.
 // An error is the cause alone.
 func ScopeClone(ctx context.Context, base []string, folder, clone string, r WorkRepository, head string) error {
@@ -43,8 +45,17 @@ func ScopeClone(ctx context.Context, base []string, folder, clone string, r Work
 		return cloneFailed("git init", err)
 	}
 	fetch := hostRunnerOf(noRemote, true, slices.Concat(noMaintenance, localFetch), "", []string{ceiling(clone)})
-	if _, err := fetch(ctx, clone, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--update-shallow", "--", folder, head); err != nil {
+	wants := []string{head}
+	if r.conflict.start != "" {
+		wants = append(wants, r.conflict.start)
+	}
+	if _, err := fetch(ctx, clone, slices.Concat([]string{"fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--update-shallow", "--", folder}, wants)...); err != nil {
 		return cloneFailed("the fetch of commit "+shortCommit(head), err)
+	}
+	if r.conflict.start != "" {
+		if _, err := git(ctx, clone, "update-ref", MergeStartRef, r.conflict.start); err != nil {
+			return cloneFailed("the ref of commit "+shortCommit(r.conflict.start), err)
+		}
 	}
 	if _, err := git(ctx, clone, "checkout", "--quiet", "--detach", head); err != nil {
 		return cloneFailed("the checkout of commit "+shortCommit(head), err)
@@ -126,25 +137,45 @@ func cloneFailed(step string, err error) error {
 	return fmt.Errorf("%s failed: %s", step, integration.Printable(exports.HideURLError(err).Error()))
 }
 
-// ChangedPath is the first path outside .qory/ that a commit from start, not included, to
-// head changes in the repository at dir, oldest commit first, with that commit; both ""
-// when no commit changes such a path. A merge counts by its change from each parent, so
-// a merge that takes a file back to an older version counts too. A commit with no parent
-// is an error.
-func ChangedPath(ctx context.Context, base []string, dir, start, head string) (commit, path string, err error) {
+// ChangedPath is the first path outside .qory/ that a commit from r's [WorkRepository.Commit],
+// not included, to head changes in the repository at dir, oldest commit first, with that
+// commit; both "" when no commit changes such a path. A commit of the history of a base version
+// that [MergeBase] merged or tried to merge is not one of them. A merge counts by its change
+// from each parent, so a merge that takes a file back to an older version counts too. After a
+// merge with conflicts, see [WorkBranch.MergeStart], a commit whose parents are the draft's
+// head, the merge-start commit's first parent, and the base version, in that order, as qory
+// makes the merge, counts from the merge-start commit, by the id that qory recorded, so the
+// base's changes do not count and the session's do; so does a commit that qory made of a
+// resolution that still had the conflict markers, on the draft's head. A commit whose parents
+// are such a commit of a resolution and the base version, in that order, counts from that
+// commit, which has the base's changes already, so a change that takes them back out counts.
+// Any other commit with the base version as a parent counts from each of its parents, the base
+// version among them: it can count the base's changes, but hides none, not even a change that
+// takes the base's changes back out. Any other commit of a resolution counts from its parent.
+// A commit with no parent is an error.
+func ChangedPath(ctx context.Context, base []string, dir string, r WorkRepository, head string) (commit, path string, err error) {
 	ctx = hostgit.WithBase(ctx, proxygit.Env(base, nil))
 	git := stepGit(noRemote, "")
-	// Each commit, once per parent for a merge, is \x01<commit>\x02<parents>\x00, then a
-	// status letter and a path for each path it changes, each ended by \x00. A path is read
-	// by its place after a status, so no byte in a path can pass for a commit.
-	out, err := git(ctx, dir, "-c", "core.quotePath=false", "log", "--reverse", "-m", "--no-renames", "--name-status", "-z",
-		"--format=%x01%H%x02%P", start+".."+head, "--")
+	// Each commit, once per parent for a merge and first-parent first, is
+	// \x01<commit>\x02<parents>\x00, then a status letter and a path for each path it changes,
+	// each ended by \x00. A path is read by its place after a status, so no byte in a path can
+	// pass for a commit.
+	args := slices.Concat([]string{"-c", "core.quotePath=false", "log", "--reverse", "-m", "--no-renames", "--name-status", "-z",
+		"--format=%x01%H%x02%P", head, "^" + r.Commit}, excluded(presentCommits(ctx, git, dir, r.baseVersions())), []string{"--"})
+	out, err := git(ctx, dir, args...)
 	if err != nil {
 		return "", "", cloneFailed("the list of the commits and their paths", err)
 	}
 	if out == "" {
 		return "", "", nil
 	}
+	bringsIn, err := bringsBaseIn(ctx, git, dir, r.conflict)
+	if err != nil {
+		return "", "", err
+	}
+	// skip is whether the paths that follow do not count: those of a commit that brings the base
+	// in, which counts from the commits that bringsIn names, read apart.
+	skip := false
 	fields := strings.Split(strings.TrimSuffix(out, "\x00"), "\x00")
 	for i := 0; i < len(fields); i++ {
 		field := strings.TrimPrefix(fields[i], "\n")
@@ -153,16 +184,75 @@ func ChangedPath(ctx context.Context, base []string, dir, start, head string) (c
 			if parents == "" {
 				return "", "", fmt.Errorf("commit %s has no parent, so qory cannot list the paths it changes", shortCommit(c))
 			}
-			commit = c
+			// git lists a merge once per parent, in no order to rely on.
+			again := c == commit
+			from := bringsIn(c, strings.Fields(parents))
+			commit, skip = c, from != nil
+			for _, f := range from {
+				if again {
+					break
+				}
+				if p, err := firstChanged(ctx, git, dir, f, c); err != nil || p != "" {
+					return c, p, err
+				}
+			}
 			continue
 		}
 		if commit == "" || len(field) != 1 || i+1 == len(fields) {
 			return "", "", fmt.Errorf("the list of the paths of the commits has an unknown line: %s", exports.Value(fields[i], false))
 		}
 		i++
-		if !strings.HasPrefix(fields[i], ".qory/") {
+		if !skip && !strings.HasPrefix(fields[i], ".qory/") {
 			return commit, fields[i], nil
 		}
 	}
 	return "", "", nil
+}
+
+// bringsBaseIn is, for a commit with parents in the repository at dir that brings the base of c
+// in, with c.base as a parent or as a commit of c.kept, the commits it counts from, see
+// [ChangedPath]: the merge-start commit when its parents are the merge-start commit's first
+// parent, the draft's head, and c.base, in that order, or the draft's head alone for a commit
+// of c.kept, as qory makes them; the commit of c.kept when its parents are that commit and
+// c.base, in that order; and each of its parents otherwise, c.base among them. It is nil for
+// any other commit.
+func bringsBaseIn(ctx context.Context, git gitRunner, dir string, c mergeConflict) (func(commit string, parents []string) []string, error) {
+	if c.start == "" {
+		return func(string, []string) []string { return nil }, nil
+	}
+	out, err := git(ctx, dir, "rev-parse", "--verify", c.start+"^1")
+	if err != nil {
+		return nil, cloneFailed("the first parent of the merge start", err)
+	}
+	draft, kept := strings.TrimSpace(out), strings.Fields(c.kept)
+	return func(commit string, parents []string) []string {
+		switch {
+		case !slices.Contains(parents, c.base) && !slices.Contains(kept, commit):
+			return nil
+		// The two commits that qory makes on the draft's head: the merge, and one of a
+		// resolution that still had the conflict markers.
+		case slices.Equal(parents, []string{draft, c.base}), slices.Equal(parents, []string{draft}):
+			return []string{c.start}
+		// The merge on a commit of a resolution that still had the markers, as qory makes it
+		// when a later session ends the merge: that commit has the base's changes already.
+		case len(parents) == 2 && parents[1] == c.base && slices.Contains(kept, parents[0]):
+			return parents[:1]
+		}
+		return parents
+	}, nil
+}
+
+// firstChanged is the first path outside .qory/ in which the trees of the commits from and to
+// of the repository at dir differ, "" for none.
+func firstChanged(ctx context.Context, git gitRunner, dir, from, to string) (string, error) {
+	out, err := git(ctx, dir, "-c", "core.quotePath=false", "diff-tree", "-r", "--no-renames", "--name-only", "-z", from, to, "--")
+	if err != nil {
+		return "", cloneFailed("the list of the paths of commit "+shortCommit(to)+" from the merge start", err)
+	}
+	for _, p := range strings.Split(out, "\x00") {
+		if p != "" && !strings.HasPrefix(p, ".qory/") {
+			return p, nil
+		}
+	}
+	return "", nil
 }

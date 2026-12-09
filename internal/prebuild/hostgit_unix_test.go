@@ -33,10 +33,10 @@ func ran(t *testing.T, dir string) bool {
 	return err == nil
 }
 
-// TestBuildStopsOnAGitOlderThan236 is a git that prints 2.34.1 first on the PATH of the
+// TestBuildStopsOnAGitOlderThan238 is a git that prints 2.34.1 first on the PATH of the
 // options' environment: the build stops with the line that names the version, and that
 // git runs nothing but git version.
-func TestBuildStopsOnAGitOlderThan236(t *testing.T) {
+func TestBuildStopsOnAGitOlderThan238(t *testing.T) {
 	newFakes(t)
 	dir := t.TempDir()
 	writeFake(t, filepath.Join(dir, "git"), `if [ "$1" = version ]; then echo "git version 2.34.1"; exit 0; fi
@@ -46,7 +46,7 @@ touch `+dir+`/ran
 	withGitConfig(t, repo, "[core]\n\tbare = false\n")
 	o := options(t, repo, io.Discard, io.Discard)
 	gitFirst(&o, dir)
-	want := "Install git 2.36 or later. qory reads git's worktree list in a form that git 2.34.1 does not print."
+	want := "Install git 2.38 or later. This machine has git 2.34.1."
 	if _, err := prebuild.Build(t.Context(), o); err == nil || err.Error() != want {
 		t.Errorf("Build: %v, want %q", err, want)
 	}

@@ -1,0 +1,11 @@
+schema: qory.side-workflows/v1
+side_workflows:
+  - id: answer-a-reply
+    workflow: draft-an-answer
+    when: {event: case.replied}
+  - id: check-again
+    workflow: check-the-tone
+    when: {feedback: new}
+    round_limit: 2
+  - id: note-a-reopen
+    when: {event: case.reopened}

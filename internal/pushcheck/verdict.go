@@ -54,6 +54,11 @@ var (
 	notPassed = verdictRule{allows: func(v string) bool {
 		return v == runapi.VerdictChangesRequested || v == runapi.VerdictEscalate
 	}, fix: textVerdictReviewFix}
+	// passedAgain is the rule of a review session whose head already had the last passed
+	// review: it may also record passed.
+	passedAgain = verdictRule{allows: func(v string) bool {
+		return notPassed.allows(v) || v == runapi.VerdictPassed
+	}, fix: textVerdictReviewFix}
 	// noSession is the rule of a POST while no session runs.
 	noSession = verdictRule{fix: textVerdictNoSession}
 )
@@ -78,11 +83,16 @@ func SessionVerdict(judges bool, req session.RunAPIRequest) *session.RunAPIRefus
 }
 
 // ReviewVerdict is the check of [SessionVerdict] for a POST from a review session, whose
-// verdict qory sends after the round: the verdict passed is a refusal, and a verdict of
-// [runapi.VerdictChangesRequested] or [runapi.VerdictEscalate] is not. Any other value, a
-// body that cannot be read in one way and a path in another spelling are refusals, as
-// they are for a session that does not judge, and the same POSTs are read.
-func ReviewVerdict(req session.RunAPIRequest) *session.RunAPIRefusal {
+// verdict qory sends after the round: a verdict of [runapi.VerdictChangesRequested] or
+// [runapi.VerdictEscalate] is no refusal, and the verdict passed is one unless
+// headHadPassed is true: the head that the session reviews already had the work item's
+// last passed review, so the session may record passed again. Any other value, a body
+// that cannot be read in one way and a path in another spelling are refusals, as they are
+// for a session that does not judge, and the same POSTs are read.
+func ReviewVerdict(req session.RunAPIRequest, headHadPassed bool) *session.RunAPIRefusal {
+	if headHadPassed {
+		return verdictFailure(passedAgain, req).Refusal()
+	}
 	return verdictFailure(notPassed, req).Refusal()
 }
 

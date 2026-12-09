@@ -168,7 +168,7 @@ func (s *runScope) check(ctx context.Context, checker *pushcheck.Checker, folder
 		return notRun(contracts.EndCodeRepositoryCheckFailed, sentence(err.Error()))
 	}
 	if s.plan == "" {
-		commit, path, err := preparation.ChangedPath(ctx, os.Environ(), clone, r.Commit, head)
+		commit, path, err := preparation.ChangedPath(ctx, os.Environ(), clone, r, head)
 		if err != nil {
 			return notRun(contracts.EndCodeRepositoryCheckFailed, sentence(err.Error()))
 		}

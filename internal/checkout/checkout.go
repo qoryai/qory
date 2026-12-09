@@ -16,7 +16,7 @@ import (
 // Root returns the checkout root for dir: git's toplevel for dir, or dir made absolute
 // when dir is outside a working tree or git is not installed. The returned path is always
 // absolute. Root fails when dir cannot be made absolute, and with the
-// [*hostgit.GitVersionError] of a git older than 2.36.
+// [*hostgit.GitVersionError] of a git older than 2.38.
 func Root(dir string) (string, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
@@ -42,7 +42,7 @@ var remotePath = regexp.MustCompile(`^(?:[a-z+]+://[^/]*/|[^/]+:)?(.*)$`)
 // trailing slash. It returns the base name of root when root has no origin remote, when
 // git cannot be run, or when the path has fewer than two segments, so a host is never
 // taken for an owner. The error is the [*hostgit.GitVersionError] of a git older than
-// 2.36.
+// 2.38.
 func RepoKey(root string) (string, error) {
 	url, err := git(root, "remote", "get-url", "origin")
 	if stopped(err) {
@@ -67,7 +67,7 @@ func RepoKey(root string) (string, error) {
 // origin remote, when git cannot be run, when the remote is a path of this machine, a
 // file:// URL or a bare path, or when the host or the path is empty: a run of a
 // repository that is nowhere else has no forge and no repository, and nothing invents
-// one. The error is the [*hostgit.GitVersionError] of a git older than 2.36.
+// one. The error is the [*hostgit.GitVersionError] of a git older than 2.38.
 func Origin(root string) (forge, repository string, ok bool, err error) {
 	remote, err := git(root, "remote", "get-url", "origin")
 	if stopped(err) {
@@ -140,7 +140,7 @@ func Init(dir string) error {
 // at root, info/exclude inside the git directory, which a worktree or a separate git
 // directory can put outside root. It returns "" when root is outside a working tree or
 // git is not installed. The file itself need not exist. The error is the
-// [*hostgit.GitVersionError] of a git older than 2.36.
+// [*hostgit.GitVersionError] of a git older than 2.38.
 func ExcludeFile(root string) (string, error) {
 	out, err := gitPath(root, "rev-parse", "--git-path", "info/exclude")
 	if stopped(err) {
@@ -159,7 +159,7 @@ func ExcludeFile(root string) (string, error) {
 // them, the one at root among them. They all share the repository's one [ExcludeFile], so
 // a line in it hides the path it contains in every one of them at once. It returns nil
 // when root is outside a working tree or git is not installed. The error is the
-// [*hostgit.GitVersionError] of a git older than 2.36.
+// [*hostgit.GitVersionError] of a git older than 2.38.
 func Worktrees(root string) ([]string, error) {
 	// -z ends each line with a NUL byte, so a path with a line end in it stays whole.
 	out, err := git(root, "worktree", "list", "--porcelain", "-z")
@@ -185,7 +185,7 @@ func Worktrees(root string) ([]string, error) {
 // tracked when it contains a tracked file, and as not restorable when git status reports
 // anything under it, an untracked or an ignored file included, because checkout does not
 // bring those back. A path outside a working tree, or a host without git, is not
-// restorable. The error is the [*hostgit.GitVersionError] of a git older than 2.36.
+// restorable. The error is the [*hostgit.GitVersionError] of a git older than 2.38.
 func Restorable(root, path string) (string, error) {
 	rel, err := filepath.Rel(root, path)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
@@ -217,7 +217,7 @@ func Restorable(root, path string) (string, error) {
 // would not bring back: modified, staged, deleted, untracked and ignored, each relative
 // to the checkout root with forward slashes, in git's order. A path outside a working
 // tree, or a host without git, lists none. The error is the [*hostgit.GitVersionError]
-// of a git older than 2.36.
+// of a git older than 2.38.
 func Changes(root, path string) ([]string, error) {
 	rel, err := filepath.Rel(root, path)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {

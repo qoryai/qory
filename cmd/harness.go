@@ -1867,7 +1867,7 @@ func ExitCode(err error) int {
 	case errors.As(err, &stale):
 		return ExitStale
 	case errors.As(err, &git):
-		// A git older than 2.36 exits with 1, also where a verb marks the error as input.
+		// A git older than 2.38 exits with 1, also where a verb marks the error as input.
 		return 1
 	case errors.As(err, &in), errors.As(err, &written), strings.HasPrefix(err.Error(), "unknown command"):
 		return ExitInput

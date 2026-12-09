@@ -77,9 +77,15 @@ type WorkBranch struct {
 	// [Switch]. Each further one is a read target, [WorkRepository.ReadOnly].
 	Repositories []WorkRepository
 	// Base is the commit where the branch was cut from the target's history, with its tree
-	// id, set once by [RunAt]: nil for a branch with no merge base or several, and when the
-	// fetch of the commit failed. [Push] never changes it.
+	// id, set by [RunAt]: nil for a branch with no merge base or several, and when the
+	// fetch of the commit failed. A merge of [MergeBase] with no conflict moves it to the base
+	// version it merged.
 	Base *BranchBase
+	// Merge, when not nil, runs in each [Push] after its check and before its head check, with
+	// Push's working folder, environment and read proxy: the hook for [MergeBase], so that a
+	// session's push commits, checks, merges and pushes in this order. An error stops the push
+	// and is Push's error.
+	Merge func(ctx context.Context, dir string, base []string, read proxygit.Proxy) error
 
 	// system is the host of the run's repositories.
 	system string
@@ -93,6 +99,8 @@ type WorkBranch struct {
 	readsShown map[string]bool
 	// landed is each repository the last [Push] pushed, with the commit its branch is at.
 	landed []Landed
+	// mergeHistory is the folder of the history repository of [MergeBase], "" before the first.
+	mergeHistory string
 }
 
 // BranchBase is a commit of the target's history, in full, and the id of its tree.
@@ -147,6 +155,13 @@ type WorkRepository struct {
 	// ReadOnly is a read target of the run's documents, which the run only reads: [Push]
 	// commits and pushes nothing in it, and the version it returns has no entry of it.
 	ReadOnly bool
+
+	// bases is each base version that [MergeBase] merged or tried to merge, oldest first, each
+	// ended by a space, so that a WorkRepository stays comparable: the run's commits leave out
+	// their history.
+	bases string
+	// conflict is the last merge with conflicts that [MergeBase] made, zero for none.
+	conflict mergeConflict
 }
 
 // CommitOf is the commit of the repository path on system in the branch's version, ""

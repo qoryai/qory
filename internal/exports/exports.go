@@ -376,7 +376,8 @@ func (e *Exports) ModuleDir(name string) string {
 // Verify checks that every export is there: a qory-stack.yaml in each stack's directory,
 // a qory-module.yaml in each module's. The error contains the file that is missing and
 // the export that wants it. A module whose folder has a process.yaml at its root, a
-// factory, has that file checked too, as [Exports.checkProcess] describes.
+// factory, has that file checked too, as [Exports.checkProcess] describes, and the
+// side-workflows.yaml beside it, as [Exports.checkSideWorkflows] describes.
 func (e *Exports) Verify() error {
 	for _, name := range e.Stacks {
 		dir, _ := e.Stack(name)
@@ -401,14 +402,21 @@ func (e *Exports) Verify() error {
 }
 
 // VerifyProcess checks the process.yaml at the root of the module folder dir, relative to
-// [Exports.Root], as [Exports.Verify] checks that of each exported module: nil for a folder
-// with no such file.
+// [Exports.Root], as [Exports.Verify] checks that of each exported module, and then the
+// side-workflows.yaml beside it, as [Exports.checkSideWorkflows] describes: nil for a folder
+// with neither file. A side-workflows.yaml with no process.yaml beside it is refused.
 func (e *Exports) VerifyProcess(dir string) error {
 	data, file, err := e.readProcess(dir)
-	if err != nil || data == nil {
+	if err != nil {
 		return err
 	}
-	return e.checkProcess(file, data)
+	if data == nil {
+		return e.refuseLoneSideWorkflows(dir)
+	}
+	if err := e.checkProcess(file, data); err != nil {
+		return err
+	}
+	return e.verifySideWorkflows(dir, data)
 }
 
 // document is what [Read] decodes: the apiVersion and the exports section, with every

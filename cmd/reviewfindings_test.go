@@ -245,21 +245,65 @@ func TestAReviewRoundPostsTheReportAndSendsTheVerdictOfTheOpenFindings(t *testin
 }
 
 // TestAReviewRoundPostsTheEventsAndSendsNoVerdictWhenTheSessionRecordedOne is a review
-// session that records a verdict and leaves a report: qory posts the report's events
-// and sends no verdict.
+// session that records changes-requested or escalate and leaves a report: qory posts the
+// report's events and sends no verdict.
 func TestAReviewRoundPostsTheEventsAndSendsNoVerdictWhenTheSessionRecordedOne(t *testing.T) {
+	for _, verdict := range []string{"changes-requested", "escalate"} {
+		t.Run(verdict, func(t *testing.T) {
+			l := &ledger{open: 1}
+			cfg := reviewCfg{findings: l.get, postFindings: l.post, review: func(p *pushRepo, seen *reviewSeen) {
+				writeReport(t, seen, "code-reviewer", reportOf)
+				p.api.addVersion("verdict", "verdict.json", []byte(`{"verdict":"`+verdict+`"}`))
+			}}
+			r, _, p := reviewRunWith(t, cfg, answerFor(2, "review-changes"))
+			r.wantsClose(t, event.StateSucceeded, 0)
+			if got := kindsOf(l.events()); !slices.Equal(got, []string{"raise code-reviewer"}) {
+				t.Errorf("the events are %v, want one raise by code-reviewer", got)
+			}
+			if got := roundVerdicts(t, p); len(got) != 0 {
+				t.Errorf("qory sent the verdicts %v, want none", got)
+			}
+		})
+	}
+}
+
+// TestAReviewRoundWhoseVerdictIsNotReadStopsTheRun is a review session that records a
+// verdict whose file is no verdict document and leaves a report: qory cannot tell whether
+// the session recorded passed, so the run stops with the line of the failed read, and
+// qory posts no event and sends no verdict.
+func TestAReviewRoundWhoseVerdictIsNotReadStopsTheRun(t *testing.T) {
+	l := &ledger{}
+	cfg := reviewCfg{findings: l.get, postFindings: l.post, review: func(p *pushRepo, seen *reviewSeen) {
+		writeReport(t, seen, "code-reviewer", reportOf)
+		p.api.addVersion("verdict", "verdict.json", []byte(`nope`))
+	}}
+	r, _, p := reviewRunWith(t, cfg, answerFor(2, "review-changes"))
+	r.wantsClose(t, event.StateFailed, 1)
+	wants(t, r.out, "Reading the run's verdict failed, so the review did not end")
+	if got := kindsOf(l.events()); len(got) != 0 {
+		t.Errorf("the events are %v, want none", got)
+	}
+	if got := roundVerdicts(t, p); len(got) != 0 {
+		t.Errorf("qory sent the verdicts %v, want none", got)
+	}
+}
+
+// TestAReviewRoundSendsItsVerdictAfterAPassedThatTheSessionRecorded is a review session
+// that records passed and leaves a report with a blocking finding: the passed came before
+// the round's findings, so qory posts the events and sends changes-requested.
+func TestAReviewRoundSendsItsVerdictAfterAPassedThatTheSessionRecorded(t *testing.T) {
 	l := &ledger{open: 1}
 	cfg := reviewCfg{findings: l.get, postFindings: l.post, review: func(p *pushRepo, seen *reviewSeen) {
 		writeReport(t, seen, "code-reviewer", reportOf)
-		p.api.addVersion("verdict", "verdict.json", []byte(`{"verdict":"changes-requested"}`))
+		p.api.addVersion("verdict", "verdict.json", []byte(passedBody))
 	}}
 	r, _, p := reviewRunWith(t, cfg, answerFor(2, "review-changes"))
 	r.wantsClose(t, event.StateSucceeded, 0)
 	if got := kindsOf(l.events()); !slices.Equal(got, []string{"raise code-reviewer"}) {
 		t.Errorf("the events are %v, want one raise by code-reviewer", got)
 	}
-	if got := roundVerdicts(t, p); len(got) != 0 {
-		t.Errorf("qory sent the verdicts %v, want none", got)
+	if got := roundVerdicts(t, p); len(got) != 1 || verdictOf(t, got[0]) != "changes-requested" {
+		t.Errorf("the verdicts sent are %v, want one changes-requested", got)
 	}
 }
 

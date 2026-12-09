@@ -18,6 +18,7 @@ import (
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/integrations/contracts"
 
+	"github.com/qoryai/qory/internal/provisioner"
 	"github.com/qoryai/qory/internal/runapi"
 )
 
@@ -83,7 +84,7 @@ var succeededOut = session.Outcome{State: event.StateSucceeded}
 // session's number, state and reason in the body.
 func TestTheNextSessionAnswerIsRead(t *testing.T) {
 	link := &nextLink{respond: func(int) ([]byte, error) { return []byte(sessionAnswer), nil }}
-	a, ended, err := askNextSession(context.Background(), link.send, 1, succeededOut)
+	a, ended, err := askNextSession(context.Background(), link.send, 1, succeededOut, provisioner.DraftFacts{})
 	if err != nil || ended != "" {
 		t.Fatalf("askNextSession: %q, %v", ended, err)
 	}
@@ -94,12 +95,47 @@ func TestTheNextSessionAnswerIsRead(t *testing.T) {
 		t.Errorf("the link got %q, want %q", link.bodies, want)
 	}
 	link = &nextLink{respond: func(int) ([]byte, error) { return []byte(endAnswer), nil }}
-	a, ended, err = askNextSession(context.Background(), link.send, 3, session.Outcome{State: event.StateCancelled, Reason: event.ReasonTimeout})
+	a, ended, err = askNextSession(context.Background(), link.send, 3, session.Outcome{State: event.StateCancelled, Reason: event.ReasonTimeout}, provisioner.DraftFacts{})
 	if err != nil || ended != "" || a.Next != contracts.NextSessionKindEnd {
 		t.Fatalf("askNextSession: %+v, %q, %v", a, ended, err)
 	}
 	if want := []string{`{"session":3,"state":"cancelled","reason":"timeout"}`}; !slices.Equal(link.bodies, want) {
 		t.Errorf("the link got %q, want %q", link.bodies, want)
+	}
+}
+
+// TestTheDraftFactsArePassedToTheRequest is a request before the first session with the
+// result of a merge of the base, and one after session 2 with the draft's version: each
+// body has the facts, listed in must_understand. A 409 session_mismatch to the request
+// before the first session is one send, with no wait, and an error.
+func TestTheDraftFactsArePassedToTheRequest(t *testing.T) {
+	const draft, base = "0123456789abcdef0123456789abcdef01234567", "89abcdef0123456789abcdef0123456789abcdef"
+	link := &nextLink{respond: func(int) ([]byte, error) { return []byte(sessionAnswer), nil }}
+	if _, ended, err := askNextSession(context.Background(), link.send, 0, session.Outcome{}, provisioner.DraftFacts{Base: contracts.NextSessionBaseMerged, BaseVersion: base}); err != nil || ended != "" {
+		t.Fatalf("askNextSession before the first session: %q, %v", ended, err)
+	}
+	if _, ended, err := askNextSession(context.Background(), link.send, 2, succeededOut, provisioner.DraftFacts{DraftVersion: draft, Base: contracts.NextSessionBaseCurrent, BaseVersion: base}); err != nil || ended != "" {
+		t.Fatalf("askNextSession after session 2: %q, %v", ended, err)
+	}
+	want := []string{
+		`{"session":0,"state":null,"reason":null,"base":"merged","base_version":"` + base + `","must_understand":["/base","/base_version"]}`,
+		`{"session":2,"state":"succeeded","reason":null,"draft_version":"` + draft + `","base":"current","base_version":"` + base + `","must_understand":["/draft_version","/base","/base_version"]}`,
+	}
+	if !slices.Equal(link.bodies, want) {
+		t.Errorf("the link got %q, want %q", link.bodies, want)
+	}
+	waits := shortWaits(t)
+	link = &nextLink{respond: func(n int) ([]byte, error) {
+		if n == 1 {
+			return nil, &accesskey.Refusal{Status: http.StatusConflict, Code: "session_mismatch", From: accesskey.FromApiary}
+		}
+		return []byte(endAnswer), nil
+	}}
+	if _, ended, err := askNextSession(context.Background(), link.send, 0, session.Outcome{}, provisioner.DraftFacts{Base: contracts.NextSessionBaseCurrent}); err == nil || ended != "" {
+		t.Errorf("askNextSession after a 409: %q, %v, want an error", ended, err)
+	}
+	if link.sends() != 1 || len(*waits) != 0 {
+		t.Errorf("%d sends and %d waits after a 409, want 1 and 0", link.sends(), len(*waits))
 	}
 }
 
@@ -113,7 +149,7 @@ func TestTheNextSessionRequestWaitsDoublingAndStopsAfterItsLimit(t *testing.T) {
 	nextSessionLimit = 400 * time.Millisecond
 	t.Cleanup(func() { nextSessionLimit = before })
 	link := &nextLink{respond: func(int) ([]byte, error) { return nil, GatewayBusyErr() }}
-	_, ended, err := askNextSession(context.Background(), link.send, 2, succeededOut)
+	_, ended, err := askNextSession(context.Background(), link.send, 2, succeededOut, provisioner.DraftFacts{})
 	if ended != "" || err == nil {
 		t.Fatalf("askNextSession: %q, %v, want an error", ended, err)
 	}
@@ -158,7 +194,7 @@ func TestAnEndedRunGetsOneNextSessionRequest(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			waits := shortWaits(t)
 			link := &nextLink{respond: func(int) ([]byte, error) { return nil, c.err }}
-			_, ended, err := askNextSession(context.Background(), link.send, 1, succeededOut)
+			_, ended, err := askNextSession(context.Background(), link.send, 1, succeededOut, provisioner.DraftFacts{})
 			if err != nil || ended != c.line {
 				t.Errorf("askNextSession: %q, %v, want %q", ended, err, c.line)
 			}
@@ -266,7 +302,7 @@ func TestEachRefusalCodeOfTheNextSessionRequest(t *testing.T) {
 				}
 				return []byte(endAnswer), nil
 			}}
-			a, ended, err := askNextSession(context.Background(), link.send, 1, succeededOut)
+			a, ended, err := askNextSession(context.Background(), link.send, 1, succeededOut, provisioner.DraftFacts{})
 			switch {
 			case c.retried:
 				if err != nil || ended != "" || a.Next != contracts.NextSessionKindEnd {
@@ -309,7 +345,7 @@ func TestACoded503IsSentAgainUntilItPasses(t *testing.T) {
 		}
 		return []byte(sessionAnswer), nil
 	}}
-	a, ended, err := askNextSession(context.Background(), link.send, 1, succeededOut)
+	a, ended, err := askNextSession(context.Background(), link.send, 1, succeededOut, provisioner.DraftFacts{})
 	if err != nil || ended != "" || a.Next != contracts.NextSessionKindSession {
 		t.Fatalf("askNextSession: %+v, %q, %v", a, ended, err)
 	}
@@ -323,7 +359,7 @@ func TestACoded503IsSentAgainUntilItPasses(t *testing.T) {
 // which has no value of the answer.
 func TestAnAnswerOutsideItsSchemaEndsTheRun(t *testing.T) {
 	link := &nextLink{respond: func(int) ([]byte, error) { return []byte(`{"next":"end","workflow":"secret-branch"}`), nil }}
-	_, ended, err := askNextSession(context.Background(), link.send, 1, succeededOut)
+	_, ended, err := askNextSession(context.Background(), link.send, 1, succeededOut, provisioner.DraftFacts{})
 	if ended != "" || err == nil {
 		t.Fatalf("askNextSession: %q, %v, want an error", ended, err)
 	}

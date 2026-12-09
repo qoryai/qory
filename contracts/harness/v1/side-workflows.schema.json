@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://qory.dev/contracts/harness/v1/side-workflows.schema.json",
+  "title": "side-workflows.yaml",
+  "description": "side-workflows.yaml beside process.yaml at the folder root of a factory module: the side workflows of a workspace made from the factory. A side workflow runs on a work item when its when is met, apart from the stages' sequences. qory also checks that each id and each when is used once in the list, that no entry starts on the event kind change.review_commented or change.base_failed, which start no run, and that the stack of the process.yaml beside the file declares each workflow, which this schema cannot state.",
+  "type": "object",
+  "required": ["schema", "side_workflows"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "qory.side-workflows/v1"},
+    "side_workflows": {
+      "description": "The side workflows, 0 to 20 entries. The order of the list is its rank.",
+      "type": "array",
+      "maxItems": 20,
+      "items": {"$ref": "#/$defs/entry"}
+    }
+  },
+  "$defs": {
+    "entry": {
+      "description": "A side workflow. workflow may be left out only when when is an event.",
+      "type": "object",
+      "required": ["id", "when"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "when": {"$ref": "#/$defs/when"},
+        "workflow": {"$ref": "#/$defs/workflow"},
+        "round_limit": {"description": "An integer from 1 to 10. Optional, and 3 when the entry has none.", "type": "integer", "minimum": 1, "maximum": 10, "default": 3},
+        "machine": {"description": "The machine type of a run that the entry starts.", "$ref": "#/$defs/machine"},
+        "access": {"description": "Lowers the access level the stack declares, for a run that the entry starts.", "enum": ["read", "write-no-push"]}
+      },
+      "if": {"properties": {"when": {"required": ["event"]}}},
+      "else": {"required": ["workflow"]}
+    },
+    "id": {
+      "description": "The id of an entry, unique in the list: lower-case letters and digits in groups joined by single hyphens, starting with a letter, at most 40 characters, such as fix-checks.",
+      "type": "string",
+      "maxLength": 40,
+      "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"
+    },
+    "when": {
+      "description": "When the entry runs, unique in the list: an event of a kind, or new feedback from a member.",
+      "oneOf": [
+        {
+          "description": "An event of the kind. Any kind that an integration of the workspace declares may be used, such as case.replied.",
+          "type": "object",
+          "required": ["event"],
+          "additionalProperties": false,
+          "properties": {"event": {"$ref": "#/$defs/event_kind"}}
+        },
+        {
+          "description": "New feedback from a member. Only the value new.",
+          "type": "object",
+          "required": ["feedback"],
+          "additionalProperties": false,
+          "properties": {"feedback": {"const": "new"}}
+        }
+      ]
+    },
+    "event_kind": {
+      "description": "The kind of a work item event, as $defs event_kind of the integration contract has it: 1 to 64 characters, in groups joined by single dots. A group starts with a lower-case letter, a to z, and has lower-case letters, digits and underscores, such as change.out_of_date or case.replied.",
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^[a-z][a-z0-9_]*(?:\\.[a-z][a-z0-9_]*)*$"
+    },
+    "machine": {
+      "description": "A machine type by its key, or default, the default type.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,63}$"
+    },
+    "workflow": {
+      "description": "The workflow the entry runs: a string of one line, not empty or white space alone, that the stack of the process.yaml beside the file declares under workflows. qory checks that the stack declares it, which this schema cannot state.",
+      "type": "string",
+      "pattern": "^\\P{Cc}*[^\\p{Cc}\\p{Z}]\\P{Cc}*$",
+      "allOf": [{"$ref": "#/$defs/line"}]
+    },
+    "line": {
+      "description": "One line of text: no control character (so no tab, line feed or carriage return), no U+2028 or U+2029, and no format character (Unicode category Cf) but U+200C and U+200D, the joiners of emoji. The pattern is the one of $defs line in primitives.schema.json. It does not apply to a value that is no string.",
+      "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\u00ad\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2\u180e\u200b\u200e\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb\ud804\udcbd\ud804\udccd\ud80d\udc30-\ud80d\udc3f\ud82f\udca0-\ud82f\udca3\ud834\udd73-\ud834\udd7a\udb40\udc01\udb40\udc20-\udb40\udc7f]*$"
+    }
+  }
+}

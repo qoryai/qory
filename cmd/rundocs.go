@@ -134,6 +134,8 @@ type codeRun struct {
 	// shared is the documents' shared_run: qory sends the next-session request after each
 	// session and runs the session that the answer sets.
 	shared bool
+	// baseHeld is the documents' base_held: qory makes no merge of the base before session 1.
+	baseHeld bool
 	// modelCredential is the model key the session joins with, the
 	// model_provider_credential_name of a later session's next-session answer; "" for the
 	// run's default model provider credential, as session 1 has.
@@ -251,7 +253,7 @@ func codeRunOf(doc contracts.Documents) (*codeRun, error) {
 			target.Reads = append(target.Reads, preparation.Read{System: read.Address.System, Path: read.Address.Path})
 		}
 	}
-	r := &codeRun{targetRef: doc.Target, runtime: runtime, settings: settings, harness: harness, harnessDoc: doc.Harness, runSettings: doc.RunSettings, shared: doc.SharedRun, workflow: doc.Workflow, inputs: doc.Inputs, minutes: doc.TimeLimitMinutes, fullSuite: fullSuiteIn(doc.TypeSettings), hidden: hidden, target: target, access: doc.Access}
+	r := &codeRun{targetRef: doc.Target, runtime: runtime, settings: settings, harness: harness, harnessDoc: doc.Harness, runSettings: doc.RunSettings, shared: doc.SharedRun, baseHeld: doc.BaseHeld, workflow: doc.Workflow, inputs: doc.Inputs, minutes: doc.TimeLimitMinutes, fullSuite: fullSuiteIn(doc.TypeSettings), hidden: hidden, target: target, access: doc.Access}
 	if doc.Subject != nil {
 		r.subjectKind = doc.Subject.Kind
 	}
@@ -879,8 +881,8 @@ const inputsMember = "qory"
 // qoryInputs is the value of [inputsMember]: what qory adds to the inputs of a run from
 // a run code, and all that inputs.json has for a run with a run key and no run code, or
 // for a person's run. Each field is one member, always written, except BranchBase,
-// Workflow, ReviewSession, StepResults, Outbox, RuntimeLimits and PreviousSession, and
-// Outputs, which is no member.
+// MergeStart, UnfinishedMergeCommits, Workflow, ReviewSession, StepResults, Outbox,
+// RuntimeLimits and PreviousSession, and Outputs, which is no member.
 type qoryInputs struct {
 	// RunID is the id of the run, the same as the session's QORY_RUN_ID.
 	RunID string `json:"run_id"`
@@ -900,9 +902,15 @@ type qoryInputs struct {
 	StartCommits   []inputCommit `json:"start_commits"`
 	StartArtifacts string        `json:"start_artifacts"`
 	// BranchBase is the commit where the run's work branch was cut from the target's history,
-	// with its tree id, the same in every session; nil, and no member, for a run with no
-	// branch and for one with no or several merge bases, see [preparation.WorkBranch.Base].
+	// with its tree id, or the base's head after a merge of the base, see
+	// [preparation.MergeBase]; nil, and no member, for a run with no branch and for one with
+	// no or several merge bases, see [preparation.WorkBranch.Base].
 	BranchBase *inputBase `json:"branch_base,omitempty"`
+	// MergeStart is the merge-start commit of the run's target in full, as qory recorded it,
+	// see [preparation.WorkBranch.MergeStart], and UnfinishedMergeCommits the commits of
+	// [preparation.WorkBranch.UnfinishedMergeCommits]; "" and nil, and no member, for none.
+	MergeStart             string   `json:"merge_start,omitempty"`
+	UnfinishedMergeCommits []string `json:"unfinished_merge_commits,omitempty"`
 	// Workflow is the values of the session's workflow that the harness reads, see
 	// [workflowInputs]; nil, and no member, for a run with no run code whose prompt does
 	// not start with the command of a workflow of the composed table.
@@ -959,6 +967,15 @@ func branchBase(branch *preparation.WorkBranch) *inputBase {
 		return nil
 	}
 	return &inputBase{Commit: branch.Base.Commit, Tree: branch.Base.Tree}
+}
+
+// mergeInputs is the [qoryInputs.MergeStart] and [qoryInputs.UnfinishedMergeCommits] of
+// branch; "" and nil for no branch.
+func mergeInputs(branch *preparation.WorkBranch) (string, []string) {
+	if branch == nil {
+		return "", nil
+	}
+	return branch.MergeStart(), branch.UnfinishedMergeCommits()
 }
 
 // startCommits is the [qoryInputs.StartCommits] of branch, whose repositories are in the
@@ -1106,15 +1123,15 @@ func (r *codeRun) deliveredTypes(types []exports.ProcessType) ([]exports.Process
 	return out, nil
 }
 
-// checkFetchedProcess checks the process.yaml of each module of res, the compose of a run
-// from a run code, that the compose fetched into its cache and that the qory.yaml of the
-// module's repository exports, as [exports.Exports.Verify] checks it when qory reads a
-// checkout's qory.yaml. The compose of a fetched source reads the exports only to find a
-// folder, so without this check the run reads the artifact types of a process.yaml that
-// nothing checked. A module in no repository with an exports section that lists it is no
-// factory, and is not checked; a module in the checkout is checked when its qory.yaml is
-// read. The repository is the nearest folder above the module, inside the cache, that
-// has a qory.yaml.
+// checkFetchedProcess checks the process.yaml, and the side-workflows.yaml beside it, of
+// each module of res, the compose of a run from a run code, that the compose fetched into
+// its cache and that the qory.yaml of the module's repository exports, as
+// [exports.Exports.Verify] checks them when qory reads a checkout's qory.yaml. The compose
+// of a fetched source reads the exports only to find a folder, so without this check the
+// run reads the artifact types of a process.yaml that nothing checked. A module in no
+// repository with an exports section that lists it is no factory, and is not checked; a
+// module in the checkout is checked when its qory.yaml is read. The repository is the
+// nearest folder above the module, inside the cache, that has a qory.yaml.
 func checkFetchedProcess(res *compose.Result) error {
 	if res == nil || res.Cache == "" {
 		return nil
@@ -1154,14 +1171,16 @@ func checkFetchedProcess(res *compose.Result) error {
 	return nil
 }
 
-// fetchedProcessError is err, the refusal of the process.yaml of the module name in folder,
-// a folder of the compose's cache, with the module in place of each path: the person
-// cannot open or edit a file in the cache, as [source.Named.Hide] shows such a file.
+// fetchedProcessError is err, the refusal of the process.yaml or the side-workflows.yaml of
+// the module name in folder, a folder of the compose's cache, with the module in place of
+// each path: the person cannot open or edit a file in the cache, as [source.Named.Hide]
+// shows such a file.
 func fetchedProcessError(err error, folder, name string) error {
 	module := "the module " + accesskey.ShownName(name, false)
 	text := err.Error()
 	for _, p := range []struct{ path, shown string }{
 		{filepath.Join(folder, exports.ProcessFileName), exports.ProcessFileName + " in " + module},
+		{filepath.Join(folder, exports.SideWorkflowsFileName), exports.SideWorkflowsFileName + " in " + module},
 		{folder, module},
 	} {
 		text = strings.ReplaceAll(text, exports.HidePath(p.path), p.shown)

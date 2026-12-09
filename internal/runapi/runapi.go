@@ -186,10 +186,17 @@ type Output struct {
 	Check    string      `json:"check,case:strict"`
 }
 
-// GivenVerdict is a verdict that the work item has.
+// GivenVerdict is a verdict that the work item has. DraftVersion is the draft version, a
+// full commit id, of the session that recorded the verdict, Workflow that session's
+// workflow, and Stage the id of the stage that the verdict's version belongs to, each as
+// the run API sent it, nil when it sent none: a reader that needs one decodes it, so a
+// value of another type fails that reader only.
 type GivenVerdict struct {
-	Verdict string      `json:"verdict,case:strict"`
-	Version *VersionRef `json:"version,case:strict"`
+	Verdict      string          `json:"verdict,case:strict"`
+	Version      *VersionRef     `json:"version,case:strict"`
+	DraftVersion json.RawMessage `json:"draft_version,case:strict"`
+	Workflow     json.RawMessage `json:"workflow,case:strict"`
+	Stage        json.RawMessage `json:"stage,case:strict"`
 }
 
 // Point is one point of a verdict that [Client.PushVerdict] sends: what is wrong or
