@@ -45,8 +45,9 @@ const (
 // verificationFile is the members of a verification that qory reads, see
 // contracts/harness/v1/verification.schema.json.
 type verificationFile struct {
-	TargetVersion string `json:"target_version,case:strict"`
-	Matrix        *[]struct {
+	TargetVersion   string `json:"target_version,case:strict"`
+	CriteriaVersion *int   `json:"criteria_version,case:strict"`
+	Matrix          *[]struct {
 		Criterion string `json:"criterion,case:strict"`
 		State     string `json:"state,case:strict"`
 		Evidence  string `json:"evidence,case:strict"`
@@ -74,32 +75,81 @@ type verificationFailure struct {
 	text       checkText
 }
 
+// criteriaVersion is the version of the acceptance criteria that the run reads, the one
+// the lock is pinned to, see [readStepManifest]: its number; why, the cause when qory
+// cannot read its file, "" otherwise; and ids, the ids of its criteria that are not
+// removed, see [liveCriterionIDs], nil when qory did not read its file. A newer version in
+// the work item's artifacts that no gate approved does not count.
+type criteriaVersion struct {
+	number int
+	why    string
+	ids    []string
+}
+
+// liveCriterionIDs is the ids of the criteria of data, a document of the acceptance
+// criteria format, that are not removed, in the order of the document: of an id that the
+// document has twice, its last entry counts. A removed that is null counts as none, as
+// the harness reads it. ok is false for a document that is no JSON
+// object with a list criteria.
+func liveCriterionIDs(data []byte) (ids []string, ok bool) {
+	var doc struct {
+		Criteria *[]struct {
+			ID      string          `json:"id"`
+			Removed json.RawMessage `json:"removed"`
+		} `json:"criteria"`
+	}
+	if json.Unmarshal(data, &doc) != nil || doc.Criteria == nil {
+		return nil, false
+	}
+	removed := map[string]bool{}
+	for _, c := range *doc.Criteria {
+		if _, seen := removed[c.ID]; !seen {
+			ids = append(ids, c.ID)
+		}
+		removed[c.ID] = c.Removed != nil && string(c.Removed) != "null"
+	}
+	return slices.DeleteFunc(ids, func(id string) bool { return removed[id] }), true
+}
+
 // readVerification is the failures that data, the bytes of a verification, records for
-// commit: one for each matrix row that is not_met, each criterion that was not verified
-// and each failed scenario; and met, the criteria that matrix has as met. cause is why
-// data is no verification of commit that qory can read, "" when it is one: no JSON
-// object, a required member that is missing, an id or a state that the schema does not
-// have, a target_version other than commit, or a matrix and a not_verified that are both
-// empty, which checked no criterion. Such a verification counts as none, and so do no
-// bytes, with the cause "".
-func readVerification(data []byte, commit string) (failures []verificationFailure, met map[string]bool, cause string) {
+// commit and criteria, the version of the acceptance criteria that the run reads: one for
+// each matrix row that is not_met, each criterion that was not verified, each criterion of
+// criteria.ids that neither matrix nor not_verified lists, and each failed scenario; and
+// met, the criteria that matrix has as met. cause is why data is no verification of
+// commit and criteria that qory can read, "" when it is one, and point the point of its
+// finding: no bytes; no JSON object, a required member that is missing, an id or a state
+// that the schema does not have, a target_version other than commit, or a matrix and a
+// not_verified that are both empty, which checked no criterion; a criteria_version other
+// than criteria's number; and criteria that qory cannot read. Such a verification counts
+// as none.
+func readVerification(data []byte, commit string, criteria criteriaVersion) (failures []verificationFailure, met map[string]bool, point, cause string) {
 	var v verificationFile
+	unread := func(cause string) ([]verificationFailure, map[string]bool, string, string) {
+		return nil, nil, textVerificationUnread, cause
+	}
 	switch {
 	case len(data) == 0:
-		return nil, nil, "The stage has no version of the verification."
+		return nil, nil, textNoVerification, "The stage has no version of the verification."
 	case json.Unmarshal(data, &v) != nil:
-		return nil, nil, "The newest verification is no JSON object with the members of a verification."
+		return unread("The newest verification is no JSON object with the members of a verification.")
 	case v.Matrix == nil:
-		return nil, nil, "The newest verification has no matrix."
+		return unread("The newest verification has no matrix.")
 	case v.NotVerified == nil:
-		return nil, nil, "The newest verification has no not_verified."
+		return unread("The newest verification has no not_verified.")
 	case v.FailedScenarios == nil:
-		return nil, nil, "The newest verification has no failed_scenarios."
+		return unread("The newest verification has no failed_scenarios.")
+	case v.CriteriaVersion == nil:
+		return unread("The newest verification has no criteria_version.")
 	case v.TargetVersion != commit:
-		return nil, nil, fmt.Sprintf("The target_version of the newest verification is %s, and the review reads commit %s.",
-			strconv.Quote(v.TargetVersion), commit)
+		return unread(fmt.Sprintf("The target_version of the newest verification is %s, and the review reads commit %s.",
+			strconv.Quote(v.TargetVersion), commit))
+	case criteria.why != "":
+		return nil, nil, textCriteriaUnread, criteria.why
+	case *v.CriteriaVersion != criteria.number:
+		return nil, nil, textOlderCriteria, fmt.Sprintf("The verification checked version %d of the acceptance criteria, not version %d.",
+			*v.CriteriaVersion, criteria.number)
 	case len(*v.Matrix) == 0 && len(*v.NotVerified) == 0:
-		return nil, nil, "The matrix and not_verified of the newest verification are both empty, so it checked no acceptance criterion."
+		return unread("The matrix and not_verified of the newest verification are both empty, so it checked no acceptance criterion.")
 	}
 	otherID := func(what, id string) string {
 		return fmt.Sprintf("The newest verification has the %s id %s, which has another form than the format allows.", what, strconv.Quote(id))
@@ -108,7 +158,7 @@ func readVerification(data []byte, commit string) (failures []verificationFailur
 	for _, row := range *v.Matrix {
 		switch {
 		case !criterionForm.MatchString(row.Criterion):
-			return nil, nil, otherID("criterion", row.Criterion)
+			return unread(otherID("criterion", row.Criterion))
 		case row.State == "met":
 			met[row.Criterion] = true
 		case row.State == "not_met":
@@ -118,12 +168,12 @@ func readVerification(data []byte, commit string) (failures []verificationFailur
 				fix:     fmt.Sprintf("Change the work so that the check of %s passes, then push the change.", row.Criterion),
 			}})
 		default:
-			return nil, nil, fmt.Sprintf("The newest verification has the state %s for %s, and a state is met or not_met.", strconv.Quote(row.State), row.Criterion)
+			return unread(fmt.Sprintf("The newest verification has the state %s for %s, and a state is met or not_met.", strconv.Quote(row.State), row.Criterion))
 		}
 	}
 	for _, n := range *v.NotVerified {
 		if !criterionForm.MatchString(n.Criterion) {
-			return nil, nil, otherID("criterion", n.Criterion)
+			return unread(otherID("criterion", n.Criterion))
 		}
 		failures = append(failures, verificationFailure{sourceCriterion, n.Criterion, checkText{
 			point:   fmt.Sprintf("Acceptance criterion %s was not verified.", n.Criterion),
@@ -131,9 +181,25 @@ func readVerification(data []byte, commit string) (failures []verificationFailur
 			fix:     fmt.Sprintf("Fix what kept the check of %s from running, then push the change.", n.Criterion),
 		}})
 	}
+	listed := map[string]bool{}
+	for _, row := range *v.Matrix {
+		listed[row.Criterion] = true
+	}
+	for _, n := range *v.NotVerified {
+		listed[n.Criterion] = true
+	}
+	for _, id := range criteria.ids {
+		if !listed[id] {
+			failures = append(failures, verificationFailure{sourceCriterion, id, checkText{
+				point:   fmt.Sprintf("Acceptance criterion %s was not verified.", id),
+				problem: "The verification does not list it.",
+				fix:     fmt.Sprintf("Start the stage again from the work item so that Verify checks %s.", id),
+			}})
+		}
+	}
 	for _, f := range *v.FailedScenarios {
 		if !scenarioForm.MatchString(f.Scenario) {
-			return nil, nil, otherID("scenario", f.Scenario)
+			return unread(otherID("scenario", f.Scenario))
 		}
 		failures = append(failures, verificationFailure{sourceScenario, f.Scenario, checkText{
 			point:   fmt.Sprintf("Demo %s failed.", f.Scenario),
@@ -141,7 +207,7 @@ func readVerification(data []byte, commit string) (failures []verificationFailur
 			fix:     fmt.Sprintf("Fix the cause, then push the change so that %s runs on the new commit.", f.Scenario),
 		}})
 	}
-	return failures, met, ""
+	return failures, met, "", ""
 }
 
 // sourceFailed is the events for the source kind and name whose check failed: a raise of a
@@ -184,33 +250,44 @@ func (w where) sourcePassed(found contracts.Findings, by, kind string, passed fu
 }
 
 // The points of the check finding verification: textNoVerification for a stage that
-// stored none, and textVerificationUnread for one whose newest qory cannot read as a
-// verification of the commit.
+// stored none, textVerificationUnread for one whose newest qory cannot read as a
+// verification of the commit, textOlderCriteria for one whose newest checked another
+// version of the acceptance criteria than the run reads, with its fix textVerifyAgain,
+// and textCriteriaUnread for criteria of the run that qory cannot read, with its fix
+// textStartAgain.
 const (
 	textNoVerification     = "Verify stored no verification for this commit."
 	textVerificationUnread = "The stage has no verification of this commit that qory can read."
+	textOlderCriteria      = "Verify stored no verification of the newest acceptance criteria."
+	textVerifyAgain        = "Verify again on the newest acceptance criteria."
+	textCriteriaUnread     = "The acceptance criteria could not be read."
+	textStartAgain         = "Start the stage again."
 )
 
 // verificationEvents is the events of the findings from data, the bytes of the newest
-// verification of the stage, for the review of commit. A stage with no verification of
-// commit that qory can read, see [readVerification], raises the blocking check finding
-// verification, or repeats the open one, and leaves each finding of a criterion or a
-// scenario as it is. A verification of commit closes that finding, and raises or repeats
-// one blocking finding for each failure. It closes an open finding of a criterion only
-// when matrix has the criterion as met, and repeats one of a criterion that it leaves
-// out, which no check shows as met. It closes each open finding of a scenario that it no
+// verification of the stage, for the review of commit on criteria, the acceptance
+// criteria that the run reads. A stage with no verification of commit and criteria that qory can read, see
+// [readVerification], raises the blocking check finding verification, or repeats the open
+// one, and leaves each finding of a criterion or a scenario as it is. A verification of
+// commit closes that finding, and raises or repeats one blocking finding for each failure.
+// It closes an open finding of a criterion when matrix has the criterion as met, or when
+// criteria no longer have it or have it removed, and repeats one of another criterion that
+// it leaves out, which no check shows as met. It closes each open finding of a scenario that it no
 // longer records as failed.
-func (w where) verificationEvents(r *refs, found contracts.Findings, data []byte, commit string) []contracts.FindingsPostEvent {
-	failures, met, cause := readVerification(data, commit)
+func (w where) verificationEvents(r *refs, found contracts.Findings, data []byte, commit string, criteria criteriaVersion) []contracts.FindingsPostEvent {
+	failures, met, point, cause := readVerification(data, commit, criteria)
 	if cause != "" {
-		point := textVerificationUnread
-		if len(data) == 0 {
-			point = textNoVerification
+		fix := "Start the stage again from the work item so that Verify runs on this commit. If the finding comes back, read the cause in the log of Verify's session."
+		switch point {
+		case textOlderCriteria:
+			fix = textVerifyAgain
+		case textCriteriaUnread:
+			fix = textStartAgain
 		}
 		return w.sourceFailed(r, found, byVerification, sourceCheck, verificationType, checkText{
 			point:   point,
 			problem: cause + " So no acceptance criterion counts as checked.",
-			fix:     "Start the stage again from the work item so that Verify runs on this commit. If the finding comes back, read the cause in the log of Verify's session.",
+			fix:     fix,
 		})
 	}
 	events := w.sourcePassed(found, byVerification, sourceCheck, func(name string) bool { return name == verificationType },
@@ -228,11 +305,19 @@ func (w where) verificationEvents(r *refs, found contracts.Findings, data []byte
 	events = append(events, w.sourcePassed(found, byVerification, sourceCriterion, func(name string) bool {
 		return met[name] && !failed[sourceCriterion+" "+name]
 	}, "The verification of this commit records the criterion as met.")...)
-	// A criterion that the verification leaves out was not checked: its finding stays open.
+	// A criterion that the verification leaves out was not checked: its finding stays open,
+	// unless the criteria that the run reads no longer have it, or have it removed.
 	for _, f := range found.Findings {
-		if n := f.Source.Name; f.Stage == w.stage && f.State == stateOpen && f.Source.Kind == sourceCriterion && !met[n] && !failed[sourceCriterion+" "+n] {
-			events = append(events, contracts.FindingsPostEvent{Kind: eventRepeat, By: byVerification, ID: f.ID})
+		n := f.Source.Name
+		if f.Stage != w.stage || f.State != stateOpen || f.Source.Kind != sourceCriterion || met[n] || failed[sourceCriterion+" "+n] {
+			continue
 		}
+		if criteria.ids != nil && !slices.Contains(criteria.ids, n) {
+			events = append(events, contracts.FindingsPostEvent{Kind: eventCloseFixed, By: byVerification, ID: f.ID,
+				Reason: "The acceptance criteria no longer have this criterion."})
+			continue
+		}
+		events = append(events, contracts.FindingsPostEvent{Kind: eventRepeat, By: byVerification, ID: f.ID})
 	}
 	return append(events, w.sourcePassed(found, byVerification, sourceScenario, func(name string) bool {
 		return !failed[sourceScenario+" "+name]

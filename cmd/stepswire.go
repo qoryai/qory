@@ -65,16 +65,20 @@ var stepsSince = time.Since
 // commands: the step manifest and the lock version it came from, the run's repositories
 // with their private git sources, the clones, and the folders. clonesDir is the folder
 // that [stepClonesDirOf] returned, and done removes it once the run ends, see
-// [stepsPlan.removeClones].
+// [stepsPlan.removeClones]. criteria is the version of the acceptance criteria that the
+// session reads and the lock is pinned to, of the type before_session.pinned_by.artifact,
+// see [beforeSessionVersion]; criteriaType is that type.
 type stepsPlan struct {
-	workflow  string
-	manifest  *stepmanifest.Manifest
-	source    stepSource
-	repos     []stepclone.Repository
-	clones    stepClones
-	under     string
-	clonesDir string
-	done      func() error
+	workflow     string
+	criteria     runapi.Version
+	criteriaType string
+	manifest     *stepmanifest.Manifest
+	source       stepSource
+	repos        []stepclone.Repository
+	clones       stepClones
+	under        string
+	clonesDir    string
+	done         func() error
 }
 
 // removeClones removes the folder of the clones on a disk image, see [stepvolume.ClonesDir].
@@ -122,7 +126,7 @@ func planSteps(ctx context.Context, s stepsSetup) (*stepsPlan, error) {
 			return nil, lockReadFailed(s.before, s.workflow, err)
 		}
 	}
-	m, src, err := readStepManifest(ctx, client, s.snapshot, s.plans, s.written, s.workflow, s.before, s.runLimit)
+	m, src, criteria, err := readStepManifest(ctx, client, s.snapshot, s.plans, s.written, s.workflow, s.before, s.runLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -162,7 +166,7 @@ func planSteps(ctx context.Context, s stepsSetup) (*stepsPlan, error) {
 	// The one call, before the first clone: it may set the cause of each clone's stop. ctx
 	// has the setup's deadline, the only limit on hdiutil.
 	folder, done := stepClonesDirOf(ctx, clonesDir, clones)
-	return &stepsPlan{workflow: s.workflow, manifest: m, source: src, repos: repos, clones: clones,
+	return &stepsPlan{workflow: s.workflow, criteria: criteria, criteriaType: s.before.PinnedBy.Artifact, manifest: m, source: src, repos: repos, clones: clones,
 		under: under, clonesDir: folder, done: done}, nil
 }
 

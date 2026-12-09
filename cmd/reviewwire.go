@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -161,11 +162,12 @@ type reviewJoinPlan struct {
 	// stepResults is the folder of the results of the steps before the Verify session,
 	// which the join reads read-only, and stepIDs the ids of the steps of its first pass,
 	// in the manifest's order. verification is the bytes of the newest verification of
-	// the stage, nil when the stage stored none that qory could read, see
-	// [reviewJoinPlan.inputs].
+	// the stage, nil when the stage stored none that qory could read, and criteria the
+	// acceptance criteria that the run reads, see [reviewJoinPlan.inputs].
 	stepResults  string
 	stepIDs      []string
 	verification []byte
+	criteria     criteriaVersion
 	// steps is the plan of the steps before session 1, whose manifest and private git
 	// sources the list of changed check files is made from, and further the copy of each
 	// further repository of put_back.base, see [reviewJoinPlan.writePutBack].
@@ -646,7 +648,17 @@ func (p *reviewJoinPlan) inputs(ctx context.Context, in string) (reviewSessionIn
 		return reviewSessionInputs{}, err
 	}
 	if p.verify {
-		verification, err := p.stageFile(ctx, filepath.Join(dir, verificationType), verificationType, "verification")
+		index, err := p.artifactIndex(ctx, "verification")
+		if err != nil {
+			return reviewSessionInputs{}, err
+		}
+		if index != nil {
+			p.criteria = criteriaVersion{number: p.steps.criteria.Number}
+			if p.criteria.ids, p.criteria.why, err = p.criteriaIDs(ctx, p.steps.criteria); err != nil {
+				return reviewSessionInputs{}, err
+			}
+		}
+		verification, err := p.stageFile(ctx, index, filepath.Join(dir, verificationType), verificationType, "verification")
 		if err != nil {
 			return reviewSessionInputs{}, err
 		}
@@ -663,7 +675,11 @@ func (p *reviewJoinPlan) inputs(ctx context.Context, in string) (reviewSessionIn
 		}
 		return r, err
 	}
-	report, err := p.stageFile(ctx, filepath.Join(dir, "build-report"), "build-report", "build report")
+	index, err := p.artifactIndex(ctx, "build report")
+	if err != nil {
+		return reviewSessionInputs{}, err
+	}
+	report, err := p.stageFile(ctx, index, filepath.Join(dir, "build-report"), "build-report", "build report")
 	if err != nil {
 		return reviewSessionInputs{}, err
 	}
@@ -712,21 +728,55 @@ func copyReadOnly(src, dst string) error {
 	return os.Chmod(dst, 0o444)
 }
 
-// stageFile fetches the newest version of the artifact type typ that the stage wrote, a
-// version that is neither cancelled nor a withdrawal, into the new folder dir, as one
-// read-only file, and returns its path; "" when no version qualifies. The newest is the
+// artifactIndex is the artifact index of the work item, read through the run API; nil
+// when the server has the feature workflow_model off. what names the file of the review
+// that the index is read for, such as "build report", in a stop.
+func (p *reviewJoinPlan) artifactIndex(ctx context.Context, what string) (*runapi.Index, error) {
+	index, err := p.client.Artifacts(ctx)
+	if featureOff(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, withCause(reviewStop("Reading the "+what+" failed, so the review did not start", shownError(err)), err)
+	}
+	return index, nil
+}
+
+// criteriaIDs is the ids of the criteria of v, the version of the acceptance criteria
+// that the run reads, that are not removed, see [liveCriterionIDs]; why is the cause when
+// qory cannot read the version: it has no one file <type>.json, the file has more than 16
+// MiB, or it is no document of acceptance criteria. A failed download stops the review.
+func (p *reviewJoinPlan) criteriaIDs(ctx context.Context, v runapi.Version) (ids []string, why string, err error) {
+	file := p.steps.criteriaType + ".json"
+	switch {
+	case len(v.Files) != 1 || v.Files[0].Filename != file:
+		return nil, fmt.Sprintf("Version %d of the acceptance criteria has no one file %s.", v.Number, file), nil
+	case v.Files[0].Size > maxLockFileBytes:
+		return nil, fmt.Sprintf("Version %d of the acceptance criteria has more than 16 MiB.", v.Number), nil
+	}
+	var buf bytes.Buffer
+	if err := p.client.Download(ctx, v.ID, v.Files[0], &buf); err != nil {
+		return nil, "", withCause(reviewStop("Fetching the acceptance criteria failed, so the review did not start", shownError(err)), err)
+	}
+	ids, ok := liveCriterionIDs(buf.Bytes())
+	if !ok {
+		return nil, fmt.Sprintf("Version %d of the acceptance criteria is no document of acceptance criteria.", v.Number), nil
+	}
+	return ids, "", nil
+}
+
+// stageFile fetches the newest version of the artifact type typ that the stage wrote, of
+// those that index lists, a version that is neither cancelled nor a withdrawal, into the
+// new folder dir, as one read-only file, and returns its path; "" when no version
+// qualifies or index is nil. The newest is the
 // one with the latest time, then the highest number. A version with another number of
 // files than one is an error: the member is one file. what names the type in a stop,
 // such as "build report". The type is a parameter because the start artifacts of a
 // session hold only the plan types that a gate approved, never a type that the stage
 // writes, such as build-report or verification.
-func (p *reviewJoinPlan) stageFile(ctx context.Context, dir, typ, what string) (string, error) {
-	index, err := p.client.Artifacts(ctx)
-	if featureOff(err) {
+func (p *reviewJoinPlan) stageFile(ctx context.Context, index *runapi.Index, dir, typ, what string) (string, error) {
+	if index == nil {
 		return "", nil
-	}
-	if err != nil {
-		return "", withCause(reviewStop("Reading the "+what+" failed, so the review did not start", shownError(err)), err)
 	}
 	found := newestOfType(index, typ, p.stage)
 	if found == nil {

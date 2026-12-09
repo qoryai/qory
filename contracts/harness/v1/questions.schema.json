@@ -153,7 +153,8 @@
         "option": {"description": "The title of the option the run chose. The title is one of the question's option titles, which a JSON Schema cannot check.", "$ref": "#/$defs/option_title"},
         "reason": {"description": "Why the run chose the option, plain text in 1 or 2 sentences.", "$ref": "#/$defs/short_text"},
         "run": {"$ref": "#/$defs/run_at/properties/run"},
-        "at": {"$ref": "#/$defs/run_at/properties/at"}
+        "at": {"$ref": "#/$defs/run_at/properties/at"},
+        "changed": {"description": "The kind of change a run made to something a person approved or answered, as the module names it.", "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$"}
       }
     },
     "option_title": {

@@ -18,6 +18,9 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Added
 
+- A decided question's `decision` may have `changed`: the kind of change a run made to
+  something a person approved or answered, as the module names it, such as `criterion` or
+  `already_met`. See [the questions format](contracts/harness/v1/README.md#the-questions-format).
 - A run whose documents set `shared_run` and that pushes a work branch merges the target's
   default branch into it before the first session and after each session, in a step of
   kind `merge`, unless `base_held` is true. A conflict prints `qory run: Conflicts with <base> in:
@@ -180,7 +183,7 @@ release may change what an existing document does, and states it under Upgrading
   read target stops the session with a line that names the repository.
 - A workflow that declares `before_session` runs the steps of a step manifest in step
   containers before its session, and the session reads their results, read-only, from
-  `qory.step_results`. The manifest is the one in the earliest version that its `pushed_by`
+  `qory.step_results`. The manifest is the one in the newest version that its `pushed_by`
   workflow pushed for the approved version of `pinned_by`. The steps and the session share
   the run's time limit.
 - qory removes the setup container before such a session starts, and empties the
@@ -2979,6 +2982,21 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- A verification counts only for the version of the acceptance criteria that the run
+  reads, the one the lock is pinned to. A verification now has the required member
+  `criteria_version`, the version of the criteria that Verify checked. An earlier round's
+  verification of the same commit on older criteria raises the blocking finding `Verify
+  stored no verification of the newest acceptance criteria.` It counted before, so a work
+  item could pass unverified on newer criteria. Criteria that qory cannot read raise the
+  blocking finding `The acceptance criteria could not be read.` See
+  [A review after Verify](docs/run.md#a-review-after-verify).
+- A criterion of those acceptance criteria that a verification leaves out raises the
+  blocking finding `Acceptance criterion <id> was not verified.` A verification that left
+  a criterion out could pass. The finding of a criterion that the criteria no longer have,
+  or have removed, closes; it stayed open.
+- A review session that records a verdict and leaves no report gets its round: its
+  findings, such as those of the verification and the locked checks, are raised and
+  closed. qory posted nothing for it, so findings that no longer held stayed open.
 - A full suite whose own command writes `skipped` to the suite's status no longer counts as
   skipped: qory posts `escalate` with the point `The agents' tests changed the full suite's
   result, so Qory can't trust it.` and the fix `Run another round to have them fix it.` See

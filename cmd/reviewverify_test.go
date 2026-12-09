@@ -125,11 +125,22 @@ func (l *liveLedger) points() []string {
 	return out
 }
 
-// verificationFor is a verification of commit whose matrix has rows, with notVerified and
-// failed as the items of not_verified and failed_scenarios.
+// verificationFor is a verification of commit on version 3 of the acceptance criteria,
+// the approved version of [stepsRepo], whose matrix has rows, with notVerified and failed
+// as the items of not_verified and failed_scenarios.
 func verificationFor(commit, rows, notVerified, failed string) []byte {
-	return []byte(fmt.Sprintf(`{"target_version":%q,"matrix":[%s],"not_verified":[%s],"failed_scenarios":[%s],"model_families":["example"]}`,
-		commit, rows, notVerified, failed))
+	return verificationOn(commit, 3, rows, notVerified, failed)
+}
+
+// twoCriteria is a document of check-criteria with the criteria ac-1 and ac-2, and ac-3,
+// removed.
+const twoCriteria = `{"summary":"The price page shows the new price.","criteria":[{"id":"ac-1","text":"The page shows 12.50.","check":"Open the page."},` +
+	`{"id":"ac-2","text":"The footer shows 12.50.","check":"Open the page."},{"id":"ac-3","text":"Old.","check":"None.","removed":{"reason":"Dropped."}}]}`
+
+// verificationOn is [verificationFor] on version criteria of the acceptance criteria.
+func verificationOn(commit string, criteria int, rows, notVerified, failed string) []byte {
+	return []byte(fmt.Sprintf(`{"target_version":%q,"criteria_version":%d,"matrix":[%s],"not_verified":[%s],"failed_scenarios":[%s],"model_families":["example"]}`,
+		commit, criteria, rows, notVerified, failed))
 }
 
 // metRow is the matrix row of the criterion ac-1, met.
@@ -163,6 +174,13 @@ type verifyReview struct {
 	// work, when set, makes the work item's branch in place of [verifyWork] and returns the
 	// commit under review.
 	work func(p *pushRepo) string
+	// criteria, when above 3, is a newer version of the acceptance criteria than the
+	// approved version 3, which the run reads and the lock pins; criteriaDoc, when set, is
+	// the document of version 3.
+	criteria    int
+	criteriaDoc string
+	// noReport, when true, makes code-reviewer leave no report.
+	noReport bool
 }
 
 // verifyReviewRun is a Verify run of two sessions with [verifyStack]: session 1 is hello,
@@ -198,6 +216,7 @@ func verifyReviewRun(t *testing.T, l *liveLedger, v verifyReview) (r pushed, joi
 				lock = v.lock(p)
 			}
 			s = stepsOn(t, p, lockOf{lock, "write-checks"})
+			s.newer, s.approvedDoc = v.criteria, v.criteriaDoc
 			p.runStep = func(_ context.Context, spec session.StepSpec) (*session.StepResult, error) {
 				s.mu.Lock()
 				s.specs = append(s.specs, spec)
@@ -209,7 +228,9 @@ func verifyReviewRun(t *testing.T, l *liveLedger, v verifyReview) (r pushed, joi
 			if v.review != nil {
 				v.review(p, seen)
 			}
-			writeReport(t, seen, "code-reviewer", report)
+			if !v.noReport {
+				writeReport(t, seen, "code-reviewer", report)
+			}
 		}}
 	answers := v.answers
 	if answers == nil {
@@ -287,37 +308,54 @@ func TestTheReviewAfterVerifyJoinsReadOnlyWithTheVerificationAndTheStepResults(t
 // met, the locked check exited with 0 and the reviewer raised nothing, and
 // changes-requested, with one blocking finding for each cause, for a row that is not met,
 // a criterion that was not verified, a failed scenario, a stage with no verification, a
-// verification of another commit, a locked check that failed, and a reviewer's finding.
+// verification of another commit, a verification of the commit on another version of the
+// criteria than the run reads, older or newer, a criterion of those criteria that the
+// verification leaves out, a locked check that failed, and a reviewer's finding. A newer
+// version of the criteria that no gate approved does not make a verification stale.
 func TestQorySendsTheVerdictOfTheReviewAfterVerify(t *testing.T) {
 	blocking := `{"reviewer":"code-reviewer","findings":[{"severity":"blocking","quote":"earlier","file":"earlier.txt","line":1,` +
 		`"point":"The check reads no result.","problem":"The check passes with no result.","fix":"Read the result.","proof":"failing check: the check passes with no result file."}]}`
 	for _, c := range []struct {
 		name         string
 		verification func(head string) []byte
+		criteria     int
 		exit         int
 		report       string
 		verdict      string
 		points       []string
 	}{
-		{"every criterion met", allMet, 0, "", "passed", nil},
+		{"every criterion met", allMet, 0, 0, "", "passed", nil},
+		{"a newer version of the criteria that no gate approved", allMet, 4, 0, "", "passed", nil},
+		{"a verification of criteria newer than the run reads", func(head string) []byte { return verificationOn(head, 4, metRow, "", "") }, 4, 0, "", "changes-requested",
+			[]string{"verification: Verify stored no verification of the newest acceptance criteria."}},
+		{"an earlier verification of the commit on older criteria", func(head string) []byte { return verificationOn(head, 2, metRow, "", "") }, 0, 0, "", "changes-requested",
+			[]string{"verification: Verify stored no verification of the newest acceptance criteria."}},
+		{"a criterion of the criteria that the verification leaves out", allMet, 5, 0, "", "changes-requested",
+			[]string{"verification: Acceptance criterion ac-2 was not verified."}},
 		{"a row that is not met", func(head string) []byte {
 			return verificationFor(head, metRow+`,{"criterion":"ac-2","state":"not_met","evidence":"The locked check failed: exit 1."}`, "", "")
-		}, 0, "", "changes-requested", []string{"verification: Acceptance criterion ac-2 is not met."}},
+		}, 0, 0, "", "changes-requested", []string{"verification: Acceptance criterion ac-2 is not met."}},
 		{"a criterion that was not verified", func(head string) []byte {
 			return verificationFor(head, metRow, `{"criterion":"ac-3","reason":"The service did not start."}`, "")
-		}, 0, "", "changes-requested", []string{"verification: Acceptance criterion ac-3 was not verified."}},
+		}, 0, 0, "", "changes-requested", []string{"verification: Acceptance criterion ac-3 was not verified."}},
 		{"a failed scenario", func(head string) []byte {
 			return verificationFor(head, metRow, "", `{"scenario":"scenario-2","cause":"The page showed an error."}`)
-		}, 0, "", "changes-requested", []string{"verification: Demo scenario-2 failed."}},
-		{"no verification", nil, 0, "", "changes-requested", []string{"verification: Verify stored no verification for this commit."}},
-		{"a verification of another commit", func(string) []byte { return allMet(strings.Repeat("9", 40)) }, 0, "", "changes-requested",
+		}, 0, 0, "", "changes-requested", []string{"verification: Demo scenario-2 failed."}},
+		{"no verification", nil, 0, 0, "", "changes-requested", []string{"verification: Verify stored no verification for this commit."}},
+		{"a verification of another commit", func(string) []byte { return allMet(strings.Repeat("9", 40)) }, 0, 0, "", "changes-requested",
 			[]string{"verification: The stage has no verification of this commit that qory can read."}},
-		{"a locked check that failed", allMet, 3, "", "changes-requested", []string{"locked-checks: Locked check check failed with exit status 3."}},
-		{"a finding of the reviewer", allMet, 0, blocking, "changes-requested", []string{"code-reviewer: The check reads no result."}},
+		{"a locked check that failed", allMet, 0, 3, "", "changes-requested", []string{"locked-checks: Locked check check failed with exit status 3."}},
+		{"a finding of the reviewer", allMet, 0, 0, blocking, "changes-requested", []string{"code-reviewer: The check reads no result."}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			// With criteria 5, version 3, which the run reads, has ac-1 and ac-2; otherwise
+			// ac-1 alone.
+			doc := ""
+			if c.criteria == 5 {
+				doc = twoCriteria
+			}
 			l := &liveLedger{}
-			r, joins, p, _, _ := verifyReviewRun(t, l, verifyReview{verification: c.verification, exit: c.exit, report: c.report})
+			r, joins, p, _, _ := verifyReviewRun(t, l, verifyReview{verification: c.verification, criteria: c.criteria, exit: c.exit, report: c.report, criteriaDoc: doc})
 			r.wantsClose(t, event.StateSucceeded, 0)
 			if len(joins) != 2 {
 				t.Fatalf("%d joins, want 2\n%s", len(joins), r.out)
@@ -426,6 +464,54 @@ func TestAReviewAfterVerifyThatRecordsChangesRequestedGetsItsRoundAndNoVerdict(t
 	}
 	if len(p.api.verdicts) != 0 {
 		t.Errorf("qory sent the verdicts %v, want none: the session recorded one", p.api.verdicts)
+	}
+}
+
+// TestAReviewAfterVerifyThatRecordsAVerdictAndLeavesNoReportGetsItsRound is a review
+// after Verify whose session records changes-requested and leaves no report: qory posts
+// the round with no finding of a report, the open finding of the missing verification
+// closes, since the stage now has one, the failed locked check raises its finding, and
+// qory sends no verdict.
+func TestAReviewAfterVerifyThatRecordsAVerdictAndLeavesNoReportGetsItsRound(t *testing.T) {
+	l := &liveLedger{}
+	l.got.Findings = []contracts.Finding{{ID: "f1", Stage: "a", State: "open", Severity: "blocking",
+		Source: contracts.FindingSource{Kind: "check", Name: "verification"}}}
+	r, joins, p, _, _ := verifyReviewRun(t, l, verifyReview{verification: allMet, exit: 3, noReport: true, review: func(p *pushRepo, _ *reviewSeen) {
+		p.api.addVersion("verdict", "verdict.json", []byte(`{"verdict":"changes-requested"}`))
+	}})
+	r.wantsClose(t, event.StateSucceeded, 0)
+	if len(joins) != 2 {
+		t.Fatalf("%d joins, want 2\n%s", len(joins), r.out)
+	}
+	if want := []string{"locked-checks: Locked check check failed with exit status 3."}; !slices.Equal(l.points(), want) {
+		t.Errorf("the raises are %q, want %q", l.points(), want)
+	}
+	if len(l.got.Findings) == 0 || l.got.Findings[0].State != "fixed" {
+		t.Errorf("the findings are %+v, want f1 closed", l.got.Findings)
+	}
+	if len(p.api.verdicts) != 0 {
+		t.Errorf("qory sent the verdicts %v, want none: the session recorded one", p.api.verdicts)
+	}
+}
+
+// TestAReviewAfterVerifyThatRecordsPassedAndLeavesNoReportGetsItsRound is a review after
+// Verify whose session records passed and leaves no report while a locked check failed:
+// qory posts the round with no finding of a report, and sends changes-requested, since
+// the finding of the locked check blocks.
+func TestAReviewAfterVerifyThatRecordsPassedAndLeavesNoReportGetsItsRound(t *testing.T) {
+	l := &liveLedger{}
+	r, joins, p, _, _ := verifyReviewRun(t, l, verifyReview{verification: allMet, exit: 3, noReport: true, review: func(p *pushRepo, _ *reviewSeen) {
+		p.api.addVersion("verdict", "verdict.json", []byte(`{"verdict":"passed"}`))
+	}})
+	r.wantsClose(t, event.StateSucceeded, 0)
+	if len(joins) != 2 {
+		t.Fatalf("%d joins, want 2\n%s", len(joins), r.out)
+	}
+	if want := []string{"locked-checks: Locked check check failed with exit status 3."}; !slices.Equal(l.points(), want) {
+		t.Errorf("the raises are %q, want %q", l.points(), want)
+	}
+	if len(p.api.verdicts) != 1 || verdictOf(t, p.api.verdicts[0]) != "changes-requested" {
+		t.Errorf("the verdicts are %v, want one changes-requested", p.api.verdicts)
 	}
 }
 

@@ -61,12 +61,16 @@ type seen struct {
 }
 
 // stepsRepo is a write run of the workflow hello, which declares [stepsBefore], with the
-// run API of a work item whose check-criteria has the approved version 3 and whose
-// check-lock has the versions locks.
+// run API of a work item whose check-criteria has the approved version 3, and the newer
+// version newer when it is above 3, which no gate approved, and whose check-lock has the
+// versions locks. Each version of check-criteria has the file check-criteria.json:
+// approvedDoc for version 3 when it is set, and [criteriaDoc] otherwise.
 type stepsRepo struct {
 	*pushRepo
-	mu    sync.Mutex
-	locks []lockOf
+	mu          sync.Mutex
+	locks       []lockOf
+	newer       int
+	approvedDoc string
 	// specs are the specs of each step, setups each setup spec, and session what the agent's
 	// session saw.
 	specs   []session.StepSpec
@@ -105,6 +109,10 @@ func stepsOn(t *testing.T, p *pushRepo, locks ...lockOf) *stepsRepo {
 	}
 	p.api.other = func(w http.ResponseWriter, r *http.Request) bool {
 		var n int
+		if _, err := fmt.Sscanf(r.URL.Path, "/v1/runs/r/artifacts/cr_%d/files/check-criteria.json", &n); err == nil && (n == 3 || n == s.newer) {
+			w.Write([]byte(s.criteriaOf(n)))
+			return true
+		}
 		if _, err := fmt.Sscanf(r.URL.Path, "/v1/runs/r/artifacts/lk_%d/files/check-lock.json", &n); err != nil || n < 1 || n > len(s.locks) {
 			return other != nil && other(w, r)
 		}
@@ -166,9 +174,20 @@ func see(spec session.SessionSpec) *seen {
 // artifacts are the artifacts that s adds to the index: check-criteria with the approved
 // version 3, and check-lock with s.locks.
 func (s *stepsRepo) artifacts() []any {
+	file := func(n int) []any {
+		doc := s.criteriaOf(n)
+		sum := sha256.Sum256([]byte(doc))
+		return []any{map[string]any{"filename": "check-criteria.json", "content_type": "application/json", "size": len(doc), "sha256": hex.EncodeToString(sum[:])}}
+	}
 	criteria := map[string]any{"type": "check-criteria", "name": "main", "approved_version": "cr_3", "newest_version": 3,
 		"versions": []any{map[string]any{"id": "cr_3", "number": 3, "stage_id": "st_x", "at": "2026-11-02T08:00:00Z",
-			"writer": map[string]any{"kind": "run", "run_id": "r-criteria"}, "files": []any{}, "approvals": []any{}}}}
+			"writer": map[string]any{"kind": "run", "run_id": "r-criteria"}, "files": file(3), "approvals": []any{}}}}
+	if s.newer > 3 {
+		criteria["newest_version"] = s.newer
+		criteria["versions"] = append(criteria["versions"].([]any), map[string]any{"id": fmt.Sprintf("cr_%d", s.newer), "number": s.newer,
+			"stage_id": "st_x", "at": "2026-11-02T09:00:00Z", "writer": map[string]any{"kind": "run", "run_id": "r-criteria-newer"},
+			"files": file(s.newer), "approvals": []any{}})
+	}
 	if len(s.locks) == 0 {
 		return []any{criteria}
 	}
@@ -191,6 +210,17 @@ func (s *stepsRepo) artifacts() []any {
 	return []any{criteria, lock}
 }
 
+// criteriaDoc is the document of check-criteria with the one criterion ac-1.
+const criteriaDoc = `{"summary":"The price page shows the new price.","criteria":[{"id":"ac-1","text":"The page shows 12.50.","check":"Open the page."}]}`
+
+// criteriaOf is the document of version n of check-criteria.
+func (s *stepsRepo) criteriaOf(n int) string {
+	if n == 3 && s.approvedDoc != "" {
+		return s.approvedDoc
+	}
+	return criteriaDoc
+}
+
 // stepsOrder is calls up to the first removal of the setup container, with only the setup,
 // the steps and that removal. The push step removes the setup container again after the
 // session, which Forager takes as done.
@@ -209,11 +239,12 @@ func stepsOrder(calls []string) []string {
 // source.json and the step's result.json and result file, at the path that inputs.json has
 // in qory.step_results. The step's result file is in the results and not in the session's
 // checkout: a check's result comes from the step results alone. Of three versions of the
-// lock, the earliest that write-checks pushed for criteria 3 runs, not one of another
-// workflow before it or a newer one of write-checks. The results go when the run ends.
+// lock, the newest that write-checks pushed for criteria 3 runs, not the earlier one of
+// write-checks that it replaces or a newer one of another workflow. The results go when
+// the run ends.
 func TestTheStepsRunBeforeTheSessionThatReadsTheirResults(t *testing.T) {
-	s := newStepsRepo(t, nil, lockOf{stepsLock(3, "other"), "implement-changes"},
-		lockOf{stepsLock(3, "check"), "write-checks"}, lockOf{stepsLock(3, "newer"), "write-checks"})
+	s := newStepsRepo(t, nil, lockOf{stepsLock(3, "earlier"), "write-checks"},
+		lockOf{stepsLock(3, "check"), "write-checks"}, lockOf{stepsLock(3, "other"), "implement-changes"})
 	s.step = func(dir string) { writeFile(t, filepath.Join(dir, "out", "check.json"), `{"passed":true}`) }
 	r := s.run(t, nil, nil)
 	if r.err != nil {

@@ -48,35 +48,36 @@ const (
 // [beforeSessionVersion]: the version that the session reads. The step manifest is that of
 // [pinnedLock], read through the run API, since the snapshot has no version of
 // before.Artifact that no gate approved. It returns the manifest, checked by
-// [stepmanifest.Parse], with the version it came from.
+// [stepmanifest.Parse], with the version it came from and criteria, the version of
+// before.PinnedBy.Artifact that the session reads and the lock is pinned to.
 //
 // A run with no run API, no snapshot, or a server with the feature workflow_model off
 // stops with [textLockNoArtifacts]. A manifest that Parse refuses stops with
 // [textLockManifest], harness_invalid: the harness's workflow wrote it.
 func readStepManifest(ctx context.Context, client *runapi.Client, snapshot string, plans, written []string, name string,
-	before stack.BeforeSession, runLimit time.Duration) (*stepmanifest.Manifest, stepSource, error) {
+	before stack.BeforeSession, runLimit time.Duration) (*stepmanifest.Manifest, stepSource, runapi.Version, error) {
 	noArtifacts := fmt.Errorf(textLockNoArtifacts, name, before.Artifact)
 	if client == nil || snapshot == "" {
-		return nil, stepSource{}, noArtifacts
+		return nil, stepSource{}, runapi.Version{}, noArtifacts
 	}
 	index, err := client.Artifacts(ctx)
 	if featureOff(err) {
-		return nil, stepSource{}, noArtifacts
+		return nil, stepSource{}, runapi.Version{}, noArtifacts
 	}
 	if err != nil {
-		return nil, stepSource{}, lockReadFailed(before, name, err)
+		return nil, stepSource{}, runapi.Version{}, lockReadFailed(before, name, err)
 	}
 	launched, err := snapshotIndexOf(snapshot)
 	if err != nil {
-		return nil, stepSource{}, startArtifactsCopyFailed("reading the index of the session's start artifacts", err)
+		return nil, stepSource{}, runapi.Version{}, startArtifactsCopyFailed("reading the index of the session's start artifacts", err)
 	}
 	_, criteria, err := beforeSessionVersion(launched.Artifacts, plans, written, name, before, true)
 	if err != nil {
-		return nil, stepSource{}, err
+		return nil, stepSource{}, runapi.Version{}, err
 	}
 	src, raw, err := pinnedLock(ctx, client, index, before, criteria.Number, name)
 	if err != nil {
-		return nil, stepSource{}, err
+		return nil, stepSource{}, runapi.Version{}, err
 	}
 	m, err := stepmanifest.Parse(raw, runLimit)
 	if err != nil {
@@ -84,10 +85,10 @@ func readStepManifest(ctx context.Context, client *runapi.Client, snapshot strin
 		if rest != "" {
 			first += "\n  " + strings.ReplaceAll(rest, "\n", "\n  ")
 		}
-		return nil, stepSource{}, &reasonError{code: string(contracts.EndCodeHarnessInvalid),
+		return nil, stepSource{}, runapi.Version{}, &reasonError{code: string(contracts.EndCodeHarnessInvalid),
 			text: fmt.Sprintf(textLockManifest, first, src.Version, src.Artifact, before.PushedBy)}
 	}
-	return m, src, nil
+	return m, src, criteria, nil
 }
 
 // snapshotIndexOf reads index.json of the launch snapshot in the folder snapshot.
@@ -112,7 +113,7 @@ func lockReadFailed(before stack.BeforeSession, name string, err error) error {
 // pinnedLock is the version of the artifact type before.Artifact whose step manifest the
 // session of the workflow name runs, of the artifacts that index lists, and the bytes of
 // the manifest, the member before.Member of the version's document. Of the artifacts of
-// the type, it reads the one named main, or else the only one. The version is the earliest
+// the type, it reads the one named main, or else the only one. The version is the newest
 // one, by number, that:
 //   - is neither a withdrawal nor a version of a run that a member cancelled;
 //   - a run of the workflow before.PushedBy pushed: writer.workflow is that name, so a
@@ -121,13 +122,16 @@ func lockReadFailed(before stack.BeforeSession, name string, err error) error {
 //     of the version of before.PinnedBy.Artifact that the session reads.
 //
 // The version's document is its file <type>.json, the one file of a structured type, read
-// through client and checked against the index. A later version of the same criteria, such
-// as a lock made again, is never run, nor is a version that another workflow pushed.
+// through client and checked against the index. The newest runs because a lock made again
+// replaces the earlier one for the same criteria: when the agents lock the checks again,
+// the steps run the new lock. Only a session of before.PushedBy may push the type, see
+// [withheldByPushedBy], and every changed check shows on the gate card where a member
+// approves. A version that another workflow pushed never runs.
 //
 // It stops with [textLockNone] when no version qualifies, [textLockSeveral] for several
 // artifacts of the type and none named main, and [textLockBroken], harness_invalid, for a
 // version of the workflow whose document cannot be read: a document that is not read
-// cannot be compared, and skipping it could run a later version of the same criteria.
+// cannot be compared, and skipping it could run an earlier version that it replaces.
 func pinnedLock(ctx context.Context, client *runapi.Client, index *runapi.Index, before stack.BeforeSession, criteria int, name string) (stepSource, []byte, error) {
 	none := fmt.Errorf(textLockNone, before.PushedBy, before.Artifact, criteria, before.PinnedBy.Artifact, name)
 	var all []runapi.Artifact
@@ -144,7 +148,7 @@ func pinnedLock(ctx context.Context, client *runapi.Client, index *runapi.Index,
 		return stepSource{}, nil, fmt.Errorf(textLockSeveral, before.PushedBy, before.Artifact, len(all), before.Artifact, name)
 	}
 	versions := slices.Clone(all[chosen].Versions)
-	slices.SortStableFunc(versions, func(a, b runapi.Version) int { return a.Number - b.Number })
+	slices.SortStableFunc(versions, func(a, b runapi.Version) int { return b.Number - a.Number })
 	file := before.Artifact + ".json"
 	for _, v := range versions {
 		if v.Withdrawn || v.Cancelled || v.Writer.Kind != "run" || v.Writer.Workflow == nil || *v.Writer.Workflow != before.PushedBy {

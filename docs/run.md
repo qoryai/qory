@@ -8077,8 +8077,9 @@ qory sends no verdict after a post that failed.
   `passed` gets 409 `open_blocking_findings`, qory sends `changes-requested`.
 - When the session recorded `changes-requested` or `escalate`, qory posts the events and
   sends no verdict; after a `passed`, it sends the verdict of the round too. When the
-  session recorded a verdict and left no report, qory posts nothing: no `report-<role>`
-  finding is raised, repeated or closed.
+  session recorded a verdict and left no report, the round has no event of a report: no
+  `report-<role>` finding is raised or repeated. A `report-<role>` finding of a role that
+  is no longer expected still closes, and so do the other findings of the round.
 - The full suite of a session raises the check finding `suite` when it is red, did not
   start or was stopped, repeats it while it is open, and closes it as fixed when the suite
   is green. qory posts it where it posts the verdict of the suite, so a session that did
@@ -8314,8 +8315,11 @@ them open:
 |---|---|---|---|
 | The stage stored no verification | check `verification` | `verification` | `Verify stored no verification for this commit.` |
 | The newest verification of the stage is one that qory cannot read as a verification of the commit, see the list after this table | check `verification` | `verification` | `The stage has no verification of this commit that qory can read.` |
+| The newest verification of the stage has a `criteria_version` other than the version of the acceptance criteria that the run reads, see the paragraph after the list | check `verification` | `verification` | `Verify stored no verification of the newest acceptance criteria.` |
 | A row of `matrix` has the state `not_met` | criterion `<id>` | `verification` | `Acceptance criterion <id> is not met.` |
 | A criterion is in `not_verified` | criterion `<id>` | `verification` | `Acceptance criterion <id> was not verified.` |
+| qory cannot read the file of the acceptance criteria that the run reads, see the paragraph after the list | check `verification` | `verification` | `The acceptance criteria could not be read.` |
+| A criterion of the acceptance criteria that the run reads, not removed, is in neither `matrix` nor `not_verified` | criterion `<id>` | `verification` | `Acceptance criterion <id> was not verified.` |
 | A scenario is in `failed_scenarios` | scenario `<id>` | `verification` | `Demo <id> failed.` |
 | A locked check of the first pass did not succeed, see the second list | check `locked-check-<step id>` | `locked-checks` | see the list |
 
@@ -8323,15 +8327,28 @@ qory cannot read a verification, and the problem of the finding has the cause, w
 
 - qory could not fetch its file;
 - it is no JSON object, or a member that qory reads has another JSON type;
-- it has no `matrix`, no `not_verified` or no `failed_scenarios`;
+- it has no `criteria_version`, `matrix`, `not_verified` or `failed_scenarios`;
 - its `target_version` is another commit than the one under review;
 - `matrix` and `not_verified` are both empty, so no criterion was checked;
 - an id or a state has a form that `verification.schema.json` does not have.
 
+The version of the acceptance criteria that the run reads is the one that the lock is
+pinned to: the approved version of `before_session.pinned_by.artifact` in the launch
+snapshot of Verify's session, see [The steps before the session](#the-steps-before-the-session).
+A newer version that no gate approved does not count. A verification of another version,
+such as one of an earlier round on the same commit, counts as none. qory reads the
+version's one file, `<type>.json`, for the ids of the criteria that are not removed. A
+version with another number of files, a file of more than 16 MiB, or a file that is no
+document of acceptance criteria makes every verification count as none, and a failed
+download stops the run with `Fetching the acceptance criteria failed, so the review did not start`
+on line 1.
+
 A finding of the check `verification` closes as fixed when the stage has a verification
-of the commit. A finding of a criterion closes only when `matrix` has the criterion as
-`met`: while a later verification leaves the criterion out, qory repeats the finding. A
-finding of a scenario closes when `failed_scenarios` no longer has the scenario.
+of the commit and of that version of the criteria. A finding of a criterion closes when
+`matrix` has the criterion as `met`, or when that version no longer has the criterion or
+has it removed. While a later verification leaves another criterion out, qory repeats its
+finding. A finding of a scenario closes when `failed_scenarios` no longer has the
+scenario.
 
 A locked check of the first pass gets one finding, for the first cause in this order:
 
@@ -8354,8 +8371,8 @@ pass raises no finding here: the reviewers judge its results.
 qory then sends the verdict as for a review join: `passed` when no blocking finding of
 the stage is open, `changes-requested` otherwise, and none when the review session
 recorded `changes-requested` or `escalate`. A review session that recorded a verdict and
-left no report gets no round: qory posts none of the findings above for it, and none
-closes.
+left no report still gets the findings above, raised and closed, with no finding of a
+report.
 
 #### The list of changed check files
 
@@ -8674,7 +8691,7 @@ with `wall.setup: inside`, stops before the setup and closes `failed` with
 **Which manifest runs.** qory reads the work item's artifacts through the run API. The
 version of `pinned_by.artifact` is the approved version in the session's launch snapshot.
 Of the artifacts of type `artifact`, qory reads the one named `main`, or the only one, and
-runs the manifest of its earliest version, by number, that:
+runs the manifest of its newest version, by number, that:
 
 - is neither withdrawn nor a version of a cancelled run;
 - a run of the workflow `pushed_by` wrote: its `writer.workflow` is that name. A version of a
@@ -8682,7 +8699,9 @@ runs the manifest of its earliest version, by number, that:
 - has the member `pinned_by.member`, a whole number, equal to the number of that approved
   version.
 
-A newer version for the same approved version, such as a lock made again, never runs. The
+A lock made again for the same approved version replaces the earlier one, so the newest
+runs. Only a session of `pushed_by` may push the type. A version of that workflow whose
+file qory cannot read stops the run, so an earlier version never runs in its place. The
 version has one file, `<type>.json`, a JSON object of at most 16 MiB, whose member `member`
 is the step manifest ([step-manifest.schema.json](../contracts/harness/v1/step-manifest.schema.json)).
 
