@@ -14,6 +14,7 @@ import (
 	"github.com/qoryai/forager/session"
 
 	"github.com/qoryai/qory/internal/config"
+	"github.com/qoryai/qory/internal/testenv"
 )
 
 // testEnginePassword is a password of the engine proxy file's shape: 43 characters of
@@ -24,17 +25,17 @@ const testEnginePassword = "FakeEngineProxyPassword-0123456789abcdefghg"
 // that quotes the file shows.
 const engineMarker = "zz-file-content-zz"
 
-// engineFile writes body into a file of a new folder with mode perm, and returns its
-// path.
+// engineFile writes body into a file of a new folder of the user's group with mode perm,
+// and returns its path. The folder's group keeps a setgid bit of perm on the file.
 func engineFile(t *testing.T, body string, perm os.FileMode) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "engine-proxy.json")
+	dir := t.TempDir()
+	testenv.OwnGroup(t, dir)
+	path := filepath.Join(dir, "engine-proxy.json")
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(path, perm); err != nil {
-		t.Fatal(err)
-	}
+	testenv.Chmod(t, path, perm)
 	return path
 }
 

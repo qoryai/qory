@@ -12,6 +12,7 @@ import (
 	"github.com/qoryai/qory/internal/compose"
 	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/stack"
+	"github.com/qoryai/qory/internal/testenv"
 )
 
 // appModule is the module app at a new temporary directory with its links resolved, with
@@ -239,11 +240,10 @@ func TestCopyKeepsTheModeWithoutWideBits(t *testing.T) {
 		"setuid.sh":  0o755 | os.ModeSetuid,
 		"group.sh":   0o775 | os.ModeSetgid,
 	}
+	testenv.OwnGroup(t, skill)
 	for name, mode := range files {
 		write(t, filepath.Join(skill, name), "#!/bin/sh\n")
-		if err := os.Chmod(filepath.Join(skill, name), mode); err != nil {
-			t.Fatal(err)
-		}
+		testenv.Chmod(t, filepath.Join(skill, name), mode)
 	}
 	dirs := map[string]os.FileMode{"private": 0o700, "locked": 0o500, "shared": 0o777 | os.ModeSticky}
 	for name, mode := range dirs {
