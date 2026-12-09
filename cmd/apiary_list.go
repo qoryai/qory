@@ -28,11 +28,37 @@ import (
 // runListCommand is the command line of qory apiary run list, as its lines print it.
 const runListCommand = "qory apiary run list"
 
-// runStates are the states a run list selects by, and runStatesText the same list as the
-// help and the errors print it.
-var runStates = []string{"pending", "running", "completed", "failed", "cancelled", "paused", "lost"}
+// runStates are the states a run list selects by, as a person gives and reads them, and
+// runStatesText the same list as the help and the errors print it. stopped is Qory
+// Apiary's state paused ([runStateSent], [runStateShown]).
+var runStates = []string{"pending", "running", "completed", "failed", "cancelled", "stopped", "lost"}
 
-const runStatesText = "pending, running, completed, failed, cancelled, paused or lost"
+const runStatesText = "pending, running, completed, failed, cancelled, stopped or lost"
+
+// runStateStopped is the word a person gives and reads for Qory Apiary's state
+// runStatePaused.
+const (
+	runStateStopped = "stopped"
+	runStatePaused  = "paused"
+)
+
+// runStateSent is the state Qory Apiary takes for the state v of --state: paused for
+// stopped, and any other as it is.
+func runStateSent(v string) string {
+	if v == runStateStopped {
+		return runStatePaused
+	}
+	return v
+}
+
+// runStateShown is the state Qory Apiary sent, as a run's line shows it: stopped for
+// paused, and any other as it is.
+func runStateShown(v string) string {
+	if v == runStatePaused {
+		return runStateStopped
+	}
+	return v
+}
 
 // The forms of the values of qory apiary run list, as runs.schema.json states them.
 var (
@@ -43,7 +69,8 @@ var (
 )
 
 // runListFlag is one flag of qory apiary run list: its name, the query parameter it sets
-// and the value qory sends, after the check.
+// and the value, after the check, as qory prints it; [runStateSent] is the value qory
+// sends for --state.
 type runListFlag struct {
 	name, parameter, value string
 }
@@ -121,7 +148,11 @@ func listRuns(ctx context.Context, out, report io.Writer, cmd *cobra.Command, f 
 	}
 	q := url.Values{}
 	for _, g := range given {
-		q.Set(g.parameter, g.value)
+		v := g.value
+		if g.name == "state" {
+			v = runStateSent(v)
+		}
+		q.Set(g.parameter, v)
 	}
 	if q.Get(contracts.RunListQueryLimit) == "" {
 		q.Set(contracts.RunListQueryLimit, strconv.Itoa(contracts.RunListDefaultLimit))
@@ -312,7 +343,7 @@ func runListLine(r contracts.RunListRow) []string {
 		r.Organisation.Slug + "/" + r.Workspace.Slug,
 		dash(r.Workflow),
 		workItem,
-		r.State,
+		runStateShown(r.State),
 		dash(r.StartedAt),
 		duration,
 	}

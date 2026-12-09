@@ -1262,12 +1262,12 @@ release may change what an existing document does, and states it under Upgrading
   and `qory run --help` does not show it. With a bad file, such as one that is missing,
   the run has no such step, qory prints one line, and the run goes on. See The record in
   `docs/run.md`.
-- A run whose model keys all reached their limit ends with `✗ the run was paused: every
-  model key reached its limit` after the runtime's line, exit 1, as a cancelled run
-  does. qory closes the run `paused` with the reason `model_key_limit` and the runtime's
-  exit status, and a control plane can continue the run. `qory run resend` says the end
-  of such a run as `paused: every model key reached its limit`. `qory apiary run list
-  --state paused` lists the paused runs. See `docs/run.md`.
+- A run whose model keys all reached their limit ends with `✗ the run stopped: usage
+  limit` after the runtime's line, exit 1, as a cancelled run does. qory closes the run
+  `paused` with the reason `model_key_limit` and the runtime's exit status, and a control
+  plane can continue the run. `qory run resend` says the end of such a run as `stopped:
+  usage limit`. `qory apiary run list --state stopped` lists the runs Qory Apiary has as
+  `paused`, and the list shows their state as `stopped`. See `docs/run.md`.
 - A repository adds a step to a workflow of the stack it extends with a workflow hook
   under `harness.hooks` in its `qory.yaml`, and copies no workflow. A workflow hook is a
   `check` hook, a `review` hook or an `enrich` hook, which writes notes for the agents
@@ -1355,14 +1355,11 @@ release may change what an existing document does, and states it under Upgrading
   during the suite closes the run `cancelled`, with the reason `interrupted`. See The full
   suite in `docs/run.md`.
 - A run whose model key the model provider rejected, while another model key of the run
-  is usable, ends with `✗ the run was paused: the model provider rejected a model key,
-  and the run can continue on another key` after the runtime's line, exit 1. When the
-  gateway closed the run, the line is `✗ the run was paused: the model provider rejected
-  a model key, <runtime> was stopped, and the run can continue on another key`. qory
-  closes the run `paused` with the reason `model_key_switch` and the runtime's exit
-  status, and a control plane can continue the run on the other key. `qory run resend`
-  says the end of such a run as `paused: the model provider rejected a model key, and the
-  run can continue on another key`. A run whose model keys the model
+  is usable, ends with `✗ the run stopped: access refused` after the runtime's line, exit
+  1, or alone when the gateway closed the run. qory closes the run `paused` with the
+  reason `model_key_switch` and the runtime's exit status, and a control plane can
+  continue the run on the other key. `qory run resend` says the end of such a run as
+  `stopped: access refused`. A run whose model keys the model
   provider all rejected ends with `✗ the run failed: the model provider rejected every
   model key` after the runtime's line, exit 1, and qory closes it `failed` with the reason
   `model_key_unauthorized` and the runtime's exit status. See `docs/run.md`.
@@ -2212,10 +2209,10 @@ release may change what an existing document does, and states it under Upgrading
   a symbolic link to `~/.claude/projects` in the container when Forager binds the run's
   transcript folder there, after the check that the agent's home is empty. Claude Code
   writes its transcripts through the link into the run directory, so the session sends
-  them and a continuation of a paused run starts Claude Code with `--resume`. Before,
-  Claude Code wrote them in the agent's home alone, the session sent none, and a
-  continuation started without a resume. Without the bind, qory makes no link. See
-  `docs/run.md`.
+  them and a continuation of a run that ended `paused` starts Claude Code with
+  `--resume`. Before, Claude Code wrote them in the agent's home alone, the session sent
+  none, and a continuation started without a resume. Without the bind, qory makes no
+  link. See `docs/run.md`.
 - A walled run that may write and has no run code works in a copy of the checkout, under
   `qory/runs` in your cache folder, and starts from your commit at `HEAD`, so it never gets write access to your
   `.git`. Its commits land on the branch `qory/run-<run id>`, which qory never checks out,
