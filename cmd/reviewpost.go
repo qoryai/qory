@@ -207,8 +207,8 @@ type findingsPoster struct {
 }
 
 // textBaseKept is the line of a post whose base Qory Apiary refused with base_changed: the
-// take in has another base already. The run goes on, and the events of the batch are sent
-// again without the base. %s is the base that was refused, as a short commit.
+// take in has another base already. The run goes on, and the batch is sent again without
+// that base. %s is the base that was refused, as a short commit.
 const textBaseKept = "Qory Apiary did not store %s, where this run's branch was cut, because this take in already has a different base commit. No action is needed."
 
 // baseChanged reports whether err is Qory Apiary's 409 base_changed.
@@ -369,8 +369,7 @@ func (p *findingsPoster) round(ctx context.Context, occasion int, what string, b
 
 // postAll is [findingsPoster.post] for an occasion not yet posted. Once a post of the run
 // sent its bases, bases is dropped. A first batch whose bases Qory Apiary refuses with
-// base_changed does not stop the post: said gets [textBaseKept], and the batch is sent
-// again without its bases, or not at all when it has no event.
+// base_changed does not stop the post, see [findingsPoster.sendFirst].
 func (p *findingsPoster) postAll(ctx context.Context, what string, bases []contracts.FindingBase, events []contracts.FindingsPostEvent) (*contracts.FindingsPostAnswer, contracts.Findings, error) {
 	if p.basesSent {
 		bases = nil
@@ -383,25 +382,16 @@ func (p *findingsPoster) postAll(ctx context.Context, what string, bases []contr
 	var found contracts.Findings
 	sent := false
 	for k, post := range posts {
-		answer, found, err = p.sendBatch(ctx, k+1, len(posts), what, post)
-		if err != nil && len(post.Bases) > 0 && baseChanged(err) {
-			p.basesSent = true
-			if p.said != nil {
-				p.said(fmt.Sprintf(textBaseKept, shortCommit(post.Bases[0].Base)))
-			}
-			if len(post.Events) == 0 {
-				continue
-			}
-			post.Bases = nil
-			answer, found, err = p.sendBatch(ctx, k+1, len(posts), what, post)
-		}
+		var stored bool
+		answer, found, stored, err = p.sendFirst(ctx, k+1, len(posts), what, post)
 		if err != nil {
 			return nil, contracts.Findings{}, err
 		}
+		// Each base of the batch is stored now, or refused.
 		if len(post.Bases) > 0 {
 			p.basesSent = true
 		}
-		sent = true
+		sent = sent || stored
 	}
 	if !sent {
 		if found, err = p.get(ctx); err != nil {
@@ -412,6 +402,60 @@ func (p *findingsPoster) postAll(ctx context.Context, what string, bases []contr
 		}
 	}
 	return answer, found, nil
+}
+
+// sendFirst is [findingsPoster.sendBatch] for a batch that may have bases. A batch whose
+// bases Qory Apiary refuses with base_changed stores nothing, and the refusal does not have
+// the base it is of. So a GET follows: a base of the batch is refused when Qory Apiary
+// stores another base for its target and name. said gets [textBaseKept] for each refused
+// base, and the batch is sent again with the other bases, so those are stored. When the GET
+// shows no such base, or the second send is refused too, every base that is left counts as
+// refused. A batch with no base and no event left is not sent: stored is then false.
+func (p *findingsPoster) sendFirst(ctx context.Context, k, n int, what string, post contracts.FindingsPost) (answer *contracts.FindingsPostAnswer, found contracts.Findings, stored bool, err error) {
+	for try := 0; ; try++ {
+		answer, found, err = p.sendBatch(ctx, k, n, what, post)
+		if err == nil || len(post.Bases) == 0 || !baseChanged(err) {
+			return answer, found, err == nil, err
+		}
+		refused, left := post.Bases, []contracts.FindingBase(nil)
+		if try == 0 {
+			have, err := p.get(ctx)
+			if err != nil {
+				return nil, contracts.Findings{}, false, readFailure(err, what)
+			}
+			if other, rest := basesRefused(post.Bases, have.Bases); len(other) > 0 {
+				refused, left = other, rest
+			}
+		}
+		if p.said != nil {
+			for _, b := range refused {
+				p.said(fmt.Sprintf(textBaseKept, shortCommit(b.Base)))
+			}
+		}
+		// The names in must_understand are by the place of each base in the batch.
+		post.MustUnderstand = nil
+		post = withBases(post, left)
+		if len(left) == 0 && len(post.Events) == 0 {
+			return nil, contracts.Findings{}, false, nil
+		}
+	}
+}
+
+// basesRefused splits bases by have, the bases that Qory Apiary stores: refused has each
+// base for which have has another base for the same target and name, and left the others.
+func basesRefused(bases, have []contracts.FindingBase) (refused, left []contracts.FindingBase) {
+	for _, b := range bases {
+		other := false
+		for _, h := range have {
+			other = other || sameTarget(h.Target, b.Target) && h.Name == b.Name && h.Base != b.Base
+		}
+		if other {
+			refused = append(refused, b)
+		} else {
+			left = append(left, b)
+		}
+	}
+	return refused, left
 }
 
 // sendBatch posts batch k of n, see [findingsPoster.post]. It returns the answer, or, when

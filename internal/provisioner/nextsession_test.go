@@ -165,6 +165,10 @@ func TestEachDraftFactSentIsListedInMustUnderstand(t *testing.T) {
 			`{"session":2,"state":"failed","reason":null,"draft_version":"` + draft + `","base":"conflicted","base_version":"` + base + `","must_understand":["/draft_version","/base","/base_version"]}`},
 		{0, "", provisioner.DraftFacts{Base: contracts.NextSessionBaseMerged, BaseVersion: base},
 			`{"session":0,"state":null,"reason":null,"base":"merged","base_version":"` + base + `","must_understand":["/base","/base_version"]}`},
+		{1, "succeeded", provisioner.DraftFacts{DraftVersion: draft, ChangeRequests: []contracts.NextSessionChangeRequest{{Name: "r-1001-35-0a1b2c3d", DraftVersion: draft, Base: contracts.NextSessionBaseConflicted, BaseVersion: base}}},
+			`{"session":1,"state":"succeeded","reason":null,"draft_version":"` + draft + `","change_requests":[{"name":"r-1001-35-0a1b2c3d","draft_version":"` + draft + `","base":"conflicted","base_version":"` + base + `"}],"must_understand":["/draft_version","/change_requests"]}`},
+		{0, "", provisioner.DraftFacts{ChangeRequests: []contracts.NextSessionChangeRequest{{Name: "r-35", Base: contracts.NextSessionBaseMerged, BaseVersion: base}}},
+			`{"session":0,"state":null,"reason":null,"change_requests":[{"name":"r-35","base":"merged","base_version":"` + base + `"}],"must_understand":["/change_requests"]}`},
 	} {
 		body, err := provisioner.NextSessionBody(c.session, c.state, "", c.d)
 		if err != nil || string(body) != c.want {
@@ -181,6 +185,7 @@ func TestTheRequestBeforeTheFirstSessionHasNoDraftVersion(t *testing.T) {
 	for _, d := range []provisioner.DraftFacts{
 		{DraftVersion: "abc"},
 		{DraftVersion: "abc", Base: contracts.NextSessionBaseMerged, BaseVersion: base},
+		{ChangeRequests: []contracts.NextSessionChangeRequest{{Name: "r-35", DraftVersion: "abc"}}},
 	} {
 		body, err := provisioner.NextSessionBody(0, "", "", d)
 		if err == nil {

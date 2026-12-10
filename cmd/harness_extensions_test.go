@@ -45,9 +45,9 @@ func TestARunCodesInputsHaveTheHarnessExtensions(t *testing.T) {
 			name:     "with extensions",
 			stack:    "extensions:\n  software-factory:\n    command_limits_minutes: {test: 10}\n  team:\n    name: base\n",
 			document: map[string]any{"team": map[string]any{"name": "web"}},
-			want:     `{"run_id":"` + keyRunID + `","harness_extensions":{"software-factory":{"command_limits_minutes":{"test":10}},"team":{"name":"web"}},"start_commits":[],"start_artifacts":"%s","workflow":{"judges":true,"name":"hello"}}`,
+			want:     `{"run_id":"` + keyRunID + `","harness_extensions":{"software-factory":{"command_limits_minutes":{"test":10}},"team":{"name":"web"}},"start_commits":[],"start_artifacts":"%s",` + agentVariablesJSON + `,"workflow":{"judges":true,"name":"hello"}}`,
 		},
-		{name: "with none", want: `{"run_id":"` + keyRunID + `","harness_extensions":{},"start_commits":[],"start_artifacts":"%s","workflow":{"judges":true,"name":"hello"}}`},
+		{name: "with none", want: `{"run_id":"` + keyRunID + `","harness_extensions":{},"start_commits":[],"start_artifacts":"%s",` + agentVariablesJSON + `,"workflow":{"judges":true,"name":"hello"}}`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := runFromCodeWith(t, func(string) []string {

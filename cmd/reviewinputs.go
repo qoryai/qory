@@ -48,6 +48,41 @@ type reviewSession struct {
 	// for the review join after Verify; left out for any other session and when the stage
 	// wrote none.
 	Verification string `json:"verification,omitempty"`
+	// Repositories is the folder of each change request of the run other than the working
+	// folder, which the reviewers read as they read Commit, CommitFolder and Diff; left out
+	// when the run has none.
+	Repositories []reviewRepository `json:"repositories,omitempty"`
+}
+
+// reviewRepository is one folder of [reviewSession.Repositories]: Name and Folder are the
+// folder's name and path in the checkout, as qory.change_requests has them, Base the commit
+// that Diff starts at, and Commit, CommitFolder and Diff as [reviewSession] has them for the
+// working folder.
+type reviewRepository struct {
+	Name         string `json:"name"`
+	Folder       string `json:"folder"`
+	Base         string `json:"base"`
+	Commit       string `json:"commit"`
+	CommitFolder string `json:"commit_folder"`
+	Diff         string `json:"diff"`
+}
+
+// check returns a [reviewStop] for a commit or a base that is not a full commit id, and
+// for a path to read that is not absolute and clean.
+func (r reviewRepository) check() error {
+	for _, c := range []struct{ what, value string }{{"commit", r.Commit}, {"base", r.Base}} {
+		if !commitForm.MatchString(c.value) {
+			return reviewStop(fmt.Sprintf("qory.review_session.repositories has a %s that is not a full commit id, so the review did not start", c.what),
+				fmt.Sprintf("The value of %s is %s", strconv.Quote(r.Name), strconv.Quote(c.value)))
+		}
+	}
+	for _, path := range []string{r.CommitFolder, r.Diff} {
+		if !cleanAbs(path) {
+			return reviewStop("qory.review_session.repositories has a path that is not absolute and clean, so the review did not start",
+				fmt.Sprintf("The path is %s", strconv.Quote(path)))
+		}
+	}
+	return nil
 }
 
 // reviewSessionInputs is the members of qory that the inputs.json of the review-changes

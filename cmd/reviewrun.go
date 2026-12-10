@@ -32,8 +32,10 @@ type findingsRun struct {
 	target contracts.Target
 	// base is the commit of [preparation.WorkBranch.Base] of a run that pushes its target,
 	// a Build run, set by [findingsRun.begin]: "" for any other run, and for a branch with
-	// no base.
-	base string
+	// no base. named is the base of each folder of a change request other than the working
+	// folder that has one, by the folder's name: each such folder is its own target.
+	base  string
+	named []contracts.FindingBase
 	// occasions is the number of occasions that [findingsRun.occasion] handed out.
 	occasions int
 	// since is the highest pass of each fix:f<n> step in the newest build ledger of the stage
@@ -70,10 +72,18 @@ func (f *findingsRun) active() bool {
 // history, when pushes is true: the run pushes its target, so it is a Build run. Call it
 // once the branch is checked out.
 func (f *findingsRun) begin(branch *preparation.WorkBranch, pushes bool) {
-	if f == nil || branch == nil || !pushes || branch.Base == nil {
+	if f == nil || branch == nil || !pushes {
 		return
 	}
-	f.base = branch.Base.Commit
+	if branch.Base != nil {
+		f.base = branch.Base.Commit
+	}
+	f.named = nil
+	for i, r := range branch.Repositories {
+		if base := branch.BaseIn(i); r.Listed && r.Dir != "." && base != nil {
+			f.named = append(f.named, contracts.FindingBase{Target: f.target, Name: r.Name, Base: base.Commit})
+		}
+	}
 }
 
 // occasion is a new number for the events of one step of a session, for
@@ -86,13 +96,18 @@ func (f *findingsRun) occasion() int {
 // bases is the bases to send with the first batch of a post, see [basesToSend], for the
 // GET found that was read before the post.
 func (f *findingsRun) bases(found contracts.Findings) []contracts.FindingBase {
-	return basesToSend(found.Bases, f.target, f.base)
+	out := basesToSend(found.Bases, f.target, "", f.base)
+	for _, n := range f.named {
+		out = append(out, basesToSend(found.Bases, n.Target, n.Name, n.Base)...)
+	}
+	return out
 }
 
-// ledgerBase is the base that the GET found has for target, "" for none.
-func ledgerBase(found contracts.Findings, target contracts.Target) string {
+// ledgerBase is the base that the GET found has for target and name, the name of the folder
+// of a change request, "" for the working folder; "" for none.
+func ledgerBase(found contracts.Findings, target contracts.Target, name string) string {
 	for _, b := range found.Bases {
-		if sameTarget(b.Target, target) {
+		if sameTarget(b.Target, target) && b.Name == name {
 			return b.Base
 		}
 	}
@@ -476,7 +491,7 @@ func (f *findingsRun) postSuiteOf(ctx context.Context, slug string, ending suite
 // window as every post does, see [fullWindow], and sends nothing when they list the same
 // base for the target.
 func (f *findingsRun) postBases(ctx context.Context, what string) error {
-	if f.base == "" {
+	if f.base == "" && len(f.named) == 0 {
 		return nil
 	}
 	sent, err := f.poster.sentBases(ctx, what)

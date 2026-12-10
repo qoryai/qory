@@ -119,11 +119,14 @@ func (e *mergeError) EndCode() contracts.EndCode { return e.code }
 // draft head and the base version, conflict markers included, with both as parents. qory
 // recorded it before any later session started; [AbortMerge] drops it. A later merge with
 // conflicts replaces it.
-func (b *WorkBranch) MergeStart() string {
-	if len(b.Repositories) == 0 {
+func (b *WorkBranch) MergeStart() string { return b.MergeStartIn(0) }
+
+// MergeStartIn is [WorkBranch.MergeStart] of the folder of the repository i of b.
+func (b *WorkBranch) MergeStartIn(i int) string {
+	if i >= len(b.Repositories) {
 		return ""
 	}
-	return b.Repositories[0].conflict.start
+	return b.Repositories[i].conflict.start
 }
 
 // UnfinishedMergeCommits is, oldest first and in full, each commit with one parent that a
@@ -131,44 +134,86 @@ func (b *WorkBranch) MergeStart() string {
 // it has the base's changes without the base version as a parent. It is nil when MergeStart
 // is "" or no such commit exists. [ChangedPath] counts the one on the draft's head from
 // MergeStart, and a merge of the base on one of them from that commit.
-func (b *WorkBranch) UnfinishedMergeCommits() []string {
-	if b.MergeStart() == "" || b.Repositories[0].conflict.kept == "" {
+func (b *WorkBranch) UnfinishedMergeCommits() []string { return b.UnfinishedMergeCommitsIn(0) }
+
+// UnfinishedMergeCommitsIn is [WorkBranch.UnfinishedMergeCommits] of the folder of the
+// repository i of b.
+func (b *WorkBranch) UnfinishedMergeCommitsIn(i int) []string {
+	if b.MergeStartIn(i) == "" || b.Repositories[i].conflict.kept == "" {
 		return nil
 	}
-	return strings.Fields(b.Repositories[0].conflict.kept)
+	return strings.Fields(b.Repositories[i].conflict.kept)
 }
 
-// MergeOpen reports whether the merge with conflicts that [MergeBase] left in the run's
-// target is still in progress: no [Push] committed it, and no [AbortMerge] ended it.
-func (b *WorkBranch) MergeOpen() bool {
-	return len(b.Repositories) > 0 && b.Repositories[0].conflict.open
-}
-
-// ConflictedPaths is the paths with conflicts of the merge that [WorkBranch.MergeOpen]
-// reports, in the order git merge-tree lists them; nil when no merge is in progress.
-func (b *WorkBranch) ConflictedPaths() []string {
-	if !b.MergeOpen() || b.Repositories[0].conflict.paths == "" {
+// BaseIn is the [BranchBase] of the folder of the repository i of b: [WorkBranch.Base] for
+// the working folder, and for any other folder where its branch meets its base, which a merge
+// of its base moves as for the working folder; nil for none.
+func (b *WorkBranch) BaseIn(i int) *BranchBase {
+	if i == 0 {
+		return b.Base
+	}
+	if i >= len(b.Repositories) || b.Repositories[i].base.Commit == "" {
 		return nil
 	}
-	return strings.Split(strings.TrimSuffix(b.Repositories[0].conflict.paths, "\x00"), "\x00")
+	base := b.Repositories[i].base
+	return &base
 }
 
-// RemoveMergeHistory removes the history repository of [MergeBase], if there is one. A later
-// MergeBase makes a new one. While a merge with conflicts is open, it removes nothing: the
-// commit that ends the merge reads the merge-start commit from that repository.
-func (b *WorkBranch) RemoveMergeHistory() {
-	if len(b.Repositories) > 0 && b.Repositories[0].conflict.open {
+// setBaseIn sets the [WorkBranch.BaseIn] of the folder of the repository i of b to base.
+func (b *WorkBranch) setBaseIn(i int, base BranchBase) {
+	if i == 0 {
+		b.Base = &base
 		return
 	}
-	b.DropMergeHistory()
+	b.Repositories[i].base = base
 }
 
-// DropMergeHistory removes the history repository of [MergeBase], if there is one, also while
-// a merge with conflicts is open: at the run's end, when no later commit reads it.
+// MergeOpen reports whether a merge with conflicts that [MergeBase] or [MergeFolder] left in
+// a folder of the run is still in progress: no [Push] committed it, and no [AbortMerge]
+// ended it.
+func (b *WorkBranch) MergeOpen() bool {
+	return slices.ContainsFunc(b.Repositories, func(r WorkRepository) bool { return r.conflict.open })
+}
+
+// ConflictedPaths is the paths with conflicts of the merge that [MergeBase] left in progress
+// in the run's target, in the order git merge-tree lists them; nil when no merge is in
+// progress there.
+func (b *WorkBranch) ConflictedPaths() []string { return b.ConflictedPathsIn(0) }
+
+// ConflictedPathsIn is [WorkBranch.ConflictedPaths] of the folder of the repository i of b.
+func (b *WorkBranch) ConflictedPathsIn(i int) []string {
+	if i >= len(b.Repositories) || !b.Repositories[i].conflict.open || b.Repositories[i].conflict.paths == "" {
+		return nil
+	}
+	return strings.Split(strings.TrimSuffix(b.Repositories[i].conflict.paths, "\x00"), "\x00")
+}
+
+// RemoveMergeHistory removes the history repository of [MergeBase] of each folder, if there
+// is one. A later MergeBase makes a new one. While a merge with conflicts is open in a
+// folder, it removes nothing of that folder: the commit that ends the merge reads the
+// merge-start commit from that repository.
+func (b *WorkBranch) RemoveMergeHistory() {
+	for i := range b.Repositories {
+		if r := &b.Repositories[i]; !r.conflict.open {
+			r.dropMergeHistory()
+		}
+	}
+}
+
+// DropMergeHistory removes the history repository of [MergeBase] of each folder, if there is
+// one, also while a merge with conflicts is open: at the run's end, when no later commit
+// reads it.
 func (b *WorkBranch) DropMergeHistory() {
-	if b.mergeHistory != "" {
-		os.RemoveAll(b.mergeHistory)
-		b.mergeHistory = ""
+	for i := range b.Repositories {
+		b.Repositories[i].dropMergeHistory()
+	}
+}
+
+// dropMergeHistory removes the history repository of r, if there is one.
+func (r *WorkRepository) dropMergeHistory() {
+	if r.mergeHistory != "" {
+		os.RemoveAll(r.mergeHistory)
+		r.mergeHistory = ""
 	}
 }
 
@@ -194,10 +239,33 @@ func (b *WorkBranch) DropMergeHistory() {
 // that history and git merge runs there; a merge that is not the one worked out is undone.
 //
 // An error is a *mergeError with the run's end code, and leaves HEAD, the index and the files
-// as they were. Before the merge, [safeAfterRun] checks the working folder, since an agent
-// could write its .git.
+// as they were. Before the merge, [safeFolder] checks the folder, since an agent could write
+// its .git, and the way to the folder of a change request.
 func MergeBase(ctx context.Context, dir string, base []string, b *WorkBranch, read proxygit.Proxy) (MergeResult, error) {
-	if len(b.Repositories) == 0 || b.Repositories[0].ReadOnly || b.Repositories[0].DefaultBranch == "" {
+	return MergeFolder(ctx, dir, base, b, 0, read)
+}
+
+// MergeFolder is [MergeBase] for the folder of the repository i of b: it merges
+// [BaseOf] that repository into its branch, and moves the folder's [WorkBranch.BaseIn]. A
+// folder with no base gets a result with no state.
+func MergeFolder(ctx context.Context, dir string, base []string, b *WorkBranch, i int, read proxygit.Proxy) (MergeResult, error) {
+	if i >= len(b.Repositories) {
+		return MergeResult{}, nil
+	}
+	return mergeInto(ctx, dir, base, b, i, read, BaseOf(b.Repositories[i]), true)
+}
+
+// errQoryMoved is the error of [mergeInto] for a merge of a person's new commits that would
+// change .qory in the working folder. Nothing has changed there.
+var errQoryMoved = errors.New("the new commits change .qory")
+
+// mergeInto is [MergeFolder] with the branch that it merges, ref, "" for none, and whether a
+// merge moves the folder's [WorkBranch.BaseIn], moves: true for the folder's base, and false
+// for the new commits of a person's branch, see [WorkBranch.catchUp]. Those must leave the
+// .qory of the working folder, which the run was composed from, as the run has it: a merge
+// that would change it is [errQoryMoved], before any git writes the folder.
+func mergeInto(ctx context.Context, dir string, base []string, b *WorkBranch, i int, read proxygit.Proxy, ref string, moves bool) (MergeResult, error) {
+	if ref == "" {
 		return MergeResult{}, nil
 	}
 	ctx = hostgit.WithBase(ctx, proxygit.Env(base, nil))
@@ -205,17 +273,17 @@ func MergeBase(ctx context.Context, dir string, base []string, b *WorkBranch, re
 	if err != nil {
 		return MergeResult{}, local(err)
 	}
-	r := &b.Repositories[0]
+	r := &b.Repositories[i]
 	folder := filepath.Join(dir, filepath.FromSlash(r.Dir))
 	stop := func(code contracts.EndCode, text, line string) error {
-		return &mergeError{code, fmt.Sprintf(text, shownPath(r.DefaultBranch), shownPath(r.Path), line)}
+		return &mergeError{code, fmt.Sprintf(text, shownPath(ref), shownPath(r.Path), line)}
 	}
 	failed := func(text string) error { return stop(contracts.EndCodeRepositoryCheckFailed, text, "") }
 	gitFailedWith := func(err error) error {
 		return stop(contracts.EndCodeRepositoryCheckFailed, textMergeFailed, gitLine(err))
 	}
 	readFailed := func(err error) error { return stop(contracts.EndCodeForgeUnreachable, textMergeRead, gitLine(err)) }
-	if err := safeAfterRun(ctx, folder); err != nil {
+	if err := safeFolder(ctx, dir, folder); err != nil {
 		return MergeResult{}, stop(contracts.EndCodeRepositoryCheckFailed, textMergeUnsafe, unsafeCause(err))
 	}
 	got, err := readMergeHead(folder)
@@ -236,7 +304,7 @@ func MergeBase(ctx context.Context, dir string, base []string, b *WorkBranch, re
 		return MergeResult{}, gitFailedWith(err)
 	}
 	head := strings.TrimSpace(out)
-	tip, err := remoteHead(ctx, stepGit(&read, ""), folder, b.system, r.Path, r.DefaultBranch)
+	tip, err := remoteHead(ctx, stepGit(&read, ""), folder, b.system, r.Path, ref)
 	if err != nil {
 		return MergeResult{}, readFailed(err)
 	}
@@ -256,7 +324,7 @@ func MergeBase(ctx context.Context, dir string, base []string, b *WorkBranch, re
 		}
 		return gitFailedWith(err)
 	}
-	h, err := b.openMergeHistory(ctx, folder, read, r.Commit, tip)
+	h, err := b.openMergeHistory(ctx, r, folder, read, r.Commit, tip)
 	if err != nil {
 		return MergeResult{}, historyFailed(err)
 	}
@@ -287,7 +355,11 @@ func MergeBase(ctx context.Context, dir string, base []string, b *WorkBranch, re
 	}
 	// The branch has tip in its history now, by this merge or an earlier one: tip is where it
 	// meets the base.
-	moveBase := func() { b.Base = &BranchBase{Commit: tip, Tree: strings.TrimSpace(tipTree)} }
+	moveBase := func() {
+		if moves {
+			b.setBaseIn(i, BranchBase{Commit: tip, Tree: strings.TrimSpace(tipTree)})
+		}
+	}
 	if len(bases) == 1 && bases[0] == tip {
 		moveBase()
 		return done(MergeCurrent)
@@ -300,10 +372,19 @@ func MergeBase(ctx context.Context, dir string, base []string, b *WorkBranch, re
 	if slices.ContainsFunc(paths, func(p string) bool { return p == checkout.Dir || strings.HasPrefix(p, checkout.Dir+"/") }) {
 		return MergeResult{}, failed(textMergeQory)
 	}
+	if !moves && i == 0 {
+		same, err := sameQory(ctx, h.read, h.dir, head, tree)
+		if err != nil {
+			return MergeResult{}, gitFailedWith(err)
+		}
+		if !same {
+			return MergeResult{}, errQoryMoved
+		}
+	}
 	wants := []string{head, tip}
 	var start string
 	if !clean {
-		message := fmt.Sprintf("Merge branch %s, with conflict markers", r.DefaultBranch)
+		message := fmt.Sprintf("Merge branch %s, with conflict markers", ref)
 		out, err := h.commit(ctx, h.dir, "commit-tree", "--no-gpg-sign", "-p", head, "-p", tip, "-m", message, tree)
 		if err != nil {
 			return MergeResult{}, gitFailedWith(err)
@@ -488,9 +569,18 @@ func sortedFields(out string) []string {
 // target in dir, the working folder, with git merge --abort, and drops
 // [WorkBranch.MergeStart] and its ref. It does nothing when no merge that qory started is in
 // progress: MERGE_HEAD is not the base version that qory merged, or a [Push] committed the
-// merge. Before the abort, [safeAfterRun] checks the working folder. An error is a *mergeError.
+// merge. Before the abort, [safeFolder] checks each folder. An error is a *mergeError.
 func AbortMerge(ctx context.Context, dir string, base []string, b *WorkBranch) error {
-	if len(b.Repositories) == 0 || !b.Repositories[0].conflict.open {
+	var errs []error
+	for i := range b.Repositories {
+		errs = append(errs, abortIn(ctx, dir, base, b, i))
+	}
+	return errors.Join(errs...)
+}
+
+// abortIn is [AbortMerge] in the folder of the repository i of b.
+func abortIn(ctx context.Context, dir string, base []string, b *WorkBranch, i int) error {
+	if !b.Repositories[i].conflict.open {
 		return nil
 	}
 	ctx = hostgit.WithBase(ctx, proxygit.Env(base, nil))
@@ -498,12 +588,12 @@ func AbortMerge(ctx context.Context, dir string, base []string, b *WorkBranch) e
 	if err != nil {
 		return local(err)
 	}
-	r := &b.Repositories[0]
+	r := &b.Repositories[i]
 	folder := filepath.Join(dir, filepath.FromSlash(r.Dir))
 	failed := func(text, line string) error {
-		return &mergeError{contracts.EndCodeRepositoryCheckFailed, fmt.Sprintf(text, shownPath(r.DefaultBranch), shownPath(r.Path), line)}
+		return &mergeError{contracts.EndCodeRepositoryCheckFailed, fmt.Sprintf(text, shownPath(BaseOf(*r)), shownPath(r.Path), line)}
 	}
-	if err := safeAfterRun(ctx, folder); err != nil {
+	if err := safeFolder(ctx, dir, folder); err != nil {
 		return failed(textAbortUnsafe, unsafeCause(err))
 	}
 	if got, err := readMergeHead(folder); err != nil || got != r.conflict.base {
@@ -605,9 +695,9 @@ type mergeHistory struct {
 // openMergeHistory is the history repository of b, made at the first call with the commits
 // start and tip fetched at depth one by their ids through read. folder is the working folder of
 // the target, whose object format the repository takes.
-func (b *WorkBranch) openMergeHistory(ctx context.Context, folder string, read proxygit.Proxy, start, tip string) (*mergeHistory, error) {
-	h := &mergeHistory{read: stepGit(&read, ""), commit: stepGit(noRemote, "", identity...), dir: b.mergeHistory,
-		url: repoURL(b.system, b.Repositories[0].Path)}
+func (b *WorkBranch) openMergeHistory(ctx context.Context, r *WorkRepository, folder string, read proxygit.Proxy, start, tip string) (*mergeHistory, error) {
+	h := &mergeHistory{read: stepGit(&read, ""), commit: stepGit(noRemote, "", identity...), dir: r.mergeHistory,
+		url: repoURL(b.system, r.Path)}
 	if h.dir != "" {
 		return h, nil
 	}
@@ -627,7 +717,7 @@ func (b *WorkBranch) openMergeHistory(ctx context.Context, folder string, read p
 		os.RemoveAll(h.dir)
 		return nil, forgeFetch(err)
 	}
-	b.mergeHistory = h.dir
+	r.mergeHistory = h.dir
 	return h, nil
 }
 

@@ -219,6 +219,14 @@ type Track struct {
 	Reason string `json:"reason,case:strict"`
 }
 
+// Stage is the stage of the process where a verdict passed starts a work item that is in
+// no stage, with the reason. ID is the stage's id, such as st_0000000001. The contract is
+// contracts/harness/v1/verdict.schema.json.
+type Stage struct {
+	ID     string `json:"id,case:strict"`
+	Reason string `json:"reason,case:strict"`
+}
+
 // Index is the work item's artifacts with their versions. Raw is the whole response, as
 // the run API returned it.
 type Index struct {
@@ -472,8 +480,8 @@ func CheckVersion(artifactType string, sizes []int64) error {
 
 // PushVerdict stores the run's verdict, one of the Verdict constants, with the body of
 // [VerdictBody]. It sends nothing for a body over the limit of POST verdict.
-func (c *Client) PushVerdict(ctx context.Context, verdict string, points []Point, track *Track) (*Pushed, error) {
-	body, err := VerdictBody(verdict, points, track)
+func (c *Client) PushVerdict(ctx context.Context, verdict string, points []Point, track *Track, stage *Stage) (*Pushed, error) {
+	body, err := VerdictBody(verdict, points, track, stage)
 	if err != nil {
 		return nil, err
 	}
@@ -486,16 +494,17 @@ func (c *Client) PushVerdict(ctx context.Context, verdict string, points []Point
 }
 
 // VerdictBody is the document of a verdict, as POST verdict reads it and as the file of
-// a version of the artifact type verdict: verdict, points when there are any, and track
-// when track is not nil.
-func VerdictBody(verdict string, points []Point, track *Track) ([]byte, error) {
+// a version of the artifact type verdict: verdict, points when there are any, track when
+// track is not nil, and stage when stage is not nil.
+func VerdictBody(verdict string, points []Point, track *Track, stage *Stage) ([]byte, error) {
 	body, err := encode(struct {
 		Verdict string  `json:"verdict"`
 		Points  []Point `json:"points,omitempty"`
 		Track   *Track  `json:"track,omitempty"`
-	}{verdict, points, track})
+		Stage   *Stage  `json:"stage,omitempty"`
+	}{verdict, points, track, stage})
 	if err != nil {
-		return nil, fmt.Errorf("Check the verdict's points and track. Encoding the request failed: %w", err)
+		return nil, fmt.Errorf("Check the verdict's points, track and stage. Encoding the request failed: %w", err)
 	}
 
 	return body, nil

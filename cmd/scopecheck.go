@@ -102,14 +102,15 @@ func (p *runPushChecks) setSession(workflow, plan, snapshot string) {
 	p.scope.workflow, p.scope.plan, p.scope.snapshot = workflow, plan, snapshot
 }
 
-// scopeCheck is the check of each repository of branch, in dir, the working folder, whose
-// head in version, the version that the push leaves, is past its
-// [preparation.WorkRepository.Commit], where the session started. Each runs on a fresh
+// scopeCheck is the check of each folder of branch, in dir, the working folder, whose
+// [preparation.WorkRepository.Head], which the push sets before its check, is past its
+// [preparation.WorkRepository.Commit], where the session started: the plan and its rule
+// apply to each folder, the folder of each listed change request too. Each runs on a fresh
 // clone, see [preparation.ScopeClone]: for a workflow with no plan, a commit may change no
 // path outside .qory/; otherwise the scope check that the home declares for the plan type
 // runs with --base at the session's start. The first failure is the error, a [*scopeStop].
-// A read target has no entry in version, see [preparation.Push], so it is never checked.
-func (p *runPushChecks) scopeCheck(ctx context.Context, branch *preparation.WorkBranch, dir string, version []preparation.Repository) error {
+// A read target is never checked.
+func (p *runPushChecks) scopeCheck(ctx context.Context, branch *preparation.WorkBranch, dir string) error {
 	// setInputs changes the checker's inputs under mu, so the check reads a copy made under
 	// it.
 	var checker *pushcheck.Checker
@@ -120,25 +121,23 @@ func (p *runPushChecks) scopeCheck(ctx context.Context, branch *preparation.Work
 	}
 	p.mu.Unlock()
 	for _, r := range branch.Repositories {
-		head := headOf(version, r.Path)
-		if head == "" || head == r.Commit {
+		head := r.Head
+		if r.ReadOnly || head == "" || head == r.Commit {
 			continue
 		}
-		if err := p.scope.check(ctx, checker, filepath.Join(dir, filepath.FromSlash(r.Dir)), r, head); err != nil {
+		folder := filepath.Join(dir, filepath.FromSlash(r.Dir))
+		// The clone fetches from the folder: a link on the way to a change request's folder
+		// would take that fetch outside the working folder.
+		if r.Dir != "." {
+			if err := preparation.NoLinkTo(dir, folder); err != nil {
+				return &scopeStop{code: contracts.EndCodeRepositoryCheckFailed, text: fmt.Sprintf(textScopeNotRun, preparation.ShownPath(r.Path), sentence(err.Error()))}
+			}
+		}
+		if err := p.scope.check(ctx, checker, folder, r, head); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-// headOf is the commit of the repository path in version, "" for none.
-func headOf(version []preparation.Repository, path string) string {
-	for _, v := range version {
-		if preparation.SameRepository(v.System, v.Path, path) {
-			return v.Commit
-		}
-	}
-	return ""
 }
 
 // check is the scope check of r, the repository in folder, at head, in a new folder that
@@ -191,6 +190,9 @@ func (s *runScope) check(ctx context.Context, checker *pushcheck.Checker, folder
 	// The check gets a copy of the inputs with the paths of its container. The harness's
 	// scope verb compares them with the folder it runs in and with --artifacts.
 	scoped := *checker
+	if r.Listed && r.Dir != "." {
+		scoped.InputsData = pushcheck.FolderInputs(scoped.InputsData, r.Name)
+	}
 	scoped.InputsData = pushcheck.ScopeInputs(scoped.InputsData, folder, r.Commit, pushcheck.WorkDir, pushcheck.FilesDir)
 	end, err := scoped.Scope(ctx, command, clone, snapshot, r.Commit, pushcheck.ScopeUser())
 	switch {

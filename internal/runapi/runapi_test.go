@@ -680,7 +680,7 @@ func TestAnUnavailablePushSaysToReadTheIndexFirst(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			client := serve(t, respond(http.StatusServiceUnavailable, body))
 
-			_, err := client.PushVerdict(context.Background(), runapi.VerdictPassed, nil, nil)
+			_, err := client.PushVerdict(context.Background(), runapi.VerdictPassed, nil, nil, nil)
 
 			want := "Read the artifact index, and try again if the version is not there. " +
 				"POST /verdict may have stored it (503 unavailable)."
@@ -723,7 +723,7 @@ func TestPushVerdictSendsTheBodyTheRunAPIReads(t *testing.T) {
 				`{"version": 1, "artifact": {"type": "verdict", "name": "main", "version": {"id": "av_4", "number": 4}}}`)(w, r)
 		})
 
-		pushed, err := client.PushVerdict(context.Background(), c.verdict, c.points, nil)
+		pushed, err := client.PushVerdict(context.Background(), c.verdict, c.points, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -734,23 +734,28 @@ func TestPushVerdictSendsTheBodyTheRunAPIReads(t *testing.T) {
 	}
 }
 
-// TestPushVerdictSendsTheTrack sends track after points, as the member track, and sends no
-// member for a nil track.
+// TestPushVerdictSendsTheTrack sends track after points, as the member track, and stage
+// after track, as the member stage, and sends no member for a nil track or stage.
 func TestPushVerdictSendsTheTrack(t *testing.T) {
 	points := []runapi.Point{{Text: "The checks script failed.", Action: runapi.ActionRunAgain}}
+	stage := &runapi.Stage{ID: "st_0000000001", Reason: "The code is written."}
 
 	for _, c := range []struct {
 		verdict string
 		points  []runapi.Point
 		track   *runapi.Track
+		stage   *runapi.Stage
 		want    string
 	}{
-		{runapi.VerdictPassed, nil, &runapi.Track{ID: "small-change", Reason: "One file < two & more."},
+		{runapi.VerdictPassed, nil, &runapi.Track{ID: "small-change", Reason: "One file < two & more."}, nil,
 			`{"verdict":"passed","track":{"id":"small-change","reason":"One file < two & more."}}`},
-		{runapi.VerdictChangesRequested, points, &runapi.Track{ID: "standard", Reason: "A person decides."},
+		{runapi.VerdictChangesRequested, points, &runapi.Track{ID: "standard", Reason: "A person decides."}, nil,
 			`{"verdict":"changes-requested","points":[{"text":"The checks script failed.","action":"run_again"}],` +
 				`"track":{"id":"standard","reason":"A person decides."}}`},
-		{runapi.VerdictPassed, nil, nil, `{"verdict":"passed"}`},
+		{runapi.VerdictPassed, nil, nil, nil, `{"verdict":"passed"}`},
+		{runapi.VerdictPassed, nil, nil, stage, `{"verdict":"passed","stage":{"id":"st_0000000001","reason":"The code is written."}}`},
+		{runapi.VerdictPassed, nil, &runapi.Track{ID: "small-change", Reason: "One file."}, stage,
+			`{"verdict":"passed","track":{"id":"small-change","reason":"One file."},"stage":{"id":"st_0000000001","reason":"The code is written."}}`},
 	} {
 		client := serve(t, func(w http.ResponseWriter, r *http.Request) {
 			if raw, _ := io.ReadAll(r.Body); string(raw) != c.want {
@@ -761,7 +766,7 @@ func TestPushVerdictSendsTheTrack(t *testing.T) {
 				`{"version": 1, "artifact": {"type": "verdict", "name": "main", "version": {"id": "av_4", "number": 4}}}`)(w, r)
 		})
 
-		if _, err := client.PushVerdict(context.Background(), c.verdict, c.points, c.track); err != nil {
+		if _, err := client.PushVerdict(context.Background(), c.verdict, c.points, c.track, c.stage); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -881,7 +886,7 @@ func TestErrorsStartWithTheFix(t *testing.T) {
 func TestATooLargeVerdictHasTheVerdictLimit(t *testing.T) {
 	client := serve(t, respond(http.StatusRequestEntityTooLarge, `{"error":"payload_too_large"}`))
 
-	_, err := client.PushVerdict(context.Background(), runapi.VerdictPassed, nil, nil)
+	_, err := client.PushVerdict(context.Background(), runapi.VerdictPassed, nil, nil, nil)
 
 	want := "Shrink the request to at most 65536 bytes encoded. POST /verdict returned 413 payload_too_large."
 	if err == nil || err.Error() != want {
@@ -1060,7 +1065,7 @@ func TestPushVerdictSendsTheRunsRequest(t *testing.T) {
 
 	pushed, err := client.PushVerdict(context.Background(), runapi.VerdictEscalate,
 		[]runapi.Point{{Text: "The checks script failed.", Action: runapi.ActionRunAgain}},
-		&runapi.Track{ID: "small", Reason: "One file."})
+		&runapi.Track{ID: "small", Reason: "One file."}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1087,7 +1092,7 @@ func TestPushVerdictMapsTheErrorsOfThePost(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			client := serve(t, respond(c.status, c.body))
 
-			_, err := client.PushVerdict(context.Background(), runapi.VerdictPassed, nil, nil)
+			_, err := client.PushVerdict(context.Background(), runapi.VerdictPassed, nil, nil, nil)
 
 			var apiError *runapi.Error
 			if !errors.As(err, &apiError) || apiError.Status != c.status || apiError.Code != c.code || apiError.Request != "POST /verdict" {
@@ -1102,7 +1107,7 @@ func TestPushVerdictMapsTheErrorsOfThePost(t *testing.T) {
 func verdictOfBytes(t *testing.T, size int) []runapi.Point {
 	t.Helper()
 
-	empty, err := runapi.VerdictBody(runapi.VerdictEscalate, []runapi.Point{{Action: runapi.ActionRunAgain}}, nil)
+	empty, err := runapi.VerdictBody(runapi.VerdictEscalate, []runapi.Point{{Action: runapi.ActionRunAgain}}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1113,7 +1118,7 @@ func verdictOfBytes(t *testing.T, size int) []runapi.Point {
 func TestPushVerdictRefusesABodyOverTheVerdictLimit(t *testing.T) {
 	client := serve(t, func(http.ResponseWriter, *http.Request) { t.Error("a request went out") })
 
-	_, err := client.PushVerdict(context.Background(), runapi.VerdictEscalate, verdictOfBytes(t, 64<<10+1), nil)
+	_, err := client.PushVerdict(context.Background(), runapi.VerdictEscalate, verdictOfBytes(t, 64<<10+1), nil, nil)
 
 	var apiError *runapi.Error
 	if !errors.As(err, &apiError) || apiError.Code != runapi.CodePayloadTooLarge || apiError.Limit != 64<<10 {
@@ -1130,7 +1135,7 @@ func TestPushVerdictAcceptsABodyOfExactlyTheLimit(t *testing.T) {
 			`{"version": 1, "artifact": {"type": "verdict", "name": "main", "version": {"id": "av_4", "number": 4}}}`)(w, r)
 	})
 
-	if _, err := client.PushVerdict(context.Background(), runapi.VerdictEscalate, verdictOfBytes(t, 64<<10), nil); err != nil {
+	if _, err := client.PushVerdict(context.Background(), runapi.VerdictEscalate, verdictOfBytes(t, 64<<10), nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got != 64<<10 {
@@ -1339,7 +1344,7 @@ func TestARequestNeverSentIsNoCallError(t *testing.T) {
 			return err
 		},
 		"verdict over the limit": func(t *testing.T) error {
-			_, err := sends(t).PushVerdict(context.Background(), runapi.VerdictEscalate, verdictOfBytes(t, 64<<10+1), nil)
+			_, err := sends(t).PushVerdict(context.Background(), runapi.VerdictEscalate, verdictOfBytes(t, 64<<10+1), nil, nil)
 			return err
 		},
 		"failed write": func(t *testing.T) error {

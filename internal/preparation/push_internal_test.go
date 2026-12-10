@@ -211,7 +211,7 @@ func TestPushFailed(t *testing.T) {
 		"fatal: unable to access 'x': Could not resolve":    "qory run: Let the run's gateway reach git.example.com, then take the work item in again.",
 		"fatal: https://u:token-123@git.example.com/ fails": "qory run: Let the run's gateway reach git.example.com, then take the work item in again.",
 	} {
-		got := pushFailed(b, "acme/shop", &gitError{line: output, exit: 1, output: output}).Error()
+		got := pushFailed(b, b.Ref, "acme/shop", &gitError{line: output, exit: 1, output: output}).Error()
 		if !strings.HasPrefix(got, want) || !strings.HasSuffix(got, "; the code is used") {
 			t.Errorf("pushFailed(%q) = %q, want it to start with %q", output, got, want)
 		}
@@ -222,7 +222,7 @@ func TestPushFailed(t *testing.T) {
 			t.Errorf("pushFailed(%q) shows the password: %q", output, got)
 		}
 	}
-	if got := pushFailed(b, "acme/shop", errors.New("git is gone")).Error(); !strings.Contains(got, "git is gone") {
+	if got := pushFailed(b, b.Ref, "acme/shop", errors.New("git is gone")).Error(); !strings.Contains(got, "git is gone") {
 		t.Errorf("pushFailed: %q", got)
 	}
 }
@@ -233,7 +233,7 @@ func TestPushFailed(t *testing.T) {
 func TestAForbiddenPushNamesTheThreeCauses(t *testing.T) {
 	b := &WorkBranch{Ref: testRef, system: "git.example.com"}
 	path := "acme/" + strings.Repeat("long-repository-name-", 4)
-	err := pushFailed(b, path, &gitError{line: "x", exit: 1, output: "fatal: unable to access 'x': returned error: 403"})
+	err := pushFailed(b, b.Ref, path, &gitError{line: "x", exit: 1, output: "fatal: unable to access 'x': returned error: 403"})
 	if coded, ok := err.(interface{ EndCode() contracts.EndCode }); !ok || coded.EndCode() != contracts.EndCodePushRefused {
 		t.Errorf("the error %T has no end code push_refused", err)
 	}
@@ -248,7 +248,7 @@ func TestAForbiddenPushNamesTheThreeCauses(t *testing.T) {
 		t.Errorf("the second line is %q, want %q", lines[1], want)
 	}
 	for i, want := range []string{
-		"  1. The run's push proxy refuses a push that is not a plain push to the push_ref of the push credential (for example a signed push or a push with push options), and qory pushes to refs/heads/" + testRef + " (wall:push-ref).",
+		"  1. The run's push proxy refuses a push that is not a plain push to the refs of the push credential (for example a signed push or a push with push options), and qory pushes to refs/heads/" + testRef + " (wall:push-ref).",
 		"  2. The run's push credential has no item for /" + path + ".git/git-receive-pack on git.example.com, and the push proxy refuses every other host and path.",
 		"  3. The forge stopped the push: its permission for the push credential, or a branch rule.",
 	} {
@@ -271,7 +271,7 @@ func TestPushFailureFirstLinesAreShort(t *testing.T) {
 		"fatal: unable to access 'x': returned error: 403": "qory run: The push was refused (403).",
 		"fatal: unable to access 'x': Could not resolve":   "qory run: Let the run's gateway reach git.internal.example.com, then take the work item in again.",
 	} {
-		err := pushFailed(b, path, &gitError{line: output, exit: 1, output: output})
+		err := pushFailed(b, b.Ref, path, &gitError{line: output, exit: 1, output: output})
 		first, rest, _ := strings.Cut(err.Error(), "\n")
 		if first != want {
 			t.Errorf("pushFailed(%q) line 1 is %q, want %q", output, first, want)
@@ -283,7 +283,7 @@ func TestPushFailureFirstLinesAreShort(t *testing.T) {
 			t.Errorf("pushFailed(%q): the cause is not on an indented line after line 1: %q", output, err)
 		}
 	}
-	if got := pushFailed(b, path, &gitError{line: "x", exit: 1, output: "fatal: unable to access 'x': Could not resolve"}).Error(); !strings.Contains(got, "\n  The push of "+path+" through the run's push proxy failed: ") {
+	if got := pushFailed(b, b.Ref, path, &gitError{line: "x", exit: 1, output: "fatal: unable to access 'x': Could not resolve"}).Error(); !strings.Contains(got, "\n  The push of "+path+" through the run's push proxy failed: ") {
 		t.Errorf("the push-not-reached cause line is wrong: %q", got)
 	}
 }
@@ -1270,7 +1270,7 @@ func TestABaseBranchOverTheFormatsLimitIsLeftOut(t *testing.T) {
 // TestDeleteBranchIsTheOnlyWayOut is the fix of a branch that was pushed with no version
 // stored: delete the branch, because only a run stores a version.
 func TestDeleteBranchIsTheOnlyWayOut(t *testing.T) {
-	b := &WorkBranch{Ref: testRef, system: "git.example.com", pushed: []string{"acme/shop", "acme/lib"}}
+	b := &WorkBranch{Ref: testRef, system: "git.example.com", recorded: []Landed{{Path: "acme/shop"}, {Path: "acme/lib"}}}
 	want := "delete branch qory/wi_1 of acme/shop and acme/lib on git.example.com"
 	if got := b.DeleteBranch(); got != want {
 		t.Errorf("DeleteBranch() = %q, want %q", got, want)

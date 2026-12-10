@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/qoryai/forager/session"
 
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/runapi"
+	"github.com/qoryai/qory/internal/verdictformat"
 )
 
 // verdictType is the artifact type of a verdict document. The run API reads only an
@@ -18,7 +20,7 @@ import (
 const verdictType = "verdict"
 
 // verdictMembers are the members of a verdict document that the check reads.
-var verdictMembers = []string{"verdict", "points", "track"}
+var verdictMembers = []string{"verdict", "points", "track", "stage"}
 
 // The first lines of the refusals of [SessionVerdict], [ReviewVerdict] and
 // [NoSessionVerdict] for a verdict document: textVerdictNoSession for every document while
@@ -33,6 +35,15 @@ const (
 	// textVerdictTrackFix is the first line for a verdict with a track from a session that
 	// does not judge.
 	textVerdictTrackFix = "Record the verdict with no track: a later workflow of the stage judges this work."
+	// textVerdictStageFix and textVerdictReviewStageFix are the first lines for a verdict
+	// with a stage from a session that does not judge, and from a review session.
+	textVerdictStageFix       = "Record the verdict with no stage: only a session that judges picks the start."
+	textVerdictReviewStageFix = "Record the verdict with no stage: qory sends the verdict after the round."
+	// textStagePassedFix and textStageFormFix are the first lines for a verdict with a stage
+	// from a session that judges: with a kind other than passed, and a stage that breaks
+	// the schema.
+	textStagePassedFix = "Record the stage only with passed."
+	textStageFormFix   = "Send the stage as {id, reason}, as contracts/harness/v1/verdict.schema.json defines it."
 )
 
 // verdictRule is what a session may record: allows reports whether it may record the
@@ -40,34 +51,40 @@ const (
 // document that cannot be read. A rule with no allows is the rule of a run with no
 // session: no verdict is recorded, whatever the document. noTrack is whether a verdict
 // that the rule allows may propose no track: a track is the proposal of a session that
-// judges.
+// judges. stageFix is the first line of the refusal of a verdict with a stage: the rule
+// allows no stage. stageFirst checks the stage before the kind: a review session's passed
+// without the stage may pass on a head that had passed, so the stage is what it fixes.
 type verdictRule struct {
-	allows  func(verdict string) bool
-	fix     string
-	noTrack bool
+	allows     func(verdict string) bool
+	fix        string
+	noTrack    bool
+	stageFix   string
+	stageFirst bool
 }
 
 var (
 	// escalateOnly is the rule of a session whose workflow does not judge.
-	escalateOnly = verdictRule{allows: func(v string) bool { return v == runapi.VerdictEscalate }, fix: textVerdictFix, noTrack: true}
+	escalateOnly = verdictRule{allows: func(v string) bool { return v == runapi.VerdictEscalate }, fix: textVerdictFix, noTrack: true,
+		stageFix: textVerdictStageFix}
 	// notPassed is the rule of a review session: qory sends the verdict passed.
 	notPassed = verdictRule{allows: func(v string) bool {
 		return v == runapi.VerdictChangesRequested || v == runapi.VerdictEscalate
-	}, fix: textVerdictReviewFix}
+	}, fix: textVerdictReviewFix, stageFix: textVerdictReviewStageFix, stageFirst: true}
 	// passedAgain is the rule of a review session whose head already had the last passed
 	// review: it may also record passed.
 	passedAgain = verdictRule{allows: func(v string) bool {
 		return notPassed.allows(v) || v == runapi.VerdictPassed
-	}, fix: textVerdictReviewFix}
+	}, fix: textVerdictReviewFix, stageFix: textVerdictReviewStageFix, stageFirst: true}
 	// noSession is the rule of a POST while no session runs.
 	noSession = verdictRule{fix: textVerdictNoSession}
 )
 
 // SessionVerdict is the check of a POST to the run API from a session whose workflow
-// entry has judges set to judges. For a workflow that judges it returns nil. Otherwise a
+// entry has judges set to judges. For a workflow that judges it checks only the stage of a
+// verdict, see [stageFailure]. Otherwise a
 // later workflow of the stage judges the work, and the session may record escalate or no
 // verdict: the result is nil for every POST but one of /verdict and one of /artifacts of
-// the type verdict, and for a verdict of [runapi.VerdictEscalate] with no track. A push of the type
+// the type verdict, and for a verdict of [runapi.VerdictEscalate] with no track and no stage. A push of the type
 // verdict is a verdict under any name and is checked in each of its files. A verdict of
 // any other value, and a body that is no verdict in the run API's form or that can be read
 // in more than one way, such as one with a member twice, is a refusal. So is a POST that
@@ -77,9 +94,58 @@ var (
 // has the fix and is at most 100 characters.
 func SessionVerdict(judges bool, req session.RunAPIRequest) *session.RunAPIRefusal {
 	if judges {
-		return nil
+		return stageFailure(req).Refusal()
 	}
 	return verdictFailure(escalateOnly, req).Refusal()
+}
+
+// stageFailure is the failure of a POST from a session that judges: a verdict with a stage
+// and a kind other than passed, or with a stage that breaks the schema, in the body of
+// /verdict or in a file of a push of the type verdict. A stage of null is no stage. Every
+// other POST passes, one that [readRunAPIPost] or [members] cannot read too, as it did
+// before verdicts had a stage: the run API checks the verdict it stores.
+func stageFailure(req session.RunAPIRequest) *Failure {
+	post, err := readRunAPIPost(req)
+	switch {
+	case err != nil:
+		return nil
+	case post.kind == postVerdict:
+		return checkStage(post.document)
+	case post.kind != postPush || post.artifactType != verdictType:
+		return nil
+	}
+	for _, f := range post.files {
+		top, err := members(f.Content, verdictMembers)
+		if err != nil {
+			continue
+		}
+		if failed := checkStage(top); failed != nil {
+			return failed
+		}
+	}
+	return nil
+}
+
+// checkStage is the check of [stageFailure] for one verdict document, whose members are top.
+func checkStage(top map[string]json.RawMessage) *Failure {
+	stage, has := top["stage"]
+	if !has || string(bytes.TrimSpace(stage)) == "null" {
+		return nil
+	}
+	var verdict string
+	if json.Unmarshal(top["verdict"], &verdict) != nil {
+		return failureThen(textStagePassedFix, "", "The verdict is missing or not a string.")
+	}
+	if verdict != runapi.VerdictPassed {
+		return failureThen(textStagePassedFix, "", fmt.Sprintf("The session sent the verdict %s.", exports.Value(cut(cleanLine(verdict)), true)))
+	}
+	document := append(append([]byte(`{"verdict": "passed", "stage": `), stage...), '}')
+	if err := verdictformat.Check(document); err != nil {
+		// The error's fix names the schema, as the first line does: only the rules follow.
+		_, rules, _ := strings.Cut(err.Error(), ": ")
+		return failureThen(textStageFormFix, "", cut(cleanLine(rules)))
+	}
+	return nil
 }
 
 // ReviewVerdict is the check of [SessionVerdict] for a POST from a review session, whose
@@ -145,11 +211,19 @@ func checkVerdictDocument(rule verdictRule, top map[string]json.RawMessage, err 
 	if json.Unmarshal(top["verdict"], &verdict) != nil {
 		return failureThen(rule.fix, "", "The verdict is missing or not a string.")
 	}
+	stage, hasStage := top["stage"]
+	hasStage = hasStage && string(bytes.TrimSpace(stage)) != "null"
+	if hasStage && rule.stageFirst {
+		return failureThen(rule.stageFix, "", "The session sent a stage.")
+	}
 	if !rule.allows(verdict) {
 		return failureThen(rule.fix, "", fmt.Sprintf("The session sent the verdict %s.", exports.Value(cut(cleanLine(verdict)), true)))
 	}
 	if track, has := top["track"]; rule.noTrack && has && string(bytes.TrimSpace(track)) != "null" {
 		return failureThen(textVerdictTrackFix, "", "The session sent a track, and only a session that judges proposes one.")
+	}
+	if hasStage {
+		return failureThen(rule.stageFix, "", "The session sent a stage.")
 	}
 	return nil
 }

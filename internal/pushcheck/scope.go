@@ -124,6 +124,42 @@ func ScopeInputs(data []byte, folder, commit, work, files string) []byte {
 	return withPaths(data, folder, commit, work, files)
 }
 
+// FolderInputs returns data, the run's inputs.json, as the scope check of the folder of the
+// change request whose entry of qory.change_requests has name reads it: qory.merge_start,
+// qory.unfinished_merge_commits and qory.branch_base are that entry's, and absent when the
+// entry has none, so a check measures the folder's commits as it measures the working
+// folder's. Data with no such entry comes back unchanged.
+func FolderInputs(data []byte, name string) []byte {
+	var top, qory map[string]json.RawMessage
+	var entries []map[string]json.RawMessage
+	if json.Unmarshal(data, &top) != nil || json.Unmarshal(top["qory"], &qory) != nil || json.Unmarshal(qory["change_requests"], &entries) != nil {
+		return data
+	}
+	for _, e := range entries {
+		var got string
+		if json.Unmarshal(e["name"], &got) != nil || got != name {
+			continue
+		}
+		for _, member := range []string{"merge_start", "unfinished_merge_commits", "branch_base"} {
+			if v, ok := e[member]; ok {
+				qory[member] = v
+			} else {
+				delete(qory, member)
+			}
+		}
+		var err error
+		if top["qory"], err = json.Marshal(qory); err != nil {
+			return data
+		}
+		out, err := json.Marshal(top)
+		if err != nil {
+			return data
+		}
+		return out
+	}
+	return data
+}
+
 // CloneInputs returns data, the run's inputs.json, as a push check with the clone of
 // [Checker.Clone] reads it in its container: the path of the entry of qory.start_commits for
 // folder is clone, where the container has the clone. Every other member and entry keeps

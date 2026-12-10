@@ -195,7 +195,8 @@ type sessionPush struct {
 	agentStopped bool
 	checks       *runPushChecks
 	// shared is whether the run's documents set shared_run, so a later session may follow
-	// the push: the push then needs [agentStopProof].
+	// the push: the push then needs [agentStopProof]. So does the push of a run with a listed
+	// change request, see [hasListed].
 	shared bool
 	// outputs is what the step stores the session's outputs from, nil for none.
 	outputs *runOutputs
@@ -224,7 +225,7 @@ func (p *sessionPush) after(ending *pushEnding, out session.Outcome) (session.Ou
 	if p.ended != "" {
 		return out, nil
 	}
-	if p.shared {
+	if p.shared || hasListed(p.branch) {
 		if err := agentStopProof(p.agentStopped, p.run.ContainerKept(), "qory pushed nothing"); err != nil {
 			ending.noStep = true
 			ending.settle(p.stopNow())
@@ -327,7 +328,7 @@ func pushWork(ctx, signal context.Context, run openedRun, stderr io.Writer, bran
 			// Every push passes the scope check first. A session that did not succeed
 			// stores nothing, so its push checks no output.
 			check := func(version []preparation.Repository) error {
-				if err := checks.scopeCheck(ctx, branch, dir, version); err != nil || end != "" {
+				if err := checks.scopeCheck(ctx, branch, dir); err != nil || end != "" {
 					return err
 				}
 				return outputsBeforePush(outputs, branch.Ref, version)
@@ -625,9 +626,11 @@ func (e *outputsInvalid) Unwrap() error { return e.err }
 func (e *outputsInvalid) EndCode() contracts.EndCode { return contracts.EndCodeOutputsInvalid }
 
 // withDeleteBranch is err with the line of [preparation.WorkBranch.DeleteBranch] when the
-// run pushed branch, as [notStored] has it.
+// run pushed branch, as [notStored] has it. A run that pushed only folders of change requests
+// pushed no branch to delete, and gets the line of a run that pushed none, here and in every
+// other text with that fix.
 func withDeleteBranch(branch *preparation.WorkBranch, err error) error {
-	if branch == nil || branch.PushedPaths() == "" {
+	if branch == nil || branch.RecordedPaths() == "" {
 		return err
 	}
 	return fmt.Errorf("%w\n  Before the round, %s.", err, branch.DeleteBranch())
@@ -637,7 +640,7 @@ func withDeleteBranch(branch *preparation.WorkBranch, err error) error {
 // the fix of [preparation.WorkBranch.DeleteBranch] when the run pushed branch.
 func notStored(branch *preparation.WorkBranch, typ, cause string) error {
 	shown := provisioner.ShownType(typ)
-	if branch == nil || branch.PushedPaths() == "" {
+	if branch == nil || branch.RecordedPaths() == "" {
 		return fmt.Errorf(textOutputNotStored, shown, cause)
 	}
 	return fmt.Errorf(textNotStored, branch.DeleteBranch(), branch.Ref, shown, cause)
@@ -666,7 +669,7 @@ func storeVersion(ctx context.Context, client *runapi.Client, runID string, bran
 			return last
 		case runapi.HasCode(last, runapi.CodeUnknownType):
 			fix := ""
-			if branch != nil && branch.PushedPaths() != "" {
+			if branch != nil && branch.RecordedPaths() != "" {
 				fix = "\n  Before the round, " + branch.DeleteBranch() + "."
 			}
 			return withCause(fmt.Errorf(textNoOutputType, provisioner.ShownType(push.Type), fix), last)
@@ -676,7 +679,7 @@ func storeVersion(ctx context.Context, client *runapi.Client, runID string, bran
 			switch {
 			case err != nil && ctx.Err() != nil:
 				return err
-			case err != nil && (branch == nil || branch.PushedPaths() == ""):
+			case err != nil && (branch == nil || branch.RecordedPaths() == ""):
 				return withCause(fmt.Errorf(textOutputUnknown, provisioner.ShownType(push.Type), shownError(err)), err)
 			case err != nil:
 				return withCause(fmt.Errorf(textStoreUnknown, provisioner.ShownType(push.Type), branch.DeleteBranch(), branch.Ref, shownError(err)), err)
@@ -895,7 +898,7 @@ func (e pushEnding) ended(u *ui.UI, said func(string), err error, branch *prepar
 	// A run that closes push_head_changed prints the refusal, also when the run's time limit cut the
 	// step after it: the cut line would say that the commits may have reached the branch.
 	if e.cut && !e.noStep && out.Reason != string(contracts.EndCodePushHeadChanged) {
-		if pushed := pushedPathsOf(branch); pushed != "" {
+		if pushed := recordedPathsOf(branch); pushed != "" {
 			u.Fail(fmt.Errorf(textPushCutPushed, branch.DeleteBranch(), pushed, e.cutBy()))
 		} else {
 			u.Fail(fmt.Errorf(textPushCut, e.cutBy()))
@@ -914,10 +917,10 @@ func (e pushEnding) ended(u *ui.UI, said func(string), err error, branch *prepar
 	return reported(err)
 }
 
-// pushedPathsOf is [preparation.WorkBranch.PushedPaths] of branch, "" for no branch.
-func pushedPathsOf(branch *preparation.WorkBranch) string {
+// recordedPathsOf is [preparation.WorkBranch.RecordedPaths] of branch, "" for no branch.
+func recordedPathsOf(branch *preparation.WorkBranch) string {
 	if branch == nil {
 		return ""
 	}
-	return branch.PushedPaths()
+	return branch.RecordedPaths()
 }

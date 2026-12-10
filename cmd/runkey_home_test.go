@@ -230,7 +230,7 @@ func TestARunKeyGetsInputsWithTheQoryMemberAlone(t *testing.T) {
 				t.Errorf("qory.run_id is %q, want the id the run opened with, %q", got, api.runID)
 			}
 			// The start artifacts are in the run's inputs folder, a new temporary folder.
-			want := regexp.MustCompile(`^\{"qory":\{"run_id":"` + keyRunID + `","harness_extensions":\{"software-factory":\{"command_limits_minutes":\{"test":10\}\}\},"start_commits":\[\],"start_artifacts":"/[^"]*/in/start-artifacts"\}\}\n$`)
+			want := regexp.MustCompile(`^\{"qory":\{"run_id":"` + keyRunID + `","harness_extensions":\{"software-factory":\{"command_limits_minutes":\{"test":10\}\}\},"start_commits":\[\],"start_artifacts":"/[^"]*/in/start-artifacts",` + regexp.QuoteMeta(agentVariablesJSON) + `\}\}\n$`)
 			if !want.Match(in.written) || string(in.copied) != string(in.written) {
 				t.Errorf("inputs.json is %q and its copy in the home %q, want %q", in.written, in.copied, want)
 			}

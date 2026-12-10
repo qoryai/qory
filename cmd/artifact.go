@@ -843,10 +843,16 @@ with the action run_again: what is wrong or missing for the next round. passed t
 Any verdict may propose a track for the work item. Pass --track with the id of a track that
 the gate of the run's stage offers, such as small-change, and --track-reason with the
 reason, one sentence on one line of 1 to 300 characters. Pass both or neither.
-qory checks the two before it sends or keeps anything. It exits ` + strconv.Itoa(ExitInput) + ` for a mistake in
-the id, the reason or the pair. It exits ` + strconv.Itoa(ExitArtifactRefused) + ` when Qory Apiary refuses the verdict
-with 422 invalid_artifact, which includes a track that the gate does not offer. Line 1 of
-the error is the fix, and Qory Apiary's text follows.
+
+passed may pick the stage where a work item in no stage starts. Pass --stage with the id
+of a stage of the process, such as st_0000000001, and --stage-reason with the reason, in
+the form of --track-reason. Pass both or neither.
+
+qory checks the track and the stage before it sends or keeps anything. It exits ` + strconv.Itoa(ExitInput) + ` for
+a mistake in an id, a reason or a pair. It exits ` + strconv.Itoa(ExitArtifactRefused) + ` when Qory Apiary refuses the
+verdict with 422 invalid_artifact, which includes a track that the gate does not offer and
+a stage that it does not take. Line 1 of the error is the fix, and Qory Apiary's text
+follows.
 
 Outside a run, qory prints the verdict and keeps it in .qory/artifacts/verdict/; nothing
 acts on it.
@@ -856,6 +862,7 @@ acts on it.
 More: https://github.com/qoryai/qory/blob/main/docs/run.md#commands-of-a-work-item`,
 		Example: `  qory run verdict passed
   qory run verdict passed --track small-change --track-reason "The change touches one file."
+  qory run verdict passed --stage st_0000000001 --stage-reason "The code is written; it needs verification."
   qory run verdict changes-requested --points points.json
   qory run verdict escalate --points points.json`,
 		Args: func(c *cobra.Command, args []string) error {
@@ -876,6 +883,11 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md#commands-of-a-work-it
 				return err
 			}
 
+			stage, err := readStartStage(c, args[0])
+			if err != nil {
+				return err
+			}
+
 			points, err := readPoints(args[0], pointsFile, c.Flags().Changed("points"))
 			if err != nil {
 				return err
@@ -887,10 +899,10 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md#commands-of-a-work-it
 			}
 
 			if client == nil {
-				return keepVerdict(c, args[0], points, track)
+				return keepVerdict(c, args[0], points, track, stage)
 			}
 
-			pushed, err := client.PushVerdict(c.Context(), args[0], points, track)
+			pushed, err := client.PushVerdict(c.Context(), args[0], points, track, stage)
 			if err != nil {
 				return verdictError(err)
 			}
@@ -903,14 +915,17 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md#commands-of-a-work-it
 	c.Flags().StringVar(&pointsFile, "points", "", "read the points of escalate or changes-requested, a JSON array, from this file")
 	c.Flags().String("track", "", "propose the track with this id, one that the gate of the run's stage offers; pass it with --track-reason")
 	c.Flags().String("track-reason", "", "give the reason for --track, one sentence on one line of 1 to 300 characters; pass it with --track")
+	c.Flags().String("stage", "", "with passed, start the work item at the stage with this id, such as st_0000000001; pass it with --stage-reason")
+	c.Flags().String("stage-reason", "", "give the reason for --stage, one sentence on one line of 1 to 300 characters; pass it with --stage")
 
 	return c
 }
 
 // Line 1 of a refused verdict when the run API's line 1 is over [maxFirstLine] characters
-// or, for a track, has no flag.
+// or, for a track or a stage, has no flag.
 const (
 	textTrackRefused   = "Set --track to a track that the gate of the stage offers, or leave out the track flags."
+	textStageRefused   = "Leave out the stage flags, or set --stage to a stage of the process."
 	textVerdictRefused = "Fix the refused part of the verdict, then run the command again."
 )
 
@@ -935,6 +950,10 @@ const maxFirstLine = 98
 // members, such as track.reason. The name tracks is not.
 func isTrackMember(name string) bool { return name == "track" || strings.HasPrefix(name, "track.") }
 
+// isStageMember reports whether name is the member stage of the verdict or one of its
+// members, such as stage.id. The name stages is not.
+func isStageMember(name string) bool { return name == "stage" || strings.HasPrefix(name, "stage.") }
+
 // verdictError returns a 422 invalid_artifact as a [verdictRefusedError] with a line 1 of
 // at most 98 characters and the fix, then the run API's text on line 2. Another error
 // stays as it is.
@@ -950,6 +969,8 @@ func verdictError(err error) error {
 	switch {
 	case slices.ContainsFunc(apiError.Names, isTrackMember):
 		first = textTrackRefused
+	case slices.ContainsFunc(apiError.Names, isStageMember):
+		first = textStageRefused
 	case utf8.RuneCountInString(first) > maxFirstLine:
 		first = textVerdictRefused
 	default:
@@ -989,6 +1010,40 @@ func readTrack(c *cobra.Command) (*runapi.Track, error) {
 	}
 
 	return track, nil
+}
+
+// readStartStage returns the stage of the flags of c, or nil for none, for the verdict kind. A
+// wrong id, reason or pair, and a stage with a kind other than passed, is an input error
+// (exit 2).
+func readStartStage(c *cobra.Command, kind string) (*runapi.Stage, error) {
+	flags := c.Flags()
+	id, _ := flags.GetString("stage")
+	reason, _ := flags.GetString("stage-reason")
+	idGiven, reasonGiven := flags.Changed("stage"), flags.Changed("stage-reason")
+
+	switch {
+	case !idGiven && !reasonGiven:
+		return nil, nil
+	case !reasonGiven:
+		return nil, input(errors.New("Pass --stage-reason <text> with --stage: a stage needs the reason for it."))
+	case !idGiven:
+		return nil, input(errors.New("Pass --stage <id> with --stage-reason: a reason needs the stage it is for."))
+	case kind != runapi.VerdictPassed:
+		return nil, input(errors.New("Pass --stage only with passed."))
+	case !verdictformat.ValidStageID(id):
+		return nil, input(fmt.Errorf("Set --stage to a stage's id, such as st_0000000001.\n  The value is %s.", shownOrShort(id)))
+	}
+
+	if err := checkLine("--stage-reason", "reason", "one sentence on one line", reason, verdictformat.MaxReason); err != nil {
+		return nil, input(err)
+	}
+
+	stage := &runapi.Stage{ID: id, Reason: reason}
+	if err := verdictformat.CheckStage(*stage); err != nil {
+		return nil, input(err)
+	}
+
+	return stage, nil
 }
 
 // checkLine checks the value of flag, which the message calls what and describes as want:
@@ -1109,7 +1164,7 @@ func checkRunAgain(points []runapi.Point) error {
 		}
 	}
 
-	body, err := runapi.VerdictBody(runapi.VerdictChangesRequested, points, nil)
+	body, err := runapi.VerdictBody(runapi.VerdictChangesRequested, points, nil, nil)
 	if err != nil {
 		return err
 	}
@@ -1118,7 +1173,7 @@ func checkRunAgain(points []runapi.Point) error {
 }
 
 // keepVerdict keeps the verdict in the store as the run API stores it, outside a run.
-func keepVerdict(c *cobra.Command, verdict string, points []runapi.Point, track *runapi.Track) error {
+func keepVerdict(c *cobra.Command, verdict string, points []runapi.Point, track *runapi.Track, stage *runapi.Stage) error {
 	store, err := openArtifactStore()
 	if err != nil {
 		return err
@@ -1129,7 +1184,7 @@ func keepVerdict(c *cobra.Command, verdict string, points []runapi.Point, track 
 		return err
 	}
 
-	content, err := runapi.VerdictBody(verdict, points, track)
+	content, err := runapi.VerdictBody(verdict, points, track, stage)
 	if err != nil {
 		return err
 	}

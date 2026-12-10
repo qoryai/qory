@@ -153,7 +153,7 @@ func planSteps(ctx context.Context, s stepsSetup) (*stepsPlan, error) {
 		if err := preparation.GitSource(ctx, s.cwd, os.Environ(), s.branch, r, h.proxy, source, putBackBases(m, r)...); err != nil {
 			return nil, fmt.Errorf("%w%s", err, codeUsed)
 		}
-		repos = append(repos, stepclone.Repository{Name: r.Path, Dir: r.Dir, Commit: r.Commit, Source: source})
+		repos = append(repos, stepclone.Repository{Name: stepRepository(r), Dir: r.Dir, Commit: r.Commit, Source: source})
 	}
 	clones, err := newStepClones(m, repos)
 	if err != nil {
@@ -241,7 +241,7 @@ func fetchBaseHistory(ctx context.Context, s stepsSetup, m *stepmanifest.Manifes
 		return nil
 	}
 	path := preparation.ShownPath(r.Path)
-	if r.Dir != "." {
+	if r.Dir != "." && !r.Listed {
 		return fmt.Errorf(textNotOnDefault, s.before.PushedBy, src.Version, src.Artifact, shortCommit(missing), path,
 			historyLimit, shortCommit(r.Commit), path)
 	}
@@ -249,15 +249,25 @@ func fetchBaseHistory(ctx context.Context, s stepsSetup, m *stepmanifest.Manifes
 		historyLimit, shortCommit(r.Commit))
 }
 
-// putBackBases are the commits of put_back.base of m for the repository r: an entry with
-// no repository is the run's repository, the one at ".".
+// stepRepository is the name of the repository r in a step manifest: the folder's name for
+// a listed change request in a folder other than ".", so two folders of one repository have
+// two names, and its path on the run's system for any other.
+func stepRepository(r preparation.WorkRepository) string {
+	if r.Listed && r.Dir != "." {
+		return r.Name
+	}
+	return r.Path
+}
+
+// putBackBases are the commits of put_back.base of m for the repository r, by its name, see
+// [stepRepository]: an entry with no repository is the run's repository, the one at ".".
 func putBackBases(m *stepmanifest.Manifest, r preparation.WorkRepository) []string {
 	if m.PutBack == nil {
 		return nil
 	}
 	var out []string
 	for _, b := range m.PutBack.Base {
-		if b.Repository == r.Path || b.Repository == "" && r.Dir == "." {
+		if b.Repository == stepRepository(r) || b.Repository == "" && r.Dir == "." {
 			out = append(out, b.Commit)
 		}
 	}

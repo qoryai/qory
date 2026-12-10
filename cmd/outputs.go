@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -54,6 +55,7 @@ const (
 	textOutputNotJSON   = "Write the %s output as one JSON object: the file is not one."
 	textOutputUnread    = "Fix the %s output so that qory can read it.\n  %s"
 	textOutputNoPush    = "qory run: stored the %s output; the run has no repository to push."
+	textOutputListed    = "qory run: stored no %s output: the run pushed to a change request's branch."
 	textOutputNoCommits = "qory run: stored no %s output: the run pushed no commits to the target.\n  Target: %s"
 	textSchemaUnread    = "Report the run to the instance admin of Qory Apiary: an output's schema does not convert.\n  The json_schema of artifact type %s is not a JSON Schema that qory can read: %s. The run code is used up."
 	textDeliverNoType   = "Define %s in the harness's process.yaml: the run documents deliver it.\n  The composed harness defines no artifact type %s, so qory cannot check or fill its output. The run code is used up."
@@ -229,6 +231,8 @@ type pushRecord struct {
 	Base, BaseBranch string
 	Commits          []string
 	Collection       string
+	// listed is a push to the branch of a change request that the documents list.
+	listed bool
 }
 
 // commitReference is the commit commit of rec as a primitive reference: the target's
@@ -425,11 +429,17 @@ func typeOf(types []exports.ProcessType, typ string) exports.ProcessType {
 // after the push: nil for a run with no branch, a target with no address, and a repository
 // that this run pushed nothing to. The commits are those from the run's start to the head of
 // the branch, across all sessions.
+// A record of a working folder on a change request's branch is listed: no output gets that
+// branch, see [runOutputs.ready].
 func recordOf(branch *preparation.WorkBranch, target *contracts.Target) *pushRecord {
 	if branch == nil {
 		return nil
 	}
-	return recordIn(branch.Version, branch.Ref, target)
+	rec := recordIn(branch.Version, branch.Ref, target)
+	if rec != nil && len(branch.Repositories) > 0 && branch.Repositories[0].Listed {
+		rec.listed = true
+	}
+	return rec
 }
 
 // recordIn is [recordOf] from version, a version of the branch ref.
@@ -457,7 +467,8 @@ func recordIn(version []preparation.Repository, ref string, target *contracts.Ta
 // version is stored, so an output that breaks its schema stores nothing. rec is what the
 // push moved in the target's repository, see [recordOf]. A type that marks pushed-commits,
 // or any member that qory fills from the push ([marksPushFill]), of a run that pushed nothing
-// to the target gets no version, and a line on w. An output that the outbox does not have is
+// to the target gets no version, and a line on w, and so does a type that marks pushed-branch
+// of a push to a change request's branch. An output that the outbox does not have is
 // no error: Qory Apiary checks that each required output exists when the stage's last session
 // succeeds.
 func (o *runOutputs) ready(w io.Writer, rec *pushRecord, note string) (out []readyOutput, err error) {
@@ -472,6 +483,10 @@ func (o *runOutputs) ready(w io.Writer, rec *pushRecord, note string) (out []rea
 			continue
 		}
 		if t.Schema != nil {
+			if rec != nil && rec.listed && slices.Contains(slices.Collect(maps.Values(t.Marks)), fillBranch) {
+				fmt.Fprintf(w, textOutputListed+"\n", shown)
+				continue
+			}
 			if marksPushFill(t) && (rec == nil || marksCommits(t) && len(rec.Commits) == 0) {
 				fmt.Fprintf(w, textOutputNoCommits+"\n", shown, targetShown(o.target))
 				continue

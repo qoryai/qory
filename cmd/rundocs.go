@@ -153,6 +153,14 @@ type codeRun struct {
 	// process.yaml, see [codeRun.deliveredTypes] and [codeRun.deliverLines]. nil when the
 	// documents have none.
 	deliver []contracts.Deliver
+	// changeRequests is the entry of each change request of the documents, which the run
+	// writes to, as the agents read it, see [changeRequestFolders]; nil for none. The fetch
+	// takes their folders from target.Listed.
+	changeRequests []changeRequestEntry
+	// refused is the refusal of documents that the run opens for and then closes failed with
+	// run_documents_invalid before its first session, so the control plane shows why: a change
+	// request that the run cannot write to. nil for none.
+	refused error
 
 	// runNumber is the run's number on the server, and snapshot the work item snapshot
 	// that the run read at its start, nil for none: [codeRun.readWorkItem] sets both.
@@ -196,7 +204,15 @@ func codeDocumentsOf(documents json.RawMessage) (contracts.Documents, error) {
 	if lacksRuntime(documents) {
 		return contracts.Documents{}, noRuntime()
 	}
+	var refused error
+	if ref, ok := lacksWritePath(documents); ok {
+		refused = &refusedDocuments{fmt.Sprintf(textChangeRequestOutside, ref)}
+		documents = withWritePaths(documents)
+	}
 	doc, err := provisioner.ReadDocuments(documents)
+	if err == nil && refused != nil && doc.Step == provisioner.StepWorkflow {
+		return doc, refused
+	}
 	var broken *provisioner.BrokenRule
 	switch {
 	case errors.As(err, &broken):
@@ -248,12 +264,9 @@ func codeRunOf(doc contracts.Documents) (*codeRun, error) {
 	if doc.Target != nil && doc.Target.Address != nil {
 		target.System, target.Path, target.Version = doc.Target.Address.System, doc.Target.Address.Path, doc.TargetVersion
 	}
-	for _, read := range doc.ReadTargets {
-		if read.Address != nil {
-			target.Reads = append(target.Reads, preparation.Read{System: read.Address.System, Path: read.Address.Path})
-		}
-	}
-	r := &codeRun{targetRef: doc.Target, runtime: runtime, settings: settings, harness: harness, harnessDoc: doc.Harness, runSettings: doc.RunSettings, shared: doc.SharedRun, baseHeld: doc.BaseHeld, workflow: doc.Workflow, inputs: doc.Inputs, minutes: doc.TimeLimitMinutes, fullSuite: fullSuiteIn(doc.TypeSettings), hidden: hidden, target: target, access: doc.Access}
+	listed, entries, reads, refused := changeRequestFolders(doc)
+	target.Reads, target.Listed = reads, listed
+	r := &codeRun{refused: refused, targetRef: doc.Target, runtime: runtime, settings: settings, harness: harness, harnessDoc: doc.Harness, runSettings: doc.RunSettings, shared: doc.SharedRun, baseHeld: doc.BaseHeld, workflow: doc.Workflow, inputs: doc.Inputs, minutes: doc.TimeLimitMinutes, fullSuite: fullSuiteIn(doc.TypeSettings), hidden: hidden, target: target, access: doc.Access}
 	if doc.Subject != nil {
 		r.subjectKind = doc.Subject.Kind
 	}
@@ -264,6 +277,7 @@ func codeRunOf(doc contracts.Documents) (*codeRun, error) {
 		r.named = source.NewNamed(r.phrase())
 	}
 	r.deliver = doc.Deliver
+	r.changeRequests = entries
 	if doc.Build != nil {
 		if err := buildChecked(doc.Build); err != nil {
 			return nil, err
@@ -882,7 +896,7 @@ const inputsMember = "qory"
 // a run code, and all that inputs.json has for a run with a run key and no run code, or
 // for a person's run. Each field is one member, always written, except BranchBase,
 // MergeStart, UnfinishedMergeCommits, Workflow, ReviewSession, StepResults, Outbox,
-// RuntimeLimits and PreviousSession, and Outputs, which is no member.
+// RuntimeLimits, PreviousSession and ChangeRequests, and Outputs, which is no member.
 type qoryInputs struct {
 	// RunID is the id of the run, the same as the session's QORY_RUN_ID.
 	RunID string `json:"run_id"`
@@ -901,6 +915,10 @@ type qoryInputs struct {
 	// with the folders' paths on this machine.
 	StartCommits   []inputCommit `json:"start_commits"`
 	StartArtifacts string        `json:"start_artifacts"`
+	// AgentVariables is the names that a runtime sets in the processes it starts to mark
+	// them as run by an agent, over every runtime that qory ships a descriptor for, see
+	// [agentVariables]; [] when none has any.
+	AgentVariables []string `json:"agent_variables"`
 	// BranchBase is the commit where the run's work branch was cut from the target's history,
 	// with its tree id, or the base's head after a merge of the base, see
 	// [preparation.MergeBase]; nil, and no member, for a run with no branch and for one with
@@ -927,6 +945,9 @@ type qoryInputs struct {
 	// PreviousSession is how the session before this one ended, see [previousSession];
 	// nil, and no member, for session 1.
 	PreviousSession *previousSession `json:"previous_session,omitempty"`
+	// ChangeRequests is each change request of the documents that the run writes to, with
+	// its folder, see [changeRequestEntry]; nil, and no member, for none.
+	ChangeRequests []changeRequestEntry `json:"change_requests,omitempty"`
 }
 
 // runtimeLimits is [qoryInputs.RuntimeLimits]: InactivityMS is session.run.inactivity of
@@ -1320,13 +1341,17 @@ func fillCopy(f *os.File, data []byte) error {
 
 // withQoryMember is inputs, a JSON object, with the member [inputsMember] set to q added
 // after its last member. The bytes of inputs from its opening brace to its last member
-// stay as given, and a nil map of q is written as {}.
+// stay as given, a nil map of q is written as {}, and a nil StartCommits or
+// AgentVariables as [].
 func withQoryMember(inputs []byte, q qoryInputs) ([]byte, error) {
 	if q.HarnessExtensions == nil {
 		q.HarnessExtensions = map[string]any{}
 	}
 	if q.StartCommits == nil {
 		q.StartCommits = []inputCommit{}
+	}
+	if q.AgentVariables == nil {
+		q.AgentVariables = []string{}
 	}
 	value, err := json.Marshal(q)
 	if err != nil {
@@ -1467,6 +1492,63 @@ func lacksRuntime(documents json.RawMessage) bool {
 	}
 	runtime, ok := settings["runtime"]
 	return !ok || string(runtime) == `""` || string(runtime) == "null"
+}
+
+// textChangeRequestOutside is the refusal of a change request that the run cannot write to,
+// with its ref.
+const textChangeRequestOutside = "Take change request %s out of the run: Qory can't write to it."
+
+// refusedDocuments is the refusal of documents that qory reads all the same, so the run
+// opens and closes failed with run_documents_invalid, see [codeRun.refused].
+type refusedDocuments struct{ text string }
+
+func (e *refusedDocuments) Error() string { return e.text }
+
+// withWritePaths is documents with each change request that has no write_path left out,
+// so the rest passes the schema check; documents that do not read as an object stay as
+// they are.
+func withWritePaths(documents json.RawMessage) json.RawMessage {
+	var fields map[string]json.RawMessage
+	var items []map[string]json.RawMessage
+	if json.Unmarshal(documents, &fields) != nil || json.Unmarshal(fields["change_requests"], &items) != nil {
+		return documents
+	}
+	kept := slices.DeleteFunc(items, func(item map[string]json.RawMessage) bool { return item["write_path"] == nil })
+	if len(kept) == 0 {
+		delete(fields, "change_requests")
+	} else if data, err := json.Marshal(kept); err == nil {
+		fields["change_requests"] = data
+	}
+	out, err := json.Marshal(fields)
+	if err != nil {
+		return documents
+	}
+	return out
+}
+
+// lacksWritePath reports whether documents list a change request with no write_path, and
+// that item's ref as a text shows it: a change request outside the workspace's
+// connections, such as a fork's pull request, has no write_path, and a refusal of the
+// schema would say only that the documents break it. Any other form of change_requests is
+// left to the schema check.
+func lacksWritePath(documents json.RawMessage) (string, bool) {
+	var d struct {
+		ChangeRequests []map[string]json.RawMessage `json:"change_requests,case:strict"`
+	}
+	if json.Unmarshal(documents, &d) != nil {
+		return "", false
+	}
+	for _, item := range d.ChangeRequests {
+		if _, ok := item["write_path"]; ok {
+			continue
+		}
+		var ref string
+		if json.Unmarshal(item["ref"], &ref) != nil {
+			ref = ""
+		}
+		return integration.Printable(exports.Value(ref, false)), true
+	}
+	return "", false
 }
 
 // runRuntimes are the runtimes that a run from a run code runs on, in alphabetical

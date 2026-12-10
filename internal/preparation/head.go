@@ -207,18 +207,22 @@ type headCheck struct {
 // commit below it. A branch head that is below a recorded head, above it or beside it is not a
 // position that a cancelled run set. qory fetches the history of the head only when a cancelled
 // run recorded that head and the run has not pushed yet, and then checks that the head descends
-// from the start commit. A head that no record lists, or any head after the run's first push,
+// from the start commit. For a listed change request, [WorkRepository.Listed], only the
+// expected commit is a plain push. A head that no record lists, or any head after the run's first push,
 // is refused before any fetch: the refusal is the same text for every such head, so the check
 // downloads no history for a head that someone else pushed.
 func checkHead(ctx context.Context, read gitRunner, dir string, b *WorkBranch, r WorkRepository) (headCheck, error) {
-	got, err := remoteHead(ctx, read, dir, b.system, r.Path, b.Ref)
+	got, err := remoteHead(ctx, read, dir, b.system, r.Path, b.RefOf(r))
 	if err != nil {
 		return headCheck{}, fmt.Errorf(textHeadNoRead, shownPath(r.Path), shownPath(b.system), integration.Printable(exports.HideURLError(err).Error()))
 	}
-	changed := &HeadChanged{Branch: b.Ref, System: b.system, Path: r.Path, Head: got, Expected: r.Commit, LastPush: r.Commit != r.Start}
+	changed := &HeadChanged{Branch: b.RefOf(r), System: b.system, Path: r.Path, Head: got, Expected: r.Commit, LastPush: r.Commit != r.Start}
 	switch {
 	case got == r.Commit:
 		return headCheck{}, nil
+	case r.Listed:
+		// A person's branch is never created or replaced: any other head, or none, is a change.
+		return headCheck{}, changed
 	case got == "" && b.fresh(b.system, r.Path) && r.Commit == r.Start:
 		return headCheck{}, nil
 	case got == "":

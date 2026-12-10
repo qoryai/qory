@@ -62,6 +62,10 @@ func planVerifyReview(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, 
 	if p.commit, _, p.source, err = reviewTarget(s.branch, s.cwd); err != nil {
 		return nil, err
 	}
+	if p.listed, err = listedReviews(s.branch, s.cwd); err != nil {
+		return nil, err
+	}
+	p.cwd = s.cwd
 	if p.client, err = reviewClient(s.run); err != nil {
 		return nil, err
 	}

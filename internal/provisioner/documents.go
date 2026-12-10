@@ -146,7 +146,7 @@ func (e *BrokenRule) Error() string { return "it breaks " + documentsSchema }
 // characters.
 const (
 	textDeliverTwice = "deliver lists %s twice"
-	textEntryTwice   = "read_targets or the destinations list one entry twice"
+	textEntryTwice   = "read_targets, change_requests or the destinations list one entry twice"
 	maxShownType     = 19
 )
 

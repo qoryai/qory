@@ -2393,8 +2393,8 @@ kind. Then a run of the step `workflow`:
   in their text written as `<U+XXXX>` (see [Hidden characters](#hidden-characters)), then one
   member that qory adds once the harness is composed, `qory`:
   `{"run_id": "…", "harness_extensions": {…}, "outbox": "…",
-  "start_commits": […], "start_artifacts": "…", "branch_base": {…}, "workflow": {"judges":
-  true, "name": "…"}}`. `run_id` is the id of the run, the same as `QORY_RUN_ID`, the
+  "start_commits": […], "start_artifacts": "…", "agent_variables": […], "branch_base": {…},
+  "workflow": {"judges": true, "name": "…"}}`. `run_id` is the id of the run, the same as `QORY_RUN_ID`, the
   variable that Forager gives each session with the run's id. `harness_extensions` is the
   harness report's `extensions`, or `{}` when the harness has none. `outbox` is the
   absolute path of the session's outbox as the session sees it, left out for a run with no
@@ -2405,12 +2405,17 @@ kind. Then a run of the step `workflow`:
   `{"path": <the repository's folder, absolute, as the session sees it>, "commit": <the
   commit the session starts at>}`, and for each read target `{"path": …, "commit": <the commit the run fetched>,
   "read_only": true}`, which the push and its checks skip; it is `[]` for a run with no
-  branch. A session of a workflow with steps before it also has `step_results`, the folder
+  branch. A run whose documents list `change_requests` also has `change_requests`, one entry
+  per change request (see [Work on a person's change
+  request](#work-on-a-persons-change-request)). A session of a workflow with steps before it also has `step_results`, the folder
   of their results (see [The steps before the
   session](#the-steps-before-the-session)), and so has the review session after it in a
   run at `write-no-push` (see [A review after Verify](#a-review-after-verify)). `start_artifacts` is the folder of the session's
   launch snapshot, `<in>/start-artifacts` (see [The scope check before the
-  push](#the-scope-check-before-the-push)). `branch_base` is `{"commit": <id>, "tree": <id>}`:
+  push](#the-scope-check-before-the-push)). `agent_variables` is the variables, sorted, that
+  any runtime with a descriptor in Forager's `runtimes.json` sets to mark a process as run
+  by an agent, such as `CLAUDECODE`, or `[]` when none sets any.
+  `branch_base` is `{"commit": <id>, "tree": <id>}`:
   the commit where the work branch was cut from the target's history, and its tree id. qory
   computes it before any session. After a merge of the base that has no conflict, or that
   finds the base's head in the work branch's history already, it is the base's head (see [The
@@ -2485,13 +2490,14 @@ kind. Then a run of the step `workflow`:
   killed, it reports the files until the next `qory harness compose` or `qory harness
   remove`. A run with a run key and no run code gets the same
   `inputs.json`, with the member `qory` alone, since it has no inputs: `{"qory": {"run_id": "…",
-  "harness_extensions": {…}, "start_commits": […], "start_artifacts": "…"}}`
+  "harness_extensions": {…}, "start_commits": […], "start_artifacts": "…",
+  "agent_variables": […]}}`
   in `in/` (read-only behind a wall), in the composed home, and after `--inputs` of its push
   checks, and `outputs.json` with `[]` beside it in `in/` and in the composed home. A run
   with neither a run code nor a run key, also one that registers itself
   through `gateway.server.via`, gets the file with the member `qory` alone in the composed
   home only, the run's id as its `run_id`, `[]` as its `start_commits`, `""` as its
-  `start_artifacts`, `qory.outbox` when its harness has a submit program (see [The submit
+  `start_artifacts`, the same `agent_variables` as any run, `qory.outbox` when its harness has a submit program (see [The submit
   program](#the-submit-program)) and the run has an outbox, and `qory.workflow` when its
   prompt starts with the command of a workflow of the table; qory adds no path of the file
   to its prompt, and its push checks get no `--inputs`. Beside it, in the composed home,
@@ -2774,7 +2780,9 @@ Each of these lines stops the run, exit 1. `<c>` is a commit's first 12 characte
   the run did not start; the code is used`
 - `Commit <c> of <ref> has a .qory folder that differs from the one at target version <c>,
   so the run did not start; the code is used`, then the line `qory keeps the files of the
-  run in .qory.` indented by two spaces
+  run in .qory.` indented by two spaces. A person's branch that is only behind its base
+  does not stop here, see [Work on a person's change
+  request](#work-on-a-persons-change-request).
 - `git cannot check out commit <c> of <ref>, where the run starts, so the run did not
   start; the code is used`, then a line indented by two spaces: `The
   checkout in <path> failed: <git line>`
@@ -2837,8 +2845,8 @@ These stop it after the redemption, exit 1. The code is used, so each needs a ne
   the schema does not define, stop with `it breaks documents.schema.json`. Documents that
   pass the schema and break one of its rules that the schema cannot state stop with the
   same lines, then the rule on a third line indented by two spaces: `deliver lists <type>
-  twice`, with `<type>` cut to 19 characters, or `read_targets or the destinations list
-  one entry twice`
+  twice`, with `<type>` cut to 19 characters, or `read_targets, change_requests or the
+  destinations list one entry twice`
 - `ask Qory Apiary's instance admin: the run's <member> …; the code is used`, for
   documents whose `build` has a place that `dev.qory.run.built` cannot take: one with
   `qak_`, `qrk_`, `qecr_`, `qecn_`, `qecp_`, `qecg_` or `qeci_` in it. The schema
@@ -3629,9 +3637,10 @@ processes stopped: the run has a wall, and no container of the run is kept. With
 proof the run closes `failed` before the next session, a run without a push step too, with
 a line that ends `so session <n> does not start; the code is used`. A read run with no wall
 has no such proof, so it ends after session 1 when Qory Apiary starts a session 2. A push
-between two sessions needs the same proof; without it the push step fails with `qory run:
-Take the work item in again in Qory Apiary.`, then `A container of the session may still run
-and write the working folder, so qory pushed nothing`.
+between two sessions needs the same proof, and so does every push of a run with a change
+request; without it the push step fails with `qory run: Take the work item in again in Qory
+Apiary.`, then `A container of the session may still run and write the working folder, so
+qory pushed nothing`.
 
 qory sends the next-session request again after no response, a refusal of the gateway's, a
 status of 500 or above or 429 with no refusal, any refusal of Qory Apiary's with a status of
@@ -3718,7 +3727,11 @@ on the branch.
 A run whose documents set `shared_run` merges the head of the target's default branch, the
 base, into its work branch with `git merge --no-ff`, and never rebases. It does so when it
 pushes the work branch and the target is a repository with a default branch. Each merge is a
-step of kind `merge`, named `merge <base> into <branch>`:
+step of kind `merge`, named `merge <base> into <branch>`. Each folder of a change request
+merges its own base in a step of its own, named `merge <base> into <branch> in <folder>`
+for a folder other than the working folder; a conflict there prints `qory run: Conflicts
+with <base> in <folder>: <files>.` (see [Work on a person's change
+request](#work-on-a-persons-change-request)):
 
 - before the first session, after the compose. A merge commit that it makes is pushed in a
   step of kind `push`, with no scope check;
@@ -3825,7 +3838,13 @@ no run code has no such check.
 Set `judges` in a workflow of the harness document that Qory Apiary sends, or in the
 stack that the document extends.
 
-- A session with `judges: true` records any verdict.
+- A session with `judges: true` records any verdict; a stage gets 422
+  `push_check_failed` when the verdict is not `passed`: line 1 is `Record the stage only with
+  passed.` and line 2 is `The session sent the verdict <kind>.` A stage that breaks the [verdict
+  format](../contracts/harness/v1/README.md#the-verdict-format) gets line 1 `Send the stage
+  as {id, reason}, as contracts/harness/v1/verdict.schema.json defines it.` and the
+  broken rules on line 2. A `stage` of `null` is no stage, and a POST that cannot be read
+  in one way passes, as for a verdict with no stage.
 - A session with `judges: false` records the verdict `escalate` or no verdict. A POST to
   `/verdict` with `passed` or `changes-requested`, and a push of the type `verdict` with
   one in a file, under any name, get 422 `push_check_failed`: line 1 is `Record escalate
@@ -3835,7 +3854,9 @@ stack that the document extends.
   verdict. A verdict `escalate` with a track gets 422 `push_check_failed` too:
   line 1 is `Record the verdict with no track: a later workflow of the stage judges this
   work.` and line 2 is `The session sent a track, and only a session that judges proposes
-  one.` A `track` of `null` is no track.
+  one.` A `track` of `null` is no track. A verdict with a `stage` gets 422
+  `push_check_failed` too: line 1 is `Record the verdict with no stage: only a session that
+  judges picks the start.` and line 2 is `The session sent a stage.`
 - A request to the run API that no running session sent, such as one from the setup
   container, from a container that the agent starts or between two sessions, gets 403
   `run_api_no_session` from Forager, and nothing of it is stored. A verdict that a session
@@ -3879,6 +3900,141 @@ or without a limit on verdicts. It reads the types of the session that runs.
 qory sets these members when it stores the outbox of a session, from the host. That store
 does not pass this check, so the version of the outbox has the members filled from the
 push.
+
+### Work on a person's change request
+
+The run documents may list `change_requests`: the change requests that the run writes to,
+such as pull requests that people opened. Each has a `collection`, a `ref`, a `write_path`,
+which is its branch, a `why`, `source` or `named`, and may have a `base_ref`, the branch it
+merges into.
+
+Each change request gets a folder, a checkout of its repository on its branch:
+
+- The change request with `why` `source` in the target's collection is the working folder:
+  the run's branch is its `write_path`, in place of `qory/<work item id>`.
+- Every other one gets `.qory/change-requests/<name>`, which git status of the working
+  folder leaves out. `<name>` is the collection and the ref in lower-case letters, digits
+  and `-`, cut to 40 characters, then `-` and the first 8 hexadecimal digits of their
+  SHA-256. It is the same in every run, whatever the order of the list, so a later run works
+  in the same folder.
+- Change requests with the same collection and `write_path` share one folder: the working
+  folder when it is one of them, else the one whose name sorts first.
+- A change request is in the repository of the target or of a read target, by its
+  collection. In a read target's repository, the run writes only to the change request's
+  branch: that read target has no read-only checkout beside the folder, and the run
+  delivers nothing there.
+
+Each folder starts at the head of its branch at the forge, never at a version or a pushed
+commit. The switch prints `qory run: on branch <branch> at <commit> in <folder>` for each
+folder other than the working folder. These stop the run before the first session:
+
+- `Take change request <ref> out of the run: Qory can't write to it.`, for a change request
+  with no `write_path`, such as a pull request from a fork, for one whose collection is
+  neither the target's nor a read target's with an address, and for documents whose target
+  has no address. qory reads the rest of the documents, so the run opens and closes `failed`
+  with the reason `run_documents_invalid`, and Qory Apiary shows the line.
+- `qory run: Ask the instance admin of Qory Apiary to fix change request <ref>: write_path
+  <name> is no branch name.`, and the same for `base_ref`: a name that starts with `-`,
+  `HEAD`, or one that `git check-ref-format refs/heads/<name>` refuses. git sees no other
+  command with it before this check.
+- `qory run: Push branch <branch> of <path> again, or take change request <ref> out of the
+  run: the branch is gone.`: qory never creates a person's branch.
+- `qory run: Take the work item in again: qory could not read branch <branch> of <path>:
+  <error>`
+- `qory run: Remove .qory/change-requests from the repository: qory clones change requests
+  there.`
+
+qory keeps the files of the run in `.qory`, and composed the harness from the `.qory` of the
+target version. The `.qory` of the working folder's branch must be the same:
+
+- A branch that changed `.qory` since it was cut from its base stops the run before the
+  checkout: `qory run: Undo the changes to .qory on branch <branch>, then take the work item
+  in again; the code is used`, then `  The branch changed .qory after commit <c>. qory keeps
+  the files of the run in .qory.`
+- A branch that did not, and is only behind its base, is checked out. The merge of the base
+  before the first session brings the newer `.qory`, and qory then compares it with the
+  target version's. When they still differ, the run stops before qory pushes the merge and
+  before the first session: `qory run: Make .qory on branch <branch> the same as at commit
+  <c>, then take the work item in again; the code is used`, then `  After the merge of
+  <base>, the branch has another .qory. qory keeps the files of the run in .qory.` `<c>` is
+  the target version.
+- A run that merges no base before its first session stops such a branch at the checkout,
+  with `Commit <c> of <ref> has a .qory folder that differs from the one at target version
+  <c>, so the run did not start; the code is used`: a run that does not set `shared_run`, one
+  whose documents set `base_held`, one that does not push, a working folder with no base,
+  and a branch whose base qory did not find.
+
+`inputs.json` has `qory.change_requests`, one entry per change request, in the documents'
+order: `{"name", "folder", "collection", "ref", "why", "write_path", "base_ref"}`. `folder`
+is `.` or `.qory/change-requests/<name>`, relative to the working folder. `name` is the
+folder's name, which a file reference takes as its container, `<name>: <path>`; the entries
+of one folder have the same name. `base_ref` is absent for a change request with none. Each
+hidden character in their text is written as `<U+XXXX>`. Each entry also has, for its folder,
+what the top-level members say of the working folder: `merge_start`,
+`unfinished_merge_commits` and `branch_base`, where the folder's branch meets its base. Each is
+absent when empty. The top-level `base_held` holds the merge of every folder. A scope check of a folder reads that folder's `merge_start`,
+`unfinished_merge_commits` and `branch_base` as the top-level members. The next-session request
+has `change_requests`, one entry per folder other than the working folder, by its `name`:
+its `draft_version` after a session, and the `base` and `base_version` of its merge, left out
+when qory made no merge in the folder, as when `base_held` holds every merge. qory lists
+`/change_requests` in `must_understand` whenever it sends it.
+
+Each folder merges its `base_ref`, or the default branch of its repository when it has none
+(see [The merge of the base](#the-merge-of-the-base)). A folder whose change requests have
+different bases, a change request with no `base_ref` counting as one with the default
+branch, merges no base, and the fetch prints `qory run: no base merged into
+<branch>: its change requests have different bases.`
+
+The push step checks each folder that has new commits with the scope rule of the session's
+plan (see [The scope check before the push](#the-scope-check-before-the-push)) and pushes
+it to its branch alone, as a fast-forward with no lease. When a person pushed to the branch
+while the run worked, qory merges the branch's new head into the folder, as it merges a base,
+and pushes once more, plainly. It prints `qory run: merged the new commits on <branch> and
+pushed again.` The commits that the run records leave out the person's. When qory cannot do
+that, it pushes the run's commits to a branch of its own instead: `qory/<work item id>` for
+the working folder, `qory/<work item id>-<name>` for any other folder. A folder with a shallow
+history fetches all of it first, so the forge takes that branch also when the person's
+commits are on no branch there anymore. The run closes `failed` with the reason
+`push_head_changed`, and the step ends with one of these lines, then `  The run's commits
+are on <branch>.`:
+
+- `qory run: Merge <branch> by hand: its new commits conflict with this run's.`: the merge
+  has conflicts, and qory aborts it.
+- `qory run: Merge <branch> by hand: it moved again during the push.`
+- `qory run: Undo the changes to .qory on branch <branch>, then take the work item in again;
+  the code is used`, then `  The branch changed .qory after commit <c>. qory keeps the files
+  of the run in .qory.`: the new commits on the working folder's branch change `.qory`, and
+  qory does not merge them.
+- `qory run: Push branch <branch> again, then merge this run's commits into it: the branch is
+  gone.`
+
+The other folders push all the same.
+
+Before every git in the folder of a change request other than the working folder, qory checks
+the way to it: a link at `.qory`, `.qory/change-requests` or `.qory/change-requests/<name>`
+would take git outside the working folder. The step then stops with the cause `it has the
+link <path>, and git would read and write through that link`, and qory pushes nothing from
+any folder:
+
+- The push step: `qory run: take the work item in again in Qory Apiary: after the agent
+  exited, the check of repository <path> failed, so qory committed and pushed nothing:
+  <cause>; the code is used`. The run closes `failed` with no reason.
+- The merge of a base: its line for a check that failed, and the run closes `failed` with the
+  reason `repository_check_failed`.
+- A review: `qory run: Take the work item in again in Qory Apiary: the check of repository
+  <path> failed,`, then `  so the review did not start`, then `  It has the link <path>, and
+  git would read and write through that link; the code is used`. The review checks the way
+  again before it fetches a folder's base and before it copies a folder's commit.
+
+The version that the step stores covers the working folder. The record of pushed commits
+leaves out the folder of every change request: a later run starts it at its branch's head at
+the forge, and a later run on `qory/<work item id>` starts at that branch's own push. When the working folder is a change request's branch,
+an output that marks `pushed-branch` gets no version, and the step prints `qory run: stored
+no <type> output: the run pushed to a change request's branch.`
+
+In a step manifest, the folder of a change request other than the working folder is the
+repository with its `name`, with its own `put_back` base and places, as a further repository
+is the one with its path.
 
 ### The push step of a write run
 
@@ -4018,8 +4174,13 @@ The push proxy is the run's second proxy on the run's gateway. qory starts it fo
 after it removed the setup container, and closes it when the push returns. It sets only the
 run configuration's push credentials, on the hosts and paths of their items, and returns
 403 to every other host and path. The run's policy does not apply there. The run's gateway
-returns 403 to a push that is not a plain push to the credential's `push_ref`, which is the
-run's branch: a push to any other ref, a signed push, and a push with push options.
+returns 403 to a push that is not a plain push to the refs of the push credential, its
+`push_refs`: the run's branch, the branch of each change request that the run works on, and
+the branches that qory pushes to when it cannot merge a change request's branch:
+`qory/<work item id>` when the working folder is a change request, and
+`qory/<work item id>-<name>` for each other folder (see [Work on a person's change
+request](#work-on-a-persons-change-request)). A push to any other ref, a signed push, and a
+push with push options get 403. qory pushes each folder to its branch alone.
 
 A run whose run configuration has no push credential has no push proxy. The step fails with
 `qory run: This run has no push credential, so qory pushed nothing.`, then `  The run
@@ -4027,7 +4188,7 @@ configuration has no credential with purpose push.`, and qory pushes nothing. Th
 `failed` with the reason `push_credential_missing`. A credential in forager.yaml is never a
 push credential. The run's proxy, which the agent, the setup, the fetch, and the runtime's
 install go through, sets no push credential, so a push through it gets 403, as a credential
-with no `push_ref` does.
+with no `push_refs` does.
 
 The step counts toward the run's time limit, and has 120 seconds when the run has less left,
 also after the session used up the limit. The 120 seconds do not count the full suite's after
@@ -4142,8 +4303,9 @@ Each of these lines fails the step. `<commit>` is the commit's first 12 characte
 - `The push was refused (403).`, then lines indented by two spaces:
   `One of these most likely stopped it:`, the three causes, and a last line with the error.
   The causes are `1. The run's push proxy refuses a push that is not a plain push to the
-  push_ref of the push credential (for example a signed push or a push with push options),
-  and qory pushes to refs/heads/qory/<work item id> (wall:push-ref).`, `2. The run's
+  refs of the push credential (for example a signed push or a push with push options),
+  and qory pushes to refs/heads/<branch> (wall:push-ref).`, where `<branch>` is the branch
+  of the folder that qory pushed, `2. The run's
   push credential has no item for /<path>.git/git-receive-pack on <system>, and the push
   proxy refuses every other host and path.`, `3. The forge stopped the push: its permission
   for the push credential, or a branch rule.` The last line is
@@ -5319,7 +5481,7 @@ works in a run and on a laptop. A wall mounts `qory` at `/qory/qory` and does no
 | `qory work-item show` | Prints the work item as JSON. | Prints `.qory/work-item.json`. With no file, exits 3. |
 | `qory artifact pull [<type>] [--version <N>]` | Fetches artifacts into the store, under `<type>/<name>/v<N>/`, writes `index.json` there, and prints the store's directory. | Fetches nothing, and says so. |
 | `qory artifact push <type> [<file>...] [--name <name>] [--note <text>] [--decision <note id>] [--withdraw]` | Stores the files as one new version, keeps a copy in the store, and prints the version. With `--withdraw` and no files, stores a version with no files that withdraws the name. | Keeps the files, or the record of a withdrawal, in `.qory/artifacts`, and sends nothing. |
-| `qory run verdict passed\|changes-requested\|escalate [--points <file>] [--track <id> --track-reason <text>]` | Stores the verdict. Qory Apiary acts on it when the run ends. | Prints the verdict and keeps it in `.qory/artifacts/verdict/`. Nothing acts on it. |
+| `qory run verdict passed\|changes-requested\|escalate [--points <file>] [--track <id> --track-reason <text>] [--stage <id> --stage-reason <text>]` | Stores the verdict. Qory Apiary acts on it when the run ends. | Prints the verdict and keeps it in `.qory/artifacts/verdict/`. Nothing acts on it. |
 
 In a run, the types `questions` and `review-comments` take only the name `main`.
 
@@ -5372,8 +5534,32 @@ qory run verdict passed --track small-change --track-reason "The change touches 
 
 Outside a run, the kept `verdict.json` has the track.
 
+`passed` may pick the stage where a work item in no stage starts. `--stage <id>` is the id
+of a stage of the process, `st_` and 10 characters such as `st_0000000001`, and
+`--stage-reason <text>` is the reason, in the form of `--track-reason`. Pass both or
+neither. qory sends and keeps nothing for a mistake, and line 1 of the error is the fix.
+These stop with exit 2:
+
+- `--stage` without `--stage-reason`: `Pass --stage-reason <text> with --stage: a stage
+  needs the reason for it.`
+- `--stage-reason` without `--stage`: `Pass --stage <id> with --stage-reason: a reason
+  needs the stage it is for.`
+- a stage with `changes-requested` or `escalate`: `Pass --stage only with passed.`
+- an id that is no stage id: `Set --stage to a stage's id, such as st_0000000001.`, with
+  the value on line 2.
+- a reason that breaks a rule, with the lines of `--track-reason`.
+
+```text
+qory run verdict passed --stage st_0000000001 --stage-reason "The code is written; it needs verification."
+```
+
+Qory Apiary takes a stage only from the session of a workflow entry with the condition
+`feedback: new`, on a work item in no stage. qory does not check either. Outside a run,
+the kept `verdict.json` has the stage.
+
 When Qory Apiary refuses the verdict with 422 `invalid_artifact`, `qory run verdict` exits
-4. This covers a track that the gate does not offer, an `answer` point that refers to a
+4. This covers a track that the gate does not offer, a stage that Qory Apiary does not
+take, an `answer` point that refers to a
 question that is not open, and a verdict that breaks the schema. Line 1 of the error is
 the fix, at most 98 characters, and Qory Apiary's text follows on line 2:
 
@@ -5382,6 +5568,9 @@ the fix, at most 98 characters, and Qory Apiary's text follows on line 2:
   Set track.id to a track that the gate of Explore offers (fast-track, standard),
   or leave track out of the verdict. The track small-chnge is not offered.
 ```
+
+For a refusal of the stage, line 1 is `Leave out the stage flags, or set --stage to a stage
+of the process.`
 
 `qory artifact push` exits 1 for `invalid_artifact`, as before.
 
@@ -5769,7 +5958,8 @@ of 2 tests failed`, or `the full suite timed out on <short commit>`. For a suite
 or run it prints the cause alone, in the point's words or, when "qory run: " and the point's text would
 pass 100 characters, in fewer words with the same cause. A launch cause with a fix prints the fix on
 the first line and the cause on the next. A `passed` suite posts no verdict, and the agent's verdict
-stands. A suite that did not pass makes qory post a verdict through the run API.
+stands. A suite that did not pass makes qory post a verdict through the run API. That
+verdict never has the agent's `stage`, which comes only with `passed`.
 
 A red suite, whose command ran (`failed` or `timeout`):
 
@@ -7888,6 +8078,14 @@ reads a fresh copy of the commit that the run pushed, not the checkout:
   folder. `suite_result` is the suite result file of the commit, see [The full
   suite](#the-full-suite). qory takes the round from `stage.round` and `stage.rounds` of
   the run API's work item, which it reads again before each review join.
+- A run whose documents list change requests in folders other than the working folder has
+  `qory.review_session.repositories`, one entry per such folder: `name` and `folder` as
+  `qory.change_requests` has them, `base`, the newer of the base that Qory Apiary stores for
+  the folder's name and where the folder's branch meets its base, or its start when it has
+  neither, `commit`, its pushed head, `commit_folder`, the read-only copy of that commit,
+  and `diff`, from `base` to `commit`, in `review-session/commit-<name>.diff`. A finding in
+  such a folder names its file `<name>: <path>`. The suite and the build report are of the
+  working folder.
 - The review reads the suite of the last session that ran one. The commit of that suite is
   the one in the marker line that the after step printed before the suite's command ran,
   see [The full suite](#the-full-suite), never the one in the status file, which the
@@ -7958,7 +8156,9 @@ reads a fresh copy of the commit that the run pushed, not the checkout:
   base merges it after the session, see [The merge of the base](#the-merge-of-the-base).
 - A review session that records `changes-requested` or `escalate` keeps its verdict.
   `passed` is accepted only when the work item's last verdict is `passed`, from the same
-  workflow, in the current stage, on the commit that the session reviews. After the
+  workflow, in the current stage, on the commit that the session reviews. A verdict with a
+  `stage` gets 422 `push_check_failed`: line 1 is `Record the verdict with no stage: qory
+  sends the verdict after the round.` and line 2 is `The session sent a stage.` After the
   session, qory reads the reports and sends the verdict of the round, see [The findings of
   a run](#the-findings-of-a-run).
 - A read-write mount other than the checkout, a checkout that overlaps qory's cache folder
@@ -8062,12 +8262,17 @@ qory sends no verdict after a post that failed.
   run sends the base once. A run with no repository target, or with no
   `qory.branch_base`, sends no base. A base is for one target, compared by its collection
   and its address, so the base of one repository is not the base of another repository of
-  the same collection.
+  the same collection. The folder of each change request other than the working folder has
+  its own base, sent with the folder's `name` beside the target, and qory lists
+  `/bases/<N>/name` in `must_understand`. A folder's merged base replaces only the base of
+  its name, and the review's diff of the folder starts at that base.
 - When the take in already has another base, Qory Apiary refuses the base with 409
   `base_changed` and keeps the base it has. The run goes on and prints `qory run: Qory
   Apiary did not store <short commit>, where this run's branch was cut, because this take
-  in already has a different base commit. No action is needed.`, and qory sends the events
-  of the batch again without the base. This happens when a run's branch was cut at a newer
+  in already has a different base commit. No action is needed.`, and qory sends the batch
+  again without that base. The refusal does not have the base, so qory reads the stored
+  bases: the refused base is the one whose target and name have another base stored. This
+  happens when a run's branch was cut at a newer
   commit of the default branch: after a cancelled run, or a run that pushed nothing, and a
   move of the default branch, or after a merge of the target into the branch. A review join
   and the review after Verify then diff from the newer of the stored base and the cut of

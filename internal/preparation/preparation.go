@@ -236,6 +236,10 @@ type Target struct {
 	// Branch is the branch of the run's work item, nil for none. It is used only when
 	// the fetch uses Version.
 	Branch *WorkBranch
+	// Listed is the folder of each change request of the documents that the run writes to,
+	// nil for none: "." for the one of the working folder, which the target's repository
+	// is. They are fetched only with Branch.
+	Listed []Listed
 	// FromCode is a run from a run code, with or without a target: its one-use code is
 	// redeemed before the fetch, so a stop of the fetch has the line of [fromCodeLines].
 	// The fetch takes its list from the documents, see [Target.Repositories], never from
@@ -377,6 +381,11 @@ func fetchRepositories(ctx context.Context, dir string, base []string, getenv fu
 	if commit == "" {
 		branch = nil
 	}
+	if branch != nil {
+		if err := checkBranchNames(ctx, g, dir, at.Listed); err != nil {
+			return false, err
+		}
+	}
 	working, first, shown := "", "", ""
 	if target {
 		working = paths[0]
@@ -393,10 +402,9 @@ func fetchRepositories(ctx context.Context, dir string, base []string, getenv fu
 		if branch != nil {
 			branch.system = system
 			branch.Repositories = []WorkRepository{{Path: paths[0], Dir: ".", Commit: strings.TrimSpace(head), DefaultBranch: defaultName}}
-			if err := fetchBranchCommit(ctx, g, dir, system, paths[0], branch); err != nil {
+			if err := fetchTargetBranch(ctx, g, dir, system, paths[0], strings.TrimSpace(head), at.Listed, branch, report); err != nil {
 				return false, err
 			}
-			branch.setBase(ctx, g, report, dir, system, paths[0], strings.TrimSpace(head))
 		}
 		// The line shows the commit HEAD is at, which is commit when it is set. A run on a
 		// work branch that starts on another commit, see [WorkBranch.startOf], shows that
@@ -412,7 +420,7 @@ func fetchRepositories(ctx context.Context, dir string, base []string, getenv fu
 		if err := keepRepositories(dir, working, at.FromCode); err != nil {
 			return false, err
 		}
-		if err := exclude(ctx, g, dir); err != nil {
+		if err := exclude(ctx, g, dir, ExcludeLine); err != nil {
 			return false, err
 		}
 		for _, path := range further {
@@ -432,6 +440,11 @@ func fetchRepositories(ctx context.Context, dir string, base []string, getenv fu
 				// The further repositories of a run from a run code are its read targets.
 				branch.Repositories = append(branch.Repositories, WorkRepository{Path: path, Dir: rel, Commit: strings.TrimSpace(head), DefaultBranch: cloneBranch(ctx, g, dest), ReadOnly: at.FromCode})
 			}
+		}
+	}
+	if branch != nil && target {
+		if err := fetchListedFolders(ctx, g, dir, system, at.Listed, branch, report); err != nil {
+			return false, err
 		}
 	}
 	took := seconds(time.Since(start))
@@ -889,12 +902,12 @@ func keepRepositories(dir, path string, code bool) error {
 	return nil
 }
 
-// exclude adds [ExcludeLine] to the exclude file of the working tree at dir, the one
+// exclude adds line, such as [ExcludeLine], to the exclude file of the working tree at dir, the one
 // git rev-parse --git-path info/exclude names, as [checkout.ExcludeFile] finds it but
 // with the environment of every git here, unless the file has that line already. The
 // file is read and written through an [os.Root] of dir, and refused when it is outside
 // dir or when it, or a folder on the way to it, is a link: no link is followed.
-func exclude(ctx context.Context, git gitRunner, dir string) error {
+func exclude(ctx context.Context, git gitRunner, dir string, line string) error {
 	out, err := git(ctx, dir, "rev-parse", "--git-path", "info/exclude")
 	if err != nil {
 		return gitFailed(err)
@@ -932,15 +945,15 @@ func exclude(ctx context.Context, git gitRunner, dir string) error {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return local(err)
 	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if strings.TrimSpace(line) == ExcludeLine {
+	for _, l := range strings.Split(string(data), "\n") {
+		if strings.TrimSpace(l) == line {
 			return nil
 		}
 	}
 	if len(data) > 0 && !bytes.HasSuffix(data, []byte("\n")) {
 		data = append(data, '\n')
 	}
-	data = append(data, ExcludeLine+"\n"...)
+	data = append(data, line+"\n"...)
 	if err := root.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 		return local(err)
 	}

@@ -967,6 +967,11 @@ func TestAReviewSessionRecordsPassedOnAHeadThatHadPassed(t *testing.T) {
 	answer.Store(given("passed", head, workflow))
 	check("all three match", post("passed"), true)
 	check("all three match, a push of the type verdict", push, true)
+	withStage := session.RunAPIRequest{Path: "/verdict", Body: []byte(`{"verdict":"passed","stage":{"id":"st_0000000001","reason":"One."}}`)}
+	if r, err := p.runAPICheck(context.Background(), withStage); err != nil || r == nil ||
+		r.Message != "Record the verdict with no stage: qory sends the verdict after the round.\n  The session sent a stage." {
+		t.Errorf("all three match, passed with a stage: got %+v, %v, want the line of the stage", r, err)
+	}
 	for _, c := range []struct{ what, verdict string }{
 		{"the verdict is changes-requested", given("changes-requested", head, workflow)},
 		{"the verdict is escalate", given("escalate", head, workflow)},

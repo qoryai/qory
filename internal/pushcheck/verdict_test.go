@@ -93,6 +93,69 @@ func TestSessionVerdictRefusesATrack(t *testing.T) {
 	wantRefusal(t, "passed with a track", SessionVerdict(false, passed), fixText, `The session sent the verdict "passed".`)
 }
 
+// TestSessionVerdictChecksAStage: a session that judges sends a stage only with passed and
+// in the schema's form, in a POST and in a pushed file; a session that does not judge and
+// a review session send none. A stage of null is none, and a body that cannot be read
+// passes a session that judges, as it did before.
+func TestSessionVerdictChecksAStage(t *testing.T) {
+	const (
+		stage      = `{"id":"st_0000000001","reason":"The code is written."}`
+		passedFix  = "Record the stage only with passed."
+		formFix    = "Send the stage as {id, reason}, as contracts/harness/v1/verdict.schema.json defines it."
+		noJudgeFix = "Record the verdict with no stage: only a session that judges picks the start."
+		reviewFix  = "Record the verdict with no stage: qory sends the verdict after the round."
+		sentAStage = "The session sent a stage."
+	)
+	reasonOf := func(n int) string { return `{"id":"st_0000000001","reason":"` + strings.Repeat("a", n) + `"}` }
+	for _, c := range []struct {
+		name, verdict, stage string
+		fix, refused         string
+	}{
+		{"passed with a stage", "passed", stage, "", ""},
+		{"a stage of null", "changes-requested", "null", "", ""},
+		{"changes-requested with a stage", "changes-requested", stage, passedFix, `The session sent the verdict "changes-requested".`},
+		{"escalate with a stage", "escalate", stage, passedFix, `"escalate"`},
+		{"a bad id", "passed", `{"id":"build","reason":"The code is written."}`, formFix, "/stage/id"},
+		{"no reason", "passed", `{"id":"st_0000000001"}`, formFix, "reason"},
+		{"a reason of 301 characters", "passed", reasonOf(301), formFix, "/stage/reason"},
+		{"a reason of 300 characters", "passed", reasonOf(300), "", ""},
+		{"a reason on two lines", "passed", `{"id":"st_0000000001","reason":"One.\nTwo."}`, formFix, "/stage/reason"},
+		{"another member", "passed", `{"id":"st_0000000001","reason":"One.","why":"x"}`, formFix, "why"},
+		{"a string", "passed", `"build"`, formFix, "/stage"},
+		{"no verdict", "", stage, passedFix, "The verdict is missing or not a string."},
+	} {
+		document := `{"verdict":"` + c.verdict + `","stage":` + c.stage + `}`
+		if c.verdict == "" {
+			document = `{"stage":` + c.stage + `}`
+		}
+		post := session.RunAPIRequest{Path: "/verdict", Body: []byte(document)}
+		wantRefusal(t, c.name+", POST", SessionVerdict(true, post), c.fix, c.refused)
+		push := session.RunAPIRequest{Path: "/artifacts", Body: verdictPush(t, "verdict", document)}
+		wantRefusal(t, c.name+", push", SessionVerdict(true, push), c.fix, c.refused)
+	}
+	bad := SessionVerdict(true, session.RunAPIRequest{Path: "/verdict", Body: []byte(`{"verdict":"passed","stage":{"id":"build","reason":"One."}}`)})
+	if bad == nil || strings.Count(bad.Message, "verdict.schema.json") != 1 {
+		t.Errorf("a bad id: the refusal names the schema once: %+v", bad)
+	}
+	for _, body := range []string{`nope`, `{"verdict":"changes-requested","stage":{},"verdict":"passed"}`} {
+		wantRefusal(t, "a body that cannot be read: "+body, SessionVerdict(true, session.RunAPIRequest{Path: "/verdict", Body: []byte(body)}), "", "")
+		push := session.RunAPIRequest{Path: "/artifacts", Body: verdictPush(t, "verdict", body)}
+		wantRefusal(t, "a pushed file that cannot be read: "+body, SessionVerdict(true, push), "", "")
+	}
+	other := session.RunAPIRequest{Path: "/verdict", Body: []byte(`{"verdict":"escalate","Stage":` + stage + `}`)}
+	wantRefusal(t, "Stage from a session that does not judge", SessionVerdict(false, other), fixText, "differs only in case")
+	wantRefusal(t, "Stage from a review session", ReviewVerdict(other, false), reviewFixText, "differs only in case")
+	escalate := session.RunAPIRequest{Path: "/verdict", Body: []byte(`{"verdict":"escalate","stage":` + stage + `}`)}
+	wantRefusal(t, "a session that does not judge", SessionVerdict(false, escalate), noJudgeFix, sentAStage)
+	passedPost := session.RunAPIRequest{Path: "/verdict", Body: []byte(`{"verdict":"passed","stage":` + stage + `}`)}
+	wantRefusal(t, "passed with a stage from a session that does not judge", SessionVerdict(false, passedPost), fixText, `The session sent the verdict "passed".`)
+	wantRefusal(t, "a review session", ReviewVerdict(escalate, false), reviewFix, sentAStage)
+	passed := session.RunAPIRequest{Path: "/artifacts", Body: verdictPush(t, "verdict", `{"verdict":"passed","stage":`+stage+`}`)}
+	wantRefusal(t, "a review session on a head that had passed", ReviewVerdict(passed, true), reviewFix, sentAStage)
+	null := session.RunAPIRequest{Path: "/verdict", Body: []byte(`{"verdict":"escalate","stage":null}`)}
+	wantRefusal(t, "a stage of null from a session that does not judge", SessionVerdict(false, null), "", "")
+}
+
 func TestSessionVerdictCutsALongVerdict(t *testing.T) {
 	r := SessionVerdict(false, session.RunAPIRequest{Path: "/verdict", Body: []byte(`{"verdict":"` + strings.Repeat("a\\u0007", 5000) + `"}`)})
 	if r == nil || len(r.Message) > 1500 || strings.ContainsRune(r.Message, 7) {

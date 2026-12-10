@@ -462,7 +462,7 @@ func TestTheHostLineHasAtMost100CharactersAndAValidVerdict(t *testing.T) {
 		if len(hosts) > 1 && !strings.Contains(line, " and ") {
 			t.Errorf("the line %q has no count of the other hosts", line)
 		}
-		body, err := runapi.VerdictBody(runapi.VerdictChangesRequested, []runapi.Point{{Text: line, Action: "run_again", Fix: textPointDenied}}, nil)
+		body, err := runapi.VerdictBody(runapi.VerdictChangesRequested, []runapi.Point{{Text: line, Action: "run_again", Fix: textPointDenied}}, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -571,6 +571,24 @@ func TestAPassedVerdictKeepsItsTrackUnderARedSuite(t *testing.T) {
 				t.Errorf("posted %q, want %s", posted, c.want)
 			}
 		})
+	}
+}
+
+// TestARedSuiteDropsTheStageOfAPassedVerdict: the verdict that qory posts over a passed verdict
+// of the agent keeps the agent's track and leaves out its stage, which comes only with passed.
+func TestARedSuiteDropsTheStageOfAPassedVerdict(t *testing.T) {
+	const track = `"track":{"id":"small","reason":"One file."}`
+	h := newHelper(t)
+	h.api.add(fakeVersion{artifact: "verdict", name: "main", number: 1, runID: "r1", file: "verdict.json",
+		content: `{"verdict":"passed",` + track + `,"stage":{"id":"st_0000000001","reason":"The code is written."}}`})
+	h.state(t, "ran "+suiteSHA, redResult)
+	writeEvents(t, h.runDir, afterStarted(3, 2), afterExited(4, 2))
+	if _, err := h.after(&session.AfterResult{Step: 2, State: event.StateFailed, ExitCode: 1}, succeeded); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"verdict":"changes-requested","points":[{"text":"The full suite failed: 1 of 2 tests failed.","action":"run_again"}],` + track + `}`
+	if posted := h.api.verdicts(); len(posted) != 1 || posted[0] != want {
+		t.Errorf("posted %q, want %s", posted, want)
 	}
 }
 

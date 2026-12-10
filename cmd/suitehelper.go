@@ -696,7 +696,7 @@ func buildPoint(got suite.Outcome, refused suite.Refused, minutes int) runapi.Po
 
 // validPoint reports whether a verdict with p as its one point passes the verdict format.
 func validPoint(p runapi.Point) bool {
-	body, err := runapi.VerdictBody(runapi.VerdictChangesRequested, []runapi.Point{p}, nil)
+	body, err := runapi.VerdictBody(runapi.VerdictChangesRequested, []runapi.Point{p}, nil, nil)
 	return err == nil && verdictformat.Check(body) == nil
 }
 
@@ -857,7 +857,7 @@ func agentVerdict(ctx context.Context, client *runapi.Client, runID string) (*pr
 // postVerdict posts the verdict as the run's verdict, up to tries times: a verdict sent twice is
 // stored twice with the same content, so a request that got no response is sent again.
 func postVerdict(ctx context.Context, client *runapi.Client, verdict string, points []runapi.Point, track *runapi.Track, tries int) error {
-	body, err := runapi.VerdictBody(verdict, points, track)
+	body, err := runapi.VerdictBody(verdict, points, track, nil)
 	if err != nil {
 		return err
 	}
@@ -872,7 +872,7 @@ func postVerdict(ctx context.Context, client *runapi.Client, verdict string, poi
 			}
 		}
 		one, cancel := context.WithTimeout(ctx, runAPITimeout)
-		_, last = client.PushVerdict(one, verdict, points, track)
+		_, last = client.PushVerdict(one, verdict, points, track, nil)
 		cancel()
 		switch {
 		case last == nil:

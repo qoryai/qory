@@ -123,9 +123,9 @@ var (
 // lockClone is [pushcheck.Checker.Clone]: for a push of a lock type of the session, a
 // fresh clone at at of the head of the run's target, the first repository of the work
 // branch, in the working folder, see [preparation.SessionClone], and the target's folder.
-// Each further repository, a read target that no push moves, is cloned at its start
-// commit in its folder in the clone, .qory/repositories/<path>, see
-// [preparation.StartClone], as the step clones place it. The push check then reads the
+// Each further repository, a read target that no push moves or the folder of a listed
+// change request, is cloned at its start commit in its folder in the clone, see
+// [preparation.StartClone], which first stops on a link on the way to the folder. The push check then reads the
 // session's commit from a clone that the agent cannot write, so it refuses a lock that the
 // checks script's lock verb would refuse, whoever pushes it. Any other type, a run with no
 // target and a read target get no clone: "", nil.
@@ -149,7 +149,7 @@ func (p *runPushChecks) lockClone(ctx context.Context, artifactType, at string) 
 		return strings.Compare(a.Dir, b.Dir)
 	})
 	for _, f := range further {
-		if err := startClone(ctx, os.Environ(), filepath.Join(l.dir, filepath.FromSlash(f.Dir)), at, f.Dir, f); err != nil {
+		if err := startClone(ctx, os.Environ(), l.dir, filepath.Join(l.dir, filepath.FromSlash(f.Dir)), at, f.Dir, f); err != nil {
 			return "", err
 		}
 	}

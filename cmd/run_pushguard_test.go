@@ -31,7 +31,7 @@ func pushGuardRuntime(t *testing.T, curl string) string {
 
 // TestAPushThroughAForagerYamlCredentialIsForbidden is a run with no control plane whose
 // forager.yaml credential for git.example.com has env, as machineCredentials builds it:
-// a credential of that file has no push_ref. The POST of a git push through the run's
+// a credential of that file has no push_refs. The POST of a git push through the run's
 // proxy gets 403, and the run's events.jsonl records the rule wall:push-ref, the rule of
 // Forager's branch guard.
 func TestAPushThroughAForagerYamlCredentialIsForbidden(t *testing.T) {

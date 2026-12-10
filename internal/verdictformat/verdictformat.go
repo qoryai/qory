@@ -32,7 +32,7 @@ const (
 	MaxText = 500
 	// MaxTrackID is the most characters of a track's id.
 	MaxTrackID = 40
-	// MaxReason is the most characters of a track's reason.
+	// MaxReason is the most characters of a track's reason, and of a stage's reason.
 	MaxReason = 300
 	// MaxKind is the most characters of a verdict's kind.
 	MaxKind = 64
@@ -119,7 +119,27 @@ func ValidTrackID(id string) bool {
 // CheckTrack checks track against the schema, as the track of a verdict that passed. The
 // error starts with the fix.
 func CheckTrack(track runapi.Track) error {
-	body, err := runapi.VerdictBody(runapi.VerdictPassed, nil, &track)
+	body, err := runapi.VerdictBody(runapi.VerdictPassed, nil, &track, nil)
+	if err != nil {
+		return err
+	}
+
+	return Check(body)
+}
+
+// stageID is the form of a stage's id, as $defs stage_id of
+// contracts/harness/v1/process.schema.json has it.
+var stageID = regexp.MustCompile(`^st_[0-9a-hjkmnp-tv-z]{10}$`)
+
+// ValidStageID reports whether id has the form of a stage's id, such as st_0000000001.
+func ValidStageID(id string) bool {
+	return stageID.MatchString(id)
+}
+
+// CheckStage checks stage against the schema, as the stage of a verdict that passed. The
+// error starts with the fix.
+func CheckStage(stage runapi.Stage) error {
+	body, err := runapi.VerdictBody(runapi.VerdictPassed, nil, nil, &stage)
 	if err != nil {
 		return err
 	}
@@ -167,7 +187,7 @@ func Points(data []byte) ([]runapi.Point, error) {
 		}
 		points = append(points, point)
 	}
-	body, err := runapi.VerdictBody(runapi.VerdictEscalate, points, nil)
+	body, err := runapi.VerdictBody(runapi.VerdictEscalate, points, nil, nil)
 	if err != nil {
 		return nil, err
 	}

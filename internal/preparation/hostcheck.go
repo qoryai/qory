@@ -54,6 +54,20 @@ func safeAfterRun(ctx context.Context, dir string) error {
 	return checkedRepository(ctx, dir, true)
 }
 
+// safeFolder is [safeAfterRun] for folder, the folder of a repository of the run that qory
+// writes in the working folder root: root, or the folder of a listed change request under
+// it. For a folder under root it first stops on a link anywhere on the way from root to it,
+// as [safeFurther] does: an agent that writes root can put a link at .qory/change-requests
+// or at the folder, and git would then read and write outside the working folder.
+func safeFolder(ctx context.Context, root, folder string) error {
+	if folder != root {
+		if err := noLinkTo(root, folder); err != nil {
+			return err
+		}
+	}
+	return safeAfterRun(ctx, folder)
+}
+
 // safeFurther is [safeAfterRun] for a further repository at dir in the working folder
 // root. git reaches the remote by the URL qory builds, the keys and the files are
 // checked, and every git qory runs here has replace refs and the commit-graph off. The

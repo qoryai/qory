@@ -209,7 +209,7 @@ func TestAFailedBaseFetchLeavesBranchBaseOutAndPrintsTheLine(t *testing.T) {
 	}
 	var report strings.Builder
 	ctx := hostgit.WithBase(context.Background(), os.Environ())
-	b.setBase(ctx, failing, &report, dir, "git.example.com", "acme/shop", head)
+	b.setBase(ctx, failing, &report, dir, "git.example.com", "acme/shop", b.CommitOf("git.example.com", "acme/shop"), head)
 	want := "qory run: inputs.json has no qory.branch_base; the run goes on.\n  Cause: qory could not read the commit where the work branch was cut: the remote refused the fetch\n"
 	if b.Base != nil || report.String() != want {
 		t.Errorf("base = %+v, report %q, want none and %q", b.Base, report.String(), want)
@@ -252,11 +252,11 @@ func TestFindBaseReturnsTheErrorOfTheHistory(t *testing.T) {
 	b.Version = versionOf("acme/shop", strings.Repeat("a", 40))
 
 	ctx := hostgit.WithBase(context.Background(), os.Environ())
-	if got, err := b.findBase(ctx, hostRunner(&testProxy), dir, "git.example.com", "acme/shop", head); err == nil || got != nil {
+	if got, err := b.findBase(ctx, hostRunner(&testProxy), dir, "git.example.com", "acme/shop", b.CommitOf("git.example.com", "acme/shop"), head); err == nil || got != nil {
 		t.Errorf("findBase = %+v, %v, want an error", got, err)
 	}
 	var report strings.Builder
-	b.setBase(ctx, hostRunner(&testProxy), &report, dir, "git.example.com", "acme/shop", head)
+	b.setBase(ctx, hostRunner(&testProxy), &report, dir, "git.example.com", "acme/shop", b.CommitOf("git.example.com", "acme/shop"), head)
 	if b.Base != nil || !strings.HasPrefix(report.String(), "qory run: inputs.json has no qory.branch_base; the run goes on.\n  Cause: qory could not read the commit where the work branch was cut: ") {
 		t.Errorf("base = %+v, report %q", b.Base, report.String())
 	}
@@ -293,7 +293,7 @@ func TestASlowHistoryReadLeavesBranchBaseOutAndPrintsTheLine(t *testing.T) {
 	var report strings.Builder
 	ctx := hostgit.WithBase(context.Background(), os.Environ())
 	began := time.Now()
-	b.setBase(ctx, hangs, &report, dir, "git.example.com", "acme/shop", head)
+	b.setBase(ctx, hangs, &report, dir, "git.example.com", "acme/shop", b.CommitOf("git.example.com", "acme/shop"), head)
 	want := "qory run: inputs.json has no qory.branch_base; the run goes on.\n  Cause: the read of the history of the work branch took longer than 0.2 seconds\n"
 	if b.Base != nil || report.String() != want {
 		t.Errorf("base = %+v, report %q, want none and %q", b.Base, report.String(), want)
@@ -320,11 +320,11 @@ func TestAFailedReadOfTheBasesTreeLeavesBranchBaseOut(t *testing.T) {
 		return host(ctx, dir, args...)
 	}
 	ctx := hostgit.WithBase(context.Background(), os.Environ())
-	if got, err := b.findBase(ctx, failing, dir, "git.example.com", "acme/shop", head); err == nil || got != nil {
+	if got, err := b.findBase(ctx, failing, dir, "git.example.com", "acme/shop", b.CommitOf("git.example.com", "acme/shop"), head); err == nil || got != nil {
 		t.Errorf("findBase = %+v, %v, want an error", got, err)
 	}
 	var report strings.Builder
-	b.setBase(ctx, failing, &report, dir, "git.example.com", "acme/shop", head)
+	b.setBase(ctx, failing, &report, dir, "git.example.com", "acme/shop", b.CommitOf("git.example.com", "acme/shop"), head)
 	if b.Base != nil || !strings.HasSuffix(report.String(), "qory could not read the commit where the work branch was cut: git cannot read the tree\n") {
 		t.Errorf("base = %+v, report %q", b.Base, report.String())
 	}
@@ -351,7 +351,7 @@ func TestAFailedReadOfTheMergeBasesLeavesBranchBaseOut(t *testing.T) {
 		return host(ctx, dir, args...)
 	}
 	ctx := hostgit.WithBase(context.Background(), os.Environ())
-	got, err := b.findBase(ctx, failing, dir, "git.example.com", "acme/shop", head)
+	got, err := b.findBase(ctx, failing, dir, "git.example.com", "acme/shop", b.CommitOf("git.example.com", "acme/shop"), head)
 	if got != nil || err == nil || err.Error() != "git cannot read the merge bases" {
 		t.Errorf("findBase = %+v, %v, want the error of the merge-base read", got, err)
 	}
@@ -391,7 +391,7 @@ func TestAFetchIntoTheCheckoutIsNotCutByTheHistoryLimit(t *testing.T) {
 	}
 	var report strings.Builder
 	ctx := hostgit.WithBase(context.Background(), os.Environ())
-	b.setBase(ctx, watch, &report, dir, "git.example.com", "acme/shop", head)
+	b.setBase(ctx, watch, &report, dir, "git.example.com", "acme/shop", b.CommitOf("git.example.com", "acme/shop"), head)
 	if b.Base == nil || b.Base.Commit != first || report.Len() != 0 {
 		t.Errorf("base = %+v, report %q, want the first commit %s", b.Base, report.String(), first)
 	}
@@ -420,7 +420,7 @@ func TestBranchBaseIsTheStartCommitWhenTheTargetDescendsFromIt(t *testing.T) {
 		return host(ctx, where, args...)
 	}
 	ctx := hostgit.WithBase(context.Background(), os.Environ())
-	got, err := b.findBase(ctx, counting, dir, "git.example.com", "acme/shop", head)
+	got, err := b.findBase(ctx, counting, dir, "git.example.com", "acme/shop", b.CommitOf("git.example.com", "acme/shop"), head)
 	want := run(t, filepath.Join(base, "acme", "shop.git"), "rev-parse", first+"^{tree}")
 	if err != nil || got == nil || got.Commit != first || got.Tree != want {
 		t.Errorf("findBase = %+v, %v, want the start commit %s with the tree %s", got, err, first, want)

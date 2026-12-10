@@ -699,18 +699,21 @@ func sameTarget(a, b contracts.Target) bool {
 		(a.Address == nil || *a.Address == *b.Address)
 }
 
-// basesToSend is the bases of the first batch of a post, for the target of the run: base,
-// the commit where the run's branch was cut from the target's history, unless base is "" or
-// had, the bases of the GET, which are those of the current take in, has the same base for
-// the target. A different base in had is sent too: Qory Apiary refuses it with
+// basesToSend is the bases of the first batch of a post, for the target of the run and name,
+// the name of the folder of a change request, "" for the working folder: base, the commit
+// where the folder's branch was cut from the target's history, unless base is "" or had, the
+// bases of the GET, which are those of the current take in, has the same base for the target
+// and name. A different base in had is sent too: Qory Apiary refuses it with
 // base_changed and keeps the stored one, and the run prints a line, see
 // [findingsPoster.postAll].
-func basesToSend(had []contracts.FindingBase, target contracts.Target, base string) []contracts.FindingBase {
+func basesToSend(had []contracts.FindingBase, target contracts.Target, name, base string) []contracts.FindingBase {
 	if base == "" ||
-		slices.ContainsFunc(had, func(b contracts.FindingBase) bool { return sameTarget(b.Target, target) && b.Base == base }) {
+		slices.ContainsFunc(had, func(b contracts.FindingBase) bool {
+			return sameTarget(b.Target, target) && b.Name == name && b.Base == base
+		}) {
 		return nil
 	}
-	return []contracts.FindingBase{{Target: target, Base: base}}
+	return []contracts.FindingBase{{Target: target, Name: name, Base: base}}
 }
 
 // errBodyTooLarge is an event that makes a post of more than [maxPostBytes].
@@ -741,11 +744,11 @@ func maskedEvents(events []contracts.FindingsPostEvent) []contracts.FindingsPost
 }
 
 // postBatches splits events into posts of at most 100 events and at most 8 MiB of body, in
-// order, with bases in the first. Each post passes FindingsPost.Check. No events make one
-// post of the bases alone, and no post when there are no bases either.
+// order, with bases in the first, see [withBases]. Each post passes FindingsPost.Check. No
+// events make one post of the bases alone, and no post when there are no bases either.
 func postBatches(bases []contracts.FindingBase, events []contracts.FindingsPostEvent) ([]contracts.FindingsPost, error) {
 	if len(events) == 0 && len(bases) > 0 {
-		post := contracts.FindingsPost{Bases: bases, Events: []contracts.FindingsPostEvent{}}
+		post := withBases(contracts.FindingsPost{Events: []contracts.FindingsPostEvent{}}, bases)
 		if err := post.Check(); err != nil {
 			return nil, err
 		}
@@ -755,7 +758,7 @@ func postBatches(bases []contracts.FindingBase, events []contracts.FindingsPostE
 	for len(events) > 0 {
 		post := contracts.FindingsPost{Events: []contracts.FindingsPostEvent{}}
 		if len(posts) == 0 {
-			post.Bases = bases
+			post = withBases(post, bases)
 		}
 		head, err := json.Marshal(post)
 		if err != nil {
@@ -783,6 +786,18 @@ func postBatches(bases []contracts.FindingBase, events []contracts.FindingsPostE
 		posts = append(posts, post)
 	}
 	return posts, nil
+}
+
+// withBases is post with bases, and the name of each base that has one in must_understand:
+// a reader that dropped the name would take a folder's base for the working folder's.
+func withBases(post contracts.FindingsPost, bases []contracts.FindingBase) contracts.FindingsPost {
+	post.Bases = bases
+	for i, b := range bases {
+		if b.Name != "" {
+			post.MustUnderstand = append(post.MustUnderstand, fmt.Sprintf("/bases/%d/name", i))
+		}
+	}
+	return post
 }
 
 // errNotKnown is a batch that the two GETs do not show to be stored or not.
@@ -860,12 +875,12 @@ func findingsStored(batch contracts.FindingsPost, before, after contracts.Findin
 	return false, nil
 }
 
-// basesStored reports whether the GET after lists each of bases for its target. A second
-// send of a batch of bases alone stores nothing new, so this is all its check needs.
+// basesStored reports whether the GET after lists each of bases for its target and name. A
+// second send of a batch of bases alone stores nothing new, so this is all its check needs.
 func basesStored(bases []contracts.FindingBase, after contracts.Findings) bool {
 	for _, b := range bases {
 		if !slices.ContainsFunc(after.Bases, func(have contracts.FindingBase) bool {
-			return sameTarget(have.Target, b.Target) && have.Base == b.Base
+			return sameTarget(have.Target, b.Target) && have.Name == b.Name && have.Base == b.Base
 		}) {
 			return false
 		}
