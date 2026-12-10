@@ -484,6 +484,8 @@ type pushRepo struct {
 	// a run with no push credential, whose PushProxy returns Forager's error for one.
 	pushVia proxygit.Proxy
 	noPush  bool
+	// kept has a run whose ContainerKept is true: a container of the run may still run.
+	kept bool
 	// onCall, when set, gets each call the run makes, as it is made.
 	onCall func(string)
 	// mountsOf, when set, gets the spec of the agent's session.
@@ -740,7 +742,7 @@ func (p *pushRepo) run(t *testing.T, agent func(dir string), result func() (*ses
 			}
 			return p.setupErr
 		},
-		OnClose: p.onClose,
+		OnClose: p.onClose, ContainerKept: p.kept,
 		OnStep: func(e cmd.StepEvent) {
 			got.steps = append(got.steps, e)
 			if e.Type == "step_started" && e.Kind == event.StepPush && p.pushStarted != nil {
@@ -2103,7 +2105,7 @@ func TestAPushThatARuleRefusesSaysWhatToAllow(t *testing.T) {
 	r.wantsReason(t, "push_refused")
 	wants(t, r.out, "qory run: The push was refused (403).\n"+
 		"  One of these most likely stopped it:\n"+
-		"  1. The run's push proxy refuses a push that is not a plain push to the push_ref of the push credential (for example a signed push or a push with push options), and qory pushes to refs/heads/qory/"+workItem+" (wall:push-ref).\n"+
+		"  1. The run's push proxy refuses a push that is not a plain push to the refs of the push credential (for example a signed push or a push with push options), and qory pushes to refs/heads/qory/"+workItem+" (wall:push-ref).\n"+
 		"  2. The run's push credential has no item for /acme/site.git/git-receive-pack on "+proxygittest.Host+", and the push proxy refuses every other host and path.\n"+
 		"  3. The forge stopped the push: its permission for the push credential, or a branch rule.\n"+
 		"  The push of acme/site to "+proxygittest.Host+" returned 403: ")

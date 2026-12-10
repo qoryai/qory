@@ -856,8 +856,8 @@ func TestAResultRefusalIsOneShortLine(t *testing.T) {
 
 func TestTheInputsGetTheStepResults(t *testing.T) {
 	for _, c := range []struct{ results, want string }{
-		{"", `"start_artifacts":""}}`},
-		{"/tmp/step-results-1", `"start_artifacts":"","step_results":"/tmp/step-results-1"}}`},
+		{"", `"start_artifacts":"","agent_variables":[]}}`},
+		{"/tmp/step-results-1", `"start_artifacts":"","agent_variables":[],"step_results":"/tmp/step-results-1"}}`},
 	} {
 		got, err := withQoryMember([]byte(`{}`), qoryInputs{StepResults: c.results})
 		if err != nil || !bytes.HasSuffix(bytes.TrimSpace(got), []byte(c.want)) {

@@ -119,6 +119,35 @@ func TestAReviewPlanTakesTheBaseThatQoryApiaryStoresForTheTarget(t *testing.T) {
 	}
 }
 
+// TestAFoldersReviewStartsAtTheStoredBaseOfItsName: the folder r-35's diff starts at the base
+// that Qory Apiary stores for its name, and the working folder's keeps its start, as the
+// work item has no base without a name; a folder with no stored base keeps its own. A stored
+// base of a folder needs the host proxy, as the working folder's does.
+func TestAFoldersReviewStartsAtTheStoredBaseOfItsName(t *testing.T) {
+	const stored = "fedcba9876543210fedcba9876543210fedcba98"
+	fake := newFakeApiary()
+	fake.bases = []contracts.FindingBase{{Target: ledgerTarget, Name: "r-35", Base: stored}}
+	branch := &preparation.WorkBranch{Repositories: []preparation.WorkRepository{{Dir: ".", Path: "acme/shop"}}}
+	setup := reviewJoinSetup{workflow: "review-changes", res: reviewGroupResult(), cwd: "/checkout", branch: branch, findings: stagedRun(t, fake)}
+	p := &reviewJoinPlan{base: headA, listed: []listedReview{{name: "r-35", base: headB}, {name: "r-36", base: headB}}}
+	if err := p.readLedger(t.Context(), setup, "forge"); err != nil {
+		t.Fatal(err)
+	}
+	if p.base != headA || p.fromLedger {
+		t.Errorf("the working folder's base is %s (stored %v), want its start: the stored base is r-35's", p.base, p.fromLedger)
+	}
+	if l := p.listed[0]; l.base != stored || !l.fromLedger {
+		t.Errorf("r-35's base is %s (stored %v), want the stored %s", l.base, l.fromLedger, stored)
+	}
+	if l := p.listed[1]; l.base != headB || l.fromLedger {
+		t.Errorf("r-36's base is %s (stored %v), want its own", l.base, l.fromLedger)
+	}
+	err := (&reviewJoinPlan{base: headA, listed: p.listed}).fetchBase(t.Context(), stoppedRun{})
+	if !hasStop(err, "The host proxy did not start, so the review did not start") {
+		t.Errorf("a folder's stored base with no host proxy returned %v", err)
+	}
+}
+
 // TestAReviewPlanStopsWhenTheFindingsAreNotRead: a GET that fails stops the plan with the
 // text of the poster, and a plan that was not stopped has the findings it read.
 func TestAReviewPlanStopsWhenTheFindingsAreNotRead(t *testing.T) {

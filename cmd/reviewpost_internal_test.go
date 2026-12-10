@@ -144,11 +144,11 @@ func (f *fakeApiary) PostFindings(ctx context.Context, body []byte) ([]byte, err
 		}
 		return nil, out.err
 	}
-	// A base other than the one stored for the target is refused, and nothing of the
-	// batch is stored.
+	// A base other than the one stored for the target and name is refused, and nothing of
+	// the batch is stored.
 	for _, b := range post.Bases {
 		if slices.ContainsFunc(f.bases, func(have contracts.FindingBase) bool {
-			return sameTarget(have.Target, b.Target) && have.Base != b.Base
+			return sameTarget(have.Target, b.Target) && have.Name == b.Name && have.Base != b.Base
 		}) {
 			return nil, apiaryRefusal(http.StatusConflict, codeBaseChanged)
 		}
@@ -174,7 +174,7 @@ func (f *fakeApiary) land() {
 func (f *fakeApiary) apply(post contracts.FindingsPost) contracts.FindingsPostAnswer {
 	var answer contracts.FindingsPostAnswer
 	for _, b := range post.Bases {
-		if !slices.ContainsFunc(f.bases, func(have contracts.FindingBase) bool { return sameTarget(have.Target, b.Target) }) {
+		if !slices.ContainsFunc(f.bases, func(have contracts.FindingBase) bool { return sameTarget(have.Target, b.Target) && have.Name == b.Name }) {
 			f.bases = append(f.bases, b)
 		}
 	}
@@ -1065,6 +1065,60 @@ func TestABaseChangedRefusalDoesNotStopThePost(t *testing.T) {
 	}
 }
 
+// TestABaseChangedRefusalKeepsTheOtherBases: a post has the base of the working folder and
+// of the folder of a change request, and Qory Apiary stores another base for one of them.
+// The line has the base that was refused, and the other base is sent again and stored, with
+// events or alone.
+func TestABaseChangedRefusalKeepsTheOtherBases(t *testing.T) {
+	const stored = "fedcba9876543210fedcba9876543210fedcba98"
+	working := postBases[0]
+	folder := contracts.FindingBase{Target: ledgerTarget, Name: "r-35", Base: strings.Repeat("c", 40)}
+	for name, c := range map[string]struct {
+		refused, kept contracts.FindingBase
+	}{
+		"the working folder's is refused": {working, folder},
+		"the folder's is refused":         {folder, working},
+	} {
+		for _, events := range []int{0, 2} {
+			t.Run(fmt.Sprintf("%s, %d events", name, events), func(t *testing.T) {
+				fake := newFakeApiary()
+				fake.bases = []contracts.FindingBase{{Target: ledgerTarget, Name: c.refused.Name, Base: stored}}
+				poster := newFindingsPoster(fake)
+				var lines []string
+				poster.said = func(line string) { lines = append(lines, line) }
+				if _, _, err := poster.post(t.Context(), 1, testWhat, []contracts.FindingBase{working, folder}, raisesOf(events)); err != nil {
+					t.Fatalf("the post stopped: %v", err)
+				}
+				want := "Qory Apiary did not store " + c.refused.Base[:12] + ", where this run's branch was cut, because this take in already has a different base commit. No action is needed."
+				if len(lines) != 1 || lines[0] != want {
+					t.Errorf("the lines are %q, want %q", lines, want)
+				}
+				if len(fake.bodies) != 2 || len(fake.bodies[1].Bases) != 1 || fake.bodies[1].Bases[0].Name != c.kept.Name || fake.bodies[1].Bases[0].Base != c.kept.Base || fake.stored() != events {
+					t.Errorf("the posts are %+v with %d findings stored, want a second one with the base %+v and %d", fake.bodies, fake.stored(), c.kept, events)
+				}
+				has := func(b contracts.FindingBase) bool {
+					return slices.ContainsFunc(fake.bases, func(have contracts.FindingBase) bool { return have.Name == b.Name && have.Base == b.Base })
+				}
+				// The second send lists the name of the base it has, at its new place.
+				var must []string
+				if c.kept.Name != "" {
+					must = []string{"/bases/0/name"}
+				}
+				if !slices.Equal(fake.bodies[1].MustUnderstand, must) {
+					t.Errorf("the second send has must_understand %v, want %v", fake.bodies[1].MustUnderstand, must)
+				}
+				if !has(c.kept) || has(c.refused) {
+					t.Errorf("the stored bases are %+v, want %+v and not %+v", fake.bases, c.kept, c.refused)
+				}
+				// A later post of the run sends no bases and prints no line.
+				if _, _, err := poster.post(t.Context(), 2, testWhat, []contracts.FindingBase{working, folder}, raisesOf(1)); err != nil || len(lines) != 1 || fake.bodies[len(fake.bodies)-1].Bases != nil {
+					t.Errorf("a later post returns %v, the lines %q and the bases %+v, want no bases and no line", err, lines, fake.bodies[len(fake.bodies)-1].Bases)
+				}
+			})
+		}
+	}
+}
+
 // TestALostPostOfBasesAloneIsCheckedByTheBases: a batch of bases alone whose answer is lost
 // is stored when the GET after it lists the bases, and is not sent again.
 func TestALostPostOfBasesAloneIsCheckedByTheBases(t *testing.T) {
@@ -1083,5 +1137,14 @@ func TestALostPostOfBasesAloneIsCheckedByTheBases(t *testing.T) {
 	other := []contracts.FindingBase{{Target: ledgerTarget, Base: "b"}}
 	if stored, err := findingsStored(contracts.FindingsPost{Bases: postBases}, contracts.Findings{}, contracts.Findings{Bases: other}); err != nil || stored {
 		t.Errorf("another base in the GET returns %v, %v, want not stored", stored, err)
+	}
+	// The base of a change request's folder is not stored because the working folder has the
+	// same commit as its base.
+	folder := []contracts.FindingBase{{Target: ledgerTarget, Name: "r-35", Base: postBases[0].Base}}
+	if stored, err := findingsStored(contracts.FindingsPost{Bases: folder}, contracts.Findings{}, contracts.Findings{Bases: postBases}); err != nil || stored {
+		t.Errorf("the working folder's base in the GET returns %v, %v for a folder's base, want not stored", stored, err)
+	}
+	if stored, err := findingsStored(contracts.FindingsPost{Bases: folder}, contracts.Findings{}, contracts.Findings{Bases: folder}); err != nil || !stored {
+		t.Errorf("the folder's base in the GET returns %v, %v, want stored", stored, err)
 	}
 }

@@ -226,6 +226,19 @@ func TestCheck(t *testing.T) {
 		{`{"verdict": "passed", "track": {"reason": "The change touches one file."}}`, false},
 		{`{"verdict": "passed", "track": {"id": "small-change", "reason": ""}}`, false},
 		{`{"verdict": "passed", "track": {"id": "small-change", "reason": "One file.", "value": "short"}}`, false},
+		{`{"verdict": "passed", "stage": {"id": "st_0000000001", "reason": "The code is written."}}`, true},
+		{`{"verdict": "passed", "track": {"id": "small-change", "reason": "One file."}, "stage": {"id": "st_0000000001", "reason": "One file."}}`, true},
+		{`{"verdict": "passed", "stage": {"id": "st_0000000001"}}`, false},
+		{`{"verdict": "passed", "stage": {"reason": "The code is written."}}`, false},
+		{`{"verdict": "passed", "stage": {"id": "st_0000000001", "reason": "` + strings.Repeat("a", 301) + `"}}`, false},
+		{`{"verdict": "passed", "stage": {"id": "st_0000000001", "reason": "` + strings.Repeat("a", 300) + `"}}`, true},
+		{`{"verdict": "passed", "stage": {"id": "st_0000000001", "reason": "The code is written.\nIt has tests."}}`, false},
+		{`{"verdict": "passed", "stage": {"id": "build", "reason": "The code is written."}}`, false},
+		{`{"verdict": "passed", "stage": {"id": "st_0000000001", "reason": "The code is written.", "name": "Build"}}`, false},
+		{`{"verdict": "passed", "stage": "st_0000000001"}`, false},
+		{`{"verdict": "changes-requested", "stage": {"id": "st_0000000001", "reason": "The code is written."}}`, false},
+		{`{"verdict": "escalate", "points": [` + answerPoint + `], "stage": {"id": "st_0000000001", "reason": "The code is written."}}`, false},
+		{`{"verdict": "approve-spend", "stage": {"id": "st_0000000001", "reason": "The code is written."}}`, false},
 	} {
 		err := verdictformat.Check([]byte(c.doc))
 		if (err == nil) != c.valid {
@@ -330,6 +343,59 @@ func TestTrackLimitsAreTheSchemasLimits(t *testing.T) {
 		err := verdictformat.CheckTrack(runapi.Track{ID: "small-change", Reason: reason})
 		if want := valid(map[string]any{"id": "small-change", "reason": reason}); (err == nil) != want {
 			t.Errorf("reason %q: CheckTrack = %v, the schema passes it: %v", reason, err, want)
+		}
+	}
+}
+
+// TestStageLimitsAreTheSchemasLimits keeps [verdictformat.ValidStageID], [verdictformat.MaxReason]
+// and [verdictformat.CheckStage] in step with the schema, and the stage id with the one of
+// process.schema.json: each id and reason is valid for the one when it is for the other.
+func TestStageLimitsAreTheSchemasLimits(t *testing.T) {
+	schema := compiled(t)
+	valid := func(stage map[string]any) bool {
+		return schema.Validate(map[string]any{"verdict": "passed", "stage": stage}) == nil
+	}
+	process, err := os.ReadFile("../../contracts/harness/v1/process.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var defs struct {
+		Defs struct {
+			StageID struct {
+				Pattern string `json:"pattern"`
+			} `json:"stage_id"`
+		} `json:"$defs"`
+	}
+	if err := json.Unmarshal(process, &defs); err != nil {
+		t.Fatal(err)
+	}
+	verdict, err := os.ReadFile(contract)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(verdict), strconv.Quote(defs.Defs.StageID.Pattern)) {
+		t.Errorf("the verdict schema has no stage id pattern %q of process.schema.json", defs.Defs.StageID.Pattern)
+	}
+	for _, id := range []string{
+		"st_0000000001", "st_abcdefghjk", "st_mnpqrstvwx", "st_yz00000000",
+		"", "st_000000000", "st_00000000001", "st_000000000i", "st_000000000l", "st_000000000o", "st_000000000u",
+		"st_000000000A", "ST_0000000001", "build", "st-0000000001", " st_0000000001",
+	} {
+		stage := map[string]any{"id": id, "reason": "One file."}
+		if got, want := verdictformat.ValidStageID(id), valid(stage); got != want {
+			t.Errorf("id %q: ValidStageID = %v, the schema passes it: %v", id, got, want)
+		}
+		if err := verdictformat.CheckStage(runapi.Stage{ID: id, Reason: "One file."}); (err == nil) != valid(stage) {
+			t.Errorf("id %q: CheckStage = %v, the schema passes it: %v", id, err, valid(stage))
+		}
+	}
+	for _, reason := range []string{
+		"a", strings.Repeat("a", verdictformat.MaxReason), strings.Repeat("é", verdictformat.MaxReason),
+		strings.Repeat("a", verdictformat.MaxReason+1), "", "One\nfile.", "One\tfile.", "One\u200bfile.",
+	} {
+		err := verdictformat.CheckStage(runapi.Stage{ID: "st_0000000001", Reason: reason})
+		if want := valid(map[string]any{"id": "st_0000000001", "reason": reason}); (err == nil) != want {
+			t.Errorf("reason %q: CheckStage = %v, the schema passes it: %v", reason, err, want)
 		}
 	}
 }

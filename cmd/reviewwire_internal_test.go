@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -1233,5 +1234,71 @@ func TestCheckWallUserStopsAnotherUidAndKeepsAnyGid(t *testing.T) {
 	}
 	if err := checkWallUser(&runSpec{}); err != nil {
 		t.Errorf("a run with no Docker wall: %v", err)
+	}
+}
+
+// TestTheReviewReadsEachChangeRequestsFolder: the review reads the folder of each change
+// request other than the working folder from its own git folder, mounts its copy read-only,
+// lists it in qory.review_session.repositories with its diff, and removes its copy. A folder
+// with no git folder, and an entry whose commit is not a full commit id, stop the review.
+func TestTheReviewReadsEachChangeRequestsFolder(t *testing.T) {
+	cwd := t.TempDir()
+	dir := ".qory/change-requests/r-35"
+	if err := os.MkdirAll(filepath.Join(cwd, filepath.FromSlash(dir), ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	head, start := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	branch := &preparation.WorkBranch{Repositories: []preparation.WorkRepository{
+		{Dir: ".", Commit: strings.Repeat("c", 40)},
+		{Dir: ".qory/repositories/acme/lib", ReadOnly: true},
+		{Dir: dir, Listed: true, Name: "r-35", Commit: head, Start: start},
+	}}
+	listed, err := listedReviews(branch, cwd)
+	want := []listedReview{{name: "r-35", dir: dir, commit: head, base: start, source: filepath.Join(cwd, dir, ".git")}}
+	if err != nil || !reflect.DeepEqual(listed, want) {
+		t.Fatalf("the folders are %+v, %v\nwant %+v", listed, err, want)
+	}
+	gone := &preparation.WorkBranch{Repositories: []preparation.WorkRepository{{Dir: ".qory/change-requests/r-36", Listed: true, Name: "r-36"}}}
+	if _, err := listedReviews(gone, cwd); err == nil || !strings.Contains(err.Error(), "no .git folder") {
+		t.Errorf("a folder with no git folder: %v", err)
+	}
+
+	under := t.TempDir()
+	copied, err := reviewcopy.New(filepath.Join(under, "review-copy-2-cr-r-35"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(copied.Diff(), []byte("diff\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	listed[0].copy = copied
+	p := &reviewJoinPlan{listed: listed}
+	inputs := filepath.Join(under, "in")
+	if err := os.Mkdir(inputs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r, err := p.withListed(reviewSessionInputs{}, nil, inputs)
+	diff := filepath.Join(inputs, "commit-r-35.diff")
+	wantRepo := []reviewRepository{{Name: "r-35", Folder: dir, Base: start, Commit: head, CommitFolder: copied.Commit(), Diff: diff}}
+	if err != nil || !reflect.DeepEqual(r.ReviewSession.Repositories, wantRepo) {
+		t.Errorf("the repositories are %+v, %v\nwant %+v", r.ReviewSession.Repositories, err, wantRepo)
+	}
+	if data, err := os.ReadFile(diff); err != nil || string(data) != "diff\n" {
+		t.Errorf("the folder's diff in the inputs is %q, %v", data, err)
+	}
+	if got := p.readPlaces(); !reflect.DeepEqual(got, []string{copied.Commit()}) {
+		t.Errorf("the session reads %v, want the folder's copy", got)
+	}
+	if ro := p.workspace().readOnly; len(ro) != 1 || ro[0].Path != copied.Commit() || !ro[0].ReadOnly {
+		t.Errorf("the read-only mounts are %+v, want the folder's copy", ro)
+	}
+	bad := p.listed[0]
+	bad.commit = "main"
+	if _, err := (&reviewJoinPlan{listed: []listedReview{bad}}).withListed(reviewSessionInputs{}, nil, t.TempDir()); err == nil || !strings.Contains(err.Error(), "not a full commit id") {
+		t.Errorf("a commit that is no commit id: %v", err)
+	}
+	p.removeCopy()
+	if exists(copied.Root()) {
+		t.Error("removeCopy left the folder's copy")
 	}
 }

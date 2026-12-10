@@ -1714,6 +1714,19 @@ func SetNpmRegistry(url string) func() {
 	return func() { npmRegistry = before }
 }
 
+// SetAgentVariablesFrom makes runtimes, a runtimes.json, the runtime list whose agent
+// variables a run writes into its inputs.json, in place of Forager's, and returns what
+// restores the default.
+func SetAgentVariablesFrom(runtimes string) func() {
+	before := agentVariables
+	agentVariables = func() ([]string, error) {
+		return agentVariablesFrom(func() ([]foragerRuntime, error) {
+			return readRuntimeList(func() ([]byte, error) { return []byte(runtimes), nil })
+		})
+	}
+	return func() { agentVariables = before }
+}
+
 // SetRunRuntimes makes names the runtimes that a run from a run code runs on, and
 // returns what restores the default.
 func SetRunRuntimes(names ...string) func() {

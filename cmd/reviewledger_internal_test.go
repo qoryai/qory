@@ -10,6 +10,7 @@ import (
 
 	"github.com/qoryai/integrations/contracts"
 
+	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/reviewround"
 	"github.com/qoryai/qory/internal/runapi"
 	"github.com/qoryai/qory/internal/secretmask"
@@ -988,7 +989,7 @@ func TestReviewLedgerBases(t *testing.T) {
 		{"a target with no address", nil, justCollection, base, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got := basesToSend(c.had, c.target, c.base)
+			got := basesToSend(c.had, c.target, "", c.base)
 			if c.send {
 				if len(got) != 1 || got[0].Base != c.base || fmt.Sprint(got[0].Target) != fmt.Sprint(c.target) {
 					t.Errorf("the bases are %+v, want the base of the target", got)
@@ -1026,17 +1027,17 @@ func TestLedgerBaseIsOfTheWholeTarget(t *testing.T) {
 	other := contracts.Target{Collection: ledgerTarget.Collection, Address: &contracts.TargetAddress{System: "forge", Path: "acme/other"}}
 	copyOfTarget := contracts.Target{Collection: ledgerTarget.Collection, Address: &contracts.TargetAddress{System: "forge", Path: "acme/shop"}}
 	found := contracts.Findings{Bases: []contracts.FindingBase{{Target: other, Base: "other-base"}}}
-	if got := ledgerBase(found, ledgerTarget); got != "" {
+	if got := ledgerBase(found, ledgerTarget, ""); got != "" {
 		t.Errorf("the base of acme/shop is %q, want none: the work item has the base of acme/other", got)
 	}
 	found.Bases = append(found.Bases, contracts.FindingBase{Target: copyOfTarget, Base: "shop-base"})
-	if got := ledgerBase(found, ledgerTarget); got != "shop-base" {
+	if got := ledgerBase(found, ledgerTarget, ""); got != "shop-base" {
 		t.Errorf("the base of acme/shop is %q, want shop-base", got)
 	}
-	if got := ledgerBase(found, other); got != "other-base" {
+	if got := ledgerBase(found, other, ""); got != "other-base" {
 		t.Errorf("the base of acme/other is %q, want other-base", got)
 	}
-	if got := ledgerBase(found, contracts.Target{Collection: ledgerTarget.Collection}); got != "" {
+	if got := ledgerBase(found, contracts.Target{Collection: ledgerTarget.Collection}, ""); got != "" {
 		t.Errorf("the base of a target with no address is %q, want none", got)
 	}
 }
@@ -1343,5 +1344,65 @@ func TestReviewLedgerAReportOnAFindingThatAPersonClosed(t *testing.T) {
 	}
 	if want := []string{eventRepeat + " f1", eventCloseFixed + " f2"}; !slices.Equal(kinds, want) {
 		t.Errorf("the events are %v, want %v", kinds, want)
+	}
+}
+
+// TestEachFolderIsItsOwnTarget: the base of a folder of a change request is kept by the
+// folder's name beside the working folder's base of the same target. The working folder
+// never reads a folder's base, a folder's merged base replaces only the base of its name,
+// and a base is sent for each name whose stored base differs.
+func TestEachFolderIsItsOwnTarget(t *testing.T) {
+	found := contracts.Findings{Bases: []contracts.FindingBase{{Target: ledgerTarget, Name: "r-35", Base: "folder-base"}}}
+	if got := ledgerBase(found, ledgerTarget, ""); got != "" {
+		t.Errorf("the working folder's base is %q, want none: only the folder r-35 has one", got)
+	}
+	if got := ledgerBase(found, ledgerTarget, "r-35"); got != "folder-base" {
+		t.Errorf("the base of r-35 is %q, want folder-base", got)
+	}
+	found.Bases = append(found.Bases, contracts.FindingBase{Target: ledgerTarget, Base: "shop-base"})
+	if got := ledgerBase(found, ledgerTarget, ""); got != "shop-base" {
+		t.Errorf("the working folder's base is %q, want shop-base", got)
+	}
+	if got := basesToSend(found.Bases, ledgerTarget, "r-35", "folder-base"); got != nil {
+		t.Errorf("the stored base of r-35 is sent again: %+v", got)
+	}
+	// After the folder's merge, its base is the merged base_version, which replaces the
+	// stored base of its name and no other.
+	merged := basesToSend(found.Bases, ledgerTarget, "r-35", "merged-base")
+	if len(merged) != 1 || merged[0].Name != "r-35" || merged[0].Base != "merged-base" {
+		t.Errorf("after the merge of r-35 the bases are %+v, want its merged base", merged)
+	}
+	f := &findingsRun{target: ledgerTarget}
+	f.begin(&preparation.WorkBranch{Base: &preparation.BranchBase{Commit: "shop-base"}, Repositories: []preparation.WorkRepository{
+		{Dir: "."}, {Dir: ".qory/change-requests/r-35", Listed: true, Name: "r-35"},
+	}}, true)
+	if got := f.bases(found); got != nil {
+		t.Errorf("a folder with no base of its own sends %+v", got)
+	}
+	post := contracts.FindingsPost{Bases: []contracts.FindingBase{found.Bases[1], merged[0]}}
+	if err := post.Check(); err != nil {
+		t.Errorf("two entries of one target with two names: %v", err)
+	}
+}
+
+// TestANamedBaseIsListedInMustUnderstand: a post with the base of a folder of a change request
+// lists /bases/N/name for that entry alone, with no events and in the first of several posts;
+// a post with no named base lists nothing.
+func TestANamedBaseIsListedInMustUnderstand(t *testing.T) {
+	bases := []contracts.FindingBase{{Target: ledgerTarget, Base: "shop-base"}, {Target: ledgerTarget, Name: "r-35", Base: "folder-base"}}
+	posts, err := postBatches(bases, nil)
+	if err != nil || len(posts) != 1 || !slices.Equal(posts[0].MustUnderstand, []string{"/bases/1/name"}) {
+		t.Errorf("the bases alone: %+v, %v", posts, err)
+	}
+	events := make([]contracts.FindingsPostEvent, maxPostEvents+1)
+	for i := range events {
+		events[i] = contracts.FindingsPostEvent{Kind: eventRepeat, By: "code-reviewer", ID: fmt.Sprintf("f%d", i+1)}
+	}
+	posts, err = postBatches(bases, events)
+	if err != nil || len(posts) != 2 || !slices.Equal(posts[0].MustUnderstand, []string{"/bases/1/name"}) || posts[1].MustUnderstand != nil {
+		t.Errorf("two posts: %v; the first lists %v and the second %v", err, posts[0].MustUnderstand, posts[len(posts)-1].MustUnderstand)
+	}
+	if posts, err := postBatches(bases[:1], nil); err != nil || posts[0].MustUnderstand != nil {
+		t.Errorf("the working folder's base alone lists %v, %v", posts[0].MustUnderstand, err)
 	}
 }

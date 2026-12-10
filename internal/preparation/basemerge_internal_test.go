@@ -1267,7 +1267,7 @@ func TestALinkWithAConflictTakesTheMergeStartsTarget(t *testing.T) {
 	if err := os.Symlink("elsewhere", link); err != nil {
 		t.Fatal(err)
 	}
-	h := &mergeHistory{read: stepGit(noRemote, ""), dir: b.mergeHistory}
+	h := &mergeHistory{read: stepGit(noRemote, ""), dir: b.Repositories[0].mergeHistory}
 	if err := startFiles(context.Background(), h, dir, b.MergeStart(), []string{"l"}); err != nil {
 		t.Fatal(err)
 	}
@@ -1307,7 +1307,7 @@ func TestAConflictInAPathLikeAStageIsUnfinished(t *testing.T) {
 func TestAConflictedPathThatTheMergeStartDoesNotHaveKeepsGitsFile(t *testing.T) {
 	dir, b, _ := conflicted(t)
 	write(t, filepath.Join(dir, "absent.txt"), "git's\n")
-	h := &mergeHistory{read: stepGit(noRemote, ""), dir: b.mergeHistory}
+	h := &mergeHistory{read: stepGit(noRemote, ""), dir: b.Repositories[0].mergeHistory}
 	if err := startFiles(context.Background(), h, dir, b.MergeStart(), []string{"absent.txt"}); err != nil {
 		t.Fatal(err)
 	}
@@ -1977,14 +1977,14 @@ func TestAMissingHistoryStopsTheCommit(t *testing.T) {
 	for _, emptied := range []bool{false, true} {
 		dir, b, _ := conflicted(t)
 		head := run(t, dir, "rev-parse", "HEAD")
-		if err := os.RemoveAll(b.mergeHistory); err != nil {
+		if err := os.RemoveAll(b.Repositories[0].mergeHistory); err != nil {
 			t.Fatal(err)
 		}
-		b.mergeHistory = ""
+		b.Repositories[0].mergeHistory = ""
 		if emptied {
 			// A history repository without the merge-start commit.
-			b.mergeHistory = t.TempDir()
-			run(t, b.mergeHistory, "init", "--quiet", "--bare")
+			b.Repositories[0].mergeHistory = t.TempDir()
+			run(t, b.Repositories[0].mergeHistory, "init", "--quiet", "--bare")
 		}
 		write(t, filepath.Join(dir, "conflict.txt"), "both\n")
 		if _, _, err := pushOf(dir, b); err == nil {
@@ -2203,9 +2203,9 @@ func TestTheMergeAfterAnUnfinishedResolutionCountsFromIt(t *testing.T) {
 // with conflicts, which removes nothing; once the resolution ends the merge, it goes.
 func TestTheHistoryStaysWhileAMergeIsOpen(t *testing.T) {
 	dir, b, _ := conflicted(t)
-	history := b.mergeHistory
+	history := b.Repositories[0].mergeHistory
 	b.RemoveMergeHistory()
-	if _, err := os.Stat(history); err != nil || b.mergeHistory != history {
+	if _, err := os.Stat(history); err != nil || b.Repositories[0].mergeHistory != history {
 		t.Fatalf("the history is gone during the merge: %v", err)
 	}
 	write(t, filepath.Join(dir, "conflict.txt"), "both\n")
@@ -2213,7 +2213,7 @@ func TestTheHistoryStaysWhileAMergeIsOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.RemoveMergeHistory()
-	if _, err := os.Stat(history); !errors.Is(err, fs.ErrNotExist) || b.mergeHistory != "" {
+	if _, err := os.Stat(history); !errors.Is(err, fs.ErrNotExist) || b.Repositories[0].mergeHistory != "" {
 		t.Errorf("the history stays after the merge: %v", err)
 	}
 }

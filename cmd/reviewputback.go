@@ -140,6 +140,9 @@ func (p *reviewJoinPlan) readPlaces() []string {
 	for _, f := range p.further {
 		out = append(out, f.folder.Commit())
 	}
+	for _, l := range p.listed {
+		out = append(out, l.copy.Commit())
+	}
 	return out
 }
 

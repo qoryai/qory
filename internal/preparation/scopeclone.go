@@ -97,13 +97,25 @@ func SessionClone(ctx context.Context, base []string, folder, clone string, r Wo
 
 // StartClone is [ScopeClone] of the start commit of r, [WorkRepository.Commit], the
 // repository in folder, at rel, a slash path in top, a clone that qory made and that no
-// other process writes: for a read target, which no push moves. The check of folder's
-// .git that [Push] runs comes first, as before every fetch from the folder. It makes the
+// other process writes: for a read target, which no push moves, and for the folder of a
+// listed change request. folder is the working folder root or a folder under it. For a
+// folder under root, [NoLinkTo] comes first, as [readsAhead] checks the same folders: a
+// link on the way would take the fetch outside the working folder. Then comes the check of
+// folder's .git that [Push] runs, as before every fetch from the folder. It makes the
 // folders of rel that top does not have; one that top has as a link or a file, such as one
 // that the clone's commit has, is an error, so the clone stays in top. base is the
 // environment git starts from. An error is the cause alone.
-func StartClone(ctx context.Context, base []string, folder, top, rel string, r WorkRepository) error {
+//
+// shortcut: the session can still write root when the push check of a lock type calls this,
+// so both checks hold at their moment alone, as in [SessionClone]. Replace it when those
+// tries run in step containers.
+func StartClone(ctx context.Context, base []string, root, folder, top, rel string, r WorkRepository) error {
 	ctx = hostgit.WithBase(ctx, proxygit.Env(base, nil))
+	if folder != root {
+		if err := NoLinkTo(root, folder); err != nil {
+			return err
+		}
+	}
 	if err := safeAfterRun(ctx, folder); err != nil {
 		return err
 	}

@@ -12,23 +12,37 @@ import (
 	integrations "github.com/qoryai/integrations/contracts"
 )
 
-// foragerRuntime is one runtime of Forager's runtime list: its name and its fixed
-// variables, the values Forager sets in every launch of it, by name. Only these two
-// members are read, by exact case.
+// foragerRuntime is one runtime of Forager's runtime list: its name, its fixed
+// variables, the values Forager sets in every launch of it, by name, and its agent
+// variables, the names it sets in the processes it starts to mark them as run by an
+// agent. Only these three members are read, by exact case.
 type foragerRuntime struct {
-	Name  string            `json:"name,case:strict"`
-	Fixed map[string]string `json:"fixed,case:strict"`
+	Name           string            `json:"name,case:strict"`
+	Fixed          map[string]string `json:"fixed,case:strict"`
+	AgentVariables []string          `json:"agent_variables,case:strict"`
 }
 
 // foragerList is Forager's runtime list, the contract's runtimes.json, in its order:
 // the runtimes Forager ships a descriptor for.
 var foragerList = sync.OnceValues(func() ([]foragerRuntime, error) {
-	b, err := fs.ReadFile(contracts.FS, "runtimes.json")
-	if err != nil {
-		return nil, err
-	}
-	return readForagerList(b)
+	return readRuntimeList(func() ([]byte, error) { return fs.ReadFile(contracts.FS, "runtimes.json") })
 })
+
+// textRuntimeListUnread is the error of a runtime list that does not read, with its cause.
+const textRuntimeListUnread = "Install qory again: its list of runtimes can't be read.\n%w"
+
+// readRuntimeList reads the runtime list that read returns, as [readForagerList] does. An
+// error of either is wrapped once in [textRuntimeListUnread].
+func readRuntimeList(read func() ([]byte, error)) ([]foragerRuntime, error) {
+	b, err := read()
+	if err == nil {
+		var list []foragerRuntime
+		if list, err = readForagerList(b); err == nil {
+			return list, nil
+		}
+	}
+	return nil, fmt.Errorf(textRuntimeListUnread, err)
+}
 
 // readForagerList reads b, a runtimes.json, as [foragerList] has it. A member of a
 // runtime object that [foragerRuntime] does not define is not read. A runtime object
@@ -53,6 +67,33 @@ func readForagerList(b []byte) ([]foragerRuntime, error) {
 		out = append(out, rt)
 	}
 	return out, nil
+}
+
+// agentVariables is the session's [qoryInputs.AgentVariables]: the agent variables of
+// every runtime in Forager's runtime list, see [agentVariablesOf]. A test replaces it
+// with SetAgentVariablesFrom.
+var agentVariables = func() ([]string, error) { return agentVariablesFrom(foragerList) }
+
+// agentVariablesFrom is [agentVariablesOf] of the runtime list that list returns, or its
+// error.
+func agentVariablesFrom(list func() ([]foragerRuntime, error)) ([]string, error) {
+	l, err := list()
+	if err != nil {
+		return nil, err
+	}
+	return agentVariablesOf(l), nil
+}
+
+// agentVariablesOf is the agent variables of every runtime of list, sorted, each name
+// once, in a new list; [] when no runtime has any. It covers every runtime, not only the
+// run's, since a process can inherit the variables of the runtime that started it.
+func agentVariablesOf(list []foragerRuntime) []string {
+	out := []string{}
+	for _, rt := range list {
+		out = append(out, rt.AgentVariables...)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // foragerFixed is the fixed variables of the runtime name in Forager's runtime list,

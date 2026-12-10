@@ -226,3 +226,25 @@ func TestTheHarnessScopeVerbAcceptsTheCopyOfTheInputs(t *testing.T) {
 		})
 	}
 }
+
+// TestFolderInputsTakesTheMergeMembersOfTheFolder is the inputs of a run with a change request
+// in a folder: the folder's check reads the merge start, the unfinished commits and the
+// branch base of the folder's entry, and none of the working folder's where its entry has
+// none. Another name leaves the inputs as they are.
+func TestFolderInputsTakesTheMergeMembersOfTheFolder(t *testing.T) {
+	data := []byte(`{"qory":{"merge_start":"aaaa","unfinished_merge_commits":["bbbb"],"branch_base":{"commit":"cccc","tree":"dddd"},` +
+		`"change_requests":[{"name":"r-35","merge_start":"eeee","branch_base":{"commit":"ffff","tree":"0000"}}]}}`)
+	var got struct {
+		Qory map[string]any `json:"qory"`
+	}
+	if err := json.Unmarshal(pushcheck.FolderInputs(data, "r-35"), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Qory["merge_start"] != "eeee" || got.Qory["unfinished_merge_commits"] != nil ||
+		got.Qory["branch_base"].(map[string]any)["commit"] != "ffff" {
+		t.Errorf("the inputs are %v", got.Qory)
+	}
+	if out := pushcheck.FolderInputs(data, "r-36"); string(out) != string(data) {
+		t.Errorf("another name changed the inputs to %s", out)
+	}
+}

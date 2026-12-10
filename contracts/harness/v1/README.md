@@ -1166,6 +1166,7 @@ stores it as a version of the artifact type `verdict`. This is version 1 of the 
 | `track` | the track the run proposes for the work item: optional with a verdict of any kind, an object with the members `id` and `reason` and no other. A verdict with no track proposes none. Qory Apiary returns 422 for a track that the gate of the run's stage does not offer |
 | `id` | the id of a track that the gate of the run's stage offers: one lower-case word, or lower-case words joined by hyphens, such as `small-change`, at most 40 characters. Required in a track |
 | `reason` | why the run proposes the track, in one plain sentence on one line, 1 to 300 characters, with the rules of `text`. Required in a track |
+| `stage` | the stage of the process where a work item in no stage starts: optional with `passed`, absent with any other kind. An object with the members `id` and `reason` and no other, both required. `id` is the stage's id, in the form of `$defs` `stage_id` in [process.schema.json](process.schema.json): `st_` and 10 characters of `0`-`9` and `a`-`z` but `i`, `l`, `o` and `u`, such as `st_0000000001`. `reason` is why the run picks the stage, with the rules of the track's `reason`. Qory Apiary takes a stage only from the session of a workflow entry with the condition `feedback: new`, on a work item in no stage, which a JSON Schema cannot check |
 
 A `changes-requested` verdict may list what the next round fixes:
 
@@ -1190,9 +1191,18 @@ keeps anything. It exits 2 for an id, a reason or a pair that breaks a rule. It 
 when Qory Apiary refuses the verdict with 422 `invalid_artifact`, such as for a track that
 the gate does not offer.
 
-A document has no member other than `verdict`, `points` and `track`, a point has no member
-other than `text`, `action`, `question` and `fix`, and a track has no member other than
-`id` and `reason`. A JSON Schema cannot check that the
+A verdict `passed` may pick the stage where the work item starts:
+
+```json
+{"verdict": "passed", "stage": {"id": "st_0000000001", "reason": "The code is written; it needs verification."}}
+```
+
+`qory run verdict passed --stage <id> --stage-reason <text>` sends the stage, with the
+rules of the track flags. It exits 2 for a stage with another kind.
+
+A document has no member other than `verdict`, `points`, `track` and `stage`, a point has
+no member other than `text`, `action`, `question` and `fix`, and a track and a stage have
+no member other than `id` and `reason`. A JSON Schema cannot check that the
 question is open, so the run pushes its questions before its verdict. Each of these
 documents fails the schema:
 
@@ -1211,6 +1221,9 @@ documents fails the schema:
 {"verdict": "passed", "track": {"id": "Small-Change", "reason": "The change touches one config file."}}
 {"verdict": "passed", "track": {"id": "small-change", "reason": "The change touches one config file.", "stage": "build"}}
 {"verdict": "passed", "track": {"id": "small-change", "reason": "The change touches one config file.\nIt adds no code."}}
+{"verdict": "changes-requested", "stage": {"id": "st_0000000001", "reason": "The code is written."}}
+{"verdict": "passed", "stage": {"id": "build", "reason": "The code is written."}}
+{"verdict": "passed", "stage": {"id": "st_0000000001"}}
 ```
 
 ## The review report format
@@ -1664,15 +1677,26 @@ run, the same as the session's `QORY_RUN_ID`. `qory.harness_extensions` is
 the report's `extensions` (docs/run.md, §The run key from a run code). `qory.start_commits` has
 the folder and the start commit of each repository that the session may push, and of each
 read target, at the commit that the run fetched, with `"read_only": true`; an entry of a
-repository that the session may push has no `read_only`. `qory.start_artifacts` is the
+repository that the session may push has no `read_only`. A run whose documents list change
+requests has `qory.change_requests`, one entry per change request: `name`, `folder`,
+`collection`, `ref`, `why`, `write_path` and, when it has one, `base_ref`, and its folder's
+`merge_start`, `unfinished_merge_commits` and `branch_base` when they are set
+(docs/run.md, §Work on a person's change request). The check of a folder other than `.` reads
+that folder's `merge_start`, `unfinished_merge_commits` and `branch_base` as the top-level
+members. `qory.start_artifacts` is the
 folder of the session's launch snapshot, read-only, and `qory.outbox` the session's outbox
-(§Outputs). A session whose workflow declares `before_session` also has `qory.step_results`,
+(§Outputs). `qory.agent_variables` is the variables, sorted, that any runtime qory ships a
+descriptor for sets to mark a process as run by an agent, such as `CLAUDECODE`, or `[]`
+when none sets any. A session whose workflow declares `before_session` also has `qory.step_results`,
 the folder of the results of the steps before the session, read-only (docs/run.md, §The
 steps before the session). The review session after such a session, in a run at
 `write-no-push`, has the same `qory.step_results`, with `second/put-back.json` when the
 step manifest has a `put_back` (§The step manifest), and `qory.review_session.verification`,
 the path of the newest verification that the stage wrote (docs/run.md, §A review after
-Verify). The files of the findings that a session reads, `open-findings.json` of the
+Verify). A review session of a run with change requests in folders other than `.` has
+`qory.review_session.repositories`, one entry per folder: `name`, `folder`, `base`, `commit`,
+`commit_folder` and `diff`, as `commit`, `commit_folder` and `diff` are for `.`; a finding
+there names its file `<name>: <path>` (docs/run.md, §A review session in a run that writes). The files of the findings that a session reads, `open-findings.json` of the
 inputs folder and `qory.review_session.previous_findings`, are each at most 64 MiB: qory
 writes no larger file, and stops the run before the session. In `previous_findings`, a
 finding that a person closed has `"closed_by": "person"`, and its `state` is `accepted`
@@ -1692,8 +1716,9 @@ run also contains `inputs.json` with the same bytes, mode 0644, which a hook rea
 `$QORY_HARNESS_HOME/inputs.json`, and beside it `outputs.json`, mode 0644, with the bytes
 of `outputs.json` in the inputs folder (§Outputs). A person's run, also one that
 registers itself through `gateway.server.via`, has `inputs.json` in its home too, with
-only the member `qory`: `qory.run_id` is the run's id, and `qory.start_artifacts` is
-`""`, since the run has no launch snapshot. Its check gets no `--inputs`. A run with no
+only the member `qory`: `qory.run_id` is the run's id, `qory.start_artifacts` is
+`""`, since the run has no launch snapshot, and `qory.agent_variables` is the same as in
+any run. Its check gets no `--inputs`. A run with no
 run code whose prompt starts with the skill or command of a workflow in the composed
 stack's `workflows` table, such as
 `qory run -- /workflow-write-acceptance-checks 123`, also has `qory.workflow` set to that

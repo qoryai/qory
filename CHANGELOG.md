@@ -18,6 +18,33 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Added
 
+- A run works on the change requests that its documents list in `change_requests`, such as
+  pull requests that people opened. The change request of the work item's source is the
+  working folder, on its branch; every other one gets the folder
+  `.qory/change-requests/<name>`, and `inputs.json` lists each in `qory.change_requests`.
+  Each folder starts at its branch's head at the forge, merges its `base_ref` or the default
+  branch, passes the scope rule, and is pushed to its branch alone, never created or
+  replaced. When a person pushed to the branch meanwhile, qory merges the new commits and
+  pushes again; on a conflict, it keeps the run's commits on `qory/<work item id>`, or
+  `qory/<work item id>-<name>` for a folder other than the working folder. A change request
+  that qory cannot write to, such as one from a fork, closes the run with
+  `run_documents_invalid` before its session. Each entry of `qory.change_requests` has its
+  folder's `merge_start`, `unfinished_merge_commits` and `branch_base`, which
+  the scope check of that folder reads, and the next-session request has `change_requests`,
+  each folder's `draft_version`, `base` and `base_version` by its name. A review session
+  reads each folder in `qory.review_session.repositories`. A person's branch that is only
+  behind a change of `.qory` on its base runs once the merge of the base brought that
+  change; a branch that changed `.qory` stops the run, and so do commits that a person
+  pushes during the run and that change `.qory`. A link on the way to a change
+  request's folder stops every git there. See [Work on a
+  person's change request](docs/run.md#work-on-a-persons-change-request).
+- `qory run verdict passed --stage <id> --stage-reason <text>` picks the stage where a work
+  item in no stage starts: the member `stage` of the verdict format, `{id, reason}`, only
+  with `passed`. A mistake exits 2 before anything is sent. A verdict that qory posts in
+  the agent's place has no stage. See [The verdict format](contracts/harness/v1/README.md#the-verdict-format).
+- `inputs.json` has `qory.agent_variables`: the variables, sorted, that any runtime of this
+  release sets to mark a process as run by an agent, such as `CLAUDECODE`. A harness can
+  remove them from a command that must run as it does outside an agent.
 - A decided question's `decision` may have `changed`: the kind of change a run made to
   something a person approved or answered, as the module names it, such as `criterion` or
   `already_met`. See [the questions format](contracts/harness/v1/README.md#the-questions-format).
@@ -2099,9 +2126,8 @@ release may change what an existing document does, and states it under Upgrading
 - When the push of a run's work gets 403 from the run's push proxy, the first line of the
   error is `The push was refused (403).` The line `One of these most
   likely stopped it:` follows, then one line for each likely cause: the push proxy refuses
-  a push that is not a plain push to the `push_ref` of the push credential (for example a
-  signed push or a push with push options), and qory pushes to
-  `refs/heads/qory/<work item>`; the push credential has no item for
+  a push that is not a plain push to the refs of the push credential (for example a
+  signed push or a push with push options), and qory pushes to `refs/heads/<branch>`; the push credential has no item for
   `/<repository>.git/git-receive-pack` on the host, and the push proxy refuses every other
   host and path; or the forge stopped the push, by its permission for the push credential
   or a branch rule. The exit status stays the same.

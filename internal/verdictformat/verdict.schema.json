@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://qory.dev/contracts/harness/v1/verdict.schema.json",
   "title": "The verdict format, version 1",
-  "description": "A run's verdict on the work of its round: the file of a version of the artifact type verdict, which qory run verdict stores. passed: the work meets the bar. changes-requested: the work needs another round. escalate: a person must act, and points lists what is wrong or missing and what the person can do. changes-requested may have points too, each a run_again point: what is wrong or missing, for the next round. A verdict of any kind may have a track: the track the run proposes for the work item, where the gate of the run's stage offers tracks. A track the gate does not offer is rejected with 422. The question of an answer point is open in the work item's newest questions version, which a JSON Schema cannot check. No object has a member this schema does not define.",
+  "description": "A run's verdict on the work of its round: the file of a version of the artifact type verdict, which qory run verdict stores. passed: the work meets the bar. changes-requested: the work needs another round. escalate: a person must act, and points lists what is wrong or missing and what the person can do. changes-requested may have points too, each a run_again point: what is wrong or missing, for the next round. A verdict of any kind may have a track: the track the run proposes for the work item, where the gate of the run's stage offers tracks. A track the gate does not offer is rejected with 422. A verdict passed may have a stage: the stage of the process where a work item in no stage starts, which the session of a workflow entry with the condition feedback: new picks; a verdict of another kind has none. The question of an answer point is open in the work item's newest questions version, which a JSON Schema cannot check. No object has a member this schema does not define.",
   "type": "object",
   "required": ["verdict"],
   "additionalProperties": false,
@@ -15,7 +15,8 @@
       "maxItems": 20,
       "items": {"$ref": "#/$defs/point"}
     },
-    "track": {"$ref": "#/$defs/track"}
+    "track": {"$ref": "#/$defs/track"},
+    "stage": {"$ref": "#/$defs/stage"}
   },
   "allOf": [
     {
@@ -29,6 +30,10 @@
     {
       "if": {"required": ["verdict"], "properties": {"verdict": {"const": "passed"}}},
       "then": {"not": {"required": ["points"]}}
+    },
+    {
+      "if": {"required": ["stage"]},
+      "then": {"properties": {"verdict": {"const": "passed"}}}
     }
   ],
   "$defs": {
@@ -40,6 +45,16 @@
       "properties": {
         "id": {"type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 40},
         "reason": {"description": "Why the run proposes this track, 1 to 300 characters.", "$ref": "#/$defs/line", "minLength": 1, "maxLength": 300}
+      }
+    },
+    "stage": {
+      "description": "The stage where the work item starts, with the reason in one sentence on one line. id is the id of a stage of the process, in the form of $defs stage_id in process.schema.json: st_ and 10 characters of 0-9 and a-z but i, l, o and u, such as st_0000000001. A verdict with no stage picks none.",
+      "type": "object",
+      "required": ["id", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "pattern": "^st_[0-9a-hjkmnp-tv-z]{10}$"},
+        "reason": {"description": "Why the run picks this stage, 1 to 300 characters.", "$ref": "#/$defs/line", "minLength": 1, "maxLength": 300}
       }
     },
     "point": {

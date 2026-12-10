@@ -88,7 +88,8 @@ func setupClient(ctx context.Context, run openedRun, deadline time.Time) (*runap
 
 // readBranch reads the branch of the work item that r's run is for, on this machine and
 // before the fetch: where the run starts, per repository, and which pushed commits are a
-// cancelled run's. It is nil with no branch step, for a run that [codeRun.readWorkItem]
+// cancelled run's. With a listed change request in the working folder, the branch is its
+// write_path, and the fetch reads its start at the forge. It is nil with no branch step, for a run that [codeRun.readWorkItem]
 // read no work item for, or that has no target version on the system of its repositories.
 // Each error ends with [codeUsed]. The reads end at deadline, the end of the run's setup,
 // and have no such end when deadline is zero.
@@ -112,6 +113,15 @@ func (r *codeRun) readBranch(ctx context.Context, run openedRun, deadline time.T
 
 	branch := &preparation.WorkBranch{Ref: preparation.WorkItemRef(r.workItem)}
 	pushed := snapshot.PushedCommits
+	if len(r.target.Listed) > 0 {
+		branch.Fallback = branch.Ref
+	}
+	// A change request in the working folder starts at the head of its branch at the forge:
+	// no version or pushed commit moves its start.
+	if i := slices.IndexFunc(r.target.Listed, func(l preparation.Listed) bool { return l.Dir == "." }); i >= 0 {
+		branch.Ref = r.target.Listed[i].WritePath
+		return branch, pushedStarts(branch, pushed)
+	}
 
 	version, artifact, approved := startVersion(snapshot, index, r.targetRef)
 	if version == nil && artifact != "" {

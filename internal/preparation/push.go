@@ -52,7 +52,7 @@ const (
 	textDeleteBranch     = "delete branch %[1]s of %[2]s on %[3]s"
 	textListFailed       = "qory run: Start the run again: the list of the run's commits failed.\n  Listing the commits of %s from commit %s to %s failed: %s. qory pushed nothing."
 	textPushRefused      = "qory run: change the rule on %[3]s that stops a push to %[1]s of %[2]s, then take the work item in again: the push failed: %[4]s; the code is used"
-	textPushForbidden    = "qory run: The push was refused (403).\n  One of these most likely stopped it:\n  1. The run's push proxy refuses a push that is not a plain push to the push_ref of the push credential (for example a signed push or a push with push options), and qory pushes to refs/heads/%[3]s (wall:push-ref).\n  2. The run's push credential has no item for /%[1]s.git/git-receive-pack on %[2]s, and the push proxy refuses every other host and path.\n  3. The forge stopped the push: its permission for the push credential, or a branch rule.\n  The push of %[1]s to %[2]s returned 403: %[4]s; the code is used"
+	textPushForbidden    = "qory run: The push was refused (403).\n  One of these most likely stopped it:\n  1. The run's push proxy refuses a push that is not a plain push to the refs of the push credential (for example a signed push or a push with push options), and qory pushes to refs/heads/%[3]s (wall:push-ref).\n  2. The run's push credential has no item for /%[1]s.git/git-receive-pack on %[2]s, and the push proxy refuses every other host and path.\n  3. The forge stopped the push: its permission for the push credential, or a branch rule.\n  The push of %[1]s to %[2]s returned 403: %[4]s; the code is used"
 	textPushNoCredential = "qory run: give the run's credential for %[2]s write access to %[1]s, then take the work item in again: the push through the run's gateway failed: %[3]s; the code is used"
 	textPushNotReached   = "qory run: Let the run's gateway reach %[2]s, then take the work item in again.\n  The push of %[1]s through the run's push proxy failed: %[3]s; the code is used"
 )
@@ -145,7 +145,8 @@ func ceiling(dir string) string { return "GIT_CEILING_DIRECTORIES=" + filepath.D
 // it is not checked, committed or pushed, and the version has no entry of it. A target that
 // is a read target, in a run with no target, is skipped too. [readsAhead] prints a line for
 // each read target with commits past its [WorkRepository.Start]. Before any git writes,
-// [safeAfterRun] checks the target, since the agent could write its .git. Every git runs with the environment
+// [safeFolder] checks the target and the folder of each listed change request, since the
+// agent could write its .git, and could put a link on the way to the folder. Every git runs with the environment
 // [proxygit.Env] makes, so it reads no system or global configuration file, and with
 // [proxygit.Hardened], which turns off the hooks in .git, fsmonitor and credential
 // helpers. No option turns a filter off: the check stops on each key that git init and
@@ -168,25 +169,27 @@ func ceiling(dir string) string { return "GIT_CEILING_DIRECTORIES=" + filepath.D
 // merge, with their history.
 func Push(ctx context.Context, dir string, base []string, b *WorkBranch, message string, read, p proxygit.Proxy, agentStopped bool, check func(version []Repository) error, report io.Writer) ([]Repository, error) {
 	// A Push that stops before its first push leaves no repository of an earlier Push listed.
-	b.landed, b.pushed = nil, nil
+	b.landed, b.recorded, b.pushed = nil, nil, nil
 	ctx = hostgit.WithBase(ctx, proxygit.Env(base, nil))
 	dir, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, local(err)
 	}
-	// work is the index in b.Repositories of the repository the push may move: the target,
-	// the first, unless it is a read target. A run changes only its target, so a further
-	// repository is checked, committed and pushed in no step here.
+	// work is the index in b.Repositories of each folder the push may move: the target, the
+	// first, unless it is a read target, and the folder of each listed change request. A
+	// read target is checked, committed and pushed in no step here.
 	var work []int
-	if len(b.Repositories) > 0 && !b.Repositories[0].ReadOnly {
-		work = []int{0}
+	for i, r := range b.Repositories {
+		if !r.ReadOnly {
+			work = append(work, i)
+		}
 	}
 	readsAhead(ctx, dir, b, report)
 	folders := make([]string, len(b.Repositories))
 	for _, i := range work {
 		r := b.Repositories[i]
 		folders[i] = filepath.Join(dir, filepath.FromSlash(r.Dir))
-		if err := safeAfterRun(ctx, folders[i]); err != nil {
+		if err := safeFolder(ctx, dir, folders[i]); err != nil {
 			return nil, notSafe(r, err)
 		}
 	}
@@ -200,7 +203,7 @@ func Push(ctx context.Context, dir string, base []string, b *WorkBranch, message
 	heads := make([]string, len(b.Repositories))
 	for _, i := range work {
 		r := b.Repositories[i]
-		open, err := commitLeft(ctx, folders[i], r, b.setupChanges[r.Dir], b.mergeHistory, message, report)
+		open, err := commitLeft(ctx, folders[i], r, b.setupChanges[r.Dir], r.mergeHistory, message, report)
 		if err != nil {
 			return nil, noCommitLeft(r, err)
 		}
@@ -230,17 +233,18 @@ func Push(ctx context.Context, dir string, base []string, b *WorkBranch, message
 			return nil, err
 		}
 	}
-	// The target's commits are listed before the push, so a list that fails pushes nothing.
+	// The commits are listed before the push, so a list that fails pushes nothing.
 	commits := make([][]Commit, len(b.Repositories))
 	version := b.withoutReads(b.Version)
 	for i, r := range b.Repositories {
+		b.Repositories[i].Head = heads[i]
 		if heads[i] == "" {
 			continue
 		}
 		if commits[i], err = runCommits(ctx, stepGit(noRemote, ""), folders[i], r, heads[i]); err != nil {
 			return nil, listFailed(true, r, r.Start, heads[i], err)
 		}
-		version = withCommit(version, b.system, r.Path, heads[i], r.Start, baseBranch(r.DefaultBranch), commits[i])
+		version = b.withFolder(version, r, heads[i], commits[i])
 	}
 	if check != nil {
 		if err := check(slices.Clone(version)); err != nil {
@@ -260,40 +264,67 @@ func Push(ctx context.Context, dir string, base []string, b *WorkBranch, message
 			if heads[i], err = headPast(ctx, stepGit(noRemote, ""), folders[i], r); err != nil {
 				return nil, err
 			}
+			b.Repositories[i].Head = heads[i]
 			if heads[i] == "" {
 				continue
 			}
 			if commits[i], err = runCommits(ctx, stepGit(noRemote, ""), folders[i], r, heads[i]); err != nil {
 				return nil, listFailed(true, r, r.Start, heads[i], err)
 			}
-			version = withCommit(version, b.system, r.Path, heads[i], r.Start, baseBranch(r.DefaultBranch), commits[i])
+			version = b.withFolder(version, r, heads[i], commits[i])
 		}
 	}
 	leases := make([]string, len(b.Repositories))
+	// moved is the head that changed of each listed change request's branch, which the push
+	// merges before it pushes, see [WorkBranch.catchUp].
+	moved := make([]*HeadChanged, len(b.Repositories))
 	readGit := stepGit(&read, "")
 	for i, r := range b.Repositories {
 		if heads[i] == "" {
 			continue
 		}
 		check, err := checkHead(ctx, readGit, folders[i], b, r)
+		if r.Listed && errors.As(err, &moved[i]) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
 		leases[i] = check.lease
 	}
+	// movedErr is the end of a listed change request whose push went to its fallback: the
+	// other folders push all the same.
+	var movedErr error
 	for i, r := range b.Repositories {
 		if heads[i] == "" {
 			continue
 		}
-		if err := pushTo(ctx, stepGit(&p, ""), readGit, folders[i], b, r, heads[i], leases[i], report); err != nil {
+		var err error
+		if moved[i] == nil {
+			err = pushTo(ctx, stepGit(&p, ""), readGit, folders[i], b, r, heads[i], leases[i], report)
+		}
+		if r.Listed && (moved[i] != nil || errors.As(err, &moved[i])) {
+			heads[i], commits[i], err = b.catchUp(ctx, dir, base, i, folders[i], heads[i], moved[i], read, p, report)
+			if errors.As(err, new(*movedError)) {
+				movedErr = errors.Join(movedErr, err)
+				continue
+			}
+		}
+		if err != nil {
 			return nil, err
 		}
 		b.pushed = append(b.pushed, shownPath(r.Path))
 		b.landed = append(b.landed, Landed{System: b.system, Path: r.Path, Commit: heads[i]})
-		fmt.Fprintf(report, textPushed+"\n", b.Ref, shownPath(r.Path), shortCommit(heads[i]))
+		if !r.Listed {
+			b.recorded = append(b.recorded, Landed{System: b.system, Path: r.Path, Commit: heads[i]})
+		}
+		fmt.Fprintf(report, textPushed+"\n", b.RefOf(r), shownPath(r.Path), shortCommit(heads[i]))
 		// The branch is at heads[i] now, so a later Push of the run starts there.
-		b.Repositories[i].Commit = heads[i]
-		b.Version = withCommit(slices.Clone(b.Version), b.system, r.Path, heads[i], r.Start, baseBranch(r.DefaultBranch), commits[i])
+		b.Repositories[i].Commit, b.Repositories[i].qoryAt = heads[i], ""
+		b.Version = b.withFolder(slices.Clone(b.Version), r, heads[i], commits[i])
+	}
+	if movedErr != nil {
+		return nil, movedErr
 	}
 	if len(b.pushed) == 0 {
 		if mergeErr != nil {
@@ -326,6 +357,16 @@ func ReadProjectBase(ctx context.Context, dir string, base []string, b *WorkBran
 	if got := projectBase(ctx, stepGit(&read, ""), folder, b.system, r, r.Commit); got != "" {
 		b.Repositories[0].ProjectBase = got
 	}
+}
+
+// withFolder is version with the commit of r at head, see [withCommit], when r is the run's
+// target, at ".": the version of the run's work. A listed change request in another folder
+// has no entry, so two folders of one repository never share one.
+func (b *WorkBranch) withFolder(version []Repository, r WorkRepository, head string, commits []Commit) []Repository {
+	if r.Dir != "." {
+		return version
+	}
+	return withCommit(version, b.system, r.Path, head, r.Start, baseBranch(r.DefaultBranch), commits)
 }
 
 // withoutReads is a copy of version with no entry of a repository of b that is a read
@@ -433,9 +474,9 @@ func ShownPath(path string) string { return shownPath(path) }
 // repository, see [repositoryOf], for which a line goes to report, once; such a path keeps
 // what HEAD has there. A path of [isReplaced] goes out of the index by its name, since git
 // add fails on a path behind a link. A path of [leftOut] that a commit of the agent changed
-// goes back to what r.Commit has, because a branch with another .qory stops the later runs
-// of its work item. With no change from HEAD, nothing is committed, unless the merge that
-// [MergeBase] left in progress is still there: then MERGE_HEAD, read before anything else, must
+// goes back to what r.Commit has, or r.qoryAt when it is set, because a branch with another
+// .qory stops the later runs of its work item. With no change from HEAD, nothing is
+// committed, unless the merge that [MergeBase] left in progress is still there: then MERGE_HEAD, read before anything else, must
 // name the recorded base version, and the commit has it as its second parent; any other
 // MERGE_HEAD is an error. With no merge left in progress, MERGE_HEAD is not read.
 // The commit of that merge takes a path of [leftOut] from the merge-start commit, so a .qory
@@ -566,7 +607,7 @@ func commitLeft(ctx context.Context, dir string, r WorkRepository, setup map[str
 			return false, commitMerge(ctx, dir, message, merging)
 		}
 	}
-	from := r.Commit
+	from := cmp.Or(r.qoryAt, r.Commit)
 	if own {
 		from = r.conflict.start
 	}
@@ -1087,11 +1128,16 @@ func headPast(ctx context.Context, git gitRunner, dir string, r WorkRepository) 
 // the forge rejects as a branch that moved is a [*HeadChanged] with the head read again
 // through read; with the read failing, the head is lease, or the commit r expected.
 func pushTo(ctx context.Context, git, read gitRunner, dir string, b *WorkBranch, r WorkRepository, head, lease string, report io.Writer) error {
+	return pushRef(ctx, git, read, dir, b, r, b.RefOf(r), head, lease, report)
+}
+
+// pushRef is [pushTo] to the branch ref.
+func pushRef(ctx context.Context, git, read gitRunner, dir string, b *WorkBranch, r WorkRepository, ref, head, lease string, report io.Writer) error {
 	args := []string{"push", "--quiet", "--no-verify", "--no-recurse-submodules"}
 	if lease != "" {
-		args = append(args, "--force-with-lease=refs/heads/"+b.Ref+":"+lease)
+		args = append(args, "--force-with-lease=refs/heads/"+ref+":"+lease)
 	}
-	args = append(args, "--", repoURL(b.system, r.Path), head+":refs/heads/"+b.Ref)
+	args = append(args, "--", repoURL(b.system, r.Path), head+":refs/heads/"+ref)
 	_, err := git(ctx, dir, args...)
 	if err == nil {
 		return nil
@@ -1100,14 +1146,14 @@ func pushTo(ctx context.Context, git, read gitRunner, dir string, b *WorkBranch,
 	if errors.As(err, &ge) {
 		printFailedPush(ctx, stepGit(noRemote, ""), dir, r, head, ge.output, report)
 		if pushMoved.MatchString(ge.output) {
-			now, readErr := remoteHead(ctx, read, dir, b.system, r.Path, b.Ref)
+			now, readErr := remoteHead(ctx, read, dir, b.system, r.Path, ref)
 			if readErr != nil {
 				now = cmp.Or(lease, r.Commit)
 			}
-			return &HeadChanged{Branch: b.Ref, System: b.system, Path: r.Path, Head: now, Expected: r.Commit, LastPush: r.Commit != r.Start}
+			return &HeadChanged{Branch: ref, System: b.system, Path: r.Path, Head: now, Expected: r.Commit, LastPush: r.Commit != r.Start}
 		}
 	}
-	return pushFailed(b, r.Path, err)
+	return pushFailed(b, ref, r.Path, err)
 }
 
 // printFailedPush prints on report, the step's log, what the error's one line leaves out:
@@ -1153,7 +1199,7 @@ func shownText(text string) string {
 // pushFailed is the line of a push of the repository path that failed with err: by what
 // git wrote, a remote that stopped the update, a 403, a credential,
 // and any other failure.
-func pushFailed(b *WorkBranch, path string, err error) error {
+func pushFailed(b *WorkBranch, ref, path string, err error) error {
 	shown, host := shownPath(path), shownPath(b.system)
 	var ge *gitError
 	output := err.Error()
@@ -1163,9 +1209,9 @@ func pushFailed(b *WorkBranch, path string, err error) error {
 	cause := pushCause(output)
 	switch {
 	case pushRejected.MatchString(output):
-		return fmt.Errorf(textPushRefused, b.Ref, shown, host, cause)
+		return fmt.Errorf(textPushRefused, ref, shown, host, cause)
 	case pushForbidden.MatchString(output):
-		return &PushRefusedError{fmt.Sprintf(textPushForbidden, shown, host, b.Ref, cause)}
+		return &PushRefusedError{fmt.Sprintf(textPushForbidden, shown, host, ref, cause)}
 	case answered.MatchString(output):
 		return fmt.Errorf(textPushNoCredential, shown, host, cause)
 	}

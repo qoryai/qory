@@ -61,14 +61,14 @@ const (
 // the work item's branch as the push's one ref.
 const realRunDocument = `{"version":1,"security_policy":{"version":1,"egress":{"mode":"enforce","allow":["localhost"]}},"credentials":[` +
 	`{"name":"work-1","apply":[{"hosts":["localhost"],"scheme":"basic","username":"x-access-token","paths":["/acme/site.git/*"]}]},` +
-	`{"name":"push-1","purpose":"push","apply":[{"hosts":["localhost"],"scheme":"basic","username":"x-access-token","paths":["/acme/site.git/*"],"push_ref":"` + realBranch + `"}]}]}`
+	`{"name":"push-1","purpose":"push","apply":[{"hosts":["localhost"],"scheme":"basic","username":"x-access-token","paths":["/acme/site.git/*"],"push_refs":["` + realBranch + `"]}]}]}`
 
 // narrowRunDocument is [realRunDocument] with a push credential whose items are the two
 // paths of a git push, the ref list and receive-pack, and no path for git-upload-pack: the
 // shape of the push list that the adapter forms for a push credential.
 const narrowRunDocument = `{"version":1,"security_policy":{"version":1,"egress":{"mode":"enforce","allow":["localhost"]}},"credentials":[` +
 	`{"name":"work-1","apply":[{"hosts":["localhost"],"scheme":"basic","username":"x-access-token","paths":["/acme/site.git/*"]}]},` +
-	`{"name":"push-1","purpose":"push","apply":[{"hosts":["localhost"],"scheme":"basic","username":"x-access-token","paths":["/acme/site.git/info/refs","/acme/site.git/git-receive-pack"],"push_ref":"` + realBranch + `"}]}]}`
+	`{"name":"push-1","purpose":"push","apply":[{"hosts":["localhost"],"scheme":"basic","username":"x-access-token","paths":["/acme/site.git/info/refs","/acme/site.git/git-receive-pack"],"push_refs":["` + realBranch + `"]}]}]}`
 
 // TestForagerRunKeepsThePushCredentialOnThePushProxyAlone is a run at a real Forager
 // gateway, with a stand-in control that serves a run configuration with a read credential

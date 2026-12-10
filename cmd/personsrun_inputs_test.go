@@ -79,7 +79,7 @@ func TestAPersonsUnwalledRunGetsInputsWithTheRunsID(t *testing.T) {
 			if readErr != nil {
 				t.Fatalf("the home has no inputs.json while the agent runs: %v", readErr)
 			}
-			if want := `{"qory":{"run_id":"` + id + `","harness_extensions":{},"start_commits":[],"start_artifacts":""}}` + "\n"; string(data) != want {
+			if want := `{"qory":{"run_id":"` + id + `","harness_extensions":{},"start_commits":[],"start_artifacts":"",` + agentVariablesJSON + `}}` + "\n"; string(data) != want {
 				t.Errorf("inputs.json is\n%s\nwant\n%s", data, want)
 			}
 			personsInputs(t, data, id)
@@ -245,7 +245,7 @@ func TestAPersonsUnwalledRunWithASubmitProgramGetsInputsWithNoOutbox(t *testing.
 	if readErr != nil {
 		t.Fatalf("the home has no inputs.json while the agent runs: %v", readErr)
 	}
-	want := regexp.MustCompile(`^\{"qory":\{"run_id":"[0-9a-f-]{36}","harness_extensions":\{\},"start_commits":\[\],"start_artifacts":""\}\}\n$`)
+	want := regexp.MustCompile(`^\{"qory":\{"run_id":"[0-9a-f-]{36}","harness_extensions":\{\},"start_commits":\[\],"start_artifacts":"",` + regexp.QuoteMeta(agentVariablesJSON) + `\}\}\n$`)
 	if !want.Match(data) {
 		t.Errorf("inputs.json is\n%s\nwant\n%s", data, want)
 	}
@@ -536,7 +536,7 @@ func checksCheckout(t *testing.T, extra string) string {
 
 // workflowInputsWant matches the inputs.json of a run with no run code whose prompt starts
 // with the command of write-acceptance-checks in the checkout of [workflowCheckout].
-var workflowInputsWant = regexp.MustCompile(`^\{"qory":\{"run_id":"[0-9a-f-]{36}","harness_extensions":\{"software-factory":\{"command_limits_minutes":\{"test":10\}\}\},"start_commits":\[\],"start_artifacts":"","workflow":\{"judges":false,"name":"write-acceptance-checks"\}\}\}\n$`)
+var workflowInputsWant = regexp.MustCompile(`^\{"qory":\{"run_id":"[0-9a-f-]{36}","harness_extensions":\{"software-factory":\{"command_limits_minutes":\{"test":10\}\}\},"start_commits":\[\],"start_artifacts":"",` + regexp.QuoteMeta(agentVariablesJSON) + `,"workflow":\{"judges":false,"name":"write-acceptance-checks"\}\}\}\n$`)
 
 // workflowCheckout adds to root, a checkout of the two-modules fixture, the skill
 // workflow-write-acceptance-checks, the workflow write-acceptance-checks with judges false

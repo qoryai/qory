@@ -307,6 +307,41 @@ func TestTheLockCloneIsTheSessionsHead(t *testing.T) {
 	}
 }
 
+// TestTheLockCloneStopsOnALinkOnTheWayToAFolder: a session that left a link in place of a
+// read target, or of the folder of a listed change request, gets no lock clone. The link is
+// to a repository that has the start commit, so the clone would fetch it through the link.
+func TestTheLockCloneStopsOnALinkOnTheWayToAFolder(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	for name, further := range map[string]preparation.WorkRepository{
+		"a read target":     {Path: "org/lib", Dir: ".qory/repositories/org/lib", ReadOnly: true},
+		"a change request":  {Path: "org/repo", Dir: ".qory/change-requests/r-35", Listed: true, Name: "r-35"},
+		"a folder above it": {Path: "org/lib", Dir: ".qory/repositories/org/lib/deep", ReadOnly: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := filepath.Join(t.TempDir(), "repo")
+			start := newRepo(t, repo, "README", "x\n")
+			link := strings.TrimSuffix(further.Dir, "/deep")
+			outside := filepath.Join(t.TempDir(), "moved")
+			further.Commit = newRepo(t, filepath.Join(outside, strings.TrimPrefix(further.Dir, link)), "README", "lib\n")
+			at := filepath.Join(repo, filepath.FromSlash(link))
+			if err := os.MkdirAll(filepath.Dir(at), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outside, at); err != nil {
+				t.Fatal(err)
+			}
+			p := &runPushChecks{}
+			p.setLocks([]string{"check-lock"}, &preparation.WorkBranch{Repositories: []preparation.WorkRepository{{Path: "org/repo", Dir: ".", Commit: start}, further}}, repo)
+			_, err := p.lockClone(context.Background(), "check-lock", filepath.Join(t.TempDir(), "clone"))
+			if want := "it has the link " + link + ", and git would read and write through that link"; err == nil || err.Error() != want {
+				t.Errorf("got %v, want %q", err, want)
+			}
+		})
+	}
+}
+
 // TestTheLockCloneKeepsFurtherRepositoriesInTheClone: a session's commit that has .qory as
 // a link, to a folder outside the clone, stops the clone of a further repository before it
 // writes there.
@@ -329,8 +364,8 @@ func TestTheLockCloneKeepsFurtherRepositoriesInTheClone(t *testing.T) {
 	p := &runPushChecks{}
 	p.setLocks([]string{"check-lock"}, &preparation.WorkBranch{Repositories: []preparation.WorkRepository{{Path: "org/repo", Dir: ".", Commit: start},
 		{Path: "org/lib", Dir: ".qory/repositories/org/lib", Commit: libStart, ReadOnly: true}}}, repo)
-	startClone = func(ctx context.Context, base []string, _, top, rel string, r preparation.WorkRepository) error {
-		return preparation.StartClone(ctx, base, lib, top, rel, r)
+	startClone = func(ctx context.Context, base []string, _, _, top, rel string, r preparation.WorkRepository) error {
+		return preparation.StartClone(ctx, base, lib, lib, top, rel, r)
 	}
 	t.Cleanup(func() { startClone = preparation.StartClone })
 	_, err := p.lockClone(context.Background(), "check-lock", filepath.Join(t.TempDir(), "clone"))

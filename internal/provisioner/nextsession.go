@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/qoryai/integrations/contracts"
@@ -42,21 +43,24 @@ var compiledRequest = sync.OnceValues(func() (*jsonschema.Schema, error) {
 // version of the base that qory merged or tried to merge.
 type DraftFacts struct {
 	DraftVersion, Base, BaseVersion string
+	// ChangeRequests is the same facts for the folder of each change request other than the
+	// working folder, by its name; nil for none.
+	ChangeRequests []contracts.NextSessionChangeRequest
 }
 
 // NextSessionBody is the body of the next-session request after the session numbered
 // session by Forager, which ended in state with reason, "" for none, and with the facts d
 // about the draft. Session 0 is the request before the first session, with state and
-// reason "", which the body writes as null, and no DraftVersion. Each member of d that is
-// sent is listed in must_understand. The body is run/v1 next-session-request.schema.json,
+// reason "", which the body writes as null, and no DraftVersion, in no folder either. Each
+// member of d that is sent is listed in must_understand. The body is run/v1 next-session-request.schema.json,
 // checked against that schema before it is sent.
 func NextSessionBody(session int, state, reason string, d DraftFacts) ([]byte, error) {
 	// The schema cannot express it: before the first session no session ended, so there
 	// is no draft version. A merge of the base before it is reported.
-	if session == 0 && d.DraftVersion != "" {
+	if session == 0 && (d.DraftVersion != "" || slices.ContainsFunc(d.ChangeRequests, func(c contracts.NextSessionChangeRequest) bool { return c.DraftVersion != "" })) {
 		return nil, errors.New("the request before the first session has a draft version, which only a session that ended has")
 	}
-	req := contracts.NextSessionRequest{Session: session, DraftVersion: d.DraftVersion, Base: d.Base, BaseVersion: d.BaseVersion}
+	req := contracts.NextSessionRequest{Session: session, DraftVersion: d.DraftVersion, Base: d.Base, BaseVersion: d.BaseVersion, ChangeRequests: d.ChangeRequests}
 	if state != "" {
 		req.State = &state
 	}
@@ -67,6 +71,10 @@ func NextSessionBody(session int, state, reason string, d DraftFacts) ([]byte, e
 		if m.value != "" {
 			req.MustUnderstand = append(req.MustUnderstand, m.pointer)
 		}
+	}
+	// A reader that dropped the folders' facts would restart a folder's merge on a wrong base.
+	if len(d.ChangeRequests) > 0 {
+		req.MustUnderstand = append(req.MustUnderstand, "/change_requests")
 	}
 	body, err := json.Marshal(req)
 	if err != nil {

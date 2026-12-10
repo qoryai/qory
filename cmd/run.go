@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -521,12 +522,20 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					left.note(spec.RunID, spec.Wall != nil)
 				}
 				var doc contracts.Documents
-				if doc, err = codeDocumentsOf(documents); err != nil {
-					return err
+				// Documents that qory reads but refuses open the run, which closes before its
+				// first session, see [codeRun.refused].
+				doc, err = codeDocumentsOf(documents)
+				refused := err
+				if !errors.As(err, new(*refusedDocuments)) {
+					refused = nil
+					if err != nil {
+						return err
+					}
 				}
 				if fromCode, err = codeRunOf(doc); err != nil {
 					return err
 				}
+				fromCode.refused = cmp.Or(refused, fromCode.refused)
 				// A run with no --run-id has no home for its run until the code's run id is
 				// known, so it takes that home here, and its mount moves with it.
 				if perRun && runHome == "" {
@@ -917,6 +926,16 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				q.MergeStart, q.UnfinishedMergeCommits = mergeInputs(branch)
 				q.RuntimeLimits = runtimeLimitsOf(inactivity)
 				q.PreviousSession = previous
+				if fromCode != nil {
+					q.ChangeRequests = changeRequestInputs(fromCode.changeRequests, branch)
+				}
+				// An error is a runtime list that this build of qory cannot read, as
+				// [keptNames] returns it.
+				names, err := agentVariables()
+				if err != nil {
+					return err
+				}
+				q.AgentVariables = names
 				if startSnapshot != "" {
 					q.StartArtifacts = filepath.Join(in, startArtifactsDir)
 				}
@@ -1184,6 +1203,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						return false, &runLineError{&reasonError{code: string(contracts.EndCodeRunDocumentsInvalid), text: fmt.Sprintf(textWorkflowAccess, fromCode.workflow, got, level, codeUsed)}}
 					}
 				} else {
+					if fromCode != nil && fromCode.refused != nil {
+						return false, &runLineError{&reasonError{code: string(contracts.EndCodeRunDocumentsInvalid), text: fromCode.refused.Error()}}
+					}
 					// A run that only reads the checkout sees it read-only, or stops here, before
 					// the image's fetch and the setup.
 					got := accessOf(fromCode, workflows)
@@ -1695,6 +1717,10 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				}
 				if branch != nil {
 					enter(stepSwitch)
+					// A person's branch that is behind its base is checked out only when the merge
+					// before the first session follows, with the check of .qory after it:
+					// beforeFirstSession merges on this same value.
+					branch.MergesFirst = fromCode != nil && fromCode.shared && !fromCode.baseHeld && mergesBase(fromCode, level, branch)
 					if err := preparation.Switch(setupCtx, cwd, os.Environ(), branch, stderr); err != nil {
 						return &runLineError{err}
 					}
@@ -2232,9 +2258,14 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						defer cancel()
 						merges.atClose(abortCtx, out)
 					}
-					if !merges.held {
+					if branch.MergesFirst {
 						if err := merges.step(setupCtx, stopped); err != nil {
 							return err
+						}
+						// Before qory pushes the merge: a person's branch that was behind its base
+						// has the target version's .qory now, or the run stops.
+						if err := preparation.CheckQory(setupCtx, cwd, os.Environ(), branch); err != nil {
+							return &runLineError{err}
 						}
 						findings.begin(branch, true)
 						var ended string
@@ -2312,6 +2343,13 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				}
 				if prepErr == nil {
 					prepErr = beforeFirstSession()
+				}
+				// The switch left a check of .qory for after the merge: a run in which it did
+				// not pass starts no session.
+				if prepErr == nil && branch != nil {
+					if err := branch.QoryUnchecked(); err != nil {
+						prepErr = &runLineError{err}
+					}
 				}
 				if prepErr == nil {
 					prepErr = afterSwitch()
@@ -2440,7 +2478,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				cancelBack()
 				joined = false
 				if merges != nil {
-					merges.result, merges.err = preparation.MergeResult{}, nil
+					merges.result, merges.results, merges.err = preparation.MergeResult{}, nil, nil
 				}
 				// Forager's limit of the session is its time limit, less the time of the steps
 				// before session 1, which share it: the setup's time, and the steps between two
@@ -2688,7 +2726,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				case merges != nil:
 					facts = merges.facts()
 				case draftsRepository(fromCode, level, branch):
-					facts = provisioner.DraftFacts{DraftVersion: branch.Repositories[0].Commit}
+					facts = provisioner.DraftFacts{DraftVersion: branch.Repositories[0].Commit, ChangeRequests: folderFacts(branch, nil, true)}
 				}
 				// From here on number is the session that joins next.
 				number = res.Session + 1

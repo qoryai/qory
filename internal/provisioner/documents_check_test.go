@@ -36,7 +36,7 @@ func TestReadDocumentsStopsEachFixtureThatBreaksARuleOfCheck(t *testing.T) {
 			if err.Error() != "it breaks documents.schema.json" {
 				t.Errorf("the text is %q", err.Error())
 			}
-			want := "read_targets or the destinations list one entry twice"
+			want := "read_targets, change_requests or the destinations list one entry twice"
 			if strings.Contains(name, "deliver") {
 				want = "deliver lists code-change twice"
 			}

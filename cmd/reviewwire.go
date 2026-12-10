@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -137,8 +138,9 @@ type reviewJoinPlan struct {
 	findings *findingsRun
 	found    contracts.Findings
 	roles    []string
-	// cwd is the checkout's folder, and system and path the repository that it holds, which
-	// the fetch of a base reads.
+	// cwd is the checkout's folder, which the check of the way to a change request's folder
+	// starts from, and system and path the repository that it holds, which the fetch of a
+	// base reads.
 	cwd, system, path string
 	// res and workflow are the composed harness of the session and its workflow, which
 	// list the reviewers of the group.
@@ -173,6 +175,71 @@ type reviewJoinPlan struct {
 	// further repository of put_back.base, see [reviewJoinPlan.writePutBack].
 	steps   *stepsPlan
 	further []furtherCopy
+	// listed is the review of the folder of each change request other than the working
+	// folder, which the session reads beside the run's repository.
+	listed []listedReview
+}
+
+// listedReview is what a review join reads of the folder of a change request other than the
+// working folder: its name and folder in the checkout, its repository's path, the pushed head
+// that the session reviews, the base that the diff starts at, the git folder that has both,
+// and the fresh copy. fromLedger is whether base is the one that Qory Apiary stores for the
+// folder's name, and cut where the folder's branch meets its base, "" for none: as for the
+// run's repository, [reviewJoinPlan.fetchBase] makes base the newer of the two.
+type listedReview struct {
+	name, dir, path      string
+	commit, base, source string
+	cut                  string
+	fromLedger           bool
+	copy                 reviewcopy.Folder
+}
+
+// listedReviews is the review of the folder of each change request of branch other than
+// the working folder, cwd: the head its last push moved the branch to, from where the
+// folder's branch meets its base, which its merges move, or from its start when it has no
+// base. [reviewJoinPlan.readLedger] replaces the base with the one that Qory Apiary stores
+// for the folder's name. A folder whose git folder is missing, or with a link on the way from
+// cwd to it, which would take every read outside the working folder, stops the review.
+func listedReviews(branch *preparation.WorkBranch, cwd string) ([]listedReview, error) {
+	if branch == nil {
+		return nil, nil
+	}
+	var out []listedReview
+	for i, r := range branch.Repositories {
+		if !r.Listed || r.Dir == "." {
+			continue
+		}
+		folder := filepath.Join(cwd, filepath.FromSlash(r.Dir))
+		source, err := reviewGitFolder(folder)
+		if err != nil {
+			return nil, err
+		}
+		// reviewGitFolder read no file: nothing reads the folder before this check.
+		if err := listedLinkStop(cwd, folder, r.Path); err != nil {
+			return nil, err
+		}
+		l := listedReview{name: r.Name, dir: r.Dir, path: r.Path, commit: r.Commit, base: r.Start, source: source}
+		if cut := branch.BaseIn(i); cut != nil {
+			l.base, l.cut = cut.Commit, cut.Commit
+		}
+		out = append(out, l)
+	}
+	return out, nil
+}
+
+// listedLinkStop is the stop of a review on a link on the way from the working folder cwd to
+// folder, the folder of a change request of the repository path, nil for none. Line 1 starts
+// with the fix, as the push step's line for the same cause does. The check holds for the
+// read that follows it while no session and no setup container of the run can write cwd, so
+// each step that reads the folder runs it again.
+func listedLinkStop(cwd, folder, path string) error {
+	err := preparation.NoLinkTo(cwd, folder)
+	if err == nil {
+		return nil
+	}
+	cause := err.Error()
+	return reviewStop("Take the work item in again in Qory Apiary: the check of repository "+preparation.ShownPath(path)+" failed, so the review did not start",
+		strings.ToUpper(cause[:1])+cause[1:])
 }
 
 // workspace is the folders of the join, for [reviewJoinSpec].
@@ -183,6 +250,9 @@ func (p *reviewJoinPlan) workspace() reviewWorkspace {
 	}
 	for _, f := range p.further {
 		ws.readOnly = append(ws.readOnly, wall.Mount{Path: f.folder.Commit(), ReadOnly: true})
+	}
+	for _, l := range p.listed {
+		ws.readOnly = append(ws.readOnly, wall.Mount{Path: l.copy.Commit(), ReadOnly: true})
 	}
 	return ws
 }
@@ -210,6 +280,10 @@ func planReviewJoin(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, er
 	if p.commit, p.base, p.source, err = reviewTarget(s.branch, s.cwd); err != nil {
 		return nil, err
 	}
+	if p.listed, err = listedReviews(s.branch, s.cwd); err != nil {
+		return nil, err
+	}
+	p.cwd = s.cwd
 	p.projectBase = targetProjectBase(s.branch)
 	if p.suiteFile, err = reviewSuiteFile(ctx, s.suite, p.commit, p.source); err != nil {
 		return nil, err
@@ -248,6 +322,12 @@ func (p *reviewJoinPlan) folders(s reviewJoinSetup, work bool) error {
 	if p.copy, err = reviewcopy.New(filepath.Join(under, "review-copy-"+number)); err != nil {
 		return reviewCopyStop(err)
 	}
+	for i := range p.listed {
+		if p.listed[i].copy, err = reviewcopy.New(filepath.Join(under, "review-copy-"+number+"-cr-"+p.listed[i].name)); err != nil {
+			p.remove()
+			return reviewCopyStop(err)
+		}
+	}
 	if work {
 		p.work = filepath.Join(under, "review-work-"+number)
 		if err := os.Mkdir(p.work, 0o555); err != nil {
@@ -270,6 +350,9 @@ func (p *reviewJoinPlan) removeCopy() {
 	roots := []string{p.copy.Root()}
 	for _, f := range p.further {
 		roots = append(roots, f.folder.Root())
+	}
+	for _, l := range p.listed {
+		roots = append(roots, l.copy.Root())
 	}
 	for _, root := range roots {
 		if root == "" {
@@ -320,10 +403,16 @@ func (p *reviewJoinPlan) readLedger(ctx context.Context, s reviewJoinSetup, syst
 		return err
 	}
 	p.found = found
-	if base := ledgerBase(found, s.findings.target); base != "" {
+	if base := ledgerBase(found, s.findings.target, ""); base != "" {
 		p.base, p.fromLedger = base, true
 		if s.branch.Base != nil {
 			p.cut = s.branch.Base.Commit
+		}
+	}
+	for i := range p.listed {
+		l := &p.listed[i]
+		if base := ledgerBase(found, s.findings.target, l.name); base != "" {
+			l.base, l.fromLedger = base, true
 		}
 	}
 	return nil
@@ -337,7 +426,7 @@ func (p *reviewJoinPlan) readLedger(ctx context.Context, s reviewJoinSetup, syst
 // list of changed project files. The run has no session or setup container when it is
 // called.
 func (p *reviewJoinPlan) fetchBase(ctx context.Context, run openedRun) error {
-	if !p.fromLedger && !p.pushedBase {
+	if !p.fromLedger && !p.pushedBase && !slices.ContainsFunc(p.listed, func(l listedReview) bool { return l.fromLedger }) {
 		return nil
 	}
 	h, err := run.HostProxy()
@@ -356,8 +445,28 @@ func (p *reviewJoinPlan) fetchBase(ctx context.Context, run openedRun) error {
 			p.projectBase = newer
 		}
 	}
-	if err := preparation.FetchCommit(ctx, p.cwd, os.Environ(), p.system, p.path, p.base, h.proxy); err != nil {
-		return withCause(reviewStop("The base commit of the diff was not fetched, so the review did not start", shownError(err)), err)
+	if p.fromLedger || p.pushedBase {
+		if err := preparation.FetchCommit(ctx, p.cwd, os.Environ(), p.system, p.path, p.base, h.proxy); err != nil {
+			return withCause(reviewStop("The base commit of the diff was not fetched, so the review did not start", shownError(err)), err)
+		}
+	}
+	for i := range p.listed {
+		l := &p.listed[i]
+		if !l.fromLedger {
+			continue
+		}
+		newer, err := preparation.NewerBase(ctx, os.Environ(), p.system, l.path, l.base, l.cut, l.commit, h.proxy)
+		if err != nil {
+			return withCause(reviewStop(textNoBaseHistory, shownError(err)), err)
+		}
+		l.base = newer
+		// The setup and a session could write the working folder since the plan was made.
+		if err := listedLinkStop(p.cwd, filepath.Dir(l.source), l.path); err != nil {
+			return err
+		}
+		if err := preparation.FetchCommit(ctx, filepath.Dir(l.source), os.Environ(), p.system, l.path, l.base, h.proxy); err != nil {
+			return withCause(reviewStop("The base commit of the diff was not fetched, so the review did not start", shownError(err)), err)
+		}
 	}
 	return nil
 }
@@ -371,8 +480,8 @@ const textNoBaseHistory = "Run it again. If it stops again, take the work item i
 // the repository's [preparation.WorkRepository.Commit], the commit its last push moved the
 // branch to, and the base its Start.
 //
-// A write run has one pushable repository, the target, so the review reads that one: this
-// is the model, not a shortcut. The base is the commit the run started at;
+// The folder of each change request other than the working folder is read beside it, see
+// [listedReviews]. The base is the commit the run started at;
 // [planReviewJoin] replaces it with the base that Qory Apiary stores for the target. The
 // list of changed project files starts at [targetProjectBase] instead.
 func reviewTarget(branch *preparation.WorkBranch, cwd string) (commit, base, source string, err error) {
@@ -383,23 +492,33 @@ func reviewTarget(branch *preparation.WorkBranch, cwd string) (commit, base, sou
 		if r.Dir != "." {
 			continue
 		}
-		source = filepath.Join(cwd, ".git")
-		if !cleanAbs(source) {
-			return "", "", "", reviewStop("The working folder is not an absolute, clean path, so the review did not start",
-				fmt.Sprintf("The git folder would be %s", strconv.Quote(source)))
-		}
-		info, err := os.Lstat(source)
-		if errors.Is(err, fs.ErrNotExist) {
-			return "", "", "", reviewStop("The checkout has no .git folder, so the review did not start",
-				fmt.Sprintf("The review reads the commit from %s", strconv.Quote(source)))
-		}
-		if err != nil || !info.IsDir() {
-			return "", "", "", reviewStop("The checkout's .git is a link or a file, so the review did not start",
-				fmt.Sprintf("The review reads the commit from %s", strconv.Quote(source)))
+		if source, err = reviewGitFolder(cwd); err != nil {
+			return "", "", "", err
 		}
 		return r.Commit, r.Start, source, nil
 	}
 	return "", "", "", reviewStop(`The branch has no repository at ".", so the review did not start`, "")
+}
+
+// reviewGitFolder is the git folder of the checkout in dir, which a review reads commits
+// from: a [reviewStop] when dir is not an absolute, clean path, or its .git is missing, a
+// link or a file.
+func reviewGitFolder(dir string) (string, error) {
+	source := filepath.Join(dir, ".git")
+	if !cleanAbs(source) {
+		return "", reviewStop("The working folder is not an absolute, clean path, so the review did not start",
+			fmt.Sprintf("The git folder would be %s", strconv.Quote(source)))
+	}
+	info, err := os.Lstat(source)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", reviewStop("The checkout has no .git folder, so the review did not start",
+			fmt.Sprintf("The review reads the commit from %s", strconv.Quote(source)))
+	}
+	if err != nil || !info.IsDir() {
+		return "", reviewStop("The checkout's .git is a link or a file, so the review did not start",
+			fmt.Sprintf("The review reads the commit from %s", strconv.Quote(source)))
+	}
+	return source, nil
 }
 
 // reviewSuiteFile is the suite result file of last, the last suite of the run, for the
@@ -584,11 +703,65 @@ func (p *reviewJoinPlan) makeCopy(ctx context.Context, run openedRun, spec *runS
 		}
 		files = append(files, further...)
 	}
+	listed, err := p.copyListed(ctx, run, spec, out)
+	if err != nil {
+		return err
+	}
+	files = append(files, listed...)
 	if err := p.postAgentFiles(ctx, files); err != nil {
 		return err
 	}
-	p.changed, p.changedErr = p.copy.DiffPaths()
+	p.readChanged()
 	return nil
+}
+
+// readChanged sets p.changed to the paths that the diff of the run's repository changes,
+// then those of the folder of each change request, and p.changedErr to the first error.
+func (p *reviewJoinPlan) readChanged() {
+	p.changed, p.changedErr = p.copy.DiffPaths()
+	for _, l := range p.listed {
+		if p.changedErr != nil {
+			return
+		}
+		var changed []string
+		changed, p.changedErr = l.copy.DiffPaths()
+		p.changed = append(p.changed, changed...)
+	}
+}
+
+// copyListed makes the copy of the folder of each change request other than the working
+// folder, as [reviewJoinPlan.makeCopy] makes the copy of the run's repository, from the
+// folder's git folder, after [listedLinkStop] checked the way to it again, and returns the agent files that the change of each adds, changes or
+// removes from its base: a member approves these files too.
+func (p *reviewJoinPlan) copyListed(ctx context.Context, run openedRun, spec *runSpec, out io.Writer) ([]agentFile, error) {
+	var files []agentFile
+	for _, l := range p.listed {
+		// The setup and a session could write the working folder since the plan was made.
+		if err := listedLinkStop(p.cwd, filepath.Dir(l.source), l.path); err != nil {
+			return nil, err
+		}
+		s, err := l.copy.Session(l.source, l.commit, l.base, l.base, p.project)
+		if err != nil {
+			return nil, reviewCopyStop(err)
+		}
+		left, err := copyInContainer(ctx, run, spec, s, l.source, l.copy, "-cr-"+l.name, out)
+		if err != nil {
+			return nil, err
+		}
+		changed, err := l.copy.Changed(p.project)
+		if err != nil {
+			return nil, reviewCopyStop(err)
+		}
+		more, err := agentFilesIn(l.copy.Commit(), l.name, l.dir, changed, left)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, more...)
+		if len(left) > 0 {
+			fmt.Fprintf(out, "the copy of %s for the reviewers leaves out %d links and submodules of the commit\n", strconv.Quote(l.name), len(left))
+		}
+	}
+	return files, nil
 }
 
 // maxShownProjectFiles is the most paths that [shownProjectFiles] shows, and
@@ -673,7 +846,7 @@ func (p *reviewJoinPlan) inputs(ctx context.Context, in string) (reviewSessionIn
 		if err == nil && verification != "" {
 			r.ReviewSession.Verification = verification
 		}
-		return r, err
+		return p.withListed(r, err, dir)
 	}
 	index, err := p.artifactIndex(ctx, "build report")
 	if err != nil {
@@ -683,7 +856,28 @@ func (p *reviewJoinPlan) inputs(ctx context.Context, in string) (reviewSessionIn
 	if err != nil {
 		return reviewSessionInputs{}, err
 	}
-	return newReviewSessionInputs(p.commit, p.copy.Commit(), diff, p.reports, suite, previous, report)
+	r, err := newReviewSessionInputs(p.commit, p.copy.Commit(), diff, p.reports, suite, previous, report)
+	return p.withListed(r, err, dir)
+}
+
+// withListed is r, from err, with qory.review_session.repositories: the folder of each change
+// request other than the working folder, its diff copied into dir, read-only.
+func (p *reviewJoinPlan) withListed(r reviewSessionInputs, err error, dir string) (reviewSessionInputs, error) {
+	if err != nil {
+		return r, err
+	}
+	for _, l := range p.listed {
+		diff := filepath.Join(dir, "commit-"+l.name+".diff")
+		if err := copyReadOnly(l.copy.Diff(), diff); err != nil {
+			return reviewSessionInputs{}, reviewStop(fmt.Sprintf("Copying %s into the review's inputs failed, so the review did not start", strconv.Quote(l.copy.Diff())), shownError(err))
+		}
+		repo := reviewRepository{Name: l.name, Folder: l.dir, Base: l.base, Commit: l.commit, CommitFolder: l.copy.Commit(), Diff: diff}
+		if err := repo.check(); err != nil {
+			return reviewSessionInputs{}, err
+		}
+		r.ReviewSession.Repositories = append(r.ReviewSession.Repositories, repo)
+	}
+	return r, nil
 }
 
 // previousFile writes previous_findings into dir, read-only, and returns its path; "" when
