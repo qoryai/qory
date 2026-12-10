@@ -2,8 +2,9 @@
 // type, before a version of that type reaches the run API: in a new container from the
 // wall's default image, with no network, as the run's user, with the home read-only at
 // its path, and as the working folder, the work item's notes and stage and, of each
-// artifact of the type and its reads types, the newest version that the index does not
-// mark cancelled, with the pushed files beside them. A check that exits 0 lets the
+// artifact of the type and its reads types, the newest version that is neither cancelled
+// nor a withdrawal, and the approved version when it is another one, neither cancelled
+// nor a withdrawal, with the pushed files beside them. A check that exits 0 lets the
 // version go on; any other end is a [Failure] with the fix first, which a walled run's
 // forwarder sends to the program that pushed as a [session.RunAPIRefusal], and which the
 // host's push step prints.
@@ -141,9 +142,10 @@ type File struct {
 // array byte for byte as the run API returned it or [] for none; its stage as stage.json,
 // byte for byte as the run API returned it, and no stage.json for none or null; its
 // artifact index as index.json, byte for byte as the run API returned it; and, of each
-// artifact of the types, the newest version that the index does not mark cancelled,
-// under <type>/<name>/v<N>/, as qory artifact pull lays them out. An artifact with no
-// such version has no folder.
+// artifact of the types, the newest version that is neither cancelled nor a withdrawal,
+// and the approved version when it is another one, neither cancelled nor a withdrawal,
+// each under <type>/<name>/v<N>/, as qory artifact pull lays them out. An artifact with
+// no such version has no folder.
 type Fetch func(ctx context.Context, dir string, types []string) error
 
 // Engine is the container engine the check's container runs in: the one the run's wall

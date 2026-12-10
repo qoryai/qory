@@ -1695,10 +1695,11 @@ container that a stopped qory left. The container gets three read-only folders:
   `notes.json`, the `notes` array of the work item that `qory work-item show` prints,
   oldest first, or `[]` when the work item has none; the work item's stage, `stage.json`,
   the `stage` object of the work item as the run API returned it, and no `stage.json` when
-  the run API sent no `stage` or `null`; and the newest version of each artifact of the
-  type and of each `reads` type that the index does not mark `cancelled`, in the layout of
-  `qory artifact pull`, `<type>/<name>/v<N>/<files>`; an artifact with no such version has
-  no folder;
+  the run API sent no `stage` or `null`; and, of each artifact of the type and of each
+  `reads` type, the newest version that is neither `cancelled` nor a withdrawal, and the
+  version that `approved_version` in `index.json` has when it is another one, neither
+  `cancelled` nor a withdrawal, in the layout of `qory artifact pull`,
+  `<type>/<name>/v<N>/<files>`; an artifact with no such version has no folder;
 - the pushed files, under their names, whose paths follow the command's arguments.
 
 In a run from Qory Apiary, from a run code or a run key, the container also mounts a copy

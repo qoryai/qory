@@ -576,9 +576,10 @@ const textNotesNotList = "The notes in the run API's response are not a JSON arr
 
 // artifactsForCheck is the fetch of a push check through client: the work item's notes
 // as notes.json, its stage as stage.json when the snapshot has one, the artifact index,
-// and the newest version of each artifact of the types that is neither cancelled nor a
-// withdrawal, laid out as qory artifact pull writes them into its store, with raw bytes
-// and names where the pull escapes hidden characters. For a withdrawn name that is the
+// and two versions of each artifact of the types: the newest that is neither cancelled
+// nor a withdrawal, and the approved version when it is another one ([approvedForCheck]).
+// They are laid out as qory artifact pull writes them into its store, with raw bytes and
+// names where the pull escapes hidden characters. For a withdrawn name the newest is the
 // version before the withdrawal, so a later push of the name is checked against what it
 // had before; qory artifact pull leaves the name out.
 func artifactsForCheck(client *runapi.Client) pushcheck.Fetch {
@@ -611,6 +612,11 @@ func artifactsForCheck(client *runapi.Client) pushcheck.Fetch {
 			if err := store.fetch(ctx, client, artifact, *chosen); err != nil {
 				return err
 			}
+			if approved := approvedForCheck(artifact, chosen); approved != nil {
+				if err := store.fetch(ctx, client, artifact, *approved); err != nil {
+					return err
+				}
+			}
 		}
 		if err := store.write(dir, notesFile, func(w io.Writer) error {
 			_, err := w.Write(notes)
@@ -628,6 +634,19 @@ func artifactsForCheck(client *runapi.Client) pushcheck.Fetch {
 		}
 		return store.writeIndex(index.Raw)
 	}
+}
+
+// approvedForCheck is the version of artifact that a gate approved, when a push check's
+// folder gets it beside newest: nil when the artifact has no approved version, when it is
+// a withdrawal or a version of a cancelled run, and when it is newest, which the folder
+// has. The store writes each file once, so fetching one version twice fails, and a second
+// version with the number of newest would put its files in the same folder.
+func approvedForCheck(artifact runapi.Artifact, newest *runapi.Version) *runapi.Version {
+	approved := planVersion(artifact, false)
+	if approved == nil || approved.Cancelled || approved.ID == newest.ID || approved.Number == newest.Number {
+		return nil
+	}
+	return approved
 }
 
 // checkNotes is the content of notes.json for raw, the notes of the work item's
