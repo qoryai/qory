@@ -1527,6 +1527,9 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
+- A push check's working folder also has the approved version of each artifact of the
+  type and of each `reads` type, under `<type>/<name>/v<N>/`, when a newer version exists.
+  An approved version that is a withdrawal or that a cancelled run wrote is left out.
 - The verdict format takes only the kinds `passed`, `changes-requested` and `escalate`, and
   only the actions `answer`, `run_again` and `go_back`: `verdict.schema.json` lists them, and
   no longer takes a kind or an action of the same form.

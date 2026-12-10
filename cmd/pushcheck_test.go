@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	pathpkg "path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -26,13 +27,14 @@ import (
 	"github.com/qoryai/qory/internal/pushcheck"
 )
 
-// TestAPushCheckReadsTheNewestVersionsInThePullLayout is the working folder of a push
-// check of spec that reads questions and design: index.json byte for byte as the run API
-// returns it, notes.json with [] for a work item whose snapshot has no
+// TestAPushCheckReadsTheNewestAndApprovedVersionsInThePullLayout is the working folder of
+// a push check of spec that reads questions and design: index.json byte for byte as the
+// run API returns it, notes.json with [] for a work item whose snapshot has no
 // notes, the newest version of each artifact of the three types under
-// <type>/<name>/v<N>/, no folder for design, which has no version, and nothing of the
-// artifact type notes, which the check does not read.
-func TestAPushCheckReadsTheNewestVersionsInThePullLayout(t *testing.T) {
+// <type>/<name>/v<N>/, v1 of spec/main too, the approved version, no folder for design,
+// which has no version, and nothing of the artifact type notes, which the check does not
+// read.
+func TestAPushCheckReadsTheNewestAndApprovedVersionsInThePullLayout(t *testing.T) {
 	root := inCheckout(t)
 	server := startRunAPI(t)
 	server.index = indexOf(
@@ -63,6 +65,7 @@ func TestAPushCheckReadsTheNewestVersionsInThePullLayout(t *testing.T) {
 	want := map[string]string{
 		"index.json":                       server.index,
 		"notes.json":                       "[]",
+		"spec/main/v1/spec.md":             "old\n",
 		"spec/main/v2/spec.md":             "new\n",
 		"spec/main/v2/notes.md":            "notes\n",
 		"spec/other/v1/spec.md":            "other\n",
@@ -94,6 +97,103 @@ func TestAPushCheckReadsTheNewestVersionsInThePullLayout(t *testing.T) {
 	if string(pulled) != got["index.json"] {
 		t.Errorf("qory artifact pull writes index.json\n%s\nthe check's folder has\n%s", pulled, got["index.json"])
 	}
+}
+
+// TestAPushCheckReadsTheApprovedVersionOnlyWhenItCounts is the working folder of a push
+// check of spec for each approved version that adds no folder: the newest version, none, an
+// id that no version has, a withdrawal, a version of a cancelled run, and a version with
+// the newest version's number. The folder has the newest version alone, with no other
+// folder, and index.json is the index byte for byte. For a withdrawn name, the folder has
+// the version before the withdrawal and the approved version.
+func TestAPushCheckReadsTheApprovedVersionOnlyWhenItCounts(t *testing.T) {
+	inCheckout(t)
+	one := versionEntry("av_1", 1, fileEntry("spec.md", "one\n"))
+	two := versionEntry("av_2", 2, fileEntry("spec.md", "two\n"))
+	three := versionEntry("av_3", 3, fileEntry("spec.md", "three\n"))
+	for _, c := range []struct {
+		name, approved string
+		newest         int
+		versions       []string
+		want           map[string]string
+	}{
+		{"the newest version", "av_2", 2, []string{one, two},
+			map[string]string{"spec/main/v2/spec.md": "two\n"}},
+		{"none", "", 2, []string{one, two},
+			map[string]string{"spec/main/v2/spec.md": "two\n"}},
+		{"an id that no version has", "av_9", 2, []string{one, two},
+			map[string]string{"spec/main/v2/spec.md": "two\n"}},
+		{"a version with the newest version's number", "av_9", 2,
+			[]string{one, two, versionEntry("av_9", 2, fileEntry("other.md", "other\n"))},
+			map[string]string{"spec/main/v2/spec.md": "two\n"}},
+		{"a withdrawal", "av_2", 3, []string{one, withdrawn(versionEntry("av_2", 2)), three},
+			map[string]string{"spec/main/v3/spec.md": "three\n"}},
+		{"a version of a cancelled run", "av_1", 2, []string{cancelled(one), two},
+			map[string]string{"spec/main/v2/spec.md": "two\n"}},
+		{"a version of a withdrawn name", "av_1", 3, []string{one, two, withdrawn(versionEntry("av_3", 3))},
+			map[string]string{"spec/main/v1/spec.md": "one\n", "spec/main/v2/spec.md": "two\n"}},
+	} {
+		server := startRunAPI(t)
+		server.index = indexOf(artifactEntry("spec", "main", c.approved, c.newest, c.versions...))
+		server.files = map[string]string{
+			"/artifacts/av_1/files/spec.md":  "one\n",
+			"/artifacts/av_2/files/spec.md":  "two\n",
+			"/artifacts/av_3/files/spec.md":  "three\n",
+			"/artifacts/av_9/files/other.md": "other\n",
+		}
+		fetch, err := cmd.ArtifactsForCheck(server.URL + "/v1/runs/run-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		if err := fetch(context.Background(), dir, []string{"spec"}); err != nil {
+			t.Fatalf("approved is %s: %v", c.name, err)
+		}
+		c.want["index.json"] = server.index
+		c.want["notes.json"] = "[]"
+		for name := range c.want {
+			for parent := pathpkg.Dir(name); parent != "."; parent = pathpkg.Dir(parent) {
+				c.want[parent+"/"] = ""
+			}
+		}
+		got := map[string]string{}
+		filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || path == dir {
+				return err
+			}
+			rel, _ := filepath.Rel(dir, path)
+			if d.IsDir() {
+				got[filepath.ToSlash(rel)+"/"] = ""
+				return nil
+			}
+			data, _ := os.ReadFile(path)
+			got[filepath.ToSlash(rel)] = string(data)
+			return nil
+		})
+		if fmt.Sprint(got) != fmt.Sprint(c.want) {
+			t.Errorf("approved is %s: the working folder has\n%v\nwant\n%v", c.name, got, c.want)
+		}
+	}
+}
+
+// TestAnApprovedVersionThatDoesNotDownloadStopsTheFetch is the fetch of a push check when
+// the file of the approved version gets a 404: the fetch fails, as it does for the newest
+// version.
+func TestAnApprovedVersionThatDoesNotDownloadStopsTheFetch(t *testing.T) {
+	inCheckout(t)
+	server := startRunAPI(t)
+	server.index = indexOf(artifactEntry("spec", "main", "av_1", 2,
+		versionEntry("av_1", 1, fileEntry("spec.md", "one\n")),
+		versionEntry("av_2", 2, fileEntry("spec.md", "two\n"))))
+	server.files = map[string]string{"/artifacts/av_2/files/spec.md": "two\n"}
+	fetch, err := cmd.ArtifactsForCheck(server.URL + "/v1/runs/run-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = fetch(context.Background(), t.TempDir(), []string{"spec"})
+	if err == nil {
+		t.Fatal("the fetch passed without the approved version's file")
+	}
+	wants(t, err.Error(), "av_1")
 }
 
 // TestAPushCheckReadsTheWorkItemsNotes is notes.json in the working folder of a push
