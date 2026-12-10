@@ -348,6 +348,10 @@ func TestASkippedStatusThatTheSuitesCommandWroteIsNoPassedSuite(t *testing.T) {
 	if posted := api.posted(); len(posted) != 1 || posted[0] != want {
 		t.Errorf("posted %q, want %s\n%s", posted, want, out)
 	}
+	// The run's events have no time for the after step, so the verdict has no full_suite.
+	if raw := api.raw(); len(raw) != 1 || strings.Contains(raw[0], "full_suite") {
+		t.Errorf("posted %q, want no full_suite", raw)
+	}
 	wants(t, out, "The full suite's command wrote its status to .git/qory-suite, so qory could not trust the suite's result.")
 	lacks(t, out, "The agents' tests changed the full suite's result")
 }

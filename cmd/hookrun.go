@@ -158,6 +158,9 @@ type sessionHooks struct {
 	// cut is whether a stop of qory run, or the setup's limit, ended a hook; unrestored whether a
 	// restore failed, or a hook's container may still run.
 	cut, unrestored bool
+	// full is the result of the full suite of the session's end, nil for none, see
+	// [sessionHooks.suiteResult].
+	full *runapi.FullSuite
 	// kept is the line of a hook's container whose removal failed, "" for none.
 	kept string
 	// findings is how many findings the session's records have.
@@ -353,6 +356,23 @@ func (h *sessionHooks) after(ctx, again context.Context, limit time.Time, out se
 	return out, nil
 }
 
+// suiteResult takes the result of the full suite of the session's end from suites, nil for
+// a session with no suite: the verdict that a red hook posts after the suite's has the
+// same full_suite, so the newest verdict of the run does not lose it.
+func (h *sessionHooks) suiteResult(suites *suiteRun) {
+	if h != nil && suites != nil {
+		h.full = suites.result
+	}
+}
+
+// reviewedSuite is [sessionHooks.suiteResult] for a review session, whose plan has full,
+// the result of the suite that ran on the commit it reviews, nil for none.
+func (h *sessionHooks) reviewedSuite(full *runapi.FullSuite) {
+	if h != nil {
+		h.full = full
+	}
+}
+
 // restored is whether the checkout is as the snapshot before the session's hooks has it, or no
 // hook ran: false after a restore that failed, or a removal of a hook's container that failed.
 func (h *sessionHooks) restored() bool { return h == nil || !h.unrestored }
@@ -375,7 +395,7 @@ func (h *sessionHooks) post(ctx context.Context, tries int) error {
 	// A red hook turns a passed verdict into changes-requested also when it has more findings
 	// than a verdict has points: the points past the 20th are in the records.
 	points = points[:min(len(points), maxVerdictPoints)]
-	suites := &suiteRun{run: h.s.run, runID: h.s.runID, said: h.s.said}
+	suites := &suiteRun{run: h.s.run, runID: h.s.runID, said: h.s.said, result: h.full}
 	line, err := suites.post(ctx, points[0], kindFixable, tries, points[1:]...)
 	switch {
 	case err != nil:

@@ -207,8 +207,10 @@ func (p *runPushChecks) joined() {
 	p.running, p.mode, p.reviewed = false, joinNone, nil
 }
 
-// verdictRefusal is the refusal of a POST by the verdict rule, nil for a POST that passes
-// or a run that has no such rule. A POST of a review session that its rule refuses, and
+// verdictRefusal is the refusal of a POST by the verdict rule, nil for a POST that passes.
+// A run that has no such rule refuses only a verdict with full_suite and a POST of /verdict
+// or /artifacts that cannot be read in one way, see [pushcheck.SuiteMember]. A POST of a
+// review session that its rule refuses, and
 // that the rule of a head that had passed allows, passes when [reviewedHead.hadPassed]
 // reads that at ctx; any other POST is not read against the work item.
 func (p *runPushChecks) verdictRefusal(ctx context.Context, req session.RunAPIRequest) *session.RunAPIRefusal {
@@ -217,7 +219,8 @@ func (p *runPushChecks) verdictRefusal(ctx context.Context, req session.RunAPIRe
 	p.mu.Unlock()
 	switch {
 	case !verdicts:
-		return nil
+		// Only qory writes full_suite, in every run whose POSTs it checks.
+		return pushcheck.SuiteMember(req)
 	case !running:
 		return pushcheck.NoSessionVerdict(req)
 	case mode == joinReviews:

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // logLine is a dev.qory.run.log line of the step step with text as its output.
@@ -130,5 +131,43 @@ func TestReadHeadOfNoMarkerLineIsEmpty(t *testing.T) {
 	}
 	if got := ReadHead(writeEventsFile(t, logLine(2, marker)), 0); got != "" {
 		t.Errorf("step 0: ReadHead = %q, want none", got)
+	}
+}
+
+// TestHeadTimeIsWhenTheMarkerLineWasRecorded reads the time of the marker line: the first
+// event of the step's standard output, when it is the marker with a full commit id. It is
+// the zero time when the first line of standard output is something else, when the marker
+// is on stderr alone, when the event has no time, and for a step with no output.
+func TestHeadTimeIsWhenTheMarkerLineWasRecorded(t *testing.T) {
+	const id = "1212121212121212121212121212121212121212"
+	log := func(step int, when, stream, text string) string {
+		at := ""
+		if when != "" {
+			at = `"time":"` + when + `",`
+		}
+		return fmt.Sprintf(`{"type":"dev.qory.run.log",%s"data":{"stream":%q,"bytes":%q,"step":%d}}`, at, stream, base64.StdEncoding.EncodeToString([]byte(text)), step)
+	}
+	marker := HeadMarker + id + "\n"
+	file := writeEventsFile(t,
+		log(2, "2026-01-02T03:04:00Z", "stderr", "Cloning\n"),
+		log(2, "2026-01-02T03:04:05.250Z", "stdout", marker+"output\n"),
+		log(2, "2026-01-02T03:09:00Z", "stdout", marker),
+		log(3, "2026-01-02T03:04:05Z", "stdout", "hello\n"),
+		log(3, "2026-01-02T03:04:06Z", "stdout", marker),
+		log(4, "2026-01-02T03:04:05Z", "stderr", marker),
+		log(5, "", "stdout", marker),
+		log(6, "2026-01-02T03:04:05Z", "stdout", HeadMarker+"main\n"),
+	)
+	want := time.Date(2026, 1, 2, 3, 4, 5, 250_000_000, time.UTC)
+	if got := HeadTime(file, 2); !got.Equal(want) {
+		t.Errorf("step 2: the marker was recorded at %v, want %v", got, want)
+	}
+	for _, step := range []int{3, 4, 5, 6, 7} {
+		if got := HeadTime(file, step); !got.IsZero() {
+			t.Errorf("step %d: the marker was recorded at %v, want no time", step, got)
+		}
+	}
+	if got := HeadTime(file+".none", 2); !got.IsZero() {
+		t.Errorf("a missing file: %v, want no time", got)
 	}
 }

@@ -34,8 +34,6 @@ const (
 	MaxTrackID = 40
 	// MaxReason is the most characters of a track's reason, and of a stage's reason.
 	MaxReason = 300
-	// MaxKind is the most characters of a verdict's kind.
-	MaxKind = 64
 )
 
 // schemaURL is the schema's $id, which it is compiled under.
@@ -83,28 +81,16 @@ var (
 // questionID is the id form of a question in contracts/harness/v1/questions.schema.json.
 var questionID = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 
-// kindForm is the form of a verdict's kind: a lower-case letter, then lower-case letters,
-// digits and hyphens.
-var kindForm = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
-
-// ValidKind reports whether kind has the form of a verdict's kind, at most [MaxKind]
-// characters: one of the three kinds of this version, or one that a later version adds.
-func ValidKind(kind string) bool {
-	return len(kind) <= MaxKind && kindForm.MatchString(kind)
-}
-
-// Known reports whether kind is one of the kinds this version of the format defines:
-// passed, changes-requested or escalate.
+// Known reports whether kind is one of the kinds of the format: passed, changes-requested
+// or escalate. A verdict that qory reads from the run API may have another kind.
 func Known(kind string) bool {
 	return kind == runapi.VerdictPassed || kind == runapi.VerdictChangesRequested || kind == runapi.VerdictEscalate
 }
 
-// commandAction reports whether action is one that a point of qory run verdict takes:
-// answer or run_again. The format takes any action of its form.
-// shortcut: Qory Apiary returns an error for any other verdict kind or point action; allow
-// every kind and action of the format once Qory Apiary stores them.
+// commandAction reports whether action is one of the actions of the format, which a point
+// of qory run verdict takes: answer, run_again or go_back.
 func commandAction(action string) bool {
-	return action == runapi.ActionAnswer || action == runapi.ActionRunAgain
+	return action == runapi.ActionAnswer || action == runapi.ActionRunAgain || action == runapi.ActionGoBack
 }
 
 // trackID is the form of a track's id: lower-case words joined by hyphens.
@@ -150,9 +136,8 @@ func CheckStage(stage runapi.Stage) error {
 // pointMembers are the members a point has.
 var pointMembers = []string{"text", "action", "question", "fix"}
 
-// Check checks document, one verdict document, against the schema. The error starts
-// with the fix, and then has each rule the document breaks, with its place in the
-// document.
+// Check checks document, one verdict document, against the schema. The error starts with
+// the fix, and then has each rule the document breaks, with its place in the document.
 func Check(document []byte) error {
 	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(document))
 	if err != nil {
@@ -168,13 +153,12 @@ func Check(document []byte) error {
 	return nil
 }
 
-// Points reads data, a JSON array of the points of an escalation for qory run verdict,
-// and checks it against the schema and [commandAction]. The error starts with the fix.
-// A changes-requested verdict takes run_again points alone, which its caller checks.
-// An error about one point contains the point's number, from 1, such as "Write each
-// point as {text, action}: point 2 has no action." Points does not check that a
-// question is open.
-func Points(data []byte) ([]runapi.Point, error) {
+// Points reads data, a JSON array of the points of verdict, escalate or
+// changes-requested, for qory run verdict, and checks it against the schema,
+// [commandAction] and [checkActions]. The error starts with the fix. An error about one
+// point contains the point's number, from 1, such as "Write each point as {text, action}:
+// point 2 has no action." Points does not check that a question is open.
+func Points(verdict string, data []byte) ([]runapi.Point, error) {
 	items, err := pointsArray(data)
 	if err != nil {
 		return nil, err
@@ -187,7 +171,10 @@ func Points(data []byte) ([]runapi.Point, error) {
 		}
 		points = append(points, point)
 	}
-	body, err := runapi.VerdictBody(runapi.VerdictEscalate, points, nil, nil)
+	if err := checkActions(verdict, points); err != nil {
+		return nil, err
+	}
+	body, err := runapi.VerdictBody(verdict, points, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -195,6 +182,22 @@ func Points(data []byte) ([]runapi.Point, error) {
 		return nil, err
 	}
 	return points, nil
+}
+
+// checkActions returns the error of the first point whose action verdict does not take:
+// changes-requested takes run_again and go_back, and escalate takes answer and run_again.
+func checkActions(verdict string, points []runapi.Point) error {
+	for i, point := range points {
+		switch {
+		case verdict == runapi.VerdictChangesRequested && point.Action == runapi.ActionAnswer:
+			return fmt.Errorf("Set the action of each point of --points to run_again or go_back: changes-requested takes no other.\n  Point %d has the action %s.",
+				i+1, shown(point.Action))
+		case verdict == runapi.VerdictEscalate && point.Action == runapi.ActionGoBack:
+			return fmt.Errorf("Set the action of each point of --points to answer or run_again: escalate takes no other.\n  Point %d has the action %s.",
+				i+1, shown(point.Action))
+		}
+	}
+	return nil
 }
 
 // pointsArray reads data, a JSON array of 1 to [MaxPoints] values in UTF-8.
@@ -310,15 +313,15 @@ func readPoint(n int, item any) (runapi.Point, error) {
 
 	action, ok := members["action"].(string)
 	if !ok || !commandAction(action) {
-		return runapi.Point{}, fmt.Errorf("Set the action of point %d to answer or run_again. The action is %s.", n, shown(members["action"]))
+		return runapi.Point{}, fmt.Errorf("Set the action of point %d to answer, run_again or go_back. The action is %s.", n, shown(members["action"]))
 	}
 
 	value, hasQuestion := members["question"]
 	switch {
 	case action == runapi.ActionAnswer && !hasQuestion:
 		return runapi.Point{}, fmt.Errorf("Add question, the id of an open question, to point %d: a point with the action answer has one.", n)
-	case action == runapi.ActionRunAgain && hasQuestion:
-		return runapi.Point{}, fmt.Errorf("Remove question from point %d: a point with the action run_again has none.", n)
+	case action != runapi.ActionAnswer && hasQuestion:
+		return runapi.Point{}, fmt.Errorf("Remove question from point %d: a point with the action %s has none.", n, action)
 	}
 	question, _ := value.(string)
 	if hasQuestion && !questionID.MatchString(question) {
@@ -335,13 +338,13 @@ func readPoint(n int, item any) (runapi.Point, error) {
 }
 
 // readFix checks the fix of point number n, which has members and action, and returns
-// it, empty for none. Only a point with the action run_again has a fix.
+// it, empty for none. A point with the action answer has no fix.
 func readFix(n int, action string, members map[string]any) (string, error) {
 	value, ok := members["fix"]
 	if !ok {
 		return "", nil
 	}
-	if action != runapi.ActionRunAgain {
+	if action == runapi.ActionAnswer {
 		return "", fmt.Errorf("Remove fix from point %d: a point with the action %s has none.", n, action)
 	}
 	fix, ok := value.(string)

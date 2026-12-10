@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -178,10 +180,33 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// fullSuiteMember is the member full_suite of a posted verdict, which has no object in it.
+var fullSuiteMember = regexp.MustCompile(`,"full_suite":(\{[^{}]*\})`)
+
+// verdicts are the posted verdicts without their full_suite, which [fakeAPI.suites] has.
 func (f *fakeAPI) verdicts() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]string(nil), f.posted...)
+	var out []string
+	for _, body := range f.posted {
+		out = append(out, fullSuiteMember.ReplaceAllString(body, ""))
+	}
+	return out
+}
+
+// suites is full_suite of each posted verdict, "" for a verdict with none.
+func (f *fakeAPI) suites() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, body := range f.posted {
+		member := ""
+		if m := fullSuiteMember.FindStringSubmatch(body); m != nil {
+			member = m[1]
+		}
+		out = append(out, member)
+	}
+	return out
 }
 
 // apiRun is an opened run whose run API is api, with the folder dir.
@@ -519,6 +544,9 @@ func TestASuiteThatCannotStartPostsAnEscalate(t *testing.T) {
 		{"over a changes-requested", `{"verdict":"changes-requested","points":[` + point(1) + `],"track":{"id":"small","reason":"One file."}}`, session.AfterResult{State: event.StateFailed, ExitCode: 71},
 			`{"verdict":"escalate","points":[` + point(1) + `,{"text":"The full suite did not start: git could not clone HEAD of the workspace.","action":"run_again"}],"track":{"id":"small","reason":"One file."}}`},
 		{"over a changes-requested with 20 points", `{"verdict":"changes-requested","points":[` + strings.Join(twenty, ",") + `]}`, session.AfterResult{State: event.StateFailed, ExitCode: 71}, ""},
+		// escalate has no go_back point: the agent's go_back point is posted as run_again.
+		{"over a changes-requested with a go_back point", `{"verdict":"changes-requested","points":[{"text":"The plan lacks a criterion.","action":"go_back","fix":"Add it."},` + point(1) + `]}`, session.AfterResult{State: event.StateFailed, ExitCode: 71},
+			`{"verdict":"escalate","points":[{"text":"The plan lacks a criterion.","action":"run_again","fix":"Add it."},` + point(1) + `,{"text":"The full suite did not start: git could not clone HEAD of the workspace.","action":"run_again"}]}`},
 		{"over an unknown kind", `{"verdict":"approve-spend","points":[` + point(1) + `]}`, session.AfterResult{State: event.StateFailed, ExitCode: 71},
 			`{"verdict":"escalate","points":[` + point(1) + `,{"text":"The full suite did not start: git could not clone HEAD of the workspace.","action":"run_again"}]}`},
 	} {
@@ -541,6 +569,132 @@ func TestASuiteThatCannotStartPostsAnEscalate(t *testing.T) {
 				t.Errorf("posted %q, want %s", posted, c.want)
 			}
 		})
+	}
+}
+
+// TestTheVerdictOfASuiteHasItsResult is full_suite of the verdict that qory posts for a
+// suite that did not pass. A suite whose command started 90 seconds before the after step
+// ended is failed with 1.5 minutes, at its time limit too, and never more than the limit of
+// 7 minutes; it has the three counts when the result file has them, and none otherwise. A
+// suite that did not start is not_run with the reason, and has no minutes and no counts. A
+// suite that a stop cut after its command started is failed with its minutes.
+func TestTheVerdictOfASuiteHasItsResult(t *testing.T) {
+	timeout := &session.AfterResult{Step: 2, State: event.StateCancelled, Reason: event.ReasonTimeout, ExitCode: -1}
+	failed := func(code int) *session.AfterResult {
+		return &session.AfterResult{Step: 2, State: event.StateFailed, ExitCode: code}
+	}
+	for _, c := range []struct {
+		name           string
+		status, result string
+		ago            time.Duration
+		end            *session.AfterResult
+		want           string
+	}{
+		{"failed with counts", "ran " + suiteSHA, redResult, 90 * time.Second, failed(1), `{"state":"failed","passed":1,"failed":1,"skipped":0,"minutes":1.5}`},
+		{"failed with a skipped test", "ran " + suiteSHA, `<testsuite><testcase name="a"/><testcase name="b"><failure/></testcase><testcase name="c"><skipped/></testcase></testsuite>`,
+			90 * time.Second, failed(1), `{"state":"failed","passed":1,"failed":1,"skipped":1,"minutes":1.5}`},
+		{"failed with no result file", "ran " + suiteSHA, "", 90 * time.Second, failed(1), `{"state":"failed","minutes":1.5}`},
+		{"failed with totals that do not match", "ran " + suiteSHA, `<testsuite tests="3"><testcase name="a"/></testsuite>`, 90 * time.Second, failed(1), `{"state":"failed","minutes":1.5}`},
+		{"the time limit", "ran " + suiteSHA, "", 90 * time.Second, timeout, `{"state":"failed","minutes":1.5}`},
+		{"longer than the time limit", "ran " + suiteSHA, "", 20 * time.Minute, timeout, `{"state":"failed","minutes":7}`},
+		{"a stop after the command started", "ran " + suiteSHA, "", 90 * time.Second, &session.AfterResult{Step: 2, State: event.StateCancelled, ExitCode: -1}, `{"state":"failed","minutes":1.5}`},
+		{"did not start", "", "", 0, failed(71), `{"state":"not_run","reason":"The run's machine could not start it."}`},
+		{"the time limit before the command", "", "", 0, timeout, `{"state":"not_run","reason":"The setup took all of the suite's 7 minutes."}`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			defer func(was string) { goos = was }(goos)
+			goos = "linux"
+			h := newHelper(t)
+			if c.status != "" {
+				h.state(t, c.status, c.result)
+				at := time.Now().Add(-c.ago)
+				if err := os.Chtimes(filepath.Join(h.workspace, suite.StateFolder, "status"), at, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeEvents(t, h.runDir, afterStarted(3, 2), afterExited(4, 2))
+			// A stop ends the run with exit 1 after the post; every other end returns no error.
+			stopped := c.end.State == event.StateCancelled && c.end.Reason == ""
+			if _, err := h.after(c.end, succeeded); (err != nil) != stopped {
+				t.Fatal(err)
+			}
+			if got := h.api.suites(); len(got) != 1 || got[0] != c.want {
+				t.Errorf("full_suite of the posted verdicts is %q, want %s", got, c.want)
+			}
+		})
+	}
+}
+
+// markerAt is the event of the marker line of the after step 2, which Forager recorded at
+// the time at: the script prints the line right before the suite's command starts.
+func markerAt(at time.Time) string {
+	line := base64.StdEncoding.EncodeToString([]byte(suite.HeadMarker + suiteSHA + "\n"))
+	return fmt.Sprintf(`{"type":"dev.qory.run.log","time":%q,"sequence":"0000000004","data":{"stream":"stdout","bytes":%q,"step":2}}`,
+		at.UTC().Format(time.RFC3339Nano), line)
+}
+
+// TestTheMinutesOfASuiteRunFromTheStartInTheRunsEvents is the minutes of full_suite when the
+// run's events have the marker line, 90 seconds before the end, and the status file, which
+// the suite's code can write, is 5 minutes old: the minutes are 1.5. A suite whose command
+// wrote the status file "skipped" ran, so it is failed, with no reason and no counts, and
+// those minutes; with no marker line in the events its verdict has no full_suite, since
+// the time of the status file is the suite's code's.
+func TestTheMinutesOfASuiteRunFromTheStartInTheRunsEvents(t *testing.T) {
+	for _, c := range []struct {
+		name, status, result string
+		marker               bool
+		want                 string
+	}{
+		{"a red suite", "ran " + suiteSHA, redResult, true, `{"state":"failed","passed":1,"failed":1,"skipped":0,"minutes":1.5}`},
+		{"a status that the command wrote", "skipped", redResult, true, `{"state":"failed","minutes":1.5}`},
+		{"a status that the command wrote, no marker", "skipped", redResult, false, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHelper(t)
+			// HEAD is not the tested commit, so the status "skipped" is not the script's.
+			newRepo(t, h.workspace, "a.txt", "a\n")
+			h.tested = "1212121212121212121212121212121212121212"
+			h.state(t, c.status, c.result)
+			old := time.Now().Add(-5 * time.Minute)
+			if err := os.Chtimes(filepath.Join(h.workspace, suite.StateFolder, "status"), old, old); err != nil {
+				t.Fatal(err)
+			}
+			events := []string{afterStarted(3, 2)}
+			if c.marker {
+				events = append(events, markerAt(time.Now().Add(-90*time.Second)))
+			}
+			writeEvents(t, h.runDir, append(events, afterExited(5, 2))...)
+			end := &session.AfterResult{Step: 2, State: event.StateFailed, ExitCode: 1}
+			if c.status == "skipped" {
+				end = &session.AfterResult{Step: 2, State: event.StateSucceeded}
+			}
+			if _, err := h.after(end, succeeded); err != nil {
+				t.Fatal(err)
+			}
+			if got := h.api.suites(); len(got) != 1 || got[0] != c.want {
+				t.Errorf("full_suite of the posted verdicts is %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// TestAPointThatBecomesRunAgainLosesItsQuestion is [escalatePoints]: in the escalate that
+// qory posts, a point with an action other than answer becomes run_again and loses its
+// question, which only an answer point has; its text and fix stay, and an answer point
+// stays as it is.
+func TestAPointThatBecomesRunAgainLosesItsQuestion(t *testing.T) {
+	got := escalatePoints([]runapi.Point{
+		{Text: "a", Action: runapi.ActionGoBack, Fix: "f"},
+		{Text: "b", Action: "approve_spend", Question: "q1", Fix: "g"},
+		{Text: "c", Action: runapi.ActionAnswer, Question: "q2"},
+	})
+	want := []runapi.Point{
+		{Text: "a", Action: runapi.ActionRunAgain, Fix: "f"},
+		{Text: "b", Action: runapi.ActionRunAgain, Fix: "g"},
+		{Text: "c", Action: runapi.ActionAnswer, Question: "q2"},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the points are %+v, want %+v", got, want)
 	}
 }
 
@@ -625,7 +779,7 @@ func TestAHostTextThatTheVerdictFormatRefusesIsLeftOut(t *testing.T) {
 // TestAnAgentsVerdictStandsOverARedSuite: a changes-requested stands as it is; an escalate stands
 // with the red suite as one more point, with its points and its track kept in order; an escalate
 // with 20 points stands unchanged. A kind that this qory does not know becomes escalate, as an
-// escalate does.
+// escalate does, and its point with an action that escalate does not take becomes run_again.
 func TestAnAgentsVerdictStandsOverARedSuite(t *testing.T) {
 	point := func(i int) string { return fmt.Sprintf(`{"text":"Point %d.","action":"run_again"}`, i) }
 	points := func(n int) string {
@@ -647,7 +801,7 @@ func TestAnAgentsVerdictStandsOverARedSuite(t *testing.T) {
 		{"escalate with 19 points", `{"verdict":"escalate","points":[` + points(19) + `]}`, `{"verdict":"escalate","points":[` + points(19) + `,` + suitePointText + `]}`},
 		{"escalate with 20 points", `{"verdict":"escalate","points":[` + points(20) + `]}`, ""},
 		{"an unknown kind", `{"verdict":"approve-spend","points":[{"text":"Approve the spend.","action":"approve_spend"}],"track":{"id":"small","reason":"One file."}}`,
-			`{"verdict":"escalate","points":[{"text":"Approve the spend.","action":"approve_spend"},` + suitePointText + `],"track":{"id":"small","reason":"One file."}}`},
+			`{"verdict":"escalate","points":[{"text":"Approve the spend.","action":"run_again"},` + suitePointText + `],"track":{"id":"small","reason":"One file."}}`},
 		{"an unknown kind with 20 points", `{"verdict":"approve-spend","points":[` + points(20) + `]}`, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {

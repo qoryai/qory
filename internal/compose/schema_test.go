@@ -1119,6 +1119,7 @@ func TestVerdictSchema(t *testing.T) {
 	}
 	points := func(n int) string { return pointsOf("escalate", n) }
 	answer := `{"text": "The spec does not say who sees the price.", "action": "answer", "question": "q4"}`
+	goBack := `{"text": "The plan has no criterion for the screen.", "action": "go_back"}`
 	text := func(s string) string {
 		return replace(`"text": "The checks script failed on the spec's links."`, `"text": "`+s+`"`)
 	}
@@ -1137,13 +1138,10 @@ func TestVerdictSchema(t *testing.T) {
 		{`{"verdict": "changes-requested"}`, true},
 		{`{}`, false},
 		{`[]`, false},
-		// a kind is passed, changes-requested, escalate, or one in their form that a later
-		// version adds: a lower-case letter, then lower-case letters, digits and hyphens, at
-		// most 64 characters.
-		{`{"verdict": "failed"}`, true},
-		{`{"verdict": "approve-spend", "points": [{"text": "Approve the spend.", "action": "approve_spend"}]}`, true},
-		{`{"verdict": "` + strings.Repeat("a", 64) + `"}`, true},
-		{`{"verdict": "` + strings.Repeat("a", 65) + `"}`, false},
+		// a kind is passed, changes-requested or escalate, and no other.
+		{`{"verdict": "failed"}`, false},
+		{`{"verdict": "approve-spend", "points": [{"text": "The checks script failed.", "action": "run_again"}]}`, false},
+		{`{"verdict": "` + strings.Repeat("a", 64) + `"}`, false},
 		{`{"verdict": "Failed"}`, false},
 		{`{"verdict": "1st"}`, false},
 		{`{"verdict": "-failed"}`, false},
@@ -1156,7 +1154,16 @@ func TestVerdictSchema(t *testing.T) {
 		{replace(`"verdict": "escalate"`, `"verdict": "passed"`), false},
 		{pointsOf("passed", 1), false},
 		{`{"verdict": "passed", "points": []}`, false},
-		// with changes-requested, 1 to 20 points, each with the action run_again
+		// with changes-requested, 1 to 20 points, each with the action run_again or go_back
+		{`{"verdict": "changes-requested", "points": [` + goBack + `]}`, true},
+		{`{"verdict": "changes-requested", "points": [{"text": "The plan has no criterion for the screen.", "action": "go_back", "fix": "Add the criterion."}]}`, true},
+		{`{"verdict": "changes-requested", "points": [` + point + `, ` + goBack + `]}`, true},
+		{`{"verdict": "changes-requested", "points": [{"text": "The plan has no criterion for the screen.", "action": "go_back", "question": "q4"}]}`, false},
+		// go_back comes with changes-requested alone.
+		{`{"verdict": "escalate", "points": [` + goBack + `]}`, false},
+		{`{"verdict": "escalate", "points": [` + answer + `, ` + goBack + `]}`, false},
+		{`{"verdict": "escalate", "points": [{"text": "The plan has no criterion for the screen.", "action": "go_back", "question": "q4"}]}`, false},
+		{`{"verdict": "passed", "points": [` + goBack + `]}`, false},
 		{pointsOf("changes-requested", 1), true},
 		{pointsOf("changes-requested", 20), true},
 		{pointsOf("changes-requested", 0), false},
@@ -1179,13 +1186,10 @@ func TestVerdictSchema(t *testing.T) {
 		// text and action are required.
 		{replace(`, "action": "run_again"`, ``), false},
 		{replace(`"text": "The checks script failed on the spec's links.", `, ``), false},
-		// an action is answer, run_again, or one in their form that a later version adds: a
-		// lower-case letter, then lower-case letters, digits and underscores, at most 64
-		// characters. The rules for question and fix are for answer and run_again alone.
-		{replace(`"action": "run_again"`, `"action": "ask"`), true},
-		{replace(`"action": "run_again"`, `"action": "ask", "question": "q4", "fix": "Ask Sam."`), true},
-		{replace(`"action": "run_again"`, `"action": "`+strings.Repeat("a", 64)+`"`), true},
-		{replace(`"action": "run_again"`, `"action": "`+strings.Repeat("a", 65)+`"`), false},
+		// an action is answer, run_again or go_back, and no other.
+		{replace(`"action": "run_again"`, `"action": "ask"`), false},
+		{replace(`"action": "run_again"`, `"action": "ask", "question": "q4", "fix": "Ask Sam."`), false},
+		{replace(`"action": "run_again"`, `"action": "approve_spend"`), false},
 		{replace(`"action": "run_again"`, `"action": "Ask"`), false},
 		{replace(`"action": "run_again"`, `"action": "run-again"`), false},
 		{replace(`"action": "run_again"`, `"action": "_ask"`), false},

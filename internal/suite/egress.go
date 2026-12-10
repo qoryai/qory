@@ -52,6 +52,7 @@ func validHost(host string) bool {
 // only for the three event types that it needs.
 type eventLine struct {
 	Type     string          `json:"type"`
+	Time     string          `json:"time"`
 	Sequence string          `json:"sequence"`
 	Data     json.RawMessage `json:"data"`
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -84,9 +85,26 @@ const (
 	// workspace reads it. textShownOwnStatus is qory's line for it, which names the file.
 	textPointOwnStatus = "The agents' tests changed the full suite's result, so Qory can't trust it."
 	textShownOwnStatus = "The full suite's command wrote its status to .git/qory-suite, so qory could not trust the suite's result."
-	// textFixOwnStatus is the fix of that point, which Qory Apiary shows in place of the
-	// sentence of the action run_again.
+	// textFixOwnStatus is the fix of that point, which Qory Apiary shows after the point's
+	// text.
 	textFixOwnStatus = "Run another round to have them fix it."
+)
+
+// The reasons of a full suite that did not run, in full_suite of a verdict that qory posts:
+// each is one sentence that a person reads after "The full test suite did not run: ".
+const (
+	textNotRunPlan        = "The plan has no command for the full test suite that Qory can run."
+	textNotRunNotApproved = "The plan that has its command is not approved."
+	textNotRunPlanRead    = "Qory could not read the plan."
+	textNotRunNoPlanIn    = "Qory found no plan with its command."
+	textNotRunNoRunAPI    = "The run's machine could not reach Qory Apiary."
+	textNotRunNoGit       = "The work has no git repository."
+	textNotRunBadStart    = "Qory could not read the commit that the work started at."
+	textNotRunNoAfter     = "The run ended before the suite could start."
+	textNotRunMachine     = "The run's machine could not start it."
+	textNotRunMac         = "It needs a Linux machine, and the run's machine has macOS."
+	textNotRunCap         = "The setup took all of the suite's %d minutes."
+	textNotRunStopped     = "The run was stopped before the suite started."
 )
 
 // suiteMinutes is the time the suite's cap counts in: the cap is limit minutes.
@@ -167,6 +185,9 @@ type suiteRun struct {
 	noPlan *suiteFault
 	// tested is the commit that the after step skips the suite for, see [suite.Command].
 	tested string
+	// result is the suite's result as the verdict that [suiteRun.post] posts has it, nil for
+	// none: set by [suiteRun.after], and never for the verdict of a red hook.
+	result *runapi.FullSuite
 }
 
 // openSuites sets the after step of the full suite on the session's spec and returns the run that
@@ -386,6 +407,9 @@ type suiteRecord struct {
 	// commit the suite ran on, "" for a suite with no marker in the run's events. The review
 	// session compares this one.
 	head string
+	// full is the suite's result as a verdict that qory posts has it, nil for none, see
+	// [suiteRun.fullSuite].
+	full *runapi.FullSuite
 }
 
 // kept returns the record that the loop keeps after the session: this session's, or before
@@ -452,6 +476,7 @@ func (r *suiteRun) after(ctx, again context.Context, limit time.Time, res *sessi
 	if r == nil {
 		return out, nil
 	}
+	ended := time.Now()
 	defer func() {
 		if err := suite.Clear(r.dir); err != nil {
 			r.said(fmt.Sprintf(textSuiteNoClear, shownError(err)))
@@ -507,6 +532,15 @@ func (r *suiteRun) after(ctx, again context.Context, limit time.Time, res *sessi
 		}
 	}
 	r.keep(res, fault, got)
+	// started is when the suite's command started, as the run's events have it.
+	var started time.Time
+	if res != nil && res.After != nil {
+		started = suite.HeadTime(filepath.Join(r.run.Dir(), sink.EventsFile), res.After.Step)
+	}
+	r.result = r.fullSuite(fault, got, ownStatus, started, ended)
+	if r.record != nil {
+		r.record.full = r.result
+	}
 	if out.State != event.StateSucceeded {
 		return out, nil
 	}
@@ -557,6 +591,78 @@ func (r *suiteRun) after(ctx, again context.Context, limit time.Time, res *sessi
 		r.said(posted)
 	}
 	return out, nil
+}
+
+// fullSuite is the result of the suite for full_suite of a verdict that qory posts: fault,
+// got and ownStatus are as [suiteRun.after] judged the suite, and ended is when the after
+// step ended. A suite whose command started has passed or failed, a timeout too, with the
+// minutes from the start of the command to ended, at most the step's limit, to one decimal,
+// and the three counts when qory read the result file: Tests has each test once, failed
+// or skipped or neither, so the tests that passed are the rest. A suite that did not start
+// has not_run and the reason. started is the start of the command in the run's events,
+// see [suite.HeadTime], the zero time for none: the minutes run from it, and with none
+// from the time of the status file. A suite whose command wrote the status file is failed
+// with no counts, and has the minutes only from started. It is nil for a suite that was
+// skipped, and for one whose start has no time.
+func (r *suiteRun) fullSuite(fault *suiteFault, got suite.Outcome, ownStatus bool, started, ended time.Time) *runapi.FullSuite {
+	notRun := func(reason string) *runapi.FullSuite {
+		return &runapi.FullSuite{State: runapi.SuiteNotRun, Reason: reason}
+	}
+	switch {
+	case fault != nil:
+		return notRun(fault.reason)
+	case ownStatus:
+		// The command ran and wrote the status file, so the file's time and the counts are
+		// the suite's code's: with no start in the run's events the verdict has no
+		// full_suite.
+		if started.IsZero() {
+			return nil
+		}
+		minutes := r.suiteMinutes(started, ended)
+		return &runapi.FullSuite{State: runapi.SuiteFailed, Minutes: &minutes}
+	case got.State == suite.Skipped:
+		return nil
+	case !got.Started && got.State == suite.Stopped:
+		return notRun(textNotRunStopped)
+	case !got.Started && got.State == suite.Timeout:
+		return notRun(fmt.Sprintf(textNotRunCap, r.minutes))
+	case !got.Started && got.State == suite.Failed:
+		if notStartedLine(got.ExitCode) == textPointNoStartMac {
+			return notRun(textNotRunMac)
+		}
+		return notRun(textNotRunMachine)
+	case !got.Started:
+		return nil
+	}
+	// The start in the run's events is the one that the suite's code cannot move. With
+	// none there, as in a run whose events go elsewhere, or for a marker line with no
+	// time, the start is the time of the status file.
+	if started.IsZero() {
+		started = got.Ran
+	}
+	if started.IsZero() {
+		return nil
+	}
+	minutes := r.suiteMinutes(started, ended)
+	full := &runapi.FullSuite{State: runapi.SuiteFailed, Minutes: &minutes}
+	if got.State == suite.Passed {
+		full.State = runapi.SuitePassed
+	}
+	if c := got.Counts; c != nil && c.Tests >= c.Failed+c.Skipped {
+		passed := c.Tests - c.Failed - c.Skipped
+		full.Passed, full.Failed, full.Skipped = &passed, &c.Failed, &c.Skipped
+	}
+	return full
+}
+
+// suiteMinutes is the minutes from start to ended, to one decimal, 0 at least and the
+// limit of the step at most.
+func (r *suiteRun) suiteMinutes(start, ended time.Time) float64 {
+	ran := max(ended.Sub(start), 0)
+	if limit := time.Duration(r.minutes) * suiteMinutes; limit > 0 {
+		ran = min(ran, limit)
+	}
+	return math.Round(ran.Minutes()*10) / 10
 }
 
 // endingFor is [endingOf] with the tail of the suite's output, for a red suite that ran.
@@ -651,7 +757,9 @@ func (r *suiteRun) post(ctx context.Context, point runapi.Point, kind suiteKind,
 			verdict = runapi.VerdictEscalate
 		}
 	case agent.verdict == runapi.VerdictEscalate || !verdictformat.Known(agent.verdict):
-		// A kind that this qory does not know stops at a person, as escalate does.
+		// A kind that this qory does not know stops at a person, as escalate does. The
+		// verdict format lists its kinds, and qory checks no kind of a session that judges:
+		// only a control plane with a later version of the format stores such a verdict.
 		verdict, points = runapi.VerdictEscalate, append(agent.points, point)
 	case kind == kindRed:
 		return fmt.Sprintf(textSuiteStands, agent.verdict), nil
@@ -665,14 +773,30 @@ func (r *suiteRun) post(ctx context.Context, point runapi.Point, kind suiteKind,
 	if len(points) > maxVerdictPoints {
 		return textSuiteNoRoom, nil
 	}
+	if verdict == runapi.VerdictEscalate {
+		points = escalatePoints(points)
+	}
 	var track *runapi.Track
 	if agent != nil {
 		track = agent.track
 	}
-	if err := postVerdict(ctx, client, verdict, points, track, tries); err != nil {
+	if err := postVerdict(ctx, client, verdict, points, track, r.result, tries); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf(textSuitePosted, verdict), nil
+}
+
+// escalatePoints is points for an escalate verdict, which the verdict format takes with
+// answer and run_again points alone: each other point of the agent, such as a go_back
+// point, has the action run_again, with its text and fix and no question.
+func escalatePoints(points []runapi.Point) []runapi.Point {
+	out := slices.Clone(points)
+	for i := range out {
+		if out[i].Action != runapi.ActionAnswer {
+			out[i].Action, out[i].Question = runapi.ActionRunAgain, ""
+		}
+	}
+	return out
 }
 
 // suitePoint is the one point for a suite that did not pass. A host text that the verdict format
@@ -854,10 +978,11 @@ func agentVerdict(ctx context.Context, client *runapi.Client, runID string) (*pr
 	return &priorVerdict{d.Verdict, d.Points, d.Track}, nil
 }
 
-// postVerdict posts the verdict as the run's verdict, up to tries times: a verdict sent twice is
-// stored twice with the same content, so a request that got no response is sent again.
-func postVerdict(ctx context.Context, client *runapi.Client, verdict string, points []runapi.Point, track *runapi.Track, tries int) error {
-	body, err := runapi.VerdictBody(verdict, points, track, nil)
+// postVerdict posts the verdict as the run's verdict, with full, the result of the full suite,
+// when it is not nil, up to tries times: a verdict sent twice is stored twice with the same
+// content, so a request that got no response is sent again.
+func postVerdict(ctx context.Context, client *runapi.Client, verdict string, points []runapi.Point, track *runapi.Track, full *runapi.FullSuite, tries int) error {
+	body, err := runapi.SuiteVerdictBody(verdict, points, track, full)
 	if err != nil {
 		return err
 	}
@@ -872,7 +997,7 @@ func postVerdict(ctx context.Context, client *runapi.Client, verdict string, poi
 			}
 		}
 		one, cancel := context.WithTimeout(ctx, runAPITimeout)
-		_, last = client.PushVerdict(one, verdict, points, track, nil)
+		_, last = client.PushVerdictBody(one, body)
 		cancel()
 		switch {
 		case last == nil:
