@@ -13,7 +13,7 @@ A new branch starts from --base, else worktree.base, else the remote's HEAD bran
 branch that exists, here or on the remote, is checked out as it is. With --base, it is
 moved onto the base, after a question or at once with --rebase.
 
---branch attaches to a branch of the remote. --pr attaches to a pull request, by number.
+--branch attaches to a branch of the remote. --pr attaches to a change request, by number.
 With either, <branch> only names the worktree.
 
 Then qory links and copies what worktree.link and worktree.copy list, runs
@@ -34,7 +34,7 @@ qory worktree add [<branch>] [flags]
   qory worktree add feature                # ../wt-feature, on branch feature
   qory worktree add feature --base v1.2.0  # start from a tag
   qory worktree add --branch feature       # go on with a branch pushed from elsewhere
-  qory worktree add --pr 7                 # check out pull request 7
+  qory worktree add --pr 7                 # check out change request 7
   qory worktree add review --pr 7          # the same, in ../wt-review
 ```
 
@@ -48,7 +48,7 @@ qory worktree add [<branch>] [flags]
       --no-compose      do not compose the harness into the worktree
       --offline         skip the fetch; use the refs already fetched
       --path            print only the worktree's path on stdout; the rows go to stderr
-      --pr int          a pull request of the remote to attach to, by number; <branch> then names the worktree
+      --pr int          a change request of the remote to attach to, by number; <branch> then names the worktree
       --rebase          move a branch that already exists onto --base without asking
 ```
 

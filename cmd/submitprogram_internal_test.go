@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/qoryai/qory/internal/integration"
 )
 
 const (
@@ -55,7 +57,7 @@ for c in $QORY_SUBMIT_BASE_COMMIT $QORY_SUBMIT_COMMITS; do echo "commit_url $c h
 func runProgram(t *testing.T, p *submitProgram, document *draftDocument) (*draftDocument, string) {
 	t.Helper()
 	var out bytes.Buffer
-	got, err := p.apply(context.Background(), &out, document)
+	got, err := p.apply(context.Background(), &out, document, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +130,7 @@ func TestAProgramByHowItEnded(t *testing.T) {
 		printed           []string
 	}{
 		{"finished with no draft", `echo done >&2`, `{"none":"program-failed","exit":0}`,
-			[]string{"qory run: submit program: done", "qory run: The submit program did not print all pull request lines, so qory has no address.", "  Exit code: 0.", "  Pull request of the repository: program-failed."}},
+			[]string{"qory run: submit program: done", "qory run: The submit program did not print all draft_ lines, so qory has no change request address.", "  Exit code: 0."}},
 		{"closed draft", `echo "draft_number 7"
 echo "draft_url https://git.example.com/acme/shop/pull/7"
 echo "draft_title T"
@@ -138,15 +140,15 @@ echo "draft_action kept"
 		{"failed call after its lines", fillScript + "echo 'no permission' >&2\nexit 1", `{"number":7,"url":"https://git.example.com/acme/shop/pull/7","title":"Add a page","state":"draft","action":"opened"}`,
 			[]string{"qory run: submit program: no permission"}},
 		{"failed call, no draft", "echo 'no permission' >&2\nexit 1", `{"none":"program-failed","exit":1}`,
-			[]string{"qory run: submit program: no permission", "qory run: The submit program failed, so qory has no pull request address.", "  Exit code: 1.", "  Pull request of the repository: program-failed."}},
+			[]string{"qory run: submit program: no permission", "qory run: The submit program failed, so qory has no change request address.", "  Exit code: 1."}},
 		{"bad input", "exit 2", `{"none":"program-failed","exit":2}`,
-			[]string{"qory run: The submit program failed, so qory has no pull request address.", "  Exit code: 2.", "  Pull request of the repository: program-failed."}},
+			[]string{"qory run: The submit program failed, so qory has no change request address.", "  Exit code: 2."}},
 		{"another status", fillScript + "exit 137", `{"none":"program-failed","exit":1}`,
-			[]string{"qory run: The submit program failed, so qory has no pull request address.", "  Exit code: 137.", "  Pull request of the repository: program-failed."}},
+			[]string{"qory run: The submit program failed, so qory has no change request address.", "  Exit code: 137."}},
 		{"no login", fillScript + "echo 'Run `gh auth login`, then `qory run` again.' >&2\nexit 3", `{"none":"login-needed","exit":3}`,
 			[]string{"qory run: submit program: Run `gh auth login`, then `qory run` again."}},
 		{"ended by a signal", fillScript + "kill -9 $$", `{"none":"program-failed","exit":1}`,
-			[]string{"qory run: The submit program failed, so qory has no pull request address.", "  Exit code: -1.", "  Pull request of the repository: program-failed."}},
+			[]string{"qory run: The submit program failed, so qory has no change request address.", "  Exit code: -1."}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got, printed := runProgram(t, &submitProgram{command: []string{programScript(t, c.body)}}, passedDocument())
@@ -190,8 +192,36 @@ func TestAProgramPastItsLimitHasNoPullRequestAddress(t *testing.T) {
 	if string(got.Repositories[0].Draft) != `{"none":"program-timeout"}` {
 		t.Errorf("the draft is %s", got.Repositories[0].Draft)
 	}
-	if !strings.Contains(printed, "qory run: The submit program ran past its limit, so qory has no pull request address.\n") || !strings.Contains(printed, "Limit: 300ms.") {
+	if !strings.Contains(printed, "qory run: The submit program ran past its limit, so qory has no change request address.\n") || !strings.Contains(printed, "Limit: 300ms.") {
 		t.Errorf("the step printed %q", printed)
+	}
+}
+
+// TestAProgramsLinesHaveTheWordOfTheRepositorysSystem is a program that fails for a repository
+// on git.example.com: with words for the kind pull-request at that system, the line has them, and
+// "change request" with words for another system or another kind only.
+func TestAProgramsLinesHaveTheWordOfTheRepositorysSystem(t *testing.T) {
+	for _, c := range []struct{ system, kind, want string }{
+		{"git.example.com", pullRequestType, "merge request"},
+		{"other.example.com", pullRequestType, "change request"},
+		{"git.example.com", "reply", "change request"},
+	} {
+		nouns := changeNouns(func(system, kind string) *integration.Noun {
+			if system == c.system && kind == c.kind {
+				return &integration.Noun{One: "merge request", Other: "merge requests"}
+			}
+			return nil
+		})
+		var out bytes.Buffer
+		if _, err := (&submitProgram{command: []string{programScript(t, "exit 1")}}).apply(context.Background(), &out, passedDocument(), nouns); err != nil {
+			t.Fatal(err)
+		}
+		if want := "qory run: The submit program failed, so qory has no " + c.want + " address.\n  Exit code: 1.\n"; out.String() != want {
+			t.Errorf("words for %s at %s: the step printed %q, want %q", c.kind, c.system, out.String(), want)
+		}
+	}
+	if got := upperFirst(changeNouns(nil).one("git.example.com", pullRequestType)); got != "Change request" {
+		t.Errorf("the word at the start of a line with no words is %q", got)
 	}
 }
 
@@ -202,7 +232,7 @@ func TestAProgramThatDoesNotStartHasNoDraft(t *testing.T) {
 	if string(got.Repositories[0].Draft) != `{"none":"program-failed","exit":1}` {
 		t.Errorf("the draft is %s", got.Repositories[0].Draft)
 	}
-	if !strings.HasPrefix(printed, "qory run: The submit program did not start, so a repository has no pull request.\n  Cause: ") {
+	if !strings.HasPrefix(printed, "qory run: The submit program did not start, so the repository has no change request.\n  Cause: ") {
 		t.Errorf("the step printed %q", printed)
 	}
 }

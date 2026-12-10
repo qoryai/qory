@@ -58,7 +58,7 @@ qory worktree add feature        # ../wt-feature on branch feature, pushing to o
 qory worktree add feature --base v1.2.0   # a branch that exists is moved onto the base, after a question
 qory worktree add feature --offline       # without the fetch every add starts with
 qory worktree add --branch feature   # attach to the remote's feature: fetched, tracked, refused when the remote lacks it
-qory worktree add --pr 7             # attach to pull request 7: its branch, found among the remote's refs
+qory worktree add --pr 7             # attach to change request 7: its branch, found among the remote's refs
 qory worktree add review --pr 7      # the same, in ../wt-review
 qory worktree remove             # the worktree you stand in, and its branch
 qory worktree list               # every worktree and its branch, the main checkout first
@@ -116,7 +116,7 @@ A worktree already on the branch is reused, and the rows say so.
 `branch.<name>.qory-base`. That is how it knows which commits are on top of its base. A branch made
 without `qory` counts from the remote's HEAD branch.
 
-## Attaching to a remote branch or a pull request
+## Attaching to a remote branch or a change request
 
 `--branch` attaches the worktree to a branch of the remote, to go on with work pushed
 from elsewhere:
@@ -125,18 +125,18 @@ from elsewhere:
 - A branch the remote does not have is refused, not cut new.
 - A local branch of that name is fast-forwarded to the remote's, when that is possible.
 
-`--pr` attaches to a pull request the same way, by number. The branch of the remote at
-the pull request's head is the one checked out, so a push goes to the pull request.
+`--pr` attaches to a change request the same way, by number. The branch of the remote at
+the change request's head is the one checked out, so a push goes to the change request.
 
-A pull request from a fork has a head on no branch of the remote. It is checked out as
+A change request from a fork has a head on no branch of the remote. It is checked out as
 `pr-<n>`, pulled from its ref, and pushed nowhere.
 
 With either flag the branch argument may be left out. When given, it names the worktree:
 `qory worktree add review --pr 7` makes `../wt-review`.
 
-### Where a pull request's head is found
+### Where a change request's head is found
 
-`--pr` sends no request to a hosting API. A pull request's head is one of the refs the
+`--pr` sends no request to a hosting API. A change request's head is one of the refs the
 remote publishes:
 
 | Host             | Ref                              |
@@ -148,7 +148,7 @@ remote publishes:
 For another host, set `worktree.pr: refs/.../{n}/...` in the repository's `qory.yaml`.
 
 Some hosts publish no such ref, such as Bitbucket Cloud. There, use `--branch` with the
-pull request's branch.
+change request's branch.
 
 ## Removing a worktree
 

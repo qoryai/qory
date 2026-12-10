@@ -165,8 +165,8 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// streams.flush, which writes only what the masking writers still hold.
 			var drafts []string
 			defer func() {
-				for _, address := range drafts {
-					fmt.Fprintln(streams.out, textPullRequestLine+address)
+				for _, line := range drafts {
+					fmt.Fprintln(streams.out, line)
 				}
 			}()
 			// The access key's descriptor is read and closed first, whatever comes next, so
@@ -2892,7 +2892,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// session ended: it pushes its branches and runs the harness's submit program. The
 			// program opens a draft only after a session that passed.
 			if back && copied.submits && program != nil && fault == nil {
-				drafts = copied.submitLocal(backCtx, streams.errOut, program, ExitCode(ended) == 0)
+				drafts = copied.submitLocal(backCtx, streams.errOut, program, conf.Forager.ChangeNoun, ExitCode(ended) == 0)
 			}
 			// A run the gateway closed as completed ends with an exit status of 0 that is not nil.
 			if (!back || !artifactsBack || returnFailed) && ExitCode(ended) == 0 {

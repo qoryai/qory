@@ -17,6 +17,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/qoryai/qory/internal/config"
+	"github.com/qoryai/qory/internal/integration"
 )
 
 // fixture is one of the integration contract's fixtures, read from contracts.FS of the
@@ -441,6 +442,137 @@ func TestOnlyTheSelectedIntegrationsAreDescribed(t *testing.T) {
 		if c.ok && len(conf.Forager.Credentials) != c.defines {
 			t.Errorf("only %q defined %+v", c.only, conf.Forager.Credentials)
 		}
+	}
+}
+
+// TestChangeNounIsTheWordOfTheIntegrationOfTheHost expands an integration whose
+// credential hosts are tracker.acme.example and whose source role has words for the
+// kind pull-request: ChangeNoun returns them for that host and kind. It returns nil for
+// another host, for a kind with no words, for an integration that Only skipped, before
+// Expand, and for a nil Forager.
+func TestChangeNounIsTheWordOfTheIntegrationOfTheHost(t *testing.T) {
+	hermetic(t)
+	var doc, source map[string]any
+	if err := json.Unmarshal([]byte(fixture(t, "acme-tracker.json")), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(fixture(t, "example-source-change-kinds.json")), &source); err != nil {
+		t.Fatal(err)
+	}
+	doc["roles"].(map[string]any)["source"] = source["roles"].(map[string]any)["source"]
+	both, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakeIntegration(t, onPath(t), "qory-tracker", string(both))
+	foragerFile(t, "gateway: {integrations: {tracker: {}}}\n")
+	load := func() *config.Forager {
+		conf, err := config.Load(t.TempDir(), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return conf.Forager
+	}
+	r := load()
+	if got := r.ChangeNoun("tracker.acme.example", "pull-request"); got != nil {
+		t.Errorf("before Expand: %+v", got)
+	}
+	if err := r.Expand(context.Background(), config.Expansion{}); err != nil {
+		t.Fatal(err)
+	}
+	want := integration.Noun{One: "pull request", Other: "pull requests"}
+	for _, system := range []string{"tracker.acme.example", "Tracker.Acme.Example"} {
+		if got := r.ChangeNoun(system, "pull-request"); got == nil || *got != want {
+			t.Errorf("ChangeNoun(%q, pull-request) = %+v, want %+v", system, got, want)
+		}
+	}
+	for _, c := range [][2]string{{"other.acme.example", "pull-request"}, {"tracker.acme.example", "reply"}, {"tracker.acme.example", ""}} {
+		if got := r.ChangeNoun(c[0], c[1]); got != nil {
+			t.Errorf("ChangeNoun(%q, %q) = %+v, want nil", c[0], c[1], got)
+		}
+	}
+	skipped := load()
+	if err := skipped.Expand(context.Background(), config.Expansion{Only: func(string) bool { return false }}); err != nil {
+		t.Fatal(err)
+	}
+	if got := skipped.ChangeNoun("tracker.acme.example", "pull-request"); got != nil {
+		t.Errorf("an integration that Only skipped: %+v", got)
+	}
+	if got := (*config.Forager)(nil).ChangeNoun("tracker.acme.example", "pull-request"); got != nil {
+		t.Errorf("a nil Forager: %+v", got)
+	}
+}
+
+// forgeDescription is a description with the credential hosts tracker.acme.example and,
+// for the kind pull-request, the word one and its plural with an s.
+func forgeDescription(t *testing.T, one string) string {
+	t.Helper()
+	var doc, source map[string]any
+	if err := json.Unmarshal([]byte(fixture(t, "acme-tracker.json")), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(fixture(t, "example-source-change-kinds.json")), &source); err != nil {
+		t.Fatal(err)
+	}
+	role := source["roles"].(map[string]any)["source"].(map[string]any)
+	role["change_nouns"] = map[string]any{"pull-request": map[string]any{"one": one, "other": one + "s"}}
+	doc["roles"].(map[string]any)["source"] = role
+	both, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(both)
+}
+
+// TestChangeNounTakesTheFirstIntegrationOfTheFile declares two integrations with the same
+// credential host and other words: ChangeNoun returns the words of the one that
+// forager.yaml lists first, in both orders.
+func TestChangeNounTakesTheFirstIntegrationOfTheFile(t *testing.T) {
+	hermetic(t)
+	dir := onPath(t)
+	fakeIntegration(t, dir, "qory-alpha", forgeDescription(t, "merge request"))
+	fakeIntegration(t, dir, "qory-beta", forgeDescription(t, "patch"))
+	for _, c := range []struct{ file, want string }{
+		{"gateway: {integrations: {alpha: {}, beta: {}}}\n", "merge request"},
+		{"gateway: {integrations: {beta: {}, alpha: {}}}\n", "patch"},
+	} {
+		foragerFile(t, c.file)
+		conf, err := config.Load(t.TempDir(), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := conf.Forager.Expand(context.Background(), config.Expansion{}); err != nil {
+			t.Fatal(err)
+		}
+		if got := conf.Forager.ChangeNoun("tracker.acme.example", "pull-request"); got == nil || got.One != c.want {
+			t.Errorf("%s: ChangeNoun = %+v, want %q", c.file, got, c.want)
+		}
+	}
+}
+
+// TestChangeNounCountsAnIntegrationWhoseCredentialTheFileDefines declares an integration
+// whose name the credentials section defines too: Expand describes it and defines no
+// credential for it, and ChangeNoun still returns its words for its host.
+func TestChangeNounCountsAnIntegrationWhoseCredentialTheFileDefines(t *testing.T) {
+	hermetic(t)
+	fakeIntegration(t, onPath(t), "qory-tracker", forgeDescription(t, "merge request"))
+	foragerFile(t, "gateway:\n  credentials:\n    tracker:\n      env: TRACKER_TOKEN\n      hosts: [other.acme.example]\n      auth: {scheme: bearer}\n  integrations:\n    tracker: {}\n")
+	conf, err := config.Load(t.TempDir(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := conf.Forager
+	if err := r.Expand(context.Background(), config.Expansion{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Credentials) != 1 || len(r.Shadowed()) != 1 {
+		t.Fatalf("the credentials are %+v and the shadowed keys %v, want the file's credential alone", r.Credentials, r.Shadowed())
+	}
+	if got := r.ChangeNoun("tracker.acme.example", "pull-request"); got == nil || got.One != "merge request" {
+		t.Errorf("ChangeNoun at the integration's host = %+v, want merge request", got)
+	}
+	if got := r.ChangeNoun("other.acme.example", "pull-request"); got != nil {
+		t.Errorf("ChangeNoun at the host of the file's credential = %+v, want nil", got)
 	}
 }
 

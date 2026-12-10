@@ -21,17 +21,19 @@ import (
 )
 
 // The words of the local submit step. Line 1 is the fix, and the cause and the values follow on
-// indented lines.
+// indented lines. textLocalNoCommits and textDraftLine start with the word for one change
+// request at the repository's system, see [changeNouns.one]; textDraftLine has it with a
+// capital letter, then the draft's address.
 const (
-	textPushChecksMissing = "qory run: Push each branch by hand: the key and scope push checks of qory run are not registered.\n  qory pushed nothing and opened no pull request; open each pull request by hand if you want one."
+	textPushChecksMissing = "qory run: Push each branch by hand: the key and scope push checks of qory run are not registered.\n  qory pushed nothing."
 	textPushChecksBranch  = "\n  Branch: %s in %s."
-	textPushCheckStopped  = "qory run: Fix the cause below, then run again: a push check stopped the push.\n  qory pushed nothing and opened no pull request.\n  Branch: %s.\n  Cause: %s"
-	textLocalPushFailed   = "qory run: Fix the cause below, then run again: the push failed, so qory opened no pull request.\n  Branch: %s.\n  Cause: %s"
-	textLocalNoHistory    = "qory run: Fix the cause below, then run again: qory could not read the branch or its origin.\n  qory pushed nothing and opened no pull request.\n  Branch: %s.\n  Cause: %s"
-	textLocalNoCommits    = "qory run: Open a pull request by hand if you want one: qory could not list the pushed commits.\n  qory ran no program for that repository, so it opened no pull request for it.\n  Branch: %s in %s.\n  Cause: %s"
-	textPullRequestLine   = "Pull request: "
-	textLocalNoRemote     = "qory run: Set remote origin to a forge repository address, then run again; qory pushed nothing.\n  qory opened no pull request.\n  Branch: %s.\n  Cause: %s"
-	textLocalPushURLs     = "qory run: Remove the extra push addresses of remote origin, so it has one.\n  The remote origin has %d push addresses, so qory pushed nothing and opened no pull request.\n  Branch: %s.\n  List the configured addresses and the file of each with git config --show-origin --get-all remote.origin.pushurl, or with git config --show-origin --get-all remote.origin.url when that prints none.\n  Do not use git remote get-url --push --all: it shows the addresses after the insteadOf rewrites of git.\n  For each file that --show-origin shows (the path after file:), run git config --file <file> --unset-all remote.origin.pushurl in the top folder of the repository. Put a path with spaces in quotes, and edit a file by hand when git prints its path in double quotes. Exit status 5 means that file has no pushurl value. The system file usually needs administrator rights.\n  If --show-origin shows command line: instead of a file, run unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS (fish: set -e GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS) in the shell that runs qory, then run qory again.\n  Then run git remote set-url --push origin <address> with the address to keep."
+	textPushCheckStopped  = "qory run: Fix the cause below, then run again: a push check stopped the push.\n  qory pushed nothing.\n  Branch: %s.\n  Cause: %s"
+	textLocalPushFailed   = "qory run: Fix the cause below, then run again: the push failed.\n  Branch: %s.\n  Cause: %s"
+	textLocalNoHistory    = "qory run: Fix the cause below, then run again: qory could not read the branch or its origin.\n  qory pushed nothing.\n  Branch: %s.\n  Cause: %s"
+	textLocalNoCommits    = "qory run: Open the %s by hand: qory could not list the pushed commits.\n  Branch: %s in %s.\n  Cause: %s"
+	textDraftLine         = "%s: %s"
+	textLocalNoRemote     = "qory run: Set remote origin to a forge repository address, then run again; qory pushed nothing.\n  Branch: %s.\n  Cause: %s"
+	textLocalPushURLs     = "qory run: Remove the extra push addresses of remote origin, so it has one.\n  The remote origin has %d push addresses, so qory pushed nothing.\n  Branch: %s.\n  List the configured addresses and the file of each with git config --show-origin --get-all remote.origin.pushurl, or with git config --show-origin --get-all remote.origin.url when that prints none.\n  Do not use git remote get-url --push --all: it shows the addresses after the insteadOf rewrites of git.\n  For each file that --show-origin shows (the path after file:), run git config --file <file> --unset-all remote.origin.pushurl in the top folder of the repository. Put a path with spaces in quotes, and edit a file by hand when git prints its path in double quotes. Exit status 5 means that file has no pushurl value. The system file usually needs administrator rights.\n  If --show-origin shows command line: instead of a file, run unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS (fish: set -e GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS) in the shell that runs qory, then run qory again.\n  Then run git remote set-url --push origin <address> with the address to keep."
 )
 
 // localPushCheck is a check of a push that a local run makes: it gets the repository and the
@@ -96,9 +98,10 @@ var localPushConfig = func(address string) []string { return nil }
 // each pushed repository. passed is whether the session ended with exit 0. The program opens a
 // draft only for a passed session with a hand-off text, and gets the draft none otherwise. A check
 // that returns an error ends the step before any push, and a push that fails leaves its repository out of
-// the program. Each line goes to w. It returns the address of each draft that a program returned,
-// in the order of the repositories.
-func (c *runCopy) submitLocal(ctx context.Context, w io.Writer, program *submitProgram, passed bool) (drafts []string) {
+// the program. Each line goes to w. It returns a [textDraftLine] for each draft that a program
+// returned, in the order of the repositories. nouns finds the word for a change request at a
+// repository's system.
+func (c *runCopy) submitLocal(ctx context.Context, w io.Writer, program *submitProgram, nouns changeNouns, passed bool) (drafts []string) {
 	if len(c.landed) == 0 {
 		return nil
 	}
@@ -166,15 +169,15 @@ func (c *runCopy) submitLocal(ctx context.Context, w io.Writer, program *submitP
 	for _, repo := range pushed {
 		document, err := localSubmission(ctx, repo, given, verdict)
 		if err != nil {
-			fmt.Fprintf(w, textLocalNoCommits+"\n", shownText(repo.Branch), shownText(repo.Dir), shownError(err))
+			fmt.Fprintf(w, textLocalNoCommits+"\n", nouns.one(repo.System, pullRequestType), shownText(repo.Branch), shownText(repo.Dir), shownError(err))
 			continue
 		}
-		result, err := program.apply(ctx, w, document)
+		result, err := program.apply(ctx, w, document, nouns)
 		if err != nil {
 			return drafts
 		}
 		if address := draftAddress(result); address != "" {
-			drafts = append(drafts, address)
+			drafts = append(drafts, fmt.Sprintf(textDraftLine, upperFirst(nouns.one(repo.System, pullRequestType)), address))
 		}
 	}
 	return drafts

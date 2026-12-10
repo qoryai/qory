@@ -69,6 +69,9 @@ type Description struct {
 	Roles []string
 	// Credential is the credential role, nil when the program plays none.
 	Credential *Credential
+	// ChangeNouns are the source role's words for a change request, by kind of
+	// change_kinds, nil when the role has none.
+	ChangeNouns map[string]Noun
 
 	settings *jsonschema.Schema
 	secrets  []string // the settings' writeOnly properties, sorted
@@ -81,6 +84,23 @@ type Credential struct {
 	Argument string
 	// Hosts are the hosts the adapter answers for, the most an answer may claim.
 	Hosts []string
+}
+
+// Noun is an integration's word for one change request of a kind and for many, such as
+// pull request and pull requests.
+type Noun struct{ One, Other string }
+
+// ChangeWord is the word for count change requests: n's, and "change request" or
+// "change requests" for a nil n. A line that counts or lists change requests of more
+// than one destination passes nil.
+func ChangeWord(n *Noun, count int) string {
+	if n == nil {
+		n = &Noun{One: "change request", Other: "change requests"}
+	}
+	if count == 1 {
+		return n.One
+	}
+	return n.Other
 }
 
 // contract is the description's schema, contracts/integration/v1/description.schema.json
@@ -100,8 +120,8 @@ var contract = sync.OnceValues(func() (*jsonschema.Schema, error) {
 // escaped in a string or a member name repeated in one object, the first in the
 // document, as [scan] has them; the values the document holds, how deep it nests, and
 // the first string or member name too long, as [beyond] has them; then the schema; then
-// a kind listed twice in event_kinds of the source role, as [contracts.CheckDescription]
-// has it.
+// a kind listed twice in event_kinds of the source role, or a kind of change_nouns that
+// change_kinds does not list, as [contracts.CheckDescription] has them.
 func Describe(ctx context.Context, program string) (*Description, error) {
 	ctx, cancel := context.WithTimeout(ctx, describeWait)
 	defer cancel()
@@ -158,8 +178,9 @@ func Describe(ctx context.Context, program string) (*Description, error) {
 	if err := schema.Validate(doc); err != nil {
 		return nil, fmt.Errorf("%s describe printed a description the integration contract refuses: %s", shown, failures(err, true))
 	}
-	// After the checks above, the one rule of [contracts.CheckDescription] left to break
-	// is a kind listed twice in event_kinds of the source role.
+	// After the checks above, the rules of [contracts.CheckDescription] left to break are
+	// a kind listed twice in event_kinds of the source role, and a kind of change_nouns
+	// that change_kinds does not list.
 	if err := contracts.CheckDescription(raw); err != nil {
 		return nil, fmt.Errorf("%s describe: %w", shown, err)
 	}
@@ -471,6 +492,15 @@ func read(doc map[string]any) (*Description, error) {
 		d.Credential = &Credential{Argument: role["argument"].(string)}
 		for _, h := range role["hosts"].([]any) {
 			d.Credential.Hosts = append(d.Credential.Hosts, h.(string))
+		}
+	}
+	if role, ok := roles["source"].(map[string]any); ok {
+		if nouns, ok := role["change_nouns"].(map[string]any); ok {
+			d.ChangeNouns = map[string]Noun{}
+			for k, n := range nouns {
+				noun := n.(map[string]any)
+				d.ChangeNouns[k] = Noun{One: noun["one"].(string), Other: noun["other"].(string)}
+			}
 		}
 	}
 	settings := doc["settings"].(map[string]any)

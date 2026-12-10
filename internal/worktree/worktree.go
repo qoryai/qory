@@ -244,7 +244,7 @@ func (r Remote) tracking(remote string) string {
 // request it is.
 func (r Remote) how(remote string) string {
 	if r.PR != 0 {
-		return fmt.Sprintf("pull request #%d, fetched from %s", r.PR, value(remote))
+		return fmt.Sprintf("change request #%d, fetched from %s", r.PR, value(remote))
 	}
 	return "fetched from " + value(remote)
 }
@@ -277,7 +277,7 @@ func RemoteBranch(main, branch string, o Options) (Remote, error) {
 // the request and Options.Trace receives it.
 func PullRequest(main string, n int, o Options) (Remote, error) {
 	if n < 1 {
-		return Remote{}, fmt.Errorf("%d is not a pull request number", n)
+		return Remote{}, fmt.Errorf("%d is not a change request number", n)
 	}
 	patterns := PullRefs
 	if o.PullRef != "" {
@@ -300,7 +300,7 @@ func PullRequest(main string, n int, o Options) (Remote, error) {
 		}
 	}
 	if r.Head == "" {
-		return r, fmt.Errorf("pull request %d not found on %s; looked for %s. worktree.pr in qory.yaml defines the ref your host uses, with {n} for the number; a host that publishes none takes --branch with the pull request's branch", n, value(remote), strings.Join(exports.Values(heads), ", "))
+		return r, fmt.Errorf("Set worktree.pr in qory.yaml, or use --branch: change request %d is not on %s. qory looked for %s.", n, value(remote), strings.Join(exports.Values(heads), ", "))
 	}
 	var branches []string
 	for name, s := range refs {
@@ -314,7 +314,7 @@ func PullRequest(main string, n int, o Options) (Remote, error) {
 	case 1:
 		r.Branch = branches[0]
 	default:
-		return r, fmt.Errorf("pull request %d is at the tip of %d branches of %s, %s; --branch selects the one to attach to", n, len(branches), value(remote), strings.Join(exports.Values(branches), ", "))
+		return r, fmt.Errorf("change request %d is at the tip of %d branches of %s, %s; --branch selects the one to attach to", n, len(branches), value(remote), strings.Join(exports.Values(branches), ", "))
 	}
 	return r, nil
 }

@@ -1099,7 +1099,7 @@ func (c *Config) applyWorktree(path string, w *worktreeSection) error {
 	}
 	if w.PR != nil {
 		if !strings.HasPrefix(*w.PR, "refs/") || !strings.Contains(*w.PR, "{n}") {
-			return exports.Refuse("Set worktree.pr to a ref under refs/ with {n}, as refs/pull/{n}/head.", fmt.Sprintf("worktree.pr is %s, and {n} stands for the pull request number.", exports.Value(*w.PR, true)), "worktree.pr is in "+exports.HidePath(path)+".")
+			return exports.Refuse("Set worktree.pr to a ref under refs/ with {n}, as refs/pull/{n}/head.", fmt.Sprintf("worktree.pr is %s, and {n} stands for the change request number.", exports.Value(*w.PR, true)), "worktree.pr is in "+exports.HidePath(path)+".")
 		}
 		c.Worktree.PR = *w.PR
 		c.origins["worktree.pr"] = path

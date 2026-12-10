@@ -119,13 +119,13 @@ func TestALinkedOutboxIsNotFollowed(t *testing.T) {
 }
 
 // TestAPullRequestTextThatTheDraftDoesNotAllowIsDropped is a title over its limit, a title of
-// spaces, a description with a marker line of the pull request's block, and a step key that is not a
+// spaces, a description with a qory marker line, and a step key that is not a
 // full lower-case commit id: each part is dropped with its line, and the rest stays.
 func TestAPullRequestTextThatTheDraftDoesNotAllowIsDropped(t *testing.T) {
 	for name, c := range map[string]struct{ file, line string }{
 		"long title":  {`{"title":"` + strings.Repeat("é", maxTitle+1) + `","text":"d"}`, "Title: 257 characters, over the limit of 256. qory dropped the text."},
 		"blank title": {`{"title":"  ‍","text":"d"}`, textDroppedBlank},
-		"marker line": {`{"title":"T","text":"a\n<!-- qory:end -->\nb"}`, "Description: line 2 is a marker line of the pull request's block. qory dropped the text."},
+		"marker line": {`{"title":"T","text":"a\n<!-- qory:end -->\nb"}`, "Description: line 2 is a qory marker line. qory dropped the text."},
 		"upper key":   {`{"title":"T","text":"d","steps":[{"commit":"` + strings.ToUpper(commitA) + `","step":"implement"}]}`, "1 step keys are not a full commit id of 40 or 64 lower-case hexadecimal digits. qory dropped them."},
 	} {
 		h, err := readHandoff(handoffIn(t, c.file))

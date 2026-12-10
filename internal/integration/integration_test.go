@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -524,6 +525,51 @@ func TestASourceRoleIsReadAsTheContractHasIt(t *testing.T) {
 		_, err := integration.Describe(context.Background(), program(t, c.doc))
 		if err == nil || !strings.Contains(err.Error(), "a description the integration contract refuses: "+c.want) {
 			t.Errorf("%s: %v, want %q", c.doc, err, c.want)
+		}
+	}
+}
+
+// TestTheChangeNounsOfASourceRoleAreRead describes a program whose source role has
+// change_nouns: each kind is read with its two words. A source role without them, and a
+// description with no source role, have none. A noun for a kind that change_kinds does
+// not list, and change_nouns without change_kinds, are refused.
+func TestTheChangeNounsOfASourceRoleAreRead(t *testing.T) {
+	source := func(more string) string {
+		return `{"version": 1, "name": "acme-forge", "title": "Acme forge", "program_version": "0.1.0", "settings": {"type": "object"}, "roles": {"source": {"description": "Reads the open items of Acme Forge projects.", "program": "qory-acme-forge", "setup": {"command": "qory-acme-forge setup", "help": "Asks for the address of the Acme Forge site."}, "start": "qory-acme-forge serve", "connect": "Acme Forge asks you to sign in.", "access": "In Acme Forge, open Settings to change the projects.", "disconnect": "In Acme Forge, open Settings and remove the adapter."` + more + `}}}`
+	}
+	kinds := `, "targets": true, "change_kinds": ["merge-request", "patch"]`
+	d, err := integration.Describe(context.Background(), program(t, source(kinds+`, "change_nouns": {"merge-request": {"one": "merge request", "other": "merge requests"}}`)))
+	want := map[string]integration.Noun{"merge-request": {One: "merge request", Other: "merge requests"}}
+	if err != nil || !maps.Equal(d.ChangeNouns, want) {
+		t.Errorf("change_nouns: %+v, %v, want %+v", d, err, want)
+	}
+	if d, err := integration.Describe(context.Background(), program(t, source(kinds))); err != nil || d.ChangeNouns != nil {
+		t.Errorf("a source role without change_nouns: %+v, %v", d, err)
+	}
+	if d, err := integration.Describe(context.Background(), program(t, string(fixture(t, "acme-tracker.json")))); err != nil || d.ChangeNouns != nil {
+		t.Errorf("a description without change_nouns: %+v, %v", d, err)
+	}
+	for _, c := range []struct{ more, want string }{
+		{kinds + `, "change_nouns": {"reply": {"one": "reply", "other": "replies"}}`, `List the kind "reply" in change_kinds of the source role`},
+		{`, "change_nouns": {"patch": {"one": "patch", "other": "patches"}}`, "a description the integration contract refuses: "},
+	} {
+		if _, err := integration.Describe(context.Background(), program(t, source(c.more))); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want %q", c.more, err, c.want)
+		}
+	}
+}
+
+// TestChangeWordIsTheNounOrChangeRequest has the noun's word for one and for many, and
+// "change request" and "change requests" with no noun.
+func TestChangeWordIsTheNounOrChangeRequest(t *testing.T) {
+	noun := &integration.Noun{One: "merge request", Other: "merge requests"}
+	for _, c := range []struct {
+		noun  *integration.Noun
+		count int
+		want  string
+	}{{nil, 1, "change request"}, {nil, 2, "change requests"}, {noun, 1, "merge request"}, {noun, 2, "merge requests"}} {
+		if got := integration.ChangeWord(c.noun, c.count); got != c.want {
+			t.Errorf("ChangeWord(%v, %d) = %q, want %q", c.noun, c.count, got, c.want)
 		}
 	}
 }

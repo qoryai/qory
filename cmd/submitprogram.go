@@ -18,18 +18,19 @@ import (
 	"github.com/qoryai/qory/internal/secretmask"
 )
 
-// The words of the submit program's run. Each states the cause only: line 1 has at most 100
-// characters with its prefix, and the values follow on indented lines. textProgramLine is a line
-// of the program's standard error, masked.
+// The words of the submit program's run. Each states the cause only, and the values follow on
+// indented lines. With the words "change request", line 1 has at most 100 characters with its
+// prefix; a longer word of an integration can pass that. The first %s of each text that has a word for a change request is that word, see
+// [changeNouns.one]. textProgramLine is a line of the program's standard error, masked.
 const (
 	textProgramLine     = "qory run: submit program: %s"
-	textProgramFailed   = "qory run: The submit program failed, so qory has no pull request address.\n  Exit code: %d.\n  Pull request of the repository: program-failed."
-	textProgramTimeout  = "qory run: The submit program ran past its limit, so qory has no pull request address.\n  Limit: %s.\n  Pull request of the repository: program-timeout."
-	textProgramNoStart  = "qory run: The submit program did not start, so a repository has no pull request.\n  Cause: %s\n  Pull request of the repository: program-failed."
-	textProgramTooMany  = "qory run: The submit program did not run, so a repository has no pull request.\n  Cause: the repository has %d commits, and the program takes at most %d.\n  Pull request of the repository: program-failed."
-	textProgramNoDraft  = "qory run: The submit program did not print all pull request lines, so qory has no address.\n  Exit code: %d.\n  Pull request of the repository: program-failed."
+	textProgramFailed   = "qory run: The submit program failed, so qory has no %s address.\n  Exit code: %d."
+	textProgramTimeout  = "qory run: The submit program ran past its limit, so qory has no %s address.\n  Limit: %s."
+	textProgramNoStart  = "qory run: The submit program did not start, so the repository has no %s.\n  Cause: %s"
+	textProgramTooMany  = "qory run: The submit program did not run, so the repository has no %s.\n  Cause: the repository has %d commits, and the program takes at most %d."
+	textProgramNoDraft  = "qory run: The submit program did not print all draft_ lines, so qory has no %s address.\n  Exit code: %d."
 	textProgramLeftOut  = "qory run: The submit program printed a line that qory cannot use, so qory left it out.\n  Line %d: %s."
-	textProgramNoFolder = "qory run: The submit program did not run, so a repository has no pull request.\n  Cause: %s\n  Pull request of the repository: program-failed."
+	textProgramNoFolder = "qory run: The submit program did not run, so the repository has no %s.\n  Cause: %s"
 )
 
 // maxProgramLines is how many lines of the program's standard error the step prints, and
@@ -72,15 +73,16 @@ type programEnd struct {
 // apply runs the program on document, once for each repository that the run pushed, and returns
 // the document with each repository's draft, as the program's lines give it, or with the
 // reason it has none; qory checks the commit_url lines and keeps none. Each line that the program
-// printed on its standard error goes to w. An error is a ctx that ended, which cuts the step.
-func (p *submitProgram) apply(ctx context.Context, w io.Writer, document *draftDocument) (*draftDocument, error) {
+// printed on its standard error goes to w. nouns finds the word for a change request at a
+// repository's system. An error is a ctx that ended, which cuts the step.
+func (p *submitProgram) apply(ctx context.Context, w io.Writer, document *draftDocument, nouns changeNouns) (*draftDocument, error) {
 	out := *document
 	out.Repositories = slices.Clone(document.Repositories)
 	for i, r := range document.Repositories {
 		if r.Base == nil || len(r.Commits) == 0 {
 			continue
 		}
-		result, err := p.applyTo(ctx, w, document, r)
+		result, err := p.applyTo(ctx, w, document, r, nouns.one(r.System, pullRequestType))
 		if err != nil {
 			return nil, err
 		}
@@ -93,8 +95,9 @@ func (p *submitProgram) apply(ctx context.Context, w io.Writer, document *draftD
 // the session wrote text, and no program has run yet.
 var placeholder = noDraft(noneNoProgram, 0)
 
-// applyTo runs the program for repository r of document and returns r with its results.
-func (p *submitProgram) applyTo(ctx context.Context, w io.Writer, document *draftDocument, r draftRepository) (draftRepository, error) {
+// applyTo runs the program for repository r of document and returns r with its results. noun
+// is the word for one change request at r's system.
+func (p *submitProgram) applyTo(ctx context.Context, w io.Writer, document *draftDocument, r draftRepository, noun string) (draftRepository, error) {
 	fail := func(reason string, exit int) draftRepository {
 		if bytes.Equal(r.Draft, placeholder) {
 			r.Draft = noDraft(reason, exit)
@@ -106,20 +109,20 @@ func (p *submitProgram) applyTo(ctx context.Context, w io.Writer, document *draf
 		commits[i] = c.Commit
 	}
 	if len(commits) > maxSubmitCommits {
-		fmt.Fprintf(w, textProgramTooMany+"\n", len(commits), maxSubmitCommits)
+		fmt.Fprintf(w, textProgramTooMany+"\n", noun, len(commits), maxSubmitCommits)
 		// The program did not run, so its exit is 1, as the contract has it for a program that
 		// did not start.
 		return fail(noneProgramFailed, contracts.SubmitExitForge), nil
 	}
 	dir, err := os.MkdirTemp("", "qory-submit-")
 	if err != nil {
-		fmt.Fprintf(w, textProgramNoFolder+"\n", shownError(err))
+		fmt.Fprintf(w, textProgramNoFolder+"\n", noun, shownError(err))
 		return fail(noneProgramFailed, contracts.SubmitExitForge), nil
 	}
 	defer os.RemoveAll(dir)
 	input, err := p.input(document, r, commits, dir)
 	if err != nil {
-		fmt.Fprintf(w, textProgramNoFolder+"\n", shownError(err))
+		fmt.Fprintf(w, textProgramNoFolder+"\n", noun, shownError(err))
 		return fail(noneProgramFailed, contracts.SubmitExitForge), nil
 	}
 	end := p.run(ctx, input, dir)
@@ -155,16 +158,16 @@ func (p *submitProgram) applyTo(ctx context.Context, w io.Writer, document *draf
 	}
 	switch {
 	case rec.Failed.Reason == contracts.SubmitProgramTimeout:
-		fmt.Fprintf(w, textProgramTimeout+"\n", p.limitOrDefault())
+		fmt.Fprintf(w, textProgramTimeout+"\n", noun, p.limitOrDefault())
 	case rec.Failed.Reason == contracts.SubmitLoginNeeded:
 		// The program printed the login command as the first line of its standard error, which
 		// the step has printed above. The branch stays pushed.
 	case end.startErr != "":
-		fmt.Fprintf(w, textProgramNoStart+"\n", shownText(end.startErr))
+		fmt.Fprintf(w, textProgramNoStart+"\n", noun, shownText(end.startErr))
 	case end.exit == contracts.SubmitExitDone:
-		fmt.Fprintf(w, textProgramNoDraft+"\n", end.exit)
+		fmt.Fprintf(w, textProgramNoDraft+"\n", noun, end.exit)
 	default:
-		fmt.Fprintf(w, textProgramFailed+"\n", end.exit)
+		fmt.Fprintf(w, textProgramFailed+"\n", noun, end.exit)
 	}
 	r.Draft = noDraft(rec.Failed.Reason, exit)
 	return r, nil
