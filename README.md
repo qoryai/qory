@@ -86,7 +86,7 @@ More: [docs/harness.md](docs/harness.md).
 
 ```sh
 qory worktree add feature     # ../wt-feature, on branch feature, harness composed
-qory worktree add --pr 7      # check out pull request 7
+qory worktree add --pr 7      # check out change request 7
 qory worktree remove          # remove the worktree and its branch
 ```
 

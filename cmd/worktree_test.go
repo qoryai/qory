@@ -1099,7 +1099,7 @@ func TestWorktreeAddAttachesToPullRequest(t *testing.T) {
 	wt := filepath.Join(filepath.Dir(root), "wt-topic")
 	wants(t, out, "worktree topic")
 	wantsRow(t, out, "path", "../wt-topic")
-	wantsRow(t, out, "branch", "topic  (pull request #7, fetched from origin)")
+	wantsRow(t, out, "branch", "topic  (change request #7, fetched from origin)")
 	wantsRow(t, out, "pushes to", "origin/topic")
 	if got := gitOut(t, wt, "rev-parse", "HEAD"); got != topic {
 		t.Errorf("HEAD %s, want the pull request's %s", got, topic)
@@ -1115,8 +1115,8 @@ func TestWorktreeAddAttachesToPullRequest(t *testing.T) {
 	}
 	wt = filepath.Join(filepath.Dir(root), "wt-review")
 	wantsRow(t, out, "path", "../wt-review")
-	wantsRow(t, out, "branch", "pr-8  (pull request #8, fetched from origin)")
-	wantsRow(t, out, "pulls from", "origin refs/pull/8/head  (on no branch of the remote, as for a pull request from a fork or from a deleted branch; a push from here goes nowhere)")
+	wantsRow(t, out, "branch", "pr-8  (change request #8, fetched from origin)")
+	wantsRow(t, out, "pulls from", "origin refs/pull/8/head  (on no branch of the remote; a push from here goes nowhere)")
 	lacks(t, out, "pushes to")
 	if got := gitOut(t, wt, "rev-parse", "HEAD"); got != fork {
 		t.Errorf("HEAD %s, want the pull request's %s", got, fork)
@@ -1137,7 +1137,7 @@ func TestWorktreeAddAttachesToPullRequest(t *testing.T) {
 	wantsRow(t, out, "path", "../wt-topic")
 	wantsRow(t, out, "branch", "topic  (already there)")
 	_, err = run(t, "wa", "--pr", "10", "--no-compose")
-	if err == nil || !strings.HasPrefix(err.Error(), "pull request 10 not found on origin; looked for refs/pull/10/head, refs/merge-requests/10/head, refs/pull-requests/10/from. worktree.pr in qory.yaml defines the ref your host uses") || cmd.ExitCode(err) != cmd.ExitInput {
+	if err == nil || err.Error() != "Set worktree.pr in qory.yaml, or use --branch: change request 10 is not on origin. qory looked for refs/pull/10/head, refs/merge-requests/10/head, refs/pull-requests/10/from." || cmd.ExitCode(err) != cmd.ExitInput {
 		t.Fatalf("no such pull request: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(root), "wt-pr-10")); err == nil {
@@ -1148,7 +1148,7 @@ func TestWorktreeAddAttachesToPullRequest(t *testing.T) {
 	}
 	runGit(t, dev, "push", "--quiet", "origin", "topic:refs/heads/topic-copy")
 	_, err = run(t, "wa", "--pr", "7", "--no-compose")
-	if err == nil || err.Error() != "pull request 7 is at the tip of 2 branches of origin, topic, topic-copy; --branch selects the one to attach to" {
+	if err == nil || err.Error() != "change request 7 is at the tip of 2 branches of origin, topic, topic-copy; --branch selects the one to attach to" {
 		t.Fatalf("two branches: %v", err)
 	}
 	configure(t, root, nil, []string{"  pr: refs/changes/{n}/head"})
@@ -1161,8 +1161,8 @@ func TestWorktreeAddAttachesToPullRequest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	wantsRow(t, out, "branch", "pr-11  (pull request #11, fetched from origin)")
-	wantsRow(t, out, "pulls from", "origin refs/changes/11/head  (on no branch of the remote, as for a pull request from a fork or from a deleted branch; a push from here goes nowhere)")
+	wantsRow(t, out, "branch", "pr-11  (change request #11, fetched from origin)")
+	wantsRow(t, out, "pulls from", "origin refs/changes/11/head  (on no branch of the remote; a push from here goes nowhere)")
 	out, err = run(t, "config")
 	if err != nil {
 		t.Fatal(err)
@@ -1173,7 +1173,7 @@ func TestWorktreeAddAttachesToPullRequest(t *testing.T) {
 		t.Fatalf("both flags: %v", err)
 	}
 	_, err = run(t, "wa", "--pr", "0")
-	if err == nil || err.Error() != "--pr takes a pull request number, got 0" {
+	if err == nil || err.Error() != "--pr takes a change request number, got 0" {
 		t.Fatalf("pr 0: %v", err)
 	}
 }

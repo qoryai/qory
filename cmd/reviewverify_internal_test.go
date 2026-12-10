@@ -8,13 +8,17 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/qoryai/forager/wall"
 	"github.com/qoryai/integrations/contracts"
 
 	"github.com/qoryai/qory/internal/exports"
+	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/runapi"
 )
 
@@ -43,7 +47,7 @@ func prFile(head, base string) string {
 // numbers and times, as artifacts that have the name of a delivered type's artifact for
 // the target, one for each type of the versions, each written in the stage st_b, and whose
 // file downloads return the content of the version.
-func pullRequestClient(t *testing.T, versions ...prVersion) *runapi.Client {
+func pullRequestServer(t *testing.T, versions ...prVersion) *httptest.Server {
 	t.Helper()
 	var types []string
 	lists := map[string][]string{}
@@ -72,6 +76,10 @@ func pullRequestClient(t *testing.T, versions ...prVersion) *runapi.Client {
 	index := `{"version":1,"artifacts":[` + strings.Join(artifacts, ",") + `]}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := strings.TrimPrefix(r.URL.Path, "/v1/runs/r")
+		if path == "/work-item" {
+			_, _ = w.Write([]byte(`{"version":1,"stage":{"id":"st_aaa","name":"Verify","slug":"verify","round":1,"rounds":3,"state":null}}`))
+			return
+		}
 		if path == "/artifacts" {
 			_, _ = w.Write([]byte(index))
 			return
@@ -88,12 +96,30 @@ func pullRequestClient(t *testing.T, versions ...prVersion) *runapi.Client {
 		http.NotFound(w, r)
 	}))
 	t.Cleanup(server.Close)
+	return server
+}
+
+// pullRequestClient is the client of the run API of [pullRequestServer].
+func pullRequestClient(t *testing.T, versions ...prVersion) *runapi.Client {
+	t.Helper()
+	server := pullRequestServer(t, versions...)
 	client, err := runapi.New(server.URL+"/v1/runs/r", server.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
 	return client
 }
+
+// serverRun is an opened run on the system forge whose run API is server's.
+type serverRun struct {
+	openedRun
+	server *httptest.Server
+}
+
+func (r serverRun) RunAPI() (*http.Client, string, error) {
+	return r.server.Client(), r.server.URL + "/v1/runs/r", nil
+}
+func (r serverRun) System() string { return "forge" }
 
 // pushedBy is an entry of the work item's pushed commits: commit pushed by run to the
 // repository acme/shop on forge.
@@ -173,7 +199,7 @@ func TestPushedBaseOfAcceptsOnlyAStartOfTheWritersRun(t *testing.T) {
 	// otherSystem is a commit of the path of the target on another system.
 	otherSystem := pushedBy("run_1", c('5'))
 	otherSystem.System = "other-forge"
-	const stopped = "The base of the pull request is not the start of its run, so the review did not start"
+	const stopped = "The base of the change request is not the start of its run, so the review did not start"
 
 	// run_1 pushed a1 and then a2, and run_w pushed w1 and then the head.
 	before := []runapi.PushedEntry{pushedBy("run_1", a1), pushedBy("run_1", a2)}
@@ -361,7 +387,7 @@ func TestPushedBaseOfStopsWhenTheTargetMovedAfterTheBuild(t *testing.T) {
 	if got, err := pushedBaseOf(t.Context(), client, snapshot, types, target, t1, head); err != nil || got != t1 {
 		t.Errorf("with the target at %s pushedBaseOf returned %q and %v, want that base", t1, got, err)
 	}
-	want := "The base of the pull request is not the start of its run, so the review did not start" +
+	want := "The base of the change request is not the start of its run, so the review did not start" +
 		" Version 1 of pull-request, written by run run_w, has the base " + t1 + ", and the run started at the target version " + t2
 	if got, err := pushedBaseOf(t.Context(), client, snapshot, types, target, t2, head); !hasStop(err, want) || got != "" {
 		t.Errorf("with the target at %s pushedBaseOf returned %q and %v, want the stop %q", t2, got, err, want)
@@ -390,7 +416,7 @@ func TestPushedBaseOfStopsWhenTheFileOfAVersionBeforeIsUnreadable(t *testing.T) 
 
 // TestPushedBaseOfStopsWhenTheFileOfThePullRequestVersionIsUnreadable: the version of the
 // stage's input that records the base is read first, and a failed read of its file stops
-// the run with the line for the pull request version, not the line for an earlier run.
+// the run with the line for the change request version, not the line for an earlier run.
 func TestPushedBaseOfStopsWhenTheFileOfThePullRequestVersionIsUnreadable(t *testing.T) {
 	head, version := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	types := []exports.ProcessType{pullRequestSchemaType(t)}
@@ -400,8 +426,54 @@ func TestPushedBaseOfStopsWhenTheFileOfThePullRequestVersionIsUnreadable(t *test
 		Inputs:        []runapi.Input{{Type: "pull-request", Version: &runapi.VersionRef{ID: "av_1"}}},
 	}
 	client := pullRequestClient(t, prVersion{id: "av_1", writer: "run", run: "run_w", content: prFile(head, version), unreadable: true})
-	const want = "Fetching the pull request version failed, so the review did not start"
+	const want = "Fetching the change request version failed, so the review did not start"
 	if got, err := pushedBaseOf(t.Context(), client, snapshot, types, target, version, head); !hasStop(err, want) || got != "" {
 		t.Errorf("pushedBaseOf returned %q and %v, want the stop %q", got, err, want)
+	}
+	noAddress := &contracts.Target{Collection: "R_1001"}
+	if _, err := pushedBaseOf(t.Context(), client, snapshot, types, noAddress, version, head); !hasStop(err, "The run has no base commit for the diff, so the review did not start") {
+		t.Errorf("with a target that has no address pushedBaseOf returned %v, want the stop for no base", err)
+	}
+}
+
+// TestThePlanOfTheReviewAfterVerifyStopsOnAVersionItCannotUse is the plan of the review
+// after Verify with no stored base: it stops for a version file that is not read and for a
+// base that is no start, and both stops say "change request".
+func TestThePlanOfTheReviewAfterVerifyStopsOnAVersionItCannotUse(t *testing.T) {
+	head, t1, t2 := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	cwd := t.TempDir()
+	if err := os.Mkdir(filepath.Join(cwd, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name    string
+		version prVersion
+		want    string
+	}{
+		{"a file that is not read", prVersion{id: "av_1", writer: "run", run: "run_w", content: prFile(head, t1), unreadable: true},
+			"Fetching the change request version failed, so the review did not start"},
+		{"a base that is no start", prVersion{id: "av_1", writer: "run", run: "run_w", content: prFile(head, t1)},
+			"The base of the change request is not the start of its run, so the review did not start"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			spec := &runSpec{}
+			spec.Wall = &wall.Docker{}
+			spec.Dir, spec.Mounts = cwd, []wall.Mount{{Path: cwd}}
+			_, err := planVerifyReview(t.Context(), reviewJoinSetup{
+				run: serverRun{server: pullRequestServer(t, c.version)}, spec: spec, workflow: "review-changes", root: cwd, cwd: cwd,
+				branch: &preparation.WorkBranch{Repositories: []preparation.WorkRepository{{Dir: ".", Path: "acme/shop", Commit: head}}},
+				number: 2, runtime: "claude", findings: stagedRun(t, newFakeApiary()), res: reviewGroupResult(),
+				target: &contracts.Target{Collection: "R_1001", Address: &contracts.TargetAddress{System: "forge", Path: "acme/shop"}},
+				snapshot: &runapi.Snapshot{
+					PushedCommits: []runapi.PushedEntry{pushedBy("run_w", strings.Repeat("4", 40)), pushedBy("run_w", head)},
+					Inputs:        []runapi.Input{{Type: "pull-request", Version: &runapi.VersionRef{ID: "av_1"}}},
+				},
+				types: []exports.ProcessType{pullRequestSchemaType(t)}, targetVersion: t2,
+				steps: &stepsPlan{}, stepResults: t.TempDir(),
+			})
+			if !hasStop(err, c.want) {
+				t.Errorf("the plan returned %v, want the stop %q", err, c.want)
+			}
+		})
 	}
 }

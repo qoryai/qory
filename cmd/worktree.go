@@ -160,7 +160,7 @@ A new branch starts from --base, else worktree.base, else the remote's HEAD bran
 branch that exists, here or on the remote, is checked out as it is. With --base, it is
 moved onto the base, after a question or at once with --rebase.
 
---branch attaches to a branch of the remote. --pr attaches to a pull request, by number.
+--branch attaches to a branch of the remote. --pr attaches to a change request, by number.
 With either, <branch> only names the worktree.
 
 Then qory links and copies what worktree.link and worktree.copy list, runs
@@ -173,13 +173,13 @@ More: https://github.com/qoryai/qory/blob/main/docs/worktrees.md`,
 		Example: `  qory worktree add feature                # ../wt-feature, on branch feature
   qory worktree add feature --base v1.2.0  # start from a tag
   qory worktree add --branch feature       # go on with a branch pushed from elsewhere
-  qory worktree add --pr 7                 # check out pull request 7
+  qory worktree add --pr 7                 # check out change request 7
   qory worktree add review --pr 7          # the same, in ../wt-review`,
 		Args: maxArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			defer buzzing(cmd)()
 			if cmd.Flags().Changed("pr") && pr < 1 {
-				return input(fmt.Errorf("--pr takes a pull request number, got %d", pr))
+				return input(fmt.Errorf("--pr takes a change request number, got %d", pr))
 			}
 			if len(args) == 0 && remoteBranch == "" && pr == 0 {
 				return input(fmt.Errorf("%s takes a branch name, or --branch or --pr to select which branch of the remote to attach to", cmd.CommandPath()))
@@ -254,7 +254,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/worktrees.md`,
 	}
 	c.Flags().StringVar(&base, "base", "", "the branch, tag or commit a new branch starts from, or an existing one moves onto (qory.yaml: worktree.base; default: the remote's HEAD branch)")
 	c.Flags().StringVar(&remoteBranch, "branch", "", "a branch of the remote to attach to; <branch> then names the worktree")
-	c.Flags().IntVar(&pr, "pr", 0, "a pull request of the remote to attach to, by number; <branch> then names the worktree")
+	c.Flags().IntVar(&pr, "pr", 0, "a change request of the remote to attach to, by number; <branch> then names the worktree")
 	c.Flags().BoolVar(&rebase, "rebase", false, "move a branch that already exists onto --base without asking")
 	c.MarkFlagsMutuallyExclusive("branch", "pr", "base")
 	c.Flags().BoolVar(&offline, "offline", false, "skip the fetch; use the refs already fetched")
@@ -292,7 +292,7 @@ func printAdded(u *ui.UI, main string, a worktree.Added) {
 		rows = append(rows, [2]string{"pushes to", exports.Value(a.Upstream, false)})
 	}
 	if a.Head != "" {
-		rows = append(rows, [2]string{"pulls from", exports.Value(a.Head, false) + "  (on no branch of the remote, as for a pull request from a fork or from a deleted branch; a push from here goes nowhere)"})
+		rows = append(rows, [2]string{"pulls from", exports.Value(a.Head, false) + "  (on no branch of the remote; a push from here goes nowhere)"})
 	}
 	for _, p := range a.Linked {
 		rows = append(rows, [2]string{"linked", exports.Value(p.To, false) + "  (" + from(p) + ")"})

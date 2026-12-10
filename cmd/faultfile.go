@@ -25,7 +25,7 @@ const (
 	textFault           = "Fix the fault that the harness reports: %s"
 	textFaultUnread     = "Fix the fault file of the harness to match contracts/harness/v1/fault.schema.json. The harness left a fault file that qory cannot read: %s."
 	textFaultPushed     = "\n  The harness left .qory/outbox/fault.json, so qory pushed nothing and stored no output."
-	textFaultLocal      = "\n  The harness left .qory/outbox/fault.json, so qory pushed nothing and opened no pull request."
+	textFaultLocal      = "\n  The harness left .qory/outbox/fault.json, so qory pushed nothing."
 	textFaultFileTooBig = "the file has more than %d bytes"
 )
 

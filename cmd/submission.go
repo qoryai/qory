@@ -63,8 +63,8 @@ type pullRequestFile struct {
 // The words of the local submit step on the pull-request output: line 1 is the fix, then the
 // file and the cause, or the parts that it dropped.
 const (
-	textHandoffIgnored = "qory run: Fix the pull-request output: qory cannot read it, so qory opens no pull request.\n  File: %s.\n  Cause: %s"
-	textHandoffDropped = "qory run: Fix the pull-request output: qory dropped a part that a pull request does not allow."
+	textHandoffIgnored = "qory run: Fix the pull-request output: qory cannot read it.\n  File: %s.\n  Cause: %s"
+	textHandoffDropped = "qory run: Fix the pull-request output: qory dropped parts of it."
 )
 
 // readHandoff reads the pull-request output of the copy at root. A root that is "" or a file
@@ -141,7 +141,7 @@ const (
 	textDroppedBlank       = "Title: has no character that is not a space, U+200C or U+200D. qory dropped the text."
 	textDroppedControl     = "Title: has a control character at character %d. qory dropped the text."
 	textDroppedNUL         = "Description: has a NUL character at character %d. qory dropped the text."
-	textDroppedMarker      = "Description: line %d is a marker line of the pull request's block. qory dropped the text."
+	textDroppedMarker      = "Description: line %d is a qory marker line. qory dropped the text."
 	textDroppedChar        = "Remove the character %U at character %d of the description. qory dropped the text."
 	textDroppedStepControl = "Step of commit %s: has a control, invisible, direction or separator character. qory dropped the step."
 	textDroppedFurtherCtl  = "%d further steps have a control, invisible, direction or separator character. qory dropped them."

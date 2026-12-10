@@ -48,6 +48,10 @@ type ForagerIntegration struct {
 	// Path and Version are the program found and the version its description contains,
 	// set by [Forager.Expand].
 	Path, Version string
+	// Hosts are the hosts of the credential role and ChangeNouns the description's
+	// words for a change request by kind, both set by [Forager.Expand].
+	Hosts       []string
+	ChangeNouns map[string]integration.Noun
 }
 
 // readIntegrations reads the integrations section, a mapping from a key to an entry,
@@ -269,6 +273,7 @@ func (r *Forager) Expand(ctx context.Context, e Expansion) error {
 		}
 		// The version is the program's to word, and is printed as a terminal takes it.
 		in.Path, in.Version = found, integration.Printable(d.ProgramVersion)
+		in.Hosts, in.ChangeNouns = d.Credential.Hosts, d.ChangeNouns
 		if own[in.Key] {
 			continue
 		}
@@ -280,6 +285,26 @@ func (r *Forager) Expand(ctx context.Context, e Expansion) error {
 	}
 	r.Credentials = append(r.Credentials, defined...)
 	r.expanded = true
+	return nil
+}
+
+// ChangeNoun is the words for a change request of kind at system, a host: those of the
+// first integration that [Forager.Expand] described whose credential hosts contain
+// system and whose description has words for kind. With two such integrations, the
+// first in the order of forager.yaml wins. An integration whose credential the file's
+// credentials section defines counts too, when Expand described it: its description
+// has the hosts and the words. It is nil for a nil r, with no such integration, and
+// before Expand, so the caller writes "change request", as [integration.ChangeWord]
+// does for nil.
+func (r *Forager) ChangeNoun(system, kind string) *integration.Noun {
+	if r == nil {
+		return nil
+	}
+	for _, in := range r.Integrations {
+		if noun, ok := in.ChangeNouns[kind]; ok && slices.Contains(in.Hosts, strings.ToLower(system)) {
+			return &noun
+		}
+	}
 	return nil
 }
 

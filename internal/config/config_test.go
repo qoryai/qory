@@ -136,7 +136,7 @@ func TestLoadRefusesAMistake(t *testing.T) {
 		{"worktree: {link: [{to: .env}]}\n", "Give every entry of worktree.link a path.\n  An entry is a path inside the checkout, or {from: <path>, to: <path in the worktree>}, and one has none."},
 		{"worktree: {link: [\"\"]}\n", "Give every entry of worktree.link a path.\n  An entry is a path inside the checkout, or {from: <path>, to: <path in the worktree>}, and one has none."},
 		{"worktree: {link: [{from: .env, to: ../.env}]}\n", "Set the to of the entry of worktree.link to a path inside the worktree.\n  worktree.link maps .env to \"../.env\", which is not one."},
-		{"worktree: {pr: \"pull/{n}\"}\n", "Set worktree.pr to a ref under refs/ with {n}, as refs/pull/{n}/head.\n  worktree.pr is \"pull/{n}\", and {n} stands for the pull request number."},
+		{"worktree: {pr: \"pull/{n}\"}\n", "Set worktree.pr to a ref under refs/ with {n}, as refs/pull/{n}/head.\n  worktree.pr is \"pull/{n}\", and {n} stands for the change request number."},
 		{"git: {timeout: soon}\n", "Set git.timeout to a duration above zero, such as 10m.\n  The value is \"soon\"."},
 		{"git: {timeout: 0s}\n", "Set git.timeout to a duration above zero, such as 10m.\n  The value is \"0s\"."},
 		{"git: {cache: \"\"}\n", "Set git.cache to a directory, or remove it.\n  git.cache is empty."},

@@ -235,7 +235,7 @@ func TestALocalRunWhoseListOfCommitsFailsSaysNoRunCode(t *testing.T) {
 	}
 	c := &runCopy{root: root, repos: []runcopy.Repository{{Base: strings.Repeat("1", 40)}}, landed: map[string]string{"": "qory/run-1"}}
 	var out strings.Builder
-	if drafts := c.submitLocal(context.Background(), &out, nil, true); drafts != nil {
+	if drafts := c.submitLocal(context.Background(), &out, nil, nil, true); drafts != nil {
 		t.Errorf("the step returned the drafts %q", drafts)
 	}
 	lines := out.String()

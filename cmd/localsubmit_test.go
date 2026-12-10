@@ -276,7 +276,7 @@ func TestALocalRunWithARefusingCheckPushesNothing(t *testing.T) {
 	if n := timesStarted(t, started); n != 0 {
 		t.Errorf("the program started %d times, want 0", n)
 	}
-	wants(t, out, "qory run: Fix the cause below, then run again: a push check stopped the push.\n  qory pushed nothing and opened no pull request.")
+	wants(t, out, "qory run: Fix the cause below, then run again: a push check stopped the push.\n  qory pushed nothing.\n")
 	wants(t, out, "a key is in a commit")
 }
 
@@ -302,7 +302,7 @@ func TestALocalRunWithNoCheckPushesNothing(t *testing.T) {
 	if n := strings.Count(out, line); n != 1 {
 		t.Errorf("the output has the line %d times, want 1:\n%s", n, out)
 	}
-	wants(t, out, line+"\n  qory pushed nothing and opened no pull request; open each pull request by hand if you want one.\n  Branch: "+runBranchOf(t, out)+" in "+root+".\n")
+	wants(t, out, line+"\n  qory pushed nothing.\n  Branch: "+runBranchOf(t, out)+" in "+root+".\n")
 	lacks(t, out, "hand-off")
 	if got := pushedBranches(t, bare); got != "" {
 		t.Errorf("the bare repository has %q, want none", got)
@@ -472,7 +472,7 @@ func TestALocalRunWithNoCheckNamesEachBranchWithItsRepository(t *testing.T) {
 		t.Fatalf("the output has the commit lines %q, want two with different branch names:\n%s", lines, out)
 	}
 	wants(t, out, "qory run: Push each branch by hand: the key and scope push checks of qory run are not registered.\n"+
-		"  qory pushed nothing and opened no pull request; open each pull request by hand if you want one.\n"+strings.Join(lines, "\n")+"\n")
+		"  qory pushed nothing.\n"+strings.Join(lines, "\n")+"\n")
 	if got := pushedBranches(t, bare); got != "" || timesStarted(t, started) != 0 {
 		t.Errorf("pushed %q and started %d programs, want none", got, timesStarted(t, started))
 	}
@@ -594,7 +594,7 @@ func TestALocalRunWithTwoPushAddressesPushesNothing(t *testing.T) {
 // branch, then how to list the configured addresses and the two commands that leave one.
 func pushURLsText(n int) string {
 	return fmt.Sprintf("qory run: Remove the extra push addresses of remote origin, so it has one.\n"+
-		"  The remote origin has %d push addresses, so qory pushed nothing and opened no pull request.\n  Branch: qory/run-", n)
+		"  The remote origin has %d push addresses, so qory pushed nothing.\n  Branch: qory/run-", n)
 }
 
 // pushURLsHow is the lines of the text of a remote origin with several push addresses that follow
@@ -646,19 +646,99 @@ func lastLines(out string, n int) []string {
 }
 
 // TestALocalRunPrintsTheAddressOfItsDraftAsItsLastLine is a program that returns the five draft
-// lines: the output ends with `Pull request: <address>`, once, after the line with the record.
+// lines: the output ends with `Change request: <address>`, once, after the line with the record.
 func TestALocalRunPrintsTheAddressOfItsDraftAsItsLastLine(t *testing.T) {
 	_, _, started := localProgramCheckout(t)
 	writeFile(t, started+".out", draftLines)
 	passingCheck(t)
 	out := runLocal(t, handsOffText(t))
-	const want = "Pull request: https://git.example.com/acme/app/pull/7"
-	if got := lastLines(out, 1); got[0] != want || strings.Count(out, "Pull request: ") != 1 {
-		t.Errorf("the last line is %q with %d pull request lines, want %q once:\n%s", got, strings.Count(out, "Pull request: "), want, out)
+	const want = "Change request: https://git.example.com/acme/app/pull/7"
+	if got := lastLines(out, 1); got[0] != want || strings.Count(out, "Change request: ") != 1 {
+		t.Errorf("the last line is %q with %d draft lines, want %q once:\n%s", got, strings.Count(out, "Change request: "), want, out)
 	}
 	if strings.Index(out, "the record is in") > strings.Index(out, want) {
-		t.Errorf("the pull request line is before the record line:\n%s", out)
+		t.Errorf("the draft line is before the record line:\n%s", out)
 	}
+}
+
+// declaredForge adds an integration to forager.yaml whose credential hosts are host and whose
+// words for a change request of the kind pull-request are "merge request" and "merge
+// requests". forager.yaml must be there. Its program answers describe and the credential role.
+func declaredForge(t *testing.T, host string) {
+	t.Helper()
+	program := filepath.Join(t.TempDir(), "acme-forge")
+	writeFile(t, program, `#!/bin/sh
+case "$1" in
+describe) cat <<'EOF'
+{"version": 1, "name": "acme-forge", "title": "Acme forge", "program_version": "0.1.0", "settings": {"type": "object"}, "roles": {"credential": {"argument": "[a-z/]+", "hosts": ["`+host+`"]}, "source": {"description": "Reads the open items of Acme Forge projects.", "program": "acme-forge", "setup": {"command": "acme-forge setup", "help": "Asks for the address of the Acme Forge site."}, "start": "acme-forge serve", "connect": "Acme Forge asks you to sign in.", "access": "In Acme Forge, open Settings to change the projects.", "disconnect": "In Acme Forge, open Settings and remove the adapter.", "targets": true, "change_kinds": ["pull-request"], "change_nouns": {"pull-request": {"one": "merge request", "other": "merge requests"}}}}}
+EOF
+;;
+credential) echo '{"version": 1, "token": "forge-token", "expires_at": "2099-01-01T00:00:00Z", "apply": [{"hosts": ["`+host+`"], "scheme": "bearer"}]}' ;;
+*) exit 64 ;;
+esac
+`)
+	if err := os.Chmod(program, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml")
+	writeFile(t, file, readText(t, file)+"gateway:\n  integrations:\n    forge: {program: "+program+"}\n")
+}
+
+// runLocalWithForge is [runLocal] of a run whose policy selects the integration of
+// [declaredForge] for git.example.com, so qory describes it.
+func runLocalWithForge(t *testing.T, agent func(session.SessionSpec)) string {
+	t.Helper()
+	declaredForge(t, "git.example.com")
+	policy := filepath.Join(t.TempDir(), "policy.yaml")
+	writeFile(t, policy, "version: 1\negress:\n  mode: observe\ncredentials:\n  - {name: forge, argument: acme/app}\n")
+	agentInCopy(t, agent)
+	out, err := run(t, "run", "--policy", policy, "claude", "--", "-p", "hi")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	return out
+}
+
+// TestALocalRunCallsADraftByTheWordOfItsIntegration is a local run whose policy selects an
+// integration of forager.yaml with git.example.com among its credential hosts and the words
+// "merge request" for the kind pull-request: the last line is `Merge request: <address>`. The
+// same run pushed to a host that no integration has gets `Change request: <address>`, see
+// [TestALocalRunPrintsTheAddressOfItsDraftAsItsLastLine].
+func TestALocalRunCallsADraftByTheWordOfItsIntegration(t *testing.T) {
+	_, _, started := localProgramCheckout(t)
+	writeFile(t, started+".out", draftLines)
+	passingCheck(t)
+	out := runLocalWithForge(t, handsOffText(t))
+	const want = "Merge request: https://git.example.com/acme/app/pull/7"
+	if got := lastLines(out, 1); got[0] != want {
+		t.Errorf("the last line is %q, want %q:\n%s", got, want, out)
+	}
+}
+
+// TestALocalRunWhoseProgramFailsHasTheWordOfItsIntegration is the run of
+// [TestALocalRunCallsADraftByTheWordOfItsIntegration] whose submit program exits with 1 and
+// prints no line: the line of the failed program has the words "merge request".
+func TestALocalRunWhoseProgramFailsHasTheWordOfItsIntegration(t *testing.T) {
+	_, _, started := localProgramCheckout(t)
+	writeFile(t, started+".exit", "1\n")
+	passingCheck(t)
+	out := runLocalWithForge(t, handsOffText(t))
+	wants(t, out, "qory run: The submit program failed, so qory has no merge request address.\n  Exit code: 1.\n")
+}
+
+// TestALocalRunThatCannotListItsCommitsHasTheWordOfItsIntegration is the run of
+// [TestALocalRunThatCannotListItsCommitsAfterThePushSaysThePushLanded] with the integration
+// of [declaredForge]: the line says to open the merge request by hand.
+func TestALocalRunThatCannotListItsCommitsHasTheWordOfItsIntegration(t *testing.T) {
+	root, bare, _ := localProgramCheckout(t)
+	hook := filepath.Join(bare, "hooks", "post-receive")
+	writeFile(t, hook, "#!/bin/sh\necho '[' >> '"+filepath.Join(root, ".git", "config")+"'\n")
+	if err := os.Chmod(hook, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	passingCheck(t)
+	out := runLocalWithForge(t, handsOffText(t))
+	wants(t, out, "qory run: Open the merge request by hand: qory could not list the pushed commits.\n  Branch: ")
 }
 
 // TestALocalRunPrintsNoDraftLineForNoDraft is a program that returns draft lines for a run that
@@ -689,8 +769,8 @@ func TestALocalRunPrintsNoDraftLineForNoDraft(t *testing.T) {
 			writeFile(t, started+".exit", c.exit+"\n")
 			passingCheck(t)
 			out := runLocal(t, c.agent)
-			if strings.Contains(out, "Pull request: ") {
-				t.Errorf("the output has a pull request line:\n%s", out)
+			if strings.Contains(out, "Change request: ") {
+				t.Errorf("the output has a draft line:\n%s", out)
 			}
 		})
 	}
@@ -705,7 +785,7 @@ func TestALocalRunPrintsTheAddressOfADraftThatTheProgramReportedBeforeItFailed(t
 	writeFile(t, started+".exit", "1\n")
 	passingCheck(t)
 	out := runLocal(t, handsOffText(t))
-	if got := lastLines(out, 1); got[0] != "Pull request: https://git.example.com/acme/app/pull/7" {
+	if got := lastLines(out, 1); got[0] != "Change request: https://git.example.com/acme/app/pull/7" {
 		t.Errorf("the last line is %q, want the draft's address:\n%s", got, out)
 	}
 }
@@ -739,7 +819,7 @@ func TestALocalRunPrintsADraftLineForEachRepositoryInOrder(t *testing.T) {
 		gitOutput(t, in, "add", "there.txt")
 		gitOutput(t, in, "-c", "user.name=agent", "-c", "user.email=agent@example.com", "commit", "--quiet", "-m", "Add there")
 	})
-	want := []string{"Pull request: https://git.example.com/acme/app/pull/7", "Pull request: https://git.example.com/acme/other/pull/7"}
+	want := []string{"Change request: https://git.example.com/acme/app/pull/7", "Change request: https://git.example.com/acme/other/pull/7"}
 	if got := lastLines(out, 2); !slices.Equal(got, want) {
 		t.Errorf("the last lines are %q, want %q:\n%s", got, want, out)
 	}
@@ -752,7 +832,7 @@ func TestALocalRunWithAnAddressThatIsNotAForgePushesNothing(t *testing.T) {
 	runGit(t, root, "config", "remote.origin.pushurl", "file://"+bare+"/needle")
 	passingCheck(t)
 	out := runLocal(t, handsOffText(t))
-	wants(t, out, "qory run: Set remote origin to a forge repository address, then run again; qory pushed nothing.\n  qory opened no pull request.")
+	wants(t, out, "qory run: Set remote origin to a forge repository address, then run again; qory pushed nothing.\n  Branch: ")
 	lacks(t, out, "needle")
 	if got := pushedBranches(t, bare); got != "" || timesStarted(t, started) != 0 {
 		t.Errorf("pushed %q and started %d programs, want none", got, timesStarted(t, started))
@@ -761,14 +841,14 @@ func TestALocalRunWithAnAddressThatIsNotAForgePushesNothing(t *testing.T) {
 
 // TestALocalRunWithNoRemoteOriginPushesNothingAndSaysSo is a repository that lost its remote origin
 // after the run began: reading the push address fails before any push, so the text says qory
-// pushed nothing and opened no pull request, and says to fix the cause and run again.
+// pushed nothing, and says to fix the cause and run again.
 func TestALocalRunWithNoRemoteOriginPushesNothingAndSaysSo(t *testing.T) {
 	root, bare, started := localProgramCheckout(t)
 	runGit(t, root, "remote", "remove", "origin")
 	passingCheck(t)
 	out := runLocal(t, handsOffText(t))
 	wants(t, out, "qory run: Fix the cause below, then run again: qory could not read the branch or its origin.\n"+
-		"  qory pushed nothing and opened no pull request.\n  Branch: qory/run-")
+		"  qory pushed nothing.\n  Branch: qory/run-")
 	wants(t, out, ".\n  Cause: ")
 	lacks(t, out, "qory pushed the branch")
 	if got := pushedBranches(t, bare); got != "" || timesStarted(t, started) != 0 {
@@ -778,7 +858,7 @@ func TestALocalRunWithNoRemoteOriginPushesNothingAndSaysSo(t *testing.T) {
 
 // TestALocalRunThatCannotListItsCommitsAfterThePushSaysThePushLanded is a push that lands and a
 // repository whose configuration breaks right after it, so reading the commits of the branch fails:
-// the branch is on the forge, qory ran no program, and the text says to open the pull request by hand,
+// the branch is on the forge, qory ran no program, and the text says to open the change request by hand,
 // not to run again.
 func TestALocalRunThatCannotListItsCommitsAfterThePushSaysThePushLanded(t *testing.T) {
 	root, bare, started := localProgramCheckout(t)
@@ -790,8 +870,8 @@ func TestALocalRunThatCannotListItsCommitsAfterThePushSaysThePushLanded(t *testi
 	}
 	passingCheck(t)
 	out := runLocal(t, handsOffText(t))
-	wants(t, out, "qory run: Open a pull request by hand if you want one: qory could not list the pushed commits.\n"+
-		"  qory ran no program for that repository, so it opened no pull request for it.\n  Branch: "+runBranchOf(t, out)+" in "+root+".\n  Cause: ")
+	wants(t, out, "qory run: Open the change request by hand: qory could not list the pushed commits.\n"+
+		"  Branch: "+runBranchOf(t, out)+" in "+root+".\n  Cause: ")
 	lacks(t, out, "then run again")
 	if got := pushedBranches(t, bare); !strings.HasPrefix(got, "qory/run-") || timesStarted(t, started) != 0 {
 		t.Errorf("pushed %q and started %d programs, want the branch and none", got, timesStarted(t, started))
@@ -809,7 +889,7 @@ func TestALocalRunWithAMarkerLineInItsDescriptionGivesTheProgramNoDraft(t *testi
 		writeFile(t, filepath.Join(spec.Dir, ".qory", "outbox", "pull-request", "pull-request.json"), `{"title":"Add a file","text":"A\n<!-- qory:end -->\nB"}`)
 	})
 	branch := runBranchOf(t, out)
-	wants(t, out, "Description: line 2 is a marker line of the pull request's block. qory dropped the text.")
+	wants(t, out, "Description: line 2 is a qory marker line. qory dropped the text.")
 	if got := pushedBranches(t, bare); got != branch {
 		t.Errorf("pushed %q, want %s", got, branch)
 	}
@@ -950,7 +1030,7 @@ func TestAPushIsNotRewrittenAgainByInsteadOf(t *testing.T) {
 	runGit(t, root, "config", "url."+base+".insteadOf", "http://127.0.0.1:1/")
 	passingCheck(t)
 	out := runLocal(t, handsOffText(t))
-	wants(t, out, "qory run: Fix the cause below, then run again: the push failed, so qory opened no pull request.")
+	wants(t, out, "qory run: Fix the cause below, then run again: the push failed.\n")
 	if got := gitOutput(t, elsewhere, "for-each-ref", "refs/heads/"); got != "" {
 		t.Errorf("the push reached the repository of the second rewrite: %q", got)
 	}
@@ -974,7 +1054,7 @@ func TestAPushIsNotRewrittenAgainByPushInsteadOf(t *testing.T) {
 		return nil
 	})
 	out := runLocal(t, handsOffText(t))
-	wants(t, out, "qory run: Fix the cause below, then run again: the push failed, so qory opened no pull request.")
+	wants(t, out, "qory run: Fix the cause below, then run again: the push failed.\n")
 	if len(seen) != 1 || strings.TrimSpace(seen[0]) != "http://127.0.0.1:2/acme/app" {
 		t.Errorf("the push address is %q, want http://127.0.0.1:2/acme/app", seen)
 	}
@@ -1003,7 +1083,7 @@ func TestARunWithARunKeyAndNoRunCodeNeverPushesLocally(t *testing.T) {
 	if got := pushedBranches(t, bare); got != "" || timesStarted(t, started) != 0 || *calls != 0 {
 		t.Errorf("pushed %q, started %d programs and ran %d checks, want none\n%s", got, timesStarted(t, started), *calls, out)
 	}
-	for _, line := range []string{"Pull request: ", "qory pushed nothing", "the push failed, so qory opened no pull request", "a push check stopped the push"} {
+	for _, line := range []string{"Change request: ", "qory pushed nothing", "the push failed", "a push check stopped the push"} {
 		if strings.Contains(out, line) {
 			t.Errorf("the output has %q:\n%s", line, out)
 		}

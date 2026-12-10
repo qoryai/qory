@@ -188,7 +188,7 @@ func pushedBaseOf(ctx context.Context, client *runapi.Client, snapshot *runapi.S
 		}
 		var content bytes.Buffer
 		if err := client.Download(ctx, version.ID, version.Files[0], &content); err != nil {
-			return "", withCause(reviewStop("Fetching the pull request version failed, so the review did not start", shownError(err)), err)
+			return "", withCause(reviewStop("Fetching the change request version failed, so the review did not start", shownError(err)), err)
 		}
 		var members map[string]json.RawMessage
 		if json.Unmarshal(content.Bytes(), &members) != nil {
@@ -206,7 +206,7 @@ func pushedBaseOf(ctx context.Context, client *runapi.Client, snapshot *runapi.S
 			return "", withCause(reviewStop("Reading a version of an earlier run failed, so the review did not start", shownError(err)), err)
 		}
 		if base != fromTarget && base != earlier {
-			return "", reviewStop("The base of the pull request is not the start of its run, so the review did not start",
+			return "", reviewStop("The base of the change request is not the start of its run, so the review did not start",
 				fmt.Sprintf("Version %d of %s, written by run %s, has the base %s, and the run started at %s",
 					version.Number, shownText(in.Type), shownText(version.Writer.RunID), base, startsText(fromTarget, earlier)))
 		}

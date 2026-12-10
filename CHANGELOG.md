@@ -1509,6 +1509,16 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
+- In a run with no run code, a line of `qory run` about one change request has the word
+  of its integration, such as `Pull request: <address>`: the line with the address, the
+  lines of the submit program, and the line for commits that qory could not list. The
+  integration is the one in `forager.yaml` whose credential `hosts` contain the host and
+  whose `change_nouns` has a word for the kind. Without such an integration the word is
+  `change request`, as in `Change request: <address>`. The two review stops about a
+  version, `qory worktree add --pr`, the `worktree.pr` refusal and the comment that
+  `qory setup repo` writes say `change request`. The lines of a run with no run code
+  that pushed nothing no longer say that qory opened no pull request, and a line of the
+  submit program no longer ends with `Pull request of the repository: <reason>.`
 - `forager_version` in `dev.qory.run.started`, in `dev.qory.run.registered` and in the user
   agent of Forager's requests is the version of Forager that qory is built with, or `dev`
   for a build that replaces Forager. It was qory's version.

@@ -793,6 +793,28 @@ func TestTheReviewAfterVerifyStopsWithNoBase(t *testing.T) {
 	}
 }
 
+// TestTheReviewAfterVerifyStopsOnABaseThatIsNoStart is a Verify run whose stage's input is
+// a pull-request version with the checkout's commit as its head and as its base, which is
+// no start of the run that wrote it: the run closes failed with the cause before the review
+// session.
+func TestTheReviewAfterVerifyStopsOnABaseThatIsNoStart(t *testing.T) {
+	l := &liveLedger{}
+	cfg := reviewCfg{findings: l.get, postFindings: l.post, noSuite: true, writes: []int{}, stack: verifyStack,
+		setup: func(p *pushRepo) {
+			head := p.earlierPush(t)
+			p.api.pushedCommits = fmt.Sprintf(`[{"system":%q,"path":"acme/site","commit":%q,"run_id":"run_old","cancelled":false,"at":"2026-11-16T09:00:00Z"}]`, proxygittest.Host, head)
+			p.api.addVersionBy("run_old", "pull-request", "pull-request.json", pullRequestOf(head, head))
+			p.api.inputs = `[{"type":"pull-request","required":false,"version":{"id":"av_1","number":1}}]`
+		},
+		beforeRun: func(p *pushRepo) { stepsOn(t, p, lockOf{stepsLock(3, "check"), "write-checks"}) }}
+	r, joins, _ := reviewRunWith(t, cfg, answerFor(2, "review-changes"))
+	r.wantsClose(t, event.StateFailed, 1)
+	wants(t, r.out, "The base of the change request is not the start of its run, so the review did not start")
+	if len(joins) != 1 {
+		t.Errorf("%d sessions joined, want Verify's session alone", len(joins))
+	}
+}
+
 // TestTheReviewAfterVerifyDiffsFromTheNewerBase: Qory Apiary stores the start commit of the
 // target as the base, then the default branch moved to a new commit, and the branch was cut
 // again there, as after a cancelled run. The run's target version is the new commit, so the
