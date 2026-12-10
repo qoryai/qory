@@ -837,8 +837,10 @@ point. qory checks the file against contracts/harness/v1/verdict.schema.json bef
 sends or keeps anything.
 
 changes-requested takes --points too, a file in the same form with 1 to 20 points, each
-with the action run_again: what is wrong or missing for the next round. passed takes no
---points.
+with the action run_again or go_back: what is wrong or missing for the next round. With
+a go_back point, the work goes back to the start of its stage where the process allows
+it; elsewhere the point counts as run_again. A go_back point may have fix too. passed
+takes no --points.
 
 Any verdict may propose a track for the work item. Pass --track with the id of a track that
 the gate of the run's stage offers, such as small-change, and --track-reason with the
@@ -1091,15 +1093,13 @@ func shownOrShort(value string) string {
 	return shortValue(value)
 }
 
-// commandVerdict reports whether verdict is a kind that qory run verdict takes: passed,
-// changes-requested or escalate. The verdict format takes any kind of its form.
-// shortcut: Qory Apiary returns an error for any other verdict kind or point action; allow
-// every kind and action of the format once Qory Apiary stores them.
+// commandVerdict reports whether verdict is a kind of the verdict format, which qory run
+// verdict takes: passed, changes-requested or escalate.
 func commandVerdict(verdict string) bool { return verdictformat.Known(verdict) }
 
 // readPoints returns the points of verdict from path, the file of --points; given is true
 // when the command line has --points. escalate needs the file, changes-requested takes it
-// with run_again points alone, and passed takes none.
+// with run_again and go_back points alone, and passed takes none.
 func readPoints(verdict, path string, given bool) ([]runapi.Point, error) {
 	if verdict != runapi.VerdictEscalate && verdict != runapi.VerdictChangesRequested {
 		if given {
@@ -1132,7 +1132,7 @@ func readPoints(verdict, path string, given bool) ([]runapi.Point, error) {
 		return nil, input(fmt.Errorf("Shorten %s to at most %d bytes. The file is larger.", exports.Value(path, false), maxPointsFile))
 	}
 
-	points, err := verdictformat.Points(data)
+	points, err := verdictformat.Points(verdict, data)
 	switch {
 	case errors.Is(err, verdictformat.ErrByteOrderMark):
 		return nil, input(fmt.Errorf("Save %s without a byte order mark.", exports.Value(path, false)))
@@ -1144,32 +1144,7 @@ func readPoints(verdict, path string, given bool) ([]runapi.Point, error) {
 		return nil, input(err)
 	}
 
-	if verdict == runapi.VerdictChangesRequested {
-		if err := checkRunAgain(points); err != nil {
-			return nil, input(err)
-		}
-	}
-
 	return points, nil
-}
-
-// checkRunAgain returns the error of the first point of changes-requested whose action is
-// not run_again, and then checks the verdict against the verdict format; nil when every
-// point passes.
-func checkRunAgain(points []runapi.Point) error {
-	for i, point := range points {
-		if point.Action != runapi.ActionRunAgain {
-			return fmt.Errorf("Set the action of each point of --points to run_again: changes-requested runs the round again.\n  Point %d has the action %s.",
-				i+1, shownOrShort(point.Action))
-		}
-	}
-
-	body, err := runapi.VerdictBody(runapi.VerdictChangesRequested, points, nil, nil)
-	if err != nil {
-		return err
-	}
-
-	return verdictformat.Check(body)
 }
 
 // keepVerdict keeps the verdict in the store as the run API stores it, outside a run.

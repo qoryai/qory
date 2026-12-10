@@ -1771,8 +1771,71 @@ func TestRunVerdictChangesRequestedKeepsItsPointsOutsideARun(t *testing.T) {
 	wantFile(t, filepath.Join(root, ".qory", "artifacts", "verdict", "main", "v1", "verdict.json"), changesRequestedBody)
 }
 
+// TestRunVerdictChangesRequestedTakesGoBackPoints sends a changes-requested verdict with
+// go_back points, with and without a fix, beside a run_again point: the points reach the
+// run API as the file has them, in their order.
+func TestRunVerdictChangesRequestedTakesGoBackPoints(t *testing.T) {
+	root := inCheckout(t)
+	server := startRunAPI(t)
+	server.response = `{"version":1,"artifact":{"type":"verdict","name":"main","version":{"id":"av_4","number":4}}}`
+	file := writePoints(t, root, `[
+  {"text": "The plan has no criterion for the new screen.", "action": "go_back"},
+  {"text": "The checks script failed.", "action": "run_again"},
+  {"text": "The second criterion cannot be met as worded.", "action": "go_back", "fix": "Word the criterion for the new price."}
+]
+`)
+
+	out, err := run(t, "run", "verdict", "changes-requested", "--points", file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != "Stored the verdict changes-requested as version 4.\n" {
+		t.Errorf("out = %q", out)
+	}
+	want := `{"verdict":"changes-requested","points":[` +
+		`{"text":"The plan has no criterion for the new screen.","action":"go_back"},` +
+		`{"text":"The checks script failed.","action":"run_again"},` +
+		`{"text":"The second criterion cannot be met as worded.","action":"go_back","fix":"Word the criterion for the new price."}]}`
+	if !slices.Equal(server.verdicts, []string{want}) {
+		t.Errorf("bodies = %q, want %q", server.verdicts, want)
+	}
+}
+
+// TestRunVerdictRefusesGoBackWhereTheFormatDoes is each go_back point that qory run verdict
+// stops at with exit 2, in a run and outside one: with escalate, with a question, and with
+// passed, which takes no points. Nothing is sent.
+func TestRunVerdictRefusesGoBackWhereTheFormatDoes(t *testing.T) {
+	root := inCheckout(t)
+	goBack := writePoints(t, root, `[{"text": "The plan has no criterion for the new screen.", "action": "go_back"}]`)
+	asked := filepath.Join(t.TempDir(), "asked.json")
+	if err := os.WriteFile(asked, []byte(`[{"text": "The plan has no criterion for the new screen.", "action": "go_back", "question": "q4"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		verdict, file, want string
+	}{
+		{"escalate", goBack, "Set the action of each point of --points to answer or run_again: escalate takes no other.\n  Point 1 has the action \"go_back\"."},
+		{"changes-requested", asked, "Remove question from point 1: a point with the action go_back has none."},
+		{"passed", goBack, "Leave out --points with passed: a passed verdict has no points."},
+	} {
+		for _, inRun := range []bool{true, false} {
+			var server *runAPIServer
+			if inRun {
+				server = startRunAPI(t)
+			} else {
+				t.Setenv("QORY_RUN_API", "")
+			}
+			_, err := run(t, "run", "verdict", c.verdict, "--points", c.file)
+			wantExit(t, err, cmd.ExitInput, c.want)
+			if server != nil && len(server.verdicts) != 0 {
+				t.Errorf("%s: sent %q", c.verdict, server.verdicts)
+			}
+		}
+	}
+}
+
 // TestRunVerdictChangesRequestedRefusesAnAnswerPoint shows line 2 of the error for a point
-// whose action is not run_again: the point's number and its action.
+// whose action is not run_again or go_back: the point's number and its action.
 func TestRunVerdictChangesRequestedRefusesAnAnswerPoint(t *testing.T) {
 	root := inCheckout(t)
 	file := writePoints(t, root, verdictPoints)
@@ -1786,7 +1849,7 @@ func TestRunVerdictChangesRequestedRefusesAnAnswerPoint(t *testing.T) {
 		}
 
 		_, err := run(t, "run", "verdict", "changes-requested", "--points", file)
-		wantExit(t, err, cmd.ExitInput, "Set the action of each point of --points to run_again: changes-requested runs the round again.\n  Point 1 has the action \"answer\".")
+		wantExit(t, err, cmd.ExitInput, "Set the action of each point of --points to run_again or go_back: changes-requested takes no other.\n  Point 1 has the action \"answer\".")
 
 		if server != nil && len(server.verdicts) != 0 {
 			t.Errorf("sent %q", server.verdicts)
@@ -1827,7 +1890,7 @@ func TestRunVerdictChecksItsArguments(t *testing.T) {
 		{[]string{"run", "verdict", "escalate"}, "Pass --points <file> with escalate: a JSON array of the points a person acts on."},
 		{[]string{"run", "verdict", "passed", "--points", points(verdictPoints)}, "Leave out --points with passed: a passed verdict has no points."},
 		{[]string{"run", "verdict", "changes-requested", "--points", points(verdictPoints)},
-			"Set the action of each point of --points to run_again: changes-requested runs the round again."},
+			"Set the action of each point of --points to run_again or go_back: changes-requested takes no other."},
 		{[]string{"run", "verdict", "changes-requested", "--points", points("[" + strings.TrimSuffix(strings.Repeat(`{"text": "The checks failed.", "action": "run_again"},`, 21), ",") + "]")},
 			"Write at most 20 points. The array has 21."},
 		{[]string{"run", "verdict", "changes-requested", "--points", points(`[{"text": "The checks failed.", "action": "run_again"}, {"text": "The checks failed."}]`)},
@@ -1838,7 +1901,7 @@ func TestRunVerdictChecksItsArguments(t *testing.T) {
 			"Write each point as {text, action}: point 2 has no action."},
 		{[]string{"run", "verdict", "escalate", "--points", points(`[]`)}, "Write at least one point. The array is empty."},
 		{[]string{"run", "verdict", "escalate", "--points", points(`[{"text": "Approve the spend.", "action": "approve_spend"}]`)},
-			`Set the action of point 1 to answer or run_again. The action is "approve_spend".`},
+			`Set the action of point 1 to answer, run_again or go_back. The action is "approve_spend".`},
 		{[]string{"run", "verdict", "escalate", "--points", withMark}, "Save " + withMark + " without a byte order mark."},
 		{[]string{"run", "verdict", "escalate", "--points", notUTF8}, "Save " + notUTF8 + " as UTF-8."},
 		{[]string{"run", "verdict", "escalate", "--points", lone}, `Remove the escape of a lone surrogate, such as \ud800, from ` + lone + "."},

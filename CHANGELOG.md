@@ -18,6 +18,24 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Added
 
+- A verdict that qory posts has `full_suite`, the result of the full test suite, a member
+  of the [verdict format](contracts/harness/v1/README.md#the-verdict-format): the state
+  `passed`, `failed` or `not_run`; with `passed` and `failed` the `minutes` the suite ran
+  and, when qory read the result file, the counts `passed`, `failed` and `skipped`; with
+  `not_run` the `reason`. qory sends it with the verdict for a suite that did not pass or
+  did not start, with the verdict for a red hook after the session's suite or at the end
+  of a review session, and with the verdict after a review session. `qory run verdict`
+  sends none. In every run where qory checks what a session sends to Qory Apiary, a
+  session's verdict that has `full_suite`, posted or pushed, is refused with `Remove
+  full_suite from the verdict: qory writes it.`
+- A point of a `changes-requested` verdict may have the action `go_back`, a new action of the
+  [verdict format](contracts/harness/v1/README.md#the-verdict-format): the work goes back
+  to the start of its stage where the process allows it; elsewhere the point counts as
+  `run_again`. A `go_back` point has `text`, may have `fix`, and has no `question`. `qory run
+  verdict changes-requested --points <file>` takes it. With `escalate` it exits 2 with `Set
+  the action of each point of --points to answer or run_again: escalate takes no other.` An
+  `escalate` that qory posts over the agent's `changes-requested` has each `go_back` point
+  as `run_again`.
 - A run works on the change requests that its documents list in `change_requests`, such as
   pull requests that people opened. The change request of the work item's source is the
   working folder, on its branch; every other one gets the folder
@@ -369,9 +387,9 @@ release may change what an existing document does, and states it under Upgrading
   workflow `judges: false` and no `review_group`, and start the reviewers from a workflow
   with `access: read` and the `review_group`.
 - `qory run verdict changes-requested` takes `--points <file>`, a file in the form of
-  escalate's: a JSON array of 1 to 20 points, each with the action `run_again`. A point with
-  another action exits 2 with `Set the action of each point of --points to run_again:
-  changes-requested runs the round again.` on line 1. `passed` with `--points` exits 2 with
+  escalate's: a JSON array of 1 to 20 points, each with the action `run_again` or `go_back`.
+  A point with another action exits 2 with `Set the action of each point of --points to
+  run_again or go_back: changes-requested takes no other.` on line 1. `passed` with `--points` exits 2 with
   `Leave out --points with passed: a passed verdict has no points.`; the text was `only
   escalate has points`.
 - `contracts/harness/v1/path-cases.json`: 50 cases of a `paths` glob against a changed
@@ -1091,10 +1109,10 @@ release may change what an existing document does, and states it under Upgrading
   20 points for a person, each with `text`, one sentence on one line, 1 to 500
   characters, and `action`: `answer`, with `question`, the id of an open question, or
   `run_again`. A `run_again` point may have `fix`, a line of 1 to 500 characters on
-  how a person fixes it, which Qory Apiary shows in place of the action's sentence; an
+  how a person fixes it, which Qory Apiary shows after the point's text; an
   `answer` point has no `fix`. A `changes-requested` verdict may have 1 to 20 points,
-  each with the action `run_again`; `qory run verdict` sends points only with
-  `escalate`. A verdict of any kind may have a `track`, with an `id` and a `reason` of 1
+  each with the action `run_again` or `go_back`; `qory run verdict` sends points with
+  `escalate` and `changes-requested`. A verdict of any kind may have a `track`, with an `id` and a `reason` of 1
   to 300 characters, which Qory Apiary checks against the tracks of the run's stage;
   `qory run verdict` sends one with `--track` and `--track-reason`. The text member
   `gaps` is gone. See The verdict format in `contracts/harness/v1/README.md`.
@@ -1509,6 +1527,15 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
+- The verdict format takes only the kinds `passed`, `changes-requested` and `escalate`, and
+  only the actions `answer`, `run_again` and `go_back`: `verdict.schema.json` lists them, and
+  no longer takes a kind or an action of the same form.
+- In every run where qory checks what a session sends to Qory Apiary, a session that
+  judges gets a refusal for a POST to `/verdict` or `/artifacts` that cannot be read in one
+  way, such as one with a member twice, as the other sessions do. Line 1 for a verdict is
+  `Send the verdict as one JSON object, with each member once in lower case.`
+- In `process.schema.json`, the description of the condition `feedback: new` has the return
+  of a run of the stage itself beside the return of a run of a later stage. No rule changed.
 - In a run with no run code, a line of `qory run` about one change request has the word
   of its integration, such as `Pull request: <address>`: the line with the address, the
   lines of the submit program, and the line for commits that qory could not list. The
@@ -1840,14 +1867,12 @@ release may change what an existing document does, and states it under Upgrading
   schema; for the next-session answer, the run closes `failed`, exit 1. qory reads the
   agent's `verdict.json` and the run API's answers by exact case too, and checks no
   `must_understand` in them.
-- The verdict format takes a verdict kind and a point action that a later version adds:
-  a kind of lower-case letters, digits and hyphens, and an action of lower-case letters,
-  digits and underscores, each starting with a letter and at most 64 characters. qory
-  passes a kind it does not know on
-  unchanged, and takes it as not passed, so no draft follows. Over a red full suite, or a
-  suite that did not start, such a kind becomes `escalate` with the agent's points and the
-  suite's point. `qory run verdict` takes only `passed`, `changes-requested` and
-  `escalate`, and only the actions `answer` and `run_again`.
+- qory reads a verdict of the agent with a kind that the verdict format does not have, and
+  takes it as not passed, so no draft follows. Over a red full suite, or a suite that did
+  not start, such a kind becomes `escalate` with the agent's points and the suite's point;
+  a point with an action other than `answer` then has the action `run_again`. `qory run
+  verdict` takes only `passed`, `changes-requested` and `escalate`, and only the actions
+  `answer`, `run_again` and `go_back`.
 - `qory run pool` acts on a signed 403 or 409 from Qory Apiary whose body it cannot read
   by its status alone: it keeps the dispatch and sends the release again, or `dispatched`
   again while the lease lasts. A machine end stops on a signed 400, 403 or 404.

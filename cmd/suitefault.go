@@ -27,6 +27,9 @@ const (
 type suiteFault struct {
 	point   runapi.Point
 	fixable bool
+	// reason is why the suite did not run, as full_suite of the verdict has it, see
+	// [suiteRun.fullSuite].
+	reason string
 }
 
 // kind is the suiteKind of the fault.
@@ -106,11 +109,15 @@ const maxCellText = 30
 // for a type that the stage does not write, so the session cannot fix a cause in that
 // plan: the fault has the fix of [textFixWriter] and is not fixable.
 func faultOf(err error, plan string, written bool) *suiteFault {
+	// reason is why the suite did not run, for the verdict's full_suite: a plan with no
+	// command that qory can run, but for a work item with no plan and a plan that is too
+	// big to read.
+	reason := textNotRunPlan
 	fixable := func(text, fix string) *suiteFault {
 		if !written {
 			fix = fmt.Sprintf(textFixWriter, plan)
 		}
-		return &suiteFault{point: runapi.Point{Text: text, Action: "run_again", Fix: fix}, fixable: written}
+		return &suiteFault{point: runapi.Point{Text: text, Action: "run_again", Fix: fix}, fixable: written, reason: reason}
 	}
 	var format *suite.FormatError
 	var column *suite.ColumnError
@@ -132,15 +139,17 @@ func faultOf(err error, plan string, written bool) *suiteFault {
 	case errors.Is(err, suite.ErrBadResultFile):
 		return fixable(textFaultBadFile, textFixBadFile)
 	case errors.Is(err, errPlanTooBig):
+		reason = textNotRunPlanRead
 		return fixable(fmt.Sprintf(textFaultTooBig, plan), fmt.Sprintf(textFixTooBig, plan))
 	case err == errNoPlan:
+		reason = textNotRunNoPlanIn
 		return fixable(fmt.Sprintf(textFaultNoPlan, plan), fmt.Sprintf(textFixNoPlan, plan))
 	case errors.Is(err, errPlanNotApproved):
-		return &suiteFault{point: runapi.Point{Text: fmt.Sprintf(textFaultNotApproved, plan), Action: "run_again", Fix: fmt.Sprintf(textFixNotApproved, plan)}}
+		return &suiteFault{point: runapi.Point{Text: fmt.Sprintf(textFaultNotApproved, plan), Action: "run_again", Fix: fmt.Sprintf(textFixNotApproved, plan)}, reason: textNotRunNotApproved}
 	case errors.Is(err, suite.ErrBadStart):
-		return &suiteFault{point: runapi.Point{Text: textFaultBadStart, Action: "run_again"}}
+		return &suiteFault{point: runapi.Point{Text: textFaultBadStart, Action: "run_again"}, reason: textNotRunBadStart}
 	}
-	return &suiteFault{point: runapi.Point{Text: fmt.Sprintf(textFaultPlanRead, plan), Action: "run_again"}}
+	return &suiteFault{point: runapi.Point{Text: fmt.Sprintf(textFaultPlanRead, plan), Action: "run_again"}, reason: textNotRunPlanRead}
 }
 
 // formatText is the cause of a full row with the Result format value, "" for none, shown by
@@ -186,7 +195,7 @@ func (f *suiteFault) line() string {
 
 // noRunAPIFault is the fault of a run whose run API cannot be reached at the launch.
 func noRunAPIFault() *suiteFault {
-	return &suiteFault{point: runapi.Point{Text: textFaultNoRunAPI, Action: "run_again"}}
+	return &suiteFault{point: runapi.Point{Text: textFaultNoRunAPI, Action: "run_again"}, reason: textNotRunNoRunAPI}
 }
 
 // noPlanFault is the fault of a session whose workflow has no plan type in the stack, and whose
@@ -194,15 +203,15 @@ func noRunAPIFault() *suiteFault {
 // cannot reach it: [fullSuiteNoPlan] stops that run first. A workflow with write access and no
 // plan type does.
 func noPlanFault(workflow string) *suiteFault {
-	return &suiteFault{point: runapi.Point{Text: fmt.Sprintf(textFaultNoPlanIn, workflow), Action: "run_again"}}
+	return &suiteFault{point: runapi.Point{Text: fmt.Sprintf(textFaultNoPlanIn, workflow), Action: "run_again"}, reason: textNotRunNoPlanIn}
 }
 
 // noGitFault is the fault of a session's folder with no .git folder.
 func noGitFault() *suiteFault {
-	return &suiteFault{point: runapi.Point{Text: textFaultNoGit, Action: "run_again"}}
+	return &suiteFault{point: runapi.Point{Text: textFaultNoGit, Action: "run_again"}, reason: textNotRunNoGit}
 }
 
 // noAfterFault is the fault of a session that succeeded while its after step did not run.
 func noAfterFault() *suiteFault {
-	return &suiteFault{point: runapi.Point{Text: textPointNoAfter, Action: "run_again"}}
+	return &suiteFault{point: runapi.Point{Text: textPointNoAfter, Action: "run_again"}, reason: textNotRunNoAfter}
 }

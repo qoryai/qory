@@ -1157,12 +1157,12 @@ stores it as a version of the artifact type `verdict`. This is version 1 of the 
 
 | Member | Meaning |
 |---|---|
-| `verdict` | `passed`: the work meets the bar; `changes-requested`: the work needs another round; `escalate`: a person must act. A later version of the format may add a kind in the same form: a lower-case letter, then lower-case letters, digits and hyphens, at most 64 characters. A reader passes a kind it does not know on unchanged |
-| `points` | what is wrong or missing, 1 to 20 points: required with `escalate`, optional with `changes-requested`, where each point has the action `run_again`, absent with `passed`, and optional with another kind |
+| `verdict` | `passed`: the work meets the bar; `changes-requested`: the work needs another round; `escalate`: a person must act. The format has no other kind |
+| `points` | what is wrong or missing, 1 to 20 points: required with `escalate`, optional with `changes-requested`, where each point has the action `run_again` or `go_back`, and absent with `passed` |
 | `text` | what is wrong or missing, in one plain sentence for a person on one line, 1 to 500 characters, with no action and no question id, because Qory Apiary adds the action from `action`: it has no control character, so no tab, line feed or carriage return, and the schema's `$defs` `line`, the `line` of the primitives, stops the other characters a line cannot have |
-| `action` | `answer`: a person answers the question in `question`, only with `escalate`; `run_again`: another round runs, and with `escalate` a person runs it. A later version of the format may add an action in the same form: a lower-case letter, then lower-case letters, digits and underscores, at most 64 characters. A reader passes an action it does not know on unchanged, and the format sets no rule for `question` and `fix` with it |
-| `question` | the id of an open question in the work item's newest `questions` version, in the id form of the questions format: required with `answer`, and absent with `run_again` |
-| `fix` | what a person does to fix the point, in one plain sentence on one line, with the rules of `text`: optional with `run_again`, and absent with `answer`. Qory Apiary shows it in place of the sentence of the action `run_again` |
+| `action` | `answer`: a person answers the question in `question`, only with `escalate`; `run_again`: another round runs, and with `escalate` a person runs it; `go_back`: the work goes back to the start of its stage where the process allows it, and elsewhere the point counts as `run_again`; never with `escalate`. The format has no other action |
+| `question` | the id of an open question in the work item's newest `questions` version, in the id form of the questions format: required with `answer`, and absent with `run_again` and `go_back` |
+| `fix` | what a person does to fix the point, in one plain sentence on one line, with the rules of `text`: optional with `run_again` and `go_back`, and absent with `answer`. Qory Apiary shows it after the point's text |
 | `track` | the track the agent proposes for the work item: optional with a verdict of any kind, an object with the members `id` and `reason` and no other. A verdict with no track proposes none. Qory Apiary returns 422 for a track that the gate of the run's stage does not offer |
 | `id` | the id of a track that the gate of the run's stage offers: one lower-case word, or lower-case words joined by hyphens, such as `small-change`, at most 40 characters. Required in a track |
 | `reason` | why the agent proposes the track, in one plain sentence on one line, 1 to 300 characters, with the rules of `text`. Required in a track |
@@ -1175,9 +1175,41 @@ A `changes-requested` verdict may list what the next round fixes:
  "points": [{"text": "The checks script failed on the spec's links.", "action": "run_again"}]}
 ```
 
+A `go_back` point is for work that the start of the stage must redo, such as a plan:
+
+```json
+{"verdict": "changes-requested",
+ "points": [{"text": "The plan has no criterion for the new screen.", "action": "go_back",
+             "fix": "Add a criterion for the screen to the plan."}]}
+```
+
 `qory run verdict` sends points with `escalate`, and with `changes-requested` when you
 pass `--points`; `passed` takes none. It takes only the kinds `passed`,
-`changes-requested` and `escalate`, and only the actions `answer` and `run_again`.
+`changes-requested` and `escalate`, and only the actions `answer`, `run_again` and
+`go_back`. A verdict that qory posts for a hook or the full suite adds only `run_again`
+points.
+
+A verdict that qory posts may have `full_suite`, the result of the full test suite:
+
+```json
+{"verdict": "changes-requested",
+ "points": [{"text": "The full suite failed: 2 of 140 tests failed.", "action": "run_again"}],
+ "full_suite": {"state": "failed", "passed": 137, "failed": 2, "skipped": 1, "minutes": 12.5}}
+```
+
+| Member | Meaning |
+|---|---|
+| `state` | `passed`, `failed`, also for a suite that reached its time limit, or `not_run` |
+| `minutes` | how long the suite ran: required with `passed` and `failed`, absent with `not_run` |
+| `passed`, `failed`, `skipped` | the counts of tests: all three or none with `passed` and `failed`, absent with `not_run` |
+| `reason` | why the suite did not run, in one plain sentence on one line, 1 to 300 characters: required with `not_run`, absent otherwise |
+
+qory sends `full_suite` with the verdict it posts for a suite that did not pass or did not
+start, with the verdict it posts for a red hook after the session's suite or at the end of
+a review session, and with the verdict it sends after a review session, for the suite of
+the reviewed commit. Only qory writes it: `qory run verdict` sends none, and in every run
+where qory checks what a session sends to Qory Apiary, it refuses a session's verdict
+that has it with `Remove full_suite from the verdict: qory writes it.`
 
 A verdict of any kind may propose a track:
 
@@ -1215,6 +1247,8 @@ documents fails the schema:
 {"verdict": "escalate", "points": [{"text": "The checks script failed.", "action": "run_again", "question": "q4"}]}
 {"verdict": "escalate", "points": [{"text": "The checks script failed.\nThe spec's links are broken.", "action": "run_again"}]}
 {"verdict": "changes-requested", "points": [{"text": "The spec does not say who sees the price.", "action": "answer", "question": "q4"}]}
+{"verdict": "escalate", "points": [{"text": "The plan has no criterion for the new screen.", "action": "go_back"}]}
+{"verdict": "changes-requested", "points": [{"text": "The plan has no criterion for the new screen.", "action": "go_back", "question": "q4"}]}
 {"verdict": "escalate", "points": [{"text": "The spec does not say who sees the price.", "action": "answer", "question": "q4", "fix": "Answer q4."}]}
 {"verdict": "changes-requested", "gaps": "Add the empty cart."}
 {"verdict": "passed", "track": {"id": "small-change"}}

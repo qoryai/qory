@@ -650,9 +650,9 @@ func (f *findingsRun) finishReview(ctx context.Context, p *reviewJoinPlan) error
 	if err != nil {
 		return reviewStop("The answer of the findings does not pass qory's checks, so the review did not end", shownError(err))
 	}
-	err = postVerdict(ctx, p.client, verdict, nil, nil, maxSubmissionTries)
+	err = postVerdict(ctx, p.client, verdict, nil, nil, p.fullSuite, maxSubmissionTries)
 	if verdict == runapi.VerdictPassed && runapi.HasCode(err, codeOpenBlocking) {
-		err = postVerdict(ctx, p.client, runapi.VerdictChangesRequested, nil, nil, maxSubmissionTries)
+		err = postVerdict(ctx, p.client, runapi.VerdictChangesRequested, nil, nil, p.fullSuite, maxSubmissionTries)
 	}
 	if err != nil {
 		return withCause(reviewStop("Posting the verdict of the review failed, so the review did not end", shownError(err)), err)

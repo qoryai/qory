@@ -438,6 +438,12 @@ func TestAPassedVerdictWithStatus409IsSentAgainAsChangesRequested(t *testing.T) 
 	if len(got) != 2 || verdictOf(t, got[0]) != "passed" || verdictOf(t, got[1]) != "changes-requested" {
 		t.Errorf("the verdicts sent are %v, want passed, then changes-requested", got)
 	}
+	// Both have the result of the suite that ran on the reviewed commit, which failed.
+	for _, body := range got {
+		if state, _ := suiteOf(t, body); state != "failed" {
+			t.Errorf("the verdict %s has the full_suite state %q, want failed", body, state)
+		}
+	}
 }
 
 // TestAReviewRoundWhoseFindingsAreNotPostedStopsTheRunAndSendsNoVerdict is a review round
@@ -557,6 +563,37 @@ func TestAGreenSuiteSendsTheBaseAlone(t *testing.T) {
 	}
 	if got := kindsOf(l.events()); !slices.Equal(got, []string{"raise code-reviewer"}) {
 		t.Errorf("the events are %v, want the raise of the review round", got)
+	}
+}
+
+// TestTheVerdictOfAReviewHasTheSuiteOfItsCommit is a review round after a session whose
+// full suite passed with 2 tests: the verdict that qory sends after the review session has
+// full_suite with the state passed, the three counts and the minutes.
+func TestTheVerdictOfAReviewHasTheSuiteOfItsCommit(t *testing.T) {
+	l := &ledger{}
+	cfg := reviewCfg{green: true, findings: l.get, postFindings: l.post, review: func(p *pushRepo, seen *reviewSeen) {
+		writeReport(t, seen, "code-reviewer", reportOf)
+	}}
+	r, _, p := reviewRunWith(t, cfg, answerFor(2, "review-changes"))
+	r.wantsClose(t, event.StateSucceeded, 0)
+	if len(p.api.verdicts) != 1 {
+		t.Fatalf("the verdicts are %v, want the one of the review", p.api.verdicts)
+	}
+	var v struct {
+		FullSuite *struct {
+			State                   string
+			Passed, Failed, Skipped *int
+			Minutes                 *float64
+			Reason                  *string
+		} `json:"full_suite"`
+	}
+	if err := json.Unmarshal([]byte(p.api.verdicts[0]), &v); err != nil {
+		t.Fatal(err)
+	}
+	s := v.FullSuite
+	if s == nil || s.State != "passed" || s.Passed == nil || *s.Passed != 2 || s.Failed == nil || *s.Failed != 0 ||
+		s.Skipped == nil || *s.Skipped != 0 || s.Minutes == nil || *s.Minutes < 0 || *s.Minutes > 1 || s.Reason != nil {
+		t.Errorf("the verdict is %s, want full_suite passed with 2 passed, 0 failed, 0 skipped and the minutes", p.api.verdicts[0])
 	}
 }
 

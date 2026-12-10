@@ -58,7 +58,7 @@ func TestEmbeddedSchemaIsTheContract(t *testing.T) {
 // TestPointsReadsTheFile reads a file of three points, one with a fix, into the points of
 // the run API, in their order.
 func TestPointsReadsTheFile(t *testing.T) {
-	points, err := verdictformat.Points([]byte("[\n " + answerPoint + ",\n " + runAgainPoint + ",\n " + fixPoint + "\n]\n"))
+	points, err := verdictformat.Points(runapi.VerdictEscalate, []byte("[\n "+answerPoint+",\n "+runAgainPoint+",\n "+fixPoint+"\n]\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,9 +112,9 @@ func TestPointsStopsAtTheFirstBrokenRule(t *testing.T) {
 		{text(strings.Repeat("a", 501)), "Shorten the text of point 2 to at most 500 characters. The text has 501."},
 		{text(`One\u0007sentence.`), "Remove the character U+0007 from the text of point 2: the contract's $defs line excludes it."},
 		{text("One \u202esentence."), "Remove the character U+202E from the text of point 2: the contract's $defs line excludes it."},
-		{two(`{"text": "a", "action": "ask"}`), `Set the action of point 2 to answer or run_again. The action is "ask".`},
-		{two(`{"text": "a", "action": "approve_spend"}`), `Set the action of point 2 to answer or run_again. The action is "approve_spend".`},
-		{two(`{"text": "a", "action": 3}`), `Set the action of point 2 to answer or run_again. The action is 3.`},
+		{two(`{"text": "a", "action": "ask"}`), `Set the action of point 2 to answer, run_again or go_back. The action is "ask".`},
+		{two(`{"text": "a", "action": "approve_spend"}`), `Set the action of point 2 to answer, run_again or go_back. The action is "approve_spend".`},
+		{two(`{"text": "a", "action": 3}`), `Set the action of point 2 to answer, run_again or go_back. The action is 3.`},
 		{two(`{"text": "a", "action": "answer"}`), "Add question, the id of an open question, to point 2: a point with the action answer has one."},
 		{two(`{"text": "a", "action": "run_again", "question": "q4"}`), "Remove question from point 2: a point with the action run_again has none."},
 		{two(`{"text": "a", "action": "answer", "question": "Q 4"}`), `Set the question of point 2 to a question's id, such as q1: 1 to 32 lower-case letters, digits and hyphens. The id is "Q 4".`},
@@ -131,7 +131,7 @@ func TestPointsStopsAtTheFirstBrokenRule(t *testing.T) {
 		{fix(`One\tsentence.`), "Write the fix of point 2 on one line. It has a tab (U+0009)."},
 		{fix("One \u202esentence."), "Remove the character U+202E from the fix of point 2: the contract's $defs line excludes it."},
 	} {
-		_, err := verdictformat.Points([]byte(c.file))
+		_, err := verdictformat.Points(runapi.VerdictEscalate, []byte(c.file))
 		switch {
 		case c.want == "" && err != nil:
 			t.Errorf("%s: %v", c.file, err)
@@ -144,11 +144,68 @@ func TestPointsStopsAtTheFirstBrokenRule(t *testing.T) {
 			continue
 		}
 		doc := map[string]any{"verdict": "escalate", "points": points}
-		// The schema takes any action of its form; Points takes answer and run_again alone.
-		takes := c.want == "" || strings.HasSuffix(c.want, `The action is "ask".`) || strings.HasSuffix(c.want, `The action is "approve_spend".`)
-		if err := schema.Validate(doc); (err == nil) != takes {
+		if err := schema.Validate(doc); (err == nil) != (c.want == "") {
 			t.Errorf("%s: the schema's result is %v, Points' is %q", c.file, err, c.want)
 		}
+	}
+}
+
+// TestPointsTakesGoBackWithChangesRequestedAlone is each points file with a go_back point:
+// changes-requested takes it with text alone, with a fix, and beside a run_again point,
+// and no go_back point has a question. escalate takes no go_back point, and
+// changes-requested no answer point. The schema passes and fails the same verdicts, and
+// fails a go_back point with passed.
+func TestPointsTakesGoBackWithChangesRequestedAlone(t *testing.T) {
+	schema := compiled(t)
+	const (
+		goBack    = `{"text": "The plan has no criterion for the new screen.", "action": "go_back"}`
+		goBackFix = `{"text": "The plan has no criterion for the new screen.", "action": "go_back", "fix": "Add a criterion for the screen."}`
+	)
+	for _, c := range []struct {
+		verdict, file, want string
+	}{
+		{"changes-requested", "[" + goBack + "]", ""},
+		{"changes-requested", "[" + goBackFix + "]", ""},
+		{"changes-requested", "[" + runAgainPoint + ", " + goBack + ", " + fixPoint + ", " + goBackFix + "]", ""},
+		{"changes-requested", `[{"text": "a", "action": "go_back", "question": "q4"}]`, "Remove question from point 1: a point with the action go_back has none."},
+		{"escalate", `[{"text": "a", "action": "go_back", "question": "q4"}]`, "Remove question from point 1: a point with the action go_back has none."},
+		{"escalate", "[" + runAgainPoint + ", " + goBack + "]",
+			"Set the action of each point of --points to answer or run_again: escalate takes no other.\n  Point 2 has the action \"go_back\"."},
+		{"escalate", "[" + goBackFix + "]",
+			"Set the action of each point of --points to answer or run_again: escalate takes no other.\n  Point 1 has the action \"go_back\"."},
+		{"changes-requested", "[" + goBack + ", " + answerPoint + "]",
+			"Set the action of each point of --points to run_again or go_back: changes-requested takes no other.\n  Point 2 has the action \"answer\"."},
+	} {
+		points, err := verdictformat.Points(c.verdict, []byte(c.file))
+		switch {
+		case c.want == "" && err != nil:
+			t.Errorf("%s with %s: %v", c.verdict, c.file, err)
+		case c.want != "" && (err == nil || err.Error() != c.want):
+			t.Errorf("%s with %s:\n got %v\nwant %s", c.verdict, c.file, err, c.want)
+		}
+		if c.want == "" {
+			var wrote []runapi.Point
+			if err := json.Unmarshal([]byte(c.file), &wrote); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(points, wrote) {
+				t.Errorf("%s: points = %+v, want them as the file has them", c.file, points)
+			}
+		}
+		var doc any
+		if err := json.Unmarshal([]byte(`{"verdict": "`+c.verdict+`", "points": `+c.file+`}`), &doc); err != nil {
+			t.Fatal(err)
+		}
+		if err := schema.Validate(doc); (err == nil) != (c.want == "") {
+			t.Errorf("%s with %s: the schema's result is %v, Points' is %q", c.verdict, c.file, err, c.want)
+		}
+	}
+	var passed any
+	if err := json.Unmarshal([]byte(`{"verdict": "passed", "points": [`+goBack+`]}`), &passed); err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.Validate(passed); err == nil {
+		t.Error("the schema passes a go_back point with passed")
 	}
 }
 
@@ -171,7 +228,7 @@ func TestPointsNeedsPlainUTF8(t *testing.T) {
 		{text(`One \\ud800 sentence.`), nil},
 		{text(`One \u00e9 sentence.`), nil},
 	} {
-		_, err := verdictformat.Points([]byte(c.file))
+		_, err := verdictformat.Points(runapi.VerdictEscalate, []byte(c.file))
 		if err != c.want {
 			t.Errorf("%q: err = %v, want %v", c.file, err, c.want)
 		}
@@ -206,9 +263,9 @@ func TestCheck(t *testing.T) {
 		{`{"verdict": "escalate"}`, false},
 		{`{"verdict": "passed", "points": [` + runAgainPoint + `]}`, false},
 		{`{"verdict": "passed", "gaps": "Add the empty cart."}`, false},
-		{`{"verdict": "maybe"}`, true},
-		{`{"verdict": "approve-spend", "points": [{"text": "Approve the spend.", "action": "approve_spend", "question": "q1", "fix": "Approve it."}]}`, true},
-		{`{"verdict": "escalate", "points": [{"text": "Approve the spend.", "action": "approve_spend"}]}`, true},
+		{`{"verdict": "maybe"}`, false},
+		{`{"verdict": "approve-spend", "points": [` + runAgainPoint + `]}`, false},
+		{`{"verdict": "escalate", "points": [{"text": "Approve the spend.", "action": "approve_spend"}]}`, false},
 		{`{"verdict": "changes-requested", "points": [{"text": "Approve the spend.", "action": "approve_spend"}]}`, false},
 		{`{"verdict": "escalate", "points": [{"text": "a", "action": "run_again", "question": "q1"}]}`, false},
 		{`{"verdict": "Passed"}`, false},
@@ -216,7 +273,6 @@ func TestCheck(t *testing.T) {
 		{`{"verdict": "approve_spend"}`, false},
 		{`{"verdict": ""}`, false},
 		{`{"verdict": "` + strings.Repeat("a", 65) + `"}`, false},
-		{`{"verdict": "` + strings.Repeat("a", 64) + `"}`, true},
 		{`{"verdict": "escalate", "points": [{"text": "a", "action": "run-again"}]}`, false},
 		{`{"verdict": "escalate", "points": [{"text": "a", "action": "` + strings.Repeat("a", 65) + `"}]}`, false},
 		{`{"verdict": "passed", "track": {"id": "small-change", "reason": "The change touches one file."}}`, true},
@@ -257,23 +313,16 @@ func TestCheck(t *testing.T) {
 	}
 }
 
-// TestValidKindIsTheSchemasKind keeps [verdictformat.ValidKind] and the schema's verdict in
-// step: a kind the schema takes is valid, and one it does not take is not. Known is true for
-// the three kinds of this version alone.
-func TestValidKindIsTheSchemasKind(t *testing.T) {
-	for _, kind := range []string{"passed", "changes-requested", "escalate", "approve-spend", "a", "a1-", strings.Repeat("a", 64),
-		"", "Passed", "1a", "-a", "a_b", "a b", strings.Repeat("a", 65), "é"} {
+// TestKnownIsTheSchemasKinds keeps [verdictformat.Known] and the schema's verdict in step:
+// the schema takes a kind when Known is true for it, and no other.
+func TestKnownIsTheSchemasKinds(t *testing.T) {
+	for _, kind := range []string{"passed", "changes-requested", "escalate", "approve-spend", "a", "", "Passed", "none"} {
 		doc := `{"verdict": ` + strconv.Quote(kind) + `}`
 		if kind == "escalate" {
 			doc = `{"verdict": "escalate", "points": [` + runAgainPoint + `]}`
 		}
-		if valid := verdictformat.Check([]byte(doc)) == nil; valid != verdictformat.ValidKind(kind) {
-			t.Errorf("%q: the schema takes it: %v, ValidKind: %v", kind, valid, !valid)
-		}
-	}
-	for kind, known := range map[string]bool{"passed": true, "changes-requested": true, "escalate": true, "approve-spend": false, "none": false} {
-		if verdictformat.Known(kind) != known {
-			t.Errorf("Known(%q) is %v", kind, !known)
+		if valid := verdictformat.Check([]byte(doc)) == nil; valid != verdictformat.Known(kind) {
+			t.Errorf("%q: the schema takes it: %v, Known: %v", kind, valid, !valid)
 		}
 	}
 }
@@ -296,21 +345,41 @@ func TestLineRuleIsTheSchemasCharacters(t *testing.T) {
 	}
 }
 
+// TestCheckStopsALineOfEachMember is a verdict with a tag character in each line of text:
+// [verdictformat.Check] stops it with the place.
+func TestCheckStopsALineOfEachMember(t *testing.T) {
+	const tag = "a\U000E0041b"
+	for at, doc := range map[string]string{
+		"/points/0/text":     `{"verdict": "escalate", "points": [{"text": "` + tag + `", "action": "run_again"}]}`,
+		"/points/1/fix":      `{"verdict": "changes-requested", "points": [` + runAgainPoint + `, {"text": "a", "action": "go_back", "fix": "` + tag + `"}]}`,
+		"/track/reason":      `{"verdict": "passed", "track": {"id": "small-change", "reason": "` + tag + `"}}`,
+		"/stage/reason":      `{"verdict": "passed", "stage": {"id": "st_0000000001", "reason": "` + tag + `"}}`,
+		"/full_suite/reason": `{"verdict": "changes-requested", "full_suite": {"state": "not_run", "reason": "` + tag + `"}}`,
+	} {
+		want := "Fix the verdict to match contracts/harness/v1/verdict.schema.json: at '" + at + "': "
+		if err := verdictformat.Check([]byte(doc)); err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("%s:\n got %v\nwant %s", doc, err, want)
+		}
+	}
+}
+
 // TestPointsWithATagOrAZeroWidthCharacterAreStopped is a point whose text has a tag
-// character or a zero width space: the schema stops it, and a joiner in an emoji sequence
+// character or a zero width space: the check stops it, and a joiner in an emoji sequence
 // passes.
 func TestPointsWithATagOrAZeroWidthCharacterAreStopped(t *testing.T) {
-	schema := compiled(t)
 	family := "\U0001F468\u200d\U0001F469"
 	for text, valid := range map[string]bool{
 		"Fix a\U000E0041b": false, "Fix a\u200bb": false, "Fix a\u0600b": false,
 		"Fix a\u200cb": true, "Fix " + family: true,
 	} {
-		doc := map[string]any{"verdict": "escalate", "points": []any{
+		body, err := json.Marshal(map[string]any{"verdict": "escalate", "points": []any{
 			map[string]any{"text": text, "action": "run_again"},
-		}}
-		if got := schema.Validate(doc) == nil; got != valid {
-			t.Errorf("%q: the schema's result is %v", text, got)
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := verdictformat.Check(body) == nil; got != valid {
+			t.Errorf("%q: the check's result is %v", text, got)
 		}
 	}
 }
@@ -396,6 +465,39 @@ func TestStageLimitsAreTheSchemasLimits(t *testing.T) {
 		err := verdictformat.CheckStage(runapi.Stage{ID: "st_0000000001", Reason: reason})
 		if want := valid(map[string]any{"id": "st_0000000001", "reason": reason}); (err == nil) != want {
 			t.Errorf("reason %q: CheckStage = %v, the schema passes it: %v", reason, err, want)
+		}
+	}
+}
+
+// TestTheBodyOfASuiteVerdictPassesTheSchema is each full_suite that qory sends, in the body
+// of [runapi.SuiteVerdictBody]: a suite that passed or failed with its minutes, with the
+// three counts and with none, and a suite that did not run with its reason. The schema
+// takes each, and takes no count without the two others, no minutes with not_run and no
+// reason with passed.
+func TestTheBodyOfASuiteVerdictPassesTheSchema(t *testing.T) {
+	n := func(v int) *int { return &v }
+	minutes := 1.5
+	for _, c := range []struct {
+		full  runapi.FullSuite
+		want  string
+		valid bool
+	}{
+		{runapi.FullSuite{State: runapi.SuitePassed, Passed: n(2), Failed: n(0), Skipped: n(0), Minutes: &minutes},
+			`{"verdict":"changes-requested","full_suite":{"state":"passed","passed":2,"failed":0,"skipped":0,"minutes":1.5}}`, true},
+		{runapi.FullSuite{State: runapi.SuiteFailed, Minutes: &minutes}, `{"verdict":"changes-requested","full_suite":{"state":"failed","minutes":1.5}}`, true},
+		{runapi.FullSuite{State: runapi.SuiteNotRun, Reason: "The work has no git repository."},
+			`{"verdict":"changes-requested","full_suite":{"state":"not_run","reason":"The work has no git repository."}}`, true},
+		{runapi.FullSuite{State: runapi.SuiteFailed, Failed: n(1), Minutes: &minutes}, `{"verdict":"changes-requested","full_suite":{"state":"failed","failed":1,"minutes":1.5}}`, false},
+		{runapi.FullSuite{State: runapi.SuiteFailed}, `{"verdict":"changes-requested","full_suite":{"state":"failed"}}`, false},
+		{runapi.FullSuite{State: runapi.SuiteNotRun, Reason: "a", Minutes: &minutes}, `{"verdict":"changes-requested","full_suite":{"state":"not_run","minutes":1.5,"reason":"a"}}`, false},
+		{runapi.FullSuite{State: runapi.SuitePassed, Minutes: &minutes, Reason: "a"}, `{"verdict":"changes-requested","full_suite":{"state":"passed","minutes":1.5,"reason":"a"}}`, false},
+	} {
+		body, err := runapi.SuiteVerdictBody(runapi.VerdictChangesRequested, nil, nil, &c.full)
+		if err != nil || string(body) != c.want {
+			t.Errorf("the body is %s, %v, want %s", body, err, c.want)
+		}
+		if err := verdictformat.Check(body); (err == nil) != c.valid {
+			t.Errorf("%s: valid=%v, err=%v", body, c.valid, err)
 		}
 	}
 }

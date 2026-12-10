@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/qoryai/qory/internal/hostgit"
 )
@@ -250,6 +251,10 @@ type Outcome struct {
 	Counts *Counts
 	// Mismatch is whether the result file's totals do not match its testcases.
 	Mismatch bool
+	// Ran is when the script wrote the status file "ran", right before the command; the
+	// zero time for a suite that did not start. The suite's code can write the file, so
+	// the time is a measure for a person and nothing else.
+	Ran time.Time
 }
 
 // NotStarted reports whether the suite ended before its command ran: the script failed,
@@ -268,6 +273,9 @@ func (o Outcome) NotStarted() bool { return (o.State == Failed || o.State == Tim
 func Judge(workspace string, full Full, end End) Outcome {
 	kind, commit := readStatus(workspace)
 	out := Outcome{Commit: commit, Started: kind == "ran", ExitCode: end.ExitCode}
+	if out.Started {
+		out.Ran = statusTime(workspace)
+	}
 	if kind == "skipped" && end.Succeeded {
 		out.State = Skipped
 		return out
@@ -315,6 +323,21 @@ func readStatus(workspace string) (kind, commit string) {
 		return "ran", rest
 	}
 	return "", ""
+}
+
+// statusTime is when the status file below workspace was last written, the zero time for
+// no regular file there. It follows no link out of workspace.
+func statusTime(workspace string) time.Time {
+	root, err := os.OpenRoot(workspace)
+	if err != nil {
+		return time.Time{}
+	}
+	defer root.Close()
+	info, err := root.Lstat(statusFile)
+	if err != nil || !info.Mode().IsRegular() {
+		return time.Time{}
+	}
+	return info.ModTime()
 }
 
 // Clear removes [StateFolder] below workspace, without following a link out of it.

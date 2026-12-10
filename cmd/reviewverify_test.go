@@ -363,6 +363,10 @@ func TestQorySendsTheVerdictOfTheReviewAfterVerify(t *testing.T) {
 			if len(p.api.verdicts) != 1 || verdictOf(t, p.api.verdicts[0]) != c.verdict {
 				t.Errorf("the verdicts are %v, want one %s", p.api.verdicts, c.verdict)
 			}
+			// No full suite ran in this run, so the verdict reports none.
+			if len(p.api.verdicts) == 1 && strings.Contains(p.api.verdicts[0], "full_suite") {
+				t.Errorf("the verdict %s has full_suite, want none", p.api.verdicts[0])
+			}
 			if got := l.points(); !slices.Equal(got, c.points) {
 				t.Errorf("the raises are %q, want %q", got, c.points)
 			}

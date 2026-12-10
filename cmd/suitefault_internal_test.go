@@ -93,6 +93,18 @@ func TestACauseInThePlanPostsChangesRequestedWithTheFix(t *testing.T) {
 			if posted := h.api.verdicts(); len(posted) != 1 || posted[0] != want {
 				t.Errorf("posted %q, want %s", posted, want)
 			}
+			// The reason is true for the cause: a work item with no plan, and a plan too big
+			// to read, do not get the reason of a plan with no command.
+			reason := textNotRunPlan
+			switch c.name {
+			case "no plan":
+				reason = textNotRunNoPlanIn
+			case "a plan over 1 MiB":
+				reason = textNotRunPlanRead
+			}
+			if got := h.api.suites(); len(got) != 1 || got[0] != `{"state":"not_run","reason":"`+reason+`"}` {
+				t.Errorf("full_suite of the posted verdicts is %q, want not_run with the reason %q", got, reason)
+			}
 		})
 	}
 }
@@ -108,6 +120,9 @@ func TestACauseOutsideTheAgentsReachPostsEscalate(t *testing.T) {
 	want := `{"verdict":"escalate","points":[{"text":"` + textFaultNoGit + `","action":"run_again"}]}`
 	if posted := h.api.verdicts(); len(posted) != 1 || posted[0] != want {
 		t.Errorf("no .git: posted %q, want %s", posted, want)
+	}
+	if got := h.api.suites(); len(got) != 1 || got[0] != `{"state":"not_run","reason":"`+textNotRunNoGit+`"}` {
+		t.Errorf("no .git: full_suite of the posted verdicts is %q, want not_run with its reason", got)
 	}
 	for name, err := range map[string]error{
 		"an unreadable plan": errors.Join(errNoPlan, errors.New("the index failed")),

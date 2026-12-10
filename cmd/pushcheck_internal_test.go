@@ -851,9 +851,15 @@ func TestTheVerdictRuleOfARunFollowsTheSession(t *testing.T) {
 			t.Errorf("%s: refusal is %d %s", what, r.Status, r.Code)
 		}
 	}
+	// Only qory writes full_suite: a verdict with it is refused with and without the rule.
+	withSuite := session.RunAPIRequest{Path: "/verdict", Body: []byte(`{"verdict":"passed","full_suite":{"state":"passed","minutes":1}}`)}
 	p := &runPushChecks{}
 	refused("no rule", p, verdict("passed"), false)
+	refused("no rule, full_suite", p, withSuite, true)
 	p.limitVerdicts()
+	p.joining(joinJudges, nil)
+	refused("judges true, full_suite", p, withSuite, true)
+	p.joined()
 	refused("no session, passed", p, verdict("passed"), true)
 	refused("no session, escalate", p, verdict("escalate"), true)
 	refused("no session, another POST", p, other, false)

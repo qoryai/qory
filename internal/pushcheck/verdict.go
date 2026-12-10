@@ -20,7 +20,7 @@ import (
 const verdictType = "verdict"
 
 // verdictMembers are the members of a verdict document that the check reads.
-var verdictMembers = []string{"verdict", "points", "track", "stage"}
+var verdictMembers = []string{"verdict", "points", "track", "stage", "full_suite"}
 
 // The first lines of the refusals of [SessionVerdict], [ReviewVerdict] and
 // [NoSessionVerdict] for a verdict document: textVerdictNoSession for every document while
@@ -42,8 +42,13 @@ const (
 	// textStagePassedFix and textStageFormFix are the first lines for a verdict with a stage
 	// from a session that judges: with a kind other than passed, and a stage that breaks
 	// the schema.
-	textStagePassedFix = "Record the stage only with passed."
-	textStageFormFix   = "Send the stage as {id, reason}, as contracts/harness/v1/verdict.schema.json defines it."
+	// textVerdictReadFix is the first line for a verdict that cannot be read in one way,
+	// from a session that judges or in a run that limits no verdict.
+	textVerdictReadFix = "Send the verdict as one JSON object, with each member once in lower case."
+	// textVerdictSuiteFix is the first line for a verdict with full_suite, from any session.
+	textVerdictSuiteFix = "Remove full_suite from the verdict: qory writes it."
+	textStagePassedFix  = "Record the stage only with passed."
+	textStageFormFix    = "Send the stage as {id, reason}, as contracts/harness/v1/verdict.schema.json defines it."
 )
 
 // verdictRule is what a session may record: allows reports whether it may record the
@@ -81,7 +86,9 @@ var (
 
 // SessionVerdict is the check of a POST to the run API from a session whose workflow
 // entry has judges set to judges. For a workflow that judges it checks only the stage of a
-// verdict, see [stageFailure]. Otherwise a
+// verdict, see [stageFailure], that the verdict has no full_suite, see [checkSuite], which
+// no session's verdict may have, and that a POST of /verdict or /artifacts can be read in
+// one way, see [eachVerdict]. Otherwise a
 // later workflow of the stage judges the work, and the session may record escalate or no
 // verdict: the result is nil for every POST but one of /verdict and one of /artifacts of
 // the type verdict, and for a verdict of [runapi.VerdictEscalate] with no track and no stage. A push of the type
@@ -99,31 +106,79 @@ func SessionVerdict(judges bool, req session.RunAPIRequest) *session.RunAPIRefus
 	return verdictFailure(escalateOnly, req).Refusal()
 }
 
-// stageFailure is the failure of a POST from a session that judges: a verdict with a stage
+// stageFailure is the failure of a POST from a session that judges: a POST that cannot be
+// read in one way, see [eachVerdict], a verdict with full_suite, or with a stage
 // and a kind other than passed, or with a stage that breaks the schema, in the body of
 // /verdict or in a file of a push of the type verdict. A stage of null is no stage. Every
-// other POST passes, one that [readRunAPIPost] or [members] cannot read too, as it did
-// before verdicts had a stage: the run API checks the verdict it stores.
+// other POST passes.
 func stageFailure(req session.RunAPIRequest) *Failure {
+	return eachVerdict(req, func(top map[string]json.RawMessage) *Failure {
+		if failed := checkSuite(top); failed != nil {
+			return failed
+		}
+		return checkStage(top)
+	})
+}
+
+// eachVerdict is the first failure of check for the verdict documents of a POST: the body
+// of /verdict, and each file of a push of the type verdict. A POST of /verdict or
+// /artifacts that cannot be read in one way is a failure, as it is for [verdictFailure]:
+// the run API may read a member that is there twice in another way than the check, and
+// store what the check did not see. A path in another spelling and a push that cannot be
+// read have the refusal of [unreadPush], and a verdict that cannot be read the one of
+// [unreadVerdict].
+func eachVerdict(req session.RunAPIRequest, check func(top map[string]json.RawMessage) *Failure) *Failure {
 	post, err := readRunAPIPost(req)
 	switch {
-	case err != nil:
+	case post.kind == postOther:
 		return nil
+	case err != nil && (post.kind == postPush || errors.Is(err, errPathSpelling)):
+		return unreadPush(err)
+	case post.kind == postVerdict && err != nil:
+		return unreadVerdict(textVerdictReadFix, err)
 	case post.kind == postVerdict:
-		return checkStage(post.document)
-	case post.kind != postPush || post.artifactType != verdictType:
+		return check(post.document)
+	case post.artifactType != verdictType:
 		return nil
 	}
 	for _, f := range post.files {
 		top, err := members(f.Content, verdictMembers)
 		if err != nil {
-			continue
+			return unreadVerdict(textVerdictReadFix, err)
 		}
-		if failed := checkStage(top); failed != nil {
+		if failed := check(top); failed != nil {
 			return failed
 		}
 	}
 	return nil
+}
+
+// unreadVerdict is the failure for a verdict document that [members] could not read, with
+// err as its error and fix as the first line.
+func unreadVerdict(fix string, err error) *Failure {
+	if errors.Is(err, errAmbiguous) {
+		return failureThen(fix, "", "The verdict has a member twice, or one that differs only in case.")
+	}
+	return failureThen(fix, "", fmt.Sprintf("The body is no verdict: %s.", cut(cleanLine(err.Error()))))
+}
+
+// SuiteMember is the check of a POST in a run that limits no session's verdict: the
+// refusal of a verdict with full_suite, see [checkSuite], in the body of /verdict or in a
+// file of a push of the type verdict, and of a POST of /verdict or /artifacts that cannot
+// be read in one way, see [eachVerdict]. Every other POST passes, as it does for a session
+// that judges.
+func SuiteMember(req session.RunAPIRequest) *session.RunAPIRefusal {
+	return eachVerdict(req, checkSuite).Refusal()
+}
+
+// checkSuite is the failure of a verdict document of a session, whose members are top, that
+// has full_suite: only qory writes the result of the full suite, with the verdicts that it
+// posts. A full_suite of null is refused too: the member is not the session's.
+func checkSuite(top map[string]json.RawMessage) *Failure {
+	if _, has := top["full_suite"]; !has {
+		return nil
+	}
+	return failureThen(textVerdictSuiteFix, "", "The session sent full_suite.")
 }
 
 // checkStage is the check of [stageFailure] for one verdict document, whose members are top.
@@ -202,10 +257,10 @@ func checkVerdictDocument(rule verdictRule, top map[string]json.RawMessage, err 
 		return failureThen(textVerdictNoSession, "", "The run takes no verdict between its sessions.")
 	}
 	if err != nil {
-		if errors.Is(err, errAmbiguous) {
-			return failureThen(rule.fix, "", "The verdict has a member twice, or one that differs only in case.")
-		}
-		return failureThen(rule.fix, "", fmt.Sprintf("The body is no verdict: %s.", cut(cleanLine(err.Error()))))
+		return unreadVerdict(rule.fix, err)
+	}
+	if failed := checkSuite(top); failed != nil {
+		return failed
 	}
 	var verdict string
 	if json.Unmarshal(top["verdict"], &verdict) != nil {

@@ -400,8 +400,8 @@ run code whose documents set `shared_run`, or whose workflow has `judges: false`
 [The verdict of a session that does not
 judge](#the-verdict-of-a-session-that-does-not-judge)), through a gateway that sends the
 run API address, turns the check on before session 1 also when its home has no push
-checks: the check passes every POST that is no verdict, except that, with no session and
-in a session with `judges: false`, it also stops an `/artifacts` POST that cannot be read.
+checks: the check passes every POST that is no verdict, except that it also stops an
+`/artifacts` POST that cannot be read.
 It passes the other POSTs until a later session's home has push checks (see [A run of
 several sessions](#a-run-of-several-sessions)). A walled run through a gateway that sends
 the run API address also turns the check on before session 1 when a type of its composed
@@ -3843,8 +3843,10 @@ stack that the document extends.
   passed.` and line 2 is `The session sent the verdict <kind>.` A stage that breaks the [verdict
   format](../contracts/harness/v1/README.md#the-verdict-format) gets line 1 `Send the stage
   as {id, reason}, as contracts/harness/v1/verdict.schema.json defines it.` and the
-  broken rules on line 2. A `stage` of `null` is no stage, and a POST that cannot be read
-  in one way passes, as for a verdict with no stage.
+  broken rules on line 2. A `stage` of `null` is no stage. A verdict that
+  cannot be read in one way, in the body of `/verdict` or in a file of a push of the type
+  `verdict`, gets line 1 `Send the verdict as one JSON object, with each member once in
+  lower case.` and the cause on line 2.
 - A session with `judges: false` records the verdict `escalate` or no verdict. A POST to
   `/verdict` with `passed` or `changes-requested`, and a push of the type `verdict` with
   one in a file, under any name, get 422 `push_check_failed`: line 1 is `Record escalate
@@ -3857,14 +3859,18 @@ stack that the document extends.
   one.` A `track` of `null` is no track. A verdict with a `stage` gets 422
   `push_check_failed` too: line 1 is `Record the verdict with no stage: only a session that
   judges picks the start.` and line 2 is `The session sent a stage.`
+- A verdict of any session with `full_suite`, also one of `null`, in a POST to `/verdict`
+  or in a file of a push of the type `verdict`, gets 422 `push_check_failed`: line 1 is
+  `Remove full_suite from the verdict: qory writes it.` and line 2 is `The session sent
+  full_suite.` qory refuses it in every run whose POSTs it checks.
 - A request to the run API that no running session sent, such as one from the setup
   container, from a container that the agent starts or between two sessions, gets 403
   `run_api_no_session` from Forager, and nothing of it is stored. A verdict that a session
   sent and that is checked only after that session ended gets 422 `push_check_failed`,
   `escalate` too: line 1 is `Post the verdict from a session of the run.` and line 2 is
   `The run takes no verdict between its sessions.`
-- A POST that cannot be read in one way gets 422 `push_check_failed` too, for a session
-  with `judges: false` and while no session runs: a verdict with a member
+- A POST that cannot be read in one way gets 422 `push_check_failed` too, for every
+  session and while no session runs: a verdict with a member
   twice or a member in another case, a push with a member twice, or with a
   member whose name differs only in case (`Send each member of the push once, in lower
   case, and push again.`), a body that is no push (`Send the push as qory artifact push
@@ -5511,11 +5517,15 @@ format](../contracts/harness/v1/README.md#the-verdict-format):
 A `run_again` point may have `fix`, one line on how a person fixes the point; an
 `answer` point has none.
 
-`changes-requested` with `--points` takes the same file with `run_again` points alone: the
-points are what is wrong or missing for the next round. A point with the action `answer`
-stops the command with exit 2 and `Set the action of each point of --points to run_again:
-changes-requested runs the round again.` on line 1 and the point's number and action on
-line 2. Without `--points`, `changes-requested` has no points.
+`changes-requested` with `--points` takes the same file with `run_again` and `go_back`
+points alone: the points are what is wrong or missing for the next round. With a `go_back`
+point, the work goes back to the start of its stage where the process allows it; elsewhere
+the point counts as `run_again`. A `go_back` point may have `fix`, and has no `question`.
+A point with the action `answer` stops the command with exit 2 and `Set the action of each
+point of --points to run_again or go_back: changes-requested takes no other.` on line 1 and
+the point's number and action on line 2. A `go_back` point with `escalate` stops it with
+`Set the action of each point of --points to answer or run_again: escalate takes no other.`
+Without `--points`, `changes-requested` has no points.
 
 qory checks the file before it sends or keeps the verdict. A file that breaks a rule
 stops the command with exit 2, and the first line of the error is the fix, such as
@@ -5963,6 +5973,21 @@ the first line and the cause on the next. A `passed` suite posts no verdict, and
 stands. A suite that did not pass makes qory post a verdict through the run API. That
 verdict never has the agent's `stage`, which comes only with `passed`.
 
+Each verdict that qory posts for the suite has `full_suite`, the suite's result in the
+[verdict format](../contracts/harness/v1/README.md#the-verdict-format). A suite whose command
+started has the state `failed`, also at its time limit or when a stop cut it, with
+`minutes`, the time from the start of the command to the end of the after step, to one
+decimal. The start is the time that Forager recorded for the first line of the step's
+standard output; when qory reads no such time in the run's events, it is the time of the
+status file that qory's script writes before the command. It has the counts
+`passed`, `failed` and `skipped` when qory read the result file: `passed` is the tests
+that neither failed nor were skipped. A suite that did not start has the state `not_run`
+and a `reason`. A suite whose command wrote the status file of qory's script is `failed`
+with no counts; when the run's events have no start of the command, the verdict has no
+`full_suite`. The verdict that qory posts for a
+red hook after the suite has the same `full_suite`; with no suite before the hook it has
+none. Where the agent's verdict stands, qory posts nothing, so no `full_suite` is stored.
+
 A red suite, whose command ran (`failed` or `timeout`):
 
 | The agent's newest verdict in this run | What qory posts |
@@ -5971,7 +5996,7 @@ A red suite, whose command ran (`failed` or `timeout`):
 | `changes-requested` | nothing: the verdict stands |
 | `escalate` with up to 19 points | the same `escalate` and `track`, with that point added |
 | `escalate` with 20 points | nothing: the verdict stands, and qory prints `the verdict of the agent has 20 points already, so qory adds none for the full suite` |
-| another kind, which this qory does not know, with up to 19 points | `escalate` with the agent's points and `track`, and that point added |
+| another kind, which only a later version of the verdict format has, with up to 19 points | `escalate` with the agent's points and `track`, and that point added |
 | another kind with 20 points | nothing: the verdict stands, and qory prints `the verdict of the agent has 20 points already, so qory adds none for the full suite` |
 
 A suite that did not start or did not run, with a cause the agent cannot fix: the after step
@@ -5993,8 +6018,12 @@ command (see [A fault file of the harness](#a-fault-file-of-the-harness)).
 | none, or `passed` | `escalate` with one point, and the agent's `track` |
 | `escalate` | the same `escalate` and `track`, with that point added |
 | `changes-requested` | `escalate` with the agent's points and `track`, and that point added |
-| another kind, which this qory does not know | `escalate` with the agent's points and `track`, and that point added |
+| another kind, which only a later version of the verdict format has | `escalate` with the agent's points and `track`, and that point added |
 | 20 points already | nothing: the verdict stands, and qory prints `the verdict of the agent has 20 points already, so qory adds none for the full suite` |
+
+An `escalate` has only `answer` and `run_again` points: in each `escalate` that qory posts
+with the agent's points, a point with another action, such as `go_back`, has the action
+`run_again`, with its `text` and `fix`.
 
 A suite that did not start for a cause in the plan of a type that the stage writes (no usable
 version of the plan type, one over 1 MiB, no `Commands` table, no `full` row, no command in it, a
@@ -6009,7 +6038,7 @@ causes are in the table above and the verdict is `escalate`.
 | none, or `passed` | `changes-requested` with one point, and the agent's `track` |
 | `escalate` | the same `escalate` and `track`, with that point added |
 | `changes-requested` | the same verdict and `track`, with that point added: one fix round covers both |
-| another kind, which this qory does not know | `escalate` with the agent's points and `track`, and that point added |
+| another kind, which only a later version of the verdict format has | `escalate` with the agent's points and `track`, and that point added |
 | 20 points already | nothing: the verdict stands, and qory prints `the verdict of the agent has 20 points already, so qory adds none for the full suite` |
 
 A session that did not succeed posts nothing for a cause found at the launch.
@@ -8281,7 +8310,10 @@ qory sends no verdict after a post that failed.
   the branch, see [A review after Verify](#a-review-after-verify).
 - qory then sends the verdict of the round: `passed` when the post lists no open blocking
   finding of the stage, `changes-requested` with no points otherwise. When the verdict
-  `passed` gets 409 `open_blocking_findings`, qory sends `changes-requested`.
+  `passed` gets 409 `open_blocking_findings`, qory sends `changes-requested`. The verdict
+  has `full_suite`, the result of the suite that ran on the reviewed commit: its state,
+  its `minutes` and, when qory read the result file, its counts. The verdict of a review
+  after Verify has none, since no suite ran before it.
 - When the session recorded `changes-requested` or `escalate`, qory posts the events and
   sends no verdict; after a `passed`, it sends the verdict of the round too. When the
   session recorded a verdict and left no report, the round has no event of a report: no

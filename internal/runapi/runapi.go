@@ -61,6 +61,7 @@ const (
 const (
 	ActionAnswer   = "answer"
 	ActionRunAgain = "run_again"
+	ActionGoBack   = "go_back"
 )
 
 // Client sends a run's requests to the run API.
@@ -201,9 +202,9 @@ type GivenVerdict struct {
 
 // Point is one point of a verdict that [Client.PushVerdict] sends: what is wrong or
 // missing, and its action. Question is the id of a question for the action
-// answer, and empty for run_again. Fix is what a person does to fix the point, for
-// run_again only: Qory Apiary shows it in place of the action's sentence. Fix is empty
-// for none. The contract is contracts/harness/v1/verdict.schema.json.
+// answer, and empty for run_again and go_back. Fix is what a person does to fix the
+// point, for run_again and go_back only: Qory Apiary shows it after the point's text. Fix
+// is empty for none. The contract is contracts/harness/v1/verdict.schema.json.
 type Point struct {
 	Text     string `json:"text,case:strict"`
 	Action   string `json:"action,case:strict"`
@@ -225,6 +226,27 @@ type Track struct {
 type Stage struct {
 	ID     string `json:"id,case:strict"`
 	Reason string `json:"reason,case:strict"`
+}
+
+// The states of a [FullSuite].
+const (
+	SuitePassed = "passed"
+	SuiteFailed = "failed"
+	SuiteNotRun = "not_run"
+)
+
+// FullSuite is the result of the full test suite in a verdict that qory posts. State is
+// one of the Suite constants. A suite that passed or failed has Minutes, how long it ran,
+// and Passed, Failed and Skipped, the counts of its tests, all three or none. A suite that
+// did not run has Reason alone: why, in one sentence on one line. The contract is
+// contracts/harness/v1/verdict.schema.json.
+type FullSuite struct {
+	State   string   `json:"state"`
+	Passed  *int     `json:"passed,omitempty"`
+	Failed  *int     `json:"failed,omitempty"`
+	Skipped *int     `json:"skipped,omitempty"`
+	Minutes *float64 `json:"minutes,omitempty"`
+	Reason  string   `json:"reason,omitempty"`
 }
 
 // Index is the work item's artifacts with their versions. Raw is the whole response, as
@@ -486,6 +508,12 @@ func (c *Client) PushVerdict(ctx context.Context, verdict string, points []Point
 		return nil, err
 	}
 
+	return c.PushVerdictBody(ctx, body)
+}
+
+// PushVerdictBody stores the run's verdict with body, a document of [VerdictBody] or
+// [SuiteVerdictBody]. It sends nothing for a body over the limit of POST verdict.
+func (c *Client) PushVerdictBody(ctx context.Context, body []byte) (*Pushed, error) {
 	if len(body) > maxVerdictBody {
 		return nil, &Error{Code: CodePayloadTooLarge, Request: "POST /verdict", Limit: maxVerdictBody}
 	}
@@ -497,12 +525,25 @@ func (c *Client) PushVerdict(ctx context.Context, verdict string, points []Point
 // a version of the artifact type verdict: verdict, points when there are any, track when
 // track is not nil, and stage when stage is not nil.
 func VerdictBody(verdict string, points []Point, track *Track, stage *Stage) ([]byte, error) {
+	return verdictBody(verdict, points, track, nil, stage)
+}
+
+// SuiteVerdictBody is the document of a verdict that qory posts with the result of the
+// full test suite: verdict, points when there are any, track when track is not nil, and
+// full_suite when full is not nil. A verdict of an agent has no full_suite.
+func SuiteVerdictBody(verdict string, points []Point, track *Track, full *FullSuite) ([]byte, error) {
+	return verdictBody(verdict, points, track, full, nil)
+}
+
+// verdictBody is the document of a verdict with its members in the order of the schema.
+func verdictBody(verdict string, points []Point, track *Track, full *FullSuite, stage *Stage) ([]byte, error) {
 	body, err := encode(struct {
-		Verdict string  `json:"verdict"`
-		Points  []Point `json:"points,omitempty"`
-		Track   *Track  `json:"track,omitempty"`
-		Stage   *Stage  `json:"stage,omitempty"`
-	}{verdict, points, track, stage})
+		Verdict   string     `json:"verdict"`
+		Points    []Point    `json:"points,omitempty"`
+		Track     *Track     `json:"track,omitempty"`
+		FullSuite *FullSuite `json:"full_suite,omitempty"`
+		Stage     *Stage     `json:"stage,omitempty"`
+	}{verdict, points, track, full, stage})
 	if err != nil {
 		return nil, fmt.Errorf("Check the verdict's points, track and stage. Encoding the request failed: %w", err)
 	}

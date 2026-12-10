@@ -120,8 +120,10 @@ type reviewJoinPlan struct {
 	// stage is the id of the stage of the round, which a build report is pushed in, and
 	// stageSlug its name in a finding, see [stageNow.slug].
 	stage, stageSlug string
-	// suiteFile is the suite result file of the commit, in the run's folder.
+	// suiteFile is the suite result file of the commit, in the run's folder, and fullSuite
+	// that suite's result as the verdict of the review has it, nil for none.
 	suiteFile string
+	fullSuite *runapi.FullSuite
 	client    *runapi.Client
 	// copy is the fresh copy, whose commit folder the join mounts read-only. work is the
 	// empty folder that is the join's working folder, mounted read-only.
@@ -288,6 +290,7 @@ func planReviewJoin(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, er
 	if p.suiteFile, err = reviewSuiteFile(ctx, s.suite, p.commit, p.source); err != nil {
 		return nil, err
 	}
+	p.fullSuite = s.suite.full
 	if p.client, err = reviewClient(s.run); err != nil {
 		return nil, err
 	}

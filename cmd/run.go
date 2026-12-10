@@ -2552,6 +2552,12 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if sessionFault == nil {
 					out, suiteErr = suites.after(ctx, again, suiteLimit, res, out)
 					lastSuite = suites.kept(ctx, lastSuite)
+					hooks.suiteResult(suites)
+					if review != nil {
+						// A review session runs no suite: its hooks keep the result of
+						// the suite that ran on the reviewed commit.
+						hooks.reviewedSuite(review.fullSuite)
+					}
 				} else {
 					suites.clearAfterFault()
 				}

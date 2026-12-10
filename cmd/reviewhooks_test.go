@@ -1,8 +1,10 @@
 package cmd_test
 
 import (
+	"encoding/json"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/qoryai/forager/event"
@@ -38,6 +40,57 @@ func reviewHookRuns(t *testing.T) *[]string {
 		return 0
 	}))
 	return &programs
+}
+
+// suiteOf is the member full_suite of the verdict body, with the state "" for none.
+func suiteOf(t *testing.T, body string) (state string, passed *int) {
+	t.Helper()
+	var v struct {
+		FullSuite struct {
+			State  string
+			Passed *int
+		} `json:"full_suite"`
+	}
+	if err := json.Unmarshal([]byte(body), &v); err != nil {
+		t.Fatal(err)
+	}
+	return v.FullSuite.State, v.FullSuite.Passed
+}
+
+// TestARedHookOfAReviewSessionKeepsTheSuitesResult is a write run whose session 1 passes
+// the full suite and whose review session has a required hook at its end that exits 1:
+// the verdict that qory posts for the hook has full_suite of the suite that ran on the
+// reviewed commit, passed with 2 tests.
+func TestARedHookOfAReviewSessionKeepsTheSuitesResult(t *testing.T) {
+	l := &ledger{}
+	t.Cleanup(cmd.SetReadHooks(func(string) ([]compose.Hook, error) { return []compose.Hook{reviewHook}, nil }))
+	t.Cleanup(cmd.SetHookMounts(func([]wall.Mount) int { return 1 }))
+	cfg := reviewCfg{files: reviewHookFiles, green: true, findings: l.get, postFindings: l.post, review: func(p *pushRepo, seen *reviewSeen) {
+		writeReport(t, seen, "code-reviewer", reportOf)
+	}}
+	r, _, p := reviewRunWith(t, cfg, answerFor(2, "review-changes"))
+	if len(p.api.verdicts) == 0 || !strings.Contains(p.api.verdicts[0], "The hook check.sh failed") {
+		t.Fatalf("the verdicts are %v, want the one of the hook first\n%s", p.api.verdicts, r.out)
+	}
+	if state, passed := suiteOf(t, p.api.verdicts[0]); state != "passed" || passed == nil || *passed != 2 {
+		t.Errorf("the hook's verdict is %s, want full_suite passed with 2 tests", p.api.verdicts[0])
+	}
+}
+
+// TestARedHookAfterTheSessionsSuiteKeepsItsResult is a write run of one session, whose
+// full suite passes and whose required hook at its end exits 1: the verdict that qory
+// posts for the hook has full_suite of that session's suite.
+func TestARedHookAfterTheSessionsSuiteKeepsItsResult(t *testing.T) {
+	l := &ledger{}
+	t.Cleanup(cmd.SetReadHooks(func(string) ([]compose.Hook, error) { return []compose.Hook{pushHook}, nil }))
+	t.Cleanup(cmd.SetHookMounts(func([]wall.Mount) int { return 1 }))
+	r, _, p := reviewRunWith(t, reviewCfg{files: reviewHookFiles, green: true, findings: l.get, postFindings: l.post})
+	if len(p.api.verdicts) != 1 || !strings.Contains(p.api.verdicts[0], "The hook check.sh failed") {
+		t.Fatalf("the verdicts are %v, want the one of the hook\n%s", p.api.verdicts, r.out)
+	}
+	if state, passed := suiteOf(t, p.api.verdicts[0]); state != "passed" || passed == nil || *passed != 2 {
+		t.Errorf("the hook's verdict is %s, want full_suite passed with 2 tests", p.api.verdicts[0])
+	}
 }
 
 // TestAReviewSessionsEndHooksRunOnlyAfterItSucceeded is a write run of a write session, a

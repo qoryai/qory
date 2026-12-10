@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -74,10 +75,25 @@ func newSuiteAPIOf(t *testing.T, status int, typ, text string) *suiteAPI {
 	return a
 }
 
-func (a *suiteAPI) posted() []string {
+// fullSuiteOf is the member full_suite of a posted verdict, which has no object in it.
+var fullSuiteOf = regexp.MustCompile(`,"full_suite":(\{[^{}]*\})`)
+
+// raw are the posted verdicts as qory sent them.
+func (a *suiteAPI) raw() []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return append([]string(nil), a.verdicts...)
+}
+
+// posted are the posted verdicts without their full_suite, whose minutes follow the clock.
+func (a *suiteAPI) posted() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var out []string
+	for _, body := range a.verdicts {
+		out = append(out, fullSuiteOf.ReplaceAllString(body, ""))
+	}
+	return out
 }
 
 // suiteEnd is what the fake session and its after step do.

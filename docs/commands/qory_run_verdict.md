@@ -16,8 +16,10 @@ point. qory checks the file against contracts/harness/v1/verdict.schema.json bef
 sends or keeps anything.
 
 changes-requested takes --points too, a file in the same form with 1 to 20 points, each
-with the action run_again: what is wrong or missing for the next round. passed takes no
---points.
+with the action run_again or go_back: what is wrong or missing for the next round. With
+a go_back point, the work goes back to the start of its stage where the process allows
+it; elsewhere the point counts as run_again. A go_back point may have fix too. passed
+takes no --points.
 
 Any verdict may propose a track for the work item. Pass --track with the id of a track that
 the gate of the run's stage offers, such as small-change, and --track-reason with the
