@@ -168,7 +168,7 @@ It stops as well when the home is or contains `qory` in your cache directory. A 
 that lies inside that folder, as the default under `qory/homes` does, passes, and so
 does a home elsewhere: this run's report is beside the home, not inside. qory compares
 each path through links, and in any letter case on a disk that ignores case, as macOS
-does by default. The code is used, so the run needs a new one:
+does by default. The code is used, so qory needs a new one:
 
 ```text
 remove /home/dev/.cache from --mount: it contains /home/dev/.cache/qory, where qory writes the harness report of each run with a run key or a run code that has no --home or harness.home, and the agent's container has every mount; the code is used
@@ -838,8 +838,8 @@ If you start the agent yourself on your machine, a run without a wall is fine. T
 agent you start without qory can reach your credentials too.
 
 If nobody watches the run, such as a run that a work item or a schedule starts, run it
-with a wall. A run from a run code needs one: with no wall, it stops before the agent
-starts, with `read_needs_wall` or `write_needs_wall` (see [Read
+with a wall. With a run code, qory needs a wall, or the run stops before the agent starts,
+with `read_needs_wall` or `write_needs_wall` (see [Read
 workflows](#read-workflows)). Text the agent reads, such as an issue, a web page or a
 file, can contain instructions that make the agent act against you (prompt injection).
 Without a wall, such an agent can read every credential stored on this machine, and a
@@ -869,7 +869,7 @@ gateway:
     mode: enforce          # or observe: record everything, deny only what deny lists
     allow: [api.anthropic.com, api.example.com, github.com, "*.github.com"]
     deny: [gist.github.com]                # denied in either mode, whatever allow lists
-    paths:                                 # the paths a run may request on a host; every run needs a wall
+    paths:                                 # the paths a run may request on a host; qory needs a wall
       api.example.com: ["/v1/*"]
   server:                  # the server every run reports to; optional
     url: https://apiary.example           # a scheme and a host, nothing after
@@ -1220,7 +1220,7 @@ and keeps no other record of the newest version: once either moves, the next run
 version. On this path, `dist.integrity` comes from a document on the same host as the
 tarball, so it too guards against corruption, not against a compromised host.
 
-A run with no registry that walls its agent needs npm's host in the run's policy. When
+With no registry and a walled agent, qory needs npm's host in the run's policy. When
 the run's proxy returns 403 or 407 to the CONNECT to `registry.npmjs.org`, `qory run`
 stops with:
 
@@ -1708,7 +1708,7 @@ Remove wall.env[1].
 configured, the gateway starts by fetching the server's configuration. It signs every
 request with the access key's secret, and checks every answer against the server's key
 it pins, `apiary_public_key`. The run does not start unless the server answers. Such a
-machine holds an access key, so every run needs a wall: see [An access key needs a
+machine holds an access key, so qory needs a wall: see [An access key needs a
 wall](#an-access-key-needs-a-wall).
 
 For a node's or node pool's access key, the configuration lists in `workspaces` one id,
@@ -1742,7 +1742,7 @@ version that `qory version` shows.
 
 `--local` runs with the files alone and the machine's policy. The server is not
 contacted. While `access-key-secret`, a key file beside it or `QORY_ACCESS_KEY_SECRET`
-holds an access key, such a run still needs a wall.
+holds an access key, qory still needs a wall.
 
 ### The access key and the instance
 
@@ -1791,8 +1791,8 @@ before it starts anything. So no session, worktree command, tool or integration 
 inherits them. A `wall.env` or `--env` that names one is refused, and in a walled run so is
 one that names it after `AGENT_`, such as `AGENT_QORY_RUN_KEY`. An unwalled agent can
 still read the environment qory started with on macOS, and on Linux the starting
-environment of the program that started qory, so a run while `QORY_ACCESS_KEY_SECRET` or
-`QORY_RUN_KEY` is set needs a wall: see [An access key needs a
+environment of the program that started qory, so while `QORY_ACCESS_KEY_SECRET` or
+`QORY_RUN_KEY` is set, qory needs a wall: see [An access key needs a
 wall](#an-access-key-needs-a-wall) and [The run key](#the-run-key).
 
 `gateway.server.access_key`, `gateway.server.secret` and `QORY_SERVER_SECRET` held a
@@ -2059,7 +2059,7 @@ the new key may receive stored secrets. It is removed as above.
 
 #### An access key needs a wall
 
-On a machine that holds an access key, every run needs a wall. An unwalled run is refused before
+On a machine that holds an access key, qory needs a wall. An unwalled run is refused before
 it starts, `key_needs_wall`, whether the key comes from `access-key-secret` or a key file beside
 it, from `QORY_ACCESS_KEY_SECRET`, and, against the server, from `--access-key-secret-fd` too.
 `--local` and a `forager.yaml` without a server are included, except for a key given by
@@ -2069,7 +2069,7 @@ run the machine behind a gateway: see [For a starter](#for-a-starter).
 The refusal says where the key is:
 
 ```text
-/home/you/.config/qory/access-key-secret holds this machine's access key, so every run needs a wall: --wall docker, or wall in forager.yaml; or keep the key with a starter, and run this machine without it, behind a gateway (key_needs_wall)
+/home/you/.config/qory/access-key-secret holds this machine's access key, so qory needs a wall: --wall docker, or wall in forager.yaml; or keep the key with a starter, and run this machine without it, behind a gateway (key_needs_wall)
 ```
 
 It begins `QORY_ACCESS_KEY_SECRET holds an access key` for the variable, and
@@ -2168,7 +2168,7 @@ connections as the session, for that run only. A wall keeps it out.
 So an unwalled run with `QORY_RUN_KEY` set is refused before anything starts:
 
 ```text
-QORY_RUN_KEY is in the environment qory started with, which an unwalled agent can read (on macOS always, on Linux through the program that started qory), so a run with it needs a wall: --wall docker, or wall in forager.yaml; or give the run key with --run-key-fd, such as --run-key-fd 0 for stdin (run_key_needs_wall)
+QORY_RUN_KEY is in the environment qory started with, which an unwalled agent can read (on macOS always, on Linux through the program that started qory), so qory needs a wall: --wall docker, or wall in forager.yaml; or give the run key with --run-key-fd, such as --run-key-fd 0 for stdin (run_key_needs_wall)
 ```
 
 `--run-key-fd` keeps the run key out of qory's environment, not out of the job's: see [For a
@@ -2834,7 +2834,7 @@ Each of these errors stops the run before the code is sent, exit 2:
   arguments qory sets`
 - `leave out --timeout: a run from a run code takes its time limit from Qory Apiary`
 
-These stop it after the redemption, exit 1. The code is used, so each needs a new one:
+These stop it after the redemption, exit 1. The code is used, so qory needs a new one:
 
 - `update qory, or ask an instance admin of Qory Apiary:` and the next line `the response
   to the run code does not pass qory's checks: <reason>; the code is used`, where
@@ -2852,8 +2852,8 @@ These stop it after the redemption, exit 1. The code is used, so each needs a ne
   `qak_`, `qrk_`, `qecr_`, `qecn_`, `qecp_`, `qecg_` or `qeci_` in it. The schema
   refuses every other wrong place first, one with upper-case letters among them, with
   `it breaks documents.schema.json`
-- `set wall.image, wall.user and wall.prebuild_image in forager.yaml: a run that builds
-  its target's image needs them; the code is used`, for
+- `set wall.image, wall.user and wall.prebuild_image in forager.yaml: qory needs them to
+  build the target's image; the code is used`, for
   documents with `build`, before any container starts, which closes the run with the
   reason `machine_setup_invalid`
 - `set pool.registry to the registry of Qory Apiary's QORY_REGISTRY, or ask its instance
@@ -2862,8 +2862,8 @@ These stop it after the redemption, exit 1. The code is used, so each needs a ne
   `pool.registry`, before any container starts, which closes the run with the reason
   `machine_setup_invalid`
 - `qory and the wall user are not one ordinary user, so the run stopped; the code is used`
-  and the next line `qory runs as uid <uid> and the wall user is uid <uid>; a walled
-  run needs one ordinary user for both.`, where a `wall.user` that is not `<uid>` or
+  and the next line `qory runs as uid <uid> and the wall user is uid <uid>; qory needs
+  one ordinary user for both.`, where a `wall.user` that is not `<uid>` or
   `<uid>:<gid>` prints, cleaned, in place of the second `uid <uid>`: see
   [The wall](#the-wall)
 - `The run settings set no runtime, so the run did not start; the code is used.` and the
@@ -5465,7 +5465,7 @@ With a server, `--policy` is refused unless `--local` is given. `gateway.egress`
 they are the run's path rules. A run's policy from `--policy` or from the server keeps its
 path rules, and a request to a host either side lists must match an entry of each side
 that lists it; the run's mode decides what a miss does. Path rules need the proxy to read
-the requests, so with `gateway.egress.paths` set, every run on the machine needs a wall.
+the requests, so with `gateway.egress.paths` set, qory needs a wall on the machine.
 
 The access key's secret stays Forager's: see [The access key and the
 instance](#the-access-key-and-the-instance).
@@ -6600,7 +6600,7 @@ How it works:
 - The record lists each request the proxy hands to a tool in `dev.qory.run.egress`, with
   `tool`, the tool's name.
 
-A run whose policy selects a tool needs a wall; without one it does not start. Under
+If the policy selects a tool, qory needs a wall, or the run does not start. Under
 `enforce`, the run's allow list must cover each host the tool serves, or the run does not
 start.
 
@@ -6968,7 +6968,7 @@ With a wall:
   variables and the setup's](#the-agents-variables-and-the-setups).
 - Forager, the policy, the record, the access key's secret and the run key stay outside.
 
-A walled run needs qory to run as an ordinary user whose uid is the wall user's uid. Run
+Behind a wall, qory must run as an ordinary user whose uid is the wall user's uid. Run
 qory as a dedicated user, and set `wall.user` in forager.yaml to its uid:gid or leave it
 empty. `wall.user` is numeric, `<uid>` or `<uid>:<gid>`: a name, or any other value, stops
 the run. A walled run that this rule stops closes `failed` with `machine_setup_invalid` before
@@ -7983,7 +7983,7 @@ The folder <folder> is your home folder, so the run did not start
 A run of a workflow from a run code where neither value is `read`, a run given a run key
 with no run code, and a run you start yourself see the checkout writable.
 
-A run of a workflow from a run code where neither value is `read` needs a wall: without
+If neither value is `read` for a run from a run code, qory needs a wall: without
 one, the agent runs as this machine's user and can change every file that user can. Such
 a run with no wall stops after the compose, before the image's fetch, the setup and the
 agent, exit 1. qory closes the run `failed` with the reason `write_needs_wall`, in place
@@ -8889,7 +8889,7 @@ A workflow whose entry declares `before_session` (contracts/harness/v1/README.md
 steps of a step manifest before its session, each in a step container, and the session reads
 their results, read-only. Only a run from a run code has a workflow, and the steps run before
 session 1 alone, see [A later session](#a-later-session-of-a-workflow-with-steps) for a
-workflow that starts later. The run needs the docker wall with the setup outside: a run with no wall, or
+workflow that starts later. qory needs the docker wall with the setup outside: a run with no wall, or
 with `wall.setup: inside`, stops before the setup and closes `failed` with
 `machine_setup_invalid`.
 

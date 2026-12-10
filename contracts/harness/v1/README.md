@@ -1039,10 +1039,10 @@ set to `locked-checks`. Name no agent and no report `locked-checks` in a harness
 ## The questions format
 
 A questions document records every question of a work item and its answer or a run's
-decision, one document per work item and at most 1 MiB. A run adds, decides, withdraws or
-reopens questions with `qory artifact push questions`, and the control plane writes the
+decision, one document per work item and at most 1 MiB. The agent adds, decides, withdraws
+or reopens questions with `qory artifact push questions`, and the control plane writes the
 answers. A question has 0 to
-4 options. The run sets `recommended` to `true` on the option it recommends, on at most
+4 options. The agent sets `recommended` to `true` on the option it recommends, on at most
 one option of a question. An answer has
 `option`, the title of the option the member chose, or `null`, and `note`, added detail on
 the chosen option, or the member's answer when `option` is `null`. `note` is optional when
@@ -1070,7 +1070,7 @@ No member of `about` is a work item id: the document is for one work item. A JSO
 cannot check that the work item has the artifact or that the artifact has the entry.
 `about` replaces the member `criterion`, which a question no longer has.
 
-An option has the optional member `proposal`, the wording that the run proposes for a
+An option has the optional member `proposal`, the wording the agent proposes for a
 member to edit before sending: plain text, 1 to 2000 characters. Only an option of a
 question about an output has `proposal`, and `about.item` shows whether the proposal changes
 an entry or adds one:
@@ -1080,22 +1080,22 @@ an entry or adds one:
 
 The schema refuses `proposal` on an option of a question about the work item.
 
-A run that chooses an option without asking a member records a decided question: its
+An agent choosing an option without asking a member records a decided question: its
 `state` is `decided`, so it is not open, and it has `decision`. A decided question has at
 least one option, and none has `recommended`. `decision` has four required members and one
 optional member:
 
 | Member | Meaning |
 |---|---|
-| `option` | the title of the option the run chose, one of the question's option titles |
-| `reason` | why the run chose the option, plain text in 1 or 2 sentences, at most 2000 characters |
+| `option` | the title of the option the agent chose, one of the question's option titles |
+| `reason` | why the agent chose the option, plain text in 1 or 2 sentences, at most 2000 characters |
 | `run` | the run's number, as in `asked` |
-| `at` | when the run chose the option, as in `asked` |
-| `changed` | optional: the kind of change the run made to something a person approved or answered, as the module names it, such as `criterion` or `already_met`: a lower-case letter, then up to 31 lower-case letters, digits and `_` |
+| `at` | when the agent chose the option, as in `asked` |
+| `changed` | optional: the kind of change the agent made to something a person approved or answered, as the module names it, such as `criterion` or `already_met`: a lower-case letter, then up to 31 lower-case letters, digits and `_` |
 
-`decision` stays on the question when its state changes. A run that withdraws a decided
+`decision` stays on the question when its state changes. An agent that withdraws a decided
 question keeps `decision`. A member changes a decision by answering the question: its
-`state` becomes `answered`, and `decision` stays beside `answer`. A run that reopens that
+`state` becomes `answered`, and `decision` stays beside `answer`. An agent that reopens that
 answer keeps `decision` too. This is version 1 of the format ([questions.schema.json](questions.schema.json)).
 
 ## The review comments format
@@ -1110,10 +1110,10 @@ review comment has at least one reply by a run. A run's reply has an `outcome`:
 
 | `outcome` | Meaning |
 |---|---|
-| `changed` | the run changed the artifact for the review comment |
+| `changed` | the agent changed the artifact for the review comment |
 | `answered` | the review comment is a question, and the reply contains the answer |
-| `declined` | the review comment is a request for a change that the run did not make, and the reply contains the reason |
-| `asked` | the run could not settle the review comment and added a question for a person to the `questions` artifact; the reply's `question` is the id of that question in the newest `questions` version, so the run pushes the questions before the review comments |
+| `declined` | the review comment is a request for a change that the agent did not make, and the reply contains the reason |
+| `asked` | the agent could not settle the review comment and added a question for a person to the `questions` artifact; the reply's `question` is the id of that question in the newest `questions` version, so the agent pushes the questions before the review comments |
 
 A member's reply has no `outcome` and no `question`.
 
@@ -1163,10 +1163,10 @@ stores it as a version of the artifact type `verdict`. This is version 1 of the 
 | `action` | `answer`: a person answers the question in `question`, only with `escalate`; `run_again`: another round runs, and with `escalate` a person runs it. A later version of the format may add an action in the same form: a lower-case letter, then lower-case letters, digits and underscores, at most 64 characters. A reader passes an action it does not know on unchanged, and the format sets no rule for `question` and `fix` with it |
 | `question` | the id of an open question in the work item's newest `questions` version, in the id form of the questions format: required with `answer`, and absent with `run_again` |
 | `fix` | what a person does to fix the point, in one plain sentence on one line, with the rules of `text`: optional with `run_again`, and absent with `answer`. Qory Apiary shows it in place of the sentence of the action `run_again` |
-| `track` | the track the run proposes for the work item: optional with a verdict of any kind, an object with the members `id` and `reason` and no other. A verdict with no track proposes none. Qory Apiary returns 422 for a track that the gate of the run's stage does not offer |
+| `track` | the track the agent proposes for the work item: optional with a verdict of any kind, an object with the members `id` and `reason` and no other. A verdict with no track proposes none. Qory Apiary returns 422 for a track that the gate of the run's stage does not offer |
 | `id` | the id of a track that the gate of the run's stage offers: one lower-case word, or lower-case words joined by hyphens, such as `small-change`, at most 40 characters. Required in a track |
-| `reason` | why the run proposes the track, in one plain sentence on one line, 1 to 300 characters, with the rules of `text`. Required in a track |
-| `stage` | the stage of the process where a work item in no stage starts: optional with `passed`, absent with any other kind. An object with the members `id` and `reason` and no other, both required. `id` is the stage's id, in the form of `$defs` `stage_id` in [process.schema.json](process.schema.json): `st_` and 10 characters of `0`-`9` and `a`-`z` but `i`, `l`, `o` and `u`, such as `st_0000000001`. `reason` is why the run picks the stage, with the rules of the track's `reason`. Qory Apiary takes a stage only from the session of a workflow entry with the condition `feedback: new`, on a work item in no stage, which a JSON Schema cannot check |
+| `reason` | why the agent proposes the track, in one plain sentence on one line, 1 to 300 characters, with the rules of `text`. Required in a track |
+| `stage` | the stage of the process where a work item in no stage starts: optional with `passed`, absent with any other kind. An object with the members `id` and `reason` and no other, both required. `id` is the stage's id, in the form of `$defs` `stage_id` in [process.schema.json](process.schema.json): `st_` and 10 characters of `0`-`9` and `a`-`z` but `i`, `l`, `o` and `u`, such as `st_0000000001`. `reason` is why the agent picks the stage, with the rules of the track's `reason`. Qory Apiary takes a stage only from the session of a workflow entry with the condition `feedback: new`, on a work item in no stage, which a JSON Schema cannot check |
 
 A `changes-requested` verdict may list what the next round fixes:
 
@@ -2872,7 +2872,7 @@ gateway:
     mode: enforce                # or observe: record every connection, deny only what deny lists
     allow: [api.anthropic.com, api.example.com, "*.github.com"]
     deny: [gist.github.com]      # denied in either mode, whatever allow lists
-    paths:                       # the paths a run may request on a host; every run needs a wall
+    paths:                       # the paths a run may request on a host; qory needs a wall
       api.example.com: ["/v1/*"]
   server:                        # the server every run reports to; absent: files only
     url: https://apiary.example  # a scheme and a host; https, or http to this machine
@@ -2906,7 +2906,7 @@ wall:                            # the container the runtime starts in; absent: 
 | `gateway.egress.mode` | `observe` | `observe` records every connection and denies only what `deny` lists; `enforce` denies a connection to a host outside `allow` as well, and records the denial |
 | `gateway.egress.allow` | none | the hosts the runtime may reach: a lower-case name, or `*.` and a name for every host below it, the grammar of a module's `egress` (§The module manifest). The hosts the harness declares are reported beside it as `harness_hosts` and narrow nothing |
 | `gateway.egress.deny` | none | the hosts the runtime may not reach, in `allow`'s grammar, in either mode: the gateway decides them before the mode and the allow list, so a host an entry covers is denied under `observe` as under `enforce`, whatever `allow` lists, with the entry as the rule recorded |
-| `gateway.egress.paths` | none | The paths a run may request on a host, by host, as a policy's egress.paths. They apply to every run on this machine: a run's policy, from --policy or the server, keeps its path rules, and a request to a host either lists must match an entry of each that lists it. The proxy reads those hosts' requests, so every run on this machine needs a wall. |
+| `gateway.egress.paths` | none | The paths a run may request on a host, by host, as a policy's egress.paths. They apply to every run on this machine: a run's policy, from --policy or the server, keeps its path rules, and a request to a host either lists must match an entry of each that lists it. The proxy reads those hosts' requests, so qory needs a wall on this machine. |
 | `gateway.server.url` | none | the server the run reports to: `https`, or `http` to this machine, a scheme and a host with nothing after. With it set, `qory run` fetches the server's configuration, signed, and does not start unless the server answers; the events go where it defines, and its run configuration, when it defines one, is the run's policy. `--local` runs with the files alone and the server is not contacted |
 | `gateway.server.access_key_id` | `QORY_ACCESS_KEY_ID` | the id of the machine's access key, an Ed25519 key: `ak_` and 16 characters, which the server assigns when the key enrols; `qory access-key enrol` writes it. Set in the file and in the environment, it is refused. A run without one does not start |
 | `gateway.server.apiary_public_key` | `QORY_APIARY_PUBLIC_KEY`, as JSON | the pin: the server's Ed25519 public keys, each `{alg: ed25519, public_key: <base64url>}`, a list so the key can rotate. Every answer of the server is verified under one of them. `qory access-key enrol` writes it when there is none. Set in the file and in the environment, it is refused; a pin that lists the Forager contract's published fixture key is refused. A run without one does not start, `apiary_public_key_missing` |
@@ -2925,7 +2925,7 @@ wall:                            # the container the runtime starts in; absent: 
 | `wall.images_allow` | none: a run whose policy names an image by reference is refused, `image_not_allowed` | where a run's image may come from when the run's policy, the server's signed run configuration or `--policy`, names one by a reference pinned by digest, `NAME@sha256:` and 64 lower-case hexadecimal digits, in place of a name of `wall.images`: a list of the prefixes of the references the machine runs, in lower case and up to a whole part of a reference, such as `registry.example/agents/`, a registry and a path, or `registry.example/agents/go@`, a name and its `@`. `registry.example/agents` covers `registry.example/agents/go@sha256:…` and not `registry.example/agents-other/go@sha256:…`. Every command that reads the file refuses an empty entry, `*`, and one that is not such a prefix. An image by reference starts under the default image's runtime, with no nested Docker, so `qory run` refuses a list without a default, `wall.image` or `--image`; it runs as `wall.user`, which is then a numeric `uid:gid` with neither part 0 |
 | `wall.env` | none | names of variables of `qory run`'s environment that go into the container, such as the model credential, with `--env` adding to them. The launch's variables go in, `QORY_HARNESS_HOME` among them; nothing else of the environment does. A name with no value here is left out |
 | `wall.command` | `docker` | the program the adapter runs, such as `podman`, supported where the wall's conformance suite passes |
-| `wall.user` | `qory run`'s | the `uid:gid` the container runs as. A walled run needs qory as an ordinary user whose uid is the wall user's uid, so root is refused |
+| `wall.user` | `qory run`'s | the `uid:gid` the container runs as. qory must run as an ordinary user whose uid is the wall user's uid, so root is refused |
 | `wall.mounts` | none | what the container sees of the machine beside the checkout and the composed home, each at the same path as on the machine: an absolute path, with `:ro` after it for one the container cannot change; `--mount` adds to them. A socket, or a directory containing a container runtime's, is refused |
 | `wall.cpus`, `wall.memory`, `wall.pids_limit`, `wall.shm_size` | the engine's | what the container may use, as `docker run`'s flags of those names read them: `3.5`, `14g`, `4096`, `2g`. A flag of the same name sets another for one run |
 | `wall.setup` | `outside` | where the setup of a run from a control plane whose run configuration lists repositories runs, after qory fetched them and composed the harness, before the agent starts: `outside`, in a separate container of the run's image on the wall's network, which runs until the run closes, or until qory removes it: on a read run (docs/run.md, §Read workflows) before the agent starts, and on a run with a push step (docs/run.md, §The push step of a write run) before that step, or `inside`, in the agent's container. The setup is one `setup` step, `prepare`: it adds the files of a prebuilt image's copy of the repository and runs the repository's `postCreateCommand` and `postStartCommand`. Outside, the setup container gets the working folder, the agent's container's limits, the wall's proxy and authority variables, the run's placeholders, and the agent's variables from sources 2 to 5 of [a run's variables](../../../docs/run.md#a-runs-variables), with the same deny lists, `QORY_RUN_SYSTEM` and `QORY_RUN_REPOSITORIES` among them; a service that a setup command starts keeps running there, and the agent reaches it by the name `qory-setup`. A read run's agent cannot reach such a service. A setup command that exits otherwise than 0 fails the run before the agent starts |

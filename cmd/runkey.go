@@ -160,7 +160,7 @@ const codeRunKeyNeedsWall = "run_key_needs_wall"
 // runKeyNeedsWall is the run_key_needs_wall refusal, as input.
 func runKeyNeedsWall() error {
 	return input(&refusedError{
-		text: fmt.Sprintf("%s is in the environment qory started with, which an unwalled agent can read (on macOS always, on Linux through the program that started qory), so a run with it needs a wall: --wall %s, or wall in %s; or give the run key with --%s, such as --%s 0 for stdin", config.EnvRunKey, config.WallDocker, config.ForagerFileName, runKeyFDFlag, runKeyFDFlag),
+		text: fmt.Sprintf("%s is in the environment qory started with, which an unwalled agent can read (on macOS always, on Linux through the program that started qory), so qory needs a wall: --wall %s, or wall in %s; or give the run key with --%s, such as --%s 0 for stdin", config.EnvRunKey, config.WallDocker, config.ForagerFileName, runKeyFDFlag, runKeyFDFlag),
 		err:  &session.Refusal{Code: codeRunKeyNeedsWall},
 	})
 }

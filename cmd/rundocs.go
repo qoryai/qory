@@ -309,7 +309,7 @@ func buildPlaces(b *contracts.Build) prebuild.Places {
 // forager.yaml does not set the wall settings the build takes, and textBuildNoWall the
 // line of one whose run has no wall.
 const (
-	textBuildWall   = "set wall.image, wall.user and wall.prebuild_image in forager.yaml: a run that builds its target's image needs them" + codeUsed
+	textBuildWall   = "set wall.image, wall.user and wall.prebuild_image in forager.yaml: qory needs them to build the target's image" + codeUsed
 	textBuildNoWall = "set wall.adapter to docker in forager.yaml, with no --wall none: a run that builds its target's image runs behind a wall" + codeUsed
 )
 

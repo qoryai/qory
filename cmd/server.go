@@ -289,7 +289,7 @@ func keyNeedsWall(source keySource, path string) error {
 		why = path + " holds this machine's access key"
 	}
 	return &refusedError{
-		text: fmt.Sprintf("%s, so every run needs a wall: --wall %s, or wall in %s; or keep the key with a starter, and run this machine without it, behind a gateway", why, config.WallDocker, config.ForagerFileName),
+		text: fmt.Sprintf("%s, so qory needs a wall: --wall %s, or wall in %s; or keep the key with a starter, and run this machine without it, behind a gateway", why, config.WallDocker, config.ForagerFileName),
 		err:  &session.Refusal{Code: codeKeyNeedsWall},
 	}
 }

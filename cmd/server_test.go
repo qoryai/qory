@@ -400,7 +400,7 @@ func TestTheMarkerNeedsNoWall(t *testing.T) {
 	if err := dir.WriteMarker(); err != nil {
 		t.Fatal(err)
 	}
-	const tail = ", so every run needs a wall: --wall docker, or wall in forager.yaml; or keep the key with a starter, and run this machine without it, behind a gateway (key_needs_wall)"
+	const tail = ", so qory needs a wall: --wall docker, or wall in forager.yaml; or keep the key with a starter, and run this machine without it, behind a gateway (key_needs_wall)"
 	fromFile := dir.Path(foragerdir.SecretFile) + " holds this machine's access key" + tail
 	fromEnv := "QORY_ACCESS_KEY_SECRET holds an access key" + tail
 	refused := func(name, secret, want string, args ...string) {
@@ -502,7 +502,7 @@ func TestDiscoverySettlesTheMarker(t *testing.T) {
 func TestAKeyedMachineRunsNoAgentWithoutAWall(t *testing.T) {
 	root, srv := serverRun(t, "", "")
 	dir := configDir()
-	const tail = ", so every run needs a wall: --wall docker, or wall in forager.yaml; or keep the key with a starter, and run this machine without it, behind a gateway (key_needs_wall)"
+	const tail = ", so qory needs a wall: --wall docker, or wall in forager.yaml; or keep the key with a starter, and run this machine without it, behind a gateway (key_needs_wall)"
 	refused := func(name, want string, args ...string) {
 		t.Helper()
 		clearRuns(t, root)
@@ -580,7 +580,7 @@ func TestAKeyFromTheEnvironmentAloneNeedsAWall(t *testing.T) {
 	if err := os.Remove(dir.Path(foragerdir.SecretFile)); err != nil {
 		t.Fatal(err)
 	}
-	want := "QORY_ACCESS_KEY_SECRET holds an access key, so every run needs a wall: --wall docker, or wall in forager.yaml; or keep the key with a starter, and run this machine without it, behind a gateway (key_needs_wall)"
+	want := "QORY_ACCESS_KEY_SECRET holds an access key, so qory needs a wall: --wall docker, or wall in forager.yaml; or keep the key with a starter, and run this machine without it, behind a gateway (key_needs_wall)"
 	refused := func(name string, args ...string) {
 		t.Helper()
 		t.Setenv("QORY_ACCESS_KEY_SECRET", srv.key.Secret())

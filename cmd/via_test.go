@@ -84,7 +84,7 @@ func TestAMachineBehindViaRegistersItsOwnRuns(t *testing.T) {
 
 	serverFile(t, srv, via.via())
 	_, err := run(t, "run")
-	if err == nil || !strings.HasSuffix(err.Error(), "holds this machine's access key, so every run needs a wall: --wall docker, or wall in forager.yaml; or keep the key with a starter, and run this machine without it, behind a gateway (key_needs_wall)") {
+	if err == nil || !strings.HasSuffix(err.Error(), "holds this machine's access key, so qory needs a wall: --wall docker, or wall in forager.yaml; or keep the key with a starter, and run this machine without it, behind a gateway (key_needs_wall)") {
 		t.Errorf("an unwalled run: %v", err)
 	}
 	if relayed := via.relayed(); len(relayed) != 0 {

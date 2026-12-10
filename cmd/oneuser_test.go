@@ -26,7 +26,7 @@ func oneUserUIDs(uid, wall string) string { return oneUserLine(uid, "uid "+wall)
 
 // oneUserLine is line 2 of both, for qory's uid and the wall user as the line shows it.
 func oneUserLine(uid, wall string) string {
-	return "  qory runs as uid " + uid + " and the wall user is " + wall + "; a walled run needs one ordinary user for both.\n"
+	return "  qory runs as uid " + uid + " and the wall user is " + wall + "; qory needs one ordinary user for both.\n"
 }
 
 // wantsNoEngineCommand fails the test when the fake engine's log exists: the engine's
