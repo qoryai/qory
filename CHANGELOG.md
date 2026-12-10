@@ -45,7 +45,7 @@ release may change what an existing document does, and states it under Upgrading
 - `inputs.json` has `qory.agent_variables`: the variables, sorted, that any runtime of this
   release sets to mark a process as run by an agent, such as `CLAUDECODE`. A harness can
   remove them from a command that must run as it does outside an agent.
-- A decided question's `decision` may have `changed`: the kind of change a run made to
+- A decided question's `decision` may have `changed`: the kind of change the agent made to
   something a person approved or answered, as the module names it, such as `criterion` or
   `already_met`. See [the questions format](contracts/harness/v1/README.md#the-questions-format).
 - A run whose documents set `shared_run` and that pushes a work branch merges the target's
@@ -87,8 +87,8 @@ release may change what an existing document does, and states it under Upgrading
   `machine_setup_invalid` before any container starts: `forager.yaml` must set
   `wall.image`, `wall.user` and `wall.prebuild_image`, and the places must be under
   `pool.registry` when it is set; the line is `set wall.image, wall.user and
-  wall.prebuild_image in forager.yaml: a run that builds its target's image needs them;
-  the code is used`. A run with no wall stops with `set wall.adapter to docker in
+  wall.prebuild_image in forager.yaml: qory needs them to build the target's image; the
+  code is used`. A run with no wall stops with `set wall.adapter to docker in
   forager.yaml, with no --wall none: a run that builds its target's image runs behind a
   wall; the code is used`, and one whose `wall.images_allow` does not cover
   `image_destination` with `add <image_destination> to wall.images_allow in
@@ -644,7 +644,7 @@ release may change what an existing document does, and states it under Upgrading
   suite does not change. See docs/run.md, §The full suite.
 - A walled session whose `--mount` or `wall.mounts` is at or inside the read-only inputs
   folder stops before its setup: a run from a run code with `machine_setup_invalid`.
-- A walled run needs qory to run as an ordinary user whose uid is the wall user's uid. A
+- Behind a wall, qory must run as an ordinary user whose uid is the wall user's uid. A
   walled run whose qory is root, or whose `wall.user` has another uid than qory's or is not
   `<uid>` or `<uid>:<gid>` in digits, such as a name, closes `failed` with
   `machine_setup_invalid` before any container starts. An empty `wall.user` is qory's
@@ -1058,17 +1058,17 @@ release may change what an existing document does, and states it under Upgrading
   `contracts/harness/v1/README.md`.
 - Version 1 of the questions format, `contracts/harness/v1/questions.schema.json`: every
   question of a work item and its answer or a run's decision, the file of the artifact
-  type `questions`. A run adds, decides, withdraws or reopens questions with `qory artifact
-  push`, and the control plane writes the answers. At most one option of a question has
-  `recommended` set to `true`. A decided question has `state: decided` and `decision`
-  (`option`, `reason`, `run`, `at`), and at least one option and none with `recommended`;
-  `decision` stays when the state changes. A question has `about`, what it is about:
-  `{"work_item": true}` for the work item itself, or an output given as `type` and `name`,
-  with `item` for one entry of it. `about` replaces `criterion`. An option may have
-  `proposal`, the wording that the run proposes for a member to edit before sending, 1 to
-  2000 characters, and only in a question about an output: with `about.item` it is the new
-  wording of that entry, and with no `about.item` it is the wording of a new entry of the
-  output.
+  type `questions`. The agent adds, decides, withdraws or reopens questions with `qory
+  artifact push`, and the control plane writes the answers. At most one option of a
+  question has `recommended` set to `true`. A decided question has `state: decided` and
+  `decision` (`option`, `reason`, `run`, `at`), and at least one option and none with
+  `recommended`; `decision` stays when the state changes. A question has `about`, what it
+  is about: `{"work_item": true}` for the work item itself, or an output given as `type`
+  and `name`, with `item` for one entry of it. `about` replaces `criterion`. An option may
+  have `proposal`, the wording the agent proposes for a member to edit before sending, 1
+  to 2000 characters, and only in a question about an output: with `about.item` it is the
+  new wording of that entry, and with no `about.item` it is the wording of a new entry of
+  the output.
   See The questions format in `contracts/harness/v1/README.md`.
 - Version 1 of the review comments format,
   `contracts/harness/v1/review-comments.schema.json`: the members' review comments on a
@@ -2156,7 +2156,7 @@ release may change what an existing document does, and states it under Upgrading
   file is made. Before, a second run's compose replaced the first run's home, its end
   removed the first run's copy of `inputs.json`, and a run code was spent before the stop. A
   run with a home for that run alone takes no lock. See `docs/run.md`.
-- A run from a run code that may write the checkout needs a wall: with no wall, it stops
+- If a run from a run code may write the checkout, qory needs a wall, or the run stops
   after the compose, exit 1, and closes `failed` with `write_needs_wall`, since its agent
   would run as this machine's user. A run is such a run when neither `access` in its
   documents nor its workflow's access in the stack is `read`. A run you start yourself has
@@ -3309,7 +3309,7 @@ release may change what an existing document does, and states it under Upgrading
 - A run of a work item no longer starts at an older commit when the file of another
   version of the same run cannot be downloaded. The run stops before the fetch with the
   download's error, as it does for the file of the version it starts from.
-- A run whose documents have `deliver` picks its start from the versions of the types that
+- A run whose documents have `deliver` takes its start from the versions of the types that
   `deliver` lists. A version of another type that a session stored under the name of a
   delivered artifact is no longer the start, and no longer stops the next run with `no
   start found`.

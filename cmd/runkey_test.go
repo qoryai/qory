@@ -579,7 +579,7 @@ func TestARunKeyInTheEnvironmentNeedsAWall(t *testing.T) {
 	key := mintRunKey(t, keyRunID, gw.url())
 	t.Setenv("QORY_RUN_KEY", key)
 	out, err := run(t, "run")
-	if want := "QORY_RUN_KEY is in the environment qory started with, which an unwalled agent can read (on macOS always, on Linux through the program that started qory), so a run with it needs a wall: --wall docker, or wall in forager.yaml; or give the run key with --run-key-fd, such as --run-key-fd 0 for stdin (run_key_needs_wall)"; err == nil || err.Error() != want || cmd.ExitCode(err) != cmd.ExitInput {
+	if want := "QORY_RUN_KEY is in the environment qory started with, which an unwalled agent can read (on macOS always, on Linux through the program that started qory), so qory needs a wall: --wall docker, or wall in forager.yaml; or give the run key with --run-key-fd, such as --run-key-fd 0 for stdin (run_key_needs_wall)"; err == nil || err.Error() != want || cmd.ExitCode(err) != cmd.ExitInput {
 		t.Errorf("unwalled: %v (exit %d)\nwant %q", err, cmd.ExitCode(err), want)
 	}
 	lacks(t, out, key[4:40], "through the gateway", "hello from")

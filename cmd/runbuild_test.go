@@ -142,7 +142,7 @@ func before(t *testing.T, calls []string, first, then string) {
 // closes failed machine_setup_invalid. With every setting, wall.image by a tag too, the run
 // builds and goes on to its session.
 func TestARunWithABuildNeedsTheMachinesBuildSettings(t *testing.T) {
-	const wallLine = "qory run: set wall.image, wall.user and wall.prebuild_image in forager.yaml: a run that builds its target's image needs them; the code is used\n"
+	const wallLine = "qory run: set wall.image, wall.user and wall.prebuild_image in forager.yaml: qory needs them to build the target's image; the code is used\n"
 	const registry = "pool:\n  registry: registry.example.com/targets\n  run_config: /srv/pool/runs\n"
 	for _, c := range []struct {
 		// pool is the pool section of forager.yaml, wall the lines of its wall section after
