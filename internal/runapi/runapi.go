@@ -145,6 +145,9 @@ type Snapshot struct {
 	// PushedCommits is every commit that an earlier run of the work item pushed, ordered by
 	// run number and then push order, without the commits of the requesting run; nil for none.
 	PushedCommits []PushedEntry `json:"pushed_commits,case:strict"`
+	// Stages is the ids of the stages of the work item's process, in the process's order;
+	// nil when the server sends none.
+	Stages []string `json:"stages,case:strict"`
 	// Notes is the work item's notes, oldest first, byte for byte as the run API returned
 	// them: a JSON array, or null or empty for a response with no notes. A push check gets
 	// these bytes; an agent reads the notes escaped, through qory work-item show.
@@ -160,14 +163,16 @@ type TakeIn struct {
 }
 
 // PushedEntry is one commit that a run pushed: the repository, the commit, the run, whether a
-// member cancelled that run, and when the push was recorded.
+// member cancelled that run, and when the push was recorded. StageID is the stage of that
+// run, nil when the server sends none.
 type PushedEntry struct {
-	System    string `json:"system,case:strict"`
-	Path      string `json:"path,case:strict"`
-	Commit    string `json:"commit,case:strict"`
-	RunID     string `json:"run_id,case:strict"`
-	Cancelled bool   `json:"cancelled,case:strict"`
-	At        string `json:"at,case:strict"`
+	System    string  `json:"system,case:strict"`
+	Path      string  `json:"path,case:strict"`
+	Commit    string  `json:"commit,case:strict"`
+	RunID     string  `json:"run_id,case:strict"`
+	StageID   *string `json:"stage_id,case:strict"`
+	Cancelled bool    `json:"cancelled,case:strict"`
+	At        string  `json:"at,case:strict"`
 }
 
 // Input is one input of the work item's stage. Version is nil when the input has no

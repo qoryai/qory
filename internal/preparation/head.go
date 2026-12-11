@@ -274,6 +274,14 @@ func (h *history) between(ctx context.Context, start, head string) ([]string, er
 	return strings.Fields(out), err
 }
 
+// line lists the commits that descend from start and that head descends from, start left out
+// and head included, newest first. It reads the fetched history and makes no request to the
+// forge.
+func (h *history) line(ctx context.Context, start, head string) ([]string, error) {
+	out, err := h.read(ctx, h.dir, "rev-list", "--ancestry-path", start+".."+head)
+	return strings.Fields(out), err
+}
+
 // cancelledHead reports whether commit is a head that a cancelled run pushed to the repository
 // path on system.
 func (b *WorkBranch) cancelledHead(system, path, commit string) bool {

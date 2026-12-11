@@ -2681,21 +2681,30 @@ commit of the work item's earlier runs, ordered by run number and then by push o
 marks the commits of cancelled runs. A commit of a cancelled run, and a commit that does not descend from the start
 commit, moves the run nowhere.
 
-A run whose start version is the one that a gate approved (step 2) does not move. It starts at
-that version's commit, whatever a later run pushed. That is the case for a run whose stage has
-no version that counts: a stage that wrote none, such as Verify, and a stage whose versions
-are all cancelled or followed by a withdrawal, even Build. A work item in no stage is the
-same. When no version is approved, or the approved version does not count, the run starts at
-the checkout at `target_version` (step 3) and moves as the rule above says.
+A run whose start version is the one that a gate approved (step 2) starts at that version's
+commit, and then moves only to the newest commit that a later stage pushed. A later stage
+comes after the stage that wrote the approved version: after Build's version is approved, a
+run at Release moves to the commit that Verify pushed. The run stays at the approved
+version's commit when the later stage's commit does not descend from it, or when the stage
+that wrote the version, or an earlier one, pushed a commit between the two, even in a run
+that a person cancelled: nobody approved that commit. The run never moves to a commit of a
+cancelled run. qory reads the stage of each commit from its `stage_id` in `pushed_commits`,
+and the order of the stages from `stages`, both in the response to `GET /work-item`. A commit
+whose stage is missing in either counts as an earlier stage's.
 
-When a later run pushed a commit above the commit of the approved version, the run that starts
-at that version does not move to it. Its push fails with the end code `push_head_changed`,
-because the branch at the forge is at the later commit. The push replaces a head with a lease
-only when a person cancelled the run that pushed it, or when the run which wrote the approved
-version pushed it and no version confirms it. The lease push never drops a commit of a run
-that nobody cancelled, except the commits that count as a cancelled run's: neither one above
-the start commit nor one on a side branch that the head merged. See [The head
-check](#the-head-check).
+Step 2 is for a run whose stage has no version that counts: a stage that wrote none, such as
+Verify, and a stage whose versions are all cancelled or followed by a withdrawal, even Build.
+A work item in no stage is the same. When no version is approved, or the approved version
+does not count, the run starts at the checkout at `target_version` (step 3) and moves as the
+rule above says.
+
+When the run stays below a commit that another run pushed, its push fails with the end code
+`push_head_changed`, because the branch at the forge is at that commit. The push replaces a
+head with a lease only when a person cancelled the run that pushed it, or when the run which
+wrote the approved version pushed it and no version confirms it. The lease push never drops a
+commit of a run that nobody cancelled, except the commits that count as a cancelled run's:
+neither one above the start commit nor one on a side branch that the head merged. See [The
+head check](#the-head-check).
 
 qory composes the harness at `target_version`, with the read targets at the heads of their
 default branches, before it checks out the work item's branch. A read target whose version
@@ -2776,6 +2785,9 @@ Each of these lines stops the run, exit 1. `<c>` is a commit's first 12 characte
 - `The version that the run starts from has commit <c>, which is not a commit on
   <path> on <system>, so the run did not start; the code is used`, then a line indented
   by two spaces: `The fetch through the run's gateway failed: <git line>`
+- `Restore branch <ref> to commit <c>, then start the stage again; the code is used`, then
+  a line indented by two spaces: `An earlier run pushed that commit to <path> on <system>,
+  and it is no longer there.`
 - `The version that the run starts from has <value> for <path>, which is not a commit, so
   the run did not start; the code is used`
 - `Commit <c> of <ref> has a .qory folder that differs from the one at target version <c>,
@@ -4049,7 +4061,7 @@ it to the branch `qory/<work item id>`, and stores a version of each output that
 session wrote (see [The outputs of a session](#the-outputs-of-a-session)). The next run
 of the work item starts at the newest commit that a run
 pushed and a person did not cancel, unless its start version is one that a gate approved: then
-it starts at that version's commit. See [What the run takes from the response](#what-the-run-takes-from-the-response). The step runs after each session of the run, once the agent exited, and before the
+it starts at that version's commit, or at a later stage's commit on top of it. See [What the run takes from the response](#what-the-run-takes-from-the-response). The step runs after each session of the run, once the agent exited, and before the
 next session or the run's close. A setup container is gone by then: qory removes it before the step, in the wall step `remove the setup
 container`, so no process in it writes the working folder after the check. Its kind is `push` and its name is `push qory/<work item
 id> to <system>/<path>`. In a run that merges the base, a step of kind `commit` and a step

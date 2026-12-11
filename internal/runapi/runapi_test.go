@@ -910,6 +910,31 @@ func TestAPushErrorHasItsMembers(t *testing.T) {
 	}
 }
 
+// TestASnapshotHasTheStagesOfTheProcessAndOfAPush is the stages of a snapshot and of its
+// pushed commits: none from a server that sends neither member or sends null.
+func TestASnapshotHasTheStagesOfTheProcessAndOfAPush(t *testing.T) {
+	for name, c := range map[string]struct {
+		body, entry string
+		stages      []string
+		stage       string
+	}{
+		"both":    {`"stages":["st_a","st_b"],`, `,"stage_id":"st_b"`, []string{"st_a", "st_b"}, "st_b"},
+		"neither": {"", "", nil, ""},
+		"null":    {`"stages":null,`, `,"stage_id":null`, nil, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := serve(t, respond(http.StatusOK, `{"version":1,`+c.body+`"pushed_commits":[{"commit":"abc"`+c.entry+`}]}`)).WorkItem(context.Background())
+			if err != nil || len(got.PushedCommits) != 1 {
+				t.Fatalf("got %+v, %v, want one pushed commit", got, err)
+			}
+			stage := got.PushedCommits[0].StageID
+			if !slices.Equal(got.Stages, c.stages) || (stage == nil) != (c.stage == "") || (stage != nil && *stage != c.stage) {
+				t.Errorf("stages %v and the push's stage %v, want %v and %q", got.Stages, stage, c.stages, c.stage)
+			}
+		})
+	}
+}
+
 // TestAnAnswerMemberInAnotherCaseIsNotRead reads each answer of the run API with a second
 // member written in another case after the defined one, such as "Version" beside
 // "version": the client keeps the defined member's value. A build that matches member
