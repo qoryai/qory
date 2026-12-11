@@ -67,6 +67,40 @@ func TestARunAfterATimeLimitStartsAtTheNewestPushedCommit(t *testing.T) {
 	}
 }
 
+// TestASecondRunAtALaterStagePushes is two write runs at the stage st_a, whose start is the
+// approved version of the stage before it, st_build, and which store no version: the first
+// pushes on top of the version's commit, and the second starts at that push and pushes on top
+// of it.
+func TestASecondRunAtALaterStagePushes(t *testing.T) {
+	p := newPushRepo(t, "write")
+	built := p.earlierPush(t)
+	p.api.addDeliveredBy("run_old", "pull-request", "pull-request.json", pullRequestOf(built, p.first))
+	p.api.versionStage, p.api.approved, p.api.stages = "st_build", "av_1", `["st_build","st_a"]`
+	row := func(run, stage, commit string) string {
+		return fmt.Sprintf(`{"system":%q,"path":"acme/site","commit":%q,"run_id":%q,"stage_id":%q,"cancelled":false,"at":"2026-11-16T09:00:00Z"}`, proxygittest.Host, commit, run, stage)
+	}
+	rows, start := row("run_old", "st_build", built), built
+	for i := range 2 {
+		p.api.pushedCommits = "[" + rows + "]"
+		p.api.number = 57 + i
+		var startedAt string
+		r := p.run(t, func(dir string) {
+			startedAt = gitOut(t, dir, "rev-parse", "HEAD")
+			writeFile(t, filepath.Join(dir, fmt.Sprintf("later-%d.txt", i)), "later\n")
+		}, nil)
+		r.wantsClose(t, event.StateSucceeded, 0)
+		if startedAt != start {
+			t.Errorf("run %d started at %s, want %s", i+1, startedAt, start)
+		}
+		head := p.branchHead(t)
+		if got := proxygittest.Git(t, p.bare, "rev-parse", head+"~1"); got != start {
+			t.Errorf("run %d pushed on top of %s, want %s\n%s", i+1, got, start, r.out)
+		}
+		rows, start = rows+","+row(fmt.Sprintf("run_later_%d", i), "st_a", head), head
+		p.again(t)
+	}
+}
+
 // TestALaterSessionWhoseHeadMovedAboveTheLastPushIsRefused is a run of two sessions where
 // another push put a commit above session 1's push before session 2's push: the second push
 // stops, the branch stays at the other push's commit, no second version is stored, and the run

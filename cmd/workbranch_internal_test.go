@@ -206,7 +206,7 @@ func TestStartVersionFindsNoApprovedVersionOutsideTheIndex(t *testing.T) {
 }
 
 // TestStartVersionReportsTheApproval is the third result of [startVersion]: true exactly when
-// the version is the one that the approval lists, so the run stays at its commit. A version that
+// the version is the one that the approval lists, so only a later stage's push moves the run. A version that
 // the stage wrote is false, with an approval or not, even when another stage wrote a newer
 // version. The approved version is taken only when no type has a version of the stage. Of two
 // types, a version of the stage wins over the approved one whatever their times.
@@ -501,14 +501,14 @@ func TestPushedStartsChecksEachCommit(t *testing.T) {
 		branch := &preparation.WorkBranch{}
 		entries := []runapi.PushedEntry{{System: "git.example.com", Path: "acme/shop", Commit: good}, {System: "git.example.com", Path: "acme/lib", Commit: commit, Cancelled: true}}
 
-		err := pushedStarts(branch, entries)
+		err := pushedStarts(branch, entries, nil)
 		if err == nil || !strings.HasPrefix(err.Error(), "Report this run to the instance admin of Qory Apiary.\n") || !strings.Contains(err.Error(), commit) {
 			t.Errorf("commit %q: err = %v", commit, err)
 		}
 	}
 
 	branch := &preparation.WorkBranch{}
-	if err := pushedStarts(branch, []runapi.PushedEntry{{System: "git.example.com", Path: "acme/shop", Commit: good}}); err != nil || len(branch.Pushed) != 1 || branch.Pushed[0].Commit != good {
+	if err := pushedStarts(branch, []runapi.PushedEntry{{System: "git.example.com", Path: "acme/shop", Commit: good}}, nil); err != nil || len(branch.Pushed) != 1 || branch.Pushed[0].Commit != good {
 		t.Errorf("good id: err = %v, pushed = %v", err, branch.Pushed)
 	}
 }
@@ -523,13 +523,60 @@ func TestPushedStartsKeepsEachCommitOfARunNobodyCancelled(t *testing.T) {
 		return runapi.PushedEntry{System: "git.example.com", Path: path, Commit: commit(c), Cancelled: cancelled}
 	}
 	branch := &preparation.WorkBranch{}
-	err := pushedStarts(branch, []runapi.PushedEntry{entry("acme/shop", "a", false), entry("acme/lib", "b", false), entry("acme/shop", "c", true), entry("acme/shop", "d", false)})
+	err := pushedStarts(branch, []runapi.PushedEntry{entry("acme/shop", "a", false), entry("acme/lib", "b", false), entry("acme/shop", "c", true), entry("acme/shop", "d", false)}, nil)
 	var got []string
 	for _, l := range branch.Pushed {
 		got = append(got, l.Path+" "+l.Commit[:1])
 	}
 	if err != nil || !slices.Equal(got, []string{"acme/shop a", "acme/lib b", "acme/shop d"}) || len(branch.Cancelled) != 1 || branch.Cancelled[0].Commit != commit("c") {
 		t.Errorf("err %v, pushed %v, cancelled %+v", err, got, branch.Cancelled)
+	}
+}
+
+// TestPushedStartsMarksTheCommitsOfALaterStage is a record with commits of runs at the stages
+// st_a, st_b and st_c and of a cancelled run at st_c, beside a version that st_b wrote: the
+// commits of st_c alone are Later, the cancelled one too, and none is with no stage of the version, a stage that the
+// process does not have, no list of stages, or no stage of the push.
+func TestPushedStartsMarksTheCommitsOfALaterStage(t *testing.T) {
+	id := func(stage string) *string { return &stage }
+	stages := []string{"st_a", "st_b", "st_c"}
+	for name, c := range map[string]struct {
+		stages    []string
+		stage     *string
+		unstaged  bool
+		wantLater string
+	}{
+		"a version of st_b":                    {stages, id("st_b"), false, "ce"},
+		"a version of the first stage":         {stages, id("st_a"), false, "bce"},
+		"a version of the last stage":          {stages, id("st_c"), false, ""},
+		"a version with no stage":              {stages, nil, false, ""},
+		"a version of a stage not in the list": {stages, id("st_x"), false, ""},
+		"no list of stages":                    {nil, id("st_b"), false, ""},
+		"pushes with no stage":                 {stages, id("st_b"), true, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var entries []runapi.PushedEntry
+			for _, e := range []struct{ commit, stage string }{{"a", "st_a"}, {"b", "st_b"}, {"c", "st_c"}, {"d", "st_y"}, {"e", "st_c"}} {
+				entry := runapi.PushedEntry{System: "git.example.com", Path: "acme/shop", Commit: strings.Repeat(e.commit, 40), Cancelled: e.commit == "e"}
+				if !c.unstaged {
+					entry.StageID = id(e.stage)
+				}
+				entries = append(entries, entry)
+			}
+			branch := &preparation.WorkBranch{}
+			if err := pushedStarts(branch, entries, laterStages(c.stages, c.stage)); err != nil {
+				t.Fatal(err)
+			}
+			later := ""
+			for _, l := range slices.Concat(branch.Pushed, branch.Cancelled) {
+				if l.Later {
+					later += l.Commit[:1]
+				}
+			}
+			if later != c.wantLater || len(branch.Pushed) != 4 || len(branch.Cancelled) != 1 {
+				t.Errorf("the later commits are %q of %+v, cancelled %+v, want %q", later, branch.Pushed, branch.Cancelled, c.wantLater)
+			}
+		})
 	}
 }
 

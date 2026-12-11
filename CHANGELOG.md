@@ -1970,8 +1970,7 @@ release may change what an existing document does, and states it under Upgrading
   that with one `git rev-list` on the fetched history. A span of more than 10000
   commits stops the push the same way. qory stops on a head below, above or beside a
   recorded head, with no fetch. A run starts at the newest commit that an earlier run pushed
-  and a person did not cancel, unless its start version is one that a gate approved: then it
-  starts at that version's commit.
+  and a person did not cancel, unless its start version is one that a gate approved.
 - A delivered output's member that `pushed-base-branch` marks has the name of the target
   repository's default branch, read when the run fetched it. A name of more than 255
   characters gives an empty string.
@@ -2065,21 +2064,21 @@ release may change what an existing document does, and states it under Upgrading
   a commit that is no commit, differs in `.qory` or fails to check out state the fact first:
   `The version that the run starts from has commit <c>, which is not a commit on <path> on
   <system>, so the run did not start; the code is used`.
-- A run whose start version is the one that a gate approved starts at that version's commit. It
-  does not move to a commit that a later run pushed. That is the case for a run whose stage has
-  no version that counts: a stage that wrote none, such as Verify, and a stage whose versions
-  are all cancelled or followed by a withdrawal, even Build. With no approved version, or one
-  that does not count, the run starts at what the run documents check out. When a later run
-  pushed above the approved commit, the push of a run that starts there fails with
-  `push_head_changed`. The push replaces a head with a lease only when a person cancelled the
-  run that pushed it, or when the run which wrote the approved version pushed it and no version
-  confirms it. The lease push never drops a commit of a run that nobody cancelled that is above
-  the start commit, except the commits that count as a cancelled run's. It does not check a
-  commit that does not descend from the start commit: the push can drop it. A run whose stage
-  wrote a version that counts starts at its newest one, even when another stage wrote a newer
-  version, and moves to the newest pushed commit that descends from it. A version with a later
-  withdrawal of its artifact that is not cancelled does not count. This covers a version that a
-  gate approved too.
+- A run whose start version is the one that a gate approved starts at that version's commit.
+  It moves only to a commit that a run of a later stage pushed. That is the case for a run
+  whose stage has no version that counts: a stage that wrote none, such as Verify, and a
+  stage whose versions are all cancelled or followed by a withdrawal, even Build. With no
+  approved version, or one that does not count, the run starts at what the run documents
+  check out. When a run stays below a commit that another run pushed, its push fails with
+  `push_head_changed`. The push replaces a head with a lease only when a person cancelled
+  the run that pushed it, or when the run which wrote the approved version pushed it and no
+  version confirms it. The lease push never drops a commit of a run that nobody cancelled
+  that is above the start commit, except the commits that count as a cancelled run's. It
+  does not check a commit that does not descend from the start commit: the push can drop it.
+  A run whose stage wrote a version that counts starts at its newest one, even when another
+  stage wrote a newer version, and moves to the newest pushed commit that descends from it.
+  A version with a later withdrawal of its artifact that is not cancelled does not count.
+  This covers a version that a gate approved too.
 - Every run of a work item from a run code with a run API reads the work item through `GET
   /work-item` at its start, with or without a repository, as the stage's outputs come from
   it. A setup past its limit in that read names the step `the read of the work item`. A stage
@@ -3047,6 +3046,9 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- A second run at a stage after the approved version's, such as Verify or Release, starts at
+  the commit that the first run pushed. It started below that commit, so its push failed
+  with `push_head_changed`.
 - A verification counts only for the version of the acceptance criteria that the run
   reads, the one the lock is pinned to. A verification now has the required member
   `criteria_version`, the version of the criteria that Verify checked. An earlier round's

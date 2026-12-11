@@ -2,6 +2,7 @@ package preparation
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -247,6 +248,63 @@ func TestStopsOnABranchCommitTheRemoteLacks(t *testing.T) {
 	want := "qory run: The version that the run starts from has commit aaaaaaaaaaaa, which is not a commit on acme/shop on git.example.com, so the run did not start; the code is used\n  The fetch through the run's gateway failed: "
 	if err == nil || !strings.HasPrefix(err.Error(), want) {
 		t.Fatalf("err = %v, want it to start with %s", err, want)
+	}
+}
+
+// TestStopsOnAPushedCommitTheRemoteLacks is a commit that an earlier run pushed and that is
+// not on the remote any more: the fetch stops with the fix, and once the branch is at that
+// commit again, the next run starts there and pushes. When the version's commit is the one that
+// is not there, the stop is that commit's.
+func TestStopsOnAPushedCommitTheRemoteLacks(t *testing.T) {
+	needGit(t)
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	for _, approved := range []bool{false, true} {
+		t.Run(fmt.Sprintf("approved %v", approved), func(t *testing.T) {
+			base := t.TempDir()
+			remote(t, base, "acme/shop", "main", nil)
+			bare := filepath.Join(base, "acme", "shop.git")
+			run(t, bare, "config", "http.receivepack", "true")
+			start := run(t, bare, "rev-parse", "main")
+			work := t.TempDir()
+			run(t, work, "clone", "--quiet", bare, ".")
+			run(t, work, "commit", "--quiet", "--allow-empty", "-m", "an earlier run")
+			pushed := run(t, work, "rev-parse", "HEAD")
+			fetch := func(version string) (string, *WorkBranch, error) {
+				dir := emptyFolder(t)
+				b := &WorkBranch{Ref: testRef, Approved: approved, Version: versionOf("acme/shop", version),
+					Pushed: []Landed{{System: "git.example.com", Path: "acme/shop", Commit: pushed, Later: approved}}}
+				_, err := fetchListAt(dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: start, Branch: b})
+				return dir, b, err
+			}
+
+			_, _, err := fetch(start)
+			want := "qory run: Restore branch qory/wi_1 to commit " + pushed[:12] + ", then start the stage again; the code is used\n" +
+				"  An earlier run pushed that commit to acme/shop on git.example.com, and it is no longer there."
+			if err == nil || err.Error() != want {
+				t.Fatalf("err = %v, want %s", err, want)
+			}
+
+			run(t, work, "push", "--quiet", "origin", "HEAD:refs/heads/"+testRef)
+			dir, b, err := fetch(start)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := switchTo(dir, b); err != nil {
+				t.Fatal(err)
+			}
+			leave(t, dir)
+			if _, _, err := pushOf(dir, b); err != nil {
+				t.Fatalf("push: %v", err)
+			}
+			if got := run(t, bare, "rev-parse", testRef+"~1"); got != pushed {
+				t.Errorf("the run pushed on top of %s, want the restored commit %s", got, pushed)
+			}
+
+			_, _, err = fetch(strings.Repeat("a", 40))
+			if err == nil || !strings.HasPrefix(err.Error(), "qory run: The version that the run starts from has commit aaaaaaaaaaaa, which is not a commit on acme/shop on git.example.com") {
+				t.Errorf("with no commit of the version, err = %v", err)
+			}
+		})
 	}
 }
 

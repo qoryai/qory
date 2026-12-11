@@ -108,6 +108,8 @@ type pushAPI struct {
 	// versionStage, when set, is the stage that the index shows for each version, in place
 	// of st_a, the stage of the run.
 	versionStage string
+	// stages is the ids of the process's stages, as JSON, "null" when "".
+	stages string
 	// inputs is the stage's inputs, as JSON, "[]" when "".
 	inputs string
 	// rowRuns is the run id of each row of rows, the run that reported it.
@@ -182,7 +184,7 @@ func (a *pushAPI) serve(w http.ResponseWriter, r *http.Request) {
 		if a.round != 0 && a.rounds != 0 {
 			stage = fmt.Sprintf(`{"id":"st_a","slug":"a","round":%d,"rounds":%d}`, a.round, a.rounds)
 		}
-		fmt.Fprintf(w, `{"version":1,"work_item":{"id":%q,"number":1},"run":%s,"stage":%s,"inputs":%s,"outputs":%s,"verdict":%s,"pushed_commits":%s}`, workItem, run, stage, cmp.Or(a.inputs, "[]"), outputs, verdict, pushed)
+		fmt.Fprintf(w, `{"version":1,"work_item":{"id":%q,"number":1},"run":%s,"stage":%s,"inputs":%s,"outputs":%s,"verdict":%s,"pushed_commits":%s,"stages":%s}`, workItem, run, stage, cmp.Or(a.inputs, "[]"), outputs, verdict, pushed, cmp.Or(a.stages, "null"))
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/runs/r/artifacts":
 		a.reads++
 		if a.index == nil || !a.index(a.reads, w) {

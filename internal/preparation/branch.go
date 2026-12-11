@@ -22,6 +22,7 @@ const (
 	textOnBranch        = "qory run: on branch %s at %s"
 	textBranchNoCommit  = "qory run: The version that the run starts from has commit %[1]s, which is not a commit on %[2]s on %[3]s, so the run did not start; the code is used\n  The fetch through the run's gateway failed: %[4]s"
 	textBranchNotCommit = "qory run: The version that the run starts from has %[1]s for %[2]s, which is not a commit, so the run did not start; the code is used"
+	textPushedGone      = "qory run: Restore branch %[1]s to commit %[2]s, then start the stage again; the code is used\n  An earlier run pushed that commit to %[3]s on %[4]s, and it is no longer there."
 	textQoryInBranch    = "qory run: Commit %[2]s of %[1]s has a .qory folder that differs from the one at target version %[3]s, so the run did not start; the code is used\n  qory keeps the files of the run in .qory."
 	textQoryChanged     = "qory run: Undo the changes to .qory on branch %[1]s, then take the work item in again; the code is used\n  The branch changed .qory after commit %[2]s. qory keeps the files of the run in .qory."
 	textQoryAfterMerge  = "qory run: Make .qory on branch %[1]s the same as at commit %[2]s, then take the work item in again; the code is used\n  After the merge of %[3]s, the branch has another .qory. qory keeps the files of the run in .qory."
@@ -71,16 +72,17 @@ type WorkBranch struct {
 	// that the run does not list, and those are not fetched.
 	Version []Repository
 	// Approved is true when Version is the one that an approval lists, not one that the run's
-	// stage wrote: the run starts at its commit and moves to no later push.
+	// stage wrote: the run starts at its commit and moves only to a commit of Pushed that is
+	// [Landed.Later], see [WorkBranch.startOf].
 	Approved bool
 	// Pushed is every commit pushed by a run that a person did not cancel, from the work
 	// item's record of pushed commits, oldest first; the run starts at the newest one of a
 	// repository instead of at Version when that commit descends from the commit of Version, or
-	// from the repository's target commit when Version has none. A push never drops a commit of
-	// Pushed that the start does not have ([checkHead]). Cancelled is every commit that a
-	// cancelled run pushed, and every commit that the run which wrote the start's version
-	// pushed after the start and that no version of that run confirms. The caller has
-	// checked each commit as a full commit id.
+	// from the repository's target commit when Version has none; with Approved, only the newest
+	// Later one counts. A push never drops a commit of Pushed that the start does not have
+	// ([checkHead]). Cancelled is every commit that a cancelled run pushed, and every commit
+	// that the run which wrote the start's version pushed after the start and that no version
+	// of that run confirms. The caller has checked each commit as a full commit id.
 	Pushed, Cancelled []Landed
 	// Repositories is every repository of the run, the target first, set by [RunAt] and
 	// [Switch]. Each further one is a read target, [WorkRepository.ReadOnly].
@@ -129,6 +131,10 @@ type BranchBase struct {
 // Landed is a repository that a push moved: the commit its branch is at now, in full.
 type Landed struct {
 	System, Path, Commit string
+	// Later is set in [WorkBranch.Pushed] and [WorkBranch.Cancelled] alone: the run that
+	// pushed the commit was at a stage after the one that wrote the version the run starts
+	// from.
+	Later bool
 }
 
 // Landed is what the last [Push] moved, one entry for each repository, in the order it pushed
@@ -295,16 +301,23 @@ func fetchBranchCommit(ctx context.Context, git gitRunner, dest, system, path st
 // at dest is at the target version: the commit of [WorkBranch.Version], or, when
 // [WorkBranch.Pushed] has a newer commit of the repository whose history has that commit,
 // or the target version when the version has none, the pushed commit, which it also sets
-// in the version. With [WorkBranch.Approved] it is the commit of the version, whatever was
-// pushed later. It is "" for a repository with neither.
+// in the version. It is "" for a repository with neither.
+//
+// With [WorkBranch.Approved] only a commit that is [Landed.Later] counts as pushed, and a
+// repository with no commit in the version has no start. The start stays at the version's
+// commit when a commit of Pushed or Cancelled that is not Later descends from that commit and
+// is the pushed commit or below it: no gate approved that work.
 func (b *WorkBranch) startOf(ctx context.Context, git gitRunner, dest, system, path string) (string, error) {
 	commit := b.CommitOf(system, path)
-	if b.Approved {
-		return commit, nil
+	if b.Approved && commit == "" {
+		return "", nil
+	}
+	here := func(l Landed) bool {
+		return l.System == system && sameRepository(system == ForgeGitHub, l.Path, path)
 	}
 	var pushed string
 	for _, l := range b.Pushed {
-		if l.System == system && sameRepository(system == ForgeGitHub, l.Path, path) {
+		if here(l) && (l.Later || !b.Approved) {
 			pushed = l.Commit
 		}
 	}
@@ -322,7 +335,24 @@ func (b *WorkBranch) startOf(ctx context.Context, git gitRunner, dest, system, p
 	h, remove, err := openHistory(ctx, git, system, path, base, pushed)
 	defer remove()
 	if err != nil {
-		return "", notAtCommit(path, system, pushed, err)
+		// The fetch asks for both commits, and git's line has the one that is not there. The
+		// first line is a warning when the server does not know the fetch's filter.
+		var ge *gitError
+		gone := ""
+		if errors.As(err, &ge) {
+			for line := range strings.Lines(ge.output) {
+				if notOurRef.MatchString(line) {
+					gone = strings.TrimSpace(line)
+				}
+			}
+		}
+		switch {
+		case gone == "":
+			return "", notAtCommit(path, system, pushed, err)
+		case strings.Contains(gone, base):
+			return "", branchNoCommit(path, system, base, gone)
+		}
+		return "", fmt.Errorf(textPushedGone, b.Ref, shortCommit(pushed), integration.Printable(exports.Value(path, false)), integration.Printable(exports.Value(system, false)))
 	}
 	above, err := h.descends(ctx, base, pushed)
 	if err != nil {
@@ -330,6 +360,16 @@ func (b *WorkBranch) startOf(ctx context.Context, git gitRunner, dest, system, p
 	}
 	if !above {
 		return commit, nil
+	}
+	if b.Approved {
+		line, err := h.line(ctx, base, pushed)
+		if err != nil {
+			return "", notAtCommit(path, system, pushed, err)
+		}
+		unapproved := func(l Landed) bool { return !l.Later && here(l) && slices.Contains(line, l.Commit) }
+		if slices.ContainsFunc(b.Pushed, unapproved) || slices.ContainsFunc(b.Cancelled, unapproved) {
+			return commit, nil
+		}
 	}
 	b.Version = withStart(b.Version, system, path, pushed)
 	return pushed, nil
