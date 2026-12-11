@@ -107,6 +107,40 @@ func TestReadVerificationCountsOnlyAVerificationOfTheCommit(t *testing.T) {
 	}
 }
 
+// TestAWorkItemWithNoCriteriaNeedsNoCriterionVerified: with no acceptance criteria, a
+// verification that lists no criterion is read, with any criteria_version or none, and
+// the open finding of a criterion closes; a failed scenario is still a failure. No
+// verification, and one of another commit, still count as none, and the problem of their
+// finding says nothing of acceptance criteria.
+func TestAWorkItemWithNoCriteriaNeedsNoCriterionVerified(t *testing.T) {
+	none := criteriaVersion{none: true, ids: []string{}}
+	w := where{stage: "verify"}
+	found := contracts.Findings{Findings: []contracts.Finding{openFinding("f4", sourceCriterion, "ac-4")}}
+	noVersion := []byte(fmt.Sprintf(`{"target_version":%q,"matrix":[],"not_verified":[],"failed_scenarios":[]}`, verifiedCommit))
+	for name, c := range map[string]struct {
+		data []byte
+		want []string
+	}{
+		"no criteria_version": {noVersion, []string{"close_fixed verification f4"}},
+		"a criteria_version":  {verificationOn(verifiedCommit, 1, "", "", ""), []string{"close_fixed verification f4"}},
+		"a failed scenario": {verificationOn(verifiedCommit, 1, "", "", `{"scenario":"scenario-1","cause":"x"}`),
+			[]string{"raise verification scenario/scenario-1", "close_fixed verification f4"}},
+		"no verification": {nil, []string{"raise verification check/verification"}},
+		"another commit":  {verificationOn(strings.Repeat("2", 40), 1, "", "", ""), []string{"raise verification check/verification"}},
+	} {
+		events := w.verificationEvents(&refs{}, found, c.data, verifiedCommit, none)
+		if got := shownEvents(events); !slices.Equal(got, c.want) {
+			t.Errorf("%s: the events are %q, want %q", name, got, c.want)
+		}
+		if strings.Contains(events[0].Problem, "criterion") {
+			t.Errorf("%s: the problem is %q", name, events[0].Problem)
+		}
+	}
+	if events := w.verificationEvents(&refs{}, found, noVersion, verifiedCommit, none); events[0].Reason != "The acceptance criteria no longer have this criterion." {
+		t.Errorf("the reason is %q", events[0].Reason)
+	}
+}
+
 // TestLiveCriterionIDsLeaveOutTheRemoved: the ids are those of the criteria that are not
 // removed, in the order of the document, with the last entry of an id counting; a
 // document with no list criteria is not read.

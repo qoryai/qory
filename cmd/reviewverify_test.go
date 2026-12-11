@@ -179,6 +179,9 @@ type verifyReview struct {
 	// the document of version 3.
 	criteria    int
 	criteriaDoc string
+	// noCriteria makes a work item with no acceptance criteria and no lock, and draft one
+	// whose acceptance criteria no gate approved.
+	noCriteria, draft bool
 	// noReport, when true, makes code-reviewer leave no report.
 	noReport bool
 }
@@ -211,12 +214,15 @@ func verifyReviewRun(t *testing.T, l *liveLedger, v verifyReview) (r pushed, joi
 			}
 		},
 		beforeRun: func(p *pushRepo) {
+			if v.noCriteria {
+				return
+			}
 			lock := stepsLock(3, "check")
 			if v.lock != nil {
 				lock = v.lock(p)
 			}
 			s = stepsOn(t, p, lockOf{lock, "write-checks"})
-			s.newer, s.approvedDoc = v.criteria, v.criteriaDoc
+			s.newer, s.approvedDoc, s.draft = v.criteria, v.criteriaDoc, v.draft
 			p.runStep = func(_ context.Context, spec session.StepSpec) (*session.StepResult, error) {
 				s.mu.Lock()
 				s.specs = append(s.specs, spec)
@@ -860,6 +866,142 @@ func TestTheReviewAfterVerifyDiffsFromTheNewerBase(t *testing.T) {
 	diff := joins[1].seen.diff
 	if !strings.Contains(diff, "+++ b/earlier.txt") || strings.Contains(diff, "moved.txt") {
 		t.Errorf("review_session.diff is %q, want the change of the branch from the new commit alone", diff)
+	}
+}
+
+// changeRequestWork is the setup of a Verify run of a work item that came from a person's
+// change request #34, with why in its run documents: its branch pr-34 is cut from release
+// and has the commits of first.txt and earlier.txt. It returns the two commits.
+func changeRequestWork(t *testing.T, p *pushRepo, why string) (first, head string) {
+	t.Helper()
+	personBranch(t, p, "main", "release", "release.txt", "release\n")
+	first = personBranch(t, p, "release", "pr-34", "first.txt", "first\n")
+	head = personBranch(t, p, "pr-34", "pr-34", "earlier.txt", "earlier\n")
+	change := p.change
+	p.change = func(d map[string]any) {
+		change(d)
+		d["change_requests"] = []any{map[string]any{"collection": "R_1001", "ref": "#34", "write_path": "pr-34", "base_ref": "release", "why": why}}
+		d["must_understand"] = []any{"/change_requests"}
+	}
+	return first, head
+}
+
+// nothingToCheck is a verification of commit of a work item with no acceptance criteria.
+func nothingToCheck(commit string) []byte {
+	return []byte(fmt.Sprintf(`{"target_version":%q,"matrix":[],"not_verified":[],"failed_scenarios":[],"model_families":["example"]}`, commit))
+}
+
+// acmeSite is the target of the runs of [verifyReviewRun].
+var acmeSite = contracts.Target{Collection: "R_1001", Address: &contracts.TargetAddress{System: proxygittest.Host, Path: "acme/site"}}
+
+// TestVerifyRunsOnAChangeRequestWithNoAcceptanceCriteria is a Verify run of a work item that
+// came from a person's change request and has no acceptance criteria: two sessions of hello,
+// whose workflow declares steps, then the review. No step runs and no session has
+// qory.step_results, and the setup still closes before session 1. A verification with no
+// criterion and no criteria_version raises no finding, the open finding of a criterion from
+// an earlier round closes, and qory sends passed. The diff starts where the branch meets
+// the change request's base_ref, or at the base that Qory Apiary stores when it is newer.
+func TestVerifyRunsOnAChangeRequestWithNoAcceptanceCriteria(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		stored bool
+	}{{"no stored base", false}, {"a stored base", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			l := &liveLedger{}
+			l.got.Findings = []contracts.Finding{{ID: "f1", Target: acmeSite, Stage: "a", State: "open", Severity: "blocking",
+				Source: contracts.FindingSource{Kind: "criterion", Name: "ac-1"},
+				Events: []contracts.FindingEvent{{Kind: "raised", Round: 1, Stage: "a"}}}}
+			var removed []int
+			r, joins, p, head, _ := verifyReviewRun(t, l, verifyReview{verification: nothingToCheck, noCriteria: true,
+				answers: []string{answerFor(2, "hello"), answerFor(3, "review-changes")},
+				work: func(p *pushRepo) string {
+					first, head := changeRequestWork(t, p, "source")
+					if c.stored {
+						l.got.Bases = []contracts.FindingBase{{Target: acmeSite, Base: first}}
+					}
+					return head
+				}})
+			r.wantsClose(t, event.StateSucceeded, 0)
+			if len(joins) != 3 || joins[2].seen == nil {
+				t.Fatalf("%d joins, want two sessions of hello and the review\n%s", len(joins), r.out)
+			}
+			for i, j := range joins {
+				removed = append(removed, j.removed)
+				if got, ok := j.qory["step_results"]; ok {
+					t.Errorf("session %d has qory.step_results %v, want none", i+1, got)
+				}
+			}
+			if removed[0] != 1 || !slices.Equal(stepsOrder(r.calls), []string{"setup", "remove setup"}) {
+				t.Errorf("session 1 joined after %d removals of the setup container, and the calls are %q", removed[0], stepsOrder(r.calls))
+			}
+			seen := joins[2].seen
+			if seen.commit != head {
+				t.Errorf("the review reads %s, want the change request's head %s", seen.commit, head)
+			}
+			if !strings.Contains(seen.diff, "+++ b/earlier.txt") || strings.Contains(seen.diff, "release.txt") ||
+				strings.Contains(seen.diff, "first.txt") == c.stored {
+				t.Errorf("review_session.diff is %q", seen.diff)
+			}
+			if got := l.points(); len(got) != 0 || l.got.Findings[0].State != "fixed" {
+				t.Errorf("the raises are %q and the finding of ac-1 is %s, want none and fixed", got, l.got.Findings[0].State)
+			}
+			if len(p.api.verdicts) != 1 || verdictOf(t, p.api.verdicts[0]) != "passed" {
+				t.Errorf("the verdicts are %v, want one passed", p.api.verdicts)
+			}
+		})
+	}
+}
+
+// TestAVerifyRunWithNoApprovedCriteriaStops is a Verify run that stops before session 1, as
+// its work item has no approved acceptance criteria: one from a ticket with none, one whose
+// change request is named in the ticket, and one that came from a change request and whose
+// criteria wait for approval.
+func TestAVerifyRunWithNoApprovedCriteriaStops(t *testing.T) {
+	source := func(why string) func(*pushRepo) string {
+		return func(p *pushRepo) string { _, head := changeRequestWork(t, p, why); return head }
+	}
+	for name, v := range map[string]verifyReview{
+		"a ticket":                             {noCriteria: true},
+		"a ticket that names a change request": {noCriteria: true, work: source("named")},
+		"a change request with a draft":        {draft: true, work: source("source")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v.verification = nothingToCheck
+			r, joins, _, _, _ := verifyReviewRun(t, &liveLedger{}, v)
+			r.wantsClose(t, event.StateFailed, 1)
+			wants(t, r.out, "Approve a version of the artifact this workflow needs, then take the work item in again.")
+			if len(joins) != 0 || slices.Contains(r.calls, "setup") {
+				t.Errorf("%d sessions joined and the calls are %q, want none and no setup", len(joins), r.calls)
+			}
+		})
+	}
+}
+
+// TestAChangeRequestWithCriteriaIsVerifiedAgainstThem is a Verify run of a work item that
+// came from a change request and has approved acceptance criteria: its locked check runs,
+// and a verification that checked no criterion, or has no criteria_version, gets a finding.
+func TestAChangeRequestWithCriteriaIsVerifiedAgainstThem(t *testing.T) {
+	for name, verification := range map[string]func(string) []byte{
+		"an empty matrix": func(head string) []byte { return verificationFor(head, "", "", "") },
+		"no criteria_version": func(head string) []byte {
+			return []byte(strings.Replace(string(allMet(head)), `"criteria_version":3,`, "", 1))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := &liveLedger{}
+			r, joins, _, _, s := verifyReviewRun(t, l, verifyReview{verification: verification, work: func(p *pushRepo) string {
+				first, head := changeRequestWork(t, p, "source")
+				l.got.Bases = []contracts.FindingBase{{Target: acmeSite, Base: first}}
+				return head
+			}})
+			r.wantsClose(t, event.StateSucceeded, 0)
+			if len(joins) != 2 || len(s.specs) != 1 {
+				t.Fatalf("%d joins and %d steps, want 2 and 1\n%s", len(joins), len(s.specs), r.out)
+			}
+			if got, want := l.points(), []string{"verification: The stage has no verification of this commit that qory can read."}; !slices.Equal(got, want) {
+				t.Errorf("the raises are %q, want %q", got, want)
+			}
+		})
 	}
 }
 

@@ -4,11 +4,11 @@
   "title": "The verification format, version 1",
   "description": "The result of checking a work item's acceptance criteria against one version of its work: the file of a version of a structured artifact type. matrix has one row for each criterion that was checked, and not_verified lists each criterion that was not, with the reason. failed_scenarios lists each demo scenario that failed, with the cause: empty when none failed. A criterion is in matrix or in not_verified, never in both, which a JSON Schema cannot check. The ids are the criterion ids of acceptance-criteria.schema.json, and each is one of the ids in the version criteria_version of the acceptance criteria, which a JSON Schema cannot check either. The file's size limit is the artifact type's, which a JSON Schema cannot check. No object has a member this schema does not define.",
   "type": "object",
-  "required": ["target_version", "criteria_version", "matrix", "not_verified", "failed_scenarios", "model_families"],
+  "required": ["target_version", "matrix", "not_verified", "failed_scenarios", "model_families"],
   "additionalProperties": false,
   "properties": {
     "target_version": {"description": "The exact version of the target that the verification checked, never a name that can later point to another version. For a repository, a commit. The grammar is generic, because a target in another system has another kind of version: 1 to 255 letters, digits and the characters ._/-.", "type": "string", "pattern": "^[A-Za-z0-9._/-]{1,255}$"},
-    "criteria_version": {"description": "The number of the version of the work item's acceptance criteria that the verification checked.", "type": "integer", "minimum": 1},
+    "criteria_version": {"description": "The number of the version of the work item's acceptance criteria that the verification checked: absent for a work item with no acceptance criteria.", "type": "integer", "minimum": 1},
     "matrix": {
       "description": "One row for each criterion that was checked, in the order of the criteria: empty when no criterion was checked.",
       "type": "array",

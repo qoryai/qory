@@ -60,12 +60,14 @@ func beforeSessionWall(spec *runSpec, workflows map[string]stack.Workflow, name 
 
 // stepsRan is the steps that ran before session 1 of a run: before, the before_session of
 // session 1's workflow, nil for none; results, the folder of their results, "" when none
-// ran; and commits, the commit that the steps ran on in each repository of the run's
-// branch, by [preparation.WorkRepository.Dir], see [planSteps].
+// ran; commits, the commit that the steps ran on in each repository of the run's
+// branch, by [preparation.WorkRepository.Dir], see [planSteps]; and noCriteria, whether the
+// run has no steps because the work item has no acceptance criteria.
 type stepsRan struct {
-	before  *stack.BeforeSession
-	results string
-	commits map[string]string
+	before     *stack.BeforeSession
+	results    string
+	commits    map[string]string
+	noCriteria bool
 }
 
 // commitsOf is the commit of each repository of the steps' plan p, by its folder; nil for
@@ -87,7 +89,8 @@ func commitsOf(p *stepsPlan) map[string]string {
 // the workflow would get as session 1: ran has results, they come from the same
 // before_session, which selects the same version of the step manifest in the same run,
 // and each repository of branch is at the commit that the steps ran on. A session that
-// pushed since moves the branch's commit, and the results are then of another commit.
+// pushed since moves the branch's commit, and the results are then of another commit. With
+// ran.noCriteria there are no results, and the session starts with none.
 // The first two stops close harness_invalid, since the harness's process starts the
 // workflow there; the stop for a commit has no end code, as no end code names it. A
 // workflow with no before_session, or session 1, passes.
@@ -100,7 +103,7 @@ func beforeSessionLater(workflows map[string]stack.Workflow, name string, n int,
 		return &reasonError{code: string(contracts.EndCodeHarnessInvalid), text: fmt.Sprintf(text, name, n)}
 	}
 	switch {
-	case ran.before == nil || ran.results == "":
+	case ran.before == nil || ran.results == "" && !ran.noCriteria:
 		return invalid(textBeforeSessionLater)
 	case *ran.before != *before:
 		return invalid(textBeforeSessionOther)

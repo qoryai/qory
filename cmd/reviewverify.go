@@ -28,16 +28,22 @@ import (
 // verification of the stage, qory.review_session.verification, and the results of the
 // steps before the session, qory.step_results.
 
+// textNoReviewBase is line 1 of the stop of a review after Verify with no base for its diff.
+const textNoReviewBase = "The run has no base commit for the diff, so the review did not start"
+
 // planVerifyReview makes the plan of the review join after Verify and its folders, and
 // returns the first error. It stops as [planReviewJoin] does for a run that cannot join a
 // review session and for a run that works in a copy, and also for a run that reads no
 // findings and one whose steps before the session left no results: the round of the
-// review and its verdict rest on both. The base of the diff is the base that Qory Apiary
+// review and its verdict rest on both. With s.noCriteria the run has no steps, and the
+// verdict rests on the round alone. The base of the diff is the base that Qory Apiary
 // stores for the target, else the base of the pull-request version that the stage's input
 // has, see [pushedBaseOf]: the checkout's start is the commit itself, and a run never
-// takes it as the base. [reviewJoinPlan.fetchBase] then replaces a stored base with the
-// newer of it and the run's branch base, the merge base of the commit and the run's target
-// version. Every error is a [reviewStop].
+// takes it as the base. With s.noCriteria, a person's commits are part of the change, and
+// the base of a run's version can leave them out: the run's branch base takes the place of
+// that version's, and a run with none stops. [reviewJoinPlan.fetchBase] then
+// replaces a stored base with the newer of it and the run's branch base, the merge base of
+// the commit and the run's target version. Every error is a [reviewStop].
 func planVerifyReview(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, error) {
 	if _, err := readOnlyJoin(*s.spec, s.root, s.workflow, s.runtime, s.img); err != nil {
 		return nil, err
@@ -50,12 +56,12 @@ func planVerifyReview(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, 
 	if s.copied {
 		return nil, reviewStop("The run works in a copy of the checkout, so the review did not start", "The review reads the commit from the checkout's git folder")
 	}
-	if s.steps == nil || s.stepResults == "" {
+	if !s.noCriteria && (s.steps == nil || s.stepResults == "") {
 		return nil, errors.New(textReviewNoSteps)
 	}
 	p := &reviewJoinPlan{
 		home: s.home, artifacts: filepath.Join(checkout.QoryDir(s.root), artifactsDir), res: s.res,
-		workflow: s.workflow, project: guard.ProjectPaths(), verify: true,
+		workflow: s.workflow, project: guard.ProjectPaths(), verify: true, noCriteria: s.noCriteria,
 		stepResults: s.stepResults, stepIDs: firstPassSteps(s.steps), steps: s.steps,
 	}
 	var err error
@@ -81,8 +87,15 @@ func planVerifyReview(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, 
 		return nil, reviewStop("The run reads no findings of the work item, so the review did not start", "The review after Verify posts its round to the findings of the work item")
 	}
 	if !p.fromLedger {
-		if p.base, err = pushedBaseOf(ctx, p.client, s.snapshot, s.types, s.target, s.targetVersion, p.commit); err != nil {
-			return nil, err
+		switch {
+		case s.noCriteria && s.branch.Base == nil:
+			return nil, reviewStop(textNoReviewBase, "Qory Apiary stores no base for the target, and the run found none for the change request's branch")
+		case s.noCriteria:
+			p.base = s.branch.Base.Commit
+		default:
+			if p.base, err = pushedBaseOf(ctx, p.client, s.snapshot, s.types, s.target, s.targetVersion, p.commit); err != nil {
+				return nil, err
+			}
 		}
 		p.pushedBase = true
 	}
@@ -154,7 +167,7 @@ func commitOfReference(raw json.RawMessage, target contracts.Target) (commit str
 // filled.
 func pushedBaseOf(ctx context.Context, client *runapi.Client, snapshot *runapi.Snapshot, types []exports.ProcessType, target *contracts.Target, targetVersion, head string) (string, error) {
 	none := func(why string) error {
-		return reviewStop("The run has no base commit for the diff, so the review did not start",
+		return reviewStop(textNoReviewBase,
 			"Qory Apiary stores no base for the target, and "+why)
 	}
 	if snapshot == nil || target == nil || target.Address == nil {

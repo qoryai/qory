@@ -167,6 +167,12 @@ func readsOf(doc contracts.Documents, listed []preparation.Listed) []preparation
 	return out
 }
 
+// fromChangeRequest reports whether the work item of the run came from a change request of
+// the documents: one with why "source".
+func (c *codeRun) fromChangeRequest() bool {
+	return slices.ContainsFunc(c.changeRequests, func(e changeRequestEntry) bool { return e.Why == contracts.ChangeRequestSource })
+}
+
 // shownRef is the ref of a change request as a line shows it.
 func shownRef(ref string) string { return integration.Printable(exports.Value(ref, false)) }
 

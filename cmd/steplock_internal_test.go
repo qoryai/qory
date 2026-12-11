@@ -133,6 +133,61 @@ const (
 	byPerson = `{"kind":"person","name":"Ada"}`
 )
 
+// TestAWorkItemWithNoVersionOfItsCriteriaHasNone is what counts as acceptance criteria: any
+// version of the pinned type, also one that no gate approved or that is withdrawn, but not
+// one of a run that a member cancelled, unless a gate approved it. A failed read stops the
+// run with the stop of a lock that is not read; a server with the feature workflow_model
+// off, and a run with no run API, leave the stop to [readStepManifest].
+func TestAWorkItemWithNoVersionOfItsCriteriaHasNone(t *testing.T) {
+	version := func(n int, more string) string {
+		return fmt.Sprintf(`{"id":"cr%d","number":%d,"writer":{"kind":"run","run_id":"r"}%s}`, n, n, more)
+	}
+	artifact := func(typ string, versions ...string) string {
+		return fmt.Sprintf(`{"type":%q,"name":"main","approved_version":null,"versions":[%s]}`, typ, strings.Join(versions, ","))
+	}
+	withdrawal, cancelled := `,"withdrawn":true`, `,"cancelled":true`
+	serve := func(status int, body string) *runapi.Client {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			io.WriteString(w, body)
+		}))
+		t.Cleanup(server.Close)
+		client, err := runapi.New(server.URL+"/v1/runs/r", server.Client())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return client
+	}
+	for name, c := range map[string]struct {
+		artifacts string
+		want      bool
+	}{
+		"no artifact":                         {"", true},
+		"a lock alone":                        {artifact("check-lock", version(1, "")), true},
+		"a draft":                             {artifact("check-criteria", version(1, "")), false},
+		"withdrawn":                           {artifact("check-criteria", version(1, ""), version(2, withdrawal)), false},
+		"a withdrawal of a cancelled run's":   {artifact("check-criteria", version(1, cancelled), version(2, withdrawal)), false},
+		"a cancelled run's":                   {artifact("check-criteria", version(1, cancelled)), true},
+		"a cancelled run's, approved":         {strings.Replace(artifact("check-criteria", version(1, cancelled)), `"approved_version":null`, `"approved_version":"cr1"`, 1), false},
+		"a cancelled run's and another run's": {artifact("check-criteria", version(1, ""), version(2, cancelled)), false},
+	} {
+		got, err := noCriteria(t.Context(), serve(http.StatusOK, `{"version":1,"artifacts":[`+c.artifacts+`]}`), lockBefore, "verify")
+		if got != c.want || err != nil {
+			t.Errorf("%s: %v, %v, want %v", name, got, err, c.want)
+		}
+	}
+	_, err := noCriteria(t.Context(), serve(http.StatusForbidden, `{"error":{"code":"forbidden","message":"no"}}`), lockBefore, "verify")
+	if err == nil || !strings.HasPrefix(err.Error(), "Take the work item in again in Qory Apiary: reading the versions of check-lock failed, so the steps of verify did not run.") {
+		t.Errorf("a failed read returned %v", err)
+	}
+	if none, err := noCriteria(t.Context(), serve(http.StatusNotFound, ""), lockBefore, "verify"); none || err != nil {
+		t.Errorf("workflow_model off: %v, %v, want neither", none, err)
+	}
+	if none, err := noCriteria(t.Context(), nil, lockBefore, "verify"); none || err != nil {
+		t.Errorf("no run API: %v, %v, want neither", none, err)
+	}
+}
+
 // TestTheNewestLockOfThePushingWorkflowForTheApprovedCriteriaRuns reads the manifest of
 // the newest version that write-checks pushed for criteria version 3, a lock made again:
 // not the earlier one for criteria 3 that it replaces, not the version for criteria 2, and

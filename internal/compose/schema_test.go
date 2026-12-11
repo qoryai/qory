@@ -1633,8 +1633,8 @@ func TestVerificationSchema(t *testing.T) {
 		{`[]`, false},
 		{`{"target_version": ` + version + `, "criteria_version": 1, "matrix": [], "not_verified": [], "failed_scenarios": [], "model_families": ["anthropic"]}`, true},
 		{`{"target_version": ` + version + `, "criteria_version": 1, "matrix": [], "not_verified": [], "model_families": ["anthropic"]}`, false},
-		// criteria_version: required, a whole number from 1
-		{replace(`"criteria_version": 3,`, ``), false},
+		// criteria_version: a whole number from 1, which a document may leave out
+		{replace(`"criteria_version": 3,`, ``), true},
 		{replace(`"criteria_version": 3`, `"criteria_version": 9999`), true},
 		{replace(`"criteria_version": 3`, `"criteria_version": 0`), false},
 		{replace(`"criteria_version": 3`, `"criteria_version": -1`), false},

@@ -438,7 +438,9 @@ func TestPushedBaseOfStopsWhenTheFileOfThePullRequestVersionIsUnreadable(t *test
 
 // TestThePlanOfTheReviewAfterVerifyStopsOnAVersionItCannotUse is the plan of the review
 // after Verify with no stored base: it stops for a version file that is not read and for a
-// base that is no start, and both stops say "change request".
+// base that is no start, and both stops say "change request". With no acceptance criteria
+// and no branch base, it stops too, with the version of a run whose base and head it would
+// accept.
 func TestThePlanOfTheReviewAfterVerifyStopsOnAVersionItCannotUse(t *testing.T) {
 	head, t1, t2 := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
 	cwd := t.TempDir()
@@ -449,16 +451,25 @@ func TestThePlanOfTheReviewAfterVerifyStopsOnAVersionItCannotUse(t *testing.T) {
 		name    string
 		version prVersion
 		want    string
+		// noCriteria makes the plan of a work item with no acceptance criteria, whose branch
+		// has no base.
+		noCriteria bool
 	}{
-		{"a file that is not read", prVersion{id: "av_1", writer: "run", run: "run_w", content: prFile(head, t1), unreadable: true},
-			"Fetching the change request version failed, so the review did not start"},
-		{"a base that is no start", prVersion{id: "av_1", writer: "run", run: "run_w", content: prFile(head, t1)},
-			"The base of the change request is not the start of its run, so the review did not start"},
+		{name: "no base of a change request", version: prVersion{id: "av_1", writer: "run", run: "run_w", content: prFile(head, t2)}, noCriteria: true,
+			want: "The run has no base commit for the diff, so the review did not start"},
+		{name: "a file that is not read", version: prVersion{id: "av_1", writer: "run", run: "run_w", content: prFile(head, t1), unreadable: true},
+			want: "Fetching the change request version failed, so the review did not start"},
+		{name: "a base that is no start", version: prVersion{id: "av_1", writer: "run", run: "run_w", content: prFile(head, t1)},
+			want: "The base of the change request is not the start of its run, so the review did not start"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			spec := &runSpec{}
 			spec.Wall = &wall.Docker{}
 			spec.Dir, spec.Mounts = cwd, []wall.Mount{{Path: cwd}}
+			steps, results := &stepsPlan{}, t.TempDir()
+			if c.noCriteria {
+				steps, results = nil, ""
+			}
 			_, err := planVerifyReview(t.Context(), reviewJoinSetup{
 				run: serverRun{server: pullRequestServer(t, c.version)}, spec: spec, workflow: "review-changes", root: cwd, cwd: cwd,
 				branch: &preparation.WorkBranch{Repositories: []preparation.WorkRepository{{Dir: ".", Path: "acme/shop", Commit: head}}},
@@ -469,7 +480,7 @@ func TestThePlanOfTheReviewAfterVerifyStopsOnAVersionItCannotUse(t *testing.T) {
 					Inputs:        []runapi.Input{{Type: "pull-request", Version: &runapi.VersionRef{ID: "av_1"}}},
 				},
 				types: []exports.ProcessType{pullRequestSchemaType(t)}, targetVersion: t2,
-				steps: &stepsPlan{}, stepResults: t.TempDir(),
+				steps: steps, stepResults: results, noCriteria: c.noCriteria,
 			})
 			if !hasStop(err, c.want) {
 				t.Errorf("the plan returned %v, want the stop %q", err, c.want)
