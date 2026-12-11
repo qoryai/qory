@@ -3242,9 +3242,9 @@ var beforeJoin func()
 // ended with res, or did not start, err: the time limit's, cancelled with timeout and
 // 124; the inactivity limit's, failed with no reason and the runtime's exit code, also
 // when the runtime exited 0 at its stop signal; a stop from where the run was started, cancelled with interrupted and the
-// runtime's exit code; a session paused after the model provider rejected its key while
-// another key is usable, paused with model_key_switch and the runtime's exit code; any
-// other paused session, at the model key limit, paused with model_key_limit and the
+// runtime's exit code; a session paused after the model provider rejected a key while a
+// key is usable or waits for its renewal, paused with model_key_switch and the runtime's
+// exit code; any other paused session, at the model key limit, paused with model_key_limit and the
 // runtime's exit code; a session failed after the model provider rejected every key,
 // failed with model_key_unauthorized and the runtime's exit code; otherwise succeeded or
 // failed by the session's state, with the runtime's exit code. A session that did not

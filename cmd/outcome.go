@@ -26,8 +26,8 @@ const (
 )
 
 // The reasons of Forager's contract for a model key the model provider rejected with a
-// 401: model_key_switch, with paused, when another key of the run is usable, and
-// model_key_unauthorized, with failed, when no key is left.
+// 401: model_key_switch, with paused, when a key of the run is usable or waits for its
+// renewal, and model_key_unauthorized, with failed, when no key is left.
 const (
 	reasonModelKeySwitch       = event.ReasonModelKeySwitch
 	reasonModelKeyUnauthorized = event.ReasonModelKeyUnauthorized
@@ -42,7 +42,8 @@ type outcome struct {
 	completed, failed, cancelled, lost bool
 	// paused is the outcome of a run in the state paused, which qory says as stopped:
 	// every model key of the run reached its limit, the reason model_key_limit, or the
-	// model provider rejected a model key and another is usable, model_key_switch.
+	// model provider rejected a model key and a key is usable or waits for its renewal,
+	// model_key_switch.
 	paused bool
 	// keysRejected is a run failed because the model provider rejected every model key,
 	// model_key_unauthorized. Forager stopped the runtime, so the runtime's exit does not
