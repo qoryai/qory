@@ -446,10 +446,10 @@ When the run ends, qory says how, and its exit status goes with it:
   exit 1. qory closes the run `paused` with the reason `model_key_limit` and the
   runtime's exit status, and a control plane can continue the run.
 - `✗ the run stopped: access refused`, after the runtime's line: the gateway stopped the
-  session because the model provider rejected the session's model key, and another model
-  key of the run is usable, exit 1. qory closes the run `paused` with the reason
-  `model_key_switch` and the runtime's exit status, and a control plane can continue the
-  run on the other key.
+  session because the model provider rejected a model key of the run, and a model key of
+  the run is usable or waits for its renewal, exit 1. qory closes the run `paused` with
+  the reason `model_key_switch` and the runtime's exit status, and a control plane can
+  continue the run on a usable key, or once the key is renewed.
 - `✗ the run failed: the model provider rejected every model key`, after the runtime's
   line: the gateway stopped the session because the model provider rejected every model
   key of the run, exit 1. qory closes the run `failed` with the reason
@@ -4206,8 +4206,8 @@ second signal ends the step at once. A step that one of these ended has the stat
 The run closes as its last session ended, whatever the step did:
 
 - A session that timed out closes `cancelled` with the reason `timeout`, exit 124.
-- A session that stopped because the model provider rejected its model key, while
-  another model key of the run is usable, closes `paused` with the reason
+- A session that stopped because the model provider rejected a model key, while a model
+  key of the run is usable or waits for its renewal, closes `paused` with the reason
   `model_key_switch` and the runtime's exit status.
 - Any other session that stopped at the model key limit closes `paused` with the reason
   `model_key_limit` and the runtime's exit status.

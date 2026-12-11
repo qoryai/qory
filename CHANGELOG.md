@@ -1425,15 +1425,16 @@ release may change what an existing document does, and states it under Upgrading
   nothing. If qory cannot post the verdict, the run closes `failed`. A stop of `qory run`
   during the suite closes the run `cancelled`, with the reason `interrupted`. See The full
   suite in `docs/run.md`.
-- A run whose model key the model provider rejected, while another model key of the run
-  is usable, ends with `✗ the run stopped: access refused` after the runtime's line, exit
-  1, or alone when the gateway closed the run. qory closes the run `paused` with the
-  reason `model_key_switch` and the runtime's exit status, and a control plane can
-  continue the run on the other key. `qory run resend` says the end of such a run as
-  `stopped: access refused`. A run whose model keys the model
-  provider all rejected ends with `✗ the run failed: the model provider rejected every
-  model key` after the runtime's line, exit 1, and qory closes it `failed` with the reason
-  `model_key_unauthorized` and the runtime's exit status. See `docs/run.md`.
+- A run whose model key the model provider rejected, while a model key of the run is
+  usable or waits for its renewal, ends with `✗ the run stopped: access refused` after
+  the runtime's line, exit 1, or alone when the gateway closed the run. qory closes the
+  run `paused` with the reason `model_key_switch` and the runtime's exit status, and a
+  control plane can continue the run on a usable key, or once the key is renewed.
+  `qory run resend` says the end of such a run as `stopped: access refused`. A run whose
+  model keys the model provider all rejected ends with `✗ the run failed: the model
+  provider rejected every model key` after the runtime's line, exit 1, and qory closes it
+  `failed` with the reason `model_key_unauthorized` and the runtime's exit status. See
+  `docs/run.md`.
 - Version 1 of the review report format, `contracts/harness/v1/review-report.schema.json`:
   the `report.json` that one reviewer of a review round writes. No qory command reads
   it. It has `reviewer`, the reviewer's agent name, and `findings`, each `blocking` or
