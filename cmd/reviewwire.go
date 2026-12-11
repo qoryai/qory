@@ -92,9 +92,11 @@ type reviewJoinSetup struct {
 	// targetVersion is the target version of the run's documents, a commit of the target.
 	targetVersion string
 	// steps is the plan of the steps before a session of the run, nil for none, and
-	// stepResults the folder of their results, "" for none.
+	// stepResults the folder of their results, "" for none. noCriteria is whether it has
+	// none because the work item has no acceptance criteria, see [planSteps].
 	steps       *stepsPlan
 	stepResults string
+	noCriteria  bool
 }
 
 // reviewJoinPlan is what one review join reads and writes, made before the join: the fresh
@@ -155,7 +157,8 @@ type reviewJoinPlan struct {
 	// verdictBefore is the id of the newest verdict of the run before the session joins.
 	verdictBefore string
 	// verify is true for the plan of the review join after Verify, see [planVerifyReview],
-	// and pushedBase whether its base is the base of a pull-request version. cut is the
+	// and pushedBase whether its base is the base of a pull-request version or, with
+	// noCriteria, the commit of the run's [preparation.WorkBranch.Base]. cut is the
 	// commit of the run's [preparation.WorkBranch.Base] when base is the one that Qory
 	// Apiary stores, "" otherwise: the merge base of the run's start and its target version.
 	// [reviewJoinPlan.fetchBase] makes base the newer of base and cut, see
@@ -167,7 +170,9 @@ type reviewJoinPlan struct {
 	// which the join reads read-only, and stepIDs the ids of the steps of its first pass,
 	// in the manifest's order. verification is the bytes of the newest verification of
 	// the stage, nil when the stage stored none that qory could read, and criteria the
-	// acceptance criteria that the run reads, see [reviewJoinPlan.inputs].
+	// acceptance criteria that the run reads, see [reviewJoinPlan.inputs]. noCriteria is
+	// whether the work item has none, and then the run has no steps and no step results.
+	noCriteria   bool
 	stepResults  string
 	stepIDs      []string
 	verification []byte
@@ -828,7 +833,10 @@ func (p *reviewJoinPlan) inputs(ctx context.Context, in string) (reviewSessionIn
 		if err != nil {
 			return reviewSessionInputs{}, err
 		}
-		if index != nil {
+		switch {
+		case p.noCriteria:
+			p.criteria = criteriaVersion{none: true, ids: []string{}}
+		case index != nil:
 			p.criteria = criteriaVersion{number: p.steps.criteria.Number}
 			if p.criteria.ids, p.criteria.why, err = p.criteriaIDs(ctx, p.steps.criteria); err != nil {
 				return reviewSessionInputs{}, err

@@ -103,6 +103,9 @@ type stepsSetup struct {
 	plans, written []string
 	workflow       string
 	before         stack.BeforeSession
+	// fromChangeRequest is whether the work item came from a change request of the run's
+	// documents, see [codeRun.fromChangeRequest].
+	fromChangeRequest bool
 	// runLimit is the run's time limit, 0 for none.
 	runLimit time.Duration
 }
@@ -115,6 +118,9 @@ type stepsSetup struct {
 // that a checkout lacks is fetched by its id through the run's host proxy. Before each
 // source, the checkout gets the history down to its put_back.base and, in the run's
 // repository, the lock's commit, see [fetchBaseHistory].
+//
+// The plan is nil, with no error, for a work item that came from a change request and has
+// no acceptance criteria, see [noCriteria]: it has no lock, so the run has no steps.
 func planSteps(ctx context.Context, s stepsSetup) (*stepsPlan, error) {
 	var client *runapi.Client
 	if hasRunAPI(s.run) {
@@ -124,6 +130,11 @@ func planSteps(ctx context.Context, s stepsSetup) (*stepsPlan, error) {
 		}
 		if err != nil {
 			return nil, lockReadFailed(s.before, s.workflow, err)
+		}
+	}
+	if s.fromChangeRequest {
+		if none, err := noCriteria(ctx, client, s.before, s.workflow); none || err != nil {
+			return nil, err
 		}
 	}
 	m, src, criteria, err := readStepManifest(ctx, client, s.snapshot, s.plans, s.written, s.workflow, s.before, s.runLimit)

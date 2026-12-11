@@ -91,6 +91,31 @@ func readStepManifest(ctx context.Context, client *runapi.Client, snapshot strin
 	return m, src, criteria, nil
 }
 
+// noCriteria reports whether the work item has no acceptance criteria: its artifact index,
+// read through client, has no version of the type before.PinnedBy.Artifact but versions of
+// runs that a member cancelled, and none that a gate approved. A version that no gate
+// approved counts as criteria, and so does a withdrawn one: a run may withdraw a version
+// that no gate approved, and the locked checks must not go with it. An approved version of
+// a cancelled run counts too. name is the workflow of the session. A failed read is an
+// error, but not a run with no run API or a server with the feature workflow_model off:
+// [readStepManifest] stops those.
+func noCriteria(ctx context.Context, client *runapi.Client, before stack.BeforeSession, name string) (bool, error) {
+	if client == nil {
+		return false, nil
+	}
+	index, err := client.Artifacts(ctx)
+	if featureOff(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, lockReadFailed(before, name, err)
+	}
+	return !slices.ContainsFunc(index.Artifacts, func(a runapi.Artifact) bool {
+		return a.Type == before.PinnedBy.Artifact && (a.ApprovedVersion != nil ||
+			slices.ContainsFunc(a.Versions, func(v runapi.Version) bool { return !v.Cancelled }))
+	}), nil
+}
+
 // snapshotIndexOf reads index.json of the launch snapshot in the folder snapshot.
 func snapshotIndexOf(snapshot string) (*runapi.Index, error) {
 	data, err := os.ReadFile(filepath.Join(snapshot, indexFile))

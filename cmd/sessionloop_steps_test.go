@@ -71,6 +71,8 @@ type stepsRepo struct {
 	locks       []lockOf
 	newer       int
 	approvedDoc string
+	// draft makes version 3 of check-criteria one that no gate approved.
+	draft bool
 	// specs are the specs of each step, setups each setup spec, and session what the agent's
 	// session saw.
 	specs   []session.StepSpec
@@ -182,6 +184,9 @@ func (s *stepsRepo) artifacts() []any {
 	criteria := map[string]any{"type": "check-criteria", "name": "main", "approved_version": "cr_3", "newest_version": 3,
 		"versions": []any{map[string]any{"id": "cr_3", "number": 3, "stage_id": "st_x", "at": "2026-11-02T08:00:00Z",
 			"writer": map[string]any{"kind": "run", "run_id": "r-criteria"}, "files": file(3), "approvals": []any{}}}}
+	if s.draft {
+		criteria["approved_version"] = nil
+	}
 	if s.newer > 3 {
 		criteria["newest_version"] = s.newer
 		criteria["versions"] = append(criteria["versions"].([]any), map[string]any{"id": fmt.Sprintf("cr_%d", s.newer), "number": s.newer,

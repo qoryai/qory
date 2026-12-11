@@ -79,8 +79,10 @@ type verificationFailure struct {
 // the lock is pinned to, see [readStepManifest]: its number; why, the cause when qory
 // cannot read its file, "" otherwise; and ids, the ids of its criteria that are not
 // removed, see [liveCriterionIDs], nil when qory did not read its file. A newer version in
-// the work item's artifacts that no gate approved does not count.
+// the work item's artifacts that no gate approved does not count. none is whether the work
+// item has no acceptance criteria, see [noCriteria]: number and why are then unused.
 type criteriaVersion struct {
+	none   bool
 	number int
 	why    string
 	ids    []string
@@ -121,7 +123,8 @@ func liveCriterionIDs(data []byte) (ids []string, ok bool) {
 // that the schema does not have, a target_version other than commit, or a matrix and a
 // not_verified that are both empty, which checked no criterion; a criteria_version other
 // than criteria's number; and criteria that qory cannot read. Such a verification counts
-// as none.
+// as none. With criteria.none, a verification needs no criterion and no criteria_version,
+// and qory does not use the one it has.
 func readVerification(data []byte, commit string, criteria criteriaVersion) (failures []verificationFailure, met map[string]bool, point, cause string) {
 	var v verificationFile
 	unread := func(cause string) ([]verificationFailure, map[string]bool, string, string) {
@@ -138,17 +141,17 @@ func readVerification(data []byte, commit string, criteria criteriaVersion) (fai
 		return unread("The newest verification has no not_verified.")
 	case v.FailedScenarios == nil:
 		return unread("The newest verification has no failed_scenarios.")
-	case v.CriteriaVersion == nil:
+	case !criteria.none && v.CriteriaVersion == nil:
 		return unread("The newest verification has no criteria_version.")
 	case v.TargetVersion != commit:
 		return unread(fmt.Sprintf("The target_version of the newest verification is %s, and the review reads commit %s.",
 			strconv.Quote(v.TargetVersion), commit))
 	case criteria.why != "":
 		return nil, nil, textCriteriaUnread, criteria.why
-	case *v.CriteriaVersion != criteria.number:
+	case !criteria.none && *v.CriteriaVersion != criteria.number:
 		return nil, nil, textOlderCriteria, fmt.Sprintf("The verification checked version %d of the acceptance criteria, not version %d.",
 			*v.CriteriaVersion, criteria.number)
-	case len(*v.Matrix) == 0 && len(*v.NotVerified) == 0:
+	case !criteria.none && len(*v.Matrix) == 0 && len(*v.NotVerified) == 0:
 		return unread("The matrix and not_verified of the newest verification are both empty, so it checked no acceptance criterion.")
 	}
 	otherID := func(what, id string) string {
@@ -284,11 +287,11 @@ func (w where) verificationEvents(r *refs, found contracts.Findings, data []byte
 		case textCriteriaUnread:
 			fix = textStartAgain
 		}
-		return w.sourceFailed(r, found, byVerification, sourceCheck, verificationType, checkText{
-			point:   point,
-			problem: cause + " So no acceptance criterion counts as checked.",
-			fix:     fix,
-		})
+		problem := cause
+		if !criteria.none {
+			problem += " So no acceptance criterion counts as checked."
+		}
+		return w.sourceFailed(r, found, byVerification, sourceCheck, verificationType, checkText{point: point, problem: problem, fix: fix})
 	}
 	events := w.sourcePassed(found, byVerification, sourceCheck, func(name string) bool { return name == verificationType },
 		"The stage has a verification of this commit.")

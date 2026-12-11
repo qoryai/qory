@@ -888,12 +888,15 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// snapshot. steps is the plan of the steps before session 1, see
 			// [planSteps], nil before hostWork made it, stepResults the folder of the steps'
 			// results, "" before stepsWork filled it, and stepsTook the time the steps took,
-			// which session 1's time limit leaves out.
+			// which session 1's time limit leaves out. noCriteria is whether stepsBefore has no
+			// steps to run, as the work item came from a change request and has no acceptance
+			// criteria, see [planSteps].
 			var stepsBefore *stack.BeforeSession
 			var snapshotPlans []string
 			var steps *stepsPlan
 			var stepResults string
 			var stepsTook time.Duration
+			var noCriteria bool
 			// laterSteps is whether the session that starts is a later session whose
 			// workflow declares before_session and reads the results of the steps before
 			// session 1, see [beforeSessionLater]. A review join gets them from its plan.
@@ -1051,10 +1054,10 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					// The steps before a session run before session 1 alone, behind the docker
 					// wall with the setup outside: anything else stops here, before the setup. A
 					// later session whose workflow declares them reads the results of session 1's.
-					if err := beforeSessionLater(workflows, fromCode.workflow, n, stepsRan{stepsBefore, stepResults, commitsOf(steps)}, branch); err != nil {
+					if err := beforeSessionLater(workflows, fromCode.workflow, n, stepsRan{stepsBefore, stepResults, commitsOf(steps), noCriteria}, branch); err != nil {
 						return false, err
 					}
-					laterSteps = later && workflows[fromCode.workflow].BeforeSession != nil &&
+					laterSteps = later && !noCriteria && workflows[fromCode.workflow].BeforeSession != nil &&
 						!joinsAsReview(workflows, fromCode.workflow, accessOf(fromCode, workflows), level)
 					if !later {
 						if err := beforeSessionWall(&spec, workflows, fromCode.workflow, true); err != nil {
@@ -1250,7 +1253,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 							return false, err
 						}
 						setup.target, setup.snapshot, setup.targetVersion = fromCode.targetRef, fromCode.snapshot, fromCode.target.Version
-						setup.steps, setup.stepResults = steps, stepResults
+						setup.steps, setup.stepResults, setup.noCriteria = steps, stepResults, noCriteria
 						plan, err = planVerifyReview(stepCtx, setup)
 					} else {
 						plan, err = planReviewJoin(stepCtx, setup)
@@ -1738,13 +1741,15 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					p, err := planSteps(setupCtx, stepsSetup{
 						run: run, branch: branch, cwd: cwd, in: in, snapshot: startSnapshot,
 						plans: snapshotPlans, written: fromCode.writtenTypes(), workflow: fromCode.workflow,
-						before: *stepsBefore, runLimit: timeout,
+						before: *stepsBefore, fromChangeRequest: fromCode.fromChangeRequest(), runLimit: timeout,
 					})
 					if err != nil {
 						return &runLineError{err}
 					}
-					steps = p
-					cleanups = append(cleanups, p.removeClones)
+					steps, noCriteria = p, p == nil
+					if p != nil {
+						cleanups = append(cleanups, p.removeClones)
+					}
 				}
 				// A read run with no setup binds the person's checkout read-only. A setup can write
 				// what it binds, the .git too, so a read run with one gets a copy. A write run from a

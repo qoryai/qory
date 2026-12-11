@@ -8474,7 +8474,9 @@ The review after Verify differs from the review of a write run in what it reads:
   session 1 ran no steps stops before the review: `Declare before_session on the workflow
   of session 1 in the harness, then start the stage again.` on line 1 and `The review
   after Verify reads the results of the steps before session 1, and this run ran none, so
-  the review did not start` on line 2.
+  the review did not start` on line 2. With [no acceptance
+  criteria](#a-change-request-with-no-acceptance-criteria), the review starts without step
+  results.
 - **The changed check files.** When the step manifest has a `put_back`, qory writes
   `second/put-back.json` into the step results before the review session starts, see
   [The list of changed check files](#the-list-of-changed-check-files). The review session
@@ -8540,6 +8542,12 @@ with `The run has no base commit for the diff, so the review did not start` on l
 The start commit of the run is never the base, and nothing that the session writes is
 read as a base.
 
+For a [change request with no acceptance
+criteria](#a-change-request-with-no-acceptance-criteria), the base is the one that Qory
+Apiary stores, else `qory.branch_base`: where the change request's branch meets its
+`base_ref`, or the target version with no `base_ref` or one that qory could not read. With
+neither, the run stops with the same line 1.
+
 When the base is the one that Qory Apiary stores, qory then takes the newer of that base
 and `qory.branch_base` of the Verify run: the merge base of the reviewed commit and the
 target version, which the run fetched at its start. A review join in a Build run takes the
@@ -8593,6 +8601,11 @@ version with another number of files, a file of more than 16 MiB, or a file that
 document of acceptance criteria makes every verification count as none, and a failed
 download stops the run with `Fetching the acceptance criteria failed, so the review did not start`
 on line 1.
+
+For a [change request with no acceptance
+criteria](#a-change-request-with-no-acceptance-criteria), `matrix` and `not_verified` may
+both be empty, and qory ignores `criteria_version`. The open finding of a criterion closes
+unless the verification lists the criterion in `not_verified` or as `not_met`.
 
 A finding of the check `verification` closes as fixed when the stage has a verification
 of the commit and of that version of the criteria. A finding of a criterion closes when
@@ -8935,9 +8948,10 @@ A workflow whose entry declares `before_session` (contracts/harness/v1/README.md
 steps of a step manifest before its session, each in a step container, and the session reads
 their results, read-only. Only a run from a run code has a workflow, and the steps run before
 session 1 alone, see [A later session](#a-later-session-of-a-workflow-with-steps) for a
-workflow that starts later. qory needs the docker wall with the setup outside: a run with no wall, or
-with `wall.setup: inside`, stops before the setup and closes `failed` with
-`machine_setup_invalid`.
+workflow that starts later. A [change request with no acceptance
+criteria](#a-change-request-with-no-acceptance-criteria) has no steps. qory needs the
+docker wall with the setup outside: a run with no wall, or with `wall.setup: inside`, stops
+before the setup and closes `failed` with `machine_setup_invalid`.
 
 **Which manifest runs.** qory reads the work item's artifacts through the run API. The
 version of `pinned_by.artifact` is the approved version in the session's launch snapshot.
@@ -9102,6 +9116,17 @@ the launch snapshot with `machine_setup_invalid`, and the others with `no_sessio
   with `The steps before the session run in that folder, outside every folder of the
   session, and the run binds <path>, which is, contains or lies inside it` on line 2.
 
+#### A change request with no acceptance criteria
+
+A run has no steps and no `qory.step_results` when both of these hold:
+
+- Its documents list a change request with `why` `source`: the work item came from it.
+- The work item has no version of `pinned_by.artifact`, approved or not, withdrawn or
+  not. A version of a cancelled run counts only when a gate approved it.
+
+qory reads both once, before session 1. It still needs the docker wall, removes the setup
+container and empties `.qory/artifacts` before the session.
+
 #### A later session of a workflow with steps
 
 The steps never run before session 2 or a later session. A later session whose workflow
@@ -9111,9 +9136,10 @@ process starts another workflow first, such as one that runs only for some work 
 declares the same `before_session` on that workflow too. The later session starts only
 when all of this holds, and the run stops before the session otherwise:
 
-- Steps ran before session 1. Otherwise the run closes `failed` with `harness_invalid`:
-  `Declare this workflow's before_session on the workflow of session 1 too.` on line 1,
-  and line 2 names the workflow and the session.
+- Steps ran before session 1, or the run is of a [change request with no acceptance
+  criteria](#a-change-request-with-no-acceptance-criteria). Otherwise the run closes
+  `failed` with `harness_invalid`: `Declare this workflow's before_session on the workflow
+  of session 1 too.` on line 1, and line 2 names the workflow and the session.
 - The workflow's `before_session` has the same `artifact`, `member`, `pinned_by` and
   `pushed_by` as that of session 1's workflow, so the results are those of the manifest
   version that the workflow would run. Otherwise the run closes `failed` with

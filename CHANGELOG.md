@@ -18,6 +18,10 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Added
 
+- Verify and its review run on a change request that a person made and that has no
+  acceptance criteria. Such a run has no steps before the session, and its verification
+  needs no criterion and no `criteria_version`. See [A change request with no acceptance
+  criteria](docs/run.md#a-change-request-with-no-acceptance-criteria).
 - A verdict that qory posts has `full_suite`, the result of the full test suite, a member
   of the [verdict format](contracts/harness/v1/README.md#the-verdict-format): the state
   `passed`, `failed` or `not_run`; with `passed` and `failed` the `minutes` the suite ran
