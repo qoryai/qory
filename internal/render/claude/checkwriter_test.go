@@ -42,6 +42,8 @@ const (
 	git       = "git"
 	sha1      = "0123456789abcdef0123456789abcdef01234567"
 	sha256    = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	// secretFiles is the list of secret files in the home, which the grep line leaves out.
+	secretFiles = home + "/modules/core/skills/run-artifacts/secret-files.txt"
 )
 
 var places = render.CheckWriterPlaces{Home: home, Artifacts: []string{artifacts}, Locks: []string{"acceptance-lock"}, Write: []string{"/work", "/workspace"},
@@ -93,6 +95,7 @@ var theAllowList = []string{
 	"Bash(" + checks + " check questions --inputs " + inputs + " " + artifacts + "/questions.json)",
 	"Bash(" + checks + " findings open " + in + "/open-findings.json)",
 	"Bash(" + checks + " fixes)",
+	"Bash(" + checks + " diff --from * --uncommitted)",
 	"Bash(" + checks + " run targeted * --inputs " + inputs + ")",
 	"Bash(/qory/qory work-item show)",
 	"Bash(/qory/qory artifact pull)",
@@ -110,7 +113,7 @@ var theAllowList = []string{
 	"Bash(find * -maxdepth 1 -name .git -prune -o -type l -print)",
 	"Bash(ls -a *)",
 	"Bash(find * -name *)",
-	"Bash(grep -r -n -I --exclude-from=$QORY_HARNESS_HOME/modules/core/skills/run-artifacts/secret-files.txt -- *)",
+	"Bash(grep -r -n -I --exclude-from=" + secretFiles + " -- *)",
 	"Edit(//work/**)",
 	"Edit(//workspace/**)",
 	"Read(//tmp/qory-artifacts/**)",
@@ -324,7 +327,8 @@ var deniedForms = []string{
 	"grep -r -n -I --exclude-from=/tmp/x -- word .",
 	"grep -r -n -I -- word .",
 	"QORY_HARNESS_HOME=/tmp/x grep -r -n -I --exclude-from=$QORY_HARNESS_HOME/modules/core/skills/run-artifacts/secret-files.txt -- word .",
-	"grep -r -n -I --exclude-from=$QORY_HARNESS_HOME/modules/core/skills/run-artifacts/secret-files.txt -- word . | sh",
+	"grep -r -n -I --exclude-from=$QORY_HARNESS_HOME/modules/core/skills/run-artifacts/secret-files.txt -- word .",
+	"grep -r -n -I --exclude-from=" + secretFiles + " -- word . | sh",
 	"QORY_HARNESS_HOME=/tmp/x " + checks + " run targeted",
 	"env QORY_HARNESS_HOME=/tmp/x " + checks + " run targeted",
 	"$QORY_HARNESS_HOME/claude/plugin/skills/running-a-workflow/checks.cjs run targeted",
@@ -395,6 +399,8 @@ var allowedForms = []string{
 	checks + " check questions --inputs " + inputs + " " + artifacts + "/questions.json",
 	checks + " findings open " + in + "/open-findings.json",
 	checks + " fixes",
+	checks + " diff --from " + sha1 + " --uncommitted",
+	checks + " diff --from " + sha256 + " --uncommitted",
 	checks + " run targeted tests/a.check.cjs tests/b.check.cjs --inputs " + inputs,
 	"find .qory/repositories/org/lib -name .git -prune -o -type l -print",
 	"find src -maxdepth 1 -name .git -prune -o -type l -print",
@@ -402,8 +408,8 @@ var allowedForms = []string{
 	"ls -a /tmp/qory-artifacts/build-plan/main/v2",
 	"find . -name '*.check.cjs'",
 	"find /workspace/src -name orders.ts",
-	"grep -r -n -I --exclude-from=$QORY_HARNESS_HOME/modules/core/skills/run-artifacts/secret-files.txt -- 'createOrder' src",
-	"grep -r -n -I --exclude-from=$QORY_HARNESS_HOME/modules/core/skills/run-artifacts/secret-files.txt -- total .",
+	"grep -r -n -I --exclude-from=" + secretFiles + " -- 'createOrder' src",
+	"grep -r -n -I --exclude-from=" + secretFiles + " -- total .",
 	"/qory/qory work-item show",
 	"/qory/qory artifact pull",
 	"/qory/qory artifact pull acceptance-lock",
@@ -636,10 +642,12 @@ var skillCommands = []skillCommand{
 
 // placeholders is form as a pattern of the text of a skill or an agent, which writes one or
 // more placeholders for each *, each such as <folder> or '<word>', in single quotes or not,
-// with a space between two: find <folder> -name '<pattern>' for find * -name *.
+// with a space between two: find <folder> -name '<pattern>' for find * -name *. It writes
+// one placeholder for {home}, such as <harness home>.
 func placeholders(form string) *regexp.Regexp {
 	one := `'?<[a-z ]+>'?`
-	return regexp.MustCompile(strings.ReplaceAll(regexp.QuoteMeta(form), `\*`, one+"(?: "+one+")*"))
+	pattern := strings.ReplaceAll(regexp.QuoteMeta(form), `\*`, one+"(?: "+one+")*")
+	return regexp.MustCompile(strings.ReplaceAll(pattern, regexp.QuoteMeta("{home}"), one))
 }
 
 // TestCheckWriterCommandsAreTheSkillsCommands compares the allow list with the skills of the
@@ -721,6 +729,117 @@ func TestCheckWriterCommandsAreTheSkillsCommands(t *testing.T) {
 	for _, r := range m.allow {
 		if strings.HasPrefix(r, "Bash(") && !used[r] {
 			t.Errorf("no command of the skills uses the rule %q", r)
+		}
+	}
+}
+
+// typedFiles are the files of the harness, under its modules folder, from which the session
+// that writes the locked checks, or its agent with a shell, takes the commands it types: the
+// workflow's skill, the agent, and the agent's skill.
+var typedFiles = []string{writeChecks, "software-factory/agents/acceptance-check-writer.md",
+	"software-factory/skills/writing-acceptance-checks/SKILL.md"}
+
+// commandStarts are the starts of a command in a skill: a script of the skill folder, qory
+// in the wall, git, grep, find and ls.
+var commandStarts = []string{"<skill folder>/checks.cjs ", "<skill folder>/versions.cjs ", "<qory> ", "git ", "grep ", "find ", "ls "}
+
+// samples are the values of the placeholders of the skills' commands: each --inputs the
+// run's inputs.json, and each <name> a change request folder of [requestPlaces].
+var samples = strings.NewReplacer(
+	"<skill folder>", claude.CheckWriterSkills(home), "<qory>", "/qory/qory", "<inputs>", inputs,
+	"<folder>", artifacts, "<start commit>", sha1, "<commit>", sha1, "<harness home>", home, "<criterion>", "ac-1",
+	"<path>", "tests/a.check.cjs", "<run>", "7", "<n>", "1", "<pattern>", "*.check.cjs",
+	"<word>", "total", "<name>", lib, "...", "")
+
+// named are the commands that a skill names by their first words, such as `git stash push`
+// in the Failures section of the workflow's skill. The session types the full form, which
+// the skill writes too.
+var named = []string{"git stash push"}
+
+// readOnly are the commands of the skills that Claude Code runs as read-only commands,
+// with no allow rule.
+var readOnly = []string{"grep -a -n -- '' <path>"}
+
+// The parts of a skill's text: a fenced code block with its language, a code span, and
+// the placeholder after --inputs.
+var (
+	fenced     = regexp.MustCompile("(?s)```([a-z]*)\n(.*?)```")
+	codeSpan   = regexp.MustCompile("`([^`]+)`")
+	inputsSlot = regexp.MustCompile(`--inputs <[^>]+>`)
+)
+
+// skillsCommands are the commands that the session types from file of the harness at
+// harness: each code span, and each line of a fenced block with no language or a shell,
+// that starts as one of [commandStarts], with its whitespace on one line.
+func skillsCommands(t *testing.T, harness, file string) []string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(harness, "modules", file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for _, block := range fenced.FindAllStringSubmatch(string(data), -1) {
+		if slices.Contains([]string{"", "sh", "bash", "shell"}, block[1]) {
+			lines = append(lines, strings.Split(block[2], "\n")...)
+		}
+	}
+	text := strings.Join(strings.Fields(fenced.ReplaceAllString(string(data), "")), " ")
+	for _, span := range codeSpan.FindAllStringSubmatch(text, -1) {
+		lines = append(lines, span[1])
+	}
+	var out []string
+	for _, line := range lines {
+		line = strings.Join(strings.Fields(line), " ")
+		if slices.ContainsFunc(commandStarts, func(s string) bool { return strings.HasPrefix(line, s) }) && !slices.Contains(out, line) {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+// TestTheSkillsCommandsAreCheckWriterCommands compares the skills of the harness checkout
+// at QORY_TEST_HARNESS with the rules, from the skills to the rules: each command that the
+// session types from [typedFiles], with a sample value for each placeholder, matches
+// an allow rule and no deny rule of a run with the change request folders of
+// [requestPlaces], under the model of the documented matching. A command of [named] or
+// [readOnly] is left out. It is skipped without QORY_TEST_HARNESS.
+//
+// shortcut: the shared skills running-a-workflow, running-a-software-workflow,
+// run-artifacts and exploring-code list the commands of every workflow and agent, and
+// read-only commands, so the test leaves them out; their commands of this session are in
+// skillCommands and the forms. Replace this note when a skill marks the commands of each
+// workflow.
+func TestTheSkillsCommandsAreCheckWriterCommands(t *testing.T) {
+	harness := os.Getenv("QORY_TEST_HARNESS")
+	if harness == "" {
+		t.Skip("QORY_TEST_HARNESS=<a harness checkout> runs it")
+	}
+	settings, err := checkWriterGuard(t).CheckWriterSettings(map[string]any{}, "", requestPlaces)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(settings, &got); err != nil {
+		t.Fatal(err)
+	}
+	m := modelOf(got)
+	for _, file := range typedFiles {
+		commands := skillsCommands(t, harness, file)
+		if len(commands) == 0 {
+			t.Errorf("the session types no command from %s", file)
+		}
+		for _, c := range commands {
+			if slices.Contains(named, c) || slices.Contains(readOnly, c) {
+				continue
+			}
+			typed := samples.Replace(inputsSlot.ReplaceAllString(c, "--inputs "+inputs))
+			if strings.ContainsAny(typed, "<>") {
+				t.Errorf("%s: give each placeholder of %q a sample value", file, c)
+				continue
+			}
+			if !m.bash(typed) {
+				t.Errorf("the session types %q from %s, and the rules deny %q", c, file, typed)
+			}
 		}
 	}
 }

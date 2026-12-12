@@ -3075,6 +3075,11 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- The session that writes the locked checks has its grep of files allowed with the harness
+  home's path typed out. The rule contained `$QORY_HARNESS_HOME`, which Claude Code 2.1.346
+  denies in don't-ask mode, so the grep did not run.
+- The session that writes the locked checks may run `<checks> diff --from <commit>
+  --uncommitted`. No rule allowed it.
 - A second run at a stage after the approved version's, such as Verify or Release, starts at
   the commit that the first run pushed. It started below that commit, so its push failed
   with `push_head_changed`.

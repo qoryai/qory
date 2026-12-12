@@ -29,6 +29,8 @@ func checkWriterSkills(home string) string {
 //     Claude Code lists as known-safe. Each command starts with an absolute path, git, find,
 //     ls or grep, never with *, so QORY_HARNESS_HOME=/x <checks script> matches no rule. A deny
 //     rule matches past any leading assignment.
+//   - In don't-ask mode, Claude Code 2.1.346 denies a command with $QORY_HARNESS_HOME,
+//     also when a rule contains it as typed, so each rule contains the path typed out.
 //   - A subagent gets the session's rules (https://code.claude.com/docs/en/sub-agents,
 //     "Built-in subagents" and "Restrict which tools a subagent can use"), so the rule of
 //     run targeted covers the agent that writes the checks.
