@@ -80,7 +80,7 @@
         "name": {"description": "The name that people see for the process: one line of text, not empty or white space alone.", "type": "string", "pattern": "\\S", "allOf": [{"$ref": "#/$defs/line"}]},
         "start": {"$ref": "#/$defs/start"},
         "start_stage": {"$ref": "#/$defs/start_stage"},
-        "round_limit": {"description": "The most starts of the process on one work item before a member is asked. An answer counts again from 0. An integer from 1 to 10. Optional, and 3 when the process has none.", "type": "integer", "minimum": 1, "maximum": 10, "default": 3},
+        "round_limit": {"description": "The most starts of the process on one work item before a member is asked. An answer counts again from 0. An integer from 1 to 10. Optional, and 2 when the process has none.", "type": "integer", "minimum": 1, "maximum": 10, "default": 2},
         "stages": {"description": "The stages of the process, in order, 1 or more.", "type": "array", "minItems": 1, "items": {"$ref": "#/$defs/stage"}},
         "then": {"$ref": "#/$defs/then"},
         "access": {"description": "The access level of a run of the process: read, write-no-push or write. On a stage with workflows, it lowers the level that the stack declares for each of them. On a stage with no workflow, it is the level of the run, and write takes the lock on the place that the run writes. Optional: with none, the stack's levels hold, and a stage with no workflow takes no lock.", "enum": ["read", "write-no-push", "write"]},

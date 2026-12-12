@@ -1540,6 +1540,8 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
+- A process with no `round_limit` starts at most 2 times on one work item before a member
+  is asked, down from 3.
 - Each entry of `qory.change_requests` in `inputs.json` has `harness_extensions`: the
   `harness.extensions` of the folder's `qory.yaml` at its start commit, `{}` for none, and
   the top-level value for `.`. A folder's file that does not pass qory's checks stops the
