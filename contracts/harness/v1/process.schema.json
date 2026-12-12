@@ -14,73 +14,16 @@
     "type": {"description": "The workspace type a workspace made from the template has: a workspace type key, such as qory.software.", "type": "string", "pattern": "\\S"},
     "stack": {"description": "The stack the template's workflows run on: a name that exports.stacks of the same repository lists. Each workflow of a stage is declared under workflows in that stack's qory-stack.yaml.", "type": "string", "pattern": "^[^./\\\\@\\p{Cc}][^/\\\\@\\p{Cc}]*$", "allOf": [{"$ref": "#/$defs/line"}]},
     "process": {
-      "description": "The process document of a workspace made from the template, a qory.process/v1 document. qory checks its schema, that its stages are a list, that each workflow of a stage is a non-empty string of one line of text that the stack declares, that each stage name is one line of text (no control character, no U+2028 or U+2029, and no format character but U+200C and U+200D), that each stage id is a stage id that no other stage has, that work_stage is the id of a stage, that each stage's outputs are as outputs has them, and that each hands_over is true or false, and checks nothing else in it. This schema checks the same, except whether the stack declares a workflow, whether two stages have the same id, whether a stage has the id in work_stage, and the rules of outputs that outputs says this schema cannot state.",
+      "description": "The process document of a workspace made from the template: a qory.process/v2 document, or a qory.process/v1 document, which reads as one process that starts at take in. qory checks its schema, that each workflow of a stage is a non-empty string of one line of text that the stack declares, that each stage name is one line of text (no control character, no U+2028 or U+2029, and no format character but U+200C and U+200D), that each stage id is a stage id that no other stage of the file has, that each stage's outputs are as outputs has them, and that each hands_over is true or false. In a v2 document, qory also checks that each process id is one that no other process has, that at most one process starts at take in, and that each process and stage that start, start_stage and then name is in the file. This schema checks the same, except whether the stack declares a workflow, whether two stages or two processes have the same id, whether more than one process starts at take in, whether a named process or stage is in the file, and the rules of outputs that outputs says this schema cannot state.",
       "type": "object",
-      "required": ["schema", "stages"],
+      "required": ["schema"],
       "properties": {
-        "schema": {"const": "qory.process/v1"},
-        "work_stage": {"description": "Optional: the id of one of the stages in process.stages, which qory checks and this schema cannot state.", "$ref": "#/$defs/stage_id"},
-        "stages": {
-          "type": "array",
-          "items": {
-            "properties": {
-              "id": {"description": "The stage's id. Optional. No other stage has the same id, which qory checks and this schema cannot state.", "$ref": "#/$defs/stage_id"},
-              "name": {"description": "A stage name is one line of text, as $defs line defines it.", "$ref": "#/$defs/line"},
-              "hands_over": {"description": "Whether the change is handed over for people to review from this stage on. The first stage with true hands it over, and every later stage keeps it handed over. Optional: true or false, false when left out.", "type": "boolean", "default": false},
-              "outputs": {
-                "description": "The artifact types the stage produces. Optional. Each type is listed in artifact_types of the same file and once in the stage, which qory checks and this schema cannot state. when, unless and check are optional, as Qory Apiary's process schema defines them; qory checks no value of them.",
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "required": ["type"],
-                  "additionalProperties": false,
-                  "properties": {
-                    "type": {"description": "The name of an entry of artifact_types.", "$ref": "#/$defs/artifact_type_name"},
-                    "required": {"description": "Whether the stage must produce the type. Optional, and false when the output has none.", "type": "boolean", "default": false},
-                    "when": {
-                      "description": "The output is required only when its condition is met; otherwise the stage does not check it.",
-                      "$ref": "#/$defs/condition"
-                    },
-                    "unless": {
-                      "description": "The output is not required when its condition is met.",
-                      "$ref": "#/$defs/condition"
-                    },
-                    "check": {
-                      "description": "How the output is checked: it exists, the default, or an adapter reported an outcome for it. A reported check is stored and not checked in this version.",
-                      "oneOf": [
-                        {
-                          "type": "object",
-                          "required": ["exists"],
-                          "not": {"required": ["reported"]},
-                          "properties": {"exists": {"const": true}}
-                        },
-                        {
-                          "type": "object",
-                          "required": ["reported"],
-                          "not": {"required": ["exists"]},
-                          "properties": {"reported": {"$ref": "#/$defs/outcome"}}
-                        }
-                      ]
-                    }
-                  }
-                }
-              },
-              "sequence": {
-                "items": {
-                  "properties": {
-                    "workflow": {"$ref": "#/$defs/workflow"},
-                    "loop": {
-                      "properties": {
-                        "body": {"items": {"properties": {"workflow": {"$ref": "#/$defs/workflow"}}}}
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
+        "schema": {"enum": ["qory.process/v1", "qory.process/v2"]}
+      },
+      "allOf": [
+        {"if": {"required": ["schema"], "properties": {"schema": {"const": "qory.process/v1"}}}, "then": {"$ref": "#/$defs/process_v1"}},
+        {"if": {"required": ["schema"], "properties": {"schema": {"const": "qory.process/v2"}}}, "then": {"$ref": "#/$defs/process_v2"}}
+      ]
     },
     "artifact_types": {
       "description": "The artifact types the template's workspaces use. Optional, and a list with no entries is valid. Each name is listed once, which qory checks and this schema cannot state. qory also checks that each json_schema compiles as a JSON Schema within the limits of the contract's README. qory has no list of standard types.",
@@ -98,6 +41,183 @@
     }
   },
   "$defs": {
+    "process_v1": {
+      "description": "A qory.process/v1 document: the stages of one process, which starts at take in. The keys processes, chain_limit and start_stage belong to qory.process/v2.",
+      "required": ["stages"],
+      "properties": {
+        "stages": {"type": "array", "items": {"$ref": "#/$defs/stage"}},
+        "processes": {"not": {}},
+        "chain_limit": {"not": {}},
+        "start_stage": {"not": {}}
+      }
+    },
+    "process_v2": {
+      "description": "A qory.process/v2 document: every process of the workspace, with the machine type, the chain limit and the tracks that they share. A work item can be in several processes at once, each in its own stage.",
+      "type": "object",
+      "required": ["schema", "processes"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": {"const": "qory.process/v2"},
+        "machine": {"description": "The machine type of each run, unless its process or its entry sets another.", "$ref": "#/$defs/machine"},
+        "chain_limit": {"description": "The most starts that one start may cause in a chain, through then and the starts that those cause, before a member is asked. An answer counts again from 0. An integer from 1 to 20. Optional, and 5 when the document has none.", "type": "integer", "minimum": 1, "maximum": 20, "default": 5},
+        "tracks": {"description": "The tracks that a gate may offer, for every process of a work item. Optional.", "type": "array"},
+        "processes": {
+          "description": "The processes, 1 to 20 entries. The order of the list is the rank: when runs of two processes wait to write the same place, the run of the earlier process goes first.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": {"$ref": "#/$defs/process"}
+        }
+      }
+    },
+    "process": {
+      "description": "A process: a chain of stages that a work item goes through, and what starts it. A process with one stage is a single step. start_stage is only on the process that starts at take in.",
+      "type": "object",
+      "required": ["id", "name", "stages"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/process_id"},
+        "name": {"description": "The name that people see for the process: one line of text, not empty or white space alone.", "type": "string", "pattern": "\\S", "allOf": [{"$ref": "#/$defs/line"}]},
+        "start": {"$ref": "#/$defs/start"},
+        "start_stage": {"$ref": "#/$defs/start_stage"},
+        "round_limit": {"description": "The most starts of the process on one work item before a member is asked. An answer counts again from 0. An integer from 1 to 10. Optional, and 2 when the process has none.", "type": "integer", "minimum": 1, "maximum": 10, "default": 2},
+        "stages": {"description": "The stages of the process, in order, 1 or more.", "type": "array", "minItems": 1, "items": {"$ref": "#/$defs/stage"}},
+        "then": {"$ref": "#/$defs/then"},
+        "access": {"description": "The access level of a run of the process: read, write-no-push or write. On a stage with workflows, it lowers the level that the stack declares for each of them. On a stage with no workflow, it is the level of the run, and write takes the lock on the place that the run writes. Optional: with none, the stack's levels hold, and a stage with no workflow takes no lock.", "enum": ["read", "write-no-push", "write"]},
+        "machine": {"description": "The machine type of a run of the process, in place of the document's.", "$ref": "#/$defs/machine"}
+      },
+      "if": {"required": ["start_stage"]},
+      "then": {"required": ["start"], "properties": {"start": {"required": ["take_in"]}}}
+    },
+    "process_id": {
+      "description": "A process id: pr_ and 10 characters of 0-9 and a-z but i, l, o and u, as Qory Apiary makes it, such as pr_0000000001. A process keeps its id in every version of the file.",
+      "type": "string",
+      "pattern": "^pr_[0-9a-hjkmnp-tv-z]{10}$"
+    },
+    "start": {
+      "description": "What starts the process: each key but when is one way to start it, and any one of them starts it. Optional: a process with no start starts only through another process's then or start_stage.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "take_in": {"description": "Starts the process when the work item is taken in. The work item is done when this process ends. Only true.", "const": true},
+        "event": {"description": "Starts the process on a work item event of this kind.", "$ref": "#/$defs/start_event"},
+        "feedback": {"description": "Starts the process on new feedback from a person: a note, an answer or a comment. A return of a run or a move by then is no feedback. Only the value new.", "const": "new"},
+        "member": {"description": "Lets a member start the process from the work item's menu. Only true.", "const": true},
+        "when": {"$ref": "#/$defs/start_condition"}
+      },
+      "anyOf": [{"required": ["take_in"]}, {"required": ["event"]}, {"required": ["feedback"]}, {"required": ["member"]}]
+    },
+    "start_event": {
+      "description": "The kind of a work item event, as $defs event_kind of the integration contract has it: 1 to 64 characters, in groups joined by single dots. A group starts with a lower-case letter, a to z, and has lower-case letters, digits and underscores, such as case.replied. Any kind that an integration of the workspace declares, but change.review_commented and change.base_failed, which start no run.",
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^[a-z][a-z0-9_]*(?:\\.[a-z][a-z0-9_]*)*$",
+      "not": {"enum": ["change.review_commented", "change.base_failed"]}
+    },
+    "start_condition": {
+      "description": "The process starts, on any of its starts, only while this holds; at take in with a draft, the process that start_stage picked_by names starts before any stage, and its when does not apply. stage_reached holds once the work item has reached that stage of that process: it is in the stage or a later one.",
+      "type": "object",
+      "required": ["stage_reached"],
+      "additionalProperties": false,
+      "properties": {"stage_reached": {"$ref": "#/$defs/process_stage"}}
+    },
+    "start_stage": {
+      "description": "The stages that a work item may start at when it is taken in with a draft, such as an open change request. The run of the process picked_by picks one of from; with no picked_by, or when that run picks none, a member picks, and default is the stage offered first. At take in with a draft, the process picked_by names starts before any stage; its when does not apply. default is one of from, which qory checks and this schema cannot state.",
+      "type": "object",
+      "required": ["from", "default"],
+      "additionalProperties": false,
+      "properties": {
+        "picked_by": {"description": "Optional: the id of the process whose run picks the stage.", "$ref": "#/$defs/process_id"},
+        "from": {"description": "The ids of the stages that may be picked, each once.", "type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/stage_id"}},
+        "default": {"description": "The id of the stage that a member is offered first.", "$ref": "#/$defs/stage_id"}
+      }
+    },
+    "then": {
+      "description": "What the verdict of the process's last run does, by verdict: passed or changes-requested. Each moves the named process to the named stage, or starts it there when the work item is not in it. Each counts toward chain_limit.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "passed": {"$ref": "#/$defs/process_stage"},
+        "changes-requested": {"$ref": "#/$defs/process_stage"}
+      },
+      "anyOf": [{"required": ["passed"]}, {"required": ["changes-requested"]}]
+    },
+    "process_stage": {
+      "description": "A stage of a process: the process's id and the stage's id.",
+      "type": "object",
+      "required": ["process", "stage"],
+      "additionalProperties": false,
+      "properties": {
+        "process": {"$ref": "#/$defs/process_id"},
+        "stage": {"$ref": "#/$defs/stage_id"}
+      }
+    },
+    "machine": {
+      "description": "A machine type by its key, or default, the default type.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,63}$"
+    },
+    "stage": {
+      "description": "A stage of a process. A stage with no workflow has sequence [], and starts no agent.",
+      "type": "object",
+      "properties": {
+        "id": {"description": "The stage's id. Optional. No other stage of the file has the same id, which qory checks and this schema cannot state.", "$ref": "#/$defs/stage_id"},
+        "name": {"description": "A stage name is one line of text, as $defs line defines it.", "$ref": "#/$defs/line"},
+        "shared_run": {"description": "Whether the workflows of the stage run as sessions of one run, on one machine. Optional: true or false, false when left out.", "type": "boolean", "default": false},
+        "hands_over": {"description": "Whether the change is handed over for people to review from this stage on. The first stage with true hands it over, and every later stage keeps it handed over. Optional: true or false, false when left out.", "type": "boolean", "default": false},
+        "outputs": {
+          "description": "The artifact types the stage produces. Optional. Each type is listed in artifact_types of the same file and once in the stage, which qory checks and this schema cannot state. when, unless and check are optional, as Qory Apiary's process schema defines them; qory checks no value of them.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["type"],
+            "additionalProperties": false,
+            "properties": {
+              "type": {"description": "The name of an entry of artifact_types.", "$ref": "#/$defs/artifact_type_name"},
+              "required": {"description": "Whether the stage must produce the type. Optional, and false when the output has none.", "type": "boolean", "default": false},
+              "when": {
+                "description": "The output is required only when its condition is met; otherwise the stage does not check it.",
+                "$ref": "#/$defs/condition"
+              },
+              "unless": {
+                "description": "The output is not required when its condition is met.",
+                "$ref": "#/$defs/condition"
+              },
+              "check": {
+                "description": "How the output is checked: it exists, the default, or an adapter reported an outcome for it. A reported check is stored and not checked in this version.",
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "required": ["exists"],
+                    "not": {"required": ["reported"]},
+                    "properties": {"exists": {"const": true}}
+                  },
+                  {
+                    "type": "object",
+                    "required": ["reported"],
+                    "not": {"required": ["exists"]},
+                    "properties": {"reported": {"$ref": "#/$defs/outcome"}}
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "sequence": {
+          "type": "array",
+          "items": {
+            "properties": {
+              "workflow": {"$ref": "#/$defs/workflow"},
+              "loop": {
+                "properties": {
+                  "body": {"items": {"properties": {"workflow": {"$ref": "#/$defs/workflow"}}}}
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "stage_id": {
       "description": "A stage id: st_ and 10 characters of 0-9 and a-z but i, l, o and u, as Qory Apiary makes it, such as st_0000000001.",
       "type": "string",
@@ -110,7 +230,7 @@
       "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"
     },
     "condition": {
-      "description": "One test. `{input: T}` is met when the version of the type T that the stage reads has a file of more than 0 bytes; T is an output of an earlier stage. `{input: T, changed: true}`, only on a workflow entry, is met when T has a version and the entry has no run on the work item that ended `passed`, or that version was stored after the newest such run was queued; saving a process with it on a stage, a loop, an input or an output fails. `{track: ID}` is met when the track ID is the one chosen at an earlier gate; an earlier gate offers it. `{feedback: new}`, only on a workflow entry, is met while a member's feedback on the work item is open, or a run returned the work item to the stage, and no run of an entry with this condition that ended `passed` or `changes-requested` started after it (for an answer given while no escalation is open, no run of the stage that ended so): the note of Request changes or of a move, an answer, a review comment or a reply, the comment of Run another round, the note of an escalation resolved by any choice but Accept as it is or Start and the name of the entry the accept starts, or the return of a run of a later stage or of the stage itself. In a stage with such an entry, Run another round while feedback other than such an answer is unhandled, a comment with Run another round, answers to an open escalation, Request changes with a note, and a move into the stage with a note start the stage again at its first entry. Saving a process with it on a stage, a loop, an input or an output fails.",
+      "description": "One test. `{input: T}` is met when the version of the type T that the stage reads has a file of more than 0 bytes; T is an output of an earlier stage. `{input: T, changed: true}`, only on a workflow entry, is met when T has a version and the entry has no run on the work item that ended `passed`, or that version was stored after the newest such run was queued; saving a process with it on a stage, a loop, an input or an output fails. `{track: ID}` is met when the track ID is the one chosen at an earlier gate; an earlier gate offers it. `{feedback: new}`, only on a workflow entry, is met while a person's feedback on the work item is open, and no run of an entry with this condition that ended `passed` or `changes-requested` started after it (for an answer given while no escalation is open, no run of the stage that ended so): the note of Request changes or of a move, an answer, a review comment or a reply, the comment of Run another round, the note of an escalation resolved by any choice but Accept as it is or Start and the name of the entry the accept starts. A return of a run or a move by then is no feedback. In a stage with such an entry, Run another round while feedback other than such an answer is unhandled, a comment with Run another round, answers to an open escalation, Request changes with a note, and a move into the stage with a note start the stage again at its first entry. Saving a process with it on a stage, a loop, an input or an output fails.",
       "oneOf": [
         {"$ref": "#/$defs/input_condition"},
         {"$ref": "#/$defs/track_condition"},
@@ -138,7 +258,7 @@
       "properties": {"track": {"$ref": "#/$defs/track_id"}}
     },
     "feedback_condition": {
-      "description": "Met while a member's feedback on the work item is open, or a run returned the work item to the stage, and no run of the stage handled it: a run of an entry with this condition, or of any entry of the stage for an answer given while no escalation is open, that started after it and ended `passed` or `changes-requested`. Only the value `new`, and only on a workflow entry: the schema allows it wherever a condition is; saving a process with it on a stage, a loop, an input or an output fails (`condition_feedback_entry_only`).",
+      "description": "Met while a person's feedback on the work item is open, and no run of the stage handled it: a run of an entry with this condition, or of any entry of the stage for an answer given while no escalation is open, that started after it and ended `passed` or `changes-requested`. A return of a run or a move by then is no feedback. Only the value `new`, and only on a workflow entry: the schema allows it wherever a condition is; saving a process with it on a stage, a loop, an input or an output fails (`condition_feedback_entry_only`).",
       "type": "object",
       "required": ["feedback"],
       "additionalProperties": false,

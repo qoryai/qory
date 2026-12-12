@@ -151,20 +151,21 @@ copy of `software-factory` in the home leaves the folder out. A stack that selec
 
 A listed module with a `process.yaml` at its folder root is a factory. The file is a
 process template: a name, a summary, a description, a workspace type, a stack that
-`exports.stacks` lists, a `qory.process/v1` process, and optionally `artifact_types`, the
-artifact types the workspaces use, and `type_settings`, the JSON Schema of a run's type
-settings. An artifact type may set `audience` to say who it is for: `people`, the default,
+`exports.stacks` lists, a `qory.process/v2` process document, and optionally
+`artifact_types`, the artifact types the workspaces use, and `type_settings`, the JSON
+Schema of a run's type settings. An artifact type may set `audience` to say who it is for: `people`, the default,
 or `agents`. qory passes the key on unchanged. Every command
 that reads the configuration, `qory config` among them, checks the file, and checks that
 the stack declares under `workflows` each workflow that the process runs. The fields
 and their limits are in [the contract's section on a factory's
 process.yaml](../contracts/harness/v1/README.md#a-factorys-processyaml).
 
-A factory may list its side workflows in a `side-workflows.yaml` beside `process.yaml`:
-workflows that run on a work item on an event of a given kind or on new feedback from a
-member. The same commands check it after `process.yaml`. The keys and what qory refuses are
-in [the contract's section on a factory's
-side-workflows.yaml](../contracts/harness/v1/README.md#a-factorys-side-workflowsyaml).
+A `qory.process/v2` document lists every process of the workspace: each with an id, a name,
+its stages, and what starts it, such as take in, an event of a given kind or new feedback.
+A `qory.process/v1` document reads as one process that starts at take in. In both versions,
+qory refuses a stage that is not an object, a `sequence` that is not a list, and a
+`shared_run` that is not `true` or `false`. See [the process
+document](../contracts/harness/v1/README.md#the-process-document).
 
 The harness repository states the qory it needs once, in its `qory.yaml`:
 `qory: ">=0.5.0"`. That requirement applies to every stack it delivers.

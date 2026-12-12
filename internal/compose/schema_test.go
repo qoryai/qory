@@ -45,10 +45,6 @@ func TestSchemas(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sideSchema, err := c.Compile("../../contracts/harness/v1/side-workflows.schema.json")
-	if err != nil {
-		t.Fatal(err)
-	}
 	dirs, _ := filepath.Glob(filepath.Join(fixtures, "*"))
 	for _, dir := range dirs {
 		if filepath.Base(dir) == stepManifests {
@@ -133,18 +129,6 @@ func TestSchemas(t *testing.T) {
 				t.Errorf("%s passed the schema; want a failure", f)
 			}
 			if !wantBadProcess && err != nil {
-				t.Errorf("%s: %v", f, err)
-			}
-		}
-		// A side-workflows.yaml passes its schema unless the fixture's error is about it.
-		sides, _ := filepath.Glob(filepath.Join(dir, "modules", "*", "side-workflows.yaml"))
-		wantBadSide := strings.Contains(string(errText), "side-workflows.yaml")
-		for _, f := range sides {
-			err := sideSchema.Validate(document(t, f))
-			if wantBadSide && err == nil {
-				t.Errorf("%s passed the schema; want a failure", f)
-			}
-			if !wantBadSide && err != nil {
 				t.Errorf("%s: %v", f, err)
 			}
 		}

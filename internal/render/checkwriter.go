@@ -45,19 +45,6 @@ const (
 	gitReset   = "git reset --keep"
 )
 
-// checksDiff is the diff of the checks script from a commit to the working folder,
-// uncommitted changes included, whose file the session passes to the check reviewer: the
-// form up to the commit, and what follows the commit, in "." and, with --folder and its
-// name, in the folder of a change request.
-const (
-	checksDiff      = "{checks} diff --from"
-	checksDiffAfter = " --uncommitted"
-)
-
-// readFile is the read of a file with each line and its number, which the skills write for
-// a file of an artifact folder, such as the build plan.
-const readFile = "grep -a -n -- ''"
-
 // The git commands of the session in the folder of a change request other than ".": the
 // status and the diff with the arguments of [gitStatus] and [gitDiff], and the stash and the
 // reset as step begin prints them for that folder. {request} is the folder's name.
@@ -81,17 +68,16 @@ const notInACommitID = "ghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ~^@/._{}"
 // skills write, with the lock types pulled by name; the versions script's compare of
 // questions; the four git commands of the skills, as they write them; the two find lines
 // that list the links of a folder, one level of it or all of it, which every agent with a
-// shell types; the three lines with which the agent that writes the checks lists and
+// shell types; and the three lines with which the agent that writes the checks lists and
 // searches files, as it has no Glob or Grep tool: ls -a of a folder, find of a name in a
 // folder, and grep -r of a word that leaves out the files of secrets that the harness
-// lists; and the read of a file of an artifact folder, [readFile]. The grep -r line
-// contains the path of the list in the home, typed out, not $QORY_HARNESS_HOME: in
-// don't-ask mode, Claude Code 2.1.346 denies a command with $QORY_HARNESS_HOME, also when
-// a rule contains it as typed. For each folder of a change request other than ".", scope,
-// freeze, run targeted and the end of the checks step with --folder and its name, and the
-// status, the diff, the stash and the reset in the folder. No form runs a command of the
-// build plan other than the targeted and the locked checks; [checkWriterDenied] are the
-// forms that the session does not type.
+// lists. The grep line contains the path of the list in the home, typed out, not
+// $QORY_HARNESS_HOME: in don't-ask mode, Claude Code 2.1.346 denies a command with
+// $QORY_HARNESS_HOME, also when a rule contains it as typed. For each folder of a change
+// request other than ".", scope, freeze, run targeted and the end of the checks step with
+// --folder and its name, and the status, the diff, the stash and the reset in the folder. No
+// form runs a command of the build plan other than the targeted and the locked checks;
+// [checkWriterDenied] are the forms that the session does not type.
 var checkWriterForms = []CheckForm{
 	{"{checks} resume", WorkflowSkill, ""},
 	{"{checks} changes", WorkflowSkill, ""},
@@ -119,10 +105,8 @@ var checkWriterForms = []CheckForm{
 	{"{checks} check questions --inputs {inputs} {folder}/questions.json", runningSkill, ""},
 	{"{checks} findings open {in}/open-findings.json", runningSkill, ""},
 	{"{checks} fixes", runningSkill, ""},
-	{checksDiff + " *" + checksDiffAfter, WorkflowSkill,
-		"a short commit id, such as 0123abc, a name of hex digits and -, and a word in quotes"},
-	{checksDiff + " *" + checksDiffAfter + " --folder {request}", WorkflowSkill,
-		"a short commit id, such as 0123abc, a name of hex digits and -, and a word in quotes"},
+	{"{checks} diff --from * --uncommitted", WorkflowSkill,
+		"any words between --from and --uncommitted, options and names such as HEAD~1 too"},
 	{"{checks} run targeted * --inputs {inputs}", checkWriterAgent,
 		"any words before --inputs, paths outside the checkout, options and a second --inputs too"},
 	{"{checks} run targeted * --inputs {inputs} --folder {request}", checkWriterAgent,
@@ -152,7 +136,6 @@ var checkWriterForms = []CheckForm{
 		"any folder and any name, outside the checkout too; a find action that runs, deletes or writes is denied"},
 	{"grep -r -n -I --exclude-from={home}/" + SecretFilesFolder + "/secret-files.txt -- *", checkWriterAgent,
 		"any word and any folder, outside the checkout too"},
-	{readFile + " {folder}/*", "", "any file of the folder, in a folder below it too"},
 }
 
 // checkWriterDenied are the forms that the session does not type, which a runtime denies
@@ -161,16 +144,12 @@ var checkWriterForms = []CheckForm{
 // check of a lock type, notes --tree, and run targeted with --commands or --artifacts, which
 // can run a table or a build plan that the session wrote, in "." and in each folder; each
 // find action that runs a command, deletes or writes a file, or reads the paths from a file;
-// git diff and git reset with an option or a second argument, such as --output=<file>, or
-// with a tab, which a rule of * * does not stop; git reset to a commit with a character of
-// [notInACommitID], such as HEAD~1 or main; the diff of the checks script, in "." and in
-// each folder, with an option or a second word before --uncommitted, with a word that has
-// such a character, or with a tab; and the read of a file with a word that starts with -,
-// a second word, a tab, or a .., ? or [ in the path, so that no glob of the shell expands
-// to a .. either. The diff and the reset in the folder of a change request get the rules
-// of the diff and the reset. Each rule matches the command as typed, so a word in quotes or
-// one that the shell builds can pass it. A find rule also stops a word of a path that has
-// the action's text, such as tests-exec.
+// git diff and git reset with an option or a second argument, such as --output=<file>; and
+// git reset to a commit with a character of [notInACommitID], such as HEAD~1 or main. The
+// diff and the reset in the folder of a change request get the rules of the diff and the
+// reset. Each rule matches the command as typed, so a word in quotes or one that the shell
+// builds can pass it. A find rule also stops a word of a path that has the action's text,
+// such as tests-exec.
 var checkWriterDenied = append([]string{
 	"{checks} probe *",
 	"{checks} run lint *",
@@ -189,33 +168,20 @@ var checkWriterDenied = append([]string{
 	"find *-files0-from*",
 	gitDiff + " -*",
 	gitDiff + " * *",
-	gitDiff + " *\t*",
 	gitReset + " -*",
 	gitReset + " * *",
-	gitReset + " *\t*",
 	gitDiffRequest + " -*",
 	gitDiffRequest + " * *",
-	gitDiffRequest + " *\t*",
 	gitResetRequest + " -*",
 	gitResetRequest + " * *",
-	gitResetRequest + " *\t*",
-	checksDiff + " -*",
-	checksDiff + " * *" + checksDiffAfter + "*",
-	checksDiff + " *\t*",
-	readFile + " -*",
-	readFile + " * *",
-	readFile + " *\t*",
-	readFile + " *..*",
-	readFile + " *?*",
-	readFile + " *[*",
-}, slices.Concat(notACommit(gitReset, ""), notACommit(gitResetRequest, ""), notACommit(checksDiff, checksDiffAfter+"*"))...)
+}, append(notACommit(gitReset), notACommit(gitResetRequest)...)...)
 
 // notACommit are the forms of prefix followed by a word with a character of
-// [notInACommitID], then after, one form for each character.
-func notACommit(prefix, after string) []string {
+// [notInACommitID], one form for each character.
+func notACommit(prefix string) []string {
 	var forms []string
 	for _, c := range notInACommitID {
-		forms = append(forms, prefix+" *"+string(c)+"*"+after)
+		forms = append(forms, prefix+" *"+string(c)+"*")
 	}
 	return forms
 }

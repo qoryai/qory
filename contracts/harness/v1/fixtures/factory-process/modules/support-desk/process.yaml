@@ -8,18 +8,44 @@ description: >-
 type: customer-care
 stack: support
 process:
-  schema: qory.process/v1
-  stages:
-    - id: st_0000000001
-      name: Answer
-      sequence:
-        - workflow: draft-an-answer
-        - loop:
-            rounds: 3
-            body:
-              - workflow: check-the-tone
-      gate: {kind: none}
-    - id: st_0000000002
-      name: Check
-      sequence: []
-      gate: {kind: person, approvers: members}
+  schema: qory.process/v2
+  processes:
+    - id: pr_0000000001
+      name: Answer a ticket
+      start: {take_in: true}
+      stages:
+        - id: st_0000000001
+          name: Answer
+          sequence:
+            - workflow: draft-an-answer
+            - loop:
+                rounds: 3
+                body:
+                  - workflow: check-the-tone
+          gate: {kind: none}
+        - id: st_0000000002
+          name: Check
+          sequence: []
+          gate: {kind: person, approvers: members}
+    - id: pr_0000000002
+      name: Answer a reply
+      start:
+        event: case.replied
+        when: {stage_reached: {process: pr_0000000001, stage: st_0000000002}}
+      stages:
+        - id: st_0000000003
+          name: Answer a reply
+          sequence:
+            - workflow: draft-an-answer
+      then:
+        passed: {process: pr_0000000001, stage: st_0000000002}
+    - id: pr_0000000003
+      name: Check again
+      start: {feedback: new}
+      round_limit: 2
+      access: read
+      stages:
+        - id: st_0000000004
+          name: Check again
+          sequence:
+            - workflow: check-the-tone

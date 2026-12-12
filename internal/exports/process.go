@@ -25,8 +25,13 @@ import (
 // starts with. The compose composes it as one of the module's other files.
 const ProcessFileName = "process.yaml"
 
-// ProcessSchema is the schema the process document in a process.yaml declares.
-const ProcessSchema = "qory.process/v1"
+// ProcessSchema is the schema the process document in a process.yaml declares: every
+// process of the workspace, each with its stages and what starts it.
+const ProcessSchema = "qory.process/v2"
+
+// ProcessSchemaV1 is the schema of a process document with the stages of one process,
+// which qory reads as one process that starts at take in.
+const ProcessSchemaV1 = "qory.process/v1"
 
 // The limits of a process template's texts, in characters, and of its description in
 // words.
@@ -40,12 +45,14 @@ const (
 // processFile is a process.yaml as written: the texts a list of templates shows, the
 // workspace type, the stack of the same repository its workflows run on, the process
 // document, and optionally the artifact types the workspaces use and the schema of a run's
-// type settings. In the document, qory checks the schema, that the stages are a list,
-// that each workflow of a stage is a non-empty string of one line that the stack
+// type settings. In the document, qory checks the schema, the processes as
+// [checkDocumentV2] and [checkPlaces] have them, or the stages of a qory.process/v1
+// document as [checkDocumentV1] has them, that each stage is an object whose sequence is a
+// list, that each workflow of a stage is a non-empty string of one line that the stack
 // declares, that each stage name has no line break or other control character, that each
-// stage's outputs are as [checkOutputs] has them, that each hands_over is true or false,
-// and the stage ids and work_stage as [checkStageIDs] has them, and checks nothing else
-// in it. In artifact_types, qory checks each entry as
+// stage's outputs are as [checkOutputs] has them, that each shared_run and hands_over is
+// true or false, and the stage ids and work_stage as [checkStageIDs] has them, and checks
+// nothing else in it. In artifact_types, qory checks each entry as
 // [checkArtifactType] has it, and type_settings as [checkTypeSettings] has it.
 //
 //	apiVersion: qory.dev/v1alpha1
@@ -55,8 +62,12 @@ const (
 //	type: customer-care
 //	stack: support
 //	process:
-//	  schema: qory.process/v1
-//	  stages: [{name: Answer, sequence: [{workflow: draft-an-answer}]}]
+//	  schema: qory.process/v2
+//	  processes:
+//	    - id: pr_0000000001
+//	      name: Answer
+//	      start: {take_in: true}
+//	      stages: [{name: Answer, sequence: [{workflow: draft-an-answer}]}]
 //	artifact_types:
 //	  - name: reply-draft
 //	    base_view: document
@@ -75,14 +86,22 @@ type processFile struct {
 	ArtifactTypes yaml.Node `yaml:"artifact_types"`
 	TypeSettings  yaml.Node `yaml:"type_settings"`
 
-	// Stages and WorkStage are what [Exports.parseProcess] read from the process
-	// document; a decode leaves them empty.
-	Stages    []processStage `yaml:"-"`
-	WorkStage string         `yaml:"-"`
+	// Processes and WorkStage are what [Exports.parseProcess] read from the process
+	// document; a decode leaves them empty. A qory.process/v1 document is one process
+	// with no id, and only it may have work_stage.
+	Processes []processRead `yaml:"-"`
+	WorkStage string        `yaml:"-"`
 }
 
-// processStage is a stage of the process document, in the order of process.stages: its
-// id, "" for a stage with none.
+// processRead is a process of the process document, in the order of process.processes:
+// its id, "" for the process of a qory.process/v1 document, and its stages.
+type processRead struct {
+	ID     string
+	Stages []processStage
+}
+
+// processStage is a stage of a process, in the order of its stages: its id, "" for a
+// stage with none.
 type processStage struct {
 	ID string
 }
@@ -90,6 +109,9 @@ type processStage struct {
 // stageID is the form of a stage id, as Qory Apiary makes it: st_ and 10 characters of
 // Crockford's base32 alphabet.
 var stageID = regexp.MustCompile(`^st_[0-9a-hjkmnp-tv-z]{10}$`)
+
+// stageIDForm is the form of a stage id, for a message.
+const stageIDForm = "a stage id is st_ and 10 characters of 0-9 and a-z but i, l, o and u"
 
 // readProcess returns the process.yaml at the root of the module folder dir, relative to
 // [Exports.Root], with its path: nil data when the folder has no such file. The file is
@@ -150,14 +172,16 @@ func (e *Exports) checkProcess(path string, data []byte) error {
 }
 
 // parseProcess checks data, the process.yaml at path in an exported module's folder,
-// field by field, and returns the file read, with its stages and work_stage: each field
-// is set, the texts are within their limits, stack is one of
-// [Exports.Stacks], process is an object with schema qory.process/v1 and a list of
-// stages, every workflow of a stage's sequence, a loop's body included, is declared
-// under workflows in the stack's qory-stack.yaml, as [Exports.checkWorkflows] checks,
-// artifact_types, when it is set, is as [checkArtifactTypes] checks, type_settings, when
-// it is set, is as [checkTypeSettings] checks, each hands_over is as [checkHandsOver]
-// checks, and the stage ids and work_stage are as [checkStageIDs] checks. The JSON
+// field by field, and returns the file read, with its processes and work_stage: each field
+// is set, the texts are within their limits, stack is one of [Exports.Stacks], process is
+// an object with schema qory.process/v2, whose processes are as [checkDocumentV2] and
+// [checkPlaces] check, or qory.process/v1, whose stages are as [checkDocumentV1] checks,
+// each stage is as [checkStageShapes] checks, every workflow of a stage's sequence, a
+// loop's body included, is declared under workflows in the stack's qory-stack.yaml, as
+// [Exports.checkWorkflows] checks, artifact_types, when it is set, is as
+// [checkArtifactTypes] checks, type_settings, when it is set, is as [checkTypeSettings]
+// checks, each shared_run and hands_over is as [checkFlags] checks, and the stage ids and
+// work_stage are as [checkStageIDs] checks. The JSON
 // Schemas of the artifact types and of type_settings share one [patternBudget]. Each
 // refusal has the file in it; for the workflows and the artifact types the error has one
 // refusal for each entry.
@@ -224,20 +248,25 @@ func (e *Exports) parseProcess(path string, data []byte) (*processFile, error) {
 	if t.Process.Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("Set process in %s to an object.\n  process is the template's process document, and the value is %s.\n  The file is %s.", ProcessFileName, nodeKind(&t.Process), shown)
 	}
-	schema, stages := value(&t.Process, "schema"), value(&t.Process, "stages")
+	schema := value(&t.Process, "schema")
 	if schema == nil || schema.Tag == "!!null" {
 		return nil, processRefusal(shown, "Add schema: "+ProcessSchema+" under process.", "process has no schema.")
 	}
-	if schema.Kind != yaml.ScalarNode || schema.Value != ProcessSchema {
+	if schema.Kind != yaml.ScalarNode || schema.Value != ProcessSchema && schema.Value != ProcessSchemaV1 {
 		return nil, processRefusal(shown, "Set process.schema to "+ProcessSchema+".", "process.schema is "+scalarText(schema)+".")
 	}
-	if stages == nil || stages.Tag == "!!null" {
-		return nil, processRefusal(shown, "Add stages under process, the list of the process's stages.", "process has no stages.")
+	check := checkDocumentV2
+	if schema.Value == ProcessSchemaV1 {
+		check = checkDocumentV1
 	}
-	if stages.Kind != yaml.SequenceNode {
-		return nil, processRefusal(shown, "Set process.stages to a list of stages.", "process.stages is "+nodeKind(stages)+".")
+	lists, err := check(shown, &t.Process)
+	if err != nil {
+		return nil, err
 	}
-	if err := e.checkWorkflows(shown, t.Stack, stages); err != nil {
+	if err := checkStageShapes(shown, lists); err != nil {
+		return nil, err
+	}
+	if err := e.checkWorkflows(shown, t.Stack, lists); err != nil {
 		return nil, err
 	}
 	patterns := &patternBudget{counted: map[string]bool{}}
@@ -247,26 +276,51 @@ func (e *Exports) parseProcess(path string, data []byte) (*processFile, error) {
 	if err := checkTypeSettings(shown, &t.TypeSettings, patterns); err != nil {
 		return nil, err
 	}
-	if err := checkOutputs(shown, stages, &t.ArtifactTypes); err != nil {
+	for _, l := range lists {
+		if err := checkOutputs(shown, l, &t.ArtifactTypes); err != nil {
+			return nil, err
+		}
+		if err := checkFlags(shown, l); err != nil {
+			return nil, err
+		}
+	}
+	if t.Processes, t.WorkStage, err = checkStageIDs(shown, &t.Process, lists); err != nil {
 		return nil, err
 	}
-	if err := checkHandsOver(shown, stages); err != nil {
-		return nil, err
-	}
-	var err error
-	if t.Stages, t.WorkStage, err = checkStageIDs(shown, &t.Process, stages); err != nil {
-		return nil, err
+	if schema.Value == ProcessSchema {
+		if err := checkPlaces(shown, lists, t.Processes); err != nil {
+			return nil, err
+		}
 	}
 	return &t, nil
 }
 
-// checkHandsOver checks hands_over of each stage of stages, which [checkProcess] has
-// checked is a list, in the process.yaml shown: true or false, and false when left out. A
-// stage that is not an object is not checked, as [Exports.checkWorkflows] does not check it.
-func checkHandsOver(shown string, stages *yaml.Node) error {
-	for i, stage := range stages.Content {
-		if v := value(stage, "hands_over"); v != nil && !isBool(v) {
-			return processRefusal(shown, "Set hands_over of the stage to true or false.", "hands_over of stage "+stageLabel(i, stage)+" is "+boolText(v)+".")
+// checkStageShapes checks that each stage of lists is an object, and that the sequence of
+// each, which may be left out, is a list.
+func checkStageShapes(shown string, lists []stageList) error {
+	for _, l := range lists {
+		for i, stage := range l.stages.Content {
+			if stage.Kind != yaml.MappingNode {
+				at := fmt.Sprintf("entry %d of %s", i+1, l.list)
+				return processRefusal(shown, "Set "+at+" to an object, a stage.", capital(at)+" is "+nodeKind(stage)+".")
+			}
+			if seq := value(stage, "sequence"); seq != nil && seq.Kind != yaml.SequenceNode {
+				label := stageLabel(i, stage) + l.in
+				return processRefusal(shown, "Set sequence of the stage to a list, or remove it.", "sequence of stage "+label+" is "+nodeKind(seq)+".")
+			}
+		}
+	}
+	return nil
+}
+
+// checkFlags checks shared_run and hands_over of each stage of l: true or false, and false
+// when left out.
+func checkFlags(shown string, l stageList) error {
+	for i, stage := range l.stages.Content {
+		for _, key := range []string{"shared_run", "hands_over"} {
+			if v := value(stage, key); v != nil && !isBool(v) {
+				return processRefusal(shown, "Set "+key+" of the stage to true or false.", key+" of stage "+stageLabel(i, stage)+l.in+" is "+boolText(v)+".")
+			}
 		}
 	}
 	return nil
@@ -317,25 +371,25 @@ func stageLabel(i int, stage *yaml.Node) string {
 // outputKeys are the keys of an entry of outputs.
 var outputKeys = map[string]bool{"type": true, "required": true, "when": true, "unless": true, "check": true}
 
-// checkOutputs checks outputs of each stage of stages, which [checkProcess] has checked
-// is a list, in the process.yaml shown: a list of objects with type, the name of an entry
-// of types, the artifact_types that [checkArtifactTypes] passed or nothing, required,
-// true or false, left out for false, and optional when, unless and check, whose values
-// process.schema.json defines and qory does not check, and no other key. A stage without
-// outputs passes. Any other key of a stage is left unchecked.
-func checkOutputs(shown string, stages, types *yaml.Node) error {
+// checkOutputs checks outputs of each stage of l in the process.yaml shown: a list of
+// objects with type, the name of an entry of types, the artifact_types that
+// [checkArtifactTypes] passed or nothing, required, true or false, left out for false, and
+// optional when, unless and check, whose values process.schema.json defines and qory does
+// not check, and no other key. A stage without outputs passes. Any other key of a stage is
+// left unchecked.
+func checkOutputs(shown string, l stageList, types *yaml.Node) error {
 	listed := map[string]bool{}
 	for _, entry := range types.Content {
 		if n := value(entry, "name"); n != nil {
 			listed[n.Value] = true
 		}
 	}
-	for i, stage := range stages.Content {
+	for i, stage := range l.stages.Content {
 		outputs := value(stage, "outputs")
-		if stage.Kind != yaml.MappingNode || outputs == nil {
+		if outputs == nil {
 			continue
 		}
-		label := stageLabel(i, stage)
+		label := stageLabel(i, stage) + l.in
 		if outputs.Kind != yaml.SequenceNode {
 			return processRefusal(shown, "Set outputs of the stage to a list, or remove it.", "outputs of stage "+label+" is "+nodeKind(outputs)+".")
 		}
@@ -383,42 +437,44 @@ func checkOutputs(shown string, stages, types *yaml.Node) error {
 	return nil
 }
 
-// checkStageIDs checks the stage ids and work_stage of process, the process document,
-// whose stages [Exports.parseProcess] has checked is a list, in the process.yaml shown,
-// and returns the stages and work_stage. A stage's id, which may be left out, is a stage
-// id, see [stageID], that no other stage has; work_stage, which may be left out, is the
-// id of a stage. A stage that is not an object is not checked, as [Exports.checkWorkflows]
-// does not check it, and is read as a stage with no id.
-func checkStageIDs(shown string, process, stages *yaml.Node) ([]processStage, string, error) {
-	const form = "a stage id is st_ and 10 characters of 0-9 and a-z but i, l, o and u"
-	var read []processStage
+// checkStageIDs checks the stage ids of lists, the stages of each process of process, the
+// process document, in the process.yaml shown, and the work_stage of a qory.process/v1
+// document, and returns the processes and work_stage. A stage's id, which may be left
+// out, is a stage id, see [stageID], that no other stage of the file has; work_stage,
+// which may be left out, is the id of a stage.
+func checkStageIDs(shown string, process *yaml.Node, lists []stageList) ([]processRead, string, error) {
+	var read []processRead
 	at := map[string]string{}
-	for i, stage := range stages.Content {
-		var s processStage
-		if stage.Kind != yaml.MappingNode {
-			read = append(read, s)
-			continue
-		}
-		label := stageLabel(i, stage)
-		if id := value(stage, "id"); id != nil {
-			if !isStageID(id) {
-				return nil, "", processRefusal(shown, "Set id of the stage to a stage id such as st_0000000001, or remove it.", "id of stage "+label+" is "+idText(id)+", and "+form+".")
+	for _, l := range lists {
+		p := processRead{ID: l.id}
+		for i, stage := range l.stages.Content {
+			var s processStage
+			label := stageLabel(i, stage) + l.in
+			if id := value(stage, "id"); id != nil {
+				if !isStageID(id) {
+					return nil, "", processRefusal(shown, "Set id of the stage to a stage id such as st_0000000001, or remove it.", "id of stage "+label+" is "+idText(id)+", and "+stageIDForm+".")
+				}
+				if first, ok := at[id.Value]; ok {
+					fix := "Give each stage of process.stages a different id."
+					if l.id != "" {
+						fix = "Give each stage of the file a different id."
+					}
+					return nil, "", processRefusal(shown, fix, "Stage "+first+" and stage "+label+" both have the id "+id.Value+".")
+				}
+				at[id.Value] = label
+				s.ID = id.Value
 			}
-			if first, ok := at[id.Value]; ok {
-				return nil, "", processRefusal(shown, "Give each stage of process.stages a different id.", "Stage "+first+" and stage "+label+" both have the id "+id.Value+".")
-			}
-			at[id.Value] = label
-			s.ID = id.Value
+			p.Stages = append(p.Stages, s)
 		}
-		read = append(read, s)
+		read = append(read, p)
 	}
 	work := value(process, "work_stage")
-	if work == nil {
+	if work == nil || lists[0].id != "" {
 		return read, "", nil
 	}
 	const fix = "Set process.work_stage to the id of a stage in process.stages."
 	if !isStageID(work) {
-		return nil, "", processRefusal(shown, fix, "process.work_stage is "+idText(work)+", and "+form+".")
+		return nil, "", processRefusal(shown, fix, "process.work_stage is "+idText(work)+", and "+stageIDForm+".")
 	}
 	if _, ok := at[work.Value]; !ok {
 		return nil, "", processRefusal(shown, fix, "process.work_stage is "+work.Value+", and no stage has that id.")
@@ -457,14 +513,14 @@ func settingsRefusal(shown, fix, cause string) error {
 	return Errorf("%s\n  %s\n  type_settings is in %s.", fix, cause, shown)
 }
 
-// checkWorkflows checks that every workflow the stages run is declared under workflows in
-// the qory-stack.yaml of the exported stack: each workflow entry of a stage's sequence,
-// and each of a loop's body. A workflow that is empty, null or not one line of text, and
-// a stage name that is not one line of text, are refused too, so no line of the error
-// is text from the file that a reader could take for a line of qory's. Any other shape,
-// such as a sequence that is not a list, is left unchecked. The error has one line per
-// refusal, each starting with shown, the process.yaml.
-func (e *Exports) checkWorkflows(shown, stackName string, stages *yaml.Node) error {
+// checkWorkflows checks that every workflow the stages of lists run is declared under
+// workflows in the qory-stack.yaml of the exported stack: each workflow entry of a stage's
+// sequence, and each of a loop's body. A workflow that is empty, null or not one line of
+// text, and a stage name that is not one line of text, are refused too, so no line of the
+// error is text from the file that a reader could take for a line of qory's. Any other
+// shape, such as a loop's body that is not a list, is left unchecked. The error has one
+// refusal for each workflow, each with shown, the process.yaml.
+func (e *Exports) checkWorkflows(shown, stackName string, lists []stageList) error {
 	dir, _ := e.Stack(stackName)
 	stackFile := filepath.Join(dir, StackFileName)
 	declared, err := e.stackWorkflows(stackFile)
@@ -472,38 +528,49 @@ func (e *Exports) checkWorkflows(shown, stackName string, stages *yaml.Node) err
 		return err
 	}
 	var lines []string
-	for i, stage := range stages.Content {
-		if stage.Kind != yaml.MappingNode {
-			continue
-		}
-		label := strconv.Itoa(i + 1)
-		if n := value(stage, "name"); n != nil && n.Kind == yaml.ScalarNode {
-			if why := NotOneLine(n.Value); why != "" {
-				lines = append(lines, processRefusal(shown, fmt.Sprintf("Set the name of stage %d to one line of text.", i+1), "The name "+why+".").Error())
-			} else if strings.TrimSpace(n.Value) != "" {
-				label = accesskey.ShownName(n.Value, false)
+	for _, l := range lists {
+		for i, stage := range l.stages.Content {
+			// The fix line has the stage alone, so it stays short; the cause line has the
+			// process of a qory.process/v2 document, l.in.
+			label := strconv.Itoa(i + 1)
+			if n := value(stage, "name"); n != nil && n.Kind == yaml.ScalarNode {
+				if why := NotOneLine(n.Value); why != "" {
+					lines = append(lines, processRefusal(shown, fmt.Sprintf("Set the name of stage %d to one line of text.", i+1), causeIn("The name", fmt.Sprintf("stage %d", i+1), l.in, why)).Error())
+				} else if strings.TrimSpace(n.Value) != "" {
+					label = accesskey.ShownName(n.Value, false)
+				}
 			}
-		}
-		seen := map[string]bool{}
-		for _, ref := range stageWorkflows(stage) {
-			if why := badWorkflow(ref.name); why != "" {
-				lines = append(lines, processRefusal(shown, fmt.Sprintf("Set the workflow of %s in stage %s to a workflow id.", ref.where, label), "The workflow "+why+".").Error())
-				continue
+			seen := map[string]bool{}
+			for _, ref := range stageWorkflows(stage) {
+				if why := badWorkflow(ref.name); why != "" {
+					lines = append(lines, processRefusal(shown, fmt.Sprintf("Set the workflow of %s in stage %s to a workflow id.", ref.where, label), causeIn("The workflow", "stage "+label, l.in, why)).Error())
+					continue
+				}
+				name := ref.name.Value
+				if declared[name] || seen[name] {
+					continue
+				}
+				seen[name] = true
+				workflow := accesskey.ShownName(name, false)
+				lines = append(lines, fmt.Sprintf("Declare %s in stack %s, or remove it from stage %s.\n  Stage %s%s of %s runs %s, and stack %s does not declare it under workflows.\n  The stack is in %s.",
+					workflow, accesskey.ShownName(stackName, false), label, label, l.in, shown, workflow, accesskey.ShownName(stackName, false), HidePath(stackFile)))
 			}
-			name := ref.name.Value
-			if declared[name] || seen[name] {
-				continue
-			}
-			seen[name] = true
-			workflow := accesskey.ShownName(name, false)
-			lines = append(lines, fmt.Sprintf("Declare %s in stack %s, or remove it from stage %s.\n  Stage %s of %s runs %s, and stack %s does not declare it under workflows.\n  The stack is in %s.",
-				workflow, accesskey.ShownName(stackName, false), label, label, shown, workflow, accesskey.ShownName(stackName, false), HidePath(stackFile)))
 		}
 	}
 	if len(lines) > 0 {
 		return errors.New(strings.Join(lines, "\n"))
 	}
 	return nil
+}
+
+// causeIn is the cause line of a refusal of what, such as "The workflow", in stage, with
+// why, such as "is empty": "<what> <why>." in a qory.process/v1 document, where in is "",
+// and "<what> of <stage><in> <why>." in a qory.process/v2 document.
+func causeIn(what, stage, in, why string) string {
+	if in == "" {
+		return what + " " + why + "."
+	}
+	return what + " of " + stage + in + " " + why + "."
 }
 
 // badWorkflow is why the workflow value n is no workflow name, for a message: it is

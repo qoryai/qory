@@ -4465,18 +4465,14 @@ then `The stage lists the output type <type>, not a name of a-z, 0-9 and single 
 starts with a letter and has at most 64 characters; the code is used` indented by two spaces.
 
 A run from a run code checks the `process.yaml` of each module that it fetched and that the
-`qory.yaml` of the module's repository lists under `exports.modules`, and the
-`side-workflows.yaml` beside it, as every command that reads a checkout's `qory.yaml` checks
-them (see [A factory's
-process.yaml](../contracts/harness/v1/README.md#a-factorys-processyaml) and [A factory's
-side-workflows.yaml](../contracts/harness/v1/README.md#a-factorys-side-workflowsyaml)). A file
+`qory.yaml` of the module's repository lists under `exports.modules`, as every command that
+reads a checkout's `qory.yaml` checks it (see [A factory's
+process.yaml](../contracts/harness/v1/README.md#a-factorys-processyaml)). A file
 that does not pass stops the run after the compose, exit 2, with `qory run: correct <harness>,
 then take the work item in again in Qory Apiary: <refusal>; the code is used`, where
 `<harness>` is the workspace's harness or the checkout's harness. The refusal shows the file
-as `process.yaml in the module <module>` or `side-workflows.yaml in the module <module>`, for
-a shown harness too. A `side-workflows.yaml` with no `process.yaml` beside it is refused the
-same way. A fetched module that no `exports.modules`
-lists is not checked.
+as `process.yaml in the module <module>`, for a shown harness too. A fetched module that no
+`exports.modules` lists is not checked.
 
 A type that the stage's outputs or `deliver` of the run documents list, and whose
 `json_schema` in the composed `process.yaml` is not a JSON value, stops a run from a run code
@@ -8871,12 +8867,8 @@ On Claude Code, qory changes the session's composed settings:
     `<checks> check questions --inputs <inputs> <folder>/questions.json`;
   - `<checks> notes …`, `<checks> starts … … 3`, `<checks> report … <folder>/.reports/…`,
     and `<checks> findings open <in>/open-findings.json`;
-  - `<checks> diff --from <commit> --uncommitted`, which writes a file with the diff from
-    the commit to the working folder for the check reviewer, and, for each change request
-    folder other than `.`, `<checks> diff --from <commit> --uncommitted --folder <name>`.
-    Nothing may follow the name. Deny rules refuse either with a word that starts with
-    `-`, with a second word before `--uncommitted`, with a tab, and with a word that has a
-    character no commit id has, as for `git reset --keep <commit>` below;
+  - `<checks> diff --from … --uncommitted`, the diff that the session passes to the check
+    reviewer;
   - no other form of the checks script, so `probe`, `run lint`, `run types`, `run build`,
     `lock --verify`, `check <lock>`, `notes --tree`, and `run targeted` with `--commands`
     or `--artifacts` are refused;
@@ -8892,10 +8884,6 @@ On Claude Code, qory changes the session's composed settings:
     -name …` that runs, deletes or writes, such as one with `-exec` or `-delete`, is
     refused. qory adds `<home>/modules/core/skills/run-artifacts` to
     `permissions.additionalDirectories`;
-  - `grep -a -n -- '' <folder>/…`, with which the session reads a file of an artifact
-    folder, such as the build plan. Deny rules refuse it with a word that starts with `-`,
-    with a second word, with a tab, and with `..`, `?` or `[` in the path, so that no glob
-    expands to `..`;
   - `/qory/qory work-item show`, `/qory/qory artifact pull`, and
     `/qory/qory artifact pull <type>` for each locked type;
   - `/qory/qory run verdict passed`,
@@ -8907,11 +8895,11 @@ On Claude Code, qory changes the session's composed settings:
   - git in four forms: `git status --porcelain --untracked-files=all`, `git diff
     --name-only --no-renames <commit>`, `git stash push --include-untracked -- ':/'
     ':!/.qory'`, and `git reset --keep <commit>`, the last two as `step begin` prints them.
-    Deny rules refuse the diff and the reset with a word that starts with `-`, with a
-    second word after the form, or with a tab, and the reset with a word that has a
-    character no commit id has, such as the `~` of `HEAD~1` or the `m` of `main`. The rules
-    match the command as it is typed: a word in quotes, or one that the shell builds, can
-    pass them, and so can a short id or a name of hex digits and `-`;
+    Deny rules refuse the diff and the reset with a word that starts with `-` or with a
+    second word after the form, and the reset with a word that has a character no commit id
+    has, such as the `~` of `HEAD~1` or the `m` of `main`. The rules match the command as it
+    is typed: a word in quotes, or one that the shell builds, can pass them, and so can a
+    short id or a name of hex digits and `-`;
   - for each change request folder other than `.`, the four git forms in the folder: `git
     -C .qory/change-requests/<name> status --porcelain --untracked-files=all`, `git -C
     .qory/change-requests/<name> diff --name-only --no-renames <commit>`, `git -C

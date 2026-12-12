@@ -31,7 +31,6 @@ func checkWriterSkills(home string) string {
 //     rule matches past any leading assignment.
 //   - In don't-ask mode, Claude Code 2.1.346 denies a command with $QORY_HARNESS_HOME,
 //     also when a rule contains it as typed, so each rule contains the path typed out.
-//     TestClaudeCodeDeniesTheHomeVariableNotTheReadBlock shows it.
 //   - A subagent gets the session's rules (https://code.claude.com/docs/en/sub-agents,
 //     "Built-in subagents" and "Restrict which tools a subagent can use"), so the rule of
 //     run targeted covers the agent that writes the checks.

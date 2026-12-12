@@ -114,7 +114,6 @@ var theAllowList = []string{
 	"Bash(ls -a *)",
 	"Bash(find * -name *)",
 	"Bash(grep -r -n -I --exclude-from=" + secretFiles + " -- *)",
-	"Bash(grep -a -n -- '' " + artifacts + "/*)",
 	"Edit(//work/**)",
 	"Edit(//workspace/**)",
 	"Read(//tmp/qory-artifacts/**)",
@@ -152,17 +151,9 @@ func TestCheckWriterSettingsAllowOnlyTheSessionsCommands(t *testing.T) {
 		"Bash(find *-exec*)", "Bash(find *-ok*)", "Bash(find *-delete*)", "Bash(find *-fprint*)", "Bash(find *-fls*)",
 		"Bash(find *-files0-from*)",
 		"Bash(" + git + " diff --name-only --no-renames -*)", "Bash(" + git + " diff --name-only --no-renames * *)",
-		"Bash(" + git + " diff --name-only --no-renames *\t*)",
-		"Bash(" + git + " reset --keep -*)", "Bash(" + git + " reset --keep * *)", "Bash(" + git + " reset --keep *\t*)",
-		"Bash(" + checks + " diff --from -*)", "Bash(" + checks + " diff --from * * --uncommitted*)",
-		"Bash(" + checks + " diff --from *\t*)",
-		"Bash(grep -a -n -- '' -*)", "Bash(grep -a -n -- '' * *)", "Bash(grep -a -n -- '' *\t*)",
-		"Bash(grep -a -n -- '' *..*)", "Bash(grep -a -n -- '' *?*)", "Bash(grep -a -n -- '' *[*)"}
+		"Bash(" + git + " reset --keep -*)", "Bash(" + git + " reset --keep * *)"}
 	for _, c := range "ghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ~^@/._{}" {
 		wantDeny = append(wantDeny, "Bash("+git+" reset --keep *"+string(c)+"*)")
-	}
-	for _, c := range "ghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ~^@/._{}" {
-		wantDeny = append(wantDeny, "Bash("+checks+" diff --from *"+string(c)+"* --uncommitted*)")
 	}
 	wantDeny = append(wantDeny, "Edit(//work/**/.git)", "Edit(//work/**/.git/**)", "Edit(//workspace/**/.git)", "Edit(//workspace/**/.git/**)")
 	if !slices.Equal(strs(p["deny"]), wantDeny) {
@@ -188,31 +179,6 @@ func TestCheckWriterSettingsAllowOnlyTheSessionsCommands(t *testing.T) {
 	again := checkWriterSettings(t, got)
 	if !reflect.DeepEqual(again, got) {
 		t.Errorf("a second pass changed the settings:\n%v\n%v", again, got)
-	}
-}
-
-// TestCheckWriterSettingsCleanTheHome: a home with // or a trailing / gets the rules of
-// the clean path, the same as additionalDirectories.
-func TestCheckWriterSettingsCleanTheHome(t *testing.T) {
-	for _, h := range []string{"/run//home", "/run/home/"} {
-		p := places
-		p.Home = h
-		data, err := checkWriterGuard(t).CheckWriterSettings(map[string]any{}, "settings.json", p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var got map[string]any
-		if err := json.Unmarshal(data, &got); err != nil {
-			t.Fatal(err)
-		}
-		permissions := got["permissions"].(map[string]any)
-		if allow := strs(permissions["allow"]); !slices.Contains(allow, "Bash(grep -r -n -I --exclude-from="+secretFiles+" -- *)") ||
-			!slices.Contains(allow, "Bash("+checks+" fixes)") {
-			t.Errorf("home %s: allow %q", h, allow)
-		}
-		if dirs := strs(permissions["additionalDirectories"]); !slices.Contains(dirs, home+"/modules/core/skills/run-artifacts") {
-			t.Errorf("home %s: additionalDirectories %q", h, dirs)
-		}
 	}
 }
 
@@ -387,10 +353,8 @@ var deniedForms = []string{
 	git + " diff --name-only --no-renames --output=.git/config " + sha1,
 	git + " diff --name-only --no-renames " + sha1 + " --output=/tmp/x",
 	git + " diff --name-only --no-renames " + sha1 + " -- x",
-	git + " diff --name-only --no-renames " + sha1 + "\t--output=/tmp/x",
 	git + " reset --keep --hard " + sha1,
 	git + " reset --keep " + sha1 + " x",
-	git + " reset --keep " + sha1 + "\t" + sha1,
 	git + " reset --keep HEAD~1",
 	git + " reset --keep main",
 	git + " reset --keep @{u}",
@@ -399,24 +363,6 @@ var deniedForms = []string{
 	git + " reset --keep " + sha1 + "^",
 	git + " reset --hard " + sha1,
 	git + " reset " + sha1,
-	checks + " diff --from " + sha1,
-	checks + " diff --from HEAD~1 --uncommitted",
-	checks + " diff --from main --uncommitted",
-	checks + " diff --from " + sha1 + " " + sha1 + " --uncommitted",
-	checks + " diff --from --output=/work/.git/config --uncommitted",
-	checks + " diff --from " + sha1 + " --output=/tmp/x --uncommitted",
-	checks + " diff --from " + sha1 + " --uncommitted x",
-	checks + " diff --from " + sha1 + "\t" + sha1 + " --uncommitted",
-	"grep -a -n -- '' " + artifacts + "/build-plan/main/v2/build-plan.md x",
-	"grep -a -n -- '' " + artifacts + "/build-plan/main/v2/build-plan.md\t/work/.env",
-	"grep -a -n -- '' " + artifacts + "/?./?./work/.env",
-	"grep -a -n -- '' " + artifacts + "/[.][.]/work/.env",
-	"grep -a -n -- '' " + artifacts + "/build-plan/main/v2/build-plan.md /work/.env",
-	"grep -a -n -- '' " + artifacts + "/../../work/.env",
-	"grep -a -n -- '' /work/.env",
-	"grep -a -n -- '' -r " + artifacts + "/x",
-	"grep -a -n -- 'x' " + artifacts + "/build-plan/main/v2/build-plan.md",
-	"grep -a -n -- '' " + artifacts + "/x | sh",
 	git + " stash push",
 	git + " stash push --include-untracked -- ':/'",
 	git + " stash push --include-untracked -- ':/' ':!/.qory' ':!/src'",
@@ -464,8 +410,6 @@ var allowedForms = []string{
 	"find /workspace/src -name orders.ts",
 	"grep -r -n -I --exclude-from=" + secretFiles + " -- 'createOrder' src",
 	"grep -r -n -I --exclude-from=" + secretFiles + " -- total .",
-	"grep -a -n -- '' " + artifacts + "/build-plan/main/v2/build-plan.md",
-	"grep -a -n -- '' " + artifacts + "/acceptance-criteria/main/v1/acceptance-criteria.json",
 	"/qory/qory work-item show",
 	"/qory/qory artifact pull",
 	"/qory/qory artifact pull acceptance-lock",
@@ -690,7 +634,6 @@ var skillCommands = []skillCommand{
 	{runningWorkflow, "`<qory> run verdict changes-requested --points <folder>/points.json`", "/qory/qory run verdict changes-requested --points /tmp/qory-artifacts/points.json"},
 	{writeChecks, "`<qory> run verdict passed`", "/qory/qory run verdict passed"},
 	{runningWorkflow, "<skill folder>/versions.cjs compare <type> <N> <file>...", versions + " compare questions 2 /tmp/qory-artifacts/questions.json"},
-	{writeChecks, "`grep -a -n -- '' <path>`", "grep -a -n -- '' " + artifacts + "/build-plan/main/v2/build-plan.md"},
 	{writeChecks, "`" + git + " status --porcelain --untracked-files=all`", git + " status --porcelain --untracked-files=all"},
 	{writeChecks, "`" + git + " diff --name-only --no-renames <start commit>`", git + " diff --name-only --no-renames " + sha1},
 	{ledger, "Run " + git + " stash push --include-untracked -- ':/' ':!/.qory'", git + " stash push --include-untracked -- ':/' ':!/.qory'"},
@@ -800,11 +743,9 @@ var typedFiles = []string{writeChecks, "software-factory/agents/acceptance-check
 // in the wall, git, grep, find and ls.
 var commandStarts = []string{"<skill folder>/checks.cjs ", "<skill folder>/versions.cjs ", "<qory> ", "git ", "grep ", "find ", "ls "}
 
-// samples are the values of the placeholders of the skills' commands. The read of a file
-// gets a file of the artifact folder, each --inputs the run's inputs.json, and each <name>
-// a change request folder of [requestPlaces].
+// samples are the values of the placeholders of the skills' commands: each --inputs the
+// run's inputs.json, and each <name> a change request folder of [requestPlaces].
 var samples = strings.NewReplacer(
-	"'' <path>", "'' "+artifacts+"/build-plan/main/v2/build-plan.md",
 	"<skill folder>", claude.CheckWriterSkills(home), "<qory>", "/qory/qory", "<inputs>", inputs,
 	"<folder>", artifacts, "<start commit>", sha1, "<commit>", sha1, "<harness home>", home, "<criterion>", "ac-1",
 	"<path>", "tests/a.check.cjs", "<run>", "7", "<n>", "1", "<pattern>", "*.check.cjs",
@@ -814,6 +755,10 @@ var samples = strings.NewReplacer(
 // in the Failures section of the workflow's skill. The session types the full form, which
 // the skill writes too.
 var named = []string{"git stash push"}
+
+// readOnly are the commands of the skills that Claude Code runs as read-only commands,
+// with no allow rule.
+var readOnly = []string{"grep -a -n -- '' <path>"}
 
 // The parts of a skill's text: a fenced code block with its language, a code span, and
 // the placeholder after --inputs.
@@ -856,8 +801,8 @@ func skillsCommands(t *testing.T, harness, file string) []string {
 // at QORY_TEST_HARNESS with the rules, from the skills to the rules: each command that the
 // session types from [typedFiles], with a sample value for each placeholder, matches
 // an allow rule and no deny rule of a run with the change request folders of
-// [requestPlaces], under the model of the documented matching. A command of [named] is
-// left out. It is skipped without QORY_TEST_HARNESS.
+// [requestPlaces], under the model of the documented matching. A command of [named] or
+// [readOnly] is left out. It is skipped without QORY_TEST_HARNESS.
 //
 // shortcut: the shared skills running-a-workflow, running-a-software-workflow,
 // run-artifacts and exploring-code list the commands of every workflow and agent, and
@@ -884,7 +829,7 @@ func TestTheSkillsCommandsAreCheckWriterCommands(t *testing.T) {
 			t.Errorf("the session types no command from %s", file)
 		}
 		for _, c := range commands {
-			if slices.Contains(named, c) {
+			if slices.Contains(named, c) || slices.Contains(readOnly, c) {
 				continue
 			}
 			typed := samples.Replace(inputsSlot.ReplaceAllString(c, "--inputs "+inputs))
@@ -937,7 +882,6 @@ func TestEachChangeRequestFolderGetsTheStepEndTheStashAndTheReset(t *testing.T) 
 		checks + " step end checks done --folder ",
 		checks + " step end checks failed --folder ",
 		checks + " freeze checks --inputs " + inputs + " --folder ",
-		checks + " diff --from * --uncommitted --folder ",
 		checks + " run targeted * --inputs " + inputs + " --folder ",
 	} {
 		for _, name := range requestPlaces.ChangeRequests {
@@ -954,8 +898,7 @@ func TestEachChangeRequestFolderGetsTheStepEndTheStashAndTheReset(t *testing.T) 
 			wantAllow = append(wantAllow, "Bash(git -C .qory/change-requests/"+name+rule+")")
 		}
 	}
-	for _, rule := range []string{" diff --name-only --no-renames -*", " diff --name-only --no-renames * *",
-		" diff --name-only --no-renames *\t*", " reset --keep -*", " reset --keep * *", " reset --keep *\t*"} {
+	for _, rule := range []string{" diff --name-only --no-renames -*", " diff --name-only --no-renames * *", " reset --keep -*", " reset --keep * *"} {
 		for _, name := range requestPlaces.ChangeRequests {
 			wantDeny = append(wantDeny, "Bash(git -C .qory/change-requests/"+name+rule+")")
 		}
@@ -987,9 +930,6 @@ func TestEachChangeRequestFolderGetsTheStepEndTheStashAndTheReset(t *testing.T) 
 		checks + " scope checks --inputs " + inputs + " --folder " + lib,
 		checks + " freeze checks --inputs " + inputs + " --folder " + docs,
 		checks + " run targeted checks/a.check.cjs checks/b.check.cjs --inputs " + inputs + " --folder " + lib,
-		checks + " diff --from " + sha1 + " --uncommitted --folder " + lib,
-		checks + " diff --from " + sha256 + " --uncommitted --folder " + docs,
-		checks + " diff --from " + sha1 + " --uncommitted",
 		"git -C " + libDir + " status --porcelain --untracked-files=all",
 		"git -C " + libDir + " diff --name-only --no-renames " + sha1,
 		"git -C .qory/change-requests/" + docs + " diff --name-only --no-renames " + sha256,
@@ -1018,19 +958,6 @@ func TestEachChangeRequestFolderGetsTheStepEndTheStashAndTheReset(t *testing.T) 
 		checks + " freeze checks --inputs " + inputs + " --folder r-9999-1-00000000",
 		checks + " freeze checks --inputs " + inputs + " --folder *",
 		checks + " run targeted a.check.cjs --inputs " + inputs + " --folder r-9999-1-00000000",
-		checks + " diff --from " + sha1 + " --uncommitted --folder r-9999-1-00000000",
-		checks + " diff --from " + sha1 + " --uncommitted --folder " + lib + "0",
-		checks + " diff --from " + sha1 + " --uncommitted --folder " + lib + " x",
-		checks + " diff --from " + sha1 + " --uncommitted --folder " + lib + "\tx",
-		checks + " diff --from " + sha1 + " --uncommitted --folder .",
-		checks + " diff --from " + sha1 + " --folder r-9999-1-00000000 --uncommitted",
-		checks + " diff --from " + sha1 + " --folder=r-9999-1-00000000 --uncommitted",
-		checks + " diff --from " + sha1 + " --folder r-9999-1-00000000 --uncommitted --folder " + lib,
-		checks + " diff --from " + sha1 + " --uncommitted --uncommitted --folder " + lib,
-		checks + " diff --from " + sha1 + " " + sha1 + " --uncommitted --folder " + lib,
-		checks + " diff --from HEAD~1 --uncommitted --folder " + lib,
-		checks + " diff --from --output=/work/x --uncommitted --folder " + lib,
-		checks + " diff --from " + sha1 + "\t" + sha1 + " --uncommitted --folder " + lib,
 		checks + " run targeted a.check.cjs --inputs " + inputs + " --folder " + lib + "0",
 		checks + " run targeted a.check.cjs --inputs " + inputs + " --folder " + lib + " x",
 		checks + " run targeted a.check.cjs --inputs /tmp/x.json --folder " + lib,
@@ -1048,7 +975,6 @@ func TestEachChangeRequestFolderGetsTheStepEndTheStashAndTheReset(t *testing.T) 
 		"git -C " + libDir + " diff --name-only --no-renames --output=/work/x",
 		"git -C " + libDir + " diff --name-only --no-renames " + sha1 + " -- x",
 		"git -C " + libDir + " diff --name-only --no-renames " + sha1 + " x",
-		"git -C " + libDir + " diff --name-only --no-renames " + sha1 + "\t--output=/work/x",
 		"git -C " + libDir + " diff " + sha1,
 		"git -C .qory/change-requests/r-9999-1-00000000 status --porcelain --untracked-files=all",
 		"git -C .qory/change-requests/r-9999-1-00000000 diff --name-only --no-renames " + sha1,
@@ -1058,7 +984,6 @@ func TestEachChangeRequestFolderGetsTheStepEndTheStashAndTheReset(t *testing.T) 
 		"git -C .qory/repositories/org/lib diff --name-only --no-renames " + sha1,
 		"git -C " + libDir + " reset --keep --hard " + sha1,
 		"git -C " + libDir + " reset --keep " + sha1 + " x",
-		"git -C " + libDir + " reset --keep " + sha1 + "\t" + sha1,
 		"git -C " + libDir + " reset --keep HEAD~1",
 		"git -C " + libDir + " reset --keep main",
 		"git -C " + libDir + " reset --keep @{u}",

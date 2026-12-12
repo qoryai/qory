@@ -147,9 +147,15 @@ func TestVerifyChecksTheProcessFields(t *testing.T) {
 		{with("process", "[a]"), "Set process in process.yaml to an object.\n  process is the template's process document, and the value is a list.\n  The file is {file}."},
 		{with("process", "stages"), "Set process in process.yaml to an object.\n  process is the template's process document, and the value is a string.\n  The file is {file}."},
 		{with("process", "3"), "Set process in process.yaml to an object.\n  process is the template's process document, and the value is a number.\n  The file is {file}."},
-		{with("process", "{stages: []}"), "Add schema: qory.process/v1 under process.\n  process has no schema.\n  The file is {file}."},
-		{with("process", "{schema: qory.process/v2, stages: []}"), "Set process.schema to qory.process/v1.\n  process.schema is \"qory.process/v2\".\n  The file is {file}."},
-		{with("process", "{schema: [a], stages: []}"), "Set process.schema to qory.process/v1.\n  process.schema is a list.\n  The file is {file}."},
+		{with("process", "{stages: []}"), "Add schema: qory.process/v2 under process.\n  process has no schema.\n  The file is {file}."},
+		{with("process", "{schema: qory.process/v3, stages: []}"), "Set process.schema to qory.process/v2.\n  process.schema is \"qory.process/v3\".\n  The file is {file}."},
+		{with("process", "{schema: [a], stages: []}"), "Set process.schema to qory.process/v2.\n  process.schema is a list.\n  The file is {file}."},
+		{with("process", "{schema: qory.process/v2, stages: []}"), "Remove the unknown key from process.\n  process has the key \"stages\", and a qory.process/v2 document has only schema, machine, chain_limit, tracks and processes.\n  The file is {file}."},
+		{with("process", "{schema: qory.process/v1, stages: [], processes: []}"), "Set process.schema to qory.process/v2, or remove process.processes.\n  process.processes is a key of qory.process/v2, and process.schema is qory.process/v1.\n  The file is {file}."},
+		{with("process", "{schema: qory.process/v1, stages: [], chain_limit: 5}"), "Set process.schema to qory.process/v2, or remove process.chain_limit.\n  process.chain_limit is a key of qory.process/v2, and process.schema is qory.process/v1.\n  The file is {file}."},
+		{with("process", "{schema: qory.process/v1, stages: [a]}"), "Set entry 1 of process.stages to an object, a stage.\n  Entry 1 of process.stages is a string.\n  The file is {file}."},
+		{with("process", "{schema: qory.process/v1, stages: [{name: A, sequence: {}}]}"), "Set sequence of the stage to a list, or remove it.\n  sequence of stage A is an object.\n  The file is {file}."},
+		{strings.Replace(process, "    - name: Check\n", "    - name: Check\n      shared_run: yes\n", 1), "Set shared_run of the stage to true or false.\n  shared_run of stage Check is a string.\n  The file is {file}."},
 		{with("process", "{schema: qory.process/v1}"), "Add stages under process, the list of the process's stages.\n  process has no stages.\n  The file is {file}."},
 		{with("process", "{schema: qory.process/v1, stages: {a: 1}}"), "Set process.stages to a list of stages.\n  process.stages is an object.\n  The file is {file}."},
 		{strings.Replace(process, "    - name: Check\n", "    - name: Check\n      hands_over: yes\n", 1), "Set hands_over of the stage to true or false.\n  hands_over of stage Check is a string.\n  The file is {file}."},
@@ -372,6 +378,14 @@ func TestProcessSchemaMatchesTheReader(t *testing.T) {
 		{strings.Replace(process, "description: An agent", "description: "+strings.Repeat("w ", 70)+"An agent", 1), true},
 		{strings.Replace(process, "  schema: qory.process/v1\n", "", 1), false},
 		{strings.Replace(process, "schema: qory.process/v1", "schema: qory.process/v2", 1), false},
+		{strings.Replace(process, "schema: qory.process/v1", "schema: qory.process/v3", 1), false},
+		{strings.Replace(process, "  stages:\n", "  start_stage: {from: [st_0000000001], default: st_0000000001}\n  stages:\n", 1), false},
+		{strings.Replace(process, "  stages:\n", "  chain_limit: 5\n  stages:\n", 1), false},
+		{strings.Replace(process, "  stages:\n", "  processes: []\n  stages:\n", 1), false},
+		{strings.Replace(process, "    - name: Check\n", "    - just-a-stage\n    - name: Check\n", 1), false},
+		{strings.Replace(process, "    - name: Check\n", "    - name: Check\n      sequence: {}\n", 1), false},
+		{strings.Replace(process, "    - name: Check\n", "    - name: Check\n      shared_run: true\n", 1), true},
+		{strings.Replace(process, "    - name: Check\n", "    - name: Check\n      shared_run: 1\n", 1), false},
 		{strings.Replace(process, "  stages:\n", "  stages: {}\n  other:\n", 1), false},
 		{strings.Replace(process, "  schema: qory.process/v1\n", "  schema: qory.process/v1\n  machine: small\n", 1), true},
 		{process + "owner: acme\n", false},
@@ -425,10 +439,6 @@ func TestProcessSchemaMatchesTheReader(t *testing.T) {
 		{strings.Replace(staged(""), "id: st_0000000001", "id: 3", 1), false},
 		{strings.Replace(staged(""), "id: st_0000000001", "id: ~", 1), false},
 		{strings.Replace(staged(""), "id: st_0000000001", "id: [st_0000000001]", 1), false},
-		{staged("Answer"), false},
-		{staged("3"), false},
-		{staged("~"), false},
-		{staged("[st_0000000001]"), false},
 		// A stage key that qory does not know passes both, as any unknown key of a stage does.
 		{strings.Replace(staged(""), "      name: Check\n", "      name: Check\n      note: yes\n", 1), true},
 		{strings.Replace(process, "    - name: Check\n", "    - name: Check\n      hands_over: true\n", 1), true},
@@ -461,8 +471,8 @@ func TestProcessSchemaMatchesTheReader(t *testing.T) {
 
 // TestVerifyChecksTheStageIDs is each mistake in the stage ids and process.work_stage: an
 // id in another form, two stages with one id, and a work_stage in another form or that no
-// stage has. Two stages with one id, and a work_stage that no stage has, pass
-// process.schema.json, which cannot state either rule.
+// stage has. Two stages with one id, and any work_stage, pass process.schema.json, which
+// cannot state the rule of the ids and has no work_stage.
 func TestVerifyChecksTheStageIDs(t *testing.T) {
 	schema, err := jsonschema.NewCompiler().Compile("../../contracts/harness/v1/process.schema.json")
 	if err != nil {
@@ -479,8 +489,11 @@ func TestVerifyChecksTheStageIDs(t *testing.T) {
 		{strings.Replace(staged(""), "id: st_0000000002", "id: st_0000000001", 1), "Give each stage of process.stages a different id.\n  Stage Answer and stage Check both have the id st_0000000001.\n  The file is {file}.", true},
 		{staged("st_0000000003"), "Set process.work_stage to the id of a stage in process.stages.\n  process.work_stage is st_0000000003, and no stage has that id.\n  The file is {file}.", true},
 		{strings.Replace(process, "  schema: qory.process/v1\n", "  schema: qory.process/v1\n  work_stage: st_0000000001\n", 1), "Set process.work_stage to the id of a stage in process.stages.\n  process.work_stage is st_0000000001, and no stage has that id.\n  The file is {file}.", true},
-		{staged("Build"), "Set process.work_stage to the id of a stage in process.stages.\n  process.work_stage is \"Build\", and " + form + "\n  The file is {file}.", false},
-		{staged("true"), "Set process.work_stage to the id of a stage in process.stages.\n  process.work_stage is a boolean, and " + form + "\n  The file is {file}.", false},
+		{staged("Build"), "Set process.work_stage to the id of a stage in process.stages.\n  process.work_stage is \"Build\", and " + form + "\n  The file is {file}.", true},
+		{staged("true"), "Set process.work_stage to the id of a stage in process.stages.\n  process.work_stage is a boolean, and " + form + "\n  The file is {file}.", true},
+		{staged("3"), "Set process.work_stage to the id of a stage in process.stages.\n  process.work_stage is a number, and " + form + "\n  The file is {file}.", true},
+		{staged("~"), "Set process.work_stage to the id of a stage in process.stages.\n  process.work_stage is null, and " + form + "\n  The file is {file}.", true},
+		{staged("[st_0000000001]"), "Set process.work_stage to the id of a stage in process.stages.\n  process.work_stage is a list, and " + form + "\n  The file is {file}.", true},
 	} {
 		e := factory(t, c.body)
 		file := filepath.Join(e.Root, "modules", "desk", exports.ProcessFileName)
@@ -513,14 +526,6 @@ func TestVerifyChecksTheStageIDs(t *testing.T) {
 		if err := e.Verify(); err == nil || err.Error() != refusalIn(file, c.want) {
 			t.Errorf("%q: %v\nwant %s", c.body, err, refusalIn(file, c.want))
 		}
-	}
-	// A stage that is no object has no id to check, and the next stage's id is checked.
-	body := strings.Replace(staged(""), "    - id: st_0000000002\n", "    - just-a-stage\n    - id: st_0000000001\n", 1)
-	e := factory(t, body)
-	file := filepath.Join(e.Root, "modules", "desk", exports.ProcessFileName)
-	want := "Give each stage of process.stages a different id.\n  Stage Answer and stage Check both have the id st_0000000001.\n  The file is " + file + "."
-	if err := e.Verify(); err == nil || err.Error() != want {
-		t.Errorf("a stage that is no object: %v\nwant %s", err, want)
 	}
 }
 
