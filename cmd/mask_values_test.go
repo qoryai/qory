@@ -464,7 +464,7 @@ func TestMaskTheComposedFile(t *testing.T) {
 
 		for _, name := range []string{maskKey, "plain"} {
 			file := filepath.Join(dir, name+".yaml")
-			writeFile(t, file, "apiVersion: qory.dev/v1alpha1\nmodules:\n  - name: core\n    source: {path: modules/core}\nworkflows:\n  x:\n    access: write\n")
+			writeFile(t, file, "apiVersion: qory.dev/v1alpha1\nmodules:\n  - name: core\n    source: {path: modules/core}\nworkflows:\n  x:\n    name: X\n    access: write\n")
 
 			args := []string{"harness", "compose", "--runtime", "claude", "-f", file}
 			if name == maskKey {

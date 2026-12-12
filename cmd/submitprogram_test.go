@@ -29,7 +29,7 @@ func newProgramRepo(t *testing.T, access string) (p *pushRepo, log string) {
 	t.Helper()
 	files := programModule()
 	stack := "apiVersion: qory.dev/v1alpha1\ntarget:\n  runtime: claude\nmodules:\n  - name: hello\n    source: {path: modules/hello}\n" +
-		"  - name: forge\n    source: {path: modules/forge}\nworkflows:\n  hello:\n    access: " + access + "\n"
+		"  - name: forge\n    source: {path: modules/forge}\nworkflows:\n  hello:\n    name: Hello\n    access: " + access + "\n"
 	if access == "write" {
 		stack += helloPlan
 	}

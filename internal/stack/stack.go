@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/qoryai/forager/accesskey"
 	"gopkg.in/yaml.v3"
@@ -424,9 +425,9 @@ type Stack struct {
 	// keys to values of any shape, for the scripts of a team that keep their own
 	// settings beside the stack.
 	Extensions map[string]any `yaml:"extensions,omitempty"`
-	// Workflows are the settings of the workflows the stack starts, by name: a
-	// dispatched run starts the skill or command of a workflow's name, as
-	// [WorkflowEntries] lists the names it looks up. A stack file sets them, and so does
+	// Workflows are the settings of the workflows the stack starts, by id, not by
+	// [Workflow.Name]: a dispatched run starts the skill or command of a workflow's id,
+	// as [WorkflowEntries] lists the names it looks up. A stack file sets them, and so does
 	// the harness section of a checkout's qory.yaml that defines a stack; a section that
 	// extends a stack sets none, and [Extend] takes the base's.
 	Workflows map[string]Workflow `yaml:"workflows,omitempty"`
@@ -465,6 +466,15 @@ type Stack struct {
 
 // Workflow is the settings of one workflow of a stack, an entry of workflows.
 type Workflow struct {
+	// Name is name as written: the name a person reads for the workflow, one line of 1
+	// to 60 characters, which no other workflow of the stack has. Every stack requires
+	// it but the one that the harness document of a run's documents defines, see
+	// [NewRunDocument]. The workflow's id stays its key in workflows, and qory keys
+	// nothing on the name.
+	Name string `yaml:"name,omitempty"`
+	// named is whether the entry has the key name, set by [Workflow.UnmarshalYAML]: a
+	// name that is there is checked in a run's harness document too.
+	named bool
 	// Access is access as written, the access level the workflow declares for what a
 	// dispatched run of the workflow works on: read, write-no-push, or write, "" when the
 	// workflow sets none. [Stack.AccessOf] reads "" as read.
@@ -609,35 +619,104 @@ func (b *BeforeSession) validate(name string) error {
 		return refuse("Set before_session.pinned_by.member to a member path, such as criteria.version.",
 			"A member path is one name, or names joined by dots, each of "+nameForm+".", b.PinnedBy.Member)
 	case !workflowName.MatchString(b.PushedBy):
-		return refuse("Set before_session.pushed_by to a workflow name.",
-			"A workflow name is a lower-case letter, then up to 54 lower-case letters, digits, and hyphens, 55 characters at most.", b.PushedBy)
+		return refuse("Set before_session.pushed_by to a workflow id.",
+			"A workflow id is a lower-case letter, then up to 54 lower-case letters, digits, and hyphens, 55 characters at most.", b.PushedBy)
 	}
 	return nil
 }
 
+// maxWorkflowName is the most characters a workflow's name has, as a stage's name.
+const maxWorkflowName = 60
+
+// validateName refuses the name of the workflow id that is not one line of 1 to
+// [maxWorkflowName] characters, not only spaces as [unicode.IsSpace] has them. A workflow
+// with no key name passes only when required is false, in a run's harness document. A
+// name that is not one line is never printed.
+func (w *Workflow) validateName(id string, required bool) error {
+	place := fmt.Sprintf("workflows.%s is in %s.", id, exports.FilePlace)
+	if strings.TrimSpace(w.Name) == "" {
+		if !required && !w.named && w.Name == "" {
+			return nil
+		}
+		return exports.Refuse(fmt.Sprintf("Add workflows.%s.name, at most %d characters.", id, maxWorkflowName),
+			"The workflow has no name, which a person reads in place of its id.", place)
+	}
+	if why := exports.NotOneLine(w.Name); why != "" {
+		return exports.Refuse(fmt.Sprintf("Set workflows.%s.name to one line of text.", id), "The name "+why+".", place)
+	}
+	if n := utf8.RuneCountInString(w.Name); n > maxWorkflowName {
+		return exports.Refuse(fmt.Sprintf("Shorten workflows.%s.name to %d characters.", id, maxWorkflowName),
+			fmt.Sprintf("The name has %d characters, and a name has at most %d.", n, maxWorkflowName), place)
+	}
+	return nil
+}
+
+// validateNamesDiffer refuses two workflows of the stack with the same name, as
+// [sameName] compares them. A workflow with no name, which only a run's harness document
+// has, is left out. The names are one line each, since
+// [Workflow.validateName] ran first.
+func (p *Stack) validateNamesDiffer() error {
+	named := map[string]string{}
+	for _, id := range slices.Sorted(maps.Keys(p.Workflows)) {
+		name := p.Workflows[id].Name
+		if name == "" {
+			continue
+		}
+		other, ok := named[sameName(name)]
+		if !ok {
+			named[sameName(name)] = id
+			continue
+		}
+		first := p.Workflows[other].Name
+		if first == name {
+			return exports.Refuse(fmt.Sprintf("Change the name of workflows.%s.", id),
+				fmt.Sprintf("workflows.%s has the same name, %s.", other, exports.Value(name, true)),
+				"Both workflows are in "+exports.FilePlace+".")
+		}
+		return exports.Refuse(fmt.Sprintf("Change the name of workflows.%s.", id),
+			fmt.Sprintf("The name of workflows.%s is %s, and the name of workflows.%s is %s.", other, exports.Value(first, true), id, exports.Value(name, true)),
+			"Two names that differ only in case or spaces are the same.",
+			"Both workflows are in "+exports.FilePlace+".")
+	}
+	return nil
+}
+
+// sameName is name as two names are compared: in lower case, with each run of spaces one
+// space and none at either end.
+func sameName(name string) string {
+	return strings.ToLower(strings.Join(strings.Fields(name), " "))
+}
+
 // workflowKeys are the keys of a workflow entry.
-var workflowKeys = []string{"access", "judges", "review_group", "tier", "plan", "hook_points", "before_session"}
+var workflowKeys = []string{"name", "access", "judges", "review_group", "tier", "plan", "hook_points", "before_session"}
 
 // UnmarshalYAML reads an entry of workflows. judges is read only as true or false: the
 // decoder reads a quoted y, yes, on, n, no or off as a boolean, and qory does not.
-// review_group is read only as a non-empty string: the decoder reads a number or a
-// boolean into a string field, and qory does not. A key
+// name is read only as a string or null, and review_group only as a non-empty string:
+// the decoder reads a number or a boolean into a string field, and qory does not. A key
 // that the entry does not have is reported as the decoder reports an unknown field: the
 // decode of the entry into plain runs without the decoder's check of keys.
 func (w *Workflow) UnmarshalYAML(n *yaml.Node) error {
 	type plain Workflow
 	var problems []string
+	named := false
 	if n.Kind == yaml.MappingNode {
 		for i := 0; i+1 < len(n.Content); i += 2 {
 			key, value := n.Content[i], n.Content[i+1]
 			if value.Kind == yaml.AliasNode {
 				value = value.Alias
 			}
+			if key.Value == "name" {
+				named = true
+			}
 			switch {
 			case !slices.Contains(workflowKeys, key.Value):
 				problems = append(problems, fmt.Sprintf("line %d: field %s not found in type stack.Workflow", key.Line, key.Value))
 			case key.Value == "judges" && (value.Kind != yaml.ScalarNode || value.ShortTag() != "!!bool" || (value.Value != "true" && value.Value != "false")):
 				problems = append(problems, fmt.Sprintf("line %d: cannot unmarshal %s into bool", value.Line, value.ShortTag()))
+			// An empty or null name reaches validate, whose refusal starts with the fix.
+			case key.Value == "name" && (value.Kind != yaml.ScalarNode || (value.ShortTag() != "!!str" && value.ShortTag() != "!!null")):
+				problems = append(problems, fmt.Sprintf("line %d: cannot unmarshal %s into string", value.Line, value.ShortTag()))
 			case key.Value == "review_group" && (value.Kind != yaml.ScalarNode || value.ShortTag() != "!!str" || value.Value == ""):
 				problems = append(problems, fmt.Sprintf("line %d: cannot unmarshal %s into string", value.Line, value.ShortTag()))
 			// The decoder leaves the pointer nil for before_session: null, which the schema
@@ -661,6 +740,7 @@ func (w *Workflow) UnmarshalYAML(n *yaml.Node) error {
 		return err
 	}
 	*w = Workflow(p)
+	w.named = named
 	return nil
 }
 
@@ -872,7 +952,7 @@ func loadFile(path string) (*Stack, error) {
 	if err := p.locate(); err != nil {
 		return nil, err
 	}
-	if err := p.validate(false); err != nil {
+	if err := p.validate(false, false); err != nil {
 		return nil, inPath(path, err)
 	}
 	// The repository delivering the stack states the qory it needs once, in its
@@ -914,6 +994,18 @@ func (p *Stack) locate() error {
 // read at path: the checkout's own stack when it sets a target, or, when it selects a
 // stack under extends, the document that appends to that base.
 func NewCompose(path string, p *Stack) (*Stack, error) {
+	return newCompose(path, p, false)
+}
+
+// NewRunDocument is [NewCompose] for the harness document of a run's documents, which
+// qory run writes to a file in the run's folder: its workflows may have no name, since
+// Qory Apiary sends none, and a run needs none. It is the one document read so.
+func NewRunDocument(path string, p *Stack) (*Stack, error) {
+	return newCompose(path, p, true)
+}
+
+// newCompose is [NewCompose], and [NewRunDocument] when runDocument is true.
+func newCompose(path string, p *Stack, runDocument bool) (*Stack, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
@@ -922,7 +1014,7 @@ func NewCompose(path string, p *Stack) (*Stack, error) {
 	if err := p.locate(); err != nil {
 		return nil, err
 	}
-	if err := p.validate(true); err != nil {
+	if err := p.validate(true, runDocument); err != nil {
 		return nil, inPath(path, err)
 	}
 	return p, nil
@@ -950,9 +1042,11 @@ func (p *Stack) extends() bool {
 // stack, each with a name or a source, no name twice, excludes and onlys over known
 // kinds and parts, an exclude beside an only that lists entries the only does not, links
 // that are one path segment and listed once, extensions that are maps, and an extending
-// block over known kinds without hooks and servers. Whether a source contains a module,
-// and whether its manifest defines the name the entry sets, is the compose's check.
-func (p *Stack) validate(compose bool) error {
+// block over known kinds without hooks and servers, and a name of one line of 1 to 60
+// characters on each workflow, but in a run's harness document only on a workflow that
+// sets one (runDocument), no two the same. Whether a source contains a module, and whether its
+// manifest defines the name the entry sets, is the compose's check.
+func (p *Stack) validate(compose, runDocument bool) error {
 	current, err := exports.ResolveAPIVersion(p.APIVersion)
 	if err != nil {
 		return err
@@ -1028,9 +1122,12 @@ func (p *Stack) validate(compose bool) error {
 	}
 	for _, name := range slices.Sorted(maps.Keys(p.Workflows)) {
 		if !workflowName.MatchString(name) {
-			return exports.Refuse("Rename the workflow "+accesskey.ShownName(name, true)+".", "A workflow name is a lower-case letter, then up to 54 lower-case letters, digits, and hyphens, 55 characters at most.", "workflows is in "+exports.FilePlace+".")
+			return exports.Refuse("Change the workflow id "+accesskey.ShownName(name, true)+".", "A workflow id is a lower-case letter, then up to 54 lower-case letters, digits, and hyphens, 55 characters at most.", "workflows is in "+exports.FilePlace+".")
 		}
 		w := p.Workflows[name]
+		if err := w.validateName(name, !runDocument); err != nil {
+			return err
+		}
 		if w.Access != "" && w.Access != AccessRead && w.Access != AccessWriteNoPush &&
 			w.Access != AccessWrite {
 			return exports.Refuse(
@@ -1071,6 +1168,9 @@ func (p *Stack) validate(compose bool) error {
 		if err := w.BeforeSession.validate(name); err != nil {
 			return err
 		}
+	}
+	if err := p.validateNamesDiffer(); err != nil {
+		return err
 	}
 	for _, name := range slices.Sorted(maps.Keys(p.RuntimePins)) {
 		if !slices.Contains(runtimeinstall.Runtimes(), name) {

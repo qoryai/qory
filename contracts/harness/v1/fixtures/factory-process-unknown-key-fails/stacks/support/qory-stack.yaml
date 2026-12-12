@@ -3,5 +3,5 @@ modules:
   - name: support-desk
 extending: {}
 workflows:
-  draft-an-answer: {access: read}
-  check-the-tone: {access: read}
+  draft-an-answer: {name: Draft an answer, access: read}
+  check-the-tone: {name: Check the tone, access: read}

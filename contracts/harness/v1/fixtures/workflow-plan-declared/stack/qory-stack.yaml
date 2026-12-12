@@ -6,9 +6,12 @@ modules:
 extending: {}
 workflows:
   fix:
+    name: Fix
     access: write
     plan: change-plan
   review:
+    name: Review
     access: read
   stage:
+    name: Stage
     access: write-no-push

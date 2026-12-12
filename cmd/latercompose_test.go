@@ -25,7 +25,7 @@ func notesSkill(text string) string {
 // the forge's acme/site at main, the module local at harness, and the workflow hello at
 // access, with more modules after them.
 func checkoutHarness(url, access string, more ...string) string {
-	workflow := "    hello:\n      access: " + access + "\n"
+	workflow := "    hello:\n      name: Hello\n      access: " + access + "\n"
 	if access == "write" {
 		workflow += "      plan: change-plan\n"
 	}

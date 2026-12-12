@@ -5,4 +5,4 @@ modules:
     source: {path: modules/software-factory}
 extending: {}
 workflows:
-  capture-demos: {access: write}
+  record-demos: {name: Record demos, access: write}

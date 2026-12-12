@@ -644,7 +644,7 @@ func newPushRepoWith(t *testing.T, access string, extra map[string]string) *push
 	h := newHostFetch(t, "", "main")
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	stack := "apiVersion: qory.dev/v1alpha1\ntarget:\n  runtime: claude\nmodules:\n  - name: hello\n    source: {path: modules/hello}\n"
-	workflow := "workflows:\n  hello:\n    access: " + access + "\n"
+	workflow := "workflows:\n  hello:\n    name: Hello\n    access: " + access + "\n"
 	if access == "write" {
 		workflow += helloPlan
 	}
@@ -3645,7 +3645,7 @@ func replyRepo(t *testing.T) (*pushRepo, *string) {
 func replyRepoWith(t *testing.T, process string) (*pushRepo, *string) {
 	t.Helper()
 	stackFiles := helloFiles(t)
-	stackFiles["examples/hello/qory-stack.yaml"] = withExtendable(stackFiles["examples/hello/qory-stack.yaml"]) + "workflows:\n  hello:\n    access: write\n"
+	stackFiles["examples/hello/qory-stack.yaml"] = withExtendable(stackFiles["examples/hello/qory-stack.yaml"]) + "workflows:\n  hello:\n    name: Hello\n    access: write\n"
 	stackFiles["examples/hello/modules/hello/process.yaml"] = process
 	p := newPushRepoWith(t, "write", stackFiles)
 	p.repositories = ""

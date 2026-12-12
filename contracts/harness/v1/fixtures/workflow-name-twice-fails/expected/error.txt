@@ -1,0 +1,3 @@
+Change the name of workflows.b.
+  workflows.a has the same name, "Review the change".
+  Both workflows are in stack/qory-stack.yaml.

@@ -12,6 +12,7 @@ import (
 
 	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/render/claude"
+	"github.com/qoryai/qory/internal/stack"
 )
 
 // checkWriterGuard is the check-writer guard of Claude Code.
@@ -296,7 +297,7 @@ var deniedForms = []string{
 	checks + " lock " + artifacts + "/acceptance-lock.json",
 	checks + " scope checks --inputs /tmp/other/inputs.json",
 	checks + " scope plan --inputs " + inputs,
-	checks + " step begin checks implement-changes --inputs " + inputs + " a.json",
+	checks + " step begin checks implement-plan --inputs " + inputs + " a.json",
 	checks + " step begin build write-acceptance-checks --inputs " + inputs + " a.json",
 	checks + " step end build done",
 	checks + " step end checks done --report r --attempt a --pushed build-ledger/main/3",
@@ -593,9 +594,12 @@ func TestCheckWriterSettingsStops(t *testing.T) {
 // the command that the agent types for it.
 type skillCommand struct{ file, text, typed string }
 
-// The skill files that write the session's commands.
+// writeChecks is the skill of the session's workflow, which the module software-factory
+// ships.
+var writeChecks = "software-factory/skills/" + stack.WorkflowEntry(places.Workflow) + "/SKILL.md"
+
+// The other skill files that write the session's commands.
 const (
-	writeChecks     = "software-factory/skills/workflow-write-acceptance-checks/SKILL.md"
 	runArtifacts    = "core/skills/run-artifacts/SKILL.md"
 	runningWorkflow = "core/skills/running-a-workflow/SKILL.md"
 	softwareFlow    = "software-factory/skills/running-a-software-workflow/SKILL.md"
@@ -685,14 +689,18 @@ func TestCheckWriterCommandsAreTheSkillsCommands(t *testing.T) {
 		// done`, or with a parameter, such as `check <type> --inputs <input file> <file>...`,
 		// so the test reads its verb, the first word, after a backquote or checks.cjs. Any
 		// other line is in its file as it is, with a placeholder such as <folder> for each *.
-		text := read(f.Place)
+		file := f.Place
+		if file == render.WorkflowSkill {
+			file = writeChecks
+		}
+		text := read(file)
 		if rest, ok := strings.CutPrefix(f.Form, "{checks} "); ok {
 			verb := strings.Fields(rest)[0]
 			if !strings.Contains(text, "`"+verb) && !strings.Contains(text, "checks.cjs "+verb) {
-				t.Errorf("%s does not write the verb %s of %s", f.Place, verb, f.Form)
+				t.Errorf("%s does not write the verb %s of %s", file, verb, f.Form)
 			}
 		} else if want := placeholders(f.Form); !want.MatchString(text) {
-			t.Errorf("%s does not write %s", f.Place, want)
+			t.Errorf("%s does not write %s", file, want)
 		}
 		for _, c := range f.Commands(places, claude.CheckWriterSkills(home)) {
 			used["Bash("+c+")"] = true

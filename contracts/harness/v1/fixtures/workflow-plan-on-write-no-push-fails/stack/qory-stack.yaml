@@ -6,5 +6,6 @@ modules:
 extending: {}
 workflows:
   fix:
+    name: Fix
     access: write-no-push
     plan: change-plan

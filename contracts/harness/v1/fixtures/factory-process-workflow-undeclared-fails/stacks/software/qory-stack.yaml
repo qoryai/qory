@@ -3,4 +3,4 @@ modules:
   - name: software-factory
 extending: {}
 workflows:
-  plan-a-change: {access: read}
+  plan-a-change: {name: Plan a change, access: read}

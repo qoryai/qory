@@ -250,7 +250,7 @@ func TestApiaryRunListStopsAtAWrongValue(t *testing.T) {
 	fixes := map[string]string{
 		"--workspace": "Pass --workspace as <org>/<workspace>, such as acme/web: two slugs of a-z, 0-9 and -.",
 		"--work-item": "Pass --work-item as the work item's number in the workspace, such as 7.",
-		"--workflow":  "Pass --workflow as a workflow's name, such as hello: a-z, then a-z, 0-9 and -.",
+		"--workflow":  "Pass --workflow as a workflow's id, such as hello: a-z, then a-z, 0-9 and -.",
 		"--state":     "Pass --state as one of pending, running, completed, failed, cancelled, stopped or lost.",
 		"--since":     "Pass --since as a duration, such as 1h, or a time, such as 2026-11-01T09:00:00Z.",
 		"--limit":     "Pass --limit as a number from 1 to 100.",

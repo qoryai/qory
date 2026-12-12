@@ -1,3 +1,3 @@
-Declare explore-a-ticket in stack software, or remove it from stage Explore.
-  Stage Explore of modules/software-factory/process.yaml runs explore-a-ticket, and stack software does not declare it under workflows.
+Declare analyze-request in stack software, or remove it from stage Explore.
+  Stage Explore of modules/software-factory/process.yaml runs analyze-request, and stack software does not declare it under workflows.
   The stack is in stacks/software/qory-stack.yaml.

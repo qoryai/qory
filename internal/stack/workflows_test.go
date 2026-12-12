@@ -2,6 +2,7 @@ package stack
 
 import (
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -10,9 +11,45 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// withWorkflows is a valid stack with workflows set to body.
+// withWorkflows is a valid stack with workflows set to body, each entry of body, a line
+// "  <id>:" at an indent of two spaces before a key at no indent, with the name <id>
+// added: as the first key of a flow mapping, else on the line after it.
 func withWorkflows(body string) string {
-	return valid + "workflows:\n" + body
+	return valid + "workflows:\n" + named(body)
+}
+
+// entryLine is a workflow entry of a body of [withWorkflows]: its id and what follows
+// the colon.
+var entryLine = regexp.MustCompile(`^  ([^\s:#][^:]*):(.*)$`)
+
+// named is body with the name <id> added to each workflow entry, see [withWorkflows].
+func named(body string) string {
+	lines := strings.Split(body, "\n")
+	var out []string
+	inside := true
+	for _, l := range lines {
+		// A key at no indent, such as extending, ends workflows.
+		if l != "" && !strings.HasPrefix(l, " ") {
+			inside = false
+		}
+		m := entryLine.FindStringSubmatch(l)
+		if !inside || m == nil {
+			out = append(out, l)
+			continue
+		}
+		id, rest := m[1], strings.TrimSpace(m[2])
+		switch {
+		case strings.HasPrefix(rest, "{}"):
+			out = append(out, "  "+id+": {name: "+id+"}"+rest[2:])
+		case strings.HasPrefix(rest, "{"):
+			out = append(out, "  "+id+": {name: "+id+", "+rest[1:])
+		case rest == "":
+			out = append(out, l, "    name: "+id)
+		default:
+			out = append(out, l)
+		}
+	}
+	return strings.Join(out, "\n")
 }
 
 // TestLoadReadsTheWorkflows reads each workflow listed by its name, and a stack with
@@ -257,8 +294,8 @@ func TestLoadRefusesABrokenWorkflow(t *testing.T) {
 	for _, c := range []struct {
 		body, want string
 	}{
-		{"  Hello: {}\n", "Rename the workflow \"Hello\".\n  A workflow name is a lower-case letter, then up to 54 lower-case letters, digits, and hyphens, 55 characters at most.\n  workflows is in {path}."},
-		{"  hello_there: {}\n", "Rename the workflow \"hello_there\".\n  A workflow name is a lower-case letter, then up to 54 lower-case letters, digits, and hyphens, 55 characters at most.\n  workflows is in {path}."},
+		{"  Hello: {}\n", "Change the workflow id \"Hello\".\n  A workflow id is a lower-case letter, then up to 54 lower-case letters, digits, and hyphens, 55 characters at most.\n  workflows is in {path}."},
+		{"  hello_there: {}\n", "Change the workflow id \"hello_there\".\n  A workflow id is a lower-case letter, then up to 54 lower-case letters, digits, and hyphens, 55 characters at most.\n  workflows is in {path}."},
 		{"  hello:\n    access: admin\n", "Set workflows.hello.access to a valid level.\n" +
 			"  The levels are read, write-no-push, and write.\n  The value is \"admin\".\n" +
 			"  workflows.hello is in {path}."},
@@ -280,16 +317,16 @@ func TestLoadRefusesABrokenWorkflow(t *testing.T) {
 }
 
 // TestExtendTakesTheBaseWorkflows is a checkout's qory.yaml extending a stack: the
-// stack that composes has the base's workflows.
+// stack that composes has the base's workflows, with their names.
 func TestExtendTakesTheBaseWorkflows(t *testing.T) {
 	base := &Stack{Modules: []Module{{Name: "core", Source: Source{Path: "modules/core"}}}, Extending: &Extending{},
-		Workflows: map[string]Workflow{"hello": {Access: AccessWrite}}, Root: "/repo", File: "/repo/qory-stack.yaml"}
+		Workflows: map[string]Workflow{"hello": {Name: "Say hello", Access: AccessWrite}}, Root: "/repo", File: "/repo/qory-stack.yaml"}
 	p := &Stack{Extends: Source{Path: "../base"}, File: "/app/qory-stack.yaml"}
 	out, err := Extend(base, p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.AccessOf("hello") != AccessWrite {
+	if out.AccessOf("hello") != AccessWrite || out.Workflows["hello"].Name != "Say hello" {
 		t.Errorf("workflows %+v", out.Workflows)
 	}
 }
@@ -360,7 +397,7 @@ func TestNewComposeReadsTheWorkflowsOfADefinedStack(t *testing.T) {
 	defined := func(w map[string]Workflow) *Stack {
 		return &Stack{Target: Target{Runtimes: Runtimes{"claude"}}, Modules: []Module{{Name: "app"}}, Workflows: w}
 	}
-	p, err := compose(t, defined(map[string]Workflow{"fix": {Access: AccessWrite}, "review": {}}))
+	p, err := compose(t, defined(map[string]Workflow{"fix": {Name: "Fix", Access: AccessWrite}, "review": {Name: "Review"}}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +408,7 @@ func TestNewComposeReadsTheWorkflowsOfADefinedStack(t *testing.T) {
 		w    Workflow
 		want string
 	}{
-		{Workflow{Access: "admin"}, "to a valid level.\n" +
+		{Workflow{Name: "Fix", Access: "admin"}, "to a valid level.\n" +
 			"  The levels are read, write-no-push, and write.\n" +
 			"  The value is \"admin\".\n  workflows.fix is in "},
 	} {
@@ -405,7 +442,7 @@ func TestAWorkflowNameHasAtMost55Characters(t *testing.T) {
 		t.Errorf("the prefixed name has %d characters, want 64", got)
 	}
 	over := limit + "a"
-	want := `Rename the workflow "` + over + "\".\n  A workflow name is a lower-case letter, then up to 54 lower-case letters, digits, and hyphens, 55 characters at most."
+	want := `Change the workflow id "` + over + "\".\n  A workflow id is a lower-case letter, then up to 54 lower-case letters, digits, and hyphens, 55 characters at most."
 	if _, err := Load(write(t, withWorkflows("  "+over+": {}\n"))); err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("56 characters: %v\nwant %s", err, want)
 	}
@@ -498,8 +535,8 @@ func TestLoadRefusesABeforeSessionValueOutsideItsForm(t *testing.T) {
 	pinArtifact := "Set before_session.pinned_by.artifact to an artifact type.\n" + artifactForm
 	pinMember := "Set before_session.pinned_by.member to a member path, such as criteria.version.\n" +
 		"  A member path is one name, or names joined by dots, each of lowercase letters, digits, and underscores, starting with a letter.\n"
-	pushedBy := "Set before_session.pushed_by to a workflow name.\n" +
-		"  A workflow name is a lower-case letter, then up to 54 lower-case letters, digits, and hyphens, 55 characters at most.\n"
+	pushedBy := "Set before_session.pushed_by to a workflow id.\n" +
+		"  A workflow id is a lower-case letter, then up to 54 lower-case letters, digits, and hyphens, 55 characters at most.\n"
 	value := func(v string) string { return "  The value is \"" + v + "\".\n" }
 	for _, c := range []struct{ body, want string }{
 		{"artifact: Check-Lock, member: m, " + beforeKeys, artifact + value("Check-Lock")},

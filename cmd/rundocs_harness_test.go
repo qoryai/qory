@@ -323,7 +323,7 @@ func (r harnessRun) noHarnessFile(t *testing.T) {
 func TestARunCodeComposesTheWorkspacesHarnessThroughTheStackProxy(t *testing.T) {
 	r := codeHarness{
 		stack: func(s string) string {
-			return withTools(toolsURL, toolsRef)(s) + "workflows:\n  hello:\n    access: write\n"
+			return withTools(toolsURL, toolsRef)(s) + "workflows:\n  hello:\n    name: Hello\n    access: write\n"
 		},
 		change: func(d map[string]any) { d["time_limit_minutes"] = 300 },
 		tools:  toolsModule(),
@@ -647,7 +647,7 @@ func TestARunCodeOfAHiddenHarnessThatFailsShowsNoAddress(t *testing.T) {
 func TestARunCodeWithoutAHarnessDocumentComposesTheCheckoutsFile(t *testing.T) {
 	for _, shown := range []bool{false, true} {
 		t.Run(fmt.Sprintf("shown %v", shown), func(t *testing.T) {
-			r := codeHarness{checkout: true, shown: shown, stack: func(s string) string { return s + "workflows:\n  hello:\n    access: write\n" },
+			r := codeHarness{checkout: true, shown: shown, stack: func(s string) string { return s + "workflows:\n  hello:\n    name: Hello\n    access: write\n" },
 				change: func(d map[string]any) { d["time_limit_minutes"] = 300 }}.run(t)
 			if !errors.Is(r.err, cmd.ErrJoinedNowhere) || !r.joined {
 				t.Fatalf("%v (exit %d), want the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
@@ -1098,7 +1098,7 @@ func TestARunChecksTheProcessOfAFetchedExportedModule(t *testing.T) {
 			modules: []map[string]any{{"name": "tools", "source": map[string]any{"git": toolsURL, "ref": toolsRef, "module": "tools"}}},
 			tools: map[string]string{
 				"qory.yaml":                         "apiVersion: qory.dev/v1alpha1\nexports:\n  stacks: [support]\n  modules: [tools]\n",
-				"stacks/support/qory-stack.yaml":    "apiVersion: qory.dev/v1alpha1\nmodules: [{name: tools}]\nworkflows:\n  draft-an-answer: {access: read}\n",
+				"stacks/support/qory-stack.yaml":    "apiVersion: qory.dev/v1alpha1\nmodules: [{name: tools}]\nworkflows:\n  draft-an-answer: {name: Draft an answer, access: read}\n",
 				"modules/tools/qory-module.yaml":    "apiVersion: qory.dev/v1alpha1\nname: tools\n",
 				"modules/tools/AGENTS.md":           "# Tools\n",
 				"modules/tools/process.yaml":        process,
@@ -1199,7 +1199,7 @@ func TestAHarnessDocumentWhosePathLeadsOutStops(t *testing.T) {
 // document binds a role of each of two kinds, by kind and then by role: the documents
 // pass qory's checks and the harness composes, so the session joins.
 func TestARunCodeWhoseHarnessBindsByKindComposes(t *testing.T) {
-	writes := func(s string) string { return s + "workflows:\n  hello:\n    access: write\n" }
+	writes := func(s string) string { return s + "workflows:\n  hello:\n    name: Hello\n    access: write\n" }
 	r := runFromCodeWith(t, behindAWall(t), nil, writes, harnessBind(map[string]any{"commands": map[string]any{"greeting": "hello"}, "skills": map[string]any{"welcome": "greet"}}))
 	if !errors.Is(r.err, cmd.ErrJoinedNowhere) || !r.joined {
 		t.Fatalf("%v (exit %d), want the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
@@ -1213,7 +1213,7 @@ func TestARunCodeWhoseHarnessBindsByKindComposes(t *testing.T) {
 // must_understand lists the key fail qory's checks, and the run stops before the session
 // joins, exit 1.
 func TestARunCodeWhoseHarnessBindsFlat(t *testing.T) {
-	writes := func(s string) string { return s + "workflows:\n  hello:\n    access: write\n" }
+	writes := func(s string) string { return s + "workflows:\n  hello:\n    name: Hello\n    access: write\n" }
 	flat := harnessBind(map[string]any{"commands/greeting": "hello"})
 	t.Run("composes", func(t *testing.T) {
 		r := runFromCodeWith(t, behindAWall(t), nil, writes, flat)
@@ -1245,7 +1245,7 @@ func TestARunCodeWhoseHarnessBindsAGroupRoleToAListComposes(t *testing.T) {
 	// The test reads the run's home once the run is over.
 	t.Cleanup(cmd.KeepRunHomes())
 	stackFile := func(s string) string {
-		return s + "  - name: review\n    source: {path: modules/review}\nworkflows:\n  hello:\n    access: write\n"
+		return s + "  - name: review\n    source: {path: modules/review}\nworkflows:\n  hello:\n    name: Hello\n    access: write\n"
 	}
 	agent := func(name string) string {
 		return "---\nname: " + name + "\ndescription: " + name + "\n---\n\nReviews the change.\n"

@@ -3,4 +3,4 @@ modules:
   - name: software-factory
 extending: {}
 workflows:
-  explore-a-ticket: {access: read}
+  analyze-request: {name: Analyze request, access: read}

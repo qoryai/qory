@@ -7,5 +7,6 @@ harness:
       source: {path: modules/core}
   workflows:
     fix:
+      name: Fix
       access: write
       plan: change-plan

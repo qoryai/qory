@@ -18,7 +18,7 @@ import (
 // module hello.
 func branchStack(limit, modules string) string {
 	return ownStack("apiVersion: qory.dev/v1alpha1\ntarget:\n  runtime: claude\nmodules:\n  - name: hello\n    source: {path: modules/hello}\n" + modules +
-		"extensions:\n  software-factory:\n    command_limits_minutes: {build: " + limit + "}\nworkflows:\n  hello:\n    access: write\n")
+		"extensions:\n  software-factory:\n    command_limits_minutes: {build: " + limit + "}\nworkflows:\n  hello:\n    name: Hello\n    access: write\n")
 }
 
 // branchMarker is a line that a commit on the work item's branch writes into a file of
