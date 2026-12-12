@@ -95,6 +95,7 @@ var theAllowList = []string{
 	"Bash(" + checks + " check questions --inputs " + inputs + " " + artifacts + "/questions.json)",
 	"Bash(" + checks + " findings open " + in + "/open-findings.json)",
 	"Bash(" + checks + " fixes)",
+	"Bash(" + checks + " diff --from * --uncommitted)",
 	"Bash(" + checks + " run targeted * --inputs " + inputs + ")",
 	"Bash(/qory/qory work-item show)",
 	"Bash(/qory/qory artifact pull)",
@@ -113,6 +114,7 @@ var theAllowList = []string{
 	"Bash(ls -a *)",
 	"Bash(find * -name *)",
 	"Bash(grep -r -n -I --exclude-from=" + secretFiles + " -- *)",
+	"Bash(grep -a -n -- '' " + artifacts + "/*)",
 	"Edit(//work/**)",
 	"Edit(//workspace/**)",
 	"Read(//tmp/qory-artifacts/**)",
@@ -150,9 +152,17 @@ func TestCheckWriterSettingsAllowOnlyTheSessionsCommands(t *testing.T) {
 		"Bash(find *-exec*)", "Bash(find *-ok*)", "Bash(find *-delete*)", "Bash(find *-fprint*)", "Bash(find *-fls*)",
 		"Bash(find *-files0-from*)",
 		"Bash(" + git + " diff --name-only --no-renames -*)", "Bash(" + git + " diff --name-only --no-renames * *)",
-		"Bash(" + git + " reset --keep -*)", "Bash(" + git + " reset --keep * *)"}
+		"Bash(" + git + " diff --name-only --no-renames *\t*)",
+		"Bash(" + git + " reset --keep -*)", "Bash(" + git + " reset --keep * *)", "Bash(" + git + " reset --keep *\t*)",
+		"Bash(" + checks + " diff --from -*)", "Bash(" + checks + " diff --from * * --uncommitted)",
+		"Bash(" + checks + " diff --from *\t*)",
+		"Bash(grep -a -n -- '' -*)", "Bash(grep -a -n -- '' * *)", "Bash(grep -a -n -- '' *\t*)",
+		"Bash(grep -a -n -- '' *..*)", "Bash(grep -a -n -- '' *?*)", "Bash(grep -a -n -- '' *[*)"}
 	for _, c := range "ghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ~^@/._{}" {
 		wantDeny = append(wantDeny, "Bash("+git+" reset --keep *"+string(c)+"*)")
+	}
+	for _, c := range "ghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ~^@/._{}" {
+		wantDeny = append(wantDeny, "Bash("+checks+" diff --from *"+string(c)+"* --uncommitted)")
 	}
 	wantDeny = append(wantDeny, "Edit(//work/**/.git)", "Edit(//work/**/.git/**)", "Edit(//workspace/**/.git)", "Edit(//workspace/**/.git/**)")
 	if !slices.Equal(strs(p["deny"]), wantDeny) {
@@ -377,8 +387,10 @@ var deniedForms = []string{
 	git + " diff --name-only --no-renames --output=.git/config " + sha1,
 	git + " diff --name-only --no-renames " + sha1 + " --output=/tmp/x",
 	git + " diff --name-only --no-renames " + sha1 + " -- x",
+	git + " diff --name-only --no-renames " + sha1 + "\t--output=/tmp/x",
 	git + " reset --keep --hard " + sha1,
 	git + " reset --keep " + sha1 + " x",
+	git + " reset --keep " + sha1 + "\t" + sha1,
 	git + " reset --keep HEAD~1",
 	git + " reset --keep main",
 	git + " reset --keep @{u}",
@@ -387,6 +399,24 @@ var deniedForms = []string{
 	git + " reset --keep " + sha1 + "^",
 	git + " reset --hard " + sha1,
 	git + " reset " + sha1,
+	checks + " diff --from " + sha1,
+	checks + " diff --from HEAD~1 --uncommitted",
+	checks + " diff --from main --uncommitted",
+	checks + " diff --from " + sha1 + " " + sha1 + " --uncommitted",
+	checks + " diff --from --output=/work/.git/config --uncommitted",
+	checks + " diff --from " + sha1 + " --output=/tmp/x --uncommitted",
+	checks + " diff --from " + sha1 + " --uncommitted x",
+	checks + " diff --from " + sha1 + "\t" + sha1 + " --uncommitted",
+	"grep -a -n -- '' " + artifacts + "/build-plan/main/v2/build-plan.md x",
+	"grep -a -n -- '' " + artifacts + "/build-plan/main/v2/build-plan.md\t/work/.env",
+	"grep -a -n -- '' " + artifacts + "/?./?./work/.env",
+	"grep -a -n -- '' " + artifacts + "/[.][.]/work/.env",
+	"grep -a -n -- '' " + artifacts + "/build-plan/main/v2/build-plan.md /work/.env",
+	"grep -a -n -- '' " + artifacts + "/../../work/.env",
+	"grep -a -n -- '' /work/.env",
+	"grep -a -n -- '' -r " + artifacts + "/x",
+	"grep -a -n -- 'x' " + artifacts + "/build-plan/main/v2/build-plan.md",
+	"grep -a -n -- '' " + artifacts + "/x | sh",
 	git + " stash push",
 	git + " stash push --include-untracked -- ':/'",
 	git + " stash push --include-untracked -- ':/' ':!/.qory' ':!/src'",
@@ -423,6 +453,8 @@ var allowedForms = []string{
 	checks + " check questions --inputs " + inputs + " " + artifacts + "/questions.json",
 	checks + " findings open " + in + "/open-findings.json",
 	checks + " fixes",
+	checks + " diff --from " + sha1 + " --uncommitted",
+	checks + " diff --from " + sha256 + " --uncommitted",
 	checks + " run targeted tests/a.check.cjs tests/b.check.cjs --inputs " + inputs,
 	"find .qory/repositories/org/lib -name .git -prune -o -type l -print",
 	"find src -maxdepth 1 -name .git -prune -o -type l -print",
@@ -432,6 +464,8 @@ var allowedForms = []string{
 	"find /workspace/src -name orders.ts",
 	"grep -r -n -I --exclude-from=" + secretFiles + " -- 'createOrder' src",
 	"grep -r -n -I --exclude-from=" + secretFiles + " -- total .",
+	"grep -a -n -- '' " + artifacts + "/build-plan/main/v2/build-plan.md",
+	"grep -a -n -- '' " + artifacts + "/acceptance-criteria/main/v1/acceptance-criteria.json",
 	"/qory/qory work-item show",
 	"/qory/qory artifact pull",
 	"/qory/qory artifact pull acceptance-lock",
@@ -656,6 +690,7 @@ var skillCommands = []skillCommand{
 	{runningWorkflow, "`<qory> run verdict changes-requested --points <folder>/points.json`", "/qory/qory run verdict changes-requested --points /tmp/qory-artifacts/points.json"},
 	{writeChecks, "`<qory> run verdict passed`", "/qory/qory run verdict passed"},
 	{runningWorkflow, "<skill folder>/versions.cjs compare <type> <N> <file>...", versions + " compare questions 2 /tmp/qory-artifacts/questions.json"},
+	{writeChecks, "`grep -a -n -- '' <path>`", "grep -a -n -- '' " + artifacts + "/build-plan/main/v2/build-plan.md"},
 	{writeChecks, "`" + git + " status --porcelain --untracked-files=all`", git + " status --porcelain --untracked-files=all"},
 	{writeChecks, "`" + git + " diff --name-only --no-renames <start commit>`", git + " diff --name-only --no-renames " + sha1},
 	{ledger, "Run " + git + " stash push --include-untracked -- ':/' ':!/.qory'", git + " stash push --include-untracked -- ':/' ':!/.qory'"},
@@ -755,6 +790,97 @@ func TestCheckWriterCommandsAreTheSkillsCommands(t *testing.T) {
 	}
 }
 
+// typedFiles are the files of the harness, under its modules folder, from which the session
+// that writes the locked checks, or its agent with a shell, takes the commands it types: the
+// workflow's skill, the agent, and the agent's skill.
+var typedFiles = []string{writeChecks, "software-factory/agents/acceptance-check-writer.md",
+	"software-factory/skills/writing-acceptance-checks/SKILL.md"}
+
+// commandStarts are the starts of a command in a skill: a script of the skill folder, qory
+// in the wall, git, grep, find and ls.
+var commandStarts = []string{"<skill folder>/checks.cjs ", "<skill folder>/versions.cjs ", "<qory> ", "git ", "grep ", "find ", "ls "}
+
+// samples are the values of the placeholders of the skills' commands. The read of a file
+// gets a file of the artifact folder, and each --inputs the run's inputs.json.
+var samples = strings.NewReplacer(
+	"'' <path>", "'' "+artifacts+"/build-plan/main/v2/build-plan.md",
+	"<skill folder>", claude.CheckWriterSkills(home), "<qory>", "/qory/qory", "<inputs>", inputs,
+	"<folder>", artifacts, "<start commit>", sha1, "<harness home>", home, "<criterion>", "ac-1",
+	"<path>", "tests/a.check.cjs", "<run>", "7", "<n>", "1", "<pattern>", "*.check.cjs",
+	"<word>", "total", "...", "")
+
+// The parts of a skill's text: a fenced code block with its language, a code span, and
+// the placeholder after --inputs.
+var (
+	fenced     = regexp.MustCompile("(?s)```([a-z]*)\n(.*?)```")
+	codeSpan   = regexp.MustCompile("`([^`]+)`")
+	inputsSlot = regexp.MustCompile(`--inputs <[^>]+>`)
+)
+
+// skillsCommands are the commands that the session types from file of the harness at
+// harness: each code span, and each line of a fenced block with no language or a shell,
+// that starts as one of [commandStarts], with its whitespace on one line.
+func skillsCommands(t *testing.T, harness, file string) []string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(harness, "modules", file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for _, block := range fenced.FindAllStringSubmatch(string(data), -1) {
+		if slices.Contains([]string{"", "sh", "bash", "shell"}, block[1]) {
+			lines = append(lines, strings.Split(block[2], "\n")...)
+		}
+	}
+	text := strings.Join(strings.Fields(fenced.ReplaceAllString(string(data), "")), " ")
+	for _, span := range codeSpan.FindAllStringSubmatch(text, -1) {
+		lines = append(lines, span[1])
+	}
+	var out []string
+	for _, line := range lines {
+		line = strings.Join(strings.Fields(line), " ")
+		if slices.ContainsFunc(commandStarts, func(s string) bool { return strings.HasPrefix(line, s) }) && !slices.Contains(out, line) {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+// TestTheSkillsCommandsAreCheckWriterCommands compares the skills of the harness checkout
+// at QORY_TEST_HARNESS with the rules, from the skills to the rules: each command that the
+// session types from [typedFiles], with a sample value for each placeholder, matches
+// an allow rule and no deny rule, under the model of the documented matching. It is
+// skipped without QORY_TEST_HARNESS.
+//
+// shortcut: the shared skills running-a-workflow, running-a-software-workflow,
+// run-artifacts and exploring-code list the commands of every workflow and agent, and
+// read-only commands, so the test leaves them out; their commands of this session are in
+// skillCommands and the forms. Replace this note when a skill marks the commands of each
+// workflow.
+func TestTheSkillsCommandsAreCheckWriterCommands(t *testing.T) {
+	harness := os.Getenv("QORY_TEST_HARNESS")
+	if harness == "" {
+		t.Skip("QORY_TEST_HARNESS=<a harness checkout> runs it")
+	}
+	m := modelOf(checkWriterSettings(t, map[string]any{}))
+	for _, file := range typedFiles {
+		commands := skillsCommands(t, harness, file)
+		if len(commands) == 0 {
+			t.Errorf("the session types no command from %s", file)
+		}
+		for _, c := range commands {
+			typed := samples.Replace(inputsSlot.ReplaceAllString(c, "--inputs "+inputs))
+			if strings.ContainsAny(typed, "<>") {
+				t.Errorf("%s: give each placeholder of %q a sample value", file, c)
+				continue
+			}
+			if !m.bash(typed) {
+				t.Errorf("the session types %q from %s, and the rules deny %q", c, file, typed)
+			}
+		}
+	}
+}
+
 // The names of two change request folders other than "." and their folders in the checkout.
 const (
 	lib    = "r-2002-7-0a1b2c3d"
@@ -809,7 +935,8 @@ func TestEachChangeRequestFolderGetsTheStepEndTheStashAndTheReset(t *testing.T) 
 			wantAllow = append(wantAllow, "Bash(git -C .qory/change-requests/"+name+rule+")")
 		}
 	}
-	for _, rule := range []string{" diff --name-only --no-renames -*", " diff --name-only --no-renames * *", " reset --keep -*", " reset --keep * *"} {
+	for _, rule := range []string{" diff --name-only --no-renames -*", " diff --name-only --no-renames * *",
+		" diff --name-only --no-renames *\t*", " reset --keep -*", " reset --keep * *", " reset --keep *\t*"} {
 		for _, name := range requestPlaces.ChangeRequests {
 			wantDeny = append(wantDeny, "Bash(git -C .qory/change-requests/"+name+rule+")")
 		}
@@ -886,6 +1013,7 @@ func TestEachChangeRequestFolderGetsTheStepEndTheStashAndTheReset(t *testing.T) 
 		"git -C " + libDir + " diff --name-only --no-renames --output=/work/x",
 		"git -C " + libDir + " diff --name-only --no-renames " + sha1 + " -- x",
 		"git -C " + libDir + " diff --name-only --no-renames " + sha1 + " x",
+		"git -C " + libDir + " diff --name-only --no-renames " + sha1 + "\t--output=/work/x",
 		"git -C " + libDir + " diff " + sha1,
 		"git -C .qory/change-requests/r-9999-1-00000000 status --porcelain --untracked-files=all",
 		"git -C .qory/change-requests/r-9999-1-00000000 diff --name-only --no-renames " + sha1,
@@ -895,6 +1023,7 @@ func TestEachChangeRequestFolderGetsTheStepEndTheStashAndTheReset(t *testing.T) 
 		"git -C .qory/repositories/org/lib diff --name-only --no-renames " + sha1,
 		"git -C " + libDir + " reset --keep --hard " + sha1,
 		"git -C " + libDir + " reset --keep " + sha1 + " x",
+		"git -C " + libDir + " reset --keep " + sha1 + "\t" + sha1,
 		"git -C " + libDir + " reset --keep HEAD~1",
 		"git -C " + libDir + " reset --keep main",
 		"git -C " + libDir + " reset --keep @{u}",

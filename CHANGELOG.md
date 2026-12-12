@@ -3076,6 +3076,10 @@ release may change what an existing document does, and states it under Upgrading
   --exclude-from=<home>/modules/core/skills/run-artifacts/secret-files.txt -- …`. The rule
   contained `$QORY_HARNESS_HOME`, and in don't-ask mode Claude Code 2.1.346 denies a
   command with `$QORY_HARNESS_HOME`, so the grep did not run.
+- The session that writes the locked checks may run `<checks> diff --from <commit>
+  --uncommitted`, the diff that its skill passes to the check reviewer, and `grep -a -n --
+  '' <folder>/…`, with which the session reads the build plan. No rule allowed either
+  command.
 - A second run at a stage after the approved version's, such as Verify or Release, starts at
   the commit that the first run pushed. It started below that commit, so its push failed
   with `push_head_changed`.
