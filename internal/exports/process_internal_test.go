@@ -8,10 +8,10 @@ import (
 	"testing"
 )
 
-// TestParseProcessReadsTheStages is a qory.process/v1 document with a work stage and a
-// stage with no id: parseProcess returns one process with no id, with each stage in the
-// order of process.stages, and work_stage, "" for a document with none. A qory.process/v2
-// document is read as its processes, each with its id and stages.
+// TestParseProcessReadsTheStages is a qory.process/v1 document with a work stage, a stage
+// with no id and a stage that is no object: parseProcess returns one process with no id,
+// with each stage in the order of process.stages, and work_stage, "" for a document with
+// none. A qory.process/v2 document is read as its processes, each with its id and stages.
 func TestParseProcessReadsTheStages(t *testing.T) {
 	root := t.TempDir()
 	for name, body := range map[string]string{
@@ -45,13 +45,14 @@ process:
     - id: st_0000000002
       name: Check
     - name: Send
+    - a-stage
 `
 	file := filepath.Join("modules", "desk", ProcessFileName)
 	got, err := e.parseProcess(file, []byte(body))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []processRead{{Stages: []processStage{{ID: "st_0000000001"}, {ID: "st_0000000002"}, {}}}}
+	want := []processRead{{Stages: []processStage{{ID: "st_0000000001"}, {ID: "st_0000000002"}, {}, {}}}}
 	if !reflect.DeepEqual(got.Processes, want) || got.WorkStage != "st_0000000001" {
 		t.Errorf("processes %+v, work_stage %q; want %+v, st_0000000001", got.Processes, got.WorkStage, want)
 	}

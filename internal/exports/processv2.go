@@ -5,20 +5,14 @@ import (
 	"math"
 	"regexp"
 	"strings"
-	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 )
 
-// The limits of a qory.process/v2 document: its processes, chain_limit, a process's
-// round_limit, and the characters of an event kind.
+// The least chain_limit of a qory.process/v2 document and round_limit of a process.
 const (
-	maxProcesses  = 20
 	minChainLimit = 1
-	maxChainLimit = 20
 	minRoundLimit = 1
-	maxRoundLimit = 10
-	maxEventKind  = 64
 )
 
 var (
@@ -60,14 +54,12 @@ var processAccess = map[string]bool{"read": true, "write-no-push": true, "write"
 
 // stageList is the stages of one process of a process document: the list, its process,
 // its id, "" for a qory.process/v1 document, the words a message adds after a stage's
-// label to say which process it is in, "" for a qory.process/v1 document, and the list as
-// a message names it.
+// label to say which process it is in, "" for a qory.process/v1 document.
 type stageList struct {
 	stages  *yaml.Node
 	process *yaml.Node
 	id      string
 	in      string
-	list    string
 }
 
 // checkDocumentV1 checks process, a qory.process/v1 document, as [Exports.parseProcess]
@@ -86,14 +78,13 @@ func checkDocumentV1(shown string, process *yaml.Node) ([]stageList, error) {
 	if stages.Kind != yaml.SequenceNode {
 		return nil, processRefusal(shown, "Set process.stages to a list of stages.", "process.stages is "+nodeKind(stages)+".")
 	}
-	return []stageList{{stages: stages, process: process, list: "process.stages"}}, nil
+	return []stageList{{stages: stages, process: process}}, nil
 }
 
 // checkDocumentV2 checks process, a qory.process/v2 document, as process.schema.json has
-// it, and that each process id is one that no other process has and that at most one
-// process starts at take in. It returns the stages of each process. One event kind may
-// start several processes. [checkPlaces] checks each process and stage in start.when,
-// start_stage and then, once the stage ids are read.
+// it, and that each process id is one that no other process has. It returns the stages of
+// each process. One event kind may start several processes. [checkPlaces] checks each
+// process and stage in start.when, start_stage and then, once the stage ids are read.
 func checkDocumentV2(shown string, process *yaml.Node) ([]stageList, error) {
 	if err := checkKeys(shown, "process", process, documentKeys, "a "+ProcessSchema+" document"); err != nil {
 		return nil, err
@@ -101,8 +92,8 @@ func checkDocumentV2(shown string, process *yaml.Node) ([]stageList, error) {
 	if err := checkMachine(shown, "process.machine", value(process, "machine")); err != nil {
 		return nil, err
 	}
-	if limit := value(process, "chain_limit"); limit != nil && !wholeIn(limit, minChainLimit, maxChainLimit) {
-		return nil, processRefusal(shown, fmt.Sprintf("Set process.chain_limit to a whole number from %d to %d.", minChainLimit, maxChainLimit), "process.chain_limit is "+numberText(limit)+".")
+	if limit := value(process, "chain_limit"); limit != nil && !wholeFrom(limit, minChainLimit) {
+		return nil, processRefusal(shown, fmt.Sprintf("Set process.chain_limit to a whole number of %d or more.", minChainLimit), "process.chain_limit is "+numberText(limit)+".")
 	}
 	if tracks := value(process, "tracks"); tracks != nil && tracks.Kind != yaml.SequenceNode {
 		return nil, processRefusal(shown, "Set process.tracks to a list of tracks, or remove it.", "process.tracks is "+nodeKind(tracks)+".")
@@ -110,17 +101,14 @@ func checkDocumentV2(shown string, process *yaml.Node) ([]stageList, error) {
 	list := value(process, "processes")
 	switch {
 	case list == nil || list.Tag == "!!null":
-		return nil, processRefusal(shown, fmt.Sprintf("Add processes under process, a list of 1 to %d processes.", maxProcesses), "process has no processes.")
+		return nil, processRefusal(shown, "Add processes under process, a list of 1 or more processes.", "process has no processes.")
 	case list.Kind != yaml.SequenceNode:
 		return nil, processRefusal(shown, "Set process.processes to a list of processes.", "process.processes is "+nodeKind(list)+".")
 	case len(list.Content) == 0:
 		return nil, processRefusal(shown, "Add a process to process.processes.", "process.processes is empty.")
-	case len(list.Content) > maxProcesses:
-		return nil, processRefusal(shown, fmt.Sprintf("Remove processes from process.processes until it has at most %d.", maxProcesses), fmt.Sprintf("process.processes has %d entries.", len(list.Content)))
 	}
 	var lists []stageList
 	ids := map[string]int{}
-	takeIn := ""
 	for i, p := range list.Content {
 		n := i + 1
 		entry := fmt.Sprintf("entry %d of process.processes", n)
@@ -145,13 +133,7 @@ func checkDocumentV2(shown string, process *yaml.Node) ([]stageList, error) {
 		if err := checkProcessEntry(shown, at, p); err != nil {
 			return nil, err
 		}
-		if start := value(p, "start"); start != nil && value(start, "take_in") != nil {
-			if takeIn != "" {
-				return nil, processRefusal(shown, "Start at most one process at take in.", "Processes "+takeIn+" and "+id.Value+" both have take_in in start.")
-			}
-			takeIn = id.Value
-		}
-		lists = append(lists, stageList{stages: value(p, "stages"), process: p, id: id.Value, in: " of " + at, list: "stages of " + at})
+		lists = append(lists, stageList{stages: value(p, "stages"), process: p, id: id.Value, in: " of " + at})
 	}
 	return lists, nil
 }
@@ -187,8 +169,8 @@ func checkProcessEntry(shown, at string, p *yaml.Node) error {
 	if err := checkStartStage(shown, at, p); err != nil {
 		return err
 	}
-	if limit := value(p, "round_limit"); limit != nil && !wholeIn(limit, minRoundLimit, maxRoundLimit) {
-		return processRefusal(shown, fmt.Sprintf("Set round_limit of %s to a whole number from %d to %d.", at, minRoundLimit, maxRoundLimit), "round_limit of "+at+" is "+numberText(limit)+".")
+	if limit := value(p, "round_limit"); limit != nil && !wholeFrom(limit, minRoundLimit) {
+		return processRefusal(shown, fmt.Sprintf("Set round_limit of %s to a whole number of %d or more.", at, minRoundLimit), "round_limit of "+at+" is "+numberText(limit)+".")
 	}
 	if err := checkThen(shown, at, value(p, "then")); err != nil {
 		return err
@@ -216,9 +198,9 @@ func checkStart(shown, at string, start *yaml.Node) error {
 		return processRefusal(shown, "Set take_in in "+where+" to true, or remove it.", "take_in is "+trueText(v)+".")
 	}
 	if v := value(start, "event"); v != nil {
-		if !isText(v) || !eventKind.MatchString(v.Value) || utf8.RuneCountInString(v.Value) > maxEventKind {
+		if !isText(v) || !eventKind.MatchString(v.Value) {
 			return processRefusal(shown, "Set event in "+where+" to an event kind, such as case.replied.",
-				fmt.Sprintf("The event is %s; a kind is groups of lower-case letters, digits and underscores, each starting with a letter, joined by dots, at most %d characters.", textOrKind(v), maxEventKind))
+				"The event is "+textOrKind(v)+"; a kind is groups of lower-case letters, digits and underscores, each starting with a letter, joined by dots.")
 		}
 		if cause := notStartable[v.Value]; cause != "" {
 			return processRefusal(shown, "Set event in "+where+" to a kind that starts a run.", cause)
@@ -252,7 +234,7 @@ func checkStart(shown, at string, start *yaml.Node) error {
 }
 
 // checkStartStage checks start_stage of p, the process at, which may be left out: only on
-// the process that starts at take in, an object with from, a list of distinct stage ids,
+// a process that starts at take in, an object with from, a list of distinct stage ids,
 // default, a stage id, and an optional picked_by, a process id. [checkPlaces] checks that
 // the ids are in the file and that default is one of from.
 func checkStartStage(shown, at string, p *yaml.Node) error {
@@ -262,7 +244,7 @@ func checkStartStage(shown, at string, p *yaml.Node) error {
 	}
 	where := "start_stage of " + at
 	if start := value(p, "start"); start == nil || value(start, "take_in") == nil {
-		return processRefusal(shown, "Add take_in: true to start of "+at+", or remove its start_stage.", "Only the process that starts at take in has start_stage.")
+		return processRefusal(shown, "Add take_in: true to start of "+at+", or remove its start_stage.", "Only a process that starts at take in has start_stage.")
 	}
 	if ss.Kind != yaml.MappingNode {
 		return processRefusal(shown, "Set "+where+" to an object with from and default.", where+" is "+nodeKind(ss)+".")
@@ -484,9 +466,9 @@ func textOrKind(n *yaml.Node) string {
 	return nodeKind(n)
 }
 
-// wholeIn reports whether n is a whole number from lo to hi. A number is judged by its
+// wholeFrom reports whether n is a whole number of lo or more. A number is judged by its
 // value, so 3.0 is 3, as a JSON Schema judges it.
-func wholeIn(n *yaml.Node, lo, hi float64) bool {
+func wholeFrom(n *yaml.Node, lo float64) bool {
 	if n.Kind != yaml.ScalarNode || n.Tag != "!!int" && n.Tag != "!!float" {
 		return false
 	}
@@ -494,7 +476,7 @@ func wholeIn(n *yaml.Node, lo, hi float64) bool {
 	if n.Decode(&f) != nil || f != math.Trunc(f) {
 		return false
 	}
-	return f >= lo && f <= hi
+	return f >= lo
 }
 
 // opening is where, a place in a process document, at the start of a sentence: an entry or
