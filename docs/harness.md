@@ -178,8 +178,30 @@ skill `workflow-deploy`, the command `workflow-deploy`, the skill `deploy`, the 
 starts the run. A plain name works: the hello example ships a plain `hello` command. When
 a harness ships both names, the prefixed one runs.
 
-A workflow's name is a lower-case letter, then up to 54 lower-case letters, digits and
-hyphens. The limit is 55 characters, so `workflow-<name>` has at most 64 characters.
+A workflow's id is a lower-case letter, then up to 54 lower-case letters, digits and
+hyphens. The limit is 55 characters, so `workflow-<id>` has at most 64 characters.
+
+Give each workflow a `name` too: the text a person reads in place
+of `deploy`. The name is one line of 1 to 60 characters, and no two workflows of the stack
+have the same one, whatever the case and the spaces. The process and the run keep using
+`deploy`.
+
+```yaml
+workflows:
+  deploy:
+    name: Deploy the site
+    access: write
+```
+
+A stack whose workflow has no name fails with exit 2:
+
+```
+Add workflows.deploy.name, at most 60 characters.
+  The workflow has no name, which a person reads in place of its id.
+  workflows.deploy is in /repo/stacks/core/qory-stack.yaml.
+```
+
+The harness section of a `qory.yaml` that defines a stack needs `name` too.
 
 So the stack ships a skill or command, under either name, for each workflow it lists.
 When none of the stack's modules composes one, after their `exclude` and `only`, the
@@ -200,8 +222,8 @@ When nothing fills such an agent role, the compose fails with exit 2, and the er
 the role and the workflow:
 
 ```
-Add a module that fills agents/demo-author, or drop capture-demos from the workflows and process.
-  The base stack software@4b8e2f1a9c7d declares the workflow capture-demos. Its skill workflow-capture-demos of module software-factory starts agents/demo-author, and no module ships or provides that agent, and the stack does not bind it.
+Add a module that fills agents/demo-author, or drop record-demos from the workflows and process.
+  The base stack software@4b8e2f1a9c7d declares the workflow record-demos. Its skill workflow-record-demos of module software-factory starts agents/demo-author, and no module ships or provides that agent, and the stack does not bind it.
 ```
 
 Add the module that provides the agent, or bind the role to an agent a module ships. A
@@ -557,14 +579,14 @@ harness:
   target: {runtime: claude}
   modules:
     - name: core               # a module of the stack you extend
-      exclude: {skills: [workflow-explore-a-ticket]}
-    - name: app                # ships skills/workflow-explore-a-ticket too
+      exclude: {skills: [workflow-analyze-request]}
+    - name: app                # ships skills/workflow-analyze-request too
       source: {path: ./harness}
 ```
 
-The compose leaves the delivered `workflow-explore-a-ticket` out of `core` and takes the
+The compose leaves the delivered `workflow-analyze-request` out of `core` and takes the
 one in `app`. An exclude lists the skill by its full name, with the prefix.
-`qory harness inspect` lists `core  skills/workflow-explore-a-ticket` under **Excludes**,
+`qory harness inspect` lists `core  skills/workflow-analyze-request` under **Excludes**,
 and the skill from `app` under **Entries**. The report, `.qory/harness-report.json`,
 records the same.
 

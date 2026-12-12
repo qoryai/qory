@@ -5,4 +5,5 @@ harness:
     runtime: claude
   workflows:
     fix:
+      name: Fix
       access: write

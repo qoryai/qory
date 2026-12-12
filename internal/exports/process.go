@@ -206,7 +206,7 @@ func (e *Exports) parseProcess(path string, data []byte) (*processFile, error) {
 	if t.Stack == "" {
 		return nil, processRefusal(shown, "Add stack to "+ProcessFileName+", a name that exports.stacks lists.", "The file has no stack.")
 	}
-	if why := notOneLine(t.Stack); why != "" {
+	if why := NotOneLine(t.Stack); why != "" {
 		// The refusal of a stack exports.stacks does not list prints the value, so a
 		// value with a line break could start a line that looks like qory's.
 		return nil, processRefusal(shown, "Set stack in "+ProcessFileName+" to one line of text.", "The value "+why+".")
@@ -478,7 +478,7 @@ func (e *Exports) checkWorkflows(shown, stackName string, stages *yaml.Node) err
 		}
 		label := strconv.Itoa(i + 1)
 		if n := value(stage, "name"); n != nil && n.Kind == yaml.ScalarNode {
-			if why := notOneLine(n.Value); why != "" {
+			if why := NotOneLine(n.Value); why != "" {
 				lines = append(lines, processRefusal(shown, fmt.Sprintf("Set the name of stage %d to one line of text.", i+1), "The name "+why+".").Error())
 			} else if strings.TrimSpace(n.Value) != "" {
 				label = accesskey.ShownName(n.Value, false)
@@ -487,7 +487,7 @@ func (e *Exports) checkWorkflows(shown, stackName string, stages *yaml.Node) err
 		seen := map[string]bool{}
 		for _, ref := range stageWorkflows(stage) {
 			if why := badWorkflow(ref.name); why != "" {
-				lines = append(lines, processRefusal(shown, fmt.Sprintf("Set the workflow of %s in stage %s to a workflow name.", ref.where, label), "The workflow "+why+".").Error())
+				lines = append(lines, processRefusal(shown, fmt.Sprintf("Set the workflow of %s in stage %s to a workflow id.", ref.where, label), "The workflow "+why+".").Error())
 				continue
 			}
 			name := ref.name.Value
@@ -520,13 +520,13 @@ func badWorkflow(n *yaml.Node) string {
 	case strings.TrimSpace(n.Value) == "":
 		return "is empty"
 	}
-	return notOneLine(n.Value)
+	return NotOneLine(n.Value)
 }
 
-// notOneLine is why v is not one line of text, for a message: it has a line break, another
+// NotOneLine is why v is not one line of text, for a message: it has a line break, another
 // control character, or a character that [primitives.StopsLine] stops, such as U+200B or a
 // tag character, which the message writes as a code point; "" for one line.
-func notOneLine(v string) string {
+func NotOneLine(v string) string {
 	if strings.ContainsAny(v, "\n\r") {
 		return "has a line break"
 	}

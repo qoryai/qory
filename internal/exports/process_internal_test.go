@@ -15,7 +15,7 @@ func TestParseProcessReadsTheStages(t *testing.T) {
 	root := t.TempDir()
 	for name, body := range map[string]string{
 		FileName: "apiVersion: qory.dev/v1alpha1\nexports:\n  stacks: [support]\n",
-		filepath.Join("stacks", "support", StackFileName): "apiVersion: qory.dev/v1alpha1\nworkflows:\n  draft-an-answer: {}\n",
+		filepath.Join("stacks", "support", StackFileName): "apiVersion: qory.dev/v1alpha1\nworkflows:\n  draft-an-answer: {name: Draft an answer}\n",
 	} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0o755); err != nil {
 			t.Fatal(err)

@@ -140,8 +140,8 @@ func wantTry(t *testing.T, when string, got verdictTry, state string) {
 // sets judges in hello's entry, "" for none, in the stack that the run's harness document
 // extends.
 func loopWorkflows(judges string) string {
-	return "workflows:\n  hello:\n    access: write\n    plan: build-plan\n" + judges +
-		"  review-changes:\n    access: read\n    review_group: reviewers\n"
+	return "workflows:\n  hello:\n    name: Hello\n    access: write\n    plan: build-plan\n" + judges +
+		"  review-changes:\n    name: Review changes\n    access: read\n    review_group: reviewers\n"
 }
 
 // doesNotJudge is the line of hello's entry that sets judges false.

@@ -528,7 +528,7 @@ func checksCheckout(t *testing.T, extra string) string {
 	writeFile(t, filepath.Join(root, "modules", "hello", "qory-module.yaml"), hello["examples/hello/modules/hello/qory-module.yaml"])
 	writeFile(t, filepath.Join(root, "modules", "hello", "commands", "hello.md"), hello["examples/hello/modules/hello/commands/hello.md"])
 	writeFile(t, filepath.Join(root, "qory.yaml"), ownStack("apiVersion: qory.dev/v1alpha1\ntarget:\n  runtime: claude\nmodules:\n  - name: hello\n    source: {path: modules/hello}\n"+
-		"  - name: checks\n    source: {path: modules/checks}\nworkflows:\n  hello:\n    access: write\n"+extra))
+		"  - name: checks\n    source: {path: modules/checks}\nworkflows:\n  hello:\n    name: Hello\n    access: write\n"+extra))
 	runGit(t, root, "add", "-A")
 	runGit(t, root, "commit", "--quiet", "-m", "second")
 	return root
@@ -546,7 +546,7 @@ func workflowCheckout(t *testing.T, root string) {
 	writeFile(t, filepath.Join(root, "modules", "core", "skills", "workflow-write-acceptance-checks", "SKILL.md"),
 		"---\nname: workflow-write-acceptance-checks\ndescription: Write the acceptance checks.\n---\n\nSteps.\n")
 	stack := filepath.Join(root, "qory.yaml")
-	writeFile(t, stack, readText(t, stack)+"  workflows:\n    write-acceptance-checks:\n      judges: false\n"+
+	writeFile(t, stack, readText(t, stack)+"  workflows:\n    write-acceptance-checks:\n      name: Write acceptance checks\n      judges: false\n"+
 		"  extensions:\n    software-factory:\n      command_limits_minutes: {test: 10}\n")
 	runGit(t, root, "add", "-A")
 	runGit(t, root, "commit", "--quiet", "-m", "workflow")

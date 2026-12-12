@@ -211,7 +211,7 @@ func checkRunListFlags(cmd *cobra.Command, f runListFlags, now time.Time) ([]run
 		add("work-item", contracts.RunListQueryWorkItem, f.workItem, workItemNumber(f.workItem),
 			"Pass --work-item as the work item's number in the workspace, such as 7."),
 		add("workflow", contracts.RunListQueryWorkflow, f.workflow, workflowShape.MatchString(f.workflow),
-			"Pass --workflow as a workflow's name, such as hello: a-z, then a-z, 0-9 and -."),
+			"Pass --workflow as a workflow's id, such as hello: a-z, then a-z, 0-9 and -."),
 		add("state", contracts.RunListQueryState, f.state, slices.Contains(runStates, f.state),
 			"Pass --state as one of "+runStatesText+"."),
 		add("since", contracts.RunListQuerySince, f.since, sinceOK,

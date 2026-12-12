@@ -114,7 +114,7 @@ func TestOnBaseRefusesWorkflows(t *testing.T) {
 	for _, name := range []string{"qory.yaml", "harness.yaml"} {
 		path := filepath.Join(tmp, "app-"+name, name)
 		for _, body := range []string{
-			"harness:\n  target: {runtime: claude}\n  modules:\n    - name: app\n  workflows:\n    fix: {access: write}\n",
+			"harness:\n  target: {runtime: claude}\n  modules:\n    - name: app\n  workflows:\n    fix: {name: Fix, access: write}\n",
 			"harness:\n  extends: {path: ../tree}\n  workflows:\n    fix: {access: read}\n",
 		} {
 			writeRaw(t, path, body)

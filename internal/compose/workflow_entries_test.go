@@ -12,7 +12,7 @@ import (
 	"github.com/qoryai/qory/internal/stack"
 )
 
-const workflowStack = "apiVersion: qory.dev/v1alpha1\nmodules:\n  - name: core\n    source: {path: modules/core}\nworkflows:\n  example: {}\n"
+const workflowStack = "apiVersion: qory.dev/v1alpha1\nmodules:\n  - name: core\n    source: {path: modules/core}\nworkflows:\n  example: {name: Example}\n"
 
 // TestAWorkflowShipsInAnyOfFourForms is the compose's check of a stack's workflows: each
 // of skill workflow-<name>, command workflow-<name>, skill <name> and command <name>
@@ -68,8 +68,8 @@ func TestAnExcludedPrefixedEntryDoesNotShipTheWorkflow(t *testing.T) {
 func TestTheSchemasCapAWorkflowNameAt55Characters(t *testing.T) {
 	c := jsonschema.NewCompiler()
 	for file, wrap := range map[string]string{
-		"stack.schema.json":  `{"apiVersion": "qory.dev/v1alpha1", "modules": [{"name": "app"}], "workflows": {"%s": {}}}`,
-		"config.schema.json": `{"harness": {"modules": [{"name": "app"}], "workflows": {"%s": {}}}}`,
+		"stack.schema.json":  `{"apiVersion": "qory.dev/v1alpha1", "modules": [{"name": "app"}], "workflows": {"%s": {"name": "N"}}}`,
+		"config.schema.json": `{"harness": {"modules": [{"name": "app"}], "workflows": {"%s": {"name": "N"}}}}`,
 	} {
 		schema, err := c.Compile("../../contracts/harness/v1/" + file)
 		if err != nil {
@@ -98,7 +98,7 @@ func TestACheckoutsExcludeOfThePrefixedSkillDoesNotCount(t *testing.T) {
 		"    - name: app\n      source: {path: harness}\n": "skills/other a skills/workflow-fix app",
 	} {
 		dir := writeTree(t, map[string]string{
-			"base/" + stack.FileName:                      "apiVersion: qory.dev/v1alpha1\nname: core\nextending:\n  kinds: [skills]\nmodules:\n  - name: a\n    source: {path: modules/a}\nworkflows:\n  fix: {}\n",
+			"base/" + stack.FileName:                      "apiVersion: qory.dev/v1alpha1\nname: core\nextending:\n  kinds: [skills]\nmodules:\n  - name: a\n    source: {path: modules/a}\nworkflows:\n  fix: {name: Fix}\n",
 			"base/modules/a/qory-module.yaml":             "apiVersion: qory.dev/v1alpha1\nname: a\n",
 			"base/modules/a/skills/workflow-fix/SKILL.md": "base\n",
 			"base/modules/a/skills/other/SKILL.md":        "other\n",

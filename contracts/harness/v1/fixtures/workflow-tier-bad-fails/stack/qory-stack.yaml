@@ -6,4 +6,5 @@ modules:
 extending: {}
 workflows:
   fix:
+    name: Fix
     tier: fastest

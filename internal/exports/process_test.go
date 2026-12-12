@@ -52,7 +52,7 @@ func staged(work string) string {
 }
 
 // supportStack is the stack file of support, with the two workflows process runs.
-const supportStack = "apiVersion: qory.dev/v1alpha1\nmodules: [{name: desk}]\nworkflows:\n  draft-an-answer: {access: read}\n  check-the-tone: {}\n"
+const supportStack = "apiVersion: qory.dev/v1alpha1\nmodules: [{name: desk}]\nworkflows:\n  draft-an-answer: {name: Draft an answer, access: read}\n  check-the-tone: {name: Check the tone}\n"
 
 // factory is a repository that exports the stack support and the module desk, with the
 // stack's file set to supportStack and the module's process.yaml set to body; it
@@ -604,14 +604,14 @@ func TestVerifyRefusesBadWorkflowNames(t *testing.T) {
 		return fix + "\n  " + cause + "\n  The file is " + file + "."
 	}
 	want := strings.Join([]string{
-		refuse("Set the workflow of entry 2 in stage Answer to a workflow name.", "The workflow is empty."),
-		refuse("Set the workflow of entry 3 in stage Answer to a workflow name.", "The workflow is null."),
-		refuse("Set the workflow of entry 4 in stage Answer to a workflow name.", "The workflow is a list."),
-		refuse("Set the workflow of entry 5 in stage Answer to a workflow name.", "The workflow has a line break."),
-		refuse("Set the workflow of entry 2 in the loop of entry 6 in stage Answer to a workflow name.", "The workflow is empty."),
-		refuse("Set the workflow of entry 3 in the loop of entry 6 in stage Answer to a workflow name.", "The workflow has a control character."),
+		refuse("Set the workflow of entry 2 in stage Answer to a workflow id.", "The workflow is empty."),
+		refuse("Set the workflow of entry 3 in stage Answer to a workflow id.", "The workflow is null."),
+		refuse("Set the workflow of entry 4 in stage Answer to a workflow id.", "The workflow is a list."),
+		refuse("Set the workflow of entry 5 in stage Answer to a workflow id.", "The workflow has a line break."),
+		refuse("Set the workflow of entry 2 in the loop of entry 6 in stage Answer to a workflow id.", "The workflow is empty."),
+		refuse("Set the workflow of entry 3 in the loop of entry 6 in stage Answer to a workflow id.", "The workflow has a control character."),
 		refuse("Set the name of stage 2 to one line of text.", "The name has a line break."),
-		refuse("Set the workflow of entry 1 in stage 2 to a workflow name.", "The workflow is empty."),
+		refuse("Set the workflow of entry 1 in stage 2 to a workflow id.", "The workflow is empty."),
 	}, "\n")
 	err := e.Verify()
 	if err == nil || err.Error() != want {
@@ -636,7 +636,7 @@ func TestVerifyRefusesAWorkflowThatIsNoString(t *testing.T) {
 	} {
 		e := factory(t, strings.Replace(process, "workflow: draft-an-answer", "workflow: "+c.value, 1))
 		file := filepath.Join(e.Root, "modules", "desk", exports.ProcessFileName)
-		want := "Set the workflow of entry 1 in stage Answer to a workflow name.\n  The workflow " + c.why + ".\n  The file is " + file + "."
+		want := "Set the workflow of entry 1 in stage Answer to a workflow id.\n  The workflow " + c.why + ".\n  The file is " + file + "."
 		if err := e.Verify(); err == nil || err.Error() != want {
 			t.Errorf("%s: %v\nwant %s", c.value, err, want)
 		}

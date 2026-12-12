@@ -1,1 +1,1 @@
-skills/workflow-capture-demos: agents/demo-author
+skills/workflow-record-demos: agents/demo-author

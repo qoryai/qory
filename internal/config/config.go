@@ -729,6 +729,18 @@ func LoadStack(path string) (*stack.Stack, error) {
 // one with neither a target nor a stack to extend: that document composes on the base
 // compose -f selects, see [OnBase].
 func Compose(path string) (*stack.Stack, error) {
+	return compose(path, stack.NewCompose)
+}
+
+// ComposeRunDocument is [Compose] for the harness document of a run's documents, which
+// qory run writes to a file in the run's folder: its workflows may have no name, see
+// [stack.NewRunDocument]. No other file is read so.
+func ComposeRunDocument(path string) (*stack.Stack, error) {
+	return compose(path, stack.NewRunDocument)
+}
+
+// compose is [Compose] with validate validating the section's document.
+func compose(path string, validate func(string, *stack.Stack) (*stack.Stack, error)) (*stack.Stack, error) {
 	f, err := read(path)
 	if err != nil {
 		return nil, err
@@ -739,7 +751,7 @@ func Compose(path string) (*stack.Stack, error) {
 	if !f.Harness.extends() && len(f.Harness.Target.Runtimes) == 0 {
 		return nil, exports.Refuse("Set target.runtime in the harness section, or extend a stack.", "The section sets neither. It contains this repository's stack, a target and its modules, or it extends one, or it leaves extends out for the base that qory harness compose -f <stack> selects.", "harness is in "+exports.HidePath(path)+".")
 	}
-	return stack.NewCompose(path, f.document())
+	return validate(path, f.document())
 }
 
 // OnBase reads the harness section of the qory.yaml at path as the checkout's document

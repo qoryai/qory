@@ -1,2 +1,2 @@
-Remove a hook at the points of workflow plan-the-build.
+Remove a hook at the points of workflow plan-implementation.
   The base stack allows 2, and qory.yaml has 3.

@@ -135,7 +135,9 @@ func TestARunBelowWritePrintsNoDeliverLine(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			h := codeHarness{change: c.change, files: harnessDeliver("reply-draft", "after_gate")}
 			if c.access != "" {
-				h.stack = func(s string) string { return s + "workflows:\n  hello:\n    access: " + c.access + "\n" }
+				h.stack = func(s string) string {
+					return s + "workflows:\n  hello:\n    name: Hello\n    access: " + c.access + "\n"
+				}
 			}
 			r := h.run(t)
 			if !errors.Is(r.err, cmd.ErrJoinedNowhere) || !r.joined {

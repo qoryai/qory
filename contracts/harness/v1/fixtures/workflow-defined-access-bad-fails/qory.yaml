@@ -7,4 +7,5 @@ harness:
       source: {path: modules/core}
   workflows:
     fix:
+      name: Fix
       access: admin

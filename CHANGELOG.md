@@ -430,7 +430,7 @@ release may change what an existing document does, and states it under Upgrading
   secret that crosses the cut leaves none of its bytes in the log, unless the secret's text
   has a run of `*`.
 - A workflow entry of a stack takes `review_group`, the name of a group role:
-  `workflows: {review-changes: {review_group: reviewers}}`. A review session of the
+  `workflows: {review-implementation: {review_group: reviewers}}`. A review session of the
   workflow expects a report from the members of the group `agents/<review_group>`. A
   value that is no string or no group role name stops the compose with exit 2, and so
   does a group that no module declares or that has no member.
@@ -494,7 +494,7 @@ release may change what an existing document does, and states it under Upgrading
   of strings, so `argument-hint: [message]` builds; a value of another type, such as a
   map, stops the build with `Set <key> to a string in the skill <path>, then run again`.
   A command gets `command` in place of `skill`.
-- A workflow entry of a stack takes `judges`, a boolean: `workflows: {implement-changes:
+- A workflow entry of a stack takes `judges`, a boolean: `workflows: {implement-plan:
   {judges: false}}`. `false` means that a later workflow of the stage judges the work of
   the workflow's session; a value other than `true` or `false`, a quoted `"no"` included,
   stops the compose with exit 2.
@@ -536,7 +536,7 @@ release may change what an existing document does, and states it under Upgrading
   the session's workflow.
 - `qory.workflow` in the `inputs.json` of a session of a run from a run code: `judges` is
   `false` when the session's workflow has `judges: false`, `true` otherwise, and `name` is
-  the workflow of the session, such as `{"judges": true, "name": "plan-the-build"}`. A run
+  the workflow of the session, such as `{"judges": true, "name": "plan-implementation"}`. A run
   with no run code has the member when its prompt starts with the skill or command of a
   workflow in the composed stack's `workflows` table, such as
   `qory run -- /workflow-write-acceptance-checks 123`; only the first command
@@ -1281,7 +1281,7 @@ release may change what an existing document does, and states it under Upgrading
   command finishes the enrolment without sending the code again.
 - Leave an entry out of a module of the stack you extend: in the harness section of
   `qory.yaml`, list the module by its name with `exclude` alone, such as `{name: core,
-  exclude: {skills: [explore-a-ticket]}}`, and a module of your repository can ship that
+  exclude: {skills: [analyze-request]}}`, and a module of your repository can ship that
   entry instead. This works for a module the stack lists by `name` or by the `module` its
   source selects. The exclude lists entries of the kinds the stack's `extending` block
   lets your modules ship. A collision with an entry of such a module prints that exclude
@@ -1532,6 +1532,10 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
+- Each workflow of a stack needs a `name`, in a `qory-stack.yaml` and in the harness section
+  of a `qory.yaml`: the text a person reads for it, one line of 1 to 60 characters. No two
+  workflows of a stack have the same name, in any case and with spaces joined. A stack whose
+  workflow has none stops with `Add workflows.<id>.name, at most 60 characters.`
 - A push check's working folder also has the approved version of each artifact of the
   type and of each `reads` type, under `<type>/<name>/v<N>/`, when a newer version exists.
   An approved version that is a withdrawal or that a cancelled run wrote is left out.
@@ -2968,7 +2972,7 @@ release may change what an existing document does, and states it under Upgrading
   git working tree there, and <folder> is not one`.
 - When a workflow that the stack declares starts an agent role that no module ships or
   provides and the stack does not bind, the compose error shows the role and the
-  workflow, such as `agents/demo-author` and `capture-demos`, and the fix: add a module
+  workflow, such as `agents/demo-author` and `record-demos`, and the fix: add a module
   that fills the role, or drop the workflow. The other failures of the same check follow
   it in the same error. Before, the line showed only the skill and the agent.
 - The Codex directory of a home, `codex`, contains the skills as folders and regular

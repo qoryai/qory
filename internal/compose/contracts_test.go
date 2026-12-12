@@ -1084,11 +1084,11 @@ func TestABaseModuleHasOneNameInEveryRefusal(t *testing.T) {
 		want     string
 	}{
 		{"workflow", map[string]string{
-			"modules/core/qory-module.yaml":                       "apiVersion: qory.dev/v1alpha1\nname: core-x\n",
-			"modules/core/skills/workflow-capture-demos/SKILL.md": "---\nname: workflow-capture-demos\ndescription: d\n---\n\nStart ${qory:agents/demo-author}.\n",
-		}, "workflows:\n  capture-demos: {access: write}\n", "",
-			"Add a module that fills agents/demo-author, or drop capture-demos from the workflows and process.\n" +
-				"  The base stack software@working-tree declares the workflow capture-demos. Its skill workflow-capture-demos of module core starts agents/demo-author, and no module ships or provides that agent, and the stack does not bind it."},
+			"modules/core/qory-module.yaml":                      "apiVersion: qory.dev/v1alpha1\nname: core-x\n",
+			"modules/core/skills/workflow-record-demos/SKILL.md": "---\nname: workflow-record-demos\ndescription: d\n---\n\nStart ${qory:agents/demo-author}.\n",
+		}, "workflows:\n  record-demos: {name: Record demos, access: write}\n", "",
+			"Add a module that fills agents/demo-author, or drop record-demos from the workflows and process.\n" +
+				"  The base stack software@working-tree declares the workflow record-demos. Its skill workflow-record-demos of module core starts agents/demo-author, and no module ships or provides that agent, and the stack does not bind it."},
 		{"left out", map[string]string{
 			"modules/core/qory-module.yaml":       group,
 			"modules/core/skills/review/SKILL.md": review,

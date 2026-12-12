@@ -1,2 +1,2 @@
-review-changes read
-verify-a-ticket write-no-push
+review-implementation read
+verify-implementation write-no-push

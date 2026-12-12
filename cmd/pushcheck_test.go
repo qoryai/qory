@@ -465,7 +465,7 @@ func newCheckedRepo(t *testing.T, docker string) (*pushRepo, string) {
 		files[name] = content
 	}
 	stack := "apiVersion: qory.dev/v1alpha1\ntarget:\n  runtime: claude\nmodules:\n  - name: hello\n    source: {path: modules/hello}\n" +
-		"  - name: checks\n    source: {path: modules/checks}\nworkflows:\n  hello:\n    access: write\n" + helloPlan
+		"  - name: checks\n    source: {path: modules/checks}\nworkflows:\n  hello:\n    name: Hello\n    access: write\n" + helloPlan
 	files["qory.yaml"] = ownStack(stack)
 	p := newPushRepoWith(t, "write", files)
 	if docker == "" {

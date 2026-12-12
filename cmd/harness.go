@@ -1089,7 +1089,12 @@ func prepare(out, errOut io.Writer, o composeOptions) (pr *prepared, err error) 
 				return nil, input(err)
 			}
 		}
-		if p, err = config.LoadStack(file); err != nil {
+		load := config.LoadStack
+		if o.fromDocuments {
+			// The run's harness document, whose workflows have no name.
+			load = config.ComposeRunDocument
+		}
+		if p, err = load(file); err != nil {
 			return nil, input(err)
 		}
 	}

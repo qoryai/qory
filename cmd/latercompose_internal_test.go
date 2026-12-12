@@ -27,6 +27,7 @@ modules:
     source: {path: core}
 workflows:
   review:
+    name: Review
     hook_points:
       after-review-round: {at: end, kinds: [check]}
 extending:

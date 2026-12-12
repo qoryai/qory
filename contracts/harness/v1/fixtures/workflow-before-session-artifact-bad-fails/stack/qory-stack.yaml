@@ -6,4 +6,5 @@ modules:
 extending: {}
 workflows:
   verify:
+    name: Verify
     before_session: {artifact: Check_Lock, member: step_manifest, pinned_by: {artifact: check-criteria, member: criteria.version}, pushed_by: write-checks}

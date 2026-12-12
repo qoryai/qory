@@ -6,9 +6,11 @@ modules:
 extending: {}
 workflows:
   verify:
+    name: Verify
     access: write-no-push
     before_session: {artifact: check-lock, member: step_manifest, pinned_by: {artifact: check-criteria, member: criteria.version}, pushed_by: write-checks}
   replay:
+    name: Replay
     before_session:
       artifact: check-lock
       member: replay_manifest
@@ -16,4 +18,4 @@ workflows:
         artifact: check-criteria
         member: version
       pushed_by: fix
-  fix: {}
+  fix: {name: Fix}

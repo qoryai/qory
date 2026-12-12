@@ -10,5 +10,5 @@ process:
     - id: st_0000000001
       name: Explore
       sequence:
-        - workflow: explore-a-ticket
+        - workflow: analyze-request
       gate: {kind: person, approvers: members}

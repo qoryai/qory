@@ -33,7 +33,7 @@
       "else": {"required": ["workflow"]}
     },
     "id": {
-      "description": "The id of an entry, unique in the list: lower-case letters and digits in groups joined by single hyphens, starting with a letter, at most 40 characters, such as fix-checks.",
+      "description": "The id of an entry, unique in the list: lower-case letters and digits in groups joined by single hyphens, starting with a letter, at most 40 characters, such as fix-failed-checks.",
       "type": "string",
       "maxLength": 40,
       "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"

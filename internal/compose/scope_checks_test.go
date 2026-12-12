@@ -15,7 +15,7 @@ import (
 
 // planStack is a stack over module core whose workflow fix has access write and the plan
 // type change-plan.
-const planStack = "apiVersion: qory.dev/v1alpha1\nmodules:\n  - name: core\n    source: {path: modules/core}\nworkflows:\n  fix:\n    access: write\n    plan: change-plan\n"
+const planStack = "apiVersion: qory.dev/v1alpha1\nmodules:\n  - name: core\n    source: {path: modules/core}\nworkflows:\n  fix:\n    name: Fix\n    access: write\n    plan: change-plan\n"
 
 const scopeManifest = "apiVersion: qory.dev/v1alpha1\nname: core\nscope_checks:\n  change-plan: [checks/check.js, scope, --plan]\n"
 
@@ -72,7 +72,7 @@ func TestAPlanNoModuleCheckedIsRefused(t *testing.T) {
 // module with no scope check: the compose passes with no scope checks. A module that
 // declares one for a type no workflow names also passes, and the result has it.
 func TestAStackWithNoPlanComposesAsBefore(t *testing.T) {
-	const noPlan = "apiVersion: qory.dev/v1alpha1\nmodules:\n  - name: core\n    source: {path: modules/core}\nworkflows:\n  fix:\n    access: write\n"
+	const noPlan = "apiVersion: qory.dev/v1alpha1\nmodules:\n  - name: core\n    source: {path: modules/core}\nworkflows:\n  fix:\n    name: Fix\n    access: write\n"
 	res, err := composeTree(t, map[string]string{stack.FileName: noPlan, "modules/core/skills/fix/SKILL.md": "text\n"})
 	if err != nil {
 		t.Fatal(err)
@@ -99,7 +99,7 @@ func TestAStackWithNoPlanComposesAsBefore(t *testing.T) {
 // scope check.
 func TestAPlanOnAWorkflowThatDoesNotWriteIsRefused(t *testing.T) {
 	for _, c := range []struct{ access, level string }{{"", "read"}, {"    access: read\n", "read"}, {"    access: write-no-push\n", "write-no-push"}} {
-		const head = "apiVersion: qory.dev/v1alpha1\nmodules:\n  - name: core\n    source: {path: modules/core}\nworkflows:\n  fix:\n"
+		const head = "apiVersion: qory.dev/v1alpha1\nmodules:\n  - name: core\n    source: {path: modules/core}\nworkflows:\n  fix:\n    name: Fix\n"
 		dir := writeTree(t, map[string]string{
 			stack.FileName:                     head + c.access + "    plan: change-plan\n",
 			"modules/core/skills/fix/SKILL.md": "text\n",
@@ -121,7 +121,7 @@ func TestAPlanOnAWorkflowThatDoesNotWriteIsRefused(t *testing.T) {
 // declare a scope check for one type, a program that is not a file in its module, and a
 // program in an entry that the module's exclude leaves out.
 func TestScopeCheckProblemsOfAModuleAreRefused(t *testing.T) {
-	const two = "apiVersion: qory.dev/v1alpha1\nmodules:\n  - name: core\n    source: {path: modules/core}\n  - name: web\n    source: {path: modules/web}\nworkflows:\n  fix:\n    access: write\n    plan: change-plan\n"
+	const two = "apiVersion: qory.dev/v1alpha1\nmodules:\n  - name: core\n    source: {path: modules/core}\n  - name: web\n    source: {path: modules/web}\nworkflows:\n  fix:\n    name: Fix\n    access: write\n    plan: change-plan\n"
 	for _, c := range []struct {
 		name  string
 		files map[string]string
@@ -184,7 +184,7 @@ func TestTheDuplicateScopeCheckRefusalFixFitsInAHundredCharacters(t *testing.T) 
 			return "apiVersion: qory.dev/v1alpha1\nname: " + name + "\nscope_checks:\n  " + c.typ + ": [check.sh]\n"
 		}
 		_, err := composeTree(t, map[string]string{
-			stack.FileName:                  "apiVersion: qory.dev/v1alpha1\nmodules:\n  - name: " + c.first + "\n    source: {path: modules/a}\n  - name: " + c.other + "\n    source: {path: modules/b}\nworkflows:\n  fix:\n    access: write\n    plan: " + c.typ + "\n",
+			stack.FileName:                  "apiVersion: qory.dev/v1alpha1\nmodules:\n  - name: " + c.first + "\n    source: {path: modules/a}\n  - name: " + c.other + "\n    source: {path: modules/b}\nworkflows:\n  fix:\n    name: Fix\n    access: write\n    plan: " + c.typ + "\n",
 			"modules/a/qory-module.yaml":    manifest(c.first),
 			"modules/a/check.sh":            "x\n",
 			"modules/a/skills/fix/SKILL.md": "text\n",
@@ -219,7 +219,7 @@ func TestTheDuplicateScopeCheckRefusalFixFitsInAHundredCharacters(t *testing.T) 
 // of the two modules are the arguments.
 func checkoutScopeTree(baseManifest, checkoutManifest string) map[string]string {
 	return map[string]string{
-		"base/" + stack.FileName:                      "apiVersion: qory.dev/v1alpha1\nname: core\nextending:\n  kinds: [skills]\nmodules:\n  - name: a\n    source: {path: modules/a}\nworkflows:\n  fix:\n    access: write\n    plan: change-plan\n",
+		"base/" + stack.FileName:                      "apiVersion: qory.dev/v1alpha1\nname: core\nextending:\n  kinds: [skills]\nmodules:\n  - name: a\n    source: {path: modules/a}\nworkflows:\n  fix:\n    name: Fix\n    access: write\n    plan: change-plan\n",
 		"base/modules/a/qory-module.yaml":             baseManifest,
 		"base/modules/a/skills/workflow-fix/SKILL.md": "base\n",
 		"base/modules/a/checks/check.js":              "x\n",
@@ -307,7 +307,7 @@ func TestThePlanRefusalIsOneLineWhenItFits(t *testing.T) {
 	refuse := func(plan, workflow string) string {
 		t.Helper()
 		_, err := composeTree(t, map[string]string{
-			stack.FileName: "apiVersion: qory.dev/v1alpha1\nmodules:\n  - name: core\n    source: {path: modules/core}\nworkflows:\n  " + workflow + ":\n    access: write\n    plan: " + plan + "\n",
+			stack.FileName: "apiVersion: qory.dev/v1alpha1\nmodules:\n  - name: core\n    source: {path: modules/core}\nworkflows:\n  " + workflow + ":\n    name: N\n    access: write\n    plan: " + plan + "\n",
 			"modules/core/skills/" + workflow + "/SKILL.md": "text\n",
 		})
 		if err == nil {
@@ -353,7 +353,7 @@ func TestAProgramRefusalHasNoValueInLine1(t *testing.T) {
 	module := strings.Repeat("m", 40)
 	typ := strings.Repeat("p", 64)
 	program := "skills/running-a-software-workflow/workflow-checks.cjs"
-	const head = "apiVersion: qory.dev/v1alpha1\nmodules:\n  - name: %s\n    source: {path: modules/core}\n%sworkflows:\n  fix:\n    access: write\n    plan: %s\n"
+	const head = "apiVersion: qory.dev/v1alpha1\nmodules:\n  - name: %s\n    source: {path: modules/core}\n%sworkflows:\n  fix:\n    name: Fix\n    access: write\n    plan: %s\n"
 	manifest := func(program string) string {
 		return "apiVersion: qory.dev/v1alpha1\nname: " + module + "\nscope_checks:\n  " + typ + ": [" + program + ", scope, --plan]\n"
 	}

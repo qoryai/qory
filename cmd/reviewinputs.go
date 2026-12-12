@@ -12,16 +12,16 @@ import (
 // a path to write, such as qory.review_session.reports.
 const maxReviewPath = 4096
 
-// The members of the member qory of inputs.json for the review-changes session. They are
-// named as the members of qoryInputs are: lower-case words joined by underscores. Every
-// dispatched session has qory.start_commits and qory.start_artifacts, which this file does
-// not define. The review-changes session has qory.review_session and no qory.review,
-// because the harness's tool guard treats a session with qory.review as one reviewer, and
-// this session starts several.
+// The members of the member qory of inputs.json for the review session. They are named as
+// the members of qoryInputs are: lower-case words joined by underscores. Every dispatched
+// session has qory.start_commits and qory.start_artifacts, which this file does not
+// define. The review session has qory.review_session and no qory.review, because the
+// harness's tool guard treats a session with qory.review as one reviewer, and this session
+// starts several.
 
-// reviewSession is qory.review_session, written into the inputs.json of the
-// review-changes session. Its reviewer agents read the commit and the diff here, not in
-// the session's prompt, so the session cannot point them at another commit.
+// reviewSession is qory.review_session, written into the inputs.json of the review
+// session. Its reviewer agents read the commit and the diff here, not in the session's
+// prompt, so the session cannot point them at another commit.
 type reviewSession struct {
 	// Commit is the full id of the pushed head of the fresh copy that the reviewers read.
 	Commit string `json:"commit"`
@@ -41,8 +41,8 @@ type reviewSession struct {
 	// PreviousFindings is the absolute path of the file with the findings that the group's
 	// reviewers raised in the rounds before, left out when the work item has none.
 	PreviousFindings string `json:"previous_findings,omitempty"`
-	// BuildReport is the absolute path of the report of the implement-changes session,
-	// left out when there is none.
+	// BuildReport is the absolute path of the stage's build report, left out when there is
+	// none.
 	BuildReport string `json:"build_report,omitempty"`
 	// Verification is the absolute path of the newest verification that the stage wrote,
 	// for the review join after Verify; left out for any other session and when the stage
@@ -85,8 +85,8 @@ func (r reviewRepository) check() error {
 	return nil
 }
 
-// reviewSessionInputs is the members of qory that the inputs.json of the review-changes
-// session has beside the ones every session has. The session reads the work item's
+// reviewSessionInputs is the members of qory that the inputs.json of the review session
+// has beside the ones every session has. The session reads the work item's
 // artifacts in qory.start_artifacts, which every dispatched session has (see
 // [startArtifacts]).
 type reviewSessionInputs struct {
@@ -96,12 +96,12 @@ type reviewSessionInputs struct {
 // commitForm is a full commit id: 40 hexadecimal digits for SHA-1, 64 for SHA-256.
 var commitForm = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
-// newReviewSessionInputs are the members of qory for the review-changes session, with
+// newReviewSessionInputs are the members of qory for the review session, with
 // commit, the full id of the fresh copy's pushed head, commitFolder, the path of the
 // read-only copy of that commit, diff, the path of its diff, and reports, the folder
 // where the reviewer agents write their reports. suiteResult, previous and buildReport are
 // the paths of the suite result file, of the open findings of the round before and of the
-// implement-changes report, "" for none. It returns a [reviewStop] for a reports folder
+// build report, "" for none. It returns a [reviewStop] for a reports folder
 // that the harness's tool guard does not accept as a place to write, for a path of a file
 // or folder to read that is not absolute and clean, and for a commit that is not a full
 // commit id.

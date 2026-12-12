@@ -5,4 +5,4 @@ modules:
     source: {path: modules/core}
 extending: {kinds: [skills]}
 workflows:
-  deploy: {}
+  deploy: {name: Deploy}
