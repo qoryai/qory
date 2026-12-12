@@ -34,6 +34,7 @@
       "pattern": "^[a-z0-9-]{1,64}$"
     },
     "repository": {
+      "description": "A repository of the run: the name of a change request folder of the run, as qory.change_requests has it, or the path of a repository on the run's system. A value that is both stops the run.",
       "type": "string",
       "maxLength": 200,
       "pattern": "^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$",

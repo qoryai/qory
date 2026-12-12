@@ -1,15 +1,20 @@
 package cmd
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/qoryai/integrations/contracts"
 
+	"github.com/qoryai/qory/internal/config"
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/integration"
 	"github.com/qoryai/qory/internal/preparation"
@@ -40,6 +45,10 @@ type changeRequestEntry struct {
 	MergeStart             string     `json:"merge_start,omitempty"`
 	UnfinishedMergeCommits []string   `json:"unfinished_merge_commits,omitempty"`
 	BranchBase             *inputBase `json:"branch_base,omitempty"`
+	// HarnessExtensions is harness.extensions of the folder's qory.yaml or harness.yaml at its
+	// start commit, see [codeRun.readFolderExtensions], {} for none; for ".", the run's
+	// [qoryInputs.HarnessExtensions].
+	HarnessExtensions map[string]any `json:"harness_extensions"`
 }
 
 // maxNameSlug is the most characters of the readable part of a folder's name.
@@ -178,14 +187,21 @@ func shownRef(ref string) string { return integration.Printable(exports.Value(re
 
 // changeRequestInputs is entries, as the session that starts reads them: each with the merge
 // state and the base of its folder in branch. An entry whose folder branch lacks keeps no
-// such member.
-func changeRequestInputs(entries []changeRequestEntry, branch *preparation.WorkBranch) []changeRequestEntry {
+// such member. The entry of "." has extensions, the run's harness extensions, and every
+// entry with none has {}.
+func changeRequestInputs(entries []changeRequestEntry, branch *preparation.WorkBranch, extensions map[string]any) []changeRequestEntry {
 	if entries == nil {
 		return nil
 	}
 	out := slices.Clone(entries)
 	for n := range out {
 		e := &out[n]
+		if e.Folder == "." {
+			e.HarnessExtensions = extensions
+		}
+		if e.HarnessExtensions == nil {
+			e.HarnessExtensions = map[string]any{}
+		}
 		e.MergeStart, e.UnfinishedMergeCommits, e.BranchBase = "", nil, nil
 		i := folderIndex(branch, e.Folder)
 		if i < 0 {
@@ -197,6 +213,18 @@ func changeRequestInputs(entries []changeRequestEntry, branch *preparation.WorkB
 		}
 	}
 	return out
+}
+
+// requestFolderNames is the name of each folder of entries other than ".", each once, in
+// their order: a session that writes the locked checks runs its checks and git in each.
+func requestFolderNames(entries []changeRequestEntry) []string {
+	var names []string
+	for _, e := range entries {
+		if e.Folder != "." && !slices.Contains(names, e.Name) {
+			names = append(names, e.Name)
+		}
+	}
+	return names
 }
 
 // folderIndex is the index in branch's repositories of the writable folder dir, -1 for none
@@ -213,4 +241,80 @@ func folderIndex(branch *preparation.WorkBranch, dir string) int {
 // check for a link on the way to it, so the agent's container must be gone before the check.
 func hasListed(branch *preparation.WorkBranch) bool {
 	return branch != nil && slices.ContainsFunc(branch.Repositories, func(r preparation.WorkRepository) bool { return r.Listed })
+}
+
+// maxFolderFile is the most bytes of a folder's qory.yaml or harness.yaml that qory reads, as
+// for a development container configuration.
+const maxFolderFile = 1 << 20
+
+// Lines of a folder's qory.yaml or harness.yaml that qory does not read: the file's name, the
+// change request's ref and the cause; the folder, the commit and the cause.
+const (
+	textFolderFileRefused = "Make %s a regular file of at most 1 MiB in change request %s: %s"
+	textFolderFileUnread  = "Fix the cause: the read of %s at commit %s failed: %s"
+)
+
+// readFolderExtensions sets HarnessExtensions of each entry of c.changeRequests whose folder
+// is not ".": harness.extensions of the folder's qory.yaml or harness.yaml at its start
+// commit in branch, {} when the commit has neither or branch lacks the folder. git reads the
+// commit with [preparation.CommitFiles], never the files that a session can write. A file
+// stops the run as the working folder's file would, see [config.Extensions], with the
+// file's path in the working folder cwd in the line, and so do both names in one commit, a
+// file that is a link, no regular file or more than [maxFolderFile] bytes, and a failed
+// read. It reads once a run: a later call finds every entry set and reads nothing, so a
+// later session gets the same values.
+func (c *codeRun) readFolderExtensions(ctx context.Context, branch *preparation.WorkBranch, cwd string) error {
+	if c == nil {
+		return nil
+	}
+	read := map[string]map[string]any{}
+	for n := range c.changeRequests {
+		e := &c.changeRequests[n]
+		if e.Folder == "." || e.HarnessExtensions != nil {
+			continue
+		}
+		if got, ok := read[e.Folder]; ok {
+			e.HarnessExtensions = got
+			continue
+		}
+		got, err := folderExtensions(ctx, branch, cwd, *e)
+		if err != nil {
+			return err
+		}
+		read[e.Folder], e.HarnessExtensions = got, got
+	}
+	return nil
+}
+
+// folderExtensions is harness.extensions of the folder of e, as [codeRun.readFolderExtensions]
+// reads it.
+func folderExtensions(ctx context.Context, branch *preparation.WorkBranch, cwd string, e changeRequestEntry) (map[string]any, error) {
+	i := folderIndex(branch, e.Folder)
+	if i < 0 {
+		return map[string]any{}, nil
+	}
+	commit := branch.Repositories[i].Commit
+	folder := filepath.Join(cwd, filepath.FromSlash(e.Folder))
+	files, err := preparation.CommitFiles(ctx, os.Environ(), cwd, folder, commit, config.Names, maxFolderFile)
+	var refused *preparation.CommitFileError
+	switch {
+	case errors.As(err, &refused):
+		return nil, input(fmt.Errorf(textFolderFileRefused, exports.Value(refused.Name, false), shownRef(e.Ref), refused.Cause))
+	case err != nil:
+		return nil, fmt.Errorf(textFolderFileUnread, exports.Value(e.Folder, false), shortCommit(commit), integration.Printable(err.Error()))
+	case len(files) > 1:
+		return nil, input(exports.BothFiles(e.Folder + " at commit " + shortCommit(commit)))
+	}
+	for name, data := range files {
+		at := path.Join(e.Folder, name)
+		extensions, qory, err := config.Extensions(at, data)
+		if err != nil {
+			return nil, input(err)
+		}
+		if err := newQoryChecks(cwd).check(at, "the file", qory); err != nil {
+			return nil, err
+		}
+		return extensions, nil
+	}
+	return map[string]any{}, nil
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -188,10 +189,12 @@ func (s *runScope) check(ctx context.Context, checker *pushcheck.Checker, folder
 		return notRun(contracts.EndCodeMachineSetupInvalid, sentence("copying the launch snapshot failed: "+shownError(exports.HideError(err))))
 	}
 	// The check gets a copy of the inputs with the paths of its container. The harness's
-	// scope verb compares them with the folder it runs in and with --artifacts.
+	// scope verb compares them with the folder it runs in and with --artifacts. For a folder
+	// other than ".", --folder <name> has the verb read the plan's Files of that folder.
 	scoped := *checker
 	if r.Listed && r.Dir != "." {
 		scoped.InputsData = pushcheck.FolderInputs(scoped.InputsData, r.Name)
+		command = append(slices.Clone(command), "--folder", r.Name)
 	}
 	scoped.InputsData = pushcheck.ScopeInputs(scoped.InputsData, folder, r.Commit, pushcheck.WorkDir, pushcheck.FilesDir)
 	end, err := scoped.Scope(ctx, command, clone, snapshot, r.Commit, pushcheck.ScopeUser())

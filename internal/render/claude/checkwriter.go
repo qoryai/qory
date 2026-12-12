@@ -92,18 +92,20 @@ func gitFolderRules(dir string) []string {
 //   - disableSkillShellExecution and disableBundledSkills: true, as ReviewSettings sets
 //     them.
 //
-// A home, an artifact folder, an inputs folder, a workflow or a lock type with a * stops
-// it, because a Bash rule reads the * as any text. An empty p.Inputs, no p.Artifacts or
-// p.Write, or an empty folder of either stops it, because its rule would cover every file. A
-// permissions that is no object, and an allow, a deny or an additionalDirectories that is
-// no array, stop it.
+// A home, an artifact folder, an inputs folder, a workflow, a lock type or a name of a
+// change request folder with a * stops it, because a Bash rule reads the * as any text. An
+// empty p.Inputs, no p.Artifacts or p.Write, an empty folder of either, or an empty name of
+// a change request folder stops it, because its rule would cover every file or the
+// checkout. A permissions that is no object, and an allow, a deny or an
+// additionalDirectories that is no array, stop it.
 func (claude) CheckWriterSettings(settings map[string]any, shown string, p render.CheckWriterPlaces) ([]byte, error) {
-	for _, v := range slices.Concat([]string{p.Home}, p.Artifacts, []string{p.Inputs, p.Workflow}, p.Locks) {
+	for _, v := range slices.Concat([]string{p.Home}, p.Artifacts, []string{p.Inputs, p.Workflow}, p.Locks, p.ChangeRequests) {
 		if strings.Contains(v, "*") {
 			return nil, fmt.Errorf("remove the * from %s: a Bash rule reads it as any text, so the run does not start", v)
 		}
 	}
-	if p.Inputs == "" || len(p.Artifacts) == 0 || slices.Contains(p.Artifacts, "") || len(p.Write) == 0 || slices.Contains(p.Write, "") {
+	if p.Inputs == "" || len(p.Artifacts) == 0 || slices.Contains(p.Artifacts, "") || len(p.Write) == 0 || slices.Contains(p.Write, "") ||
+		slices.Contains(p.ChangeRequests, "") {
 		return nil, errors.New("give each folder of the session that writes the locked checks a path: an empty one would cover every file, so the run does not start")
 	}
 	commands, denied := render.CheckWriterCommands(p, checkWriterSkills(p.Home))

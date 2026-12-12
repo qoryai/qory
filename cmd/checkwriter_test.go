@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/qoryai/qory/cmd"
+	"github.com/qoryai/qory/internal/proxygit/proxygittest"
 )
 
 // writesTheLockedChecks is the stack file f with the workflow hello declared write, and a
@@ -49,6 +50,33 @@ func TestASessionThatWritesTheLockedChecksGetsTheWallsSettings(t *testing.T) {
 		`"Bash(grep -r -n -I --exclude-from=$QORY_HARNESS_HOME/modules/core/skills/run-artifacts/secret-files.txt -- *)"`,
 		`/modules/core/skills/run-artifacts"`)
 	lacks(t, settings, `"Bash(/qory/qory artifact *)"`, `"Bash(/qory/qory artifact push *)"`, `checks.cjs *)"`)
+}
+
+// TestASessionThatWritesTheLockedChecksGetsTheRulesOfEachChangeRequestFolder is the run of
+// [TestASessionThatWritesTheLockedChecksGetsTheWallsSettings] with the change request #7 of
+// a read target, in a folder other than ".": the settings end the checks step with
+// --folder and its name, and stash and reset in that folder.
+func TestASessionThatWritesTheLockedChecksGetsTheRulesOfEachChangeRequestFolder(t *testing.T) {
+	listsRepositories(t)
+	r := runFromCodeLinks(t, func(string) []string {
+		docker, _ := fakeDocker(t)
+		writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml"),
+			"wall:\n  adapter: docker\n  command: "+docker+"\n  helper: "+staticELF(t)+"\n  user: \"1000:1000\"\n  image: "+readImage+"\n")
+		return nil
+	}, []string{"--home", filepath.Join(tempDir(t), "home")}, writesTheLockedChecks, func(d map[string]any) {
+		d["read_targets"] = []any{map[string]any{"collection": "R_2002", "address": map[string]any{"system": proxygittest.Host, "path": "acme/shop"}}}
+		d["change_requests"] = []any{map[string]any{"collection": "R_2002", "ref": "#7", "write_path": "main", "why": "named"}}
+		d["must_understand"] = []any{"/change_requests"}
+		d["shared_run"] = false
+	}, map[string]string{"examples/hello/modules/hello/skills/workflow-verify/SKILL.md": "---\nname: workflow-verify\ndescription: Verify.\n---\n\nVerify.\n"}, nil)
+	if !r.joined {
+		t.Fatalf("%v (exit %d), want the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
+	}
+	settings := settingsOf(t, r.spec.Args)
+	wants(t, settings, `/claude/plugin/skills/running-a-workflow/checks.cjs step end checks done --folder r-2002-7-`,
+		`/claude/plugin/skills/running-a-workflow/checks.cjs step end checks failed --folder r-2002-7-`,
+		`"Bash(git -C .qory/change-requests/r-2002-7-`, `"Bash(git reset --keep *)"`)
+	lacks(t, settings, `--folder .)`, `-C . `)
 }
 
 // TestASessionThatWritesTheLockedChecksOfAReadWorkflowKeepsTheTempStore is the run of

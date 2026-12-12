@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -132,6 +134,32 @@ func TestARunWorksOnTwoChangeRequestsOfOneRepository(t *testing.T) {
 	}
 }
 
+// TestTheSuiteOfAChangeRequestsFolderJoinsTheAfterStep is the run of
+// [TestARunWorksOnTwoChangeRequestsOfOneRepository] with the full suite, and a plan with a
+// section for the folder of #35: the after step runs the folder's suite after the working
+// folder's, with the folder's command.
+func TestTheSuiteOfAChangeRequestsFolderJoinsTheAfterStep(t *testing.T) {
+	p := newPushRepo(t, "write")
+	personBranch(t, p, "main", "pr-34", "a.txt", "a\n")
+	personBranch(t, p, "main", "pr-35", "b.txt", "b\n")
+	p.change = listing(map[string]any{"ref": "#34", "write_path": "pr-34", "why": "source"},
+		map[string]any{"ref": "#35", "write_path": "pr-35", "why": "named"})
+	name := cmd.ChangeRequestName("R_1001", "#35")
+	table := "| Kind | Command | Test files | Result file | Result format | Source |\n|---|---|---|---|---|---|\n"
+	plan := "## Commands\n\n" + table + "| full | `make test` | none | none | none | s |\n" +
+		"\n## Commands in " + name + "\n\n" + table + "| full | `make web` | none | none | none | s |\n"
+	p.api.files, p.api.kinds = [][]byte{[]byte(plan)}, []storedKind{{"build-plan", "main", "build-plan.md", "earlier"}}
+	t.Cleanup(cmd.SetFullSuite(true))
+	t.Cleanup(cmd.SetPlan("fix", "build-plan"))
+	t.Cleanup(cmd.SetWritten(true))
+	var after []string
+	p.mountsOf = func(spec session.SessionSpec) { after = spec.After }
+	r := p.run(t, func(dir string) { writeFile(t, filepath.Join(dir, "page.md"), "one\n") }, nil)
+	if len(after) != 16 || after[4] != "make test" || !slices.Equal(after[10:13], []string{".qory/change-requests/" + name, name, "make web"}) {
+		t.Errorf("After = %q, want the folder's suite after the working folder's\n%s", after, r.out)
+	}
+}
+
 // TestTheScopeRuleAppliesToTheFolderOfEachChangeRequest is a workflow with no plan whose
 // session changes a file in the folder of a listed change request: the push stops with
 // push_scope_refused, as for the working folder, and the forge's pr-35 does not move.
@@ -157,23 +185,34 @@ func TestTheScopeRuleAppliesToTheFolderOfEachChangeRequest(t *testing.T) {
 	}
 }
 
-// TestAFoldersScopeCheckReadsTheFoldersBranchBase is a plan's scope check of the folder of a
-// change request whose base_ref is release: its inputs.json has the folder's branch base,
+// TestAFoldersScopeCheckReadsTheFoldersBranchBase is a plan's scope check of the working
+// folder, which has the change request #34, and of the folder of #35, whose base_ref is
+// release: the folder's check gets --folder and the folder's name before --base, the working
+// folder's gets no --folder, and the folder's inputs.json has the folder's branch base,
 // where pr-35 meets release, as qory.branch_base, not the working folder's.
 func TestAFoldersScopeCheckReadsTheFoldersBranchBase(t *testing.T) {
 	docker, log := scopeDocker(t, "exit 0", "")
 	p := scopedRepo(t, docker)
 	release := personBranch(t, p, "main", "release", "release.txt", "release\n")
 	personBranch(t, p, "release", "pr-35", "b.txt", "b\n")
-	p.change = listing(map[string]any{"ref": "#35", "write_path": "pr-35", "base_ref": "release", "why": "named"})
+	personBranch(t, p, "main", "pr-34", "a.txt", "a\n")
+	p.change = listing(map[string]any{"ref": "#34", "write_path": "pr-34", "why": "source"},
+		map[string]any{"ref": "#35", "write_path": "pr-35", "base_ref": "release", "why": "named"})
+	name := ""
 	r := p.run(t, func(dir string) {
 		matches, _ := filepath.Glob(filepath.Join(dir, ".qory", "change-requests", "*"))
 		if len(matches) != 1 {
 			t.Fatalf("the change request folders are %v", matches)
 		}
+		name = filepath.Base(matches[0])
+		writeFile(t, filepath.Join(dir, "page.md"), "one\n")
 		writeFile(t, filepath.Join(matches[0], "src", "app.go"), "package app\n")
 	}, nil)
 	r.wantsClose(t, event.StateSucceeded, 0)
+	lines := strings.Split(strings.TrimSpace(checkLog(t, log)), "\n")
+	if len(lines) != 2 || strings.Contains(lines[0], "--folder") || !strings.Contains(lines[1], " --folder "+name+" --inputs ") {
+		t.Errorf("the checks of . and of folder %s ran with:\n%s", name, strings.Join(lines, "\n"))
+	}
 	data, err := os.ReadFile(filepath.Join(filepath.Dir(log), "inputs.json"))
 	if err != nil {
 		t.Fatalf("%v\n%s", err, r.out)
@@ -447,5 +486,170 @@ func TestAPersonsBranchBehindAChangeOfQoryIsMergedBeforeItsSession(t *testing.T)
 				t.Errorf("pr-34 at %s lacks main's .qory\n%s", head, r.out)
 			}
 		})
+	}
+}
+
+// folderStack is the qory.yaml of [newPushRepoWith] at write access with extensions, a
+// harness section with the key team.
+func folderStack(extensions string) string {
+	stack := "apiVersion: qory.dev/v1alpha1\ntarget:\n  runtime: claude\nmodules:\n  - name: hello\n    source: {path: modules/hello}\n"
+	return ownStack(stack + "workflows:\n  hello:\n    access: write\n" + helloPlan + extensions)
+}
+
+// personRemoves pushes a person's commit that removes file to branch of the forge's
+// acme/site, on top of from.
+func personRemoves(t *testing.T, p *pushRepo, from, branch, file string) {
+	t.Helper()
+	work := tempDir(t)
+	proxygittest.Git(t, work, "clone", "--quiet", p.bare, ".")
+	proxygittest.Git(t, work, "checkout", "--quiet", "-B", branch, "origin/"+from)
+	proxygittest.Git(t, work, "rm", "--quiet", file)
+	proxygittest.Git(t, work, "-c", "user.name=Person", "-c", "user.email=person@example.com", "commit", "--quiet", "-m", "A person's commit")
+	proxygittest.Git(t, work, "push", "--quiet", "origin", "HEAD:refs/heads/"+branch)
+}
+
+// extensionsOf reads qory.harness_extensions and qory.change_requests of inputs.json in the
+// mounts of spec, when spec has it.
+func extensionsOf(t *testing.T, spec session.SessionSpec, top *map[string]any, entries *[]map[string]any) {
+	t.Helper()
+	for _, m := range spec.Mounts {
+		data, err := os.ReadFile(filepath.Join(m.Path, "inputs.json"))
+		if err != nil || filepath.Base(m.Path) != "in" {
+			continue
+		}
+		var inputs struct {
+			Qory struct {
+				HarnessExtensions map[string]any   `json:"harness_extensions"`
+				ChangeRequests    []map[string]any `json:"change_requests"`
+			}
+		}
+		if err := json.Unmarshal(data, &inputs); err != nil {
+			t.Fatal(err)
+		}
+		*top, *entries = inputs.Qory.HarnessExtensions, inputs.Qory.ChangeRequests
+	}
+}
+
+// TestEachFolderHasTheExtensionsOfItsStartCommit is a run on three change requests: #34 in
+// the working folder, #35 whose qory.yaml sets team.lint to npm run lint, and #36 with no
+// qory.yaml.
+// The setup commits another qory.yaml in each folder, as a session could: the entry of #34 has
+// the run's harness_extensions, #35 the value at its start commit, and #36 {}.
+func TestEachFolderHasTheExtensionsOfItsStartCommit(t *testing.T) {
+	p := newPushRepoWith(t, "write", map[string]string{"qory.yaml": folderStack("extensions:\n  team:\n    lint: make lint\n")})
+	personBranch(t, p, "main", "pr-34", "a.txt", "a\n")
+	personBranch(t, p, "main", "pr-35", "qory.yaml", "harness:\n  extensions:\n    team:\n      lint: npm run lint\n")
+	personRemoves(t, p, "main", "pr-36", "qory.yaml")
+	p.change = listing(map[string]any{"ref": "#34", "write_path": "pr-34", "why": "source"},
+		map[string]any{"ref": "#35", "write_path": "pr-35", "why": "named"},
+		map[string]any{"ref": "#36", "write_path": "pr-36", "why": "named"})
+	p.setup = func(dir string) {
+		folders, _ := filepath.Glob(filepath.Join(dir, ".qory", "change-requests", "*"))
+		for _, folder := range folders {
+			writeFile(t, filepath.Join(folder, "qory.yaml"), "harness:\n  extensions:\n    team:\n      lint: changed\n")
+			proxygittest.Git(t, folder, "add", "qory.yaml")
+			proxygittest.Git(t, folder, "-c", "user.name=Setup", "-c", "user.email=setup@example.com", "commit", "--quiet", "-m", "Change qory.yaml")
+		}
+	}
+	var top map[string]any
+	var entries []map[string]any
+	p.mountsOf = func(spec session.SessionSpec) { extensionsOf(t, spec, &top, &entries) }
+	r := p.run(t, nil, nil)
+	if len(entries) != 3 {
+		t.Fatalf("qory.change_requests is %v\n%s", entries, r.out)
+	}
+	if want := map[string]any{"team": map[string]any{"lint": "make lint"}}; !reflect.DeepEqual(top, want) || !reflect.DeepEqual(entries[0]["harness_extensions"], top) {
+		t.Errorf("harness_extensions is %v, and the working folder's %v", top, entries[0]["harness_extensions"])
+	}
+	if want := map[string]any{"team": map[string]any{"lint": "npm run lint"}}; !reflect.DeepEqual(entries[1]["harness_extensions"], want) {
+		t.Errorf("the folder of #35 has %v", entries[1]["harness_extensions"])
+	}
+	if got, ok := entries[2]["harness_extensions"].(map[string]any); !ok || len(got) != 0 {
+		t.Errorf("the folder of #36 has %v", entries[2]["harness_extensions"])
+	}
+}
+
+// TestAFoldersQoryYamlStopsTheRunAsTheWorkingFoldersDoes is a qory.yaml with a key that no
+// file has, in the folder of #35 and then at the run's target version: each run stops before
+// its session with exit 2 and the same close, and the folder's line has the folder's path.
+func TestAFoldersQoryYamlStopsTheRunAsTheWorkingFoldersDoes(t *testing.T) {
+	for _, c := range []struct{ name, key, folder string }{
+		{"a key that no file has", "extension: {}\n", "harness:\n  extension: {}\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var closes []session.Outcome
+			var errs []error
+			for _, where := range []string{"folder", "."} {
+				t.Run(where, func(t *testing.T) {
+					files := map[string]string{}
+					if where == "." {
+						files["qory.yaml"] = folderStack(c.key)
+					}
+					p := newPushRepoWith(t, "write", files)
+					personBranch(t, p, "main", "pr-34", "a.txt", "a\n")
+					personBranch(t, p, "main", "pr-35", "qory.yaml", c.folder)
+					p.change = listing(map[string]any{"ref": "#34", "write_path": "pr-34", "why": "source"},
+						map[string]any{"ref": "#35", "write_path": "pr-35", "why": "named"})
+					r := p.run(t, func(string) { t.Error("the session started") }, nil)
+					closes, errs = append(closes, r.closes...), append(errs, r.err)
+					if where == "folder" && (r.err == nil ||
+						!regexp.MustCompile(`\.qory/change-requests/r-1001-35-[0-9a-f]{8}/qory\.yaml`).MatchString(r.err.Error())) {
+						t.Errorf("the run ended with %v\n%s", r.err, r.out)
+					}
+				})
+			}
+			if len(closes) != 2 || closes[0] != closes[1] || cmd.ExitCode(errs[0]) != cmd.ExitCode(errs[1]) {
+				t.Errorf("the runs closed with %+v and ended with %v", closes, errs)
+			}
+		})
+	}
+}
+
+// TestALaterSessionWritesTheExtensionsOfSessionOne is a run of two sessions on #34 in the
+// working folder, #35 with no qory.yaml and #36 with one. Session 1 commits a new qory.yaml in
+// both folders, and the push moves each folder's commit: session 2's entries have the
+// values of session 1, {} for #35 and the start's for #36.
+func TestALaterSessionWritesTheExtensionsOfSessionOne(t *testing.T) {
+	p, _ := sharedPushRepo(t, laterAnswer(2, "claude", "example-provider-2", 30))
+	personBranch(t, p, "main", "pr-34", "a.txt", "a\n")
+	personRemoves(t, p, "main", "pr-35", "qory.yaml")
+	personBranch(t, p, "main", "pr-36", "qory.yaml", "harness:\n  extensions:\n    team:\n      lint: npm run lint\n")
+	shared := p.change
+	p.change = func(d map[string]any) {
+		listing(map[string]any{"ref": "#34", "write_path": "pr-34", "why": "source"},
+			map[string]any{"ref": "#35", "write_path": "pr-35", "why": "named"},
+			map[string]any{"ref": "#36", "write_path": "pr-36", "why": "named"})(d)
+		shared(d)
+	}
+	var top map[string]any
+	var entries []map[string]any
+	var sessions [][]map[string]any
+	p.mountsOf = func(spec session.SessionSpec) {
+		extensionsOf(t, spec, &top, &entries)
+		sessions = append(sessions, entries)
+	}
+	joins := 0
+	r := p.run(t, func(dir string) {
+		joins++
+		if joins > 1 {
+			return
+		}
+		folders, _ := filepath.Glob(filepath.Join(dir, ".qory", "change-requests", "*"))
+		for _, folder := range folders {
+			writeFile(t, filepath.Join(folder, "qory.yaml"), "harness:\n  extensions:\n    team:\n      lint: changed\n")
+			commitAll(t, folder, "Change qory.yaml")
+		}
+	}, numbered())
+	if len(sessions) != 2 || len(sessions[1]) != 3 {
+		t.Fatalf("the sessions read %v\n%s", sessions, r.out)
+	}
+	if !reflect.DeepEqual(sessions[0], sessions[1]) {
+		t.Errorf("session 1 read %v\nsession 2 read %v", sessions[0], sessions[1])
+	}
+	if got, ok := sessions[1][1]["harness_extensions"].(map[string]any); !ok || len(got) != 0 {
+		t.Errorf("session 2's folder of #35 has %v", sessions[1][1]["harness_extensions"])
+	}
+	if want := map[string]any{"team": map[string]any{"lint": "npm run lint"}}; !reflect.DeepEqual(sessions[1][2]["harness_extensions"], want) {
+		t.Errorf("session 2's folder of #36 has %v", sessions[1][2]["harness_extensions"])
 	}
 }

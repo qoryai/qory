@@ -129,13 +129,13 @@ func TestTwoChangeRequestsOfTheTargetHaveTwoFolders(t *testing.T) {
 	if !reflect.DeepEqual(r.target.Listed, want) {
 		t.Errorf("the folders are %+v\nwant %+v", r.target.Listed, want)
 	}
-	data, err := json.Marshal(qoryInputs{ChangeRequests: r.changeRequests})
+	data, err := json.Marshal(qoryInputs{ChangeRequests: changeRequestInputs(r.changeRequests, nil, nil)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	wantJSON := `"change_requests":[` +
-		`{"name":"` + want[0].Name + `","folder":".","collection":"R_1001","ref":"#34","why":"source","write_path":"shop-12-delivery-date"},` +
-		`{"name":"` + second + `","folder":".qory/change-requests/` + second + `","collection":"R_1001","ref":"#35","why":"named","write_path":"shop-13-checkout-total"}]`
+		`{"name":"` + want[0].Name + `","folder":".","collection":"R_1001","ref":"#34","why":"source","write_path":"shop-12-delivery-date","harness_extensions":{}},` +
+		`{"name":"` + second + `","folder":".qory/change-requests/` + second + `","collection":"R_1001","ref":"#35","why":"named","write_path":"shop-13-checkout-total","harness_extensions":{}}]`
 	if !strings.Contains(string(data), wantJSON) {
 		t.Errorf("inputs.json has %s\nwant %s", data, wantJSON)
 	}
@@ -285,19 +285,22 @@ func TestTheAgentsReadChangeRequestsWithHiddenCharactersWritten(t *testing.T) {
 }
 
 // TestEachEntryHasTheMergeStateOfItsFolder is the entries of a run whose working folder has a
-// base: the working folder's entry has its branch base, the entry of a folder with no base
-// none, and an entry whose folder the branch lacks no member at all.
+// base: the working folder's entry has its branch base and the run's extensions, the entry of
+// a folder with no base none, and an entry whose folder the branch lacks no member at all.
+// Each folder keeps the extensions it read, and an entry with none gets {}.
 func TestEachEntryHasTheMergeStateOfItsFolder(t *testing.T) {
 	branch := &preparation.WorkBranch{Base: &preparation.BranchBase{Commit: "aaaa", Tree: "bbbb"}, Repositories: []preparation.WorkRepository{
 		{Path: "acme/shop", Dir: ".", DefaultBranch: "main"},
 		{Path: "acme/shop", Dir: ".qory/change-requests/r-35", Listed: true, NoBase: true},
 	}}
-	entries := []changeRequestEntry{{Name: "r-34", Folder: "."}, {Name: "r-35", Folder: ".qory/change-requests/r-35"}, {Name: "r-36", Folder: ".qory/change-requests/r-36", MergeStart: "cccc"}}
-	got := changeRequestInputs(entries, branch)
+	run := map[string]any{"team": map[string]any{"lint": "make lint"}}
+	folder := map[string]any{"team": map[string]any{"lint": "npm run lint"}}
+	entries := []changeRequestEntry{{Name: "r-34", Folder: "."}, {Name: "r-35", Folder: ".qory/change-requests/r-35", HarnessExtensions: folder}, {Name: "r-36", Folder: ".qory/change-requests/r-36", MergeStart: "cccc"}}
+	got := changeRequestInputs(entries, branch, run)
 	want := []changeRequestEntry{
-		{Name: "r-34", Folder: ".", BranchBase: &inputBase{Commit: "aaaa", Tree: "bbbb"}},
-		{Name: "r-35", Folder: ".qory/change-requests/r-35"},
-		{Name: "r-36", Folder: ".qory/change-requests/r-36"},
+		{Name: "r-34", Folder: ".", BranchBase: &inputBase{Commit: "aaaa", Tree: "bbbb"}, HarnessExtensions: run},
+		{Name: "r-35", Folder: ".qory/change-requests/r-35", HarnessExtensions: folder},
+		{Name: "r-36", Folder: ".qory/change-requests/r-36", HarnessExtensions: map[string]any{}},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the entries are %+v\nwant %+v", got, want)
@@ -429,5 +432,47 @@ func TestALinkLeftAfterTheReviewPlanStopsItsReads(t *testing.T) {
 	spec.RunID = "r1"
 	if _, err := p.copyListed(t.Context(), copyRun{}, spec, io.Discard); err == nil || err.Error() != reviewLinkStop(folder) || ran != 0 {
 		t.Errorf("the copy: %v after %d containers, want no container and %s", err, ran, reviewLinkStop(folder))
+	}
+}
+
+// TestAFolderWithBothFileNamesOrALinkStopsTheRun is the folder of a change request whose start
+// commit has a qory.yaml and a harness.yaml, then one whose qory.yaml is a link: each read
+// stops as an input mistake, the first with the refusal of a folder that has both and the
+// folder's path, the second with the file's path and the change request.
+func TestAFolderWithBothFileNamesOrALinkStopsTheRun(t *testing.T) {
+	const dir = ".qory/change-requests/r-35"
+	read := func(t *testing.T, files map[string]string, links map[string]string) error {
+		t.Helper()
+		cwd := t.TempDir()
+		folder := filepath.Join(cwd, filepath.FromSlash(dir))
+		if err := os.MkdirAll(folder, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		gitIn(t, folder, "init", "--quiet")
+		for name, text := range files {
+			if err := os.WriteFile(filepath.Join(folder, name), []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for name, to := range links {
+			if err := os.Symlink(to, filepath.Join(folder, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		gitIn(t, folder, "add", "-A")
+		gitIn(t, folder, "commit", "--quiet", "-m", "Start")
+		branch := &preparation.WorkBranch{Repositories: []preparation.WorkRepository{{Dir: dir, Listed: true, Commit: gitIn(t, folder, "rev-parse", "HEAD")}}}
+		r := &codeRun{changeRequests: []changeRequestEntry{{Name: "r-35", Folder: dir, Ref: "#35"}}}
+		return r.readFolderExtensions(t.Context(), branch, cwd)
+	}
+	const text = "harness:\n  extensions: {}\n"
+	err := read(t, map[string]string{"qory.yaml": text, "harness.yaml": text}, nil)
+	if err == nil || ExitCode(err) != ExitInput || !strings.HasPrefix(err.Error(), "Remove qory.yaml or harness.yaml.") || !strings.Contains(err.Error(), dir+" at commit ") {
+		t.Errorf("both names: %v", err)
+	}
+	err = read(t, map[string]string{"settings.yaml": text}, map[string]string{"qory.yaml": "settings.yaml"})
+	if err == nil || ExitCode(err) != ExitInput || !strings.HasPrefix(err.Error(), "Make qory.yaml a regular file of at most 1 MiB in change request #35: ") ||
+		!strings.Contains(err.Error(), "as a link") {
+		t.Errorf("a link: %v", err)
 	}
 }

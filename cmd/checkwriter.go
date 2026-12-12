@@ -37,17 +37,19 @@ func lockTypes(workflows map[string]stack.Workflow, name string) []string {
 // guard, the runtime's [render.CheckWriterGuard]; locks, the types of [lockTypes]; write,
 // the folders of the checkout that the session edits; artifacts, the folders where
 // artifact pull may write in the session; in, the run's inputs folder, at the same path in
-// the wall; and workflow, the session's workflow.
+// the wall; workflow, the session's workflow; and requests, the names of the run's change
+// request folders other than ".", see [requestFolderNames].
 type checkWriter struct {
-	guard                   render.CheckWriterGuard
-	locks, write, artifacts []string
-	in, workflow            string
+	guard                             render.CheckWriterGuard
+	locks, write, artifacts, requests []string
+	in, workflow                      string
 }
 
 // checkWriterFoldersOf is the folders of the session of workflow that writes the locked
 // checks of the types locks on rt, the runtime named runtime, whose checkout is at root on
 // the machine and at [workspaceInWall] for a run whose policy names its image by its
-// reference, and whose inputs folder is in. A runtime with no [render.CheckWriterGuard],
+// reference, whose inputs folder is in, and whose change request folders other than "." are
+// requests, by name. A runtime with no [render.CheckWriterGuard],
 // or one that inlines no settings, stops the session before it starts, with
 // [textNoCheckWriterGuard]: qory cannot limit its commands.
 //
@@ -61,7 +63,7 @@ type checkWriter struct {
 // before the session got the checkout's store. The run still starts, and the rules of
 // /workspace/.qory/artifacts and [tempStoreDir] stay.
 func checkWriterFoldersOf(rt render.Runtime, runtime string, locks []string, root, in, workflow string,
-	readOnly bool) (*reviewFolders, error) {
+	readOnly bool, requests []string) (*reviewFolders, error) {
 	guard, ok := render.CheckWriterGuardOf(rt)
 	if !ok {
 		return nil, &runLineError{fmt.Errorf(textNoCheckWriterGuard, runtime)}
@@ -77,7 +79,7 @@ func checkWriterFoldersOf(rt render.Runtime, runtime string, locks []string, roo
 		}
 	}
 	artifacts = append(artifacts, tempStoreDir)
-	writer := &checkWriter{guard: guard, locks: locks, write: write, artifacts: artifacts, in: in, workflow: workflow}
+	writer := &checkWriter{guard: guard, locks: locks, write: write, artifacts: artifacts, requests: requests, in: in, workflow: workflow}
 	return &reviewFolders{writer: writer}, nil
 }
 
@@ -89,7 +91,7 @@ func checkWriterFoldersOf(rt render.Runtime, runtime string, locks []string, roo
 func checkWriterRules(object map[string]any, shown, home string, f reviewFolders) ([]byte, error) {
 	data, err := f.writer.guard.CheckWriterSettings(object, shown, render.CheckWriterPlaces{
 		Home: home, Artifacts: f.writer.artifacts, Locks: f.writer.locks, Write: f.writer.write,
-		Inputs: f.writer.in, Workflow: f.writer.workflow,
+		Inputs: f.writer.in, Workflow: f.writer.workflow, ChangeRequests: f.writer.requests,
 	})
 	if err != nil {
 		return nil, input(err)
@@ -113,22 +115,24 @@ func (p *runPushChecks) setLocks(types []string, branch *preparation.WorkBranch,
 	p.locks = lockSession{types: types, branch: branch, dir: dir}
 }
 
-// sessionClone and startClone make the clones of [runPushChecks.lockClone]. Tests replace
-// them.
+// sessionClone, startClone and headClone make the clones of [runPushChecks.lockClone].
+// Tests replace them.
 var (
 	sessionClone = preparation.SessionClone
 	startClone   = preparation.StartClone
+	headClone    = preparation.HeadCloneIn
 )
 
 // lockClone is [pushcheck.Checker.Clone]: for a push of a lock type of the session, a
 // fresh clone at at of the head of the run's target, the first repository of the work
 // branch, in the working folder, see [preparation.SessionClone], and the target's folder.
-// Each further repository, a read target that no push moves or the folder of a listed
-// change request, is cloned at its start commit in its folder in the clone, see
-// [preparation.StartClone], which first stops on a link on the way to the folder. The push check then reads the
-// session's commit from a clone that the agent cannot write, so it refuses a lock that the
-// checks script's lock verb would refuse, whoever pushes it. Any other type, a run with no
-// target and a read target get no clone: "", nil.
+// Each further repository is cloned in its folder in the clone: a read target, which no
+// push moves, at its start commit, see [preparation.StartClone]; the folder of a listed
+// change request that the session writes at its head, see [preparation.HeadCloneIn]. Both
+// first stop on a link on the way to the folder. The push check then reads the session's
+// commits from a clone that the agent cannot write, so it refuses a lock that the checks
+// script's lock verb would refuse, whoever pushes it. Any other type, a run with no target
+// and a read target get no clone: "", nil.
 func (p *runPushChecks) lockClone(ctx context.Context, artifactType, at string) (string, error) {
 	p.mu.Lock()
 	l := p.locks
@@ -149,7 +153,11 @@ func (p *runPushChecks) lockClone(ctx context.Context, artifactType, at string) 
 		return strings.Compare(a.Dir, b.Dir)
 	})
 	for _, f := range further {
-		if err := startClone(ctx, os.Environ(), l.dir, filepath.Join(l.dir, filepath.FromSlash(f.Dir)), at, f.Dir, f); err != nil {
+		clone := startClone
+		if f.Listed && !f.ReadOnly {
+			clone = headClone
+		}
+		if err := clone(ctx, os.Environ(), l.dir, filepath.Join(l.dir, filepath.FromSlash(f.Dir)), at, f.Dir, f); err != nil {
 			return "", err
 		}
 	}

@@ -51,7 +51,7 @@ func TestACheckWriterSessionStopsOnARuntimeWithNoGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, rt := range map[string]render.Runtime{"codex": codexRT, "fake": inlinerOnly{}, "plain": guardOnly{}} {
-		folders, err := checkWriterFoldersOf(rt, name, []string{"check-lock"}, "/work", "/in", "write-checks", false)
+		folders, err := checkWriterFoldersOf(rt, name, []string{"check-lock"}, "/work", "/in", "write-checks", false, nil)
 		want := "qory run: Use Claude Code for this workflow. Only on Claude Code can qory limit the commands of the session that writes the locked checks; " + name + " has no such limit."
 		if folders != nil || err == nil || "qory run: "+err.Error() != want {
 			t.Errorf("%s: folders %v and %v, want the line %q", name, folders, err, want)
@@ -64,12 +64,12 @@ func TestACheckWriterSessionStopsOnARuntimeWithNoGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	folders, err := checkWriterFoldersOf(claudeRT, "claude", []string{"check-lock"}, "/work", "/in", "write-checks", false)
+	folders, err := checkWriterFoldersOf(claudeRT, "claude", []string{"check-lock"}, "/work", "/in", "write-checks", false, nil)
 	if err != nil || folders == nil || folders.writer == nil || !slices.Equal(folders.writer.write, []string{"/work", workspaceInWall}) ||
 		!slices.Equal(folders.writer.locks, []string{"check-lock"}) || folders.writer.in != "/in" || folders.writer.workflow != "write-checks" {
 		t.Errorf("claude: %+v, %v", folders, err)
 	}
-	if folders, _ := checkWriterFoldersOf(claudeRT, "claude", nil, workspaceInWall, "/in", "write-checks", false); !slices.Equal(folders.writer.write, []string{workspaceInWall}) {
+	if folders, _ := checkWriterFoldersOf(claudeRT, "claude", nil, workspaceInWall, "/in", "write-checks", false, nil); !slices.Equal(folders.writer.write, []string{workspaceInWall}) {
 		t.Errorf("a checkout at %s: %q", workspaceInWall, folders.writer.write)
 	}
 }
@@ -83,7 +83,7 @@ func checkWriterFolders(t *testing.T) *reviewFolders {
 	if err != nil {
 		t.Fatal(err)
 	}
-	folders, err := checkWriterFoldersOf(rt, "claude", []string{"check-lock"}, "/work", "/in", "write-checks", false)
+	folders, err := checkWriterFoldersOf(rt, "claude", []string{"check-lock"}, "/work", "/in", "write-checks", false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +177,7 @@ func TestACheckWriterSessionGetsTheArtifactFolderItUses(t *testing.T) {
 		"a read-only checkout": {"/work", true,
 			[]string{"/tmp/qory-artifacts"}, []string{"/work/.qory/artifacts", "/workspace/.qory/artifacts"}},
 	} {
-		folders, err := checkWriterFoldersOf(rt, "claude", []string{"check-lock"}, c.root, "/in", "write-checks", c.readOnly)
+		folders, err := checkWriterFoldersOf(rt, "claude", []string{"check-lock"}, c.root, "/in", "write-checks", c.readOnly, nil)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -240,10 +240,11 @@ func newRepo(t *testing.T, dir, file, content string) string {
 }
 
 // TestTheLockCloneIsTheSessionsHead: for a push of a lock type of the session, lockClone
-// clones the head of the target in the working folder, past the session's start, and each
-// further repository at its start commit, in its folder under .qory/repositories, and
-// returns the target's folder; a push of another type, a session with no lock types and a
-// read target get no clone, and a head that does not descend from the start is an error.
+// clones the head of the target in the working folder, past the session's start, each read
+// target at its start commit, in its folder under .qory/repositories, and the folder of a
+// listed change request at its head, past its start, and returns the target's folder; a
+// push of another type, a session with no lock types and a read target get no clone, and a
+// head that does not descend from the start is an error.
 func TestTheLockCloneIsTheSessionsHead(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git is not installed")
@@ -260,10 +261,18 @@ func TestTheLockCloneIsTheSessionsHead(t *testing.T) {
 	gitIn(t, lib, "commit", "--quiet", "-am", "later")
 	tools := filepath.Join(repo, ".qory", "repositories", "org", "tools")
 	toolsStart := newRepo(t, tools, "README", "tools\n")
+	// The folder of a listed change request, with a commit past its start that a push of
+	// the run moves.
+	pr := filepath.Join(repo, ".qory", "change-requests", "r-35")
+	prStart := newRepo(t, pr, "tests/pr.check.cjs", "pr start\n")
+	writeTestFile(t, filepath.Join(pr, "tests", "pr.check.cjs"), "pr locked\n")
+	gitIn(t, pr, "commit", "--quiet", "-am", "freeze")
+	prHead := gitIn(t, pr, "rev-parse", "HEAD")
 
 	branch := &preparation.WorkBranch{Repositories: []preparation.WorkRepository{{Path: "org/repo", Dir: ".", Commit: start},
 		{Path: "org/tools", Dir: ".qory/repositories/org/tools", Commit: toolsStart, ReadOnly: true},
-		{Path: "org/lib", Dir: ".qory/repositories/org/lib", Commit: libStart, ReadOnly: true}}}
+		{Path: "org/lib", Dir: ".qory/repositories/org/lib", Commit: libStart, ReadOnly: true},
+		{Path: "org/repo", Dir: ".qory/change-requests/r-35", Commit: prStart, Listed: true, Name: "r-35"}}}
 	p := &runPushChecks{}
 	p.setLocks([]string{"check-lock"}, branch, repo)
 	at := filepath.Join(t.TempDir(), "clone")
@@ -272,13 +281,16 @@ func TestTheLockCloneIsTheSessionsHead(t *testing.T) {
 		t.Fatalf("lockClone = %q, %v, want %q", folder, err, repo)
 	}
 	for file, want := range map[string]string{"tests/a.check.cjs": "locked\n", ".qory/repositories/org/lib/tests/lib.check.cjs": "lib start\n",
-		".qory/repositories/org/tools/README": "tools\n"} {
+		".qory/repositories/org/tools/README": "tools\n", ".qory/change-requests/r-35/tests/pr.check.cjs": "pr locked\n"} {
 		if b, err := os.ReadFile(filepath.Join(at, filepath.FromSlash(file))); err != nil || string(b) != want {
 			t.Errorf("the clone has %q, %v at %s, want %q", b, err, file, want)
 		}
 	}
 	if head := gitIn(t, filepath.Join(at, ".qory", "repositories", "org", "lib"), "rev-parse", "HEAD"); head != libStart {
 		t.Errorf("the clone of org/lib is at %s, want its start %s", head, libStart)
+	}
+	if head := gitIn(t, filepath.Join(at, ".qory", "change-requests", "r-35"), "rev-parse", "HEAD"); head != prHead {
+		t.Errorf("the clone of the change request's folder is at %s, want its head %s", head, prHead)
 	}
 	for name, c := range map[string]struct {
 		types []string
@@ -374,5 +386,81 @@ func TestTheLockCloneKeepsFurtherRepositoriesInTheClone(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
 		t.Errorf("the clone wrote %v outside it", entries)
+	}
+}
+
+// TestACheckWriterSessionEndsAndResetsInEachChangeRequestFolder: the session that writes
+// the locked checks gets scope, freeze, run targeted and the end of its step with --folder,
+// and the status, the diff, the stash and the reset in the folder of each change request
+// other than ".", each folder once, by the name and at the folder of its entries; none for
+// "." or for a read target with no change request.
+func TestACheckWriterSessionEndsAndResetsInEachChangeRequestFolder(t *testing.T) {
+	read := item("#7", "lib-7", "named", "")
+	read["collection"] = "R_2002"
+	reads := []map[string]any{
+		{"collection": "R_2002", "address": map[string]any{"system": "code.example.com", "path": "acme/lib"}},
+		{"collection": "R_3003", "address": map[string]any{"system": "code.example.com", "path": "acme/docs"}},
+	}
+	r, err := changeRequestRun(t, []map[string]any{item("#34", "pr-34", "source", ""), item("#35", "pr-35", "named", ""),
+		item("#36", "pr-35", "named", ""), read}, reads)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := requestFolderNames(r.changeRequests)
+	want := []string{min(changeRequestName("R_1001", "#35"), changeRequestName("R_1001", "#36")), changeRequestName("R_2002", "#7")}
+	if !slices.Equal(names, want) {
+		t.Fatalf("the names are %q, want %q", names, want)
+	}
+	for _, e := range r.changeRequests {
+		if e.Folder != "." && e.Folder != preparation.ChangeRequests+"/"+e.Name {
+			t.Errorf("the entry %+v is not at %s/<name>", e, preparation.ChangeRequests)
+		}
+	}
+	rt, err := render.Lookup("claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, _ := settingsHome(t, "{}")
+	checks := filepath.Join(home, "claude", "plugin", "skills", "running-a-workflow", "checks.cjs")
+	folders, err := checkWriterFoldersOf(rt, "claude", []string{"check-lock"}, "/work", "/in", "write-checks", false, names)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := inlineSettings("--settings", []string{"--verbose"}, nil, home, "", folders, true)
+	if err != nil || len(got) != 3 {
+		t.Fatalf("%q, %v", got, err)
+	}
+	p := permissionsOf(t, got[2])
+	allow, deny := p["allow"].([]any), p["deny"].([]any)
+	for _, name := range names {
+		for _, rule := range []string{
+			"Bash(" + checks + " step end checks done --folder " + name + ")",
+			"Bash(" + checks + " step end checks failed --folder " + name + ")",
+			"Bash(" + checks + " scope checks --inputs /in/inputs.json --folder " + name + ")",
+			"Bash(" + checks + " freeze checks --inputs /in/inputs.json --folder " + name + ")",
+			"Bash(" + checks + " run targeted * --inputs /in/inputs.json --folder " + name + ")",
+			"Bash(git -C " + preparation.ChangeRequests + "/" + name + " status --porcelain --untracked-files=all)",
+			"Bash(git -C " + preparation.ChangeRequests + "/" + name + " diff --name-only --no-renames *)",
+			"Bash(git -C " + preparation.ChangeRequests + "/" + name + " stash push --include-untracked -- ':/' ':!/.qory')",
+			"Bash(git -C " + preparation.ChangeRequests + "/" + name + " reset --keep *)",
+		} {
+			if !slices.Contains(allow, any(rule)) {
+				t.Errorf("no rule %s in %s", rule, got[2])
+			}
+		}
+		for _, rule := range []string{
+			"Bash(git -C " + preparation.ChangeRequests + "/" + name + " diff --name-only --no-renames -*)",
+			"Bash(git -C " + preparation.ChangeRequests + "/" + name + " diff --name-only --no-renames * *)",
+			"Bash(git -C " + preparation.ChangeRequests + "/" + name + " reset --keep * *)",
+		} {
+			if !slices.Contains(deny, any(rule)) {
+				t.Errorf("no deny rule %s in %s", rule, got[2])
+			}
+		}
+	}
+	for _, other := range []string{"--folder .", "-C . ", "-C " + preparation.ChangeRequests + "/. ", "acme"} {
+		if strings.Contains(got[2], other) {
+			t.Errorf("a rule has %q: %s", other, got[2])
+		}
 	}
 }

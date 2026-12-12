@@ -80,6 +80,38 @@ const (
 	textPointNoAfter     = "The full suite did not run: the run closed before the after step."
 )
 
+// The points of a section of the plan, ## Commands in <name>, that qory cannot read, as the
+// points above and below are for the Commands table: each has the folder's entry name first,
+// then the values of the working folder's text.
+const (
+	textFaultNoTableIn     = "The full suite of %s did not start: its section in %s has no table."
+	textFixNoTableIn       = "Add a table with the columns Kind, Command and Result file under Commands in %s."
+	textFaultNoFullIn      = "The full suite of %s did not start: its section in %s has no full command."
+	textFixNoFullIn        = "Add a row of kind full to Commands in %s in %s."
+	textFaultNoCmdIn       = "The full suite of %s did not start: the full row of its section in %s has no command."
+	textFixNoCmdIn         = "Write the command that runs the whole test suite in the full row of Commands in %s."
+	textFaultBadCmdIn      = "The full suite of %s did not start: the command of its full row is too long or has a NUL."
+	textFaultBadFileIn     = "The full suite of %s did not start: its result file is no path below the repository."
+	textFaultPlanReadIn    = "The full suite of %s did not start: qory could not read the %s."
+	textFixFormatIn        = "Set the Result format of the full row of Commands in %s to a format qory reads: %s."
+	textFixFormatNoneIn    = "Set the Result format of the full row of Commands in %s to none: the row has no Result file."
+	textFaultFormatIn      = "The full row of Commands in %s has the Result format %s."
+	textFaultNoFormatIn    = "The full row of Commands in %s has no Result format."
+	textFaultNoColumnIn    = "The table of Commands in %s has no column %s."
+	textFaultColumnTwiceIn = "The table of Commands in %s has the column %s twice."
+	textFaultSpelledIn     = "The table of Commands in %s spells %s as %s."
+	textFaultHiddenIn      = "The table of Commands in %s has a hidden character in %s."
+)
+
+// textFor is a text of the full suite: dot with args for the working folder's suite, name
+// "", and in with name and then args for the suite of the change request folder name.
+func textFor(name, dot, in string, args ...any) string {
+	if name == "" {
+		return fmt.Sprintf(dot, args...)
+	}
+	return fmt.Sprintf(in, append([]any{name}, args...)...)
+}
+
 // The point of a full row whose Result format does not fit its Result file. The fix for a
 // row with a file lists the formats of [suite.Formats], joined by ", "; with junit alone,
 // qory run prints it in 90 characters after "qory run: ". A value is shown by [cellText].
@@ -109,6 +141,12 @@ const maxCellText = 30
 // for a type that the stage does not write, so the session cannot fix a cause in that
 // plan: the fault has the fix of [textFixWriter] and is not fixable.
 func faultOf(err error, plan string, written bool) *suiteFault {
+	return faultIn(err, plan, written, "")
+}
+
+// faultIn is [faultOf] for the section of the change request folder name, "" for the
+// Commands table of the working folder: its texts name the folder and its section.
+func faultIn(err error, plan string, written bool, name string) *suiteFault {
 	// reason is why the suite did not run, for the verdict's full_suite: a plan with no
 	// command that qory can run, but for a work item with no plan and a plan that is too
 	// big to read.
@@ -123,21 +161,21 @@ func faultOf(err error, plan string, written bool) *suiteFault {
 	var column *suite.ColumnError
 	switch {
 	case errors.As(err, &format) && format.NoFile:
-		return fixable(formatText(format.Format), textFixFormatNone)
+		return fixable(formatTextIn(format.Format, name), textFor(name, textFixFormatNone, textFixFormatNoneIn))
 	case errors.As(err, &format):
-		return fixable(formatText(format.Format), fmt.Sprintf(textFixFormat, strings.Join(suite.Formats(), ", ")))
+		return fixable(formatTextIn(format.Format, name), textFor(name, textFixFormat, textFixFormatIn, strings.Join(suite.Formats(), ", ")))
 	case errors.As(err, &column):
-		return fixable(columnText(column), textFixNoTable)
+		return fixable(columnTextIn(column, name), textFor(name, textFixNoTable, textFixNoTableIn))
 	case errors.Is(err, suite.ErrNoCommands):
-		return fixable(fmt.Sprintf(textFaultNoTable, plan), textFixNoTable)
+		return fixable(textFor(name, textFaultNoTable, textFaultNoTableIn, plan), textFor(name, textFixNoTable, textFixNoTableIn))
 	case errors.Is(err, suite.ErrNoFull):
-		return fixable(fmt.Sprintf(textFaultNoFull, plan), fmt.Sprintf(textFixNoFull, plan))
+		return fixable(textFor(name, textFaultNoFull, textFaultNoFullIn, plan), textFor(name, textFixNoFull, textFixNoFullIn, plan))
 	case errors.Is(err, suite.ErrNoCommand):
-		return fixable(fmt.Sprintf(textFaultNoCmd, plan), textFixNoCmd)
+		return fixable(textFor(name, textFaultNoCmd, textFaultNoCmdIn, plan), textFor(name, textFixNoCmd, textFixNoCmdIn))
 	case errors.Is(err, suite.ErrBadCommand):
-		return fixable(textFaultBadCmd, textFixBadCmd)
+		return fixable(textFor(name, textFaultBadCmd, textFaultBadCmdIn), textFixBadCmd)
 	case errors.Is(err, suite.ErrBadResultFile):
-		return fixable(textFaultBadFile, textFixBadFile)
+		return fixable(textFor(name, textFaultBadFile, textFaultBadFileIn), textFixBadFile)
 	case errors.Is(err, errPlanTooBig):
 		reason = textNotRunPlanRead
 		return fixable(fmt.Sprintf(textFaultTooBig, plan), fmt.Sprintf(textFixTooBig, plan))
@@ -149,29 +187,35 @@ func faultOf(err error, plan string, written bool) *suiteFault {
 	case errors.Is(err, suite.ErrBadStart):
 		return &suiteFault{point: runapi.Point{Text: textFaultBadStart, Action: "run_again"}, reason: textNotRunBadStart}
 	}
-	return &suiteFault{point: runapi.Point{Text: fmt.Sprintf(textFaultPlanRead, plan), Action: "run_again"}, reason: textNotRunPlanRead}
+	return &suiteFault{point: runapi.Point{Text: textFor(name, textFaultPlanRead, textFaultPlanReadIn, plan), Action: "run_again"}, reason: textNotRunPlanRead}
 }
 
 // formatText is the cause of a full row with the Result format value, "" for none, shown by
 // [cellText].
-func formatText(value string) string {
+func formatText(value string) string { return formatTextIn(value, "") }
+
+// formatTextIn is [formatText] for the section of the change request folder name.
+func formatTextIn(value, name string) string {
 	if value == "" {
-		return textFaultNoFormat
+		return textFor(name, textFaultNoFormat, textFaultNoFormatIn)
 	}
-	return fmt.Sprintf(textFaultFormat, cellText(value))
+	return textFor(name, textFaultFormat, textFaultFormatIn, cellText(value))
 }
 
 // columnText is the cause of a Commands table whose header has the problem of err.
-func columnText(err *suite.ColumnError) string {
+func columnText(err *suite.ColumnError) string { return columnTextIn(err, "") }
+
+// columnTextIn is [columnText] for the section of the change request folder name.
+func columnTextIn(err *suite.ColumnError, name string) string {
 	switch err.Problem {
 	case suite.ColumnMissing:
-		return fmt.Sprintf(textFaultNoColumn, err.Column)
+		return textFor(name, textFaultNoColumn, textFaultNoColumnIn, err.Column)
 	case suite.ColumnTwice:
-		return fmt.Sprintf(textFaultColumnTwice, err.Column)
+		return textFor(name, textFaultColumnTwice, textFaultColumnTwiceIn, err.Column)
 	case suite.ColumnSpelled:
-		return fmt.Sprintf(textFaultColumnSpelled, err.Column, cellText(err.Cell))
+		return textFor(name, textFaultColumnSpelled, textFaultSpelledIn, err.Column, cellText(err.Cell))
 	}
-	return fmt.Sprintf(textFaultColumnHidden, cellText(err.Cell))
+	return textFor(name, textFaultColumnHidden, textFaultHiddenIn, cellText(err.Cell))
 }
 
 // cellText is value, a cell of the plan, quoted when it has a character that a line does
@@ -191,6 +235,15 @@ func (f *suiteFault) line() string {
 		return shownLine(f.point.Text)
 	}
 	return f.point.Fix + "\n  " + shownLine(f.point.Text)
+}
+
+// textFaultNoGitIn is the point of a change request folder with no .git folder, with the
+// folder's name.
+const textFaultNoGitIn = "The full suite of %s did not start: its folder has no .git folder."
+
+// noGitFolderFault is the fault of the change request folder name, which has no .git folder.
+func noGitFolderFault(name string) *suiteFault {
+	return &suiteFault{point: runapi.Point{Text: fmt.Sprintf(textFaultNoGitIn, name), Action: "run_again"}, reason: textNotRunNoGit}
 }
 
 // noRunAPIFault is the fault of a run whose run API cannot be reached at the launch.

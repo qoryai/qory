@@ -1,11 +1,14 @@
 package suite_test
 
 import (
+	"encoding/base64"
 	"fmt"
+	"math"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/qoryai/qory/internal/suite"
 )
@@ -127,5 +130,39 @@ func TestReadRefusedReadsPastAnEventWhoseDataIsOfAnotherForm(t *testing.T) {
 	)
 	if got := suite.ReadRefused(file, 2); !slices.Equal(got.Hosts, []string{"registry.example"}) || got.Denied != 1 {
 		t.Errorf("ReadRefused = %+v", got)
+	}
+}
+
+// timedLog is a dev.qory.run.log line of standard output of the step 2 with the sequence seq
+// and the time of second second.
+func timedLog(seq, second int, text string) string {
+	return fmt.Sprintf(`{"type":"dev.qory.run.log","sequence":"%010d","time":"2026-12-11T10:00:%02dZ","data":{"stream":"stdout","bytes":%q,"step":2}}`,
+		seq, second, base64.StdEncoding.EncodeToString([]byte(text)))
+}
+
+// TestEachSuiteHasTheRefusalsFromItsStartToTheNext: the start of each suite is its marker
+// line after the first ones, and a suite's refusals are those between its start and the
+// next suite's. A suite with no start has none that qory can tell.
+func TestEachSuiteHasTheRefusalsFromItsStartToTheNext(t *testing.T) {
+	const dot, web = "0123456789abcdef0123456789abcdef01234567", "89abcdef0123456789abcdef0123456789abcdef"
+	file := eventsFile(t,
+		started(1, 2, "after"),
+		timedLog(2, 1, suite.HeadMarker+dot+"\n"+suite.HeadMarker+web+" web-1\n"+suite.HeadMarker+"skipped api-2\n"),
+		timedLog(3, 2, suite.HeadMarker+dot+"\n"),
+		egress(4, "dot.example", "denied", ""),
+		timedLog(5, 30, suite.HeadMarker+web+" web"),
+		timedLog(6, 31, "-1\nweb out\n"+suite.HeadMarker+dot+"\n"),
+		egress(7, "web.example", "denied", ""),
+		exited(8, 2))
+	starts := suite.ReadStarts(file, 2, []string{"web-1", "api-2"})
+	at := func(second int) time.Time { return time.Date(2026, 12, 11, 10, 0, second, 0, time.UTC) }
+	if want := []suite.Start{{3, at(2)}, {6, at(31)}, {}}; !slices.Equal(starts, want) {
+		t.Fatalf("ReadStarts = %+v, want %+v", starts, want)
+	}
+	if got := suite.ReadRefusedBetween(file, 2, starts[0].Seq, starts[1].Seq); !slices.Equal(got.Hosts, []string{"dot.example"}) || got.Denied != 1 {
+		t.Errorf("the working folder's refusals %+v", got)
+	}
+	if got := suite.ReadRefusedBetween(file, 2, starts[1].Seq, math.MaxUint64); !slices.Equal(got.Hosts, []string{"web.example"}) || got.Denied != 1 {
+		t.Errorf("the folder's refusals %+v", got)
 	}
 }

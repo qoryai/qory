@@ -19,6 +19,7 @@ import (
 	"github.com/qoryai/forager/sink"
 
 	"github.com/qoryai/qory/internal/hookrun"
+	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/runapi"
 	"github.com/qoryai/qory/internal/stack"
 	"github.com/qoryai/qory/internal/suite"
@@ -51,6 +52,9 @@ const (
 	textSuiteNoPost  = "Take the work item in again in Qory Apiary: qory could not post the suite's verdict.\n  %s"
 	textSuiteNoClear = "Remove .git/qory-suite from the session's folder: qory could not remove it.\n  %s"
 	textSuiteNoFile  = "qory could not write the suite result file of the review.\n  %s"
+
+	// textSuiteNoClearIn is textSuiteNoClear for a change request folder, with its path.
+	textSuiteNoClearIn = "Remove %s/.git/qory-suite from the session's folder: qory could not remove it.\n  %s"
 )
 
 // The lines of the point of the verdict that a red suite sets. Each is one sentence on one line
@@ -65,6 +69,40 @@ const (
 	textPointStopped  = "The full suite did not finish: the run was stopped."
 	textPointTimeout  = "The full suite did not finish: the after step reached its limit of %d minutes."
 	maxPointLine      = 100
+)
+
+// The texts of the suite of a change request folder, with the folder's entry name first,
+// then the values of the working folder's text: the lines of qory run and the points of the
+// verdict above and below. textPointHostsIn has the hosts first, then the name.
+const (
+	textSuiteHasLastIn     = "the full suite of %s did not run: the run has a suite result for the commit of its HEAD"
+	textShownOwnStatusIn   = "The full suite of %s wrote its status to %s/.git/qory-suite, so qory could not trust its result."
+	textPointOwnStatusIn   = "The agents' tests changed the result of the full suite of %s, so Qory can't trust it."
+	textPointHostsIn       = "Allow %[2]s in the run's policy, or change the suite of %[1]s: it failed after the refusal%[3]s."
+	textPointFailedIn      = "The full suite of %s failed: %d of %d tests failed."
+	textPointExitIn        = "The full suite of %s failed: its command exited with status %d."
+	textPointNoTestsIn     = "The full suite of %s ran 0 tests, so it proves nothing."
+	textPointMismatchIn    = "The full suite of %s failed: the totals of its result file do not match its testcases."
+	textPointStoppedIn     = "The full suite of %s did not finish: the run was stopped."
+	textPointTimeoutIn     = "The full suite of %s did not finish: the after step reached its limit of %d minutes."
+	textPointNoStartCapIn  = "The full suite of %s did not start: the after step used its %d minutes before the command."
+	textPointNoStartMacIn  = "The full suite of %s needs a Linux machine, and this run's machine runs Docker on macOS."
+	textPointNoStartNoneIn = "The full suite of %s did not start, because its container did not start."
+	textPointNoFolderIn    = "The full suite of %s did not start: the script could not make a folder it needs."
+	textPointNoCloneIn     = "The full suite of %s did not start: git could not clone its commit."
+	textPointNoHeadIn      = "The full suite of %s did not start: git could not read its HEAD."
+	textPointNoStartExitIn = "The full suite of %s did not start, because its container exited with status %d."
+	// textPointNoStartFolderAt and textPointNoStartHeadAt are the working folder's point of
+	// a step that stopped in a folder before any command ran, with the folder's name, and
+	// textNotRunFolderAt and textNotRunHeadAt their reasons in full_suite.
+	textPointNoStartFolderAt = "The full suite did not start: the script could not make a folder it needs in %s."
+	textPointNoStartHeadAt   = "The full suite did not start: git could not read HEAD of %s."
+	textNotRunFolderAt       = "The script could not make a folder it needs in %s."
+	textNotRunHeadAt         = "Git could not read HEAD of %s."
+	// textPointNoStartSetsid is the point of an after step with folders' suites that exited
+	// 127: the script exits 127 when the image has no setsid.
+	textPointNoStartSetsid   = "The full suite did not start: the image may lack sh, git or setsid (exit 127)."
+	textPointNoStartSetsidIn = "The full suite of %s did not start: the image may lack sh, git or setsid (exit 127)."
 )
 
 // The points of a suite that did not start, which a person must see: the cause follows the colon.
@@ -105,6 +143,10 @@ const (
 	textNotRunMac         = "It needs a Linux machine, and the run's machine has macOS."
 	textNotRunCap         = "The setup took all of the suite's %d minutes."
 	textNotRunStopped     = "The run was stopped before the suite started."
+
+	// textNotRunCapAll is textNotRunCap for an after step that runs the suites of change
+	// request folders, whose limit is the suite's limit times the suites.
+	textNotRunCapAll = "The setup took all of the after step's %d minutes."
 )
 
 // suiteMinutes is the time the suite's cap counts in: the cap is limit minutes.
@@ -157,6 +199,9 @@ type suiteSetup struct {
 	// readsFault is whether qory reads the session's fault file once it ends: the after step
 	// then runs no suite command when the workspace has the file.
 	readsFault bool
+	// branch is the run's work branch, nil for none: the suite of each change request folder
+	// other than the working folder whose section the plan has runs after the working folder's.
+	branch *preparation.WorkBranch
 }
 
 // suiteRun is the full suite of one session: the after step that runs it, and the judgement of
@@ -188,6 +233,98 @@ type suiteRun struct {
 	// result is the suite's result as the verdict that [suiteRun.post] posts has it, nil for
 	// none: set by [suiteRun.after], and never for the verdict of a red hook.
 	result *runapi.FullSuite
+	// folders is the suite of each change request folder whose section the plan has, in the
+	// order of the branch, and last the run's suite record before the session, nil for none.
+	folders []*folderRun
+	last    *suiteRecord
+	// extra are the points of the folders' suites that [suiteRun.post] adds after the others,
+	// as many as the verdict has room for.
+	extra []runapi.Point
+	// judged is whether [suiteRun.judgeFolders] judged the step, and dotHead the working
+	// folder's marker commit it read; outputs is each suite's output, see [suiteRun.output].
+	judged  bool
+	dotHead string
+	outputs map[string][]byte
+	// at is the name of the first folder with no marker line, when the working folder has
+	// one: the script stopped in that folder before any command, see [suiteText.at].
+	at string
+	// starts is where each suite's command started, see [suite.ReadStarts], read once.
+	starts []suite.Start
+}
+
+// runningNames is the names of [suiteRun.running], in order.
+func (r *suiteRun) runningNames() []string {
+	var names []string
+	for _, f := range r.running() {
+		names = append(names, f.name)
+	}
+	return names
+}
+
+// startsOf is where the command of each suite of the after step number step started: the
+// working folder's, then each of [suiteRun.running].
+func (r *suiteRun) startsOf(step int) []suite.Start {
+	if r.starts == nil {
+		r.starts = suite.ReadStarts(filepath.Join(r.run.Dir(), sink.EventsFile), step, r.runningNames())
+	}
+	return r.starts
+}
+
+// refusedIn is the hosts that the proxy refused while the command of suite k ran, 0 for the
+// working folder's and i+1 for the folder i of [suiteRun.running]: from its start to the
+// next suite's start, or to the step's end. all is the step's refusals: with no folder's
+// suite, or with no events of the step here, they are the suite's. A suite with no start in
+// the events has none that qory can tell.
+func (r *suiteRun) refusedIn(k, step int, all suite.Refused) suite.Refused {
+	if len(r.running()) == 0 || !all.Local {
+		return all
+	}
+	starts := r.startsOf(step)
+	if starts[k] == (suite.Start{}) {
+		return suite.Refused{Local: true}
+	}
+	to := uint64(math.MaxUint64)
+	for _, next := range starts[k+1:] {
+		if next.Seq > starts[k].Seq {
+			to = next.Seq
+			break
+		}
+	}
+	return suite.ReadRefusedBetween(filepath.Join(r.run.Dir(), sink.EventsFile), step, starts[k].Seq, to)
+}
+
+// folderRun is the full suite of one change request folder other than the working folder,
+// which the after step runs after the working folder's, see [suite.Folder].
+type folderRun struct {
+	// name is the entry's name, and dir the folder relative to the working folder.
+	name, dir string
+	full      suite.Full
+	// tested is the commit that the run has the folder's suite result for, see [testedCommit].
+	tested string
+	// fault is why the folder's suite does not run, nil when the after step runs it.
+	fault *suiteFault
+	// got is how the suite ended and head the commit of its marker line, see [suiteRun.after].
+	got  suite.Outcome
+	head string
+	// point is the text of the point of a red suite, "" for none, and shown whether the verdict
+	// has the point: not when the working folder's point has its cause, see [cutShort].
+	point string
+	shown bool
+	// record is the folder's suite of this session, as [suiteRun.record] is the working
+	// folder's, and faulted whether it is that of a fault.
+	record  *suiteRecord
+	faulted bool
+}
+
+// running is the folders whose suites the after step runs.
+func (r *suiteRun) running() []*folderRun {
+	var out []*folderRun
+	for _, f := range r.folders {
+		if f.fault == nil {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // openSuites sets the after step of the full suite on the session's spec and returns the run that
@@ -196,7 +333,8 @@ func openSuites(ctx context.Context, s suiteSetup) *suiteRun {
 	if !s.walled || s.readOnly || !s.fullSuite {
 		return nil
 	}
-	r := &suiteRun{run: s.run, runID: s.runID, said: s.said, dir: s.spec.Dir, minutes: suite.LimitMinutes(s.extensions), session: s.session, findings: s.findings}
+	r := &suiteRun{run: s.run, runID: s.runID, said: s.said, dir: s.spec.Dir, minutes: suite.LimitMinutes(s.extensions), session: s.session, findings: s.findings, last: s.last}
+	var text string
 	if s.plan == "" {
 		// No version of a plan type sets a command, so the after step only checks whether HEAD
 		// moved: its tested commit is the start commit.
@@ -210,8 +348,11 @@ func openSuites(ctx context.Context, s suiteSetup) *suiteRun {
 		}
 		planCtx, cancelPlan := context.WithTimeout(ctx, suitePlanWait)
 		var err error
-		r.full, err = launchFull(planCtx, s.run, s.plan, s.written)
+		text, err = launchPlan(planCtx, s.run, s.plan, s.written)
 		cancelPlan()
+		if err == nil {
+			r.full, err = suite.FullRow(text)
+		}
 		if err != nil {
 			r.fault = faultOf(err, s.plan, s.written)
 			s.said(r.fault.line())
@@ -228,22 +369,71 @@ func openSuites(ctx context.Context, s suiteSetup) *suiteRun {
 	if r.noPlan != nil {
 		tested = start
 	}
-	after, err := suite.Command(start, tested, r.full, s.readsFault)
+	if r.noPlan == nil {
+		r.folders = folderSuites(s, text)
+	}
+	var folders []suite.Folder
+	for _, f := range r.running() {
+		start := headCommit(ctx, filepath.Join(s.spec.Dir, filepath.FromSlash(f.dir)))
+		folders = append(folders, suite.Folder{Dir: f.dir, Name: f.name, Full: f.full, Start: start, Tested: f.tested})
+	}
+	after, err := suite.Command(start, tested, r.full, s.readsFault, folders...)
 	if err != nil {
 		r.fault = faultOf(err, s.plan, s.written)
 		s.said(r.fault.line())
 		return r
 	}
+	// The suites run one after the other, so the step's limit is the suite's limit for each.
+	r.minutes *= 1 + len(folders)
 	s.spec.After, s.spec.AfterTimeout = after, afterLimit(r.minutes)
 	r.tested = tested
 	return r
 }
 
+// folderSuites is the suite of each change request folder of s.branch other than the working
+// folder whose section text, the plan, has, see [suite.FullRowIn]. A folder with no section
+// has no suite. A section that qory cannot run, and a folder with no .git folder, is the
+// folder's fault: its suite does not run and is red.
+func folderSuites(s suiteSetup, text string) []*folderRun {
+	if s.branch == nil {
+		return nil
+	}
+	var out []*folderRun
+	for _, repo := range s.branch.Repositories {
+		if !repo.Listed || repo.Dir == "." {
+			continue
+		}
+		full, err := suite.FullRowIn(text, repo.Name)
+		if errors.Is(err, suite.ErrNoSection) {
+			continue
+		}
+		f := &folderRun{name: repo.Name, dir: repo.Dir, full: full, tested: testedCommit(s.last.folder(repo.Name))}
+		if err == nil {
+			err = suite.CheckFull(full)
+		}
+		switch {
+		case err != nil:
+			f.fault = faultIn(err, s.plan, s.written, repo.Name)
+		case !gitFolder(filepath.Join(s.spec.Dir, filepath.FromSlash(repo.Dir))):
+			f.fault = noGitFolderFault(repo.Name)
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
+// gitFolder reports whether dir has a .git folder.
+func gitFolder(dir string) bool {
+	info, err := os.Lstat(filepath.Join(dir, ".git"))
+	return err == nil && info.IsDir()
+}
+
 // testedCommit is the commit that the run has a suite result for: the commit of the marker
 // line of last, never the commit of its status file, which the suite's code can write. It
-// is "" for no record, a record with no suite result file and a record with no marker.
+// is "" for no record, a record with no suite result file, a record with no marker, and a
+// record whose suite passed in a step that did not succeed, see [suiteRecord.doubt].
 func testedCommit(last *suiteRecord) string {
-	if last == nil || last.path == "" {
+	if last == nil || last.path == "" || last.doubt {
 		return ""
 	}
 	return last.head
@@ -321,19 +511,25 @@ func headCommit(_ context.Context, dir string) string {
 // the run's launch, read through the run API, from the work item's artifacts: see [readPlan] for
 // written. An error is [errNoPlan], [errPlanNotApproved] or an error of [suite.FullRow].
 func launchFull(ctx context.Context, run openedRun, plan string, written bool) (suite.Full, error) {
-	httpClient, base, err := run.RunAPI()
-	if err != nil {
-		return suite.Full{}, fmt.Errorf("%w: %s", errNoPlan, shownError(err))
-	}
-	client, err := runapi.New(base, httpClient)
-	if err != nil {
-		return suite.Full{}, fmt.Errorf("%w: %s", errNoPlan, shownError(err))
-	}
-	text, err := readPlan(ctx, client, plan, written)
+	text, err := launchPlan(ctx, run, plan, written)
 	if err != nil {
 		return suite.Full{}, err
 	}
 	return suite.FullRow(text)
+}
+
+// launchPlan is the text of the version of [launchFull]. An error is [errNoPlan] or
+// [errPlanNotApproved].
+func launchPlan(ctx context.Context, run openedRun, plan string, written bool) (string, error) {
+	httpClient, base, err := run.RunAPI()
+	if err != nil {
+		return "", fmt.Errorf("%w: %s", errNoPlan, shownError(err))
+	}
+	client, err := runapi.New(base, httpClient)
+	if err != nil {
+		return "", fmt.Errorf("%w: %s", errNoPlan, shownError(err))
+	}
+	return readPlan(ctx, client, plan, written)
 }
 
 // readPlan is the text of the version [planVersion] gives of the artifact of type plan, as the
@@ -410,6 +606,33 @@ type suiteRecord struct {
 	// full is the suite's result as a verdict that qory posts has it, nil for none, see
 	// [suiteRun.fullSuite].
 	full *runapi.FullSuite
+	// point is the text of the point of a red suite, "" for none: the findings of a later
+	// session that skips the suite read it.
+	point string
+	// doubt is a suite that reads passed in an after step that did not succeed: a suite's
+	// code wrote its files, so its commit is no tested commit, see [suite.JudgeSuites].
+	doubt bool
+	// folders is the record of each change request folder whose section the plan has, by
+	// its name, nil when the session ran no suite of a folder yet; see [suiteRun.kept].
+	folders map[string]*suiteRecord
+}
+
+// folder is the record of the folder name, nil for none and for a nil r.
+func (r *suiteRecord) folder(name string) *suiteRecord {
+	if r == nil {
+		return nil
+	}
+	return r.folders[name]
+}
+
+// sectioned reports whether the plan has the section of the folder name: whether r has a
+// record of it, which may be nil.
+func (r *suiteRecord) sectioned(name string) bool {
+	if r == nil {
+		return false
+	}
+	_, ok := r.folders[name]
+	return ok
 }
 
 // kept returns the record that the loop keeps after the session: this session's, or before
@@ -417,15 +640,39 @@ type suiteRecord struct {
 // describes HEAD. A nil r returns before. A session with no suite because of a fault,
 // which has no after step to show whether HEAD moved, keeps before as well when HEAD of
 // the session's folder is still the commit that before has a marker for: the fault does
-// not replace a suite that describes HEAD.
+// not replace a suite that describes HEAD. With folders' suites, the record has the record
+// of each folder, kept by the same rule from the one of before.
 func (r *suiteRun) kept(ctx context.Context, before *suiteRecord) *suiteRecord {
-	if r == nil || r.record == nil {
+	if r == nil {
 		return before
 	}
-	if r.faulted && before != nil && before.head != "" && headCommit(ctx, r.dir) == before.head {
+	dot := keptOf(ctx, r.dir, r.record, r.faulted, before)
+	if len(r.folders) == 0 {
+		return dot
+	}
+	out := &suiteRecord{}
+	if dot != nil {
+		c := *dot
+		out = &c
+	}
+	out.folders = map[string]*suiteRecord{}
+	for _, f := range r.folders {
+		out.folders[f.name] = keptOf(ctx, filepath.Join(r.dir, filepath.FromSlash(f.dir)), f.record, f.faulted, before.folder(f.name))
+	}
+	return out
+}
+
+// keptOf is [suiteRun.kept] for one suite: record is the session's, nil for none, faulted
+// whether it is that of a fault, before the record before the session, and dir the suite's
+// folder.
+func keptOf(ctx context.Context, dir string, record *suiteRecord, faulted bool, before *suiteRecord) *suiteRecord {
+	if record == nil {
 		return before
 	}
-	return r.record
+	if faulted && before != nil && before.head != "" && headCommit(ctx, dir) == before.head {
+		return before
+	}
+	return record
 }
 
 // reviewDir is the folder of the run's folder that has the suite result files. No session
@@ -439,33 +686,97 @@ const reviewDir = "review"
 // lines of the after step's output from the run's events. A session whose HEAD is the
 // commit that the run has a suite result for has no record. A fault has a record and no
 // file, since the after step did not run. A file that cannot be written leaves the record
-// with no path and prints the line.
+// with no path and prints the line. Then it does the same for each folder's suite, whose
+// file is suite-<session>-<name>.json.
 func (r *suiteRun) keep(res *session.Result, fault *suiteFault, got suite.Outcome) {
 	switch {
 	case fault != nil:
 		r.record, r.faulted = &suiteRecord{outcome: suite.Outcome{State: suite.Failed}}, true
-		return
-	case got.State == suite.Skipped:
-		return
+	case got.State != suite.Skipped:
+		head := r.dotHead
+		if !r.judged {
+			head = suite.ReadHead(filepath.Join(r.run.Dir(), sink.EventsFile), res.After.Step)
+		}
+		r.record = r.recordOf(res, got, head, fmt.Sprintf("suite-%d.json", r.session), ".")
 	}
-	events := filepath.Join(r.run.Dir(), sink.EventsFile)
-	r.record = &suiteRecord{outcome: got, head: suite.ReadHead(events, res.After.Step)}
+	for _, f := range r.folders {
+		switch {
+		case f.fault != nil:
+			f.record, f.faulted = &suiteRecord{outcome: suite.Outcome{State: suite.Failed}}, true
+		case f.got.State != "" && f.got.State != suite.Skipped:
+			f.record = r.recordOf(res, f.got, f.head, fmt.Sprintf("suite-%d-%s.json", r.session, f.name), f.name)
+		}
+	}
+}
+
+// recordOf is the record of a suite that ended as got with the marker commit head, and
+// writes its suite result file named file, with the output of the suite name ("." for the
+// working folder's), see [suiteRun.output].
+func (r *suiteRun) recordOf(res *session.Result, got suite.Outcome, head, file, name string) *suiteRecord {
+	record := &suiteRecord{outcome: got, head: head, doubt: got.State == suite.Passed && res.After.State != event.StateSucceeded}
 	var counts suite.Counts
 	if got.Counts != nil {
 		counts = *got.Counts
 	}
-	output := suite.ReadOutput(events, res.After.Step)
 	dir := filepath.Join(r.run.Dir(), reviewDir)
-	path := filepath.Join(dir, fmt.Sprintf("suite-%d.json", r.session))
+	path := filepath.Join(dir, file)
 	err := os.MkdirAll(dir, 0o700)
 	if err == nil {
-		err = suite.WriteResult(path, suite.NewResult(counts, output))
+		err = suite.WriteResult(path, suite.NewResult(counts, r.output(res, name)))
 	}
 	if err != nil {
 		r.said(fmt.Sprintf(textSuiteNoFile, shownError(err)))
-		return
+		return record
 	}
-	r.record.path = path
+	record.path = path
+	return record
+}
+
+// output is the output of the suite name ("." for the working folder's) in the after step:
+// all of it with no folder's suite, else the suite's part, see [suite.ReadOutputs].
+func (r *suiteRun) output(res *session.Result, name string) []byte {
+	events := filepath.Join(r.run.Dir(), sink.EventsFile)
+	running := r.running()
+	if len(running) == 0 {
+		return suite.ReadOutput(events, res.After.Step)
+	}
+	if r.outputs == nil {
+		names := make([]string, len(running))
+		for i, f := range running {
+			names[i] = f.name
+		}
+		r.outputs = suite.ReadOutputs(events, res.After.Step, names)
+	}
+	return r.outputs[name]
+}
+
+// judgeFolders judges the suites of a step that runs folders' suites, see [suite.JudgeSuites],
+// and sets each folder's outcome and marker commit: it returns the working folder's outcome.
+// A suite whose command did not start has no marker commit, as with no folder.
+func (r *suiteRun) judgeFolders(end suite.End, step int) suite.Outcome {
+	running := r.running()
+	names := make([]string, len(running))
+	suites := []suite.Suite{{Dir: ".", Full: r.full}}
+	for i, f := range running {
+		names[i] = f.name
+		suites = append(suites, suite.Suite{Dir: f.dir, Full: f.full})
+	}
+	heads := suite.ReadHeads(filepath.Join(r.run.Dir(), sink.EventsFile), step, names)
+	outs := suite.JudgeSuites(r.dir, suites, heads, end)
+	marker := func(o suite.Outcome, h suite.Head) string {
+		if o.Started || o.Owned {
+			return h.Commit
+		}
+		return ""
+	}
+	for i, f := range running {
+		f.got, f.head = outs[i+1], marker(outs[i+1], heads[i+1])
+		if r.at == "" && heads[0] != (suite.Head{}) && heads[i+1] == (suite.Head{}) {
+			r.at = f.name
+		}
+	}
+	r.judged, r.dotHead = true, marker(outs[0], heads[0])
+	return outs[0]
 }
 
 // after judges the suite, writes its result, and posts the verdict of a suite that did not pass
@@ -481,6 +792,11 @@ func (r *suiteRun) after(ctx, again context.Context, limit time.Time, res *sessi
 		if err := suite.Clear(r.dir); err != nil {
 			r.said(fmt.Sprintf(textSuiteNoClear, shownError(err)))
 		}
+		for _, f := range r.running() {
+			if err := suite.ClearIn(r.dir, f.dir); err != nil {
+				r.said(fmt.Sprintf(textSuiteNoClearIn, f.dir, shownError(err)))
+			}
+		}
 	}()
 	fault := r.fault
 	if fault == nil && (res == nil || res.After == nil) {
@@ -491,19 +807,35 @@ func (r *suiteRun) after(ctx, again context.Context, limit time.Time, res *sessi
 	// ownStatus is whether the suite's command wrote the status file "skipped".
 	var ownStatus bool
 	kind := kindRed
+	// refused is the hosts that the proxy refused while the step ran, read once.
+	var refused *suite.Refused
+	refusedOf := func() suite.Refused {
+		if refused == nil {
+			hosts := suite.ReadRefused(filepath.Join(r.run.Dir(), sink.EventsFile), res.After.Step)
+			refused = &hosts
+		}
+		return *refused
+	}
 	if fault == nil {
 		a := res.After
-		got = suite.Judge(r.dir, r.full, suite.End{
+		end := suite.End{
 			Succeeded: a.State == event.StateSucceeded,
 			Cancelled: a.State == event.StateCancelled,
 			TimedOut:  a.Reason == event.ReasonTimeout,
 			ExitCode:  a.ExitCode,
-		})
-		// A skip holds only when HEAD is the tested commit, or has no commit. Any other
-		// "skipped" is a status file that the suite's command wrote: a suite that did not
-		// start, which never counts as passed.
-		if got.State == suite.Skipped && !r.skipHolds(ctx) {
-			got.State, ownStatus = suite.Failed, true
+		}
+		if len(r.running()) > 0 {
+			// The marker lines decide which suite was skipped, see [suite.JudgeSuites].
+			got = r.judgeFolders(end, a.Step)
+			ownStatus = got.Owned
+		} else {
+			got = suite.Judge(r.dir, r.full, end)
+			// A skip holds only when HEAD is the tested commit, or has no commit. Any other
+			// "skipped" is a status file that the suite's command wrote: a suite that did not
+			// start, which never counts as passed.
+			if got.State == suite.Skipped && !r.skipHolds(ctx) {
+				got.State, ownStatus = suite.Failed, true
+			}
 		}
 		// A workflow with no plan type has no suite: a session that moved HEAD gets the fault, and
 		// one that did not is skipped. A step that did not get as far as its command, or a stop
@@ -515,38 +847,87 @@ func (r *suiteRun) after(ctx, again context.Context, limit time.Time, res *sessi
 	if fault != nil {
 		point, kind = &fault.point, fault.kind()
 	} else {
-		a := res.After
 		switch {
 		case ownStatus:
 			point = &runapi.Point{Text: textPointOwnStatus, Action: "run_again", Fix: textFixOwnStatus}
 		case got.State.Red():
-			refused := suite.Refused{Local: true}
+			hosts := suite.Refused{Local: true}
 			if got.Started && got.State != suite.Stopped {
-				refused = suite.ReadRefused(filepath.Join(r.run.Dir(), sink.EventsFile), a.Step)
+				hosts = r.refusedIn(0, res.After.Step, refusedOf())
 			}
-			p := suitePoint(got, refused, r.minutes)
+			p := suitePointIn(got, hosts, r.minutes, suiteText{folders: len(r.running()) > 0, at: r.at})
 			point = &p
 		}
 		if got.NotStarted() {
 			kind = kindUnfixable
 		}
 	}
+	// points are the points of the verdict: the working folder's, then each folder's that
+	// does not repeat the cause of the working folder's, and kind the kind of the worst.
+	var points []runapi.Point
+	if point != nil {
+		points = append(points, *point)
+	}
+	for _, f := range r.folders {
+		p, k := r.folderPoint(f, func() suite.Refused {
+			return r.refusedIn(slices.Index(r.running(), f)+1, res.After.Step, refusedOf())
+		})
+		if p == nil {
+			continue
+		}
+		f.point = p.Text
+		if point != nil && f.fault == nil && cutShort(f.got) && (fault != nil || cutShort(got)) {
+			continue
+		}
+		f.shown = true
+		if len(points) == 0 || k > kind {
+			kind = k
+		}
+		points = append(points, *p)
+	}
 	r.keep(res, fault, got)
-	// started is when the suite's command started, as the run's events have it.
+	// started is when the suite's command started, as the run's events have it, and
+	// dotEnded when it ended: with folders' suites, when the next suite's command started.
 	var started time.Time
+	dotEnded := ended
 	if res != nil && res.After != nil {
 		started = suite.HeadTime(filepath.Join(r.run.Dir(), sink.EventsFile), res.After.Step)
+		if fault == nil && len(r.running()) > 0 {
+			starts := r.startsOf(res.After.Step)
+			if !starts[0].Time.IsZero() {
+				started = starts[0].Time
+			}
+			for _, next := range starts[1:] {
+				if next.Time.After(started) {
+					dotEnded = next.Time
+					break
+				}
+			}
+		}
 	}
-	r.result = r.fullSuite(fault, got, ownStatus, started, ended)
+	r.result = r.fullSuite(fault, got, ownStatus, started, dotEnded)
 	if r.record != nil {
 		r.record.full = r.result
+		if point != nil {
+			r.record.point = point.Text
+		}
+	}
+	for _, f := range r.folders {
+		if f.record != nil {
+			f.record.point = f.point
+		}
+	}
+	// A verdict for a folder's suite in a session that skipped the working folder's has the
+	// working folder's result of the commit it skipped.
+	if fault == nil && got.State == suite.Skipped && len(points) > 0 && r.last != nil {
+		r.result = r.last.full
 	}
 	if out.State != event.StateSucceeded {
 		return out, nil
 	}
-	ending := r.endingFor(fault, got, point, res)
-	if fault == nil && got.State == suite.Stopped {
-		return r.cut(ctx, again, limit, *point, ending)
+	ending := r.endingAll(fault, got, point, res)
+	if fault == nil && (got.State == suite.Stopped || slices.ContainsFunc(r.running(), func(f *folderRun) bool { return f.got.State == suite.Stopped })) {
+		return r.cut(ctx, again, limit, points, ending)
 	}
 	switch {
 	case fault != nil:
@@ -557,13 +938,18 @@ func (r *suiteRun) after(ctx, again context.Context, limit time.Time, res *sessi
 		r.said(textSuiteHasLast)
 	case got.State == suite.Passed:
 		r.said(endedLine(got))
-		r.said(textSuiteGreen)
+		if len(points) == 0 {
+			r.said(textSuiteGreen)
+		}
 	case ownStatus:
 		r.said(textShownOwnStatus)
 	case got.NotStarted():
 		r.said(shownLine(point.Text))
 	default:
 		r.said(endedLine(got))
+	}
+	for _, f := range r.folders {
+		r.saidFolder(f, fault == nil)
 	}
 	postCtx, cancelPost := pushContext(ctx, again, limit, pushTimes.limit, pushTimes.signal)
 	defer cancelPost()
@@ -580,10 +966,11 @@ func (r *suiteRun) after(ctx, again context.Context, limit time.Time, res *sessi
 	if err := r.findings.postSuite(postCtx, ending); err != nil {
 		return fail(err.Error(), err)
 	}
-	if point == nil {
+	if len(points) == 0 {
 		return out, nil
 	}
-	posted, err := r.post(postCtx, *point, kind, maxSubmissionTries)
+	r.extra = points[1:]
+	posted, err := r.post(postCtx, points[0], kind, maxSubmissionTries)
 	if err != nil {
 		return fail(fmt.Sprintf(textSuiteNoPost, shownError(err)), err)
 	}
@@ -591,6 +978,57 @@ func (r *suiteRun) after(ctx, again context.Context, limit time.Time, res *sessi
 		r.said(posted)
 	}
 	return out, nil
+}
+
+// cutShort reports whether o is a suite that did not get to its command, or that a stop cut:
+// the working folder's point has the same cause.
+func cutShort(o suite.Outcome) bool { return o.NotStarted() || o.State == suite.Stopped }
+
+// folderPoint is the point of the suite of folder f and its kind, nil when the suite is not
+// red: the point of its fault, or the point that the working folder's suite would have, see
+// [suitePointIn], with the folder's texts. refused is the hosts that the proxy
+// refused while the folder's command ran, see [suiteRun.refusedIn].
+func (r *suiteRun) folderPoint(f *folderRun, refused func() suite.Refused) (*runapi.Point, suiteKind) {
+	var p runapi.Point
+	kind := kindRed
+	switch {
+	case f.fault != nil:
+		return &f.fault.point, f.fault.kind()
+	case f.got.Owned:
+		p = runapi.Point{Text: fmt.Sprintf(textPointOwnStatusIn, f.name), Action: "run_again", Fix: textFixOwnStatus}
+	case f.got.State.Red():
+		hosts := suite.Refused{Local: true}
+		if f.got.Started && f.got.State != suite.Stopped {
+			hosts = refused()
+		}
+		p = suitePointIn(f.got, hosts, r.minutes, suiteText{name: f.name, folders: true})
+	default:
+		return nil, kind
+	}
+	if f.got.NotStarted() {
+		kind = kindUnfixable
+	}
+	return &p, kind
+}
+
+// saidFolder prints the line of qory run for the suite of folder f, as [suiteRun.after] does
+// for the working folder's; ran is whether the after step ran.
+func (r *suiteRun) saidFolder(f *folderRun, ran bool) {
+	switch {
+	case f.fault != nil:
+		r.said(shownLine(f.fault.point.Text))
+	case !ran || f.got.State == "":
+	case f.got.State == suite.Skipped:
+		r.said(fmt.Sprintf(textSuiteHasLastIn, f.name))
+	case f.got.Owned:
+		r.said(fmt.Sprintf(textShownOwnStatusIn, f.name, f.dir))
+	case f.got.NotStarted():
+		if f.shown {
+			r.said(f.point)
+		}
+	default:
+		r.said(endedLineIn(f.got, f.name))
+	}
 }
 
 // fullSuite is the result of the suite for full_suite of a verdict that qory posts: fault,
@@ -625,7 +1063,14 @@ func (r *suiteRun) fullSuite(fault *suiteFault, got suite.Outcome, ownStatus boo
 	case !got.Started && got.State == suite.Stopped:
 		return notRun(textNotRunStopped)
 	case !got.Started && got.State == suite.Timeout:
+		if len(r.running()) > 0 {
+			return notRun(fmt.Sprintf(textNotRunCapAll, r.minutes))
+		}
 		return notRun(fmt.Sprintf(textNotRunCap, r.minutes))
+	case !got.Started && got.State == suite.Failed && r.at != "" && got.ExitCode == suite.ExitNoState:
+		return notRun(fmt.Sprintf(textNotRunFolderAt, r.at))
+	case !got.Started && got.State == suite.Failed && r.at != "" && got.ExitCode == suite.ExitNoHead:
+		return notRun(fmt.Sprintf(textNotRunHeadAt, r.at))
 	case !got.Started && got.State == suite.Failed:
 		if notStartedLine(got.ExitCode) == textPointNoStartMac {
 			return notRun(textNotRunMac)
@@ -669,10 +1114,77 @@ func (r *suiteRun) suiteMinutes(start, ended time.Time) float64 {
 func (r *suiteRun) endingFor(fault *suiteFault, got suite.Outcome, point *runapi.Point, res *session.Result) suiteEnding {
 	end := endingOf(fault, got, point)
 	if r.findings.active() && end.State.Red() && fault == nil && res != nil && res.After != nil {
-		output := suite.ReadOutput(filepath.Join(r.run.Dir(), sink.EventsFile), res.After.Step)
-		end.Tail = suite.NewResult(suite.Counts{}, output).OutputTail
+		end.Tail = suite.NewResult(suite.Counts{}, r.output(res, ".")).OutputTail
 	}
 	return end
+}
+
+// endingAll is how the suites of the session ended, as the findings need it: [suiteRun.endingFor]
+// with no folder's suite. With folders' suites it is the one ending of them all, since the
+// findings have one finding of the suite for each target and stage: red when a suite is red,
+// with the point and the tail of the first red one, the working folder's first, and the points
+// of every red one as the problem, so the finding names each red folder; passed when a suite
+// passed and none is red; else skipped. A suite that the step skipped counts as its record of
+// before, which describes its HEAD.
+func (r *suiteRun) endingAll(fault *suiteFault, got suite.Outcome, point *runapi.Point, res *session.Result) suiteEnding {
+	dot := r.endingFor(fault, got, point, res)
+	if len(r.folders) == 0 {
+		return dot
+	}
+	// before is the ending of a suite that the step skipped, from its record of before.
+	before := func(prev *suiteRecord) (suiteEnding, bool) {
+		if prev == nil || !prev.outcome.State.Red() {
+			return suiteEnding{}, false
+		}
+		return suiteEnding{State: prev.outcome.State, Point: prev.point}, true
+	}
+	var parts []suiteEnding
+	if dot.State == suite.Skipped {
+		if e, ok := before(r.last); ok {
+			dot = e
+		}
+	}
+	parts = append(parts, dot)
+	for _, f := range r.folders {
+		e := suiteEnding{State: f.got.State, Point: f.point}
+		switch {
+		case f.fault != nil:
+			e.State = suite.Failed
+		case f.got.State == "" || f.got.State == suite.Skipped:
+			var ok bool
+			if e, ok = before(r.last.folder(f.name)); !ok {
+				continue
+			}
+		case e.State.Red() && r.findings.active() && f.got.Started:
+			e.Tail = suite.NewResult(suite.Counts{}, r.output(res, f.name)).OutputTail
+		}
+		parts = append(parts, e)
+	}
+	var red []suiteEnding
+	passed := false
+	for _, e := range parts {
+		switch {
+		case e.State.Red():
+			red = append(red, e)
+		case e.State == suite.Passed:
+			passed = true
+		}
+	}
+	switch {
+	case len(red) > 0:
+		end := red[0]
+		var problems []string
+		for _, e := range red {
+			if e.Point != "" {
+				problems = append(problems, e.Point)
+			}
+		}
+		end.Problem = strings.Join(problems, " ")
+		return end
+	case passed:
+		return suiteEnding{State: suite.Passed}
+	}
+	return suiteEnding{State: suite.Skipped}
 }
 
 // endingOf is how the suite ended, as the findings need it: a suite that did not start
@@ -695,15 +1207,16 @@ func endingOf(fault *suiteFault, got suite.Outcome, point *runapi.Point) suiteEn
 const cutPostWait = 5 * time.Second
 
 // cut ends the run after a stop cut the after step of a session that succeeded: qory posts the
-// red verdict with one try, then the finding of the suite, and closes the run cancelled,
-// interrupted, exit 1. Each post is limited to 5 seconds, [cutPostWait].
-func (r *suiteRun) cut(ctx, again context.Context, limit time.Time, point runapi.Point, ending suiteEnding) (session.Outcome, error) {
+// red verdict of points with one try, then the finding of the suite, and closes the run
+// cancelled, interrupted, exit 1. Each post is limited to 5 seconds, [cutPostWait].
+func (r *suiteRun) cut(ctx, again context.Context, limit time.Time, points []runapi.Point, ending suiteEnding) (session.Outcome, error) {
 	r.said(textSuiteCut)
 	postCtx, cancelPost := pushContext(ctx, again, limit, pushTimes.limit, pushTimes.signal)
 	defer cancelPost()
 	verdictCtx, cancelVerdict := context.WithTimeout(postCtx, cutPostWait)
 	defer cancelVerdict()
-	posted, err := r.post(verdictCtx, point, kindRed, 1)
+	r.extra = points[1:]
+	posted, err := r.post(verdictCtx, points[0], kindRed, 1)
 	switch {
 	case err != nil:
 		r.said(fmt.Sprintf(textSuiteNoPost, shownError(err)))
@@ -720,9 +1233,17 @@ func (r *suiteRun) cut(ctx, again context.Context, limit time.Time, point runapi
 
 // endedLine is the line of qory run for a suite that ended: "the full suite passed on 0123456789ab:
 // 140 tests" or "the full suite failed on 0123456789ab: 2 of 140 tests failed".
-func endedLine(got suite.Outcome) string {
+func endedLine(got suite.Outcome) string { return endedLineIn(got, "") }
+
+// endedLineIn is [endedLine] for the suite of the change request folder name, "" for the
+// working folder's: "the full suite of <name> failed on ...".
+func endedLineIn(got suite.Outcome, name string) string {
 	verb := map[suite.State]string{suite.Passed: "passed", suite.Failed: "failed", suite.Timeout: "timed out"}[got.State]
-	line := "the full suite " + verb + onCommit(got.Commit)
+	line := "the full suite "
+	if name != "" {
+		line += "of " + name + " "
+	}
+	line += verb + onCommit(got.Commit)
 	switch c := got.Counts; {
 	case c == nil:
 	case c.Failed > 0:
@@ -773,6 +1294,8 @@ func (r *suiteRun) post(ctx context.Context, point runapi.Point, kind suiteKind,
 	if len(points) > maxVerdictPoints {
 		return textSuiteNoRoom, nil
 	}
+	// The folders' points take the room that is left.
+	points = append(points, r.extra[:min(len(r.extra), maxVerdictPoints-len(points))]...)
 	if verdict == runapi.VerdictEscalate {
 		points = escalatePoints(points)
 	}
@@ -799,19 +1322,36 @@ func escalatePoints(points []runapi.Point) []runapi.Point {
 	return out
 }
 
+// suiteText is whose texts a point or a line of the full suite has.
+type suiteText struct {
+	// name is the entry name of the change request folder whose suite it is, "" for the
+	// working folder's suite.
+	name string
+	// folders is whether the after step ran the suites of change request folders.
+	folders bool
+	// at, for the working folder's suite, is the name of the first folder with no marker
+	// line: the script stopped there before any command ran, "" when it did not.
+	at string
+}
+
 // suitePoint is the one point for a suite that did not pass. A host text that the verdict format
 // refuses is left out of its first line.
 func suitePoint(got suite.Outcome, refused suite.Refused, minutes int) runapi.Point {
-	p := buildPoint(got, refused, minutes)
+	return suitePointIn(got, refused, minutes, suiteText{})
+}
+
+// suitePointIn is [suitePoint] with the texts of w.
+func suitePointIn(got suite.Outcome, refused suite.Refused, minutes int, w suiteText) runapi.Point {
+	p := buildPoint(got, refused, minutes, w)
 	if len(refused.Hosts) > 0 && !validPoint(p) {
 		refused.Hosts = nil
-		p = buildPoint(got, refused, minutes)
+		p = buildPoint(got, refused, minutes, w)
 	}
 	return p
 }
 
-func buildPoint(got suite.Outcome, refused suite.Refused, minutes int) runapi.Point {
-	p := runapi.Point{Text: pointLine(got, refused, minutes), Action: "run_again"}
+func buildPoint(got suite.Outcome, refused suite.Refused, minutes int, w suiteText) runapi.Point {
+	p := runapi.Point{Text: pointLine(got, refused, minutes, w), Action: "run_again"}
 	if !got.NotStarted() && (!refused.Local || refused.Denied > 0) {
 		p.Fix = textPointDenied
 	}
@@ -826,26 +1366,27 @@ func validPoint(p runapi.Point) bool {
 
 // pointLine is the first line of the point of a suite that did not pass: at most [maxPointLine]
 // characters.
-func pointLine(got suite.Outcome, refused suite.Refused, minutes int) string {
+func pointLine(got suite.Outcome, refused suite.Refused, minutes int, w suiteText) string {
+	n := w.name
 	switch c := got.Counts; {
 	case got.State == suite.Stopped:
-		return textPointStopped
+		return textFor(n, textPointStopped, textPointStoppedIn)
 	case got.NotStarted() && got.State == suite.Timeout:
-		return fmt.Sprintf(textPointNoStartCap, minutes)
+		return textFor(n, textPointNoStartCap, textPointNoStartCapIn, minutes)
 	case got.NotStarted():
-		return notStartedLine(got.ExitCode)
+		return notStartedLineIn(got.ExitCode, w)
 	case len(refused.Hosts) > 0:
-		return hostsLine(refused.Hosts)
+		return hostsLineIn(refused.Hosts, n)
 	case got.State == suite.Timeout:
-		return fmt.Sprintf(textPointTimeout, minutes)
+		return textFor(n, textPointTimeout, textPointTimeoutIn, minutes)
 	case got.Mismatch:
-		return textPointMismatch
+		return textFor(n, textPointMismatch, textPointMismatchIn)
 	case c != nil && c.Tests == 0:
-		return textPointNoTests
+		return textFor(n, textPointNoTests, textPointNoTestsIn)
 	case c != nil && c.Failed > 0:
-		return fmt.Sprintf(textPointFailed, c.Failed, c.Tests)
+		return textFor(n, textPointFailed, textPointFailedIn, c.Failed, c.Tests)
 	}
-	return fmt.Sprintf(textPointExit, got.ExitCode)
+	return textFor(n, textPointExit, textPointExitIn, got.ExitCode)
 }
 
 // shownLine is the line of qory run for the point text: the text itself, or a shorter one with the
@@ -870,33 +1411,48 @@ var goos = runtime.GOOS
 
 // notStartedLine is the first line of the point of a suite whose command never ran, by the exit
 // status of the script, or -1 for an after step that ended with none.
-func notStartedLine(exit int) string {
+func notStartedLine(exit int) string { return notStartedLineIn(exit, suiteText{}) }
+
+// notStartedLineIn is [notStartedLine] with the texts of w.
+func notStartedLineIn(exit int, w suiteText) string {
+	n := w.name
 	switch {
+	case exit == suite.ExitNoState && n == "" && w.at != "":
+		return fmt.Sprintf(textPointNoStartFolderAt, w.at)
+	case exit == suite.ExitNoHead && n == "" && w.at != "":
+		return fmt.Sprintf(textPointNoStartHeadAt, w.at)
 	case exit == suite.ExitNoState:
-		return textPointNoStartFolder
+		return textFor(n, textPointNoStartFolder, textPointNoFolderIn)
 	case exit == suite.ExitNoClone:
-		return textPointNoStartClone
+		return textFor(n, textPointNoStartClone, textPointNoCloneIn)
 	case exit == suite.ExitNoHead:
-		return textPointNoStartHead
+		return textFor(n, textPointNoStartHead, textPointNoHeadIn)
+	case exit == 127 && w.folders:
+		return textFor(n, textPointNoStartSetsid, textPointNoStartSetsidIn)
 	case exit == 127:
 		return textPointNoStartShell
 	case goos == "darwin":
-		return textPointNoStartMac
+		return textFor(n, textPointNoStartMac, textPointNoStartMacIn)
 	case exit < 0:
-		return textPointNoStartNone
+		return textFor(n, textPointNoStartNone, textPointNoStartNoneIn)
 	}
-	return fmt.Sprintf(textPointNoStartExit, exit)
+	return textFor(n, textPointNoStartExit, textPointNoStartExitIn, exit)
 }
 
 // hostsLine is the line for the refused hosts, at most [maxPointLine] characters: the first host
 // whole when it fits, with "and N more" for the others, else cut, and "..." ends a cut host.
-func hostsLine(hosts []string) string {
+func hostsLine(hosts []string) string { return hostsLineIn(hosts, "") }
+
+// hostsLineIn is [hostsLine] for the suite of the change request folder name, "" for the
+// working folder's: its line has at most [maxPointLine] characters besides the name.
+func hostsLineIn(hosts []string, name string) string {
 	host, suffix, end := hosts[0], "", ""
 	if more := len(hosts) - 1; more > 0 {
 		suffix, end = fmt.Sprintf(" and %d more", more), "s"
 	}
-	build := func(h string) string { return fmt.Sprintf(textPointHosts, h+suffix, end) }
-	room := max(maxPointLine-len(build("")), minHostShown)
+	build := func(h string) string { return textFor(name, textPointHosts, textPointHostsIn, h+suffix, end) }
+	// The folder's name takes no room from the host: the line is longer by the name.
+	room := max(maxPointLine+len(name)-len(build("")), minHostShown)
 	return build(cutHost(host, room))
 }
 

@@ -142,6 +142,9 @@ type CheckWriterPlaces struct {
 	Inputs string
 	// Workflow is the name of the session's workflow.
 	Workflow string
+	// ChangeRequests are the names of the run's change request folders other than ".", each
+	// at .qory/change-requests/<name> in the checkout, each once.
+	ChangeRequests []string
 }
 
 // CheckWriterGuardOf returns rt as the [CheckWriterGuard] of the session that writes the

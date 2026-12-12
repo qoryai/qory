@@ -54,11 +54,17 @@ func File(dir string) (string, error) {
 			continue
 		}
 		if found != "" {
-			return "", Refuse(fmt.Sprintf("Remove %s or %s.", FileName, AltFileName), HidePath(dir)+" contains both, and a directory contains one of the two.")
+			return "", BothFiles(dir)
 		}
 		found = path
 	}
 	return found, nil
+}
+
+// BothFiles is the refusal of the directory dir, as a text shows it, that contains the
+// file under both names.
+func BothFiles(dir string) error {
+	return Refuse(fmt.Sprintf("Remove %s or %s.", FileName, AltFileName), HidePath(dir)+" contains both, and a directory contains one of the two.")
 }
 
 // APIVersion is the format version this qory writes and the newest it reads, the same one

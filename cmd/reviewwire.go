@@ -199,6 +199,9 @@ type listedReview struct {
 	cut                  string
 	fromLedger           bool
 	copy                 reviewcopy.Folder
+	// suiteFile is the folder's suite result file of commit, "" for a folder whose section
+	// the plan does not have, see [suiteRecord.sectioned].
+	suiteFile string
 }
 
 // listedReviews is the review of the folder of each change request of branch other than
@@ -232,6 +235,33 @@ func listedReviews(branch *preparation.WorkBranch, cwd string) ([]listedReview, 
 		out = append(out, l)
 	}
 	return out, nil
+}
+
+// listedSuites sets the suite result file of each folder of listed whose section the plan has,
+// from last, the run's last suite record, as the review of the working folder reads the
+// working folder's: the review stops on a folder whose suite did not run on the commit it
+// reads.
+func listedSuites(ctx context.Context, listed []listedReview, last *suiteRecord) error {
+	for i := range listed {
+		l := &listed[i]
+		if !last.sectioned(l.name) {
+			continue
+		}
+		var err error
+		if l.suiteFile, err = suiteFileOf(ctx, last.folder(l.name), l.commit, l.source, l.name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// sayNoSuite prints the line of a folder l with commits that has no suite, so that a review
+// with no suite of the folder never reads as one with a green suite. The review after Verify
+// reads no suite of any folder, and prints none.
+func (p *reviewJoinPlan) sayNoSuite(out io.Writer, l listedReview) {
+	if !p.verify && l.suiteFile == "" && l.commit != l.base {
+		fmt.Fprintf(out, textNoFolderSuite+"\n", l.name, l.name)
+	}
 }
 
 // listedLinkStop is the stop of a review on a link on the way from the working folder cwd to
@@ -288,6 +318,9 @@ func planReviewJoin(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, er
 		return nil, err
 	}
 	if p.listed, err = listedReviews(s.branch, s.cwd); err != nil {
+		return nil, err
+	}
+	if err := listedSuites(ctx, p.listed, s.suite); err != nil {
 		return nil, err
 	}
 	p.cwd = s.cwd
@@ -536,6 +569,18 @@ func reviewGitFolder(dir string) (string, error) {
 // of the suite is last.head, the marker that the script printed, never the status file's
 // commit, which the suite's code can write. source is the git folder that has commit.
 func reviewSuiteFile(ctx context.Context, last *suiteRecord, commit, source string) (string, error) {
+	return suiteFileOf(ctx, last, commit, source, "")
+}
+
+// suiteFileOf is [reviewSuiteFile] for the change request folder name, "" for the working
+// folder: line 2 of a stop starts with the folder's name.
+func suiteFileOf(ctx context.Context, last *suiteRecord, commit, source, name string) (string, error) {
+	reviewStop := func(cause, detail string) error {
+		if name != "" {
+			detail = strings.TrimSpace(fmt.Sprintf(textSuiteFolder, name) + " " + detail)
+		}
+		return reviewStop(cause, detail)
+	}
 	switch {
 	case last == nil || last.path == "" || last.outcome.Started && last.head == "":
 		return "", reviewStop("The run has no suite result for the pushed commit, so the review did not start",
@@ -551,6 +596,14 @@ func reviewSuiteFile(ctx context.Context, last *suiteRecord, commit, source stri
 	}
 	return last.path, nil
 }
+
+// textSuiteFolder starts line 2 of a stop of the review on the suite of a change request
+// folder, with the folder's name.
+const textSuiteFolder = "The folder is %s."
+
+// textNoFolderSuite is the line of qory run for a change request folder with commits whose
+// section the plan does not have, with its name twice: its review has no suite result.
+const textNoFolderSuite = "the full suite did not run in %s: the plan has no Commands in %s"
 
 // committedAtPushLimit is how long committedAtPush lets git run, and committedAtPushMax
 // the most bytes of its output that it reads. The header and the first line of a commit's
@@ -768,6 +821,7 @@ func (p *reviewJoinPlan) copyListed(ctx context.Context, run openedRun, spec *ru
 		if len(left) > 0 {
 			fmt.Fprintf(out, "the copy of %s for the reviewers leaves out %d links and submodules of the commit\n", strconv.Quote(l.name), len(left))
 		}
+		p.sayNoSuite(out, l)
 	}
 	return files, nil
 }
@@ -883,6 +937,12 @@ func (p *reviewJoinPlan) withListed(r reviewSessionInputs, err error, dir string
 			return reviewSessionInputs{}, reviewStop(fmt.Sprintf("Copying %s into the review's inputs failed, so the review did not start", strconv.Quote(l.copy.Diff())), shownError(err))
 		}
 		repo := reviewRepository{Name: l.name, Folder: l.dir, Base: l.base, Commit: l.commit, CommitFolder: l.copy.Commit(), Diff: diff}
+		if l.suiteFile != "" && !p.verify {
+			repo.SuiteResult = filepath.Join(dir, "suite-result-"+l.name+".json")
+			if err := copyReadOnly(l.suiteFile, repo.SuiteResult); err != nil {
+				return reviewSessionInputs{}, reviewStop(fmt.Sprintf("Copying %s into the review's inputs failed, so the review did not start", strconv.Quote(l.suiteFile)), shownError(err))
+			}
+		}
 		if err := repo.check(); err != nil {
 			return reviewSessionInputs{}, err
 		}

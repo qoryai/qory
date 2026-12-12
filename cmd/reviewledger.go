@@ -529,6 +529,9 @@ type suiteEnding struct {
 	State suite.State
 	Point string
 	Tail  string
+	// Problem is the problem of a red finding, "" for Point: the points of every red suite
+	// of the session when the change request folders have suites.
+	Problem string
 }
 
 // suiteEvents is the events of the check finding suite for a session that ran the full
@@ -550,7 +553,11 @@ func (w where) suiteEvents(r *refs, s suiteEnding, found contracts.Findings) ([]
 		if strings.TrimSpace(proof) == "" {
 			proof = point
 		}
-		return w.checkFailed(r, found, checkSuite, checkText{point: point, problem: point, proof: proof,
+		problem := oneLine(maskText(s.Problem), maxProof)
+		if problem == "" {
+			problem = point
+		}
+		return w.checkFailed(r, found, checkSuite, checkText{point: point, problem: problem, proof: proof,
 			fix: "Fix the cause in the proof, then push again so that the full suite runs on the new commit."}), nil
 	case s.State == suite.Passed:
 		return w.checkPassed(found, checkSuite, "The full suite passed."), nil

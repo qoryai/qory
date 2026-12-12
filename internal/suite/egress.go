@@ -73,6 +73,12 @@ type eventData struct {
 // an exit event the window runs to the end of the file. A missing or unreadable file, or one
 // with no such step, is not Local.
 func ReadRefused(eventsFile string, step int) Refused {
+	return ReadRefusedBetween(eventsFile, step, 0, math.MaxUint64)
+}
+
+// ReadRefusedBetween is [ReadRefused] for the refusals whose sequence also lies after from and
+// before to, such as those of one suite of a step that runs folders, see [ReadStarts].
+func ReadRefusedBetween(eventsFile string, step int, from, to uint64) Refused {
 	f, err := os.Open(eventsFile)
 	if err != nil {
 		return Refused{}
@@ -118,7 +124,7 @@ func ReadRefused(eventsFile string, step int) Refused {
 	out := Refused{Local: true}
 	seen := map[string]bool{}
 	for _, r := range refusals {
-		if r.seq <= start || r.seq >= end {
+		if r.seq <= max(start, from) || r.seq >= min(end, to) {
 			continue
 		}
 		out.Denied++

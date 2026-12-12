@@ -157,3 +157,47 @@ func TestTheReaderTableHasJUnit(t *testing.T) {
 		t.Errorf("Formats = %q, want junit alone", got)
 	}
 }
+
+// TestFullRowInReadsTheSectionOfTheFolder: FullRowIn reads the table under "## Commands in
+// <name>" and no other: not the working folder's Commands, not another folder's section, not
+// a heading in backticks or in a code block. A plan with no such heading is ErrNoSection, and
+// a heading with no table under it is ErrNoCommands, so that no section and a broken one
+// differ.
+func TestFullRowInReadsTheSectionOfTheFolder(t *testing.T) {
+	const name = "example-web-1a2b3c4d"
+	text := plan(table+"| full | `make test` | none | `dot.xml` | junit | x |\n") +
+		"\n## Commands in other-0a0b0c0d\n\n" + table + "| full | `make other` | none | none | none | x |\n" +
+		"\n```\n## Commands in " + name + "\n\n" + table + "| full | `in code` | none | none | none | x |\n```\n" +
+		"\n## Commands in " + name + "\n\n" + table + "| full | `npm test` | none | `web.xml` | junit | x |\n"
+	got, err := suite.FullRowIn(text, name)
+	if want := (suite.Full{Command: "npm test", ResultFile: "web.xml", Format: "junit"}); err != nil || got != want {
+		t.Errorf("FullRowIn = %+v, %v, want %+v", got, err, want)
+	}
+	if got, err := suite.FullRow(text); err != nil || got.Command != "make test" {
+		t.Errorf("FullRow = %+v, %v, want the Commands section's row", got, err)
+	}
+	for _, c := range []struct {
+		name, text string
+		want       error
+	}{
+		{"only Commands", plan(table + "| full | `make test` | none | none | none | x |\n"), suite.ErrNoSection},
+		{"backticks around the name", "## Commands in `" + name + "`\n\n" + table + "| full | `a` | none | none | none | x |\n", suite.ErrNoSection},
+		{"only in a code block", "```\n## Commands in " + name + "\n\n" + table + "| full | `a` | none | none | none | x |\n```\n", suite.ErrNoSection},
+		{"a level-3 heading", "### Commands in " + name + "\n\n" + table + "| full | `a` | none | none | none | x |\n", suite.ErrNoSection},
+		{"a heading and no table", "## Commands in " + name + "\n\nNone yet.\n", suite.ErrNoCommands},
+		{"a heading and no full row", "## Commands in " + name + "\n\n" + table + "| targeted | `a` | none | none | none | x |\n", suite.ErrNoFull},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := suite.FullRowIn(c.text, name)
+			if !errors.Is(err, c.want) {
+				t.Errorf("FullRowIn = %v, want %v", err, c.want)
+			}
+			if c.want == suite.ErrNoSection && errors.Is(err, suite.ErrNoCommands) {
+				t.Errorf("FullRowIn = %v, which is also ErrNoCommands", err)
+			}
+		})
+	}
+	if _, err := suite.FullRow("# Build plan\n\nNo commands.\n"); !errors.Is(err, suite.ErrNoCommands) {
+		t.Errorf("FullRow of a plan with no Commands = %v, want ErrNoCommands", err)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -86,6 +87,164 @@ func ReadHead(eventsFile string, step int) string {
 	return ""
 }
 
+// Head is the marker line of one suite of an after step that runs folders, see [ReadHeads]:
+// the zero Head for no line.
+type Head struct {
+	// Commit is the commit the suite runs on, "" for none.
+	Commit string
+	// Skipped is a suite whose HEAD the script found at its tested commit, or with no commit:
+	// it runs no command.
+	Skipped bool
+}
+
+// skippedWord is the word of a marker line in place of the commit of a skipped suite.
+const skippedWord = "skipped"
+
+// ReadHeads is the marker lines of the after step number step of a script with folders, see
+// [Command]: one Head for the working folder, then one for each of names, the names of the
+// folders in the script's order. The script prints these lines, in that order, as the first
+// lines of its standard output, before any suite's command runs: the working folder's
+// "qory-suite-head <commit>", and a folder's "qory-suite-head <commit> <name>", with
+// "skipped" for the commit of a suite that runs no command. ReadHeads reads exactly that many
+// lines, and stops at the first line that is not the one it expects there: that suite and
+// the ones after it have the zero Head. So a marker line that a suite's command prints, which
+// can only follow them, never counts. The missing, unreadable and empty cases are those of
+// [ReadOutput].
+func ReadHeads(eventsFile string, step int, names []string) []Head {
+	heads := make([]Head, 1+len(names))
+	var buf []byte
+	read, scanned := 0, 0
+	eachChunk(eventsFile, step, func(stream string, chunk []byte) bool {
+		if stream != streamStdout {
+			return true
+		}
+		buf = append(buf, chunk...)
+		scanned += len(chunk)
+		for read < len(heads) {
+			i := bytes.IndexByte(buf, '\n')
+			if i < 0 {
+				break
+			}
+			name := ""
+			if read > 0 {
+				name = names[read-1]
+			}
+			h, ok := headOf(strings.TrimSuffix(string(buf[:i]), "\r"), name)
+			if !ok {
+				return false
+			}
+			heads[read], buf = h, buf[i+1:]
+			read++
+		}
+		return read < len(heads) && scanned < maxHeadScan
+	})
+	return heads
+}
+
+// headOf is the Head of line, the marker line of the suite name ("" for the working
+// folder), and false for a line that is not one.
+func headOf(line, name string) (Head, bool) {
+	rest, ok := strings.CutPrefix(line, HeadMarker)
+	if name != "" {
+		rest, ok = strings.CutSuffix(rest, " "+name)
+		ok = ok && strings.HasPrefix(line, HeadMarker)
+	}
+	switch {
+	case !ok:
+		return Head{}, false
+	case rest == skippedWord:
+		return Head{Skipped: true}, true
+	case commitID.MatchString(rest):
+		return Head{Commit: rest}, true
+	}
+	return Head{}, false
+}
+
+// maxMarkerLine is the most bytes of a line that [ReadOutputs] reads as a marker line: the
+// marker, a commit id of 64 digits, and a name.
+const maxMarkerLine = 1 << 10
+
+// ReadOutputs is [ReadOutput] for an after step that runs folders, see [Command]: the output
+// of each suite, by its name, "." for the working folder's. The script prints a suite's
+// marker line again right before the suite's command, so the output of a suite runs from that
+// line to the next marker line of a suite, and what comes before the first one is the working
+// folder's. Standard error counts for the suite whose output it follows. A suite's code can
+// print a marker line too, so how the output is split is as untrusted as the output itself.
+// Each suite's output is cut as ReadOutput cuts it; a suite with no output has none.
+func ReadOutputs(eventsFile string, step int, names []string) map[string][]byte {
+	kept := map[string][]byte{}
+	current := "."
+	add := func(b []byte) {
+		k := append(kept[current], b...)
+		// Cut as ReadOutput cuts.
+		if len(k) > 2*MaxOutputBytes {
+			k = append(k[:0], k[len(k)-MaxOutputBytes-1:]...)
+		}
+		kept[current] = k
+	}
+	// line is the start of a line of standard output while it may be a marker line, and
+	// long is whether the line is longer than one.
+	var line []byte
+	long := false
+	eachChunk(eventsFile, step, func(stream string, chunk []byte) bool {
+		if stream != streamStdout {
+			add(chunk)
+			return true
+		}
+		for len(chunk) > 0 {
+			part := chunk
+			end := bytes.IndexByte(chunk, '\n')
+			if end >= 0 {
+				part = chunk[:end+1]
+			}
+			chunk = chunk[len(part):]
+			if long {
+				add(part)
+			} else {
+				line = append(line, part...)
+				if len(line) > maxMarkerLine {
+					add(line)
+					line, long = nil, true
+				}
+			}
+			if end < 0 {
+				continue
+			}
+			if !long {
+				if name, ok := markerOf(line, names); ok {
+					current = name
+				}
+				add(line)
+			}
+			line, long = nil, false
+		}
+		return true
+	})
+	add(line)
+	out := map[string][]byte{}
+	for name, b := range kept {
+		if b = lastOutput(b); len(b) > 0 {
+			out[name] = b
+		}
+	}
+	return out
+}
+
+// markerOf is the name of the suite of line, a line of standard output with its line end,
+// when it is a marker line of the working folder (".") or of one of names.
+func markerOf(line []byte, names []string) (string, bool) {
+	text := strings.TrimSuffix(strings.TrimSuffix(string(line), "\n"), "\r")
+	if _, ok := headOf(text, ""); ok {
+		return ".", true
+	}
+	for _, name := range names {
+		if _, ok := headOf(text, name); ok {
+			return name, true
+		}
+	}
+	return "", false
+}
+
 // HeadTime is when Forager recorded the marker line of the after step number step, see
 // [ReadHead]: the time of the step's first event of standard output, when its bytes start
 // with [HeadMarker], a full commit id and a line end. The script prints the line right
@@ -108,6 +267,60 @@ func HeadTime(eventsFile string, step int) time.Time {
 	return at
 }
 
+// Start is where the command of one suite of an after step that runs folders started in the
+// run's events, see [ReadStarts]: the sequence and the time of the event that ends the
+// suite's marker line printed right before the command. The zero Start is none.
+type Start struct {
+	Seq  uint64
+	Time time.Time
+}
+
+// ReadStarts is the Start of each suite of the after step number step of a script with
+// folders, see [Command]: the working folder's, then one for each of names, in the script's
+// order. After the 1+len(names) marker lines that come before any command, the script prints
+// a suite's marker line again right before its command: the first such line of a suite is
+// its start. A suite's code can print a marker line too, so a start is as untrusted as the
+// output, a measure for a person: a suite that ran no command has the zero Start, as do all
+// in the cases where [ReadOutput] returns nil.
+func ReadStarts(eventsFile string, step int, names []string) []Start {
+	starts := make([]Start, 1+len(names))
+	index := map[string]int{".": 0}
+	for i, name := range names {
+		index[name] = i + 1
+	}
+	var line []byte
+	lines := 0
+	eachLog(eventsFile, step, func(e eventLine, stream string, chunk []byte) bool {
+		if stream != streamStdout {
+			return true
+		}
+		for len(chunk) > 0 {
+			end := bytes.IndexByte(chunk, '\n')
+			if end < 0 {
+				if len(line) <= maxMarkerLine {
+					line = append(line, chunk...)
+				}
+				return true
+			}
+			if len(line) <= maxMarkerLine {
+				line = append(line, chunk[:end+1]...)
+			}
+			chunk = chunk[end+1:]
+			lines++
+			if name, ok := markerOf(line, names); ok && lines > len(starts) && len(line) <= maxMarkerLine {
+				if k := index[name]; starts[k] == (Start{}) {
+					seq, _ := strconv.ParseUint(e.Sequence, 10, 64)
+					at, _ := time.Parse(time.RFC3339Nano, e.Time)
+					starts[k] = Start{Seq: seq, Time: at}
+				}
+			}
+			line = line[:0]
+		}
+		return true
+	})
+	return starts
+}
+
 // eachChunk is [eachEvent] without the time of the event.
 func eachChunk(eventsFile string, step int, each func(stream string, chunk []byte) bool) {
 	eachEvent(eventsFile, step, func(_, stream string, chunk []byte) bool { return each(stream, chunk) })
@@ -117,6 +330,11 @@ func eachChunk(eventsFile string, step int, each func(stream string, chunk []byt
 // event of the step in the events file, in the order of the file, until each returns
 // false.
 func eachEvent(eventsFile string, step int, each func(when, stream string, chunk []byte) bool) {
+	eachLog(eventsFile, step, func(e eventLine, stream string, chunk []byte) bool { return each(e.Time, stream, chunk) })
+}
+
+// eachLog is [eachEvent] with the whole line of the event.
+func eachLog(eventsFile string, step int, each func(e eventLine, stream string, chunk []byte) bool) {
 	if step < 1 {
 		return
 	}
@@ -142,7 +360,7 @@ func eachEvent(eventsFile string, step int, each func(when, stream string, chunk
 		if err != nil {
 			continue
 		}
-		if !each(e.Time, d.Stream, chunk) {
+		if !each(e, d.Stream, chunk) {
 			return
 		}
 	}

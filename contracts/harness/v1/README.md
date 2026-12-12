@@ -1353,9 +1353,9 @@ read-only, with folders of mode 0555 and files of mode 0444:
 
 | Member | Type | What it has |
 |---|---|---|
-| `repository` | string | the repository, as written in `put_back.base`; absent for the run's repository |
+| `repository` | string | the repository, as written in `put_back.base`: a further repository's path or a change request folder's `name`; absent for the run's repository |
 | `base`, `commit` | string | the `put_back.base` commit and the commit that the steps ran on, full ids |
-| `review_copy` | string | the absolute path of the read-only copy of a further repository at `commit`, with no git folder; absent for the run's repository, whose copy is `qory.review_session.commit_folder` |
+| `review_copy` | string | the absolute path of the read-only copy of a further repository at `commit`, with no git folder; absent for the run's repository, whose copy is `qory.review_session.commit_folder`, and for a change request folder, whose copy is its `commit_folder` in `qory.review_session.repositories` |
 | `check_folders` | array of strings | the repository's `put_back.folders`, sorted; `.` is the top folder |
 | `folders_above` | array of strings | the top folder and each folder between it and a check folder, without the check folders |
 | `files` | array | each file that differs between `base` and `commit` in a check folder or directly in a folder above, outside every `read_only` place |
@@ -1416,6 +1416,12 @@ dependencies, at most 50 and at most one for each repository:
 - A step's `command` runs in the folder of the step's `repository`, as an install does,
   and its `result_file` is relative to that folder. qory copies no `result_file` that
   leads out of that folder, by `..` or by a link.
+- A `repository` is the `name` of a change request folder of the run, as
+  `qory.change_requests` has it, or the path of a repository of the run. A folder's steps
+  run in `.qory/change-requests/<name>` of the clone, and the folder's `put_back.base` is
+  a commit of the folder's branch. A value that is both a folder's `name` and a path, in any
+  case of letters, stops the run before any step, as a value that the run lacks does
+  (docs/run.md, §The steps before the session).
 
 qory refuses the whole manifest before any step runs when an install breaks a rule. Each
 first line starts with the fix. `<n>` and `<m>` are places in the list, from 0, and
@@ -1437,6 +1443,9 @@ first line starts with the fix. `<n>` and `<m>` are places in the list, from 0, 
 - a repository that the run does not have:
   `Use a repository of the run for install[<n>].`, with
   `The run has no repository <name>.` on the next line;
+- a repository that is both a change request folder's `name` and a path of the run:
+  `Use a repository of the run for install[<n>].`, with `<name> is the name of a change
+  request folder and the path of a repository of the run.` on the next line;
 - the run's repository both with no `repository` and by its name, at places `<m>` and
   `<n>`: `Remove install[<m>] or install[<n>]: both are for one repository.`, with
   `They are for <repository> and <repository>, which are one repository.` on the next line.
@@ -1619,7 +1628,10 @@ See docs/run.md, §The submit program.
 set in `workflows.<name>.plan`. It is a map from the type to one command, a list:
 the program, a file in the module as for `push_checks`, then its arguments. The command is
 written to take `--base <start commit>` and `--artifacts <folder>` as its last arguments,
-and `--inputs <inputs.json>` before `--base`, and it exits 0 when the plan holds. The compose checks them and writes them to `scope-checks.json` in the
+`--inputs <inputs.json>` before `--base`, and, for the folder of a change request other than
+`.`, `--folder <name>` before `--inputs` and `--base`, with the folder's `name` in
+`qory.change_requests`.
+It exits 0 when the plan holds. The compose checks them and writes them to `scope-checks.json` in the
 home, by type, with the program's absolute path in the home. Before the first push after a session,
 `qory run`'s push step runs the check of the workflow's plan type on a fresh clone of the session's
 commits, in the push checks' container, with `--inputs <inputs.json> --base <session start>
@@ -1718,8 +1730,9 @@ read target, at the commit that the run fetched, with `"read_only": true`; an en
 repository that the session may push has no `read_only`. A run whose documents list change
 requests has `qory.change_requests`, one entry per change request: `name`, `folder`,
 `collection`, `ref`, `why`, `write_path` and, when it has one, `base_ref`, and its folder's
-`merge_start`, `unfinished_merge_commits` and `branch_base` when they are set
-(docs/run.md, §Work on a person's change request). The check of a folder other than `.` reads
+`merge_start`, `unfinished_merge_commits` and `branch_base` when they are set, and
+`harness_extensions`, the `harness.extensions` of the folder's `qory.yaml` at its start commit,
+`{}` for none, the top-level value for `.` (docs/run.md, §Work on a person's change request). The check of a folder other than `.` reads
 that folder's `merge_start`, `unfinished_merge_commits` and `branch_base` as the top-level
 members. `qory.start_artifacts` is the
 folder of the session's launch snapshot, read-only, and `qory.outbox` the session's outbox
@@ -1733,8 +1746,10 @@ step manifest has a `put_back` (§The step manifest), and `qory.review_session.v
 the path of the newest verification that the stage wrote (docs/run.md, §A review after
 Verify). A review session of a run with change requests in folders other than `.` has
 `qory.review_session.repositories`, one entry per folder: `name`, `folder`, `base`, `commit`,
-`commit_folder` and `diff`, as `commit`, `commit_folder` and `diff` are for `.`; a finding
-there names its file `<name>: <path>` (docs/run.md, §A review session in a run that writes). The files of the findings that a session reads, `open-findings.json` of the
+`commit_folder` and `diff`, as `commit`, `commit_folder` and `diff` are for `.`, and
+`suite_result`, the folder's suite result file in the form of `.`'s `suite_result`, when the
+plan has the section `## Commands in <name>`. An entry with no `suite_result` had no full
+suite. A finding there names its file `<name>: <path>` (docs/run.md, §A review session in a run that writes). The files of the findings that a session reads, `open-findings.json` of the
 inputs folder and `qory.review_session.previous_findings`, are each at most 64 MiB: qory
 writes no larger file, and stops the run before the session. In `previous_findings`, a
 finding that a person closed has `"closed_by": "person"`, and its `state` is `accepted`
