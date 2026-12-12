@@ -91,16 +91,16 @@ func checkWriterFolders(t *testing.T) *reviewFolders {
 }
 
 // TestInlineSettingsOfACheckWriterSession: the file's settings lose their Bash rules and get
-// the session's rules and dontAsk, the grep rule with $QORY_HARNESS_HOME as it is written;
-// settings that the launch passes as JSON get the same; a launch with no settings gets
-// --settings with the rules alone. A write session that writes no locked checks keeps the
+// the session's rules and dontAsk, the grep rule with the home's path typed out and no
+// variable; settings that the launch passes as JSON get the same; a launch with no settings
+// gets --settings with the rules alone. A write session that writes no locked checks keeps the
 // file's bytes.
 func TestInlineSettingsOfACheckWriterSession(t *testing.T) {
 	content := `{"permissions": {"allow": ["Skill(a)", "Bash($QORY_HARNESS_HOME/claude/plugin/skills/running-a-workflow/checks.cjs *)"]}}`
 	home, file := settingsHome(t, content)
 	checks := "Bash(" + filepath.Join(home, "claude", "plugin", "skills", "running-a-workflow", "checks.cjs") +
 		" step begin checks write-checks --inputs /in/inputs.json *)"
-	grep := "Bash(grep -r -n -I --exclude-from=$QORY_HARNESS_HOME/modules/core/skills/run-artifacts/secret-files.txt -- *)"
+	grep := "Bash(grep -r -n -I --exclude-from=" + home + "/modules/core/skills/run-artifacts/secret-files.txt -- *)"
 	check := func(name, settings string) {
 		t.Helper()
 		p := permissionsOf(t, settings)
@@ -108,7 +108,7 @@ func TestInlineSettingsOfACheckWriterSession(t *testing.T) {
 		if p["defaultMode"] != "dontAsk" || !slices.Contains(allow, any(checks)) ||
 			!slices.Contains(allow, any("Bash(/qory/qory artifact pull check-lock)")) ||
 			!slices.Contains(p["deny"].([]any), any("Edit(//work/**/.git/**)")) ||
-			strings.Contains(settings, "$QORY_HARNESS_HOME/claude") || !slices.Contains(allow, any(grep)) {
+			strings.Contains(settings, "$QORY_HARNESS_HOME") || !slices.Contains(allow, any(grep)) {
 			t.Errorf("%s: settings %s", name, settings)
 		}
 	}

@@ -1,6 +1,7 @@
 package render
 
 import (
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -70,12 +71,13 @@ const notInACommitID = "ghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ~^@/._{}"
 // shell types; and the three lines with which the agent that writes the checks lists and
 // searches files, as it has no Glob or Grep tool: ls -a of a folder, find of a name in a
 // folder, and grep -r of a word that leaves out the files of secrets that the harness
-// lists. The grep line keeps $QORY_HARNESS_HOME as it is, as the harness writes it, so the
-// agent types the variable and the shell reads the list from the home. For each folder of a
-// change request other than ".", scope, freeze, run targeted and the end of the checks step
-// with --folder and its name, and the status, the diff, the stash and the reset in the
-// folder. No form runs a command of the build plan other than the targeted and the locked
-// checks; [checkWriterDenied] are the forms that the session does not type.
+// lists. The grep line contains the path of the list in the home, typed out, not
+// $QORY_HARNESS_HOME: in don't-ask mode, Claude Code 2.1.346 denies a command with
+// $QORY_HARNESS_HOME, also when a rule contains it as typed. For each folder of a change
+// request other than ".", scope, freeze, run targeted and the end of the checks step with
+// --folder and its name, and the status, the diff, the stash and the reset in the folder. No
+// form runs a command of the build plan other than the targeted and the locked checks;
+// [checkWriterDenied] are the forms that the session does not type.
 var checkWriterForms = []CheckForm{
 	{"{checks} resume", WorkflowSkill, ""},
 	{"{checks} changes", WorkflowSkill, ""},
@@ -130,7 +132,7 @@ var checkWriterForms = []CheckForm{
 	{"ls -a *", checkWriterAgent, "any folder, outside the checkout too"},
 	{"find * -name *", checkWriterAgent,
 		"any folder and any name, outside the checkout too; a find action that runs, deletes or writes is denied"},
-	{"grep -r -n -I --exclude-from=$QORY_HARNESS_HOME/" + SecretFilesFolder + "/secret-files.txt -- *", checkWriterAgent,
+	{"grep -r -n -I --exclude-from={home}/" + SecretFilesFolder + "/secret-files.txt -- *", checkWriterAgent,
 		"any word and any folder, outside the checkout too"},
 }
 
@@ -190,10 +192,11 @@ func CheckWriterForms() []CheckForm {
 
 // Commands is f's command for p, with skills the folder of the harness's skill
 // running-a-workflow in the runtime's home: {checks} and {versions}, its checks.cjs and
-// versions.cjs; {qory}, qory in the wall; {inputs}, the run's inputs.json; {in}, the inputs
-// folder; {folder}, each artifact folder of p, one command per folder; {workflow}, the
-// session's workflow; {lock}, each lock type of p, one command per type, none with no lock
-// type; {request}, each name of p.ChangeRequests, one command per name, none with no name.
+// versions.cjs; {home}, the home p.Home, cleaned, with forward slashes; {qory}, qory in the
+// wall; {inputs}, the run's inputs.json; {in}, the inputs folder; {folder}, each artifact
+// folder of p, one command per folder; {workflow}, the session's workflow; {lock}, each
+// lock type of p, one command per type, none with no lock type; {request}, each name of
+// p.ChangeRequests, one command per name, none with no name.
 func (f CheckForm) Commands(p CheckWriterPlaces, skills string) []string {
 	return expandForms([]string{f.Form}, p, skills)
 }
@@ -228,6 +231,7 @@ func expandForms(forms []string, p CheckWriterPlaces, skills string) []string {
 			for _, lock := range locks {
 				for _, request := range requests {
 					c := strings.NewReplacer("{checks}", skills+"/checks.cjs", "{versions}", skills+"/versions.cjs",
+						"{home}", filepath.ToSlash(filepath.Clean(p.Home)),
 						"{qory}", wall.HelperPath, "{inputs}", p.Inputs+"/inputs.json", "{in}", p.Inputs,
 						"{folder}", folder, "{workflow}", p.Workflow, "{lock}", lock, "{request}", request).Replace(form)
 					if !slices.Contains(out, c) {

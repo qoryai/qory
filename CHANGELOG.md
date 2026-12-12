@@ -3071,6 +3071,11 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- The session that writes the locked checks runs its grep of files with the path of the
+  harness home typed out: the rule is `grep -r -n -I
+  --exclude-from=<home>/modules/core/skills/run-artifacts/secret-files.txt -- …`. The rule
+  contained `$QORY_HARNESS_HOME`, and in don't-ask mode Claude Code 2.1.346 denies a
+  command with `$QORY_HARNESS_HOME`, so the grep did not run.
 - A second run at a stage after the approved version's, such as Verify or Release, starts at
   the commit that the first run pushed. It started below that commit, so its push failed
   with `push_head_changed`.

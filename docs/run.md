@@ -8878,10 +8878,11 @@ On Claude Code, qory changes the session's composed settings:
     `find … -name .git -prune -o -type l -print`. A `find` that runs, deletes or writes,
     such as one with `-exec` or `-delete`, is refused;
   - `ls -a …`, `find … -name …`, and `grep -r -n -I
-    --exclude-from=$QORY_HARNESS_HOME/modules/core/skills/run-artifacts/secret-files.txt --
-    …`, with which the agent that writes the checks lists and searches files. The rule
-    keeps `$QORY_HARNESS_HOME` as it is written, so the agent types the variable. The grep
-    leaves out only the files that `secret-files.txt` names, by name, and a `find …
+    --exclude-from=<home>/modules/core/skills/run-artifacts/secret-files.txt -- …`, with
+    which the agent that writes the checks lists and searches files. The rule contains the
+    home's path typed out, so the agent types the path, not `$QORY_HARNESS_HOME`: in
+    don't-ask mode, Claude Code 2.1.346 denies a command with `$QORY_HARNESS_HOME`. The
+    grep leaves out only the files that `secret-files.txt` lists, by name, and a `find …
     -name …` that runs, deletes or writes, such as one with `-exec` or `-delete`, is
     refused. qory adds `<home>/modules/core/skills/run-artifacts` to
     `permissions.additionalDirectories`;

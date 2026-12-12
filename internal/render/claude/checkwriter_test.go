@@ -42,6 +42,8 @@ const (
 	git       = "git"
 	sha1      = "0123456789abcdef0123456789abcdef01234567"
 	sha256    = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	// secretFiles is the list of secret files in the home, which the grep line leaves out.
+	secretFiles = home + "/modules/core/skills/run-artifacts/secret-files.txt"
 )
 
 var places = render.CheckWriterPlaces{Home: home, Artifacts: []string{artifacts}, Locks: []string{"acceptance-lock"}, Write: []string{"/work", "/workspace"},
@@ -110,7 +112,7 @@ var theAllowList = []string{
 	"Bash(find * -maxdepth 1 -name .git -prune -o -type l -print)",
 	"Bash(ls -a *)",
 	"Bash(find * -name *)",
-	"Bash(grep -r -n -I --exclude-from=$QORY_HARNESS_HOME/modules/core/skills/run-artifacts/secret-files.txt -- *)",
+	"Bash(grep -r -n -I --exclude-from=" + secretFiles + " -- *)",
 	"Edit(//work/**)",
 	"Edit(//workspace/**)",
 	"Read(//tmp/qory-artifacts/**)",
@@ -176,6 +178,31 @@ func TestCheckWriterSettingsAllowOnlyTheSessionsCommands(t *testing.T) {
 	again := checkWriterSettings(t, got)
 	if !reflect.DeepEqual(again, got) {
 		t.Errorf("a second pass changed the settings:\n%v\n%v", again, got)
+	}
+}
+
+// TestCheckWriterSettingsCleanTheHome: a home with // or a trailing / gets the rules of
+// the clean path, the same as additionalDirectories.
+func TestCheckWriterSettingsCleanTheHome(t *testing.T) {
+	for _, h := range []string{"/run//home", "/run/home/"} {
+		p := places
+		p.Home = h
+		data, err := checkWriterGuard(t).CheckWriterSettings(map[string]any{}, "settings.json", p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(data, &got); err != nil {
+			t.Fatal(err)
+		}
+		permissions := got["permissions"].(map[string]any)
+		if allow := strs(permissions["allow"]); !slices.Contains(allow, "Bash(grep -r -n -I --exclude-from="+secretFiles+" -- *)") ||
+			!slices.Contains(allow, "Bash("+checks+" fixes)") {
+			t.Errorf("home %s: allow %q", h, allow)
+		}
+		if dirs := strs(permissions["additionalDirectories"]); !slices.Contains(dirs, home+"/modules/core/skills/run-artifacts") {
+			t.Errorf("home %s: additionalDirectories %q", h, dirs)
+		}
 	}
 }
 
@@ -324,7 +351,8 @@ var deniedForms = []string{
 	"grep -r -n -I --exclude-from=/tmp/x -- word .",
 	"grep -r -n -I -- word .",
 	"QORY_HARNESS_HOME=/tmp/x grep -r -n -I --exclude-from=$QORY_HARNESS_HOME/modules/core/skills/run-artifacts/secret-files.txt -- word .",
-	"grep -r -n -I --exclude-from=$QORY_HARNESS_HOME/modules/core/skills/run-artifacts/secret-files.txt -- word . | sh",
+	"grep -r -n -I --exclude-from=$QORY_HARNESS_HOME/modules/core/skills/run-artifacts/secret-files.txt -- word .",
+	"grep -r -n -I --exclude-from=" + secretFiles + " -- word . | sh",
 	"QORY_HARNESS_HOME=/tmp/x " + checks + " run targeted",
 	"env QORY_HARNESS_HOME=/tmp/x " + checks + " run targeted",
 	"$QORY_HARNESS_HOME/claude/plugin/skills/running-a-workflow/checks.cjs run targeted",
@@ -402,8 +430,8 @@ var allowedForms = []string{
 	"ls -a /tmp/qory-artifacts/build-plan/main/v2",
 	"find . -name '*.check.cjs'",
 	"find /workspace/src -name orders.ts",
-	"grep -r -n -I --exclude-from=$QORY_HARNESS_HOME/modules/core/skills/run-artifacts/secret-files.txt -- 'createOrder' src",
-	"grep -r -n -I --exclude-from=$QORY_HARNESS_HOME/modules/core/skills/run-artifacts/secret-files.txt -- total .",
+	"grep -r -n -I --exclude-from=" + secretFiles + " -- 'createOrder' src",
+	"grep -r -n -I --exclude-from=" + secretFiles + " -- total .",
 	"/qory/qory work-item show",
 	"/qory/qory artifact pull",
 	"/qory/qory artifact pull acceptance-lock",
@@ -636,10 +664,12 @@ var skillCommands = []skillCommand{
 
 // placeholders is form as a pattern of the text of a skill or an agent, which writes one or
 // more placeholders for each *, each such as <folder> or '<word>', in single quotes or not,
-// with a space between two: find <folder> -name '<pattern>' for find * -name *.
+// with a space between two: find <folder> -name '<pattern>' for find * -name *. It writes
+// one placeholder for {home}, such as <harness home>.
 func placeholders(form string) *regexp.Regexp {
 	one := `'?<[a-z ]+>'?`
-	return regexp.MustCompile(strings.ReplaceAll(regexp.QuoteMeta(form), `\*`, one+"(?: "+one+")*"))
+	pattern := strings.ReplaceAll(regexp.QuoteMeta(form), `\*`, one+"(?: "+one+")*")
+	return regexp.MustCompile(strings.ReplaceAll(pattern, regexp.QuoteMeta("{home}"), one))
 }
 
 // TestCheckWriterCommandsAreTheSkillsCommands compares the allow list with the skills of the
