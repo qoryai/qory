@@ -581,8 +581,15 @@ func TestAReleaseLeftAtAStopIsSentAtTheNextStart(t *testing.T) {
 	lostTwice(h.srv, true)
 	_, paused := h.holdReleaseAgain()
 	h.srv.Offer(provisionertest.Run{})
+	// The claim sent once the slot is free is held, so it never reaches the fake and
+	// is not taken for the first request after the next start.
+	let := h.gate.holdNext("/dispatched")
 	h.start()
+	<-h.gate.reached
+	h.gate.holdNext("/claim")
+	let()
 	h.waitOn(paused, "the wait before the release is sent again")
+	<-h.gate.reached
 	d := h.only()
 	if err := h.stop(); err != nil {
 		t.Fatal(err)

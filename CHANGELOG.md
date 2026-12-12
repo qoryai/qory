@@ -24,8 +24,6 @@ release may change what an existing document does, and states it under Upgrading
   `chain_limit`. Several processes may start on one event kind. A `qory.process/v1`
   document reads as one process that starts at take in. See [The process
   document](contracts/harness/v1/README.md#the-process-document).
-- In both versions, qory now refuses a stage that is not an object, a `sequence` that is
-  not a list, and a `shared_run` that is not `true` or `false`.
 - A run with change requests in other folders runs the full suite of each folder whose plan
   has `## Commands in <name>`, and the review reads it; the image of the after step needs
   `setsid` for them. See [The full suite](docs/run.md#the-full-suite). A locked check

@@ -14,7 +14,7 @@
     "type": {"description": "The workspace type a workspace made from the template has: a workspace type key, such as qory.software.", "type": "string", "pattern": "\\S"},
     "stack": {"description": "The stack the template's workflows run on: a name that exports.stacks of the same repository lists. Each workflow of a stage is declared under workflows in that stack's qory-stack.yaml.", "type": "string", "pattern": "^[^./\\\\@\\p{Cc}][^/\\\\@\\p{Cc}]*$", "allOf": [{"$ref": "#/$defs/line"}]},
     "process": {
-      "description": "The process document of a workspace made from the template: a qory.process/v2 document, or a qory.process/v1 document, which reads as one process that starts at take in. qory checks its schema, that each workflow of a stage is a non-empty string of one line of text that the stack declares, that each stage name is one line of text (no control character, no U+2028 or U+2029, and no format character but U+200C and U+200D), that each stage id is a stage id that no other stage of the file has, that each stage's outputs are as outputs has them, and that each hands_over is true or false. In a v2 document, qory also checks that each process id is one that no other process has, that at most one process starts at take in, and that each process and stage that start, start_stage and then name is in the file. This schema checks the same, except whether the stack declares a workflow, whether two stages or two processes have the same id, whether more than one process starts at take in, whether a named process or stage is in the file, and the rules of outputs that outputs says this schema cannot state.",
+      "description": "The process document of a workspace made from the template: a qory.process/v2 document, or a qory.process/v1 document, which reads as one process that starts at take in. qory checks its schema, that each workflow of a stage is a non-empty string of one line of text that the stack declares, that each stage name is one line of text (no control character, no U+2028 or U+2029, and no format character but U+200C and U+200D), that each stage id is a stage id that no other stage of the file has, that each stage's outputs are as outputs has them, and that each hands_over is true or false. In a v2 document, qory also checks that each process id is one that no other process has, and that each process and stage that start, start_stage and then name is in the file. This schema checks the same, except whether the stack declares a workflow, whether two stages or two processes have the same id, whether a named process or stage is in the file, and the rules of outputs that outputs says this schema cannot state.",
       "type": "object",
       "required": ["schema"],
       "properties": {
@@ -59,19 +59,18 @@
       "properties": {
         "schema": {"const": "qory.process/v2"},
         "machine": {"description": "The machine type of each run, unless its process or its entry sets another.", "$ref": "#/$defs/machine"},
-        "chain_limit": {"description": "The most starts that one start may cause in a chain, through then and the starts that those cause, before a member is asked. An answer counts again from 0. An integer from 1 to 20. Optional, and 5 when the document has none.", "type": "integer", "minimum": 1, "maximum": 20, "default": 5},
+        "chain_limit": {"description": "The most starts that one start may cause in a chain, through then and the starts that those cause, before a member is asked. An answer counts again from 0. An integer of 1 or more. Optional, and 5 when the document has none.", "type": "integer", "minimum": 1, "default": 5},
         "tracks": {"description": "The tracks that a gate may offer, for every process of a work item. Optional.", "type": "array"},
         "processes": {
-          "description": "The processes, 1 to 20 entries. The order of the list is the rank: when runs of two processes wait to write the same place, the run of the earlier process goes first.",
+          "description": "The processes, 1 or more entries. The order of the list is the rank: when runs of two processes wait to write the same place, the run of the earlier process goes first.",
           "type": "array",
           "minItems": 1,
-          "maxItems": 20,
           "items": {"$ref": "#/$defs/process"}
         }
       }
     },
     "process": {
-      "description": "A process: a chain of stages that a work item goes through, and what starts it. A process with one stage is a single step. start_stage is only on the process that starts at take in.",
+      "description": "A process: a chain of stages that a work item goes through, and what starts it. A process with one stage is a single step. start_stage is only on a process that starts at take in.",
       "type": "object",
       "required": ["id", "name", "stages"],
       "additionalProperties": false,
@@ -80,7 +79,7 @@
         "name": {"description": "The name that people see for the process: one line of text, not empty or white space alone.", "type": "string", "pattern": "\\S", "allOf": [{"$ref": "#/$defs/line"}]},
         "start": {"$ref": "#/$defs/start"},
         "start_stage": {"$ref": "#/$defs/start_stage"},
-        "round_limit": {"description": "The most starts of the process on one work item before a member is asked. An answer counts again from 0. An integer from 1 to 10. Optional, and 2 when the process has none.", "type": "integer", "minimum": 1, "maximum": 10, "default": 2},
+        "round_limit": {"description": "The most starts of the process on one work item before a member is asked. An answer counts again from 0. An integer of 1 or more. Optional, and 2 when the process has none.", "type": "integer", "minimum": 1, "default": 2},
         "stages": {"description": "The stages of the process, in order, 1 or more.", "type": "array", "minItems": 1, "items": {"$ref": "#/$defs/stage"}},
         "then": {"$ref": "#/$defs/then"},
         "access": {"description": "The access level of a run of the process: read, write-no-push or write. On a stage with workflows, it lowers the level that the stack declares for each of them. On a stage with no workflow, it is the level of the run, and write takes the lock on the place that the run writes. Optional: with none, the stack's levels hold, and a stage with no workflow takes no lock.", "enum": ["read", "write-no-push", "write"]},
@@ -108,9 +107,8 @@
       "anyOf": [{"required": ["take_in"]}, {"required": ["event"]}, {"required": ["feedback"]}, {"required": ["member"]}]
     },
     "start_event": {
-      "description": "The kind of a work item event, as $defs event_kind of the integration contract has it: 1 to 64 characters, in groups joined by single dots. A group starts with a lower-case letter, a to z, and has lower-case letters, digits and underscores, such as case.replied. Any kind that an integration of the workspace declares, but change.review_commented and change.base_failed, which start no run.",
+      "description": "The kind of a work item event, as $defs event_kind of the integration contract has it: groups joined by single dots. A group starts with a lower-case letter, a to z, and has lower-case letters, digits and underscores, such as case.replied. Any kind that an integration of the workspace declares, but change.review_commented and change.base_failed, which start no run.",
       "type": "string",
-      "maxLength": 64,
       "pattern": "^[a-z][a-z0-9_]*(?:\\.[a-z][a-z0-9_]*)*$",
       "not": {"enum": ["change.review_commented", "change.base_failed"]}
     },

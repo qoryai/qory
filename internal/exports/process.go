@@ -47,12 +47,11 @@ const (
 // document, and optionally the artifact types the workspaces use and the schema of a run's
 // type settings. In the document, qory checks the schema, the processes as
 // [checkDocumentV2] and [checkPlaces] have them, or the stages of a qory.process/v1
-// document as [checkDocumentV1] has them, that each stage is an object whose sequence is a
-// list, that each workflow of a stage is a non-empty string of one line that the stack
-// declares, that each stage name has no line break or other control character, that each
-// stage's outputs are as [checkOutputs] has them, that each shared_run and hands_over is
-// true or false, and the stage ids and work_stage as [checkStageIDs] has them, and checks
-// nothing else in it. In artifact_types, qory checks each entry as
+// document as [checkDocumentV1] has them, that each workflow of a stage is a non-empty
+// string of one line that the stack declares, that each stage name has no line break or
+// other control character, that each stage's outputs are as [checkOutputs] has them, that
+// each hands_over is true or false, and the stage ids and work_stage as [checkStageIDs] has
+// them, and checks nothing else in it. In artifact_types, qory checks each entry as
 // [checkArtifactType] has it, and type_settings as [checkTypeSettings] has it.
 //
 //	apiVersion: qory.dev/v1alpha1
@@ -176,12 +175,11 @@ func (e *Exports) checkProcess(path string, data []byte) error {
 // is set, the texts are within their limits, stack is one of [Exports.Stacks], process is
 // an object with schema qory.process/v2, whose processes are as [checkDocumentV2] and
 // [checkPlaces] check, or qory.process/v1, whose stages are as [checkDocumentV1] checks,
-// each stage is as [checkStageShapes] checks, every workflow of a stage's sequence, a
-// loop's body included, is declared under workflows in the stack's qory-stack.yaml, as
-// [Exports.checkWorkflows] checks, artifact_types, when it is set, is as
-// [checkArtifactTypes] checks, type_settings, when it is set, is as [checkTypeSettings]
-// checks, each shared_run and hands_over is as [checkFlags] checks, and the stage ids and
-// work_stage are as [checkStageIDs] checks. The JSON
+// every workflow of a stage's sequence, a loop's body included, is declared under
+// workflows in the stack's qory-stack.yaml, as [Exports.checkWorkflows] checks,
+// artifact_types, when it is set, is as [checkArtifactTypes] checks, type_settings, when it
+// is set, is as [checkTypeSettings] checks, each hands_over is as [checkHandsOver] checks,
+// and the stage ids and work_stage are as [checkStageIDs] checks. The JSON
 // Schemas of the artifact types and of type_settings share one [patternBudget]. Each
 // refusal has the file in it; for the workflows and the artifact types the error has one
 // refusal for each entry.
@@ -263,9 +261,6 @@ func (e *Exports) parseProcess(path string, data []byte) (*processFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := checkStageShapes(shown, lists); err != nil {
-		return nil, err
-	}
 	if err := e.checkWorkflows(shown, t.Stack, lists); err != nil {
 		return nil, err
 	}
@@ -280,7 +275,7 @@ func (e *Exports) parseProcess(path string, data []byte) (*processFile, error) {
 		if err := checkOutputs(shown, l, &t.ArtifactTypes); err != nil {
 			return nil, err
 		}
-		if err := checkFlags(shown, l); err != nil {
+		if err := checkHandsOver(shown, l); err != nil {
 			return nil, err
 		}
 	}
@@ -295,32 +290,12 @@ func (e *Exports) parseProcess(path string, data []byte) (*processFile, error) {
 	return &t, nil
 }
 
-// checkStageShapes checks that each stage of lists is an object, and that the sequence of
-// each, which may be left out, is a list.
-func checkStageShapes(shown string, lists []stageList) error {
-	for _, l := range lists {
-		for i, stage := range l.stages.Content {
-			if stage.Kind != yaml.MappingNode {
-				at := fmt.Sprintf("entry %d of %s", i+1, l.list)
-				return processRefusal(shown, "Set "+at+" to an object, a stage.", capital(at)+" is "+nodeKind(stage)+".")
-			}
-			if seq := value(stage, "sequence"); seq != nil && seq.Kind != yaml.SequenceNode {
-				label := stageLabel(i, stage) + l.in
-				return processRefusal(shown, "Set sequence of the stage to a list, or remove it.", "sequence of stage "+label+" is "+nodeKind(seq)+".")
-			}
-		}
-	}
-	return nil
-}
-
-// checkFlags checks shared_run and hands_over of each stage of l: true or false, and false
-// when left out.
-func checkFlags(shown string, l stageList) error {
+// checkHandsOver checks hands_over of each stage of l: true or false, and false when left
+// out.
+func checkHandsOver(shown string, l stageList) error {
 	for i, stage := range l.stages.Content {
-		for _, key := range []string{"shared_run", "hands_over"} {
-			if v := value(stage, key); v != nil && !isBool(v) {
-				return processRefusal(shown, "Set "+key+" of the stage to true or false.", key+" of stage "+stageLabel(i, stage)+l.in+" is "+boolText(v)+".")
-			}
+		if v := value(stage, "hands_over"); v != nil && !isBool(v) {
+			return processRefusal(shown, "Set hands_over of the stage to true or false.", "hands_over of stage "+stageLabel(i, stage)+l.in+" is "+boolText(v)+".")
 		}
 	}
 	return nil
