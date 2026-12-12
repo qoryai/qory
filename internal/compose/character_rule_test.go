@@ -28,7 +28,6 @@ var ruleSchemas = []struct {
 	{"verdict", false},
 	{"review-report", false},
 	{"process", false},
-	{"side-workflows", false},
 	{"stack", false},
 	{"config", false},
 }

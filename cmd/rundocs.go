@@ -1144,15 +1144,15 @@ func (r *codeRun) deliveredTypes(types []exports.ProcessType) ([]exports.Process
 	return out, nil
 }
 
-// checkFetchedProcess checks the process.yaml, and the side-workflows.yaml beside it, of
-// each module of res, the compose of a run from a run code, that the compose fetched into
-// its cache and that the qory.yaml of the module's repository exports, as
-// [exports.Exports.Verify] checks them when qory reads a checkout's qory.yaml. The compose
-// of a fetched source reads the exports only to find a folder, so without this check the
-// run reads the artifact types of a process.yaml that nothing checked. A module in no
-// repository with an exports section that lists it is no factory, and is not checked; a
-// module in the checkout is checked when its qory.yaml is read. The repository is the
-// nearest folder above the module, inside the cache, that has a qory.yaml.
+// checkFetchedProcess checks the process.yaml of each module of res, the compose of a run
+// from a run code, that the compose fetched into its cache and that the qory.yaml of the
+// module's repository exports, as [exports.Exports.Verify] checks it when qory reads a
+// checkout's qory.yaml. The compose of a fetched source reads the exports only to find a
+// folder, so without this check the run reads the artifact types of a process.yaml that
+// nothing checked. A module in no repository with an exports section that lists it is no
+// factory, and is not checked; a module in the checkout is checked when its qory.yaml is
+// read. The repository is the nearest folder above the module, inside the cache, that has
+// a qory.yaml.
 func checkFetchedProcess(res *compose.Result) error {
 	if res == nil || res.Cache == "" {
 		return nil
@@ -1192,16 +1192,15 @@ func checkFetchedProcess(res *compose.Result) error {
 	return nil
 }
 
-// fetchedProcessError is err, the refusal of the process.yaml or the side-workflows.yaml of
-// the module name in folder, a folder of the compose's cache, with the module in place of
-// each path: the person cannot open or edit a file in the cache, as [source.Named.Hide]
-// shows such a file.
+// fetchedProcessError is err, the refusal of the process.yaml of the module name in
+// folder, a folder of the compose's cache, with the module in place of each path: the
+// person cannot open or edit a file in the cache, as [source.Named.Hide] shows such a
+// file.
 func fetchedProcessError(err error, folder, name string) error {
 	module := "the module " + accesskey.ShownName(name, false)
 	text := err.Error()
 	for _, p := range []struct{ path, shown string }{
 		{filepath.Join(folder, exports.ProcessFileName), exports.ProcessFileName + " in " + module},
-		{filepath.Join(folder, exports.SideWorkflowsFileName), exports.SideWorkflowsFileName + " in " + module},
 		{folder, module},
 	} {
 		text = strings.ReplaceAll(text, exports.HidePath(p.path), p.shown)

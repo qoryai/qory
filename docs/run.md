@@ -4465,18 +4465,14 @@ then `The stage lists the output type <type>, not a name of a-z, 0-9 and single 
 starts with a letter and has at most 64 characters; the code is used` indented by two spaces.
 
 A run from a run code checks the `process.yaml` of each module that it fetched and that the
-`qory.yaml` of the module's repository lists under `exports.modules`, and the
-`side-workflows.yaml` beside it, as every command that reads a checkout's `qory.yaml` checks
-them (see [A factory's
-process.yaml](../contracts/harness/v1/README.md#a-factorys-processyaml) and [A factory's
-side-workflows.yaml](../contracts/harness/v1/README.md#a-factorys-side-workflowsyaml)). A file
+`qory.yaml` of the module's repository lists under `exports.modules`, as every command that
+reads a checkout's `qory.yaml` checks it (see [A factory's
+process.yaml](../contracts/harness/v1/README.md#a-factorys-processyaml)). A file
 that does not pass stops the run after the compose, exit 2, with `qory run: correct <harness>,
 then take the work item in again in Qory Apiary: <refusal>; the code is used`, where
 `<harness>` is the workspace's harness or the checkout's harness. The refusal shows the file
-as `process.yaml in the module <module>` or `side-workflows.yaml in the module <module>`, for
-a shown harness too. A `side-workflows.yaml` with no `process.yaml` beside it is refused the
-same way. A fetched module that no `exports.modules`
-lists is not checked.
+as `process.yaml in the module <module>`, for a shown harness too. A fetched module that no
+`exports.modules` lists is not checked.
 
 A type that the stage's outputs or `deliver` of the run documents list, and whose
 `json_schema` in the composed `process.yaml` is not a JSON value, stops a run from a run code
