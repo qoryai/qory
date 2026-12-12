@@ -4,5 +4,5 @@ modules:
   - name: software-factory
     source: {path: modules/software-factory}
     exclude:
-      skills: [workflow-capture-demos]
+      skills: [workflow-record-demos]
 extending: {}

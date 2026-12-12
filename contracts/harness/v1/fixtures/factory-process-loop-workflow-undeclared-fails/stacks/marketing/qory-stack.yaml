@@ -3,4 +3,4 @@ modules:
   - name: ad-campaigns
 extending: {}
 workflows:
-  write-an-ad: {access: write}
+  write-an-ad: {name: Write an ad, access: write}

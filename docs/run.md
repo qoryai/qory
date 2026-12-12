@@ -2457,7 +2457,7 @@ kind. Then a run of the step `workflow`:
   milliseconds (see [The inactivity limit](#the-inactivity-limit)); it is absent when that
   key is not set. A later session of a run of several sessions has `previous_session`, how
   the session before it ended, such as `{"number": 1,
-  "workflow": "verify-a-ticket", "state": "ran", "stop": null, "exit": null, "signal": 15,
+  "workflow": "verify-implementation", "state": "ran", "stop": null, "exit": null, "signal": 15,
   "timed_out": true, "limit": "inactivity", "ms": 1834000}`. `exit` is the runtime's exit
   status, or `null` when a signal ended it, and `signal` that signal's number on this
   machine. `timed_out` is `true` when a limit stopped the session, and `limit` says which:
@@ -5825,7 +5825,7 @@ makes no commit runs the suite on HEAD when the run has no suite result for that
 in the first session of a run that starts on a branch with an earlier run's commits.
 
 **Command.** The command is the `full` row of the table under `## Commands` in the plan of the
-artifact type set in `workflows.<name>.plan` for the run's workflow (see [The plan of a write
+artifact type set in `workflows.<id>.plan` for the run's workflow (see [The plan of a write
 workflow](#the-plan-of-a-write-workflow)), in the file `<type>.md`: the name `main`, or the one name
 the work item has. qory reads the newest version that is not cancelled only when the work item's
 stage writes that type. Otherwise it chooses only among the artifacts of that type that have an
@@ -5943,7 +5943,7 @@ suite command, and a session of it that has `full_suite` true still gets a suite
 after step only checks whether HEAD moved. A session that left HEAD at the commit it started
 at is `skipped`, as in step 3 of Where it runs. For a session that moved HEAD, qory runs
 no suite, prints and posts
-`Set workflows.<name>.plan in the stack: the workflow has no plan.`, and posts
+`Set workflows.<id>.plan in the stack: the workflow has no plan.`, and posts
 `escalate`, since the agent cannot add a plan type to the stack. A workflow with
 `write-no-push` access cannot name a plan type, so a run of it whose run documents set
 `full_suite` true stops after the compose, before the join, exit 1, with two lines: `The run
@@ -6172,7 +6172,7 @@ order of preference:
   command, the cause is `the script could not make a folder it needs` (70),
   `git could not clone HEAD of the workspace` (71), `git could not read HEAD of the workspace`
   (72) or `the image may lack sh or git` (127).
-- For a session that moved HEAD and whose workflow has no plan type, `Set workflows.<name>.plan in
+- For a session that moved HEAD and whose workflow has no plan type, `Set workflows.<id>.plan in
   the stack: the workflow has no plan.`, printed as it is, with no `The full suite did not start:`
   lead.
 - For a `full` row whose `Result format` does not fit its `Result file`, or a `Commands` header
@@ -6251,8 +6251,8 @@ of the session's workflow:
 - a hook at a point with `at: end` runs after the agent exited and the suite's verdict is posted,
   before the push step, so its result counts before the session's verdict does;
 - a hook at a point with `at: start`, such as `before-matrix`, runs in session 1, the first
-  session of the run, whose workflow declares the point, such as verify-a-ticket: after the
-  fetch of the run's image and before the setup commands start the setup container, so no
+  session of the run, whose workflow declares the point, such as verify-implementation: after
+  the fetch of the run's image and before the setup commands start the setup container, so no
   process of the setup runs beside it. The hooks at session 1's start count in the setup's
   limit of 30 minutes (see [Time limits](#time-limits)): a hook that runs at that limit is
   stopped and red, `it ran past the setup's limit`, and the run ends. Such a hook and a
@@ -7954,7 +7954,7 @@ The mount /srv/data is writable, so the run did not start
 
 Two values set what a run of a workflow from a run code may do on the checkout:
 
-- The workflow's access in the stack, `workflows.<name>.access`: `read`,
+- The workflow's access in the stack, `workflows.<id>.access`: `read`,
   `write-no-push`, or `write`. A workflow that sets no access, and one the stack does
   not declare, is `read` (see `workflows` in `contracts/harness/v1/README.md`).
 - `access` in the run's documents, from Qory Apiary: `read`, `write-no-push`, or `write`.
@@ -8144,8 +8144,8 @@ pushes no commit, so its review join reads the commit that the checkout is at an
 suite, see [A review after Verify](#a-review-after-verify). The
 workflow of any other later session must have the run's level, or the run stops before the
 session as in [A run of several sessions](#a-run-of-several-sessions). A review join never
-raises the level, and the session after it is at the run's level again, so a session of
-`implement-changes` can follow a `review-changes` session and push.
+raises the level, and the session after it is at the run's level again, so a session at
+`write` can follow a review join and push.
 
 Before a review join, qory checks what needs no folder: a wall, a setup outside the agent's
 container, an image with no nested Docker, a runtime that qory has a tool limit for (Claude
@@ -8817,8 +8817,10 @@ writes the checks that `check-lock` locks:
 ```yaml
 workflows:
   write-checks:
+    name: Write the checks
     access: write
   verify:
+    name: Verify the change
     access: write-no-push
     before_session: {artifact: check-lock, member: step_manifest, pinned_by: {artifact: check-criteria, member: criteria.version}, pushed_by: write-checks}
 ```
@@ -8946,7 +8948,7 @@ check, and so does a commit that has `.qory`, `.qory/repositories` or
 
 ### The plan of a write workflow
 
-A workflow of a stack with `access: write` may name a plan type, `workflows.<name>.plan`,
+A workflow of a stack with `access: write` may name a plan type, `workflows.<id>.plan`,
 an artifact type such as `build-plan`. The plan is the launch version of that type, and it
 sets what a session of the workflow may push. A module of the stack declares the scope
 check of the type in the `scope_checks` of its `qory-module.yaml`: one command for

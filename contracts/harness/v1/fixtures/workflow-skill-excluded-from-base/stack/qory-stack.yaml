@@ -5,4 +5,4 @@ modules:
     source: {path: modules/core}
 extending: {kinds: [skills]}
 workflows:
-  triage: {}
+  triage: {name: Triage}

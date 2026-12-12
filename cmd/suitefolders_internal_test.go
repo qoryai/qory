@@ -530,7 +530,7 @@ func TestTheReviewJoinStopsOnAFoldersSuiteOfAnotherCommit(t *testing.T) {
 	spec := &runSpec{}
 	spec.Wall, spec.Dir, spec.Mounts = &wall.Docker{}, cwd, []wall.Mount{{Path: cwd}}
 	_, err := planReviewJoin(t.Context(), reviewJoinSetup{
-		spec: spec, workflow: "review-changes", root: cwd, cwd: cwd, in: t.TempDir(),
+		spec: spec, workflow: "review-implementation", root: cwd, cwd: cwd, in: t.TempDir(),
 		number: 2, runtime: "claude", branch: branch, suite: last,
 	})
 	if !hasStop(err, "The last suite ran on another commit than the pushed one, so the review did not start") ||

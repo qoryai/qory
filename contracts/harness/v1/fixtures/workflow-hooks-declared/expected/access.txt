@@ -1,3 +1,3 @@
-plan-the-build write
-review-changes read
+plan-implementation write
+review-implementation read
 verify read

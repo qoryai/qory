@@ -20,13 +20,14 @@ import (
 // A workflow hook is a step that a repository adds at a hook point of a workflow of the
 // stack it extends: a check hook, a review hook or an enrich hook, which writes notes for
 // the agents that start after it. A program in the checkout or a composed agent runs it.
-// A workflow hook is not a runtime hook, a module's hooks/<file>, which the runtime runs. The stack declares its hook points under workflows.<name>.hook_points and
+// A workflow hook is not a runtime hook, a module's hooks/<file>, which the runtime runs. The stack declares its hook points under workflows.<id>.hook_points and
 // the limits under extending.hooks; the repository lists its hooks under harness.hooks in
 // qory.yaml.
 //
 //	# qory-stack.yaml
 //	workflows:
-//	  review-changes:
+//	  review-implementation:
+//	    name: Review implementation
 //	    hook_points: {after-review-round: {at: end, kinds: [check, review]}}
 //	extending:
 //	  hooks: {per_point: 3, per_workflow: 10, timeout: 10m}
@@ -64,7 +65,7 @@ const (
 	defaultHookTimeoutText  = "10m"
 )
 
-// HookPoint is one entry of workflows.<name>.hook_points: where the point sits in the
+// HookPoint is one entry of workflows.<id>.hook_points: where the point sits in the
 // workflow's session and the kinds of hook it takes.
 type HookPoint struct {
 	// At is [HookAtEnd], [HookAtStart] or [HookAtInside].

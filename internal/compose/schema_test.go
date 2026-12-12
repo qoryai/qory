@@ -84,7 +84,9 @@ func TestSchemas(t *testing.T) {
 		if f := filepath.Join(dir, "stack", "qory-stack.yaml"); fileExists(f) {
 			// A before_session refusal's fix line has no workflows.<name>, so that it fits in
 			// 100 characters with the longest workflow name.
-			wantBadStack := (strings.HasPrefix(fix, "Set workflows.") || strings.HasPrefix(fix, "Set before_session.") || pinRefused) &&
+			// Two workflows with one name pass the schema, which cannot compare them.
+			nameRefused := strings.HasPrefix(fix, "Add workflows.") && strings.HasSuffix(fix, ".name, at most 60 characters.") || strings.HasPrefix(fix, "Shorten workflows.")
+			wantBadStack := (strings.HasPrefix(fix, "Set workflows.") || strings.HasPrefix(fix, "Set before_session.") || pinRefused || nameRefused) &&
 				strings.Contains(string(errText), " is in stack/qory-stack.yaml.") ||
 				planOnNoWrite && fileHas(f, "plan:") ||
 				fix == "Remove the key, or rename it to one qory-stack.yaml reads." && strings.Contains(string(errText), " of stack/qory-stack.yaml.")
@@ -610,7 +612,7 @@ func TestSchemasKnowTheThreeWorkflowAccessLevels(t *testing.T) {
 		{"read", true}, {"write-no-push", true}, {"write", true},
 		{"write_no_push", false}, {"push", false}, {"admin", false}, {"", false},
 	} {
-		in := `"workflows": {"fix": {"access": "` + c.access + `"}}`
+		in := `"workflows": {"fix": {"name": "Fix", "access": "` + c.access + `"}}`
 		for name, schema := range map[string]struct {
 			schema *jsonschema.Schema
 			body   string
@@ -680,7 +682,7 @@ func TestSchemasKnowBeforeSession(t *testing.T) {
 		{`null`, false},
 		{`"check-lock"`, false},
 	} {
-		in := `"workflows": {"verify": {"before_session": ` + c.before + `}}`
+		in := `"workflows": {"verify": {"name": "Verify", "before_session": ` + c.before + `}}`
 		for name, schema := range map[string]struct {
 			schema *jsonschema.Schema
 			body   string
@@ -716,7 +718,7 @@ func TestSchemasKnowWorkflowHooks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const point = `"modules": [{"name": "core"}], "workflows": {"review-changes": {"hook_points": {"after-review-round": `
+	const point = `"modules": [{"name": "core"}], "workflows": {"review-changes": {"name": "Review changes", "hook_points": {"after-review-round": `
 	for _, c := range []struct {
 		schema *jsonschema.Schema
 		body   string

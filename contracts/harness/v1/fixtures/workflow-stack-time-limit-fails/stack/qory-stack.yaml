@@ -6,4 +6,5 @@ modules:
 extending: {}
 workflows:
   a:
+    name: A
     time_limit: 45m

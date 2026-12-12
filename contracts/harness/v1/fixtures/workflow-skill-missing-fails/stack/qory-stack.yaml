@@ -6,6 +6,6 @@ modules:
     exclude: {skills: [deploy]}
 extending: {}
 workflows:
-  deploy: {}
-  fix: {}
-  review: {}
+  deploy: {name: Deploy}
+  fix: {name: Fix}
+  review: {name: Review}

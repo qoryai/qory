@@ -45,7 +45,7 @@ func TestComposeRefusesHooksOutsideAnExtension(t *testing.T) {
 	for _, tc := range []struct{ body, want string }{
 		{"harness:\n  target: {runtime: claude}\n  modules: [{name: app}]\n  hooks:\n    - {at: after-plan, kind: check, run: x.sh}\n",
 			"Remove harness.hooks from qory.yaml, or extend a stack that allows them.\n  A hook extends a workflow of a base stack, and " + path + " defines a stack."},
-		{"harness:\n  target: {runtime: claude}\n  modules: [{name: app}]\n  workflows:\n    build:\n      hook_points: {after-plan: {at: end, kinds: [check]}}\n",
+		{"harness:\n  target: {runtime: claude}\n  modules: [{name: app}]\n  workflows:\n    build:\n      name: Build\n      hook_points: {after-plan: {at: end, kinds: [check]}}\n",
 			"Remove hook_points from the workflows in qory.yaml.\n  A checkout adds workflow hooks to a stack it extends, so only a qory-stack.yaml declares hook points."},
 		{"harness:\n  extends: {path: ../base}\n  hooks:\n    - {at: after-plan, kind: check, run: x.sh, when: always}\n",
 			"Remove the key, or rename it to one qory.yaml reads.\n  Key \"when\" is not one qory.yaml reads.\n  It is at line 4 of " + path + "."},

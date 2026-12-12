@@ -10,5 +10,5 @@ process:
     - id: st_0000000001
       name: Verify
       sequence:
-        - workflow: capture-demos
+        - workflow: record-demos
       gate: {kind: person, approvers: members}

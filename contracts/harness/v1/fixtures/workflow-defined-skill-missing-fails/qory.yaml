@@ -6,4 +6,4 @@ harness:
     - name: core
       source: {path: modules/core}
   workflows:
-    review: {}
+    review: {name: Review}

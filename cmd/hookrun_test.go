@@ -26,7 +26,7 @@ func TestARunRunsTheSessionsHooksBeforeItsVerdictCounts(t *testing.T) {
 		checkout: true,
 		stack: func(s string) string {
 			s = strings.Replace(s, "\nextending: {}\n", "\nextending: {}\n  hooks: {per_point: 3}\n", 1)
-			return s + "workflows:\n  hello:\n    access: write\n    hook_points:\n      after-hello: {at: end, kinds: [check]}\n"
+			return s + "workflows:\n  hello:\n    name: Hello\n    access: write\n    hook_points:\n      after-hello: {at: end, kinds: [check]}\n"
 		},
 		document: func(s string) string {
 			return strings.Replace(s, `{"harness":{`, `{"harness":{"hooks":[{"at":"after-hello","kind":"check","run":"scripts/check.sh"}],`, 1)
@@ -65,7 +65,7 @@ func TestARunsComposeNamesTheCommitOfTheHooksPrograms(t *testing.T) {
 		checkout: true,
 		stack: func(s string) string {
 			s = strings.Replace(s, "\nextending: {}\n", "\nextending: {}\n  hooks: {per_point: 3}\n", 1)
-			return s + "workflows:\n  hello:\n    access: write\n    hook_points:\n      after-hello: {at: end, kinds: [check]}\n"
+			return s + "workflows:\n  hello:\n    name: Hello\n    access: write\n    hook_points:\n      after-hello: {at: end, kinds: [check]}\n"
 		},
 		document: func(s string) string {
 			return strings.Replace(s, `{"harness":{`, `{"harness":{"hooks":[{"at":"after-hello","kind":"check","run":"scripts/check.sh"}],`, 1)

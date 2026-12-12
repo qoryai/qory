@@ -5,8 +5,10 @@ modules:
     source: {path: modules/core}
 extending: {}
 workflows:
-  review-changes:
+  review-implementation:
+    name: Review implementation
     review_group: reviewers
-  verify-a-ticket:
+  verify-implementation:
+    name: Verify implementation
     access: write-no-push
     review_group: verify-reviewers

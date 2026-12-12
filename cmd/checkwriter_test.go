@@ -14,7 +14,7 @@ import (
 // workflow verify whose before_session.pushed_by is hello, so a session of hello writes
 // the locked checks of check-lock.
 func writesTheLockedChecks(f string) string {
-	return f + "workflows:\n  hello:\n    access: write\n  verify:\n    access: write-no-push\n" +
+	return f + "workflows:\n  hello:\n    name: Hello\n    access: write\n  verify:\n    name: Verify\n    access: write-no-push\n" +
 		"    before_session: {artifact: check-lock, member: step_manifest, pinned_by: {artifact: check-criteria, member: criteria.version}, pushed_by: hello}\n"
 }
 
@@ -90,7 +90,7 @@ func TestASessionThatWritesTheLockedChecksOfAReadWorkflowKeepsTheTempStore(t *te
 			"wall:\n  adapter: docker\n  command: "+docker+"\n  helper: "+staticELF(t)+"\n  user: \"1000:1000\"\n  image: "+readImage+"\n")
 		return nil
 	}, []string{"--home", filepath.Join(tempDir(t), "home")}, func(f string) string {
-		return strings.Replace(writesTheLockedChecks(f), "  hello:\n    access: write\n", "  hello:\n    access: read\n", 1)
+		return strings.Replace(writesTheLockedChecks(f), "  hello:\n    name: Hello\n    access: write\n", "  hello:\n    name: Hello\n    access: read\n", 1)
 	}, nil, map[string]string{"examples/hello/modules/hello/skills/workflow-verify/SKILL.md": "---\nname: workflow-verify\ndescription: Verify.\n---\n\nVerify.\n"}, nil)
 	if !r.joined {
 		t.Fatalf("%v (exit %d), want the join\n%s", r.err, cmd.ExitCode(r.err), r.out)

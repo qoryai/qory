@@ -10,16 +10,20 @@ import (
 // CheckForm is a command form that the session that writes the locked checks or one of
 // its agents types, the same on every runtime: Form, the command with the places of
 // [CheckForm.Commands] and * for any text; Place, the file under the harness's modules
-// folder that writes it, "" for a form that the runtime's tests compare in another way;
-// and Lets, what a rule of the form lets through that the form does not need, "" for a
-// form with no *. A [CheckWriterGuard] turns each into a rule of its runtime.
+// folder that writes it, [WorkflowSkill] for the skill or command of the session's
+// workflow, "" for a form that the runtime's tests compare in another way; and Lets, what
+// a rule of the form lets through that the form does not need, "" for a form with no *.
+// A [CheckWriterGuard] turns each into a rule of its runtime.
 type CheckForm struct {
 	Form, Place, Lets string
 }
 
-// The files of the harness that write the forms of [checkWriterForms].
+// WorkflowSkill is the [CheckForm.Place] of a form that the skill or command of the
+// session's workflow writes. The stack names that workflow, so qory has no path for it.
+const WorkflowSkill = "{workflow}"
+
+// The other files of the harness that write the forms of [checkWriterForms].
 const (
-	writeChecksSkill = "software-factory/skills/workflow-write-acceptance-checks/SKILL.md"
 	runningSkill     = "core/skills/running-a-workflow/SKILL.md"
 	checkWriterAgent = "software-factory/agents/acceptance-check-writer.md"
 	exploringSkill   = "software-factory/skills/exploring-code/SKILL.md"
@@ -73,28 +77,28 @@ const notInACommitID = "ghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ~^@/._{}"
 // folder. No form runs a command of the build plan other than the targeted and the locked
 // checks; [checkWriterDenied] are the forms that the session does not type.
 var checkWriterForms = []CheckForm{
-	{"{checks} resume", writeChecksSkill, ""},
-	{"{checks} changes", writeChecksSkill, ""},
-	{"{checks} step begin checks {workflow} --inputs {inputs} *", writeChecksSkill,
+	{"{checks} resume", WorkflowSkill, ""},
+	{"{checks} changes", WorkflowSkill, ""},
+	{"{checks} step begin checks {workflow} --inputs {inputs} *", WorkflowSkill,
 		"any arguments after the inputs, options and any number of files"},
 	{"{checks} notes *", runningSkill, "any agent and any option after it, --files with any path too; notes --tree is denied"},
-	{"{checks} scope checks --inputs {inputs}", writeChecksSkill, ""},
-	{"{checks} scope checks --inputs {inputs} --folder {request}", writeChecksSkill, ""},
-	{"{checks} step end checks done", writeChecksSkill, ""},
-	{"{checks} step end checks done --report * --attempt * --pushed {lock}/main/*", writeChecksSkill,
+	{"{checks} scope checks --inputs {inputs}", WorkflowSkill, ""},
+	{"{checks} scope checks --inputs {inputs} --folder {request}", WorkflowSkill, ""},
+	{"{checks} step end checks done", WorkflowSkill, ""},
+	{"{checks} step end checks done --report * --attempt * --pushed {lock}/main/*", WorkflowSkill,
 		"any text for the report and the attempts, and after main/"},
-	{"{checks} step end checks failed", writeChecksSkill, ""},
-	{"{checks} step end checks failed --report *", writeChecksSkill, "any text after --report"},
-	{"{checks} step end checks done --folder {request}", writeChecksSkill, ""},
-	{"{checks} step end checks failed --folder {request}", writeChecksSkill, ""},
+	{"{checks} step end checks failed", WorkflowSkill, ""},
+	{"{checks} step end checks failed --report *", WorkflowSkill, "any text after --report"},
+	{"{checks} step end checks done --folder {request}", WorkflowSkill, ""},
+	{"{checks} step end checks failed --folder {request}", WorkflowSkill, ""},
 	{"{checks} starts * * 3", runningSkill, "any words for the run and the name, more than two too"},
 	{"{checks} begin", runningSkill, ""},
 	{"{checks} report * {folder}/.reports/*", runningSkill, "any words for the agent, and any text after .reports/, ../ too"},
-	{"{checks} freeze checks --inputs {inputs}", writeChecksSkill, ""},
-	{"{checks} freeze checks --inputs {inputs} --folder {request}", writeChecksSkill, ""},
-	{"{checks} lock {folder}/{lock}.json --inputs {inputs}", writeChecksSkill, ""},
-	{"{checks} run locked --inputs {inputs}", writeChecksSkill, ""},
-	{"{checks} run locked * --inputs {inputs}", writeChecksSkill, "any words before --inputs, options and a second --inputs too"},
+	{"{checks} freeze checks --inputs {inputs}", WorkflowSkill, ""},
+	{"{checks} freeze checks --inputs {inputs} --folder {request}", WorkflowSkill, ""},
+	{"{checks} lock {folder}/{lock}.json --inputs {inputs}", WorkflowSkill, ""},
+	{"{checks} run locked --inputs {inputs}", WorkflowSkill, ""},
+	{"{checks} run locked * --inputs {inputs}", WorkflowSkill, "any words before --inputs, options and a second --inputs too"},
 	{"{checks} check points {folder}/points.json", runningSkill, ""},
 	{"{checks} check questions --inputs {inputs} {folder}/questions.json", runningSkill, ""},
 	{"{checks} findings open {in}/open-findings.json", runningSkill, ""},

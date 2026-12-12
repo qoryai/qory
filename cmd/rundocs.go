@@ -933,7 +933,7 @@ type qoryInputs struct {
 	// [workflowInputs]; nil, and no member, for a run with no run code whose prompt does
 	// not start with the command of a workflow of the composed table.
 	Workflow *workflowInputs `json:"workflow,omitempty"`
-	// ReviewSession is the files and folders of a review-changes session, see
+	// ReviewSession is the files and folders of a review session, see
 	// [reviewSession]; nil, and no member, for any other session.
 	ReviewSession *reviewSession `json:"review_session,omitempty"`
 	// StepResults is the absolute path of the session's step results, which the session

@@ -51,8 +51,8 @@ func verifyWork(t *testing.T, p *pushRepo, based bool) (head string) {
 // verifyStack is the workflows table of a Verify run of [verifyReviewRun]: hello is
 // Verify's workflow, at write-no-push, which does not judge and declares [stepsBefore],
 // and review-changes is the review after it, read with the review group reviewers.
-const verifyStack = "workflows:\n  hello:\n    access: write-no-push\n    judges: false\n" + stepsBefore +
-	"\n  review-changes:\n    access: read\n    review_group: reviewers\n"
+const verifyStack = "workflows:\n  hello:\n    name: Hello\n    access: write-no-push\n    judges: false\n" + stepsBefore +
+	"\n  review-changes:\n    name: Review changes\n    access: read\n    review_group: reviewers\n"
 
 // liveLedger keeps the findings of a work item as Qory Apiary does: a raise adds an open
 // finding, a close closes it, and the answer of a post counts the open blocking findings
@@ -706,7 +706,7 @@ func TestALaterSessionWithAnotherBeforeSessionStopsTheRun(t *testing.T) {
 		t.Fatal("stepsBefore has no pushed_by: write-checks to replace")
 	}
 	r, joins, p, _, _ := verifyReviewRun(t, l, verifyReview{verification: allMet,
-		stack:   "workflows:\n  hello:\n    access: write-no-push\n    judges: false\n" + stepsBefore + "\n  review-changes:\n    access: write-no-push\n    judges: false\n" + other + "\n",
+		stack:   "workflows:\n  hello:\n    name: Hello\n    access: write-no-push\n    judges: false\n" + stepsBefore + "\n  review-changes:\n    name: Review changes\n    access: write-no-push\n    judges: false\n" + other + "\n",
 		answers: []string{answerFor(2, "review-changes")}})
 	r.wantsClose(t, event.StateFailed, 1)
 	r.wantsReason(t, string(contracts.EndCodeHarnessInvalid))
@@ -762,8 +762,8 @@ func TestTheReviewAfterVerifyStopsWithoutStepResults(t *testing.T) {
 func TestAWorkflowThatStartsReviewersAtWriteNoPushStopsTheRun(t *testing.T) {
 	const fix = "qory run: Remove review_group from this workflow, and start its reviewers from a later workflow at read.\n" +
 		"  The workflow %s starts reviewers in a write-no-push session, so the session did not start; the code is used"
-	old := "workflows:\n  hello:\n    access: write-no-push\n    review_group: reviewers\n"
-	later := "workflows:\n  hello:\n    access: write-no-push\n    judges: false\n  review-changes:\n    access: write-no-push\n    review_group: reviewers\n"
+	old := "workflows:\n  hello:\n    name: Hello\n    access: write-no-push\n    review_group: reviewers\n"
+	later := "workflows:\n  hello:\n    name: Hello\n    access: write-no-push\n    judges: false\n  review-changes:\n    name: Review changes\n    access: write-no-push\n    review_group: reviewers\n"
 	for _, c := range []struct {
 		name, stack, workflow string
 		answers               []string

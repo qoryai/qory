@@ -29,7 +29,7 @@ func versionRepository(t *testing.T) (h *hostFetch, first, head string, files ma
 	walledBy(t, docker)
 	stack := "apiVersion: qory.dev/v1alpha1\ntarget:\n  runtime: claude\nmodules:\n  - name: hello\n    source: {path: modules/hello}\n"
 	files = map[string]string{
-		"qory.yaml":                       ownStack(stack + "workflows:\n  hello:\n    access: write\n"),
+		"qory.yaml":                       ownStack(stack + "workflows:\n  hello:\n    name: Hello\n    access: write\n"),
 		"modules/hello/qory-module.yaml":  hello["examples/hello/modules/hello/qory-module.yaml"],
 		"modules/hello/commands/hello.md": hello["examples/hello/modules/hello/commands/hello.md"],
 	}

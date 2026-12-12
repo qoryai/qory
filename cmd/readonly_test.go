@@ -23,7 +23,7 @@ import (
 // a workflow with no access.
 func declares(access string) func(string) string {
 	return func(s string) string {
-		s += "workflows:\n  hello:\n"
+		s += "workflows:\n  hello:\n    name: Hello\n"
 		if access == "" {
 			return s + "    tier: light\n"
 		}
@@ -38,7 +38,7 @@ func writesHello(f string) string {
 	if strings.Contains(f, "\nworkflows:") {
 		return f
 	}
-	return f + "workflows:\n  hello:\n    access: write\n"
+	return f + "workflows:\n  hello:\n    name: Hello\n    access: write\n"
 }
 
 // lowered sets access in a run's documents to read.
@@ -861,7 +861,7 @@ func TestASetupLimitDuringTheSetupContainersRemovalEndsAsInASetup(t *testing.T) 
 		return fmt.Errorf("the removal stopped: %w", ctx.Err())
 	})
 	defer cmd.SetSetupLimit(15 * time.Second)()
-	r, _ := readRunDocuments(t, nil, func(s string) string { return s + "workflows:\n  hello: {}\n" }, func(d map[string]any) { d["time_limit_minutes"] = 60 }, readImage, "")
+	r, _ := readRunDocuments(t, nil, func(s string) string { return s + "workflows:\n  hello: {name: Hello}\n" }, func(d map[string]any) { d["time_limit_minutes"] = 60 }, readImage, "")
 	checkRemovalStopped(t, r, session.Outcome{State: "cancelled", Reason: "timeout", ExitCode: 124}, 124)
 	wants(t, r.out+r.err.Error(), "✗ the run was cancelled during the removal of the setup container:\n  the steps before ")
 	lacks(t, r.out+r.err.Error(), "read_needs_setup_removed")

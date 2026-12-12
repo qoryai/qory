@@ -205,9 +205,9 @@ func checkSideEntry(shown string, n int, entry *yaml.Node) error {
 	id := value(entry, "id")
 	switch {
 	case id == nil:
-		return sideRefusal(shown, "Add id to "+at+", such as fix-checks.", capital(at)+" has no id.")
+		return sideRefusal(shown, "Add id to "+at+", such as fix-failed-checks.", capital(at)+" has no id.")
 	case !isText(id) || !sideID.MatchString(id.Value) || utf8.RuneCountInString(id.Value) > maxSideID:
-		return sideRefusal(shown, "Set id of "+at+" to lower-case words joined by hyphens, such as fix-checks.",
+		return sideRefusal(shown, "Set id of "+at+" to lower-case words and hyphens, such as fix-failed-checks.",
 			fmt.Sprintf("id is %s; an id has lower-case letters, digits and single hyphens, starts with a letter, and has at most %d characters.", textOrKind(id), maxSideID))
 	}
 	if err := checkSideWhen(shown, at, value(entry, "when")); err != nil {
@@ -219,7 +219,7 @@ func checkSideEntry(shown string, n int, entry *yaml.Node) error {
 	}
 	if workflow != nil {
 		if why := badWorkflow(workflow); why != "" {
-			return sideRefusal(shown, "Set workflow of "+at+" to a workflow name.", "The workflow "+why+".")
+			return sideRefusal(shown, "Set workflow of "+at+" to a workflow id.", "The workflow "+why+".")
 		}
 	}
 	if limit := value(entry, "round_limit"); limit != nil && !roundLimit(limit) {

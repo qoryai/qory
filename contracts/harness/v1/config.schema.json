@@ -131,15 +131,17 @@
           }
         },
         "workflows": {
-          "description": "The settings of each workflow of the stack the checkout defines, by the workflow's name, with the keys and values of workflows in qory-stack.yaml. Only without extends: a document that extends a stack takes the workflows of its base.",
+          "description": "The settings of each workflow of the stack the checkout defines, by the workflow's id, with the keys and values of workflows in qory-stack.yaml. Only without extends: a document that extends a stack takes the workflows of its base.",
           "type": "object",
           "propertyNames": {"pattern": "^[a-z][a-z0-9-]{0,54}$"},
           "additionalProperties": {
             "type": "object",
             "additionalProperties": false,
+            "required": ["name"],
             "if": {"required": ["plan"]},
             "then": {"required": ["access"], "properties": {"access": {"const": "write"}}},
             "properties": {
+              "name": {"description": "The name a person reads for the workflow, as name in qory-stack.yaml. No other workflow of the stack has the same name, in any case and with spaces joined, which qory checks and this schema cannot state.", "$ref": "#/$defs/line", "minLength": 1, "maxLength": 60, "pattern": "[^\\s\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]"},
               "access": {
                 "description": "The access level the workflow declares for what a dispatched run of it works on: read, write-no-push, or write. Left out, it is read. A run takes the lower of this access and access in the run's documents, in the order read, write-no-push, write; documents with no target have no access, and this access applies alone. A dispatched run from a run code sees the checkout read-only when that level is read, and on Claude Code its settings deny Edit, Write and NotebookEdit; such a run with no wall, with wall.setup: inside, or whose image chosen at the run's open has nested Docker, whichever way it was selected, stops before the agent starts (docs/run.md, §Read workflows). A write-no-push run has a writable checkout, no push step, no outbox, and stores no output. At write the checkout is writable and qory pushes what the agent left.",
                 "enum": ["read", "write-no-push", "write"]
@@ -200,7 +202,7 @@
                     }
                   },
                   "pushed_by": {
-                    "description": "The workflow whose pushes of a version of artifact count: a workflow name.",
+                    "description": "The workflow whose pushes of a version of artifact count: a workflow id.",
                     "type": "string",
                     "pattern": "^[a-z][a-z0-9-]{0,54}$"
                   }
@@ -314,6 +316,11 @@
     }
   },
   "$defs": {
+    "line": {
+      "description": "One line of text: no control character (so no tab, line feed or carriage return), no U+2028 or U+2029, and no format character (Unicode category Cf) but U+200C and U+200D, the joiners of emoji. The pattern is the one of $defs line in primitives.schema.json.",
+      "type": "string",
+      "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\u00ad\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2\u180e\u200b\u200e\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb\ud804\udcbd\ud804\udccd\ud80d\udc30-\ud80d\udc3f\ud82f\udca0-\ud82f\udca3\ud834\udd73-\ud834\udd7a\udb40\udc01\udb40\udc20-\udb40\udc7f]*$"
+    },
     "names": {"type": "array", "items": {"type": "string", "minLength": 1}},
     "bindRoles": {
       "description": "The roles of one kind, each to the name of the one entry of that kind that fills the role.",

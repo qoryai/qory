@@ -4,15 +4,18 @@ modules:
   - name: core
     source: {path: modules/core}
 workflows:
-  plan-the-build:
+  plan-implementation:
+    name: Plan implementation
     access: write
     hook_points:
       after-plan: {at: end, kinds: [check, enrich]}
       after-code-map: {at: inside, kinds: [enrich]}
-  review-changes:
+  review-implementation:
+    name: Review implementation
     hook_points:
       after-review-round: {at: end, kinds: [check, review]}
   verify:
+    name: Verify
     hook_points:
       before-matrix: {at: start, kinds: [check]}
 extending:

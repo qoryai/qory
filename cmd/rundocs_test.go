@@ -514,7 +514,7 @@ func TestARunCodeMapsTheTierBalanced(t *testing.T) {
 	// The test reads the run's home once the run is over.
 	t.Cleanup(cmd.KeepRunHomes())
 	stackFile := func(s string) string {
-		return s + "  - name: tiers\n    source: {path: modules/tiers}\nworkflows:\n  hello:\n    access: write\n"
+		return s + "  - name: tiers\n    source: {path: modules/tiers}\nworkflows:\n  hello:\n    name: Hello\n    access: write\n"
 	}
 	extra := map[string]string{
 		"examples/hello/modules/tiers/qory-module.yaml": "apiVersion: qory.dev/v1alpha1\nname: tiers\n",
@@ -591,7 +591,9 @@ func TestARunCodesTimeLimitMinutesIsTheSessionsTimeLimit(t *testing.T) {
 		stack func(string) string
 	}{
 		{"a workflow with access write", writesHello},
-		{"a workflow with access and a tier", func(s string) string { return s + "workflows:\n  hello:\n    access: write\n    tier: thinking\n" }},
+		{"a workflow with access and a tier", func(s string) string {
+			return s + "workflows:\n  hello:\n    name: Hello\n    access: write\n    tier: thinking\n"
+		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := runFromCodeWith(t, behindAWall(t), nil, c.stack, func(d map[string]any) { d["time_limit_minutes"] = 45 })
@@ -806,7 +808,7 @@ func TestARunCodeDescriptorIsClosedBeforeTheRunStartsAProgram(t *testing.T) {
 // the start line has the workflow's name without the prefix. The stack's settings of
 // the workflow are under deploy, and access write there lets the run start behind a wall.
 func TestARunCodeStartsTheWorkflowsPrefixedSkill(t *testing.T) {
-	declares := func(s string) string { return s + "workflows:\n  deploy:\n    access: write\n" }
+	declares := func(s string) string { return s + "workflows:\n  deploy:\n    name: Deploy\n    access: write\n" }
 	r := runFromCodeLinks(t, behindAWall(t), nil, declares, func(d map[string]any) { d["workflow"] = "deploy" }, map[string]string{
 		"examples/hello/modules/hello/skills/workflow-deploy/SKILL.md": "---\nname: workflow-deploy\ndescription: Deploys.\n---\nDeploy.\n",
 	}, nil)
@@ -836,13 +838,13 @@ func TestARunCodeReadsThePlanTypeOfItsWorkflowFromTheComposedStack(t *testing.T)
 		command   string
 	}{
 		{"a plan type", func(f string) string {
-			return f + "workflows:\n  hello:\n    access: write\n    plan: change-plan\n"
+			return f + "workflows:\n  hello:\n    name: Hello\n    access: write\n    plan: change-plan\n"
 		}, map[string]string{
 			"examples/hello/modules/hello/qory-module.yaml": manifest,
 			"examples/hello/modules/hello/checks/check.js":  "#!/usr/bin/env node\n",
 		}, true, "printf"},
 		{"write and no plan", writesHello, nil, true, "true"},
-		{"read and no plan", func(f string) string { return f + "workflows:\n  hello:\n    access: read\n" }, nil, false, ""},
+		{"read and no plan", func(f string) string { return f + "workflows:\n  hello:\n    name: Hello\n    access: read\n" }, nil, false, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			api := newSuiteAPIOf(t, http.StatusCreated, "change-plan", suitePlan)

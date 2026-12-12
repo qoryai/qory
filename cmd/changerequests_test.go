@@ -493,7 +493,7 @@ func TestAPersonsBranchBehindAChangeOfQoryIsMergedBeforeItsSession(t *testing.T)
 // harness section with the key team.
 func folderStack(extensions string) string {
 	stack := "apiVersion: qory.dev/v1alpha1\ntarget:\n  runtime: claude\nmodules:\n  - name: hello\n    source: {path: modules/hello}\n"
-	return ownStack(stack + "workflows:\n  hello:\n    access: write\n" + helloPlan + extensions)
+	return ownStack(stack + "workflows:\n  hello:\n    name: Hello\n    access: write\n" + helloPlan + extensions)
 }
 
 // personRemoves pushes a person's commit that removes file to branch of the forge's
