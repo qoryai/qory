@@ -8872,10 +8872,11 @@ On Claude Code, qory changes the session's composed settings:
   - `<checks> notes …`, `<checks> starts … … 3`, `<checks> report … <folder>/.reports/…`,
     and `<checks> findings open <in>/open-findings.json`;
   - `<checks> diff --from <commit> --uncommitted`, which writes a file with the diff from
-    the commit to the working folder for the check reviewer. Deny rules refuse it with a
-    word that starts with `-`, with a second word before `--uncommitted`, with a tab, and
-    with a word that has a character no commit id has, as for `git reset --keep <commit>`
-    below;
+    the commit to the working folder for the check reviewer, and, for each change request
+    folder other than `.`, `<checks> diff --from <commit> --uncommitted --folder <name>`.
+    Nothing may follow the name. Deny rules refuse either with a word that starts with
+    `-`, with a second word before `--uncommitted`, with a tab, and with a word that has a
+    character no commit id has, as for `git reset --keep <commit>` below;
   - no other form of the checks script, so `probe`, `run lint`, `run types`, `run build`,
     `lock --verify`, `check <lock>`, `notes --tree`, and `run targeted` with `--commands`
     or `--artifacts` are refused;

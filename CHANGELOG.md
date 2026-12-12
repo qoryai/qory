@@ -3077,8 +3077,9 @@ release may change what an existing document does, and states it under Upgrading
   contained `$QORY_HARNESS_HOME`, and in don't-ask mode Claude Code 2.1.346 denies a
   command with `$QORY_HARNESS_HOME`, so the grep did not run.
 - The session that writes the locked checks may run `<checks> diff --from <commit>
-  --uncommitted`, the diff that its skill passes to the check reviewer, and `grep -a -n --
-  '' <folder>/…`, with which the session reads the build plan. No rule allowed either
+  --uncommitted`, the diff that its skill passes to the check reviewer, also with
+  `--folder <name>` for each change request folder of the run, and `grep -a -n -- ''
+  <folder>/…`, with which the session reads the build plan. No rule allowed either
   command.
 - A second run at a stage after the approved version's, such as Verify or Release, starts at
   the commit that the first run pushed. It started below that commit, so its push failed

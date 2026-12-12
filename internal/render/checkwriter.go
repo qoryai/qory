@@ -47,7 +47,8 @@ const (
 
 // checksDiff is the diff of the checks script from a commit to the working folder,
 // uncommitted changes included, whose file the session passes to the check reviewer: the
-// form up to the commit, and what follows the commit.
+// form up to the commit, and what follows the commit, in "." and, with --folder and its
+// name, in the folder of a change request.
 const (
 	checksDiff      = "{checks} diff --from"
 	checksDiffAfter = " --uncommitted"
@@ -120,6 +121,8 @@ var checkWriterForms = []CheckForm{
 	{"{checks} fixes", runningSkill, ""},
 	{checksDiff + " *" + checksDiffAfter, WorkflowSkill,
 		"a short commit id, such as 0123abc, a name of hex digits and -, and a word in quotes"},
+	{checksDiff + " *" + checksDiffAfter + " --folder {request}", WorkflowSkill,
+		"a short commit id, such as 0123abc, a name of hex digits and -, and a word in quotes"},
 	{"{checks} run targeted * --inputs {inputs}", checkWriterAgent,
 		"any words before --inputs, paths outside the checkout, options and a second --inputs too"},
 	{"{checks} run targeted * --inputs {inputs} --folder {request}", checkWriterAgent,
@@ -160,14 +163,14 @@ var checkWriterForms = []CheckForm{
 // find action that runs a command, deletes or writes a file, or reads the paths from a file;
 // git diff and git reset with an option or a second argument, such as --output=<file>, or
 // with a tab, which a rule of * * does not stop; git reset to a commit with a character of
-// [notInACommitID], such as HEAD~1 or main; the diff of the checks script with an option or
-// a second word before --uncommitted, with a word that has such a character, or with a
-// tab; and the read of a file with a word that starts with -, a second word, a tab, or a
-// .., ? or [ in the path, so that no glob of the shell expands to a .. either. The diff and
-// the reset in the folder of a change request get the rules of the diff and the reset.
-// Each rule matches the command as typed, so a word in quotes or one that the shell builds
-// can pass it. A find rule also stops a word of a path that has the action's text, such as
-// tests-exec.
+// [notInACommitID], such as HEAD~1 or main; the diff of the checks script, in "." and in
+// each folder, with an option or a second word before --uncommitted, with a word that has
+// such a character, or with a tab; and the read of a file with a word that starts with -,
+// a second word, a tab, or a .., ? or [ in the path, so that no glob of the shell expands
+// to a .. either. The diff and the reset in the folder of a change request get the rules
+// of the diff and the reset. Each rule matches the command as typed, so a word in quotes or
+// one that the shell builds can pass it. A find rule also stops a word of a path that has
+// the action's text, such as tests-exec.
 var checkWriterDenied = append([]string{
 	"{checks} probe *",
 	"{checks} run lint *",
@@ -197,7 +200,7 @@ var checkWriterDenied = append([]string{
 	gitResetRequest + " * *",
 	gitResetRequest + " *\t*",
 	checksDiff + " -*",
-	checksDiff + " * *" + checksDiffAfter,
+	checksDiff + " * *" + checksDiffAfter + "*",
 	checksDiff + " *\t*",
 	readFile + " -*",
 	readFile + " * *",
@@ -205,7 +208,7 @@ var checkWriterDenied = append([]string{
 	readFile + " *..*",
 	readFile + " *?*",
 	readFile + " *[*",
-}, slices.Concat(notACommit(gitReset, ""), notACommit(gitResetRequest, ""), notACommit(checksDiff, checksDiffAfter))...)
+}, slices.Concat(notACommit(gitReset, ""), notACommit(gitResetRequest, ""), notACommit(checksDiff, checksDiffAfter+"*"))...)
 
 // notACommit are the forms of prefix followed by a word with a character of
 // [notInACommitID], then after, one form for each character.
