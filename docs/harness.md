@@ -162,9 +162,7 @@ process.yaml](../contracts/harness/v1/README.md#a-factorys-processyaml).
 
 A `qory.process/v2` document lists every process of the workspace: each with an id, a name,
 its stages, and what starts it, such as take in, an event of a given kind or new feedback.
-A `qory.process/v1` document reads as one process that starts at take in. In both versions,
-qory refuses a stage that is not an object, a `sequence` that is not a list, and a
-`shared_run` that is not `true` or `false`. See [the process
+A `qory.process/v1` document reads as one process that starts at take in. See [the process
 document](../contracts/harness/v1/README.md#the-process-document).
 
 The harness repository states the qory it needs once, in its `qory.yaml`:
