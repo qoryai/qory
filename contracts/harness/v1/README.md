@@ -8,7 +8,7 @@ What `qory harness compose` reads and what it writes.
 |---|---|---|
 | `qory-stack.yaml` | a directory that `extends` or `-f` selects; an ancestor directory covering several repositories; the root of the harness repository that delivers it | a stack delivered to be extended: the ordered modules, the excludes, what a checkout extending it may add and the runtimes and models it is written for |
 | `qory-module.yaml` | the root of a module | the module: its name, its variants per runtime, the variables it exports |
-| `process.yaml` | optional; the folder root of a module that `exports.modules` lists, which makes the module a factory | a process template: its name, summary and description, the workspace type, the exported stack its workflows run on, its `qory.process/v1` process, and optionally the artifact types its workspaces use and the schema of a run's type settings. Every command that reads the configuration checks it; the compose does not read it (§Exports) |
+| `process.yaml` | optional; the folder root of a module that `exports.modules` lists, which makes the module a factory | a process template: its name, summary and description, the workspace type, the exported stack its workflows run on, its `qory.process/v2` process document, and optionally the artifact types its workspaces use and the schema of a run's type settings. Every command that reads the configuration checks it; the compose does not read it (§Exports) |
 | a role contract | optional; a file of a module that declares an agents role, at the path that `roles.agents.<role>.contract` in the module's `qory-module.yaml` is set to | the parts an agent needs to fill the role: level-2 headings, front-matter keys, tools, a tier, and the form of its report (§The role contract). The compose checks every agent that fills the role against it; the harness's checks read the report's form |
 | `qory.yaml`, or `harness.yaml` | the repository root, committed; the user's configuration directory and the checkout's ancestor directories, for the machine | the repository's document and the machine's: under `harness`, this repository's stack, its target and modules, or the stack it extends, the target it composes it for, the modules it appends and the workflow hooks it adds, and the runtime and model this machine composes for; under `worktree`, what a worktree of the repository needs and where the machine puts one; under `exports`, the stacks and modules this repository publishes for others, by name (§Exports); `git` and `env` (§The configuration) |
 | an output | `.qory/outbox/<type>/` of the checkout, or of the working folder of a run with no repository | what a session writes for a type of its stage's outputs, which qory stores as a version of the type (§Outputs). No compose reads it |
@@ -640,19 +640,34 @@ description: >-                  # at most 1200 characters and 80 words
   then checks its tone. In Check, a person reads the draft and sends it or sends it back.
 type: qory.software              # the workspace type key
 stack: support                   # a stack that exports.stacks of this repository lists
-process:                         # a qory.process/v1 document
-  schema: qory.process/v1
-  stages:
-    - id: st_0000000001
-      name: Answer
-      sequence:
-        - workflow: draft-an-answer          # declared under workflows in harness/stacks/support/qory-stack.yaml
-        - loop: {rounds: 3, body: [{workflow: check-the-tone}]}
-      gate: {kind: none}
-    - id: st_0000000002
-      name: Check
-      sequence: []
-      gate: {kind: person, approvers: members}
+process:                         # a qory.process/v2 document
+  schema: qory.process/v2
+  processes:                     # 1 to 20; the order is the rank
+    - id: pr_0000000001
+      name: Answer a ticket
+      start: {take_in: true}     # at most one process starts at take in
+      stages:
+        - id: st_0000000001
+          name: Answer
+          sequence:
+            - workflow: draft-an-answer      # declared under workflows in harness/stacks/support/qory-stack.yaml
+            - loop: {rounds: 3, body: [{workflow: check-the-tone}]}
+          gate: {kind: none}
+        - id: st_0000000002
+          name: Check
+          sequence: []
+          gate: {kind: person, approvers: members}
+    - id: pr_0000000002
+      name: Answer a reply
+      start:
+        event: case.replied
+        when: {stage_reached: {process: pr_0000000001, stage: st_0000000002}}
+      stages:
+        - id: st_0000000003
+          name: Answer a reply
+          sequence: [{workflow: draft-an-answer}]
+      then:
+        passed: {process: pr_0000000001, stage: st_0000000002}
 artifact_types:                  # optional; the artifact types the workspaces use
   - name: screenshot             # a standard type: the name alone
   - name: reply-draft            # a custom type: the full definition
@@ -683,7 +698,7 @@ type_settings:                   # optional; the schema of a run's type settings
 | `description` | how such a workspace works, at most 1200 characters and at most 80 words |
 | `type` | the workspace type of a workspace made from the template: a workspace type key, such as `qory.software` |
 | `stack` | the stack the workspace's workflows run on, one that `exports.stacks` of the same repository lists |
-| `process` | the workspace's process, a `qory.process/v1` document. qory checks that it is an object with `schema: qory.process/v1` and a list of `stages`; that each `workflow` of a stage's `sequence`, a loop's `body` included, is a non-empty string of one line of text that the stack's `qory-stack.yaml` declares under `workflows`; and that each stage `name` is one line of text. A stage may have an `id`, a stage id: `st_` and 10 characters of `0-9` and `a-z` but `i`, `l`, `o` and `u`, such as `st_0000000001`; qory checks that no other stage has the same id. The document may have `work_stage`, which qory checks is the `id` of one of its stages. A stage may have `hands_over`: whether the change is handed over for people to review from this stage on. The first stage with `true` hands it over, and every later stage keeps it handed over. It is `true` or `false`, and `false` when left out; qory refuses any other value. A stage may have `outputs`, a list of objects with `type`, the name of an entry of `artifact_types`, which qory checks with the stage and the type in the message, and that the stage lists each type once, and `required`, `true` or `false`, and `false` when left out. An output may also have `when` and `unless`, each a condition, and `check`, as [process.schema.json](process.schema.json) defines them after the process schema of Qory Apiary; qory checks no value of them, and an output has no other key. qory checks nothing else in it |
+| `process` | the workspace's process document: a `qory.process/v2` document, as [The process document](#the-process-document) has it, or a `qory.process/v1` document, which qory reads as one process that starts at take in. A `qory.process/v1` document is an object with `schema: qory.process/v1` and a list of `stages`, and has no `processes`, `chain_limit` or `start_stage`; it may have `work_stage`, which qory checks is the `id` of one of its stages. In both, each stage is an object, and its `sequence`, when it has one, is a list. qory checks that each `workflow` of a stage's `sequence`, a loop's `body` included, is a non-empty string of one line of text that the stack's `qory-stack.yaml` declares under `workflows`; and that each stage `name` is one line of text. A stage may have an `id`, a stage id: `st_` and 10 characters of `0-9` and `a-z` but `i`, `l`, `o` and `u`, such as `st_0000000001`; qory checks that no other stage of the file has the same id. A stage may have `shared_run`, whether its workflows run as sessions of one run, and `hands_over`: whether the change is handed over for people to review from this stage on. The first stage with `true` hands it over, and every later stage keeps it handed over. Each is `true` or `false`, and `false` when left out; qory refuses any other value. A stage may have `outputs`, a list of objects with `type`, the name of an entry of `artifact_types`, which qory checks with the stage and the type in the message, and that the stage lists each type once, and `required`, `true` or `false`, and `false` when left out. An output may also have `when` and `unless`, each a condition, and `check`, as [process.schema.json](process.schema.json) defines them after the process schema of Qory Apiary; qory checks no value of them, and an output has no other key. qory checks nothing else in it |
 | `artifact_types` | optional; the list of the artifact types the workspaces use, as [Artifact types](#artifact-types) has it. A list with no entries is valid |
 | `type_settings` | optional; the JSON Schema of a run's type settings, as [Type settings](#type-settings) has it |
 
@@ -697,7 +712,7 @@ line with the stack file:
 
 ```text
 Declare check-the-tone in stack support, or remove it from stage Answer.
-  Stage Answer of /src/acme-harness/harness/modules/support-desk/process.yaml runs check-the-tone, and stack support does not declare it under workflows.
+  Stage Answer of process pr_0000000001 of /src/acme-harness/harness/modules/support-desk/process.yaml runs check-the-tone, and stack support does not declare it under workflows.
   The stack is in harness/stacks/support/qory-stack.yaml.
 ```
 
@@ -712,6 +727,45 @@ a link to a place outside it is refused without reading the place it leads to.
 A character is a Unicode code point, and a word is a run of characters without white
 space. The compose does not read the file: in the composed tree it is one of the
 module's other files (§The module manifest).
+
+#### The process document
+
+A `qory.process/v2` document lists every process of a workspace. A process is a chain of
+stages that a work item goes through, and what starts it. A work item can be in several
+processes at once, each in one of its stages.
+
+| Key | Meaning |
+|---|---|
+| `schema` | `qory.process/v2` |
+| `machine` | optional, the machine type of each run, unless its process sets another: a lower-case letter, then up to 63 lower-case letters, digits and hyphens, such as `large` |
+| `chain_limit` | optional, a whole number from 1 to 20, and 5 when the document has none: the most starts that one start may cause through `then` before a member is asked |
+| `tracks` | optional, a list of the tracks that a gate may offer |
+| `processes` | the list of processes, 1 to 20. The order of the list is the rank |
+
+A process has these keys and no others:
+
+| Key | Meaning |
+|---|---|
+| `id` | required, a process id: `pr_` and 10 characters of `0-9` and `a-z` but `i`, `l`, `o` and `u`, such as `pr_0000000001`. No other process has the same id |
+| `name` | required, the name people see for the process: one line of text, not empty |
+| `stages` | required, the list of the process's stages, 1 or more |
+| `start` | optional, what starts the process, one or more of: `take_in: true`, when the work item is taken in; `event: <kind>`, on a work item event of that kind; `feedback: new`, on new feedback from a person; `member: true`, from the work item's menu. A kind is 1 to 64 characters in groups joined by single dots; a group starts with a lower-case letter and has lower-case letters, digits and underscores, such as `case.replied`. The kinds `change.review_commented` and `change.base_failed` start no run and are refused. Several processes may start on one kind. `when: {stage_reached: {process: <id>, stage: <id>}}` starts the process only once the work item has reached that stage of that process. A process with no `start` starts only through another process's `then` or `start_stage` |
+| `start_stage` | optional, only on the process with `take_in`: the stages a work item may start at when it is taken in with a draft. `from` is a list of ids of the process's stages, each once; `default`, the stage offered first, is one of `from`; `picked_by`, optional, is the id of the process whose run picks the stage |
+| `round_limit` | optional, a whole number from 1 to 10, and 3 when the process has none: the most starts of the process on one work item before a member is asked |
+| `then` | optional, what the verdict of the process's last run does: `passed`, `changes-requested` or both, each `{process: <id>, stage: <id>}`, which moves that process to that stage, or starts it there when the work item is not in it |
+| `access` | optional, `read`, `write-no-push` or `write`. It lowers the access level that the stack declares for each workflow of the process's stages, and is the level of a run of a stage with no workflow |
+| `machine` | optional, the machine type of a run of the process, in place of the document's |
+
+At most one process has `take_in`. Each process and stage in `when`, `start_stage` and
+`then` is in the file, and the stage is one of that process's stages. A file that
+breaks a rule stops the command with a refusal of three lines: the fix, the cause, and the
+file:
+
+```text
+Set stage of then.passed of process pr_0000000002 to a stage of that process.
+  stage is st_0000000009, and process pr_0000000001 has no stage with that id.
+  The file is /src/acme-harness/harness/modules/support-desk/process.yaml.
+```
 
 #### Artifact types
 
@@ -799,59 +853,6 @@ Fix json_schema of type_settings so that it compiles as a JSON Schema.
   The schema does not compile: at '/type': value must be one of 'array', 'boolean', 'integer', 'null', 'number', 'object', 'string'; at '/type': got string, want array
   type_settings is in /src/acme-harness/harness/modules/support-desk/process.yaml.
 ```
-
-### A factory's side-workflows.yaml
-
-A factory may have a `side-workflows.yaml` beside its `process.yaml`
-([side-workflows.schema.json](side-workflows.schema.json)). It lists the side workflows of
-a workspace made from the factory: workflows that run on a work item apart from the stages'
-sequences, on an event of a given kind or on new feedback from a member. A factory without
-the file has no side workflows. Every command that reads the configuration checks the file
-after the `process.yaml` beside it, and a run from a run code checks it in each exported
-module that it fetched. qory refuses the file in a module that `exports.modules` lists and
-that has no `process.yaml`, and a file that is a link to a place outside the module's folder.
-
-```yaml
-# harness/modules/support-desk/side-workflows.yaml
-schema: qory.side-workflows/v1
-side_workflows:                  # 0 to 20 entries; the order is the rank
-  - id: answer-a-reply
-    workflow: draft-an-answer    # declared under workflows in harness/stacks/support/qory-stack.yaml
-    when: {event: case.replied}
-  - id: check-again
-    workflow: check-the-tone
-    when: {feedback: new}
-    round_limit: 2
-    machine: large
-    access: read
-  - id: note-a-reopen            # an event entry may leave out workflow
-    when: {event: case.reopened}
-```
-
-| Key | Meaning |
-|---|---|
-| `schema` | `qory.side-workflows/v1` |
-| `side_workflows` | the list of entries, at most 20. The order of the list is its rank |
-| `id` | required: lower-case letters and digits in groups joined by single hyphens, starting with a letter, at most 40 characters, such as `fix-failed-checks`. Each id is used once in the list |
-| `when` | required, exactly one of `{event: <kind>}` and `{feedback: new}`. A kind is 1 to 64 characters in groups joined by single dots; a group starts with a lower-case letter and has lower-case letters, digits and underscores, such as `case.replied`, as `event_kind` of the integration contract has it. Each `when` is used once in the list. An entry with the kind `change.review_commented` or `change.base_failed` is refused, because those events start no run |
-| `workflow` | one line of text, a workflow that the stack of the `process.yaml` declares under `workflows`, as for a stage. Only an entry whose `when` is an event may leave it out |
-| `round_limit` | optional, a whole number from 1 to 10, and 3 when the entry has none |
-| `machine` | optional, the machine type of a run that the entry starts, by its key: a lower-case letter, then up to 63 lower-case letters, digits and hyphens, such as `large` |
-| `access` | optional, `read` or `write-no-push`: it lowers the access level that the stack declares for the workflow, for a run that the entry starts |
-
-An entry has no other key, and the file has no key but `schema` and `side_workflows`. A
-file that breaks a rule stops the command with a refusal of three lines: the fix, the
-cause, and the file:
-
-```text
-Change the id of entry 3 of side_workflows, or remove the entry.
-  Entries 1 and 3 both have the id answer-a-reply; each id may appear in one entry only.
-  The file is /src/acme-harness/harness/modules/support-desk/side-workflows.yaml.
-```
-
-A workflow that the stack does not declare is refused as for a stage, with the entry in
-place of the stage. The compose does not read the file: in the composed tree it is one of
-the module's other files (§The module manifest).
 
 ## The primitives
 
@@ -1850,7 +1851,6 @@ mcp/<name>.json                  atomic; one MCP server: the object a runtime's 
 files/<runtime>/<path>           atomic; one file the runtime reads at <path> under its directory, any depth
 settings/<runtime>/<file>       merged; one fragment per target file of one runtime, in that runtime's format
 process.yaml                     a factory's process template, checked when exports.modules lists the module (§Exports); composed as one of the other files
-side-workflows.yaml              a factory's side workflows, beside process.yaml and checked with it (§Exports); composed as one of the other files
 <anything else>                  the module's other files, reached as $QORY_HARNESS_HOME/modules/<name>/<path>
 ```
 

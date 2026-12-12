@@ -18,6 +18,14 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Added
 
+- `process.yaml` takes a `qory.process/v2` document: every process of a workspace, each
+  with a `pr_` id, its stages, what starts it (take in, an event, new feedback or a member),
+  `start_stage`, `then`, `round_limit`, `access` and `machine`, and the document's
+  `chain_limit`. Several processes may start on one event kind. A `qory.process/v1`
+  document reads as one process that starts at take in. See [The process
+  document](contracts/harness/v1/README.md#the-process-document).
+- In both versions, qory now refuses a stage that is not an object, a `sequence` that is
+  not a list, and a `shared_run` that is not `true` or `false`.
 - A run with change requests in other folders runs the full suite of each folder whose plan
   has `## Commands in <name>`, and the review reads it; the image of the after step needs
   `setsid` for them. See [The full suite](docs/run.md#the-full-suite). A locked check
@@ -86,10 +94,6 @@ release may change what an existing document does, and states it under Upgrading
 - The next-session request has `draft_version`, `base` and `base_version`.
 - `inputs.json` has `qory.merge_start` and `qory.unfinished_merge_commits` after a merge of
   the base with conflicts.
-- A factory module can list its side workflows in `side-workflows.yaml` beside
-  `process.yaml`. Every command that reads the configuration checks it, and so does a run
-  from a run code for each exported module that it fetched. See [A factory's
-  side-workflows.yaml](contracts/harness/v1/README.md#a-factorys-side-workflowsyaml).
 - `process.yaml` takes a stage `id` and a process `work_stage`. qory refuses an id or a
   `work_stage` that is not a stage id, two stages with the same id, and a `work_stage`
   that no stage has.
