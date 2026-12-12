@@ -56,8 +56,9 @@ type reviewSession struct {
 
 // reviewRepository is one folder of [reviewSession.Repositories]: Name and Folder are the
 // folder's name and path in the checkout, as qory.change_requests has them, Base the commit
-// that Diff starts at, and Commit, CommitFolder and Diff as [reviewSession] has them for the
-// working folder.
+// that Diff starts at, and Commit, CommitFolder, Diff and SuiteResult as [reviewSession] has
+// them for the working folder. SuiteResult is left out for a folder whose section the plan
+// does not have: no full suite ran on it.
 type reviewRepository struct {
 	Name         string `json:"name"`
 	Folder       string `json:"folder"`
@@ -65,6 +66,7 @@ type reviewRepository struct {
 	Commit       string `json:"commit"`
 	CommitFolder string `json:"commit_folder"`
 	Diff         string `json:"diff"`
+	SuiteResult  string `json:"suite_result,omitempty"`
 }
 
 // check returns a [reviewStop] for a commit or a base that is not a full commit id, and
@@ -76,8 +78,8 @@ func (r reviewRepository) check() error {
 				fmt.Sprintf("The value of %s is %s", strconv.Quote(r.Name), strconv.Quote(c.value)))
 		}
 	}
-	for _, path := range []string{r.CommitFolder, r.Diff} {
-		if !cleanAbs(path) {
+	for _, path := range []string{r.CommitFolder, r.Diff, r.SuiteResult} {
+		if !cleanAbs(path) && !(path == r.SuiteResult && path == "") {
 			return reviewStop("qory.review_session.repositories has a path that is not absolute and clean, so the review did not start",
 				fmt.Sprintf("The path is %s", strconv.Quote(path)))
 		}

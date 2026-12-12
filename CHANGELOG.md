@@ -18,6 +18,10 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Added
 
+- A run with change requests in other folders runs the full suite of each folder whose plan
+  has `## Commands in <name>`, and the review reads it; the image of the after step needs
+  `setsid` for them. See [The full suite](docs/run.md#the-full-suite). A locked check
+  whose `repository` is a folder's `name` runs in that folder.
 - Verify and its review run on a change request that a person made and that has no
   acceptance criteria. Such a run has no steps before the session, and its verification
   needs no criterion and no `criteria_version`. See [A change request with no acceptance
@@ -1532,6 +1536,19 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
+- Each entry of `qory.change_requests` in `inputs.json` has `harness_extensions`: the
+  `harness.extensions` of the folder's `qory.yaml` at its start commit, `{}` for none, and
+  the top-level value for `.`. A folder's file that does not pass qory's checks stops the
+  run before session 1.
+- The scope check before a push gets `--folder <name>` for the folder of a change request
+  other than `.`, so that the check compares the folder's commits with the plan's files of
+  that folder. A scope check that does not take `--folder` stops the push with
+  `harness_invalid`.
+- The clone that a push check of a lock type gets has the folder of each change request
+  other than `.` at the session's head, no longer at its start, so a lock can list a file
+  that the session committed in that folder. The session that writes the locked checks may
+  end its step, and run `scope`, `freeze` and `run targeted`, with `--folder <name>`, and
+  run `git status`, `git diff`, the stash and the reset in that folder.
 - Each workflow of a stack needs a `name`, in a `qory-stack.yaml` and in the harness section
   of a `qory.yaml`: the text a person reads for it, one line of 1 to 60 characters. No two
   workflows of a stack have the same name, in any case and with spaces joined. A stack whose

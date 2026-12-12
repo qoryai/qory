@@ -930,7 +930,11 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				q.RuntimeLimits = runtimeLimitsOf(inactivity)
 				q.PreviousSession = previous
 				if fromCode != nil {
-					q.ChangeRequests = changeRequestInputs(fromCode.changeRequests, branch)
+					// Session 1 reads each folder's extensions; a later session writes the same.
+					if err := fromCode.readFolderExtensions(setupCtx, branch, cwd); err != nil {
+						return err
+					}
+					q.ChangeRequests = changeRequestInputs(fromCode.changeRequests, branch, q.HarnessExtensions)
 				}
 				// An error is a runtime list that this build of qory cannot read, as
 				// [keptNames] returns it.
@@ -1325,7 +1329,8 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					locks = lockTypes(workflows, fromCode.workflow)
 				}
 				if len(locks) > 0 {
-					if folders, err = checkWriterFoldersOf(renderer, name, locks, at.root, in, fromCode.workflow, readOnly); err != nil {
+					if folders, err = checkWriterFoldersOf(renderer, name, locks, at.root, in, fromCode.workflow, readOnly,
+						requestFolderNames(fromCode.changeRequests)); err != nil {
 						return false, err
 					}
 				}
@@ -2508,7 +2513,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						break
 					}
 				}
-				suites := openSuites(ctx, suiteSetup{findings: findings, run: run, spec: &spec, runID: spec.RunID, walled: walled, readOnly: readOnly || reviewJoin, fullSuite: fullSuiteOf(fromCode), workflow: planWorkflow, plan: planType, written: writtenOf(fromCode, planType), extensions: extensions, said: said, last: lastSuite, session: number, readsFault: outputs != nil || copied != nil && copied.submits})
+				suites := openSuites(ctx, suiteSetup{findings: findings, branch: branch, run: run, spec: &spec, runID: spec.RunID, walled: walled, readOnly: readOnly || reviewJoin, fullSuite: fullSuiteOf(fromCode), workflow: planWorkflow, plan: planType, written: writtenOf(fromCode, planType), extensions: extensions, said: said, last: lastSuite, session: number, readsFault: outputs != nil || copied != nil && copied.submits})
 				closeRoute := route.open(number)
 				// The session's time limit counts from the agent's start, here, see [sessionDeadline].
 				deadline := sessionDeadline(time.Now(), left)

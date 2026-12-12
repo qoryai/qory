@@ -171,3 +171,60 @@ func TestHeadTimeIsWhenTheMarkerLineWasRecorded(t *testing.T) {
 		t.Errorf("a missing file: %v, want no time", got)
 	}
 }
+
+// TestReadHeadsStopsAtTheFirstLineThatIsNotTheExpectedMarker: a line that is not the marker
+// of the suite at its place ends the read, so a later marker line, which a suite's command can
+// print, gives no Head; a marker of another name at a folder's place is no marker either.
+func TestReadHeadsStopsAtTheFirstLineThatIsNotTheExpectedMarker(t *testing.T) {
+	const dot, web = "0123456789abcdef0123456789abcdef01234567", "89abcdef0123456789abcdef0123456789abcdef"
+	names := []string{"web-1", "api-2"}
+	for _, c := range []struct {
+		name, out string
+		want      []Head
+	}{
+		{"all lines", HeadMarker + dot + "\n" + HeadMarker + web + " web-1\n" + HeadMarker + "skipped api-2\nout\n",
+			[]Head{{Commit: dot}, {Commit: web}, {Skipped: true}}},
+		{"a line between", HeadMarker + dot + "\nnoise\n" + HeadMarker + web + " web-1\n" + HeadMarker + web + " api-2\n",
+			[]Head{{Commit: dot}, {}, {}}},
+		{"names out of order", HeadMarker + dot + "\n" + HeadMarker + web + " api-2\n" + HeadMarker + web + " web-1\n",
+			[]Head{{Commit: dot}, {}, {}}},
+		{"a folder's line first", HeadMarker + web + " web-1\n", []Head{{}, {}, {}}},
+		{"no line end", HeadMarker + dot + "\n" + HeadMarker + web + " web-1", []Head{{Commit: dot}, {}, {}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := ReadHeads(writeEventsFile(t, logLine(2, c.out)), 2, names)
+			if len(got) != len(c.want) {
+				t.Fatalf("ReadHeads = %+v", got)
+			}
+			for i := range got {
+				if got[i] != c.want[i] {
+					t.Errorf("ReadHeads = %+v, want %+v", got, c.want)
+					break
+				}
+			}
+		})
+	}
+}
+
+// TestReadOutputsSplitsTheOutputAtEachSuitesMarkerLine: each suite's output runs from its
+// marker line to the next one; standard error goes with the suite it follows, and a long line
+// is no marker.
+func TestReadOutputsSplitsTheOutputAtEachSuitesMarkerLine(t *testing.T) {
+	const dot, web = "0123456789abcdef0123456789abcdef01234567", "89abcdef0123456789abcdef0123456789abcdef"
+	long := strings.Repeat("x", 2000) + " " + HeadMarker + web + " web-1"
+	events := writeEventsFile(t,
+		logLine(2, HeadMarker+dot+"\n"+HeadMarker+web+" web-1\n"+HeadMarker+dot+"\ndot out\n"),
+		streamLine(2, "stderr", "dot err\n"),
+		logLine(2, long+"\n"+HeadMarker+web+" web"),
+		logLine(2, "-1\nweb out\n"),
+		streamLine(2, "stderr", "web err\n"),
+		logLine(2, "qory-suite-head "+web+" other\n"))
+	got := ReadOutputs(events, 2, []string{"web-1"})
+	if d := string(got["."]); !strings.HasSuffix(d, HeadMarker+dot+"\ndot out\ndot err\n"+long+"\n") {
+		t.Errorf("the working folder's output = %q", d)
+	}
+	// The folder's line among the first lines goes with the folder too.
+	if w := string(got["web-1"]); w != HeadMarker+web+" web-1\n"+HeadMarker+web+" web-1\nweb out\nweb err\nqory-suite-head "+web+" other\n" {
+		t.Errorf("the folder's output = %q", w)
+	}
+}

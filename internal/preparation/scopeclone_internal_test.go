@@ -52,6 +52,29 @@ func TestScopeCloneHoldsTheCommitsAlone(t *testing.T) {
 	}
 }
 
+// TestHeadCloneInClonesTheFoldersHead is a folder with a commit past its start: HeadCloneIn
+// clones its head at rel in top; after the folder's head moves to a commit that does not
+// descend from the start, it stops.
+func TestHeadCloneInClonesTheFoldersHead(t *testing.T) {
+	folder := emptyFolder(t)
+	start := commitIn(t, folder, "a.txt", "a\n")
+	head := commitIn(t, folder, "b.txt", "b\n")
+	top := t.TempDir()
+	r := WorkRepository{Path: "acme/shop", Dir: ".qory/change-requests/r-35", Commit: start, Start: start}
+	if err := HeadCloneIn(t.Context(), os.Environ(), folder, folder, top, r.Dir, r); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(t, filepath.Join(top, filepath.FromSlash(r.Dir)), "rev-parse", "HEAD"); got != head {
+		t.Errorf("HEAD of the clone is %s, want %s", got, head)
+	}
+	run(t, folder, "checkout", "--quiet", "--orphan", "other")
+	commitIn(t, folder, "c.txt", "c\n")
+	err := HeadCloneIn(t.Context(), os.Environ(), folder, folder, t.TempDir(), r.Dir, r)
+	if err == nil || !strings.Contains(err.Error(), "does not descend from commit "+start[:12]) {
+		t.Errorf("a head off the start: %v", err)
+	}
+}
+
 // TestScopeCloneReadsAShallowCheckout is a checkout fetched at depth one, as a run's is:
 // the clone of a commit past its start passes.
 func TestScopeCloneReadsAShallowCheckout(t *testing.T) {

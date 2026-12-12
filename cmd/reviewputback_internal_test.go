@@ -77,6 +77,12 @@ func newPutBackRepo(t *testing.T, base, head map[string]string) putBackRepo {
 // of put_back.base has the folder of its copy. It returns the folder above them.
 func putBackPlan(t *testing.T, m *stepmanifest.Manifest, repos []stepclone.Repository) (*reviewJoinPlan, string) {
 	t.Helper()
+	return putBackPlanWith(t, m, repos, nil)
+}
+
+// putBackPlanWith is [putBackPlan] with listed, the reviews of the change request folders.
+func putBackPlanWith(t *testing.T, m *stepmanifest.Manifest, repos []stepclone.Repository, listed []listedReview) (*reviewJoinPlan, string) {
+	t.Helper()
 	was := runGitContainer
 	t.Cleanup(func() { runGitContainer = was })
 	RunGitSessionsOnHost()
@@ -102,7 +108,7 @@ func putBackPlan(t *testing.T, m *stepmanifest.Manifest, repos []stepclone.Repos
 	} else if err := os.MkdirAll(results, 0o555); err != nil {
 		t.Fatal(err)
 	}
-	p := &reviewJoinPlan{commit: repos[0].Commit, verify: true, stepResults: results, steps: &stepsPlan{manifest: m, repos: repos}}
+	p := &reviewJoinPlan{commit: repos[0].Commit, verify: true, stepResults: results, steps: &stepsPlan{manifest: m, repos: repos}, listed: listed}
 	if err := p.planFurtherCopies(under, 2); err != nil {
 		t.Fatal(err)
 	}
@@ -305,6 +311,46 @@ func TestThePutBackFileOfARunWithOneRepository(t *testing.T) {
 	data, err = writePutBackOf(t, p)
 	if err != nil || !strings.Contains(string(data), `"check_folders":["."],"folders_above":[],"files":[{"path":"a.txt"`) {
 		t.Errorf("put-back.json is %s (%v), want the top folder as the check folder and no folder above", data, err)
+	}
+}
+
+// TestThePutBackFileOfAChangeRequestFolderHasItsName is a review after Verify whose manifest
+// has a put_back.base of a change request folder, by its name: the folder gets no further
+// copy, since the review copies the folder anyway as its commit_folder, and put-back.json
+// has the folder's name and no review_copy, with no agent file of a further copy. A folder
+// at another commit than the steps ran on stops the review.
+func TestThePutBackFileOfAChangeRequestFolderHasItsName(t *testing.T) {
+	web := newPutBackRepo(t, map[string]string{"checks/a.txt": "a\n"}, map[string]string{"checks/a.txt": "a\n"})
+	cr := newPutBackRepo(t, map[string]string{"checks/b.txt": "b\n"}, map[string]string{"checks/b.txt": "b2\n", "CLAUDE.md": "x\n"})
+	const dir = ".qory/change-requests/r-35"
+	repos := []stepclone.Repository{{Name: "example-org/web", Dir: ".", Commit: web.head, Source: web.source},
+		{Name: "r-35", Path: "example-org/web", Dir: dir, Commit: cr.head, Source: cr.source}}
+	m := putBackListManifest(nil, []stepmanifest.Base{{Commit: web.base}, {Repository: "r-35", Commit: cr.base}},
+		[]stepmanifest.Place{{Path: "checks"}, {Repository: "r-35", Path: "checks"}}, nil)
+	copyOf, err := reviewcopy.New(filepath.Join(t.TempDir(), "review-copy-2-cr-r-35"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := []listedReview{{name: "r-35", dir: dir, path: "example-org/web", commit: cr.head, source: cr.source, copy: copyOf}}
+	p, _ := putBackPlanWith(t, m, repos, listed)
+	if len(p.further) != 0 {
+		t.Fatalf("further copies %+v, want none for the folder", p.further)
+	}
+	data, files, err := putBackOf(t, p)
+	want := `{"repository":"r-35","base":"` + cr.base + `","commit":"` + cr.head +
+		`","check_folders":["checks"],"folders_above":["."],"files":[` +
+		`{"path":"CLAUDE.md","status":"A","where":"above","binary":false,"put_back":false},` +
+		`{"path":"checks/b.txt","status":"M","where":"check","binary":false,"put_back":true}]}]}` + "\n"
+	if err != nil || !strings.HasSuffix(string(data), want) || len(files) != 0 {
+		t.Errorf("put-back.json is %s, agent files %+v (%v), want it to end %s", data, files, err, want)
+	}
+	listed[0].commit = web.head
+	p, _ = putBackPlanWith(t, m, repos, listed)
+	_, _, err = putBackOf(t, p)
+	wantStop := "Start the stage again from the work item in Qory Apiary.\n  The steps before session 1 ran on commit " + cr.head +
+		", and the review reads " + web.head + ", so the review did not start" + codeUsed
+	if err == nil || err.Error() != wantStop {
+		t.Errorf("a folder at another commit: %v, want %q", err, wantStop)
 	}
 }
 

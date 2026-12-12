@@ -616,6 +616,28 @@ func Document(root string) (string, error) {
 	return path, nil
 }
 
+// Extensions is harness.extensions of data, the content of a qory.yaml or harness.yaml at
+// the root of a repository of the run other than the working folder, {} for none, and the
+// file's qory key, which the caller checks against the running qory. path is the file as a
+// refusal shows it. The file is read and checked as [Load] reads and checks the checkout's
+// file when its harness keys, git and env are left out. The document under harness is not
+// composed, so the compose's checks of it do not run, and neither does the check that each
+// export's folder has a document.
+func Extensions(path string, data []byte) (map[string]any, stack.Constraint, error) {
+	f, err := parse(path, data)
+	if err != nil {
+		return nil, stack.Constraint{}, err
+	}
+	c := Defaults()
+	if err := c.applyFile(path, f, false, true, false); err != nil {
+		return nil, stack.Constraint{}, err
+	}
+	if f.Harness == nil || len(f.Harness.Extensions) == 0 {
+		return map[string]any{}, f.Qory, nil
+	}
+	return f.Harness.Extensions, f.Qory, nil
+}
+
 // closedAtRoot reads the qory-stack.yaml at path, found in a checkout root, and returns
 // the error for one that declares no extending block. A file that does not load returns
 // its load error, the same one [LoadStack] would.
@@ -857,6 +879,11 @@ func (c *Config) apply(path string, machine, root, user bool) (file, error) {
 	if err != nil {
 		return f, err
 	}
+	return f, c.applyFile(path, f, machine, root, user)
+}
+
+// applyFile is [Config.apply] of f, the file read at path.
+func (c *Config) applyFile(path string, f file, machine, root, user bool) error {
 	c.Files = append(c.Files, path)
 	if !f.Qory.Empty() {
 		c.Qory = append(c.Qory, Requirement{File: path, Qory: f.Qory})
@@ -865,27 +892,27 @@ func (c *Config) apply(path string, machine, root, user bool) (file, error) {
 		c.Retired = append(c.Retired, Retired{File: path, APIVersion: f.retired})
 	}
 	if err := c.applyWorktree(path, f.Worktree); err != nil {
-		return f, err
+		return err
 	}
 	if f.Harness != nil && len(f.Harness.RuntimePins) > 0 && user {
-		return f, pinOutsideCheckout(path)
+		return pinOutsideCheckout(path)
 	}
 	if f.Harness != nil && f.Harness.Tiers != nil {
 		if err := c.applyTiers(path, f.Harness.Tiers, root); err != nil {
-			return f, err
+			return err
 		}
 	}
 	if !machine {
 		c.Ignored = f.machineSettings()
-		return f, nil
+		return nil
 	}
 	if h := f.Harness; h != nil {
 		if h.Runtime != nil {
 			if len(*h.Runtime) == 0 {
-				return f, exports.Refuse("Set harness.runtime to one runtime or a list of them.", "harness.runtime is empty.", "harness.runtime is in "+exports.HidePath(path)+".")
+				return exports.Refuse("Set harness.runtime to one runtime or a list of them.", "harness.runtime is empty.", "harness.runtime is in "+exports.HidePath(path)+".")
 			}
 			if err := h.Runtime.ValidateAs("harness.runtime"); err != nil {
-				return f, exports.HideValueError(exports.AtPath(path, err), "")
+				return exports.HideValueError(exports.AtPath(path, err), "")
 			}
 			c.Runtime = *h.Runtime
 			c.origins["harness.runtime"] = path
@@ -909,19 +936,19 @@ func (c *Config) apply(path string, machine, root, user bool) (file, error) {
 			case "never":
 				c.Update = false
 			default:
-				return f, exports.Refuse("Set harness.update to always or never.", fmt.Sprintf("The value is %s.", exports.Value(*h.Update, true)), "harness.update is in "+exports.HidePath(path)+".")
+				return exports.Refuse("Set harness.update to always or never.", fmt.Sprintf("The value is %s.", exports.Value(*h.Update, true)), "harness.update is in "+exports.HidePath(path)+".")
 			}
 			c.origins["harness.update"] = path
 		}
 		if h.Home != nil {
 			dir := *h.Home
 			if dir == "" {
-				return f, exports.Refuse("Set harness.home to a path under the checkout, or to a directory outside it.", "harness.home is empty.", "harness.home is in "+exports.HidePath(path)+".")
+				return exports.Refuse("Set harness.home to a path under the checkout, or to a directory outside it.", "harness.home is empty.", "harness.home is in "+exports.HidePath(path)+".")
 			}
 			if dir == "~" || strings.HasPrefix(dir, "~/") {
 				home, err := os.UserHomeDir()
 				if err != nil {
-					return f, caused(err, exports.Refuse("Set HOME, or write harness.home as an absolute path.", fmt.Sprintf("harness.home is %s, and the home directory is unknown: %s.", exports.Value(dir, false), err), "harness.home is in "+exports.HidePath(path)+"."))
+					return caused(err, exports.Refuse("Set HOME, or write harness.home as an absolute path.", fmt.Sprintf("harness.home is %s, and the home directory is unknown: %s.", exports.Value(dir, false), err), "harness.home is in "+exports.HidePath(path)+"."))
 				}
 				dir = filepath.Join(home, dir[1:])
 			}
@@ -933,14 +960,14 @@ func (c *Config) apply(path string, machine, root, user bool) (file, error) {
 			case LinksCheckout, LinksNone:
 				c.Links = *h.Links
 			default:
-				return f, exports.Refuse(fmt.Sprintf("Set harness.links to %s or %s.", LinksCheckout, LinksNone), fmt.Sprintf("The value is %s.", exports.Value(*h.Links, true)), "harness.links is in "+exports.HidePath(path)+".")
+				return exports.Refuse(fmt.Sprintf("Set harness.links to %s or %s.", LinksCheckout, LinksNone), fmt.Sprintf("The value is %s.", exports.Value(*h.Links, true)), "harness.links is in "+exports.HidePath(path)+".")
 			}
 			c.origins["harness.links"] = path
 		}
 		for _, name := range sortedNames(h.Launch) {
 			l, err := launchOf(path, name, h.Launch[name])
 			if err != nil {
-				return f, err
+				return err
 			}
 			if c.Launch == nil {
 				c.Launch = map[string]Launch{}
@@ -953,7 +980,7 @@ func (c *Config) apply(path string, machine, root, user bool) (file, error) {
 		if f.Git.Timeout != nil {
 			d, err := time.ParseDuration(*f.Git.Timeout)
 			if err != nil || d <= 0 {
-				return f, exports.Refuse("Set git.timeout to a duration above zero, such as 10m.", fmt.Sprintf("The value is %s.", exports.Value(*f.Git.Timeout, true)), "git.timeout is in "+exports.HidePath(path)+".")
+				return exports.Refuse("Set git.timeout to a duration above zero, such as 10m.", fmt.Sprintf("The value is %s.", exports.Value(*f.Git.Timeout, true)), "git.timeout is in "+exports.HidePath(path)+".")
 			}
 			c.Git.Timeout = d
 			c.origins["git.timeout"] = path
@@ -961,7 +988,7 @@ func (c *Config) apply(path string, machine, root, user bool) (file, error) {
 		if f.Git.Cache != nil {
 			dir := *f.Git.Cache
 			if dir == "" {
-				return f, exports.Refuse("Set git.cache to a directory, or remove it.", "git.cache is empty.", "git.cache is in "+exports.HidePath(path)+".")
+				return exports.Refuse("Set git.cache to a directory, or remove it.", "git.cache is empty.", "git.cache is in "+exports.HidePath(path)+".")
 			}
 			if !filepath.IsAbs(dir) {
 				dir = filepath.Join(filepath.Dir(path), dir)
@@ -972,15 +999,15 @@ func (c *Config) apply(path string, machine, root, user bool) (file, error) {
 	}
 	for name, value := range f.Env {
 		if !envName.MatchString(name) {
-			return f, exports.Refuse("Rename each variable in env to an environment variable name.", fmt.Sprintf("%s is not one.", accesskey.ShownName(name, false)), "env is in "+exports.HidePath(path)+".")
+			return exports.Refuse("Rename each variable in env to an environment variable name.", fmt.Sprintf("%s is not one.", accesskey.ShownName(name, false)), "env is in "+exports.HidePath(path)+".")
 		}
 		if name == "QORY_HARNESS_HOME" {
-			return f, exports.Refuse("Remove env.QORY_HARNESS_HOME.", "QORY_HARNESS_HOME is qory's, so the configuration exports another name.", "env is in "+exports.HidePath(path)+".")
+			return exports.Refuse("Remove env.QORY_HARNESS_HOME.", "QORY_HARNESS_HOME is qory's, so the configuration exports another name.", "env is in "+exports.HidePath(path)+".")
 		}
 		c.Env[name] = value
 		c.origins["env."+name] = path
 	}
-	return f, nil
+	return nil
 }
 
 // applyTiers checks each entry of a file's harness.tiers and adds it to the repository's
@@ -1209,11 +1236,16 @@ func insideRel(p string) bool {
 // it need carry no version to bump. A file naming a retired spelling is read as that
 // format too, and the spelling is kept so the compose can say the line wants rewriting.
 func read(path string) (file, error) {
-	var f file
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return f, exports.ReadError(path, err)
+		return file{}, exports.ReadError(path, err)
 	}
+	return parse(path, data)
+}
+
+// parse is [read] of data, the content of the file at path.
+func parse(path string, data []byte) (file, error) {
+	var f file
 	if err := exports.RefuseAliases(path, data); err != nil {
 		return f, err
 	}

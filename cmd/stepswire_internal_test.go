@@ -14,6 +14,7 @@ import (
 
 	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/stepclone"
+	"github.com/qoryai/qory/internal/stepmanifest"
 )
 
 // preparationRepo is a repository of the run's list with the path and the folder dir.
@@ -218,9 +219,40 @@ func TestPutBackBasesBelongToTheirRepository(t *testing.T) {
 	if got := putBackBases(m, preparationRepo("acme/api", "api")); got != nil {
 		t.Errorf("another repository: %q", got)
 	}
+	folder := preparation.WorkRepository{Path: "acme/site", Dir: ".qory/change-requests/r-35", Listed: true, Name: "r-35"}
+	folderBase := strings.Repeat("d", 40)
+	m.PutBack.Base = append(m.PutBack.Base, stepmanifest.Base{Repository: "r-35", Commit: folderBase},
+		stepmanifest.Base{Repository: "acme/site", Commit: strings.Repeat("e", 40)})
+	if got := putBackBases(m, folder); !slices.Equal(got, []string{folderBase}) {
+		t.Errorf("a change request folder: %q, want the commit of its name alone", got)
+	}
 	m.PutBack = nil
 	if got := putBackBases(m, preparationRepo("acme/site", ".")); got != nil {
 		t.Errorf("no put_back: %q", got)
+	}
+}
+
+// TestAStepCloneRepositoryIsByNameInAFolder gives stepclone a change request folder by its
+// name, with its path, and every other repository by its path alone, as before there were
+// folders: the run's repository, a further repository, and a change request in the working
+// folder.
+func TestAStepCloneRepositoryIsByNameInAFolder(t *testing.T) {
+	for _, c := range []struct {
+		r    preparation.WorkRepository
+		want stepclone.Repository
+	}{
+		{preparation.WorkRepository{Path: "acme/site", Dir: ".qory/change-requests/r-35", Listed: true, Name: "r-35", Commit: "c1"},
+			stepclone.Repository{Name: "r-35", Path: "acme/site", Dir: ".qory/change-requests/r-35", Commit: "c1", Source: "/s"}},
+		{preparation.WorkRepository{Path: "acme/site", Dir: ".", Commit: "c2"},
+			stepclone.Repository{Name: "acme/site", Dir: ".", Commit: "c2", Source: "/s"}},
+		{preparation.WorkRepository{Path: "acme/api", Dir: "api", Commit: "c3"},
+			stepclone.Repository{Name: "acme/api", Dir: "api", Commit: "c3", Source: "/s"}},
+		{preparation.WorkRepository{Path: "acme/site", Dir: ".", Listed: true, Name: "r-34", Commit: "c4"},
+			stepclone.Repository{Name: "acme/site", Dir: ".", Commit: "c4", Source: "/s"}},
+	} {
+		if got := stepCloneRepository(c.r, "/s"); got != c.want {
+			t.Errorf("%+v: %+v, want %+v", c.r, got, c.want)
+		}
 	}
 }
 

@@ -1771,6 +1771,9 @@ func SetPlan(workflow, plan string) func() {
 	return func() { planOf = before }
 }
 
+// ChangeRequestName is the name of the folder of the change request ref of collection.
+func ChangeRequestName(collection, ref string) string { return changeRequestName(collection, ref) }
+
 // SetWritten makes qory take written for whether the stage of the run writes the plan
 // type, as a run with a run code and a stage that writes it, and returns what restores the
 // default.

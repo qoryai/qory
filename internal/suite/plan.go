@@ -95,6 +95,9 @@ var (
 	ErrNoFull = errors.New("the commands of the plan have no row of kind full")
 	// ErrNoCommand is the error of a full row whose command is none or empty.
 	ErrNoCommand = errors.New("the full row of the plan has no command")
+	// ErrNoSection is the error of [FullRowIn] for a plan with no heading of the folder's
+	// section: the folder has no full suite.
+	ErrNoSection = errors.New("the plan has no section of commands for the folder")
 )
 
 // The columns of the Commands table that [FullRow] reads, by their names in the header.
@@ -122,7 +125,27 @@ var readColumns = append(slices.Clone(commandColumns), columnResultFormat)
 // a [*FormatError], after a row with no command: a row with a file needs one of [Formats],
 // and a row with none as the file needs none as the format.
 func FullRow(text string) (Full, error) {
-	rows, err := commandRows(text)
+	full, err := fullRowUnder(text, commandsTitle)
+	if errors.Is(err, ErrNoSection) {
+		err = ErrNoCommands
+	}
+	return full, err
+}
+
+// commandsTitle is the title of the section of the working folder's commands.
+const commandsTitle = "Commands"
+
+// FullRowIn is [FullRow] for the folder of the change request entry name: it reads the
+// section under the heading "## Commands in <name>", with no backticks around the name,
+// and no other. A plan with no such heading is [ErrNoSection]; a heading with no table
+// under it is [ErrNoCommands], as for FullRow.
+func FullRowIn(text, name string) (Full, error) {
+	return fullRowUnder(text, commandsTitle+" in "+name)
+}
+
+// fullRowUnder is [FullRow] for the section whose heading has the title title.
+func fullRowUnder(text, title string) (Full, error) {
+	rows, err := commandRows(text, title)
 	if err != nil {
 		return Full{}, err
 	}
@@ -173,13 +196,14 @@ func formatOfNoColumn(file string) string {
 	return formatJUnit
 }
 
-// commandRows returns the rows of the Commands table, each a cell by its column's name
-// for each column that the header has; a row that has fewer cells than the header has ""
-// for each cell it lacks. The error is [ErrNoCommands] when the section has no table, and
-// a [*ColumnError] when [FullRow] does not read its header.
-func commandRows(text string) (rows []map[string]string, err error) {
+// commandRows returns the rows of the first table of the section whose level-2 heading has
+// the title title, each a cell by its column's name for each column that the header has;
+// a row that has fewer cells than the header has "" for each cell it lacks. The error is
+// [ErrNoSection] when no such heading is outside a code block, [ErrNoCommands] when the
+// section has no table, and a [*ColumnError] when [FullRow] does not read its header.
+func commandRows(text, title string) (rows []map[string]string, err error) {
 	var columns map[string]int
-	inSection, inCode, header, started := false, false, false, false
+	inSection, inCode, header, started, found := false, false, false, false, false
 	var fence string
 	for line := range strings.SplitSeq(strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(text), "\n") {
 		if mark := fenceOf(line); mark != "" {
@@ -197,11 +221,12 @@ func commandRows(text string) (rows []map[string]string, err error) {
 		if inCode {
 			continue
 		}
-		if level, title := heading(line); level > 0 {
+		if level, heading := headingOf(line); level > 0 {
 			if started {
 				break
 			}
-			inSection = level == 2 && title == "Commands"
+			inSection = level == 2 && heading == title
+			found = found || inSection
 			continue
 		}
 		if !inSection {
@@ -234,7 +259,10 @@ func commandRows(text string) (rows []map[string]string, err error) {
 			rows = append(rows, row)
 		}
 	}
-	if !started {
+	switch {
+	case !found:
+		return nil, ErrNoSection
+	case !started:
 		return nil, ErrNoCommands
 	}
 	return rows, nil
@@ -285,8 +313,8 @@ func fenceOf(line string) string {
 	return m[1]
 }
 
-// heading is the level and the title of a Markdown heading line, level 0 for any other.
-func heading(line string) (int, string) {
+// headingOf is the level and the title of a Markdown heading line, level 0 for any other.
+func headingOf(line string) (int, string) {
 	m := headingRe.FindStringSubmatch(line)
 	if m == nil {
 		return 0, ""

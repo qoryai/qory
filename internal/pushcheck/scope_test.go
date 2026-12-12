@@ -55,7 +55,8 @@ func TestAScopeCheckRunsOnTheCloneAsTheGivenUser(t *testing.T) {
 }
 
 // TestAScopeCheckGetsTheInputsQoryWroteReadOnlyBeforeBase is a checker with Inputs: the
-// program gets --inputs and the path before --base, and the container mounts a copy of the
+// program gets --inputs and the path after the command's arguments, --folder of a change
+// request's folder among them, and before --base, and the container mounts a copy of the
 // bytes qory wrote read-only at that path, whose content is the host's, while the run's file
 // stays as it was.
 func TestAScopeCheckGetsTheInputsQoryWroteReadOnlyBeforeBase(t *testing.T) {
@@ -84,12 +85,12 @@ func TestAScopeCheckGetsTheInputsQoryWroteReadOnlyBeforeBase(t *testing.T) {
 	}
 	clone, snapshot := scopeFolders(t)
 	base := strings.Repeat("a", 40)
-	end, err := f.c.Scope(context.Background(), []string{f.program, "scope", "--plan"}, clone, snapshot, base, "1234:5678")
+	end, err := f.c.Scope(context.Background(), []string{f.program, "scope", "--plan", "--folder", "r-35"}, clone, snapshot, base, "1234:5678")
 	if err != nil || end.ExitCode != 0 || end.NotStarted != "" {
 		t.Fatalf("got %+v, %v", end, err)
 	}
 	created := f.e.created(t)
-	if got, want := strings.Join(created[len(created)-10:], " "), f.program+" "+f.c.Image+" scope --plan --inputs "+inputs+" --base "+base+" --artifacts /qory-push-check/files"; got != want {
+	if got, want := strings.Join(created[len(created)-12:], " "), f.program+" "+f.c.Image+" scope --plan --folder r-35 --inputs "+inputs+" --base "+base+" --artifacts /qory-push-check/files"; got != want {
 		t.Errorf("the command: %s, want %s", got, want)
 	}
 	if mounted != data {

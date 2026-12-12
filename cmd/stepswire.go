@@ -164,7 +164,7 @@ func planSteps(ctx context.Context, s stepsSetup) (*stepsPlan, error) {
 		if err := preparation.GitSource(ctx, s.cwd, os.Environ(), s.branch, r, h.proxy, source, putBackBases(m, r)...); err != nil {
 			return nil, fmt.Errorf("%w%s", err, codeUsed)
 		}
-		repos = append(repos, stepclone.Repository{Name: stepRepository(r), Dir: r.Dir, Commit: r.Commit, Source: source})
+		repos = append(repos, stepCloneRepository(r, source))
 	}
 	clones, err := newStepClones(m, repos)
 	if err != nil {
@@ -264,10 +264,25 @@ func fetchBaseHistory(ctx context.Context, s stepsSetup, m *stepmanifest.Manifes
 // a listed change request in a folder other than ".", so two folders of one repository have
 // two names, and its path on the run's system for any other.
 func stepRepository(r preparation.WorkRepository) string {
-	if r.Listed && r.Dir != "." {
+	if changeRequestFolder(r) {
 		return r.Name
 	}
 	return r.Path
+}
+
+// changeRequestFolder reports whether r is the folder of a listed change request other than
+// the working folder.
+func changeRequestFolder(r preparation.WorkRepository) bool { return r.Listed && r.Dir != "." }
+
+// stepCloneRepository is r for [stepclone.New], with source its private git source: by its
+// name in a step manifest, see [stepRepository], and for a change request folder with its
+// path too, so that stepclone stops a manifest with a value that is both a name and a path.
+func stepCloneRepository(r preparation.WorkRepository, source string) stepclone.Repository {
+	repo := stepclone.Repository{Name: stepRepository(r), Dir: r.Dir, Commit: r.Commit, Source: source}
+	if changeRequestFolder(r) {
+		repo.Path = r.Path
+	}
+	return repo
 }
 
 // putBackBases are the commits of put_back.base of m for the repository r, by its name, see

@@ -603,6 +603,110 @@ func TestNewReturnsAnErrorForABadList(t *testing.T) {
 	}
 }
 
+// crName and crDir are the name and the folder of a change request folder of the run.
+const (
+	crName = "r-35-0a1b2c3d"
+	crDir  = ".qory/change-requests/" + crName
+)
+
+// TestAStepRunsInAChangeRequestFolderAtItsBase runs a step of a change request folder,
+// named by the folder's name, in a folder of the run's repository: the clone has the
+// folder at its head, and the put-back copy sets the folder's check folder back to the
+// folder's put_back.base, while the run's repository stays at its head. The locked file
+// is bound read-only in the folder.
+func TestAStepRunsInAChangeRequestFolderAtItsBase(t *testing.T) {
+	web := newHistory(t, files{"app.txt": "web base\n"}, files{"app.txt": "web head\n"})
+	crHead := files{"checks/run.sh": "locked\n", "checks/data.txt": "data head\n", "checks/new.txt": "new\n", "main.txt": "main head\n"}
+	cr := newHistory(t, files{"checks/run.sh": "locked\n", "checks/data.txt": "data base\n", "main.txt": "main base\n"}, crHead)
+	repos := []Repository{
+		{Name: runName, Dir: ".", Commit: web.head, Source: web.source},
+		{Name: crName, Path: runName, Dir: crDir, Commit: cr.head, Source: cr.source},
+	}
+	m := &stepmanifest.Manifest{
+		Steps: []stepmanifest.Step{{ID: "build", Repository: crName, Command: "sh checks/run.sh", ResultFile: "out/r.json",
+			Minutes: 5, ReadOnly: []stepmanifest.Place{{Repository: crName, Path: "checks/run.sh"}}}},
+		PutBack: &stepmanifest.PutBack{Base: []stepmanifest.Base{{Repository: crName, Commit: cr.base}},
+			Folders: []stepmanifest.Place{{Repository: crName, Path: "checks"}}, Keep: []stepmanifest.Place{}, Steps: []string{"build"}},
+	}
+	clones, err := New(m, repos)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		pass   string
+		make   func(context.Context, string, string) (*Clone, error)
+		folder files
+	}{
+		{"first", clones.First, crHead},
+		{"second", clones.Second, files{"checks/run.sh": "locked\n", "checks/data.txt": "data base\n", "main.txt": "main head\n"}},
+	} {
+		t.Run(c.pass, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), c.pass)
+			got, err := c.make(t.Context(), "build", dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkTree(t, dir, files{"app.txt": "web head\n"}, ".qory")
+			checkTree(t, filepath.Join(dir, filepath.FromSlash(crDir)), c.folder)
+			real, err := filepath.EvalSymlinks(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := readOnly(filepath.Join(real, filepath.FromSlash(crDir), "checks", "run.sh"))
+			if len(got.Binds) == 0 || got.Binds[len(got.Binds)-1] != want {
+				t.Errorf("binds %+v, want %+v last", got.Binds, want)
+			}
+		})
+	}
+}
+
+// TestNewStopsOnAMissingOrTwofoldFolderName stops a manifest whose repository is a change
+// request folder's name that the run lacks, and one whose repository is both a folder's
+// name and the path of a repository of the run: the folder's repository, a further
+// repository or the repository of another folder, also in other letters. The path of the
+// run's repository, which two folders share, passes.
+func TestNewStopsOnAMissingOrTwofoldFolderName(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef01234567"
+	source := filepath.Join(t.TempDir(), "source.git")
+	run := Repository{Name: runName, Dir: ".", Commit: id, Source: source}
+	folder := func(name, path string) Repository {
+		return Repository{Name: name, Path: path, Dir: ".qory/change-requests/" + name, Commit: id, Source: source}
+	}
+	step := func(repo string) *stepmanifest.Manifest {
+		return &stepmanifest.Manifest{Steps: []stepmanifest.Step{{ID: "build", Repository: repo, Command: "c",
+			ResultFile: "r.json", Minutes: 1, ReadOnly: []stepmanifest.Place{}}}}
+	}
+	const both = "Use a repository of the run for step build.\n" +
+		"%s is the name of a change request folder and the path of a repository of the run."
+	for _, c := range []struct {
+		name  string
+		m     *stepmanifest.Manifest
+		repos []Repository
+		want  string
+	}{
+		{"a name the run lacks", step("r-36-0b0b0b0b"), []Repository{run, folder(crName, runName)},
+			"Use a repository of the run for step build.\nThe run has no repository r-36-0b0b0b0b."},
+		{"the folder's path", step("shop"), []Repository{run, folder("shop", "shop")}, fmt.Sprintf(both, "shop")},
+		{"a further repository's path", step(crName), []Repository{run, folder(crName, runName),
+			{Name: crName, Dir: apiDir, Commit: id, Source: source}}, fmt.Sprintf(both, crName)},
+		{"another folder's path", step(crName), []Repository{run, folder(crName, runName), folder("r-37", crName)},
+			fmt.Sprintf(both, crName)},
+		{"a path in other letters", step(crName), []Repository{run, folder(crName, runName), folder("r-39", strings.ToUpper(crName))},
+			fmt.Sprintf(both, crName)},
+		{"the run's path", step(runName), []Repository{run, folder(crName, runName), folder("r-38", runName)}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := New(c.m, c.repos)
+			switch {
+			case c.want == "" && err != nil:
+				t.Errorf("a path of the run: %v", err)
+			case c.want != "" && (err == nil || err.Error() != c.want):
+				t.Errorf("error %v, want %q", err, c.want)
+			}
+		})
+	}
+}
+
 // TestSecondReadsPathsAsWritten makes the put-back copy of a folder whose name and files
 // have the characters of a git pattern, a quote and a space, with GIT_GLOB_PATHSPECS set:
 // each path counts as written, so c1, whose files the patterns would match, stays as

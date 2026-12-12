@@ -34,8 +34,10 @@ type putBackFile struct {
 // putBackRepository is one repository of [putBackFile]. Repository and ReviewCopy are
 // left out for the run's repository, whose copy is qory.review_session.commit_folder.
 // ReviewCopy is the folder of the read-only copy of a further repository at Commit, as the
-// review session sees it. Base and Commit are full commit ids, and the folders are paths
-// from the repository's top folder, "." for the top folder itself.
+// review session sees it. A change request folder has its name as Repository and no
+// ReviewCopy: its copy is its commit_folder in qory.review_session.repositories. Base and
+// Commit are full commit ids, and the folders are paths from the repository's top folder,
+// "." for the top folder itself.
 type putBackRepository struct {
 	Repository   string           `json:"repository,omitempty"`
 	Base         string           `json:"base"`
@@ -107,7 +109,8 @@ func (p *reviewJoinPlan) stepsPutBack() bool {
 // planFurtherCopies makes the folder of the copy of each further repository of
 // put_back.base, beside the folder of the run's repository's copy in under, named by the
 // session's number and the repository's index. A base entry of a repository that the steps
-// do not have gets none: [stepclone.PutBackList] stops the review for it.
+// do not have gets none: [stepclone.PutBackList] stops the review for it. Nor does a change
+// request folder, whose copy the review makes anyway, see [reviewJoinPlan.copyListed].
 func (p *reviewJoinPlan) planFurtherCopies(under string, number int) error {
 	if !p.stepsPutBack() {
 		return nil
@@ -117,7 +120,8 @@ func (p *reviewJoinPlan) planFurtherCopies(under string, number int) error {
 		i := slices.IndexFunc(repos, func(r stepclone.Repository) bool {
 			return b.Repository == "" && r.Dir == "." || b.Repository != "" && r.Name == b.Repository
 		})
-		if i < 0 || repos[i].Dir == "." || slices.ContainsFunc(p.further, func(f furtherCopy) bool { return f.index == i }) {
+		if i < 0 || repos[i].Dir == "." || p.listedAt(repos[i].Dir) >= 0 ||
+			slices.ContainsFunc(p.further, func(f furtherCopy) bool { return f.index == i }) {
 			continue
 		}
 		folder, err := reviewcopy.New(filepath.Join(under, "review-copy-"+strconv.Itoa(number)+"-"+strconv.Itoa(i)))
@@ -146,6 +150,11 @@ func (p *reviewJoinPlan) readPlaces() []string {
 	return out
 }
 
+// listedAt is the index in p.listed of the change request folder at dir, -1 for none.
+func (p *reviewJoinPlan) listedAt(dir string) int {
+	return slices.IndexFunc(p.listed, func(l listedReview) bool { return l.dir == dir })
+}
+
 // writePutBack makes the copy of each further repository of put_back.base, in a container
 // as [reviewJoinPlan.makeCopy] makes the copy of the run's repository, from the private
 // git source that the steps were cloned from, and writes put-back.json to the folder
@@ -156,7 +165,9 @@ func (p *reviewJoinPlan) readPlaces() []string {
 // It returns the agent files that the change of each further repository adds, changes or
 // removes, from its put_back.base, see [agentFilesIn]: the review session reads the copy
 // of such a repository as it reads the copy of the run's repository, so a member approves
-// these files too.
+// these files too. A change request folder of put_back.base has the copy that
+// [reviewJoinPlan.copyListed] makes, its commit_folder, which must be of the commit that the
+// steps ran on.
 func (p *reviewJoinPlan) writePutBack(ctx context.Context, run openedRun, spec *runSpec, out io.Writer) ([]agentFile, error) {
 	if !p.stepsPutBack() {
 		return nil, nil
@@ -166,6 +177,9 @@ func (p *reviewJoinPlan) writePutBack(ctx context.Context, run openedRun, spec *
 	for _, r := range repos {
 		if r.Dir == "." && r.Commit != p.commit {
 			return nil, fmt.Errorf(textPutBackCommit, r.Commit, p.commit)
+		}
+		if at := p.listedAt(r.Dir); r.Dir != "." && at >= 0 && r.Commit != p.listed[at].commit {
+			return nil, fmt.Errorf(textPutBackCommit, r.Commit, p.listed[at].commit)
 		}
 	}
 	for _, f := range p.further {
@@ -198,12 +212,13 @@ func (p *reviewJoinPlan) writePutBack(ctx context.Context, run openedRun, spec *
 	file := putBackFile{Repositories: []putBackRepository{}}
 	for _, l := range listed {
 		r := putBackRepository{Base: l.Base, Commit: l.Commit, CheckFolders: l.CheckFolders, FoldersAbove: l.FoldersAbove, Files: []putBackListing{}}
-		if repos[l.Index].Dir != "." {
-			at := slices.IndexFunc(p.further, func(f furtherCopy) bool { return f.index == l.Index })
-			if at < 0 {
+		if dir := repos[l.Index].Dir; dir != "." {
+			r.Repository = repos[l.Index].Name
+			if at := slices.IndexFunc(p.further, func(f furtherCopy) bool { return f.index == l.Index }); at >= 0 {
+				r.ReviewCopy = p.further[at].folder.Commit()
+			} else if p.listedAt(dir) < 0 {
 				return nil, putBackStop(fmt.Errorf("the repository %s has no copy", strconv.Quote(repos[l.Index].Name)))
 			}
-			r.Repository, r.ReviewCopy = repos[l.Index].Name, p.further[at].folder.Commit()
 		}
 		for _, f := range l.Files {
 			where := "above"

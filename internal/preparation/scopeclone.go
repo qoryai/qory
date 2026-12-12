@@ -97,19 +97,33 @@ func SessionClone(ctx context.Context, base []string, folder, clone string, r Wo
 
 // StartClone is [ScopeClone] of the start commit of r, [WorkRepository.Commit], the
 // repository in folder, at rel, a slash path in top, a clone that qory made and that no
-// other process writes: for a read target, which no push moves, and for the folder of a
-// listed change request. folder is the working folder root or a folder under it. For a
-// folder under root, [NoLinkTo] comes first, as [readsAhead] checks the same folders: a
-// link on the way would take the fetch outside the working folder. Then comes the check of
-// folder's .git that [Push] runs, as before every fetch from the folder. It makes the
-// folders of rel that top does not have; one that top has as a link or a file, such as one
-// that the clone's commit has, is an error, so the clone stays in top. base is the
-// environment git starts from. An error is the cause alone.
+// other process writes, for a read target, which no push moves. folder is the working
+// folder root or a folder under it. For a folder under root, [NoLinkTo] comes first, as
+// [readsAhead] checks the same folders: a link on the way would take the fetch outside the
+// working folder. Then comes the check of folder's .git that [Push] runs, as before every
+// fetch from the folder. It makes the folders of rel that top does not have; one that top
+// has as a link or a file, such as one that the clone's commit has, is an error, so the
+// clone stays in top. base is the environment git starts from. An error is the cause alone.
 //
 // shortcut: the session can still write root when the push check of a lock type calls this,
 // so both checks hold at their moment alone, as in [SessionClone]. Replace it when those
 // tries run in step containers.
 func StartClone(ctx context.Context, base []string, root, folder, top, rel string, r WorkRepository) error {
+	return cloneIn(ctx, base, root, folder, top, rel, r, false)
+}
+
+// HeadCloneIn is [StartClone] of the head of folder, which git reads after the check of
+// folder's .git, as in [SessionClone]: for the folder of a listed change request, which the
+// session writes and a push moves. A head that does not descend from r's start is an error.
+//
+// shortcut: the session can still write folder while qory reads its head, as in
+// [SessionClone]. Replace it when those tries run in step containers.
+func HeadCloneIn(ctx context.Context, base []string, root, folder, top, rel string, r WorkRepository) error {
+	return cloneIn(ctx, base, root, folder, top, rel, r, true)
+}
+
+// cloneIn is [StartClone], or [HeadCloneIn] when head is true.
+func cloneIn(ctx context.Context, base []string, root, folder, top, rel string, r WorkRepository, head bool) error {
 	ctx = hostgit.WithBase(ctx, proxygit.Env(base, nil))
 	if folder != root {
 		if err := NoLinkTo(root, folder); err != nil {
@@ -118,6 +132,14 @@ func StartClone(ctx context.Context, base []string, root, folder, top, rel strin
 	}
 	if err := safeAfterRun(ctx, folder); err != nil {
 		return err
+	}
+	commit := r.Commit
+	if head {
+		out, err := stepGit(noRemote, "")(ctx, folder, "rev-parse", "--verify", "HEAD")
+		if err != nil {
+			return cloneFailed("the read of the head", err)
+		}
+		commit = strings.TrimSpace(out)
 	}
 	names := strings.Split(path.Clean(rel), "/")
 	if path.IsAbs(rel) || slices.Contains(names, "..") || slices.Contains(names, ".") {
@@ -141,7 +163,7 @@ func StartClone(ctx context.Context, base []string, root, folder, top, rel strin
 				exports.Value(path.Join(names[:i+1]...), false), ShownPath(r.Path))
 		}
 	}
-	return ScopeClone(ctx, base, folder, filepath.Join(top, filepath.FromSlash(path.Clean(rel))), r, r.Commit)
+	return ScopeClone(ctx, base, folder, filepath.Join(top, filepath.FromSlash(path.Clean(rel))), r, commit)
 }
 
 // cloneFailed is the cause of a step of [ScopeClone] that failed with err.

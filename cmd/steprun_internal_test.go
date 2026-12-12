@@ -410,6 +410,38 @@ func TestRunStepsHashesAPlaceInAFurtherRepository(t *testing.T) {
 	}
 }
 
+// TestRunStepsRunsAStepInAChangeRequestFolder runs a step whose repository is a change
+// request folder's name in that folder of its clone: its command, its result file and the
+// hash of its read_only place are the folder's, and result.json has the name.
+func TestRunStepsRunsAStepInAChangeRequestFolder(t *testing.T) {
+	const dir = ".qory/change-requests/r-35"
+	m := oneStep(stepmanifest.Place{Repository: "r-35", Path: "t/a.sh"})
+	m.Steps[0].Repository = "r-35"
+	sc := newStepCase(t, m)
+	sc.s.repos = append(sc.s.repos, stepclone.Repository{Name: "r-35", Path: "example-org/site", Dir: dir,
+		Commit: strings.Repeat("b", 40), Source: "/r-35"})
+	sc.clones.files[dir+"/t/a.sh"] = "folder\n"
+	sc.clones.files["t/a.sh"] = "run's\n"
+	sc.run.do = func(_ context.Context, spec session.StepSpec) (*session.StepResult, error) {
+		writeIn(t, filepath.Join(spec.Dir, filepath.FromSlash(dir)), "out/r.xml", "<folder/>")
+		return exited(0, ""), nil
+	}
+	folder, _, err := runSteps(context.Background(), sc.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sc.run.specs[0].Command; len(got) != 7 || got[5] != dir {
+		t.Errorf("command %q, want it in %s", got, dir)
+	}
+	rec, raw := record(t, folder, passFirst, "a")
+	if len(rec.ReadOnly) != 1 || rec.ReadOnly[0].Before != sha("folder\n") || !strings.Contains(raw, `{"repository":"r-35","path":"t/a.sh",`) {
+		t.Errorf("result.json %s, want the hash of %s/t/a.sh", raw, dir)
+	}
+	if got, _ := readFile(t, folder, "first/a/result"); got != "<folder/>" {
+		t.Errorf("result %q, want the folder's result file", got)
+	}
+}
+
 func TestRunStepsCopiesThePlacesAsTheManifestHasThem(t *testing.T) {
 	// A path with <, > and &, and an a with a combining accent, which NFC would join.
 	m, err := stepmanifest.Parse([]byte(`{"steps":[{"id":"a","command":"true","result_file":"out/r.xml","minutes":1,

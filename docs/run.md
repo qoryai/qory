@@ -3990,8 +3990,17 @@ of one folder have the same name. `base_ref` is absent for a change request with
 hidden character in their text is written as `<U+XXXX>`. Each entry also has, for its folder,
 what the top-level members say of the working folder: `merge_start`,
 `unfinished_merge_commits` and `branch_base`, where the folder's branch meets its base. Each is
-absent when empty. The top-level `base_held` holds the merge of every folder. A scope check of a folder reads that folder's `merge_start`,
-`unfinished_merge_commits` and `branch_base` as the top-level members. The next-session request
+absent when empty. Each entry also has `harness_extensions`: the `harness.extensions` of the
+folder's `qory.yaml` or `harness.yaml` at the folder's start commit, `{}` when that commit has
+neither, and for `.` the top-level `harness_extensions`. A folder's value is its file alone,
+without the keys of a stack that the file extends; `.` has the composed keys. qory reads each
+folder's file with git once, before session 1, so a later session gets the same value, and a
+change in the folder does not count. qory checks the file as it checks the working folder's
+`qory.yaml`, and does not compose its harness. A file that does not pass stops the run before
+session 1, and so do a commit with both names and a file that is a link or more than 1 MiB.
+The refusal names the file, and the change request or the folder. The top-level `base_held` holds the merge of every folder. A scope check of a folder other than `.` reads that folder's `merge_start`,
+`unfinished_merge_commits` and `branch_base` as the top-level members, and gets `--folder
+<name>`. The next-session request
 has `change_requests`, one entry per folder other than the working folder, by its `name`:
 its `draft_version` after a session, and the `base` and `base_version` of its merge, left out
 when qory made no merge in the folder, as when `base_held` holds every merge. qory lists
@@ -4051,8 +4060,12 @@ an output that marks `pushed-branch` gets no version, and the step prints `qory 
 no <type> output: the run pushed to a change request's branch.`
 
 In a step manifest, the folder of a change request other than the working folder is the
-repository with its `name`, with its own `put_back` base and places, as a further repository
-is the one with its path.
+repository whose value is the folder's `name`, as a further repository is the one with its
+path. A step of the folder runs in `.qory/change-requests/<name>` of the step's clone, from
+the folder's git source, and the entries of `put_back` with that `name` are the folder's: its
+base commit, check folders and keep places. A value that is both a folder's `name` and the
+path of a repository of the run stops the run before the setup, see [The steps before the
+session](#the-steps-before-the-session).
 
 ### The push step of a write run
 
@@ -5857,6 +5870,74 @@ that stage.` and the agent cannot fix it either, since a push does not change th
 that a gate approved. Once the session
 succeeded, qory posts the cause as a verdict, see After the session.
 
+**The suites of change request folders.** A run whose documents list change requests in
+folders other than the working folder also runs the full suite of each such folder whose
+section the plan has: the `full` row of the table under `## Commands in <name>`, where
+`<name>` is the entry's `name` in `qory.change_requests`, with no backticks around it. The
+section's table is read as the `Commands` table is. A section for a folder that the run does
+not have is ignored. A folder with no section runs no suite. A section that qory cannot read,
+or a folder with no `.git` folder, is red for that folder: its suite does not run, and its
+point is the cause with the folder's name, such as `The full suite of <name> did not start:
+its section in <type> has no full command.`, with the fix `Add a row of kind full to Commands
+in <name> in <type>.` The other suites still run.
+
+- **One script.** The after step runs the suites one after the other, the working folder's
+  first, then the folders' in the order of the run's documents. The image also needs
+  `setsid`: without it the script prints `qory: Add setsid to the image: the full suites of
+  change request folders need it.` and exits 127. Before any suite's command runs, the
+  script does steps 1 to 3 below in each folder, with the folder's `.git/qory-suite`, and prints one
+  marker line per suite: `qory-suite-head <commit>` for the working folder as line 1, and
+  `qory-suite-head <commit> <name>` for each folder after it. A suite at its tested commit
+  prints `skipped` in place of the commit and runs no command. A folder's git looks for no
+  repository above the folder. A folder whose HEAD git cannot read stops the script with 72
+  before any command runs, and its line names the folder: `qory: git could not read HEAD of
+  <name>.`
+- **Commands.** Each suite that is not skipped then, in turn, clones the commit of its marker
+  line, as step 4 does, right before its command. A clone that fails prints `qory: could not
+  clone the commit '<commit>' of <name>.`, and that suite's command does not run; the next
+  suite still runs, and the script exits 71 unless a command exited with another status
+  first. Otherwise the suite prints its marker line again, writes `ran <commit>` to its status
+  file, and runs its command in its clone, with a home folder and a temporary folder for that
+  suite alone, in a new process group that `setsid` makes. When the command ends, the script
+  kills that process group; a process that left the group can still run on. Then it copies
+  the result file and adds the line `exit <status>` to the status file. The script exits 0
+  when every command exited 0, else with the first status that is not 0, the working
+  folder's first.
+- **Judgement.** qory reads exactly as many lines as there are suites, each the marker line
+  of the suite at that place; it stops at the first line that is not, and a suite after it
+  did not start. A marker line that a command prints comes after them and does not count. A
+  suite whose line is `skipped` is skipped. Each suite is judged from its status file and its
+  result file; a suite with its marker line and no status file did not start, since its
+  clone failed. The suites run in one container, so a suite's code can write the files of
+  another suite: when the step's exit status is not 0 and no suite is red, every suite that
+  ran is red, so the status files cannot turn a red step green. A suite's code can change the
+  result of another folder's suite, as it can change the result of its suite: the review of
+  the diff guards against that. A suite that reads green in a step that did not exit 0 is not
+  the tested commit of its folder, so the next session runs it again.
+- **Limit.** The after step's limit is the suite's limit times the suites that run. At the
+  limit, the suite whose command ran is `timeout`, each before it is judged from its files, and
+  each after it did not start.
+- **Results.** Each folder's result is `review/suite-<n>-<name>.json`, in the form of the
+  working folder's, with the part of the step's output from the folder's marker line to the
+  next suite's. qory prints a line for each folder's suite, such as `the full suite of <name>
+  failed on <commit>: 2 of 140 tests failed`.
+- **Verdict.** A red folder's suite adds one `run_again` point with the folder's name, such as
+  `The full suite of <name> failed: 2 of 140 tests failed.`, after the working folder's point,
+  as many as the verdict has room for in its 20 points. A folder's point that repeats the
+  working folder's cause, a suite that did not start or that a stop cut, is left out.
+  `full_suite` of the verdict is the working folder's, also when only a folder's suite is red;
+  for a session that skipped the working folder's suite it is that of the suite before. Its
+  minutes end where the next suite's command starts. A suite's point names only the hosts
+  that the proxy refused while its command ran, from its marker line before the command to
+  the next suite's; a suite with no such line names none. When the script stopped in a
+  folder before any command ran, the working folder's point and the reason of `full_suite`
+  name that folder, such as `The full suite did not start: git could not read HEAD of
+  <name>.` and `Git could not read HEAD of <name>.`
+- **Finding.** The work item keeps one finding of the suite for each target and stage. It is
+  red when any suite is red, a skipped suite counting as its result before; its point is the
+  first red suite's, and its problem has the point of every red suite, so it names each red
+  folder.
+
 **A workflow with no plan type.** A write workflow whose stack entry has no `plan` has no
 suite command, and a session of it that has `full_suite` true still gets a suite result. The
 after step only checks whether HEAD moved. A session that left HEAD at the commit it started
@@ -5950,7 +6031,9 @@ output. qory reads only the `dev.qory.run.log` events of the after step whose `s
 does not count. A run whose events are not in the run's folder has no marker, and a review
 session after it does not start.
 
-**Limit.** A suite may take 60 minutes. A repository sets another limit in `qory.yaml`, in
+**Limit.** A suite may take 60 minutes, and the after step that runs the suites of change
+request folders too takes that limit for each suite, see [The suites of change request
+folders](#the-full-suite). A repository sets another limit in `qory.yaml`, in
 `harness.extensions.software-factory.command_limits_minutes.full_suite`, a whole number from 1 to
 60; qory reads it from the harness composed at `target_version`, so a commit on the work item's
 branch does not change it. Any other value is read as 60. The limit is the time limit of the
@@ -8127,7 +8210,12 @@ reads a fresh copy of the commit that the run pushed, not the checkout:
   the folder's name and where the folder's branch meets its base, or its start when it has
   neither, `commit`, its pushed head, `commit_folder`, the read-only copy of that commit,
   and `diff`, from `base` to `commit`, in `review-session/commit-<name>.diff`. A finding in
-  such a folder names its file `<name>: <path>`. The suite and the build report are of the
+  such a folder names its file `<name>: <path>`. An entry has `suite_result`, the folder's
+  suite result file in `review-session/suite-result-<name>.json`, when the plan has the
+  folder's section. The review reads the folder's suite as it reads the working folder's,
+  with the same stops, and line 2 of a stop starts with `The folder is <name>.` An entry with
+  no `suite_result` had no full suite: for a folder with commits, qory prints `the full suite
+  did not run in <name>: the plan has no Commands in <name>`. The build report is of the
   working folder.
 - The review reads the suite of the last session that ran one. The commit of that suite is
   the one in the marker line that the after step printed before the suite's command ran,
@@ -8485,7 +8573,10 @@ The review after Verify differs from the review of a write run in what it reads:
   folder, at the path `review_copy` of the file. qory makes the list and each such copy
   from the commits that it copied before the setup ran, and reads nothing of a checkout.
   On Claude Code, the settings of the review session allow it to read the step results
-  and each such copy, and deny it an edit of both. Each agent file that the change of a
+  and each such copy, and deny it an edit of both. For a change request folder of
+  `put_back.base`, the entry has the folder's `name` as `repository` and no `review_copy`:
+  the copy is the folder's `commit_folder` in `qory.review_session.repositories`, which
+  must be of the commit that the steps ran on. Each agent file that the change of a
   further repository adds, changes or removes from its `put_back.base` gets a finding
   before the review session starts, as one of the run's repository does, see [Agent files
   in a change](#agent-files-in-a-change). The path of the finding starts with the
@@ -8646,10 +8737,10 @@ each entry of `put_back.base` of the step manifest, in that order.
 
 | Member | What it has |
 |---|---|
-| `repository` | the repository, as written in `put_back.base`; absent for the run's repository |
+| `repository` | the repository, as written in `put_back.base`: a further repository's path or a change request folder's `name`; absent for the run's repository |
 | `base` | the repository's `put_back.base` commit, a full id |
 | `commit` | the commit that the steps ran on, a full id |
-| `review_copy` | the absolute path of the read-only copy of a further repository at `commit`; absent for the run's repository, whose copy is `qory.review_session.commit_folder` |
+| `review_copy` | the absolute path of the read-only copy of a further repository at `commit`; absent for the run's repository, whose copy is `qory.review_session.commit_folder`, and for a change request folder, whose copy is its `commit_folder` in `qory.review_session.repositories` |
 | `check_folders` | the repository's `put_back.folders`, sorted; `.` is the top folder |
 | `folders_above` | the top folder and each folder between it and a check folder, without the check folders, sorted; empty when the top folder is a check folder |
 | `files` | the files that differ between `base` and `commit`, in the order of their paths |
@@ -8766,16 +8857,23 @@ On Claude Code, qory changes the session's composed settings:
   - `<checks> step end checks done`, `<checks> step end checks done --report …
     --attempt … --pushed <lock>/main/…`, `<checks> step end checks failed`, and
     `<checks> step end checks failed --report …`;
+  - for each change request folder other than `.`, by its `name`: `<checks> step end
+    checks done --folder <name>`, `<checks> step end checks failed --folder <name>`,
+    `<checks> scope checks --inputs <inputs> --folder <name>`, `<checks> freeze checks
+    --inputs <inputs> --folder <name>`, and `<checks> run targeted … --inputs <inputs>
+    --folder <name>`;
   - `<checks> scope checks --inputs <inputs>`, `<checks> freeze checks --inputs <inputs>`,
     and `<checks> lock <folder>/<lock>.json --inputs <inputs>`;
   - `<checks> run locked --inputs <inputs>`, `<checks> run locked … --inputs <inputs>`, and
-    `<checks> run targeted … --inputs <inputs>`;
+    `<checks> run targeted … --inputs <inputs>`, each `run targeted` without `--commands`
+    or `--artifacts`;
   - `<checks> check points <folder>/points.json`, and
     `<checks> check questions --inputs <inputs> <folder>/questions.json`;
   - `<checks> notes …`, `<checks> starts … … 3`, `<checks> report … <folder>/.reports/…`,
     and `<checks> findings open <in>/open-findings.json`;
   - no other form of the checks script, so `probe`, `run lint`, `run types`, `run build`,
-    `lock --verify`, `check <lock>` and `notes --tree` are refused;
+    `lock --verify`, `check <lock>`, `notes --tree`, and `run targeted` with `--commands`
+    or `--artifacts` are refused;
   - `find … -maxdepth 1 -name .git -prune -o -type l -print`, and
     `find … -name .git -prune -o -type l -print`. A `find` that runs, deletes or writes,
     such as one with `-exec` or `-delete`, is refused;
@@ -8802,8 +8900,14 @@ On Claude Code, qory changes the session's composed settings:
     second word after the form, and the reset with a word that has a character no commit id
     has, such as the `~` of `HEAD~1` or the `m` of `main`. The rules match the command as it
     is typed: a word in quotes, or one that the shell builds, can pass them, and so can a
-    short id or a name of hex digits and `-`. No rule allows any other `git stash` or `git
-    reset`, so the session cannot run one.
+    short id or a name of hex digits and `-`;
+  - for each change request folder other than `.`, the four git forms in the folder: `git
+    -C .qory/change-requests/<name> status --porcelain --untracked-files=all`, `git -C
+    .qory/change-requests/<name> diff --name-only --no-renames <commit>`, `git -C
+    .qory/change-requests/<name> stash push --include-untracked -- ':/' ':!/.qory'`, and
+    `git -C .qory/change-requests/<name> reset --keep <commit>`, with the deny rules of the
+    diff and the reset above. No rule allows any other `git stash` or `git reset`, so the
+    session cannot run one.
 - A command that sets a variable first, such as `QORY_HARNESS_HOME=/tmp/x <checks> …`,
   matches no rule, so the session cannot run the checks script of another home. Claude
   Code splits a command at `&&`, `;`, `|` and the like, and each part must match a rule.
@@ -8831,14 +8935,16 @@ either `pushed_by` may push it, and the first line names both, joined with `or`.
 
 When the session pushes a lock type, qory gives the push check a fresh clone of the
 session's work, read-only at `/qory-push-check/clone`, and passes it with
-`--clone /qory-push-check/clone`. The clone has the head of the checkout, and each
-further repository at its start commit under `.qory/repositories/<path>`: a session pushes
-only to the target, so a file that a lock lists in a further repository must be in that
-repository's start commit. In the copy of the inputs that the check reads, the entry of
-`qory.start_commits` for the checkout has the clone's path. The check can then compare the
-lock with the files of the commit, which the session cannot change. A head that does not
-descend from the commit where the session started stops the check, and so does a commit
-that has `.qory` or `.qory/repositories` as a link or a file.
+`--clone /qory-push-check/clone`. The clone has the head of the checkout, each further
+repository at its start commit under `.qory/repositories/<path>`, and the folder of each
+change request other than `.` at its head under `.qory/change-requests/<name>`. A session
+pushes only to the target and those folders, so a file that a lock lists in a read target
+must be in its start commit. In the copy of the inputs that the
+check reads, the entry of `qory.start_commits` for the checkout has the clone's path. The
+check can then compare the lock with the files of the commits, which the session cannot
+change. A head that does not descend from the commit where the session started stops the
+check, and so does a commit that has `.qory`, `.qory/repositories` or
+`.qory/change-requests` as a link or a file.
 
 ### The plan of a write workflow
 
@@ -8899,8 +9005,10 @@ failure stops the push, and the commits stay local.
    home, as `<command> --inputs <inputs.json> --base <session start> --artifacts
    /qory-push-check/files`, where `inputs.json` is read-only, a copy of the session's file
    with the inputs as they came, not escaped; a run with neither a run code nor a run key
-   gets no `--inputs`. In that copy,
-   `qory.start_artifacts` is `/qory-push-check/files`, and the entry of `qory.start_commits` for
+   gets no `--inputs`. For the folder of a change request other than `.`, `--folder
+   <name>` comes before `--inputs` and `--base`, with the folder's `name` in
+   `qory.change_requests`.
+   In that copy, `qory.start_artifacts` is `/qory-push-check/files`, and the entry of `qory.start_commits` for
    the checked repository has the path `/qory-push-check/artifacts`, the paths in the check's
    container. When the inputs have no entry for the checked repository, the copy gets one,
    with that path and the session start as `commit`. Every other member and entry is as
@@ -8976,7 +9084,8 @@ is the step manifest ([step-manifest.schema.json](../contracts/harness/v1/step-m
 
 1. Right after the fetch and the switch to the work item's branch, qory reads the manifest
    and copies the commits that the steps run on into a private git folder for each
-   repository of the run: the commit under work and each `put_back.base` commit. A commit
+   repository of the run, and for each change request folder: the commit under work and
+   each `put_back.base` commit. A commit
    that the checkout lacks is fetched by its id through the run's host proxy. Nothing that
    runs later can write these folders.
 
@@ -9113,6 +9222,11 @@ the launch snapshot with `machine_setup_invalid`, and the others with `no_sessio
 - A private git source that qory cannot make: `Fetch the repository again: the private
   git source of its steps failed.`, with the repository and the failed git step on line 2,
   or a line about the repository's `.git` folder.
+- A `repository` of the manifest that the run does not have, such as a step's:
+  `Use a repository of the run for step <id>.` with `The run has no repository <value>.`
+  on line 2. A value that is both a change request folder's `name` and the path of a
+  repository of the run, in any case of letters, stops with the same line 1 and `<value> is
+  the name of a change request folder and the path of a repository of the run.` on line 2.
 - A folder of the steps that a mount of the run holds:
   `Bind no folder that holds <folder>, then take the work item in again.`
   with `The steps before the session run in that folder, outside every folder of the

@@ -141,7 +141,9 @@ func TestCheckWriterSettingsAllowOnlyTheSessionsCommands(t *testing.T) {
 	}
 	wantDeny := []string{"Read(**/.env)",
 		"Bash(" + checks + " probe *)", "Bash(" + checks + " run lint *)", "Bash(" + checks + " run types *)",
-		"Bash(" + checks + " run build *)", "Bash(" + checks + " lock *--verify*)", "Bash(" + checks + " check acceptance-lock *)",
+		"Bash(" + checks + " run build *)", "Bash(" + checks + " lock *--verify*)",
+		"Bash(" + checks + " run targeted *--commands*)", "Bash(" + checks + " run targeted *--artifacts*)",
+		"Bash(" + checks + " check acceptance-lock *)",
 		"Bash(" + checks + " notes *--tree*)",
 		"Bash(find *-exec*)", "Bash(find *-ok*)", "Bash(find *-delete*)", "Bash(find *-fprint*)", "Bash(find *-fls*)",
 		"Bash(find *-files0-from*)",
@@ -492,6 +494,12 @@ var notTyped = []string{
 	"check acceptance-lock " + artifacts + "/acceptance-lock.json",
 	"check acceptance-lock --inputs " + inputs + " " + artifacts + "/acceptance-lock.json",
 	"notes --tree", "notes acceptance-check-writer --tree", "notes acceptance-check-writer --files x --tree",
+	"run targeted a.check.cjs --commands x --inputs " + inputs,
+	"run targeted a.check.cjs --inputs " + inputs + " --commands x --inputs " + inputs,
+	"run targeted a.check.cjs --commands=x --inputs " + inputs,
+	"run targeted a.check.cjs --artifacts x --inputs " + inputs,
+	"run targeted a.check.cjs --inputs " + inputs + " --artifacts x --inputs " + inputs,
+	"run targeted a.check.cjs --artifacts=x --inputs " + inputs,
 }
 
 // TestNoRuleAllowsAFormThatTheSessionDoesNotType fails when the settings run a form of the
@@ -558,8 +566,9 @@ func TestCheckWriterSettingsBindEveryAgentOfTheSession(t *testing.T) {
 }
 
 // TestCheckWriterSettingsStops: a * in the home, an artifact folder, the inputs folder, the
-// workflow or a lock type, no artifact folder or an empty one, an empty inputs folder, no
-// checkout folder or an empty one stop the settings with the fix first, and so do
+// workflow, a lock type or a change request folder's name, no artifact folder or an empty
+// one, an empty inputs folder, no checkout folder or an empty one, and an empty change
+// request folder's name stop the settings with the fix first, and so do
 // permissions that are no object.
 func TestCheckWriterSettingsStops(t *testing.T) {
 	for name, c := range map[string]struct {
@@ -576,6 +585,8 @@ func TestCheckWriterSettingsStops(t *testing.T) {
 		"no store":    {render.CheckWriterPlaces{Home: home, Inputs: in, Write: []string{"/w"}}, "give each folder of the session that writes the locked checks a path: an empty one would cover every file, so the run does not start"},
 		"empty store": {render.CheckWriterPlaces{Home: home, Artifacts: []string{artifacts, ""}, Inputs: in, Write: []string{"/w"}}, "give each folder of the session that writes the locked checks a path: an empty one would cover every file, so the run does not start"},
 		"no inputs":   {render.CheckWriterPlaces{Home: home, Artifacts: []string{artifacts}, Write: []string{"/w"}}, "give each folder of the session that writes the locked checks a path: an empty one would cover every file, so the run does not start"},
+		"request":     {render.CheckWriterPlaces{Home: home, Artifacts: []string{artifacts}, Inputs: in, Write: []string{"/w"}, ChangeRequests: []string{"a-*"}}, "remove the * from a-*: a Bash rule reads it as any text, so the run does not start"},
+		"no request":  {render.CheckWriterPlaces{Home: home, Artifacts: []string{artifacts}, Inputs: in, Write: []string{"/w"}, ChangeRequests: []string{lib, ""}}, "give each folder of the session that writes the locked checks a path: an empty one would cover every file, so the run does not start"},
 	} {
 		if _, err := checkWriterGuard(t).CheckWriterSettings(map[string]any{}, "", c.p); err == nil || err.Error() != c.want {
 			t.Errorf("%s: %v, want %q", name, err, c.want)
@@ -710,6 +721,171 @@ func TestCheckWriterCommandsAreTheSkillsCommands(t *testing.T) {
 	for _, r := range m.allow {
 		if strings.HasPrefix(r, "Bash(") && !used[r] {
 			t.Errorf("no command of the skills uses the rule %q", r)
+		}
+	}
+}
+
+// The names of two change request folders other than "." and their folders in the checkout.
+const (
+	lib    = "r-2002-7-0a1b2c3d"
+	docs   = "r-1001-35-9f8e7d6c"
+	libDir = ".qory/change-requests/" + lib
+)
+
+// requestPlaces are [places] with the change request folders lib and docs.
+var requestPlaces = func() render.CheckWriterPlaces {
+	p := places
+	p.ChangeRequests = []string{lib, docs}
+	return p
+}()
+
+// TestEachChangeRequestFolderGetsTheStepEndTheStashAndTheReset: a run with change request
+// folders other than "." gets, for each, scope, freeze, run targeted and the two ends of the
+// checks step with --folder and the name, and the status, the diff, the stash and the reset
+// in the folder, the diff and the reset each with the deny rules of the diff and the reset
+// of "."; every other rule stays as with no folder. In a folder, the diff or the reset with
+// an option or a second word, the reset to a name of a revision, any other status or stash,
+// a folder of another name or a pattern, and "." or a read target with -C are refused.
+func TestEachChangeRequestFolderGetsTheStepEndTheStashAndTheReset(t *testing.T) {
+	got, err := checkWriterGuard(t).CheckWriterSettings(map[string]any{}, "", requestPlaces)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settings map[string]any
+	if err := json.Unmarshal(got, &settings); err != nil {
+		t.Fatal(err)
+	}
+	none := checkWriterSettings(t, map[string]any{})["permissions"].(map[string]any)
+	p := settings["permissions"].(map[string]any)
+	var wantAllow, wantDeny []string
+	for _, rule := range []string{
+		checks + " scope checks --inputs " + inputs + " --folder ",
+		checks + " step end checks done --folder ",
+		checks + " step end checks failed --folder ",
+		checks + " freeze checks --inputs " + inputs + " --folder ",
+		checks + " run targeted * --inputs " + inputs + " --folder ",
+	} {
+		for _, name := range requestPlaces.ChangeRequests {
+			wantAllow = append(wantAllow, "Bash("+rule+name+")")
+		}
+	}
+	for _, rule := range []string{
+		" status --porcelain --untracked-files=all",
+		" diff --name-only --no-renames *",
+		" stash push --include-untracked -- ':/' ':!/.qory'",
+		" reset --keep *",
+	} {
+		for _, name := range requestPlaces.ChangeRequests {
+			wantAllow = append(wantAllow, "Bash(git -C .qory/change-requests/"+name+rule+")")
+		}
+	}
+	for _, rule := range []string{" diff --name-only --no-renames -*", " diff --name-only --no-renames * *", " reset --keep -*", " reset --keep * *"} {
+		for _, name := range requestPlaces.ChangeRequests {
+			wantDeny = append(wantDeny, "Bash(git -C .qory/change-requests/"+name+rule+")")
+		}
+	}
+	for _, c := range "ghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ~^@/._{}" {
+		for _, name := range requestPlaces.ChangeRequests {
+			wantDeny = append(wantDeny, "Bash(git -C .qory/change-requests/"+name+" reset --keep *"+string(c)+"*)")
+		}
+	}
+	added := func(list, without []string) []string {
+		return slices.DeleteFunc(slices.Clone(list), func(r string) bool { return slices.Contains(without, r) })
+	}
+	if a := added(strs(p["allow"]), strs(none["allow"])); !slices.Equal(a, wantAllow) {
+		t.Errorf("added allow\n%q\nwant\n%q", a, wantAllow)
+	}
+	if d := added(strs(p["deny"]), strs(none["deny"])); !slices.Equal(d, wantDeny) {
+		t.Errorf("added deny\n%q\nwant\n%q", d, wantDeny)
+	}
+	if missing := added(strs(none["allow"]), strs(p["allow"])); len(missing) > 0 {
+		t.Errorf("allow rules gone: %q", missing)
+	}
+	if missing := added(strs(none["deny"]), strs(p["deny"])); len(missing) > 0 {
+		t.Errorf("deny rules gone: %q", missing)
+	}
+	m := modelOf(settings)
+	for _, c := range []string{
+		checks + " step end checks done --folder " + lib,
+		checks + " step end checks failed --folder " + docs,
+		checks + " scope checks --inputs " + inputs + " --folder " + lib,
+		checks + " freeze checks --inputs " + inputs + " --folder " + docs,
+		checks + " run targeted checks/a.check.cjs checks/b.check.cjs --inputs " + inputs + " --folder " + lib,
+		"git -C " + libDir + " status --porcelain --untracked-files=all",
+		"git -C " + libDir + " diff --name-only --no-renames " + sha1,
+		"git -C .qory/change-requests/" + docs + " diff --name-only --no-renames " + sha256,
+		"git -C " + libDir + " stash push --include-untracked -- ':/' ':!/.qory'",
+		"git -C " + libDir + " reset --keep " + sha1,
+		"git -C .qory/change-requests/" + docs + " reset --keep " + sha256,
+	} {
+		if !m.bash(c) {
+			t.Errorf("the rules deny %q", c)
+		}
+	}
+	for _, c := range []string{
+		checks + " step end checks done --folder r-2002-7-0a1b2c3",
+		checks + " step end checks done --folder " + lib + "0",
+		checks + " step end checks done --folder .",
+		checks + " step end checks done --folder *",
+		checks + " step end checks failed --folder " + lib + " x",
+		checks + " step end checks done --folder " + lib + " --report r --attempt a --pushed acceptance-lock/main/3",
+		checks + " scope checks --inputs " + inputs + " --folder r-9999-1-00000000",
+		checks + " scope checks --inputs " + inputs + " --folder " + lib + "0",
+		checks + " scope checks --inputs " + inputs + " --folder " + lib + " x",
+		checks + " scope checks --inputs " + inputs + " --folder r-2002-7-0a1b2c3",
+		checks + " scope checks --inputs " + inputs + " --folder .",
+		checks + " scope checks --inputs /tmp/x.json --folder " + lib,
+		checks + " freeze checks --inputs " + inputs + " --folder " + docs + " --all",
+		checks + " freeze checks --inputs " + inputs + " --folder r-9999-1-00000000",
+		checks + " freeze checks --inputs " + inputs + " --folder *",
+		checks + " run targeted a.check.cjs --inputs " + inputs + " --folder r-9999-1-00000000",
+		checks + " run targeted a.check.cjs --inputs " + inputs + " --folder " + lib + "0",
+		checks + " run targeted a.check.cjs --inputs " + inputs + " --folder " + lib + " x",
+		checks + " run targeted a.check.cjs --inputs /tmp/x.json --folder " + lib,
+		checks + " run lint --inputs " + inputs + " --folder " + lib,
+		checks + " run targeted a.check.cjs --commands x --inputs " + inputs + " --folder " + lib,
+		checks + " run targeted a.check.cjs --inputs " + inputs + " --commands x --inputs " + inputs + " --folder " + lib,
+		checks + " run targeted a.check.cjs --commands=x --inputs " + inputs + " --folder " + docs,
+		checks + " run targeted a.check.cjs --artifacts x --inputs " + inputs + " --folder " + lib,
+		checks + " run targeted a.check.cjs --inputs " + inputs + " --artifacts x --inputs " + inputs + " --folder " + lib,
+		checks + " run targeted a.check.cjs --artifacts=x --inputs " + inputs + " --folder " + docs,
+		"git -C " + libDir + " status",
+		"git -C " + libDir + " status --porcelain --untracked-files=all --ignored",
+		"git -C " + libDir + " status --porcelain",
+		"git -C " + libDir + " diff --name-only --no-renames --output=/work/x " + sha1,
+		"git -C " + libDir + " diff --name-only --no-renames --output=/work/x",
+		"git -C " + libDir + " diff --name-only --no-renames " + sha1 + " -- x",
+		"git -C " + libDir + " diff --name-only --no-renames " + sha1 + " x",
+		"git -C " + libDir + " diff " + sha1,
+		"git -C .qory/change-requests/r-9999-1-00000000 status --porcelain --untracked-files=all",
+		"git -C .qory/change-requests/r-9999-1-00000000 diff --name-only --no-renames " + sha1,
+		"git -C " + libDir + "0 diff --name-only --no-renames " + sha1,
+		"git -C .qory/change-requests/* diff --name-only --no-renames " + sha1,
+		"git -C . status --porcelain --untracked-files=all",
+		"git -C .qory/repositories/org/lib diff --name-only --no-renames " + sha1,
+		"git -C " + libDir + " reset --keep --hard " + sha1,
+		"git -C " + libDir + " reset --keep " + sha1 + " x",
+		"git -C " + libDir + " reset --keep HEAD~1",
+		"git -C " + libDir + " reset --keep main",
+		"git -C " + libDir + " reset --keep @{u}",
+		"git -C " + libDir + " reset --hard " + sha1,
+		"git -C " + libDir + " stash pop",
+		"git -C " + libDir + " stash push --include-untracked -- ':/'",
+		"git -C " + libDir + " stash push --include-untracked -- ':/' ':!/.qory' ':!/src'",
+		"git -C " + libDir + " commit -m x",
+		"git -C " + libDir + "/../.. reset --keep " + sha1,
+		"git -C " + libDir + "0 reset --keep " + sha1,
+		"git -C .qory/change-requests/r-9999-1-00000000 reset --keep " + sha1,
+		"git -C .qory/change-requests/* reset --keep " + sha1,
+		"git -C .qory/change-requests/*/ stash push --include-untracked -- ':/' ':!/.qory'",
+		"git -C . reset --keep " + sha1,
+		"git -C . stash push --include-untracked -- ':/' ':!/.qory'",
+		"git -C .qory/repositories/org/lib reset --keep " + sha1,
+		"git -C .qory/repositories/org/lib stash push --include-untracked -- ':/' ':!/.qory'",
+		"git -C /work reset --keep " + sha1,
+	} {
+		if m.bash(c) {
+			t.Errorf("the rules run %q", c)
 		}
 	}
 }

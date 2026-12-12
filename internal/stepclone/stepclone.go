@@ -9,6 +9,7 @@ package stepclone
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -30,8 +31,12 @@ import (
 
 // Repository is one repository of the run.
 type Repository struct {
-	// Name is the repository as a step manifest writes it: its path on the run's system.
+	// Name is the repository as a step manifest writes it: the folder's name for the folder
+	// of a change request, else its path on the run's system.
 	Name string
+	// Path is the path on the run's system of a change request folder's repository, "" for
+	// any other repository, whose Name is its path.
+	Path string
 	// Dir is its folder relative to the working folder, with / between names: "." for
 	// the run's repository.
 	Dir string
@@ -88,13 +93,17 @@ const maxValue = 60
 // [stepmanifest.Parse] read, and returns the clones of its steps. Exactly one repository
 // has the folder "."; each other has a clean, relative folder that no other repository
 // has, outside every .git. A put_back list with the run's repository both by its name and
-// by no name is an error, since both mean one repository. The error's first line starts
-// with its fix.
+// by no name is an error, since both mean one repository, and so is a repository of m that
+// is both a change request folder's name and the path of a repository of the run. The
+// error's first line starts with its fix.
 func New(m *stepmanifest.Manifest, repos []Repository) (*Clones, error) {
 	c := &Clones{m: m, repos: slices.Clone(repos), index: map[string]int{}, base: map[int]string{}}
 	run := slices.IndexFunc(repos, func(r Repository) bool { return r.Dir == "." })
 	if run < 0 {
 		return nil, errors.New(`Give stepclone.New the run's repository: no repository has the folder ".".`)
+	}
+	if err := c.namesAndPaths(); err != nil {
+		return nil, err
 	}
 	c.index[""] = run
 	dirs := map[string]bool{}
@@ -140,16 +149,43 @@ func New(m *stepmanifest.Manifest, repos []Repository) (*Clones, error) {
 	return c, nil
 }
 
+// namesAndPaths returns an error for a repository of m, as [Clones.eachRepository] walks
+// them, that is both the name of a change request folder and the path of a repository of
+// the run, a folder's repository too, in any case of letters, as the harness that writes
+// the manifest compares them.
+func (c *Clones) namesAndPaths() error {
+	folders, paths := map[string]bool{}, map[string]bool{}
+	for _, r := range c.repos {
+		if r.Path != "" {
+			folders[r.Name] = true
+		}
+		paths[strings.ToLower(cmp.Or(r.Path, r.Name))] = true
+	}
+	return c.eachRepository(func(repo, where string) error {
+		if folders[repo] && paths[strings.ToLower(repo)] {
+			return fmt.Errorf("Use a repository of the run for %s.\n"+
+				"%s is the name of a change request folder and the path of a repository of the run.", cut(where), cut(repo))
+		}
+		return nil
+	})
+}
+
 // knownRepositories returns an error for a repository of a step, a place, an install or
 // put_back.base that is not one of the run's, as [stepmanifest.Manifest.CheckPlaces]
 // does, before any clone.
 func (c *Clones) knownRepositories() error {
-	check := func(repo, where string) error {
+	return c.eachRepository(func(repo, where string) error {
 		if _, ok := c.index[repo]; ok {
 			return nil
 		}
 		return fmt.Errorf("Use a repository of the run for %s.\nThe run has no repository %s.", cut(where), cut(repo))
-	}
+	})
+}
+
+// eachRepository calls check with the repository of each step, read_only place, install,
+// put_back.base, put_back.folders and put_back.keep entry of the manifest, and where it
+// is, and returns the first error.
+func (c *Clones) eachRepository(check func(repo, where string) error) error {
 	for _, s := range c.m.Steps {
 		if err := check(s.Repository, "step "+cut(s.ID)); err != nil {
 			return err

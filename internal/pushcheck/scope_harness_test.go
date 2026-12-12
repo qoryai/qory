@@ -2,6 +2,7 @@ package pushcheck_test
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -94,11 +95,17 @@ func (r *harnessRig) commit(work, name, text, message string) {
 // check on it with snapshot, and checks that the clone can be removed after it.
 func (r *harnessRig) scope(step, work, clone, snapshot, start string) pushcheck.ScopeEnd {
 	r.t.Helper()
+	return r.scopeWith(r.c, []string{r.program, "scope", "--plan"}, step, work, clone, snapshot, start)
+}
+
+// scopeWith is [harnessRig.scope] with the checker c and the command.
+func (r *harnessRig) scopeWith(c *pushcheck.Checker, command []string, step, work, clone, snapshot, start string) pushcheck.ScopeEnd {
+	r.t.Helper()
 	clone = filepath.Join(r.top, clone)
 	if err := preparation.ScopeClone(context.Background(), os.Environ(), work, clone, preparation.WorkRepository{Commit: start}, r.git(work, "rev-parse", "HEAD")); err != nil {
 		r.t.Fatal(err)
 	}
-	end, err := r.c.Scope(context.Background(), []string{r.program, "scope", "--plan"}, clone, snapshot, start, pushcheck.ScopeUser())
+	end, err := c.Scope(context.Background(), command, clone, snapshot, start, pushcheck.ScopeUser())
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -182,6 +189,66 @@ func TestTheHarnessScopeCheckProvesAFastTrackKindOnAFreshClone(t *testing.T) {
 			r.commit(work, file[0], file[1], step.name)
 		}
 		end := r.scope(step.name, work, "fast-clone-"+string(rune('a'+i)), snapshot, start)
+		if end.ExitCode != step.exit || !strings.Contains(strings.Join(end.Lines, "\n"), step.line) {
+			t.Errorf("%s: %+v, want exit %d with %q", step.name, end, step.exit, step.line)
+		}
+	}
+}
+
+// TestTheHarnessScopeCheckOfAFolderReadsThatFoldersFiles runs the same scope check for the
+// folder of the change request r-35, as qory's push step runs it: with --folder r-35 and the
+// copy of the inputs that [pushcheck.FolderInputs] and [pushcheck.ScopeInputs] make. The build
+// plan has src/a.js in the working folder and r-35: src/b.js. A commit of the folder that
+// changes src/b.js exits 0; one that changes src/a.js, in the working folder's Files alone,
+// exits 1 with the line that takes the file out.
+func TestTheHarnessScopeCheckOfAFolderReadsThatFoldersFiles(t *testing.T) {
+	r := newHarnessRig(t)
+	plan := strings.Join([]string{"## Summary", "", "Two deliverables.", "", "## Deliverables", "",
+		"| Id | Change | Criteria | Files | Check |", "|---|---|---|---|---|",
+		`| d-1 | Add the sum. | AC-1, "The sum adds two numbers" | ` + "`src/a.js` | `tests/a.test.js` |",
+		`| d-2 | Add the product. | AC-2, "The product multiplies two numbers" | ` + "`r-35: src/b.js` | `r-35: tests/b.test.js` |", "",
+		"## Commands", "", "| Kind | Command | Test files | Result file | Result format | Source |", "|---|---|---|---|---|---|",
+		"| targeted | `node tool/runner.js` | `**` | `out/junit.xml` | junit | repository: `package.json` |",
+		"| full | `node tool/runner.js` | none | `out/junit.xml` | junit | repository: `package.json` |",
+		"| lint | none | none | none | none | The repository has no linter. |",
+		"| types | none | none | none | none | The repository has no types. |",
+		"| build | none | none | none | none | The repository has no build. |", ""}, "\n")
+	snapshot := filepath.Join(r.top, "snapshot")
+	r.write(snapshot, "build-plan/main/v1/build-plan.md", plan)
+	r.write(snapshot, "index.json", `{"artifacts":[{"type":"build-plan","name":"main","approved_version":null,"newest_version":1,`+
+		`"versions":[{"id":"ver_1","number":1,"writer":{"kind":"run","run_id":"run_1"},"files":[]}]}]}`+"\n")
+	// work is the folder's checkout, as the run has it below its working folder app.
+	app := filepath.Join(r.top, "run", "app")
+	work := filepath.Join(app, ".qory", "change-requests", "r-35")
+	r.write(work, "src/a.js", "exports.add = (a, b) => a + b;\n")
+	r.write(work, "src/b.js", "exports.mul = (a, b) => a * b;\n")
+	r.git(work, "init", "--quiet")
+	r.git(work, "add", "-A")
+	r.git(work, "commit", "--quiet", "-m", "start")
+	start := r.git(work, "rev-parse", "HEAD")
+	data, err := json.Marshal(map[string]any{"qory": map[string]any{"harness_extensions": map[string]any{},
+		"start_commits":   []any{map[string]any{"path": app, "commit": start}, map[string]any{"path": work, "commit": start}},
+		"start_artifacts": filepath.Join(r.top, "run", "start-artifacts"),
+		"change_requests": []any{map[string]any{"name": "r-35", "folder": ".qory/change-requests/r-35", "collection": "R_1001",
+			"ref": "#35", "why": "named", "write_path": "pr-35", "harness_extensions": map[string]any{}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := *r.c
+	c.InputsData = pushcheck.ScopeInputs(pushcheck.FolderInputs(data, "r-35"), work, start, pushcheck.WorkDir, pushcheck.FilesDir)
+	c.Inputs = filepath.Join(r.top, "in", "inputs.json")
+	r.write(filepath.Dir(c.Inputs), "inputs.json", string(c.InputsData))
+	for i, step := range []struct {
+		name, file, text string
+		exit             int
+		line             string
+	}{
+		{"in the folder's Files", "src/b.js", "exports.mul = (a, b) => b * a;\n", 0, ""},
+		{"in the working folder's Files alone", "src/a.js", "exports.add = (a, b) => b + a;\n", 1, `"src/a.js"`},
+	} {
+		r.git(work, "reset", "--quiet", "--hard", start)
+		r.commit(work, step.file, step.text, step.name)
+		end := r.scopeWith(&c, []string{r.program, "scope", "--plan", "--folder", "r-35"}, step.name, work, "folder-clone-"+string(rune('a'+i)), snapshot, start)
 		if end.ExitCode != step.exit || !strings.Contains(strings.Join(end.Lines, "\n"), step.line) {
 			t.Errorf("%s: %+v, want exit %d with %q", step.name, end, step.exit, step.line)
 		}

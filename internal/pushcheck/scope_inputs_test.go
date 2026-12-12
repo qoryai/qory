@@ -168,13 +168,14 @@ func TestTheHarnessScopeVerbAcceptsTheCopyOfTheInputs(t *testing.T) {
 	plan := strings.Join([]string{"## Summary", "", "One deliverable.", "", "## Deliverables", "",
 		"| Id | Change | Criteria | Files | Check |", "|---|---|---|---|---|",
 		"| d-1 | Add the sum. | ac-1 | `src/a.js` | `tests/a.test.js` |", "",
-		"## Commands", "", "| Kind | Command | Result file | Source |", "|---|---|---|---|",
-		"| targeted | `node tool/runner.js` | `out/junit.xml` | repository: `package.json` |",
-		"| lint | `node tool/lint.js` | none | repository: `package.json` |",
-		"| types | none | none | The repository has no types. |",
-		"| build | none | none | The repository has no build. |",
-		"| full | `node tool/runner.js` | `out/junit.xml` | repository: `package.json` |",
-		"| locked | `node tool/runner.js` | `out/junit.xml` | repository: `package.json` |", ""}, "\n")
+		"## Commands", "", "| Kind | Command | Test files | Result file | Result format | Source |",
+		"|---|---|---|---|---|---|",
+		"| targeted | `node tool/runner.js` | `tests/**` | `out/junit.xml` | `junit` | repository: `package.json` |",
+		"| lint | `node tool/lint.js` | none | none | none | repository: `package.json` |",
+		"| types | none | none | none | none | The repository has no types. |",
+		"| build | none | none | none | none | The repository has no build. |",
+		"| full | `node tool/runner.js` | none | `out/junit.xml` | `junit` | repository: `package.json` |",
+		"| locked | `node tool/runner.js` | none | `out/junit.xml` | `junit` | repository: `package.json` |", ""}, "\n")
 	index := `{"artifacts":[{"type":"build-plan","name":"main","approved_version":null,"newest_version":1,` +
 		`"versions":[{"id":"ver_1","number":1,"writer":{"kind":"run","run_id":"run_1"},"files":[]}]}]}` + "\n"
 	runSnapshot, files := filepath.Join(top, "run", "start-artifacts"), filepath.Join(top, "check", "files")
@@ -246,5 +247,23 @@ func TestFolderInputsTakesTheMergeMembersOfTheFolder(t *testing.T) {
 	}
 	if out := pushcheck.FolderInputs(data, "r-36"); string(out) != string(data) {
 		t.Errorf("another name changed the inputs to %s", out)
+	}
+	// The copy that the check of r-35 reads lists no checkout below its clone: the harness
+	// would take such an entry as a session's checkout of the folder and run there.
+	listed := []byte(`{"qory":{"start_commits":[{"path":"/run/app","commit":"a"},{"path":"/run/app/.qory/change-requests/r-35","commit":"b"}],` +
+		`"change_requests":[{"name":"r-35","folder":".qory/change-requests/r-35"}]}}`)
+	var copied struct {
+		Qory struct {
+			StartCommits []map[string]string `json:"start_commits"`
+		} `json:"qory"`
+	}
+	out := pushcheck.ScopeInputs(pushcheck.FolderInputs(listed, "r-35"), "/run/app/.qory/change-requests/r-35", "b", pushcheck.WorkDir, pushcheck.FilesDir)
+	if err := json.Unmarshal(out, &copied); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range copied.Qory.StartCommits {
+		if strings.HasPrefix(e["path"], pushcheck.WorkDir+"/") {
+			t.Errorf("the copy lists %s below the clone %s", e["path"], pushcheck.WorkDir)
+		}
 	}
 }
