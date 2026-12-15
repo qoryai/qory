@@ -18,22 +18,29 @@ const MaxTailLines = 200
 const MaxOutputBytes = 256 << 10
 
 // Result is the suite result file that the reviewers of a round read as
-// qory.review_session.suite_result: the counts of the full suite and the last lines of its
-// output. A reviewer cites OutputTail as the proof of a failing check.
+// qory.review_session.suite_result: the exit status of the full suite and the last lines of
+// its output. A reviewer cites OutputTail as the proof of a failing check.
 type Result struct {
-	Counts
+	// Exit is the exit status of the suite's command, or of the after step when the command
+	// did not end, as [Outcome.ExitCode] has it.
+	Exit int `json:"exit"`
 	// OutputTail is the last [MaxTailLines] lines of the suite's output, "" for none.
 	OutputTail string `json:"output_tail"`
 }
 
-// NewResult is the [Result] of counts and output, the full suite's output as it ended:
-// OutputTail has at most the last [MaxTailLines] lines of the last [MaxOutputBytes] bytes
-// of output, with each hidden character written as <U+XXXX> (see sourcetext.Escape),
-// since a reviewer reads the text. When the cap cuts the output inside a line, the tail
-// starts after that line's break, and it is [NoTextLine] when no line with text starts
-// in the last [MaxOutputBytes] bytes.
-func NewResult(counts Counts, output []byte) Result {
-	return Result{Counts: counts, OutputTail: sourcetext.Escape(Tail(lastOutput(output), MaxTailLines))}
+// NewResult is the [Result] of exit and output, the full suite's output as it ended, see
+// [OutputTail].
+func NewResult(exit int, output []byte) Result {
+	return Result{Exit: exit, OutputTail: OutputTail(output)}
+}
+
+// OutputTail is the tail of output that a reviewer reads: at most the last [MaxTailLines]
+// lines of the last [MaxOutputBytes] bytes of output, with each hidden character written as
+// <U+XXXX> (see sourcetext.Escape). When the cap cuts the output inside a line, the tail
+// starts after that line's break, and it is [NoTextLine] when no line with text starts in
+// the last [MaxOutputBytes] bytes.
+func OutputTail(output []byte) string {
+	return sourcetext.Escape(Tail(lastOutput(output), MaxTailLines))
 }
 
 // NoTextLine is the tail of output in whose last [MaxOutputBytes] bytes no line with text

@@ -19,6 +19,7 @@ import (
 	"github.com/qoryai/forager/wall"
 	"github.com/qoryai/integrations/contracts"
 
+	"github.com/qoryai/qory/internal/config"
 	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/reviewcopy"
 	"github.com/qoryai/qory/internal/runapi"
@@ -33,16 +34,15 @@ const (
 	webSHA    = "fedcba9876543210fedcba9876543210fedcba98"
 )
 
-// withWeb adds the suite of webFolder to h, with the result file junit.xml.
+// withWeb adds the suite of webFolder to h.
 func withWeb(h helperRun) *folderRun {
-	f := &folderRun{name: webEntry, dir: webFolder, full: suite.Full{Command: "npm test", ResultFile: "junit.xml", Format: "junit"}}
+	f := &folderRun{name: webEntry, dir: webFolder, full: suite.Full{Command: "npm test"}}
 	h.folders = append(h.folders, f)
 	return f
 }
 
-// stateIn writes the status file, and the result copy when result is not "", of the suite in
-// dir of h's workspace.
-func stateIn(t *testing.T, h helperRun, dir, status, result string) {
+// stateIn writes the status file of the suite in dir of h's workspace.
+func stateIn(t *testing.T, h helperRun, dir, status string) {
 	t.Helper()
 	folder := filepath.Join(h.workspace, filepath.FromSlash(dir), suite.StateFolder)
 	if err := os.MkdirAll(folder, 0o755); err != nil {
@@ -50,11 +50,6 @@ func stateIn(t *testing.T, h helperRun, dir, status, result string) {
 	}
 	if err := os.WriteFile(filepath.Join(folder, "status"), []byte(status), 0o644); err != nil {
 		t.Fatal(err)
-	}
-	if result != "" {
-		if err := os.WriteFile(filepath.Join(folder, "result"), []byte(result), 0o644); err != nil {
-			t.Fatal(err)
-		}
 	}
 }
 
@@ -72,27 +67,24 @@ func markers(t *testing.T, h helperRun, dot, web string) {
 var redStep = &session.AfterResult{Step: 2, State: event.StateFailed, ExitCode: 1}
 
 // TestARedFolderSuiteAddsAPointThatNamesTheFolder: with the working folder's suite green and
-// the folder's red, qory posts changes-requested with the folder's point, and full_suite is
-// the working folder's; with both red, the verdict has both points.
+// the folder's red, qory posts changes-requested with the folder's point; with both red, the
+// verdict has both points.
 func TestARedFolderSuiteAddsAPointThatNamesTheFolder(t *testing.T) {
 	h := newHelper(t)
 	withWeb(h)
 	markers(t, h, suiteSHA, webSHA)
-	stateIn(t, h, ".", "ran "+suiteSHA+"\nexit 0\n", greenResult)
-	stateIn(t, h, webFolder, "ran "+webSHA+"\nexit 1\n", redResult)
+	stateIn(t, h, ".", "ran "+suiteSHA+"\nexit 0\n")
+	stateIn(t, h, webFolder, "ran "+webSHA+"\nexit 1\n")
 	if got, err := h.after(redStep, succeeded); err != nil || got != succeeded {
 		t.Fatalf("outcome %+v, error %v", got, err)
 	}
-	want := `{"verdict":"changes-requested","points":[{"text":"The full suite of ` + webEntry + ` failed: 1 of 2 tests failed.","action":"run_again"}]}`
+	want := `{"verdict":"changes-requested","points":[{"text":"The full suite of ` + webEntry + ` failed: its command exited with status 1.","action":"run_again"}]}`
 	if got := h.api.verdicts(); len(got) != 1 || got[0] != want {
 		t.Errorf("posted %q, want %s", got, want)
 	}
-	if got := h.api.suites(); len(got) != 1 || !strings.Contains(got[0], `"state":"passed"`) {
-		t.Errorf("full_suite %q, want the working folder's, passed", got)
-	}
 	lines := strings.Join(*h.said, "\n")
-	if !strings.Contains(lines, "the full suite passed on 0123456789ab: 2 tests") ||
-		!strings.Contains(lines, "the full suite of "+webEntry+" failed on fedcba987654: 1 of 2 tests failed") || strings.Contains(lines, textSuiteGreen) {
+	if !strings.Contains(lines, "the full suite passed on 0123456789ab") ||
+		!strings.Contains(lines, "the full suite of "+webEntry+" failed on fedcba987654") || strings.Contains(lines, textSuiteGreen) {
 		t.Errorf("lines %q", *h.said)
 	}
 	if h.record == nil || h.record.outcome.State != suite.Passed || h.folders[0].record == nil || h.folders[0].record.outcome.State != suite.Failed ||
@@ -111,35 +103,34 @@ func TestARedFolderSuiteAddsAPointThatNamesTheFolder(t *testing.T) {
 	h = newHelper(t)
 	withWeb(h)
 	markers(t, h, suiteSHA, webSHA)
-	stateIn(t, h, ".", "ran "+suiteSHA+"\nexit 1\n", redResult)
-	stateIn(t, h, webFolder, "ran "+webSHA+"\nexit 1\n", redResult)
+	stateIn(t, h, ".", "ran "+suiteSHA+"\nexit 1\n")
+	stateIn(t, h, webFolder, "ran "+webSHA+"\nexit 1\n")
 	if _, err := h.after(redStep, succeeded); err != nil {
 		t.Fatal(err)
 	}
-	want = `{"verdict":"changes-requested","points":[{"text":"The full suite failed: 1 of 2 tests failed.","action":"run_again"},` +
-		`{"text":"The full suite of ` + webEntry + ` failed: 1 of 2 tests failed.","action":"run_again"}]}`
+	want = `{"verdict":"changes-requested","points":[{"text":"The full suite failed: its command exited with status 1.","action":"run_again"},` +
+		`{"text":"The full suite of ` + webEntry + ` failed: its command exited with status 1.","action":"run_again"}]}`
 	if got := h.api.verdicts(); len(got) != 1 || got[0] != want {
 		t.Errorf("both red: posted %q, want %s", got, want)
 	}
 }
 
-// TestAFolderSuiteAfterASkippedWorkingFolderPostsTheWorkingFoldersKeptResult: a session that
-// skipped the working folder's suite and ran a red folder's posts the folder's point with the
-// working folder's full_suite of the record before.
-func TestAFolderSuiteAfterASkippedWorkingFolderPostsTheWorkingFoldersKeptResult(t *testing.T) {
+// TestAFolderSuiteAfterASkippedWorkingFolderPostsTheFoldersPoint: a session that skipped the
+// working folder's suite and ran a red folder's posts the folder's point, and the working
+// folder has no new record.
+func TestAFolderSuiteAfterASkippedWorkingFolderPostsTheFoldersPoint(t *testing.T) {
 	h := newHelper(t)
 	withWeb(h)
-	minutes := 3.5
-	h.last = &suiteRecord{path: "/x/suite-1.json", head: suiteSHA, outcome: suite.Outcome{State: suite.Passed, Started: true},
-		full: &runapi.FullSuite{State: runapi.SuitePassed, Minutes: &minutes}}
+	h.last = &suiteRecord{path: "/x/suite-1.json", head: suiteSHA, outcome: suite.Outcome{State: suite.Passed, Started: true}}
 	markers(t, h, "skipped", webSHA)
-	stateIn(t, h, ".", "skipped\n", "")
-	stateIn(t, h, webFolder, "ran "+webSHA+"\nexit 1\n", redResult)
+	stateIn(t, h, ".", "skipped\n")
+	stateIn(t, h, webFolder, "ran "+webSHA+"\nexit 1\n")
 	if _, err := h.after(redStep, succeeded); err != nil {
 		t.Fatal(err)
 	}
-	if got := h.api.suites(); len(got) != 1 || got[0] != `{"state":"passed","minutes":3.5}` {
-		t.Errorf("full_suite %q, want the kept one", got)
+	want := `{"verdict":"changes-requested","points":[{"text":"The full suite of ` + webEntry + ` failed: its command exited with status 1.","action":"run_again"}]}`
+	if got := h.api.verdicts(); len(got) != 1 || got[0] != want {
+		t.Errorf("posted %q, want %s", got, want)
 	}
 	if h.record != nil {
 		t.Errorf("the working folder has the record %+v, want none", h.record)
@@ -153,8 +144,8 @@ func TestAFolderSuiteAtTheLimitIsATimeout(t *testing.T) {
 	h.minutes = 14
 	withWeb(h)
 	markers(t, h, suiteSHA, webSHA)
-	stateIn(t, h, ".", "ran "+suiteSHA+"\nexit 0\n", greenResult)
-	stateIn(t, h, webFolder, "ran "+webSHA+"\n", "")
+	stateIn(t, h, ".", "ran "+suiteSHA+"\nexit 0\n")
+	stateIn(t, h, webFolder, "ran "+webSHA+"\n")
 	end := &session.AfterResult{Step: 2, State: event.StateFailed, Reason: event.ReasonTimeout, ExitCode: -1}
 	if _, err := h.after(end, succeeded); err != nil {
 		t.Fatal(err)
@@ -171,8 +162,8 @@ func TestEveryFoldersStateIsRemovedAfterTheStep(t *testing.T) {
 	h := newHelper(t)
 	withWeb(h)
 	markers(t, h, suiteSHA, webSHA)
-	stateIn(t, h, ".", "ran "+suiteSHA+"\nexit 0\n", greenResult)
-	stateIn(t, h, webFolder, "ran "+webSHA+"\nexit 0\n", greenResult)
+	stateIn(t, h, ".", "ran "+suiteSHA+"\nexit 0\n")
+	stateIn(t, h, webFolder, "ran "+webSHA+"\nexit 0\n")
 	if _, err := h.after(&session.AfterResult{Step: 2, State: event.StateSucceeded}, succeeded); err != nil {
 		t.Fatal(err)
 	}
@@ -203,8 +194,8 @@ func TestALaterSuiteCannotTurnAnEarlierRedOneGreenAcrossSessions(t *testing.T) {
 	h := newHelper(t)
 	withWeb(h)
 	markers(t, h, suiteSHA, webSHA)
-	stateIn(t, h, ".", "ran "+suiteSHA+"\nexit 1\n", redResult)
-	stateIn(t, h, webFolder, "ran "+webSHA+"\nexit 0\n", greenResult)
+	stateIn(t, h, ".", "ran "+suiteSHA+"\nexit 1\n")
+	stateIn(t, h, webFolder, "ran "+webSHA+"\nexit 0\n")
 	if _, err := h.after(redStep, succeeded); err != nil {
 		t.Fatal(err)
 	}
@@ -220,8 +211,8 @@ func TestALaterSuiteCannotTurnAnEarlierRedOneGreenAcrossSessions(t *testing.T) {
 	h = newHelper(t)
 	withWeb(h)
 	markers(t, h, suiteSHA, webSHA)
-	stateIn(t, h, ".", "ran "+suiteSHA+"\nexit 0\n", greenResult)
-	stateIn(t, h, webFolder, "ran "+webSHA+"\nexit 0\n", greenResult)
+	stateIn(t, h, ".", "ran "+suiteSHA+"\nexit 0\n")
+	stateIn(t, h, webFolder, "ran "+webSHA+"\nexit 0\n")
 	if _, err := h.after(redStep, succeeded); err != nil {
 		t.Fatal(err)
 	}
@@ -250,25 +241,25 @@ func folderRepo(t *testing.T, workspace, dir string) string {
 	return head
 }
 
-// TestOpenSuitesRunsTheSuiteOfEachFolderWithASection: a folder whose section the plan has runs
-// after the working folder's, with its tested commit from the record before; a folder with no
-// section runs none; a broken section and a folder with no .git folder are the folder's
-// faults; the step's limit is the suite's limit for each suite that runs.
-func TestOpenSuitesRunsTheSuiteOfEachFolderWithASection(t *testing.T) {
-	const api, bad, bare = "example-api-0a0b0c0d", "example-bad-1b1b1b1b", "example-bare-2c2c2c2c"
+// TestOpenSuitesRunsTheSuiteOfEachFolderWithATest: a folder whose commands set a test runs
+// after the working folder's, with its install before it and its tested commit from the
+// record before; a folder with no test runs none; a folder with no .git folder is the folder's
+// fault; the step's limit is the suite's limit for each suite that runs.
+func TestOpenSuitesRunsTheSuiteOfEachFolderWithATest(t *testing.T) {
+	const api, bare = "example-api-0a0b0c0d", "example-bare-2c2c2c2c"
 	dir := workspaceRepo(t)
 	webStart := folderRepo(t, dir, webFolder)
 	folderRepo(t, dir, ".qory/change-requests/"+api)
-	folderRepo(t, dir, ".qory/change-requests/"+bad)
 	if err := os.MkdirAll(filepath.Join(dir, ".qory/change-requests", bare), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	text := buildPlanText +
-		"\n## Commands in " + webEntry + "\n\n" + commandsHeader + "| full | `npm test` | none | `web.xml` | junit | s |\n" +
-		"\n## Commands in " + bad + "\n\n" + commandsHeader + "| fast | `a` | none | none | none | s |\n" +
-		"\n## Commands in " + bare + "\n\n" + commandsHeader + "| full | `make` | none | none | none | s |\n"
+	folders := map[string]config.Commands{
+		webEntry: {Install: "npm ci", Test: "npm test"},
+		api:      {Install: "make deps"},
+		bare:     {Test: "make"},
+	}
 	branch := &preparation.WorkBranch{Repositories: []preparation.WorkRepository{{Dir: "."}}}
-	for _, name := range []string{webEntry, api, bad, bare} {
+	for _, name := range []string{webEntry, api, bare} {
 		branch.Repositories = append(branch.Repositories, preparation.WorkRepository{Dir: ".qory/change-requests/" + name, Listed: true, Name: name})
 	}
 	for _, c := range []struct {
@@ -281,21 +272,19 @@ func TestOpenSuitesRunsTheSuiteOfEachFolderWithASection(t *testing.T) {
 		{"no record", nil, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			fake := newFakeAPI(t)
-			fake.withPlan(text)
 			spec := &runSpec{}
 			spec.Dir = dir
 			var said []string
 			r := openSuites(context.Background(), suiteSetup{
-				workflow: "fix", plan: "build-plan", written: true, branch: branch, last: c.last,
-				run: apiRun{api: fake, dir: t.TempDir()}, spec: spec, runID: "r1", walled: true, fullSuite: true,
+				commands: config.Commands{Test: "make test"}, folderCommands: folders, branch: branch, last: c.last,
+				run: apiRun{api: newFakeAPI(t), dir: t.TempDir()}, spec: spec, runID: "r1", walled: true, fullSuite: true,
 				said: func(l string) { said = append(said, l) },
 			})
 			if r == nil || r.fault != nil || len(said) != 0 {
 				t.Fatalf("suite %+v, lines %q", r, said)
 			}
-			want := []string{webFolder, webEntry, "npm test", "web.xml", webStart, c.tested}
-			if len(spec.After) != 16 || !reflect.DeepEqual(spec.After[10:], want) {
+			want := []string{webFolder, webEntry, "npm ci && npm test", webStart, c.tested}
+			if len(spec.After) != 14 || spec.After[4] != "make test" || !reflect.DeepEqual(spec.After[9:], want) {
 				t.Errorf("After %q, want the folder's words %q", spec.After, want)
 			}
 			if spec.AfterTimeout != 120*time.Minute || r.minutes != 120 {
@@ -305,32 +294,28 @@ func TestOpenSuitesRunsTheSuiteOfEachFolderWithASection(t *testing.T) {
 			for _, f := range r.folders {
 				names = append(names, f.name)
 			}
-			if !reflect.DeepEqual(names, []string{webEntry, bad, bare}) || r.folders[0].fault != nil {
+			if !reflect.DeepEqual(names, []string{webEntry, bare}) || r.folders[0].fault != nil {
 				t.Fatalf("folders %q", names)
 			}
-			if p := r.folders[1].fault.point; p.Text != "The full suite of "+bad+" did not start: its section in build-plan has no full command." ||
-				p.Fix != "Add a row of kind full to Commands in "+bad+" in build-plan." || !r.folders[1].fault.fixable {
-				t.Errorf("the broken section's point %+v", p)
-			}
-			if p := r.folders[2].fault.point; p.Text != "The full suite of "+bare+" did not start: its folder has no .git folder." {
+			if p := r.folders[1].fault.point; p.Text != "The full suite of "+bare+" did not start: its folder has no .git folder." {
 				t.Errorf("the folder with no .git folder: %+v", p)
 			}
 		})
 	}
 }
 
-// TestABrokenSectionIsARedFolderSuite: the fault of a folder's section is a point of the
+// TestAFolderFaultIsARedFolderSuite: the fault of a folder with no .git folder is a point of the
 // verdict and a record that did not start, while the working folder's suite runs alone.
-func TestABrokenSectionIsARedFolderSuite(t *testing.T) {
+func TestAFolderFaultIsARedFolderSuite(t *testing.T) {
 	h := newHelper(t)
 	f := withWeb(h)
-	f.fault = faultIn(suite.ErrNoFull, "build-plan", true, webEntry)
+	f.fault = noGitFolderFault(webEntry)
 	writeEvents(t, h.runDir, afterStarted(1, 2), headLine(2, suiteSHA))
-	h.state(t, "ran "+suiteSHA, greenResult)
+	h.state(t, "ran "+suiteSHA)
 	if _, err := h.after(&session.AfterResult{Step: 2, State: event.StateSucceeded}, succeeded); err != nil {
 		t.Fatal(err)
 	}
-	want := `{"verdict":"changes-requested","points":[{"text":"The full suite of ` + webEntry + ` did not start: its section in build-plan has no full command.","action":"run_again","fix":"Add a row of kind full to Commands in ` + webEntry + ` in build-plan."}]}`
+	want := `{"verdict":"escalate","points":[{"text":"The full suite of ` + webEntry + ` did not start: its folder has no .git folder.","action":"run_again"}]}`
 	if got := h.api.verdicts(); len(got) != 1 || got[0] != want {
 		t.Errorf("posted %q, want %s", got, want)
 	}
@@ -343,7 +328,7 @@ func TestABrokenSectionIsARedFolderSuite(t *testing.T) {
 // when one is red, also a skipped one whose record before is red, with each red point in the
 // problem; passed when none is red.
 func TestTheFindingOfTheSuiteIsOneForEveryFolder(t *testing.T) {
-	const dotPoint, webPoint = "The full suite failed: 1 of 2 tests failed.", "The full suite of " + webEntry + " failed: 1 of 2 tests failed."
+	const dotPoint, webPoint = "The full suite failed: its command exited with status 1.", "The full suite of " + webEntry + " failed: its command exited with status 1."
 	red := &suiteRecord{outcome: suite.Outcome{State: suite.Failed}, point: webPoint}
 	for _, c := range []struct {
 		name     string
@@ -407,33 +392,22 @@ func TestTheFoldersPointsTakeTheRoomThatIsLeft(t *testing.T) {
 }
 
 // TestTheTextsOfAFoldersSuiteNameTheFolder: each point, fix and line of a folder's suite is a
-// text for folders that names the folder or its section.
+// text for folders that names the folder.
 func TestTheTextsOfAFoldersSuiteNameTheFolder(t *testing.T) {
 	const n = "web-1"
 	w := suiteText{name: n, folders: true}
-	counts := &suite.Counts{Tests: 140, Failed: 2}
 	ran := suite.Outcome{State: suite.Failed, Started: true, Commit: webSHA}
 	cases := []struct{ got, want string }{
-		{suitePointIn(suite.Outcome{State: suite.Failed, Started: true, Counts: counts}, suite.Refused{Local: true}, 60, w).Text, "The full suite of web-1 failed: 2 of 140 tests failed."},
 		{suitePointIn(ran, suite.Refused{Local: true, Denied: 1, Hosts: []string{"a.example"}}, 60, w).Text, "Allow a.example in the run's policy, or change the suite of web-1: it failed after the refusal."},
 		{suitePointIn(ran, suite.Refused{Local: true}, 60, w).Text, "The full suite of web-1 failed: its command exited with status 0."},
 		{suitePointIn(suite.Outcome{State: suite.Timeout, Started: true}, suite.Refused{Local: true}, 120, w).Text, "The full suite of web-1 did not finish: the after step reached its limit of 120 minutes."},
-		{suitePointIn(suite.Outcome{State: suite.Failed, Started: true, Counts: &suite.Counts{}}, suite.Refused{Local: true}, 60, w).Text, "The full suite of web-1 ran 0 tests, so it proves nothing."},
 		{notStartedLineIn(suite.ExitNoClone, w), "The full suite of web-1 did not start: git could not clone its commit."},
 		{notStartedLineIn(suite.ExitNoState, suiteText{folders: true, at: n}), "The full suite did not start: the script could not make a folder it needs in web-1."},
 		{notStartedLineIn(suite.ExitNoHead, suiteText{folders: true, at: n}), "The full suite did not start: git could not read HEAD of web-1."},
 		{notStartedLineIn(127, w), "The full suite of web-1 did not start: the image may lack sh, git or setsid (exit 127)."},
 		{notStartedLineIn(127, suiteText{folders: true}), "The full suite did not start: the image may lack sh, git or setsid (exit 127)."},
 		{notStartedLineIn(127, suiteText{}), "The full suite did not start: the image may lack sh or git (exit 127)."},
-		{endedLineIn(suite.Outcome{State: suite.Failed, Commit: webSHA, Counts: counts}, n), "the full suite of web-1 failed on fedcba987654: 2 of 140 tests failed"},
-		{faultIn(suite.ErrNoCommands, "build-plan", true, n).point.Text, "The full suite of web-1 did not start: its section in build-plan has no table."},
-		{faultIn(suite.ErrNoCommands, "build-plan", true, n).point.Fix, "Add a table with the columns Kind, Command and Result file under Commands in web-1."},
-		{faultIn(&suite.ColumnError{Problem: suite.ColumnMissing, Column: "Kind"}, "build-plan", true, n).point.Text, "The table of Commands in web-1 has no column Kind."},
-		{faultIn(&suite.FormatError{}, "build-plan", true, n).point.Text, "The full row of Commands in web-1 has no Result format."},
-		{faultIn(&suite.FormatError{Format: "junit", NoFile: true}, "build-plan", true, n).point.Fix, "Set the Result format of the full row of Commands in web-1 to none: the row has no Result file."},
-		{faultIn(suite.ErrNoCommand, "build-plan", true, n).point.Fix, "Write the command that runs the whole test suite in the full row of Commands in web-1."},
-		{faultIn(suite.ErrBadResultFile, "build-plan", true, n).point.Text, "The full suite of web-1 did not start: its result file is no path below the repository."},
-		{faultIn(suite.ErrNoCommands, "build-plan", true, "").point.Text, "The full suite did not start: build-plan has no Commands table."},
+		{endedLineIn(suite.Outcome{State: suite.Failed, Commit: webSHA}, n), "the full suite of web-1 failed on fedcba987654"},
 	}
 	for _, c := range cases {
 		if c.got != c.want {
@@ -442,14 +416,15 @@ func TestTheTextsOfAFoldersSuiteNameTheFolder(t *testing.T) {
 	}
 }
 
-// TestTheReviewReadsTheSuiteOfEachFolderWithASection: a folder whose section the plan has gets
-// its suite result as suite_result of its entry; one whose suite ran on another commit stops
-// the review, with the folder on line 2; one with no section has no suite_result, and with
-// commits gets the line that no suite ran.
-func TestTheReviewReadsTheSuiteOfEachFolderWithASection(t *testing.T) {
+// TestTheReviewReadsTheSuiteOfEachFolderWithATest: a folder whose commands set a test gets its
+// suite result as suite_result of its entry; one whose suite ran on another commit stops the
+// review, with the folder on line 2; one with no test has no suite_result, and with commits
+// gets the line that it has no test command. A folder with a test and no suite result, as in
+// a run whose documents turn the suite off, gets no such line.
+func TestTheReviewReadsTheSuiteOfEachFolderWithATest(t *testing.T) {
 	under := t.TempDir()
 	file := filepath.Join(under, "suite-1-"+webEntry+".json")
-	if err := os.WriteFile(file, []byte(`{"tests":2}`), 0o600); err != nil {
+	if err := os.WriteFile(file, []byte(`{"exit":0}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	ran := &suiteRecord{path: file, head: webSHA, outcome: suite.Outcome{State: suite.Passed, Started: true}}
@@ -470,11 +445,13 @@ func TestTheReviewReadsTheSuiteOfEachFolderWithASection(t *testing.T) {
 
 	var out bytes.Buffer
 	p := &reviewJoinPlan{}
+	listed[1].noTest = true
 	p.sayNoSuite(&out, listed[1])
 	p.sayNoSuite(&out, listed[0])
-	p.sayNoSuite(&out, listedReview{name: "example-api-0a0b0c0d", commit: webSHA, base: webSHA})
+	p.sayNoSuite(&out, listedReview{name: "example-api-0a0b0c0d", commit: webSHA, base: webSHA, noTest: true})
+	p.sayNoSuite(&out, listedReview{name: "example-web-0a0b0c0d", commit: webSHA, base: suiteSHA})
 	(&reviewJoinPlan{verify: true}).sayNoSuite(&out, listed[1])
-	if want := "the full suite did not run in example-api-0a0b0c0d: the plan has no Commands in example-api-0a0b0c0d\n"; out.String() != want {
+	if want := "example-api-0a0b0c0d has no test command in qory.yaml.\n"; out.String() != want {
 		t.Errorf("lines %q, want %q", out.String(), want)
 	}
 
@@ -513,7 +490,7 @@ func TestTheReviewReadsTheSuiteOfEachFolderWithASection(t *testing.T) {
 }
 
 // TestTheReviewJoinStopsOnAFoldersSuiteOfAnotherCommit: the plan of a review join reads the
-// suite of each folder with a section, and stops before any folder is made when that suite
+// suite of each folder with a test, and stops before any folder is made when that suite
 // ran on another commit than the folder's pushed one.
 func TestTheReviewJoinStopsOnAFoldersSuiteOfAnotherCommit(t *testing.T) {
 	cwd := t.TempDir()
@@ -539,6 +516,114 @@ func TestTheReviewJoinStopsOnAFoldersSuiteOfAnotherCommit(t *testing.T) {
 	}
 }
 
+// TestAFolderWithATestRunsItsSuiteWhenTheWorkingFolderSetsNone: with no test of the working
+// folder, the after step runs the folder's suite alone, qory prints no line of the working
+// folder's suite, and the review reads the folder's suite and none of the working folder.
+func TestAFolderWithATestRunsItsSuiteWhenTheWorkingFolderSetsNone(t *testing.T) {
+	dir := workspaceRepo(t)
+	webStart := folderRepo(t, dir, webFolder)
+	branch := &preparation.WorkBranch{Repositories: []preparation.WorkRepository{
+		{Dir: ".", Path: "acme/app", Commit: suiteSHA},
+		{Dir: webFolder, Listed: true, Name: webEntry, Commit: webSHA, Start: suiteSHA},
+	}}
+	spec := &runSpec{}
+	spec.Dir = dir
+	r := openSuites(context.Background(), suiteSetup{
+		folderCommands: map[string]config.Commands{webEntry: {Test: "npm test"}}, branch: branch,
+		run: apiRun{api: newFakeAPI(t), dir: t.TempDir()}, spec: spec, runID: "r1", walled: true, fullSuite: true,
+		said: func(l string) { t.Errorf("openSuites printed %q", l) },
+	})
+	if r == nil || r.fault != nil || !r.noTest {
+		t.Fatalf("suite %+v", r)
+	}
+	want := []string{webFolder, webEntry, "npm test", webStart, ""}
+	if len(spec.After) != 14 || spec.After[4] != "" || !reflect.DeepEqual(spec.After[9:], want) {
+		t.Errorf("After %q, want no command of the working folder and the folder's words %q", spec.After, want)
+	}
+	if spec.AfterTimeout != 60*time.Minute {
+		t.Errorf("AfterTimeout %v, want one suite of 60 minutes", spec.AfterTimeout)
+	}
+
+	h := newHelper(t)
+	h.noTest, h.full = true, suite.Full{}
+	withWeb(h)
+	markers(t, h, "skipped", webSHA)
+	stateIn(t, h, ".", "skipped\n")
+	stateIn(t, h, webFolder, "ran "+webSHA+"\nexit 0\n")
+	if got, err := h.after(&session.AfterResult{Step: 2, State: event.StateSucceeded}, succeeded); err != nil || got != succeeded {
+		t.Fatalf("outcome %+v, error %v", got, err)
+	}
+	if lines := *h.said; !reflect.DeepEqual(lines, []string{"the full suite of " + webEntry + " passed on fedcba987654"}) {
+		t.Errorf("lines %q, want the folder's line alone", lines)
+	}
+	if got := h.api.verdicts(); len(got) != 0 {
+		t.Errorf("posted %q", got)
+	}
+	kept := h.kept(context.Background(), nil)
+	ran := kept.folder(webEntry)
+	if ran == nil || ran.path == "" || ran.head != webSHA || kept.path != "" {
+		t.Fatalf("kept %+v, the folder's %+v", kept, ran)
+	}
+
+	cwd := t.TempDir()
+	for _, d := range []string{".git", filepath.Join(webFolder, ".git")} {
+		if err := os.MkdirAll(filepath.Join(cwd, filepath.FromSlash(d)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	join := &runSpec{}
+	join.Wall, join.Dir, join.Mounts = &wall.Docker{}, cwd, []wall.Mount{{Path: cwd}}
+	setup := reviewJoinSetup{
+		run: noAPIRun{}, spec: join, workflow: "review-implementation", root: cwd, cwd: cwd, in: t.TempDir(),
+		number: 2, runtime: "claude", branch: branch, suite: kept, noTest: true,
+	}
+	if _, err := planReviewJoin(t.Context(), setup); !hasStop(err, "The run has no run API, so the review did not start") {
+		t.Errorf("the plan returned %v, want it past the suites, to the run API", err)
+	}
+	setup.noTest = false
+	if _, err := planReviewJoin(t.Context(), setup); !hasStop(err, "The run has no suite result for the pushed commit") {
+		t.Errorf("with a test of the working folder the plan returned %v, want the stop of its suite", err)
+	}
+
+	under := t.TempDir()
+	in := filepath.Join(under, "in")
+	if err := os.Mkdir(in, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var copies []reviewcopy.Folder
+	for _, name := range []string{"review-copy-2", "review-copy-2-cr-" + webEntry} {
+		c, err := reviewcopy.New(filepath.Join(under, name))
+		if err == nil {
+			err = os.WriteFile(c.Diff(), []byte("diff\n"), 0o644)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		copies = append(copies, c)
+	}
+	p := &reviewJoinPlan{
+		client: buildReportClientWith(t, nil), stage: "st1", commit: suiteSHA, copy: copies[0],
+		reports: filepath.Join(under, "reports"), noTest: true,
+		listed: []listedReview{{name: webEntry, dir: webFolder, commit: webSHA, base: suiteSHA, suiteFile: ran.path, copy: copies[1]}},
+	}
+	got, err := p.inputs(t.Context(), in)
+	if err != nil || got.ReviewSession.SuiteResult != "" || len(got.ReviewSession.Repositories) != 1 ||
+		got.ReviewSession.Repositories[0].SuiteResult != filepath.Join(in, reviewInputsDir, "suite-result-"+webEntry+".json") {
+		t.Fatalf("inputs %+v, %v, want the folder's suite_result alone", got.ReviewSession, err)
+	}
+
+	var out bytes.Buffer
+	p = &reviewJoinPlan{name: workingFolderName(branch), noTest: true, commit: webSHA, base: suiteSHA}
+	p.sayNoSuite(&out, listedReview{name: p.name, commit: p.commit, base: p.base, noTest: p.noTest})
+	if want := "acme/app has no test command in qory.yaml.\n"; out.String() != want {
+		t.Errorf("lines %q, want %q", out.String(), want)
+	}
+	branch.Repositories[0].Name = "example-app-0a0b0c0d"
+	if got := workingFolderName(branch); got != "example-app-0a0b0c0d" {
+		t.Errorf("the name of a working folder of a change request is %q", got)
+	}
+}
+
 // TestASkippedFolderKeepsItsEarlierRecord: a session whose folder's suite is skipped keeps the
 // folder's record of before, so the review reads it and the next session skips it again.
 func TestASkippedFolderKeepsItsEarlierRecord(t *testing.T) {
@@ -547,8 +632,8 @@ func TestASkippedFolderKeepsItsEarlierRecord(t *testing.T) {
 	earlier := &suiteRecord{path: "/x/suite-1-" + webEntry + ".json", head: webSHA, outcome: suite.Outcome{State: suite.Passed, Started: true}}
 	h.last = &suiteRecord{path: "/x/suite-1.json", head: suiteSHA, folders: map[string]*suiteRecord{webEntry: earlier}}
 	markers(t, h, suiteSHA, "skipped")
-	stateIn(t, h, ".", "ran "+suiteSHA+"\nexit 0\n", greenResult)
-	stateIn(t, h, webFolder, "skipped\n", "")
+	stateIn(t, h, ".", "ran "+suiteSHA+"\nexit 0\n")
+	stateIn(t, h, webFolder, "skipped\n")
 	if _, err := h.after(&session.AfterResult{Step: 2, State: event.StateSucceeded}, succeeded); err != nil {
 		t.Fatal(err)
 	}
@@ -566,7 +651,7 @@ func timedOutput(seq, minute, second int, text string) string {
 
 // TestEachSuitesPointNamesTheHostsRefusedWhileItRan: the proxy refused one host while the
 // working folder's command ran and another while the folder's ran; each point names its
-// host alone. The working folder's minutes end where the folder's command starts.
+// host alone.
 func TestEachSuitesPointNamesTheHostsRefusedWhileItRan(t *testing.T) {
 	h := newHelper(t)
 	withWeb(h)
@@ -577,8 +662,8 @@ func TestEachSuitesPointNamesTheHostsRefusedWhileItRan(t *testing.T) {
 		timedOutput(5, 3, 2, suite.HeadMarker+webSHA+" "+webEntry+"\n"),
 		refusedEvent(6, "web.example", "denied"),
 		afterExited(7, 2))
-	stateIn(t, h, ".", "ran "+suiteSHA+"\nexit 1\n", "")
-	stateIn(t, h, webFolder, "ran "+webSHA+"\nexit 1\n", "")
+	stateIn(t, h, ".", "ran "+suiteSHA+"\nexit 1\n")
+	stateIn(t, h, webFolder, "ran "+webSHA+"\nexit 1\n")
 	if _, err := h.after(redStep, succeeded); err != nil {
 		t.Fatal(err)
 	}
@@ -587,13 +672,10 @@ func TestEachSuitesPointNamesTheHostsRefusedWhileItRan(t *testing.T) {
 		!strings.Contains(got[0], `"Allow web.example in the run's policy, or change the suite of `+webEntry+`: it failed after the refusal."`) {
 		t.Errorf("posted %q, want each suite's host in its point", got)
 	}
-	if suites := h.api.suites(); len(suites) != 1 || suites[0] != `{"state":"failed","minutes":3}` {
-		t.Errorf("full_suite %q, want the 3 minutes up to the folder's start", suites)
-	}
 }
 
 // TestAStepThatStoppedInAFolderNamesIt: the script read the working folder's HEAD and stopped
-// at the folder's: the point and full_suite name the folder, not the workspace.
+// at the folder's: the point names the folder, not the workspace.
 func TestAStepThatStoppedInAFolderNamesIt(t *testing.T) {
 	h := newHelper(t)
 	withWeb(h)
@@ -604,8 +686,5 @@ func TestAStepThatStoppedInAFolderNamesIt(t *testing.T) {
 	want := `{"verdict":"escalate","points":[{"text":"The full suite did not start: git could not read HEAD of ` + webEntry + `.","action":"run_again"}]}`
 	if got := h.api.verdicts(); len(got) != 1 || got[0] != want {
 		t.Errorf("posted %q, want %s", got, want)
-	}
-	if got := h.api.suites(); len(got) != 1 || got[0] != `{"state":"not_run","reason":"Git could not read HEAD of `+webEntry+`."}` {
-		t.Errorf("full_suite %q", got)
 	}
 }

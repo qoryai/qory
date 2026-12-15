@@ -296,6 +296,16 @@ type Retired struct {
 	APIVersion string
 }
 
+// Commands are the commands a repository sets in the commands section of its qory.yaml or
+// harness.yaml: each one shell line, run as written, "" for a key the file does not set.
+type Commands struct {
+	Install string `yaml:"install,omitempty" json:"install,omitempty"`
+	Lint    string `yaml:"lint,omitempty" json:"lint,omitempty"`
+	Types   string `yaml:"types,omitempty" json:"types,omitempty"`
+	Build   string `yaml:"build,omitempty" json:"build,omitempty"`
+	Test    string `yaml:"test,omitempty" json:"test,omitempty"`
+}
+
 // Config is the effective configuration: the defaults, overridden by every file read.
 type Config struct {
 	// Qory are the ranges of qory versions the files set, one per file with a qory key,
@@ -348,6 +358,9 @@ type Config struct {
 	// Forager is the machine's forager.yaml, [ForagerFileName] under [UserDir]; nil when
 	// there is none.
 	Forager *Forager
+	// Commands are the repository's commands, from the commands section of the checkout
+	// root's file; every other file's section is left out.
+	Commands Commands
 	// Files are the files read, in the order they were applied.
 	Files []string
 	// Ignored are the keys the checkout root's file sets that a compose under extends
@@ -369,8 +382,9 @@ type file struct {
 		Timeout *string `yaml:"timeout,omitempty"`
 		Cache   *string `yaml:"cache,omitempty"`
 	} `yaml:"git,omitempty"`
-	Env     map[string]string `yaml:"env,omitempty"`
-	Exports *exports.Section  `yaml:"exports,omitempty"`
+	Env      map[string]string `yaml:"env,omitempty"`
+	Exports  *exports.Section  `yaml:"exports,omitempty"`
+	Commands *Commands         `yaml:"commands,omitempty"`
 
 	// retired is the apiVersion the file declared when it is a retired spelling of
 	// [stack.APIVersion], which APIVersion then holds; "" otherwise. Set by [read].
@@ -617,25 +631,25 @@ func Document(root string) (string, error) {
 }
 
 // Extensions is harness.extensions of data, the content of a qory.yaml or harness.yaml at
-// the root of a repository of the run other than the working folder, {} for none, and the
-// file's qory key, which the caller checks against the running qory. path is the file as a
-// refusal shows it. The file is read and checked as [Load] reads and checks the checkout's
-// file when its harness keys, git and env are left out. The document under harness is not
-// composed, so the compose's checks of it do not run, and neither does the check that each
-// export's folder has a document.
-func Extensions(path string, data []byte) (map[string]any, stack.Constraint, error) {
+// the root of a repository of the run other than the working folder, {} for none, its
+// commands, and the file's qory key, which the caller checks against the running qory. path
+// is the file as a refusal shows it. The file is read and checked as [Load] reads and checks
+// the checkout's file when its harness keys, git and env are left out. The document under
+// harness is not composed, so the compose's checks of it do not run, and neither does the
+// check that each export's folder has a document.
+func Extensions(path string, data []byte) (map[string]any, Commands, stack.Constraint, error) {
 	f, err := parse(path, data)
 	if err != nil {
-		return nil, stack.Constraint{}, err
+		return nil, Commands{}, stack.Constraint{}, err
 	}
 	c := Defaults()
 	if err := c.applyFile(path, f, false, true, false); err != nil {
-		return nil, stack.Constraint{}, err
+		return nil, Commands{}, stack.Constraint{}, err
 	}
 	if f.Harness == nil || len(f.Harness.Extensions) == 0 {
-		return map[string]any{}, f.Qory, nil
+		return map[string]any{}, c.Commands, f.Qory, nil
 	}
-	return f.Harness.Extensions, f.Qory, nil
+	return f.Harness.Extensions, c.Commands, f.Qory, nil
 }
 
 // closedAtRoot reads the qory-stack.yaml at path, found in a checkout root, and returns
@@ -868,8 +882,8 @@ func pinOutsideCheckout(path string) error {
 // apply reads one file, sets the keys it names and returns the file as read. With
 // machine false, only the worktree section, the qory key and the tiers are taken: the
 // other harness keys, git and env are the machine's and left out. With root, the file is
-// the checkout root's, and its tiers are the repository's map; any other file's are the
-// machine's. With user, the file is the user's, in [UserDir], and harness.runtimes in it
+// the checkout root's: its tiers are the repository's map, and its commands the
+// repository's; any other file's tiers are the machine's, and its commands are left out. With user, the file is the user's, in [UserDir], and harness.runtimes in it
 // is refused. An ancestor's harness.runtimes is left unread, as its other compose keys
 // are; [composeIn] refuses it when that file is the compose document. A refusal prints a
 // value the file sets as [exports.Value] prints it, and a variable's or a tier's name as
@@ -901,6 +915,9 @@ func (c *Config) applyFile(path string, f file, machine, root, user bool) error 
 		if err := c.applyTiers(path, f.Harness.Tiers, root); err != nil {
 			return err
 		}
+	}
+	if root && f.Commands != nil {
+		c.Commands = *f.Commands
 	}
 	if !machine {
 		c.Ignored = f.machineSettings()

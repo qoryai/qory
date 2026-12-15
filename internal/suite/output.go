@@ -244,28 +244,6 @@ func markerOf(line []byte, names []string) (string, bool) {
 	return "", false
 }
 
-// HeadTime is when Forager recorded the marker line of the after step number step, see
-// [ReadHead]: the time of the step's first event of standard output, when its bytes start
-// with [HeadMarker], a full commit id and a line end. The script prints the line right
-// before it starts the suite's command, and Forager writes the events file outside the
-// wall, so the suite's code cannot move this time. It is the zero time for no such line,
-// for an event with no time, and in the cases where [ReadOutput] returns nil.
-func HeadTime(eventsFile string, step int) time.Time {
-	var at time.Time
-	eachEvent(eventsFile, step, func(when, stream string, chunk []byte) bool {
-		if stream != streamStdout {
-			return true
-		}
-		line, _, ended := bytes.Cut(chunk, []byte("\n"))
-		id, marked := strings.CutPrefix(strings.TrimSuffix(string(line), "\r"), HeadMarker)
-		if ended && marked && commitID.MatchString(id) {
-			at, _ = time.Parse(time.RFC3339Nano, when)
-		}
-		return false
-	})
-	return at
-}
-
 // Start is where the command of one suite of an after step that runs folders started in the
 // run's events, see [ReadStarts]: the sequence and the time of the event that ends the
 // suite's marker line printed right before the command. The zero Start is none.
@@ -320,19 +298,14 @@ func ReadStarts(eventsFile string, step int, names []string) []Start {
 	return starts
 }
 
-// eachChunk is [eachEvent] without the time of the event.
-func eachChunk(eventsFile string, step int, each func(stream string, chunk []byte) bool) {
-	eachEvent(eventsFile, step, func(_, stream string, chunk []byte) bool { return each(stream, chunk) })
-}
-
-// eachEvent calls each with the time, the stream and the decoded bytes of each dev.qory.run.log
+// eachChunk calls each with the stream and the decoded bytes of each dev.qory.run.log
 // event of the step in the events file, in the order of the file, until each returns
 // false.
-func eachEvent(eventsFile string, step int, each func(when, stream string, chunk []byte) bool) {
-	eachLog(eventsFile, step, func(e eventLine, stream string, chunk []byte) bool { return each(e.Time, stream, chunk) })
+func eachChunk(eventsFile string, step int, each func(stream string, chunk []byte) bool) {
+	eachLog(eventsFile, step, func(_ eventLine, stream string, chunk []byte) bool { return each(stream, chunk) })
 }
 
-// eachLog is [eachEvent] with the whole line of the event.
+// eachLog is [eachChunk] with the whole line of the event.
 func eachLog(eventsFile string, step int, each func(e eventLine, stream string, chunk []byte) bool) {
 	if step < 1 {
 		return

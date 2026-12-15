@@ -1774,15 +1774,6 @@ func SetPlan(workflow, plan string) func() {
 // ChangeRequestName is the name of the folder of the change request ref of collection.
 func ChangeRequestName(collection, ref string) string { return changeRequestName(collection, ref) }
 
-// SetWritten makes qory take written for whether the stage of the run writes the plan
-// type, as a run with a run code and a stage that writes it, and returns what restores the
-// default.
-func SetWritten(written bool) func() {
-	before := writtenOf
-	writtenOf = func(*codeRun, string) bool { return written }
-	return func() { writtenOf = before }
-}
-
 // SetGOOS makes qory take goos for the operating system that it runs on, as the point for a suite
 // whose container did not start reads it, and returns what restores the default.
 func SetGOOS(name string) func() {

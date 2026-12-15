@@ -271,6 +271,18 @@
       }
     },
     "env": {"type": "object", "additionalProperties": {"type": "string"}},
+    "commands": {
+      "description": "The repository's commands, each one shell line, run as written. Read in the checkout root's file alone.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "install": {"type": "string"},
+        "lint": {"type": "string"},
+        "types": {"type": "string"},
+        "build": {"type": "string"},
+        "test": {"type": "string"}
+      }
+    },
     "exports": {
       "description": "What this repository publishes for other repositories, by name: each stack at <dir>/stacks/<name>/qory-stack.yaml, each module at <dir>/modules/<name>/qory-module.yaml, or at <dir>/modules/<path>/qory-module.yaml for a module listed with a path, dir being the repository root unless set.",
       "type": "object",

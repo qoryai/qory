@@ -21,6 +21,7 @@ import (
 
 	"github.com/qoryai/qory/internal/checkout"
 	"github.com/qoryai/qory/internal/compose"
+	"github.com/qoryai/qory/internal/config"
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/hostgit"
 	"github.com/qoryai/qory/internal/integration"
@@ -68,8 +69,12 @@ type reviewJoinSetup struct {
 	// in is the run's inputs folder, in/. Its folder above it, which no mount reaches,
 	// has the copy and the reports folder.
 	in string
-	// suite is the last suite of the run, see the loop's lastSuite.
-	suite *suiteRecord
+	// suite is the last suite of the run, see the loop's lastSuite, and folderCommands the
+	// commands of each change request folder by its name, see [codeRun.folderCommands].
+	// noTest is whether the checkout's commands set no test: the working folder has no suite.
+	suite          *suiteRecord
+	folderCommands map[string]config.Commands
+	noTest         bool
 	// copied is whether the run works in a copy of the checkout, see [runCopy].
 	copied bool
 	// number is the number of the review session, from 1, which is in the names of the
@@ -122,10 +127,12 @@ type reviewJoinPlan struct {
 	// stage is the id of the stage of the round, which a build report is pushed in, and
 	// which the findings of the round are on.
 	stage string
-	// suiteFile is the suite result file of the commit, in the run's folder, and fullSuite
-	// that suite's result as the verdict of the review has it, nil for none.
+	// suiteFile is the suite result file of the commit, in the run's folder, "" when the
+	// checkout's commands set no test. noTest is whether they set none, and name the name of
+	// the working folder in the line that says so, see [reviewJoinPlan.sayNoSuite].
 	suiteFile string
-	fullSuite *runapi.FullSuite
+	noTest    bool
+	name      string
 	client    *runapi.Client
 	// copy is the fresh copy, whose commit folder the join mounts read-only. work is the
 	// empty folder that is the join's working folder, mounted read-only.
@@ -199,9 +206,11 @@ type listedReview struct {
 	cut                  string
 	fromLedger           bool
 	copy                 reviewcopy.Folder
-	// suiteFile is the folder's suite result file of commit, "" for a folder whose section
-	// the plan does not have, see [suiteRecord.sectioned].
+	// suiteFile is the folder's suite result file of commit, "" for a folder whose commands
+	// set no test, see [suiteRecord.sectioned]. noTest is whether the folder's commands set
+	// no test.
 	suiteFile string
+	noTest    bool
 }
 
 // listedReviews is the review of the folder of each change request of branch other than
@@ -237,7 +246,7 @@ func listedReviews(branch *preparation.WorkBranch, cwd string) ([]listedReview, 
 	return out, nil
 }
 
-// listedSuites sets the suite result file of each folder of listed whose section the plan has,
+// listedSuites sets the suite result file of each folder of listed whose commands set a test,
 // from last, the run's last suite record, as the review of the working folder reads the
 // working folder's: the review stops on a folder whose suite did not run on the commit it
 // reads.
@@ -255,12 +264,12 @@ func listedSuites(ctx context.Context, listed []listedReview, last *suiteRecord)
 	return nil
 }
 
-// sayNoSuite prints the line of a folder l with commits that has no suite, so that a review
-// with no suite of the folder never reads as one with a green suite. The review after Verify
-// reads no suite of any folder, and prints none.
+// sayNoSuite prints the line of a folder l with commits whose commands set no test, the
+// working folder too, so that a review with no suite of the folder never reads as one with a
+// green suite. The review after Verify reads no suite of any folder, and prints none.
 func (p *reviewJoinPlan) sayNoSuite(out io.Writer, l listedReview) {
-	if !p.verify && l.suiteFile == "" && l.commit != l.base {
-		fmt.Fprintf(out, textNoFolderSuite+"\n", l.name, l.name)
+	if !p.verify && l.noTest && l.commit != l.base {
+		fmt.Fprintf(out, textNoFolderSuite+"\n", l.name)
 	}
 }
 
@@ -298,8 +307,8 @@ func (p *reviewJoinPlan) workspace() reviewWorkspace {
 // error. The cheap stops come before any folder: a run that cannot join a review session
 // (no wall, a runtime other than claude, nested Docker, a setup inside the agent's
 // container), no run API or no round of the stage, no suite result file of the reviewed
-// commit, and a wall user whose uid is not qory's. The review session never starts without
-// its suite result file or its round.
+// commit when the checkout's commands set a test, and a wall user whose uid is not qory's.
+// The review session never starts without such a suite result file or its round.
 func planReviewJoin(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, error) {
 	if _, err := readOnlyJoin(*s.spec, s.root, s.workflow, s.runtime, s.img); err != nil {
 		return nil, err
@@ -320,15 +329,20 @@ func planReviewJoin(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, er
 	if p.listed, err = listedReviews(s.branch, s.cwd); err != nil {
 		return nil, err
 	}
+	for i := range p.listed {
+		p.listed[i].noTest = s.folderCommands[p.listed[i].name].Test == ""
+	}
 	if err := listedSuites(ctx, p.listed, s.suite); err != nil {
 		return nil, err
 	}
 	p.cwd = s.cwd
 	p.projectBase = targetProjectBase(s.branch)
-	if p.suiteFile, err = reviewSuiteFile(ctx, s.suite, p.commit, p.source); err != nil {
-		return nil, err
+	p.noTest, p.name = s.noTest, workingFolderName(s.branch)
+	if !p.noTest {
+		if p.suiteFile, err = reviewSuiteFile(ctx, s.suite, p.commit, p.source); err != nil {
+			return nil, err
+		}
 	}
-	p.fullSuite = s.suite.full
 	if p.client, err = reviewClient(s.run); err != nil {
 		return nil, err
 	}
@@ -602,8 +616,8 @@ func suiteFileOf(ctx context.Context, last *suiteRecord, commit, source, name st
 const textSuiteFolder = "The folder is %s."
 
 // textNoFolderSuite is the line of qory run for a change request folder with commits whose
-// section the plan does not have, with its name twice: its review has no suite result.
-const textNoFolderSuite = "the full suite did not run in %s: the plan has no Commands in %s"
+// commands set no test, with its name: its review has no suite result.
+const textNoFolderSuite = "%s has no test command in qory.yaml."
 
 // committedAtPushLimit is how long committedAtPush lets git run, and committedAtPushMax
 // the most bytes of its output that it reads. The header and the first line of a commit's
@@ -699,6 +713,24 @@ func reviewCopyStopAt(err error, what string) error {
 	return reviewStop(s.Cause+", so "+what, shownErrorText(s.Detail))
 }
 
+// workingFolderName is the name of the working folder of branch in a line of qory run: the
+// name of its change request, or the path of its repository when it is no change request's.
+func workingFolderName(branch *preparation.WorkBranch) string {
+	if branch == nil {
+		return ""
+	}
+	for _, r := range branch.Repositories {
+		switch {
+		case r.Dir != ".":
+		case r.Name != "":
+			return r.Name
+		default:
+			return preparation.ShownPath(r.Path)
+		}
+	}
+	return ""
+}
+
 // targetProjectBase is the [preparation.WorkRepository.ProjectBase] of the repository of
 // branch at ".", the target: the merge base of the pushed head with the default branch, or
 // "" for none. A rerun does not move it, so a project file that an earlier run of the work
@@ -744,6 +776,7 @@ func (p *reviewJoinPlan) makeCopy(ctx context.Context, run openedRun, spec *runS
 	if len(left) > 0 {
 		fmt.Fprintf(out, "the copy for the reviewers leaves out %d links and submodules of the commit\n", len(left))
 	}
+	p.sayNoSuite(out, listedReview{name: p.name, commit: p.commit, base: p.base, noTest: p.noTest})
 	if p.verify {
 		// The Verify session wrote the checkout and pushed nothing, so the commit that its
 		// HEAD points to, as the copy session read it, must be the commit of the copy and
@@ -869,8 +902,9 @@ func (p *reviewJoinPlan) inputs(ctx context.Context, in string) (reviewSessionIn
 	suite := filepath.Join(dir, "suite-result.json")
 	diff := filepath.Join(dir, "commit.diff")
 	files := []struct{ from, to string }{{p.suiteFile, suite}, {p.copy.Diff(), diff}}
-	if p.verify {
-		// The run of the review after Verify ran no full suite and wrote no build report.
+	if p.verify || p.noTest {
+		// The run of the review after Verify ran no full suite and wrote no build report,
+		// and a checkout whose commands set no test has no suite.
 		suite, files = "", files[1:]
 	}
 	for _, c := range files {

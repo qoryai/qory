@@ -16,7 +16,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -28,17 +27,15 @@ import (
 	"github.com/qoryai/forager/sink"
 	"github.com/qoryai/integrations/contracts"
 
+	"github.com/qoryai/qory/internal/config"
 	"github.com/qoryai/qory/internal/runapi"
 	"github.com/qoryai/qory/internal/stack"
 	"github.com/qoryai/qory/internal/suite"
 	"github.com/qoryai/qory/internal/verdictformat"
 )
 
-// commandsHeader is the header of a Commands table with the Result format column.
-const commandsHeader = "| Kind | Command | Test files | Result file | Result format | Source |\n|---|---|---|---|---|---|\n"
-
-const buildPlanText = "# Build plan\n\n## Commands\n\n" + commandsHeader +
-	"| targeted | `go test ./a` | `a_test.go` | `t.xml` | junit | s |\n| full | `make test` | none | `junit.xml` | junit | s |\n"
+// testCommands are the commands of a checkout whose suite is make test.
+var testCommands = config.Commands{Test: "make test"}
 
 // fakeAPI is a run API for a run r1: the artifact index and the files of the versions it has,
 // and the verdicts that were posted to it.
@@ -86,11 +83,6 @@ func (f *fakeAPI) add(v fakeVersion) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.versions = append(f.versions, v)
-}
-
-// withPlan adds the build plan with text, as the work item's launch plan.
-func (f *fakeAPI) withPlan(text string) {
-	f.add(fakeVersion{artifact: "build-plan", name: "main", number: 1, runID: "r0", file: "build-plan.md", content: text})
 }
 
 func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
@@ -181,33 +173,11 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// fullSuiteMember is the member full_suite of a posted verdict, which has no object in it.
-var fullSuiteMember = regexp.MustCompile(`,"full_suite":(\{[^{}]*\})`)
-
-// verdicts are the posted verdicts without their full_suite, which [fakeAPI.suites] has.
+// verdicts are the posted verdicts.
 func (f *fakeAPI) verdicts() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	var out []string
-	for _, body := range f.posted {
-		out = append(out, fullSuiteMember.ReplaceAllString(body, ""))
-	}
-	return out
-}
-
-// suites is full_suite of each posted verdict, "" for a verdict with none.
-func (f *fakeAPI) suites() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var out []string
-	for _, body := range f.posted {
-		member := ""
-		if m := fullSuiteMember.FindStringSubmatch(body); m != nil {
-			member = m[1]
-		}
-		out = append(out, member)
-	}
-	return out
+	return slices.Clone(f.posted)
 }
 
 // apiRun is an opened run whose run API is api, with the folder dir.
@@ -239,9 +209,7 @@ type helperRun struct {
 
 const (
 	suiteSHA    = "0123456789abcdef0123456789abcdef01234567"
-	redResult   = `<testsuite><testcase name="a"/><testcase name="b"><failure/></testcase></testsuite>`
-	greenResult = `<testsuite><testcase name="a"/><testcase name="b"/></testsuite>`
-	bodyChanges = `{"verdict":"changes-requested","points":[{"text":"The full suite failed: 1 of 2 tests failed.","action":"run_again"}]}`
+	bodyChanges = `{"verdict":"changes-requested","points":[{"text":"The full suite failed: its command exited with status 1.","action":"run_again"}]}`
 )
 
 // newHelper is the suiteRun of a run whose session exited, with a fake run API.
@@ -253,15 +221,14 @@ func newHelper(t *testing.T) helperRun {
 	dir, runDir := t.TempDir(), t.TempDir()
 	r := &suiteRun{
 		run: apiRun{api: api, dir: runDir}, runID: "r1", minutes: 7, dir: dir,
-		full: suite.Full{Command: "make test", ResultFile: "junit.xml", Format: "junit"},
+		full: suite.Full{Command: "make test"},
 		said: func(line string) { mu.Lock(); said = append(said, line); mu.Unlock() },
 	}
 	return helperRun{r, api, &said, dir, runDir}
 }
 
-// state writes the files of the script's end to the workspace: the status file and, when
-// result is not "", the result copy.
-func (h helperRun) state(t *testing.T, status, result string) {
+// state writes the status file of the script's end to the workspace.
+func (h helperRun) state(t *testing.T, status string) {
 	t.Helper()
 	folder := filepath.Join(h.workspace, suite.StateFolder)
 	if err := os.MkdirAll(folder, 0o755); err != nil {
@@ -269,11 +236,6 @@ func (h helperRun) state(t *testing.T, status, result string) {
 	}
 	if err := os.WriteFile(filepath.Join(folder, "status"), []byte(status+"\n"), 0o644); err != nil {
 		t.Fatal(err)
-	}
-	if result != "" {
-		if err := os.WriteFile(filepath.Join(folder, "result"), []byte(result), 0o644); err != nil {
-			t.Fatal(err)
-		}
 	}
 }
 
@@ -289,9 +251,9 @@ func (h helperRun) after(end *session.AfterResult, out session.Outcome) (session
 // succeeded is the outcome of a session that succeeded.
 var succeeded = session.Outcome{State: event.StateSucceeded}
 
-// ranRed is the end of a suite whose command ran and wrote red counts and exited 1.
+// ranRed is the end of a suite whose command ran and exited 1.
 func ranRed(t *testing.T, h helperRun) *session.AfterResult {
-	h.state(t, "ran "+suiteSHA, redResult)
+	h.state(t, "ran "+suiteSHA)
 	return &session.AfterResult{Step: 2, State: event.StateFailed, ExitCode: 1}
 }
 
@@ -337,20 +299,18 @@ func TestAGreenSuiteAndASkippedSuitePostNothing(t *testing.T) {
 	for _, c := range []struct {
 		name    string
 		status  string
-		result  string
 		end     *session.AfterResult
 		session session.Outcome
 	}{
-		{"green", "ran " + suiteSHA, greenResult, &session.AfterResult{Step: 2, State: event.StateSucceeded}, succeeded},
-		{"skipped", "skipped", "", &session.AfterResult{Step: 2, State: event.StateSucceeded}, succeeded},
-		{"skipped tests", "ran " + suiteSHA, `<testsuite><testcase name="a"><skipped/></testcase></testsuite>`, &session.AfterResult{Step: 2, State: event.StateSucceeded}, succeeded},
-		{"a failed session", "ran " + suiteSHA, redResult, &session.AfterResult{Step: 2, State: event.StateFailed, ExitCode: 1}, session.Outcome{State: event.StateFailed, ExitCode: 3}},
+		{"green", "ran " + suiteSHA, &session.AfterResult{Step: 2, State: event.StateSucceeded}, succeeded},
+		{"skipped", "skipped", &session.AfterResult{Step: 2, State: event.StateSucceeded}, succeeded},
+		{"a failed session", "ran " + suiteSHA, &session.AfterResult{Step: 2, State: event.StateFailed, ExitCode: 1}, session.Outcome{State: event.StateFailed, ExitCode: 3}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHelper(t)
 			h.api.add(fakeVersion{artifact: "verdict", name: "main", number: 1, runID: "r1", file: "verdict.json", content: `{"verdict":"approve-spend","points":[{"text":"Approve the spend.","action":"approve_spend"}]}`})
 			if c.status != "" {
-				h.state(t, c.status, c.result)
+				h.state(t, c.status)
 			}
 			got, err := h.after(c.end, c.session)
 			if err != nil || got != c.session {
@@ -367,23 +327,20 @@ func TestAGreenSuiteAndASkippedSuitePostNothing(t *testing.T) {
 }
 
 // TestTheFirstLineOfThePointFollowsHowTheSuiteEnded: each end of a red suite has its first line:
-// 0 tests, unreadable counts, totals that do not match, the cap and a script that never started.
+// a red command and the cap.
 func TestTheFirstLineOfThePointFollowsHowTheSuiteEnded(t *testing.T) {
 	for _, c := range []struct {
-		name, status, result string
-		end                  session.AfterResult
-		want                 string
+		name, status string
+		end          session.AfterResult
+		want         string
 	}{
-		{"0 tests", "ran " + suiteSHA, `<testsuite tests="0"/>`, session.AfterResult{State: event.StateSucceeded}, "The full suite ran 0 tests, so it proves nothing."},
-		{"unreadable counts", "ran " + suiteSHA, "tests: 4 passed", session.AfterResult{State: event.StateFailed, ExitCode: 2}, "The full suite failed: its command exited with status 2."},
-		{"no result file", "ran " + suiteSHA, "", session.AfterResult{State: event.StateFailed, ExitCode: 5}, "The full suite failed: its command exited with status 5."},
-		{"totals that do not match", "ran " + suiteSHA, `<testsuite tests="9"><testcase/></testsuite>`, session.AfterResult{State: event.StateSucceeded}, "The full suite failed: the totals of its result file do not match its testcases."},
-		{"the cap", "ran " + suiteSHA, "", session.AfterResult{State: event.StateCancelled, Reason: event.ReasonTimeout, ExitCode: 143}, "The full suite did not finish: the after step reached its limit of 7 minutes."},
+		{"a red command", "ran " + suiteSHA, session.AfterResult{State: event.StateFailed, ExitCode: 5}, "The full suite failed: its command exited with status 5."},
+		{"the cap", "ran " + suiteSHA, session.AfterResult{State: event.StateCancelled, Reason: event.ReasonTimeout, ExitCode: 143}, "The full suite did not finish: the after step reached its limit of 7 minutes."},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHelper(t)
 			if c.status != "" {
-				h.state(t, c.status, c.result)
+				h.state(t, c.status)
 			}
 			end := c.end
 			end.Step = 2
@@ -435,15 +392,15 @@ func TestARefusedHostIsNamedInThePoint(t *testing.T) {
 		{"three hosts", []string{afterStarted(3, 2), refusedEvent(4, "a.example", "denied"), refusedEvent(5, "b.example", "denied"), refusedEvent(6, "c.example", "denied"), afterExited(7, 2)},
 			"Allow a.example and 2 more in the run's policy, or change the suite: it failed after the refusals.", textPointDenied},
 		{"a refusal before the step", []string{refusedEvent(1, "early.example", "denied"), afterStarted(3, 2), afterExited(5, 2)},
-			"The full suite failed: 1 of 2 tests failed.", ""},
+			"The full suite failed: its command exited with status 1.", ""},
 		{"a refusal after the step", []string{afterStarted(3, 2), afterExited(5, 2), refusedEvent(6, "late.example", "denied")},
-			"The full suite failed: 1 of 2 tests failed.", ""},
+			"The full suite failed: its command exited with status 1.", ""},
 		{"an allowed connection", []string{afterStarted(3, 2), refusedEvent(4, "ok.example", "allowed"), afterExited(5, 2)},
-			"The full suite failed: 1 of 2 tests failed.", ""},
+			"The full suite failed: its command exited with status 1.", ""},
 		{"a denial of a host with no valid name", []string{afterStarted(3, 2), refusedEvent(4, "bad host", "denied"), afterExited(5, 2)},
-			"The full suite failed: 1 of 2 tests failed.", textPointDenied},
+			"The full suite failed: its command exited with status 1.", textPointDenied},
 		{"events that are not local", nil,
-			"The full suite failed: 1 of 2 tests failed.", textPointDenied},
+			"The full suite failed: its command exited with status 1.", textPointDenied},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHelper(t)
@@ -595,59 +552,6 @@ func TestASuiteThatCannotStartPostsAnEscalate(t *testing.T) {
 	}
 }
 
-// TestTheVerdictOfASuiteHasItsResult is full_suite of the verdict that qory posts for a
-// suite that did not pass. A suite whose command started 90 seconds before the after step
-// ended is failed with 1.5 minutes, at its time limit too, and never more than the limit of
-// 7 minutes; it has the three counts when the result file has them, and none otherwise. A
-// suite that did not start is not_run with the reason, and has no minutes and no counts. A
-// suite that a stop cut after its command started is failed with its minutes.
-func TestTheVerdictOfASuiteHasItsResult(t *testing.T) {
-	timeout := &session.AfterResult{Step: 2, State: event.StateCancelled, Reason: event.ReasonTimeout, ExitCode: -1}
-	failed := func(code int) *session.AfterResult {
-		return &session.AfterResult{Step: 2, State: event.StateFailed, ExitCode: code}
-	}
-	for _, c := range []struct {
-		name           string
-		status, result string
-		ago            time.Duration
-		end            *session.AfterResult
-		want           string
-	}{
-		{"failed with counts", "ran " + suiteSHA, redResult, 90 * time.Second, failed(1), `{"state":"failed","passed":1,"failed":1,"skipped":0,"minutes":1.5}`},
-		{"failed with a skipped test", "ran " + suiteSHA, `<testsuite><testcase name="a"/><testcase name="b"><failure/></testcase><testcase name="c"><skipped/></testcase></testsuite>`,
-			90 * time.Second, failed(1), `{"state":"failed","passed":1,"failed":1,"skipped":1,"minutes":1.5}`},
-		{"failed with no result file", "ran " + suiteSHA, "", 90 * time.Second, failed(1), `{"state":"failed","minutes":1.5}`},
-		{"failed with totals that do not match", "ran " + suiteSHA, `<testsuite tests="3"><testcase name="a"/></testsuite>`, 90 * time.Second, failed(1), `{"state":"failed","minutes":1.5}`},
-		{"the time limit", "ran " + suiteSHA, "", 90 * time.Second, timeout, `{"state":"failed","minutes":1.5}`},
-		{"longer than the time limit", "ran " + suiteSHA, "", 20 * time.Minute, timeout, `{"state":"failed","minutes":7}`},
-		{"a stop after the command started", "ran " + suiteSHA, "", 90 * time.Second, &session.AfterResult{Step: 2, State: event.StateCancelled, ExitCode: -1}, `{"state":"failed","minutes":1.5}`},
-		{"did not start", "", "", 0, failed(71), `{"state":"not_run","reason":"The run's machine could not start it."}`},
-		{"the time limit before the command", "", "", 0, timeout, `{"state":"not_run","reason":"The setup took all of the suite's 7 minutes."}`},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			defer func(was string) { goos = was }(goos)
-			goos = "linux"
-			h := newHelper(t)
-			if c.status != "" {
-				h.state(t, c.status, c.result)
-				at := time.Now().Add(-c.ago)
-				if err := os.Chtimes(filepath.Join(h.workspace, suite.StateFolder, "status"), at, at); err != nil {
-					t.Fatal(err)
-				}
-			}
-			writeEvents(t, h.runDir, afterStarted(3, 2), afterExited(4, 2))
-			// A stop ends the run with exit 1 after the post; every other end returns no error.
-			stopped := c.end.State == event.StateCancelled && c.end.Reason == ""
-			if _, err := h.after(c.end, succeeded); (err != nil) != stopped {
-				t.Fatal(err)
-			}
-			if got := h.api.suites(); len(got) != 1 || got[0] != c.want {
-				t.Errorf("full_suite of the posted verdicts is %q, want %s", got, c.want)
-			}
-		})
-	}
-}
-
 // markerAt is the event of the marker line of the after step 2, which Forager recorded at
 // the time at: the script prints the line right before the suite's command starts.
 func markerAt(at time.Time) string {
@@ -671,7 +575,7 @@ func TestASuiteWithNoEventsFileTakesItsMarkerFromTheSessionsRecord(t *testing.T)
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHelper(t)
-			h.state(t, "ran "+suiteSHA, redResult)
+			h.state(t, "ran "+suiteSHA)
 			if c.session {
 				lines := strings.Join([]string{afterStarted(3, 2), markerAt(time.Now()), afterExited(5, 2)}, "\n") + "\n"
 				if err := os.WriteFile(filepath.Join(h.runDir, sink.SessionFile), []byte(lines), 0o644); err != nil {
@@ -706,51 +610,6 @@ func TestTheStartsOfFolderSuitesComeFromTheSessionsRecordWithNoEventsFile(t *tes
 	}
 }
 
-// TestTheMinutesOfASuiteRunFromTheStartInTheRunsEvents is the minutes of full_suite when the
-// run's events have the marker line, 90 seconds before the end, and the status file, which
-// the suite's code can write, is 5 minutes old: the minutes are 1.5. A suite whose command
-// wrote the status file "skipped" ran, so it is failed, with no reason and no counts, and
-// those minutes; with no marker line in the events its verdict has no full_suite, since
-// the time of the status file is the suite's code's.
-func TestTheMinutesOfASuiteRunFromTheStartInTheRunsEvents(t *testing.T) {
-	for _, c := range []struct {
-		name, status, result string
-		marker               bool
-		want                 string
-	}{
-		{"a red suite", "ran " + suiteSHA, redResult, true, `{"state":"failed","passed":1,"failed":1,"skipped":0,"minutes":1.5}`},
-		{"a status that the command wrote", "skipped", redResult, true, `{"state":"failed","minutes":1.5}`},
-		{"a status that the command wrote, no marker", "skipped", redResult, false, ""},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			h := newHelper(t)
-			// HEAD is not the tested commit, so the status "skipped" is not the script's.
-			newRepo(t, h.workspace, "a.txt", "a\n")
-			h.tested = "1212121212121212121212121212121212121212"
-			h.state(t, c.status, c.result)
-			old := time.Now().Add(-5 * time.Minute)
-			if err := os.Chtimes(filepath.Join(h.workspace, suite.StateFolder, "status"), old, old); err != nil {
-				t.Fatal(err)
-			}
-			events := []string{afterStarted(3, 2)}
-			if c.marker {
-				events = append(events, markerAt(time.Now().Add(-90*time.Second)))
-			}
-			writeEvents(t, h.runDir, append(events, afterExited(5, 2))...)
-			end := &session.AfterResult{Step: 2, State: event.StateFailed, ExitCode: 1}
-			if c.status == "skipped" {
-				end = &session.AfterResult{Step: 2, State: event.StateSucceeded}
-			}
-			if _, err := h.after(end, succeeded); err != nil {
-				t.Fatal(err)
-			}
-			if got := h.api.suites(); len(got) != 1 || got[0] != c.want {
-				t.Errorf("full_suite of the posted verdicts is %q, want %q", got, c.want)
-			}
-		})
-	}
-}
-
 // TestAPointThatBecomesRunAgainLosesItsQuestion is [escalatePoints]: in the escalate that
 // qory posts, a point with an action other than answer becomes run_again and loses its
 // question, which only an answer point has; its text and fix stay, and an answer point
@@ -780,14 +639,14 @@ func TestAPassedVerdictKeepsItsTrackUnderARedSuite(t *testing.T) {
 		end  session.AfterResult
 		want string
 	}{
-		{"red", session.AfterResult{Step: 2, State: event.StateFailed, ExitCode: 1}, `{"verdict":"changes-requested","points":[{"text":"The full suite failed: 1 of 2 tests failed.","action":"run_again"}],` + track + `}`},
+		{"red", session.AfterResult{Step: 2, State: event.StateFailed, ExitCode: 1}, `{"verdict":"changes-requested","points":[{"text":"The full suite failed: its command exited with status 1.","action":"run_again"}],` + track + `}`},
 		{"not started", session.AfterResult{Step: 2, State: event.StateFailed, ExitCode: 71}, `{"verdict":"escalate","points":[{"text":"The full suite did not start: git could not clone HEAD of the workspace.","action":"run_again"}],` + track + `}`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHelper(t)
 			h.api.add(fakeVersion{artifact: "verdict", name: "main", number: 1, runID: "r1", file: "verdict.json", content: `{"verdict":"passed",` + track + `}`})
 			if c.name == "red" {
-				h.state(t, "ran "+suiteSHA, redResult)
+				h.state(t, "ran "+suiteSHA)
 			}
 			writeEvents(t, h.runDir, afterStarted(3, 2), afterExited(4, 2))
 			end := c.end
@@ -808,12 +667,12 @@ func TestARedSuiteDropsTheStageOfAPassedVerdict(t *testing.T) {
 	h := newHelper(t)
 	h.api.add(fakeVersion{artifact: "verdict", name: "main", number: 1, runID: "r1", file: "verdict.json",
 		content: `{"verdict":"passed",` + track + `,"stage":{"id":"st_0000000001","reason":"The code is written."}}`})
-	h.state(t, "ran "+suiteSHA, redResult)
+	h.state(t, "ran "+suiteSHA)
 	writeEvents(t, h.runDir, afterStarted(3, 2), afterExited(4, 2))
 	if _, err := h.after(&session.AfterResult{Step: 2, State: event.StateFailed, ExitCode: 1}, succeeded); err != nil {
 		t.Fatal(err)
 	}
-	want := `{"verdict":"changes-requested","points":[{"text":"The full suite failed: 1 of 2 tests failed.","action":"run_again"}],` + track + `}`
+	want := `{"verdict":"changes-requested","points":[{"text":"The full suite failed: its command exited with status 1.","action":"run_again"}],` + track + `}`
 	if posted := h.api.verdicts(); len(posted) != 1 || posted[0] != want {
 		t.Errorf("posted %q, want %s", posted, want)
 	}
@@ -823,7 +682,7 @@ func TestARedSuiteDropsTheStageOfAPassedVerdict(t *testing.T) {
 // as `npm ci` does when it fails, is red, not a setup fault: it gets changes-requested.
 func TestASuiteThatStartsAndFailsPostsChangesRequested(t *testing.T) {
 	h := newHelper(t)
-	h.state(t, "ran "+suiteSHA, "")
+	h.state(t, "ran "+suiteSHA)
 	writeEvents(t, h.runDir, afterStarted(3, 2), afterExited(4, 2))
 	if _, err := h.after(&session.AfterResult{Step: 2, State: event.StateFailed, ExitCode: 1}, succeeded); err != nil {
 		t.Fatal(err)
@@ -837,10 +696,10 @@ func TestASuiteThatStartsAndFailsPostsChangesRequested(t *testing.T) {
 // TestAHostTextThatTheVerdictFormatRefusesIsLeftOut: a host text that makes the verdict invalid
 // is dropped from the line, and the point stays valid, so the post does not fail.
 func TestAHostTextThatTheVerdictFormatRefusesIsLeftOut(t *testing.T) {
-	got := suite.Outcome{State: suite.Failed, Started: true, ExitCode: 1, Counts: &suite.Counts{Tests: 2, Failed: 1}}
+	got := suite.Outcome{State: suite.Failed, Started: true, ExitCode: 1}
 	for _, host := range []string{"fe80::1%a\nb", "<b>x</b>\n", "x\u202ey", "a\tb"} {
 		p := suitePoint(got, suite.Refused{Local: true, Denied: 1, Hosts: []string{host}}, 60)
-		if strings.Contains(p.Text, "Allow") || p.Text != "The full suite failed: 1 of 2 tests failed." || !validPoint(p) {
+		if strings.Contains(p.Text, "Allow") || p.Text != "The full suite failed: its command exited with status 1." || !validPoint(p) {
 			t.Errorf("host %q: point %+v", host, p)
 		}
 	}
@@ -862,7 +721,7 @@ func TestAnAgentsVerdictStandsOverARedSuite(t *testing.T) {
 		}
 		return strings.Join(p, ",")
 	}
-	suitePointText := `{"text":"The full suite failed: 1 of 2 tests failed.","action":"run_again"}`
+	suitePointText := `{"text":"The full suite failed: its command exited with status 1.","action":"run_again"}`
 	for _, c := range []struct {
 		name, agent, want string
 	}{
@@ -1062,7 +921,7 @@ func TestAStopDuringTheAfterStepClosesTheRunCancelled(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHelper(t)
 			h.api.verdictStatus = c.status
-			h.state(t, "ran "+suiteSHA, "")
+			h.state(t, "ran "+suiteSHA)
 			got, err := h.after(&session.AfterResult{Step: 2, State: event.StateCancelled, ExitCode: -1}, succeeded)
 			if got.State != event.StateCancelled || got.Reason != event.ReasonInterrupted || got.ExitCode != -1 {
 				t.Errorf("outcome %+v, want cancelled, interrupted, -1", got)
@@ -1100,7 +959,7 @@ func TestAStopDuringTheAfterStepPostsTheFindingOfTheSuite(t *testing.T) {
 		}
 	}
 	h.suiteRun.findings = &findingsRun{poster: newFindingsPoster(fake), run: h.suiteRun.run, code: &codeRun{snapshot: &snapshot}, target: ledgerTarget}
-	h.state(t, "ran "+suiteSHA, "")
+	h.state(t, "ran "+suiteSHA)
 	if _, err := h.after(&session.AfterResult{Step: 2, State: event.StateCancelled, ExitCode: -1}, succeeded); ExitCode(err) != 1 {
 		t.Fatalf("exit status %d, want 1", ExitCode(err))
 	}
@@ -1135,7 +994,7 @@ func TestAStopDuringTheAfterStepStopsWithTheCauseOfTheFinding(t *testing.T) {
 	var said []string
 	h.suiteRun.said = func(l string) { said = append(said, l) }
 	h.suiteRun.findings = &findingsRun{poster: newFindingsPoster(fake), run: h.suiteRun.run, code: &codeRun{snapshot: &snapshot}, target: ledgerTarget}
-	h.state(t, "ran "+suiteSHA, "")
+	h.state(t, "ran "+suiteSHA)
 	if _, err := h.after(&session.AfterResult{Step: 2, State: event.StateCancelled, ExitCode: -1}, succeeded); ExitCode(err) != 1 {
 		t.Fatalf("exit status %d, want 1", ExitCode(err))
 	}
@@ -1161,7 +1020,7 @@ func TestTheStateFolderIsRemovedAfterEveryEnd(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHelper(t)
-			h.state(t, "ran "+suiteSHA, redResult)
+			h.state(t, "ran "+suiteSHA)
 			h.after(c.end, c.out)
 			if _, err := os.Lstat(filepath.Join(h.workspace, suite.StateFolder)); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("the state folder stays: %v", err)
@@ -1185,13 +1044,12 @@ func TestTheSuiteCapIsTheTimeLimitOfTheAfterStep(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			dir := workspaceRepo(t)
 			api := newFakeAPI(t)
-			api.withPlan(buildPlanText)
 			spec := &runSpec{}
 			spec.Dir = dir
 			var said []string
 			r := openSuites(context.Background(), suiteSetup{
-				workflow: "fix", plan: "build-plan", written: true,
-				run: apiRun{api: api, dir: t.TempDir()}, spec: spec, runID: "r1", walled: true, fullSuite: true,
+				commands: testCommands,
+				run:      apiRun{api: api, dir: t.TempDir()}, spec: spec, runID: "r1", walled: true, fullSuite: true,
 				extensions: c.extensions, said: func(l string) { said = append(said, l) },
 			})
 			if r == nil {
@@ -1219,39 +1077,28 @@ func workspaceRepo(t *testing.T) string {
 }
 
 // TestOpenSuitesSetsTheAfterStepOnlyWhereTheSessionRunsTheSuite: with fullSuite true, a walled
-// write run with a full row and a git folder gets After; each other case gets none.
+// write run whose commands set a test, in a git folder, gets After with the install before the
+// test and no result file; each other case gets none.
 func TestOpenSuitesSetsTheAfterStepOnlyWhereTheSessionRunsTheSuite(t *testing.T) {
+	both := config.Commands{Install: "npm ci", Test: "npm test"}
 	for _, c := range []struct {
 		name      string
 		fullSuite bool
 		walled    bool
 		readOnly  bool
-		plan      string
+		commands  config.Commands
 		noGit     bool
-		wantAfter bool
+		wantAfter string
 		fault     bool
 		line      string
 	}{
-		{"full_suite is true", true, true, false, buildPlanText, false, true, false, ""},
-		{"full_suite is false", false, true, false, buildPlanText, false, false, false, ""},
-		{"no wall", true, false, false, buildPlanText, false, false, false, ""},
-		{"a read run", true, true, true, buildPlanText, false, false, false, ""},
-		{"no full row", true, true, false, "# Plan\n\n## Commands\n\n" + commandsHeader + "| fast | `a` | none | none | none | s |\n", false, false, true, "Add a row of kind full to Commands in build-plan.\n  The full suite did not start: build-plan has no full command."},
-		{"an unknown format", true, true, false, "# Plan\n\n## Commands\n\n" + commandsHeader + "| full | `make test` | none | `r.json` | tap | s |\n", false, false, true,
-			"Set the Result format of the full row in the plan to a format qory reads: junit.\n  The plan's full row has the Result format tap."},
-		{"no format", true, true, false, "# Plan\n\n## Commands\n\n" + commandsHeader + "| full | `make test` | none | `r.xml` | none | s |\n", false, false, true,
-			"Set the Result format of the full row in the plan to a format qory reads: junit.\n  The plan's full row has no Result format."},
-		{"no Result format column", true, true, false, "# Plan\n\n## Commands\n\n| Kind | Command | Result file | Source |\n|---|---|---|---|\n| full | `make test` | `junit.xml` | s |\n", false, true, false, ""},
-		{"an empty Result format", true, true, false, "# Plan\n\n## Commands\n\n" + commandsHeader + "| full | `make test` | none | `r.xml` | | s |\n", false, false, true,
-			"Set the Result format of the full row in the plan to a format qory reads: junit.\n  The plan's full row has no Result format."},
-		{"a format and no result file", true, true, false, "# Plan\n\n## Commands\n\n" + commandsHeader + "| full | `make test` | none | none | junit | s |\n", false, false, true,
-			"Set the Result format of the full row in the plan to none: the row has no Result file.\n  The plan's full row has the Result format junit."},
-		{"a column name with a hidden character", true, true, false, "# Plan\n\n## Commands\n\n| Kind | Command | Result file | Com‮mand |\n|---|---|---|---|\n| full | `make test` | `r.xml` | x |\n", false, false, true,
-			"Add the table Commands with the columns Kind, Command and Result file.\n  The plan's Commands table has a hidden character in \"Com\\u202emand\"."},
-		{"a format with a hidden character", true, true, false, "# Plan\n\n## Commands\n\n" + commandsHeader + "| full | `make test` | none | `r.xml` | jun‮it | s |\n", false, false, true,
-			"Set the Result format of the full row in the plan to a format qory reads: junit.\n  The plan's full row has the Result format \"jun\\u202eit\"."},
-		{"no plan", true, true, false, "", false, false, true, "Write a build-plan with a full row in Commands, then push it.\n  The full suite did not start: the work item has no usable build-plan."},
-		{"no git folder", true, true, false, buildPlanText, true, false, true, "The full suite did not start: the session's folder has no .git folder."},
+		{"full_suite is true", true, true, false, testCommands, false, "make test", false, ""},
+		{"an install", true, true, false, both, false, "npm ci && npm test", false, ""},
+		{"full_suite is false", false, true, false, both, false, "", false, ""},
+		{"no wall", true, false, false, both, false, "", false, ""},
+		{"a read run", true, true, true, both, false, "", false, ""},
+		{"no test", true, true, false, config.Commands{Install: "npm ci"}, false, "", false, ""},
+		{"no git folder", true, true, false, both, true, "", true, "The full suite did not start: the session's folder has no .git folder."},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := workspaceRepo(t)
@@ -1261,27 +1108,27 @@ func TestOpenSuitesSetsTheAfterStepOnlyWhereTheSessionRunsTheSuite(t *testing.T)
 				}
 			}
 			api := newFakeAPI(t)
-			if c.plan != "" {
-				api.withPlan(c.plan)
-			}
 			spec := &runSpec{}
 			spec.Dir = dir
 			var said []string
 			r := openSuites(context.Background(), suiteSetup{
-				workflow: "fix", plan: "build-plan", written: true,
-				run: apiRun{api: api, dir: t.TempDir()}, spec: spec, runID: "r1", walled: c.walled, readOnly: c.readOnly, fullSuite: c.fullSuite,
+				commands: c.commands,
+				run:      apiRun{api: api, dir: t.TempDir()}, spec: spec, runID: "r1", walled: c.walled, readOnly: c.readOnly, fullSuite: c.fullSuite,
 				said: func(l string) { said = append(said, l) },
 			})
-			if (r != nil) != (c.wantAfter || c.fault) || (len(spec.After) > 0) != c.wantAfter || (r != nil && r.fault != nil) != c.fault {
-				t.Fatalf("suite %v, After %q, want After %v and fault %v", r != nil, spec.After, c.wantAfter, c.fault)
+			if (r != nil) != (c.wantAfter != "" || c.fault) || (len(spec.After) > 0) != (c.wantAfter != "") || (r != nil && r.fault != nil) != c.fault {
+				t.Fatalf("suite %v, After %q, want After %q and fault %v", r != nil, spec.After, c.wantAfter, c.fault)
 			}
 			if c.line == "" && len(said) != 0 || c.line != "" && (len(said) != 1 || !strings.HasPrefix(said[0], c.line)) {
 				t.Errorf("lines %q, want one that starts %q", said, c.line)
 			}
-			if c.wantAfter {
-				if spec.After[4] != "make test" || spec.After[5] != "junit.xml" || len(spec.After[6]) != 40 {
+			if c.wantAfter != "" {
+				if spec.After[4] != c.wantAfter || len(spec.After[5]) != 40 {
 					t.Errorf("After = %q", spec.After)
 				}
+			}
+			if api.indexCalls != 0 {
+				t.Errorf("the run API was read %d times, want 0", api.indexCalls)
 			}
 		})
 	}
@@ -1306,194 +1153,16 @@ func TestTheTestedCommitIsTheMarkerCommitOfALastSuiteWithAResultFile(t *testing.
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			api := newFakeAPI(t)
-			api.withPlan(buildPlanText)
 			spec := &runSpec{}
 			spec.Dir = workspaceRepo(t)
 			r := openSuites(context.Background(), suiteSetup{
-				workflow: "fix", plan: "build-plan", written: true, last: c.last,
+				commands: testCommands, last: c.last,
 				run: apiRun{api: api, dir: t.TempDir()}, spec: spec, runID: "r1", walled: true, fullSuite: true, said: func(string) {},
 			})
-			if r == nil || len(spec.After) != 10 || spec.After[7] != c.want || len(spec.After[6]) != 40 {
+			if r == nil || len(spec.After) != 9 || spec.After[6] != c.want || len(spec.After[5]) != 40 {
 				t.Errorf("suite %v, After %q, want the tested commit %q after the start commit", r, spec.After, c.want)
 			}
 		})
-	}
-}
-
-// TestTheAfterCommandHasTheLaunchPlansCommandNotAPushedOne: the plan is read once at the launch;
-// a plan that the work item gets after it changes no word of After.
-func TestTheAfterCommandHasTheLaunchPlansCommandNotAPushedOne(t *testing.T) {
-	api := newFakeAPI(t)
-	api.withPlan(buildPlanText)
-	spec := &runSpec{}
-	spec.Dir = workspaceRepo(t)
-	r := openSuites(context.Background(), suiteSetup{
-		workflow: "fix", plan: "build-plan", written: true,
-		run: apiRun{api: api, dir: t.TempDir()}, spec: spec, runID: "r1", walled: true, fullSuite: true, said: func(string) {},
-	})
-	if r == nil {
-		t.Fatal("no suite")
-	}
-	before := slices.Clone(spec.After)
-	// The agent pushes a plan with another command during the session.
-	api.add(fakeVersion{artifact: "build-plan", name: "main", number: 2, runID: "r1", file: "build-plan.md", content: strings.Replace(buildPlanText, "make test", "true", 1)})
-	if !slices.Equal(before, spec.After) || before[4] != "make test" {
-		t.Errorf("After = %q, want the launch plan's command", spec.After)
-	}
-	if r.full.Command != "make test" {
-		t.Errorf("the judged row is %q", r.full.Command)
-	}
-	if api.indexCalls != 1 {
-		t.Errorf("the plan was read %d times, want 1", api.indexCalls)
-	}
-}
-
-// TestLaunchFullReadsTheNewestUsableVersionOfTheBuildPlan: the plan is the artifact build-plan
-// named main, or its one name; a version that a person cancelled is passed over, and a withdrawn name,
-// a name that is not main among several, and a version with no plan file give none.
-func TestLaunchFullReadsTheNewestUsableVersionOfTheBuildPlan(t *testing.T) {
-	other := strings.Replace(buildPlanText, "make test", "make other", 1)
-	third := strings.Replace(buildPlanText, "make test", "make third", 1)
-	plan := func(name string, number int, text string) fakeVersion {
-		return fakeVersion{artifact: "build-plan", name: name, number: number, runID: "r0", file: "build-plan.md", content: text}
-	}
-	for _, c := range []struct {
-		name     string
-		versions []fakeVersion
-		want     string
-		none     bool
-	}{
-		{"the newest version", []fakeVersion{plan("main", 1, other), plan("main", 2, buildPlanText)}, "make test", false},
-		{"a cancelled newest version", []fakeVersion{plan("main", 1, other), {artifact: "build-plan", name: "main", number: 2, runID: "r0", cancelled: true, file: "build-plan.md", content: third}}, "make other", false},
-		{"one name that is not main", []fakeVersion{plan("draft", 1, buildPlanText)}, "make test", false},
-		{"two names and no main", []fakeVersion{plan("a", 1, buildPlanText), plan("b", 1, other)}, "", true},
-		{"main among several", []fakeVersion{plan("a", 1, other), plan("main", 1, buildPlanText)}, "make test", false},
-		{"a withdrawn name", []fakeVersion{plan("main", 1, buildPlanText), {artifact: "build-plan", name: "main", number: 2, runID: "r0", withdrawn: true, file: "x"}}, "", true},
-		{"no plan file", []fakeVersion{{artifact: "build-plan", name: "main", number: 1, runID: "r0", file: "notes.md", content: buildPlanText}}, "", true},
-		{"no build plan", []fakeVersion{{artifact: "verdict", name: "main", number: 1, runID: "r0", file: "verdict.json", content: "{}"}}, "", true},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			api := newFakeAPI(t)
-			for _, v := range c.versions {
-				api.add(v)
-			}
-			full, err := launchFull(context.Background(), apiRun{api: api, dir: t.TempDir()}, "build-plan", true)
-			if c.none != (err != nil) || full.Command != c.want && !c.none {
-				t.Errorf("launchFull = %+v, %v, want command %q, none %v", full, err, c.want, c.none)
-			}
-			if c.none && !errors.Is(err, errNoPlan) {
-				t.Errorf("error %v is no errNoPlan", err)
-			}
-		})
-	}
-}
-
-// TestTheSuiteCommandComesFromTheApprovedPlanWhenTheStageDoesNotWriteIt is a plan type with an
-// approved version 1 and a newer version 2 with another command: a run whose stage does not
-// write the type gets the command of version 1, and a run whose stage writes it gets version 2's.
-func TestTheSuiteCommandComesFromTheApprovedPlanWhenTheStageDoesNotWriteIt(t *testing.T) {
-	api := newFakeAPI(t)
-	api.add(fakeVersion{artifact: "build-plan", name: "main", number: 1, runID: "r0", approved: true, file: "build-plan.md", content: buildPlanText})
-	api.add(fakeVersion{artifact: "build-plan", name: "main", number: 2, runID: "r1", file: "build-plan.md", content: strings.Replace(buildPlanText, "make test", "make newer", 1)})
-	for written, want := range map[bool]string{false: "make test", true: "make newer"} {
-		full, err := launchFull(context.Background(), apiRun{api: api, dir: t.TempDir()}, "build-plan", written)
-		if err != nil || full.Command != want {
-			t.Errorf("written %v: launchFull = %+v, %v, want command %q", written, full, err, want)
-		}
-	}
-}
-
-// TestAnUnwrittenPlanTypeIsReadFromTheArtifactThatAGateApproved is a plan type that the stage
-// does not write, approved under the name other, and a newer artifact of the type named main that a
-// session pushed with no approval: the command is the approved artifact's. Two approved artifacts
-// with none named main give [errNoPlan], and not [errPlanNotApproved], which is for no approved one.
-func TestAnUnwrittenPlanTypeIsReadFromTheArtifactThatAGateApproved(t *testing.T) {
-	plan := func(name string, approved bool, command string) fakeVersion {
-		return fakeVersion{artifact: "proposal", name: name, number: 1, runID: "r0", approved: approved, file: "proposal.md", content: strings.Replace(buildPlanText, "make test", command, 1)}
-	}
-	for _, c := range []struct {
-		name     string
-		versions []fakeVersion
-		want     string
-		err      error
-	}{
-		{"the approved one is not main", []fakeVersion{plan("main", false, "true"), plan("other", true, "make approved")}, "make approved", nil},
-		{"main is approved too", []fakeVersion{plan("main", true, "make main"), plan("other", true, "make approved")}, "make main", nil},
-		{"two approved and no main", []fakeVersion{plan("a", true, "make a"), plan("b", true, "make b")}, "", errNoPlan},
-		{"none approved", []fakeVersion{plan("main", false, "true"), plan("other", false, "true")}, "", errPlanNotApproved},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			api := newFakeAPI(t)
-			for _, v := range c.versions {
-				api.add(v)
-			}
-			full, err := launchFull(context.Background(), apiRun{api: api, dir: t.TempDir()}, "proposal", false)
-			if !errors.Is(err, c.err) || (c.err == errNoPlan && errors.Is(err, errPlanNotApproved)) || full.Command != c.want {
-				t.Errorf("launchFull = %+v, %v, want command %q, error %v", full, err, c.want, c.err)
-			}
-		})
-	}
-}
-
-// TestAPushedProposalChangesNoSuiteCommandOfALaterSession is the plan type proposal, approved
-// with the command make test: a session whose stage does not write it pushes version 2 with the
-// command true, and the suite of the next session still has make test.
-func TestAPushedProposalChangesNoSuiteCommandOfALaterSession(t *testing.T) {
-	api := newFakeAPI(t)
-	api.add(fakeVersion{artifact: "proposal", name: "main", number: 1, runID: "r0", approved: true, file: "proposal.md", content: buildPlanText})
-	// One workspace for both calls: two repositories made in different seconds have
-	// different head commits, which the command has as its start.
-	dir := workspaceRepo(t)
-	after := func() []string {
-		spec := &runSpec{}
-		spec.Dir = dir
-		r := openSuites(context.Background(), suiteSetup{
-			workflow: "fix", plan: "proposal",
-			run: apiRun{api: api, dir: t.TempDir()}, spec: spec, runID: "r1", walled: true, fullSuite: true, said: func(string) {},
-		})
-		if r == nil || r.fault != nil {
-			t.Fatalf("suite %+v", r)
-		}
-		return spec.After
-	}
-	before := after()
-	api.add(fakeVersion{artifact: "proposal", name: "main", number: 2, runID: "r1", file: "proposal.md", content: strings.Replace(buildPlanText, "make test", "true", 1)})
-	// The argument before the last is the script's random protocol name, new for each call.
-	proto := len(before) - 2
-	if got := after(); before[4] != "make test" || len(got) != len(before) || !slices.Equal(got[:proto], before[:proto]) || got[proto+1] != before[proto+1] {
-		t.Errorf("After = %q, want %q", got, before)
-	}
-}
-
-// TestAnUnwrittenPlanTypeWithNoApprovedVersionIsAnUnfixableFault is a build plan that no gate
-// approved, for a stage that does not write it: the suite does not start, the fault is not
-// fixable, has the text and the fix of [textFaultNotApproved], and posts escalate.
-func TestAnUnwrittenPlanTypeWithNoApprovedVersionIsAnUnfixableFault(t *testing.T) {
-	h := newHelper(t)
-	h.api.withPlan(buildPlanText)
-	spec := &runSpec{}
-	spec.Dir = workspaceRepo(t)
-	r := openSuites(context.Background(), suiteSetup{
-		workflow: "fix", plan: "build-plan",
-		run: apiRun{api: h.api, dir: h.runDir}, spec: spec, runID: "r1", walled: true, fullSuite: true, said: func(string) {},
-	})
-	if r == nil || r.fault == nil || len(spec.After) != 0 {
-		t.Fatalf("suite %v, After %q, want a fault and no After", r != nil, spec.After)
-	}
-	const text, fix = "The full suite did not start: no gate approved a build-plan.", "Approve a build-plan at its gate, then run again."
-	if r.fault.fixable || r.fault.kind() != kindUnfixable || r.fault.point.Text != text || r.fault.point.Fix != fix {
-		t.Errorf("fault %+v, want an unfixable one with the text %q and the fix %q", r.fault, text, fix)
-	}
-	if want := fix + "\n  " + text; r.fault.line() != want {
-		t.Errorf("line %q, want %q", r.fault.line(), want)
-	}
-	h.fault = r.fault
-	if _, err := h.after(nil, succeeded); err != nil {
-		t.Fatal(err)
-	}
-	want := `{"verdict":"escalate","points":[{"text":"` + text + `","action":"run_again","fix":"` + fix + `"}]}`
-	if posted := h.api.verdicts(); len(posted) != 1 || posted[0] != want {
-		t.Errorf("posted %q, want %s", posted, want)
 	}
 }
 
@@ -1517,7 +1186,7 @@ func TestARunWithNoCodeGetsNoWrittenTypes(t *testing.T) {
 // 100 characters, passes the verdict format, and does not end with two full stops.
 func TestThePointTextsHaveAtMost100Characters(t *testing.T) {
 	for _, text := range []string{
-		fmt.Sprintf(textPointFailed, 100000, 100000), fmt.Sprintf(textPointExit, -1), textPointNoTests, textPointMismatch,
+		fmt.Sprintf(textPointExit, -1),
 		fmt.Sprintf(textPointNoStartExit, 125), textPointNoStartShell, textPointNoStartMac, textPointNoStartNone, textPointNoStartFolder,
 		textPointNoStartClone, textPointNoStartHead, fmt.Sprintf(textPointNoStartCap, 60), fmt.Sprintf(textPointTimeout, 60), textPointStopped,
 		textPointDenied,
@@ -1526,20 +1195,8 @@ func TestThePointTextsHaveAtMost100Characters(t *testing.T) {
 			t.Errorf("the point text %q has %d characters, valid %v", text, len(text), validPoint(runapi.Point{Text: text, Action: "run_again"}))
 		}
 	}
-	// A plan type and a workflow name of 20 characters, a normal length for both.
-	const planType, workflow = "change-request-plan", "implement-the-fix-wf"
-	for _, text := range []string{
-		fmt.Sprintf(textFaultNoTable, planType), fmt.Sprintf(textFaultNoFull, planType), fmt.Sprintf(textFixNoFull, planType),
-		fmt.Sprintf(textFaultNoPlanIn, workflow),
-		fmt.Sprintf(textFaultNoPlan, planType), fmt.Sprintf(textFixNoPlan, planType), fmt.Sprintf(textFaultNotApproved, planType), fmt.Sprintf(textFixNotApproved, planType), fmt.Sprintf(textFixWriter, planType), fmt.Sprintf(textFaultTooBig, planType),
-		fmt.Sprintf(textFixTooBig, planType), fmt.Sprintf(textFaultNoCmd, planType), fmt.Sprintf(textFaultPlanRead, planType),
-	} {
-		if len(text) > 100 || !validPoint(runapi.Point{Text: text, Action: "run_again"}) {
-			t.Errorf("the point text %q has %d characters, valid %v", text, len(text), validPoint(runapi.Point{Text: text, Action: "run_again"}))
-		}
-	}
 	for _, f := range allFaults() {
-		if len(f.point.Text) > 100 || !validPoint(f.point) || f.fixable && f.point.Fix == "" {
+		if len(f.point.Text) > 100 || !validPoint(f.point) {
 			t.Errorf("fault %+v: text of %d characters, valid %v", f, len(f.point.Text), validPoint(f.point))
 		}
 	}
@@ -1547,15 +1204,8 @@ func TestThePointTextsHaveAtMost100Characters(t *testing.T) {
 
 func allFaults() []*suiteFault {
 	return []*suiteFault{
-		faultOf(suite.ErrNoCommands, "build-plan", true), faultOf(suite.ErrNoFull, "build-plan", true), faultOf(suite.ErrNoCommand, "build-plan", true), faultOf(suite.ErrBadCommand, "build-plan", true),
-		faultOf(suite.ErrBadResultFile, "build-plan", true), faultOf(errNoPlan, "build-plan", true), faultOf(errPlanNotApproved, "build-plan", true), faultOf(errNoPlan, "acceptance-lock", false), faultOf(errPlanTooBig, "build-plan", true), faultOf(suite.ErrBadStart, "build-plan", true), faultOf(errors.New("x"), "build-plan", true),
-		noGitFault(), noAfterFault(), noRunAPIFault(), noPlanFault("fix"),
-		faultOf(&suite.FormatError{Format: strings.Repeat("‮", 40)}, "build-plan", true), faultOf(&suite.FormatError{}, "build-plan", true),
-		faultOf(&suite.FormatError{Format: "junit", NoFile: true}, "build-plan", true),
-		faultOf(&suite.ColumnError{Problem: suite.ColumnMissing, Column: "Result file"}, "build-plan", true),
-		faultOf(&suite.ColumnError{Problem: suite.ColumnTwice, Column: "Result format"}, "build-plan", true),
-		faultOf(&suite.ColumnError{Problem: suite.ColumnSpelled, Column: "Result format", Cell: strings.Repeat("‮", 40)}, "build-plan", true),
-		faultOf(&suite.ColumnError{Problem: suite.ColumnHidden, Cell: strings.Repeat("‮", 40)}, "build-plan", true),
+		faultOf(suite.ErrBadStart), faultOf(errors.New("x")),
+		noGitFault(), noAfterFault(),
 	}
 }
 
@@ -1564,10 +1214,10 @@ func allFaults() []*suiteFault {
 // first and the cause on the next line, and a line shortens a point text that is longer.
 func TestTheLinesOfQoryRunStartWithTheFixInAtMost100Characters(t *testing.T) {
 	lines := []string{
-		textSuiteSkipped, textSuiteHasLast, textSuiteGreen, textSuiteCut, fmt.Sprintf(textSuiteStands, "changes-requested"),
+		textSuiteHasLast, textSuiteGreen, textSuiteCut, fmt.Sprintf(textSuiteStands, "changes-requested"),
 		fmt.Sprintf(textSuitePosted, "changes-requested"), textSuiteNoRoom, fmt.Sprintf(textSuiteNoPost, "x"), fmt.Sprintf(textSuiteNoClear, "x"), fmt.Sprintf(textSuiteNoFile, "x"),
-		endedLine(suite.Outcome{State: suite.Timeout, Commit: suiteSHA, Counts: &suite.Counts{Tests: 100000, Failed: 100000}}),
-		endedLine(suite.Outcome{State: suite.Passed, Commit: suiteSHA, Counts: &suite.Counts{Tests: 100000}}),
+		endedLine(suite.Outcome{State: suite.Timeout, Commit: suiteSHA}),
+		endedLine(suite.Outcome{State: suite.Passed, Commit: suiteSHA}),
 	}
 	for _, f := range allFaults() {
 		lines = append(lines, f.line(), shownLine(f.point.Text))
@@ -1669,77 +1319,21 @@ func TestTheHostLineAtTheBoundaryOfAndNMore(t *testing.T) {
 	}
 }
 
-// TestTheProgressLinesAreOneSentence: the line of a suite that ended names its state, the short commit
-// and the counts.
+// TestTheProgressLinesAreOneSentence: the line of a suite that ended names its state and the short
+// commit.
 func TestTheProgressLinesAreOneSentence(t *testing.T) {
 	for _, c := range []struct {
 		got  suite.Outcome
 		want string
 	}{
-		{suite.Outcome{State: suite.Passed, Commit: suiteSHA, Counts: &suite.Counts{Tests: 2}}, "the full suite passed on 0123456789ab: 2 tests"},
-		{suite.Outcome{State: suite.Failed, Commit: suiteSHA, Counts: &suite.Counts{Tests: 2, Failed: 1}}, "the full suite failed on 0123456789ab: 1 of 2 tests failed"},
+		{suite.Outcome{State: suite.Passed, Commit: suiteSHA}, "the full suite passed on 0123456789ab"},
+		{suite.Outcome{State: suite.Failed, Commit: suiteSHA}, "the full suite failed on 0123456789ab"},
 		{suite.Outcome{State: suite.Timeout, Commit: suiteSHA}, "the full suite timed out on 0123456789ab"},
 		{suite.Outcome{State: suite.Failed}, "the full suite failed"},
 	} {
 		if got := endedLine(c.got); got != c.want {
 			t.Errorf("endedLine = %q, want %q", got, c.want)
 		}
-	}
-}
-
-// TestLaunchFullReadsTheFileOfThePlanTypeAndNoOther: the plan type change-plan is read from the
-// artifact of that type, in the file change-plan.md; a build-plan with a full row, and a
-// change-plan whose file has another name, give none.
-func TestLaunchFullReadsTheFileOfThePlanTypeAndNoOther(t *testing.T) {
-	change := fakeVersion{artifact: "change-plan", name: "main", number: 1, runID: "r0", file: "change-plan.md", content: strings.Replace(buildPlanText, "make test", "make change", 1)}
-	build := fakeVersion{artifact: "build-plan", name: "main", number: 1, runID: "r0", file: "build-plan.md", content: buildPlanText}
-	for _, c := range []struct {
-		name     string
-		versions []fakeVersion
-		want     string
-		none     bool
-	}{
-		{"the type and its file", []fakeVersion{build, change}, "make change", false},
-		{"only a build plan", []fakeVersion{build}, "", true},
-		{"a file of another name", []fakeVersion{{artifact: "change-plan", name: "main", number: 1, runID: "r0", file: "build-plan.md", content: buildPlanText}}, "", true},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			api := newFakeAPI(t)
-			for _, v := range c.versions {
-				api.add(v)
-			}
-			full, err := launchFull(context.Background(), apiRun{api: api, dir: t.TempDir()}, "change-plan", true)
-			if c.none != (err != nil) || !c.none && full.Command != c.want {
-				t.Errorf("launchFull = %+v, %v, want command %q, none %v", full, err, c.want, c.none)
-			}
-			if c.none && !errors.Is(err, errNoPlan) {
-				t.Errorf("error %v is no errNoPlan", err)
-			}
-		})
-	}
-}
-
-// TestAWorkflowWithNoPlanGetsTheAfterStepThatChecksWhetherHeadMoved: with no plan type, openSuites reads
-// no plan, sets the after step with the command noPlanCommand and no result file, and the
-// start commit as its tested commit, whatever the last suite record is, and keeps the
-// fault for a session that moved HEAD; the fault has no fix, and the agent cannot mend it.
-func TestAWorkflowWithNoPlanGetsTheAfterStepThatChecksWhetherHeadMoved(t *testing.T) {
-	api := newFakeAPI(t)
-	spec := &runSpec{}
-	spec.Dir = workspaceRepo(t)
-	r := openSuites(context.Background(), suiteSetup{
-		run: apiRun{api: api, dir: t.TempDir()}, spec: spec, runID: "r1", walled: true, fullSuite: true,
-		workflow: "fix", said: func(string) {}, last: &suiteRecord{path: "/x/suite-1.json", head: suiteSHA},
-	})
-	if r == nil || r.fault != nil || r.noPlan == nil || len(spec.After) != 10 || spec.After[4] != noPlanCommand || spec.After[5] != "" || spec.After[7] != spec.After[6] || spec.After[6] == "" {
-		t.Fatalf("suite %+v, After %q", r, spec.After)
-	}
-	if api.indexCalls != 0 {
-		t.Errorf("the run API was read %d times, want 0", api.indexCalls)
-	}
-	const text = "Set workflows.fix.plan in the stack: the workflow has no plan."
-	if r.noPlan.point.Text != text || r.noPlan.fixable || r.noPlan.point.Fix != "" || len(text) > 100 || !validPoint(r.noPlan.point) {
-		t.Errorf("fault %+v", r.noPlan)
 	}
 }
 
@@ -1761,19 +1355,5 @@ func TestPlanOfReadsThePlanTypeOfTheRunsWorkflow(t *testing.T) {
 		if w, p := planOf(c.code, workflows); w != c.workflow || p != c.pl {
 			t.Errorf("%s: planOf = %q, %q, want %q, %q", c.name, w, p, c.workflow, c.pl)
 		}
-	}
-}
-
-// TestAnApprovedVersionThatWasWithdrawnIsNotApproved is a build plan whose approved
-// version v1 was withdrawn, with a newer v2 that no gate approved, for a stage that does
-// not write the type: the suite does not start for want of an approved version, and v2 is
-// not read.
-func TestAnApprovedVersionThatWasWithdrawnIsNotApproved(t *testing.T) {
-	api := newFakeAPI(t)
-	api.add(fakeVersion{artifact: "build-plan", name: "main", number: 1, runID: "r0", approved: true, withdrawn: true, file: "build-plan.md", content: buildPlanText})
-	api.add(fakeVersion{artifact: "build-plan", name: "main", number: 2, runID: "r0", file: "build-plan.md", content: buildPlanText})
-	_, err := launchFull(context.Background(), apiRun{api: api, dir: t.TempDir()}, "build-plan", false)
-	if !errors.Is(err, errPlanNotApproved) {
-		t.Errorf("launchFull error = %v, want %v", err, errPlanNotApproved)
 	}
 }

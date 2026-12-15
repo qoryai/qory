@@ -10,7 +10,7 @@ What `qory harness compose` reads and what it writes.
 | `qory-module.yaml` | the root of a module | the module: its name, its variants per runtime, the variables it exports |
 | `process.yaml` | optional; the folder root of a module that `exports.modules` lists, which makes the module a factory | a process template: its name, summary and description, the workspace type, the exported stack its workflows run on, its `qory.process/v2` process document, and optionally the artifact types its workspaces use and the schema of a run's type settings. Every command that reads the configuration checks it; the compose does not read it (§Exports) |
 | a role contract | optional; a file of a module that declares an agents role, at the path that `roles.agents.<role>.contract` in the module's `qory-module.yaml` is set to | the parts an agent needs to fill the role: level-2 headings, front-matter keys, tools, a tier, and the form of its report (§The role contract). The compose checks every agent that fills the role against it; the harness's checks read the report's form |
-| `qory.yaml`, or `harness.yaml` | the repository root, committed; the user's configuration directory and the checkout's ancestor directories, for the machine | the repository's document and the machine's: under `harness`, this repository's stack, its target and modules, or the stack it extends, the target it composes it for, the modules it appends and the workflow hooks it adds, and the runtime and model this machine composes for; under `worktree`, what a worktree of the repository needs and where the machine puts one; under `exports`, the stacks and modules this repository publishes for others, by name (§Exports); `git` and `env` (§The configuration) |
+| `qory.yaml`, or `harness.yaml` | the repository root, committed; the user's configuration directory and the checkout's ancestor directories, for the machine | the repository's document and the machine's: under `harness`, this repository's stack, its target and modules, or the stack it extends, the target it composes it for, the modules it appends and the workflow hooks it adds, and the runtime and model this machine composes for; under `worktree`, what a worktree of the repository needs and where the machine puts one; under `exports`, the stacks and modules this repository publishes for others, by name (§Exports); `git`, `env` and `commands` (§The configuration) |
 | an output | `.qory/outbox/<type>/` of the checkout, or of the working folder of a run with no repository | what a session writes for a type of its stage's outputs, which qory stores as a version of the type (§Outputs). No compose reads it |
 | a fault file | `.qory/outbox/fault.json` of the checkout, or of the working folder of a run with no repository | the reason of a session that stopped on a fault of the harness's setup, which ends the run failed with `harness_invalid` (§Outputs). No compose reads it |
 | an acceptance criteria document | the file of a version of a structured artifact type for a work item's acceptance criteria | a summary of what the work item must achieve and the criteria that say when it is achieved, each with its check (§The acceptance criteria format). No compose reads it |
@@ -223,7 +223,7 @@ schema is [config.schema.json](config.schema.json).
 | `workflows.<id>.judges` | no | `false` when a later workflow of the stage judges the work of a session of this workflow, so the session may record the verdict `escalate` or no verdict; `true` or left out otherwise. qory reads only `true` and `false`: any other value, a quoted `"no"` included, stops with `Set each value in the file to the type its key takes.` and `Line <n>: cannot unmarshal !!str into bool.` on the next line |
 | `workflows.<id>.review_group` | no | the name of the group role whose members' reports a review session of the workflow needs, such as `reviewers`: `workflows: {review-implementation: {review_group: reviewers}}`. qory expects a report from each member of the group `agents/<review_group>` whose `paths` match the change, and from every member with no `paths`. The value is one path segment with no space, `@`, or leading dot, and it is a string: any other value stops with `Set each value in the file to the type its key takes.` and `Line <n>: cannot unmarshal !!int into string.` on the next line, and a name that fails the form stops with `Set workflows.<id>.review_group to a group role.`, `A group role's name is one path segment with no space, @, or leading dot.`, `The value is <value>.` and `workflows.<id> is in <file>.` on the next three lines. The compose stops when no module of the stack declares the group role: `Change review_group of <id> to a group role.` with `No module of the stack declares the group role agents/<group>.` and `workflows.<id> is in <file>.` on the next two lines. It also stops when the group role has no member: `Fill agents/<group>, or change review_group of <id>.`, or `Fill agents/<group>.` with `You can also change review_group of <id>.` on the next line when the first line would have more than 98 characters, then `The group role agents/<group> has no member.` and `workflows.<id> is in <file>.` on the next lines |
 | `workflows.<id>.tier` | no | the tier that names the main session's model and effort for a dispatched run of the workflow: `light`, `balanced`, or `thinking`; none when left out. qory stops with an error on any other value: `Set workflows.<id>.tier to a valid tier.` with `The tiers are light, balanced, and thinking.`, `The value is <value>.` and `workflows.<id> is in <file>.` on the next three lines. qory passes nothing new to the run: Qory Apiary resolves the session's model and effort from the tier, and sends them as it sends the session's model. `qory run` does not read it |
-| `workflows.<id>.plan` | no | the artifact type whose launch version sets what a dispatched run of the workflow may push, such as `build-plan`: lowercase letters and digits in groups joined by single hyphens, starting with a letter, 64 bytes at most; none when left out. Only a workflow with `access: write` names one. qory stops with an error on a value that is no artifact type: `Set workflows.<id>.plan to an artifact type.` with `An artifact type is lowercase letters and digits in groups joined by single hyphens, at most 64 bytes.`, `The value is <value>.` and `workflows.<id> is in <file>.` on the next three lines; and on a `plan` in a workflow whose access is `read`, `write-no-push` or left out: `` Remove `plan` from <id>, or set its access to write. `` with `Only a workflow with access write has a plan, and the access of <id> is <access>.` and `workflows.<id> is in <file>.` on the next two lines. The compose stops when no module of the stack declares the scope check for the type in `scope_checks` (§The module manifest): `Add a scope check for <type> to a module's scope_checks.` with `` You can also remove `plan: <type>` from <id> in the stack. `` on the next line, or both on one line when the first line has at most 98 characters, then `No module of the stack declares a scope check for <type>.` and `workflows.<id> is in <file>.` on the next lines. `qory run` reads `plan` for the full suite, whose command is the `full` row of the launch version of the type (docs/run.md, §The full suite), and for the scope check of the push step (docs/run.md, §The scope check before the push) |
+| `workflows.<id>.plan` | no | the artifact type whose launch version sets what a dispatched run of the workflow may push, such as `build-plan`: lowercase letters and digits in groups joined by single hyphens, starting with a letter, 64 bytes at most; none when left out. Only a workflow with `access: write` names one. qory stops with an error on a value that is no artifact type: `Set workflows.<id>.plan to an artifact type.` with `An artifact type is lowercase letters and digits in groups joined by single hyphens, at most 64 bytes.`, `The value is <value>.` and `workflows.<id> is in <file>.` on the next three lines; and on a `plan` in a workflow whose access is `read`, `write-no-push` or left out: `` Remove `plan` from <id>, or set its access to write. `` with `Only a workflow with access write has a plan, and the access of <id> is <access>.` and `workflows.<id> is in <file>.` on the next two lines. The compose stops when no module of the stack declares the scope check for the type in `scope_checks` (§The module manifest): `Add a scope check for <type> to a module's scope_checks.` with `` You can also remove `plan: <type>` from <id> in the stack. `` on the next line, or both on one line when the first line has at most 98 characters, then `No module of the stack declares a scope check for <type>.` and `workflows.<id> is in <file>.` on the next lines. `qory run` reads `plan` for the scope check of the push step (docs/run.md, §The scope check before the push) |
 | `workflows.<id>.before_session` | no | the step manifest of the workflow's steps before its session: `{artifact: check-lock, member: step_manifest, pinned_by: {artifact: check-criteria, member: criteria.version}, pushed_by: write-checks}`; none when left out. `artifact` is the artifact type whose version holds the step manifest, and `member` the member of that version's document that holds it. `pinned_by` names the artifact type and the member that select the version, and `pushed_by` the workflow whose push of a version counts. All four keys are required. `artifact` and `pinned_by.artifact` have the form of `plan`, `pushed_by` the form of a workflow's id, and `member` is one name of lowercase letters, digits and underscores, starting with a letter. `pinned_by.member` is one such name, or names joined by dots, where each name after a dot is a member of the object that the names before it select: `criteria.version` is the member `version` of the object `criteria`. qory stops on a value that has not its form, with a fix line that starts `Set before_session.<key> to`, then the form, `The value is <value>.` and `workflows.<id> is in <file>.` on the next three lines. `qory run` runs the steps of the manifest before session 1 of a run from a run code. A later session whose workflow declares the same `before_session` as the workflow of session 1 reads the results of those steps; with another `before_session`, or in a run whose session 1 ran no steps, the run stops with `harness_invalid` (a [change request with no acceptance criteria](../../../docs/run.md#a-change-request-with-no-acceptance-criteria) has no steps and does not stop), and with a repository at another commit than the steps ran on, it stops with no end code (§The step manifest; docs/run.md, §The steps before the session). It also reads `pushed_by` in two ways. A session of that workflow writes the locked checks, and its commands are limited, see [the session that writes the locked checks](../../../docs/run.md#the-session-that-writes-the-locked-checks). A session of any other workflow, and a run with no workflow, may not push or withdraw a version of `artifact`: the push fails with `Leave <artifact> to a session of <pushed_by>.`, and `This session runs <workflow>, and no other workflow pushes <artifact>.` on the next line |
 | `runtimes` | no | the version `qory run` installs of each runtime, by the runtime's name, `claude` or `codex`: `runtimes: {codex: {version: 0.167.2}}`. A runtime that no layer pins installs its latest version (docs/run.md, §The runtime's program). The harness section of a checkout's `qory.yaml` takes the same key, beside `extends` or in a stack it defines, and its pin of a runtime wins over the base's; a runtime only the base pins keeps the base's pin. qory stops with `Remove <name> from runtimes.` on another runtime's name, then `qory installs and pins only claude and codex.` and `runtimes is in <file>.` on the next two lines. qory stops with an error on `harness.runtimes` in the user's file, and in an ancestor's file that discovery or `-f` selects to compose; in another ancestor's file, qory leaves the pin unread (§The configuration) |
 | `runtimes.<runtime>.version` | yes, in an entry | an exact version, as a string: a digit, then up to 31 letters, digits, `.` or `-`, 32 characters at most, such as `2.1.320` or `0.167.2`; `latest` is not one. qory stops with an error on any other value: `Set runtimes.<runtime>.version to an exact version, or remove runtimes.<runtime>.` with `An exact version starts with a digit, followed by up to 31 letters, digits, . or -. A runtime with no pin installs its latest version.`, `The value is <value>.` and `runtimes.<runtime> is in <file>.` on the next three lines. A version that YAML reads as a number or a date, such as an unquoted `2.1` or `2024-01-01`, stops with `Put runtimes.<runtime>.version in quotes, such as version: "2.1.320".`, then `Without quotes, YAML reads the version as a number or a date, and an exact version is a string.` and the same value and file lines. A version that npm, or the registry's runtime cache, does not have stops the run before its session (docs/run.md, §The runtime's program) |
@@ -1194,28 +1194,6 @@ pass `--points`; `passed` takes none. It takes only the kinds `passed`,
 `go_back`. A verdict that qory posts for a hook or the full suite adds only `run_again`
 points.
 
-A verdict that qory posts may have `full_suite`, the result of the full test suite:
-
-```json
-{"verdict": "changes-requested",
- "points": [{"text": "The full suite failed: 2 of 140 tests failed.", "action": "run_again"}],
- "full_suite": {"state": "failed", "passed": 137, "failed": 2, "skipped": 1, "minutes": 12.5}}
-```
-
-| Member | Meaning |
-|---|---|
-| `state` | `passed`, `failed`, also for a suite that reached its time limit, or `not_run` |
-| `minutes` | how long the suite ran: required with `passed` and `failed`, absent with `not_run` |
-| `passed`, `failed`, `skipped` | the counts of tests: all three or none with `passed` and `failed`, absent with `not_run` |
-| `reason` | why the suite did not run, in one plain sentence on one line, 1 to 300 characters: required with `not_run`, absent otherwise |
-
-qory sends `full_suite` with the verdict it posts for a suite that did not pass or did not
-start, with the verdict it posts for a red hook after the session's suite or at the end of
-a review session, and with the verdict it sends after a review session, for the suite of
-the reviewed commit. Only qory writes it: `qory run verdict` sends none, and in every run
-where qory checks what a session sends to Qory Apiary, it refuses a session's verdict
-that has it with `Remove full_suite from the verdict: qory writes it.`
-
 A verdict of any kind may propose a track:
 
 ```json
@@ -1719,14 +1697,14 @@ container that a stopped qory left. The container gets three read-only folders:
   `<type>/<name>/v<N>/<files>`; an artifact with no such version has no folder;
 - the pushed files, under their names, whose paths follow the command's arguments.
 
-In a run from Qory Apiary, from a run code or a run key, the container also mounts a copy
-of the run's `inputs.json`, with the inputs as they came (§Hidden characters), read-only at
-the file's path, mode 0644 in a folder of mode
-0755, so the run's user can read it, and the program gets `--inputs <path>` after the
-command's arguments, before the pushed files' paths, such as `checks.js push spec --inputs
+The container also mounts a copy of the run's `inputs.json`, with the inputs as they came
+(§Hidden characters), read-only at the file's path, mode 0644 in a folder of mode 0755, so
+the run's user can read it, and the program gets `--inputs <path>` after the command's
+arguments, before the pushed files' paths, such as `checks.js push spec --inputs
 <in>/inputs.json /qory-push-check/files/spec.md`. Its member `qory.run_id` is the id of the
-run, the same as the session's `QORY_RUN_ID`. `qory.harness_extensions` is
-the report's `extensions` (docs/run.md, §The run key from a run code). `qory.start_commits` has
+run, the same as the session's `QORY_RUN_ID`. `qory.harness_extensions` is the report's
+`extensions` (docs/run.md, §The run key from a run code). `qory.commands` is the `commands`
+of the checkout's file, with only the keys it sets, `{}` for none. `qory.start_commits` has
 the folder and the start commit of each repository that the session may push, and of each
 read target, at the commit that the run fetched, with `"read_only": true`; an entry of a
 repository that the session may push has no `read_only`. A run whose documents list change
@@ -1735,7 +1713,8 @@ requests has `qory.change_requests`, one entry per change request: `name`, `fold
 when it has one, `base_ref`, and its folder's
 `merge_start`, `unfinished_merge_commits` and `branch_base` when they are set, and
 `harness_extensions`, the `harness.extensions` of the folder's `qory.yaml` at its start commit,
-`{}` for none, the top-level value for `.` (docs/run.md, §Work on a person's change request). The check of a folder other than `.` reads
+`{}` for none, the top-level value for `.`, and `commands`, the `commands` of the same file, read
+the same way (docs/run.md, §Work on a person's change request). The check of a folder other than `.` reads
 that folder's `merge_start`, `unfinished_merge_commits` and `branch_base` as the top-level
 members. `qory.start_artifacts` is the
 folder of the session's launch snapshot, read-only, and `qory.outbox` the session's outbox
@@ -1751,7 +1730,7 @@ Verify). A review session of a run with change requests in folders other than `.
 `qory.review_session.repositories`, one entry per folder: `name`, `folder`, `base`, `commit`,
 `commit_folder` and `diff`, as `commit`, `commit_folder` and `diff` are for `.`, and
 `suite_result`, the folder's suite result file in the form of `.`'s `suite_result`, when the
-plan has the section `## Commands in <name>`. An entry with no `suite_result` had no full
+folder's `qory.yaml` sets `commands.test`. An entry with no `suite_result` had no full
 suite. A finding there names its file `<name>: <path>` (docs/run.md, §A review session in a run that writes). The files of the findings that a session reads, `open-findings.json` of the
 inputs folder and `qory.review_session.previous_findings`, are each at most 64 MiB: qory
 writes no larger file, and stops the run before the session. In `previous_findings`, a
@@ -1777,7 +1756,7 @@ of `outputs.json` in the inputs folder (§Outputs). A person's run, also one tha
 registers itself through `gateway.server.via`, has `inputs.json` in its home too, with
 only the member `qory`: `qory.run_id` is the run's id, `qory.start_artifacts` is
 `""`, since the run has no launch snapshot, and `qory.agent_variables` is the same as in
-any run. Its check gets no `--inputs`. A run with no
+any run. A run with no
 run code whose prompt starts with the skill or command of a workflow in the composed
 stack's `workflows` table, such as
 `qory run -- /workflow-write-acceptance-checks 123`, also has `qory.workflow` set to that
@@ -2866,6 +2845,9 @@ git:
   cache: /var/cache/qory         # where git sources are fetched to
 env:
   HARNESS_PROFILE: nextjs        # set in every launch, a default
+commands:                        # the repository's commands, each one shell line
+  install: pnpm install --frozen-lockfile
+  test: pnpm test
 exports:                         # in a repository delivering stacks or modules (§Exports)
   dir: ./harness                 # where stacks/ and modules/ are; default: the root
   stacks: [nextjs-15]            # harness/stacks/nextjs-15/qory-stack.yaml
@@ -2899,6 +2881,7 @@ exports:                         # in a repository delivering stacks or modules 
 | `git.timeout` | `10m` | a git command running past it is stopped and the compose fails; the fetch a worktree add starts with is bounded by it too |
 | `git.cache` | the user's cache directory, `qory/sources` under `~/Library/Caches`, `$XDG_CACHE_HOME` or `~/.cache` | absolute, or relative to the file that sets it |
 | `env` | none | variables every launch sets, over what the modules export and what a settings fragment sets, each a default (§Launching), but a name the runtime's launch template sets; a name two modules export with different values needs one here |
+| `commands.install`, `commands.lint`, `commands.types`, `commands.build`, `commands.test` | none | the repository's commands, each one shell line that qory runs as written. Read in the checkout root's file alone; the user's and an ancestor's file set none. `qory run` runs `test` as the full suite after a session, with `install` before it, and passes the keys that are set to the harness as `qory.commands` in `inputs.json` |
 | `exports.dir` | the repository root | where the exported stacks and modules are: one directory containing `stacks/` and `modules/`, or `{stacks: <dir>, modules: <dir>}` setting each; relative to the root, inside the repository. Read at the repository root alone |
 | `exports.stacks`, `exports.modules` | none | the names the repository publishes, each one directory under the stacks or modules directory containing its document, or for a module `{name: <name>, path: <path>}`, the folder at `path` under the modules directory; a consumer selects them by name with `stack` and `module` (§Exports) |
 

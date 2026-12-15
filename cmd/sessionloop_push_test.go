@@ -544,12 +544,7 @@ func TestAFailureBeforeSession2KeepsThePushOfSession1(t *testing.T) {
 // "verdict", and each next-session request, "next", in the order they arrived.
 func suiteServed(t *testing.T, p *pushRepo, hang func(n int) bool) (order func() []string) {
 	t.Helper()
-	return suiteServedPlan(t, p, hang, suitePlan)
-}
-
-// suiteServedPlan is [suiteServed] with the build plan plan in place of suitePlan.
-func suiteServedPlan(t *testing.T, p *pushRepo, hang func(n int) bool, plan string) (order func() []string) {
-	t.Helper()
+	plan := suitePlan
 	var mu sync.Mutex
 	var got []string
 	note := func(s string) {
@@ -630,7 +625,7 @@ func suiteResults(t *testing.T, spec *session.SessionSpec) func() (*session.Resu
 // returns, which the loop reads the output of each after step from: each after step gets
 // a step number that no other has, and its output is appended to the events.
 func suiteResultsIn(t *testing.T, spec *session.SessionSpec, runDir func() string) func() (*session.Result, error) {
-	return suiteResultsEnding(t, spec, runDir, suiteEnd{result: suiteRed, exit: 1})
+	return suiteResultsEnding(t, spec, runDir, suiteEnd{exit: 1})
 }
 
 // suiteResultsEnding is suiteResultsIn for a suite that ends as end.

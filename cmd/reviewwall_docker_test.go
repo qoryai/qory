@@ -93,8 +93,7 @@ func TestARealWallShowsAReviewerNoBashAndALockedCopy(t *testing.T) {
 		change(d)
 		d["type_settings"] = map[string]any{"full_suite": true}
 	}
-	suiteServedPlan(t, p, nil, "## Commands\n\n| Kind | Command | Test files | Result file | Result format | Source |\n|---|---|---|---|---|---|\n"+
-		"| full | `printf '%s' '"+suiteGreen+"' > junit.xml` | none | `junit.xml` | junit | s |\n")
+	suiteServed(t, p, nil)
 	p.api.setRound(1, 2)
 	fakeLaunch(t, "/usr/local/bin/review-agent")
 	writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml"),

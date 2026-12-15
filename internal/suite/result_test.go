@@ -41,7 +41,7 @@ func TestTail(t *testing.T) {
 }
 
 func TestNewResultKeepsTheLast200Lines(t *testing.T) {
-	r := NewResult(Counts{Tests: 300, Failed: 2, Skipped: 1}, []byte(lines(500)))
+	r := NewResult(1, []byte(lines(500)))
 	got := strings.Split(r.OutputTail, "\n")
 	if len(got) != MaxTailLines || got[0] != "line 301" || got[len(got)-1] != "line 500" {
 		t.Errorf("tail has %d lines from %q to %q", len(got), got[0], got[len(got)-1])
@@ -50,7 +50,7 @@ func TestNewResultKeepsTheLast200Lines(t *testing.T) {
 
 func TestNewResultLooksAtTheLastBytesOnly(t *testing.T) {
 	output := []byte("first line\n" + strings.Repeat("x", MaxOutputBytes) + "\nlast line\n")
-	r := NewResult(Counts{}, output)
+	r := NewResult(0, output)
 	// The cap cuts inside the line of x, which is dropped whole.
 	if r.OutputTail != "last line" {
 		t.Errorf("OutputTail = %q, want the line after the cut only", r.OutputTail)
@@ -72,15 +72,15 @@ func TestNewResultOfOutputWithNoTextLineInTheCapHasTheLine(t *testing.T) {
 		"\\n alone":                strings.Repeat("\n", 2*MaxOutputBytes),
 		"\\r\\n alone":             strings.Repeat("\r\n", 2*MaxOutputBytes),
 	} {
-		if got := NewResult(Counts{}, []byte(output)).OutputTail; got != line {
+		if got := NewResult(0, []byte(output)).OutputTail; got != line {
 			t.Errorf("%s: OutputTail = %q, want %q", name, got, line)
 		}
 	}
 	// Output of the cap or less is never cut, and no output has no tail.
-	if got := NewResult(Counts{}, []byte(strings.Repeat("x", MaxOutputBytes))).OutputTail; len(got) != MaxOutputBytes {
+	if got := NewResult(0, []byte(strings.Repeat("x", MaxOutputBytes))).OutputTail; len(got) != MaxOutputBytes {
 		t.Errorf("OutputTail of output at the cap has %d bytes, want %d", len(got), MaxOutputBytes)
 	}
-	if got := NewResult(Counts{}, nil).OutputTail; got != "" {
+	if got := NewResult(0, nil).OutputTail; got != "" {
 		t.Errorf("OutputTail of no output = %q, want none", got)
 	}
 }
@@ -97,15 +97,15 @@ func TestNoTextLineHasTheCap(t *testing.T) {
 }
 
 func TestNewResultOfAGreenSuiteHasAShortTail(t *testing.T) {
-	r := NewResult(Counts{Tests: 2}, []byte("ok\n"))
-	if r.OutputTail != "ok" || r.Tests != 2 {
-		t.Errorf("result %+v, want the counts and the one line", r)
+	r := NewResult(0, []byte("ok\n"))
+	if r.OutputTail != "ok" || r.Exit != 0 {
+		t.Errorf("result %+v, want exit 0 and the one line", r)
 	}
 }
 
 func TestWriteResultMembers(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "suite_result.json")
-	want := NewResult(Counts{Tests: 3, Failed: 1, Skipped: 0}, []byte("FAIL TestX\n"))
+	want := NewResult(1, []byte("FAIL TestX\n"))
 	if err := WriteResult(path, want); err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestWriteResultMembers(t *testing.T) {
 	if err := json.Unmarshal(data, &got); err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 4 || got["tests"] != 3.0 || got["failed"] != 1.0 || got["skipped"] != 0.0 || got["output_tail"] != "FAIL TestX" {
+	if len(got) != 2 || got["exit"] != 1.0 || got["output_tail"] != "FAIL TestX" {
 		t.Errorf("members = %v", got)
 	}
 	if info, _ := os.Stat(path); info.Mode().Perm() != 0o644 {
@@ -129,7 +129,7 @@ func TestWriteResultMembers(t *testing.T) {
 }
 
 func TestNewResultEscapesHiddenCharacters(t *testing.T) {
-	r := NewResult(Counts{}, []byte("ok\n\u202e<evil>\x1b[2J\n"))
+	r := NewResult(0, []byte("ok\n\u202e<evil>\x1b[2J\n"))
 	if want := "ok\n<U+202E><evil><U+001B>[2J"; r.OutputTail != want {
 		t.Errorf("OutputTail = %q, want %q", r.OutputTail, want)
 	}

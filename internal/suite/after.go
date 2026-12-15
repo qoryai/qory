@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/qoryai/qory/internal/hostgit"
 )
@@ -21,7 +20,6 @@ const (
 	// StateFolder is the folder of the files, relative to the workspace.
 	StateFolder = ".git/qory-suite"
 	statusFile  = StateFolder + "/status"
-	resultCopy  = StateFolder + "/result"
 	// gitError is the file of the standard error of the script's git commands. Judge does
 	// not read it: the script prints it only when it exits 71 or 72.
 	gitError = StateFolder + "/git-error"
@@ -47,10 +45,6 @@ const faultFile = ".qory/outbox/fault.json"
 // [ReadHead].
 const HeadMarker = "qory-suite-head "
 
-// MaxCommandBytes is the longest command that [Command] takes: Linux limits one argument
-// to 128 KiB, and the command is one.
-const MaxCommandBytes = 64 << 10
-
 // The exit statuses of the script before the suite's command ran.
 const (
 	// ExitNoState is the exit status of a script that could not make [StateFolder] with
@@ -63,30 +57,31 @@ const (
 	ExitNoHead = 72
 )
 
-// script is the shell script of the after step. Its arguments are the full row's command,
-// its result file ("" for none), the commit that the session started at ("" for none), the
-// commit that the run has a suite result for ("" for none), the protocol name of
-// [scriptGit], and "1" when qory reads the session's fault file ("" when it does not), and
-// then six for each [Folder]: its folder, its name, its command, its result file, its start
-// commit and its tested commit. The commands and the result files are arguments, never part
-// of the script's text.
+// script is the shell script of the after step. Its arguments are the full suite's command,
+// the commit that the session started at ("" for none), the commit that the run has a suite
+// result for ("" for none), the protocol name of [scriptGit], and "1" when qory reads the
+// session's fault file ("" when it does not), and then five for each [Folder]: its folder,
+// its name, its command, its start commit and its tested commit. The commands are arguments,
+// never part of the script's text.
 //
 // The script clears [StateFolder]. When qory reads the session's fault file and the
 // workspace has [faultFile], as a file, a folder or a link, in a .qory and an outbox that are
-// folders and no links, as qory reads it, it writes "skipped" to the status file and exits 0: the harness stopped on a fault of its setup, and qory ends the run on the
-// file before it reads the suite. When git cannot read HEAD, or HEAD has no commit but the
-// session started at one, it exits 72. When HEAD is the tested commit, or has no commit and
-// the session started at none, it writes "skipped" to the status file and, with no folder,
-// exits 0. Otherwise it clones HEAD into a new folder of the container with git, hooks off
-// and no hard link, so no file that the agent left untracked or ignored reaches the suite.
+// folders and no links, as qory reads it, it writes "skipped" to the status file and exits
+// 0: the harness stopped on a fault of its setup, and qory ends the run on the file before
+// it reads the suite. With an empty command, the working folder has no suite: the script
+// reads no HEAD of the workspace and handles it as a skipped one. When git cannot read
+// HEAD, or HEAD has no commit but the session started at one, it exits 72. When HEAD is the
+// tested commit, or has no commit and the session started at none, it writes "skipped" to
+// the status file and, with no folder, exits 0. Otherwise it clones HEAD into a new folder
+// of the container with git, hooks off and no hard link, so no file that the agent left
+// untracked or ignored reaches the suite.
 // Each git of the script starts with [scriptGit]. The read of HEAD keeps its standard
 // output, the commit. The clone and the checkout send theirs to /dev/null. Each sends its
 // standard error to [gitError]. So no filter, attribute or file name of the commit reaches
 // the step's standard output before the marker. When the script exits 71 or 72, it prints
 // the first [maxGitErrorLines] lines of [gitError] to standard error after its line, so
-// the person sees why git failed; [ReadHead] reads only standard output. In the clone the
-// script deletes the result file and prints the line "qory-suite-head <commit>" to its
-// standard output.
+// the person sees why git failed; [ReadHead] reads only standard output. The script prints
+// the line "qory-suite-head <commit>" to its standard output.
 //
 // With folders, the image needs setsid: without it the script exits 127 before any
 // marker. The script prints the working folder's marker line, "skipped" in place of the
@@ -105,13 +100,12 @@ const (
 // <commit>" to the status file, and runs the command in the clone, in a new process group that
 // setsid makes, with a home folder and a temporary folder for that suite alone. When the command
 // ends, the script kills its process group; a process that left the group can still run on.
-// It copies the result file to the folder, and adds the line "exit <status>" to the status
-// file. It exits 0 when every command exited 0, else with the first status that is not 0. The
+// It adds the line "exit <status>" to the status file. It exits 0 when every command exited 0, else with the first status that is not 0. The
 // suites run one after the other in one container,
 // so a command can write the files of another suite; the exit status is the script's alone.
-var script = `cmd=$1; file=$2; start=$3; tested=$4; proto=$5; fault=$6
-shift 6
-folders=$(($# / 6))
+var script = `cmd=$1; start=$2; tested=$3; proto=$4; fault=$5
+shift 5
+folders=$(($# / 5))
 d=` + StateFolder + `
 err=` + gitError + `
 top=$PWD
@@ -160,34 +154,34 @@ clone() {
     reason
     return 1
   fi
-  if [ -n "$2" ]; then rm -f -- "$src/$2"; fi
 }
 where="the workspace"
-prepare "$start" "$tested"
+if [ -n "$cmd" ]; then
+  prepare "$start" "$tested"
+else
+  echo skipped >"$d/status"
+  head=
+fi
 if [ "$folders" -eq 0 ]; then
   if [ -z "$head" ]; then exit 0; fi
-  clone "" "$file" || exit 71
+  clone "" || exit 71
   echo "` + HeadMarker + `$head" || exit 70
   mkdir "$work/home" && HOME=$work/home && export HOME
   unset GIT_CONFIG_COUNT
   echo "ran $head" >"$d/status" || exit 70
   (cd "$src" && exec sh -c "$cmd")
-  st=$?
-  if [ -n "$file" ] && [ -f "$src/$file" ] && [ ! -L "$src/$file" ]; then
-    cp -- "$src/$file" "$d/result" 2>/dev/null
-  fi
-  exit $st
+  exit $?
 fi
 any=$head
 mark="` + HeadMarker + `${head:-skipped}"
 echo "$mark" || exit 70
-head_0=$head dir_0=$top where_0=$where cmd_0=$cmd file_0=$file mark_0=$mark
+head_0=$head dir_0=$top where_0=$where cmd_0=$cmd mark_0=$mark
 GIT_CEILING_DIRECTORIES=$top && export GIT_CEILING_DIRECTORIES
 i=0
 while [ "$i" -lt "$folders" ]; do
   i=$((i + 1))
-  b=$((6 * i - 5))
-  eval "fdir=\${$b} where=\${$((b + 1))} fcmd=\${$((b + 2))} ffile=\${$((b + 3))} fstart=\${$((b + 4))} ftested=\${$((b + 5))}"
+  b=$((5 * i - 4))
+  eval "fdir=\${$b} where=\${$((b + 1))} fcmd=\${$((b + 2))} fstart=\${$((b + 3))} ftested=\${$((b + 4))}"
   if ! cd "$top" || ! cd "$fdir"; then
     echo "qory: git could not read HEAD of $where." >&2
     exit 72
@@ -200,7 +194,7 @@ while [ "$i" -lt "$folders" ]; do
   any=$any$head
   mark="` + HeadMarker + `${head:-skipped} $where"
   echo "$mark" || exit 70
-  eval "head_$i=\$head dir_$i=\$PWD where_$i=\$where cmd_$i=\$fcmd file_$i=\$ffile mark_$i=\$mark"
+  eval "head_$i=\$head dir_$i=\$PWD where_$i=\$where cmd_$i=\$fcmd mark_$i=\$mark"
 done
 cd "$top" || exit 70
 if [ -z "$any" ]; then exit 0; fi
@@ -208,7 +202,7 @@ exec 3<&0
 final=0
 i=0
 while [ "$i" -le "$folders" ]; do
-  eval "head=\$head_$i fd=\$dir_$i where=\$where_$i c=\$cmd_$i f=\$file_$i m=\$mark_$i"
+  eval "head=\$head_$i fd=\$dir_$i where=\$where_$i c=\$cmd_$i m=\$mark_$i"
   n=$i
   i=$((i + 1))
   if [ -z "$head" ]; then continue; fi
@@ -217,7 +211,7 @@ while [ "$i" -le "$folders" ]; do
     if [ "$final" -eq 0 ]; then final=71; fi
     continue
   fi
-  if ! clone "-$n" "$f"; then
+  if ! clone "-$n"; then
     if [ "$final" -eq 0 ]; then final=71; fi
     continue
   fi
@@ -235,9 +229,6 @@ while [ "$i" -le "$folders" ]; do
   wait "$p"
   st=$?
   kill -s KILL -- "-$p" 2>/dev/null
-  if [ -n "$f" ] && [ -f "$src/$f" ] && [ ! -L "$src/$f" ]; then
-    cp -- "$src/$f" "$sd/result" 2>/dev/null
-  fi
   printf 'ran %s\nexit %s\n' "$head" "$st" 2>/dev/null >"$sd/status"
   if [ "$final" -eq 0 ]; then final=$st; fi
 done
@@ -284,11 +275,6 @@ var commitID = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
 // The errors of [Command].
 var (
-	// ErrBadCommand is the error of a command that is longer than [MaxCommandBytes] or has a
-	// NUL.
-	ErrBadCommand = errors.New("the full row's command is too long or has a NUL")
-	// ErrBadResultFile is the error of a result file that is no path below the repository.
-	ErrBadResultFile = errors.New("the full row's result file is no path below the repository")
 	// ErrBadStart is the error of a start commit that is not a full commit id.
 	ErrBadStart = errors.New("the start commit is not a full commit id")
 	// ErrBadFolder is the error of a [Folder] whose folder is no path below the workspace, or
@@ -301,7 +287,7 @@ var (
 type Folder struct {
 	// Dir is the folder relative to the workspace, and Name the entry's name.
 	Dir, Name string
-	// Full is the full row of the folder's section of the plan, see [FullRowIn].
+	// Full is the folder's full suite.
 	Full Full
 	// Start is the commit the session started at in the folder, "" for none, and Tested the
 	// commit that the run has the folder's suite result for, "" for none.
@@ -312,54 +298,36 @@ type Folder struct {
 // and dashes.
 var entryName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
-// CheckFull returns the error that [Command] returns for full: [ErrBadCommand] or
-// [ErrBadResultFile], nil for a row it takes.
-func CheckFull(full Full) error {
-	switch {
-	case len(full.Command) > MaxCommandBytes || strings.ContainsRune(full.Command, 0):
-		return ErrBadCommand
-	case full.ResultFile != "" && !CleanResultPath(full.ResultFile):
-		return ErrBadResultFile
-	}
-	return nil
-}
-
 // Command is the command of the session's after step, SessionSpec.After, that runs the
 // full suite of full on the commit that HEAD has in the workspace when the session ends,
 // unless HEAD is tested, the commit that the run has a suite result for, or "" for none.
-// start is the commit the session started at, or "" for none. With fault, the session's
-// fault file is one that qory reads, and the script runs no command when the workspace has
-// it; without, a fault file in the workspace changes nothing. folders are the suites of the
-// change request folders that run after it, in their order. The script is described at
-// [script]; each call makes a new protocol name for it.
+// start is the commit the session started at, or "" for none. A full with no command runs
+// only the folders' suites. With fault, the session's fault file is one that qory reads,
+// and the script runs no command when the workspace has it; without, a fault file in the
+// workspace changes nothing. folders are the suites of the change request folders that run
+// after it, in their order. The script is described at [script]; each call makes a new
+// protocol name for it.
 // shortcut: tested is not checked for its form, since a value that is no commit id never
 // equals HEAD and the suite runs; replace it when a caller passes a value that is not
 // from a marker line.
 func Command(start, tested string, full Full, fault bool, folders ...Folder) ([]string, error) {
 	switch {
-	case len(full.Command) > MaxCommandBytes || strings.ContainsRune(full.Command, 0):
-		return nil, ErrBadCommand
 	case start != "" && !commitID.MatchString(start):
 		return nil, ErrBadStart
-	case full.ResultFile != "" && !CleanResultPath(full.ResultFile):
-		return nil, ErrBadResultFile
 	}
 	armed := ""
 	if fault {
 		armed = "1"
 	}
-	words := []string{"sh", "-c", script, "sh", full.Command, full.ResultFile, start, tested, hostgit.NoProtocolName(), armed}
+	words := []string{"sh", "-c", script, "sh", full.Command, start, tested, hostgit.NoProtocolName(), armed}
 	for _, f := range folders {
-		if err := CheckFull(f.Full); err != nil {
-			return nil, err
-		}
 		switch {
-		case !CleanResultPath(f.Dir) || !entryName.MatchString(f.Name):
+		case !CleanPath(f.Dir) || !entryName.MatchString(f.Name):
 			return nil, ErrBadFolder
 		case f.Start != "" && !commitID.MatchString(f.Start):
 			return nil, ErrBadStart
 		}
-		words = append(words, f.Dir, f.Name, f.Full.Command, f.Full.ResultFile, f.Start, f.Tested)
+		words = append(words, f.Dir, f.Name, f.Full.Command, f.Start, f.Tested)
 	}
 	return words, nil
 }
@@ -399,14 +367,6 @@ type Outcome struct {
 	Started bool
 	// ExitCode is the script's exit status: the command's, for a command that started.
 	ExitCode int
-	// Counts are the numbers of the result file, nil when qory cannot read them.
-	Counts *Counts
-	// Mismatch is whether the result file's totals do not match its testcases.
-	Mismatch bool
-	// Ran is when the script wrote the status file "ran", right before the command; the
-	// zero time for a suite that did not start. The suite's code can write the file, so
-	// the time is a measure for a person and nothing else.
-	Ran time.Time
 	// Owned is a suite of [JudgeSuites] whose status file is "skipped" while its marker line
 	// has a commit: the code of a suite wrote the file. Its State is Failed.
 	Owned bool
@@ -418,19 +378,13 @@ type Outcome struct {
 func (o Outcome) NotStarted() bool { return (o.State == Failed || o.State == Timeout) && !o.Started }
 
 // Judge reads the files of the script below workspace, the folder the after step ran in,
-// and judges the suite that end describes, with the full row's result file. A suite is
-// Skipped when the status file is "skipped" and the script exited 0; Timeout at the cap,
-// and Stopped when a stop from outside cut the step; Failed when the script did not get to
-// the command, when the command exited other than 0, when a test failed, or when it ran 0
-// tests. It reads the result file with the reader of the row's format, see [Formats]. With
-// exit status 0 and no readable result file the suite is Passed, with no counts. A result
-// file whose format has no reader, a row that [FullRow] refuses, leaves the suite Failed.
-func Judge(workspace string, full Full, end End) Outcome {
+// and judges the suite that end describes. A suite is Skipped when the status file is
+// "skipped" and the script exited 0; Timeout at the cap, and Stopped when a stop from outside
+// cut the step; Failed when the script did not get to the command, or when the command
+// exited other than 0; and Passed when the command exited 0.
+func Judge(workspace string, end End) Outcome {
 	st := readStatus(workspace, ".")
 	out := Outcome{Commit: st.commit, Started: st.kind == "ran", ExitCode: end.ExitCode}
-	if out.Started {
-		out.Ran = statusTime(workspace, ".")
-	}
 	if st.kind == "skipped" && end.Succeeded {
 		out.State = Skipped
 		return out
@@ -446,37 +400,23 @@ func Judge(workspace string, full Full, end End) Outcome {
 		out.State = Failed
 		return out
 	}
-	return judgeRan(workspace, ".", full, out)
+	return judgeRan(out)
 }
 
-// judgeRan is out, a suite whose command ran in dir with the exit status out.ExitCode, with
-// the counts of its result file and its State, Passed or Failed.
-func judgeRan(workspace, dir string, full Full, out Outcome) Outcome {
+// judgeRan is out, a suite whose command ran with the exit status out.ExitCode, with its
+// State: Passed for 0, else Failed.
+func judgeRan(out Outcome) Outcome {
 	out.State = Failed
-	if full.ResultFile != "" {
-		read, ok := readers[full.Format]
-		if !ok {
-			return out
-		}
-		counts, err := read(ReadResult(workspace, path.Join(dir, resultCopy)))
-		switch {
-		case errors.Is(err, ErrMismatch):
-			out.Mismatch = true
-		case err == nil:
-			out.Counts = &counts
-		}
-	}
-	if out.ExitCode == 0 && !out.Mismatch && (out.Counts == nil || out.Counts.Tests > 0 && out.Counts.Failed == 0) {
+	if out.ExitCode == 0 {
 		out.State = Passed
 	}
 	return out
 }
 
 // Suite is one suite of [JudgeSuites]: Dir is its folder relative to the workspace, "." for
-// the workspace, and Full its full row.
+// the workspace.
 type Suite struct {
-	Dir  string
-	Full Full
+	Dir string
 }
 
 // JudgeSuites judges the suites of an after step that runs folders, see [Command]: suites
@@ -518,7 +458,7 @@ func JudgeSuites(workspace string, suites []Suite, heads []Head, end End) []Outc
 			last = i
 		}
 	}
-	for i, s := range suites {
+	for i := range suites {
 		var h Head
 		if i < len(heads) {
 			h = heads[i]
@@ -535,7 +475,7 @@ func JudgeSuites(workspace string, suites []Suite, heads []Head, end End) []Outc
 		case st.kind == "skipped":
 			out.State, out.Owned = Failed, true
 		default:
-			out.Started, out.Ran = true, statusTime(workspace, s.Dir)
+			out.Started = true
 			switch {
 			case end.Succeeded:
 				out.ExitCode = 0
@@ -546,7 +486,7 @@ func JudgeSuites(workspace string, suites []Suite, heads []Head, end End) []Outc
 				out.State = stopped()
 				break
 			}
-			out = judgeRan(workspace, s.Dir, s.Full, out)
+			out = judgeRan(out)
 		}
 		outs[i] = out
 	}
@@ -591,21 +531,6 @@ func readStatus(workspace, dir string) status {
 		}
 	}
 	return st
-}
-
-// statusTime is when the status file of the suite in dir below workspace was last written,
-// the zero time for no regular file there. It follows no link out of workspace.
-func statusTime(workspace, dir string) time.Time {
-	root, err := os.OpenRoot(workspace)
-	if err != nil {
-		return time.Time{}
-	}
-	defer root.Close()
-	info, err := root.Lstat(path.Join(dir, statusFile))
-	if err != nil || !info.Mode().IsRegular() {
-		return time.Time{}
-	}
-	return info.ModTime()
 }
 
 // Clear removes [StateFolder] below workspace, without following a link out of it.

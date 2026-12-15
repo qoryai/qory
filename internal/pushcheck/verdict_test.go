@@ -233,7 +233,7 @@ func TestSessionVerdictRefusesAnAmbiguousPOST(t *testing.T) {
 		}
 		wantRefusal(t, c.name+", no session", NoSessionVerdict(req), "", noSession)
 		wantRefusal(t, c.name+", judges", SessionVerdict(true, req), "", c.text)
-		wantRefusal(t, c.name+", a run that limits no verdict", SuiteMember(req), "", c.text)
+		wantRefusal(t, c.name+", a run that limits no verdict", ReadableVerdict(req), "", c.text)
 	}
 }
 
@@ -258,7 +258,7 @@ func TestSessionVerdictRefusesAPathSpelling(t *testing.T) {
 		wantRefusal(t, c.path+", no judges", SessionVerdict(false, req), pathFix, text)
 		wantRefusal(t, c.path+", no session", NoSessionVerdict(req), pathFix, text)
 		wantRefusal(t, c.path+", judges", SessionVerdict(true, req), pathFix, text)
-		wantRefusal(t, c.path+", a run that limits no verdict", SuiteMember(req), pathFix, text)
+		wantRefusal(t, c.path+", a run that limits no verdict", ReadableVerdict(req), pathFix, text)
 	}
 	// Spellings that are other paths: the gateway reads each as no verdict and no push, since
 	// it reads no empty segment, no dot segment, and no segment with a slash.
@@ -447,55 +447,31 @@ func TestReviewVerdictStopsWhatASessionThatDoesNotJudgeIsStopped(t *testing.T) {
 	}
 }
 
-// TestNoSessionsVerdictHasFullSuite is a verdict with full_suite, which only qory writes: a
-// session that judges, one that does not, a review session and one whose head had passed
-// each get the refusal, for a POST of /verdict and for a pushed file of the type verdict,
-// also where the session may record the verdict's kind and for a full_suite of null. The
-// same verdicts with no full_suite pass, and so does a file of another type.
-func TestNoSessionsVerdictHasFullSuite(t *testing.T) {
-	const fix = "Remove full_suite from the verdict: qory writes it."
-	const suite = `"full_suite":{"state":"passed","minutes":1}`
+// TestEachSessionsVerdictIsReadInOneWay: a POST that two readers read in two ways is refused
+// where a session judges, where it does not, in a review session, in one whose head had
+// passed, and in a run that limits no verdict.
+func TestEachSessionsVerdictIsReadInOneWay(t *testing.T) {
+	const track = `"track":null`
 	modes := []struct {
-		name, verdict string
-		check         func(session.RunAPIRequest) *session.RunAPIRefusal
+		name  string
+		check func(session.RunAPIRequest) *session.RunAPIRefusal
 	}{
-		{"judges", `"verdict":"passed"`, func(r session.RunAPIRequest) *session.RunAPIRefusal { return SessionVerdict(true, r) }},
-		{"does not judge", `"verdict":"escalate","points":[{"text":"x","action":"run_again"}]`, func(r session.RunAPIRequest) *session.RunAPIRefusal { return SessionVerdict(false, r) }},
-		{"review", `"verdict":"changes-requested"`, func(r session.RunAPIRequest) *session.RunAPIRefusal { return ReviewVerdict(r, false) }},
-		{"review of a head that had passed", `"verdict":"passed"`, func(r session.RunAPIRequest) *session.RunAPIRefusal { return ReviewVerdict(r, true) }},
-		{"a run that limits no verdict", `"verdict":"changes-requested"`, SuiteMember},
+		{"judges", func(r session.RunAPIRequest) *session.RunAPIRefusal { return SessionVerdict(true, r) }},
+		{"does not judge", func(r session.RunAPIRequest) *session.RunAPIRefusal { return SessionVerdict(false, r) }},
+		{"review", func(r session.RunAPIRequest) *session.RunAPIRefusal { return ReviewVerdict(r, false) }},
+		{"review of a head that had passed", func(r session.RunAPIRequest) *session.RunAPIRefusal { return ReviewVerdict(r, true) }},
+		{"a run that limits no verdict", ReadableVerdict},
 	}
-	for _, m := range modes {
-		for _, c := range []struct {
-			name, doc string
-			refused   bool
-		}{
-			{"no full_suite", `{` + m.verdict + `}`, false},
-			{"full_suite", `{` + m.verdict + `,` + suite + `}`, true},
-			{"full_suite of null", `{` + m.verdict + `,"full_suite":null}`, true},
-		} {
-			text := ""
-			if c.refused {
-				text = "The session sent full_suite."
-			}
-			wantRefusal(t, m.name+", POST, "+c.name, m.check(session.RunAPIRequest{Path: "/verdict", Body: []byte(c.doc)}), fix, text)
-			wantRefusal(t, m.name+", push, "+c.name, m.check(session.RunAPIRequest{Path: "/artifacts", Body: verdictPush(t, "verdict", c.doc)}), fix, text)
-			wantRefusal(t, m.name+", push of another type, "+c.name, m.check(session.RunAPIRequest{Path: "/artifacts", Body: verdictPush(t, "spec", c.doc)}), fix, "")
-		}
-	}
-	// A session cannot get full_suite past the check in a POST that two readers read in two
-	// ways: each is refused where a session judges and in a run that limits no verdict, as
-	// it is for the other sessions.
 	file := func(doc string) string {
 		return `[{"filename":"v.json","content_base64":"` + base64.StdEncoding.EncodeToString([]byte(doc)) + `"}]`
 	}
-	plain := `{"verdict":"passed",` + suite + `}`
+	plain := `{"verdict":"passed",` + track + `}`
 	for _, c := range []struct {
 		name, path, body, text string
 	}{
-		{"full_suite twice", "/verdict", `{"verdict":"passed",` + suite + `,` + suite + `}`, "a member twice"},
-		{"verdict twice", "/verdict", `{"verdict":"passed","verdict":"passed",` + suite + `}`, "a member twice"},
-		{"full_suite in another case", "/verdict", `{"verdict":"passed","Full_Suite":{"state":"passed","minutes":1}}`, "differs only in case"},
+		{"track twice", "/verdict", `{"verdict":"passed",` + track + `,` + track + `}`, "a member twice"},
+		{"verdict twice", "/verdict", `{"verdict":"passed","verdict":"passed",` + track + `}`, "a member twice"},
+		{"track in another case", "/verdict", `{"verdict":"passed","Track":null}`, "differs only in case"},
 		{"a byte order mark", "/verdict", "\ufeff" + plain, "The body is no verdict"},
 		{"two objects", "/verdict", plain + `{}`, "The body is no verdict"},
 		{"an array", "/verdict", `[` + plain + `]`, "The body is no verdict"},
@@ -503,7 +479,7 @@ func TestNoSessionsVerdictHasFullSuite(t *testing.T) {
 		{"a doubled slash", "//verdict", plain, "another spelling"},
 		{"a push with the type twice", "/artifacts", `{"type":"verdict","type":"verdict","files":` + file(plain) + `}`, "Send each member of the push once"},
 		{"a push with the type twice, another type last", "/artifacts", `{"type":"verdict","type":"note","files":` + file(plain) + `}`, "Send each member of the push once"},
-		{"a pushed file with a member twice", "/artifacts", `{"type":"verdict","files":` + file(`{"verdict":"passed",`+suite+`,`+suite+`}`) + `}`, "a member twice"},
+		{"a pushed file with a member twice", "/artifacts", `{"type":"verdict","files":` + file(`{"verdict":"passed",`+track+`,`+track+`}`) + `}`, "a member twice"},
 		{"a pushed file that is no object", "/artifacts", `{"type":"verdict","files":` + file(`[`+plain+`]`) + `}`, "The body is no verdict"},
 		{"a push to a trailing slash", "/artifacts/", `{"type":"verdict","files":` + file(plain) + `}`, "another spelling"},
 	} {
@@ -512,7 +488,4 @@ func TestNoSessionsVerdictHasFullSuite(t *testing.T) {
 			wantRefusal(t, m.name+", "+c.name, m.check(req), "", c.text)
 		}
 	}
-	// While no session runs, every verdict has the refusal of that rule.
-	r := NoSessionVerdict(session.RunAPIRequest{Path: "/verdict", Body: []byte(`{"verdict":"escalate",` + suite + `}`)})
-	wantRefusal(t, "no session", r, noSessionFixText, "The run takes no verdict between its sessions.")
 }

@@ -358,7 +358,7 @@ func reviewRunWith(t *testing.T, cfg reviewCfg, answers ...string) (r pushed, jo
 	p.noOutput = true
 	results := suiteResultsIn(t, &current, func() string { return p.h.runDir })
 	if cfg.green {
-		results = suiteResultsEnding(t, &current, func() string { return p.h.runDir }, suiteEnd{result: suiteGreen})
+		results = suiteResultsEnding(t, &current, func() string { return p.h.runDir }, suiteEnd{})
 	}
 	if cfg.result != nil {
 		results = cfg.result(func() string { return p.h.runDir })
@@ -595,7 +595,7 @@ func TestAWriteSessionAfterAReviewJoinGetsTheCheckoutsPaths(t *testing.T) {
 // values that session 1 wrote.
 func TestAReviewJoinComposesWithTheConfigurationOfSession1(t *testing.T) {
 	tiers := func(model, effort string) string {
-		return "apiVersion: qory.dev/v1alpha1\nharness:\n  tiers:\n    balanced: {model: " + model + ", effort: " + effort + "}\n"
+		return suiteCommands + "apiVersion: qory.dev/v1alpha1\nharness:\n  tiers:\n    balanced: {model: " + model + ", effort: " + effort + "}\n"
 	}
 	var agents, args []string
 	r, joins, _ := reviewRunWith(t, reviewCfg{
@@ -712,7 +712,7 @@ func TestAReviewJoinReadsAFreshCopyOfThePushedCommit(t *testing.T) {
 	if !seen.hasDiff || !strings.Contains(seen.diff, "+++ b/s1.txt") || strings.Contains(seen.diff, "s3.txt") {
 		t.Errorf("review_session.diff is %q, want the change of session 1 from the run's start", seen.diff)
 	}
-	if !seen.hasSuite || !strings.Contains(seen.suite, `"failed":1`) || !strings.Contains(seen.suite, "qory-suite-head "+pushed) {
+	if !seen.hasSuite || !strings.Contains(seen.suite, "qory-suite-head "+pushed) {
 		t.Errorf("review_session.suite_result is %q, want the suite result of session 1 on %s", seen.suite, pushed)
 	}
 	if seen.hasPrevious || seen.hasBuild {
@@ -966,9 +966,8 @@ func TestAReviewJoinHasTheBuildReportOfTheStage(t *testing.T) {
 
 // TestTheLoopKeepsTheSuiteOfTheLastSessionForTheReview is a write run of three sessions:
 // sessions 1 and 2 write a commit and run the full suite, each red, and session 3 reviews.
-// The review reads the suite result file of session 2, the last suite, with the counts of
-// its result file and the output that starts with the marker of the commit that session 2
-// pushed, and not the result of session 1.
+// The review reads the suite result file of session 2, the last suite, with the output that
+// starts with the marker of the commit that session 2 pushed, and not the result of session 1.
 func TestTheLoopKeepsTheSuiteOfTheLastSessionForTheReview(t *testing.T) {
 	var first, second string
 	r, joins, _ := reviewRunWith(t, reviewCfg{writes: []int{1, 2}, next: func(p *pushRepo, n int) {
@@ -988,14 +987,13 @@ func TestTheLoopKeepsTheSuiteOfTheLastSessionForTheReview(t *testing.T) {
 		t.Fatalf("the review reads %s, want the head of session 2, %s, and not that of session 1, %s", seen.commit, second, first)
 	}
 	var got struct {
-		Tests, Failed int
-		OutputTail    string `json:"output_tail"`
+		OutputTail string `json:"output_tail"`
 	}
 	if err := json.Unmarshal([]byte(seen.suite), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Tests != 2 || got.Failed != 1 || !strings.HasPrefix(got.OutputTail, "qory-suite-head "+second) {
-		t.Errorf("the suite result is %+v, want the counts 2 and 1 and the output of a suite on %s", got, second)
+	if !strings.HasPrefix(got.OutputTail, "qory-suite-head "+second) {
+		t.Errorf("the suite result is %+v, want the output of a suite on %s", got, second)
 	}
 }
 

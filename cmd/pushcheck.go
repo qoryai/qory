@@ -104,15 +104,14 @@ type runPushChecks struct {
 	// lines of [checksStop] for such a run.
 	fromCode bool
 	// inputs is the path of the run's inputs.json, which the check gets, see
-	// [pushcheck.Checker.Inputs]; "" for a run with none, and until
-	// [runPushChecks.setInputs]. inputsData is that file with the run's inputs as they
-	// came, see [pushcheck.Checker.InputsData].
+	// [pushcheck.Checker.Inputs]; "" until [runPushChecks.setInputs]. inputsData is that
+	// file with the run's inputs as they came, see [pushcheck.Checker.InputsData].
 	inputs     string
 	inputsData []byte
 	// dispatched is whether the run was given a run code or a run key, and not a person's
-	// run that got its run key through via: such a run hands its session 1's inputs to the
-	// checks with [runPushChecks.setInputs], and until then [runPushChecks.runAPICheck]
-	// refuses every POST.
+	// run that got its run key through via: until such a run hands its session 1's inputs
+	// to the checks with [runPushChecks.setInputs], [runPushChecks.runAPICheck] refuses
+	// every POST.
 	dispatched bool
 	// scope is the push step's scope check, see [runPushChecks.scopeCheck].
 	scope runScope
@@ -208,9 +207,9 @@ func (p *runPushChecks) joined() {
 }
 
 // verdictRefusal is the refusal of a POST by the verdict rule, nil for a POST that passes.
-// A run that has no such rule refuses only a verdict with full_suite and a POST of /verdict
-// or /artifacts that cannot be read in one way, see [pushcheck.SuiteMember]. A POST of a
-// review session that its rule refuses, and
+// A run that has no such rule refuses only a POST of /verdict or /artifacts that cannot be
+// read in one way, see [pushcheck.ReadableVerdict]. A POST of a review session that its
+// rule refuses, and
 // that the rule of a head that had passed allows, passes when [reviewedHead.hadPassed]
 // reads that at ctx; any other POST is not read against the work item.
 func (p *runPushChecks) verdictRefusal(ctx context.Context, req session.RunAPIRequest) *session.RunAPIRefusal {
@@ -219,8 +218,7 @@ func (p *runPushChecks) verdictRefusal(ctx context.Context, req session.RunAPIRe
 	p.mu.Unlock()
 	switch {
 	case !verdicts:
-		// Only qory writes full_suite, in every run whose POSTs it checks.
-		return pushcheck.SuiteMember(req)
+		return pushcheck.ReadableVerdict(req)
 	case !running:
 		return pushcheck.NoSessionVerdict(req)
 	case mode == joinReviews:
@@ -309,8 +307,7 @@ func (p *runPushChecks) runAPICheck(ctx context.Context, req session.RunAPIReque
 	// that no running session sent, so a POST before session 1's join, such as one of a
 	// setup command, does not reach this check; the rule makes sure that such a POST
 	// stores nothing all the same. Only setInputs sets p.inputs, and it is never "" again,
-	// so the rule ends with session 1's inputs; a person's run gets no inputs and no such
-	// rule.
+	// so the rule ends with session 1's inputs; a person's run has no such rule.
 	p.mu.Lock()
 	waiting := p.dispatched && p.inputs == ""
 	p.mu.Unlock()
