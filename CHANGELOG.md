@@ -3075,6 +3075,10 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- A run from Qory Apiary no longer runs the full suite again on a commit it already tested.
+  Its gateway records the run's events elsewhere, so the run's folder has no `events.jsonl`,
+  and qory read no tested commit. qory now reads the after step's lines from the session's own record,
+  `session.jsonl`, when `events.jsonl` is missing.
 - The session that writes the locked checks has its grep of files allowed with the harness
   home's path typed out. The rule contained `$QORY_HARNESS_HOME`, which Claude Code 2.1.346
   denies in don't-ask mode, so the grep did not run.
