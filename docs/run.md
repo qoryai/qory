@@ -6202,9 +6202,8 @@ order of preference:
   tests failed.`, `The full suite failed: its command exited with status <n>.`, or `The full suite
   failed: the totals of its result file do not match its testcases.`
 
-The fix is `Refused connections: the run's Connections tab, Denied.` for a red suite, when the run's
-events are not in the run's folder, as with a separate gateway, or when the after step had a
-refused connection.
+The fix is `Refused connections: the run's Connections tab, Denied.` for a red suite whose after
+step had a refused connection in the run's events.
 
 **Suite result file.** For each session whose after step ran, apart from a `skipped` one,
 qory writes a suite result file in the run's folder, in

@@ -1364,7 +1364,7 @@ func suitePointIn(got suite.Outcome, refused suite.Refused, minutes int, w suite
 
 func buildPoint(got suite.Outcome, refused suite.Refused, minutes int, w suiteText) runapi.Point {
 	p := runapi.Point{Text: pointLine(got, refused, minutes, w), Action: "run_again"}
-	if !got.NotStarted() && (!refused.Local || refused.Denied > 0) {
+	if !got.NotStarted() && refused.Denied > 0 {
 		p.Fix = textPointDenied
 	}
 	return p

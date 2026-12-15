@@ -421,8 +421,8 @@ func writeEvents(t *testing.T, runDir string, lines ...string) {
 }
 
 // TestARefusedHostIsNamedInThePoint: the first line of the point of a red suite has the refused
-// host when the run's events have one in the after step, and the fix is the second line when
-// the step had a denial or the events are not local.
+// host when the run's events have one in the after step, and the fix is the second line only
+// when the step had a denial.
 func TestARefusedHostIsNamedInThePoint(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -443,7 +443,7 @@ func TestARefusedHostIsNamedInThePoint(t *testing.T) {
 		{"a denial of a host with no valid name", []string{afterStarted(3, 2), refusedEvent(4, "bad host", "denied"), afterExited(5, 2)},
 			"The full suite failed: 1 of 2 tests failed.", textPointDenied},
 		{"events that are not local", nil,
-			"The full suite failed: 1 of 2 tests failed.", textPointDenied},
+			"The full suite failed: 1 of 2 tests failed.", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHelper(t)

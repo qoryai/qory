@@ -3078,6 +3078,10 @@ release may change what an existing document does, and states it under Upgrading
 - The session that writes the locked checks may run `<checks> end <folder>/ --inputs
   <inputs>`, which moves its `fault.json` to the outbox. No rule allowed it, so a run whose
   checks script was refused ended as an escalate and not as a fault of Qory.
+- A red full suite's point sends the member to the Connections tab only when the after step
+  had a refused connection. It did so also for a run whose events are not in the run's
+  folder, as with every run from Qory Apiary, so a command that was not found pointed to
+  refused connections.
 - The session that writes the locked checks may run `<checks> starts` with any limit. The
   rule allowed only 3, so the start of the check reviewer was refused when the harness
   passed 2.
