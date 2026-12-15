@@ -666,6 +666,24 @@ func TestASuiteWithNoEventsFileTakesItsMarkerFromTheSessionsRecord(t *testing.T)
 	}
 }
 
+// TestTheStartsOfFolderSuitesComeFromTheSessionsRecordWithNoEventsFile: with no
+// events.jsonl, the start of each suite of a step with folders is read from session.jsonl.
+func TestTheStartsOfFolderSuitesComeFromTheSessionsRecordWithNoEventsFile(t *testing.T) {
+	h := newHelper(t)
+	h.folders = []*folderRun{{name: "web", dir: "web"}}
+	at := time.Now().UTC().Truncate(time.Millisecond)
+	out := strings.Repeat(suite.HeadMarker+suiteSHA+"\n"+suite.HeadMarker+suiteSHA+" web\n", 2)
+	line := fmt.Sprintf(`{"type":"dev.qory.run.log","time":%q,"sequence":"0000000004","data":{"stream":"stdout","bytes":%q,"step":2}}`,
+		at.Format(time.RFC3339Nano), base64.StdEncoding.EncodeToString([]byte(out)))
+	if err := os.WriteFile(filepath.Join(h.runDir, sink.SessionFile), []byte(line+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	starts := h.startsOf(2)
+	if len(starts) != 2 || !starts[0].Time.Equal(at) || !starts[1].Time.Equal(at) {
+		t.Errorf("the starts are %+v, want both at %v", starts, at)
+	}
+}
+
 // TestTheMinutesOfASuiteRunFromTheStartInTheRunsEvents is the minutes of full_suite when the
 // run's events have the marker line, 90 seconds before the end, and the status file, which
 // the suite's code can write, is 5 minutes old: the minutes are 1.5. A suite whose command

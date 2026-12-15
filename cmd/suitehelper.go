@@ -261,10 +261,10 @@ func (r *suiteRun) runningNames() []string {
 	return names
 }
 
-// stepEvents is the file that the after step's lines are read from: events.jsonl, which the
-// run's gateway writes in the run's folder when it runs in this process, else session.jsonl,
-// the session's own record, for a run whose gateway records its events elsewhere. The proxy's refusals, and the starts that
-// split them, are only in events.jsonl.
+// stepEvents is the file that the after step's lines and starts are read from: events.jsonl,
+// which the run's gateway writes in the run's folder when it runs in this process, else
+// session.jsonl, the session's own record, for a run whose gateway records its events
+// elsewhere. The proxy's refusals are only in events.jsonl.
 func (r *suiteRun) stepEvents() string {
 	events := filepath.Join(r.run.Dir(), sink.EventsFile)
 	if _, err := os.Lstat(events); err == nil {
@@ -277,7 +277,7 @@ func (r *suiteRun) stepEvents() string {
 // working folder's, then each of [suiteRun.running].
 func (r *suiteRun) startsOf(step int) []suite.Start {
 	if r.starts == nil {
-		r.starts = suite.ReadStarts(filepath.Join(r.run.Dir(), sink.EventsFile), step, r.runningNames())
+		r.starts = suite.ReadStarts(r.stepEvents(), step, r.runningNames())
 	}
 	return r.starts
 }
