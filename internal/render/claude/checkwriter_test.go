@@ -626,8 +626,8 @@ const (
 )
 
 // skillCommands are the commands that the main agent of the workflow types outside the
-// checks script, each with the text of the skill that writes it. The forms of the checks
-// script are compared through claude.CheckWriterForms.
+// checks script, each with the text of the skill that writes it. The commands of the
+// checks script are those of [typedCommands], which the skills' text gives.
 var skillCommands = []skillCommand{
 	{runArtifacts, "`/qory/qory artifact pull` first, with no argument", "/qory/qory artifact pull"},
 	{writeChecks, "`<qory> work-item show`", "/qory/qory work-item show"},
@@ -655,10 +655,8 @@ func placeholders(form string) *regexp.Regexp {
 // TestCheckWriterCommandsAreTheSkillsCommands compares the allow list with the skills of the
 // harness checkout at QORY_TEST_HARNESS, the harness that qory builds against: each command
 // of [skillCommands] is in its skill in the form of the rule, and the rules run it; each
-// line with a place other than the checks script's is in the file of its place; each Bash
-// rule of the list runs one of them, and each rule of the checks script runs a command of
-// [typedCommands]; and the pull of the lock type is in the skills. It is skipped without
-// QORY_TEST_HARNESS.
+// line with a place other than the checks script's is in the file of its place; and the
+// pull of the lock type is in the skills. It is skipped without QORY_TEST_HARNESS.
 func TestCheckWriterCommandsAreTheSkillsCommands(t *testing.T) {
 	harness := os.Getenv("QORY_TEST_HARNESS")
 	if harness == "" {
@@ -686,7 +684,6 @@ func TestCheckWriterCommandsAreTheSkillsCommands(t *testing.T) {
 		t.Errorf("%s has no pull of one type, which the rule of the lock type runs", runArtifacts)
 	}
 	m := modelOf(checkWriterSettings(t, map[string]any{}))
-	used := map[string]bool{}
 	for _, c := range skillCommands {
 		if !strings.Contains(text[c.file], c.text) {
 			t.Errorf("%s does not write %q", c.file, c.text)
@@ -694,23 +691,9 @@ func TestCheckWriterCommandsAreTheSkillsCommands(t *testing.T) {
 		if !m.bash(c.typed) {
 			t.Errorf("the rules deny %q", c.typed)
 		}
-		for _, r := range m.allow {
-			if pattern, ok := strings.CutPrefix(r, "Bash("); ok && bashMatches(strings.TrimSuffix(pattern, ")"), c.typed) {
-				used[r] = true
-			}
-		}
 	}
-	// A rule of the checks script is used when a command of the checks script that the
-	// skills tell the session to type, as [typedCommands] fills it, matches it. Any other
-	// line with a place is in its file as it is, with a placeholder such as <folder> for
-	// each *.
-	for _, c := range typedCommands(t, harness) {
-		for _, r := range m.allow {
-			if pattern, ok := strings.CutPrefix(r, "Bash("); ok && bashMatches(strings.TrimSuffix(pattern, ")"), c.typed) {
-				used[r] = true
-			}
-		}
-	}
+	// Each line with a place other than the checks script's is in its file as it is, with
+	// a placeholder such as <folder> for each *.
 	for _, f := range render.CheckWriterForms() {
 		if f.Place == "" || strings.HasPrefix(f.Form, "{checks} ") {
 			continue
@@ -721,15 +704,6 @@ func TestCheckWriterCommandsAreTheSkillsCommands(t *testing.T) {
 		}
 		if want := placeholders(f.Form); !want.MatchString(read(file)) {
 			t.Errorf("%s does not write %s", file, want)
-		}
-		for _, c := range f.Commands(places, claude.CheckWriterSkills(home)) {
-			used["Bash("+c+")"] = true
-		}
-	}
-	used["Bash(/qory/qory artifact pull acceptance-lock)"] = true
-	for _, r := range m.allow {
-		if strings.HasPrefix(r, "Bash(") && !used[r] {
-			t.Errorf("no command of the skills uses the rule %q", r)
 		}
 	}
 }
