@@ -16,6 +16,7 @@ import (
 
 	"github.com/qoryai/integrations/contracts"
 
+	"github.com/qoryai/qory/internal/config"
 	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/provisioner"
 	"github.com/qoryai/qory/internal/reviewcopy"
@@ -129,13 +130,13 @@ func TestTwoChangeRequestsOfTheTargetHaveTwoFolders(t *testing.T) {
 	if !reflect.DeepEqual(r.target.Listed, want) {
 		t.Errorf("the folders are %+v\nwant %+v", r.target.Listed, want)
 	}
-	data, err := json.Marshal(qoryInputs{ChangeRequests: changeRequestInputs(r.changeRequests, nil, nil)})
+	data, err := json.Marshal(qoryInputs{ChangeRequests: changeRequestInputs(r.changeRequests, nil, nil, config.Commands{})})
 	if err != nil {
 		t.Fatal(err)
 	}
 	wantJSON := `"change_requests":[` +
-		`{"name":"` + want[0].Name + `","folder":".","collection":"R_1001","ref":"#34","why":"source","write_path":"shop-12-delivery-date","harness_extensions":{}},` +
-		`{"name":"` + second + `","folder":".qory/change-requests/` + second + `","collection":"R_1001","ref":"#35","why":"named","write_path":"shop-13-checkout-total","harness_extensions":{}}]`
+		`{"name":"` + want[0].Name + `","folder":".","collection":"R_1001","ref":"#34","why":"source","write_path":"shop-12-delivery-date","harness_extensions":{},"commands":{}},` +
+		`{"name":"` + second + `","folder":".qory/change-requests/` + second + `","collection":"R_1001","ref":"#35","why":"named","write_path":"shop-13-checkout-total","harness_extensions":{},"commands":{}}]`
 	if !strings.Contains(string(data), wantJSON) {
 		t.Errorf("inputs.json has %s\nwant %s", data, wantJSON)
 	}
@@ -287,7 +288,8 @@ func TestTheAgentsReadChangeRequestsWithHiddenCharactersWritten(t *testing.T) {
 // TestEachEntryHasTheMergeStateOfItsFolder is the entries of a run whose working folder has a
 // base: the working folder's entry has its branch base and the run's extensions, the entry of
 // a folder with no base none, and an entry whose folder the branch lacks no member at all.
-// Each folder keeps the extensions it read, and an entry with none gets {}.
+// Each folder keeps the extensions and commands it read, "." gets the run's, and an entry with
+// no extensions gets {}.
 func TestEachEntryHasTheMergeStateOfItsFolder(t *testing.T) {
 	branch := &preparation.WorkBranch{Base: &preparation.BranchBase{Commit: "aaaa", Tree: "bbbb"}, Repositories: []preparation.WorkRepository{
 		{Path: "acme/shop", Dir: ".", DefaultBranch: "main"},
@@ -296,10 +298,12 @@ func TestEachEntryHasTheMergeStateOfItsFolder(t *testing.T) {
 	run := map[string]any{"team": map[string]any{"lint": "make lint"}}
 	folder := map[string]any{"team": map[string]any{"lint": "npm run lint"}}
 	entries := []changeRequestEntry{{Name: "r-34", Folder: "."}, {Name: "r-35", Folder: ".qory/change-requests/r-35", HarnessExtensions: folder}, {Name: "r-36", Folder: ".qory/change-requests/r-36", MergeStart: "cccc"}}
-	got := changeRequestInputs(entries, branch, run)
+	commands := config.Commands{Test: "make test"}
+	entries[1].Commands = config.Commands{Test: "npm test"}
+	got := changeRequestInputs(entries, branch, run, commands)
 	want := []changeRequestEntry{
-		{Name: "r-34", Folder: ".", BranchBase: &inputBase{Commit: "aaaa", Tree: "bbbb"}, HarnessExtensions: run},
-		{Name: "r-35", Folder: ".qory/change-requests/r-35", HarnessExtensions: folder},
+		{Name: "r-34", Folder: ".", BranchBase: &inputBase{Commit: "aaaa", Tree: "bbbb"}, HarnessExtensions: run, Commands: commands},
+		{Name: "r-35", Folder: ".qory/change-requests/r-35", HarnessExtensions: folder, Commands: config.Commands{Test: "npm test"}},
 		{Name: "r-36", Folder: ".qory/change-requests/r-36", HarnessExtensions: map[string]any{}},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -474,5 +478,43 @@ func TestAFolderWithBothFileNamesOrALinkStopsTheRun(t *testing.T) {
 	if err == nil || ExitCode(err) != ExitInput || !strings.HasPrefix(err.Error(), "Make qory.yaml a regular file of at most 1 MiB in change request #35: ") ||
 		!strings.Contains(err.Error(), "as a link") {
 		t.Errorf("a link: %v", err)
+	}
+}
+
+// TestAFoldersCommandsAreReadAtItsStartCommit is the folder of a change request whose start
+// commit's qory.yaml sets commands, and a later commit and the working tree that set others:
+// the entry has the commands and the extensions of the start commit.
+func TestAFoldersCommandsAreReadAtItsStartCommit(t *testing.T) {
+	const dir = ".qory/change-requests/r-35"
+	cwd := t.TempDir()
+	folder := filepath.Join(cwd, filepath.FromSlash(dir))
+	if err := os.MkdirAll(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(folder, "qory.yaml")
+	write := func(text string) {
+		if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gitIn(t, folder, "init", "--quiet")
+	write("commands:\n  install: npm ci\n  test: npm test\nharness:\n  extensions: {team: {lint: npm run lint}}\n")
+	gitIn(t, folder, "add", "-A")
+	gitIn(t, folder, "commit", "--quiet", "-m", "Start")
+	start := gitIn(t, folder, "rev-parse", "HEAD")
+	write("commands:\n  test: make later\n")
+	gitIn(t, folder, "commit", "--quiet", "-am", "Later")
+	write("commands:\n  test: make work\n")
+	branch := &preparation.WorkBranch{Repositories: []preparation.WorkRepository{{Dir: dir, Listed: true, Commit: start}}}
+	r := &codeRun{changeRequests: []changeRequestEntry{{Name: "r-35", Folder: dir, Ref: "#35"}}}
+	if err := r.readFolderExtensions(t.Context(), branch, cwd); err != nil {
+		t.Fatal(err)
+	}
+	e := r.changeRequests[0]
+	if want := (config.Commands{Install: "npm ci", Test: "npm test"}); e.Commands != want {
+		t.Errorf("the commands are %+v, want %+v", e.Commands, want)
+	}
+	if want := map[string]any{"team": map[string]any{"lint": "npm run lint"}}; !reflect.DeepEqual(e.HarnessExtensions, want) {
+		t.Errorf("the extensions are %v, want %v", e.HarnessExtensions, want)
 	}
 }

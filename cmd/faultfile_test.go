@@ -1,11 +1,7 @@
 package cmd_test
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
-	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -275,7 +271,7 @@ func TestAFaultFileRunsNoHookAtTheSessionsEnd(t *testing.T) {
 }
 
 // TestTheSuiteScriptSkipsAFaultFileThatQoryReads runs the after step's script of a session
-// that commits and leaves a fault file, with an approved plan whose full row has a command.
+// that commits and leaves a fault file, in a checkout whose qory.yaml sets a test command.
 // In a run with outputs, whose fault file qory reads, the command does not run and the run
 // closes harness_invalid. In a run with none, the fault file stops nothing: the command runs,
 // the suite passes and the run closes succeeded.
@@ -283,21 +279,7 @@ func TestTheSuiteScriptSkipsAFaultFileThatQoryReads(t *testing.T) {
 	t.Run("read", func(t *testing.T) {
 		p := newPushRepo(t, "write")
 		t.Cleanup(cmd.SetFullSuite(true))
-		t.Cleanup(cmd.SetPlan("fix", "build-plan"))
-		sum := sha256.Sum256([]byte(suitePlan))
-		p.api.index = func(_ int, w http.ResponseWriter) bool {
-			fmt.Fprintf(w, `{"version":1,"artifacts":[{"type":"build-plan","name":"main","approved_version":"bp1","newest_version":1,"versions":[{"id":"bp1","number":1,"writer":{"kind":"run","run_id":"earlier"},"files":[{"filename":"build-plan.md","size":%d,"sha256":%q}]}]}]}`, len(suitePlan), hex.EncodeToString(sum[:]))
-			return true
-		}
 		verdicts := verdictAPI(p)
-		files := p.api.other
-		p.api.other = func(w http.ResponseWriter, r *http.Request) bool {
-			if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/artifacts/bp1/files/build-plan.md") {
-				io.WriteString(w, suitePlan)
-				return true
-			}
-			return files(w, r)
-		}
 		var spec session.SessionSpec
 		p.mountsOf = func(s session.SessionSpec) { spec = s }
 		var output []byte
@@ -306,10 +288,10 @@ func TestTheSuiteScriptSkipsAFaultFileThatQoryReads(t *testing.T) {
 				t.Fatal("the session has no after step")
 			}
 			var after *session.AfterResult
-			after, output = runAfterStep(t, spec, suiteEnd{result: suiteGreen}, 2)
+			after, output = runAfterStep(t, spec, suiteEnd{}, 2)
 			return &session.Result{State: event.StateSucceeded, After: after}, nil
 		})
-		if strings.Contains(string(output), suite.HeadMarker) || exists(filepath.Join(spec.Dir, "junit.xml")) {
+		if strings.Contains(string(output), suite.HeadMarker) {
 			t.Errorf("the suite's command ran:\n%s", output)
 		}
 		r.wantsReason(t, string(contracts.EndCodeHarnessInvalid))
@@ -321,7 +303,7 @@ func TestTheSuiteScriptSkipsAFaultFileThatQoryReads(t *testing.T) {
 	})
 	t.Run("not read", func(t *testing.T) {
 		api := newSuiteAPI(t, http.StatusCreated)
-		out, err, closed := suiteRun(t, api, suiteEnd{result: suiteGreen, fault: true})
+		out, err, closed := suiteRun(t, api, suiteEnd{fault: true})
 		if err != nil || closed.State != event.StateSucceeded {
 			t.Fatalf("%v, closed %+v\n%s", err, closed, out)
 		}
@@ -348,27 +330,6 @@ func TestASkippedStatusThatTheSuitesCommandWroteIsNoPassedSuite(t *testing.T) {
 	if posted := api.posted(); len(posted) != 1 || posted[0] != want {
 		t.Errorf("posted %q, want %s\n%s", posted, want, out)
 	}
-	// The run's events have no time for the after step, so the verdict has no full_suite.
-	if raw := api.raw(); len(raw) != 1 || strings.Contains(raw[0], "full_suite") {
-		t.Errorf("posted %q, want no full_suite", raw)
-	}
 	wants(t, out, "The full suite's command wrote its status to .git/qory-suite, so qory could not trust the suite's result.")
 	lacks(t, out, "The agents' tests changed the full suite's result")
-}
-
-// TestASkippedStatusAtTheTestedCommitStaysSkipped is the same session of a workflow with no
-// plan type, whose tested commit is the start commit, and which leaves HEAD there: the skip
-// holds, and qory posts nothing.
-func TestASkippedStatusAtTheTestedCommitStaysSkipped(t *testing.T) {
-	api := newSuiteAPI(t, http.StatusCreated)
-	t.Cleanup(cmd.SetGOOS("linux"))
-	after := &session.AfterResult{Step: 2, State: event.StateSucceeded}
-	out, err, _ := suiteRun(t, api, suiteEnd{after: after, status: "skipped\n", stay: true, noPlan: true})
-	if err != nil {
-		t.Fatalf("%v\n%s", err, out)
-	}
-	if posted := api.posted(); len(posted) != 0 {
-		t.Errorf("posted %q, want nothing\n%s", posted, out)
-	}
-	wants(t, out, "the full suite did not run: the session left HEAD at the commit it started at")
 }

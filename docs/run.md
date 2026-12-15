@@ -2392,11 +2392,14 @@ kind. Then a run of the step `workflow`:
   read-only at the same path. The file has the inputs' members, with each hidden character
   in their text written as `<U+XXXX>` (see [Hidden characters](#hidden-characters)), then one
   member that qory adds once the harness is composed, `qory`:
-  `{"run_id": "…", "harness_extensions": {…}, "outbox": "…",
+  `{"run_id": "…", "harness_extensions": {…}, "commands": {…}, "outbox": "…",
   "start_commits": […], "start_artifacts": "…", "agent_variables": […], "branch_base": {…},
   "workflow": {"judges": true, "name": "…"}}`. `run_id` is the id of the run, the same as `QORY_RUN_ID`, the
   variable that Forager gives each session with the run's id. `harness_extensions` is the
-  harness report's `extensions`, or `{}` when the harness has none. `outbox` is the
+  harness report's `extensions`, or `{}` when the harness has none. `commands` is the
+  `commands` section of the checkout's `qory.yaml` or `harness.yaml`, with only the keys it
+  sets, such as `{"install": "pnpm install --frozen-lockfile", "test": "pnpm test"}`, or `{}`
+  when it sets none (see [The full suite](#the-full-suite)). `outbox` is the
   absolute path of the session's outbox as the session sees it, left out for a run with no
   outbox. Beside `inputs.json`, qory writes `outputs.json`, mode 0600: the outputs of the
   work item's stage, or `[]` for none and for a run with no run API (see [The outputs of a
@@ -2490,7 +2493,7 @@ kind. Then a run of the step `workflow`:
   killed, it reports the files until the next `qory harness compose` or `qory harness
   remove`. A run with a run key and no run code gets the same
   `inputs.json`, with the member `qory` alone, since it has no inputs: `{"qory": {"run_id": "…",
-  "harness_extensions": {…}, "start_commits": […], "start_artifacts": "…",
+  "harness_extensions": {…}, "commands": {…}, "start_commits": […], "start_artifacts": "…",
   "agent_variables": […]}}`
   in `in/` (read-only behind a wall), in the composed home, and after `--inputs` of its push
   checks, and `outputs.json` with `[]` beside it in `in/` and in the composed home. A run
@@ -2500,7 +2503,7 @@ kind. Then a run of the step `workflow`:
   `start_artifacts`, the same `agent_variables` as any run, `qory.outbox` when its harness has a submit program (see [The submit
   program](#the-submit-program)) and the run has an outbox, and `qory.workflow` when its
   prompt starts with the command of a workflow of the table; qory adds no path of the file
-  to its prompt, and its push checks get no `--inputs`. Beside it, in the composed home,
+  to its prompt, and its push checks get it after `--inputs`. Beside it, in the composed home,
   qory writes `outputs.json` with `[]`.
   The compose replaces the home, so it deletes an `inputs.json` or `outputs.json` that is
   already there. Inputs that have a member `qory` stop the
@@ -3871,10 +3874,6 @@ stack that the document extends.
   one.` A `track` of `null` is no track. A verdict with a `stage` gets 422
   `push_check_failed` too: line 1 is `Record the verdict with no stage: only a session that
   judges picks the start.` and line 2 is `The session sent a stage.`
-- A verdict of any session with `full_suite`, also one of `null`, in a POST to `/verdict`
-  or in a file of a push of the type `verdict`, gets 422 `push_check_failed`: line 1 is
-  `Remove full_suite from the verdict: qory writes it.` and line 2 is `The session sent
-  full_suite.` qory refuses it in every run whose POSTs it checks.
 - A request to the run API that no running session sent, such as one from the setup
   container, from a container that the agent starts or between two sessions, gets 403
   `run_api_no_session` from Forager, and nothing of it is stored. A verdict that a session
@@ -3992,7 +3991,8 @@ what the top-level members say of the working folder: `merge_start`,
 `unfinished_merge_commits` and `branch_base`, where the folder's branch meets its base. Each is
 absent when empty. Each entry also has `harness_extensions`: the `harness.extensions` of the
 folder's `qory.yaml` or `harness.yaml` at the folder's start commit, `{}` when that commit has
-neither, and for `.` the top-level `harness_extensions`. A folder's value is its file alone,
+neither, and for `.` the top-level `harness_extensions`. Each entry also has `commands`, the
+`commands` section of the same file, read the same way, and for `.` the top-level `commands`. A folder's value is its file alone,
 without the keys of a stack that the file extends; `.` has the composed keys. qory reads each
 folder's file with git once, before session 1, so a later session gets the same value, and a
 change in the folder does not count. qory checks the file as it checks the working folder's
@@ -5814,68 +5814,37 @@ channel `qory_host`.
 
 qory runs the repository's full test suite after a session, in the session's after step, and
 posts a verdict for a suite that did not pass. A session runs the suite when the run documents
-have `full_suite` true in `type_settings`, the run has a wall, the run may write, and the work item has a
-version of the plan type of the run's workflow, with a `full` row that has a command. A session of such a
-run runs none when HEAD is the commit that the run has a suite result for. A session that
-makes no commit runs the suite on HEAD when the run has no suite result for that commit, as
-in the first session of a run that starts on a branch with an earlier run's commits.
+have `full_suite` true in `type_settings`, the run has a wall, the run may write, and the
+checkout's `qory.yaml` or `harness.yaml` sets `commands.test`. A session of such a run runs none
+when HEAD is the commit that the run has a suite result for. A session that makes no commit
+runs the suite on HEAD when the run has no suite result for that commit, as in the first
+session of a run that starts on a branch with an earlier run's commits.
 
-**Command.** The command is the `full` row of the table under `## Commands` in the plan of the
-artifact type set in `workflows.<id>.plan` for the run's workflow (see [The plan of a write
-workflow](#the-plan-of-a-write-workflow)), in the file `<type>.md`: the name `main`, or the one name
-the work item has. qory reads the newest version that is not cancelled only when the work item's
-stage writes that type. Otherwise it chooses only among the artifacts of that type that have an
-approved version, and reads the version that a gate approved. For the Qory stack
-the type is `build-plan`, and the file is `build-plan.md`. qory reads no other plan type: a version of
-`build-plan` is not read when the workflow sets another plan type. qory reads the plan once, after
-the setup commands of `wall.setup: outside` (the default) and before the session joins, with one
-request for the artifact index and one to download the plan. A plan that the agent pushes during the
-session changes nothing. The table needs the columns `Kind`, `Command` and `Result file`, and may
-have `Result format`. qory finds them by their names in the table's header, in any order and
-beside other columns, such as `Source`. The row's `Result file` is a path below the repository,
-or `none`. Its `Result format` is the format of that file: `junit`, the one format qory reads, or
-`none` when the `Result file` is `none`. A table with no `Result format` column is read as JUnit,
-and a row of it with the `Result file` `none` is judged by the exit status alone. A work item with
-no usable version of the plan type, or one with no `Commands` table or no `full` row, gets the
-line of the cause, such as `The full suite did not start: <type> has no full command.`
-(`<type> has no Commands table.` for a plan with no `Commands` table) and, for a cause that the
-agent can fix, the fix on the next line, and no after step. A header that qory does not read gets
-the fix `Add the table Commands with the columns Kind, Command and Result file.` and a cause that
-says what is wrong with it:
+**Command.** The repository sets its commands in the `commands` section at the top of its
+`qory.yaml` or `harness.yaml`, beside `worktree`, `git` and `env`:
 
-- `The plan's Commands table has no column <name>.` for a table without `Kind`, `Command` or
-  `Result file`;
-- `The plan's Commands table has the column <name> twice.` for one of the four columns twice;
-- `The plan's Commands table spells <name> as <cell>.` for one of the four columns in other
-  letter cases or in backticks, such as `Result Format`;
-- `The plan's Commands table has a hidden character in <cell>.` for a column name with a
-  character that a line does not show, such as a zero-width space.
+```yaml
+commands:
+  install: pnpm install --frozen-lockfile
+  test: pnpm test
+```
 
-A `full` row with a `Result file` whose `Result format` is empty, `none` or another format gets
-the fix `Set the Result format of the full row in the plan to a format qory reads: junit.` A `full`
-row with the `Result file` `none` and a `Result format` other than `none` gets the fix `Set the
-Result format of the full row in the plan to none: the row has no Result file.` Each has the cause
-`The plan's full row has the Result format <value>.` on the next line (`The plan's full row has no
-Result format.` for an empty cell, and for `none` beside a `Result file`). A cause shows at most 30 characters of a value, after it
-quotes a value with a character that a line does not show. A plan type that
-the stage does not write and that no gate approved prints the line `The full suite did not
-start: no gate approved a <type>.`, with the fix `Approve a <type> at its gate, then run again.`,
-which the agent cannot fix. For such a type, any other cause in the plan, such as a missing
-`full` row, has the fix `Move the work item back to the stage that writes the <type>, and run
-that stage.` and the agent cannot fix it either, since a push does not change the version
-that a gate approved. Once the session
-succeeded, qory posts the cause as a verdict, see After the session.
+Each value is one shell line, which qory runs as written. The suite's command is `<install> &&
+<test>`, or `<test>` alone when `install` is not set. A checkout whose file sets no `test` runs
+no suite. Only the checkout root's file sets `commands`; the user's file and an ancestor's are
+not read for it. qory reads the file of the commit that the run starts at, once, before session
+1, so a change that a session commits counts from the next run. The suite writes no result file
+that qory reads: it passes when its command exits 0. A command that the shell cannot run fails
+with the shell's error in its output.
 
 **The suites of change request folders.** A run whose documents list change requests in
 folders other than the working folder also runs the full suite of each such folder whose
-section the plan has: the `full` row of the table under `## Commands in <name>`, where
-`<name>` is the entry's `name` in `qory.change_requests`, with no backticks around it. The
-section's table is read as the `Commands` table is. A section for a folder that the run does
-not have is ignored. A folder with no section runs no suite. A section that qory cannot read,
-or a folder with no `.git` folder, is red for that folder: its suite does not run, and its
-point is the cause with the folder's name, such as `The full suite of <name> did not start:
-its section in <type> has no full command.`, with the fix `Add a row of kind full to Commands
-in <name> in <type>.` The other suites still run.
+`qory.yaml` or `harness.yaml`, at the folder's start commit, sets `commands.test`, read as the
+working folder's file is. A folder with no `test` runs no suite. A folder with no `.git`
+folder is red for that folder: its suite does not run, and its point is `The full suite of
+<name> did not start: its folder has no .git folder.` The other suites still run. When the
+working folder's file sets no `test`, the working folder runs no suite, its marker line is
+`skipped`, and the folders' suites still run.
 
 - **One script.** The after step runs the suites one after the other, the working folder's
   first, then the folders' in the order of the run's documents. The image also needs
@@ -5895,15 +5864,14 @@ in <name> in <type>.` The other suites still run.
   first. Otherwise the suite prints its marker line again, writes `ran <commit>` to its status
   file, and runs its command in its clone, with a home folder and a temporary folder for that
   suite alone, in a new process group that `setsid` makes. When the command ends, the script
-  kills that process group; a process that left the group can still run on. Then it copies
-  the result file and adds the line `exit <status>` to the status file. The script exits 0
+  kills that process group; a process that left the group can still run on. Then it adds the
+  line `exit <status>` to the status file. The script exits 0
   when every command exited 0, else with the first status that is not 0, the working
   folder's first.
 - **Judgement.** qory reads exactly as many lines as there are suites, each the marker line
   of the suite at that place; it stops at the first line that is not, and a suite after it
   did not start. A marker line that a command prints comes after them and does not count. A
-  suite whose line is `skipped` is skipped. Each suite is judged from its status file and its
-  result file; a suite with its marker line and no status file did not start, since its
+  suite whose line is `skipped` is skipped. Each suite is judged from its status file; a suite with its marker line and no status file did not start, since its
   clone failed. The suites run in one container, so a suite's code can write the files of
   another suite: when the step's exit status is not 0 and no suite is red, every suite that
   ran is red, so the status files cannot turn a red step green. A suite's code can change the
@@ -5916,39 +5884,24 @@ in <name> in <type>.` The other suites still run.
 - **Results.** Each folder's result is `review/suite-<n>-<name>.json`, in the form of the
   working folder's, with the part of the step's output from the folder's marker line to the
   next suite's. qory prints a line for each folder's suite, such as `the full suite of <name>
-  failed on <commit>: 2 of 140 tests failed`.
+  failed on <commit>`.
 - **Verdict.** A red folder's suite adds one `run_again` point with the folder's name, such as
-  `The full suite of <name> failed: 2 of 140 tests failed.`, after the working folder's point,
-  as many as the verdict has room for in its 20 points. A folder's point that repeats the
-  working folder's cause, a suite that did not start or that a stop cut, is left out.
-  `full_suite` of the verdict is the working folder's, also when only a folder's suite is red;
-  for a session that skipped the working folder's suite it is that of the suite before. Its
-  minutes end where the next suite's command starts. A suite's point names only the hosts
-  that the proxy refused while its command ran, from its marker line before the command to
-  the next suite's; a suite with no such line names none. When the script stopped in a
-  folder before any command ran, the working folder's point and the reason of `full_suite`
-  name that folder, such as `The full suite did not start: git could not read HEAD of
-  <name>.` and `Git could not read HEAD of <name>.`
+  `The full suite of <name> failed: its command exited with status 1.`, after the working
+  folder's point, as many as the verdict has room for in its 20 points. A folder's point
+  that repeats the working folder's cause, a suite that did not start or that a stop cut,
+  is left out.
+  A suite's point names only the hosts that the proxy refused while its command ran, from
+  its marker line before the command to the next suite's; a suite with no such line names
+  none. When the script stopped in a folder before any command ran, the working folder's
+  point names that folder, such as `The full suite did not start: git could not read HEAD
+  of <name>.`
 - **Finding.** The work item keeps one finding of the suite for each target and stage. It is
   red when any suite is red, a skipped suite counting as its result before; its point is the
   first red suite's, and its problem has the point of every red suite, so it names each red
   folder.
 
-**A workflow with no plan type.** A write workflow whose stack entry has no `plan` has no
-suite command, and a session of it that has `full_suite` true still gets a suite result. The
-after step only checks whether HEAD moved. A session that left HEAD at the commit it started
-at is `skipped`, as in step 3 of Where it runs. For a session that moved HEAD, qory runs
-no suite, prints and posts
-`Set workflows.<id>.plan in the stack: the workflow has no plan.`, and posts
-`escalate`, since the agent cannot add a plan type to the stack. A workflow with
-`write-no-push` access cannot name a plan type, so a run of it whose run documents set
-`full_suite` true stops after the compose, before the join, exit 1, with two lines: `The run
-documents ask for the full suite in a write-no-push workflow.` and `The run did not start: <name>
-has write-no-push access, so it has no plan to read the full suite from; the code is used`. When
-the next-session answer sets `full_suite` true, line 1 is `The next-session answer asks for the
-full suite in a write-no-push workflow.`, and for a session after session 1 line 2 starts with
-`The session did not start:`. The run closes `failed` with `no_session` (exit code -1). A run that
-only reads the checkout runs no suite and is not refused.
+**Access.** A workflow with `write` or `write-no-push` access runs the suite. A run that only
+reads the checkout runs none.
 
 **Where it runs.** After the agent's container is removed, Forager starts a new container of the run's
 image with the workspace mounted for writing, on the run's network, with the run's
@@ -5966,12 +5919,9 @@ of qory:
 3. When HEAD is the tested commit (or has no commit and the session started at none), it
    writes `skipped` to `.git/qory-suite/status` and exits 0. The tested commit is the commit
    of the marker line of the run's last suite, when that suite has a suite result file, and
-   no commit otherwise; for a workflow with no plan type it is the commit that the session
-   started at. The suite is `skipped`: it runs no command, qory posts no verdict and no
+   no commit otherwise. The suite is `skipped`: it runs no command, qory posts no verdict and no
    finding, only the base of a Build run (see [The findings of a run](#the-findings-of-a-run)), and prints
-   `the full suite did not run: the run has a suite result for the commit of HEAD` (for a
-   workflow with no plan type, `the full suite did not run: the session left HEAD at the
-   commit it started at`). qory counts a `skipped` status only when HEAD, as qory reads it
+   `the full suite did not run: the run has a suite result for the commit of HEAD`. qory counts a `skipped` status only when HEAD, as qory reads it
    after the session, is the tested commit or has no commit. Any other `skipped` was
    written by the suite's own command, which the script cannot stop: qory takes the suite
    as one that did not start, prints `The full suite's command wrote its status to
@@ -6005,17 +5955,14 @@ of qory:
    On exit 71 or 72, the script prints the first 20 lines of `.git/qory-suite/git-error` to
    standard error after its line, so you see why git failed in the suite's output. Nothing
    follows on standard output, so a marker in git's error does not count.
-5. It deletes the result file in the clone, prints the line `qory-suite-head <commit>` to
-   its standard output, writes `ran <commit>` to the status file, and runs `sh -c <command>`
+5. It prints the line `qory-suite-head <commit>` to its standard output, writes `ran <commit>` to the status file, and runs `sh -c <command>`
    in the clone with a home folder that the command can write, and with `GIT_CONFIG_COUNT`
    unset, so the command's git has no limit on its transports. A file that the agent left
-   untracked or ignored in the workspace is not in the clone, and a result file that a commit
-   has does not count.
-6. It copies the result file of the clone, when the command wrote a regular file there, to
-   `.git/qory-suite`, and exits with the command's exit status.
+   untracked or ignored in the workspace is not in the clone.
+6. It exits with the command's exit status.
 
-The image needs `sh`, `git` 2.32 or later, `mktemp` and `cp`. The command and the result
-file are arguments of the script, not part of its text. The suite's code runs with the workspace
+The image needs `sh`, `git` 2.32 or later and `mktemp`. The command is an argument of the
+script, not part of its text. The suite's code runs with the workspace
 mounted for writing, so it can write the files of `.git/qory-suite`, or move HEAD or a ref in the
 workspace. qory reads the files with a read that stays below the workspace, and removes the folder
 before the copy step and the push step. The status file can have a commit that the suite
@@ -6039,45 +5986,20 @@ limit plus the suite's limit, after the steps before the agent's start. A step p
 script had written `ran <commit>`, the suite ends `timeout` and is red. When it had not, for
 example because a clone hung, the command never started, and the suite did not start.
 
-**Result file.** qory reads the copy of the result file only when the command wrote it. It reads a
-regular file of at most 16 MiB, with no link on the way, in the row's `Result format`, or as JUnit
-when the table has no `Result format` column. The format `junit` is JUnit XML, the form that
-most test runners write and that the harness's checks read: each `testcase` element is a test; a
-`testcase` with a `failure` or `error` element failed; one with a `skipped` element, and no
-failure, was skipped. The file needs a `testsuite` or `testsuites` element. A `testsuite` that
-states more tests, failures or skipped tests than its testcases have, or a `failure` outside every
-`testcase`, makes the suite `failed`. qory reads the counts also when the command exits other than 0.
-
-**State.** The suite is `failed` when the script ends before the command ran, when the command
-exits other than 0, when a test failed, and when it ran 0 tests. Skipped tests do not fail it.
-With exit status 0 and no readable result file, the suite is `passed` and has no counts.
+**State.** The suite is `failed` when the script ends before the command ran, and when the
+command exits other than 0. With exit status 0 the suite is `passed`.
 `timeout` is a step that the limit cut. A `timeout` before the command started counts as a
 suite that did not start; a `timeout` after the command started is red. A step that a stop of
 `qory run` cut is `stopped`.
 
 **After the session.** When the session succeeded and the suite ended, qory prints one
-line: `the full suite passed on <short commit>: 2 tests`, `the full suite failed on <short commit>: 1
-of 2 tests failed`, or `the full suite timed out on <short commit>`. For a suite that did not start
+line: `the full suite passed on <short commit>`, `the full suite failed on <short commit>`, or
+`the full suite timed out on <short commit>`. For a suite that did not start
 or run it prints the cause alone, in the point's words or, when "qory run: " and the point's text would
 pass 100 characters, in fewer words with the same cause. A launch cause with a fix prints the fix on
 the first line and the cause on the next. A `passed` suite posts no verdict, and the agent's verdict
 stands. A suite that did not pass makes qory post a verdict through the run API. That
 verdict never has the agent's `stage`, which comes only with `passed`.
-
-Each verdict that qory posts for the suite has `full_suite`, the suite's result in the
-[verdict format](../contracts/harness/v1/README.md#the-verdict-format). A suite whose command
-started has the state `failed`, also at its time limit or when a stop cut it, with
-`minutes`, the time from the start of the command to the end of the after step, to one
-decimal. The start is the time that Forager recorded for the first line of the step's
-standard output; when qory reads no such time in the run's events, it is the time of the
-status file that qory's script writes before the command. It has the counts
-`passed`, `failed` and `skipped` when qory read the result file: `passed` is the tests
-that neither failed nor were skipped. A suite that did not start has the state `not_run`
-and a `reason`. A suite whose command wrote the status file of qory's script is `failed`
-with no counts; when the run's events have no start of the command, the verdict has no
-`full_suite`. The verdict that qory posts for a
-red hook after the suite has the same `full_suite`; with no suite before the hook it has
-none. Where the agent's verdict stands, qory posts nothing, so no `full_suite` is stored.
 
 A red suite, whose command ran (`failed` or `timeout`):
 
@@ -6093,12 +6015,8 @@ A red suite, whose command ran (`failed` or `timeout`):
 A suite that did not start or did not run, with a cause the agent cannot fix: the after step
 could not run or the script ended before the command (exit 70, 71, 72 or another status, or -1), or the step
 reached its limit before the script wrote `ran <commit>`,
-the session's folder has no `.git` folder, qory could not read the plan or the start commit,
-no gate approved a plan type that the stage does not write, or the approved plan of such a type has
-a cause that the next table lists for a plan the agent wrote (the fix is then `Move the work item
-back to the stage that writes the <type>, and run that stage.`), qory cannot reach the run API,
-the workflow of a session that moved HEAD has no plan type in
-the stack, or the session succeeded and its after step did not run because the run closed.
+the session's folder has no `.git` folder, qory could not read the start commit, or the session succeeded and its after step did not run
+because the run closed.
 
 A session that left a fault file in the outbox gets no suite verdict: qory reads no result of
 the suite, prints no suite line and posts nothing for it, also when the after step ran the
@@ -6115,22 +6033,6 @@ command (see [A fault file of the harness](#a-fault-file-of-the-harness)).
 An `escalate` has only `answer` and `run_again` points: in each `escalate` that qory posts
 with the agent's points, a point with another action, such as `go_back`, has the action
 `run_again`, with its `text` and `fix`.
-
-A suite that did not start for a cause in the plan of a type that the stage writes (no usable
-version of the plan type, one over 1 MiB, no `Commands` table, no `full` row, no command in it, a
-command that is too long or has a NUL, a result file that is no path below the repository): qory
-knows it at the launch, keeps it, and
-judges it once the session succeeded. The point has the cause in `text` and what to change in
-`fix`, and the verdict is `changes-requested`. For a type that the stage does not write, the same
-causes are in the table above and the verdict is `escalate`.
-
-| The agent's newest verdict in this run | What qory posts |
-|---|---|
-| none, or `passed` | `changes-requested` with one point, and the agent's `track` |
-| `escalate` | the same `escalate` and `track`, with that point added |
-| `changes-requested` | the same verdict and `track`, with that point added: one fix round covers both |
-| another kind, which only a later version of the verdict format has | `escalate` with the agent's points and `track`, and that point added |
-| 20 points already | nothing: the verdict stands, and qory prints `the verdict of the agent has 20 points already, so qory adds none for the full suite` |
 
 A session that did not succeed posts nothing for a cause found at the launch.
 
@@ -6155,26 +6057,11 @@ order of preference:
 - For a session whose after step did not run, `The full suite did not run: the run closed before
   the after step.`
 - For a suite that did not start, `The full suite did not start: <cause>.` The causes at the launch
-  are `the work item has no usable <type>` (no version of the plan type, several names with
-  none named `main`, or only withdrawn versions), `no gate approved a <type>` (the stage does
-  not write the type, and no gate approved a version of it; the point has a `fix`, and the
-  verdict is `escalate`), `the <type> is larger than 1 MiB`,
-  `<type> has no Commands table`, `<type> has no full command` (no `full` row),
-  `the full row of the <type> has no command`, `the command of the full row is too long or has
-  a NUL`, `the result file of the full row is no path below the repository` (each with a
-  `fix`), `qory could not read the <type>`, `qory cannot reach the run API`,
-  `the session's folder has no .git folder` and
+  are `the session's folder has no .git folder` and
   `qory could not read the commit the session started at`. For a script that ended before the
   command, the cause is `the script could not make a folder it needs` (70),
   `git could not clone HEAD of the workspace` (71), `git could not read HEAD of the workspace`
   (72) or `the image may lack sh or git` (127).
-- For a session that moved HEAD and whose workflow has no plan type, `Set workflows.<id>.plan in
-  the stack: the workflow has no plan.`, printed as it is, with no `The full suite did not start:`
-  lead.
-- For a `full` row whose `Result format` does not fit its `Result file`, or a `Commands` header
-  that qory does not read, the cause as [The full suite](#the-full-suite) lists it, such as `The
-  plan's full row has the Result format <value>.` or `The plan's Commands table has no column
-  <name>.`, with its `fix` and no `The full suite did not start:` lead.
 - For an after step whose container did not start or exited before the script (-1, 125 or another
   status, including a status file that is missing or garbled), the text is the cause alone. On a
   machine that runs macOS it is `The full suite needs a Linux machine, and this run's machine runs
@@ -6182,9 +6069,7 @@ order of preference:
   with status <n>.`, or `... because its container did not start.` for -1. The line at the end
   of the run has the same cause in fewer words, so that it fits 100 characters with the prefix
   `qory run: `: on macOS `The full suite needs a Linux machine; this machine runs Docker on
-  macOS.`, and for a result
-  file that is no path below the repository `The full suite did not start: the result file is no
-  path below the repository.`
+  macOS.`
 - With a host that the proxy refused while the after step ran, `Allow <host> in the run's policy,
   or change the suite: it failed after the refusal.` With more hosts, `Allow <host> and N more in
   the run's policy, or change the suite: it failed after the refusals.` The words take 77
@@ -6198,9 +6083,7 @@ order of preference:
   step cut at the limit before the command started.
 - `The full suite did not finish: the after step reached its limit of <n> minutes.` for `timeout`
   after the command started.
-- `The full suite ran 0 tests, so it proves nothing.`, `The full suite failed: <failed> of <tests>
-  tests failed.`, `The full suite failed: its command exited with status <n>.`, or `The full suite
-  failed: the totals of its result file do not match its testcases.`
+- `The full suite failed: its command exited with status <n>.`
 
 The fix is `Refused connections: the run's Connections tab, Denied.` for a red suite, when the run's
 events are not in the run's folder, as with a separate gateway, or when the after step had a
@@ -6213,8 +6096,8 @@ qory writes a suite result file in the run's folder, in
 qory does not write over an existing one. The folder has mode 0700 and lies in the run's
 folder, where Forager shows an agent's container only `sessions/<n>`, read-only, and qory
 adds no mount of it, so no session can write or replace the file. The file has the members
-`tests`, `failed` and `skipped`, which are the counts of the result file (0 when qory read
-none), and `output_tail`, the last 200 lines of the after step's output, with each hidden
+`exit`, the exit status of the suite's command, or of the after step when the command did not
+end, and `output_tail`, the last 200 lines of the after step's output, with each hidden
 character written as `<U+XXXX>`. qory reads the output from the `dev.qory.run.log` events
 of the after step in `events.jsonl` in the run's folder, and only the last 256 KiB of it.
 When that cut falls inside a line, `output_tail` starts after the line break. When no line
@@ -6222,9 +6105,9 @@ with text starts in those 256 KiB, since they are part of one long line, line br
 both, `output_tail`, and the proof of the finding `suite`, is `No line with text starts in
 the last 256 KiB of the suite's output, so qory shows none of those bytes.` A run whose
 events are not in the run's folder, as with a separate gateway, has an empty
-`output_tail`. A suite that did not start has a file too: its counts are 0, and
+`output_tail`. A suite that did not start has a file too: its `exit` is the script's, and
 `output_tail` has what the script printed. A cause qory finds before the after step, such
-as a plan with no full command, has no file, since no after step ran.
+as a session folder with no `.git` folder, has no file, since no after step ran.
 
 `qory run` keeps in memory, for each session that wrote a file, the path of the file, the
 commit of the marker line (empty for a suite that did not start or that left no marker),
@@ -8147,11 +8030,12 @@ raises the level, and the session after it is at the run's level again, so a ses
 Before a review join, qory checks what needs no folder: a wall, a setup outside the agent's
 container, an image with no nested Docker, a runtime that qory has a tool limit for (Claude
 Code), no copy of the checkout for the run, a branch with a pushed commit, a suite result
-file of that commit, a run API, a round, and a wall user whose uid is not qory's. A run
-that fails one of them stops before qory makes any folder or runs the copy container,
-`failed`, with the cause on the first line and `; the code is used` at the end. Then qory
-removes the setup container, if the run still has one, as for a read run, so no service or
-process that the setup started is there while the session reads. An error of the removal
+file of that commit when the working folder's `qory.yaml` sets `commands.test`, a run API,
+a round, and a wall user whose uid is not qory's. A run that fails one of them stops
+before qory makes any folder or runs the copy container, `failed`, with the cause on the
+first line and `; the code is used` at the end. Then qory removes the setup container, if
+the run still has one, as for a read run, so no service or process that the setup started
+is there while the session reads. An error of the removal
 stops the run before the join, with `read_needs_setup_removed` and the line `The setup
 container of this run was not removed, so the session did not start`, and on the next
 line `A process in the container could write the checkout: <error>`. The review session
@@ -8199,8 +8083,11 @@ reads a fresh copy of the commit that the run pushed, not the checkout:
   `build_report`: the newest version of the artifact type `build-report` that the stage
   wrote, one file. The files are read-only copies in `review-session/` of the inputs
   folder. `suite_result` is the suite result file of the commit, see [The full
-  suite](#the-full-suite). qory takes the round from `stage.round` and `stage.rounds` of
-  the run API's work item, which it reads again before each review join.
+  suite](#the-full-suite). When the working folder's `qory.yaml` sets no `commands.test`,
+  there is no `suite_result`, and for a commit after the base qory prints `<name> has no
+  test command in qory.yaml.`, with the name of the working folder's change request, or the
+  path of its repository when it has none. qory takes the round from `stage.round` and
+  `stage.rounds` of the run API's work item, which it reads again before each review join.
 - A run whose documents list change requests in folders other than the working folder has
   `qory.review_session.repositories`, one entry per such folder: `name` and `folder` as
   `qory.change_requests` has them, `base`, the newer of the base that Qory Apiary stores for
@@ -8208,19 +8095,20 @@ reads a fresh copy of the commit that the run pushed, not the checkout:
   neither, `commit`, its pushed head, `commit_folder`, the read-only copy of that commit,
   and `diff`, from `base` to `commit`, in `review-session/commit-<name>.diff`. A finding in
   such a folder names its file `<name>: <path>`. An entry has `suite_result`, the folder's
-  suite result file in `review-session/suite-result-<name>.json`, when the plan has the
-  folder's section. The review reads the folder's suite as it reads the working folder's,
-  with the same stops, and line 2 of a stop starts with `The folder is <name>.` An entry with
-  no `suite_result` had no full suite: for a folder with commits, qory prints `the full suite
-  did not run in <name>: the plan has no Commands in <name>`. The build report is of the
-  working folder.
+  suite result file in `review-session/suite-result-<name>.json`, when the folder's
+  `qory.yaml` sets `commands.test`. The review reads the folder's suite as it reads the
+  working folder's, with the same stops, and line 2 of a stop starts with `The folder is
+  <name>.` When the folder's `qory.yaml` sets no `commands.test`, the entry has no
+  `suite_result`, and for a folder with commits qory prints `<name> has no test command in
+  qory.yaml.` The build report is of the working folder.
 - The review reads the suite of the last session that ran one. The commit of that suite is
   the one in the marker line that the after step printed before the suite's command ran,
   see [The full suite](#the-full-suite), never the one in the status file, which the
   suite's code can write. A review session whose run has no suite result file for the
-  commit it reads, no marker for it, no run API, no round, or a pushed head that the last
-  suite did not run on does not start: the run stops before the join, `failed`, and the
-  first line of the error is the cause. A later session that starts reviewers and is no
+  commit it reads when the working folder's `qory.yaml` sets `commands.test`, no marker
+  for it, no run API, no round, or a pushed head that the last suite did not run on does
+  not start: the run stops before the join, `failed`, and the first line of the error is
+  the cause. A later session that starts reviewers and is no
   review join gets no `qory.review_session`. A review join in a run at `write-no-push`
   reads no suite, see [A review after Verify](#a-review-after-verify).
 - The full suite runs in the after step of the session that wrote, before its push step.
@@ -8407,10 +8295,7 @@ qory sends no verdict after a post that failed.
   the branch, see [A review after Verify](#a-review-after-verify).
 - qory then sends the verdict of the round: `passed` when the post lists no open blocking
   finding of the stage, `changes-requested` with no points otherwise. When the verdict
-  `passed` gets 409 `open_blocking_findings`, qory sends `changes-requested`. The verdict
-  has `full_suite`, the result of the suite that ran on the reviewed commit: its state,
-  its `minutes` and, when qory read the result file, its counts. The verdict of a review
-  after Verify has none, since no suite ran before it.
+  `passed` gets 409 `open_blocking_findings`, qory sends `changes-requested`.
 - When the session recorded `changes-requested` or `escalate`, qory posts the events and
   sends no verdict; after a `passed`, it sends the verdict of the round too. When the
   session recorded a verdict and left no report, the round has no event of a report: no
@@ -8981,9 +8866,7 @@ and both modules when it has at most 98 characters, and otherwise line 2 has the
 A stack in which no workflow has a `plan` needs no scope check: `qory harness compose`
 succeeds, and a `scope_checks` of a module is still read and checked.
 
-`qory run` reads `plan` for the full suite: the suite command is the `full` row of the plan
-type's launch version (see [The full suite](#the-full-suite)), and for the scope check of the
-push step.
+`qory run` reads `plan` for the scope check of the push step.
 
 #### The scope check before the push
 
@@ -9006,18 +8889,15 @@ failure stops the push, and the commits stay local.
 3. Otherwise qory runs the scope check of the plan type, from `scope-checks.json` in the
    home, as `<command> --inputs <inputs.json> --base <session start> --artifacts
    /qory-push-check/files`, where `inputs.json` is read-only, a copy of the session's file
-   with the inputs as they came, not escaped; a run with neither a run code nor a run key
-   gets no `--inputs`. For the folder of a change request other than `.`, `--folder
-   <name>` comes before `--inputs` and `--base`, with the folder's `name` in
-   `qory.change_requests`.
-   In that copy, `qory.start_artifacts` is `/qory-push-check/files`, and the entry of `qory.start_commits` for
-   the checked repository has the path `/qory-push-check/artifacts`, the paths in the check's
-   container. When the inputs have no entry for the checked repository, the copy gets one,
-   with that path and the session start as `commit`. Every other member and entry is as
-   written, and so is a member `track` beside `qory`, when the
-   run's inputs have one. qory mounts the
-   file read-only at the path after `--inputs`; the session's home has another copy that qory
-   does not mount for the check. It
+   with the inputs as they came, not escaped. For the folder of a change request other than
+   `.`, `--folder <name>` comes before `--inputs` and `--base`, with the folder's `name` in
+   `qory.change_requests`. In that copy, `qory.start_artifacts` is `/qory-push-check/files`,
+   and the entry of `qory.start_commits` for the checked repository has the path
+   `/qory-push-check/artifacts`, the paths in the check's container. When the inputs have no
+   entry for the checked repository, the copy gets one, with that path and the session start
+   as `commit`. Every other member and entry is as written, and so is a member `track` beside
+   `qory`, when the run's inputs have one. qory mounts the file read-only at the path after
+   `--inputs`; the session's home has another copy that qory does not mount for the check. It
    runs in a container from the wall's default image, as a push check does: no network,
    every capability dropped, the home read-only, the clone as the working folder,
    `/qory-push-check/artifacts`, and the session's launch snapshot read-only at

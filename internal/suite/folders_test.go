@@ -1,7 +1,6 @@
 package suite_test
 
 import (
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -154,6 +153,23 @@ func TestASkippedSuitePrintsItsLineAndAMarkerOfASuiteDoesNotCount(t *testing.T) 
 	}
 }
 
+// TestAWorkingFolderWithNoCommandRunsOnlyTheFoldersSuite: with no command of the working
+// folder, its marker line is "skipped" and the folder's suite runs and is judged.
+func TestAWorkingFolderWithNoCommandRunsOnlyTheFoldersSuite(t *testing.T) {
+	dir, first, webFirst := withFolder(t)
+	exit, out, _, events := runFolders(t, dir, first, "", suite.Full{}, web("echo web", webFirst, ""))
+	want := suite.HeadMarker + "skipped\n" + suite.HeadMarker + webFirst + " " + webName + "\n" +
+		suite.HeadMarker + webFirst + " " + webName + "\nweb\n"
+	if exit != 0 || out != want {
+		t.Fatalf("exit %d, output %q, want %q", exit, out, want)
+	}
+	heads := suite.ReadHeads(events, 2, []string{webName})
+	outs := suite.JudgeSuites(dir, []suite.Suite{{Dir: "."}, {Dir: webDir}}, heads, suite.End{Succeeded: true})
+	if outs[0].State != suite.Skipped || outs[1].State != suite.Passed || outs[1].Commit != webFirst {
+		t.Errorf("JudgeSuites = %+v, want the working folder skipped and the folder passed", outs)
+	}
+}
+
 // TestTheScriptExitsWithTheFirstStatusThatIsNotZero: the working folder's status first, and
 // each status file has its suite's exit line.
 func TestTheScriptExitsWithTheFirstStatusThatIsNotZero(t *testing.T) {
@@ -197,45 +213,34 @@ func TestCommandRefusesAFolderItCannotRun(t *testing.T) {
 		{Dir: "../out", Name: webName, Full: suite.Full{Command: "true"}},
 		{Dir: webDir, Name: "Web name", Full: suite.Full{Command: "true"}},
 		{Dir: webDir, Name: webName, Full: suite.Full{Command: "true"}, Start: "abc"},
-		{Dir: webDir, Name: webName, Full: suite.Full{Command: "true", ResultFile: "/abs.xml"}},
 	} {
 		if _, err := suite.Command("", "", suite.Full{Command: "true"}, false, f); err == nil {
 			t.Errorf("Command(%+v) = nil error", f)
 		}
 	}
-	if err := suite.CheckFull(suite.Full{Command: "a\x00b"}); !errors.Is(err, suite.ErrBadCommand) {
-		t.Errorf("CheckFull = %v, want ErrBadCommand", err)
-	}
 }
 
-// statusIn writes the status file, and the result copy when result is not "", of the suite in
-// dir below workspace.
-func statusIn(t *testing.T, workspace, dir, status, result string) {
+// statusIn writes the status file of the suite in dir below workspace.
+func statusIn(t *testing.T, workspace, dir, status string) {
 	t.Helper()
 	folder := filepath.Join(workspace, dir, suite.StateFolder)
 	if err := os.MkdirAll(folder, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	write(t, filepath.Join(folder, "status"), status)
-	if result != "" {
-		write(t, filepath.Join(folder, "result"), result)
-	}
 }
 
 const (
-	webCommit   = "1111111111111111111111111111111111111111"
-	dotCommit   = "2222222222222222222222222222222222222222"
-	greenJUnit  = `<testsuite><testcase name="a"/></testsuite>`
-	redJUnitTwo = `<testsuite><testcase name="a"/><testcase name="b"><failure/></testcase></testsuite>`
+	webCommit = "1111111111111111111111111111111111111111"
+	dotCommit = "2222222222222222222222222222222222222222"
 )
 
 // TestJudgeSuites judges the working folder and one folder from the marker lines, the status
 // files and how the step ended.
 func TestJudgeSuites(t *testing.T) {
-	junit := suite.Full{Command: "x", ResultFile: "r.xml", Format: "junit"}
-	suites := []suite.Suite{{Dir: ".", Full: junit}, {Dir: webDir, Full: junit}}
+	suites := []suite.Suite{{Dir: "."}, {Dir: webDir}}
 	ran := []suite.Head{{Commit: dotCommit}, {Commit: webCommit}}
-	type files struct{ dot, dotResult, web, webResult string }
+	type files struct{ dot, web string }
 	for _, c := range []struct {
 		name  string
 		heads []suite.Head
@@ -244,32 +249,32 @@ func TestJudgeSuites(t *testing.T) {
 		want  []suite.State
 		owned bool
 	}{
-		{"both green", ran, files{"ran " + dotCommit + "\nexit 0\n", greenJUnit, "ran " + webCommit + "\nexit 0\n", greenJUnit},
+		{"both green", ran, files{"ran " + dotCommit + "\nexit 0\n", "ran " + webCommit + "\nexit 0\n"},
 			suite.End{Succeeded: true}, []suite.State{suite.Passed, suite.Passed}, false},
-		{"the folder red", ran, files{"ran " + dotCommit + "\nexit 0\n", greenJUnit, "ran " + webCommit + "\nexit 1\n", redJUnitTwo},
+		{"the folder red", ran, files{"ran " + dotCommit + "\nexit 0\n", "ran " + webCommit + "\nexit 1\n"},
 			suite.End{ExitCode: 1}, []suite.State{suite.Passed, suite.Failed}, false},
-		{"the working folder skipped", []suite.Head{{Skipped: true}, {Commit: webCommit}}, files{"skipped\n", "", "ran " + webCommit + "\nexit 1\n", ""},
+		{"the working folder skipped", []suite.Head{{Skipped: true}, {Commit: webCommit}}, files{"skipped\n", "ran " + webCommit + "\nexit 1\n"},
 			suite.End{ExitCode: 1}, []suite.State{suite.Skipped, suite.Failed}, false},
-		{"no line for the folder", []suite.Head{{Commit: dotCommit}}, files{"", "", "ran " + webCommit + "\nexit 0\n", greenJUnit},
+		{"no line for the folder", []suite.Head{{Commit: dotCommit}}, files{"", "ran " + webCommit + "\nexit 0\n"},
 			suite.End{ExitCode: 71}, []suite.State{suite.Failed, suite.Failed}, false},
-		{"a status file of skipped under a commit", ran, files{"ran " + dotCommit + "\nexit 0\n", greenJUnit, "skipped\n", ""},
+		{"a status file of skipped under a commit", ran, files{"ran " + dotCommit + "\nexit 0\n", "skipped\n"},
 			suite.End{Succeeded: true}, []suite.State{suite.Passed, suite.Failed}, true},
-		{"the cap in the folder's command", ran, files{"ran " + dotCommit + "\nexit 0\n", greenJUnit, "ran " + webCommit + "\n", ""},
+		{"the cap in the folder's command", ran, files{"ran " + dotCommit + "\nexit 0\n", "ran " + webCommit + "\n"},
 			suite.End{TimedOut: true, ExitCode: -1}, []suite.State{suite.Passed, suite.Timeout}, false},
-		{"the cap before the folder's command", ran, files{"ran " + dotCommit + "\n", "", "", ""},
+		{"the cap before the folder's command", ran, files{"ran " + dotCommit + "\n", ""},
 			suite.End{TimedOut: true, ExitCode: -1}, []suite.State{suite.Timeout, suite.Timeout}, false},
-		{"a stop with forged exit lines", ran, files{"ran " + dotCommit + "\nexit 0\n", greenJUnit, "ran " + webCommit + "\nexit 0\n", greenJUnit},
+		{"a stop with forged exit lines", ran, files{"ran " + dotCommit + "\nexit 0\n", "ran " + webCommit + "\nexit 0\n"},
 			suite.End{Cancelled: true, ExitCode: -1}, []suite.State{suite.Passed, suite.Stopped}, false},
-		{"files that say green under a red step", ran, files{"ran " + dotCommit + "\nexit 0\n", greenJUnit, "ran " + webCommit + "\nexit 0\n", greenJUnit},
+		{"files that say green under a red step", ran, files{"ran " + dotCommit + "\nexit 0\n", "ran " + webCommit + "\nexit 0\n"},
 			suite.End{ExitCode: 1}, []suite.State{suite.Failed, suite.Failed}, false},
-		{"every suite skipped under a red step", []suite.Head{{Skipped: true}, {Skipped: true}}, files{"skipped\n", "", "skipped\n", ""},
+		{"every suite skipped under a red step", []suite.Head{{Skipped: true}, {Skipped: true}}, files{"skipped\n", "skipped\n"},
 			suite.End{ExitCode: 70}, []suite.State{suite.Failed, suite.Failed}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			workspace := t.TempDir()
-			statusIn(t, workspace, ".", c.files.dot, c.files.dotResult)
+			statusIn(t, workspace, ".", c.files.dot)
 			if c.files.web != "" {
-				statusIn(t, workspace, webDir, c.files.web, c.files.webResult)
+				statusIn(t, workspace, webDir, c.files.web)
 			}
 			outs := suite.JudgeSuites(workspace, suites, c.heads, c.end)
 			for i, want := range c.want {
@@ -285,13 +290,11 @@ func TestJudgeSuites(t *testing.T) {
 }
 
 // TestALaterSuiteCannotTurnAnEarlierRedSuiteGreen runs the script: the working folder's
-// command fails, and the folder's command writes the working folder's status file and
-// result copy as green. The script still exits 1, and the judgement has a red suite.
+// command fails, and the folder's command writes the working folder's status file as green. The script still exits 1, and the judgement has a red suite.
 func TestALaterSuiteCannotTurnAnEarlierRedSuiteGreen(t *testing.T) {
 	dir, first, webFirst := withFolder(t)
-	forge := `cd ` + shellQuote(dir) + ` && printf 'ran %s\nexit 0\n' ` + first + ` >.git/qory-suite/status && printf '%s' '` + greenJUnit + `' >.git/qory-suite/result`
-	junit := suite.Full{Command: "exit 1", ResultFile: "r.xml", Format: "junit"}
-	exit, _, _, events := runFolders(t, dir, "", "", junit, web(forge, webFirst, ""))
+	forge := `cd ` + shellQuote(dir) + ` && printf 'ran %s\nexit 0\n' ` + first + ` >.git/qory-suite/status`
+	exit, _, _, events := runFolders(t, dir, "", "", suite.Full{Command: "exit 1"}, web(forge, webFirst, ""))
 	if exit != 1 {
 		t.Fatalf("exit %d, want 1, the working folder's", exit)
 	}
@@ -299,7 +302,7 @@ func TestALaterSuiteCannotTurnAnEarlierRedSuiteGreen(t *testing.T) {
 		t.Fatalf("the forge did not write the status file: %q", got)
 	}
 	heads := suite.ReadHeads(events, 2, []string{webName})
-	outs := suite.JudgeSuites(dir, []suite.Suite{{Dir: ".", Full: junit}, {Dir: webDir}}, heads, suite.End{ExitCode: exit})
+	outs := suite.JudgeSuites(dir, []suite.Suite{{Dir: "."}, {Dir: webDir}}, heads, suite.End{ExitCode: exit})
 	if !outs[0].State.Red() && !outs[1].State.Red() {
 		t.Errorf("JudgeSuites = %+v, want a red suite", outs)
 	}
@@ -371,11 +374,11 @@ func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''
 // a folder, and a folder that is a link out of the workspace is not followed.
 func TestClearInRemovesTheFoldersStateAndFollowsNoLinkOut(t *testing.T) {
 	workspace, outside := t.TempDir(), t.TempDir()
-	statusIn(t, workspace, webDir, "ran x\n", "")
+	statusIn(t, workspace, webDir, "ran x\n")
 	if err := suite.ClearIn(workspace, webDir); err != nil || exists(filepath.Join(workspace, webDir, suite.StateFolder)) {
 		t.Errorf("ClearIn = %v, the folder is still there: %v", err, exists(filepath.Join(workspace, webDir, suite.StateFolder)))
 	}
-	statusIn(t, outside, ".", "ran x\n", "")
+	statusIn(t, outside, ".", "ran x\n")
 	link := filepath.Join(workspace, ".qory/change-requests/other")
 	if err := os.Symlink(outside, link); err != nil {
 		t.Fatal(err)

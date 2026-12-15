@@ -49,6 +49,9 @@ type changeRequestEntry struct {
 	// start commit, see [codeRun.readFolderExtensions], {} for none; for ".", the run's
 	// [qoryInputs.HarnessExtensions].
 	HarnessExtensions map[string]any `json:"harness_extensions"`
+	// Commands are the commands of the same file, read with HarnessExtensions; for ".", the
+	// run's [qoryInputs.Commands].
+	Commands config.Commands `json:"commands"`
 }
 
 // maxNameSlug is the most characters of the readable part of a folder's name.
@@ -187,9 +190,9 @@ func shownRef(ref string) string { return integration.Printable(exports.Value(re
 
 // changeRequestInputs is entries, as the session that starts reads them: each with the merge
 // state and the base of its folder in branch. An entry whose folder branch lacks keeps no
-// such member. The entry of "." has extensions, the run's harness extensions, and every
-// entry with none has {}.
-func changeRequestInputs(entries []changeRequestEntry, branch *preparation.WorkBranch, extensions map[string]any) []changeRequestEntry {
+// such member. The entry of "." has extensions and commands, the run's harness extensions
+// and commands, and every entry with no extensions has {}.
+func changeRequestInputs(entries []changeRequestEntry, branch *preparation.WorkBranch, extensions map[string]any, commands config.Commands) []changeRequestEntry {
 	if entries == nil {
 		return nil
 	}
@@ -197,7 +200,7 @@ func changeRequestInputs(entries []changeRequestEntry, branch *preparation.WorkB
 	for n := range out {
 		e := &out[n]
 		if e.Folder == "." {
-			e.HarnessExtensions = extensions
+			e.HarnessExtensions, e.Commands = extensions, commands
 		}
 		if e.HarnessExtensions == nil {
 			e.HarnessExtensions = map[string]any{}
@@ -254,9 +257,10 @@ const (
 	textFolderFileUnread  = "Fix the cause: the read of %s at commit %s failed: %s"
 )
 
-// readFolderExtensions sets HarnessExtensions of each entry of c.changeRequests whose folder
-// is not ".": harness.extensions of the folder's qory.yaml or harness.yaml at its start
-// commit in branch, {} when the commit has neither or branch lacks the folder. git reads the
+// readFolderExtensions sets HarnessExtensions and Commands of each entry of c.changeRequests
+// whose folder is not ".": harness.extensions and commands of the folder's qory.yaml or
+// harness.yaml at its start commit in branch, {} and none when the commit has neither or
+// branch lacks the folder. git reads the
 // commit with [preparation.CommitFiles], never the files that a session can write. A file
 // stops the run as the working folder's file would, see [config.Extensions], with the
 // file's path in the working folder cwd in the line, and so do both names in one commit, a
@@ -267,31 +271,36 @@ func (c *codeRun) readFolderExtensions(ctx context.Context, branch *preparation.
 	if c == nil {
 		return nil
 	}
-	read := map[string]map[string]any{}
+	type file struct {
+		extensions map[string]any
+		commands   config.Commands
+	}
+	read := map[string]file{}
 	for n := range c.changeRequests {
 		e := &c.changeRequests[n]
 		if e.Folder == "." || e.HarnessExtensions != nil {
 			continue
 		}
 		if got, ok := read[e.Folder]; ok {
-			e.HarnessExtensions = got
+			e.HarnessExtensions, e.Commands = got.extensions, got.commands
 			continue
 		}
-		got, err := folderExtensions(ctx, branch, cwd, *e)
+		extensions, commands, err := folderExtensions(ctx, branch, cwd, *e)
 		if err != nil {
 			return err
 		}
-		read[e.Folder], e.HarnessExtensions = got, got
+		read[e.Folder] = file{extensions, commands}
+		e.HarnessExtensions, e.Commands = extensions, commands
 	}
 	return nil
 }
 
-// folderExtensions is harness.extensions of the folder of e, as [codeRun.readFolderExtensions]
-// reads it.
-func folderExtensions(ctx context.Context, branch *preparation.WorkBranch, cwd string, e changeRequestEntry) (map[string]any, error) {
+// folderExtensions is harness.extensions and the commands of the folder of e, as
+// [codeRun.readFolderExtensions] reads them.
+func folderExtensions(ctx context.Context, branch *preparation.WorkBranch, cwd string, e changeRequestEntry) (map[string]any, config.Commands, error) {
 	i := folderIndex(branch, e.Folder)
 	if i < 0 {
-		return map[string]any{}, nil
+		return map[string]any{}, config.Commands{}, nil
 	}
 	commit := branch.Repositories[i].Commit
 	folder := filepath.Join(cwd, filepath.FromSlash(e.Folder))
@@ -299,22 +308,22 @@ func folderExtensions(ctx context.Context, branch *preparation.WorkBranch, cwd s
 	var refused *preparation.CommitFileError
 	switch {
 	case errors.As(err, &refused):
-		return nil, input(fmt.Errorf(textFolderFileRefused, exports.Value(refused.Name, false), shownRef(e.Ref), refused.Cause))
+		return nil, config.Commands{}, input(fmt.Errorf(textFolderFileRefused, exports.Value(refused.Name, false), shownRef(e.Ref), refused.Cause))
 	case err != nil:
-		return nil, fmt.Errorf(textFolderFileUnread, exports.Value(e.Folder, false), shortCommit(commit), integration.Printable(err.Error()))
+		return nil, config.Commands{}, fmt.Errorf(textFolderFileUnread, exports.Value(e.Folder, false), shortCommit(commit), integration.Printable(err.Error()))
 	case len(files) > 1:
-		return nil, input(exports.BothFiles(e.Folder + " at commit " + shortCommit(commit)))
+		return nil, config.Commands{}, input(exports.BothFiles(e.Folder + " at commit " + shortCommit(commit)))
 	}
 	for name, data := range files {
 		at := path.Join(e.Folder, name)
-		extensions, qory, err := config.Extensions(at, data)
+		extensions, commands, qory, err := config.Extensions(at, data)
 		if err != nil {
-			return nil, input(err)
+			return nil, config.Commands{}, input(err)
 		}
 		if err := newQoryChecks(cwd).check(at, "the file", qory); err != nil {
-			return nil, err
+			return nil, config.Commands{}, err
 		}
-		return extensions, nil
+		return extensions, commands, nil
 	}
-	return map[string]any{}, nil
+	return map[string]any{}, config.Commands{}, nil
 }

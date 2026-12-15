@@ -902,6 +902,9 @@ type qoryInputs struct {
 	RunID string `json:"run_id"`
 	// HarnessExtensions is the harness report's extensions, {} for none.
 	HarnessExtensions map[string]any `json:"harness_extensions"`
+	// Commands are the commands of the checkout's qory.yaml or harness.yaml, only the keys it
+	// sets, {} for none.
+	Commands config.Commands `json:"commands"`
 	// Outputs is the outputs of the run's stage, in the stage's order, as
 	// [codeRun.outputs] has them. They go to [outputsFile], see [outputsJSON], and not
 	// into inputs.json.

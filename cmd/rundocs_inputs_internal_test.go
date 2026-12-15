@@ -11,6 +11,7 @@ import (
 	"github.com/qoryai/forager/link"
 	"github.com/qoryai/forager/wall"
 
+	"github.com/qoryai/qory/internal/config"
 	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/pushcheck"
 )
@@ -60,7 +61,8 @@ func TestARunCodesInputsFolderIsNoneOfForagersFolders(t *testing.T) {
 
 // TestTheInputsGetTheMemberQory is inputs.json as qory writes it: the inputs as they came,
 // then the member qory with the run's id, harness_extensions, the report's extensions, or {}
-// for none, start_commits [] for none, and agent_variables [] for none;
+// for none, commands, the commands that are set, or {} for none, start_commits [] for none,
+// and agent_variables [] for none;
 // inputs that are no JSON object are an error.
 func TestTheInputsGetTheMemberQory(t *testing.T) {
 	const runID = "0192f0c1-7d4e-7a2b-8c3d-4e5f6a7b8c9d"
@@ -68,13 +70,15 @@ func TestTheInputsGetTheMemberQory(t *testing.T) {
 	for _, c := range []struct {
 		name, inputs string
 		ext          map[string]any
+		commands     config.Commands
 		want         string
 	}{
-		{"members and extensions", "{\"version\": 1,\n \"b\": [2]}\n", ext, "{\"version\": 1,\n \"b\": [2]," + `"qory":{"run_id":"` + runID + `","harness_extensions":{"software-factory":{"command_limits_minutes":{"test":10}}},"start_commits":[],"start_artifacts":"","agent_variables":[]}}` + "\n"},
-		{"no extensions", `{"version":1}`, nil, `{"version":1,"qory":{"run_id":"` + runID + `","harness_extensions":{},"start_commits":[],"start_artifacts":"","agent_variables":[]}}` + "\n"},
-		{"no member", " { } ", map[string]any{}, `{ "qory":{"run_id":"` + runID + `","harness_extensions":{},"start_commits":[],"start_artifacts":"","agent_variables":[]}}` + "\n"},
+		{"members and extensions", "{\"version\": 1,\n \"b\": [2]}\n", ext, config.Commands{}, "{\"version\": 1,\n \"b\": [2]," + `"qory":{"run_id":"` + runID + `","harness_extensions":{"software-factory":{"command_limits_minutes":{"test":10}}},"commands":{},"start_commits":[],"start_artifacts":"","agent_variables":[]}}` + "\n"},
+		{"no extensions", `{"version":1}`, nil, config.Commands{}, `{"version":1,"qory":{"run_id":"` + runID + `","harness_extensions":{},"commands":{},"start_commits":[],"start_artifacts":"","agent_variables":[]}}` + "\n"},
+		{"no member", " { } ", map[string]any{}, config.Commands{}, `{ "qory":{"run_id":"` + runID + `","harness_extensions":{},"commands":{},"start_commits":[],"start_artifacts":"","agent_variables":[]}}` + "\n"},
+		{"commands", `{}`, nil, config.Commands{Install: "npm ci", Test: "npm test"}, `{"qory":{"run_id":"` + runID + `","harness_extensions":{},"commands":{"install":"npm ci","test":"npm test"},"start_commits":[],"start_artifacts":"","agent_variables":[]}}` + "\n"},
 	} {
-		got, err := withQoryMember([]byte(c.inputs), qoryInputs{RunID: runID, HarnessExtensions: c.ext})
+		got, err := withQoryMember([]byte(c.inputs), qoryInputs{RunID: runID, HarnessExtensions: c.ext, Commands: c.commands})
 		if err != nil || string(got) != c.want {
 			t.Errorf("%s: %q, %v, want %q", c.name, got, err, c.want)
 		}
@@ -93,7 +97,7 @@ func TestTheInputsGetTheMemberQory(t *testing.T) {
 func TestTheAgentsInputsShowEachHiddenCharacter(t *testing.T) {
 	inputs := "{\"ticket\": {\"title\": \"Fix ‮the cart\"},\n \"comments\": [{\"body\": \"ok\\udb40\\udc41\", \"n\": 1.50}]}"
 	q := qoryInputs{RunID: "run_1", HarnessExtensions: map[string]any{"x": "a‮b"}}
-	qory := `"qory":{"run_id":"run_1","harness_extensions":{"x":"a` + "‮" + `b"},"start_commits":[],"start_artifacts":"","agent_variables":[]}}` + "\n"
+	qory := `"qory":{"run_id":"run_1","harness_extensions":{"x":"a` + "‮" + `b"},"commands":{},"start_commits":[],"start_artifacts":"","agent_variables":[]}}` + "\n"
 	path, data, outputs, raw, err := (&codeRun{inputs: []byte(inputs)}).writeInputs(t.TempDir(), q, q)
 	if err != nil {
 		t.Fatal(err)
@@ -130,7 +134,7 @@ func TestTheSessionsInputsHaveItsPaths(t *testing.T) {
 	}}
 	q := qoryInputs{RunID: "run_1", Outbox: outboxPath("/srv/work"), StartCommits: startCommits(branch, "/srv/work"), StartArtifacts: "/tmp/in/start-artifacts"}
 	qory := func(work string) string {
-		return `"qory":{"run_id":"run_1","harness_extensions":{},"outbox":"` + work + `/.qory/outbox",` +
+		return `"qory":{"run_id":"run_1","harness_extensions":{},"commands":{},"outbox":"` + work + `/.qory/outbox",` +
 			`"start_commits":[{"path":"` + work + `","commit":"1111111111111111111111111111111111111111"},` +
 			`{"path":"` + work + `/.qory/repositories/acme/docs","commit":"2222222222222222222222222222222222222222","read_only":true}],` +
 			`"start_artifacts":"/tmp/in/start-artifacts","agent_variables":[]}}` + "\n"

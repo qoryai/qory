@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/qoryai/qory/internal/config"
 )
 
 // TestOpenSuitesReadsHEADWithNoGit: the read of HEAD for the full suite runs no git and no
@@ -83,7 +85,6 @@ func TestOpenSuitesReadsHEADWithNoGit(t *testing.T) {
 			}
 			want := plant(t, gitDir, marker, strings.TrimSpace(string(head)))
 			api := newFakeAPI(t)
-			api.withPlan(buildPlanText)
 			spec := &runSpec{}
 			spec.Dir = dir
 			// Any git that runs makes the file ran-git.
@@ -93,8 +94,8 @@ func TestOpenSuitesReadsHEADWithNoGit(t *testing.T) {
 			}
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			r := openSuites(context.Background(), suiteSetup{
-				workflow: "fix", plan: "build-plan", written: true,
-				run: apiRun{api: api, dir: t.TempDir()}, spec: spec, runID: "r1", walled: true, fullSuite: true, said: func(string) {},
+				commands: config.Commands{Test: "make test"},
+				run:      apiRun{api: api, dir: t.TempDir()}, spec: spec, runID: "r1", walled: true, fullSuite: true, said: func(string) {},
 			})
 			if r == nil || r.fault != nil || len(spec.After) == 0 {
 				t.Fatalf("the suite does not run: %+v", r)

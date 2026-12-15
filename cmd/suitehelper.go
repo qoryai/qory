@@ -18,6 +18,7 @@ import (
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/forager/sink"
 
+	"github.com/qoryai/qory/internal/config"
 	"github.com/qoryai/qory/internal/hookrun"
 	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/runapi"
@@ -26,23 +27,9 @@ import (
 	"github.com/qoryai/qory/internal/verdictformat"
 )
 
-// maxPlan is the most bytes of the file of a plan that qory reads.
-const maxPlan = 1 << 20
-
-// planFile is the name of the file of a version of the plan type plan: the type and ".md".
-func planFile(plan string) string { return plan + ".md" }
-
-// noPlanCommand is the command of the after step of a session whose workflow has no plan
-// type. The step still checks whether HEAD moved, which the script of [suite.Command] decides: a
-// session that left HEAD where it started is skipped, and the command of any other is not a
-// suite, see [suiteRun.noPlan]. The step of such a workflow has the start commit as its
-// tested commit, since the workflow has no suite result.
-const noPlanCommand = "true"
-
 // The lines of qory run about the full suite. A line with an instruction starts with the fix,
 // and has at most 100 characters in its first line.
 const (
-	textSuiteSkipped = "the full suite did not run: the session left HEAD at the commit it started at"
 	textSuiteHasLast = "the full suite did not run: the run has a suite result for the commit of HEAD"
 	textSuiteGreen   = "the full suite passed, so qory posts no verdict"
 	textSuiteCut     = "qory run was stopped while the full suite ran, so the run closes cancelled"
@@ -60,15 +47,12 @@ const (
 // The lines of the point of the verdict that a red suite sets. Each is one sentence on one line
 // of at most 100 characters in its first line.
 const (
-	textPointHosts    = "Allow %s in the run's policy, or change the suite: it failed after the refusal%s."
-	textPointDenied   = "Refused connections: the run's Connections tab, Denied."
-	textPointFailed   = "The full suite failed: %d of %d tests failed."
-	textPointExit     = "The full suite failed: its command exited with status %d."
-	textPointNoTests  = "The full suite ran 0 tests, so it proves nothing."
-	textPointMismatch = "The full suite failed: the totals of its result file do not match its testcases."
-	textPointStopped  = "The full suite did not finish: the run was stopped."
-	textPointTimeout  = "The full suite did not finish: the after step reached its limit of %d minutes."
-	maxPointLine      = 100
+	textPointHosts   = "Allow %s in the run's policy, or change the suite: it failed after the refusal%s."
+	textPointDenied  = "Refused connections: the run's Connections tab, Denied."
+	textPointExit    = "The full suite failed: its command exited with status %d."
+	textPointStopped = "The full suite did not finish: the run was stopped."
+	textPointTimeout = "The full suite did not finish: the after step reached its limit of %d minutes."
+	maxPointLine     = 100
 )
 
 // The texts of the suite of a change request folder, with the folder's entry name first,
@@ -79,10 +63,7 @@ const (
 	textShownOwnStatusIn   = "The full suite of %s wrote its status to %s/.git/qory-suite, so qory could not trust its result."
 	textPointOwnStatusIn   = "The agents' tests changed the result of the full suite of %s, so Qory can't trust it."
 	textPointHostsIn       = "Allow %[2]s in the run's policy, or change the suite of %[1]s: it failed after the refusal%[3]s."
-	textPointFailedIn      = "The full suite of %s failed: %d of %d tests failed."
 	textPointExitIn        = "The full suite of %s failed: its command exited with status %d."
-	textPointNoTestsIn     = "The full suite of %s ran 0 tests, so it proves nothing."
-	textPointMismatchIn    = "The full suite of %s failed: the totals of its result file do not match its testcases."
 	textPointStoppedIn     = "The full suite of %s did not finish: the run was stopped."
 	textPointTimeoutIn     = "The full suite of %s did not finish: the after step reached its limit of %d minutes."
 	textPointNoStartCapIn  = "The full suite of %s did not start: the after step used its %d minutes before the command."
@@ -93,12 +74,9 @@ const (
 	textPointNoHeadIn      = "The full suite of %s did not start: git could not read its HEAD."
 	textPointNoStartExitIn = "The full suite of %s did not start, because its container exited with status %d."
 	// textPointNoStartFolderAt and textPointNoStartHeadAt are the working folder's point of
-	// a step that stopped in a folder before any command ran, with the folder's name, and
-	// textNotRunFolderAt and textNotRunHeadAt their reasons in full_suite.
+	// a step that stopped in a folder before any command ran, with the folder's name.
 	textPointNoStartFolderAt = "The full suite did not start: the script could not make a folder it needs in %s."
 	textPointNoStartHeadAt   = "The full suite did not start: git could not read HEAD of %s."
-	textNotRunFolderAt       = "The script could not make a folder it needs in %s."
-	textNotRunHeadAt         = "Git could not read HEAD of %s."
 	// textPointNoStartSetsid is the point of an after step with folders' suites that exited
 	// 127: the script exits 127 when the image has no setsid.
 	textPointNoStartSetsid   = "The full suite did not start: the image may lack sh, git or setsid (exit 127)."
@@ -128,27 +106,6 @@ const (
 	textFixOwnStatus = "Run another round to have them fix it."
 )
 
-// The reasons of a full suite that did not run, in full_suite of a verdict that qory posts:
-// each is one sentence that a person reads after "The full test suite did not run: ".
-const (
-	textNotRunPlan        = "The plan has no command for the full test suite that Qory can run."
-	textNotRunNotApproved = "The plan that has its command is not approved."
-	textNotRunPlanRead    = "Qory could not read the plan."
-	textNotRunNoPlanIn    = "Qory found no plan with its command."
-	textNotRunNoRunAPI    = "The run's machine could not reach Qory Apiary."
-	textNotRunNoGit       = "The work has no git repository."
-	textNotRunBadStart    = "Qory could not read the commit that the work started at."
-	textNotRunNoAfter     = "The run ended before the suite could start."
-	textNotRunMachine     = "The run's machine could not start it."
-	textNotRunMac         = "It needs a Linux machine, and the run's machine has macOS."
-	textNotRunCap         = "The setup took all of the suite's %d minutes."
-	textNotRunStopped     = "The run was stopped before the suite started."
-
-	// textNotRunCapAll is textNotRunCap for an after step that runs the suites of change
-	// request folders, whose limit is the suite's limit times the suites.
-	textNotRunCapAll = "The setup took all of the after step's %d minutes."
-)
-
 // suiteMinutes is the time the suite's cap counts in: the cap is limit minutes.
 const suiteMinutes = time.Minute
 
@@ -157,17 +114,6 @@ const maxVerdictPoints = 20
 
 // errNoVerdictFile is the error of a version of the verdict of the run that has no file.
 var errNoVerdictFile = errors.New("the run's verdict has no file")
-
-// errNoPlan is why a run has no suite command: the run started with no version of its plan
-// type, or qory could not read it.
-var errNoPlan = errors.New("the run started with no version of its plan type")
-
-// errPlanNotApproved is why a run has no suite command: the stage does not write the plan type,
-// and no gate approved a version of it, so no push can give the run one.
-var errPlanNotApproved = errors.New("no gate approved a version of the plan type")
-
-// errPlanTooBig is the error of a plan whose file is over [maxPlan] bytes.
-var errPlanTooBig = errors.New("the plan is too large")
 
 // suiteSetup is what [openSuites] needs from a run that has its session about to join.
 type suiteSetup struct {
@@ -180,11 +126,10 @@ type suiteSetup struct {
 	// fullSuite is full_suite of the run documents' type_settings: whether the session runs
 	// the full suite.
 	fullSuite bool
-	// workflow is the workflow of the run, and plan the plan type set in
-	// workflows.<name>.plan for it, "" for a workflow that sets none.
-	workflow, plan string
-	// written is whether the stage writes the plan type, see [planVersion].
-	written bool
+	// commands are the commands of the checkout's qory.yaml, and folderCommands those of each
+	// change request folder's file, by the entry's name: the suite runs each test command.
+	commands       config.Commands
+	folderCommands map[string]config.Commands
 	// extensions is the harness extensions of the report that the run composed.
 	extensions map[string]any
 	said       func(string)
@@ -200,7 +145,7 @@ type suiteSetup struct {
 	// then runs no suite command when the workspace has the file.
 	readsFault bool
 	// branch is the run's work branch, nil for none: the suite of each change request folder
-	// other than the working folder whose section the plan has runs after the working folder's.
+	// other than the working folder whose commands set a test runs after the working folder's.
 	branch *preparation.WorkBranch
 }
 
@@ -213,6 +158,9 @@ type suiteRun struct {
 	dir     string
 	full    suite.Full
 	minutes int
+	// noTest is whether the working folder's commands set no test: its suite does not run,
+	// and only the folders' suites run.
+	noTest bool
 	// session is the number of the session, which the suite result file's name has.
 	session int
 	// findings is the run's findings, see [suiteSetup].
@@ -225,15 +173,9 @@ type suiteRun struct {
 	faulted bool
 	// fault is why no suite runs for this session, nil when the after step is set.
 	fault *suiteFault
-	// noPlan is set for a session whose workflow has no plan type: the fault that a session
-	// whose HEAD moved gets. A session whose HEAD did not move is skipped.
-	noPlan *suiteFault
 	// tested is the commit that the after step skips the suite for, see [suite.Command].
 	tested string
-	// result is the suite's result as the verdict that [suiteRun.post] posts has it, nil for
-	// none: set by [suiteRun.after], and never for the verdict of a red hook.
-	result *runapi.FullSuite
-	// folders is the suite of each change request folder whose section the plan has, in the
+	// folders is the suite of each change request folder whose commands set a test, in the
 	// order of the branch, and last the run's suite record before the session, nil for none.
 	folders []*folderRun
 	last    *suiteRecord
@@ -340,36 +282,20 @@ func (r *suiteRun) running() []*folderRun {
 }
 
 // openSuites sets the after step of the full suite on the session's spec and returns the run that
-// judges it; nil when the session runs none. A cause that stops the step is kept as the run's fault.
+// judges it; nil when the session runs none, as for a checkout whose commands, and those of each
+// change request folder, set no test. A cause that stops the step is kept as the run's fault.
 func openSuites(ctx context.Context, s suiteSetup) *suiteRun {
 	if !s.walled || s.readOnly || !s.fullSuite {
 		return nil
 	}
-	r := &suiteRun{run: s.run, runID: s.runID, said: s.said, dir: s.spec.Dir, minutes: suite.LimitMinutes(s.extensions), session: s.session, findings: s.findings, last: s.last}
-	var text string
-	if s.plan == "" {
-		// No version of a plan type sets a command, so the after step only checks whether HEAD
-		// moved: its tested commit is the start commit.
-		r.full, r.noPlan = suite.Full{Command: noPlanCommand}, noPlanFault(s.workflow)
-	} else {
-		// A cause that no After step can show is kept, and judged once the session ends.
-		if _, _, err := s.run.RunAPI(); err != nil {
-			r.fault = noRunAPIFault()
-			s.said(r.fault.line())
-			return r
-		}
-		planCtx, cancelPlan := context.WithTimeout(ctx, suitePlanWait)
-		var err error
-		text, err = launchPlan(planCtx, s.run, s.plan, s.written)
-		cancelPlan()
-		if err == nil {
-			r.full, err = suite.FullRow(text)
-		}
-		if err != nil {
-			r.fault = faultOf(err, s.plan, s.written)
-			s.said(r.fault.line())
-			return r
-		}
+	folders := folderSuites(s)
+	noTest := s.commands.Test == ""
+	if noTest && len(folders) == 0 {
+		return nil
+	}
+	r := &suiteRun{run: s.run, runID: s.runID, said: s.said, dir: s.spec.Dir, minutes: suite.LimitMinutes(s.extensions), session: s.session, findings: s.findings, last: s.last, noTest: noTest}
+	if !noTest {
+		r.full = suite.Full{Command: suiteCommand(s.commands)}
 	}
 	if info, err := os.Lstat(filepath.Join(s.spec.Dir, ".git")); err != nil || !info.IsDir() {
 		r.fault = noGitFault()
@@ -378,35 +304,55 @@ func openSuites(ctx context.Context, s suiteSetup) *suiteRun {
 	}
 	start := headCommit(ctx, s.spec.Dir)
 	tested := testedCommit(s.last)
-	if r.noPlan != nil {
-		tested = start
-	}
-	if r.noPlan == nil {
-		r.folders = folderSuites(s, text)
-	}
-	var folders []suite.Folder
+	r.folders = folders
+	var running []suite.Folder
 	for _, f := range r.running() {
 		start := headCommit(ctx, filepath.Join(s.spec.Dir, filepath.FromSlash(f.dir)))
-		folders = append(folders, suite.Folder{Dir: f.dir, Name: f.name, Full: f.full, Start: start, Tested: f.tested})
+		running = append(running, suite.Folder{Dir: f.dir, Name: f.name, Full: f.full, Start: start, Tested: f.tested})
 	}
-	after, err := suite.Command(start, tested, r.full, s.readsFault, folders...)
+	after, err := suite.Command(start, tested, r.full, s.readsFault, running...)
 	if err != nil {
-		r.fault = faultOf(err, s.plan, s.written)
+		r.fault = faultOf(err)
 		s.said(r.fault.line())
 		return r
 	}
 	// The suites run one after the other, so the step's limit is the suite's limit for each.
-	r.minutes *= 1 + len(folders)
+	suites := len(running)
+	if !noTest {
+		suites++
+	}
+	r.minutes *= max(suites, 1)
 	s.spec.After, s.spec.AfterTimeout = after, afterLimit(r.minutes)
 	r.tested = tested
 	return r
 }
 
+// suiteCommand is the command of the full suite of a repository with commands: its test
+// command, after its install command when it sets one, each as written.
+func suiteCommand(c config.Commands) string {
+	if c.Install == "" {
+		return c.Test
+	}
+	return c.Install + " && " + c.Test
+}
+
+// folderCommands is the commands of each change request entry of c by its name, as
+// [codeRun.readFolderExtensions] read them; nil for a run with no run code.
+func (c *codeRun) folderCommands() map[string]config.Commands {
+	if c == nil {
+		return nil
+	}
+	out := map[string]config.Commands{}
+	for _, e := range c.changeRequests {
+		out[e.Name] = e.Commands
+	}
+	return out
+}
+
 // folderSuites is the suite of each change request folder of s.branch other than the working
-// folder whose section text, the plan, has, see [suite.FullRowIn]. A folder with no section
-// has no suite. A section that qory cannot run, and a folder with no .git folder, is the
-// folder's fault: its suite does not run and is red.
-func folderSuites(s suiteSetup, text string) []*folderRun {
+// folder whose commands, s.folderCommands, set a test. A folder with no test has no suite. A
+// folder with no .git folder is the folder's fault: its suite does not run and is red.
+func folderSuites(s suiteSetup) []*folderRun {
 	if s.branch == nil {
 		return nil
 	}
@@ -415,18 +361,12 @@ func folderSuites(s suiteSetup, text string) []*folderRun {
 		if !repo.Listed || repo.Dir == "." {
 			continue
 		}
-		full, err := suite.FullRowIn(text, repo.Name)
-		if errors.Is(err, suite.ErrNoSection) {
+		commands := s.folderCommands[repo.Name]
+		if commands.Test == "" {
 			continue
 		}
-		f := &folderRun{name: repo.Name, dir: repo.Dir, full: full, tested: testedCommit(s.last.folder(repo.Name))}
-		if err == nil {
-			err = suite.CheckFull(full)
-		}
-		switch {
-		case err != nil:
-			f.fault = faultIn(err, s.plan, s.written, repo.Name)
-		case !gitFolder(filepath.Join(s.spec.Dir, filepath.FromSlash(repo.Dir))):
+		f := &folderRun{name: repo.Name, dir: repo.Dir, full: suite.Full{Command: suiteCommand(commands)}, tested: testedCommit(s.last.folder(repo.Name))}
+		if !gitFolder(filepath.Join(s.spec.Dir, filepath.FromSlash(repo.Dir))) {
 			f.fault = noGitFolderFault(repo.Name)
 		}
 		out = append(out, f)
@@ -455,10 +395,6 @@ func testedCommit(last *suiteRecord) string {
 // limit covers the agent's runtime only.
 func afterLimit(minutes int) time.Duration { return time.Duration(minutes) * suiteMinutes }
 
-// writtenOf is whether the stage of a run from Qory Apiary writes the plan type plan,
-// false for a run with no run code.
-var writtenOf = func(c *codeRun, plan string) bool { return slices.Contains(c.writtenTypes(), plan) }
-
 // fullSuiteOf is whether the session of a run from Qory Apiary runs the full suite: full_suite
 // of the run documents' type_settings, false for a run with no run code.
 var fullSuiteOf = func(c *codeRun) bool { return c != nil && c.fullSuite }
@@ -473,41 +409,6 @@ var planOf = func(c *codeRun, workflows map[string]stack.Workflow) (workflow, pl
 	return c.workflow, workflows[c.workflow].Plan
 }
 
-// textFullSuiteNoPlan is the refusal of a session whose full_suite flag is set and whose workflow
-// has write-no-push access. The flag comes from the run documents, or from the next-session
-// answer: the one before session 1, or the one before a later session. That access allows no
-// plan, see [stack.Workflow], so no plan type could give the suite its full command. Line 1 is
-// the cause and has no fix, since the reader cannot change full_suite. The first %s is "The run
-// documents ask" or "The next-session answer asks", the second is "run" for session 1 and
-// "session" for a later session, the third is the workflow.
-const textFullSuiteNoPlan = "%s for the full suite in a write-no-push workflow.\n  The %s did not start: %s has write-no-push access, so it has no plan to read the full suite from" + codeUsed
-
-// fullSuiteNoPlan is the error of a run from a run code whose full_suite flag is set and whose
-// workflow, in workflows, has write-no-push access, nil for any other run. answered is whether
-// the flag comes from a next-session answer, not from the run documents: the answer before
-// session 1, or the one before a later session (later is true). A run that only reads the
-// checkout runs no suite and is not refused. The error is exit 1 and closes the run failed before
-// the join. Line 1 is the cause: it starts "The next-session answer asks" for a flag from an
-// answer, and "The run documents ask" otherwise. Line 2 says "The session did not start" for a
-// later session, and "The run did not start" for session 1.
-func fullSuiteNoPlan(c *codeRun, workflows map[string]stack.Workflow, answered, later bool) error {
-	declared := (&stack.Stack{Workflows: workflows}).AccessOf(c.workflow)
-	if !fullSuiteOf(c) || declared != stack.AccessWriteNoPush || readsOnly(c, workflows) {
-		return nil
-	}
-	asks, started := "The run documents ask", "run"
-	if answered || later {
-		asks = "The next-session answer asks"
-	}
-	if later {
-		started = "session"
-	}
-	return fmt.Errorf(textFullSuiteNoPlan, asks, started, c.workflow)
-}
-
-// suitePlanWait is the longest the read of the plan at the run's start may take.
-const suitePlanWait = 15 * time.Second
-
 // headCommit is the commit that HEAD has in dir, "" when dir has none or [hookrun.Head] cannot
 // read it for certain. It runs no git: a run's setup and its agents can write dir, so git here
 // could run a program of their configuration.
@@ -517,87 +418,6 @@ func headCommit(_ context.Context, dir string) string {
 		return ""
 	}
 	return head
-}
-
-// launchFull is the full row of the plan type plan, in the version that the run's work item has at
-// the run's launch, read through the run API, from the work item's artifacts: see [readPlan] for
-// written. An error is [errNoPlan], [errPlanNotApproved] or an error of [suite.FullRow].
-func launchFull(ctx context.Context, run openedRun, plan string, written bool) (suite.Full, error) {
-	text, err := launchPlan(ctx, run, plan, written)
-	if err != nil {
-		return suite.Full{}, err
-	}
-	return suite.FullRow(text)
-}
-
-// launchPlan is the text of the version of [launchFull]. An error is [errNoPlan] or
-// [errPlanNotApproved].
-func launchPlan(ctx context.Context, run openedRun, plan string, written bool) (string, error) {
-	httpClient, base, err := run.RunAPI()
-	if err != nil {
-		return "", fmt.Errorf("%w: %s", errNoPlan, shownError(err))
-	}
-	client, err := runapi.New(base, httpClient)
-	if err != nil {
-		return "", fmt.Errorf("%w: %s", errNoPlan, shownError(err))
-	}
-	return readPlan(ctx, client, plan, written)
-}
-
-// readPlan is the text of the version [planVersion] gives of the artifact of type plan, as the
-// index lists it, with written whether the run's stage writes the type: the name main, or the one
-// name, among the names with an approved version when the stage does not write the type; a
-// withdrawn name has none. The file is [planFile]. A type that the stage does not write
-// and that no gate approved is [errPlanNotApproved].
-func readPlan(ctx context.Context, client *runapi.Client, plan string, written bool) (string, error) {
-	index, err := client.Artifacts(ctx)
-	if err != nil {
-		return "", fmt.Errorf("%w: %s", errNoPlan, shownError(err))
-	}
-	var plans []runapi.Artifact
-	for _, a := range index.Artifacts {
-		if a.Type == plan && !withdrawn(a) {
-			plans = append(plans, a)
-		}
-	}
-	notFound := errNoPlan
-	if !written {
-		// A type that the stage does not write is read from an artifact that a gate approved: an
-		// artifact that a session pushed under another name changes nothing.
-		notFound = errPlanNotApproved
-		plans = slices.DeleteFunc(plans, func(a runapi.Artifact) bool { return a.ApprovedVersion == nil })
-		if len(plans) == 0 {
-			return "", notFound
-		}
-	}
-	chosen := -1
-	for i, a := range plans {
-		if a.Name == defaultName || len(plans) == 1 {
-			chosen = i
-			break
-		}
-	}
-	if chosen < 0 {
-		return "", errNoPlan
-	}
-	version := planVersion(plans[chosen], written)
-	if version == nil {
-		return "", notFound
-	}
-	for _, file := range version.Files {
-		if file.Filename != planFile(plan) {
-			continue
-		}
-		if file.Size > maxPlan {
-			return "", fmt.Errorf("%w: %s is over %d bytes", errPlanTooBig, planFile(plan), maxPlan)
-		}
-		var text bytes.Buffer
-		if err := client.Download(ctx, version.ID, file, &text); err != nil {
-			return "", fmt.Errorf("%w: %s", errNoPlan, shownError(err))
-		}
-		return text.String(), nil
-	}
-	return "", errNoPlan
 }
 
 // suiteRecord is a full suite that ran or that qory could not start: where its suite
@@ -615,16 +435,13 @@ type suiteRecord struct {
 	// commit the suite ran on, "" for a suite with no marker in the run's events. The review
 	// session compares this one.
 	head string
-	// full is the suite's result as a verdict that qory posts has it, nil for none, see
-	// [suiteRun.fullSuite].
-	full *runapi.FullSuite
 	// point is the text of the point of a red suite, "" for none: the findings of a later
 	// session that skips the suite read it.
 	point string
 	// doubt is a suite that reads passed in an after step that did not succeed: a suite's
 	// code wrote its files, so its commit is no tested commit, see [suite.JudgeSuites].
 	doubt bool
-	// folders is the record of each change request folder whose section the plan has, by
+	// folders is the record of each change request folder whose commands set a test, by
 	// its name, nil when the session ran no suite of a folder yet; see [suiteRun.kept].
 	folders map[string]*suiteRecord
 }
@@ -637,8 +454,8 @@ func (r *suiteRecord) folder(name string) *suiteRecord {
 	return r.folders[name]
 }
 
-// sectioned reports whether the plan has the section of the folder name: whether r has a
-// record of it, which may be nil.
+// sectioned reports whether the folder name has a suite, as its commands set a test:
+// whether r has a record of it, which may be nil.
 func (r *suiteRecord) sectioned(name string) bool {
 	if r == nil {
 		return false
@@ -726,15 +543,11 @@ func (r *suiteRun) keep(res *session.Result, fault *suiteFault, got suite.Outcom
 // working folder's), see [suiteRun.output].
 func (r *suiteRun) recordOf(res *session.Result, got suite.Outcome, head, file, name string) *suiteRecord {
 	record := &suiteRecord{outcome: got, head: head, doubt: got.State == suite.Passed && res.After.State != event.StateSucceeded}
-	var counts suite.Counts
-	if got.Counts != nil {
-		counts = *got.Counts
-	}
 	dir := filepath.Join(r.run.Dir(), reviewDir)
 	path := filepath.Join(dir, file)
 	err := os.MkdirAll(dir, 0o700)
 	if err == nil {
-		err = suite.WriteResult(path, suite.NewResult(counts, r.output(res, name)))
+		err = suite.WriteResult(path, suite.NewResult(got.ExitCode, r.output(res, name)))
 	}
 	if err != nil {
 		r.said(fmt.Sprintf(textSuiteNoFile, shownError(err)))
@@ -768,10 +581,10 @@ func (r *suiteRun) output(res *session.Result, name string) []byte {
 func (r *suiteRun) judgeFolders(end suite.End, step int) suite.Outcome {
 	running := r.running()
 	names := make([]string, len(running))
-	suites := []suite.Suite{{Dir: ".", Full: r.full}}
+	suites := []suite.Suite{{Dir: "."}}
 	for i, f := range running {
 		names[i] = f.name
-		suites = append(suites, suite.Suite{Dir: f.dir, Full: f.full})
+		suites = append(suites, suite.Suite{Dir: f.dir})
 	}
 	heads := suite.ReadHeads(r.stepEvents(), step, names)
 	outs := suite.JudgeSuites(r.dir, suites, heads, end)
@@ -799,7 +612,6 @@ func (r *suiteRun) after(ctx, again context.Context, limit time.Time, res *sessi
 	if r == nil {
 		return out, nil
 	}
-	ended := time.Now()
 	defer func() {
 		if err := suite.Clear(r.dir); err != nil {
 			r.said(fmt.Sprintf(textSuiteNoClear, shownError(err)))
@@ -841,23 +653,17 @@ func (r *suiteRun) after(ctx, again context.Context, limit time.Time, res *sessi
 			got = r.judgeFolders(end, a.Step)
 			ownStatus = got.Owned
 		} else {
-			got = suite.Judge(r.dir, r.full, end)
-			// A skip holds only when HEAD is the tested commit, or has no commit. Any other
-			// "skipped" is a status file that the suite's command wrote: a suite that did not
-			// start, which never counts as passed.
-			if got.State == suite.Skipped && !r.skipHolds(ctx) {
+			got = suite.Judge(r.dir, end)
+			// A skip holds only when HEAD is the tested commit, or has no commit, or the
+			// working folder has no suite. Any other "skipped" is a status file that the
+			// suite's command wrote: a suite that did not start, which never counts as passed.
+			if got.State == suite.Skipped && !r.noTest && !r.skipHolds(ctx) {
 				got.State, ownStatus = suite.Failed, true
 			}
 		}
-		// A workflow with no plan type has no suite: a session that moved HEAD gets the fault, and
-		// one that did not is skipped. A step that did not get as far as its command, or a stop
-		// that cut it, is judged as it is with a plan.
-		if r.noPlan != nil && got.Started && got.State != suite.Stopped {
-			fault = r.noPlan
-		}
 	}
 	if fault != nil {
-		point, kind = &fault.point, fault.kind()
+		point, kind = &fault.point, kindUnfixable
 	} else {
 		switch {
 		case ownStatus:
@@ -898,41 +704,13 @@ func (r *suiteRun) after(ctx, again context.Context, limit time.Time, res *sessi
 		points = append(points, *p)
 	}
 	r.keep(res, fault, got)
-	// started is when the suite's command started, as the run's events have it, and
-	// dotEnded when it ended: with folders' suites, when the next suite's command started.
-	var started time.Time
-	dotEnded := ended
-	if res != nil && res.After != nil {
-		started = suite.HeadTime(r.stepEvents(), res.After.Step)
-		if fault == nil && len(r.running()) > 0 {
-			starts := r.startsOf(res.After.Step)
-			if !starts[0].Time.IsZero() {
-				started = starts[0].Time
-			}
-			for _, next := range starts[1:] {
-				if next.Time.After(started) {
-					dotEnded = next.Time
-					break
-				}
-			}
-		}
-	}
-	r.result = r.fullSuite(fault, got, ownStatus, started, dotEnded)
-	if r.record != nil {
-		r.record.full = r.result
-		if point != nil {
-			r.record.point = point.Text
-		}
+	if r.record != nil && point != nil {
+		r.record.point = point.Text
 	}
 	for _, f := range r.folders {
 		if f.record != nil {
 			f.record.point = f.point
 		}
-	}
-	// A verdict for a folder's suite in a session that skipped the working folder's has the
-	// working folder's result of the commit it skipped.
-	if fault == nil && got.State == suite.Skipped && len(points) > 0 && r.last != nil {
-		r.result = r.last.full
 	}
 	if out.State != event.StateSucceeded {
 		return out, nil
@@ -944,8 +722,7 @@ func (r *suiteRun) after(ctx, again context.Context, limit time.Time, res *sessi
 	switch {
 	case fault != nil:
 		r.said(shownLine(point.Text))
-	case got.State == suite.Skipped && r.noPlan != nil:
-		r.said(textSuiteSkipped)
+	case got.State == suite.Skipped && r.noTest:
 	case got.State == suite.Skipped:
 		r.said(textSuiteHasLast)
 	case got.State == suite.Passed:
@@ -1005,7 +782,7 @@ func (r *suiteRun) folderPoint(f *folderRun, refused func() suite.Refused) (*run
 	kind := kindRed
 	switch {
 	case f.fault != nil:
-		return &f.fault.point, f.fault.kind()
+		return &f.fault.point, kindUnfixable
 	case f.got.Owned:
 		p = runapi.Point{Text: fmt.Sprintf(textPointOwnStatusIn, f.name), Action: "run_again", Fix: textFixOwnStatus}
 	case f.got.State.Red():
@@ -1043,90 +820,11 @@ func (r *suiteRun) saidFolder(f *folderRun, ran bool) {
 	}
 }
 
-// fullSuite is the result of the suite for full_suite of a verdict that qory posts: fault,
-// got and ownStatus are as [suiteRun.after] judged the suite, and ended is when the after
-// step ended. A suite whose command started has passed or failed, a timeout too, with the
-// minutes from the start of the command to ended, at most the step's limit, to one decimal,
-// and the three counts when qory read the result file: Tests has each test once, failed
-// or skipped or neither, so the tests that passed are the rest. A suite that did not start
-// has not_run and the reason. started is the start of the command in the run's events,
-// see [suite.HeadTime], the zero time for none: the minutes run from it, and with none
-// from the time of the status file. A suite whose command wrote the status file is failed
-// with no counts, and has the minutes only from started. It is nil for a suite that was
-// skipped, and for one whose start has no time.
-func (r *suiteRun) fullSuite(fault *suiteFault, got suite.Outcome, ownStatus bool, started, ended time.Time) *runapi.FullSuite {
-	notRun := func(reason string) *runapi.FullSuite {
-		return &runapi.FullSuite{State: runapi.SuiteNotRun, Reason: reason}
-	}
-	switch {
-	case fault != nil:
-		return notRun(fault.reason)
-	case ownStatus:
-		// The command ran and wrote the status file, so the file's time and the counts are
-		// the suite's code's: with no start in the run's events the verdict has no
-		// full_suite.
-		if started.IsZero() {
-			return nil
-		}
-		minutes := r.suiteMinutes(started, ended)
-		return &runapi.FullSuite{State: runapi.SuiteFailed, Minutes: &minutes}
-	case got.State == suite.Skipped:
-		return nil
-	case !got.Started && got.State == suite.Stopped:
-		return notRun(textNotRunStopped)
-	case !got.Started && got.State == suite.Timeout:
-		if len(r.running()) > 0 {
-			return notRun(fmt.Sprintf(textNotRunCapAll, r.minutes))
-		}
-		return notRun(fmt.Sprintf(textNotRunCap, r.minutes))
-	case !got.Started && got.State == suite.Failed && r.at != "" && got.ExitCode == suite.ExitNoState:
-		return notRun(fmt.Sprintf(textNotRunFolderAt, r.at))
-	case !got.Started && got.State == suite.Failed && r.at != "" && got.ExitCode == suite.ExitNoHead:
-		return notRun(fmt.Sprintf(textNotRunHeadAt, r.at))
-	case !got.Started && got.State == suite.Failed:
-		if notStartedLine(got.ExitCode) == textPointNoStartMac {
-			return notRun(textNotRunMac)
-		}
-		return notRun(textNotRunMachine)
-	case !got.Started:
-		return nil
-	}
-	// The start in the run's events is the one that the suite's code cannot move. With
-	// none there, as in a run whose events go elsewhere, or for a marker line with no
-	// time, the start is the time of the status file.
-	if started.IsZero() {
-		started = got.Ran
-	}
-	if started.IsZero() {
-		return nil
-	}
-	minutes := r.suiteMinutes(started, ended)
-	full := &runapi.FullSuite{State: runapi.SuiteFailed, Minutes: &minutes}
-	if got.State == suite.Passed {
-		full.State = runapi.SuitePassed
-	}
-	if c := got.Counts; c != nil && c.Tests >= c.Failed+c.Skipped {
-		passed := c.Tests - c.Failed - c.Skipped
-		full.Passed, full.Failed, full.Skipped = &passed, &c.Failed, &c.Skipped
-	}
-	return full
-}
-
-// suiteMinutes is the minutes from start to ended, to one decimal, 0 at least and the
-// limit of the step at most.
-func (r *suiteRun) suiteMinutes(start, ended time.Time) float64 {
-	ran := max(ended.Sub(start), 0)
-	if limit := time.Duration(r.minutes) * suiteMinutes; limit > 0 {
-		ran = min(ran, limit)
-	}
-	return math.Round(ran.Minutes()*10) / 10
-}
-
 // endingFor is [endingOf] with the tail of the suite's output, for a red suite that ran.
 func (r *suiteRun) endingFor(fault *suiteFault, got suite.Outcome, point *runapi.Point, res *session.Result) suiteEnding {
 	end := endingOf(fault, got, point)
 	if r.findings.active() && end.State.Red() && fault == nil && res != nil && res.After != nil {
-		end.Tail = suite.NewResult(suite.Counts{}, r.output(res, ".")).OutputTail
+		end.Tail = suite.OutputTail(r.output(res, "."))
 	}
 	return end
 }
@@ -1168,7 +866,7 @@ func (r *suiteRun) endingAll(fault *suiteFault, got suite.Outcome, point *runapi
 				continue
 			}
 		case e.State.Red() && r.findings.active() && f.got.Started:
-			e.Tail = suite.NewResult(suite.Counts{}, r.output(res, f.name)).OutputTail
+			e.Tail = suite.OutputTail(r.output(res, f.name))
 		}
 		parts = append(parts, e)
 	}
@@ -1243,8 +941,8 @@ func (r *suiteRun) cut(ctx, again context.Context, limit time.Time, points []run
 	return session.Outcome{State: event.StateCancelled, Reason: event.ReasonInterrupted, ExitCode: -1}, &exitError{code: 1}
 }
 
-// endedLine is the line of qory run for a suite that ended: "the full suite passed on 0123456789ab:
-// 140 tests" or "the full suite failed on 0123456789ab: 2 of 140 tests failed".
+// endedLine is the line of qory run for a suite that ended: "the full suite passed on
+// 0123456789ab" or "the full suite failed on 0123456789ab".
 func endedLine(got suite.Outcome) string { return endedLineIn(got, "") }
 
 // endedLineIn is [endedLine] for the suite of the change request folder name, "" for the
@@ -1255,15 +953,7 @@ func endedLineIn(got suite.Outcome, name string) string {
 	if name != "" {
 		line += "of " + name + " "
 	}
-	line += verb + onCommit(got.Commit)
-	switch c := got.Counts; {
-	case c == nil:
-	case c.Failed > 0:
-		line += fmt.Sprintf(": %d of %d tests failed", c.Failed, c.Tests)
-	default:
-		line += fmt.Sprintf(": %d tests", c.Tests)
-	}
-	return line
+	return line + verb + onCommit(got.Commit)
 }
 
 // post posts the verdict for a suite that did not pass, with at most tries requests, and returns
@@ -1315,7 +1005,7 @@ func (r *suiteRun) post(ctx context.Context, point runapi.Point, kind suiteKind,
 	if agent != nil {
 		track = agent.track
 	}
-	if err := postVerdict(ctx, client, verdict, points, track, r.result, tries); err != nil {
+	if err := postVerdict(ctx, client, verdict, points, track, tries); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf(textSuitePosted, verdict), nil
@@ -1384,7 +1074,7 @@ func validPoint(p runapi.Point) bool {
 // characters.
 func pointLine(got suite.Outcome, refused suite.Refused, minutes int, w suiteText) string {
 	n := w.name
-	switch c := got.Counts; {
+	switch {
 	case got.State == suite.Stopped:
 		return textFor(n, textPointStopped, textPointStoppedIn)
 	case got.NotStarted() && got.State == suite.Timeout:
@@ -1395,12 +1085,6 @@ func pointLine(got suite.Outcome, refused suite.Refused, minutes int, w suiteTex
 		return hostsLineIn(refused.Hosts, n)
 	case got.State == suite.Timeout:
 		return textFor(n, textPointTimeout, textPointTimeoutIn, minutes)
-	case got.Mismatch:
-		return textFor(n, textPointMismatch, textPointMismatchIn)
-	case c != nil && c.Tests == 0:
-		return textFor(n, textPointNoTests, textPointNoTestsIn)
-	case c != nil && c.Failed > 0:
-		return textFor(n, textPointFailed, textPointFailedIn, c.Failed, c.Tests)
 	}
 	return textFor(n, textPointExit, textPointExitIn, got.ExitCode)
 }
@@ -1413,8 +1097,6 @@ func shownLine(text string) string {
 		return textShownMac
 	case text == textPointNoStartNone:
 		return textShownNone
-	case text == textFaultBadFile:
-		return textShownBadFile
 	}
 	if status, ok := strings.CutPrefix(text, strings.TrimSuffix(textPointNoStartExit, "%d.")); ok {
 		return textShownExit + status
@@ -1550,11 +1232,10 @@ func agentVerdict(ctx context.Context, client *runapi.Client, runID string) (*pr
 	return &priorVerdict{d.Verdict, d.Points, d.Track}, nil
 }
 
-// postVerdict posts the verdict as the run's verdict, with full, the result of the full suite,
-// when it is not nil, up to tries times: a verdict sent twice is stored twice with the same
-// content, so a request that got no response is sent again.
-func postVerdict(ctx context.Context, client *runapi.Client, verdict string, points []runapi.Point, track *runapi.Track, full *runapi.FullSuite, tries int) error {
-	body, err := runapi.SuiteVerdictBody(verdict, points, track, full)
+// postVerdict posts the verdict as the run's verdict, up to tries times: a verdict sent twice
+// is stored twice with the same content, so a request that got no response is sent again.
+func postVerdict(ctx context.Context, client *runapi.Client, verdict string, points []runapi.Point, track *runapi.Track, tries int) error {
+	body, err := runapi.VerdictBody(verdict, points, track, nil)
 	if err != nil {
 		return err
 	}

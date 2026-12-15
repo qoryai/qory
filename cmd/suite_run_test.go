@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -23,10 +22,15 @@ import (
 	"github.com/qoryai/qory/cmd"
 )
 
-// suitePlan is a build plan with a full row whose command writes the variable SUITE_RESULT to
-// its result file junit.xml and exits with SUITE_EXIT.
-const suitePlan = "## Commands\n\n| Kind | Command | Test files | Result file | Result format | Source |\n|---|---|---|---|---|---|\n" +
-	"| full | `printf '%s' \"$SUITE_RESULT\" > junit.xml; exit ${SUITE_EXIT:-0}` | none | `junit.xml` | junit | s |\n"
+// suitePlan is the build plan of the work item. The suite's command comes from the checkout's
+// qory.yaml, see [suiteCommands], not from the plan.
+const suitePlan = "# Build plan\n"
+
+// suiteTest is the test command that the checkout's qory.yaml sets: it exits with SUITE_EXIT.
+const suiteTest = "exit ${SUITE_EXIT:-0}"
+
+// suiteCommands is the commands section of a qory.yaml whose test command is suiteTest.
+const suiteCommands = "commands:\n  test: " + `"` + suiteTest + `"` + "\n"
 
 // suiteAPI is a run API for a work item with the build plan suitePlan and no verdict: it
 // answers the artifact index and the plan's file, and POST verdict with status, and keeps each
@@ -75,32 +79,17 @@ func newSuiteAPIOf(t *testing.T, status int, typ, text string) *suiteAPI {
 	return a
 }
 
-// fullSuiteOf is the member full_suite of a posted verdict, which has no object in it.
-var fullSuiteOf = regexp.MustCompile(`,"full_suite":(\{[^{}]*\})`)
-
-// raw are the posted verdicts as qory sent them.
-func (a *suiteAPI) raw() []string {
+// posted are the posted verdicts.
+func (a *suiteAPI) posted() []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return append([]string(nil), a.verdicts...)
 }
 
-// posted are the posted verdicts without their full_suite, whose minutes follow the clock.
-func (a *suiteAPI) posted() []string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	var out []string
-	for _, body := range a.verdicts {
-		out = append(out, fullSuiteOf.ReplaceAllString(body, ""))
-	}
-	return out
-}
-
 // suiteEnd is what the fake session and its after step do.
 type suiteEnd struct {
-	// result is what the suite's command writes to its result file, exit its exit status.
-	result string
-	exit   int
+	// exit is the exit status of the suite's command.
+	exit int
 	// stay is whether the agent leaves HEAD where it started.
 	stay bool
 	// extensions are lines under harness.extensions in the checkout's qory.yaml, each
@@ -108,12 +97,12 @@ type suiteEnd struct {
 	extensions string
 	// noFullSuite is whether the session runs no full suite: SetFullSuite(true) is left out.
 	noFullSuite bool
-	// plan is the plan type set in workflows.<name>.plan for the run's workflow fix, build-plan when
-	// "". noPlan is whether the workflow sets none.
-	plan   string
+	// commands is the commands section of the checkout's qory.yaml, suiteCommands when "",
+	// and none when noCommands.
+	commands   string
+	noCommands bool
+	// noPlan is whether the run's workflow sets no plan type.
 	noPlan bool
-	// written is whether the run's stage writes the plan type.
-	written bool
 	// after, when not nil, is the end of the after step in place of the script's.
 	after *session.AfterResult
 	// cutAfterStart runs the script, so the command starts, and then ends the step as this result
@@ -132,20 +121,29 @@ type suiteEnd struct {
 
 // suiteRun runs qory run behind the fake wall in a checkout whose agent commits and ends. The after
 // step runs on this machine as the script in spec.After says, with the environment that Forager
-// gives it, and the command it runs writes result and exits with exit. It returns the output and
-// error of qory run, and the outcome the run closed with.
+// gives it, and the command it runs exits with exit. It returns the output and error of qory run,
+// and the outcome the run closed with.
 func suiteRun(t *testing.T, api *suiteAPI, e suiteEnd) (string, error, session.Outcome) {
 	t.Helper()
 	root := copyCheckout(t)
-	if e.extensions != "" {
-		file := filepath.Join(root, "qory.yaml")
-		data, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		writeFile(t, file, string(data)+"  extensions:\n"+e.extensions)
-		runGit(t, root, "commit", "--quiet", "-am", "extensions")
+	file := filepath.Join(root, "qory.yaml")
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
 	}
+	commands := e.commands
+	switch {
+	case e.noCommands:
+		commands = ""
+	case commands == "":
+		commands = suiteCommands
+	}
+	text := commands + string(data)
+	if e.extensions != "" {
+		text += "  extensions:\n" + e.extensions
+	}
+	writeFile(t, file, text)
+	runGit(t, root, "commit", "--quiet", "--allow-empty", "-am", "commands")
 	t.Chdir(root)
 	runDir := t.TempDir()
 	outcomes, _, restore := cmd.OpenNowhereWith(cmd.Nowhere{RunAPI: api.srv.URL + "/v1/runs/r1", Dir: runDir})
@@ -153,15 +151,11 @@ func suiteRun(t *testing.T, api *suiteAPI, e suiteEnd) (string, error, session.O
 	if !e.noFullSuite {
 		t.Cleanup(cmd.SetFullSuite(true))
 	}
-	plan := e.plan
-	switch {
-	case e.noPlan:
+	plan := "build-plan"
+	if e.noPlan {
 		plan = ""
-	case plan == "":
-		plan = "build-plan"
 	}
 	t.Cleanup(cmd.SetPlan("fix", plan))
-	t.Cleanup(cmd.SetWritten(e.written))
 	t.Cleanup(cmd.SetJoinResult(func(spec session.SessionSpec) (*session.Result, error) {
 		if spec.OnVariables != nil {
 			spec.OnVariables(session.Applied{})
@@ -229,7 +223,7 @@ func runAfterStep(t *testing.T, spec session.SessionSpec, e suiteEnd, step int) 
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
 		"GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=core.hooksPath", "GIT_CONFIG_VALUE_0=/dev/null",
 		"GIT_CONFIG_KEY_1=protocol.allow", "GIT_CONFIG_VALUE_1=never",
-		"SUITE_RESULT=" + e.result, fmt.Sprintf("SUITE_EXIT=%d", e.exit),
+		fmt.Sprintf("SUITE_EXIT=%d", e.exit),
 	}
 	out, err := c.CombinedOutput()
 	code := 0
@@ -267,12 +261,7 @@ func appendAfterEvents(t *testing.T, runDir string, step int, output []byte) {
 	}
 }
 
-const (
-	suiteRed   = `<testsuite><testcase name="a"/><testcase name="b"><failure/></testcase></testsuite>`
-	suiteGreen = `<testsuite><testcase name="a"/><testcase name="b"/></testsuite>`
-)
-
-const changesRequested = `{"verdict":"changes-requested","points":[{"text":"The full suite failed: 1 of 2 tests failed.","action":"run_again"}]}`
+const changesRequested = `{"verdict":"changes-requested","points":[{"text":"The full suite failed: its command exited with status 1.","action":"run_again"}]}`
 
 // TestARedSuiteAfterTheSessionPostsChangesRequestedAndTheRunSucceeds is qory run with a session that
 // moved HEAD: the suite runs in the after step, is red, qory posts one changes-requested, and the
@@ -280,7 +269,7 @@ const changesRequested = `{"verdict":"changes-requested","points":[{"text":"The 
 func TestARedSuiteAfterTheSessionPostsChangesRequestedAndTheRunSucceeds(t *testing.T) {
 	api := newSuiteAPI(t, http.StatusCreated)
 	var seen session.SessionSpec
-	out, err, closed := suiteRun(t, api, suiteEnd{result: suiteRed, exit: 1, seen: &seen})
+	out, err, closed := suiteRun(t, api, suiteEnd{exit: 1, seen: &seen})
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
@@ -293,41 +282,56 @@ func TestARedSuiteAfterTheSessionPostsChangesRequestedAndTheRunSucceeds(t *testi
 	if seen.AfterTimeout != time.Hour {
 		t.Errorf("AfterTimeout = %v, want 60 minutes", seen.AfterTimeout)
 	}
-	wants(t, out, "the full suite failed on ", ": 1 of 2 tests failed")
+	if len(seen.After) < 5 || seen.After[4] != suiteTest {
+		t.Errorf("After = %q, want the test command of qory.yaml and no result file", seen.After)
+	}
+	wants(t, out, "the full suite failed on ")
 }
 
-// TestAGreenSuitePostsNothingAndTheRunSucceeds is the same run with a suite that passes, one
-// that skips tests, and one with an unreadable result file.
+// TestAGreenSuitePostsNothingAndTheRunSucceeds is the same run with a suite that exits 0, and
+// one with an install command, which runs before the test command.
 func TestAGreenSuitePostsNothingAndTheRunSucceeds(t *testing.T) {
-	for name, result := range map[string]string{
-		"green":          suiteGreen,
-		"skipped tests":  `<testsuite><testcase name="a"><skipped/></testcase><testcase name="b"/></testsuite>`,
-		"unreadable":     "tests: 4 passed",
-		"no result file": "",
+	for name, c := range map[string]struct{ commands, after string }{
+		"a test":             {"", suiteTest},
+		"an install and one": {"commands:\n  install: \"true\"\n  test: " + `"` + suiteTest + `"` + "\n", "true && " + suiteTest},
 	} {
 		t.Run(name, func(t *testing.T) {
 			api := newSuiteAPI(t, http.StatusCreated)
-			out, err, closed := suiteRun(t, api, suiteEnd{result: result})
+			var seen session.SessionSpec
+			out, err, closed := suiteRun(t, api, suiteEnd{commands: c.commands, seen: &seen})
 			if err != nil || closed.State != event.StateSucceeded {
 				t.Fatalf("%v, closed %+v\n%s", err, closed, out)
 			}
 			if posted := api.posted(); len(posted) != 0 {
 				t.Errorf("posted %q for a green suite", posted)
 			}
+			if len(seen.After) < 5 || seen.After[4] != c.after {
+				t.Errorf("After = %q, want the command %q", seen.After, c.after)
+			}
 			wants(t, out, "the full suite passed, so qory posts no verdict")
 		})
 	}
 }
 
-// TestASuiteThatRanNoTestsIsFailed: a result file with 0 tests proves nothing.
-func TestASuiteThatRanNoTestsIsFailed(t *testing.T) {
-	api := newSuiteAPI(t, http.StatusCreated)
-	out, err, closed := suiteRun(t, api, suiteEnd{result: `<testsuite tests="0"/>`})
-	if err != nil || closed.State != event.StateSucceeded {
-		t.Fatalf("%v, closed %+v\n%s", err, closed, out)
-	}
-	if posted := api.posted(); len(posted) != 1 || !strings.Contains(posted[0], "The full suite ran 0 tests, so it proves nothing.") {
-		t.Errorf("posted %q", posted)
+// TestACheckoutWithNoTestCommandRunsNoSuite: a qory.yaml that sets no test command, also one
+// that sets an install command alone, gives the session no after step, and qory posts nothing.
+func TestACheckoutWithNoTestCommandRunsNoSuite(t *testing.T) {
+	for name, e := range map[string]suiteEnd{
+		"no commands":     {noCommands: true, exit: 1},
+		"an install only": {commands: "commands:\n  install: \"true\"\n", exit: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := newSuiteAPI(t, http.StatusCreated)
+			var seen session.SessionSpec
+			e.seen = &seen
+			out, err, closed := suiteRun(t, api, e)
+			if err != nil || closed.State != event.StateSucceeded {
+				t.Fatalf("%v, closed %+v\n%s", err, closed, out)
+			}
+			if len(seen.After) != 0 || len(api.posted()) != 0 {
+				t.Errorf("After %q, posted %q", seen.After, api.posted())
+			}
+		})
 	}
 }
 
@@ -338,7 +342,7 @@ func TestASuiteThatRanNoTestsIsFailed(t *testing.T) {
 func TestASessionWithNoCommitRunsTheSuiteWhenTheRunHasNoResult(t *testing.T) {
 	api := newSuiteAPI(t, http.StatusCreated)
 	var seen session.SessionSpec
-	end := suiteEnd{result: suiteRed, exit: 1, stay: true, seen: &seen}
+	end := suiteEnd{exit: 1, stay: true, seen: &seen}
 	out, err, closed := suiteRun(t, api, end)
 	if err != nil || closed.State != event.StateSucceeded {
 		t.Fatalf("%v, closed %+v\n%s", err, closed, out)
@@ -346,7 +350,7 @@ func TestASessionWithNoCommitRunsTheSuiteWhenTheRunHasNoResult(t *testing.T) {
 	if posted := api.posted(); len(posted) != 1 || posted[0] != changesRequested {
 		t.Errorf("posted %q, want one changes-requested", posted)
 	}
-	if len(seen.After) != 10 || seen.After[7] != "" {
+	if len(seen.After) != 9 || seen.After[6] != "" {
 		t.Errorf("After = %q, want 9 words and no tested commit", seen.After)
 	}
 	wants(t, out, "the full suite failed on ")
@@ -357,7 +361,7 @@ func TestASessionWithNoCommitRunsTheSuiteWhenTheRunHasNoResult(t *testing.T) {
 func TestARunWithFullSuiteFalseRunsNoSuite(t *testing.T) {
 	api := newSuiteAPI(t, http.StatusCreated)
 	var seen session.SessionSpec
-	out, err, closed := suiteRun(t, api, suiteEnd{result: suiteRed, exit: 1, noFullSuite: true, seen: &seen})
+	out, err, closed := suiteRun(t, api, suiteEnd{exit: 1, noFullSuite: true, seen: &seen})
 	if err != nil || closed.State != event.StateSucceeded {
 		t.Fatalf("%v, closed %+v\n%s", err, closed, out)
 	}
@@ -370,7 +374,7 @@ func TestARunWithFullSuiteFalseRunsNoSuite(t *testing.T) {
 // suite, so the run closes failed with exit status 1, and the output has the fix line first.
 func TestARunWhoseVerdictCannotBePostedDoesNotEndPassed(t *testing.T) {
 	api := newSuiteAPI(t, http.StatusNotFound)
-	out, err, closed := suiteRun(t, api, suiteEnd{result: suiteRed, exit: 1})
+	out, err, closed := suiteRun(t, api, suiteEnd{exit: 1})
 	if closed.State != event.StateFailed || closed.ExitCode != 1 {
 		t.Errorf("the run closed %+v, want failed with exit code 1", closed)
 	}
@@ -420,7 +424,7 @@ func TestARedSuiteThatFollowsARefusedHostNamesTheHost(t *testing.T) {
 		`{"type":"dev.qory.run.egress","sequence":"0000000004","data":{"host":"registry.example","port":443,"method":"CONNECT","decision":"denied"}}`,
 		`{"type":"dev.qory.run.egress","sequence":"0000000005","data":{"host":"cdn.example","port":443,"method":"CONNECT","decision":"denied"}}`,
 	}
-	out, err, closed := suiteRun(t, api, suiteEnd{result: suiteRed, exit: 1, events: events})
+	out, err, closed := suiteRun(t, api, suiteEnd{exit: 1, events: events})
 	if err != nil || closed.State != event.StateSucceeded {
 		t.Fatalf("%v, closed %+v\n%s", err, closed, out)
 	}
@@ -500,109 +504,15 @@ func TestAFullSuiteThatCannotStartPostsAnEscalate(t *testing.T) {
 	}
 }
 
-// TestACustomPlanTypesFullRowRunsAsTheSuite: workflows.<name>.plan is change-plan for the workflow, the work
-// item has a version of change-plan with a full row, and that row's command is the suite, in the
-// after step.
-func TestACustomPlanTypesFullRowRunsAsTheSuite(t *testing.T) {
-	api := newSuiteAPIOf(t, http.StatusCreated, "change-plan", suitePlan)
-	var seen session.SessionSpec
-	out, err, closed := suiteRun(t, api, suiteEnd{plan: "change-plan", result: suiteRed, exit: 1, seen: &seen})
+// TestAWorkflowWithNoPlanTypeRunsTheSuite: the suite's command comes from qory.yaml, so a
+// workflow that sets no plan type runs it as well.
+func TestAWorkflowWithNoPlanTypeRunsTheSuite(t *testing.T) {
+	api := newSuiteAPI(t, http.StatusCreated)
+	out, err, closed := suiteRun(t, api, suiteEnd{noPlan: true, exit: 1})
 	if err != nil || closed.State != event.StateSucceeded {
 		t.Fatalf("%v, closed %+v\n%s", err, closed, out)
 	}
 	if posted := api.posted(); len(posted) != 1 || posted[0] != changesRequested {
 		t.Errorf("posted %q, want one changes-requested", posted)
 	}
-	if len(seen.After) < 5 || !strings.Contains(seen.After[4], "SUITE_RESULT") {
-		t.Errorf("After = %q, want the command of the full row of change-plan", seen.After)
-	}
-}
-
-// TestAPlanTypeWithNoFullCommandStartsNoSuite is a version of the plan type with no
-// Commands table, or with no full row: the launch of the suite ends with the not-started
-// result, the point "<type> has no Commands table" or "<type> has no full command", and no
-// suite runs. A plan type that the stage writes gets changes-requested with the fix for
-// the agent. For a type that the stage does not write, a push does not change the
-// approved version, so the verdict is escalate and the fix points to the stage that writes
-// the type.
-func TestAPlanTypeWithNoFullCommandStartsNoSuite(t *testing.T) {
-	const noTable, noFull = "# Plan\n", "## Commands\n\n| Kind | Command | Test files | Result file | Result format | Source |\n" +
-		"|---|---|---|---|---|---|\n| fast | `a` | none | none | none | s |\n"
-	const gate = "Move the work item back to the stage that writes the change-plan, and run that stage."
-	for name, c := range map[string]struct {
-		text, cause, fix, verdict string
-		written                   bool
-	}{
-		"no table":                    {noTable, "change-plan has no Commands table.", gate, "escalate", false},
-		"no full row":                 {noFull, "change-plan has no full command.", gate, "escalate", false},
-		"no table, a written type":    {noTable, "change-plan has no Commands table.", "Add the table Commands with the columns Kind, Command and Result file.", "changes-requested", true},
-		"no full row, a written type": {noFull, "change-plan has no full command.", "Add a row of kind full to Commands in change-plan.", "changes-requested", true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			api := newSuiteAPIOf(t, http.StatusCreated, "change-plan", c.text)
-			var seen session.SessionSpec
-			out, err, closed := suiteRun(t, api, suiteEnd{plan: "change-plan", written: c.written, result: suiteGreen, seen: &seen})
-			if err != nil || closed.State != event.StateSucceeded {
-				t.Fatalf("%v, closed %+v\n%s", err, closed, out)
-			}
-			text := "The full suite did not start: " + c.cause
-			want := `{"verdict":"` + c.verdict + `","points":[{"text":"` + text + `","action":"run_again","fix":"` + c.fix + `"}]}`
-			if posted := api.posted(); len(posted) != 1 || posted[0] != want {
-				t.Errorf("posted %q, want %s", posted, want)
-			}
-			if len(seen.After) != 0 {
-				t.Errorf("After = %q, want none", seen.After)
-			}
-			wants(t, out, text)
-		})
-	}
-}
-
-// TestTheSuiteDoesNotFallBackToTheBuildPlan: the plan type set in workflows.<name>.plan is change-plan, and the work item has a
-// build-plan with a full row and no change-plan, and the stage does not write change-plan: no suite
-// runs, and the point is the one for a plan type that no gate approved.
-func TestTheSuiteDoesNotFallBackToTheBuildPlan(t *testing.T) {
-	api := newSuiteAPI(t, http.StatusCreated)
-	var seen session.SessionSpec
-	out, err, closed := suiteRun(t, api, suiteEnd{plan: "change-plan", result: suiteRed, exit: 1, seen: &seen})
-	if err != nil || closed.State != event.StateSucceeded {
-		t.Fatalf("%v, closed %+v\n%s", err, closed, out)
-	}
-	if posted := api.posted(); len(posted) != 1 || !strings.Contains(posted[0], "The full suite did not start: no gate approved a change-plan.") || strings.Contains(posted[0], "tests failed") {
-		t.Errorf("posted %q", posted)
-	}
-	if len(seen.After) != 0 {
-		t.Errorf("After = %q, want none", seen.After)
-	}
-}
-
-// TestAWriteWorkflowWithNoPlanAndHeadWhereItStartedIsSkipped: the stack has no plan type for the
-// workflow, and the session left HEAD at its start commit: no suite runs, qory posts nothing, and the
-// run succeeds, as with a plan.
-func TestAWriteWorkflowWithNoPlanAndHeadWhereItStartedIsSkipped(t *testing.T) {
-	api := newSuiteAPI(t, http.StatusCreated)
-	out, err, closed := suiteRun(t, api, suiteEnd{noPlan: true, stay: true, result: suiteRed, exit: 1})
-	if err != nil || closed.State != event.StateSucceeded {
-		t.Fatalf("%v, closed %+v\n%s", err, closed, out)
-	}
-	if posted := api.posted(); len(posted) != 0 {
-		t.Errorf("posted %q for a session that changed nothing", posted)
-	}
-	wants(t, out, "the full suite did not run: the session left HEAD at the commit it started at")
-}
-
-// TestAWriteWorkflowWithNoPlanAndHeadMovedPostsEscalate: the session moved HEAD: qory posts escalate
-// with the point that the workflow has no plan, which the agent cannot fix, and runs no suite
-// command.
-func TestAWriteWorkflowWithNoPlanAndHeadMovedPostsEscalate(t *testing.T) {
-	api := newSuiteAPI(t, http.StatusCreated)
-	out, err, closed := suiteRun(t, api, suiteEnd{noPlan: true, result: suiteRed, exit: 1})
-	if err != nil || closed.State != event.StateSucceeded {
-		t.Fatalf("%v, closed %+v\n%s", err, closed, out)
-	}
-	const want = `{"verdict":"escalate","points":[{"text":"Set workflows.fix.plan in the stack: the workflow has no plan.","action":"run_again"}]}`
-	if posted := api.posted(); len(posted) != 1 || posted[0] != want {
-		t.Errorf("posted %q, want %s", posted, want)
-	}
-	wants(t, out, "Set workflows.fix.plan in the stack: the workflow has no plan.")
 }

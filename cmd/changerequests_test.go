@@ -135,27 +135,23 @@ func TestARunWorksOnTwoChangeRequestsOfOneRepository(t *testing.T) {
 }
 
 // TestTheSuiteOfAChangeRequestsFolderJoinsTheAfterStep is the run of
-// [TestARunWorksOnTwoChangeRequestsOfOneRepository] with the full suite, and a plan with a
-// section for the folder of #35: the after step runs the folder's suite after the working
-// folder's, with the folder's command.
+// [TestARunWorksOnTwoChangeRequestsOfOneRepository] with the full suite, and test commands in
+// the checkout's qory.yaml and in that of #35's branch: the after step runs the folder's suite,
+// with its install, after the working folder's.
 func TestTheSuiteOfAChangeRequestsFolderJoinsTheAfterStep(t *testing.T) {
 	p := newPushRepo(t, "write")
+	own := strings.TrimPrefix(proxygittest.Git(t, p.bare, "show", "main:qory.yaml"), suiteCommands)
 	personBranch(t, p, "main", "pr-34", "a.txt", "a\n")
-	personBranch(t, p, "main", "pr-35", "b.txt", "b\n")
+	personBranch(t, p, "main", "pr-35", "qory.yaml", "commands:\n  install: npm ci\n  test: make web\n"+own)
 	p.change = listing(map[string]any{"ref": "#34", "write_path": "pr-34", "why": "source"},
 		map[string]any{"ref": "#35", "write_path": "pr-35", "why": "named"})
 	name := cmd.ChangeRequestName("R_1001", "#35")
-	table := "| Kind | Command | Test files | Result file | Result format | Source |\n|---|---|---|---|---|---|\n"
-	plan := "## Commands\n\n" + table + "| full | `make test` | none | none | none | s |\n" +
-		"\n## Commands in " + name + "\n\n" + table + "| full | `make web` | none | none | none | s |\n"
-	p.api.files, p.api.kinds = [][]byte{[]byte(plan)}, []storedKind{{"build-plan", "main", "build-plan.md", "earlier"}}
 	t.Cleanup(cmd.SetFullSuite(true))
 	t.Cleanup(cmd.SetPlan("fix", "build-plan"))
-	t.Cleanup(cmd.SetWritten(true))
 	var after []string
 	p.mountsOf = func(spec session.SessionSpec) { after = spec.After }
 	r := p.run(t, func(dir string) { writeFile(t, filepath.Join(dir, "page.md"), "one\n") }, nil)
-	if len(after) != 16 || after[4] != "make test" || !slices.Equal(after[10:13], []string{".qory/change-requests/" + name, name, "make web"}) {
+	if len(after) != 14 || after[4] != suiteTest || !slices.Equal(after[9:12], []string{".qory/change-requests/" + name, name, "npm ci && make web"}) {
 		t.Errorf("After = %q, want the folder's suite after the working folder's\n%s", after, r.out)
 	}
 }

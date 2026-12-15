@@ -24,24 +24,23 @@ release may change what an existing document does, and states it under Upgrading
   `chain_limit`. Several processes may start on one event kind. A `qory.process/v1`
   document reads as one process that starts at take in. See [The process
   document](contracts/harness/v1/README.md#the-process-document).
-- A run with change requests in other folders runs the full suite of each folder whose plan
-  has `## Commands in <name>`, and the review reads it; the image of the after step needs
-  `setsid` for them. See [The full suite](docs/run.md#the-full-suite). A locked check
-  whose `repository` is a folder's `name` runs in that folder.
+- The full suite's command comes from the repository: the top-level `commands` of its
+  `qory.yaml` or `harness.yaml`, `install`, `lint`, `types`, `build` and `test`, each one
+  shell line, run as written. The suite runs `<install> && <test>`, or `<test>` alone, and
+  passes when it exits 0; qory reads no result file of it. A repository that sets no `test`
+  runs no suite. The build plan's `Commands` table no longer sets it. `inputs.json` has the
+  keys that are set as `qory.commands`, and each change request folder's as its entry's
+  `commands`. Every push check gets `inputs.json` after `--inputs`. See [The full
+  suite](docs/run.md#the-full-suite).
+- A run with change requests in other folders runs the full suite of each folder whose
+  `qory.yaml` sets `commands.test`, also when the working folder's sets none, and the review
+  reads it; the image of the after step needs `setsid` for them. See [The full
+  suite](docs/run.md#the-full-suite). A locked check whose `repository` is a folder's
+  `name` runs in that folder.
 - Verify and its review run on a change request that a person made and that has no
   acceptance criteria. Such a run has no steps before the session, and its verification
   needs no criterion and no `criteria_version`. See [A change request with no acceptance
   criteria](docs/run.md#a-change-request-with-no-acceptance-criteria).
-- A verdict that qory posts has `full_suite`, the result of the full test suite, a member
-  of the [verdict format](contracts/harness/v1/README.md#the-verdict-format): the state
-  `passed`, `failed` or `not_run`; with `passed` and `failed` the `minutes` the suite ran
-  and, when qory read the result file, the counts `passed`, `failed` and `skipped`; with
-  `not_run` the `reason`. qory sends it with the verdict for a suite that did not pass or
-  did not start, with the verdict for a red hook after the session's suite or at the end
-  of a review session, and with the verdict after a review session. `qory run verdict`
-  sends none. In every run where qory checks what a session sends to Qory Apiary, a
-  session's verdict that has `full_suite`, posted or pushed, is refused with `Remove
-  full_suite from the verdict: qory writes it.`
 - A point of a `changes-requested` verdict may have the action `go_back`, a new action of the
   [verdict format](contracts/harness/v1/README.md#the-verdict-format): the work goes back
   to the start of its stage where the process allows it; elsewhere the point counts as
@@ -660,7 +659,7 @@ release may change what an existing document does, and states it under Upgrading
   commit that the read of HEAD returns. A review join stops when the run has no such line.
 - The full suite writes a suite result file for each session whose after step ran a suite:
   `review/suite-<n>.json` in the run's folder, a new file for each session, in a
-  folder that no session can write. It has the counts of the result file and `output_tail`,
+  folder that no session can write. It has `exit`, the exit status of the suite, and `output_tail`,
   the last 200 lines of the last 256 KiB of the after step's output, read from
   `events.jsonl`, cut at the start of a line. When no line with text starts in the last
   256 KiB, since they are part of one long line, line breaks, or both, `output_tail`, and
@@ -787,20 +786,6 @@ release may change what an existing document does, and states it under Upgrading
   than `write`, and when no module of the base stack declares a scope check for the type
   of a `plan`. A module that a checkout adds to the base declares none that counts.
   The push step of `qory run` runs the scope check of the plan type.
-- The full suite of a session runs the `full` row of the plan type set in
-  `workflows.<name>.plan` for the run's workflow, from the file `<type>.md` of the launch
-  version, no longer the `build-plan` by name. A plan type with no `Commands` table or no `full`
-  row stops the suite with `The full suite did not start: <type> has no full command.` A write
-  workflow with no `plan` has no suite command: a session that left HEAD where it started is
-  skipped, and one that moved HEAD gets `Set workflows.<name>.plan in the stack: the workflow
-  has no plan.` and an `escalate` verdict. The other texts of a suite that did not start name
-  the plan type, such as `the work item has no usable <type>`, not the build plan. A run whose
-  run documents set `full_suite` and whose workflow has `write-no-push` access stops before the
-  join with `The run documents ask for the full suite in a write-no-push workflow.` and `The run
-  did not start: <name> has write-no-push access, so it has no plan to read the full suite from;
-  the code is used`. When the next-session answer sets `full_suite`, line 1 is `The next-session
-  answer asks for the full suite in a write-no-push workflow.`, and for a session after session 1
-  line 2 starts with `The session did not start:`.
 - A skill with the frontmatter keys `notes_for` (a role or a list of roles) and `paths` (one
   glob or more from the checkout root) is a note. The compose exits 2, with the fix as
   line 1, for a note with any of these:
@@ -1412,9 +1397,8 @@ release may change what an existing document does, and states it under Upgrading
   true in `type_settings`. A session runs no suite when `full_suite` is false, when
   `type_settings` has no `full_suite`, when the documents have no `type_settings`, and when
   `full_suite` is outside `type_settings`.
-  Forager's after step runs it after the agent's container is removed: the `full` command
-  of the plan type set in `workflows.<name>.plan` for the run's workflow, in the version
-  that the work item had at the launch, runs in a fresh clone of HEAD, in a container of the
+  Forager's after step runs it after the agent's container is removed: the suite's command
+  from the repository's `commands` runs in a fresh clone of HEAD, in a container of the
   run's image on the run's network, so the run's egress policy applies. A session whose HEAD
   is the commit that the run has a suite result for runs no suite, so a session that makes
   no commit runs the suite on HEAD once, when the run has no suite result for that commit.
@@ -1423,18 +1407,15 @@ release may change what an existing document does, and states it under Upgrading
   A suite that ran and failed posts `changes-requested` with one point over a `passed` verdict
   or none, or adds the point to an `escalate`, and does not end the run `failed`; when the
   proxy refused a host while the suite ran, the point has the host. A suite that did not start
-  posts `escalate` with the point `The full suite did not start: <cause>.`; for a cause in the
-  plan that the agent wrote, such as no `full` row, it posts `changes-requested` with the
-  point and a fix, and over an agent's `changes-requested` it adds the point. A session
-  whose after step did not run posts `escalate` with `The full suite did not run: ...`, and
-  so does a run API that cannot be reached at the launch. A container that did not start
-  posts the cause alone, `The full suite did not start, because its container ...`, with the
-  macOS case named. qory prints the same cause as a line at the launch, and in fewer words
-  as the line at the end of the run. A step that reaches its limit before the suite's
-  command started posts `escalate`; one that reaches it after stays red. A green suite posts
-  nothing. If qory cannot post the verdict, the run closes `failed`. A stop of `qory run`
-  during the suite closes the run `cancelled`, with the reason `interrupted`. See The full
-  suite in `docs/run.md`.
+  posts `escalate` with the point `The full suite did not start: <cause>.` A session whose
+  after step did not run posts `escalate` with `The full suite did not run: ...`. A container
+  that did not start posts the cause alone, `The full suite did not start, because its
+  container ...`, with the macOS case named. qory prints the same cause as a line at the
+  launch, and in fewer words as the line at the end of the run. A step that reaches its
+  limit before the suite's command started posts `escalate`; one that reaches it after stays
+  red. A green suite posts nothing. If qory cannot post the verdict, the run closes
+  `failed`. A stop of `qory run` during the suite closes the run `cancelled`, with the
+  reason `interrupted`. See The full suite in `docs/run.md`.
 - A run whose model key the model provider rejected, while a model key of the run is
   usable or waits for its renewal, ends with `✗ the run stopped: access refused` after
   the runtime's line, exit 1, or alone when the gateway closed the run. qory closes the
@@ -1706,30 +1687,8 @@ release may change what an existing document does, and states it under Upgrading
   from --env is not used`. A name `X` that the same source also passes as `AGENT_X` gets
   no line; an unused value of `AGENT_X` from `--env` gets its line. The help of
   `--env` says that in a walled run the agent gets only `AGENT_<name>`, as `<name>`.
-- The full suite reads the `Commands` table of the plan by its column names, in any order
-  and beside other columns. The table needs `Kind`, `Command` and `Result file`, and may have
-  `Result format`: the format of the `full` row's result file, `junit`, or `none` when the
-  `Result file` is `none`. A table with no `Result format` column is read as before: the
-  result file as JUnit, and a `Result file` of `none` by the exit status alone. A `full` row
-  whose `Result format` does not fit its `Result file` stops the suite, with the fix `Set
-  the Result format of the full row in the plan to a format qory reads: junit.` or, for a row
-  with no result file, `Set the Result format of the full row in the plan to none: the row has
-  no Result file.`, and the cause `The plan's full row has the Result format <value>.` A
-  header without a needed column, with a column twice, with a column spelled in other letter
-  cases, or with a hidden character in a column name stops the suite with the fix `Add the
-  table Commands with the columns Kind, Command and Result file.` and a cause that says
-  which.
 - A session reads the version that a gate approved, not the newest, for a plan type that
-  the work item's stage does not write. A run can no longer change the commands that a
-  later session is judged by. A plan type that the stage does not write and that no gate
-  approved gives the full suite fault `The full suite did not start: no gate approved a
-  <type>.` and the fix `Approve a <type> at its gate, then run again.`, with the verdict
-  `escalate`. Any other cause in the plan of such a type, such as a missing `full` row, has
-  the fix `Move the work item back to the stage that writes the <type>, and run that stage.`
-  and the verdict `escalate`, since a push does not change the version that a gate
-  approved. A plan with no `Commands` table has
-  the cause `<type> has no Commands table.`; a plan with a table and no `full` row keeps
-  `<type> has no full command.`
+  the work item's stage does not write.
 - A session may not set a member that qory fills at the push, the members that a type's
   schema marks with `x-qory-fill`, such as `base` of a `pull-request` version. In a walled
   run through a gateway that sends the run API address, a `qory artifact push` of such a
