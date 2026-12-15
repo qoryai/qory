@@ -84,8 +84,9 @@ var theAllowList = []string{
 	"Bash(" + checks + " step end checks done --report * --attempt * --pushed acceptance-lock/main/*)",
 	"Bash(" + checks + " step end checks failed)",
 	"Bash(" + checks + " step end checks failed --report *)",
-	"Bash(" + checks + " starts * * 3)",
+	"Bash(" + checks + " starts * * *)",
 	"Bash(" + checks + " begin)",
+	"Bash(" + checks + " end " + artifacts + "/ --inputs " + inputs + ")",
 	"Bash(" + checks + " report * " + artifacts + "/.reports/*)",
 	"Bash(" + checks + " freeze checks --inputs " + inputs + ")",
 	"Bash(" + checks + " lock " + artifacts + "/acceptance-lock.json --inputs " + inputs + ")",
@@ -297,6 +298,7 @@ var deniedForms = []string{
 	checks + " resume --x",
 	checks + " lockx",
 	checks + " end",
+	checks + " end /tmp/ --inputs " + inputs,
 	checks + " lock /tmp/x.json --inputs " + inputs,
 	checks + " lock " + artifacts + "/acceptance-lock.json --inputs /tmp/other/inputs.json",
 	checks + " lock " + artifacts + "/acceptance-lock.json",
@@ -312,7 +314,6 @@ var deniedForms = []string{
 	checks + " report a /tmp/a.md",
 	checks + " run targeted tests/a.check.cjs",
 	checks + " run targeted tests/a.check.cjs --inputs /tmp/other/inputs.json",
-	checks + " starts 1 a 4",
 	"find . -name .git -prune -o -type l -exec rm {} +",
 	"find . -exec sh -c x {} + -name .git -prune -o -type l -print",
 	"find . -delete -name .git -prune -o -type l -print",
@@ -388,8 +389,9 @@ var allowedForms = []string{
 		"acceptance-check-writer,writer,heavy check-reviewer,reviewer,light --pushed acceptance-lock/main/4",
 	checks + " step end checks failed",
 	checks + " step end checks failed --report " + artifacts + "/.reports/check-reviewer-2.md",
-	checks + " starts 7 acceptance-check-writer 3",
+	checks + " starts 7 acceptance-check-writer 2",
 	checks + " begin",
+	checks + " end " + artifacts + "/ --inputs " + inputs,
 	checks + " report check-reviewer " + artifacts + "/.reports/check-reviewer-1.md",
 	checks + " freeze checks --inputs " + inputs,
 	checks + " lock " + artifacts + "/acceptance-lock.json --inputs " + inputs,
@@ -652,11 +654,11 @@ func placeholders(form string) *regexp.Regexp {
 
 // TestCheckWriterCommandsAreTheSkillsCommands compares the allow list with the skills of the
 // harness checkout at QORY_TEST_HARNESS, the harness that qory builds against: each command
-// that the session types is in its skill in the form of the rule, and the rules run it;
-// each form of the checks script and each other line with a place is in the file of its
-// place; each Bash
-// rule of the list runs one of them; and the pull of the lock type is in the skills. It is
-// skipped without QORY_TEST_HARNESS.
+// of [skillCommands] is in its skill in the form of the rule, and the rules run it; each
+// line with a place other than the checks script's is in the file of its place; each Bash
+// rule of the list runs one of them, and each rule of the checks script runs a command of
+// [typedCommands]; and the pull of the lock type is in the skills. It is skipped without
+// QORY_TEST_HARNESS.
 func TestCheckWriterCommandsAreTheSkillsCommands(t *testing.T) {
 	harness := os.Getenv("QORY_TEST_HARNESS")
 	if harness == "" {
@@ -698,27 +700,26 @@ func TestCheckWriterCommandsAreTheSkillsCommands(t *testing.T) {
 			}
 		}
 	}
-	// Each form of the checks script is in the file of its place, after checks.cjs, up to
-	// its first place or *; a find line, with <folder> for its *.
+	// A rule of the checks script is used when a command of the checks script that the
+	// skills tell the session to type, as [typedCommands] fills it, matches it. Any other
+	// line with a place is in its file as it is, with a placeholder such as <folder> for
+	// each *.
+	for _, c := range typedCommands(t, harness) {
+		for _, r := range m.allow {
+			if pattern, ok := strings.CutPrefix(r, "Bash("); ok && bashMatches(strings.TrimSuffix(pattern, ")"), c.typed) {
+				used[r] = true
+			}
+		}
+	}
 	for _, f := range render.CheckWriterForms() {
-		if f.Place == "" {
+		if f.Place == "" || strings.HasPrefix(f.Form, "{checks} ") {
 			continue
 		}
-		// The skills write a form of the checks script in short, such as `step end checks
-		// done`, or with a parameter, such as `check <type> --inputs <input file> <file>...`,
-		// so the test reads its verb, the first word, after a backquote or checks.cjs. Any
-		// other line is in its file as it is, with a placeholder such as <folder> for each *.
 		file := f.Place
 		if file == render.WorkflowSkill {
 			file = writeChecks
 		}
-		text := read(file)
-		if rest, ok := strings.CutPrefix(f.Form, "{checks} "); ok {
-			verb := strings.Fields(rest)[0]
-			if !strings.Contains(text, "`"+verb) && !strings.Contains(text, "checks.cjs "+verb) {
-				t.Errorf("%s does not write the verb %s of %s", file, verb, f.Form)
-			}
-		} else if want := placeholders(f.Form); !want.MatchString(text) {
+		if want := placeholders(f.Form); !want.MatchString(read(file)) {
 			t.Errorf("%s does not write %s", file, want)
 		}
 		for _, c := range f.Commands(places, claude.CheckWriterSkills(home)) {
@@ -749,12 +750,90 @@ var samples = strings.NewReplacer(
 	"<skill folder>", claude.CheckWriterSkills(home), "<qory>", "/qory/qory", "<inputs>", inputs,
 	"<folder>", artifacts, "<start commit>", sha1, "<commit>", sha1, "<harness home>", home, "<criterion>", "ac-1",
 	"<path>", "tests/a.check.cjs", "<run>", "7", "<n>", "1", "<pattern>", "*.check.cjs",
-	"<word>", "total", "<name>", lib, "...", "")
+	"<word>", "total", "<name>", lib, "<agent>", "acceptance-check-writer", "...", "")
 
 // named are the commands that a skill names by their first words, such as `git stash push`
 // in the Failures section of the workflow's skill. The session types the full form, which
-// the skill writes too.
-var named = []string{"git stash push"}
+// the skill writes too. The end check with no folder is the one that a hook runs.
+var named = []string{"git stash push", "<skill folder>/checks.cjs run targeted", "<skill folder>/checks.cjs end"}
+
+// sharedFiles are the skills that the session loads beside those of [typedFiles] and that
+// every workflow loads. The test takes only their commands of the checks script, each as
+// [typedAs] fills it, or with [samples], or left out by [otherWorkflows].
+var sharedFiles = []string{runningWorkflow, softwareFlow}
+
+// typedAs are the commands of the skills whose placeholders take a value that [samples]
+// cannot give, each with the commands that the session types for it. The end check of the
+// session has the artifact folder as qory artifact pull prints it, with a / at the end. The
+// skill writes the end of a step once, and the rest in its text: failed in place of done,
+// --report, --attempt and --pushed.
+var typedAs = map[string][]string{
+	"<skill folder>/checks.cjs end <folder> --inputs <input file>": {checks + " end " + artifacts + "/ --inputs " + inputs},
+	"<skill folder>/checks.cjs check <type> <file>...":             {checks + " check points " + artifacts + "/points.json"},
+	"<skill folder>/checks.cjs check <type> --inputs <input file> <file>...": {checks + " check questions --inputs " + inputs +
+		" " + artifacts + "/questions.json"},
+	"<skill folder>/checks.cjs report <agent> <file>":       {checks + " report check-reviewer " + report},
+	"<skill folder>/checks.cjs report <agent> <that file>":  {checks + " report check-reviewer " + report},
+	"<skill folder>/checks.cjs starts <run> <name> <limit>": {checks + " starts " + runID + " write-acceptance-checks-1-check-reviewer 2"},
+	"<skill folder>/checks.cjs starts <run> <name> 2":       {checks + " starts " + runID + " write-acceptance-checks-1-check-reviewer 2"},
+	"<skill folder>/checks.cjs findings open <file>":        {checks + " findings open " + in + "/open-findings.json"},
+	"<skill folder>/checks.cjs lock <file> --inputs <file>": {checks + " lock " + artifacts + "/acceptance-lock.json --inputs " + inputs},
+	"<skill folder>/checks.cjs step begin <id> <workflow> --inputs <path> <file>...": {checks +
+		" step begin checks write-acceptance-checks --inputs " + inputs + " " + artifacts + "/criteria.json"},
+	"<skill folder>/checks.cjs step end <id> done": {
+		checks + " step end checks done",
+		checks + " step end checks done --report " + report + " --attempt acceptance-check-writer,writer,heavy --pushed acceptance-lock/main/4",
+		checks + " step end checks failed",
+		checks + " step end checks failed --report " + report,
+	},
+}
+
+// report is the path of a report of an agent in the artifact folder.
+const report = artifacts + "/.reports/check-reviewer-1.md"
+
+// runID is a run's id, as run.id of the inputs gives it.
+const runID = "5d0c3f7e-8a21-4b6e-9c4d-2f1a7b3e6c90"
+
+// otherWorkflows are the commands of the checks script in [sharedFiles] that the session
+// does not type: those of other workflows, and lock --verify, which the rules refuse.
+var otherWorkflows = []string{
+	"<skill folder>/checks.cjs keep-points <name> [--back]",
+	"<skill folder>/checks.cjs lock --verify [--version <N>]",
+	"<skill folder>/checks.cjs screens",
+	"<skill folder>/checks.cjs go-back",
+}
+
+// typedCommand is a command that a skill of the harness tells the session to type: the
+// file, the command as the skill writes it, and as the session types it.
+type typedCommand struct{ file, text, typed string }
+
+// typedCommands are the commands that the session types from [typedFiles], and the
+// commands of the checks script from [sharedFiles], each filled by [typedAs] or [samples],
+// with no command of [named], [readOnly] or [otherWorkflows].
+func typedCommands(t *testing.T, harness string) []typedCommand {
+	t.Helper()
+	var out []typedCommand
+	for _, file := range append(slices.Clone(typedFiles), sharedFiles...) {
+		commands := skillsCommands(t, harness, file)
+		if len(commands) == 0 {
+			t.Errorf("the session types no command from %s", file)
+		}
+		for _, c := range commands {
+			if slices.Contains(named, c) || slices.Contains(readOnly, c) || slices.Contains(otherWorkflows, c) ||
+				slices.Contains(sharedFiles, file) && !strings.HasPrefix(c, "<skill folder>/checks.cjs ") {
+				continue
+			}
+			typed, ok := typedAs[c]
+			if !ok {
+				typed = []string{samples.Replace(inputsSlot.ReplaceAllString(c, "--inputs "+inputs))}
+			}
+			for _, one := range typed {
+				out = append(out, typedCommand{file, c, one})
+			}
+		}
+	}
+	return out
+}
 
 // readOnly are the commands of the skills that Claude Code runs as read-only commands,
 // with no allow rule.
@@ -770,7 +849,9 @@ var (
 
 // skillsCommands are the commands that the session types from file of the harness at
 // harness: each code span, and each line of a fenced block with no language or a shell,
-// that starts as one of [commandStarts], with its whitespace on one line.
+// that starts as one of [commandStarts], with its whitespace on one line. A command that
+// starts with checks.cjs and no folder, as a skill writes it in running text, gets the
+// <skill folder>/ of the others.
 func skillsCommands(t *testing.T, harness, file string) []string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(harness, "modules", file))
@@ -790,6 +871,9 @@ func skillsCommands(t *testing.T, harness, file string) []string {
 	var out []string
 	for _, line := range lines {
 		line = strings.Join(strings.Fields(line), " ")
+		if strings.HasPrefix(line, "checks.cjs ") {
+			line = "<skill folder>/" + line
+		}
 		if slices.ContainsFunc(commandStarts, func(s string) bool { return strings.HasPrefix(line, s) }) && !slices.Contains(out, line) {
 			out = append(out, line)
 		}
@@ -798,17 +882,15 @@ func skillsCommands(t *testing.T, harness, file string) []string {
 }
 
 // TestTheSkillsCommandsAreCheckWriterCommands compares the skills of the harness checkout
-// at QORY_TEST_HARNESS with the rules, from the skills to the rules: each command that the
-// session types from [typedFiles], with a sample value for each placeholder, matches
-// an allow rule and no deny rule of a run with the change request folders of
-// [requestPlaces], under the model of the documented matching. A command of [named] or
-// [readOnly] is left out. It is skipped without QORY_TEST_HARNESS.
+// at QORY_TEST_HARNESS with the rules, from the skills to the rules: each command of
+// [typedCommands], as the session types it, matches an allow rule and no deny rule of a
+// run with the change request folders of [requestPlaces], under the model of the
+// documented matching. It is skipped without QORY_TEST_HARNESS.
 //
-// shortcut: the shared skills running-a-workflow, running-a-software-workflow,
-// run-artifacts and exploring-code list the commands of every workflow and agent, and
-// read-only commands, so the test leaves them out; their commands of this session are in
-// skillCommands and the forms. Replace this note when a skill marks the commands of each
-// workflow.
+// shortcut: of the shared skills, the test reads only the commands of the checks script in
+// [sharedFiles]; their other commands, and those of run-artifacts and exploring-code, are
+// of every workflow and agent, so they are in skillCommands and the forms. Replace this
+// note when a skill marks the commands of each workflow.
 func TestTheSkillsCommandsAreCheckWriterCommands(t *testing.T) {
 	harness := os.Getenv("QORY_TEST_HARNESS")
 	if harness == "" {
@@ -823,23 +905,13 @@ func TestTheSkillsCommandsAreCheckWriterCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := modelOf(got)
-	for _, file := range typedFiles {
-		commands := skillsCommands(t, harness, file)
-		if len(commands) == 0 {
-			t.Errorf("the session types no command from %s", file)
+	for _, c := range typedCommands(t, harness) {
+		if strings.ContainsAny(c.typed, "<>") {
+			t.Errorf("%s: give each placeholder of %q a value in samples or typedAs", c.file, c.text)
+			continue
 		}
-		for _, c := range commands {
-			if slices.Contains(named, c) || slices.Contains(readOnly, c) {
-				continue
-			}
-			typed := samples.Replace(inputsSlot.ReplaceAllString(c, "--inputs "+inputs))
-			if strings.ContainsAny(typed, "<>") {
-				t.Errorf("%s: give each placeholder of %q a sample value", file, c)
-				continue
-			}
-			if !m.bash(typed) {
-				t.Errorf("the session types %q from %s, and the rules deny %q", c, file, typed)
-			}
+		if !m.bash(c.typed) {
+			t.Errorf("the session types %q from %s, and the rules deny %q", c.text, c.file, c.typed)
 		}
 	}
 }
