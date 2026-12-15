@@ -261,11 +261,23 @@ func (r *suiteRun) runningNames() []string {
 	return names
 }
 
+// stepEvents is the file that the after step's lines and starts are read from: events.jsonl,
+// which the run's gateway writes in the run's folder when it runs in this process, else
+// session.jsonl, the session's own record, for a run whose gateway records its events
+// elsewhere. The proxy's refusals are only in events.jsonl.
+func (r *suiteRun) stepEvents() string {
+	events := filepath.Join(r.run.Dir(), sink.EventsFile)
+	if _, err := os.Lstat(events); err == nil {
+		return events
+	}
+	return filepath.Join(r.run.Dir(), sink.SessionFile)
+}
+
 // startsOf is where the command of each suite of the after step number step started: the
 // working folder's, then each of [suiteRun.running].
 func (r *suiteRun) startsOf(step int) []suite.Start {
 	if r.starts == nil {
-		r.starts = suite.ReadStarts(filepath.Join(r.run.Dir(), sink.EventsFile), step, r.runningNames())
+		r.starts = suite.ReadStarts(r.stepEvents(), step, r.runningNames())
 	}
 	return r.starts
 }
@@ -695,7 +707,7 @@ func (r *suiteRun) keep(res *session.Result, fault *suiteFault, got suite.Outcom
 	case got.State != suite.Skipped:
 		head := r.dotHead
 		if !r.judged {
-			head = suite.ReadHead(filepath.Join(r.run.Dir(), sink.EventsFile), res.After.Step)
+			head = suite.ReadHead(r.stepEvents(), res.After.Step)
 		}
 		r.record = r.recordOf(res, got, head, fmt.Sprintf("suite-%d.json", r.session), ".")
 	}
@@ -735,7 +747,7 @@ func (r *suiteRun) recordOf(res *session.Result, got suite.Outcome, head, file, 
 // output is the output of the suite name ("." for the working folder's) in the after step:
 // all of it with no folder's suite, else the suite's part, see [suite.ReadOutputs].
 func (r *suiteRun) output(res *session.Result, name string) []byte {
-	events := filepath.Join(r.run.Dir(), sink.EventsFile)
+	events := r.stepEvents()
 	running := r.running()
 	if len(running) == 0 {
 		return suite.ReadOutput(events, res.After.Step)
@@ -761,7 +773,7 @@ func (r *suiteRun) judgeFolders(end suite.End, step int) suite.Outcome {
 		names[i] = f.name
 		suites = append(suites, suite.Suite{Dir: f.dir, Full: f.full})
 	}
-	heads := suite.ReadHeads(filepath.Join(r.run.Dir(), sink.EventsFile), step, names)
+	heads := suite.ReadHeads(r.stepEvents(), step, names)
 	outs := suite.JudgeSuites(r.dir, suites, heads, end)
 	marker := func(o suite.Outcome, h suite.Head) string {
 		if o.Started || o.Owned {
@@ -891,7 +903,7 @@ func (r *suiteRun) after(ctx, again context.Context, limit time.Time, res *sessi
 	var started time.Time
 	dotEnded := ended
 	if res != nil && res.After != nil {
-		started = suite.HeadTime(filepath.Join(r.run.Dir(), sink.EventsFile), res.After.Step)
+		started = suite.HeadTime(r.stepEvents(), res.After.Step)
 		if fault == nil && len(r.running()) > 0 {
 			starts := r.startsOf(res.After.Step)
 			if !starts[0].Time.IsZero() {
@@ -1350,9 +1362,13 @@ func suitePointIn(got suite.Outcome, refused suite.Refused, minutes int, w suite
 	return p
 }
 
+// buildPoint is the point of [suitePointIn]. Its fix points to refused connections when the
+// step had one, or when the run's events are not here, as in a run from Qory Apiary, whose
+// gateway keeps the proxy's refusals, and the exit status is not 126 or 127, a command that
+// could not run or was not found.
 func buildPoint(got suite.Outcome, refused suite.Refused, minutes int, w suiteText) runapi.Point {
 	p := runapi.Point{Text: pointLine(got, refused, minutes, w), Action: "run_again"}
-	if !got.NotStarted() && (!refused.Local || refused.Denied > 0) {
+	if !got.NotStarted() && (refused.Denied > 0 || (!refused.Local && got.ExitCode != 126 && got.ExitCode != 127)) {
 		p.Fix = textPointDenied
 	}
 	return p

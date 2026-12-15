@@ -6218,7 +6218,8 @@ order of preference:
 
 The fix is `Refused connections: the run's Connections tab, Denied.` for a red suite, when the run's
 events are not in the run's folder, as with a separate gateway, or when the after step had a
-refused connection.
+refused connection. With the events not in the run's folder, a suite whose command exited with 126
+or 127, a command that could not run or was not found, gets no fix.
 
 **Suite result file.** For each session whose after step ran, apart from a `skipped` one,
 qory writes a suite result file in the run's folder, in
@@ -8879,8 +8880,10 @@ On Claude Code, qory changes the session's composed settings:
     or `--artifacts`;
   - `<checks> check points <folder>/points.json`, and
     `<checks> check questions --inputs <inputs> <folder>/questions.json`;
-  - `<checks> notes …`, `<checks> starts … … 3`, `<checks> report … <folder>/.reports/…`,
+  - `<checks> notes …`, `<checks> starts … … …`, `<checks> report … <folder>/.reports/…`,
     and `<checks> findings open <in>/open-findings.json`;
+  - `<checks> end <folder>/ --inputs <inputs>`, with the folder as `qory artifact pull`
+    prints it, which ends in `/`;
   - `<checks> diff --from … --uncommitted`, the diff that the session passes to the check
     reviewer;
   - no other form of the checks script, so `probe`, `run lint`, `run types`, `run build`,

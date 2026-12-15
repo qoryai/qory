@@ -25,6 +25,7 @@ import (
 
 	"github.com/qoryai/forager/event"
 	"github.com/qoryai/forager/session"
+	"github.com/qoryai/forager/sink"
 	"github.com/qoryai/integrations/contracts"
 
 	"github.com/qoryai/qory/internal/runapi"
@@ -469,6 +470,28 @@ func TestARefusedHostIsNamedInThePoint(t *testing.T) {
 	}
 }
 
+// TestACommandThatCouldNotRunGetsNoConnectionsFix: in a run whose events are not here, a
+// suite whose command exited with 126 or 127 gets no fix that points to refused
+// connections, and one that exited with 1 gets it; with a refusal in the run's events, a
+// suite that exited with 127 gets it too.
+func TestACommandThatCouldNotRunGetsNoConnectionsFix(t *testing.T) {
+	for _, c := range []struct {
+		exit    int
+		refused suite.Refused
+		fix     string
+	}{
+		{127, suite.Refused{}, ""},
+		{126, suite.Refused{}, ""},
+		{127, suite.Refused{Local: true, Denied: 1}, textPointDenied},
+		{1, suite.Refused{}, textPointDenied},
+	} {
+		got := suite.Outcome{State: suite.Failed, Started: true, ExitCode: c.exit}
+		if p := suitePoint(got, c.refused, 60); p.Fix != c.fix {
+			t.Errorf("exit %d, %+v: fix %q, want %q", c.exit, c.refused, p.Fix, c.fix)
+		}
+	}
+}
+
 // TestTheHostLineHasAtMost100CharactersAndAValidVerdict: a host of 253 characters is cut, with and
 // without "and N more", and the verdict passes the verdict format.
 func TestTheHostLineHasAtMost100CharactersAndAValidVerdict(t *testing.T) {
@@ -631,6 +654,56 @@ func markerAt(at time.Time) string {
 	line := base64.StdEncoding.EncodeToString([]byte(suite.HeadMarker + suiteSHA + "\n"))
 	return fmt.Sprintf(`{"type":"dev.qory.run.log","time":%q,"sequence":"0000000004","data":{"stream":"stdout","bytes":%q,"step":2}}`,
 		at.UTC().Format(time.RFC3339Nano), line)
+}
+
+// TestASuiteWithNoEventsFileTakesItsMarkerFromTheSessionsRecord: a run whose gateway runs
+// elsewhere has no events.jsonl on this machine. Its suite record takes the marker commit
+// from session.jsonl, so the next session's after step skips that commit; with neither
+// file, the record has no commit.
+func TestASuiteWithNoEventsFileTakesItsMarkerFromTheSessionsRecord(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		session bool
+		want    string
+	}{
+		{"the session's record", true, suiteSHA},
+		{"no record", false, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHelper(t)
+			h.state(t, "ran "+suiteSHA, redResult)
+			if c.session {
+				lines := strings.Join([]string{afterStarted(3, 2), markerAt(time.Now()), afterExited(5, 2)}, "\n") + "\n"
+				if err := os.WriteFile(filepath.Join(h.runDir, sink.SessionFile), []byte(lines), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := h.after(&session.AfterResult{Step: 2, State: event.StateFailed, ExitCode: 127}, succeeded); err != nil {
+				t.Fatal(err)
+			}
+			if got := testedCommit(h.record); got != c.want {
+				t.Errorf("the tested commit is %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// TestTheStartsOfFolderSuitesComeFromTheSessionsRecordWithNoEventsFile: with no
+// events.jsonl, the start of each suite of a step with folders is read from session.jsonl.
+func TestTheStartsOfFolderSuitesComeFromTheSessionsRecordWithNoEventsFile(t *testing.T) {
+	h := newHelper(t)
+	h.folders = []*folderRun{{name: "web", dir: "web"}}
+	at := time.Now().UTC().Truncate(time.Millisecond)
+	out := strings.Repeat(suite.HeadMarker+suiteSHA+"\n"+suite.HeadMarker+suiteSHA+" web\n", 2)
+	line := fmt.Sprintf(`{"type":"dev.qory.run.log","time":%q,"sequence":"0000000004","data":{"stream":"stdout","bytes":%q,"step":2}}`,
+		at.Format(time.RFC3339Nano), base64.StdEncoding.EncodeToString([]byte(out)))
+	if err := os.WriteFile(filepath.Join(h.runDir, sink.SessionFile), []byte(line+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	starts := h.startsOf(2)
+	if len(starts) != 2 || !starts[0].Time.Equal(at) || !starts[1].Time.Equal(at) {
+		t.Errorf("the starts are %+v, want both at %v", starts, at)
+	}
 }
 
 // TestTheMinutesOfASuiteRunFromTheStartInTheRunsEvents is the minutes of full_suite when the
