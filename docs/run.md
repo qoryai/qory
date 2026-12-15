@@ -6204,8 +6204,8 @@ order of preference:
 
 The fix is `Refused connections: the run's Connections tab, Denied.` for a red suite, when the run's
 events are not in the run's folder, as with a separate gateway, or when the after step had a
-refused connection; never when the suite's command exited with 126 or 127, a command that could
-not run or was not found.
+refused connection. With the events not in the run's folder, a suite whose command exited with 126
+or 127, a command that could not run or was not found, gets no fix.
 
 **Suite result file.** For each session whose after step ran, apart from a `skipped` one,
 qory writes a suite result file in the run's folder, in

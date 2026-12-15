@@ -470,9 +470,10 @@ func TestARefusedHostIsNamedInThePoint(t *testing.T) {
 	}
 }
 
-// TestACommandThatCouldNotRunGetsNoConnectionsFix: a suite whose command exited with 126 or
-// 127 gets no fix that points to refused connections, with the run's events here or not;
-// one that exited with 1 in a run whose events are not here gets it.
+// TestACommandThatCouldNotRunGetsNoConnectionsFix: in a run whose events are not here, a
+// suite whose command exited with 126 or 127 gets no fix that points to refused
+// connections, and one that exited with 1 gets it; with a refusal in the run's events, a
+// suite that exited with 127 gets it too.
 func TestACommandThatCouldNotRunGetsNoConnectionsFix(t *testing.T) {
 	for _, c := range []struct {
 		exit    int
@@ -481,7 +482,7 @@ func TestACommandThatCouldNotRunGetsNoConnectionsFix(t *testing.T) {
 	}{
 		{127, suite.Refused{}, ""},
 		{126, suite.Refused{}, ""},
-		{127, suite.Refused{Local: true, Denied: 1}, ""},
+		{127, suite.Refused{Local: true, Denied: 1}, textPointDenied},
 		{1, suite.Refused{}, textPointDenied},
 	} {
 		got := suite.Outcome{State: suite.Failed, Started: true, ExitCode: c.exit}
