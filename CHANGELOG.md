@@ -3075,6 +3075,15 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- The session that writes the locked checks may run `<checks> end <folder>/ --inputs
+  <inputs>`, which moves its `fault.json` to the outbox. No rule allowed it, so a run whose
+  checks script was refused ended as an escalate and not as a fault of Qory.
+- The session that writes the locked checks may run `<checks> starts` with any limit. The
+  rule allowed only 3, so the start of the check reviewer was refused when the harness
+  passed 2.
+- In a run from Qory Apiary, a red full suite whose command exited with 126 or 127, a
+  command that could not run or was not found, no longer sends the member to the
+  Connections tab. Its gateway keeps the refused connections, so every red suite did.
 - A run from Qory Apiary no longer runs the full suite again on a commit it already tested.
   Its gateway records the run's events elsewhere, so the run's folder has no `events.jsonl`,
   and qory read no tested commit. qory now reads the after step's lines from the session's

@@ -470,6 +470,28 @@ func TestARefusedHostIsNamedInThePoint(t *testing.T) {
 	}
 }
 
+// TestACommandThatCouldNotRunGetsNoConnectionsFix: in a run whose events are not here, a
+// suite whose command exited with 126 or 127 gets no fix that points to refused
+// connections, and one that exited with 1 gets it; with a refusal in the run's events, a
+// suite that exited with 127 gets it too.
+func TestACommandThatCouldNotRunGetsNoConnectionsFix(t *testing.T) {
+	for _, c := range []struct {
+		exit    int
+		refused suite.Refused
+		fix     string
+	}{
+		{127, suite.Refused{}, ""},
+		{126, suite.Refused{}, ""},
+		{127, suite.Refused{Local: true, Denied: 1}, textPointDenied},
+		{1, suite.Refused{}, textPointDenied},
+	} {
+		got := suite.Outcome{State: suite.Failed, Started: true, ExitCode: c.exit}
+		if p := suitePoint(got, c.refused, 60); p.Fix != c.fix {
+			t.Errorf("exit %d, %+v: fix %q, want %q", c.exit, c.refused, p.Fix, c.fix)
+		}
+	}
+}
+
 // TestTheHostLineHasAtMost100CharactersAndAValidVerdict: a host of 253 characters is cut, with and
 // without "and N more", and the verdict passes the verdict format.
 func TestTheHostLineHasAtMost100CharactersAndAValidVerdict(t *testing.T) {

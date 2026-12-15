@@ -1362,9 +1362,13 @@ func suitePointIn(got suite.Outcome, refused suite.Refused, minutes int, w suite
 	return p
 }
 
+// buildPoint is the point of [suitePointIn]. Its fix points to refused connections when the
+// step had one, or when the run's events are not here, as in a run from Qory Apiary, whose
+// gateway keeps the proxy's refusals, and the exit status is not 126 or 127, a command that
+// could not run or was not found.
 func buildPoint(got suite.Outcome, refused suite.Refused, minutes int, w suiteText) runapi.Point {
 	p := runapi.Point{Text: pointLine(got, refused, minutes, w), Action: "run_again"}
-	if !got.NotStarted() && (!refused.Local || refused.Denied > 0) {
+	if !got.NotStarted() && (refused.Denied > 0 || (!refused.Local && got.ExitCode != 126 && got.ExitCode != 127)) {
 		p.Fix = textPointDenied
 	}
 	return p
