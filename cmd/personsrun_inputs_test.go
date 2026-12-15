@@ -79,7 +79,7 @@ func TestAPersonsUnwalledRunGetsInputsWithTheRunsID(t *testing.T) {
 			if readErr != nil {
 				t.Fatalf("the home has no inputs.json while the agent runs: %v", readErr)
 			}
-			if want := `{"qory":{"run_id":"` + id + `","harness_extensions":{},"start_commits":[],"start_artifacts":"",` + agentVariablesJSON + `}}` + "\n"; string(data) != want {
+			if want := `{"qory":{"run_id":"` + id + `","harness_extensions":{},"commands":{},"start_commits":[],"start_artifacts":"",` + agentVariablesJSON + `}}` + "\n"; string(data) != want {
 				t.Errorf("inputs.json is\n%s\nwant\n%s", data, want)
 			}
 			personsInputs(t, data, id)
@@ -245,7 +245,7 @@ func TestAPersonsUnwalledRunWithASubmitProgramGetsInputsWithNoOutbox(t *testing.
 	if readErr != nil {
 		t.Fatalf("the home has no inputs.json while the agent runs: %v", readErr)
 	}
-	want := regexp.MustCompile(`^\{"qory":\{"run_id":"[0-9a-f-]{36}","harness_extensions":\{\},"start_commits":\[\],"start_artifacts":"",` + regexp.QuoteMeta(agentVariablesJSON) + `\}\}\n$`)
+	want := regexp.MustCompile(`^\{"qory":\{"run_id":"[0-9a-f-]{36}","harness_extensions":\{\},"commands":\{\},"start_commits":\[\],"start_artifacts":"",` + regexp.QuoteMeta(agentVariablesJSON) + `\}\}\n$`)
 	if !want.Match(data) {
 		t.Errorf("inputs.json is\n%s\nwant\n%s", data, want)
 	}
@@ -355,13 +355,13 @@ func TestAPersonsWalledRunThatCannotWriteItsInputsStops(t *testing.T) {
 	lacks(t, out+err.Error(), "the code is used", "work item")
 }
 
-// TestAPersonsWalledRunsPushChecksGetNoInputs is a walled run against a server with no run
+// TestAPersonsWalledRunsPushChecksGetTheInputs is a walled run against a server with no run
 // key and no run code, which has a control plane, whose harness declares a push check for spec: it composes into a home for that run
-// under qory/homes in the cache, and its check's container starts with the pushed files and
-// no --inputs, and mounts no inputs.json. The home has inputs.json with the member qory alone,
+// under qory/homes in the cache, and its check's container starts with --inputs and the
+// pushed files, and mounts the inputs.json. The home has inputs.json with the member qory alone,
 // whose run_id is the id the run opened with and whose start_artifacts is "", with a submit
-// program in the harness and with none, and the check still gets no --inputs.
-func TestAPersonsWalledRunsPushChecksGetNoInputs(t *testing.T) {
+// program in the harness and with none.
+func TestAPersonsWalledRunsPushChecksGetTheInputs(t *testing.T) {
 	for _, program := range []bool{false, true} {
 		t.Run(fmt.Sprintf("submit program %v", program), func(t *testing.T) {
 			personsWalledRunsPushCheck(t, program)
@@ -369,7 +369,7 @@ func TestAPersonsWalledRunsPushChecksGetNoInputs(t *testing.T) {
 	}
 }
 
-// personsWalledRunsPushCheck is [TestAPersonsWalledRunsPushChecksGetNoInputs] with a harness
+// personsWalledRunsPushCheck is [TestAPersonsWalledRunsPushChecksGetTheInputs] with a harness
 // that has a submit program, or none.
 func personsWalledRunsPushCheck(t *testing.T, program bool) {
 	root := checksCheckout(t, "    judges: false\n")
@@ -444,21 +444,15 @@ func personsWalledRunsPushCheck(t *testing.T, program bool) {
 	if created == "" {
 		t.Fatalf("no check's container was created:\n%s", checkLog(t, log))
 	}
-	if !regexp.MustCompile(` push spec /qory-push-check/files/spec\.md$`).MatchString(created) {
-		t.Errorf("the check's program does not end with push spec and the pushed file:\n%s", created)
-	}
-	for _, not := range []string{"--inputs", "inputs.json"} {
-		if strings.Contains(created, not) {
-			t.Errorf("the check's container has %s:\n%s", not, created)
-		}
+	if !regexp.MustCompile(` push spec --inputs \S*/inputs\.json /qory-push-check/files/spec\.md$`).MatchString(created) {
+		t.Errorf("the check's program does not end with push spec, --inputs and the pushed file:\n%s", created)
 	}
 }
 
 // TestAPersonsRunThroughViaStoresFromItsSession is a walled run with neither a run code nor
 // a run key on a machine whose forager.yaml sets gateway.server.via, whose harness declares
 // a push check for spec: the run registers itself through via, which gives it a run key, but
-// it is a person's run, so it writes no session inputs for the checks and gets no rule
-// before them. Its session's push of spec, and its verdict, pass the run API check.
+// it is a person's run, so no rule refuses a POST before its inputs. Its session's push of spec, and its verdict, pass the run API check.
 func TestAPersonsRunThroughViaStoresFromItsSession(t *testing.T) {
 	const id = "0192f0c1-7d4e-7a2b-8c3d-777777777777"
 	checksCheckout(t, "    judges: false\n")
@@ -536,7 +530,7 @@ func checksCheckout(t *testing.T, extra string) string {
 
 // workflowInputsWant matches the inputs.json of a run with no run code whose prompt starts
 // with the command of write-acceptance-checks in the checkout of [workflowCheckout].
-var workflowInputsWant = regexp.MustCompile(`^\{"qory":\{"run_id":"[0-9a-f-]{36}","harness_extensions":\{"software-factory":\{"command_limits_minutes":\{"test":10\}\}\},"start_commits":\[\],"start_artifacts":"",` + regexp.QuoteMeta(agentVariablesJSON) + `,"workflow":\{"judges":false,"name":"write-acceptance-checks"\}\}\}\n$`)
+var workflowInputsWant = regexp.MustCompile(`^\{"qory":\{"run_id":"[0-9a-f-]{36}","harness_extensions":\{"software-factory":\{"command_limits_minutes":\{"test":10\}\}\},"commands":\{\},"start_commits":\[\],"start_artifacts":"",` + regexp.QuoteMeta(agentVariablesJSON) + `,"workflow":\{"judges":false,"name":"write-acceptance-checks"\}\}\}\n$`)
 
 // workflowCheckout adds to root, a checkout of the two-modules fixture, the skill
 // workflow-write-acceptance-checks, the workflow write-acceptance-checks with judges false

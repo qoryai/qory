@@ -278,10 +278,6 @@ func TestARedHookAfterAReviewRoundEndsTheSessionChangesRequested(t *testing.T) {
 			if posted := hc.api.verdicts(); len(posted) != 1 || posted[0] != c.want {
 				t.Errorf("posted %q, want %s", posted, c.want)
 			}
-			// The verdict for a red hook reports no result of the full suite.
-			if got := hc.api.suites(); len(got) != 1 || got[0] != "" {
-				t.Errorf("full_suite of the posted verdicts is %q, want none", got)
-			}
 			records := hc.records(t)
 			if len(records) != 1 || records[0].Verdict != hookrun.Red || records[0].ExitCode != 1 || records[0].Reviewer != "hook-0" {
 				t.Fatalf("records %+v", records)
@@ -300,39 +296,6 @@ func TestARedHookAfterAReviewRoundEndsTheSessionChangesRequested(t *testing.T) {
 				t.Errorf("the step's lines %q have no output of the hook", step.lines)
 			}
 		})
-	}
-}
-
-// TestARedHookAfterARedSuiteKeepsTheSuitesResult is a session end with a red suite, then a
-// red hook, in the order of qory run: the suite's verdict has full_suite, and the hook's
-// verdict, which is the newest, has the same full_suite and the points of both. A hook
-// that follows no suite posts no full_suite.
-func TestARedHookAfterARedSuiteKeepsTheSuitesResult(t *testing.T) {
-	hc := newHookCase(t, map[string]string{"scripts/check.sh": redScript}, checkHook(0, "check.sh", "scripts/check.sh"))
-	h := hc.open(t)
-	suites := newHelper(t)
-	suites.suiteRun.run, suites.api = apiRun{api: hc.api, dir: suites.runDir}, hc.api
-	writeEvents(t, suites.runDir, afterStarted(3, 2), afterExited(4, 2))
-	if _, err := suites.after(ranRed(t, suites), succeeded); err != nil {
-		t.Fatal(err)
-	}
-	first := hc.api.suites()
-	if len(first) != 1 || !strings.HasPrefix(first[0], `{"state":"failed","passed":1,"failed":1,"skipped":0,"minutes":`) {
-		t.Fatalf("full_suite of the suite's verdict is %q, want failed with its counts", first)
-	}
-	// The run API has the suite's verdict as the newest of the run.
-	hc.api.mu.Lock()
-	body := hc.api.posted[0]
-	hc.api.mu.Unlock()
-	hc.api.add(verdictOf(body))
-	h.suiteResult(suites.suiteRun)
-	hc.end(t, h)
-	want := `{"verdict":"changes-requested","points":[{"text":"The full suite failed: 1 of 2 tests failed.","action":"run_again"},` + hookPointRed + `]}`
-	if posted := hc.api.verdicts(); len(posted) != 2 || posted[1] != want {
-		t.Errorf("posted %q, want the hook's verdict %s", posted, want)
-	}
-	if got := hc.api.suites(); len(got) != 2 || got[1] != first[0] {
-		t.Errorf("full_suite of the posted verdicts is %q, want %s twice", got, first[0])
 	}
 }
 

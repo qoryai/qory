@@ -723,7 +723,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// [runPushChecks], when its composed home has push checks, and, with a run API,
 			// when it is a dispatched run or another rule needs the check: the call of
 			// [runPushChecks.set] before the setup lists them. A person's run through via has
-			// a run key, but it is not dispatched: it writes no session inputs for the checks.
+			// a run key, but it is not dispatched: no rule refuses a POST before its inputs.
 			checks := &runPushChecks{report: said, fromCode: code != nil, dispatched: dispatched}
 			// The open starts the wall's relay, so a walled run that [oneUser] stops opens with
 			// no container. It writes its machine step, if it has one, and closes before any
@@ -850,6 +850,8 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// extensions is the composed harness report's extensions, which the suite's time limit
 			// reads.
 			var extensions map[string]any
+			// commands are the commands of the checkout's qory.yaml, which the full suite runs.
+			var commands config.Commands
 			// planWorkflow is the run's workflow, and planType the plan type set in
 			// workflows.<name>.plan for it, "" for none.
 			var planWorkflow, planType string
@@ -934,7 +936,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					if err := fromCode.readFolderExtensions(setupCtx, branch, cwd); err != nil {
 						return err
 					}
-					q.ChangeRequests = changeRequestInputs(fromCode.changeRequests, branch, q.HarnessExtensions)
+					q.ChangeRequests = changeRequestInputs(fromCode.changeRequests, branch, q.HarnessExtensions, q.Commands)
 				}
 				// An error is a runtime list that this build of qory cannot read, as
 				// [keptNames] returns it.
@@ -974,10 +976,8 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if err != nil {
 					return keyedError(fromCode, inputsNotWritten(err))
 				}
-				// A person's push check gets no --inputs, as it got none before its run had the file.
-				if dispatched {
-					checks.setInputs(file, raw)
-				}
+				// Every push check gets --inputs: the harness reads the repository's commands there.
+				checks.setInputs(file, raw)
 				if name, err := copyInputs(at.home, data, outputs); err != nil {
 					if !dispatched {
 						return personsInputsNotCopied(at.home, name, err)
@@ -1049,12 +1049,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if err := fromCode.checkOutputTypes(types); err != nil {
 					return false, err
 				}
-				extensions, pins, pinFile = rep.Extensions, c.runtimes, c.pinFile
+				extensions, commands, pins, pinFile = rep.Extensions, c.conf.Commands, c.runtimes, c.pinFile
 				planWorkflow, planType = planOf(fromCode, workflows)
 				if fromCode != nil {
-					if err := fullSuiteNoPlan(fromCode, workflows, answeredFirst, later); err != nil {
-						return false, err
-					}
 					// The steps before a session run before session 1 alone, behind the docker
 					// wall with the setup outside: anything else stops here, before the setup. A
 					// later session whose workflow declares them reads the results of session 1's.
@@ -1102,7 +1099,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					// report has. Session 1 writes it once the branch switch and the setup are
 					// done, so its start commits are final; a later session starts at the last
 					// pushed commits, so it writes it once its outbox is known.
-					inputsPending = qoryInputs{HarnessExtensions: rep.Extensions, Outputs: fromCode.outputs(types)}
+					inputsPending = qoryInputs{HarnessExtensions: rep.Extensions, Commands: c.conf.Commands, Outputs: fromCode.outputs(types)}
 					if fromCode != nil {
 						inputs := newWorkflowInputs(workflows, fromCode.workflow)
 						inputsPending.Workflow = &inputs
@@ -1169,7 +1166,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				// itself through gateway.server.via, gets inputs.json with the member qory alone,
 				// as a run with a run key does: a hook of the harness reads the run's id there.
 				if !dispatched {
-					inputsPending = qoryInputs{HarnessExtensions: rep.Extensions}
+					inputsPending = qoryInputs{HarnessExtensions: rep.Extensions, Commands: c.conf.Commands}
 				}
 				// A run with no run code gets qory.workflow when its prompt starts with the
 				// command of a workflow in the composed table, read from extra, before a wall
@@ -1246,7 +1243,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					// prepareLater.
 					setup := reviewJoinSetup{
 						run: run, spec: &spec, workflow: fromCode.workflow, root: at.root, cwd: cwd, home: at.home,
-						branch: branch, in: in, suite: lastSuite, copied: copied != nil,
+						branch: branch, in: in, suite: lastSuite, folderCommands: fromCode.folderCommands(), noTest: commands.Test == "", copied: copied != nil,
 						number: n, runtime: name, img: run.Image(), findings: findings, res: c.res,
 					}
 					plan, err := (*reviewJoinPlan)(nil), error(nil)
@@ -2513,7 +2510,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						break
 					}
 				}
-				suites := openSuites(ctx, suiteSetup{findings: findings, branch: branch, run: run, spec: &spec, runID: spec.RunID, walled: walled, readOnly: readOnly || reviewJoin, fullSuite: fullSuiteOf(fromCode), workflow: planWorkflow, plan: planType, written: writtenOf(fromCode, planType), extensions: extensions, said: said, last: lastSuite, session: number, readsFault: outputs != nil || copied != nil && copied.submits})
+				suites := openSuites(ctx, suiteSetup{findings: findings, branch: branch, run: run, spec: &spec, runID: spec.RunID, walled: walled, readOnly: readOnly || reviewJoin, fullSuite: fullSuiteOf(fromCode), commands: commands, folderCommands: fromCode.folderCommands(), extensions: extensions, said: said, last: lastSuite, session: number, readsFault: outputs != nil || copied != nil && copied.submits})
 				closeRoute := route.open(number)
 				// The session's time limit counts from the agent's start, here, see [sessionDeadline].
 				deadline := sessionDeadline(time.Now(), left)
@@ -2562,12 +2559,6 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if sessionFault == nil {
 					out, suiteErr = suites.after(ctx, again, suiteLimit, res, out)
 					lastSuite = suites.kept(ctx, lastSuite)
-					hooks.suiteResult(suites)
-					if review != nil {
-						// A review session runs no suite: its hooks keep the result of
-						// the suite that ran on the reviewed commit.
-						hooks.reviewedSuite(review.fullSuite)
-					}
 				} else {
 					suites.clearAfterFault()
 				}

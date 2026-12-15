@@ -637,7 +637,7 @@ const (
 )
 
 // newPushRepoWith is [newPushRepo] with the files extra in the repository. A workflow with
-// write access has the plan [helloPlan].
+// write access has the plan [helloPlan]. The qory.yaml sets the test command [suiteTest].
 func newPushRepoWith(t *testing.T, access string, extra map[string]string) *pushRepo {
 	t.Helper()
 	hello := helloFiles(t)
@@ -649,7 +649,7 @@ func newPushRepoWith(t *testing.T, access string, extra map[string]string) *push
 		workflow += helloPlan
 	}
 	files := map[string]string{
-		"qory.yaml":                          ownStack(stack + workflow),
+		"qory.yaml":                          suiteCommands + ownStack(stack+workflow),
 		"README.md":                          "acme/site\n",
 		"modules/hello/qory-module.yaml":     hello["examples/hello/modules/hello/qory-module.yaml"] + helloScope,
 		"modules/hello/commands/hello.md":    hello["examples/hello/modules/hello/commands/hello.md"],

@@ -57,8 +57,8 @@ type reviewSession struct {
 // reviewRepository is one folder of [reviewSession.Repositories]: Name and Folder are the
 // folder's name and path in the checkout, as qory.change_requests has them, Base the commit
 // that Diff starts at, and Commit, CommitFolder, Diff and SuiteResult as [reviewSession] has
-// them for the working folder. SuiteResult is left out for a folder whose section the plan
-// does not have: no full suite ran on it.
+// them for the working folder. SuiteResult is left out for a folder whose commands set no
+// test: no full suite ran on it.
 type reviewRepository struct {
 	Name         string `json:"name"`
 	Folder       string `json:"folder"`

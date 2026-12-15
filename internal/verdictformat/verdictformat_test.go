@@ -350,11 +350,10 @@ func TestLineRuleIsTheSchemasCharacters(t *testing.T) {
 func TestCheckStopsALineOfEachMember(t *testing.T) {
 	const tag = "a\U000E0041b"
 	for at, doc := range map[string]string{
-		"/points/0/text":     `{"verdict": "escalate", "points": [{"text": "` + tag + `", "action": "run_again"}]}`,
-		"/points/1/fix":      `{"verdict": "changes-requested", "points": [` + runAgainPoint + `, {"text": "a", "action": "go_back", "fix": "` + tag + `"}]}`,
-		"/track/reason":      `{"verdict": "passed", "track": {"id": "small-change", "reason": "` + tag + `"}}`,
-		"/stage/reason":      `{"verdict": "passed", "stage": {"id": "st_0000000001", "reason": "` + tag + `"}}`,
-		"/full_suite/reason": `{"verdict": "changes-requested", "full_suite": {"state": "not_run", "reason": "` + tag + `"}}`,
+		"/points/0/text": `{"verdict": "escalate", "points": [{"text": "` + tag + `", "action": "run_again"}]}`,
+		"/points/1/fix":  `{"verdict": "changes-requested", "points": [` + runAgainPoint + `, {"text": "a", "action": "go_back", "fix": "` + tag + `"}]}`,
+		"/track/reason":  `{"verdict": "passed", "track": {"id": "small-change", "reason": "` + tag + `"}}`,
+		"/stage/reason":  `{"verdict": "passed", "stage": {"id": "st_0000000001", "reason": "` + tag + `"}}`,
 	} {
 		want := "Fix the verdict to match contracts/harness/v1/verdict.schema.json: at '" + at + "': "
 		if err := verdictformat.Check([]byte(doc)); err == nil || !strings.HasPrefix(err.Error(), want) {
@@ -465,39 +464,6 @@ func TestStageLimitsAreTheSchemasLimits(t *testing.T) {
 		err := verdictformat.CheckStage(runapi.Stage{ID: "st_0000000001", Reason: reason})
 		if want := valid(map[string]any{"id": "st_0000000001", "reason": reason}); (err == nil) != want {
 			t.Errorf("reason %q: CheckStage = %v, the schema passes it: %v", reason, err, want)
-		}
-	}
-}
-
-// TestTheBodyOfASuiteVerdictPassesTheSchema is each full_suite that qory sends, in the body
-// of [runapi.SuiteVerdictBody]: a suite that passed or failed with its minutes, with the
-// three counts and with none, and a suite that did not run with its reason. The schema
-// takes each, and takes no count without the two others, no minutes with not_run and no
-// reason with passed.
-func TestTheBodyOfASuiteVerdictPassesTheSchema(t *testing.T) {
-	n := func(v int) *int { return &v }
-	minutes := 1.5
-	for _, c := range []struct {
-		full  runapi.FullSuite
-		want  string
-		valid bool
-	}{
-		{runapi.FullSuite{State: runapi.SuitePassed, Passed: n(2), Failed: n(0), Skipped: n(0), Minutes: &minutes},
-			`{"verdict":"changes-requested","full_suite":{"state":"passed","passed":2,"failed":0,"skipped":0,"minutes":1.5}}`, true},
-		{runapi.FullSuite{State: runapi.SuiteFailed, Minutes: &minutes}, `{"verdict":"changes-requested","full_suite":{"state":"failed","minutes":1.5}}`, true},
-		{runapi.FullSuite{State: runapi.SuiteNotRun, Reason: "The work has no git repository."},
-			`{"verdict":"changes-requested","full_suite":{"state":"not_run","reason":"The work has no git repository."}}`, true},
-		{runapi.FullSuite{State: runapi.SuiteFailed, Failed: n(1), Minutes: &minutes}, `{"verdict":"changes-requested","full_suite":{"state":"failed","failed":1,"minutes":1.5}}`, false},
-		{runapi.FullSuite{State: runapi.SuiteFailed}, `{"verdict":"changes-requested","full_suite":{"state":"failed"}}`, false},
-		{runapi.FullSuite{State: runapi.SuiteNotRun, Reason: "a", Minutes: &minutes}, `{"verdict":"changes-requested","full_suite":{"state":"not_run","minutes":1.5,"reason":"a"}}`, false},
-		{runapi.FullSuite{State: runapi.SuitePassed, Minutes: &minutes, Reason: "a"}, `{"verdict":"changes-requested","full_suite":{"state":"passed","minutes":1.5,"reason":"a"}}`, false},
-	} {
-		body, err := runapi.SuiteVerdictBody(runapi.VerdictChangesRequested, nil, nil, &c.full)
-		if err != nil || string(body) != c.want {
-			t.Errorf("the body is %s, %v, want %s", body, err, c.want)
-		}
-		if err := verdictformat.Check(body); (err == nil) != c.valid {
-			t.Errorf("%s: valid=%v, err=%v", body, c.valid, err)
 		}
 	}
 }

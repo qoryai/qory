@@ -47,12 +47,12 @@ func readSuiteResult(t *testing.T, h helperRun) suite.Result {
 	return r
 }
 
-// TestAGreenSuiteWritesAResultWithCountsAndAShortTail: the file is below the run's folder
-// and has the counts of the result file and the lines of the step's output.
-func TestAGreenSuiteWritesAResultWithCountsAndAShortTail(t *testing.T) {
+// TestAGreenSuiteWritesAResultWithItsExitStatusAndAShortTail: the file is below the run's
+// folder and has the exit status and the lines of the step's output.
+func TestAGreenSuiteWritesAResultWithItsExitStatusAndAShortTail(t *testing.T) {
 	h := newHelper(t)
 	h.session = 2
-	h.state(t, "ran "+suiteSHA, greenResult)
+	h.state(t, "ran "+suiteSHA)
 	writeEvents(t, h.runDir, afterStarted(3, 2), headLine(4, suiteSHA), outputLine(5, "ok example\n"), afterExited(6, 2))
 	if _, err := h.after(&session.AfterResult{Step: 2, State: event.StateSucceeded}, succeeded); err != nil {
 		t.Fatal(err)
@@ -60,7 +60,7 @@ func TestAGreenSuiteWritesAResultWithCountsAndAShortTail(t *testing.T) {
 	if want := filepath.Join(h.runDir, "review", "suite-2.json"); h.record == nil || h.record.path != want {
 		t.Fatalf("record %+v, want the path %s", h.record, want)
 	}
-	if got, want := readSuiteResult(t, h), (suite.Result{Counts: suite.Counts{Tests: 2}, OutputTail: suite.HeadMarker + suiteSHA + "\nok example"}); got != want {
+	if got, want := readSuiteResult(t, h), (suite.Result{Exit: 0, OutputTail: suite.HeadMarker + suiteSHA + "\nok example"}); got != want {
 		t.Errorf("result %+v, want %+v", got, want)
 	}
 	if rec := h.record; rec.outcome.State != suite.Passed || rec.outcome.Commit != suiteSHA || rec.head != suiteSHA {
@@ -75,7 +75,7 @@ func TestARedSuiteWritesTheLast200LinesOfItsOutput(t *testing.T) {
 	for i := 1; i <= 500; i++ {
 		out.WriteString("line " + strconv.Itoa(i) + "\n")
 	}
-	h.state(t, "ran "+suiteSHA, redResult)
+	h.state(t, "ran "+suiteSHA)
 	writeEvents(t, h.runDir, afterStarted(3, 2), outputLine(4, out.String()),
 		strings.Replace(outputLine(5, "other step\n"), `"step":2`, `"step":3`, 1), afterExited(6, 2))
 	if _, err := h.after(&session.AfterResult{Step: 2, State: event.StateFailed, ExitCode: 1}, succeeded); err != nil {
@@ -83,8 +83,8 @@ func TestARedSuiteWritesTheLast200LinesOfItsOutput(t *testing.T) {
 	}
 	got := readSuiteResult(t, h)
 	lines := strings.Split(got.OutputTail, "\n")
-	if len(lines) != suite.MaxTailLines || lines[0] != "line 301" || lines[len(lines)-1] != "line 500" || got.Failed != 1 {
-		t.Errorf("result has %d lines from %q to %q and %d failed, want 200 lines from line 301 to line 500", len(lines), lines[0], lines[len(lines)-1], got.Failed)
+	if len(lines) != suite.MaxTailLines || lines[0] != "line 301" || lines[len(lines)-1] != "line 500" || got.Exit != 1 {
+		t.Errorf("result has %d lines from %q to %q and exit %d, want 200 lines from line 301 to line 500 and exit 1", len(lines), lines[0], lines[len(lines)-1], got.Exit)
 	}
 	if rec := h.record; rec.outcome.State != suite.Failed || !rec.outcome.Started {
 		t.Errorf("record %+v, want a red suite that started", rec.outcome)
@@ -95,7 +95,7 @@ func TestARedSuiteWritesTheLast200LinesOfItsOutput(t *testing.T) {
 // line.
 func TestOutputOverTheByteCapKeepsOnlyTheEnd(t *testing.T) {
 	h := newHelper(t)
-	h.state(t, "ran "+suiteSHA, redResult)
+	h.state(t, "ran "+suiteSHA)
 	writeEvents(t, h.runDir, afterStarted(3, 2), outputLine(4, "first\n"+strings.Repeat("x", 3*suite.MaxOutputBytes)), outputLine(5, "\nlast\n"), afterExited(6, 2))
 	if _, err := h.after(&session.AfterResult{Step: 2, State: event.StateFailed, ExitCode: 1}, succeeded); err != nil {
 		t.Fatal(err)
@@ -115,7 +115,7 @@ const noTextLine = "No line with text starts in the last 256 KiB of the suite's 
 // finding's ending are the line that says qory shows none of it.
 func TestOutputWithNoTextLineInTheCapHasTheLineInTheFileAndTheFinding(t *testing.T) {
 	h := newHelper(t)
-	h.state(t, "ran "+suiteSHA, redResult)
+	h.state(t, "ran "+suiteSHA)
 	writeEvents(t, h.runDir, afterStarted(3, 2), outputLine(4, strings.Repeat("x", 3*suite.MaxOutputBytes)), afterExited(5, 2))
 	res := &session.AfterResult{Step: 2, State: event.StateFailed, ExitCode: 1}
 	if _, err := h.after(res, succeeded); err != nil {
@@ -136,14 +136,14 @@ func TestOutputWithNoTextLineInTheCapHasTheLineInTheFileAndTheFinding(t *testing
 }
 
 // TestASuiteThatDidNotStartHasNoHead: the script ended before the command, so the record
-// has the outcome and no head, and the file has the step's output with no counts.
+// has the outcome and no head, and the file has the step's exit status and output.
 func TestASuiteThatDidNotStartHasNoHead(t *testing.T) {
 	h := newHelper(t)
 	writeEvents(t, h.runDir, afterStarted(3, 2), outputLine(4, "qory: could not clone the commit.\n"), afterExited(5, 2))
 	if _, err := h.after(&session.AfterResult{Step: 2, State: event.StateFailed, ExitCode: 71}, succeeded); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := readSuiteResult(t, h), (suite.Result{OutputTail: "qory: could not clone the commit."}); got != want {
+	if got, want := readSuiteResult(t, h), (suite.Result{Exit: 71, OutputTail: "qory: could not clone the commit."}); got != want {
 		t.Errorf("result %+v, want %+v", got, want)
 	}
 	if h.record.head != "" || h.record.outcome.Started {
@@ -157,7 +157,7 @@ func TestASuiteThatDidNotStartHasNoHead(t *testing.T) {
 func TestTheHeadIsTheMarkerOfTheScriptAndNotTheStatusFile(t *testing.T) {
 	const forged = "89abcdef0123456789abcdef0123456789abcdef"
 	h := newHelper(t)
-	h.state(t, "ran "+forged, greenResult)
+	h.state(t, "ran "+forged)
 	writeEvents(t, h.runDir, afterStarted(3, 2), headLine(4, suiteSHA), outputLine(5, suite.HeadMarker+forged+"\n"), afterExited(6, 2))
 	if _, err := h.after(&session.AfterResult{Step: 2, State: event.StateSucceeded}, succeeded); err != nil {
 		t.Fatal(err)
@@ -167,7 +167,7 @@ func TestTheHeadIsTheMarkerOfTheScriptAndNotTheStatusFile(t *testing.T) {
 	}
 	// With no marker in the events, the record has no head, whatever the status file says.
 	h = newHelper(t)
-	h.state(t, "ran "+suiteSHA, greenResult)
+	h.state(t, "ran "+suiteSHA)
 	writeEvents(t, h.runDir, afterStarted(3, 2), outputLine(4, suite.HeadMarker+suiteSHA[:39]+"\n"), afterExited(5, 2))
 	if _, err := h.after(&session.AfterResult{Step: 2, State: event.StateSucceeded}, succeeded); err != nil {
 		t.Fatal(err)
@@ -177,13 +177,11 @@ func TestTheHeadIsTheMarkerOfTheScriptAndNotTheStatusFile(t *testing.T) {
 	}
 }
 
-// TestACauseInThePlanLeavesARecordWithNoFile: a fault has a record with no file and no
-// head.
-func TestACauseInThePlanLeavesARecordWithNoFile(t *testing.T) {
+// TestAFaultLeavesARecordWithNoFile: a fault has a record with no file and no head.
+func TestAFaultLeavesARecordWithNoFile(t *testing.T) {
 	for name, fault := range map[string]*suiteFault{
-		"a fixable cause":   faultOf(suite.ErrNoFull, "build-plan", true),
-		"an unfixable one":  noGitFault(),
-		"a missing run API": noRunAPIFault(),
+		"a bad start commit": faultOf(suite.ErrBadStart),
+		"no .git folder":     noGitFault(),
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHelper(t)
@@ -244,12 +242,11 @@ func TestAFaultWhereHeadDidNotMoveKeepsTheSuiteBefore(t *testing.T) {
 
 // TestASkippedSuiteKeepsTheRecordBefore: HEAD is the commit of the suite before, so that
 // suite still describes it, and kept returns it; a session that ran no suite returns it
-// too. A skipped suite prints a line about the suite result of the run and, for a workflow
-// with no plan type, a line about the start commit.
+// too. A skipped suite prints a line about the suite result of the run.
 func TestASkippedSuiteKeepsTheRecordBefore(t *testing.T) {
 	before := &suiteRecord{path: "/x/suite-1.json"}
 	h := newHelper(t)
-	h.state(t, "skipped", "")
+	h.state(t, "skipped")
 	if _, err := h.after(&session.AfterResult{Step: 2, State: event.StateSucceeded}, succeeded); err != nil {
 		t.Fatal(err)
 	}
@@ -259,18 +256,12 @@ func TestASkippedSuiteKeepsTheRecordBefore(t *testing.T) {
 	if !slices.Contains(*h.said, textSuiteHasLast) {
 		t.Errorf("lines %q, want %q", *h.said, textSuiteHasLast)
 	}
-	h.noPlan = noPlanFault("fix")
-	h.state(t, "skipped", "")
-	*h.said = nil
-	if _, err := h.after(&session.AfterResult{Step: 2, State: event.StateSucceeded}, succeeded); err != nil || !slices.Contains(*h.said, textSuiteSkipped) {
-		t.Errorf("error %v, lines %q, want %q", err, *h.said, textSuiteSkipped)
-	}
 	var none *suiteRun
 	if none.kept(context.Background(), before) != before {
 		t.Error("a session with no suite did not keep the record before")
 	}
 	h = newHelper(t)
-	h.state(t, "ran "+suiteSHA, greenResult)
+	h.state(t, "ran "+suiteSHA)
 	if _, err := h.after(&session.AfterResult{Step: 2, State: event.StateSucceeded}, succeeded); err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +278,7 @@ func TestASuiteResultFileIsNewForEachSessionAndNeverReplaced(t *testing.T) {
 	var paths []string
 	for _, n := range []int{2, 3} {
 		h.session, h.record = n, nil
-		h.state(t, "ran "+suiteSHA, greenResult)
+		h.state(t, "ran "+suiteSHA)
 		if _, err := h.after(&session.AfterResult{Step: 2, State: event.StateSucceeded}, succeeded); err != nil {
 			t.Fatal(err)
 		}
@@ -302,7 +293,7 @@ func TestASuiteResultFileIsNewForEachSessionAndNeverReplaced(t *testing.T) {
 	}
 	h.record = nil
 	*h.said = nil
-	h.state(t, "ran "+suiteSHA, redResult)
+	h.state(t, "ran "+suiteSHA)
 	if _, err := h.after(&session.AfterResult{Step: 2, State: event.StateFailed, ExitCode: 1}, succeeded); err != nil {
 		t.Fatal(err)
 	}

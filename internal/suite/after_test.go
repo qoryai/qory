@@ -30,14 +30,13 @@ func git(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// workspace is a repository with one commit that has tracked.txt and a committed result file
-// junit.xml with a failed test. It returns the folder and the commit.
+// workspace is a repository with one commit that has tracked.txt. It returns the folder and
+// the commit.
 func workspace(t *testing.T) (dir, first string) {
 	t.Helper()
 	dir = t.TempDir()
 	git(t, dir, "init", "--quiet")
 	write(t, filepath.Join(dir, "tracked.txt"), "tracked\n")
-	write(t, filepath.Join(dir, "junit.xml"), `<testsuite><testcase name="old"><failure/></testcase></testsuite>`)
 	git(t, dir, "add", ".")
 	git(t, dir, "commit", "--quiet", "-m", "first")
 	return dir, git(t, dir, "rev-parse", "HEAD")
@@ -143,11 +142,11 @@ func TestASessionWhoseHeadIsTheTestedCommitRunsNoSuite(t *testing.T) {
 	if exists(filepath.Join(dir, "ran-marker")) {
 		t.Error("the command ran for a session whose HEAD is the tested commit")
 	}
-	if got := suite.Judge(dir, full, suite.End{Succeeded: true}).State; got != suite.Skipped {
+	if got := suite.Judge(dir, suite.End{Succeeded: true}).State; got != suite.Skipped {
 		t.Errorf("Judge = %q, want skipped", got)
 	}
 	// A skipped status with a step that did not succeed is no skip.
-	if got := suite.Judge(dir, full, suite.End{ExitCode: 1}).State; got != suite.Failed {
+	if got := suite.Judge(dir, suite.End{ExitCode: 1}).State; got != suite.Failed {
 		t.Errorf("Judge of a skipped status with exit 1 = %q, want failed", got)
 	}
 }
@@ -160,7 +159,7 @@ func TestASessionWithNoCommitAtStartAndNoneAtEndRunsNoSuite(t *testing.T) {
 	if exit, out := runScript(t, dir, "", "", suite.Full{Command: "true"}); exit != 0 {
 		t.Fatalf("exit %d\n%s", exit, out)
 	}
-	if got := suite.Judge(dir, suite.Full{}, suite.End{Succeeded: true}).State; got != suite.Skipped {
+	if got := suite.Judge(dir, suite.End{Succeeded: true}).State; got != suite.Skipped {
 		t.Errorf("Judge = %q, want skipped", got)
 	}
 }
@@ -221,11 +220,10 @@ func TestTheSuiteRunsInAFreshCloneOfHead(t *testing.T) {
 	head = git(t, dir, "rev-parse", "HEAD")
 	// A status file that the agent planted before After runs.
 	write(t, filepath.Join(dir, suite.StateFolder, "status"), "skipped\n")
-	write(t, filepath.Join(dir, suite.StateFolder, "result"), `<testsuite><testcase/></testsuite>`)
 
 	out := filepath.Join(t.TempDir(), "seen")
 	command := "{ git rev-parse HEAD; ls -A; pwd; } > " + out
-	exit, log := runScript(t, dir, first, "", suite.Full{Command: command, ResultFile: "junit.xml", Format: "junit"})
+	exit, log := runScript(t, dir, first, "", suite.Full{Command: command})
 	if exit != 0 {
 		t.Fatalf("exit %d\n%s", exit, log)
 	}
@@ -249,13 +247,9 @@ func TestTheSuiteRunsInAFreshCloneOfHead(t *testing.T) {
 	if got := readAll(t, filepath.Join(dir, suite.StateFolder, "status")); got != "ran "+head+"\n" {
 		t.Errorf("status %q", got)
 	}
-	// The command wrote no result file, and the one the commit has was deleted in the clone.
-	if exists(filepath.Join(dir, suite.StateFolder, "result")) {
-		t.Error("a result file of the planted folder or of the commit stays")
-	}
-	got := suite.Judge(dir, suite.Full{ResultFile: "junit.xml", Format: "junit"}, suite.End{Succeeded: true})
-	if got.State != suite.Passed || got.Counts != nil || got.Commit != head {
-		t.Errorf("Judge = %+v, want passed with no counts on %s", got, head)
+	got := suite.Judge(dir, suite.End{Succeeded: true})
+	if got.State != suite.Passed || got.Commit != head {
+		t.Errorf("Judge = %+v, want passed on %s", got, head)
 	}
 }
 
@@ -470,30 +464,17 @@ func TestAPromisorRemoteRunsNoProgramOnAGitThatFetchesMissingObjects(t *testing.
 	}
 }
 
-// TestTheCommandExitStatusIsTheScriptsAndItsResultFileIsCopied: the script exits with the command's
-// status and copies the result file that the command wrote.
-func TestTheCommandExitStatusIsTheScriptsAndItsResultFileIsCopied(t *testing.T) {
+// TestTheCommandExitStatusIsTheScripts: the script exits with the command's status, and Judge
+// says Failed for it.
+func TestTheCommandExitStatusIsTheScripts(t *testing.T) {
 	dir, first := workspace(t)
 	commit(t, dir, "second.txt", "second\n")
-	full := suite.Full{
-		Command:    `printf '%s' '<testsuite><testcase name="a"/><testcase name="b"><failure/></testcase></testsuite>' > reports/junit.xml; exit 3`,
-		ResultFile: "reports/junit.xml",
-		Format:     "junit",
-	}
-	full.Command = "mkdir reports && " + full.Command
-	exit, log := runScript(t, dir, first, "", full)
+	exit, log := runScript(t, dir, first, "", suite.Full{Command: "exit 3"})
 	if exit != 3 {
 		t.Fatalf("exit %d, want 3\n%s", exit, log)
 	}
-	got := suite.Judge(dir, full, suite.End{ExitCode: 3})
-	if got.State != suite.Failed || !got.Started || got.Counts == nil || *got.Counts != (suite.Counts{Tests: 2, Failed: 1}) {
+	if got := suite.Judge(dir, suite.End{ExitCode: 3}); got.State != suite.Failed || !got.Started || got.ExitCode != 3 {
 		t.Errorf("Judge = %+v", got)
-	}
-	// A format with no reader, which FullRow refuses, gets no counts and fails a suite that
-	// exited 0.
-	full.Format = "tap"
-	if got := suite.Judge(dir, full, suite.End{Succeeded: true}); got.State != suite.Failed || got.Counts != nil {
-		t.Errorf("Judge with the format tap = %+v, want failed with no counts", got)
 	}
 }
 
@@ -527,7 +508,7 @@ func TestACloneThatFailsLeavesAFailedSuiteThatNeverStarted(t *testing.T) {
 	if exit == 0 {
 		t.Skipf("the objects can be read as this user: %s", log)
 	}
-	got := suite.Judge(dir, full, suite.End{ExitCode: exit})
+	got := suite.Judge(dir, suite.End{ExitCode: exit})
 	if got.State != suite.Failed || got.Started {
 		t.Errorf("Judge = %+v, want failed, not started", got)
 	}
@@ -539,12 +520,8 @@ func TestCommandRefusesWhatTheScriptCannotTake(t *testing.T) {
 		start string
 		full  suite.Full
 	}{
-		"a NUL":           {first, suite.Full{Command: "a\x00b"}},
-		"too long":        {first, suite.Full{Command: strings.Repeat("a", suite.MaxCommandBytes+1)}},
-		"a short start":   {"abc123", suite.Full{Command: "true"}},
-		"an upper start":  {strings.ToUpper(first), suite.Full{Command: "true"}},
-		"a result path":   {first, suite.Full{Command: "true", ResultFile: "../x.xml"}},
-		"a result option": {first, suite.Full{Command: "true", ResultFile: "-x.xml"}},
+		"a short start":  {"abc123", suite.Full{Command: "true"}},
+		"an upper start": {strings.ToUpper(first), suite.Full{Command: "true"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if words, err := suite.Command(c.start, "", c.full, false); err == nil {
@@ -552,47 +529,30 @@ func TestCommandRefusesWhatTheScriptCannotTake(t *testing.T) {
 			}
 		})
 	}
-	words, err := suite.Command("", first, suite.Full{Command: "make test; echo '$(x)'", ResultFile: "junit.xml"}, false)
+	words, err := suite.Command("", first, suite.Full{Command: "make test; echo '$(x)'"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"sh", "-c"}; words[0] != want[0] || words[1] != want[1] || words[3] != "sh" || words[4] != "make test; echo '$(x)'" || words[5] != "junit.xml" || words[6] != "" || words[7] != first {
-		t.Errorf("the command and the result file are not arguments: %q", words)
+	if want := []string{"sh", "-c"}; words[0] != want[0] || words[1] != want[1] || words[3] != "sh" || words[4] != "make test; echo '$(x)'" || words[5] != "" || words[6] != first {
+		t.Errorf("the command is not an argument: %q", words)
 	}
-	if strings.Contains(words[2], "make test") || strings.Contains(words[2], "junit.xml") {
-		t.Error("the script's text has the command or the result file")
+	if strings.Contains(words[2], "make test") {
+		t.Error("the script's text has the command")
 	}
 }
 
 // TestJudge is the table of ends the script and the step can have.
 func TestJudge(t *testing.T) {
 	const sha = "0123456789abcdef0123456789abcdef01234567"
-	full := suite.Full{Command: "x", ResultFile: "junit.xml", Format: "junit"}
-	red := `<testsuite><testcase name="a"/><testcase name="b"><failure/></testcase></testsuite>`
-	green := `<testsuite><testcase name="a"/><testcase name="b"/></testsuite>`
-	skippedOnly := `<testsuite><testcase name="a"><skipped/></testcase><testcase name="b"><skipped/></testcase></testsuite>`
 	for _, c := range []struct {
-		name         string
-		status       string
-		result       string
-		end          suite.End
-		state        suite.State
-		started      bool
-		counts       *suite.Counts
-		mismatch     bool
-		resultAsLink bool
+		name    string
+		status  string
+		end     suite.End
+		state   suite.State
+		started bool
 	}{
-		{name: "green", status: "ran " + sha, result: green, end: suite.End{Succeeded: true}, state: suite.Passed, started: true, counts: &suite.Counts{Tests: 2}},
-		{name: "red tests", status: "ran " + sha, result: red, end: suite.End{ExitCode: 1}, state: suite.Failed, started: true, counts: &suite.Counts{Tests: 2, Failed: 1}},
-		{name: "a green file and exit 1", status: "ran " + sha, result: green, end: suite.End{ExitCode: 1}, state: suite.Failed, started: true, counts: &suite.Counts{Tests: 2}},
-		{name: "a red file and exit 0", status: "ran " + sha, result: red, end: suite.End{Succeeded: true}, state: suite.Failed, started: true, counts: &suite.Counts{Tests: 2, Failed: 1}},
-		{name: "0 tests", status: "ran " + sha, result: `<testsuite tests="0"/>`, end: suite.End{Succeeded: true}, state: suite.Failed, started: true, counts: &suite.Counts{}},
-		{name: "skipped tests do not fail", status: "ran " + sha, result: skippedOnly, end: suite.End{Succeeded: true}, state: suite.Passed, started: true, counts: &suite.Counts{Tests: 2, Skipped: 2}},
-		{name: "unreadable counts are nil", status: "ran " + sha, result: "tests: 4 passed", end: suite.End{Succeeded: true}, state: suite.Passed, started: true},
-		{name: "no result file", status: "ran " + sha, end: suite.End{Succeeded: true}, state: suite.Passed, started: true},
-		{name: "no result file and exit 2", status: "ran " + sha, end: suite.End{ExitCode: 2}, state: suite.Failed, started: true},
-		{name: "totals that do not match", status: "ran " + sha, result: `<testsuite tests="9"><testcase/></testsuite>`, end: suite.End{Succeeded: true}, state: suite.Failed, started: true, mismatch: true},
-		{name: "a result file that is a link", status: "ran " + sha, result: green, resultAsLink: true, end: suite.End{Succeeded: true}, state: suite.Passed, started: true},
+		{name: "exit 0", status: "ran " + sha, end: suite.End{Succeeded: true}, state: suite.Passed, started: true},
+		{name: "exit 2", status: "ran " + sha, end: suite.End{ExitCode: 2}, state: suite.Failed, started: true},
 		{name: "cut at the cap", status: "ran " + sha, end: suite.End{Cancelled: true, TimedOut: true, ExitCode: 143}, state: suite.Timeout, started: true},
 		{name: "cut at the cap before the command", end: suite.End{Cancelled: true, TimedOut: true, ExitCode: 143}, state: suite.Timeout},
 		{name: "cut by a stop", status: "ran " + sha, end: suite.End{Cancelled: true, ExitCode: -1}, state: suite.Stopped, started: true},
@@ -606,26 +566,9 @@ func TestJudge(t *testing.T) {
 			if c.status != "" {
 				write(t, filepath.Join(dir, suite.StateFolder, "status"), c.status+"\n")
 			}
-			switch {
-			case c.resultAsLink:
-				outside := filepath.Join(t.TempDir(), "outside.xml")
-				write(t, outside, c.result)
-				if err := os.MkdirAll(filepath.Join(dir, suite.StateFolder), 0o755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Symlink(outside, filepath.Join(dir, suite.StateFolder, "result")); err != nil {
-					t.Fatal(err)
-				}
-			case c.result != "":
-				write(t, filepath.Join(dir, suite.StateFolder, "result"), c.result)
-			}
-			got := suite.Judge(dir, full, c.end)
-			if got.State != c.state || got.Started != c.started || got.Mismatch != c.mismatch {
-				t.Errorf("Judge = %+v, want state %s, started %v, mismatch %v", got, c.state, c.started, c.mismatch)
-			}
-			switch {
-			case c.counts == nil && got.Counts != nil, c.counts != nil && (got.Counts == nil || *got.Counts != *c.counts):
-				t.Errorf("counts %+v, want %+v", got.Counts, c.counts)
+			got := suite.Judge(dir, c.end)
+			if got.State != c.state || got.Started != c.started {
+				t.Errorf("Judge = %+v, want state %s, started %v", got, c.state, c.started)
 			}
 		})
 	}
@@ -658,39 +601,21 @@ func TestClearRemovesTheFolderAndNotWhatALinkLeadsTo(t *testing.T) {
 	}
 }
 
-// TestAResultFileThatIsALinkIsNotCopied: the command makes its result file a link to a file
-// with green counts, and the script copies nothing.
-func TestAResultFileThatIsALinkIsNotCopied(t *testing.T) {
-	dir, first := workspace(t)
-	commit(t, dir, "second.txt", "second\n")
-	full := suite.Full{
-		Command:    `printf '%s' '<testsuite><testcase name="a"/></testsuite>' > real.xml && ln -s real.xml link.xml`,
-		ResultFile: "link.xml",
-	}
-	if exit, log := runScript(t, dir, first, "", full); exit != 0 {
-		t.Fatalf("exit %d\n%s", exit, log)
-	}
-	if exists(filepath.Join(dir, suite.StateFolder, "result")) {
-		t.Error("the script copied a result file that is a link")
-	}
-}
-
 // TestAStateFolderThatIsALinkOutOfTheWorkspaceIsNotRead: the folder of the script's files is a
-// link to a folder with a status and a green result file elsewhere: Judge reads none of them.
+// link to a folder with a status elsewhere: Judge does not read it.
 func TestAStateFolderThatIsALinkOutOfTheWorkspaceIsNotRead(t *testing.T) {
 	dir := t.TempDir()
 	elsewhere := t.TempDir()
 	write(t, filepath.Join(elsewhere, "status"), "ran 0123456789abcdef0123456789abcdef01234567\n")
-	write(t, filepath.Join(elsewhere, "result"), `<testsuite><testcase name="a"/></testsuite>`)
 	if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(elsewhere, filepath.Join(dir, suite.StateFolder)); err != nil {
 		t.Fatal(err)
 	}
-	got := suite.Judge(dir, suite.Full{ResultFile: "junit.xml", Format: "junit"}, suite.End{Succeeded: true})
-	if got.State != suite.Failed || got.Started || got.Counts != nil {
-		t.Errorf("Judge = %+v, want failed and not started, with no counts", got)
+	got := suite.Judge(dir, suite.End{Succeeded: true})
+	if got.State != suite.Failed || got.Started {
+		t.Errorf("Judge = %+v, want failed and not started", got)
 	}
 }
 
@@ -729,7 +654,7 @@ func TestAnUnreadableHeadStopsTheScript(t *testing.T) {
 				if strings.Contains(c.name, "garbage") && !strings.Contains(log, "not a git repository") {
 					t.Errorf("the log has no reason of git:\n%s", log)
 				}
-				if got := suite.Judge(dir, full, suite.End{ExitCode: exit}); got.State != suite.Failed || got.Started {
+				if got := suite.Judge(dir, suite.End{ExitCode: exit}); got.State != suite.Failed || got.Started {
 					t.Errorf("Judge = %+v, want failed and not started", got)
 				}
 			}
