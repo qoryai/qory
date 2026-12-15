@@ -10,25 +10,12 @@ import (
 
 // CheckForm is a command form that the session that writes the locked checks or one of
 // its agents types, the same on every runtime: Form, the command with the places of
-// [CheckForm.Commands] and * for any text; Place, the file under the harness's modules
-// folder that writes it, [WorkflowSkill] for the skill or command of the session's
-// workflow, "" for a form that the runtime's tests compare in another way; and Lets, what
-// a rule of the form lets through that the form does not need, "" for a form with no *.
-// A [CheckWriterGuard] turns each into a rule of its runtime.
+// [CheckWriterCommands] and * for any text; and Lets, what a rule of the form lets through
+// that the form does not need, "" for a form with no *. A [CheckWriterGuard] turns each
+// into a rule of its runtime.
 type CheckForm struct {
-	Form, Place, Lets string
+	Form, Lets string
 }
-
-// WorkflowSkill is the [CheckForm.Place] of a form that the skill or command of the
-// session's workflow writes. The stack names that workflow, so qory has no path for it.
-const WorkflowSkill = "{workflow}"
-
-// The other files of the harness that write the forms of [checkWriterForms].
-const (
-	runningSkill     = "core/skills/running-a-workflow/SKILL.md"
-	checkWriterAgent = "software-factory/agents/acceptance-check-writer.md"
-	exploringSkill   = "software-factory/skills/exploring-code/SKILL.md"
-)
 
 // SecretFilesFolder is the folder of the harness home, with forward slashes, whose
 // secret-files.txt lists the files of secrets that the grep line of [checkWriterForms]
@@ -79,63 +66,63 @@ const notInACommitID = "ghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ~^@/._{}"
 // form runs a command of the build plan other than the targeted and the locked checks;
 // [checkWriterDenied] are the forms that the session does not type.
 var checkWriterForms = []CheckForm{
-	{"{checks} resume", WorkflowSkill, ""},
-	{"{checks} changes", WorkflowSkill, ""},
-	{"{checks} step begin checks {workflow} --inputs {inputs} *", WorkflowSkill,
+	{"{checks} resume", ""},
+	{"{checks} changes", ""},
+	{"{checks} step begin checks {workflow} --inputs {inputs} *",
 		"any arguments after the inputs, options and any number of files"},
-	{"{checks} notes *", runningSkill, "any agent and any option after it, --files with any path too; notes --tree is denied"},
-	{"{checks} scope checks --inputs {inputs}", WorkflowSkill, ""},
-	{"{checks} scope checks --inputs {inputs} --folder {request}", WorkflowSkill, ""},
-	{"{checks} step end checks done", WorkflowSkill, ""},
-	{"{checks} step end checks done --report * --attempt * --pushed {lock}/main/*", WorkflowSkill,
+	{"{checks} notes *", "any agent and any option after it, --files with any path too; notes --tree is denied"},
+	{"{checks} scope checks --inputs {inputs}", ""},
+	{"{checks} scope checks --inputs {inputs} --folder {request}", ""},
+	{"{checks} step end checks done", ""},
+	{"{checks} step end checks done --report * --attempt * --pushed {lock}/main/*",
 		"any text for the report and the attempts, and after main/"},
-	{"{checks} step end checks failed", WorkflowSkill, ""},
-	{"{checks} step end checks failed --report *", WorkflowSkill, "any text after --report"},
-	{"{checks} step end checks done --folder {request}", WorkflowSkill, ""},
-	{"{checks} step end checks failed --folder {request}", WorkflowSkill, ""},
-	{"{checks} starts * * *", runningSkill, "any words for the run, the name and the limit, more than three too"},
-	{"{checks} begin", runningSkill, ""},
-	{"{checks} end {folder}/ --inputs {inputs}", runningSkill, ""},
-	{"{checks} report * {folder}/.reports/*", runningSkill, "any words for the agent, and any text after .reports/, ../ too"},
-	{"{checks} freeze checks --inputs {inputs}", WorkflowSkill, ""},
-	{"{checks} freeze checks --inputs {inputs} --folder {request}", WorkflowSkill, ""},
-	{"{checks} lock {folder}/{lock}.json --inputs {inputs}", WorkflowSkill, ""},
-	{"{checks} run locked --inputs {inputs}", WorkflowSkill, ""},
-	{"{checks} run locked * --inputs {inputs}", WorkflowSkill, "any words before --inputs, options and a second --inputs too"},
-	{"{checks} check points {folder}/points.json", runningSkill, ""},
-	{"{checks} check questions --inputs {inputs} {folder}/questions.json", runningSkill, ""},
-	{"{checks} findings open {in}/open-findings.json", runningSkill, ""},
-	{"{checks} fixes", runningSkill, ""},
-	{"{checks} diff --from * --uncommitted", WorkflowSkill,
+	{"{checks} step end checks failed", ""},
+	{"{checks} step end checks failed --report *", "any text after --report"},
+	{"{checks} step end checks done --folder {request}", ""},
+	{"{checks} step end checks failed --folder {request}", ""},
+	{"{checks} starts * * *", "any words for the run, the name and the limit, more than three too"},
+	{"{checks} begin", ""},
+	{"{checks} end {folder}/ --inputs {inputs}", ""},
+	{"{checks} report * {folder}/.reports/*", "any words for the agent, and any text after .reports/, ../ too"},
+	{"{checks} freeze checks --inputs {inputs}", ""},
+	{"{checks} freeze checks --inputs {inputs} --folder {request}", ""},
+	{"{checks} lock {folder}/{lock}.json --inputs {inputs}", ""},
+	{"{checks} run locked --inputs {inputs}", ""},
+	{"{checks} run locked * --inputs {inputs}", "any words before --inputs, options and a second --inputs too"},
+	{"{checks} check points {folder}/points.json", ""},
+	{"{checks} check questions --inputs {inputs} {folder}/questions.json", ""},
+	{"{checks} findings open {in}/open-findings.json", ""},
+	{"{checks} fixes", ""},
+	{"{checks} diff --from * --uncommitted",
 		"any words between --from and --uncommitted, options and names such as HEAD~1 too"},
-	{"{checks} run targeted * --inputs {inputs}", checkWriterAgent,
+	{"{checks} run targeted * --inputs {inputs}",
 		"any words before --inputs, paths outside the checkout, options and a second --inputs too"},
-	{"{checks} run targeted * --inputs {inputs} --folder {request}", checkWriterAgent,
+	{"{checks} run targeted * --inputs {inputs} --folder {request}",
 		"any words before --inputs, paths outside the checkout, options and a second --inputs too"},
-	{"{qory} work-item show", "", ""},
-	{"{qory} artifact pull", "", ""},
-	{"{qory} artifact pull {lock}", "", ""},
-	{"{qory} run verdict passed", "", ""},
-	{"{qory} run verdict escalate --points {folder}/points.json", "", ""},
-	{"{qory} run verdict changes-requested --points {folder}/points.json", "", ""},
-	{"{qory} artifact push questions {folder}/questions.json", "", ""},
-	{"{versions} compare questions * {folder}/questions.json", "", "any text for the version"},
-	{gitStatus, "", ""},
-	{gitDiff + " *", "", "any one word typed with no leading -, such as HEAD~1, and a word in quotes"},
-	{"git stash push --include-untracked -- ':/' ':!/.qory'", "", ""},
-	{gitReset + " *", "", "a short commit id, such as 0123abc, a name of hex digits and -, and a word in quotes"},
-	{gitStatusRequest, "", ""},
-	{gitDiffRequest + " *", "", "any one word typed with no leading -, such as HEAD~1, and a word in quotes"},
-	{gitStashRequest, "", ""},
-	{gitResetRequest + " *", "", "a short commit id, such as 0123abc, a name of hex digits and -, and a word in quotes"},
-	{"find * -name .git -prune -o -type l -print", exploringSkill,
+	{"{qory} work-item show", ""},
+	{"{qory} artifact pull", ""},
+	{"{qory} artifact pull {lock}", ""},
+	{"{qory} run verdict passed", ""},
+	{"{qory} run verdict escalate --points {folder}/points.json", ""},
+	{"{qory} run verdict changes-requested --points {folder}/points.json", ""},
+	{"{qory} artifact push questions {folder}/questions.json", ""},
+	{"{versions} compare questions * {folder}/questions.json", "any text for the version"},
+	{gitStatus, ""},
+	{gitDiff + " *", "any one word typed with no leading -, such as HEAD~1, and a word in quotes"},
+	{"git stash push --include-untracked -- ':/' ':!/.qory'", ""},
+	{gitReset + " *", "a short commit id, such as 0123abc, a name of hex digits and -, and a word in quotes"},
+	{gitStatusRequest, ""},
+	{gitDiffRequest + " *", "any one word typed with no leading -, such as HEAD~1, and a word in quotes"},
+	{gitStashRequest, ""},
+	{gitResetRequest + " *", "a short commit id, such as 0123abc, a name of hex digits and -, and a word in quotes"},
+	{"find * -name .git -prune -o -type l -print",
 		"any text for the folder; a find action that runs, deletes or writes is denied"},
-	{"find * -maxdepth 1 -name .git -prune -o -type l -print", exploringSkill,
+	{"find * -maxdepth 1 -name .git -prune -o -type l -print",
 		"any text for the folder; a find action that runs, deletes or writes is denied"},
-	{"ls -a *", checkWriterAgent, "any folder, outside the checkout too"},
-	{"find * -name *", checkWriterAgent,
+	{"ls -a *", "any folder, outside the checkout too"},
+	{"find * -name *",
 		"any folder and any name, outside the checkout too; a find action that runs, deletes or writes is denied"},
-	{"grep -r -n -I --exclude-from={home}/" + SecretFilesFolder + "/secret-files.txt -- *", checkWriterAgent,
+	{"grep -r -n -I --exclude-from={home}/" + SecretFilesFolder + "/secret-files.txt -- *",
 		"any word and any folder, outside the checkout too"},
 }
 
@@ -187,27 +174,16 @@ func notACommit(prefix string) []string {
 	return forms
 }
 
-// CheckWriterForms are the forms of the session that writes the locked checks, for a
-// runtime's tests and docs.
-func CheckWriterForms() []CheckForm {
-	return slices.Clone(checkWriterForms)
-}
-
-// Commands is f's command for p, with skills the folder of the harness's skill
-// running-a-workflow in the runtime's home: {checks} and {versions}, its checks.cjs and
-// versions.cjs; {home}, the home p.Home, cleaned, with forward slashes; {qory}, qory in the
-// wall; {inputs}, the run's inputs.json; {in}, the inputs folder; {folder}, each artifact
-// folder of p, one command per folder; {workflow}, the session's workflow; {lock}, each
-// lock type of p, one command per type, none with no lock type; {request}, each name of
-// p.ChangeRequests, one command per name, none with no name.
-func (f CheckForm) Commands(p CheckWriterPlaces, skills string) []string {
-	return expandForms([]string{f.Form}, p, skills)
-}
-
-// CheckWriterCommands are the commands of [checkWriterForms] for p and the skills folder
-// of [CheckForm.Commands], each once, in their order, and deny, those of
-// [checkWriterDenied]. A runtime allows each of allow and denies each of deny, with deny
-// over allow, and nothing else.
+// CheckWriterCommands are the commands of [checkWriterForms] for p, each once, in their
+// order, and deny, those of [checkWriterDenied]. A runtime allows each of allow and denies
+// each of deny, with deny over allow, and nothing else. skills is the folder of the
+// harness's skill running-a-workflow in the runtime's home. The places of a form are:
+// {checks} and {versions}, its checks.cjs and versions.cjs; {home}, the home p.Home,
+// cleaned, with forward slashes; {qory}, qory in the wall; {inputs}, the run's
+// inputs.json; {in}, the inputs folder; {folder}, each artifact folder of p, one command
+// per folder; {workflow}, the session's workflow; {lock}, each lock type of p, one command
+// per type, none with no lock type; {request}, each name of p.ChangeRequests, one command
+// per name, none with no name.
 func CheckWriterCommands(p CheckWriterPlaces, skills string) (allow, deny []string) {
 	var forms []string
 	for _, f := range checkWriterForms {
@@ -216,7 +192,7 @@ func CheckWriterCommands(p CheckWriterPlaces, skills string) (allow, deny []stri
 	return expandForms(forms, p, skills), expandForms(checkWriterDenied, p, skills)
 }
 
-// expandForms is each of forms with the places of [CheckForm.Commands], each once.
+// expandForms is each of forms with the places of [CheckWriterCommands], each once.
 func expandForms(forms []string, p CheckWriterPlaces, skills string) []string {
 	var out []string
 	for _, form := range forms {
