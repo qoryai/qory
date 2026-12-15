@@ -608,105 +608,15 @@ func TestCheckWriterSettingsStops(t *testing.T) {
 	}
 }
 
-// skillCommand is a command of the session as the harness's skills write it: the text in
-// file, a path under the harness's modules folder, with its whitespace on one line, and
-// the command that the agent types for it.
-type skillCommand struct{ file, text, typed string }
-
 // writeChecks is the skill of the session's workflow, which the module software-factory
 // ships.
 var writeChecks = "software-factory/skills/" + stack.WorkflowEntry(places.Workflow) + "/SKILL.md"
 
-// The other skill files that write the session's commands.
+// The shared skills that write commands of the checks script of the session.
 const (
-	runArtifacts    = "core/skills/run-artifacts/SKILL.md"
 	runningWorkflow = "core/skills/running-a-workflow/SKILL.md"
 	softwareFlow    = "software-factory/skills/running-a-software-workflow/SKILL.md"
-	ledger          = "software-factory/skills/running-a-software-workflow/lib/ledger.cjs"
 )
-
-// skillCommands are the commands that the main agent of the workflow types outside the
-// checks script, each with the text of the skill that writes it. The commands of the
-// checks script are those of [typedCommands], which the skills' text gives.
-var skillCommands = []skillCommand{
-	{runArtifacts, "`/qory/qory artifact pull` first, with no argument", "/qory/qory artifact pull"},
-	{writeChecks, "`<qory> work-item show`", "/qory/qory work-item show"},
-	{runningWorkflow, "`<qory> artifact push questions <folder>/questions.json`", "/qory/qory artifact push questions /tmp/qory-artifacts/questions.json"},
-	{runningWorkflow, "`<qory> run verdict escalate --points <folder>/points.json`", "/qory/qory run verdict escalate --points /tmp/qory-artifacts/points.json"},
-	{runningWorkflow, "`<qory> run verdict changes-requested --points <folder>/points.json`", "/qory/qory run verdict changes-requested --points /tmp/qory-artifacts/points.json"},
-	{writeChecks, "`<qory> run verdict passed`", "/qory/qory run verdict passed"},
-	{runningWorkflow, "<skill folder>/versions.cjs compare <type> <N> <file>...", versions + " compare questions 2 /tmp/qory-artifacts/questions.json"},
-	{writeChecks, "`" + git + " status --porcelain --untracked-files=all`", git + " status --porcelain --untracked-files=all"},
-	{writeChecks, "`" + git + " diff --name-only --no-renames <start commit>`", git + " diff --name-only --no-renames " + sha1},
-	{ledger, "Run " + git + " stash push --include-untracked -- ':/' ':!/.qory'", git + " stash push --include-untracked -- ':/' ':!/.qory'"},
-	{ledger, "Run " + git + " reset --keep ", git + " reset --keep " + sha256},
-}
-
-// placeholders is form as a pattern of the text of a skill or an agent, which writes one or
-// more placeholders for each *, each such as <folder> or '<word>', in single quotes or not,
-// with a space between two: find <folder> -name '<pattern>' for find * -name *. It writes
-// one placeholder for {home}, such as <harness home>.
-func placeholders(form string) *regexp.Regexp {
-	one := `'?<[a-z ]+>'?`
-	pattern := strings.ReplaceAll(regexp.QuoteMeta(form), `\*`, one+"(?: "+one+")*")
-	return regexp.MustCompile(strings.ReplaceAll(pattern, regexp.QuoteMeta("{home}"), one))
-}
-
-// TestCheckWriterCommandsAreTheSkillsCommands compares the allow list with the skills of the
-// harness checkout at QORY_TEST_HARNESS, the harness that qory builds against: each command
-// of [skillCommands] is in its skill in the form of the rule, and the rules run it; each
-// line with a place other than the checks script's is in the file of its place; and the
-// pull of the lock type is in the skills. It is skipped without QORY_TEST_HARNESS.
-func TestCheckWriterCommandsAreTheSkillsCommands(t *testing.T) {
-	harness := os.Getenv("QORY_TEST_HARNESS")
-	if harness == "" {
-		t.Skip("QORY_TEST_HARNESS=<a harness checkout> runs it")
-	}
-	text := map[string]string{}
-	read := func(file string) string {
-		if _, ok := text[file]; !ok {
-			data, err := os.ReadFile(filepath.Join(harness, "modules", file))
-			if err != nil {
-				t.Fatal(err)
-			}
-			text[file] = strings.Join(strings.Fields(string(data)), " ")
-		}
-		return text[file]
-	}
-	for _, c := range skillCommands {
-		read(c.file)
-	}
-	data, err := os.ReadFile(filepath.Join(harness, "modules", runArtifacts))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(strings.Join(strings.Fields(string(data)), " "), "`<qory> artifact pull <type>`") {
-		t.Errorf("%s has no pull of one type, which the rule of the lock type runs", runArtifacts)
-	}
-	m := modelOf(checkWriterSettings(t, map[string]any{}))
-	for _, c := range skillCommands {
-		if !strings.Contains(text[c.file], c.text) {
-			t.Errorf("%s does not write %q", c.file, c.text)
-		}
-		if !m.bash(c.typed) {
-			t.Errorf("the rules deny %q", c.typed)
-		}
-	}
-	// Each line with a place other than the checks script's is in its file as it is, with
-	// a placeholder such as <folder> for each *.
-	for _, f := range render.CheckWriterForms() {
-		if f.Place == "" || strings.HasPrefix(f.Form, "{checks} ") {
-			continue
-		}
-		file := f.Place
-		if file == render.WorkflowSkill {
-			file = writeChecks
-		}
-		if want := placeholders(f.Form); !want.MatchString(read(file)) {
-			t.Errorf("%s does not write %s", file, want)
-		}
-	}
-}
 
 // typedFiles are the files of the harness, under its modules folder, from which the session
 // that writes the locked checks, or its agent with a shell, takes the commands it types: the
@@ -863,8 +773,8 @@ func skillsCommands(t *testing.T, harness, file string) []string {
 //
 // shortcut: of the shared skills, the test reads only the commands of the checks script in
 // [sharedFiles]; their other commands, and those of run-artifacts and exploring-code, are
-// of every workflow and agent, so they are in skillCommands and the forms. Replace this
-// note when a skill marks the commands of each workflow.
+// of every workflow and agent, so they are in allowedForms. Replace this note when a
+// skill marks the commands of each workflow.
 func TestTheSkillsCommandsAreCheckWriterCommands(t *testing.T) {
 	harness := os.Getenv("QORY_TEST_HARNESS")
 	if harness == "" {
