@@ -421,8 +421,8 @@ func writeEvents(t *testing.T, runDir string, lines ...string) {
 }
 
 // TestARefusedHostIsNamedInThePoint: the first line of the point of a red suite has the refused
-// host when the run's events have one in the after step, and the fix is the second line only
-// when the step had a denial.
+// host when the run's events have one in the after step, and the fix is the second line when
+// the step had a denial or the events are not local.
 func TestARefusedHostIsNamedInThePoint(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -443,7 +443,7 @@ func TestARefusedHostIsNamedInThePoint(t *testing.T) {
 		{"a denial of a host with no valid name", []string{afterStarted(3, 2), refusedEvent(4, "bad host", "denied"), afterExited(5, 2)},
 			"The full suite failed: 1 of 2 tests failed.", textPointDenied},
 		{"events that are not local", nil,
-			"The full suite failed: 1 of 2 tests failed.", ""},
+			"The full suite failed: 1 of 2 tests failed.", textPointDenied},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHelper(t)
@@ -467,6 +467,27 @@ func TestARefusedHostIsNamedInThePoint(t *testing.T) {
 				t.Errorf("point %+v, want text %q, fix %q", v.Points[0], c.text, c.fix)
 			}
 		})
+	}
+}
+
+// TestACommandThatCouldNotRunGetsNoConnectionsFix: a suite whose command exited with 126 or
+// 127 gets no fix that points to refused connections, with the run's events here or not;
+// one that exited with 1 in a run whose events are not here gets it.
+func TestACommandThatCouldNotRunGetsNoConnectionsFix(t *testing.T) {
+	for _, c := range []struct {
+		exit    int
+		refused suite.Refused
+		fix     string
+	}{
+		{127, suite.Refused{}, ""},
+		{126, suite.Refused{}, ""},
+		{127, suite.Refused{Local: true, Denied: 1}, ""},
+		{1, suite.Refused{}, textPointDenied},
+	} {
+		got := suite.Outcome{State: suite.Failed, Started: true, ExitCode: c.exit}
+		if p := suitePoint(got, c.refused, 60); p.Fix != c.fix {
+			t.Errorf("exit %d, %+v: fix %q, want %q", c.exit, c.refused, p.Fix, c.fix)
+		}
 	}
 }
 
