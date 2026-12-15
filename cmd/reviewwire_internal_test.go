@@ -604,7 +604,7 @@ func TestAChangeToAgentFilesRaisesAFindingForEachInAReviewAndInVerify(t *testing
 						t.Fatal(err)
 					}
 					p := &reviewJoinPlan{commit: head, base: start, source: filepath.Join(dir, ".git"), copy: copied,
-						project: guard.ProjectPaths(), projectBase: projectBase, verify: verify, stageSlug: "build",
+						project: guard.ProjectPaths(), projectBase: projectBase, verify: verify, stage: buildStage,
 						findings: &findingsRun{poster: newFindingsPoster(l), target: ledgerTarget}}
 					t.Cleanup(p.removeCopy)
 					var out bytes.Buffer
@@ -726,7 +726,7 @@ func TestAChangedAgentFileRaisesANewFinding(t *testing.T) {
 			t.Fatal(err)
 		}
 		p := &reviewJoinPlan{commit: head, base: base, source: filepath.Join(dir, ".git"), copy: copied,
-			project: guard.ProjectPaths(), projectBase: base, stageSlug: "build",
+			project: guard.ProjectPaths(), projectBase: base, stage: buildStage,
 			findings: &findingsRun{poster: newFindingsPoster(l), target: ledgerTarget}}
 		t.Cleanup(p.removeCopy)
 		var out bytes.Buffer

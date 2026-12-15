@@ -114,19 +114,11 @@ func ledgerBase(found contracts.Findings, target contracts.Target, name string) 
 	return ""
 }
 
-// stageNow is the stage of the work item as the run API shows it now: slugName is its
-// name in a finding, as the snapshot gives it, "" for none.
+// stageNow is the stage of the work item as the run API shows it now: id is the stage in a
+// finding, as the findings contract has it.
 type stageNow struct {
-	id, name, slugName string
-	round              int
-}
-
-// slug is the name of the stage in a finding: the snapshot's, else [stageName]'s.
-func (s stageNow) slug() string {
-	if s.slugName != "" {
-		return s.slugName
-	}
-	return stageName(s.name, s.id)
+	id    string
+	round int
 }
 
 // stageOf is the stage of snapshot, false when it has no id, round or number of rounds, or
@@ -136,15 +128,12 @@ func stageOf(snapshot *runapi.Snapshot) (stageNow, bool) {
 	if s.ID == nil || s.Round == nil || s.Rounds == nil || *s.Round < 1 || *s.Round > *s.Rounds {
 		return stageNow{}, false
 	}
-	now := stageNow{id: *s.ID, round: *s.Round}
-	if s.Name != nil {
-		now.name = *s.Name
-	}
-	if s.Slug != nil {
-		now.slugName = *s.Slug
-	}
-	return now, true
+	return stageNow{id: *s.ID, round: *s.Round}, true
 }
+
+// textNoStage starts the stop of a work item whose stage has no id or no valid round: the
+// what of the step that needs the stage follows.
+const textNoStage = "Report the run to the instance admin of Qory Apiary: "
 
 // readStage reads the work item again and returns its stage. The error is [reviewStop]'s
 // form, "so ... did not" with the what of the step that needs the stage.
@@ -155,7 +144,7 @@ func readStage(ctx context.Context, client *runapi.Client, what string) (stageNo
 	}
 	now, ok := stageOf(snapshot)
 	if !ok {
-		return stageNow{}, reviewStop("The work item's stage has no valid round, so "+what, "The work item needs stage.round and stage.rounds with 1 <= round <= rounds")
+		return stageNow{}, reviewStop(textNoStage+what, "The work item needs stage.id, and stage.round from 1 to stage.rounds")
 	}
 	return now, nil
 }
@@ -460,11 +449,11 @@ func (f *findingsRun) postSuite(ctx context.Context, ending suiteEnding) error {
 	if err != nil {
 		return err
 	}
-	return f.postSuiteOf(ctx, stage.slug(), ending)
+	return f.postSuiteOf(ctx, stage.id, ending)
 }
 
-// postSuiteOf is [findingsRun.postSuite] for the stage whose name in a finding is slug.
-func (f *findingsRun) postSuiteOf(ctx context.Context, slug string, ending suiteEnding) error {
+// postSuiteOf is [findingsRun.postSuite] for the stage whose id is stage.
+func (f *findingsRun) postSuiteOf(ctx context.Context, stage string, ending suiteEnding) error {
 	const what = "the session did not end"
 	found, err := f.poster.read(ctx, what)
 	if err != nil {
@@ -473,7 +462,7 @@ func (f *findingsRun) postSuiteOf(ctx context.Context, slug string, ending suite
 	if err := fullWindow(found, what); err != nil {
 		return err
 	}
-	events, err := where{f.target, slug}.suiteEvents(&refs{}, ending, found)
+	events, err := where{f.target, stage}.suiteEvents(&refs{}, ending, found)
 	if err != nil {
 		return reviewStop("The findings of the work item do not pass qory's checks, so qory posted no finding of the suite", shownError(err))
 	}
@@ -583,7 +572,7 @@ const codeOpenBlocking = "open_blocking_findings"
 // round of the review join after Verify also has the findings from the verification and
 // from the step results, see [where.verificationEvents] and [where.stepEvents].
 func (f *findingsRun) roundEvents(p *reviewJoinPlan, found contracts.Findings, reports bool) ([]contracts.FindingsPostEvent, error) {
-	w := where{f.target, p.stageSlug}
+	w := where{f.target, p.stage}
 	// A changed-files list that was not read makes every role of the group expected.
 	byPath := p.roles
 	if p.changedErr == nil {
@@ -593,9 +582,9 @@ func (f *findingsRun) roundEvents(p *reviewJoinPlan, found contracts.Findings, r
 	var events []contracts.FindingsPostEvent
 	if reports {
 		var read []roleReport
-		for _, role := range expectedRoles(p.roles, byPath, found, p.stageSlug) {
+		for _, role := range expectedRoles(p.roles, byPath, found, p.stage) {
 			report, err := reviewround.Read(p.reports, role+".json", role, maskText)
-			read = append(read, readRoleReport(role, report, err, found, p.stageSlug))
+			read = append(read, readRoleReport(role, report, err, found, p.stage))
 		}
 		var err error
 		if events, err = w.reportsEvents(r, read, found); err != nil {
@@ -646,7 +635,7 @@ func (f *findingsRun) finishReview(ctx context.Context, p *reviewJoinPlan) error
 	if err != nil || recorded {
 		return err
 	}
-	verdict, err := roundVerdict(p.stageSlug, answer, after)
+	verdict, err := roundVerdict(p.stage, answer, after)
 	if err != nil {
 		return reviewStop("The answer of the findings does not pass qory's checks, so the review did not end", shownError(err))
 	}

@@ -18,43 +18,33 @@ import (
 	"github.com/qoryai/qory/internal/suite"
 )
 
+// stageA is the id of a stage of the work item, as a finding has it.
+const stageA = "st_aaaaaaaaaa"
+
 // stagedRun is a findingsRun of a work item whose stage has a round, over calls.
 func stagedRun(t *testing.T, calls findingsCalls) *findingsRun {
 	t.Helper()
 	var snapshot runapi.Snapshot
-	if err := json.Unmarshal([]byte(`{"stage":{"id":"st_aaa","name":"Build","slug":"build","round":2,"rounds":3,"state":null}}`), &snapshot); err != nil {
+	if err := json.Unmarshal([]byte(`{"stage":{"id":"st_8w3k0q9t2v","name":"Build","slug":"build","round":2,"rounds":3,"state":null}}`), &snapshot); err != nil {
 		t.Fatal(err)
 	}
 	return &findingsRun{poster: newFindingsPoster(calls), code: &codeRun{snapshot: &snapshot}, target: ledgerTarget}
 }
 
-// TestTheStageNameInAFindingComesFromTheSnapshot: a red suite raises its finding on the
-// stage name that GET work-item gives in stage.slug, over the name qory would make from the
-// stage's name: for "İstanbul", whose lower case differs in Go and in Elixir, and for two
-// stages whose names make one name, which Qory Apiary replaces by each stage's id. A
-// snapshot without stage.slug, null or "" takes the name made from the stage's name.
-func TestTheStageNameInAFindingComesFromTheSnapshot(t *testing.T) {
+// TestTheStageInAFindingIsTheStageID: a red suite raises its finding on the id of the stage
+// that GET work-item gives, whatever the stage's name and slug, as the findings contract
+// has the stage.
+func TestTheStageInAFindingIsTheStageID(t *testing.T) {
 	for _, c := range []struct {
 		name, stage, want string
 	}{
-		{"İ", `{"id":"st_aaa","name":"İstanbul","slug":"i-stanbul","round":1,"rounds":2}`, "i-stanbul"},
-		{"a shared name", `{"id":"st_aaa","name":"Code review","slug":"aaa","round":1,"rounds":2}`, "aaa"},
-		{"the other stage of the shared name", `{"id":"st_bbb","name":"Code-review","slug":"bbb","round":1,"rounds":2}`, "bbb"},
-		{"no slug", `{"id":"st_aaa","name":"Code review","round":1,"rounds":2}`, "code-review"},
-		{"a null slug", `{"id":"st_aaa","name":"Code review","slug":null,"round":1,"rounds":2}`, "code-review"},
-		{"an empty slug", `{"id":"st_aaa","name":"Code review","slug":"","round":1,"rounds":2}`, "code-review"},
+		{"a slug", `{"id":"st_8w3k0q9t2v","name":"Code review","slug":"code-review","round":1,"rounds":2}`, "st_8w3k0q9t2v"},
+		{"no slug", `{"id":"st_3x7n1p5r9z","name":"Code review","round":1,"rounds":2}`, "st_3x7n1p5r9z"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var snapshot runapi.Snapshot
 			if err := json.Unmarshal([]byte(`{"stage":`+c.stage+`}`), &snapshot); err != nil {
 				t.Fatal(err)
-			}
-			now, ok := stageOf(&snapshot)
-			if !ok || now.slug() != c.want {
-				t.Fatalf("the stage is %+v (%v) with the name %q, want %q", now, ok, now.slug(), c.want)
-			}
-			if c.want != "code-review" && stageName(now.name, now.id) == c.want {
-				t.Fatalf("the name made from %q is %q too, so the case does not show which one wins", now.name, c.want)
 			}
 			api := newFakeAPI(t)
 			api.stage = c.stage
@@ -169,11 +159,11 @@ func TestAReviewPlanStopsWhenTheFindingsAreNotRead(t *testing.T) {
 // out when the group has none or the run has no findings.
 func TestPreviousFindingsFileHoldsTheFindingsOfTheGroupAndNoOtherFile(t *testing.T) {
 	mine := apiaryFinding("f1", sourceReviewer, "code-reviewer", stateOpen)
-	mine.Stage = "a"
+	mine.Stage = stageA
 	foreign := apiaryFinding("f2", sourceReviewer, "other-reviewer", stateOpen)
-	foreign.Stage = "a"
+	foreign.Stage = stageA
 	elsewhere := apiaryFinding("f3", sourceReviewer, "code-reviewer", stateOpen)
-	elsewhere.Stage = "verify"
+	elsewhere.Stage = verifyStage
 	for _, c := range []struct {
 		name   string
 		run    bool
@@ -185,7 +175,7 @@ func TestPreviousFindingsFileHoldsTheFindingsOfTheGroupAndNoOtherFile(t *testing
 		{"no findings in the run", false, []contracts.Finding{mine}, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			p := &reviewJoinPlan{round: 2, stageSlug: "a", roles: []string{"code-reviewer", "test-reviewer"}, found: listing(c.listed...)}
+			p := &reviewJoinPlan{round: 2, stage: stageA, roles: []string{"code-reviewer", "test-reviewer"}, found: listing(c.listed...)}
 			if c.run {
 				p.findings = &findingsRun{}
 			}
@@ -276,7 +266,7 @@ func TestAFindingsRunPostsTheBranchBaseOfABuildRun(t *testing.T) {
 // suiteFinding is an open check finding suite of the stage a, as a GET lists it.
 func suiteFinding() contracts.Finding {
 	f := apiaryFinding("f4", sourceCheck, checkSuite, stateOpen)
-	f.Stage = "a"
+	f.Stage = stageA
 	return f
 }
 
@@ -322,7 +312,7 @@ func TestASuiteThatEndedIsPostedAsTheFindingSuite(t *testing.T) {
 				if err := r.findings.postSuite(t.Context(), ending); err != nil {
 					t.Fatal(err)
 				}
-			} else if err := r.findings.postSuiteOf(t.Context(), "a", ending); err != nil {
+			} else if err := r.findings.postSuiteOf(t.Context(), stageA, ending); err != nil {
 				t.Fatal(err)
 			}
 			if c.fault && (ending.State != suite.Failed || ending.Point != textPointNoAfter) {
@@ -393,7 +383,7 @@ func TestABuildRoundWithNoEventsPostsItsBase(t *testing.T) {
 			var lines []string
 			f.poster.said = func(line string) { lines = append(lines, line) }
 			f.begin(c.branch, true)
-			if err := f.postSuiteOf(t.Context(), "a", endingOf(nil, suite.Outcome{State: suite.Passed}, nil)); err != nil {
+			if err := f.postSuiteOf(t.Context(), stageA, endingOf(nil, suite.Outcome{State: suite.Passed}, nil)); err != nil {
 				t.Fatal(err)
 			}
 			if len(fake.bodies) != c.wantPosts {
@@ -426,5 +416,21 @@ func TestASkippedSuiteAndARoundWithNoReplyPostTheBase(t *testing.T) {
 	gets := fake.gets
 	if err := f.postBases(t.Context(), testWhat); err != nil || len(fake.bodies) != 1 || fake.gets != gets {
 		t.Errorf("a second call returns %v, %d posts and %d GETs, want no post and no GET", err, len(fake.bodies), fake.gets-gets)
+	}
+}
+
+// TestAStageWithNoIDStopsTheStep: a work item whose stage has a round and no id gives no
+// stage, and the stop starts with its fix and names stage.id.
+func TestAStageWithNoIDStopsTheStep(t *testing.T) {
+	api := newFakeAPI(t)
+	api.stage = `{"name":"Build","round":1,"rounds":2}`
+	client, err := (&findingsRun{run: apiRun{api: api}}).client("the review did not start")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = readStage(t.Context(), client, "the review did not start")
+	want := "Report the run to the instance admin of Qory Apiary: the review did not start\n  The work item needs stage.id, and stage.round from 1 to stage.rounds"
+	if err == nil || !strings.HasPrefix(err.Error(), want) {
+		t.Errorf("the stop is %v, want %q", err, want)
 	}
 }

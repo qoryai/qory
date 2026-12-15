@@ -31,6 +31,7 @@ const (
 	textNoStartReference = "Version %d of the artifact %s has %d top-level references to commit %s of %s, not 1."
 	textNoStartFile      = "Version %d of the artifact %s has no one JSON file of at most %d bytes."
 	textNoApproved       = "The approved version of the artifact %s is not in the artifact's index."
+	textNoPlace          = "Report the run to the instance admin of Qory Apiary: the run documents have no write_place" + codeUsed
 	textOutputTypeName   = "Report the run to the instance admin of Qory Apiary: an output type is no name.\n  The stage lists the output type %s, not a name of a-z, 0-9 and single hyphens that starts with a letter and has at most 64 characters" + codeUsed
 )
 
@@ -88,8 +89,10 @@ func setupClient(ctx context.Context, run openedRun, deadline time.Time) (*runap
 
 // readBranch reads the branch of the work item that r's run is for, on this machine and
 // before the fetch: where the run starts, per repository, and which pushed commits are a
-// cancelled run's. With a listed change request in the working folder, the branch is its
-// write_path, and the fetch reads its start at the forge. It is nil with no branch step, for a run that [codeRun.readWorkItem]
+// cancelled run's. The branch is the ref of the documents' write place, at any access, and
+// documents with no write place stop the run with [textNoPlace]. With a listed change
+// request in the working folder, the branch is its write_path, and the fetch reads its start
+// at the forge. It is nil with no branch step, for a run that [codeRun.readWorkItem]
 // read no work item for, or that has no target version on the system of its repositories.
 // Each error ends with [codeUsed]. The reads end at deadline, the end of the run's setup,
 // and have no such end when deadline is zero.
@@ -111,7 +114,12 @@ func (r *codeRun) readBranch(ctx context.Context, run openedRun, deadline time.T
 
 	index = deliveredIndex(index, r.deliver)
 
-	branch := &preparation.WorkBranch{Ref: preparation.WorkItemRef(r.workItem)}
+	// The documents' write place is the work item's branch: Qory Apiary sets it on every run
+	// of a work item that has a target, and qory has no other rule for the branch.
+	if r.writePlace == nil || r.writePlace.Ref == "" {
+		return nil, errors.New(textNoPlace)
+	}
+	branch := &preparation.WorkBranch{Ref: r.writePlace.Ref, Place: r.writePlace.Ref, Collection: r.writePlace.Collection}
 	pushed := snapshot.PushedCommits
 	var later []string
 	if len(r.target.Listed) > 0 {
@@ -129,7 +137,10 @@ func (r *codeRun) readBranch(ctx context.Context, run openedRun, deadline time.T
 		return nil, fmt.Errorf(textNoStart, fmt.Sprintf(textNoApproved, shownText(artifact)))
 	}
 	if version != nil {
-		commit, skipped, err := startCommit(ctx, client, version, artifact, sameRunVersions(index, r.targetRef, version), pushed, r.targetRef)
+		// The version's run pushed its commits to the write place: a push of that run to
+		// another place, such as a person's branch in the same repository, is no start.
+		placed, at := onPlace(pushed, *r.writePlace)
+		commit, skipped, err := startCommit(ctx, client, version, artifact, sameRunVersions(index, r.targetRef, version), placed, r.targetRef)
 		if err != nil {
 			return nil, err
 		}
@@ -141,7 +152,7 @@ func (r *codeRun) readBranch(ctx context.Context, run openedRun, deadline time.T
 		// replaces it.
 		pushed = slices.Clone(pushed)
 		for _, i := range skipped {
-			pushed[i].Cancelled = true
+			pushed[at[i]].Cancelled = true
 		}
 	}
 
@@ -150,6 +161,17 @@ func (r *codeRun) readBranch(ctx context.Context, run openedRun, deadline time.T
 	}
 
 	return branch, nil
+}
+
+// onPlace is the entries of pushed for place, its collection and branch, and the index in
+// pushed of each.
+func onPlace(pushed []runapi.PushedEntry, place contracts.WritePlace) (placed []runapi.PushedEntry, at []int) {
+	for i, e := range pushed {
+		if e.Collection == place.Collection && e.WritePath == place.Ref {
+			placed, at = append(placed, e), append(at, i)
+		}
+	}
+	return placed, at
 }
 
 // pushedStarts sets what the work item's record of pushed commits gives branch: Pushed, every
@@ -166,7 +188,7 @@ func pushedStarts(branch *preparation.WorkBranch, pushed []runapi.PushedEntry, l
 				"  The list of pushed commits has %s, which is not a full commit id, so the run did not start%s", shownText(entry.Commit), codeUsed)
 		}
 
-		landed := preparation.Landed{System: entry.System, Path: entry.Path, Commit: entry.Commit,
+		landed := preparation.Landed{System: entry.System, Path: entry.Path, Commit: entry.Commit, Collection: entry.Collection, WritePath: entry.WritePath,
 			Later: entry.StageID != nil && slices.Contains(later, *entry.StageID)}
 		if entry.Cancelled {
 			branch.Cancelled = append(branch.Cancelled, landed)

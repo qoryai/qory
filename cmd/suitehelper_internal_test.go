@@ -161,7 +161,7 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		http.NotFound(w, r)
 	case r.Method == http.MethodGet && path == "/work-item":
-		stage := cmp.Or(f.stage, `{"id":"st_aaa","name":"Build","slug":"build","round":1,"rounds":2}`)
+		stage := cmp.Or(f.stage, `{"id":"st_8w3k0q9t2v","name":"Build","slug":"build","round":1,"rounds":2}`)
 		_, _ = fmt.Fprintf(w, `{"version":1,"work_item":{"id":"w","number":1},"run":{"id":"r1"},"stage":%s,"inputs":[],"outputs":[],"verdict":null,"pushed_commits":[]}`, stage)
 	case r.Method == http.MethodPost && path == "/verdict":
 		body, _ := io.ReadAll(r.Body)
@@ -1015,7 +1015,7 @@ func TestAStopDuringTheAfterStepPostsTheFindingOfTheSuite(t *testing.T) {
 	h.api.verdictDelay = 1200 * time.Millisecond
 	fake := newFakeApiary()
 	var snapshot runapi.Snapshot
-	if err := json.Unmarshal([]byte(`{"stage":{"id":"st_aaa","name":"Build","slug":"build","round":1,"rounds":2,"state":null}}`), &snapshot); err != nil {
+	if err := json.Unmarshal([]byte(`{"stage":{"id":"st_8w3k0q9t2v","name":"Build","slug":"build","round":1,"rounds":2,"state":null}}`), &snapshot); err != nil {
 		t.Fatal(err)
 	}
 	var verdictsBefore int
@@ -1035,8 +1035,8 @@ func TestAStopDuringTheAfterStepPostsTheFindingOfTheSuite(t *testing.T) {
 		t.Fatalf("the posts are %+v, want one with one event", fake.bodies)
 	}
 	e := fake.bodies[0].Events[0]
-	if e.Kind != eventRaise || e.By != checkSuite || e.Stage != "build" || e.Point != textPointStopped {
-		t.Errorf("the event is %+v, want a raise of suite on the stage build with the point of a stopped suite", e)
+	if e.Kind != eventRaise || e.By != checkSuite || e.Stage != buildStage || e.Point != textPointStopped {
+		t.Errorf("the event is %+v, want a raise of suite on the stage %s with the point of a stopped suite", e, buildStage)
 	}
 	if len(h.api.verdicts()) != 1 || verdictsBefore != 1 {
 		t.Errorf("%d verdicts posted, %d before the finding, want 1 and 1", len(h.api.verdicts()), verdictsBefore)

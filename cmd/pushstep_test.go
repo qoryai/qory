@@ -252,7 +252,18 @@ func (a *pushAPI) addDeliveredBy(writer, typ, filename string, content []byte) {
 }
 
 // recordedRow is a row of the run's list of pushed commits.
-type recordedRow struct{ System, Path, Commit string }
+type recordedRow struct {
+	System     string `json:"system"`
+	Path       string `json:"path"`
+	Collection string `json:"collection"`
+	WritePath  string `json:"write_path"`
+	Commit     string `json:"commit"`
+}
+
+// placeRow is the row of commit on acme/site in the write place of the run's documents.
+func placeRow(commit string) recordedRow {
+	return recordedRow{System: proxygittest.Host, Path: "acme/site", Collection: "R_1001", WritePath: recordBranch, Commit: commit}
+}
 
 // recordedPush is POST pushed-commits as Qory Apiary handles it: 400 for a body that is not
 // the contract's, else a row for each commit not in the list yet, and 204.
@@ -273,7 +284,7 @@ func (a *pushAPI) recordedPush(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, row := range body.Repositories {
-		if !full.MatchString(row.Commit) || row.System == "" || row.Path == "" {
+		if !full.MatchString(row.Commit) || row.System == "" || row.Path == "" || row.Collection == "" || row.WritePath == "" {
 			failing(w, http.StatusBadRequest, "invalid_request", "")
 			return
 		}
@@ -299,8 +310,8 @@ func (a *pushAPI) reports() (calls int, rows []recordedRow) {
 func (a *pushAPI) pushedRows() string {
 	entries := []map[string]any{}
 	for i, row := range a.rows {
-		entries = append(entries, map[string]any{"system": row.System, "path": row.Path, "commit": row.Commit,
-			"run_id": a.rowRuns[i], "cancelled": false, "at": "2026-11-02T09:00:00Z"})
+		entries = append(entries, map[string]any{"system": row.System, "path": row.Path, "collection": row.Collection, "write_path": row.WritePath,
+			"commit": row.Commit, "run_id": a.rowRuns[i], "cancelled": false, "at": "2026-11-02T09:00:00Z"})
 	}
 	raw, _ := json.Marshal(entries)
 	return string(raw)
@@ -1802,7 +1813,7 @@ func (p *pushRepo) earlierPush(t *testing.T) string {
 func TestACancelledRunsCommitIsReplacedWithALease(t *testing.T) {
 	p := newPushRepo(t, "write")
 	old := p.earlierPush(t)
-	p.api.pushedCommits = fmt.Sprintf(`[{"system":%q,"path":"acme/site","commit":%q,"run_id":"run_old","cancelled":true,"at":"2026-11-16T09:00:00Z"}]`, proxygittest.Host, old)
+	p.api.pushedCommits = fmt.Sprintf(`[{"system":%q,"path":"acme/site","collection":"R_1001","write_path":"qory/wi_8Kx2mQ4vT9","commit":%q,"run_id":"run_old","cancelled":true,"at":"2026-11-16T09:00:00Z"}]`, proxygittest.Host, old)
 
 	r := p.run(t, writesAndCommits(t), nil)
 	r.wantsClose(t, event.StateSucceeded, 0)
@@ -1827,7 +1838,7 @@ func TestACancelledRunsCommitIsReplacedWithALease(t *testing.T) {
 func TestARunStartsAtAnEarlierRunsCommit(t *testing.T) {
 	p := newPushRepo(t, "write")
 	old := p.earlierPush(t)
-	p.api.pushedCommits = fmt.Sprintf(`[{"system":%q,"path":"acme/site","commit":%q,"run_id":"run_old","cancelled":false,"at":"2026-11-16T09:00:00Z"}]`, proxygittest.Host, old)
+	p.api.pushedCommits = fmt.Sprintf(`[{"system":%q,"path":"acme/site","collection":"R_1001","write_path":"qory/wi_8Kx2mQ4vT9","commit":%q,"run_id":"run_old","cancelled":false,"at":"2026-11-16T09:00:00Z"}]`, proxygittest.Host, old)
 
 	r := p.run(t, writesAndCommits(t), nil)
 	r.wantsClose(t, event.StateSucceeded, 0)
@@ -1847,7 +1858,7 @@ func TestARunStartsAtAnEarlierRunsCommit(t *testing.T) {
 func TestACommitOfNoCancelledRunStopsTheLease(t *testing.T) {
 	p := newPushRepo(t, "write")
 	old := p.earlierPush(t)
-	p.api.pushedCommits = fmt.Sprintf(`[{"system":%q,"path":"acme/site","commit":%q,"run_id":"run_old","cancelled":false,"at":"2026-11-16T09:00:00Z"}]`, proxygittest.Host, old)
+	p.api.pushedCommits = fmt.Sprintf(`[{"system":%q,"path":"acme/site","collection":"R_1001","write_path":"qory/wi_8Kx2mQ4vT9","commit":%q,"run_id":"run_old","cancelled":false,"at":"2026-11-16T09:00:00Z"}]`, proxygittest.Host, old)
 	other := tempDir(t)
 	proxygittest.Git(t, other, "clone", "--quiet", p.bare, ".")
 	proxygittest.Git(t, other, "checkout", "--quiet", "qory/"+workItem)
@@ -1882,7 +1893,7 @@ func TestACommitThatNoVersionConfirmsIsReplacedWithALease(t *testing.T) {
 	proxygittest.Git(t, other, "push", "--quiet", "origin", "HEAD:refs/heads/qory/"+workItem)
 	b := p.branchHead(t)
 	p.api.mu.Lock()
-	p.api.rows = append(p.api.rows, recordedRow{System: p.api.rows[0].System, Path: p.api.rows[0].Path, Commit: b})
+	p.api.rows = append(p.api.rows, placeRow(b))
 	p.api.rowRuns = append(p.api.rowRuns, first.runID)
 	p.api.mu.Unlock()
 

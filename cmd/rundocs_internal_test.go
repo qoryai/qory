@@ -481,6 +481,41 @@ func TestARunCodesLinesShowTheHarnessByItsPhrase(t *testing.T) {
 	}
 }
 
+// TestTheStartLineShowsTheProcessAndWhatStartedIt is documents with a process, a trigger and
+// started_by: the start line and the line of a later session end with them, and documents
+// with none show no more than before.
+func TestTheStartLineShowsTheProcessAndWhatStartedIt(t *testing.T) {
+	start := "qory run: the run run_1 starts the workflow example of the checkout's harness on claude"
+	for _, c := range []struct {
+		trigger   string
+		process   *contracts.RunProcess
+		startedBy *contracts.StartedBy
+		want      string
+	}{
+		{"", nil, nil, ""},
+		{contracts.TriggerTakeIn, &contracts.RunProcess{ID: "pr_6t2m9k4v0q", Stage: "st_8w3k0q9t2v"}, nil,
+			", process pr_6t2m9k4v0q at stage st_8w3k0q9t2v, trigger take_in"},
+		{contracts.TriggerEvent, &contracts.RunProcess{ID: "pr_6t2m9k4v0q", Stage: "st_8w3k0q9t2v"}, &contracts.StartedBy{Event: "case.replied"},
+			", process pr_6t2m9k4v0q at stage st_8w3k0q9t2v, trigger event case.replied"},
+		{contracts.TriggerProcess, &contracts.RunProcess{ID: "pr_6t2m9k4v0q", Stage: "st_8w3k0q9t2v"},
+			&contracts.StartedBy{Run: "0b7f5e2c-4a3d-4e8b-9c1f-2d6a8b0e4f31", Process: "pr_2m8k4v0q6t"},
+			", process pr_6t2m9k4v0q at stage st_8w3k0q9t2v, trigger process from run 0b7f5e2c-4a3d-4e8b-9c1f-2d6a8b0e4f31 of process pr_2m8k4v0q6t"},
+	} {
+		hidden := false
+		r, err := codeRunOf(contracts.Documents{Inputs: json.RawMessage(`{}`), Workflow: "example", HarnessHidden: &hidden, RunSettings: &contracts.RunSettings{Runtime: "claude"},
+			Trigger: c.trigger, Process: c.process, StartedBy: c.startedBy})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := r.startLine("run_1"); got != start+c.want {
+			t.Errorf("got  %q\nwant %q", got, start+c.want)
+		}
+		if got, want := fmt.Sprintf(textLaterStarts, 2, r.workflow, r.runtime)+r.processText(), "session 2 starts the workflow example on claude"+c.want; got != want {
+			t.Errorf("got  %q\nwant %q", got, want)
+		}
+	}
+}
+
 // TestAMissingWorkflowEndsTheRunWithItsReason is workflowArgs for a harness with no skill
 // or command example: a [*reasonError] of workflow_not_in_harness, whose line shows the
 // checkout's harness with the target's path, as the repository when the target is on

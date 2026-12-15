@@ -49,6 +49,9 @@ type startAPI struct {
 	// version, av_n, that another run, r2, wrote in the work item's stage after av_1, with no
 	// file.
 	notes bool
+	// otherPlace is a commit that run r pushed to the branch pr-34 of acme/site, a place other
+	// than the write place, listed second: "" for none.
+	otherPlace string
 }
 
 // branchAPI serves a run API whose work item has one version of pull-request, with file as
@@ -87,10 +90,16 @@ func (a startAPI) serve(t *testing.T) string {
 		if !ok {
 			path, commit = "acme/site", p
 		}
-		entries = append(entries, map[string]any{"system": proxygittest.Host, "path": path, "commit": commit, "run_id": "r", "stage_id": "st_a", "cancelled": false, "at": "2026-11-02T09:00:00Z"})
+		entries = append(entries, map[string]any{"system": proxygittest.Host, "path": path, "collection": "R_1001", "write_path": "qory/" + workItem,
+			"commit": commit, "run_id": "r", "stage_id": "st_a", "cancelled": false, "at": "2026-11-02T09:00:00Z"})
+	}
+	if a.otherPlace != "" {
+		entries = slices.Insert(entries, min(1, len(entries)), map[string]any{"system": proxygittest.Host, "path": "acme/site", "collection": "R_1001", "write_path": "pr-34",
+			"commit": a.otherPlace, "run_id": "r", "stage_id": "st_a", "cancelled": false, "at": "2026-11-02T09:00:00Z"})
 	}
 	for _, commit := range a.later {
-		entries = append(entries, map[string]any{"system": proxygittest.Host, "path": "acme/site", "commit": commit, "run_id": "r2", "cancelled": a.laterCancelled, "at": "2026-11-03T09:00:00Z"})
+		entries = append(entries, map[string]any{"system": proxygittest.Host, "path": "acme/site", "collection": "R_1001", "write_path": "qory/" + workItem,
+			"commit": commit, "run_id": "r2", "cancelled": a.laterCancelled, "at": "2026-11-03T09:00:00Z"})
 		if a.laterStage != "" {
 			entries[len(entries)-1]["stage_id"] = a.laterStage
 		}
@@ -214,6 +223,47 @@ func TestARunWithNoBranchVersionCreatesTheBranch(t *testing.T) {
 	}
 	if want := "fetch " + proxygittest.Host + "/acme/site at " + ref; !stepNamed(steps, "fetch", want) {
 		t.Errorf("no fetch step %q in %+v", want, steps)
+	}
+}
+
+// TestARunWorksOnTheBranchOfItsWritePlace is a write place whose ref is not qory/<work item
+// id>: the run creates and works on that branch, at any access, and reads no branch name of
+// its own.
+func TestARunWorksOnTheBranchOfItsWritePlace(t *testing.T) {
+	for _, access := range []string{"write", "write-no-push", "read"} {
+		t.Run(access, func(t *testing.T) {
+			h, first, _, _ := versionRepository(t)
+			ref := "qory/" + workItem + "-review"
+			out, err, n, steps := runOnBranchWith(t, h, first, branchAPI(t, ""), func(d map[string]any) {
+				d["access"] = access
+				d["write_place"] = map[string]any{"collection": "R_1001", "kind": "work_branch", "ref": ref}
+			})
+			if !n.joined {
+				t.Fatalf("%v (exit %d), want the join\n%s", err, cmd.ExitCode(err), out)
+			}
+			if got := gitOut(t, h.dir, "symbolic-ref", "--short", "HEAD"); got != ref {
+				t.Errorf("the branch is %s, want %s", got, ref)
+			}
+			if want := "fetch " + proxygittest.Host + "/acme/site at " + ref; !stepNamed(steps, "fetch", want) {
+				t.Errorf("no fetch step %q in %+v", want, steps)
+			}
+		})
+	}
+}
+
+// TestARunWithNoWritePlaceStops is a run of a work item with a target whose documents have
+// no write place: the run stops before the fetch, as qory has no other rule for the branch.
+func TestARunWithNoWritePlaceStops(t *testing.T) {
+	h, first, _, _ := versionRepository(t)
+	out, err, n, _ := runOnBranchWith(t, h, first, branchAPI(t, ""), func(d map[string]any) {
+		d["write_place"] = nil
+	})
+	if n.joined || err == nil {
+		t.Fatalf("the run joined: %v\n%s", err, out)
+	}
+	wants(t, out, "Report the run to the instance admin of Qory Apiary: the run documents have no write_place")
+	if strings.Contains(out, "qory run: fetched") {
+		t.Errorf("the run fetched the target:\n%s", out)
 	}
 }
 
@@ -385,6 +435,32 @@ func TestALaterStagesPushOnUnconfirmedWorkMovesNoRun(t *testing.T) {
 	}
 	if got := gitOut(t, h.dir, "rev-parse", "HEAD"); got != head {
 		t.Errorf("the working folder is at %s, want the approved commit %s", got, head)
+	}
+}
+
+// TestAPushToAnotherPlaceMovesNoRun is a version of run r, which pushed its commit to the write
+// place, then a commit to a person's branch pr-34 of the same repository, then one to the write
+// place that no version confirms: the run starts at the version's commit. The push to pr-34 is
+// no start, and the unconfirmed push, the third entry, counts as a cancelled run's.
+func TestAPushToAnotherPlaceMovesNoRun(t *testing.T) {
+	h, first, head, _ := versionRepository(t)
+	work := tempDir(t)
+	proxygittest.Git(t, work, "clone", "--quiet", filepath.Join(h.server.Root, "acme", "site.git"), ".")
+	var commits []string
+	for _, name := range []string{"unconfirmed", "persons"} {
+		writeFile(t, filepath.Join(work, name+".txt"), name+"\n")
+		commitAll(t, work, name)
+		commits = append(commits, proxygittest.Git(t, work, "rev-parse", "HEAD"))
+	}
+	proxygittest.Git(t, work, "push", "--quiet", "origin", "main")
+
+	api := startAPI{file: branchDocument(t, head), pushed: []string{head, commits[0]}, otherPlace: commits[1]}
+	out, err, n, _ := runOnBranch(t, h, first, api.serve(t))
+	if !n.joined {
+		t.Fatalf("%v (exit %d), want the join\n%s", err, cmd.ExitCode(err), out)
+	}
+	if got := gitOut(t, h.dir, "rev-parse", "HEAD"); got != head {
+		t.Errorf("the working folder is at %s, want the version's commit %s", got, head)
 	}
 }
 

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -159,8 +160,16 @@ type codeRun struct {
 	changeRequests []changeRequestEntry
 	// refused is the refusal of documents that the run opens for and then closes failed with
 	// run_documents_invalid before its first session, so the control plane shows why: a change
-	// request that the run cannot write to. nil for none.
+	// request or a write place that the run cannot write to. nil for none.
 	refused error
+	// writePlace is the documents' write_place, nil for none: its ref is the branch of the
+	// run's work item, see [codeRun.readBranch].
+	writePlace *contracts.WritePlace
+	// process, trigger and startedBy are the documents' process, trigger and started_by, which
+	// the run's start line and the line of each later session show, see [codeRun.processText].
+	process   *contracts.RunProcess
+	trigger   string
+	startedBy *contracts.StartedBy
 
 	// runNumber is the run's number on the server, and snapshot the work item snapshot
 	// that the run read at its start, nil for none: [codeRun.readWorkItem] sets both.
@@ -277,6 +286,7 @@ func codeRunOf(doc contracts.Documents) (*codeRun, error) {
 		r.named = source.NewNamed(r.phrase())
 	}
 	r.deliver = doc.Deliver
+	r.writePlace, r.process, r.trigger, r.startedBy = doc.WritePlace, doc.Process, doc.Trigger, doc.StartedBy
 	r.changeRequests = entries
 	if doc.Build != nil {
 		if err := buildChecked(doc.Build); err != nil {
@@ -390,7 +400,8 @@ func harnessFor(h *contracts.HarnessDocument, runtime string) ([]byte, error) {
 // next makes r the run of the session that a, a next-session answer of Qory Apiary's,
 // starts: its runtime and compose flags, from a's model choice, else the runtime of the
 // documents' run settings, see [provisioner.SettingsOf]; its model key, workflow,
-// inputs, time limit and the full_suite of its type_settings; and the harness document
+// inputs, time limit and the full_suite of its type_settings; its process, trigger and
+// started_by, when a has them, else those of the session before; and the harness document
 // written for its runtime. A runtime that a run code does not run on, inputs that
 // [checkInputs] stops, and inputs for another work item, see [codeRun.sameWorkItem], stop
 // the session before anything of it starts.
@@ -411,6 +422,13 @@ func (r *codeRun) next(a contracts.NextSessionAnswer) error {
 	}
 	r.runtime, r.settings, r.harness, r.modelCredential = runtime, settings, harness, a.ModelProviderCredentialName
 	r.workflow, r.inputs, r.minutes, r.fullSuite = a.Workflow, a.Inputs, a.TimeLimitMinutes, fullSuiteIn(a.TypeSettings)
+	if a.Process != nil {
+		r.process = a.Process
+	}
+	r.trigger = cmp.Or(a.Trigger, r.trigger)
+	if a.StartedBy != nil {
+		r.startedBy = a.StartedBy
+	}
 	return nil
 }
 
@@ -861,7 +879,29 @@ func (r *codeRun) sessionLimit() time.Duration {
 
 // startLine is the line qory run prints once the answer to the run code is read.
 func (r *codeRun) startLine(runID string) string {
-	return fmt.Sprintf("qory run: the run %s starts the workflow %s of %s on %s", runID, r.workflow, r.phrase(), r.runtime)
+	return fmt.Sprintf("qory run: the run %s starts the workflow %s of %s on %s", runID, r.workflow, r.phrase(), r.runtime) + r.processText()
+}
+
+// processText is the process of r and what started it, as the end of a line that names the
+// workflow of a session shows them: ", process <id> at stage <id>", then ", trigger
+// <trigger>" with the event, or the run and its process, that started the process; "" for
+// documents with none of them. A later session's line shows that session's values, see
+// [codeRun.next].
+func (r *codeRun) processText() string {
+	var b strings.Builder
+	if r.process != nil {
+		fmt.Fprintf(&b, ", process %s at stage %s", shownText(r.process.ID), shownText(r.process.Stage))
+	}
+	if r.trigger != "" {
+		fmt.Fprintf(&b, ", trigger %s", shownText(r.trigger))
+	}
+	if s := r.startedBy; s != nil && s.Event != "" {
+		fmt.Fprintf(&b, " %s", shownText(s.Event))
+	}
+	if s := r.startedBy; s != nil && s.Run != "" {
+		fmt.Fprintf(&b, " from run %s of process %s", shownText(s.Run), shownText(s.Process))
+	}
+	return b.String()
 }
 
 // inputsDir makes a new folder in/, mode 0700, in a new temporary folder, for r's
@@ -896,7 +936,8 @@ const inputsMember = "qory"
 // a run code, and all that inputs.json has for a run with a run key and no run code, or
 // for a person's run. Each field is one member, always written, except BranchBase,
 // MergeStart, UnfinishedMergeCommits, Workflow, ReviewSession, StepResults, Outbox,
-// RuntimeLimits, PreviousSession and ChangeRequests, and Outputs, which is no member.
+// RuntimeLimits, PreviousSession, ChangeRequests, Process, Trigger and StartedBy, and
+// Outputs, which is no member.
 type qoryInputs struct {
 	// RunID is the id of the run, the same as the session's QORY_RUN_ID.
 	RunID string `json:"run_id"`
@@ -948,6 +989,12 @@ type qoryInputs struct {
 	// ChangeRequests is each change request of the documents that the run writes to, with
 	// its folder, see [changeRequestEntry]; nil, and no member, for none.
 	ChangeRequests []changeRequestEntry `json:"change_requests,omitempty"`
+	// Process, Trigger and StartedBy are the process, trigger and started_by of the session,
+	// with the values and shapes of the run documents, or of the next-session answer that
+	// starts the session when it has them; nil or "", and no member, for none.
+	Process   *contracts.RunProcess `json:"process,omitempty"`
+	Trigger   string                `json:"trigger,omitempty"`
+	StartedBy *contracts.StartedBy  `json:"started_by,omitempty"`
 }
 
 // runtimeLimits is [qoryInputs.RuntimeLimits]: InactivityMS is session.run.inactivity of

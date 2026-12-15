@@ -281,7 +281,7 @@ func (p *reviewJoinPlan) postAgentFiles(ctx context.Context, files []agentFile) 
 	}
 	const what = "the review did not start"
 	f := p.findings
-	w := where{f.target, p.stageSlug}
+	w := where{f.target, p.stage}
 	_, _, err := f.poster.round(ctx, f.occasion(), what, func(found contracts.Findings) ([]contracts.FindingBase, []contracts.FindingsPostEvent, error) {
 		events, err := w.agentFileEvents(&refs{}, found, files, p.projectBase != "")
 		if err != nil {

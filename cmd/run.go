@@ -935,6 +935,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						return err
 					}
 					q.ChangeRequests = changeRequestInputs(fromCode.changeRequests, branch, q.HarnessExtensions)
+					q.Process, q.Trigger, q.StartedBy = fromCode.process, fromCode.trigger, fromCode.startedBy
 				}
 				// An error is a runtime list that this build of qory cannot read, as
 				// [keptNames] returns it.
@@ -2315,7 +2316,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if fromCode.workflow == workflow && fromCode.runtime == runtime && slices.Equal(fromCode.settings, settings) && fromCode.fullSuite == fullSuite {
 					return nil
 				}
-				said(fmt.Sprintf(textLaterStarts, 1, fromCode.workflow, fromCode.runtime))
+				said(fmt.Sprintf(textLaterStarts, 1, fromCode.workflow, fromCode.runtime) + fromCode.processText())
 				// The compose of session 1 is done: the new one reads the run's cache alone.
 				composedSessions = nil
 				composing.memo.Seal()
@@ -2777,7 +2778,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if res.Inactive {
 					said(inactiveLine(inactivity).Error())
 				}
-				said(fmt.Sprintf(textLaterStarts, number, fromCode.workflow, fromCode.runtime))
+				said(fmt.Sprintf(textLaterStarts, number, fromCode.workflow, fromCode.runtime) + fromCode.processText())
 				laterErr = prepareLater(number)
 				if laterErr == nil && beforeJoin != nil {
 					beforeJoin()

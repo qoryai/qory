@@ -284,7 +284,8 @@ func Push(ctx context.Context, dir string, base []string, b *WorkBranch, message
 			continue
 		}
 		check, err := checkHead(ctx, readGit, folders[i], b, r)
-		if r.Listed && errors.As(err, &moved[i]) {
+		// A grouped branch is qory's alone: a head that moved there is no person's to merge.
+		if r.Listed && !r.Grouped && errors.As(err, &moved[i]) {
 			continue
 		}
 		if err != nil {
@@ -303,7 +304,7 @@ func Push(ctx context.Context, dir string, base []string, b *WorkBranch, message
 		if moved[i] == nil {
 			err = pushTo(ctx, stepGit(&p, ""), readGit, folders[i], b, r, heads[i], leases[i], report)
 		}
-		if r.Listed && (moved[i] != nil || errors.As(err, &moved[i])) {
+		if r.Listed && !r.Grouped && (moved[i] != nil || errors.As(err, &moved[i])) {
 			heads[i], commits[i], err = b.catchUp(ctx, dir, base, i, folders[i], heads[i], moved[i], read, p, report)
 			if errors.As(err, new(*movedError)) {
 				movedErr = errors.Join(movedErr, err)
@@ -314,7 +315,8 @@ func Push(ctx context.Context, dir string, base []string, b *WorkBranch, message
 			return nil, err
 		}
 		b.pushed = append(b.pushed, shownPath(r.Path))
-		b.landed = append(b.landed, Landed{System: b.system, Path: r.Path, Commit: heads[i]})
+		collection, writePath := b.PlaceOf(r)
+		b.landed = append(b.landed, Landed{System: b.system, Path: r.Path, Commit: heads[i], Collection: collection, WritePath: writePath})
 		if !r.Listed {
 			b.recorded = append(b.recorded, Landed{System: b.system, Path: r.Path, Commit: heads[i]})
 		}

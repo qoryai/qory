@@ -15,6 +15,7 @@ import (
 
 	"github.com/qoryai/qory/internal/checkout"
 	"github.com/qoryai/qory/internal/exports"
+	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/runapi"
 )
@@ -79,7 +80,7 @@ func planVerifyReview(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, 
 	if err != nil {
 		return nil, err
 	}
-	p.stage, p.stageSlug, p.round = stage.id, stage.slug(), stage.round
+	p.stage, p.round = stage.id, stage.round
 	if err := p.readLedger(ctx, s, s.run.System()); err != nil {
 		return nil, err
 	}
@@ -93,7 +94,7 @@ func planVerifyReview(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, 
 		case s.noCriteria:
 			p.base = s.branch.Base.Commit
 		default:
-			if p.base, err = pushedBaseOf(ctx, p.client, s.snapshot, s.types, s.target, s.targetVersion, p.commit); err != nil {
+			if p.base, err = pushedBaseOf(ctx, p.client, s.snapshot, s.types, s.target, reviewedPlace(s.branch), s.targetVersion, p.commit); err != nil {
 				return nil, err
 			}
 		}
@@ -159,13 +160,14 @@ func commitOfReference(raw json.RawMessage, target contracts.Target) (commit str
 // A session of an earlier run may set a member that qory fills in a direct push, so the
 // base counts only when it is a start that the run which wrote the version had, see
 // [startsOfRun]; any other base is an error. The check reads the snapshot, the index and
-// the files that [startsOfRun] reads, and targetVersion is the target version of the run's
-// documents.
+// the files that [startsOfRun] reads, targetVersion is the target version of the run's
+// documents, and place the collection and branch of the working folder: a commit counts as
+// a start only when it was pushed there.
 //
 // The push check of a session's POST of /artifacts stops a session from setting a member
 // that qory fills, see [pushcheck.FilledMember], so a run's version has the base that qory
 // filled.
-func pushedBaseOf(ctx context.Context, client *runapi.Client, snapshot *runapi.Snapshot, types []exports.ProcessType, target *contracts.Target, targetVersion, head string) (string, error) {
+func pushedBaseOf(ctx context.Context, client *runapi.Client, snapshot *runapi.Snapshot, types []exports.ProcessType, target *contracts.Target, place contracts.WritePlace, targetVersion, head string) (string, error) {
 	none := func(why string) error {
 		return reviewStop(textNoReviewBase,
 			"Qory Apiary stores no base for the target, and "+why)
@@ -214,7 +216,7 @@ func pushedBaseOf(ctx context.Context, client *runapi.Client, snapshot *runapi.S
 		if !ok {
 			continue
 		}
-		fromTarget, earlier, err := startsOfRun(ctx, client, snapshot, index, target, types, targetVersion, version)
+		fromTarget, earlier, err := startsOfRun(ctx, client, snapshot, index, target, types, place, targetVersion, version)
 		if err != nil {
 			return "", withCause(reviewStop("Reading a version of an earlier run failed, so the review did not start", shownError(err)), err)
 		}
@@ -249,8 +251,10 @@ func pushedBaseOf(ctx context.Context, client *runapi.Client, snapshot *runapi.S
 // is the stage of written. index is the work item's artifacts, as the run read them, and
 // types the artifact types of the run's process: only a version of a type that has a
 // delivery and a required member that qory fills with the pushed commits, see
-// [exports.ProcessType] and [requiresCommits], confirms an earlier start. An error is that
-// of a read, and ends with [codeUsed].
+// [exports.ProcessType] and [requiresCommits], confirms an earlier start. Only an entry of
+// place, the collection and branch the run works on, is a start: a run's push to another
+// branch of the same repository, such as a person's, is none. An error is that of a read,
+// and ends with [codeUsed].
 //
 // fromTarget is the target version that the writer run had, written.Writer.TargetVersion,
 // when the run API serves it. A server that does not serve it yet leaves the target
@@ -261,7 +265,7 @@ func pushedBaseOf(ctx context.Context, client *runapi.Client, snapshot *runapi.S
 // cancelled is read when the work item is read, not when the writer started, so a cancel
 // after the start moves earlier to an older commit; replace it when the run API lists
 // each run's start.
-func startsOfRun(ctx context.Context, client *runapi.Client, snapshot *runapi.Snapshot, index *runapi.Index, target *contracts.Target, types []exports.ProcessType, targetVersion string, written *runapi.Version) (fromTarget, earlier string, err error) {
+func startsOfRun(ctx context.Context, client *runapi.Client, snapshot *runapi.Snapshot, index *runapi.Index, target *contracts.Target, types []exports.ProcessType, place contracts.WritePlace, targetVersion string, written *runapi.Version) (fromTarget, earlier string, err error) {
 	fromTarget = strings.ToLower(targetVersion)
 	if v := written.Writer.TargetVersion; v != nil {
 		fromTarget = strings.ToLower(*v)
@@ -297,13 +301,28 @@ func startsOfRun(ctx context.Context, client *runapi.Client, snapshot *runapi.Sn
 	if version == nil {
 		return fromTarget, "", nil
 	}
-	earlier, _, err = startCommit(ctx, client, version, artifact, sameRunVersions(earlierIndex, target, version), pushed, target)
+	placed, _ := onPlace(pushed, place)
+	earlier, _, err = startCommit(ctx, client, version, artifact, sameRunVersions(earlierIndex, target, version), placed, target)
 	// A version that confirms no commit means the run has no start before the writer; any
 	// other error is a failed read.
 	if errors.As(err, new(noStart)) {
 		return fromTarget, "", nil
 	}
 	return fromTarget, earlier, err
+}
+
+// reviewedPlace is the place of the working folder of branch, under which its pushes are
+// reported, see [preparation.WorkBranch.PlaceOf]: the change request's collection and branch
+// when the working folder is one, else the write place. A branch with no working folder has
+// no place.
+func reviewedPlace(branch *preparation.WorkBranch) contracts.WritePlace {
+	for _, r := range branch.Repositories {
+		if r.Dir == "." {
+			collection, ref := branch.PlaceOf(r)
+			return contracts.WritePlace{Collection: collection, Ref: ref}
+		}
+	}
+	return contracts.WritePlace{}
 }
 
 // startsText is the starts of [startsOfRun] as a phrase of a stop.

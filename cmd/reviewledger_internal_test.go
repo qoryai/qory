@@ -21,23 +21,29 @@ var ledgerTarget = contracts.Target{Collection: "R_1001",
 	Address: &contracts.TargetAddress{System: "forge", Path: "acme/shop"}}
 
 // ledgerWhere is the target and the stage of the tests.
-var ledgerWhere = where{target: ledgerTarget, stage: "build"}
+// buildStage and verifyStage are the ids of two stages of the work item, as a finding has them.
+const (
+	buildStage  = "st_8w3k0q9t2v"
+	verifyStage = "st_3x7n1p5r9z"
+)
+
+var ledgerWhere = where{target: ledgerTarget, stage: buildStage}
 
 // stored is an event of a finding as a GET lists it, written by the qory actor by.
 func stored(kind, by string, round int, reason string) contracts.FindingEvent {
-	return contracts.FindingEvent{Kind: kind, Round: round, Stage: "build",
+	return contracts.FindingEvent{Kind: kind, Round: round, Stage: buildStage,
 		Actor: contracts.FindingActor{Kind: "qory", Name: by}, Reason: reason}
 }
 
 // person is an event of a finding that a person wrote.
 func person(kind string) contracts.FindingEvent {
-	return contracts.FindingEvent{Kind: kind, Round: 1, Stage: "build", Actor: contracts.FindingActor{Kind: "person"}}
+	return contracts.FindingEvent{Kind: kind, Round: 1, Stage: buildStage, Actor: contracts.FindingActor{Kind: "person"}}
 }
 
 // apiaryFinding is a finding of the stage build, as a GET lists it, with the events given
 // after the raise by its source.
 func apiaryFinding(id, kind, name, state string, events ...contracts.FindingEvent) contracts.Finding {
-	return contracts.Finding{ID: id, Target: ledgerTarget, Stage: "build",
+	return contracts.Finding{ID: id, Target: ledgerTarget, Stage: buildStage,
 		Source:   contracts.FindingSource{Kind: kind, Name: name},
 		Severity: "blocking", Place: contracts.FindingPlace{Quote: "quote " + id, File: "a.go", Line: 3},
 		Point: "point " + id, Problem: "problem " + id, Fix: "fix " + id, Proof: "proof " + id,
@@ -47,29 +53,9 @@ func apiaryFinding(id, kind, name, state string, events ...contracts.FindingEven
 // listing is a GET of the findings.
 func listing(f ...contracts.Finding) contracts.Findings { return contracts.Findings{Findings: f} }
 
-func TestReviewLedgerStageName(t *testing.T) {
-	for _, c := range []struct{ name, id, want string }{
-		{"Build", "st_aaa", "build"},
-		{"Code review", "st_aaa", "code-review"},
-		{"  A  &  B! ", "st_aaa", "a-b"},
-		{"Prüfung 2", "st_aaa", "pr-fung-2"},
-		{"", "st_ab12", "ab12"},
-		{"---", "st_ab12", "ab12"},
-		{"日本語", "st_ab12", "ab12"},
-		{"", "plain", "plain"},
-		{strings.Repeat("a", 70), "st_x", strings.Repeat("a", 64)},
-		{strings.Repeat("a", 63) + " b", "st_x", strings.Repeat("a", 63)},
-		{strings.Repeat("a", 62) + " bc", "st_x", strings.Repeat("a", 62) + "-b"},
-	} {
-		if got := stageName(c.name, c.id); got != c.want {
-			t.Errorf("stageName(%q, %q) = %q, want %q", c.name, c.id, got, c.want)
-		}
-	}
-}
-
 func TestReviewLedgerExpectedRoles(t *testing.T) {
 	other := apiaryFinding("f6", "reviewer", "docs-reviewer", "open")
-	other.Stage = "verify"
+	other.Stage = verifyStage
 	found := listing(
 		apiaryFinding("f1", "reviewer", "b-reviewer", "open"),
 		apiaryFinding("f2", "reviewer", "c-reviewer", "fixed", stored("closed_fixed", "c-reviewer", 1, "r")),
@@ -78,11 +64,11 @@ func TestReviewLedgerExpectedRoles(t *testing.T) {
 		other,
 	)
 	group := []string{"a-reviewer", "b-reviewer", "c-reviewer", "d-reviewer", "docs-reviewer"}
-	got := expectedRoles(group, []string{"a-reviewer"}, found, "build")
+	got := expectedRoles(group, []string{"a-reviewer"}, found, buildStage)
 	if want := []string{"a-reviewer", "b-reviewer"}; !slices.Equal(got, want) {
 		t.Errorf("the expected roles are %v, want %v: a path match and a role with an open finding of the stage, in group order; no closed finding, check, other stage or role outside the group", got, want)
 	}
-	if got := expectedRoles(group, nil, listing(), "build"); got != nil {
+	if got := expectedRoles(group, nil, listing(), buildStage); got != nil {
 		t.Errorf("with no match and no finding the roles are %v", got)
 	}
 }
@@ -114,7 +100,7 @@ func TestReviewLedgerPreviousFindings(t *testing.T) {
 		stored("replied_disputed", "implement-changes", 3, "The input is checked."))
 	replied.Disputed = true
 	verify := apiaryFinding("f7", "reviewer", "code-reviewer", "open")
-	verify.Stage = "verify"
+	verify.Stage = verifyStage
 	approval := apiaryFinding("f15", "reviewer", "code-reviewer", "accepted", person("accepted"))
 	approval.Severity = severityNeedsApproval
 	got := listing(
@@ -138,7 +124,7 @@ func TestReviewLedgerPreviousFindings(t *testing.T) {
 		// What a GET lists after a reviewer's report closed a finding that a person accepted.
 		apiaryFinding("f18", "reviewer", "code-reviewer", "accepted", person("accepted"), stored("closed_fixed", "code-reviewer", 2, "Fixed.")),
 	)
-	data, err := previousFindings(4, "build", []string{"code-reviewer", "security-reviewer"}, got)
+	data, err := previousFindings(4, buildStage, []string{"code-reviewer", "security-reviewer"}, got)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +150,7 @@ func TestReviewLedgerPreviousFindings(t *testing.T) {
 		}
 	}
 	one := findings[0]
-	wantOne := `{"id":"f1","stage":"build","source":{"kind":"reviewer","name":"code-reviewer"},"severity":"blocking","state":"open",` +
+	wantOne := `{"id":"f1","stage":"st_8w3k0q9t2v","source":{"kind":"reviewer","name":"code-reviewer"},"severity":"blocking","state":"open",` +
 		`"quote":"quote f1","file":"a.go","line":3,"point":"point f1","problem":"problem f1","fix":"fix f1","proof":"proof f1",` +
 		`"disputed":true,"replies":[{"kind":"fixed","reason":"Fixed in a1b2c3.","round":2},{"kind":"disputed","reason":"The input is checked.","round":3}]}`
 	gotOne, _ := json.Marshal(one)
@@ -186,14 +172,14 @@ func TestReviewLedgerPreviousFindings(t *testing.T) {
 		t.Errorf("a finding with no reply has replies %v, want []", findings[1]["replies"])
 	}
 
-	if _, err := previousFindings(0, "build", nil, got); err == nil {
+	if _, err := previousFindings(0, buildStage, nil, got); err == nil {
 		t.Error("round 0 gives a file")
 	}
 	twice := listing(apiaryFinding("f1", "reviewer", "code-reviewer", "open"), apiaryFinding("f1", "reviewer", "code-reviewer", "open"))
-	if _, err := previousFindings(1, "build", []string{"code-reviewer"}, twice); err == nil {
+	if _, err := previousFindings(1, buildStage, []string{"code-reviewer"}, twice); err == nil {
 		t.Error("a GET that lists one id twice gives a file")
 	}
-	empty, err := previousFindings(1, "build", []string{"code-reviewer"}, listing())
+	empty, err := previousFindings(1, buildStage, []string{"code-reviewer"}, listing())
 	if err != nil || !strings.Contains(string(empty), `"findings": []`) {
 		t.Errorf("no finding gives %s and %v, want an empty list", empty, err)
 	}
@@ -203,7 +189,7 @@ func TestReviewLedgerBuilderFindings(t *testing.T) {
 	text := apiaryFinding("f1", "reviewer", "code-reviewer", "open")
 	text.Point = "a <b> & c"
 	verify := apiaryFinding("f3", "check", "suite", "open")
-	verify.Stage = "verify"
+	verify.Stage = verifyStage
 	nofile := apiaryFinding("f5", "criterion", "AC-1", "open")
 	nofile.Place = contracts.FindingPlace{Quote: "q"}
 	data, err := builderFindings(2, listing(
@@ -328,7 +314,7 @@ func TestReviewLedgerReportEvents(t *testing.T) {
 	}
 	target := ledgerTarget
 	raise := func(ref, by, quote, file string, line int, point string) contracts.FindingsPostEvent {
-		return contracts.FindingsPostEvent{Kind: "raise", By: by, Ref: ref, Target: &target, Stage: "build",
+		return contracts.FindingsPostEvent{Kind: "raise", By: by, Ref: ref, Target: &target, Stage: buildStage,
 			Source: &contracts.FindingSource{Kind: "reviewer", Name: by}, Severity: "blocking",
 			Place: &contracts.FindingPlace{Quote: quote, File: file, Line: line}, Point: point, Problem: "p", Fix: "f",
 			Proof: "failing check: " + point}
@@ -360,7 +346,7 @@ func TestReviewLedgerAMissingOrInvalidReportIsABlockingCheckFinding(t *testing.T
 	}
 	if len(got) != 1 || got[0].Kind != "raise" || got[0].By != "report-code-reviewer" || got[0].Severity != "blocking" ||
 		got[0].Source.Kind != "check" || got[0].Source.Name != "report-code-reviewer" || got[0].Point != why ||
-		got[0].Stage != "build" || got[0].Ref != "r1" || *got[0].Target != ledgerTarget {
+		got[0].Stage != buildStage || got[0].Ref != "r1" || *got[0].Target != ledgerTarget {
 		t.Errorf("the events are %+v", got)
 	}
 	validateEvents(t, nil, got)
@@ -369,7 +355,7 @@ func TestReviewLedgerAMissingOrInvalidReportIsABlockingCheckFinding(t *testing.T
 	open := apiaryFinding("f8", "check", "report-code-reviewer", "open")
 	closed := apiaryFinding("f7", "check", "report-code-reviewer", "fixed")
 	elsewhere := apiaryFinding("f6", "check", "report-code-reviewer", "open")
-	elsewhere.Stage = "verify"
+	elsewhere.Stage = verifyStage
 	others := apiaryFinding("f5", "check", "report-security-reviewer", "open")
 	got, err = ledgerWhere.reportsEvents(&refs{}, []roleReport{missing}, listing(open, closed, elsewhere, others))
 	if err != nil {
@@ -458,7 +444,7 @@ func TestReviewLedgerAReportIsCheckedAgainstTheFindingsOfItsRole(t *testing.T) {
 		{"no report", &reviewround.Report{}, errors.New("Reviewer code-reviewer wrote no report."), false, "Reviewer code-reviewer wrote no report."},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got := readRoleReport("code-reviewer", *c.report, c.err, found, "build")
+			got := readRoleReport("code-reviewer", *c.report, c.err, found, buildStage)
 			if (got.Report != nil) != c.ok || got.Why != c.why || got.Role != "code-reviewer" {
 				t.Errorf("the role report is %+v, want ok %v and the cause %q", got, c.ok, c.why)
 			}
@@ -466,8 +452,8 @@ func TestReviewLedgerAReportIsCheckedAgainstTheFindingsOfItsRole(t *testing.T) {
 	}
 	// Its finding of another stage is no finding of this round.
 	other := apiaryFinding("f1", "reviewer", "code-reviewer", "open")
-	other.Stage = "verify"
-	if got := readRoleReport("code-reviewer", *repeat("f1"), nil, listing(other), "build"); got.Report != nil {
+	other.Stage = verifyStage
+	if got := readRoleReport("code-reviewer", *repeat("f1"), nil, listing(other), buildStage); got.Report != nil {
 		t.Error("a repeat of a finding of another stage is valid")
 	}
 }
@@ -477,7 +463,7 @@ func TestReviewLedgerSuiteEvents(t *testing.T) {
 	closed := apiaryFinding("f3", "check", "suite", "fixed")
 	accepted := apiaryFinding("f2", "check", "suite", "accepted")
 	elsewhere := apiaryFinding("f1", "check", "suite", "open")
-	elsewhere.Stage = "verify"
+	elsewhere.Stage = verifyStage
 	reviewer := apiaryFinding("f5", "reviewer", "suite", "open")
 	tail := "qory-suite-head abc\n--- FAIL: TestBatch\nFAIL"
 
@@ -488,7 +474,7 @@ func TestReviewLedgerSuiteEvents(t *testing.T) {
 		}
 		if len(got) != 1 || got[0].Kind != "raise" || got[0].By != "suite" || got[0].Source.Kind != "check" ||
 			got[0].Source.Name != "suite" || got[0].Severity != "blocking" || got[0].Point != "2 of 140 tests failed." ||
-			got[0].Proof != tail || got[0].Place.Quote != "2 of 140 tests failed." || got[0].Stage != "build" {
+			got[0].Proof != tail || got[0].Place.Quote != "2 of 140 tests failed." || got[0].Stage != buildStage {
 			t.Errorf("%s: the events are %+v", state, got)
 		}
 		validateEvents(t, nil, got)
@@ -543,7 +529,7 @@ func TestReviewLedgerReplyEvents(t *testing.T) {
 	// An open finding of another stage gets its reply: Qory Apiary accepts a reply to a
 	// finding of any stage.
 	elsewhere := apiaryFinding("f7", "reviewer", "code-reviewer", "open")
-	elsewhere.Stage = "verify"
+	elsewhere.Stage = verifyStage
 	found := listing(fresh, second, answered, again, reopened, closed, elsewhere)
 	ledger := `{"steps":[
 	  {"id":"plan","state":"done"},
@@ -740,7 +726,7 @@ func TestAKeyInABadProofDoesNotReachThePostedText(t *testing.T) {
 	data := `{"reviewer":"code-reviewer","findings":[{"severity":"non-blocking","quote":"q","problem":"p","fix":"f","proof":"` +
 		proof + `","point":"p"}]}`
 	report, err := reviewround.Parse("code-reviewer", []byte(data), maskText)
-	events, evErr := ledgerWhere.reportsEvents(&refs{}, []roleReport{readRoleReport("code-reviewer", report, err, listing(), "build")}, listing())
+	events, evErr := ledgerWhere.reportsEvents(&refs{}, []roleReport{readRoleReport("code-reviewer", report, err, listing(), buildStage)}, listing())
 	if err == nil || evErr != nil || len(events) != 1 {
 		t.Fatalf("the report gives the error %v, and %d events with the error %v, want an error and one event", err, len(events), evErr)
 	}
@@ -780,7 +766,7 @@ func TestASecretAcrossTheCutOfAgentTextHasNoPartInThePostedText(t *testing.T) {
 
 	member := `{"reviewer":"code-reviewer","findings":[],"` + strings.Repeat("a", 250) + secret + `":1}`
 	report, err := reviewround.Parse("code-reviewer", []byte(member), maskText)
-	events, evErr := ledgerWhere.reportsEvents(&refs{}, []roleReport{readRoleReport("code-reviewer", report, err, listing(), "build")}, listing())
+	events, evErr := ledgerWhere.reportsEvents(&refs{}, []roleReport{readRoleReport("code-reviewer", report, err, listing(), buildStage)}, listing())
 	if err == nil || evErr != nil || len(events) != 1 {
 		t.Fatalf("the report gives the error %v, and %d events with the error %v, want an error and one event", err, len(events), evErr)
 	}
@@ -1236,33 +1222,33 @@ func TestReviewLedgerVerdict(t *testing.T) {
 	soft.Severity = "non-blocking"
 	closed := apiaryFinding("f3", "reviewer", "code-reviewer", "fixed")
 	elsewhere := apiaryFinding("f4", "reviewer", "code-reviewer", "open")
-	elsewhere.Stage = "verify"
+	elsewhere.Stage = verifyStage
 	for _, c := range []struct {
 		name   string
 		answer *contracts.FindingsPostAnswer
 		got    contracts.Findings
 		want   string
 	}{
-		{"no count of the stage", answer(contracts.FindingsOpenBlocking{Stage: "verify", Count: 3}), listing(apiaryFinding("f1", "reviewer", "x", "open")), runapi.VerdictPassed},
-		{"a count of 0", answer(contracts.FindingsOpenBlocking{Stage: "build", Count: 0}), listing(), runapi.VerdictPassed},
-		{"a count of 2", answer(contracts.FindingsOpenBlocking{Stage: "verify", Count: 0}, contracts.FindingsOpenBlocking{Stage: "build", Count: 2}), listing(), runapi.VerdictChangesRequested},
+		{"no count of the stage", answer(contracts.FindingsOpenBlocking{Stage: verifyStage, Count: 3}), listing(apiaryFinding("f1", "reviewer", "x", "open")), runapi.VerdictPassed},
+		{"a count of 0", answer(contracts.FindingsOpenBlocking{Stage: buildStage, Count: 0}), listing(), runapi.VerdictPassed},
+		{"a count of 2", answer(contracts.FindingsOpenBlocking{Stage: verifyStage, Count: 0}, contracts.FindingsOpenBlocking{Stage: buildStage, Count: 2}), listing(), runapi.VerdictChangesRequested},
 		{"no answer, no finding", nil, listing(), runapi.VerdictPassed},
 		{"no answer, only non-blocking, closed and other stages", nil, listing(soft, closed, elsewhere), runapi.VerdictPassed},
 		{"no answer, an open blocking finding", nil, listing(soft, closed, elsewhere, apiaryFinding("f1", "check", "suite", "open")), runapi.VerdictChangesRequested},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := roundVerdict("build", c.answer, c.got)
+			got, err := roundVerdict(buildStage, c.answer, c.got)
 			if err != nil || got != c.want {
 				t.Errorf("the verdict is %q and %v, want %q", got, err, c.want)
 			}
 		})
 	}
-	twice := answer(contracts.FindingsOpenBlocking{Stage: "build"}, contracts.FindingsOpenBlocking{Stage: "build"})
-	if _, err := roundVerdict("build", twice, listing()); err == nil {
+	twice := answer(contracts.FindingsOpenBlocking{Stage: buildStage}, contracts.FindingsOpenBlocking{Stage: buildStage})
+	if _, err := roundVerdict(buildStage, twice, listing()); err == nil {
 		t.Error("an answer that lists a stage twice gives a verdict")
 	}
 	dup := listing(apiaryFinding("f1", "reviewer", "x", "open"), apiaryFinding("f1", "reviewer", "x", "open"))
-	if _, err := roundVerdict("build", nil, dup); err == nil {
+	if _, err := roundVerdict(buildStage, nil, dup); err == nil {
 		t.Error("a GET that lists one id twice gives a verdict")
 	}
 }
@@ -1291,11 +1277,11 @@ func TestReviewLedgerStaleReportCloses(t *testing.T) {
 	group := []string{"code-reviewer", "docs-reviewer"}
 	check := func(role string) contracts.Finding {
 		f := apiaryFinding("f9", sourceCheck, reportCheck+role, stateOpen)
-		f.Stage = "build"
+		f.Stage = buildStage
 		return f
 	}
 	reviewer := apiaryFinding("f8", sourceReviewer, "docs-reviewer", stateOpen)
-	reviewer.Stage = "build"
+	reviewer.Stage = buildStage
 	reason := "No file of the change needs a report of docs-reviewer."
 	closeOf := contracts.FindingsPostEvent{Kind: eventCloseFixed, By: "report-docs-reviewer", ID: "f9", Reason: reason}
 	for _, c := range []struct {
@@ -1334,7 +1320,7 @@ func TestReviewLedgerAReportOnAFindingThatAPersonClosed(t *testing.T) {
 	repeat := newFinding("p")
 	repeat.ID = "f1"
 	report := ledgerReport([]reviewround.Finding{repeat}, reviewround.Close{ID: "f2", State: reviewround.Fixed, Reason: "Fixed."})
-	rr := readRoleReport("code-reviewer", *report, nil, found, "build")
+	rr := readRoleReport("code-reviewer", *report, nil, found, buildStage)
 	if rr.Report == nil {
 		t.Fatalf("the report is not valid: %s", rr.Why)
 	}

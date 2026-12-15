@@ -50,6 +50,7 @@ func codeDocuments(t *testing.T, change func(map[string]any)) json.RawMessage {
 	if change != nil {
 		change(doc)
 	}
+	cmd.WithWritePlace(doc)
 	out, err := json.Marshal(doc)
 	if err != nil {
 		t.Fatal(err)
@@ -480,25 +481,27 @@ func TestARunCodeOfAnySubjectStartsItsWorkflow(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		change func(map[string]any)
+		// line is the end of the start line: the trigger of the documents.
+		line string
 	}{
 		{"a work item", func(d map[string]any) {
 			if d["step"] != "workflow" || d["subject"].(map[string]any)["kind"] != "work_item" {
 				t.Fatalf("the documents have the step %v and the subject %v", d["step"], d["subject"])
 			}
 			d["trigger"] = "take_in"
-		}},
+		}, ", trigger take_in"},
 		{"a ticket", func(d map[string]any) {
 			d["subject"] = map[string]any{"kind": "ticket", "id": "TRK-1", "title": "Checkout fails on an empty cart"}
 			delete(d["inputs"].(map[string]any), "work_item")
 			lowered(d)
-		}},
+		}, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := runFromCodeWith(t, behindAWall(t), nil, writesHello, c.change)
 			if !errors.Is(r.err, cmd.ErrJoinedNowhere) || !r.joined {
 				t.Fatalf("%v (exit %d), want the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
 			}
-			wants(t, r.out, "qory run: the run "+keyRunID+" starts the workflow hello of the workspace's harness on claude\n")
+			wants(t, r.out, "qory run: the run "+keyRunID+" starts the workflow hello of the workspace's harness on claude"+c.line+"\n")
 			if i := slices.Index(r.spec.Args, "-p"); i < 0 || i+1 >= len(r.spec.Args) || !strings.HasPrefix(r.spec.Args[i+1], "/harness:hello ") {
 				t.Errorf("the session does not start the workflow hello: %q", r.spec.Args)
 			}

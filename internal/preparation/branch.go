@@ -59,12 +59,17 @@ const TargetRef = "refs/qory/target-version"
 // set, and [Switch] checks it out. A repository with no entry in Version
 // gets the branch at the commit the fetch took.
 type WorkBranch struct {
-	// Ref is the branch's name in each repository whose [WorkRepository.Ref] is "":
-	// qory/<work item id>, or the write_path of the change request that the run works on in
-	// the working folder.
+	// Ref is the branch's name in each repository whose [WorkRepository.Ref] is "": Place,
+	// or the write_path of the change request that the run works on in the working folder.
 	Ref string
+	// Place is the write_place.ref of the run documents: the branch of the run's work item,
+	// which qory alone writes. [RunAt] checks it before any other git reads it, see
+	// [checkPlace]. Collection is the write_place.collection: with Place, the place whose
+	// entries of Pushed and Cancelled the run starts from.
+	Place      string
+	Collection string
 	// Fallback is the branch that a push of a person's branch that moved and does not merge
-	// goes to instead, qory/<work item id>: "" for a run with no listed change request. See
+	// goes to instead, Place: "" for a run with no listed change request. See
 	// [WorkBranch.FallbackOf] for a folder other than the working folder.
 	Fallback string
 	// Version is the repositories of the version the run starts from, nil with none, with the
@@ -114,8 +119,9 @@ type WorkBranch struct {
 	pushed []string
 	// readsShown is, by [WorkRepository.Dir], each read target that [readsAhead] printed.
 	readsShown map[string]bool
-	// landed is each repository the last [Push] pushed, with the commit its branch is at.
-	// recorded is landed without the folders of listed change requests, see [WorkBranch.Landed].
+	// landed is each place the last [Push] pushed, with the commit its branch is at, see
+	// [WorkBranch.Landed]. recorded is the pushes to Ref alone, without the folders of listed
+	// change requests and without a push to a fallback, see [WorkBranch.RecordedPaths].
 	landed, recorded []Landed
 	// qoryBehind is set by [Switch] for a working folder whose .qory is not the target
 	// version's yet, to the stop of a run that merges no base first: [CheckQory] compares
@@ -128,23 +134,56 @@ type BranchBase struct {
 	Commit, Tree string
 }
 
-// Landed is a repository that a push moved: the commit its branch is at now, in full.
+// Landed is a place that a push moved: the repository, the collection and the branch, and the
+// commit the branch is at now, in full. An entry of [WorkBranch.Pushed] or
+// [WorkBranch.Cancelled] counts only for the place that it names, see [onPlace]: an entry with
+// no Collection or WritePath is of no write place.
 type Landed struct {
-	System, Path, Commit string
+	System, Path, Commit  string
+	Collection, WritePath string
 	// Later is set in [WorkBranch.Pushed] and [WorkBranch.Cancelled] alone: the run that
 	// pushed the commit was at a stage after the one that wrote the version the run starts
 	// from.
 	Later bool
 }
 
-// Landed is what the last [Push] moved, one entry for each repository, in the order it pushed
-// them: nil when it moved none. A failed Push lists the repositories that landed before the
-// failure. Qory Apiary's list of a run's pushed commits has what this returns, so a change
-// of what one push reports, such as each commit past the earlier tip, is a change of this
-// method alone. A folder of a listed change request is left out: a later run starts it at
-// its branch's head at the forge, and an entry would be the start of a later run's working
-// folder on qory/<work item id> in the same repository.
-func (b *WorkBranch) Landed() []Landed { return slices.Clone(b.recorded) }
+// Landed is what the last [Push] moved, one entry for each place, in the order it pushed them:
+// nil when it moved none. Each entry has its place, the collection and the branch: Ref, the
+// branch of a listed change request's folder, or the fallback that a push of a moved person's
+// branch went to. A failed Push lists the places that landed before the failure. Qory
+// Apiary's list of a run's pushed commits has what this returns, so a change of what one push
+// reports, such as each commit past the earlier tip, is a change of this method alone. A later
+// run starts from the entries of its place alone, see [WorkBranch.startOf].
+func (b *WorkBranch) Landed() []Landed { return slices.Clone(b.landed) }
+
+// onPlace reports whether l is an entry of the place writePath of collection in the
+// repository path on system.
+func onPlace(l Landed, system, path, collection, writePath string) bool {
+	return l.System == system && sameRepository(system == ForgeGitHub, l.Path, path) &&
+		l.Collection == collection && l.WritePath == writePath
+}
+
+// PlaceOf is the place of r, a repository of b, that a push of r moves and reports: the
+// collection and the branch of a listed change request's folder, else Collection and Place.
+func (b *WorkBranch) PlaceOf(r WorkRepository) (collection, writePath string) {
+	if r.Listed {
+		return r.Collection, r.Ref
+	}
+	return b.Collection, b.Place
+}
+
+// placeHead is the newest commit of Pushed of the place writePath of collection in the
+// repository path: the head that Qory Apiary recorded for a place that qory alone writes; ""
+// for none.
+func (b *WorkBranch) placeHead(path, collection, writePath string) string {
+	head := ""
+	for _, l := range b.Pushed {
+		if onPlace(l, b.system, path, collection, writePath) {
+			head = l.Commit
+		}
+	}
+	return head
+}
 
 // DeleteBranch is the fix for a branch that [Push] pushed with no version stored: the next
 // run starts at the last version, so its push fails as a branch that moved. Only a run stores
@@ -194,6 +233,8 @@ type WorkRepository struct {
 	// ReadOnly is a read target of the run's documents, which the run only reads: [Push]
 	// commits and pushes nothing in it, and the version it returns has no entry of it.
 	ReadOnly bool
+	// Collection is the collection of a Listed folder's change requests, "" for any other.
+	Collection string
 	// Ref is the branch of the folder, "" for [WorkBranch.Ref]. BaseRef is the branch that
 	// [MergeBase] merges into it, "" for DefaultBranch. Listed is a change request of the run
 	// documents, whose Ref is its write_path: the run starts at the head of Ref at the forge,
@@ -204,6 +245,13 @@ type WorkRepository struct {
 	Listed       bool
 	NoBase       bool
 	Name         string
+	// Grouped is a Listed folder whose change requests are all grouped: a branch that qory
+	// alone writes. A push to it that finds another head stops as a head that changed, with
+	// no merge of that head. New is a Grouped folder whose branch was not at the forge when
+	// the run started: [RunAt] started it at the head of its base, and its first push creates
+	// the branch.
+	Grouped bool
+	New     bool
 	// Head is HEAD of the folder that a [Push] pushes, set before its check: "" when the
 	// folder has no new commits.
 	Head string
@@ -266,9 +314,7 @@ func (b *WorkBranch) fresh(system, path string) bool {
 	if b.CommitOf(system, path) != "" {
 		return false
 	}
-	return !slices.ContainsFunc(b.Pushed, func(l Landed) bool {
-		return l.System == system && sameRepository(system == ForgeGitHub, l.Path, path)
-	})
+	return !slices.ContainsFunc(b.Pushed, func(l Landed) bool { return onPlace(l, system, path, b.Collection, b.Place) })
 }
 
 // fetchBranchCommit fetches the commit of the repository path in b, if its version has
@@ -312,9 +358,7 @@ func (b *WorkBranch) startOf(ctx context.Context, git gitRunner, dest, system, p
 	if b.Approved && commit == "" {
 		return "", nil
 	}
-	here := func(l Landed) bool {
-		return l.System == system && sameRepository(system == ForgeGitHub, l.Path, path)
-	}
+	here := func(l Landed) bool { return onPlace(l, system, path, b.Collection, b.Place) }
 	var pushed string
 	for _, l := range b.Pushed {
 		if here(l) && (l.Later || !b.Approved) {

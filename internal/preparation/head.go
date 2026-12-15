@@ -208,7 +208,8 @@ type headCheck struct {
 // position that a cancelled run set. qory fetches the history of the head only when a cancelled
 // run recorded that head and the run has not pushed yet, and then checks that the head descends
 // from the start commit. For a listed change request, [WorkRepository.Listed], only the
-// expected commit is a plain push. A head that no record lists, or any head after the run's first push,
+// expected commit is a plain push, and a missing branch of a [WorkRepository.New] folder before
+// its first push. A head that no record lists, or any head after the run's first push,
 // is refused before any fetch: the refusal is the same text for every such head, so the check
 // downloads no history for a head that someone else pushed.
 func checkHead(ctx context.Context, read gitRunner, dir string, b *WorkBranch, r WorkRepository) (headCheck, error) {
@@ -219,6 +220,9 @@ func checkHead(ctx context.Context, read gitRunner, dir string, b *WorkBranch, r
 	changed := &HeadChanged{Branch: b.RefOf(r), System: b.system, Path: r.Path, Head: got, Expected: r.Commit, LastPush: r.Commit != r.Start}
 	switch {
 	case got == r.Commit:
+		return headCheck{}, nil
+	case r.Grouped && got == "" && r.New && r.Commit == r.Start:
+		// A grouped branch that the run started from its base is created by a plain push.
 		return headCheck{}, nil
 	case r.Listed:
 		// A person's branch is never created or replaced: any other head, or none, is a change.
@@ -256,7 +260,7 @@ func checkHead(ctx context.Context, read gitRunner, dir string, b *WorkBranch, r
 		return headCheck{}, changed
 	}
 	for _, p := range b.Pushed {
-		if p.System == b.system && sameRepository(b.system == ForgeGitHub, p.Path, r.Path) && slices.Contains(span, p.Commit) {
+		if onPlace(p, b.system, r.Path, b.Collection, b.Place) && slices.Contains(span, p.Commit) {
 			return headCheck{}, changed
 		}
 	}
@@ -285,7 +289,5 @@ func (h *history) line(ctx context.Context, start, head string) ([]string, error
 // cancelledHead reports whether commit is a head that a cancelled run pushed to the repository
 // path on system.
 func (b *WorkBranch) cancelledHead(system, path, commit string) bool {
-	return slices.ContainsFunc(b.Cancelled, func(l Landed) bool {
-		return l.System == system && sameRepository(system == ForgeGitHub, l.Path, path) && l.Commit == commit
-	})
+	return slices.ContainsFunc(b.Cancelled, func(l Landed) bool { return onPlace(l, system, path, b.Collection, b.Place) && l.Commit == commit })
 }

@@ -940,10 +940,11 @@ func TestStartsOfRunStopsOnAnotherVersionThatCannotBeDownloaded(t *testing.T) {
 		{Name: "pull-request", Send: "after_gate", Schema: schema, Marks: map[string]string{"head": fillCommits}},
 	}
 	snapshot := stageSnapshot()
+	place := contracts.WritePlace{Collection: "R_1001", Ref: "qory/wi_1"}
 	snapshot.PushedCommits = []runapi.PushedEntry{
-		{System: "git.example.com", Path: "acme/shop", Commit: a, RunID: "run_1"},
-		{System: "git.example.com", Path: "acme/shop", Commit: b, RunID: "run_1"},
-		{System: "git.example.com", Path: "acme/shop", Commit: c, RunID: "run_2"},
+		{System: "git.example.com", Path: "acme/shop", Collection: place.Collection, WritePath: place.Ref, Commit: a, RunID: "run_1"},
+		{System: "git.example.com", Path: "acme/shop", Collection: place.Collection, WritePath: place.Ref, Commit: b, RunID: "run_1"},
+		{System: "git.example.com", Path: "acme/shop", Collection: place.Collection, WritePath: place.Ref, Commit: c, RunID: "run_2"},
 	}
 	written := &runapi.Version{ID: "av_written", StageID: &stage, Writer: runapi.Writer{Kind: "run", RunID: "run_2"}}
 	target := strings.Repeat("d", 40)
@@ -951,12 +952,12 @@ func TestStartsOfRunStopsOnAnotherVersionThatCannotBeDownloaded(t *testing.T) {
 	failing := artifact("pull-request", "av_pr", "2026-11-02T10:00:00Z", strings.Replace(notes, a, b, 1))
 
 	both := &runapi.Index{Artifacts: []runapi.Artifact{stored, failing}}
-	_, earlier, err := startsOfRun(t.Context(), client, snapshot, both, startTarget, types, target, written)
+	_, earlier, err := startsOfRun(t.Context(), client, snapshot, both, startTarget, types, place, target, written)
 	if err == nil || errors.As(err, new(noStart)) || earlier != "" || !strings.HasSuffix(err.Error(), codeUsed) {
 		t.Fatalf("startsOfRun returned %q, %T %v, want the error of the download", earlier, err, err)
 	}
 	alone := &runapi.Index{Artifacts: []runapi.Artifact{stored}}
-	fromTarget, earlier, err := startsOfRun(t.Context(), client, snapshot, alone, startTarget, types, target, written)
+	fromTarget, earlier, err := startsOfRun(t.Context(), client, snapshot, alone, startTarget, types, place, target, written)
 	if err != nil || earlier != a || fromTarget != target {
 		t.Errorf("with the notes alone: %q, %q, %v, want %s and %s", fromTarget, earlier, err, target, a)
 	}

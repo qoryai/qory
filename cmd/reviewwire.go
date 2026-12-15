@@ -120,8 +120,8 @@ type reviewJoinPlan struct {
 	// round is the stage's round of the review, from the run API's work item.
 	round int
 	// stage is the id of the stage of the round, which a build report is pushed in, and
-	// stageSlug its name in a finding, see [stageNow.slug].
-	stage, stageSlug string
+	// which the findings of the round are on.
+	stage string
 	// suiteFile is the suite result file of the commit, in the run's folder, and fullSuite
 	// that suite's result as the verdict of the review has it, nil for none.
 	suiteFile string
@@ -336,7 +336,7 @@ func planReviewJoin(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, er
 	if err != nil {
 		return nil, err
 	}
-	p.stage, p.stageSlug, p.round = stage.id, stage.slug(), stage.round
+	p.stage, p.round = stage.id, stage.round
 	if err := p.readLedger(ctx, s, s.run.System()); err != nil {
 		return nil, err
 	}
@@ -957,7 +957,7 @@ func (p *reviewJoinPlan) previousFile(dir string) (string, error) {
 	if p.findings == nil {
 		return "", nil
 	}
-	data, err := previousFindings(p.round, p.stageSlug, p.roles, p.found)
+	data, err := previousFindings(p.round, p.stage, p.roles, p.found)
 	if err != nil {
 		return "", findingsFileStop(err, "previous_findings", "the review did not start")
 	}

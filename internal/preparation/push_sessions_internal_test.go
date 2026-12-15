@@ -60,7 +60,7 @@ func TestEachSessionsCommitsAreOnTheBranchBeforeTheNext(t *testing.T) {
 	if b.PushedPaths() != "acme/shop" {
 		t.Errorf("the pushed paths are %q", b.PushedPaths())
 	}
-	if got, want := b.Landed(), []Landed{{System: b.system, Path: "acme/shop", Commit: second}}; !slices.Equal(got, want) {
+	if got, want := b.Landed(), []Landed{{System: b.system, Path: "acme/shop", Commit: second, WritePath: b.Place}}; !slices.Equal(got, want) {
 		t.Errorf("the landed repositories are %+v, want %+v", got, want)
 	}
 }

@@ -1731,7 +1731,8 @@ the folder and the start commit of each repository that the session may push, an
 read target, at the commit that the run fetched, with `"read_only": true`; an entry of a
 repository that the session may push has no `read_only`. A run whose documents list change
 requests has `qory.change_requests`, one entry per change request: `name`, `folder`,
-`collection`, `ref`, `why`, `write_path` and, when it has one, `base_ref`, and its folder's
+`collection`, `ref`, empty for a `grouped` change request with no ref, `why`, `write_path` and,
+when it has one, `base_ref`, and its folder's
 `merge_start`, `unfinished_merge_commits` and `branch_base` when they are set, and
 `harness_extensions`, the `harness.extensions` of the folder's `qory.yaml` at its start commit,
 `{}` for none, the top-level value for `.` (docs/run.md, §Work on a person's change request). The check of a folder other than `.` reads
@@ -1764,7 +1765,10 @@ the history already. It is absent for a run with no branch
 and with no or several merge bases. After a merge of the base with conflicts,
 `qory.merge_start` is the merge-start commit, and `qory.unfinished_merge_commits` the commits
 that qory made of a session that left conflict markers. How a scope check measures each
-commit with these ids is in docs/run.md, §The merge of the base.
+commit with these ids is in docs/run.md, §The merge of the base. `qory.process`,
+`qory.trigger` and `qory.started_by` are the run documents' `process`, `trigger` and
+`started_by`, with the same values and shapes, or those of the next-session answer that
+starts the session when it has them; each is absent when the documents have none.
 The file of a run
 key has only the member `qory`, since that run has no run documents. The home of such a
 run also contains `inputs.json` with the same bytes, mode 0644, which a hook reads as

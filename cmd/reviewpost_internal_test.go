@@ -653,7 +653,7 @@ func TestFindingsAnUnreadableGetOrAnswerIsNotSentAgain(t *testing.T) {
 		}
 	}
 	for _, body := range []string{`nope`, `{"created":[],"open_blocking":[],"must_understand":["/new"]}`,
-		`{"created":[],"open_blocking":[{"stage":"build","count":1},{"stage":"build","count":2}]}`} {
+		`{"created":[],"open_blocking":[{"stage":"st_8w3k0q9t2v","count":1},{"stage":"st_8w3k0q9t2v","count":2}]}`} {
 		fake := newFakeApiary()
 		fake.postFate = func(int) postOutcome { return postOutcome{body: body} }
 		_, _, err := newFindingsPoster(fake).post(context.Background(), 1, testWhat, nil, raisesOf(1))

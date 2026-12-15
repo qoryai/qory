@@ -214,7 +214,7 @@ func readsOnBranch(t *testing.T, entries func(base string) []Repository) (string
 	for _, path := range []string{"acme/api", "acme/docs"} {
 		movedRemote(t, base, path)
 	}
-	b := &WorkBranch{Ref: testRef}
+	b := &WorkBranch{Ref: testRef, Place: testRef}
 	if entries != nil {
 		b.Version = entries(base)
 	}
@@ -338,7 +338,7 @@ func TestAReadTargetHasNoPushedEntry(t *testing.T) {
 		t.Fatalf("landed %+v, want acme/shop alone", landed)
 	}
 	for _, approved := range []bool{true, false} {
-		next := &WorkBranch{Ref: testRef, Approved: approved, Version: versionOf("acme/api", apiCommit), Pushed: landed}
+		next := &WorkBranch{Ref: testRef, Place: testRef, Approved: approved, Version: versionOf("acme/api", apiCommit), Pushed: landed}
 		at := Target{System: "git.example.com", Path: "acme/shop", Version: start, Branch: next, Reads: []Read{readOn("acme/api"), readOn("acme/docs")}, FromCode: true}
 		folder := emptyFolder(t)
 		if _, err := fetchListAt(folder, "acme/extra", at); err != nil {

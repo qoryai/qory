@@ -16,7 +16,7 @@ import (
 
 // pushedRow is a row of the work item's list of pushed commits for acme/site.
 func pushedRow(commit string, cancelled bool) string {
-	return fmt.Sprintf(`{"system":%q,"path":"acme/site","commit":%q,"run_id":"run_old","cancelled":%v,"at":"2026-11-16T09:00:00Z"}`, proxygittest.Host, commit, cancelled)
+	return fmt.Sprintf(`{"system":%q,"path":"acme/site","collection":"R_1001","write_path":"qory/wi_8Kx2mQ4vT9","commit":%q,"run_id":"run_old","cancelled":%v,"at":"2026-11-16T09:00:00Z"}`, proxygittest.Host, commit, cancelled)
 }
 
 // timedOut is the result of a session that the time limit stopped.
@@ -77,7 +77,7 @@ func TestASecondRunAtALaterStagePushes(t *testing.T) {
 	p.api.addDeliveredBy("run_old", "pull-request", "pull-request.json", pullRequestOf(built, p.first))
 	p.api.versionStage, p.api.approved, p.api.stages = "st_build", "av_1", `["st_build","st_a"]`
 	row := func(run, stage, commit string) string {
-		return fmt.Sprintf(`{"system":%q,"path":"acme/site","commit":%q,"run_id":%q,"stage_id":%q,"cancelled":false,"at":"2026-11-16T09:00:00Z"}`, proxygittest.Host, commit, run, stage)
+		return fmt.Sprintf(`{"system":%q,"path":"acme/site","collection":"R_1001","write_path":"qory/wi_8Kx2mQ4vT9","commit":%q,"run_id":%q,"stage_id":%q,"cancelled":false,"at":"2026-11-16T09:00:00Z"}`, proxygittest.Host, commit, run, stage)
 	}
 	rows, start := row("run_old", "st_build", built), built
 	for i := range 2 {
