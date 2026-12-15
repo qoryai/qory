@@ -21,15 +21,14 @@ type logData struct {
 	Bytes  string `json:"bytes"`
 }
 
-// ReadOutput reads the output of the after step number step from the events file,
-// events.jsonl of the run's folder: the bytes of its dev.qory.run.log events in the order
-// of the file, the last [MaxOutputBytes] of them. When that cap cuts inside a line, the
-// result starts after the line break, so no masked value is cut in two, and it is the
-// bytes of [NoTextLine] when no line with text starts in the last [MaxOutputBytes] bytes.
-// Forager has masked the run's secrets in these bytes. A missing or unreadable file, a
-// step below 1 and a step with no output return nil, as does a run whose events go
-// elsewhere, such as one that a separate gateway records. A line that is not JSON ends
-// the read: what came before it counts.
+// ReadOutput reads the output of the after step number step from the run's events file:
+// events.jsonl, or session.jsonl when the gateway records elsewhere. It is the bytes of
+// the step's dev.qory.run.log events in the order of the file, the last [MaxOutputBytes]
+// of them. When that cap cuts inside a line, the result starts after the line break, so no
+// masked value is cut in two, and it is the bytes of [NoTextLine] when no line with text
+// starts in the last [MaxOutputBytes] bytes. Forager has masked the run's secrets in these
+// bytes. A missing or unreadable file, a step below 1 and a step with no output return nil.
+// A line that is not JSON ends the read: what came before it counts.
 func ReadOutput(eventsFile string, step int) []byte {
 	var kept []byte
 	eachChunk(eventsFile, step, func(_ string, chunk []byte) bool {
