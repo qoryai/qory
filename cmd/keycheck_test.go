@@ -1,0 +1,153 @@
+package cmd_test
+
+import (
+	"fmt"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/qoryai/integrations/contracts"
+)
+
+// anthropicKey is an invented key of the shape anthropic-key of Forager's masker.
+const anthropicKey = "sk-ant-example0example0example0"
+
+// lacksValue fails the test when the output or the push step's log of r has value.
+func lacksValue(t *testing.T, r pushed, value string) {
+	t.Helper()
+	if strings.Contains(r.out, value) || strings.Contains(r.log(), value) {
+		t.Errorf("a printed line has the value %q:\n%s\n%s", value, r.out, r.log())
+	}
+}
+
+// TestAKeyInAnAddedLineStopsThePushOfEveryRepository is a run with the folder of a listed
+// change request, whose session leaves an Anthropic-shaped key in a file of the working
+// folder and a change in the folder: neither is pushed, and the run ends push_key_found
+// with the kind, the file, the line and the commit, never the key.
+func TestAKeyInAnAddedLineStopsThePushOfEveryRepository(t *testing.T) {
+	p := newPushRepo(t, "write")
+	second := personBranch(t, p, "main", "pr-35", "b.txt", "b\n")
+	p.change = listing(map[string]any{"ref": "#35", "write_path": "pr-35", "why": "named"})
+	r := p.run(t, func(dir string) {
+		matches, _ := filepath.Glob(filepath.Join(dir, ".qory", "change-requests", "*"))
+		if len(matches) != 1 {
+			t.Fatalf("the change request folders are %v", matches)
+		}
+		writeFile(t, filepath.Join(matches[0], "page.md"), "two\n")
+		writeFile(t, filepath.Join(dir, "src", "config.go"), "package src\n\nconst key = \""+anthropicKey+"\"\n")
+	}, nil)
+	head := gitOut(t, p.h.dir, "rev-parse", "HEAD")
+	p.wantsNoPush(t, r, contracts.EndCodePushKeyFound,
+		"qory run: Remove the Anthropic key from src/config.go, line 3, in commit "+head[:12]+". qory pushes no commit that contains a key.\n")
+	if got := forgeHead(t, p, "pr-35"); got != second {
+		t.Errorf("pr-35 moved to %s", got)
+	}
+	lacksValue(t, r, anthropicKey)
+}
+
+// TestARunValueInACommitMessageStopsThePush is a value of the run's secrets in the message
+// of a commit of the session, as it is and percent-encoded: the run ends push_key_found.
+func TestARunValueInACommitMessageStopsThePush(t *testing.T) {
+	const value = "example run/value 4821"
+	for name, message := range map[string]string{
+		"as it is":        "Use " + value,
+		"percent-encoded": "Use example%20run%2Fvalue%204821",
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPushRepo(t, "write")
+			p.mask = value
+			var commit string
+			r := p.run(t, func(dir string) {
+				writeFile(t, filepath.Join(dir, "notes.txt"), "notes\n")
+				commitAll(t, dir, message)
+				commit = gitHead(t, dir)
+			}, nil)
+			p.wantsNoPush(t, r, contracts.EndCodePushKeyFound,
+				"qory run: Remove the secret of this run from the message of commit "+commit[:12]+". qory pushes no commit that contains a key.\n")
+			lacksValue(t, r, value)
+			lacksValue(t, r, "example%20run")
+		})
+	}
+}
+
+// TestAKeyTheStartHadPasses is a start commit with a key in config.txt, whose session
+// changes another line of that file: the push lands.
+func TestAKeyTheStartHadPasses(t *testing.T) {
+	p := newPushRepoWith(t, "write", map[string]string{"config.txt": "name: site\nkey: " + anthropicKey + "\n"})
+	r := p.run(t, func(dir string) {
+		writeFile(t, filepath.Join(dir, "config.txt"), "name: shop\nkey: "+anthropicKey+"\n")
+	}, nil)
+	if p.branchHead(t) == "" {
+		t.Errorf("the push did not land:\n%s", r.out)
+	}
+}
+
+// TestAKeyStopsThePushWhateverTheScopeCheck is a key in a file under a plan type whose scope
+// check passes every commit, and under one whose scope check finds a file outside the plan:
+// both runs end push_key_found, and no scope check runs.
+func TestAKeyStopsThePushWhateverTheScopeCheck(t *testing.T) {
+	for _, start := range []string{"exit 0", "exit 1"} {
+		t.Run(start, func(t *testing.T) {
+			docker, log := scopeDocker(t, start, "src/app.go: outside the plan\n")
+			p := scopedRepo(t, docker)
+			r := p.run(t, func(dir string) {
+				leavesApp(t)(dir)
+				writeFile(t, filepath.Join(dir, "key.txt"), anthropicKey+"\n")
+			}, nil)
+			p.wantsNoPush(t, r, contracts.EndCodePushKeyFound, "qory run: Remove the Anthropic key from key.txt, line 1, in commit ")
+			if got := checkLog(t, log); got != "" {
+				t.Errorf("a scope check ran:\n%s", got)
+			}
+			lacksValue(t, r, anthropicKey)
+		})
+	}
+}
+
+// TestAKeyInTheNameOfAFileStopsThePush is an empty file whose name has a key: the run ends
+// push_key_found, and the line names the file with the key masked.
+func TestAKeyInTheNameOfAFileStopsThePush(t *testing.T) {
+	p := newPushRepo(t, "write")
+	r := p.run(t, func(dir string) {
+		writeFile(t, filepath.Join(dir, anthropicKey+".txt"), "")
+	}, nil)
+	head := gitOut(t, p.h.dir, "rev-parse", "HEAD")
+	p.wantsNoPush(t, r, contracts.EndCodePushKeyFound,
+		"qory run: Remove the Anthropic key from the name of ***.txt, in commit "+head[:12]+". qory pushes no commit that contains a key.\n")
+	lacksValue(t, r, anthropicKey)
+}
+
+// TestAPrivateKeyStopsThePush is the first line of a PEM private key in an added file: the
+// run ends push_key_found.
+func TestAPrivateKeyStopsThePush(t *testing.T) {
+	p := newPushRepo(t, "write")
+	r := p.run(t, func(dir string) {
+		writeFile(t, filepath.Join(dir, "id_example"), "-----BEGIN OPENSSH PRIVATE KEY-----\nexample\n-----END OPENSSH PRIVATE KEY-----\n")
+	}, nil)
+	p.wantsNoPush(t, r, contracts.EndCodePushKeyFound, "qory run: Remove the private key from id_example, line 1, in commit ")
+}
+
+// TestMoreCommitsThanTheKeyCheckReadsStopThePush is a session that makes 501 commits: the
+// run ends push_key_found, since qory checks at most 500.
+func TestMoreCommitsThanTheKeyCheckReadsStopThePush(t *testing.T) {
+	p := newPushRepo(t, "write")
+	r := p.run(t, func(dir string) {
+		var stream strings.Builder
+		ref := gitOut(t, dir, "symbolic-ref", "HEAD")
+		for i := range 501 {
+			fmt.Fprintf(&stream, "commit %s\ncommitter Agent <agent@example.com> 0 +0000\ndata 1\nn\n", ref)
+			if i == 0 {
+				fmt.Fprintf(&stream, "from %s\n", gitHead(t, dir))
+			}
+			fmt.Fprintf(&stream, "M 644 inline n.txt\ndata %d\n%d\n\n", len(fmt.Sprint(i))+1, i)
+		}
+		c := exec.Command("git", "fast-import", "--quiet")
+		c.Dir, c.Stdin = dir, strings.NewReader(stream.String())
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git fast-import: %v\n%s", err, out)
+		}
+		gitOut(t, dir, "reset", "--quiet", "--hard")
+	}, nil)
+	p.wantsNoPush(t, r, contracts.EndCodePushKeyFound,
+		"qory run: Make at most 500 commits since commit "+p.first[:12]+". qory pushes no commit it cannot check for keys.\n")
+}

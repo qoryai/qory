@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -276,9 +277,31 @@ const (
 // It closes an open finding of a criterion when matrix has the criterion as met, or when
 // criteria no longer have it or have it removed, and repeats one of another criterion that
 // it leaves out, which no check shows as met. It closes each open finding of a scenario that it no
-// longer records as failed.
-func (w where) verificationEvents(r *refs, found contracts.Findings, data []byte, commit string, criteria criteriaVersion) []contracts.FindingsPostEvent {
+// longer records as failed. Each criterion of notMet, the run's judgement of the criteria
+// from its step results, see [notMetCriteria], raises or repeats its blocking finding,
+// whatever the verification records, also one that qory cannot read: a verification of an
+// earlier run may have it as met.
+func (w where) verificationEvents(r *refs, found contracts.Findings, data []byte, commit string, criteria criteriaVersion, notMet map[string]string) []contracts.FindingsPostEvent {
 	failures, met, point, cause := readVerification(data, commit, criteria)
+	// Each criterion of notMet is a failure. With a verification that qory can read, it
+	// follows the verification's failures, so a criterion that the verification has as
+	// not_met or not verified keeps that finding; otherwise fromSteps has its events.
+	var fromSteps []contracts.FindingsPostEvent
+	for _, id := range slices.Sorted(maps.Keys(notMet)) {
+		if slices.ContainsFunc(failures, func(f verificationFailure) bool { return f.kind == sourceCriterion && f.name == id }) {
+			continue
+		}
+		f := verificationFailure{sourceCriterion, id, checkText{
+			point:   fmt.Sprintf("Acceptance criterion %s is not met.", id),
+			problem: notMet[id],
+			fix:     fmt.Sprintf("Make the locked checks of %s pass.", id),
+		}}
+		if cause == "" {
+			failures = append(failures, f)
+			continue
+		}
+		fromSteps = append(fromSteps, w.sourceFailed(r, found, byVerification, f.kind, f.name, f.text)...)
+	}
 	if cause != "" {
 		fix := "Start the stage again from the work item so that Verify runs on this commit. If the finding comes back, read the cause in the log of Verify's session."
 		switch point {
@@ -291,7 +314,7 @@ func (w where) verificationEvents(r *refs, found contracts.Findings, data []byte
 		if !criteria.none {
 			problem += " So no acceptance criterion counts as checked."
 		}
-		return w.sourceFailed(r, found, byVerification, sourceCheck, verificationType, checkText{point: point, problem: problem, fix: fix})
+		return append(w.sourceFailed(r, found, byVerification, sourceCheck, verificationType, checkText{point: point, problem: problem, fix: fix}), fromSteps...)
 	}
 	events := w.sourcePassed(found, byVerification, sourceCheck, func(name string) bool { return name == verificationType },
 		"The stage has a verification of this commit.")
@@ -347,19 +370,19 @@ var signalNames = map[int]string{1: "HUP", 2: "INT", 3: "QUIT", 4: "ILL", 6: "AB
 // maxStepRecord is the most bytes of a step's result.json that qory reads.
 const maxStepRecord = 1 << 20
 
-// lockedCheckFailure is the point and the problem of the finding of the step id of the first
-// pass, from its result.json in results, the folder of the step results; ok is false for a
-// step whose command ran and exited with 0. One step has one finding, of the first cause
+// lockedCheckFailure is the point and the problem of the finding of the step id of pass,
+// passFirst or passSecond, from its result.json in results, the folder of the step results;
+// ok is false for a step whose command ran and exited with 0. One step has one finding, of the first cause
 // in this order: no result that qory can read, a step that did not run or that qory
 // stopped, a failed install, the step's time limit, out of memory, a signal, and an exit
 // status other than 0.
-func lockedCheckFailure(results, id string) (t checkText, ok bool) {
+func lockedCheckFailure(results, pass, id string) (t checkText, ok bool) {
 	fix := fmt.Sprintf("Fix the cause, then push the change so that locked check %s runs on the new commit.", id)
 	const again = "Start the stage again from the work item so that qory runs the locked checks again."
 	// why is the cause of a result that qory cannot read, with no path of the machine.
 	why := ""
 	var rec stepRecord
-	file := filepath.Join(results, passFirst, id, "result.json")
+	file := filepath.Join(results, pass, id, "result.json")
 	info, err := os.Lstat(file)
 	if err == nil && (!info.Mode().IsRegular() || info.Size() > maxStepRecord) {
 		err, why = errors.New("no regular file"), "it is not a regular file of at most 1 MiB"
@@ -376,7 +399,7 @@ func lockedCheckFailure(results, id string) (t checkText, ok bool) {
 			why = "it is no JSON object of a step's result"
 		}
 	}
-	if err == nil && (rec.ID != id || rec.Pass != passFirst || rec.State != "ran" && rec.State != "stopped") {
+	if err == nil && (rec.ID != id || rec.Pass != pass || rec.State != "ran" && rec.State != "stopped") {
 		err, why = errors.New("another result"), "it is not the result of this step"
 	}
 	failedInstall := slices.ContainsFunc(rec.Install, func(i installRecord) bool {
@@ -384,7 +407,7 @@ func lockedCheckFailure(results, id string) (t checkText, ok bool) {
 	})
 	switch {
 	case err != nil:
-		problem := fmt.Sprintf("qory could not read %s/%s/result.json: %s.", passFirst, id, strings.TrimSuffix(why, "."))
+		problem := fmt.Sprintf("qory could not read %s/%s/result.json: %s.", pass, id, strings.TrimSuffix(why, "."))
 		if errors.Is(err, fs.ErrNotExist) {
 			problem = "qory found no result.json for this step."
 		}
@@ -428,7 +451,7 @@ func (w where) stepEvents(r *refs, found contracts.Findings, results string, ids
 	var events []contracts.FindingsPostEvent
 	failed := map[string]bool{}
 	for _, id := range ids {
-		t, ok := lockedCheckFailure(results, id)
+		t, ok := lockedCheckFailure(results, passFirst, id)
 		if !ok {
 			continue
 		}

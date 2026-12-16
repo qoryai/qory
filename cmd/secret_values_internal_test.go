@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/qoryai/forager/event"
+
 	"github.com/qoryai/qory/internal/config"
 	"github.com/qoryai/qory/internal/stack"
 )
@@ -111,14 +113,14 @@ func TestFlagsAndLabelsPrintNoSecret(t *testing.T) {
 }
 
 // TestEndAndViaFlagsPrintNoSecret is --outcome, --reason and --via-ca-file with values
-// that contain an access key secret: each refusal prints the value as Forager's phrase
-// and is an input error.
+// that contain an access key secret: each refusal is an input error, and prints the
+// value as Forager's phrase, or, for --reason, no value.
 func TestEndAndViaFlagsPrintNoSecret(t *testing.T) {
 	value := "(a value that contains an access key secret)"
 	_, err := endOutcome("qak_done", "")
 	wantsInput(t, err, "--outcome "+value+" is not completed, failed or cancelled")
 	_, err = endOutcome("completed", "QAK_x")
-	wantsInput(t, err, "--reason "+value+" is not a code: a lower-case letter, then lower-case letters, digits and _, at most 64")
+	wantsInput(t, err, textKeyInReason)
 	dir := filepath.Join(t.TempDir(), "qak_trust")
 	err = (&enrolVia{url: "https://gateway.example", caFile: filepath.Join(dir, "ca.pem")}).check()
 	wantsInput(t, err, "--via-ca-file "+value+": no such file or directory")
@@ -130,6 +132,20 @@ func TestEndAndViaFlagsPrintNoSecret(t *testing.T) {
 	}
 	err = (&enrolVia{url: "https://gateway.example", caFile: filepath.Join(dir, "ca.pem")}).check()
 	wantsInput(t, err, "--via-ca-file "+value+" holds no PEM certificate")
+}
+
+// TestAServerReasonWithAKeyPrintsAsAPhrase is a starter's reason from the server that
+// contains an invented run key: outcomeOf says the phrase in its place. A plain reason
+// prints with spaces for underscores, as before.
+func TestAServerReasonWithAKeyPrintsAsAPhrase(t *testing.T) {
+	for reason, want := range map[string]string{
+		"done_qrk_zyxwvutsrqponmlkjihg": "(a value that contains a run key)",
+		"all_checks_passed":             "all checks passed",
+	} {
+		if got := outcomeOf(event.StateSucceeded, reason).reason; got != want {
+			t.Errorf("reason %q prints as %q, want %q", reason, got, want)
+		}
+	}
 }
 
 // wantsInput fails the test unless err is an input error whose text is want.

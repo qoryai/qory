@@ -1041,6 +1041,13 @@ not succeed: a step before the session with no result, one that was stopped, and
 that failed. Its source is the check `locked-check-<step id>`, and its events have `by`
 set to `locked-checks`. Name no agent and no report `locked-checks` in a harness.
 
+In a run with steps before the session, qory refuses a push of a verification whose
+`matrix` has a criterion as `met` when a step of that criterion did not succeed, on the
+commit or in the put-back copy. A step is of the criterion that its id names: the
+criterion's id, a hyphen and a number, such as `ac-3-1`. A criterion with no step is
+not checked (docs/run.md, §The steps before the session). The review after Verify then
+raises the finding of such a criterion whatever the verification records.
+
 ## The questions format
 
 A questions document records every question of a work item and its answer or a run's
@@ -1626,7 +1633,8 @@ does not mount for the check. A member `track` beside `qory`, when the run's inp
 written. A run with neither a run code nor a run key gets no
 `--inputs`. Exit 1 stops the push with the end code
 `push_scope_refused`; exit 2 or 3 with `harness_invalid` (docs/run.md, §The scope check before the
-push). Only a module of the run's base stack
+push). A key in the commits stops the push with `push_key_found` before the check runs (docs/run.md,
+§The check for keys before the push). Only a module of the run's base stack
 counts: a module that the checkout's `qory.yaml` adds to the base declares none that counts, so the
 repository under work cannot supply the check of its plan. A `scope_checks` in such a module has no
 effect: the compose reads its form, as for any manifest, and uses nothing from it. When the `harness`

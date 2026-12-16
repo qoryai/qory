@@ -387,3 +387,25 @@ func TestTheMaskerHasTheSetsValues(t *testing.T) {
 		t.Error("a nil Set has a masker")
 	}
 }
+
+// TestKeyKindNamesTheKindOfAKey is a line with an invented key of each kind that KeyKind
+// returns: a shape of Forager's list, a PEM private key, and a value of the Set, as it is
+// and percent-encoded. A line with none, and a query value that the Set masks in printed
+// text, have no kind.
+func TestKeyKindNamesTheKindOfAKey(t *testing.T) {
+	s := secretmask.New()
+	s.Add("example value/of the run")
+	for _, c := range []struct{ line, want string }{
+		{"key = sk-ant-" + strings.Repeat("x", 20), "Anthropic key"},
+		{"Authorization: Bearer " + strings.Repeat("x", 20), "bearer token"},
+		{"-----BEGIN OPENSSH PRIVATE KEY-----", secretmask.KindPrivateKey},
+		{"value: example value/of the run", secretmask.KindRunSecret},
+		{"value: example%20value%2Fof%20the%20run", secretmask.KindRunSecret},
+		{"no key here", ""},
+		{"https://example.com/file?sig=abcdefghijklmnop", ""},
+	} {
+		if got := s.KeyKind(c.line); got != c.want {
+			t.Errorf("KeyKind(%q) = %q, want %q", c.line, got, c.want)
+		}
+	}
+}

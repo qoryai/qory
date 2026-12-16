@@ -18,6 +18,12 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Added
 
+- Before the push of a write run, qory checks the session's commits for keys: each added or
+  changed path, added line, message and header, for the key shapes of Forager's masker, a PEM
+  private key and the run's secrets. A key, more than 500 commits or a file over 16 MiB stops
+  the push of every repository, and the run ends `push_key_found`; the line has the kind of
+  key, the file, the line and the commit, never the key. See [The check for keys before the
+  push](docs/run.md#the-check-for-keys-before-the-push).
 - `process.yaml` takes a `qory.process/v2` document: every process of a workspace, each
   with a `pr_` id, its stages, what starts it (take in, an event, new feedback or a member),
   `start_stage`, `then`, `round_limit`, `access` and `machine`, and the document's
@@ -367,6 +373,16 @@ release may change what an existing document does, and states it under Upgrading
   finding of a criterion closes only when `matrix` has the criterion as `met`; the others
   close as fixed in a later round that no longer has their cause. A review session that
   recorded a verdict and left no report gets no round and none of these findings.
+- In a run with steps before the session, qory judges each acceptance criterion from the
+  results of both passes, on the commit and in the put-back copy, and keeps the judgement
+  where no session can write. A step is of the criterion that its id names, such as
+  `ac-3-1`. A push of a `verification` that has as `met` a criterion with a step that did
+  not succeed is refused: `Change the state of <id> in the verification from met to
+  not_met, and push again.`, with the step's cause on the next line. The review after
+  Verify raises `Acceptance criterion <id> is not met.` for such a criterion, also when
+  the stage's verification is an earlier run's. A criterion with no
+  step, such as one that a demo checks, is not checked. See [The steps before the
+  session](docs/run.md#the-steps-before-the-session).
 - `contracts/harness/v1/verification.schema.json` requires `failed_scenarios`: each demo
   scenario that failed, with the cause, and an empty array when none failed.
 - A later session whose workflow declares `before_session` starts when the run has the
@@ -3438,11 +3454,12 @@ release may change what an existing document does, and states it under Upgrading
   `.git`, such as `refs/heads`. qory takes such a `HEAD` as one it cannot read: the full
   suite runs, and the session's program hooks do not run and are red.
 - An escape sequence inside a secret, or right before it, no longer stops qory from masking
-  the secret in the log of a step, unless the sequence ends with a byte of the secret: then
-  the rest of the secret can show.
-- qory keeps the text of a terminal link in a step's log and removes the string sequences OSC,
-  DCS, SOS, PM and APC whole from it, so a URL that a program prints only inside a terminal
-  link does not show in the log.
+  the secret in the log of a step, in the lines of the machine step or on the status
+  descriptor, unless the sequence ends with a byte of the secret: then the rest of the
+  secret can show.
+- qory keeps the text of a terminal link in a step's log, the status descriptor and the
+  machine step lines, and removes the string sequences OSC, DCS, SOS, PM and APC whole from
+  them, so a URL that a program prints only inside a terminal link does not show there.
 - These errors and lines print "(a value that contains a run key)", or the phrase for
   the kind of key or code, in place of a value that contains `qak_`, `qrk_`, `qecr_` or
   an enrolment code's prefix, in any letter case; line 1 is otherwise as before, and a
@@ -3460,7 +3477,12 @@ release may change what an existing document does, and states it under Upgrading
   - an error reading the harness report of `--home`, also for `qory run`;
   - `qory gateway --listen`, also in the cause of a failed lookup of its host;
   - a read-write `--mount` that contains qory's state directory;
-  - the line of `qory run end` with a `--reason` that contains a key.
+  - the `file`, `checkout`, `home` and `base branch` lines of the report that `qory
+    harness compose` prints;
+  - a run's reason from the server in the line that says how the run ended.
+- `qory run end` exits 2 with `Leave the key or code out of --reason.` when `--reason`
+  contains a key or a code, before it sends anything. Before, it sent the reason, and the
+  server stored it.
 
 - qory builds with Go 1.27.4, and go.mod requires Go 1.27.4. Go 1.27.4's `crypto/x509`
   returns an error for the intermediate certificates that Go no longer trusts

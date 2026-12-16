@@ -134,6 +134,18 @@ type runPushChecks struct {
 	// [withheldTypes], and withholdsAny is [withholdsAny] of its stack. mu guards them.
 	withheld     []pushcheck.Withheld
 	withholdsAny bool
+	// notMet is qory's judgement of the criteria from the results of the steps before
+	// session 1, see [notMetCriteria] and [pushcheck.VerificationAboveSteps]; nil for a run
+	// with no steps. mu guards it.
+	notMet map[string]string
+}
+
+// setNotMet keeps notMet, qory's judgement of the criteria from the step results, for the
+// check of each verification that a session of the run pushes.
+func (p *runPushChecks) setNotMet(notMet map[string]string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.notMet = notMet
 }
 
 // setTypes sets the artifact types of the session that the next POST follows, see
@@ -297,7 +309,8 @@ func (p *runPushChecks) set(run openedRun, always bool) error {
 // inputs are handed to the checks, the verdict rule, see [runPushChecks.limitVerdicts],
 // the rule of the types that the session may not
 // push, see [withheldTypes], the rule of the members that qory fills, see
-// [pushcheck.FilledMember], which applies in every run, then
+// [pushcheck.FilledMember], which applies in every run, the rule of the step results, see
+// [pushcheck.VerificationAboveStepsPost], then
 // [pushcheck.Checker.RunAPICheck] of the run's checker, which a run with no checker
 // lacks. Forager writes no line for the checker's error, so qory run writes it as a
 // status line.
@@ -318,12 +331,15 @@ func (p *runPushChecks) runAPICheck(ctx context.Context, req session.RunAPIReque
 		return refusal, nil
 	}
 	p.mu.Lock()
-	types, withheld := p.types, p.withheld
+	types, withheld, notMet := p.types, p.withheld, p.notMet
 	p.mu.Unlock()
 	if refusal := pushcheck.WithheldPush(withheld, req); refusal != nil {
 		return refusal, nil
 	}
 	if refusal := pushcheck.FilledMember(types, req); refusal != nil {
+		return refusal, nil
+	}
+	if refusal := pushcheck.VerificationAboveStepsPost(notMet, req); refusal != nil {
 		return refusal, nil
 	}
 	c := p.current()
@@ -339,12 +355,16 @@ func (p *runPushChecks) runAPICheck(ctx context.Context, req session.RunAPIReque
 }
 
 // check is [pushcheck.Checker.Check] of the run's checker, after the rule of the types
-// that the session may not push, see [withheldTypes], which applies with no checker too.
+// that the session may not push, see [withheldTypes], and the rule of the step results,
+// see [pushcheck.VerificationAboveSteps], which apply with no checker too.
 func (p *runPushChecks) check(ctx context.Context, artifactType string, files []pushcheck.File) (*pushcheck.Failure, error) {
 	p.mu.Lock()
-	withheld := p.withheld
+	withheld, notMet := p.withheld, p.notMet
 	p.mu.Unlock()
 	if f := pushcheck.WithheldType(withheld, artifactType); f != nil {
+		return f, nil
+	}
+	if f := pushcheck.VerificationAboveSteps(notMet, artifactType, files); f != nil {
 		return f, nil
 	}
 	c := p.current()

@@ -49,9 +49,10 @@ func requestName(session int, first bool) string {
 }
 
 // The retries of the next-session request: after a failure that leaves open whether Qory
-// Apiary has the request, qory waits nextFirstWait, doubles the wait up to nextMaxWait, and
-// sends the request again, for nextSessionLimit in all. Qory Apiary returns the same body for
-// a repeat for the same session. A test sets a shorter limit.
+// Apiary has the request, qory waits the refusal's Retry-After, or without one nextFirstWait,
+// doubled after each such wait up to nextMaxWait, and sends the request again, for
+// nextSessionLimit in all. Qory Apiary returns the same body for a repeat for the same
+// session. A test sets a shorter limit.
 const (
 	nextFirstWait = time.Second
 	nextMaxWait   = time.Minute
@@ -96,12 +97,16 @@ func askNextSession(ctx context.Context, send nextSender, session int, out sessi
 		if !retryNext(err) {
 			return contracts.NextSessionAnswer{}, "", nextRefused(session, err)
 		}
-		// shortcut: the link of the pinned Forager passes no Retry-After on, so every wait
-		// doubles; read Retry-After here once Forager's link error has it.
-		if ctx.Err() != nil || submissionWait(ctx, wait) != nil {
+		d := wait
+		var refusal *accesskey.Refusal
+		if errors.As(err, &refusal) && refusal.RetryAfter > 0 {
+			d = refusal.RetryAfter
+		} else {
+			wait = min(2*wait, nextMaxWait)
+		}
+		if ctx.Err() != nil || submissionWait(ctx, d) != nil {
 			return contracts.NextSessionAnswer{}, "", &nextSessionFailed{fmt.Errorf(textNextNoAnswer, requestName(session, true), limitText(nextSessionLimit), nextDetail(err))}
 		}
-		wait = min(2*wait, nextMaxWait)
 	}
 	a, err := provisioner.ReadNextSessionAnswer(answer)
 	if err != nil {

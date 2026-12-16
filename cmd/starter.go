@@ -433,10 +433,14 @@ var reservedReasons = []string{
 // textReservedReason is the refusal of a --reason of [reservedReasons].
 const textReservedReason = "Give --reason another code: a starter cannot set %s."
 
+// textKeyInReason is the refusal of a --reason that contains a key or a code.
+const textKeyInReason = "Leave the key or code out of --reason."
+
 // endOutcome is the outcome qory run end sends for --outcome, word, and --reason: none
 // for no word, else the word's state and the reason, a code of the starter's that is none
-// of Forager's reasons and none of [reservedReasons]. Each refusal is input, and prints the
-// flag's value as [exports.Value] prints it.
+// of Forager's reasons and none of [reservedReasons], and contains no key or code that
+// [exports.Value] hides. Each refusal is input; a refusal that prints the flag's value
+// prints it as [exports.Value] prints it.
 func endOutcome(word, reason string) (server.Outcome, error) {
 	var o server.Outcome
 	if word != "" {
@@ -451,6 +455,9 @@ func endOutcome(word, reason string) (server.Outcome, error) {
 	}
 	if word == "" {
 		return o, input(errors.New("--reason needs --outcome: without one, the run is cancelled, with no outcome given"))
+	}
+	if exports.Value(reason, false) != reason {
+		return o, input(errors.New(textKeyInReason))
 	}
 	if !reasonShape.MatchString(reason) {
 		return o, input(fmt.Errorf("--reason %s is not a code: a lower-case letter, then lower-case letters, digits and _, at most 64", exports.Value(reason, false)))
@@ -471,11 +478,7 @@ func recordedAs(o server.Outcome) string {
 	if o.State == "" {
 		return "cancelled, with no outcome given"
 	}
-	// A reason that contains a key or a code, such as qrk_, prints as a phrase: outcomeOf
-	// prints a reason of the starter's with each _ as a space.
-	// shortcut: endOutcome sends such a reason to the server as it is; replace this when
-	// endOutcome ends with an input error for a reason that contains a key or a code.
-	out := outcomeOf(o.State, exports.Value(o.Reason, false))
+	out := outcomeOf(o.State, o.Reason)
 	if out.reason == "" {
 		return out.word()
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/pushcheck"
+	"github.com/qoryai/qory/internal/secretmask"
 )
 
 // The texts of a push that the scope check of the session's plan stops, see
@@ -28,6 +29,19 @@ const (
 	textScopeTimedOut = "The scope check of the session's plan did not end within 30 seconds; qory pushed nothing.\n  Repository %s."
 	textScopeError    = "The scope check of the session's plan ended with an error, so qory pushed nothing.\n  Repository %s.\n  Cause: %s"
 	textScopeNotRun   = "qory could not run the scope check of the session's plan, so it pushed nothing.\n  Repository %s.\n  Cause: %s"
+)
+
+// The texts of a push that the check for keys stops, see [keyCheck]: a key in a line of a
+// file, in the name of a file, and in the message or a header of a commit, such as its
+// author, more commits than the check reads, a file larger than it reads, and a check that
+// failed. The line of a key has its kind, never its value.
+const (
+	textKeyInFile      = "Remove the %s from %s, line %d, in commit %s. qory pushes no commit that contains a key."
+	textKeyInName      = "Remove the %s from the name of %s, in commit %s. qory pushes no commit that contains a key."
+	textKeyInCommit    = "Remove the %s from the %s of commit %s. qory pushes no commit that contains a key."
+	textKeyTooMany     = "Make at most %d commits since commit %s. qory pushes no commit it cannot check for keys."
+	textKeyTooLarge    = "Make %s 16 MiB or smaller in commit %s. qory pushes no commit it cannot check for keys."
+	textKeysNotChecked = "qory could not check the commits for keys, so it pushed nothing.\n  Repository %s.\n  Cause: %s"
 )
 
 // scopeChecksDir is the folder of the run directory where the scope checks' clones are
@@ -54,7 +68,8 @@ type runScope struct {
 	workflow, plan, snapshot string
 }
 
-// scopeStop is the error of a push that the scope check stops, with its end code.
+// scopeStop is the error of a push that the check for keys or the scope check stops, with
+// its end code.
 type scopeStop struct {
 	code contracts.EndCode
 	text string
@@ -107,10 +122,11 @@ func (p *runPushChecks) setSession(workflow, plan, snapshot string) {
 // [preparation.WorkRepository.Head], which the push sets before its check, is past its
 // [preparation.WorkRepository.Commit], where the session started: the plan and its rule
 // apply to each folder, the folder of each listed change request too. Each runs on a fresh
-// clone, see [preparation.ScopeClone]: for a workflow with no plan, a commit may change no
-// path outside .qory/; otherwise the scope check that the home declares for the plan type
-// runs with --base at the session's start. The first failure is the error, a [*scopeStop].
-// A read target is never checked.
+// clone, see [preparation.ScopeClone]. First the commits of every folder are checked for
+// keys, see [keyCheck], so a key stops the push also when a file is outside the plan. Then,
+// for a workflow with no plan, a commit may change no path outside .qory/; otherwise the
+// scope check that the home declares for the plan type runs with --base at the session's
+// start. The first failure is the error, a [*scopeStop]. A read target is never checked.
 func (p *runPushChecks) scopeCheck(ctx context.Context, branch *preparation.WorkBranch, dir string) error {
 	// setInputs changes the checker's inputs under mu, so the check reads a copy made under
 	// it.
@@ -121,6 +137,12 @@ func (p *runPushChecks) scopeCheck(ctx context.Context, branch *preparation.Work
 		checker = &c
 	}
 	p.mu.Unlock()
+	var clones []freshClone
+	defer func() {
+		for _, c := range clones {
+			os.RemoveAll(c.work)
+		}
+	}()
 	for _, r := range branch.Repositories {
 		head := r.Head
 		if r.ReadOnly || head == "" || head == r.Commit {
@@ -134,38 +156,93 @@ func (p *runPushChecks) scopeCheck(ctx context.Context, branch *preparation.Work
 				return &scopeStop{code: contracts.EndCodeRepositoryCheckFailed, text: fmt.Sprintf(textScopeNotRun, preparation.ShownPath(r.Path), sentence(err.Error()))}
 			}
 		}
-		if err := p.scope.check(ctx, checker, folder, r, head); err != nil {
+		c, err := p.scope.clone(ctx, checker, folder, r, head)
+		if err != nil {
+			return err
+		}
+		clones = append(clones, c)
+		if err := keyCheck(ctx, c); err != nil {
+			return err
+		}
+	}
+	for _, c := range clones {
+		if err := p.scope.check(ctx, checker, c); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// check is the scope check of r, the repository in folder, at head, in a new folder that
-// it removes after, with checker, a copy of the run's checker, nil for none.
-func (s *runScope) check(ctx context.Context, checker *pushcheck.Checker, folder string, r preparation.WorkRepository, head string) error {
-	repo := preparation.ShownPath(r.Path)
-	stop := func(code contracts.EndCode, text string, args ...any) error {
-		return &scopeStop{code: code, text: fmt.Sprintf(text, args...)}
-	}
+// freshClone is the fresh clone of r, the repository in folder, at head, at clone, in work,
+// a new folder that [runPushChecks.scopeCheck] removes after the checks.
+type freshClone struct {
+	r                         preparation.WorkRepository
+	folder, head, work, clone string
+}
+
+// clone makes the [freshClone] of r, the repository in folder, at head, in the folder of
+// checker, a copy of the run's checker, nil for none, or in the run directory.
+func (s *runScope) clone(ctx context.Context, checker *pushcheck.Checker, folder string, r preparation.WorkRepository, head string) (freshClone, error) {
+	c := freshClone{r: r, folder: folder, head: head}
 	notRun := func(code contracts.EndCode, cause string) error {
-		return stop(code, textScopeNotRun, repo, cause)
+		return &scopeStop{code: code, text: fmt.Sprintf(textScopeNotRun, preparation.ShownPath(r.Path), cause)}
 	}
 	parent := s.runDir
 	if checker != nil {
 		parent = checker.Dir
 	}
 	if parent == "" {
-		return notRun(contracts.EndCodeMachineSetupInvalid, "the run has no folder for the clone of the commits.")
+		return c, notRun(contracts.EndCodeMachineSetupInvalid, "the run has no folder for the clone of the commits.")
 	}
 	work, err := os.MkdirTemp(parent, "scope-")
 	if err != nil {
-		return notRun(contracts.EndCodeMachineSetupInvalid, sentence("making the folder of the clone failed: "+shownError(exports.HideError(err))))
+		return c, notRun(contracts.EndCodeMachineSetupInvalid, sentence("making the folder of the clone failed: "+shownError(exports.HideError(err))))
 	}
-	defer os.RemoveAll(work)
-	clone := filepath.Join(work, "clone")
-	if err := scopeClone(ctx, os.Environ(), folder, clone, r, head); err != nil {
-		return notRun(contracts.EndCodeRepositoryCheckFailed, sentence(err.Error()))
+	c.work, c.clone = work, filepath.Join(work, "clone")
+	if err := scopeClone(ctx, os.Environ(), folder, c.clone, r, head); err != nil {
+		os.RemoveAll(work)
+		return c, notRun(contracts.EndCodeRepositoryCheckFailed, sentence(err.Error()))
+	}
+	return c, nil
+}
+
+// keyCheck checks the commits of c for keys, see [preparation.FindKey], with the shapes and
+// the values of [secretmask.Default]: a find, or a limit that the commits pass, stops the push
+// with push_key_found, and a check that fails with repository_check_failed. The line has the
+// kind of the key, never its value, and goes through [secretmask.Default], since a path can
+// have the key.
+func keyCheck(ctx context.Context, c freshClone) error {
+	find, err := preparation.FindKey(ctx, os.Environ(), c.clone, c.r, c.head, secretmask.Default().KeyKind)
+	if err != nil {
+		return &scopeStop{code: contracts.EndCodeRepositoryCheckFailed, text: fmt.Sprintf(textKeysNotChecked, preparation.ShownPath(c.r.Path), sentence(err.Error()))}
+	}
+	var text string
+	switch {
+	case find == nil:
+		return nil
+	case find.TooMany:
+		text = fmt.Sprintf(textKeyTooMany, preparation.KeyScanCommits, shortCommit(c.r.Commit))
+	case find.TooLarge:
+		text = fmt.Sprintf(textKeyTooLarge, preparation.ShownPath(secretmask.Default().Replace(find.Path)), shortCommit(find.Commit))
+	case find.Name:
+		text = fmt.Sprintf(textKeyInName, find.Kind, preparation.ShownPath(secretmask.Default().Replace(find.Path)), shortCommit(find.Commit))
+	case find.Part != "":
+		text = fmt.Sprintf(textKeyInCommit, find.Kind, exports.Value(find.Part, false), shortCommit(find.Commit))
+	default:
+		text = fmt.Sprintf(textKeyInFile, find.Kind, preparation.ShownPath(secretmask.Default().Replace(find.Path)), find.Line, shortCommit(find.Commit))
+	}
+	return &scopeStop{code: contracts.EndCodePushKeyFound, text: secretmask.Default().Replace(text)}
+}
+
+// check is the scope check of c, with checker, a copy of the run's checker, nil for none.
+func (s *runScope) check(ctx context.Context, checker *pushcheck.Checker, c freshClone) error {
+	r, folder, head, work, clone := c.r, c.folder, c.head, c.work, c.clone
+	repo := preparation.ShownPath(r.Path)
+	stop := func(code contracts.EndCode, text string, args ...any) error {
+		return &scopeStop{code: code, text: fmt.Sprintf(text, args...)}
+	}
+	notRun := func(code contracts.EndCode, cause string) error {
+		return stop(code, textScopeNotRun, repo, cause)
 	}
 	if s.plan == "" {
 		commit, path, err := preparation.ChangedPath(ctx, os.Environ(), clone, r, head)
@@ -208,8 +285,9 @@ func (s *runScope) check(ctx context.Context, checker *pushcheck.Checker, folder
 	case end.ExitCode == 0:
 		return nil
 	case end.ExitCode == 1:
-		// shortcut: a key that the check finds ends push_scope_refused, not push_key_found;
-		// replace it when the push step tells a key apart from a path outside the plan.
+		// shortcut: a key that the check finds and [keyCheck] does not, such as by a shape that a
+		// deployment adds, ends push_scope_refused, not push_key_found; replace it when the
+		// check tells a key apart from a path outside the plan.
 		text := fmt.Sprintf(textScopeOutside, repo, exports.Value(s.plan, false), shortCommit(r.Commit), shortCommit(head))
 		for _, line := range end.Lines {
 			text += "\n  " + line
