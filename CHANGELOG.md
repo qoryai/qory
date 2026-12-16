@@ -3064,6 +3064,9 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- A run of a work item with pushed commits and no version starts at the newest pushed commit,
+  also after main moved past it, and merges main in before the first session. Before, it
+  started at main's head, and its push failed with `push_head_changed`.
 - The session that writes the locked checks may run `<checks> end <folder>/ --inputs
   <inputs>`, which moves its `fault.json` to the outbox. No rule allowed it, so a run whose
   checks script was refused ended as an escalate and not as a fault of Qory.

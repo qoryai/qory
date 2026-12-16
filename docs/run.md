@@ -2689,8 +2689,10 @@ Then the run moves to the newest commit that an earlier run pushed to the write 
 a person did not cancel that run and the commit descends from the start commit. qory reads
 these commits from `pushed_commits` in the response to `GET /work-item`, which lists each
 commit of the work item's earlier runs, ordered by run number and then by push order, with
-the place it moved, and marks the commits of cancelled runs. A commit of a cancelled run, and a commit that does not descend from the start
-commit, moves the run nowhere.
+the place it moved, and marks the commits of cancelled runs. A commit of a cancelled run, and a commit that does not descend from the
+version's commit, moves the run nowhere. With no version's commit, the run moves to the newest
+pushed commit even when it does not descend from `target_version`: the merge of the base
+before the first session brings main in (see [The merge of the base](#the-merge-of-the-base)).
 
 A run whose start version is the one that a gate approved (step 2) starts at that version's
 commit, and then moves only to the newest commit that a later stage pushed. A later stage
@@ -2709,7 +2711,8 @@ A work item in no stage is the same. When no version is approved, or the approve
 does not count, the run starts at the checkout at `target_version` (step 3) and moves as the
 rule above says.
 
-When the run stays below a commit that another run pushed, its push fails with the end code
+When the run stays at a version's commit below a commit that another run pushed, its push
+fails with the end code
 `push_head_changed`, because the branch at the forge is at that commit. The push replaces a
 head with a lease only when a person cancelled the run that pushed it, or when the run which
 wrote the approved version pushed it and no version confirms it. The lease push never drops a

@@ -241,11 +241,11 @@ func TestAHeadMovedAfterTheCheckStopsAPlainPush(t *testing.T) {
 	}
 }
 
-// TestARunStartsAtTheNewestPushedCommitThatDescends is a work item whose earlier runs pushed
-// commits: the run starts at the newest pushed commit of a run that is not cancelled when it
-// descends from the version's commit, or from the target version when there is no version,
-// and stays where it was for a commit that does not descend.
-func TestARunStartsAtTheNewestPushedCommitThatDescends(t *testing.T) {
+// TestARunStartsAtTheNewestPushedCommit is a work item whose earlier runs pushed commits: the
+// run starts at the newest pushed commit of a run that is not cancelled when it descends from
+// the version's commit, and stays at the version's commit for one that does not descend. With
+// no version, it starts at the pushed commit also when the target version moved past it.
+func TestARunStartsAtTheNewestPushedCommit(t *testing.T) {
 	needGit(t)
 	for _, c := range []struct {
 		name      string
@@ -256,7 +256,7 @@ func TestARunStartsAtTheNewestPushedCommitThatDescends(t *testing.T) {
 		{"no version, a commit that descends", false, false, "pushed"},
 		{"a version, a commit that descends", true, false, "pushed"},
 		{"a commit that does not descend", true, true, "target"},
-		{"no version, a commit that does not descend", false, true, "target"},
+		{"no version, a commit that does not descend", false, true, "pushed"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			base, dir := t.TempDir(), emptyFolder(t)
@@ -286,6 +286,43 @@ func TestARunStartsAtTheNewestPushedCommitThatDescends(t *testing.T) {
 				t.Errorf("HEAD is %s and the start %s, want %s", got, b.Repositories[0].Start, want)
 			}
 		})
+	}
+}
+
+// TestARunStartsAtAPushedCommitThatMainMovedPast is a work item with a pushed commit and no
+// version, whose main moved after that commit: the run starts at the pushed commit, the merge
+// before the first session brings main in, and the push is a fast-forward that the head check
+// takes.
+func TestARunStartsAtAPushedCommitThatMainMovedPast(t *testing.T) {
+	_, id := mergeRemote(t, func(g *graph) {
+		fork := g.commit("main", map[string]string{"a.txt": "0\n"})
+		g.commit("main", map[string]string{"main.txt": "1\n"}, fork)
+		g.commit("qory/wi_1", map[string]string{"draft.txt": "1\n"}, fork)
+	})
+	tip, pushed := id(2), id(3)
+	dir := emptyFolder(t)
+	b := &WorkBranch{Ref: testRef, Pushed: []Landed{{System: "git.example.com", Path: "acme/shop", Commit: pushed}}}
+	if _, err := fetchListAt(dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: tip, Branch: b}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := switchTo(dir, b); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(b.RemoveMergeHistory)
+	if got := run(t, dir, "rev-parse", "HEAD"); got != pushed || b.Repositories[0].Start != pushed {
+		t.Fatalf("HEAD is %s and the start %s, want the pushed commit %s", got, b.Repositories[0].Start, pushed)
+	}
+	got, err := mergeBase(dir, b)
+	if err != nil || got.State != MergeMerged || got.BaseVersion != tip {
+		t.Fatalf("the merge is %+v, %v, want main's head %s merged", got, err, tip)
+	}
+	leave(t, dir)
+	if _, _, err := pushOf(dir, b); err != nil {
+		t.Fatalf("push: %v", err)
+	}
+	head := run(t, dir, "rev-parse", "HEAD")
+	if remote := run(t, filepath.Join(strings.TrimPrefix(baseURL, "file://"), "acme", "shop.git"), "rev-parse", testRef); remote != head {
+		t.Errorf("the branch at the forge is %s, want %s", remote, head)
 	}
 }
 
