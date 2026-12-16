@@ -837,12 +837,20 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			var answeredFirst bool
 			// lastSuite is the suite of the last session of the run that ran one, or that qory
 			// could not start: the suite result file's path, the commit the suite ran on and how it
-			// ended. A session that ran no suite, or whose HEAD is the commit of the one before,
-			// keeps the one before. The suite belongs to a commit: a later session that moved HEAD
-			// without a suite leaves it on an older commit than HEAD. The after step of the next
-			// session runs no suite on the commit of the record. Only the review join reads the
-			// record's file (qory.review_session.suite_result).
+			// ended. A session that ran no suite, or whose HEAD is the commit of the one before or
+			// the commit it started at, keeps the one before. The suite belongs to a commit: a later
+			// session that moved HEAD without a suite leaves it on an older commit than HEAD. The
+			// after step of the next session runs no suite on the commit of the record. Only the
+			// review join reads the record's file (qory.review_session.suite_result).
 			var lastSuite *suiteRecord
+			// lastStarts is the commit that the last session with a suite started at in each
+			// suite's folder, see [suiteRun.started]: a review join of that commit with no suite
+			// result reads no suite.
+			var lastStarts map[string]string
+			// heads is the commit that the next session starts from in each folder, see
+			// [headsOf]: HEAD before qory's commits and merges since the session before, nil
+			// before the first merge or session.
+			var heads map[string]string
 			// review is the plan of the review join that joins next, nil for any other session:
 			// the fresh copy of the pushed commit, the round's reports folder and the files of
 			// qory.review_session.
@@ -1243,7 +1251,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					// prepareLater.
 					setup := reviewJoinSetup{
 						run: run, spec: &spec, workflow: fromCode.workflow, root: at.root, cwd: cwd, home: at.home,
-						branch: branch, in: in, suite: lastSuite, folderCommands: fromCode.folderCommands(), noTest: commands.Test == "", copied: copied != nil,
+						branch: branch, in: in, suite: lastSuite, starts: lastStarts, folderCommands: fromCode.folderCommands(), noTest: commands.Test == "", copied: copied != nil,
 						number: n, runtime: name, img: run.Image(), findings: findings, res: c.res,
 					}
 					plan, err := (*reviewJoinPlan)(nil), error(nil)
@@ -2266,6 +2274,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						merges.atClose(abortCtx, out)
 					}
 					if branch.MergesFirst {
+						heads = headsOf(setupCtx, spec.Dir, branch)
 						if err := merges.step(setupCtx, stopped); err != nil {
 							return err
 						}
@@ -2510,7 +2519,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						break
 					}
 				}
-				suites := openSuites(ctx, suiteSetup{findings: findings, branch: branch, run: run, spec: &spec, runID: spec.RunID, walled: walled, readOnly: readOnly || reviewJoin, fullSuite: fullSuiteOf(fromCode), commands: commands, folderCommands: fromCode.folderCommands(), extensions: extensions, said: said, last: lastSuite, session: number, readsFault: outputs != nil || copied != nil && copied.submits})
+				suites := openSuites(ctx, suiteSetup{findings: findings, branch: branch, run: run, spec: &spec, runID: spec.RunID, walled: walled, readOnly: readOnly || reviewJoin, fullSuite: fullSuiteOf(fromCode), commands: commands, folderCommands: fromCode.folderCommands(), extensions: extensions, said: said, last: lastSuite, heads: heads, session: number, readsFault: outputs != nil || copied != nil && copied.submits})
 				closeRoute := route.open(number)
 				// The session's time limit counts from the agent's start, here, see [sessionDeadline].
 				deadline := sessionDeadline(time.Now(), left)
@@ -2538,6 +2547,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				}
 				closeRoute()
 				out = sessionOutcome(res, err)
+				heads = headsOf(ctx, spec.Dir, branch)
 				// asked is how the session ended, as the next-session request sends it.
 				asked := out
 				var suiteLimit time.Time
@@ -2559,6 +2569,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if sessionFault == nil {
 					out, suiteErr = suites.after(ctx, again, suiteLimit, res, out)
 					lastSuite = suites.kept(ctx, lastSuite)
+					lastStarts = suites.started(lastStarts)
 				} else {
 					suites.clearAfterFault()
 				}
