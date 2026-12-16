@@ -128,7 +128,7 @@ func TestAWorkItemWithNoCriteriaNeedsNoCriterionVerified(t *testing.T) {
 		"no verification": {nil, []string{"raise verification check/verification"}},
 		"another commit":  {verificationOn(strings.Repeat("2", 40), 1, "", "", ""), []string{"raise verification check/verification"}},
 	} {
-		events := w.verificationEvents(&refs{}, found, c.data, verifiedCommit, none)
+		events := w.verificationEvents(&refs{}, found, c.data, verifiedCommit, none, nil)
 		if got := shownEvents(events); !slices.Equal(got, c.want) {
 			t.Errorf("%s: the events are %q, want %q", name, got, c.want)
 		}
@@ -136,7 +136,7 @@ func TestAWorkItemWithNoCriteriaNeedsNoCriterionVerified(t *testing.T) {
 			t.Errorf("%s: the problem is %q", name, events[0].Problem)
 		}
 	}
-	if events := w.verificationEvents(&refs{}, found, noVersion, verifiedCommit, none); events[0].Reason != "The acceptance criteria no longer have this criterion." {
+	if events := w.verificationEvents(&refs{}, found, noVersion, verifiedCommit, none, nil); events[0].Reason != "The acceptance criteria no longer have this criterion." {
 		t.Errorf("the reason is %q", events[0].Reason)
 	}
 }
@@ -182,12 +182,12 @@ func TestACriterionThatTheVerificationLeavesOutIsNotVerified(t *testing.T) {
 		t.Errorf("got %+v, %v and the cause %q, want %+v", failures, met, cause, want)
 	}
 	w := where{stage: "verify"}
-	if got, want := shownEvents(w.verificationEvents(&refs{}, contracts.Findings{}, data, verifiedCommit, criteria)),
+	if got, want := shownEvents(w.verificationEvents(&refs{}, contracts.Findings{}, data, verifiedCommit, criteria, nil)),
 		[]string{"raise verification criterion/ac-3", "raise verification criterion/ac-2"}; !slices.Equal(got, want) {
 		t.Errorf("no open finding gave %q, want %q", got, want)
 	}
 	found := contracts.Findings{Findings: []contracts.Finding{openFinding("f2", sourceCriterion, "ac-2")}}
-	if got, want := shownEvents(w.verificationEvents(&refs{}, found, data, verifiedCommit, criteria)),
+	if got, want := shownEvents(w.verificationEvents(&refs{}, found, data, verifiedCommit, criteria, nil)),
 		[]string{"raise verification criterion/ac-3", "repeat verification f2"}; !slices.Equal(got, want) {
 		t.Errorf("an open finding of ac-2 gave %q, want %q", got, want)
 	}
@@ -200,12 +200,12 @@ func TestTheFindingOfARemovedCriterionCloses(t *testing.T) {
 	w := where{stage: "verify"}
 	found := contracts.Findings{Findings: []contracts.Finding{openFinding("f4", sourceCriterion, "ac-4")}}
 	data := verificationOf(verifiedCommit, `{"criterion":"ac-1","state":"met","evidence":"ok"}`, "", "")
-	events := w.verificationEvents(&refs{}, found, data, verifiedCommit, criteriaVersion{number: 3, ids: []string{"ac-1"}})
+	events := w.verificationEvents(&refs{}, found, data, verifiedCommit, criteriaVersion{number: 3, ids: []string{"ac-1"}}, nil)
 	if got, want := shownEvents(events), []string{"close_fixed verification f4"}; !slices.Equal(got, want) ||
 		events[0].Reason != "The acceptance criteria no longer have this criterion." {
 		t.Errorf("a removed criterion gave %q: %+v, want %q", got, events, want)
 	}
-	if got, want := shownEvents(w.verificationEvents(&refs{}, found, data, verifiedCommit, runCriteria3)), []string{"repeat verification f4"}; !slices.Equal(got, want) {
+	if got, want := shownEvents(w.verificationEvents(&refs{}, found, data, verifiedCommit, runCriteria3, nil)), []string{"repeat verification f4"}; !slices.Equal(got, want) {
 		t.Errorf("criteria with no ids gave %q, want %q", got, want)
 	}
 }
@@ -227,7 +227,7 @@ func TestVerificationEventsRaiseRepeatAndCloseByTheVerification(t *testing.T) {
 		openFinding("f1", sourceCriterion, "ac-1"), openFinding("f2", sourceCriterion, "ac-2"),
 		openFinding("f3", sourceScenario, "scenario-1"), openFinding("f4", sourceReviewer, "tamper-reviewer"), other,
 	}}
-	none := w.verificationEvents(&refs{}, found, nil, verifiedCommit, runCriteria3)
+	none := w.verificationEvents(&refs{}, found, nil, verifiedCommit, runCriteria3, nil)
 	if got, want := shownEvents(none), []string{"raise verification check/verification"}; !slices.Equal(got, want) {
 		t.Fatalf("no verification gave %q, want %q", got, want)
 	}
@@ -235,14 +235,14 @@ func TestVerificationEventsRaiseRepeatAndCloseByTheVerification(t *testing.T) {
 		e.Problem != "The stage has no version of the verification. So no acceptance criterion counts as checked." || e.Fix == "" || e.Proof == "" || e.Place == nil || e.Place.Quote != e.Point {
 		t.Errorf("the raise is %+v", e)
 	}
-	unread := w.verificationEvents(&refs{}, found, verificationOf(verifiedCommit, "", "", ""), verifiedCommit, runCriteria3)
+	unread := w.verificationEvents(&refs{}, found, verificationOf(verifiedCommit, "", "", ""), verifiedCommit, runCriteria3, nil)
 	if len(unread) != 1 || unread[0].Point != "The stage has no verification of this commit that qory can read." ||
 		!strings.HasPrefix(unread[0].Problem, "The matrix and not_verified of the newest verification are both empty") {
 		t.Errorf("a verification that checked no criterion gave %+v", unread)
 	}
 	// An earlier round's verification of the same commit, on criteria version 2, counts as
 	// none when the run reads version 3: the criteria of ac-1 stay open.
-	stale := w.verificationEvents(&refs{}, found, verificationOn(verifiedCommit, 2, `{"criterion":"ac-1","state":"met","evidence":"ok"}`, "", ""), verifiedCommit, runCriteria3)
+	stale := w.verificationEvents(&refs{}, found, verificationOn(verifiedCommit, 2, `{"criterion":"ac-1","state":"met","evidence":"ok"}`, "", ""), verifiedCommit, runCriteria3, nil)
 	if got, want := shownEvents(stale), []string{"raise verification check/verification"}; !slices.Equal(got, want) ||
 		stale[0].Point != "Verify stored no verification of the newest acceptance criteria." ||
 		stale[0].Problem != "The verification checked version 2 of the acceptance criteria, not version 3. So no acceptance criterion counts as checked." ||
@@ -250,22 +250,22 @@ func TestVerificationEventsRaiseRepeatAndCloseByTheVerification(t *testing.T) {
 		t.Errorf("a verification of older criteria gave %q: %+v", got, stale)
 	}
 	unreadCriteria := w.verificationEvents(&refs{}, found, verificationOf(verifiedCommit, `{"criterion":"ac-1","state":"met","evidence":"ok"}`, "", ""), verifiedCommit,
-		criteriaVersion{number: 3, why: "Version 3 of the acceptance criteria has more than 16 MiB."})
+		criteriaVersion{number: 3, why: "Version 3 of the acceptance criteria has more than 16 MiB."}, nil)
 	if len(unreadCriteria) != 1 || unreadCriteria[0].Point != "The acceptance criteria could not be read." ||
 		unreadCriteria[0].Fix != "Start the stage again." {
 		t.Errorf("criteria that qory cannot read gave %+v", unreadCriteria)
 	}
 	found.Findings = append(found.Findings, openFinding("f5", sourceCheck, verificationType))
-	if got, want := shownEvents(w.verificationEvents(&refs{}, found, []byte("{}"), verifiedCommit, runCriteria3)), []string{"repeat verification f5"}; !slices.Equal(got, want) {
+	if got, want := shownEvents(w.verificationEvents(&refs{}, found, []byte("{}"), verifiedCommit, runCriteria3, nil)), []string{"repeat verification f5"}; !slices.Equal(got, want) {
 		t.Errorf("no verification, with the finding open, gave %q, want %q", got, want)
 	}
-	if got, want := shownEvents(w.verificationEvents(&refs{}, found, verificationOn(verifiedCommit, 2, `{"criterion":"ac-1","state":"met","evidence":"ok"}`, "", ""), verifiedCommit, runCriteria3)),
+	if got, want := shownEvents(w.verificationEvents(&refs{}, found, verificationOn(verifiedCommit, 2, `{"criterion":"ac-1","state":"met","evidence":"ok"}`, "", ""), verifiedCommit, runCriteria3, nil)),
 		[]string{"repeat verification f5"}; !slices.Equal(got, want) {
 		t.Errorf("a verification of older criteria, with the finding open, gave %q, want %q", got, want)
 	}
 	data := verificationOf(verifiedCommit, `{"criterion":"ac-1","state":"met","evidence":"ok"},{"criterion":"ac-2","state":"not_met","evidence":"exit 1"}`,
 		`{"criterion":"ac-3","reason":"no service"}`, "")
-	got := shownEvents(w.verificationEvents(&refs{}, found, data, verifiedCommit, runCriteria3))
+	got := shownEvents(w.verificationEvents(&refs{}, found, data, verifiedCommit, runCriteria3, nil))
 	want := []string{"close_fixed verification f5", "repeat verification f2", "raise verification criterion/ac-3",
 		"close_fixed verification f1", "close_fixed verification f3"}
 	if !slices.Equal(got, want) {
@@ -273,7 +273,7 @@ func TestVerificationEventsRaiseRepeatAndCloseByTheVerification(t *testing.T) {
 	}
 	// The next verification leaves ac-2 out and has ac-1 as met: f2 stays open.
 	left := verificationOf(verifiedCommit, `{"criterion":"ac-1","state":"met","evidence":"ok"}`, "", "")
-	got = shownEvents(w.verificationEvents(&refs{}, found, left, verifiedCommit, runCriteria3))
+	got = shownEvents(w.verificationEvents(&refs{}, found, left, verifiedCommit, runCriteria3, nil))
 	want = []string{"close_fixed verification f5", "close_fixed verification f1", "repeat verification f2", "close_fixed verification f3"}
 	if !slices.Equal(got, want) {
 		t.Errorf("a verification that leaves ac-2 out gave %q, want %q", got, want)
@@ -321,7 +321,7 @@ func TestLockedCheckFailureHasOneCauseForEachStep(t *testing.T) {
 		if c.record != "" {
 			writeStepRecord(t, results, "check", c.record)
 		}
-		got, failed := lockedCheckFailure(results, "check")
+		got, failed := lockedCheckFailure(results, passFirst, "check")
 		if failed != (c.point != "") || got.point != c.point {
 			t.Errorf("%s: the point is %q (failed %v), want %q", c.name, got.point, failed, c.point)
 		}
@@ -422,5 +422,31 @@ func TestCriteriaIDsReadTheFileOfTheRunsVersion(t *testing.T) {
 			c.stop && !strings.HasPrefix(err.Error(), "Fetching the acceptance criteria failed, so the review did not start") {
 			t.Errorf("%s: got %q, %q and %v, want %q, %q and a stop %v", c.name, ids, why, err, c.ids, c.why, c.stop)
 		}
+	}
+}
+
+// TestTheStepsOfTheRunOutrankAnOlderMet is a stage whose newest verification, of an earlier
+// run on the same commit, has ac-1 as met, while this run's locked check of ac-1 failed in
+// the put-back copy: the review raises the blocking finding of ac-1, with the step's point,
+// or repeats the open one, also when qory cannot read the verification.
+func TestTheStepsOfTheRunOutrankAnOlderMet(t *testing.T) {
+	w := where{stage: "verify"}
+	notMet := map[string]string{"ac-1": "Locked check ac-1-1 failed with exit status 1 in the put-back copy."}
+	older := verificationOf(verifiedCommit, `{"criterion":"ac-1","state":"met","evidence":"ok"}`, "", "")
+	events := w.verificationEvents(&refs{}, contracts.Findings{}, older, verifiedCommit, runCriteria3, notMet)
+	if got, want := shownEvents(events), []string{"raise verification criterion/ac-1"}; !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	if e := events[0]; e.Severity != "blocking" || e.Point != "Acceptance criterion ac-1 is not met." || e.Problem != notMet["ac-1"] {
+		t.Errorf("the raise is %+v", e)
+	}
+	found := contracts.Findings{Findings: []contracts.Finding{openFinding("f1", sourceCriterion, "ac-1")}}
+	if got, want := shownEvents(w.verificationEvents(&refs{}, found, older, verifiedCommit, runCriteria3, notMet)),
+		[]string{"repeat verification f1"}; !slices.Equal(got, want) {
+		t.Errorf("with the finding open, got %q, want %q", got, want)
+	}
+	if got, want := shownEvents(w.verificationEvents(&refs{}, found, []byte("{}"), verifiedCommit, runCriteria3, notMet)),
+		[]string{"raise verification check/verification", "repeat verification f1"}; !slices.Equal(got, want) {
+		t.Errorf("with a verification that qory cannot read, got %q, want %q", got, want)
 	}
 }

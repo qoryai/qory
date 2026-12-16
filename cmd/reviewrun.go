@@ -595,7 +595,7 @@ func (f *findingsRun) roundEvents(p *reviewJoinPlan, found contracts.Findings, r
 	}
 	events = append(events, w.staleReportCloses(p.roles, byPath, found, p.fromLedger, p.changedErr == nil)...)
 	if p.verify {
-		events = append(events, w.verificationEvents(r, found, p.verification, p.commit, p.criteria)...)
+		events = append(events, w.verificationEvents(r, found, p.verification, p.commit, p.criteria, p.notMet)...)
 		events = append(events, w.stepEvents(r, found, p.stepResults, p.stepIDs)...)
 	}
 	return events, nil

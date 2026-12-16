@@ -556,9 +556,10 @@ It does so in qory's lines and errors, in the last error line, in the lines of t
 and of the compose, and in the lines that the fetch and the compose write into the run's
 record. A value split across two writes is replaced whole: qory keeps back the end of
 each write in which a value could start, until the next write or the end of the stream.
-In the log of a step, qory masks each line before and after it removes the terminal's escape
-sequences, so an escape sequence inside a value or right before it does not stop the mask,
-unless the sequence ends with a byte of the value: then the rest of the value can show. For
+In the log of a step, in the lines of the machine step and on the status descriptor, qory
+masks each line before and after it removes the terminal's escape sequences, so an escape
+sequence inside a value or right before it does not stop the mask, unless the sequence ends
+with a byte of the value: then the rest of the value can show. For
 the value `fakevalue123`, the line `ESC [ fake ESC [ 0m value123`, without the spaces, leaves
 `akevalue123`.
 `qory run prepare`, `qory run prebuild-step` and `qory
@@ -3667,8 +3668,8 @@ qory pushed nothing`.
 qory sends the next-session request again after no response, a refusal of the gateway's, a
 status of 500 or above or 429 with no refusal, any refusal of Qory Apiary's with a status of
 500 or above, and Qory Apiary's `rate_limited` (429). The first wait is 1 s, and each wait
-doubles up to 1 minute, for 10 minutes in all. The link has no `Retry-After`, so every wait
-doubles. Then:
+doubles up to 1 minute, for 10 minutes in all. After a refusal with `Retry-After`, qory waits
+that long, and doubles a wait only when a refusal has none. Then:
 
 - Qory Apiary's `run_ended`, or a run that is already closed: qory prints `qory run: Qory
   Apiary ended this run, so qory pushes nothing more and no later session starts.`, or the
@@ -4184,9 +4185,10 @@ each read target's checkout as the agent left it: no check, commit or push.
    before any push: `qory run: Start the run again: the list of the run's commits failed.`,
    then `Listing the commits of <path> from commit <start> to <head> failed: <error>. qory
    pushed nothing. The run code is used up.` indented by two spaces. When `HEAD` is past the
-   session's start, qory then checks the scope of the commits on a fresh clone, see [The
-   scope check before the push](#the-scope-check-before-the-push): a failure stops the step
-   before the push. After a session that succeeded, qory then reads, fills and checks the
+   session's start, qory then checks the commits for keys, see [The check for keys before
+   the push](#the-check-for-keys-before-the-push), and their scope, see [The scope check
+   before the push](#the-scope-check-before-the-push), on a fresh clone: a failure stops the
+   step before the push. After a session that succeeded, qory then reads, fills and checks the
    session's outputs with the heads that the push would leave, see [The outputs of a
    session](#the-outputs-of-a-session): an output that fails stops the step before any push,
    and the run closes `failed` with the end code `outputs_invalid`.
@@ -4944,9 +4946,9 @@ that qory cuts at 65 s is still inside that wait. A cut send is sent again with 
 A repeated report is safe: Qory Apiary records the same commit for the same run and place
 once, and returns 204 again. A send that got no response within its 65 s, or a response
 with a status of 500 or above (the gateway's 502 `control_plane_unavailable` and 503 among
-them) or 429, is sent again with the same body, 3 times, after 1 s, 2 s and 4 s. The link
-has no `Retry-After`, so the waits do not change. Qory Apiary's 401 does not pass the
-gateway, and its 410 arrives as 502 `control_plane_unavailable`: both are sent again. Then:
+them) or 429, is sent again with the same body, 3 times, after 1 s, 2 s and 4 s. Qory
+Apiary's 401 does not pass the gateway, and its 410 arrives as 502
+`control_plane_unavailable`: both are sent again. Then:
 
 - 409 `run_ended` from Qory Apiary, or 410 from the gateway (the run ended during the call):
   qory pushes and reports nothing more, starts no later session, and prints one line. For
@@ -5325,7 +5327,8 @@ qory run end "$run_id"                                   # cancelled, with no ou
 and none of Forager's reasons. A starter cannot set six more reasons, which Qory Apiary
 drops from a starter's outcome, so qory refuses them too: `image_missing`,
 `image_access_denied`, `image_rate_limited`, `image_registry_unreachable`, `released` and
-`cancelled_by_member`.
+`cancelled_by_member`. qory refuses a reason that contains an access key secret, a run key,
+a run code or an enrolment code before it sends anything.
 `--reason` needs `--outcome`. The request is signed with the
 access key of the node pool that registered the run, read as `qory run register` reads it,
 and goes through `gateway.server.via` when that is set. The server records the outcome, and
@@ -8614,7 +8617,10 @@ unless the verification lists the criterion in `not_verified` or as `not_met`.
 A finding of the check `verification` closes as fixed when the stage has a verification
 of the commit and of that version of the criteria. A finding of a criterion closes when
 `matrix` has the criterion as `met`, or when that version no longer has the criterion or
-has it removed. While a later verification leaves another criterion out, qory repeats its
+has it removed. A criterion that this run's steps have as not met gets `Acceptance
+criterion <id> is not met.`, with the step's cause, whatever the verification records,
+also one of an earlier run (see **The judgement of the criteria** in [The steps before the
+session](#the-steps-before-the-session)). While a later verification leaves another criterion out, qory repeats its
 finding. A finding of a scenario closes when `failed_scenarios` no longer has the
 scenario.
 
@@ -8634,7 +8640,10 @@ A locked check of the first pass gets one finding, for the first cause in this o
 
 Such a finding closes as fixed when the check succeeds on a later commit, and with `The
 lock no longer has this check.` when the step manifest no longer has the step. The second
-pass raises no finding here: the reviewers judge its results.
+pass raises no finding here: the reviewers judge its results. A push of a verification
+that has as `met` a criterion whose step failed in either pass is refused, see **The
+judgement of the criteria** in [The steps before the
+session](#the-steps-before-the-session).
 
 qory then sends the verdict as for a review join: `passed` when no blocking finding of
 the stage is open, `changes-requested` otherwise, and none when the review session
@@ -8965,6 +8974,53 @@ most 50 lines of the check; for a workflow with no `plan` the workflow, the comm
 file; for an error, `  Cause: ` and the cause. A run with no control plane has no run API
 and runs no scope check.
 
+#### The check for keys before the push
+
+After qory commits what the agent left, and before the scope check, qory checks the commits
+of each repository that the scope check checks for keys, on the same fresh clone, whatever
+the plan type. A key stops the push of every repository, also when a file is outside the
+plan, and the run ends failed with the end code `push_key_found`. The commits stay local.
+
+qory checks each commit from the session's start, not included, to the head, except the
+commits of a base version that qory merged, see [The merge of the
+base](#the-merge-of-the-base):
+
+- the path of each file that the commit adds or changes against its first parent;
+- each line that the commit adds against its first parent, so a key that the start commit
+  already had, in a line that no commit adds, passes;
+- each line of the commit's message and headers, such as `author`.
+
+The merge that ends qory's merge of the base after a conflict counts from the merge-start
+commit, as in the scope check, so a line that the base added is not the session's.
+
+A text has a key when it has:
+
+- a key of a shape of Forager's masker, such as `sk-ant-` and 16 or more characters of
+  `A-Za-z0-9_-`; the kind is a short name, such as `Anthropic key`, `GitHub token`,
+  `AWS access key id` or `bearer token`, or the shape's name for a shape with none;
+- the first line of a PEM private key, `-----BEGIN <words> PRIVATE KEY-----`; the kind is
+  `private key`;
+- a value of the run's secrets that qory masks in what it prints, as it is,
+  percent-encoded or JSON-escaped; the kind is `secret of this run`.
+
+The line has the kind, the file, the line and the commit, never the key:
+
+| Case | Line 1 |
+|---|---|
+| A key in a line of a file | `qory run: Remove the <kind> from <path>, line <n>, in commit <commit>. qory pushes no commit that contains a key.` |
+| A key in the name of a file | `qory run: Remove the <kind> from the name of <path>, in commit <commit>. qory pushes no commit that contains a key.` |
+| A key in a message or a header | `qory run: Remove the <kind> from the <part> of commit <commit>. qory pushes no commit that contains a key.` |
+| More than 500 commits | `qory run: Make at most 500 commits since commit <start>. qory pushes no commit it cannot check for keys.` |
+| A file over 16 MiB | `qory run: Make <path> 16 MiB or smaller in commit <commit>. qory pushes no commit it cannot check for keys.` |
+
+`<part>` is `message`, or the header's name, such as `author` or `committer`. `<commit>` and
+`<start>` are the commit's first 12 characters. Each line is masked as every line that qory
+prints, so a key in a path shows as `***`. The last two cases end
+`push_key_found` too. A check that fails, such as a git that fails on the clone, ends the run
+`repository_check_failed`: `qory run: qory could not check the commits for keys, so it pushed
+nothing.`, then the repository and `  Cause: ` with the cause. The harness's checks can scan
+for keys too, as a second check.
+
 ### The steps before the session
 
 A workflow whose entry declares `before_session` (contracts/harness/v1/README.md) runs the
@@ -9094,6 +9150,31 @@ copy. When the installs wrote more than 1 MiB, `install.log` has the first 1 MiB
 line `[qory] The installs wrote more than 1 MiB of output: the run's log has all of it.`
 Before a review after Verify, qory adds `second/put-back.json`, see [The list of changed
 check files](#the-list-of-changed-check-files).
+
+**The judgement of the criteria.** Once the steps end, qory judges each acceptance
+criterion from their results, outside every session, and keeps the judgement in the
+process of `qory run`, which no session can write. A step counts for the criterion that
+its id names: the criterion's id, a hyphen and a number, such as `ac-3-1` for a check of
+`ac-3`. A step with another id counts for none. A criterion is not met when one of its
+steps did not succeed on the commit, or in the put-back copy when `put_back.steps` lists
+it, for a cause in the list of [A review after Verify](#a-review-after-verify): no
+result, stopped, a failed install, the time limit, out of memory, a signal, or an exit
+status other than 0. A criterion with no step, such as one that a demo checks, is not
+judged.
+
+qory then refuses each push of a `verification` in the run, from a session or from the
+push step, whose `matrix` has as `met` a criterion that is not met:
+
+```
+Change the state of ac-2 in the verification from met to not_met, and push again.
+  Locked check ac-2-1 failed with exit status 1 in the put-back copy.
+```
+
+A `verification` that has the criterion as `not_met`, or in `not_verified`, is stored. The
+review after Verify also reads the judgement, see [A review after
+Verify](#a-review-after-verify). A
+file, or a row of `matrix`, that has a member twice or a member name in another case is
+refused as a push that cannot be read: `Send each member of the push once, in lower case`.
 
 **A step that stops.** A step that qory did not run, or stopped, gets its stop line in its
 `result.json`; the run goes on, and qory prints:

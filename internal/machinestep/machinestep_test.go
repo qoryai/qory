@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/qoryai/forager/event"
+
+	"github.com/qoryai/qory/internal/secretmask"
 )
 
 // file writes content to a new file, steps.jsonl, mode 0644, and returns its path.
@@ -90,6 +92,19 @@ func TestLinesCleanTheName(t *testing.T) {
 	got, _, _, err := Lines(file(t, content))
 	want := []string{"start Docker  3.2 s\n", "firewall  3.2 s\n", "family \U0001F468\u200d\U0001F469\u200d\U0001F467 a\u200cb  3.2 s\n", strings.Repeat("é", 100) + "  3.2 s\n"}
 	if err != nil || !slices.Equal(got, want) {
+		t.Errorf("%q, %v, want %q", got, err, want)
+	}
+}
+
+// TestLinesMaskAValueSplitByAnEscapeSequence is a name whose value of the mask list has a
+// colour with colons inside it, which a terminal does not show: the line has the value as
+// ***.
+func TestLinesMaskAValueSplitByAnEscapeSequence(t *testing.T) {
+	old := secretmask.SetDefault(secretmask.New())
+	t.Cleanup(func() { secretmask.SetDefault(old) })
+	secretmask.Default().Add("fakevalue123")
+	got, _, _, err := Lines(file(t, after("pull fake\x1b[38:5:1mvalue123", 3200*time.Millisecond)))
+	if want := []string{"pull ***  3.2 s\n"}; err != nil || !slices.Equal(got, want) {
 		t.Errorf("%q, %v, want %q", got, err, want)
 	}
 }

@@ -1,60 +1,15 @@
 package cmd
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"math/rand"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/qoryai/qory/internal/secretmask"
 )
-
-// sequences matches the escape sequences that [unescaped] removes: a control sequence, and a
-// string sequence up to BEL or ESC \.
-var sequences = regexp.MustCompile("\x1b\\[[0-?]*[ -/]*[@-~]|\x1b[\\]PX^_][^\x07\x1b]*(?:\x07|\x1b\\\\)")
-
-// stripRounds is b with the matches of pattern removed one round at a time until none is left,
-// which [unescaped] does in one pass.
-func stripRounds(pattern *regexp.Regexp, b []byte) []byte {
-	for {
-		next := pattern.ReplaceAll(b, nil)
-		if bytes.Equal(next, b) {
-			return b
-		}
-		b = next
-	}
-}
-
-// TestAStripInOnePassEqualsStrippingUntilNoneIsLeft: on random text of escape bytes, sequence
-// bytes and other bytes, the strip in one pass and the strip round by round have the same
-// result, and kept is the offset of each byte that stays.
-func TestAStripInOnePassEqualsStrippingUntilNoneIsLeft(t *testing.T) {
-	const chars = "\x1b\x1b\x1b\x1b[[[0;:?m1 /@~a\x07\\\\]]PX^_\x7f\x01"
-	r := rand.New(rand.NewSource(3))
-	for range 20000 {
-		b := make([]byte, r.Intn(40))
-		for i := range b {
-			b[i] = chars[r.Intn(len(chars))]
-		}
-		want := stripRounds(sequences, b)
-		got, kept, open, dead := unescaped(b, true)
-		if !bytes.Equal(got, want) {
-			t.Fatalf("%q: one pass %q, round by round %q", b, got, want)
-		}
-		if open != len(b) && (open > len(b) || b[open] != 0x1b) || dead != len(b) && (dead > len(b) || b[dead] != 0x1b) {
-			t.Fatalf("%q: open at %d, dead at %d", b, open, dead)
-		}
-		for i, at := range kept {
-			if len(kept) != len(got) || b[at] != got[i] || i > 0 && at <= kept[i-1] {
-				t.Fatalf("%q: kept %v for %q", b, kept, got)
-			}
-		}
-	}
-}
 
 // TestALineOfNestedEscapeSequencesTakesOnePass: a line of 88 KB of nested escape sequences goes
 // into a step's log in well under a second, for a program's output and for qory's lines.
@@ -152,8 +107,9 @@ func forms(s string) []string {
 	return []string{s, p.String(), html, j.String(), strings.ReplaceAll(j.String(), "/", `\/`)}
 }
 
-// randomLine is a line of n bytes or more for the properties of [keptLine]: forms of the
-// secrets and parts of them, key shapes, query parameters, escape sequences and other bytes.
+// randomLine is a line of n bytes or more for the properties of [secretmask.Set.KeptLine]:
+// forms of the secrets and parts of them, key shapes, query parameters, escape sequences and
+// other bytes.
 func randomLine(r *rand.Rand, secrets []string, n int) string {
 	extras := []string{"Bearer ", "bearer\t", "ghp_", "sk-ant-", "AKIA", "?token=", "&sig=", `\u0026token=`, "&", "?",
 		"\x1b[", "\x1b[0m", "\x1b[1m", "\x1b]8;;u\x1b\\", "\x1b]0;t\x07", "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ",
@@ -205,32 +161,26 @@ const propertyAhead = 6 * (4 + 17 + 3)
 // [maxStepLine] and [lookahead] writes it, with set as the mask list, without the line break,
 // and buf the bytes of line that the writer keeps.
 func loggedLine(set *secretmask.Set, line string, keep int) (logged, buf string) {
-	old := secretmask.SetDefault(set)
-	defer secretmask.SetDefault(old)
 	buf, more := line, false
 	if len(line) > keep+propertyAhead {
 		buf, more = line[:keep+propertyAhead], true
 	}
-	out, lost := keptLine([]byte(buf), more, keep, propertyAhead)
+	out, lost := set.KeptLine([]byte(buf), more, keep, propertyAhead)
 	if more || lost {
 		out = append(out, textLineCut...)
 	}
-	return string(logText(out)), buf
+	return string(set.Line(out)), buf
 }
 
-// maskedWith is logText of line with set as the mask list.
+// maskedWith is [secretmask.Set.Line] of line with set as the mask list.
 func maskedWith(set *secretmask.Set, line string) string {
-	old := secretmask.SetDefault(set)
-	defer secretmask.SetDefault(old)
-	return string(logText([]byte(line)))
+	return string(set.Line([]byte(line)))
 }
 
-// firstMaskedWith is line after the first mask of [logLine], with set as the run's secrets.
+// firstMaskedWith is line after the first mask of [secretmask.Set.Line], with set as the run's
+// secrets.
 func firstMaskedWith(set *secretmask.Set, line string) string {
-	old := secretmask.SetDefault(set)
-	defer secretmask.SetDefault(old)
-	m, _ := firstMask([]byte(line), false)
-	return string(m)
+	return set.Replace(line)
 }
 
 // TestALongLinesLogIsAPrefixOfTheWholeLineMasked: on random lines, mask lists and cuts, the log

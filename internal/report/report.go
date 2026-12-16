@@ -463,14 +463,14 @@ func (r Report) Print(w io.Writer) error {
 // has printed a title of its own.
 func (r Report) PrintBody(w io.Writer) error {
 	u := ui.New(w)
-	fields := [][2]string{{"file", ui.Short(r.File, r.Checkout)}}
+	fields := [][2]string{{"file", exports.Value(ui.Short(r.File, r.Checkout), false)}}
 	if r.Description != "" {
 		fields = append(fields, [2]string{"about", exports.Value(r.Description, false)})
 	}
 	if r.Base != nil {
 		fields = append(fields, [2]string{"extends", accesskey.ShownName(r.Base.Name, false) + "  " + exports.URL(r.Base.Source) + "  " + r.Base.Pin})
 	}
-	fields = append(fields, [2]string{"checkout", ui.Short(r.Checkout, "")}, [2]string{"home", ui.Short(r.Home, r.Checkout)})
+	fields = append(fields, [2]string{"checkout", exports.Value(ui.Short(r.Checkout, ""), false)}, [2]string{"home", exports.Value(ui.Short(r.Home, r.Checkout), false)})
 	if r.Links != "" {
 		fields = append(fields, [2]string{"links", r.Links})
 	}
@@ -479,7 +479,7 @@ func (r Report) PrintBody(w io.Writer) error {
 	}
 	if r.Worktree != nil && r.Worktree.Base != nil {
 		b := r.Worktree.Base
-		fields = append(fields, [2]string{"base branch", exports.Value(b.Ref, false) + "  (" + ui.Short(b.Source, r.Checkout) + ")"})
+		fields = append(fields, [2]string{"base branch", exports.Value(b.Ref, false) + "  (" + exports.Value(ui.Short(b.Source, r.Checkout), false) + ")"})
 	}
 	if r.Qory != nil {
 		fields = append(fields, [2]string{"qory", strings.TrimSpace(r.Qory.Version + "  " + r.Qory.Commit + "  " + r.Qory.Source)})

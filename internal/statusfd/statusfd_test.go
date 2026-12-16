@@ -250,6 +250,21 @@ func TestATeeMasksAValueSplitAtEachByte(t *testing.T) {
 	}
 }
 
+// TestALineMasksAValueSplitByAnEscapeSequence is a line whose value of the mask list has
+// a colour with colons inside it, which a terminal does not show: the descriptor gets
+// the value as ***.
+func TestALineMasksAValueSplitByAnEscapeSequence(t *testing.T) {
+	r := descriptor(t)
+	statusfd.Setup(io.Discard)
+	old := secretmask.SetDefault(secretmask.New())
+	t.Cleanup(func() { secretmask.SetDefault(old) })
+	secretmask.Default().Add("fakevalue123")
+	statusfd.Line("qory run: fetched fake\x1b[38:5:1mvalue123 now")
+	if got, want := readAll(t, r), "qory run: fetched *** now\n"; got != want {
+		t.Errorf("the descriptor got %q, want %q", got, want)
+	}
+}
+
 // TestATeeMasksAValueAcrossTheCutOfALongLine is a line longer than MaxLine whose value
 // of the mask list starts before MaxLine bytes and ends after: the descriptor gets the
 // value as ***, since the Tee masks the bytes before it cuts the line.

@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/qoryai/forager/event"
+
+	"github.com/qoryai/qory/internal/exports"
 )
 
 // The reasons Forager wrote before the run's starter could give an outcome, which a
@@ -62,7 +64,8 @@ type outcome struct {
 // where it was started, interrupted, or a quiet one. A run in the state paused stopped
 // after the model provider rejected a model key, with model_key_switch, and otherwise at
 // the model key limit. Any other reason is the run's starter's, said as it gave it with
-// spaces for underscores, under the state.
+// spaces for underscores, under the state, or as [exports.Value] prints it when it
+// contains a key or a code.
 func outcomeOf(state, reason string) outcome {
 	o := outcome{known: true}
 	if state == event.StatePaused {
@@ -102,7 +105,7 @@ func outcomeOf(state, reason string) outcome {
 		default:
 			o.known = false
 		}
-		o.reason = strings.ReplaceAll(reason, "_", " ")
+		o.reason = strings.ReplaceAll(exports.Value(reason, false), "_", " ")
 	}
 	return o
 }
