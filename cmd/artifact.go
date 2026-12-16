@@ -1093,8 +1093,8 @@ func shownOrShort(value string) string {
 	return shortValue(value)
 }
 
-// commandVerdict reports whether verdict is a kind of the verdict format, which qory run
-// verdict takes: passed, changes-requested or escalate.
+// commandVerdict reports whether verdict is a kind that qory run verdict takes: passed,
+// changes-requested or escalate. The verdict format takes any kind of their form.
 func commandVerdict(verdict string) bool { return verdictformat.Known(verdict) }
 
 // readPoints returns the points of verdict from path, the file of --points; given is true

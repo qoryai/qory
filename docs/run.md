@@ -6054,9 +6054,9 @@ command (see [A fault file of the harness](#a-fault-file-of-the-harness)).
 | another kind, which only a later version of the verdict format has | `escalate` with the agent's points and `track`, and that point added |
 | 20 points already | nothing: the verdict stands, and qory prints `the verdict of the agent has 20 points already, so qory adds none for the full suite` |
 
-An `escalate` has only `answer` and `run_again` points: in each `escalate` that qory posts
-with the agent's points, a point with another action, such as `go_back`, has the action
-`run_again`, with its `text` and `fix`.
+An `escalate` has no `go_back` point: in each `escalate` that qory posts with the agent's
+points, a `go_back` point has the action `run_again`, with its `text` and `fix`. A point
+with an action that the verdict format does not define stays as it is.
 
 A session that did not succeed posts nothing for a cause found at the launch.
 

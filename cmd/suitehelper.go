@@ -1047,9 +1047,7 @@ func (r *suiteRun) post(ctx context.Context, point runapi.Point, kind suiteKind,
 			verdict = runapi.VerdictEscalate
 		}
 	case agent.verdict == runapi.VerdictEscalate || !verdictformat.Known(agent.verdict):
-		// A kind that this qory does not know stops at a person, as escalate does. The
-		// verdict format lists its kinds, and qory checks no kind of a session that judges:
-		// only a control plane with a later version of the format stores such a verdict.
+		// A kind that this qory does not know stops at a person, as escalate does.
 		verdict, points = runapi.VerdictEscalate, append(agent.points, point)
 	case kind == kindRed:
 		return fmt.Sprintf(textSuiteStands, agent.verdict), nil
@@ -1078,13 +1076,13 @@ func (r *suiteRun) post(ctx context.Context, point runapi.Point, kind suiteKind,
 	return fmt.Sprintf(textSuitePosted, verdict), nil
 }
 
-// escalatePoints is points for an escalate verdict, which the verdict format takes with
-// answer and run_again points alone: each other point of the agent, such as a go_back
-// point, has the action run_again, with its text and fix and no question.
+// escalatePoints is points for an escalate verdict, which the verdict format takes with no
+// go_back point: each go_back point of the agent has the action run_again, with its text
+// and fix and no question. A point with another action stays as it is.
 func escalatePoints(points []runapi.Point) []runapi.Point {
 	out := slices.Clone(points)
 	for i := range out {
-		if out[i].Action != runapi.ActionAnswer {
+		if out[i].Action == runapi.ActionGoBack {
 			out[i].Action, out[i].Question = runapi.ActionRunAgain, ""
 		}
 	}

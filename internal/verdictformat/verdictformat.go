@@ -81,14 +81,16 @@ var (
 // questionID is the id form of a question in contracts/harness/v1/questions.schema.json.
 var questionID = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 
-// Known reports whether kind is one of the kinds of the format: passed, changes-requested
-// or escalate. A verdict that qory reads from the run API may have another kind.
+// Known reports whether kind is one of the kinds this version of the format defines:
+// passed, changes-requested or escalate. The format takes any kind of their form, and a
+// verdict that qory reads from the run API may have one.
 func Known(kind string) bool {
 	return kind == runapi.VerdictPassed || kind == runapi.VerdictChangesRequested || kind == runapi.VerdictEscalate
 }
 
-// commandAction reports whether action is one of the actions of the format, which a point
-// of qory run verdict takes: answer, run_again or go_back.
+// commandAction reports whether action is one that a point of qory run verdict takes:
+// answer, run_again or go_back, the actions this version of the format defines. The
+// format takes any action of their form.
 func commandAction(action string) bool {
 	return action == runapi.ActionAnswer || action == runapi.ActionRunAgain || action == runapi.ActionGoBack
 }
