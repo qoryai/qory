@@ -53,7 +53,7 @@ const notInACommitID = "ghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ~^@/._{}"
 // checkWriterForms are the commands of the session that writes the locked checks: the forms
 // of the checks script, the qory commands of the workflow, each in the one form that its
 // skills write, with the lock types pulled by name; the versions script's compare of
-// questions; the four git commands of the skills, as they write them; the two find lines
+// questions and its time, of a lock type's version and with no argument; the four git commands of the skills, as they write them; the two find lines
 // that list the links of a folder, one level of it or all of it, which every agent with a
 // shell types; and the three lines with which the agent that writes the checks lists and
 // searches files, as it has no Glob or Grep tool: ls -a of a folder, find of a name in a
@@ -107,6 +107,8 @@ var checkWriterForms = []CheckForm{
 	{"{qory} run verdict changes-requested --points {folder}/points.json", ""},
 	{"{qory} artifact push questions {folder}/questions.json", ""},
 	{"{versions} compare questions * {folder}/questions.json", "any text for the version"},
+	{"{versions} time {lock} *", "any text for the version"},
+	{"{versions} time", ""},
 	{gitStatus, ""},
 	{gitDiff + " *", "any one word typed with no leading -, such as HEAD~1, and a word in quotes"},
 	{"git stash push --include-untracked -- ':/' ':!/.qory'", ""},

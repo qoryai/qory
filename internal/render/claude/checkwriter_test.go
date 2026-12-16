@@ -106,6 +106,8 @@ var theAllowList = []string{
 	"Bash(/qory/qory run verdict changes-requested --points /tmp/qory-artifacts/points.json)",
 	"Bash(/qory/qory artifact push questions /tmp/qory-artifacts/questions.json)",
 	"Bash(" + versions + " compare questions * /tmp/qory-artifacts/questions.json)",
+	"Bash(" + versions + " time acceptance-lock *)",
+	"Bash(" + versions + " time)",
 	"Bash(" + git + " status --porcelain --untracked-files=all)",
 	"Bash(" + git + " diff --name-only --no-renames *)",
 	"Bash(" + git + " stash push --include-untracked -- ':/' ':!/.qory')",
@@ -373,6 +375,7 @@ var deniedForms = []string{
 	git + " commit -m x",
 	versions + " copy questions 1",
 	versions + " compare build-plan 1 /tmp/qory-artifacts/build-plan.md",
+	versions + " time build-plan 1",
 }
 
 // allowedForms are the commands of the session, as its skills write them.
@@ -420,6 +423,8 @@ var allowedForms = []string{
 	"/qory/qory run verdict changes-requested --points /tmp/qory-artifacts/points.json",
 	"/qory/qory artifact push questions /tmp/qory-artifacts/questions.json",
 	versions + " compare questions 3 /tmp/qory-artifacts/questions.json",
+	versions + " time acceptance-lock 1",
+	versions + " time",
 	git + " status --porcelain --untracked-files=all",
 	git + " diff --name-only --no-renames " + sha1,
 	git + " diff --name-only --no-renames " + sha256,
@@ -612,10 +617,12 @@ func TestCheckWriterSettingsStops(t *testing.T) {
 // ships.
 var writeChecks = "software-factory/skills/" + stack.WorkflowEntry(places.Workflow) + "/SKILL.md"
 
-// The shared skills that write commands of the checks script of the session.
+// The shared skills that write commands of the checks script or the versions script of the
+// session.
 const (
 	runningWorkflow = "core/skills/running-a-workflow/SKILL.md"
 	softwareFlow    = "software-factory/skills/running-a-software-workflow/SKILL.md"
+	runArtifacts    = "core/skills/run-artifacts/SKILL.md"
 )
 
 // typedFiles are the files of the harness, under its modules folder, from which the session
@@ -642,9 +649,10 @@ var samples = strings.NewReplacer(
 var named = []string{"git stash push", "<skill folder>/checks.cjs run targeted", "<skill folder>/checks.cjs end"}
 
 // sharedFiles are the skills that the session loads beside those of [typedFiles] and that
-// every workflow loads. The test takes only their commands of the checks script, each as
-// [typedAs] fills it, or with [samples], or left out by [otherWorkflows].
-var sharedFiles = []string{runningWorkflow, softwareFlow}
+// every workflow loads. The test takes only their commands of the checks script and the
+// versions script, each as [typedAs] fills it, or with [samples], or left out by
+// [otherWorkflows].
+var sharedFiles = []string{runningWorkflow, softwareFlow, runArtifacts}
 
 // typedAs are the commands of the skills whose placeholders take a value that [samples]
 // cannot give, each with the commands that the session types for it. The end check of the
@@ -656,12 +664,14 @@ var typedAs = map[string][]string{
 	"<skill folder>/checks.cjs check <type> <file>...":             {checks + " check points " + artifacts + "/points.json"},
 	"<skill folder>/checks.cjs check <type> --inputs <input file> <file>...": {checks + " check questions --inputs " + inputs +
 		" " + artifacts + "/questions.json"},
-	"<skill folder>/checks.cjs report <agent> <file>":       {checks + " report check-reviewer " + report},
-	"<skill folder>/checks.cjs report <agent> <that file>":  {checks + " report check-reviewer " + report},
-	"<skill folder>/checks.cjs starts <run> <name> <limit>": {checks + " starts " + runID + " write-acceptance-checks-1-check-reviewer 2"},
-	"<skill folder>/checks.cjs starts <run> <name> 2":       {checks + " starts " + runID + " write-acceptance-checks-1-check-reviewer 2"},
-	"<skill folder>/checks.cjs findings open <file>":        {checks + " findings open " + in + "/open-findings.json"},
-	"<skill folder>/checks.cjs lock <file> --inputs <file>": {checks + " lock " + artifacts + "/acceptance-lock.json --inputs " + inputs},
+	"<skill folder>/checks.cjs report <agent> <file>":          {checks + " report check-reviewer " + report},
+	"<skill folder>/checks.cjs report <agent> <that file>":     {checks + " report check-reviewer " + report},
+	"<skill folder>/checks.cjs starts <run> <name> <limit>":    {checks + " starts " + runID + " write-acceptance-checks-1-check-reviewer 2"},
+	"<skill folder>/checks.cjs starts <run> <name> 2":          {checks + " starts " + runID + " write-acceptance-checks-1-check-reviewer 2"},
+	"<skill folder>/checks.cjs findings open <file>":           {checks + " findings open " + in + "/open-findings.json"},
+	"<skill folder>/versions.cjs compare <type> <N> <file>...": {versions + " compare questions 1 " + artifacts + "/questions.json"},
+	"<skill folder>/versions.cjs time <type> <N>":              {versions + " time acceptance-lock 1"},
+	"<skill folder>/checks.cjs lock <file> --inputs <file>":    {checks + " lock " + artifacts + "/acceptance-lock.json --inputs " + inputs},
 	"<skill folder>/checks.cjs step begin <id> <workflow> --inputs <path> <file>...": {checks +
 		" step begin checks write-acceptance-checks --inputs " + inputs + " " + artifacts + "/criteria.json"},
 	"<skill folder>/checks.cjs step end <id> done": {
@@ -678,9 +688,10 @@ const report = artifacts + "/.reports/check-reviewer-1.md"
 // runID is a run's id, as run.id of the inputs gives it.
 const runID = "5d0c3f7e-8a21-4b6e-9c4d-2f1a7b3e6c90"
 
-// otherWorkflows are the commands of the checks script in [sharedFiles] that the session
-// does not type: those of other workflows, and lock --verify, which the rules refuse.
+// otherWorkflows are the commands of the scripts in [sharedFiles] that the session does not
+// type: those of other workflows, and lock --verify, which the rules refuse.
 var otherWorkflows = []string{
+	"<skill folder>/versions.cjs copy <type> <N>",
 	"<skill folder>/checks.cjs keep-points <name> [--back]",
 	"<skill folder>/checks.cjs lock --verify [--version <N>]",
 	"<skill folder>/checks.cjs screens",
@@ -704,7 +715,8 @@ func typedCommands(t *testing.T, harness string) []typedCommand {
 		}
 		for _, c := range commands {
 			if slices.Contains(named, c) || slices.Contains(readOnly, c) || slices.Contains(otherWorkflows, c) ||
-				slices.Contains(sharedFiles, file) && !strings.HasPrefix(c, "<skill folder>/checks.cjs ") {
+				slices.Contains(sharedFiles, file) && !strings.HasPrefix(c, "<skill folder>/checks.cjs ") &&
+					!strings.HasPrefix(c, "<skill folder>/versions.cjs ") {
 				continue
 			}
 			typed, ok := typedAs[c]
@@ -734,8 +746,8 @@ var (
 // skillsCommands are the commands that the session types from file of the harness at
 // harness: each code span, and each line of a fenced block with no language or a shell,
 // that starts as one of [commandStarts], with its whitespace on one line. A command that
-// starts with checks.cjs and no folder, as a skill writes it in running text, gets the
-// <skill folder>/ of the others.
+// starts with checks.cjs or versions.cjs and no folder, as a skill writes it in running
+// text, gets the <skill folder>/ of the others.
 func skillsCommands(t *testing.T, harness, file string) []string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(harness, "modules", file))
@@ -755,7 +767,7 @@ func skillsCommands(t *testing.T, harness, file string) []string {
 	var out []string
 	for _, line := range lines {
 		line = strings.Join(strings.Fields(line), " ")
-		if strings.HasPrefix(line, "checks.cjs ") {
+		if strings.HasPrefix(line, "checks.cjs ") || strings.HasPrefix(line, "versions.cjs ") {
 			line = "<skill folder>/" + line
 		}
 		if slices.ContainsFunc(commandStarts, func(s string) bool { return strings.HasPrefix(line, s) }) && !slices.Contains(out, line) {
@@ -771,10 +783,12 @@ func skillsCommands(t *testing.T, harness, file string) []string {
 // run with the change request folders of [requestPlaces], under the model of the
 // documented matching. It is skipped without QORY_TEST_HARNESS.
 //
-// shortcut: of the shared skills, the test reads only the commands of the checks script in
-// [sharedFiles]; their other commands, and those of run-artifacts and exploring-code, are
-// of every workflow and agent, so they are in allowedForms. Replace this note when a
+// shortcut: of the shared skills, the test reads only the commands of the checks script and
+// the versions script in [sharedFiles]; their other commands, and those of exploring-code,
+// are of every workflow and agent, so they are in allowedForms. Replace this note when a
 // skill marks the commands of each workflow.
+// shortcut: a form with <type> is typed with the one type of [typedAs], as the test cannot
+// read which types a skill's text gives it; replace it when a skill writes each type's form.
 func TestTheSkillsCommandsAreCheckWriterCommands(t *testing.T) {
 	harness := os.Getenv("QORY_TEST_HARNESS")
 	if harness == "" {

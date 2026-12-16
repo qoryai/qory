@@ -8822,7 +8822,8 @@ On Claude Code, qory changes the session's composed settings:
     `/qory/qory run verdict changes-requested --points <folder>/points.json`;
   - `/qory/qory artifact push questions <folder>/questions.json`. No other type is pushed
     from the session: the checks script pushes the lock;
-  - `<versions> compare questions <N> <folder>/questions.json`;
+  - `<versions> compare questions <N> <folder>/questions.json`, `<versions> time <type> <N>`
+    for each locked type, and `<versions> time`;
   - git in four forms: `git status --porcelain --untracked-files=all`, `git diff
     --name-only --no-renames <commit>`, `git stash push --include-untracked -- ':/'
     ':!/.qory'`, and `git reset --keep <commit>`, the last two as `step begin` prints them.
