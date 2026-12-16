@@ -1244,7 +1244,7 @@ func (p *reviewJoinPlan) stageOutputs(ctx context.Context, index *runapi.Index) 
 		}
 		var buf bytes.Buffer
 		if err := p.client.Download(ctx, found.ID, found.Files[0], &buf); err != nil {
-			return nil, withCause(reviewStop("Fetching the "+shownText(provisioner.ShownType(t.Name))+" output failed, so the review did not start", shownError(err)), err)
+			return nil, withCause(reviewStop("Fetching the "+shownText(provisioner.ShownType(t.Name))+" failed, so the review did not start", shownError(err)), err)
 		}
 		if outputs == nil {
 			outputs = map[string]json.RawMessage{}

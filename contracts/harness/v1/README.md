@@ -1728,7 +1728,8 @@ the path of the newest verification that the stage wrote (docs/run.md, §A revie
 Verify). Each review session has `qory.review_session.outputs` when the stage stored an
 output whose type has a `json_schema`: for each such output that the stage declares, keyed
 by type, the document of the newest version that the stage wrote for the run's target,
-inline (docs/run.md, §A review session in a run that writes). A review session of a run with change requests in folders other than `.` has
+inline (docs/run.md, §A review session in a run that writes). A review session of a run
+with change requests in folders other than `.` has
 `qory.review_session.repositories`, one entry per folder: `name`, `folder`, `base`, `commit`,
 `commit_folder` and `diff`, as `commit`, `commit_folder` and `diff` are for `.`, and
 `suite_result`, the folder's suite result file in the form of `.`'s `suite_result`, when the
