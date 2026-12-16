@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -21,8 +22,10 @@ import (
 
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/forager/wall"
+	"github.com/qoryai/integrations/contracts"
 
 	"github.com/qoryai/qory/internal/config"
+	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/integration"
 	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/render"
@@ -60,20 +63,38 @@ func buildReportClient(t *testing.T, versions ...reportVersion) *runapi.Client {
 // is no hook.
 func buildReportClientWith(t *testing.T, onDownload func(http.ResponseWriter) bool, versions ...reportVersion) *runapi.Client {
 	t.Helper()
-	var list []string
-	for _, v := range versions {
-		var files []string
-		for _, name := range v.files {
-			text := "text of " + v.id
-			sum := sha256.Sum256([]byte(text))
-			files = append(files, fmt.Sprintf(`{"filename":%q,"content_type":"text/markdown","size":%d,"sha256":"%s"}`,
-				name, len(text), hex.EncodeToString(sum[:])))
+	return artifactsClient(t, onDownload, reportArtifact{"build-report", "main", versions})
+}
+
+// reportArtifact is an artifact that the fake run API of [artifactsClient] lists: its
+// type, its name and its versions.
+type reportArtifact struct {
+	typ, name string
+	versions  []reportVersion
+}
+
+// artifactsClient is a run API client whose index lists artifacts, and whose file
+// downloads return "text of <version id>", with onDownload as [buildReportClientWith] has it.
+func artifactsClient(t *testing.T, onDownload func(http.ResponseWriter) bool, artifacts ...reportArtifact) *runapi.Client {
+	t.Helper()
+	var listed []string
+	for _, a := range artifacts {
+		var list []string
+		for _, v := range a.versions {
+			var files []string
+			for _, name := range v.files {
+				text := "text of " + v.id
+				sum := sha256.Sum256([]byte(text))
+				files = append(files, fmt.Sprintf(`{"filename":%q,"content_type":"text/markdown","size":%d,"sha256":"%s"}`,
+					name, len(text), hex.EncodeToString(sum[:])))
+			}
+			list = append(list, fmt.Sprintf(`{"id":%q,"number":%d,"writer":{"kind":"run","run_id":"r"},"cancelled":%v,"withdrawn":%v,"stage_id":%q,"note":null,"at":%q,"files":[%s],"approvals":[]}`,
+				v.id, v.number, v.cancelled, v.wdraw, v.stage, v.at, strings.Join(files, ",")))
 		}
-		list = append(list, fmt.Sprintf(`{"id":%q,"number":%d,"writer":{"kind":"run","run_id":"r"},"cancelled":%v,"withdrawn":%v,"stage_id":%q,"note":null,"at":%q,"files":[%s],"approvals":[]}`,
-			v.id, v.number, v.cancelled, v.wdraw, v.stage, v.at, strings.Join(files, ",")))
+		listed = append(listed, fmt.Sprintf(`{"type":%q,"name":%q,"stage_id":null,"approved_version":null,"newest_version":9,"changed_after_approval":false,"versions":[%s]}`,
+			a.typ, a.name, strings.Join(list, ",")))
 	}
-	index := `{"version":1,"artifacts":[{"type":"build-report","name":"main","stage_id":null,"approved_version":null,"newest_version":9,"changed_after_approval":false,"versions":[` +
-		strings.Join(list, ",") + `]}]}`
+	index := `{"version":1,"artifacts":[` + strings.Join(listed, ",") + `]}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := strings.TrimPrefix(r.URL.Path, "/v1/runs/r")
 		if path == "/artifacts" {
@@ -107,6 +128,58 @@ func stageFileOf(t *testing.T, p *reviewJoinPlan, dir, typ, what string) (string
 		return "", err
 	}
 	return p.stageFile(t.Context(), index, dir, typ, what)
+}
+
+// TestStageOutputsPickTheNewestVersionOfTheStage: qory.review_session.outputs has, for each
+// output of the stage whose type has a json_schema, the newest version of the stage that is
+// neither cancelled nor withdrawn, of the type's artifact for the target. A type with no
+// json_schema and a type with no version are left out, and a stage with no outputs gets
+// no member.
+func TestStageOutputsPickTheNewestVersionOfTheStage(t *testing.T) {
+	const stage = "st1"
+	one := []string{"reply.json"}
+	schema := json.RawMessage(`{"type":"object"}`)
+	target := &contracts.Target{Collection: "R_1001"}
+	pullRequest := exports.ProcessType{Name: "pull-request", Send: "after_gate", Schema: schema}
+	types := []exports.ProcessType{pullRequest, {Name: "reply", Schema: schema}, {Name: "notes", Schema: schema}, {Name: "spec"}}
+	client := artifactsClient(t, nil,
+		reportArtifact{"reply", "main", []reportVersion{
+			{"early", 2, "2026-11-22T10:00:01Z", stage, false, false, one},
+			{"late", 1, "2026-11-22T10:00:05Z", stage, false, false, one},
+			{"cancelled", 3, "2026-11-22T10:00:06Z", stage, true, false, one},
+			{"withdrawn", 4, "2026-11-22T10:00:07Z", stage, false, true, one},
+			{"other", 5, "2026-11-22T10:00:08Z", "st2", false, false, one},
+		}},
+		reportArtifact{"pull-request", outputName(pullRequest, target), []reportVersion{{"pr", 1, "2026-11-22T10:00:01Z", stage, false, false, one}}},
+		reportArtifact{"pull-request", "main", []reportVersion{{"pr-main", 2, "2026-11-22T10:00:09Z", stage, false, false, one}}},
+		reportArtifact{"spec", "main", []reportVersion{{"spec", 1, "2026-11-22T10:00:01Z", stage, false, false, []string{"spec.md"}}}},
+	)
+	var outputs []runapi.Output
+	for _, typ := range []string{"pull-request", "reply", "notes", "spec"} {
+		outputs = append(outputs, runapi.Output{Type: typ})
+	}
+	p := &reviewJoinPlan{client: client, stage: stage, outputs: outputs, types: types, target: target}
+	index, err := p.artifactIndex(t.Context(), "build report")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := p.stageOutputs(t.Context(), index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]json.RawMessage{"pull-request": json.RawMessage("text of pr"), "reply": json.RawMessage("text of late")}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the outputs are %q, want %q", got, want)
+	}
+
+	p.outputs = nil
+	if got, err := p.stageOutputs(t.Context(), index); err != nil || got != nil {
+		t.Errorf("a stage with no outputs has %q (%v), want none", got, err)
+	}
+	data, err := json.Marshal(reviewSession{})
+	if err != nil || strings.Contains(string(data), `"outputs"`) {
+		t.Errorf("a review session with no outputs is %s (%v), want no member outputs", data, err)
+	}
 }
 
 // TestBuildReportPicksTheNewestVersionOfTheStage: the report is the newest version of

@@ -119,6 +119,8 @@ func ledgerBase(found contracts.Findings, target contracts.Target, name string) 
 type stageNow struct {
 	id    string
 	round int
+	// outputs is the stage's outputs from the work item.
+	outputs []runapi.Output
 }
 
 // stageOf is the stage of snapshot, false when it has no id, round or number of rounds, or
@@ -128,7 +130,7 @@ func stageOf(snapshot *runapi.Snapshot) (stageNow, bool) {
 	if s.ID == nil || s.Round == nil || s.Rounds == nil || *s.Round < 1 || *s.Round > *s.Rounds {
 		return stageNow{}, false
 	}
-	return stageNow{id: *s.ID, round: *s.Round}, true
+	return stageNow{id: *s.ID, round: *s.Round, outputs: snapshot.Outputs}, true
 }
 
 // textNoStage starts the stop of a work item whose stage has no id or no valid round: the
@@ -188,7 +190,7 @@ func newestLedger(ctx context.Context, client *runapi.Client, stage, runID, effe
 	if err != nil {
 		return nil, withCause(reviewStop("Reading the build ledger failed, so "+effect, shownError(err)), err)
 	}
-	v := newestOfType(index, "build-ledger", stage)
+	v := newestOfType(index, "build-ledger", "", stage)
 	if v == nil || runID != "" && (v.Writer.Kind != "run" || v.Writer.RunID != runID) {
 		return nil, nil
 	}

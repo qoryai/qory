@@ -1518,6 +1518,8 @@ release may change what an existing document does, and states it under Upgrading
   that `qory version` shows.
 - The line of the setup step `prepare` says how many files the image's copy added, their
   size and the time it took: `qory run prepare: 1,204 files, 38 MB, 44.4s`.
+- Each review session's `qory.review_session.outputs` has the stage's declared outputs
+  whose type has a `json_schema`, keyed by type and inline.
 
 ### Changed
 

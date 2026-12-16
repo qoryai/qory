@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -961,6 +962,45 @@ func TestAReviewJoinHasTheBuildReportOfTheStage(t *testing.T) {
 	seen := reviewSessionOf(t, joins, 1)
 	if !seen.hasBuild || seen.build != "# Build report\n" {
 		t.Errorf("review_session.build_report is %q, want the text of the version", seen.build)
+	}
+}
+
+// TestAReviewJoinHasTheOutputsOfTheStage is a run whose stage declares pull-request and
+// reply, which have a json_schema, and build-report, which has none, and stored a version
+// of each: review_session.outputs has the documents of pull-request, from the artifact of
+// the target, and reply, keyed by type, and leaves build-report out.
+func TestAReviewJoinHasTheOutputsOfTheStage(t *testing.T) {
+	const pr = `{"title":"Add a greeting","text":"The page says hello."}`
+	const reply = `{"target":{},"text":"The order ships on Monday."}`
+	var api *pushAPI
+	r, joins, _ := reviewRunWith(t, reviewCfg{
+		build: "# Build report\n",
+		files: map[string]string{"modules/hello/process.yaml": pullRequestProcess + strings.TrimPrefix(replyProcess, "artifact_types:\n")},
+		setup: func(p *pushRepo) {
+			api = p.api
+			api.outputs = `[{"type":"pull-request","required":false,"version":null,"check":"missing"},` +
+				`{"type":"reply","required":false,"version":null,"check":"missing"},` +
+				`{"type":"build-report","required":false,"version":null,"check":"missing"}]`
+		},
+		// The stage stores its outputs in session 1, before the review join reads them.
+		between: func(n int) {
+			if n == 1 {
+				api.addDeliveredBy(thisRun, "pull-request", "pull-request.json", []byte(pr))
+				api.addVersion("reply", "reply.json", []byte(reply))
+			}
+		},
+	}, answerFor(2, "review-changes"), answerFor(3, "hello"))
+	r.wantsClose(t, event.StateSucceeded, 0)
+	if len(joins) != 3 {
+		t.Fatalf("%d joins, want 3\n%s", len(joins), r.out)
+	}
+	rs, _ := joins[1].qory["review_session"].(map[string]any)
+	var want any
+	if err := json.Unmarshal([]byte(`{"pull-request":`+pr+`,"reply":`+reply+`}`), &want); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(rs["outputs"], want) {
+		t.Errorf("review_session.outputs is %v, want %v", rs["outputs"], want)
 	}
 }
 

@@ -1256,13 +1256,14 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						number: n, runtime: name, img: run.Image(), findings: findings, res: c.res,
 					}
 					plan, err := (*reviewJoinPlan)(nil), error(nil)
+					// The types have the send of the run documents, not of the harness's
+					// process.yaml, which sends nothing on a run from a run code.
+					if setup.types, err = fromCode.deliveredTypes(types); err != nil {
+						return false, err
+					}
+					setup.target = fromCode.targetRef
 					if level == stack.AccessWriteNoPush {
-						// The types have the send of the run documents, not of the harness's
-						// process.yaml, which sends nothing on a run from a run code.
-						if setup.types, err = fromCode.deliveredTypes(types); err != nil {
-							return false, err
-						}
-						setup.target, setup.snapshot, setup.targetVersion = fromCode.targetRef, fromCode.snapshot, fromCode.target.Version
+						setup.snapshot, setup.targetVersion = fromCode.snapshot, fromCode.target.Version
 						setup.steps, setup.stepResults, setup.noCriteria = steps, stepResults, noCriteria
 						plan, err = planVerifyReview(stepCtx, setup)
 					} else {
