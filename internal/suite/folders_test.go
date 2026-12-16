@@ -99,7 +99,7 @@ func TestEveryMarkerComesBeforeAnyCommand(t *testing.T) {
 	head := commit(t, dir, "second.txt", "second\n")
 	exit, out, _, events := runFolders(t, dir, first, "",
 		suite.Full{Command: "echo dot; test -f second.txt && echo " + suite.HeadMarker + forgedHead + " " + webName},
-		web("test -f web.txt && echo web", webFirst, ""))
+		web("test -f web.txt && echo web", "", ""))
 	want := suite.HeadMarker + head + "\n" + suite.HeadMarker + webFirst + " " + webName + "\n" +
 		suite.HeadMarker + head + "\ndot\n" + suite.HeadMarker + forgedHead + " " + webName + "\n" +
 		suite.HeadMarker + webFirst + " " + webName + "\nweb\n"
@@ -126,13 +126,13 @@ func TestEveryMarkerComesBeforeAnyCommand(t *testing.T) {
 }
 
 // TestASkippedSuitePrintsItsLineAndAMarkerOfASuiteDoesNotCount: a suite at its tested commit
-// prints "skipped" in its marker line and runs no command, the working folder's too. A
-// command that prints the marker line of the skipped folder gives ReadHeads no commit for
-// it.
+// or at its start commit prints "skipped" in its marker line and runs no command, the
+// working folder's too. A command that prints the marker line of the skipped folder gives
+// ReadHeads no commit for it.
 func TestASkippedSuitePrintsItsLineAndAMarkerOfASuiteDoesNotCount(t *testing.T) {
 	dir, first, webFirst := withFolder(t)
 	exit, out, _, events := runFolders(t, dir, "", "", suite.Full{Command: "echo " + suite.HeadMarker + forgedHead + " " + webName},
-		web("echo ran-web", webFirst, webFirst))
+		web("echo ran-web", "", webFirst))
 	if exit != 0 || !strings.HasPrefix(out, suite.HeadMarker+first+"\n"+suite.HeadMarker+"skipped "+webName+"\n") || strings.Contains(out, "ran-web") {
 		t.Fatalf("exit %d, output %q", exit, out)
 	}
@@ -140,14 +140,14 @@ func TestASkippedSuitePrintsItsLineAndAMarkerOfASuiteDoesNotCount(t *testing.T) 
 	if heads[1] != (suite.Head{Skipped: true}) {
 		t.Errorf("the folder's Head = %+v, want skipped", heads[1])
 	}
-	exit, out, _, events = runFolders(t, dir, first, first, suite.Full{Command: "echo ran-dot"}, web("echo web", webFirst, ""))
+	exit, out, _, events = runFolders(t, dir, "", first, suite.Full{Command: "echo ran-dot"}, web("echo web", "", ""))
 	if exit != 0 || !strings.HasPrefix(out, suite.HeadMarker+"skipped\n") || strings.Contains(out, "ran-dot") || !strings.HasSuffix(out, "\nweb\n") {
 		t.Fatalf("a skipped working folder: exit %d, output %q", exit, out)
 	}
 	if heads := suite.ReadHeads(events, 2, []string{webName}); heads[0] != (suite.Head{Skipped: true}) || heads[1] != (suite.Head{Commit: webFirst}) {
 		t.Errorf("ReadHeads = %+v", heads)
 	}
-	exit, out, _, _ = runFolders(t, dir, first, first, suite.Full{Command: "echo ran-dot"}, web("echo web", webFirst, webFirst))
+	exit, out, _, _ = runFolders(t, dir, first, "", suite.Full{Command: "echo ran-dot"}, web("echo web", webFirst, ""))
 	if exit != 0 || out != suite.HeadMarker+"skipped\n"+suite.HeadMarker+"skipped "+webName+"\n" {
 		t.Errorf("every suite skipped: exit %d, output %q, want the two lines alone", exit, out)
 	}
@@ -157,7 +157,7 @@ func TestASkippedSuitePrintsItsLineAndAMarkerOfASuiteDoesNotCount(t *testing.T) 
 // folder, its marker line is "skipped" and the folder's suite runs and is judged.
 func TestAWorkingFolderWithNoCommandRunsOnlyTheFoldersSuite(t *testing.T) {
 	dir, first, webFirst := withFolder(t)
-	exit, out, _, events := runFolders(t, dir, first, "", suite.Full{}, web("echo web", webFirst, ""))
+	exit, out, _, events := runFolders(t, dir, first, "", suite.Full{}, web("echo web", "", ""))
 	want := suite.HeadMarker + "skipped\n" + suite.HeadMarker + webFirst + " " + webName + "\n" +
 		suite.HeadMarker + webFirst + " " + webName + "\nweb\n"
 	if exit != 0 || out != want {
@@ -178,12 +178,12 @@ func TestTheScriptExitsWithTheFirstStatusThatIsNotZero(t *testing.T) {
 		dot, web string
 		want     int
 	}{{"exit 0", "exit 3", 3}, {"exit 5", "exit 3", 5}, {"exit 4", "exit 0", 4}, {"true", "true", 0}} {
-		exit, _, _, _ := runFolders(t, dir, "", "", suite.Full{Command: c.dot}, web(c.web, webFirst, ""))
+		exit, _, _, _ := runFolders(t, dir, "", "", suite.Full{Command: c.dot}, web(c.web, "", ""))
 		if exit != c.want {
 			t.Errorf("%s, %s: exit %d, want %d", c.dot, c.web, exit, c.want)
 		}
 	}
-	exit, _, _, _ := runFolders(t, dir, "", "", suite.Full{Command: "exit 5"}, web("exit 3", webFirst, ""))
+	exit, _, _, _ := runFolders(t, dir, "", "", suite.Full{Command: "exit 5"}, web("exit 3", "", ""))
 	if got := readAll(t, filepath.Join(dir, webDir, suite.StateFolder, "status")); exit != 5 || got != "ran "+webFirst+"\nexit 3\n" {
 		t.Errorf("exit %d, the folder's status %q", exit, got)
 	}
@@ -292,9 +292,9 @@ func TestJudgeSuites(t *testing.T) {
 // TestALaterSuiteCannotTurnAnEarlierRedSuiteGreen runs the script: the working folder's
 // command fails, and the folder's command writes the working folder's status file as green. The script still exits 1, and the judgement has a red suite.
 func TestALaterSuiteCannotTurnAnEarlierRedSuiteGreen(t *testing.T) {
-	dir, first, webFirst := withFolder(t)
+	dir, first, _ := withFolder(t)
 	forge := `cd ` + shellQuote(dir) + ` && printf 'ran %s\nexit 0\n' ` + first + ` >.git/qory-suite/status`
-	exit, _, _, events := runFolders(t, dir, "", "", suite.Full{Command: "exit 1"}, web(forge, webFirst, ""))
+	exit, _, _, events := runFolders(t, dir, "", "", suite.Full{Command: "exit 1"}, web(forge, "", ""))
 	if exit != 1 {
 		t.Fatalf("exit %d, want 1, the working folder's", exit)
 	}
@@ -313,10 +313,10 @@ func TestALaterSuiteCannotTurnAnEarlierRedSuiteGreen(t *testing.T) {
 // home folder, and writes a file to its home folder. The job ends with the command, the
 // folder's clone is made after it, and the folder's command has another home folder.
 func TestABackgroundJobOfASuiteDoesNotReachTheNextSuite(t *testing.T) {
-	dir, _, webFirst := withFolder(t)
+	dir, _, _ := withFolder(t)
 	job := `echo dot >"$HOME/dot"; (sleep 1; echo forged >"$HOME/../src-1/web.txt") >/dev/null 2>&1 &`
 	check := `sleep 2; cat web.txt; if [ -e "$HOME/dot" ]; then echo shared-home; fi; case $TMPDIR in */tmp-1) ;; *) echo shared-tmp ;; esac`
-	exit, out, errs, _ := runFolders(t, dir, "", "", suite.Full{Command: job}, web(check, webFirst, ""))
+	exit, out, errs, _ := runFolders(t, dir, "", "", suite.Full{Command: job}, web(check, "", ""))
 	if exit != 0 || !strings.HasSuffix(out, webName+"\nweb\n") {
 		t.Errorf("exit %d, output %q, error %q, want the folder's web.txt alone", exit, out, errs)
 	}
@@ -329,7 +329,7 @@ func TestABackgroundJobOfASuiteDoesNotReachTheNextSuite(t *testing.T) {
 func TestAFolderWhoseCloneFailsRunsNoCommand(t *testing.T) {
 	dir, first, webFirst := withFolder(t)
 	remove := `rm -rf ` + shellQuote(filepath.Join(dir, webDir, ".git", "objects")) + `; exit 1`
-	exit, out, errs, events := runFolders(t, dir, "", "", suite.Full{Command: remove}, web("echo ran-web", webFirst, ""))
+	exit, out, errs, events := runFolders(t, dir, "", "", suite.Full{Command: remove}, web("echo ran-web", "", ""))
 	if exit != 1 || strings.Contains(out, "ran-web") || !strings.Contains(errs, "qory: could not clone the commit '"+webFirst+"' of "+webName+".") {
 		t.Fatalf("exit %d, output %q, error %q", exit, out, errs)
 	}

@@ -72,7 +72,10 @@ type reviewJoinSetup struct {
 	// suite is the last suite of the run, see the loop's lastSuite, and folderCommands the
 	// commands of each change request folder by its name, see [codeRun.folderCommands].
 	// noTest is whether the checkout's commands set no test: the working folder has no suite.
+	// starts is the commit that the session of suite started at in each suite's folder, see
+	// [suiteRun.started].
 	suite          *suiteRecord
+	starts         map[string]string
 	folderCommands map[string]config.Commands
 	noTest         bool
 	// copied is whether the run works in a copy of the checkout, see [runCopy].
@@ -128,8 +131,9 @@ type reviewJoinPlan struct {
 	// which the findings of the round are on.
 	stage string
 	// suiteFile is the suite result file of the commit, in the run's folder, "" when the
-	// checkout's commands set no test. noTest is whether they set none, and name the name of
-	// the working folder in the line that says so, see [reviewJoinPlan.sayNoSuite].
+	// checkout's commands set no test or the session made no commit, see [suiteFileOf].
+	// noTest is whether they set none, and name the name of the working folder in the line
+	// that says so, see [reviewJoinPlan.sayNoSuite].
 	suiteFile string
 	noTest    bool
 	name      string
@@ -207,8 +211,8 @@ type listedReview struct {
 	fromLedger           bool
 	copy                 reviewcopy.Folder
 	// suiteFile is the folder's suite result file of commit, "" for a folder whose commands
-	// set no test, see [suiteRecord.sectioned]. noTest is whether the folder's commands set
-	// no test.
+	// set no test, see [suiteRecord.sectioned], or in which the session made no commit.
+	// noTest is whether the folder's commands set no test.
 	suiteFile string
 	noTest    bool
 }
@@ -247,17 +251,17 @@ func listedReviews(branch *preparation.WorkBranch, cwd string) ([]listedReview, 
 }
 
 // listedSuites sets the suite result file of each folder of listed whose commands set a test,
-// from last, the run's last suite record, as the review of the working folder reads the
-// working folder's: the review stops on a folder whose suite did not run on the commit it
-// reads.
-func listedSuites(ctx context.Context, listed []listedReview, last *suiteRecord) error {
+// from last, the run's last suite record, and starts, see [suiteRun.started], as the review
+// of the working folder reads the working folder's: the review stops on a folder whose suite
+// did not run on the commit it reads, unless the session made no commit there.
+func listedSuites(ctx context.Context, listed []listedReview, last *suiteRecord, starts map[string]string) error {
 	for i := range listed {
 		l := &listed[i]
 		if !last.sectioned(l.name) {
 			continue
 		}
 		var err error
-		if l.suiteFile, err = suiteFileOf(ctx, last.folder(l.name), l.commit, l.source, l.name); err != nil {
+		if l.suiteFile, err = suiteFileOf(ctx, last.folder(l.name), l.commit, l.source, l.name, starts[l.name]); err != nil {
 			return err
 		}
 	}
@@ -307,8 +311,9 @@ func (p *reviewJoinPlan) workspace() reviewWorkspace {
 // error. The cheap stops come before any folder: a run that cannot join a review session
 // (no wall, a runtime other than claude, nested Docker, a setup inside the agent's
 // container), no run API or no round of the stage, no suite result file of the reviewed
-// commit when the checkout's commands set a test, and a wall user whose uid is not qory's.
-// The review session never starts without such a suite result file or its round.
+// commit when the checkout's commands set a test and the session made a commit, and a wall
+// user whose uid is not qory's. The review session never starts without its round, or
+// without such a suite result file for a commit that the session made.
 func planReviewJoin(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, error) {
 	if _, err := readOnlyJoin(*s.spec, s.root, s.workflow, s.runtime, s.img); err != nil {
 		return nil, err
@@ -332,14 +337,14 @@ func planReviewJoin(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, er
 	for i := range p.listed {
 		p.listed[i].noTest = s.folderCommands[p.listed[i].name].Test == ""
 	}
-	if err := listedSuites(ctx, p.listed, s.suite); err != nil {
+	if err := listedSuites(ctx, p.listed, s.suite, s.starts); err != nil {
 		return nil, err
 	}
 	p.cwd = s.cwd
 	p.projectBase = targetProjectBase(s.branch)
 	p.noTest, p.name = s.noTest, workingFolderName(s.branch)
 	if !p.noTest {
-		if p.suiteFile, err = reviewSuiteFile(ctx, s.suite, p.commit, p.source); err != nil {
+		if p.suiteFile, err = reviewSuiteFile(ctx, s.suite, p.commit, p.source, s.starts["."]); err != nil {
 			return nil, err
 		}
 	}
@@ -582,27 +587,38 @@ func reviewGitFolder(dir string) (string, error) {
 // commit: the review never starts without the suite of the commit it reads. The commit
 // of the suite is last.head, the marker that the script printed, never the status file's
 // commit, which the suite's code can write. source is the git folder that has commit.
-func reviewSuiteFile(ctx context.Context, last *suiteRecord, commit, source string) (string, error) {
-	return suiteFileOf(ctx, last, commit, source, "")
+// start is the commit that the session started from, see [headsOf]. When the run has no
+// suite result for commit and commit is start, the session made no commit and its after
+// step ran no suite: it returns "" and no error, and the review reads no suite. A record
+// with no marker still stops the review. When the run has no record and commit is the
+// commit of what the agent left on top of start, the stop is that of changes left.
+func reviewSuiteFile(ctx context.Context, last *suiteRecord, commit, source, start string) (string, error) {
+	return suiteFileOf(ctx, last, commit, source, "", start)
 }
 
 // suiteFileOf is [reviewSuiteFile] for the change request folder name, "" for the working
 // folder: line 2 of a stop starts with the folder's name.
-func suiteFileOf(ctx context.Context, last *suiteRecord, commit, source, name string) (string, error) {
+func suiteFileOf(ctx context.Context, last *suiteRecord, commit, source, name, start string) (string, error) {
 	reviewStop := func(cause, detail string) error {
 		if name != "" {
 			detail = strings.TrimSpace(fmt.Sprintf(textSuiteFolder, name) + " " + detail)
 		}
 		return reviewStop(cause, detail)
 	}
+	other := last.none() || last.head != "" && last.head != commit
 	switch {
+	case other && start != "" && commit == start:
+		return "", nil
+	case last.none() && start != "" && committedAtPush(ctx, source, commit, start):
+		return "", reviewStop(textLeftUncommitted,
+			fmt.Sprintf("The push committed them as %s on top of %s, the commit the session started from", commit, start))
 	case last == nil || last.path == "" || last.outcome.Started && last.head == "":
 		return "", reviewStop("The run has no suite result for the pushed commit, so the review did not start",
 			fmt.Sprintf("The review reads %s", commit))
 	case last.head == "":
 		return "", reviewStop("The full suite of the pushed commit did not start, so the review did not start", "")
 	case last.head != commit && committedAtPush(ctx, source, commit, last.head):
-		return "", reviewStop("The agent left changes uncommitted, so the suite did not run on the pushed commit and the review did not start",
+		return "", reviewStop(textLeftUncommitted,
 			fmt.Sprintf("The push committed them as %s on top of %s, the commit the suite ran on", commit, last.head))
 	case last.head != commit:
 		return "", reviewStop("The last suite ran on another commit than the pushed one, so the review did not start",
@@ -610,6 +626,10 @@ func suiteFileOf(ctx context.Context, last *suiteRecord, commit, source, name st
 	}
 	return last.path, nil
 }
+
+// textLeftUncommitted is the cause of the stop of a review of the commit that the push step
+// made of what the agent left uncommitted.
+const textLeftUncommitted = "The agent left changes uncommitted, so the suite did not run on the pushed commit and the review did not start"
 
 // textSuiteFolder starts line 2 of a stop of the review on the suite of a change request
 // folder, with the folder's name.
@@ -884,9 +904,9 @@ func shownProjectFiles(changed []string) string {
 
 // inputs writes the files of qory.review_session into in/review-session, read-only, and
 // returns the member. in is the run's inputs folder, which the join mounts read-only.
-// The suite result and the diff are copied from the run's folder and the copy. The
-// build report is the newest version of the artifact type build-report that the stage
-// wrote, fetched through the run API; the member is left out when there is none.
+// The suite result, when the plan has one, and the diff are copied from the run's folder and
+// the copy. The build report is the newest version of the artifact type build-report that
+// the stage wrote, fetched through the run API; the member is left out when there is none.
 //
 // previous_findings is the file of the findings of the earlier rounds that the group's
 // reviewers raised, with the replies to them; the member is left out when the work item
@@ -902,9 +922,10 @@ func (p *reviewJoinPlan) inputs(ctx context.Context, in string) (reviewSessionIn
 	suite := filepath.Join(dir, "suite-result.json")
 	diff := filepath.Join(dir, "commit.diff")
 	files := []struct{ from, to string }{{p.suiteFile, suite}, {p.copy.Diff(), diff}}
-	if p.verify || p.noTest {
-		// The run of the review after Verify ran no full suite and wrote no build report,
-		// and a checkout whose commands set no test has no suite.
+	if p.verify || p.suiteFile == "" {
+		// The run of the review after Verify ran no full suite and wrote no build report, a
+		// checkout whose commands set no test has no suite, and a session that made no commit
+		// ran none.
 		suite, files = "", files[1:]
 	}
 	for _, c := range files {

@@ -418,7 +418,8 @@ func TestTheTextsOfAFoldersSuiteNameTheFolder(t *testing.T) {
 
 // TestTheReviewReadsTheSuiteOfEachFolderWithATest: a folder whose commands set a test gets its
 // suite result as suite_result of its entry; one whose suite ran on another commit stops the
-// review, with the folder on line 2; one with no test has no suite_result, and with commits
+// review, with the folder on line 2, and one with no suite result stops it, unless the commit
+// is the one the session started at there; one with no test has no suite_result, and with commits
 // gets the line that it has no test command. A folder with a test and no suite result, as in
 // a run whose documents turn the suite off, gets no such line.
 func TestTheReviewReadsTheSuiteOfEachFolderWithATest(t *testing.T) {
@@ -430,17 +431,21 @@ func TestTheReviewReadsTheSuiteOfEachFolderWithATest(t *testing.T) {
 	ran := &suiteRecord{path: file, head: webSHA, outcome: suite.Outcome{State: suite.Passed, Started: true}}
 	last := &suiteRecord{folders: map[string]*suiteRecord{webEntry: ran}}
 	listed := []listedReview{{name: webEntry, dir: webFolder, commit: webSHA, base: suiteSHA}, {name: "example-api-0a0b0c0d", commit: webSHA, base: suiteSHA}}
-	if err := listedSuites(context.Background(), listed, last); err != nil || listed[0].suiteFile != file || listed[1].suiteFile != "" {
+	if err := listedSuites(context.Background(), listed, last, nil); err != nil || listed[0].suiteFile != file || listed[1].suiteFile != "" {
 		t.Fatalf("listedSuites = %v, files %q, %q", err, listed[0].suiteFile, listed[1].suiteFile)
 	}
 	other := []listedReview{{name: webEntry, commit: strings.Repeat("c", 40)}}
-	if err := listedSuites(context.Background(), other, last); !hasStop(err, "The last suite ran on another commit than the pushed one, so the review did not start") ||
+	if err := listedSuites(context.Background(), other, last, nil); !hasStop(err, "The last suite ran on another commit than the pushed one, so the review did not start") ||
 		!strings.Contains(err.Error(), "\n  The folder is "+webEntry+". The review reads ") {
 		t.Errorf("a suite of another commit: %v", err)
 	}
 	none := &suiteRecord{folders: map[string]*suiteRecord{webEntry: nil}}
-	if err := listedSuites(context.Background(), []listedReview{{name: webEntry, commit: webSHA}}, none); !hasStop(err, "The run has no suite result for the pushed commit") {
+	if err := listedSuites(context.Background(), []listedReview{{name: webEntry, commit: webSHA}}, none, nil); !hasStop(err, "The run has no suite result for the pushed commit") {
 		t.Errorf("a section with no record: %v", err)
+	}
+	unchanged := []listedReview{{name: webEntry, commit: webSHA}}
+	if err := listedSuites(context.Background(), unchanged, none, map[string]string{webEntry: webSHA}); err != nil || unchanged[0].suiteFile != "" {
+		t.Errorf("a folder in which the session made no commit = %v, file %q", err, unchanged[0].suiteFile)
 	}
 
 	var out bytes.Buffer

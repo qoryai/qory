@@ -5830,9 +5830,12 @@ qory runs the repository's full test suite after a session, in the session's aft
 posts a verdict for a suite that did not pass. A session runs the suite when the run documents
 have `full_suite` true in `type_settings`, the run has a wall, the run may write, and the
 checkout's `qory.yaml` or `harness.yaml` sets `commands.test`. A session of such a run runs none
-when HEAD is the commit that the run has a suite result for. A session that makes no commit
-runs the suite on HEAD when the run has no suite result for that commit, as in the first
-session of a run that starts on a branch with an earlier run's commits.
+when HEAD is the commit that the run has a suite result for, or the session's start commit: a
+session that makes no commit runs no suite. The start commit is HEAD before qory's own commits
+since the session before: before the merge of the base before session 1, and as the session
+before ends, before its push step commits what the agent left and merges the base, and before
+the merge after a review join. A session that starts at such a commit of qory and makes none
+runs the suite on it.
 
 **Command.** The repository sets its commands in the `commands` section at the top of its
 `qory.yaml` or `harness.yaml`, beside `worktree`, `git` and `env`:
@@ -5866,11 +5869,11 @@ working folder's file sets no `test`, the working folder runs no suite, its mark
   change request folders need it.` and exits 127. Before any suite's command runs, the
   script does steps 1 to 3 below in each folder, with the folder's `.git/qory-suite`, and prints one
   marker line per suite: `qory-suite-head <commit>` for the working folder as line 1, and
-  `qory-suite-head <commit> <name>` for each folder after it. A suite at its tested commit
-  prints `skipped` in place of the commit and runs no command. A folder's git looks for no
-  repository above the folder. A folder whose HEAD git cannot read stops the script with 72
-  before any command runs, and its line names the folder: `qory: git could not read HEAD of
-  <name>.`
+  `qory-suite-head <commit> <name>` for each folder after it. A suite at its tested commit or
+  at its start commit prints `skipped` in place of the commit and runs no command. A folder's
+  git looks for no repository above the folder. A folder whose HEAD git cannot read stops the
+  script with 72 before any command runs, and its line names the folder: `qory: git could not
+  read HEAD of <name>.`
 - **Commands.** Each suite that is not skipped then, in turn, clones the commit of its marker
   line, as step 4 does, right before its command. A clone that fails prints `qory: could not
   clone the commit '<commit>' of <name>.`, and that suite's command does not run; the next
@@ -5930,13 +5933,17 @@ of qory:
    where qory reads no fault file, the file changes nothing for the suite.
 2. When git cannot read HEAD, or HEAD has no commit but the session started at one, it prints
    `qory: git could not read HEAD of the workspace.` and git's error, then exits 72.
-3. When HEAD is the tested commit (or has no commit and the session started at none), it
-   writes `skipped` to `.git/qory-suite/status` and exits 0. The tested commit is the commit
-   of the marker line of the run's last suite, when that suite has a suite result file, and
-   no commit otherwise. The suite is `skipped`: it runs no command, qory posts no verdict and no
-   finding, only the base of a Build run (see [The findings of a run](#the-findings-of-a-run)), and prints
-   `the full suite did not run: the run has a suite result for the commit of HEAD`. qory counts a `skipped` status only when HEAD, as qory reads it
-   after the session, is the tested commit or has no commit. Any other `skipped` was
+3. When HEAD is the tested commit or the start commit (or has no commit and the session
+   started at none), it writes `skipped` to `.git/qory-suite/status`
+   and exits 0. The tested commit is the commit of the marker line of the run's last suite,
+   when that suite has a suite result file, and no commit otherwise. The suite is `skipped`:
+   it runs no command, qory posts no verdict and no finding, only the base of a Build run
+   (see [The findings of a run](#the-findings-of-a-run)), and prints `the full suite did not
+   run: the run has a suite result for the commit of HEAD`, or, when HEAD is the start commit
+   and not the tested commit, `the full suite did not run: HEAD has no new commit`. A
+   folder's suite prints `the full suite of <name> did not run: its HEAD has no new commit`.
+   qory counts a `skipped` status only when HEAD, as qory reads it after the session, is the
+   tested commit or the start commit, or has no commit. Any other `skipped` was
    written by the suite's own command, which the script cannot stop: qory takes the suite
    as one that did not start, prints `The full suite's command wrote its status to
    .git/qory-suite, so qory could not trust the suite's result.` and posts `escalate` with
@@ -8097,11 +8104,14 @@ reads a fresh copy of the commit that the run pushed, not the checkout:
   `build_report`: the newest version of the artifact type `build-report` that the stage
   wrote, one file. The files are read-only copies in `review-session/` of the inputs
   folder. `suite_result` is the suite result file of the commit, see [The full
-  suite](#the-full-suite). When the working folder's `qory.yaml` sets no `commands.test`,
-  there is no `suite_result`, and for a commit after the base qory prints `<name> has no
-  test command in qory.yaml.`, with the name of the working folder's change request, or the
-  path of its repository when it has none. qory takes the round from `stage.round` and
-  `stage.rounds` of the run API's work item, which it reads again before each review join.
+  suite](#the-full-suite). When the run has no suite result for the pushed commit and that
+  commit is the start commit of the last session with a suite, which made no commit and ran
+  no suite, there is no `suite_result`. When the working folder's `qory.yaml` sets no
+  `commands.test`, there is no `suite_result` either, and for a commit after the base qory
+  prints `<name> has no test command in qory.yaml.`, with the name of the working folder's
+  change request, or the path of its repository when it has none. qory takes the round
+  from `stage.round` and `stage.rounds` of the run API's work item, which it reads again
+  before each review join.
 - A run whose documents list change requests in folders other than the working folder has
   `qory.review_session.repositories`, one entry per such folder: `name` and `folder` as
   `qory.change_requests` has them, `base`, the newer of the base that Qory Apiary stores for
@@ -8111,25 +8121,27 @@ reads a fresh copy of the commit that the run pushed, not the checkout:
   such a folder names its file `<name>: <path>`. An entry has `suite_result`, the folder's
   suite result file in `review-session/suite-result-<name>.json`, when the folder's
   `qory.yaml` sets `commands.test`. The review reads the folder's suite as it reads the
-  working folder's, with the same stops, and line 2 of a stop starts with `The folder is
-  <name>.` When the folder's `qory.yaml` sets no `commands.test`, the entry has no
-  `suite_result`, and for a folder with commits qory prints `<name> has no test command in
-  qory.yaml.` The build report is of the working folder.
+  working folder's, with the same stops and the same case with no `suite_result`, and line 2
+  of a stop starts with `The folder is <name>.` When the folder's `qory.yaml` sets no
+  `commands.test`, the entry has no `suite_result`, and for a folder with commits qory
+  prints `<name> has no test command in qory.yaml.` The build report is of the working
+  folder.
 - The review reads the suite of the last session that ran one. The commit of that suite is
   the one in the marker line that the after step printed before the suite's command ran,
   see [The full suite](#the-full-suite), never the one in the status file, which the
-  suite's code can write. A review session whose run has no suite result file for the
-  commit it reads when the working folder's `qory.yaml` sets `commands.test`, no marker
-  for it, no run API, no round, or a pushed head that the last suite did not run on does
-  not start: the run stops before the join, `failed`, and the first line of the error is
-  the cause. A later session that starts reviewers and is no
-  review join gets no `qory.review_session`. A review join in a run at `write-no-push`
-  reads no suite, see [A review after Verify](#a-review-after-verify).
+  suite's code can write. A review session whose run has no suite result for the pushed
+  commit when the working folder's `qory.yaml` sets `commands.test` and that commit is not
+  the start commit of the last session with a suite, no marker for it, no run API, no
+  round, or a pushed head that the last suite did not run on does not start: the run stops
+  before the join, `failed`, and the first line of the error is the cause. A later session
+  that starts reviewers and is no review join gets no `qory.review_session`. A review join
+  in a run at `write-no-push` reads no suite, see [A review after Verify](#a-review-after-verify).
 - The full suite runs in the after step of the session that wrote, before its push step.
   The push step commits what the agent left uncommitted, as `Changes left by run <n>`,
   after the suite. A pushed head with such a commit has no suite, and the review join stops
   with `The agent left changes uncommitted, so the suite did not run on the pushed commit
-  and the review did not start`, with the pushed head and the suite's commit on line 2.
+  and the review did not start`, with the pushed head and the suite's commit on line 2, or
+  the session's start commit when the session made no commit and ran no suite.
 - A write run has one repository that it pushes, the target in the working folder. The
   review reads that one.
 - The diff starts at the base commit of the review, and `previous_findings` is the file of

@@ -1525,6 +1525,12 @@ release may change what an existing document does, and states it under Upgrading
   `qory/<work item id>`.
 - The report of a push lists each place that it moved with its `collection` and
   `write_path`.
+- A session that makes no commit runs no full suite: the after step skips the suite when
+  HEAD is the session's start commit, in each folder, and qory prints `the full suite did
+  not run: HEAD has no new commit`. The start commit is HEAD before qory's merges of the base
+  and its commit of what the agent left, so a session that starts at such a commit runs the
+  suite on it. A review join with no suite result for the pushed commit, when that commit is
+  the start commit, starts with no `suite_result`. See docs/run.md, §The full suite.
 - A process with no `round_limit` starts at most 2 times on one work item before a member
   is asked, down from 3.
 - Each entry of `qory.change_requests` in `inputs.json` has `harness_extensions`: the

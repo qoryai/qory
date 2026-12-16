@@ -71,10 +71,10 @@ const (
 // it reads the suite. With an empty command, the working folder has no suite: the script
 // reads no HEAD of the workspace and handles it as a skipped one. When git cannot read
 // HEAD, or HEAD has no commit but the session started at one, it exits 72. When HEAD is the
-// tested commit, or has no commit and the session started at none, it writes "skipped" to
-// the status file and, with no folder, exits 0. Otherwise it clones HEAD into a new folder
-// of the container with git, hooks off and no hard link, so no file that the agent left
-// untracked or ignored reaches the suite.
+// tested commit or the start commit, so the session made no commit, or has no commit and the
+// session started at none, it writes "skipped" to the status file and, with no folder, exits
+// 0. Otherwise it clones HEAD into a new folder of the container with git, hooks off and no
+// hard link, so no file that the agent left untracked or ignored reaches the suite.
 // Each git of the script starts with [scriptGit]. The read of HEAD keeps its standard
 // output, the commit. The clone and the checkout send theirs to /dev/null. Each sends its
 // standard error to [gitError]. So no filter, attribute or file name of the commit reaches
@@ -137,7 +137,7 @@ prepare() {
     reason
     exit 72
   fi
-  if [ -z "$head" ] || [ "$head" = "$2" ]; then
+  if [ -z "$head" ] || [ "$head" = "$2" ] || [ "$head" = "$1" ]; then
     echo skipped >"$d/status"
     head=
   fi
@@ -300,13 +300,13 @@ var entryName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
 // Command is the command of the session's after step, SessionSpec.After, that runs the
 // full suite of full on the commit that HEAD has in the workspace when the session ends,
-// unless HEAD is tested, the commit that the run has a suite result for, or "" for none.
-// start is the commit the session started at, or "" for none. A full with no command runs
-// only the folders' suites. With fault, the session's fault file is one that qory reads,
-// and the script runs no command when the workspace has it; without, a fault file in the
-// workspace changes nothing. folders are the suites of the change request folders that run
-// after it, in their order. The script is described at [script]; each call makes a new
-// protocol name for it.
+// unless HEAD is tested, the commit that the run has a suite result for, or "" for none, or
+// start, the commit the session started from, or "" for none: a session with no commit. A
+// full with no command runs only the folders' suites. With fault, the session's fault file
+// is one that qory reads, and the script runs no command when the workspace has it;
+// without, a fault file in the workspace changes nothing. folders are the suites of the
+// change request folders that run after it, in their order. The script is described at
+// [script]; each call makes a new protocol name for it.
 // shortcut: tested is not checked for its form, since a value that is no commit id never
 // equals HEAD and the suite runs; replace it when a caller passes a value that is not
 // from a marker line.
@@ -341,7 +341,8 @@ const (
 	Failed  State = "failed"
 	Timeout State = "timeout"
 	Stopped State = "stopped"
-	// Skipped is a session whose HEAD is the commit that the run has a suite result for.
+	// Skipped is a session whose HEAD is the commit that the run has a suite result for, or
+	// the commit that the session started at.
 	Skipped State = "skipped"
 )
 
