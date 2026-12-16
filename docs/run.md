@@ -8098,6 +8098,11 @@ reads a fresh copy of the commit that the run pushed, not the checkout:
   change request, or the path of its repository when it has none. qory takes the round
   from `stage.round` and `stage.rounds` of the run API's work item, which it reads again
   before each review join.
+- `qory.review_session.outputs` has, keyed by type, each output that the stage declares
+  whose type has a `json_schema`: the document of the newest version that the stage wrote
+  for the run's target, neither cancelled nor withdrawn, inline. A type with no
+  `json_schema`, such as `spec` or `screenshot`, is left out, and so is a type with no such
+  version. With none left, the member is left out.
 - A run whose documents list change requests in folders other than the working folder has
   `qory.review_session.repositories`, one entry per such folder: `name` and `folder` as
   `qory.change_requests` has them, `base`, the newer of the base that Qory Apiary stores for
@@ -8444,8 +8449,8 @@ The review after Verify differs from the review of a write run in what it reads:
   the Verify session left uncommitted is in neither the copy nor the diff, and no hook or
   setting of the checkout's git folder runs for the reviewers.
 - **No suite and no build report.** `qory.review_session` has `commit`, `commit_folder`,
-  `diff`, `reports` and, when the stage has them, `previous_findings` and `verification`,
-  and no `suite_result` or `build_report`. `verification` is the path of a read-only copy
+  `diff`, `reports` and, when the stage has them, `previous_findings`, `verification` and
+  `outputs`, and no `suite_result` or `build_report`. `verification` is the path of a read-only copy
   of the newest version of the artifact type `verification` that the stage wrote, one
   that is neither cancelled nor withdrawn. A version with another number of files than
   one, or with a file name that has a folder in it, stops the run: `Store the verification

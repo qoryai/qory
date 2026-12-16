@@ -254,11 +254,26 @@ func allMet(head string) []byte { return verificationFor(head, metRow, "", "") }
 // qory.review_session, and the review after it, which joins read-only in an empty working
 // folder with a copy of the commit that the checkout is at, the diff from the base of the
 // pull-request version, the newest verification of the stage, the step results that
-// Verify's session read, and a reports folder as its one writable mount. It gets no suite
-// result and no build report, and its mounts do not reach the checkout.
+// Verify's session read, the stage's pull-request output inline, and a reports folder as
+// its one writable mount. It gets no suite result and no build report, and its mounts do
+// not reach the checkout.
 func TestTheReviewAfterVerifyJoinsReadOnlyWithTheVerificationAndTheStepResults(t *testing.T) {
 	l := &liveLedger{}
-	r, joins, p, head, _ := verifyReviewRun(t, l, verifyReview{verification: allMet})
+	var api *pushAPI
+	joined := 0
+	r, joins, p, head, _ := verifyReviewRun(t, l, verifyReview{
+		verification: allMet,
+		work: func(p *pushRepo) string {
+			api = p.api
+			return verifyWork(t, p, true)
+		},
+		// Verify's session stores the stage's pull-request output.
+		joined: func(session.SessionSpec) {
+			if joined++; joined == 1 {
+				api.addDeliveredBy(thisRun, "pull-request", "pull-request.json", []byte(`{"title":"Add a greeting"}`))
+			}
+		},
+	})
 	r.wantsClose(t, event.StateSucceeded, 0)
 	if len(joins) != 2 || joins[0].seen != nil || joins[1].seen == nil {
 		t.Fatalf("%d joins; want Verify's session with no review_session, then the review with one\n%s", len(joins), r.out)
@@ -278,6 +293,10 @@ func TestTheReviewAfterVerifyJoinsReadOnlyWithTheVerificationAndTheStepResults(t
 	if data, err := os.ReadFile(path); filepath.Base(path) != "verification.json" || (err == nil && string(data) != string(allMet(head))) {
 		// The file goes with the join's inputs, so only its path is checked once the run ended.
 		t.Errorf("review_session.verification is %q with %q, want the stored verification", path, data)
+	}
+	outputs, _ := rs["outputs"].(map[string]any)
+	if pr, _ := outputs["pull-request"].(map[string]any); len(outputs) != 1 || pr["title"] != "Add a greeting" {
+		t.Errorf("review_session.outputs is %v, want the stored pull-request alone", rs["outputs"])
 	}
 	results, _ := joins[0].qory["step_results"].(string)
 	if got, _ := joins[1].qory["step_results"].(string); results == "" || got != results {
