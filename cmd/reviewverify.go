@@ -63,6 +63,7 @@ func planVerifyReview(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, 
 		home: s.home, artifacts: filepath.Join(checkout.QoryDir(s.root), artifactsDir), res: s.res,
 		workflow: s.workflow, project: guard.ProjectPaths(), verify: true, noCriteria: s.noCriteria,
 		stepResults: s.stepResults, stepIDs: firstPassSteps(s.steps), steps: s.steps,
+		types: s.types, target: s.target,
 	}
 	var err error
 	if p.commit, _, p.source, err = reviewTarget(s.branch, s.cwd); err != nil {
@@ -79,7 +80,7 @@ func planVerifyReview(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, 
 	if err != nil {
 		return nil, err
 	}
-	p.stage, p.stageSlug, p.round = stage.id, stage.slug(), stage.round
+	p.stage, p.stageSlug, p.round, p.outputs = stage.id, stage.slug(), stage.round, stage.outputs
 	if err := p.readLedger(ctx, s, s.run.System()); err != nil {
 		return nil, err
 	}

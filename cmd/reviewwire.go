@@ -26,6 +26,7 @@ import (
 	"github.com/qoryai/qory/internal/hostgit"
 	"github.com/qoryai/qory/internal/integration"
 	"github.com/qoryai/qory/internal/preparation"
+	"github.com/qoryai/qory/internal/provisioner"
 	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/reviewcopy"
 	"github.com/qoryai/qory/internal/runapi"
@@ -90,10 +91,10 @@ type reviewJoinSetup struct {
 	// of the session, which lists the reviewers of its group.
 	findings *findingsRun
 	res      *compose.Result
-	// For the review join after Verify, which [planVerifyReview] plans: target is the run's
-	// target, snapshot the work item as the run read it at its start, and types the
-	// artifact types of the composed process, with the send of each from the run
-	// documents, see [codeRun.deliveredTypes].
+	// target is the run's target, and types the artifact types of the composed process,
+	// with the send of each from the run documents, see [codeRun.deliveredTypes]. For the
+	// review join after Verify, which [planVerifyReview] plans, snapshot is the work item
+	// as the run read it at its start.
 	target   *contracts.Target
 	snapshot *runapi.Snapshot
 	types    []exports.ProcessType
@@ -130,6 +131,12 @@ type reviewJoinPlan struct {
 	// stage is the id of the stage of the round, which a build report is pushed in, and
 	// stageSlug its name in a finding, see [stageNow.slug].
 	stage, stageSlug string
+	// outputs is the stage's outputs from the work item, and types and target are
+	// [reviewJoinSetup]'s: they choose qory.review_session.outputs, see
+	// [reviewJoinPlan.stageOutputs].
+	outputs []runapi.Output
+	types   []exports.ProcessType
+	target  *contracts.Target
 	// suiteFile is the suite result file of the commit, in the run's folder, "" when the
 	// checkout's commands set no test or the session made no commit, see [suiteFileOf].
 	// noTest is whether they set none, and name the name of the working folder in the line
@@ -326,7 +333,7 @@ func planReviewJoin(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, er
 	if s.copied {
 		return nil, reviewStop("The run works in a copy of the checkout, so the review did not start", "The review reads the pushed commit from the checkout's git folder")
 	}
-	p := &reviewJoinPlan{home: s.home, artifacts: filepath.Join(checkout.QoryDir(s.root), artifactsDir), res: s.res, workflow: s.workflow, project: guard.ProjectPaths()}
+	p := &reviewJoinPlan{home: s.home, artifacts: filepath.Join(checkout.QoryDir(s.root), artifactsDir), res: s.res, workflow: s.workflow, project: guard.ProjectPaths(), types: s.types, target: s.target}
 	var err error
 	if p.commit, p.base, p.source, err = reviewTarget(s.branch, s.cwd); err != nil {
 		return nil, err
@@ -355,7 +362,7 @@ func planReviewJoin(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, er
 	if err != nil {
 		return nil, err
 	}
-	p.stage, p.stageSlug, p.round = stage.id, stage.slug(), stage.round
+	p.stage, p.stageSlug, p.round, p.outputs = stage.id, stage.slug(), stage.round, stage.outputs
 	if err := p.readLedger(ctx, s, s.run.System()); err != nil {
 		return nil, err
 	}
@@ -907,6 +914,7 @@ func shownProjectFiles(changed []string) string {
 // The suite result, when the plan has one, and the diff are copied from the run's folder and
 // the copy. The build report is the newest version of the artifact type build-report that
 // the stage wrote, fetched through the run API; the member is left out when there is none.
+// outputs is fetched the same way, see [reviewJoinPlan.stageOutputs].
 //
 // previous_findings is the file of the findings of the earlier rounds that the group's
 // reviewers raised, with the replies to them; the member is left out when the work item
@@ -962,9 +970,16 @@ func (p *reviewJoinPlan) inputs(ctx context.Context, in string) (reviewSessionIn
 				p.verification = data
 			}
 		}
+		outputs, err := p.stageOutputs(ctx, index)
+		if err != nil {
+			return reviewSessionInputs{}, err
+		}
 		r, err := newReviewSessionInputs(p.commit, p.copy.Commit(), diff, p.reports, "", previous, "")
-		if err == nil && verification != "" {
-			r.ReviewSession.Verification = verification
+		if err == nil {
+			r.ReviewSession.Outputs = outputs
+			if verification != "" {
+				r.ReviewSession.Verification = verification
+			}
 		}
 		return p.withListed(r, err, dir)
 	}
@@ -976,7 +991,14 @@ func (p *reviewJoinPlan) inputs(ctx context.Context, in string) (reviewSessionIn
 	if err != nil {
 		return reviewSessionInputs{}, err
 	}
+	outputs, err := p.stageOutputs(ctx, index)
+	if err != nil {
+		return reviewSessionInputs{}, err
+	}
 	r, err := newReviewSessionInputs(p.commit, p.copy.Commit(), diff, p.reports, suite, previous, report)
+	if err == nil {
+		r.ReviewSession.Outputs = outputs
+	}
 	return p.withListed(r, err, dir)
 }
 
@@ -1098,7 +1120,7 @@ func (p *reviewJoinPlan) stageFile(ctx context.Context, index *runapi.Index, dir
 	if index == nil {
 		return "", nil
 	}
-	found := newestOfType(index, typ, p.stage)
+	found := newestOfType(index, typ, "", p.stage)
 	if found == nil {
 		return "", nil
 	}
@@ -1201,13 +1223,45 @@ func (p *reviewJoinPlan) checkWritten(written []string) error {
 	return nil
 }
 
-// newestOfType is the newest version of the artifacts of the type typ that the stage
-// wrote, leaving out a cancelled version and a withdrawal: the one with the latest time,
-// then the highest number. It is nil when no version qualifies.
-func newestOfType(index *runapi.Index, typ, stage string) *runapi.Version {
+// stageOutputs is qory.review_session.outputs: for each output of the stage whose type has a
+// json_schema, the one file of the newest version that the stage wrote of the type's
+// artifact for the run's target, see [outputName], keyed by type. A type with no such
+// version is left out. It is nil when none is left or index is nil.
+func (p *reviewJoinPlan) stageOutputs(ctx context.Context, index *runapi.Index) (map[string]json.RawMessage, error) {
+	if index == nil {
+		return nil, nil
+	}
+	var outputs map[string]json.RawMessage
+	for _, o := range p.outputs {
+		t := typeOf(p.types, o.Type)
+		if t.Schema == nil {
+			continue
+		}
+		// A version of a type with a json_schema has one file, see [runOutputs.ready].
+		found := newestOfType(index, t.Name, outputName(t, p.target), p.stage)
+		if found == nil || len(found.Files) != 1 {
+			continue
+		}
+		var buf bytes.Buffer
+		if err := p.client.Download(ctx, found.ID, found.Files[0], &buf); err != nil {
+			return nil, withCause(reviewStop("Fetching the "+shownText(provisioner.ShownType(t.Name))+" output failed, so the review did not start", shownError(err)), err)
+		}
+		if outputs == nil {
+			outputs = map[string]json.RawMessage{}
+		}
+		outputs[t.Name] = buf.Bytes()
+	}
+	return outputs, nil
+}
+
+// newestOfType is the newest version of the artifacts of the type typ, of the name name or
+// of any name when name is "", that the stage wrote, leaving out a cancelled version and a
+// withdrawal: the one with the latest time, then the highest number. It is nil when no
+// version qualifies.
+func newestOfType(index *runapi.Index, typ, name, stage string) *runapi.Version {
 	var found *runapi.Version
 	for _, a := range index.Artifacts {
-		if a.Type != typ {
+		if a.Type != typ || name != "" && a.Name != name {
 			continue
 		}
 		for i := range a.Versions {

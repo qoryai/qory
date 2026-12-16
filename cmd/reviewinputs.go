@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -52,6 +53,10 @@ type reviewSession struct {
 	// folder, which the reviewers read as they read Commit, CommitFolder and Diff; left out
 	// when the run has none.
 	Repositories []reviewRepository `json:"repositories,omitempty"`
+	// Outputs is each output that the stage declares whose type has a json_schema, keyed by
+	// type: the document of the newest version of the stage, inline. It is left out when
+	// the stage stored none.
+	Outputs map[string]json.RawMessage `json:"outputs,omitempty"`
 }
 
 // reviewRepository is one folder of [reviewSession.Repositories]: Name and Folder are the
