@@ -603,15 +603,16 @@ func TestALongLineWithNoSequenceOpenKeeps64KiB(t *testing.T) {
 	}
 }
 
-// TestALongLineShowsTheStartOfASecretWithStarsThatMatchesPuts pins the shortcut in keptLine: a
-// secret with a run of * matches the puts of 100 tokens, and the log keeps its start: fake.
+// TestALongLineShowsTheStartOfASecretWithStarsThatMatchesPuts pins the shortcut in
+// secretmask.Set.KeptLine: a secret with a run of * matches the puts of 100 tokens, and the
+// log keeps its start: fake.
 func TestALongLineShowsTheStartOfASecretWithStarsThatMatchesPuts(t *testing.T) {
 	old := secretmask.SetDefault(secretmask.New())
 	t.Cleanup(func() { secretmask.SetDefault(old) })
 	secretmask.Default().Add("fake" + strings.Repeat("*", 300) + "value123")
 	start := "\x1b[0m" + strings.Repeat("y", maxStepLine-9) + "fake"
 	line := start + strings.Repeat("AKIA"+strings.Repeat("0", 256), 100) + "value123 end"
-	if whole := string(logText([]byte(line))); strings.Contains(whole, "fake") {
+	if whole := string(secretmask.Default().Line([]byte(line))); strings.Contains(whole, "fake") {
 		t.Fatalf("the whole line masked keeps fake")
 	}
 	step := &hookStep{}

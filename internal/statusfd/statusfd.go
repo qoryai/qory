@@ -24,7 +24,6 @@ import (
 	"io"
 	"os"
 	"reflect"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -131,16 +130,17 @@ func Active() bool {
 }
 
 // Line writes text to the descriptor, masked and without the terminal's escape
-// sequences, such as a colour, one write for each of its lines, each with a newline at
-// its end. Without a descriptor it writes nothing. After a write fails, it
-// prints one line on stderr and writes nothing more there.
+// sequences, such as a colour, as [secretmask.Set.Line] of the run's mask list has it,
+// one write for each of its lines, each with a newline at its end. Without a descriptor
+// it writes nothing. After a write fails, it prints one line on stderr and writes nothing
+// more there.
 func Line(text string) {
 	mu.Lock()
 	defer mu.Unlock()
 	if file == nil {
 		return
 	}
-	text = strings.TrimSuffix(secretmask.Default().Replace(escapes.ReplaceAllString(text, "")), "\n")
+	text = strings.TrimSuffix(string(secretmask.Default().Line([]byte(text))), "\n")
 	for _, line := range strings.Split(text, "\n") {
 		if _, err := io.WriteString(file, line+"\n"); err != nil {
 			fd := file.Fd()
@@ -153,10 +153,6 @@ func Line(text string) {
 		}
 	}
 }
-
-// escapes matches a terminal's escape sequence, such as the colour a ui line on a
-// terminal starts with.
-var escapes = regexp.MustCompile("\x1b\\[[0-9;?]*[ -/]*[@-~]")
 
 // Shown reports whether a line written to w goes to the stderr that [Setup] got and not
 // to the descriptor: w is that stderr, or leads to it through the Terminal method of

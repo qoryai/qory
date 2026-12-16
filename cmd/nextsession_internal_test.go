@@ -354,6 +354,29 @@ func TestACoded503IsSentAgainUntilItPasses(t *testing.T) {
 	}
 }
 
+// TestARefusalWithRetryAfterIsSentAgainAfterIt is Qory Apiary's 429 rate_limited with
+// Retry-After: 3, then twice the gateway's 503 with none, then a session: the request is
+// sent again after 3 s, then 1 s and 2 s.
+func TestARefusalWithRetryAfterIsSentAgainAfterIt(t *testing.T) {
+	waits := shortWaits(t)
+	link := &nextLink{respond: func(n int) ([]byte, error) {
+		switch n {
+		case 1:
+			return nil, &accesskey.Refusal{Status: http.StatusTooManyRequests, Code: "rate_limited", From: accesskey.FromApiary, RetryAfter: 3 * time.Second}
+		case 2, 3:
+			return nil, GatewayBusyErr()
+		}
+		return []byte(sessionAnswer), nil
+	}}
+	a, ended, err := askNextSession(context.Background(), link.send, 1, succeededOut, provisioner.DraftFacts{})
+	if err != nil || ended != "" || a.Next != contracts.NextSessionKindSession {
+		t.Fatalf("askNextSession: %+v, %q, %v", a, ended, err)
+	}
+	if want := []time.Duration{3 * time.Second, time.Second, 2 * time.Second}; link.sends() != 4 || !slices.Equal(*waits, want) {
+		t.Errorf("%d sends after the waits %v, want 4 after %v", link.sends(), *waits, want)
+	}
+}
+
 // TestAnAnswerOutsideItsSchemaEndsTheRun is an answer of the end shape with a workflow, a
 // member of the session shape: one send, and an error whose first line is its fix and
 // which has no value of the answer.

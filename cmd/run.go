@@ -905,6 +905,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			var snapshotPlans []string
 			var steps *stepsPlan
 			var stepResults string
+			// notMet is qory's judgement of the criteria from the steps' results, nil before
+			// stepsWork made it, see [notMetCriteria].
+			var notMet map[string]string
 			var stepsTook time.Duration
 			var noCriteria bool
 			// laterSteps is whether the session that starts is a later session whose
@@ -1263,7 +1266,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					setup.target = fromCode.targetRef
 					if level == stack.AccessWriteNoPush {
 						setup.snapshot, setup.targetVersion = fromCode.snapshot, fromCode.target.Version
-						setup.steps, setup.stepResults, setup.noCriteria = steps, stepResults, noCriteria
+						setup.steps, setup.stepResults, setup.noCriteria, setup.notMet = steps, stepResults, noCriteria, notMet
 						plan, err = planVerifyReview(stepCtx, setup)
 					} else {
 						plan, err = planReviewJoin(stepCtx, setup)
@@ -1918,6 +1921,11 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					stepsTook = up
 				}
 				stepResults = folder
+				// qory judges the criteria from both passes here, outside every session, and
+				// keeps the judgement in this process for the check of each verification and
+				// for the review after Verify.
+				notMet = notMetCriteria(folder, steps.manifest)
+				checks.setNotMet(notMet)
 				inputsPending.StepResults = folder
 				m := stepsMount(folder)
 				spec.Mounts = append(spec.Mounts, m)

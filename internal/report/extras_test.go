@@ -142,3 +142,46 @@ func TestNewCarriesAGroupRole(t *testing.T) {
 		}
 	}
 }
+
+// TestPrintHidesAKeyInAPath is a report whose stack file, checkout, home and base
+// branch source contain an invented run key: each of those lines prints the phrase in
+// place of the path. Plain paths print as before.
+func TestPrintHidesAKeyInAPath(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("HOME", t.TempDir())
+	const phrase = "(a value that contains a run key)"
+	for _, c := range []struct {
+		name                                         string
+		file, checkout, home, source                 string
+		wantFile, wantCheckout, wantHome, wantSource string
+	}{
+		{
+			name: "key outside the checkout", file: "/work/qrk_zyxwvutsrqponmlkjihg/qory-stack.yaml", checkout: "/work/app", home: "/work/qrk_zyxwvutsrqponmlkjihg/.qory/harness", source: "/work/qrk_zyxwvutsrqponmlkjihg/qory.yaml",
+			wantFile: phrase, wantCheckout: "/work/app", wantHome: phrase, wantSource: phrase,
+		},
+		{
+			name: "key in the checkout", file: "/work/qrk_zyxwvutsrqponmlkjihg/qory-stack.yaml", checkout: "/work/qrk_zyxwvutsrqponmlkjihg", home: "/work/qrk_zyxwvutsrqponmlkjihg/.qory/harness", source: "/work/qrk_zyxwvutsrqponmlkjihg/qory.yaml",
+			wantFile: "qory-stack.yaml", wantCheckout: phrase, wantHome: ".qory/harness", wantSource: "qory.yaml",
+		},
+		{
+			name: "plain", file: "/work/plain/qory-stack.yaml", checkout: "/work/app", home: "/work/plain/.qory/harness", source: "/work/plain/qory.yaml",
+			wantFile: "/work/plain/qory-stack.yaml", wantCheckout: "/work/app", wantHome: "/work/plain/.qory/harness", wantSource: "/work/plain/qory.yaml",
+		},
+	} {
+		r := want()
+		r.File, r.Checkout, r.Home = c.file, c.checkout, c.home
+		r.Worktree = &report.Worktree{Base: &report.WorktreeBase{Ref: "origin/main", Source: c.source}}
+		var buf bytes.Buffer
+		if err := r.Print(&buf); err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range []string{"file         " + c.wantFile + "\n", "checkout     " + c.wantCheckout + "\n", "home         " + c.wantHome + "\n", "base branch  origin/main  (" + c.wantSource + ")\n"} {
+			if !strings.Contains(buf.String(), line) {
+				t.Errorf("%s: print lacks %q:\n%s", c.name, line, buf.String())
+			}
+		}
+		if strings.Contains(buf.String(), "qrk_") {
+			t.Errorf("%s: print has the key:\n%s", c.name, buf.String())
+		}
+	}
+}

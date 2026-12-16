@@ -418,3 +418,79 @@ func (q *queryWriter) flush() {
 		q.tail = nil
 	}
 }
+
+// The kinds of key that [Set.KeyKind] returns besides the names of [mask.Shapes].
+const (
+	// KindPrivateKey is a PEM private key, by its first line.
+	KindPrivateKey = "private key"
+	// KindRunSecret is one of the Set's values.
+	KindRunSecret = "secret of this run"
+)
+
+// privateKey is the first line of a PEM private key, as the harness's scan has it.
+var privateKey = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
+
+// shapeMasker is a masker of one shape of [mask.Shapes], with the shape's kind of key.
+type shapeMasker struct {
+	name string
+	m    *mask.Masker
+}
+
+// shapeKinds is the kind of key of each shape of [mask.Shapes] by its name, in words a person
+// knows. A shape that is not here has its name as its kind.
+var shapeKinds = map[string]string{
+	"anthropic-key":                             "Anthropic key",
+	"github-personal-access-token":              "GitHub token",
+	"github-app-installation-token":             "GitHub token",
+	"github-oauth-token":                        "GitHub token",
+	"github-user-to-server-token":               "GitHub token",
+	"github-refresh-token":                      "GitHub token",
+	"github-fine-grained-personal-access-token": "GitHub token",
+	"aws-access-key-id":                         "AWS access key id",
+	"aws-temporary-access-key-id":               "AWS access key id",
+	"http-bearer-token":                         "bearer token",
+	"openai-project-key":                        "OpenAI key",
+	"openai-service-account-key":                "OpenAI key",
+	"openai-admin-key":                          "OpenAI key",
+	"google-api-key":                            "Google API key",
+	"gitlab-personal-access-token":              "GitLab token",
+	"slack-xoxa-token":                          "Slack token",
+	"slack-xoxb-token":                          "Slack token",
+	"slack-xoxp-token":                          "Slack token",
+	"slack-xoxr-token":                          "Slack token",
+	"slack-xoxs-token":                          "Slack token",
+	"sk-api-key":                                "API key",
+}
+
+// shapeMaskers is a masker for each shape of [mask.Shapes], in their order, with the shape's
+// kind of key.
+var shapeMaskers = sync.OnceValue(func() []shapeMasker {
+	var out []shapeMasker
+	for _, s := range mask.Shapes() {
+		kind, ok := shapeKinds[s.Name]
+		if !ok {
+			kind = s.Name
+		}
+		out = append(out, shapeMasker{kind, mask.NewWith([]mask.Shape{s})})
+	}
+	return out
+})
+
+// KeyKind is the kind of a key that text has, "" for none: the kind of the first shape of
+// [mask.Shapes] that text has, such as Anthropic key, [KindPrivateKey], or [KindRunSecret]
+// for a text that the Set's masker changes otherwise, a value in any form that the masker
+// looks for. A nil Set has no value.
+func (s *Set) KeyKind(text string) string {
+	for _, shape := range shapeMaskers() {
+		if shape.m.Replace(text) != text {
+			return shape.name
+		}
+	}
+	if privateKey.MatchString(text) {
+		return KindPrivateKey
+	}
+	if s != nil && s.Masker().Replace(text) != text {
+		return KindRunSecret
+	}
+	return ""
+}

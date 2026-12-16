@@ -12,7 +12,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -21,6 +20,7 @@ import (
 
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/primitives"
+	"github.com/qoryai/qory/internal/secretmask"
 )
 
 // The limits of the file: its size, its lines, the time from an entry's start to its
@@ -52,10 +52,6 @@ const (
 	textEndedFirst   = "line %d of %s: ended is before started"
 	textTooLongAfter = "line %d of %s: ended is more than 24 hours after started"
 )
-
-// escapes matches the terminal's escape sequences, such as a colour, as qory run's host
-// steps leave them out of their lines.
-var escapes = regexp.MustCompile("\x1b\\[[0-9;?]*[ -/]*[@-~]")
 
 // Step is a step of a run's host work, a [*session.Step].
 type Step interface {
@@ -119,9 +115,10 @@ func Write(run Run, path string, said func(string)) {
 //
 // started and ended are times in RFC 3339; further members are allowed. Each line of the
 // step is "<name>  <seconds> s", such as "start Docker  3.2 s": the seconds from started
-// to ended, rounded to one decimal, half up, and the name without terminal escape
-// sequences, without the characters that [primitives.StopsLine] stops (Unicode
-// categories Cc and Cf except U+200C and U+200D, U+2028 and U+2029), then cut to 100 characters.
+// to ended, rounded to one decimal, half up, and the name masked with the run's mask
+// list and without terminal escape sequences, without the characters that
+// [primitives.StopsLine] stops (Unicode categories Cc and Cf except U+200C and U+200D,
+// U+2028 and U+2029), then cut to 100 characters.
 //
 // The error, whose text contains the path, is that of a bad file, which gets no step: a
 // file that is missing, cannot be read, is not a regular file, is larger than 64 KiB,
@@ -213,16 +210,16 @@ func jsonString(raw json.RawMessage) (string, bool) {
 	return s, true
 }
 
-// cleanName is name as the machine step's line shows it: without terminal escape
-// sequences, then without the characters that [primitives.StopsLine] stops, then cut to
-// [maxName] characters.
+// cleanName is name as the machine step's line shows it: masked and without terminal
+// escape sequences, as [secretmask.Set.Line] of the run's mask list has it, then without
+// the characters that [primitives.StopsLine] stops, then cut to [maxName] characters.
 func cleanName(name string) string {
 	clean := strings.Map(func(r rune) rune {
 		if primitives.StopsLine(r) {
 			return -1
 		}
 		return r
-	}, escapes.ReplaceAllString(name, ""))
+	}, string(secretmask.Default().Line([]byte(name))))
 	if utf8.RuneCountInString(clean) > maxName {
 		clean = string([]rune(clean)[:maxName])
 	}

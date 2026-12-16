@@ -312,32 +312,29 @@ func TestMaskAPointsFile(t *testing.T) {
 	}
 }
 
-// TestMaskTheReasonOfARunEnd is qory run end with a key as --reason: a lower-case run
-// key has the form of a starter's reason, so the server records it, and the line that
-// says so prints the phrase in its place, with no _ turned into a space.
-func TestMaskTheReasonOfARunEnd(t *testing.T) {
-	starterServer(t, "https://gateway.example:8443", "")
+// TestRunEndRefusesAKeyAsReason is qory run end with an invented access key in lower
+// case as --reason: it ends with an input error and sends no request. A plain reason is
+// sent, and the line that says so prints it with spaces for underscores.
+func TestRunEndRefusesAKeyAsReason(t *testing.T) {
+	srv := starterServer(t, "https://gateway.example:8443", "")
+	const id = "0192f0c1-7d4e-7a2b-8c3d-000000000011"
+	if _, stderr, err := runSplit(t, "", "run", "register", "--run-key-fd", newKeyPipe(t).fd(), "--run-id", id); err != nil {
+		t.Fatalf("%v\n%s", err, stderr)
+	}
 
-	for _, c := range []struct{ id, reason, shown string }{
-		{"0192f0c1-7d4e-7a2b-8c3d-000000000011", maskKey, keyPhrase},
-		{"0192f0c1-7d4e-7a2b-8c3d-000000000012", "all_checks_passed", "all checks passed"},
-	} {
-		if _, stderr, err := runSplit(t, "", "run", "register", "--run-key-fd", newKeyPipe(t).fd(), "--run-id", c.id); err != nil {
-			t.Fatalf("%v\n%s", err, stderr)
-		}
+	before, _ := srv.sent()
+	wantMasked(t, cmd.ExitInput, "Leave the key or code out of --reason.", "run", "end", id, "--outcome", "completed", "--reason", "qak_"+maskLetters)
+	if after, outcomes := srv.sent(); len(after) != len(before) || len(outcomes) != 0 {
+		t.Errorf("the refused run end sent %q, outcomes %q", after[len(before):], outcomes)
+	}
 
-		stdout, stderr, err := runSplit(t, "", "run", "end", c.id, "--outcome", "completed", "--reason", c.reason)
-		if err != nil {
-			t.Fatalf("%v\n%s", err, stderr)
-		}
+	stdout, stderr, err := runSplit(t, "", "run", "end", id, "--outcome", "completed", "--reason", "all_checks_passed")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, stderr)
+	}
 
-		if want := "qory run end: node " + testPool + ", instance " + c.id + "\n✓ the server records the run " + c.id + " as completed: " + c.shown + "\n"; stdout != "" || stderr != want {
-			t.Errorf("stdout %q, stderr:\n%s\nwant:\n%s", stdout, stderr, want)
-		}
-
-		if c.reason == maskKey {
-			wantNoKey(t, stdout, stderr)
-		}
+	if want := "qory run end: node " + testPool + ", instance " + id + "\n✓ the server records the run " + id + " as completed: all checks passed\n"; stdout != "" || stderr != want {
+		t.Errorf("stdout %q, stderr:\n%s\nwant:\n%s", stdout, stderr, want)
 	}
 }
 

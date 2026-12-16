@@ -106,6 +106,9 @@ type reviewJoinSetup struct {
 	steps       *stepsPlan
 	stepResults string
 	noCriteria  bool
+	// notMet is qory's judgement of the criteria from the step results, which qory run
+	// keeps, see [notMetCriteria]; nil for none.
+	notMet map[string]string
 }
 
 // reviewJoinPlan is what one review join reads and writes, made before the join: the fresh
@@ -195,6 +198,9 @@ type reviewJoinPlan struct {
 	stepIDs      []string
 	verification []byte
 	criteria     criteriaVersion
+	// notMet is qory's judgement of the criteria from the step results, see
+	// [where.verificationEvents].
+	notMet map[string]string
 	// steps is the plan of the steps before session 1, whose manifest and private git
 	// sources the list of changed check files is made from, and further the copy of each
 	// further repository of put_back.base, see [reviewJoinPlan.writePutBack].

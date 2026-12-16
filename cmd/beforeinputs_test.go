@@ -2,10 +2,12 @@ package cmd_test
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -161,5 +163,45 @@ func TestTheStepsBeforeTheSessionNeedNoPostBeforeTheInputs(t *testing.T) {
 	}
 	if v := s.session; v == nil || v.result != `{"passed":true}` {
 		t.Errorf("the session saw %+v, want the step's result", v)
+	}
+}
+
+// TestTheRunRefusesAMetAboveAFailedStep is a run whose one locked check, ac-1-1, exits 1:
+// in the session, a push of a verification that has ac-1 as met gets the refusal of the
+// step results.
+func TestTheRunRefusesAMetAboveAFailedStep(t *testing.T) {
+	s := newStepsRepo(t, nil, lockOf{stepsLock(3, "ac-1-1"), "write-checks"})
+	var mu sync.Mutex
+	var check runAPICheck
+	s.onSetCheck = func(c runAPICheck) error {
+		mu.Lock()
+		check = c
+		mu.Unlock()
+		return nil
+	}
+	step := s.runStep
+	s.runStep = func(ctx context.Context, spec session.StepSpec) (*session.StepResult, error) {
+		res, err := step(ctx, spec)
+		if res != nil {
+			res.ExitCode = 1
+		}
+		return res, err
+	}
+	const met = `{"target_version":"c0ffee","criteria_version":3,"matrix":[{"criterion":"ac-1","state":"met","evidence":"e"}],` +
+		`"not_verified":[],"failed_scenarios":[],"model_families":["x"]}`
+	body := []byte(`{"type":"verification","name":"main","files":[{"filename":"verification.json","content_base64":"` +
+		base64.StdEncoding.EncodeToString([]byte(met)) + `"}]}`)
+	var refusal *session.RunAPIRefusal
+	s.run(t, func(string) {
+		mu.Lock()
+		c := check
+		mu.Unlock()
+		var err error
+		if refusal, err = c(context.Background(), session.RunAPIRequest{Path: "/artifacts", Body: body}); err != nil {
+			t.Errorf("the push: %v", err)
+		}
+	}, nil)
+	if refusal == nil || refusal.Status != http.StatusUnprocessableEntity || !strings.HasPrefix(refusal.Message, "Change the state of ac-1") {
+		t.Errorf("the push of a met ac-1 got %+v, want the refusal of the step results", refusal)
 	}
 }
