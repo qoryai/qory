@@ -8,9 +8,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/qoryai/qory/internal/checkout"
@@ -124,10 +126,11 @@ func plural(n int, one, many string) string {
 // config file, and one whose origin is not the run's repository, as [checkOrigin]
 // reads it: a check that the copy is of the run's repository, and nothing of the
 // copy's .git is used past it. It copies each entry of the copy's working tree but
-// [notCopied] that dir does not have, as [addTree] adds it: the files the fetched commit
-// tracks are in dir already and stay as they are, and the untracked and ignored ones of
-// the copy, the installed dependencies, are added. A file that a work item's branch
-// removed, as [removedByBranch] finds it, stays out. n counts what it added.
+// [notCopied] that dir does not have, as [seedCopy.addTree] adds it: the files the
+// fetched commit tracks are in dir already and stay as they are, and the untracked and
+// ignored ones of the copy, the installed dependencies, are added. A file that a work
+// item's branch removed, as [removedByBranch] finds it, stays out. n counts what it
+// added.
 func fromSeed(ctx context.Context, dir, seed, system, path string, n *copied) (bool, error) {
 	if seed == "" {
 		return false, nil
@@ -202,10 +205,16 @@ func sameOrigin(github bool, url, system, path string) bool {
 	return sameRepository(github, strings.TrimSuffix(rest, ".git"), path)
 }
 
-// copySeed adds the entries at the top of seed but [notCopied] to dir, as [addTree]
-// adds them. Every path is opened through an [os.Root] of dir and one of seed, and every
-// entry is made new, so no link in dir is followed and nothing there is written over.
-// A path in removed is not copied. n counts the regular files it adds and their bytes.
+// copySeed adds the entries at the top of seed but [notCopied] to dir, as
+// [seedCopy.addTree] adds them. Every path is opened through an [os.Root] of dir and one
+// of seed, and every entry is made new, so no link in dir is followed and nothing there
+// is written over. A path in removed is not copied. n counts the regular files it adds
+// and their bytes.
+//
+// One worker per CPU that Go may use, [runtime.GOMAXPROCS], copies the regular files
+// while the walk goes on. The first error stops the walk and the workers, and copySeed
+// returns it. Each folder gets its permission bits and time of change after every file
+// in it is written.
 func copySeed(dir, seed string, removed map[string]bool, n *copied) error {
 	dst, err := os.OpenRoot(dir)
 	if err != nil {
@@ -217,7 +226,81 @@ func copySeed(dir, seed string, removed map[string]bool, n *copied) error {
 		return localIn(err)
 	}
 	defer src.Close()
-	return addTree(src, dst, seed, ".", notCopied, removed, n)
+	c := &seedCopy{src: src, dst: dst, seed: seed, n: n, files: make(chan seedEntry, 1024), stop: make(chan struct{})}
+	var wg sync.WaitGroup
+	for range runtime.GOMAXPROCS(0) {
+		wg.Go(c.work)
+	}
+	if err := c.addTree(".", notCopied, removed); err != nil {
+		c.fail(err)
+	}
+	close(c.files)
+	wg.Wait()
+	if c.err != nil {
+		return c.err
+	}
+	for _, f := range c.folders {
+		if err := keepMode(dst, f.name, f.fi); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// seedCopy is one copy from the image's copy, seed, into the working folder: the walk
+// makes the folders and links, and the workers copy the regular files it sends on files.
+type seedCopy struct {
+	src, dst *os.Root
+	seed     string
+	files    chan seedEntry
+	// stop is closed when err is set; once sets it to the first error.
+	stop chan struct{}
+	once sync.Once
+	err  error
+	// mu guards n, the regular files copied and their bytes.
+	mu sync.Mutex
+	n  *copied
+	// folders are the folders made, each after the folders below it, for their modes
+	// and times once every file is written.
+	folders []seedEntry
+}
+
+// seedEntry is the entry name and the information of its source.
+type seedEntry struct {
+	name string
+	fi   fs.FileInfo
+}
+
+// fail records err if no error came before it and stops the copy.
+func (c *seedCopy) fail(err error) {
+	c.once.Do(func() {
+		c.err = err
+		close(c.stop)
+	})
+}
+
+// work copies each regular file sent on files, with its permission bits and time of
+// change, until files is closed. After the first error it copies nothing more.
+func (c *seedCopy) work() {
+	for f := range c.files {
+		select {
+		case <-c.stop:
+			continue
+		default:
+		}
+		size, err := copyFile(c.src, c.dst, f.name)
+		if err != nil {
+			c.fail(err)
+			continue
+		}
+		c.mu.Lock()
+		c.n.files++
+		c.n.bytes += size
+		c.mu.Unlock()
+		if err := keepMode(c.dst, f.name, f.fi); err != nil {
+			c.fail(err)
+		}
+	}
 }
 
 // holdsRemoved reports whether a path in removed is below the folder p.
@@ -232,13 +315,12 @@ func holdsRemoved(removed map[string]bool, p string) bool {
 }
 
 // addTree adds the entries of the folder name of src, but the ones skip names, to the
-// folder of that name in dst: an entry dst does not have is copied as [copyTree] copies
-// it; a folder dst has as a folder, not a link, gets what it lacks the same way; and any
-// other entry dst has stays as it is, so no file of dst is written over. A path in
-// removed is not copied, and a folder above one is copied without it. n counts the regular
-// files it adds and their bytes.
-func addTree(src, dst *os.Root, seed, name string, skip []string, removed map[string]bool, n *copied) error {
-	f, err := src.Open(name)
+// folder of that name in dst: an entry dst does not have is copied as [seedCopy.copyEntry]
+// copies it; a folder dst has as a folder, not a link, gets what it lacks the same way;
+// and any other entry dst has stays as it is, so no file of dst is written over. A path
+// in removed is not copied, and a folder above one is copied without it.
+func (c *seedCopy) addTree(name string, skip []string, removed map[string]bool) error {
+	f, err := c.src.Open(name)
 	if err != nil {
 		return localIn(err)
 	}
@@ -255,34 +337,32 @@ func addTree(src, dst *os.Root, seed, name string, skip []string, removed map[st
 		if removed[filepath.ToSlash(p)] {
 			continue
 		}
-		fi, err := src.Lstat(p)
+		fi, err := c.src.Lstat(p)
 		if err != nil {
 			return localIn(err)
 		}
-		have, err := dst.Lstat(p)
+		have, err := c.dst.Lstat(p)
 		if errors.Is(err, fs.ErrNotExist) {
 			if !fi.IsDir() || !holdsRemoved(removed, p) {
-				if err := copyEntry(src, dst, seed, p, n); err != nil {
+				if err := c.copyEntry(p); err != nil {
 					return err
 				}
 				continue
 			}
-			if err := dst.Mkdir(p, 0o700); err != nil {
+			if err := c.dst.Mkdir(p, 0o700); err != nil {
 				return localIn(err)
 			}
-			if err := addTree(src, dst, seed, p, nil, removed, n); err != nil {
+			if err := c.addTree(p, nil, removed); err != nil {
 				return err
 			}
-			if err := keepMode(dst, p, fi); err != nil {
-				return err
-			}
+			c.folders = append(c.folders, seedEntry{p, fi})
 			continue
 		}
 		if err != nil {
 			return localIn(err)
 		}
 		if have.IsDir() && fi.IsDir() {
-			if err := addTree(src, dst, seed, p, nil, removed, n); err != nil {
+			if err := c.addTree(p, nil, removed); err != nil {
 				return err
 			}
 		}
@@ -291,11 +371,10 @@ func addTree(src, dst *os.Root, seed, name string, skip []string, removed map[st
 }
 
 // copyTree copies the folder name of src into dst, the same name, entry by entry, as
-// the user the preparation runs as, but the entries of name that skip names, each as
-// [copyEntry] copies it. An entry is never written over. n counts the regular files it
-// copies and their bytes.
-func copyTree(src, dst *os.Root, seed, name string, skip []string, n *copied) error {
-	f, err := src.Open(name)
+// the user the preparation runs as, each as [seedCopy.copyEntry] copies it. An entry is
+// never written over.
+func (c *seedCopy) copyTree(name string) error {
+	f, err := c.src.Open(name)
 	if err != nil {
 		return localIn(err)
 	}
@@ -305,10 +384,7 @@ func copyTree(src, dst *os.Root, seed, name string, skip []string, n *copied) er
 		return localIn(err)
 	}
 	for _, e := range entries {
-		if slices.Contains(skip, e.Name()) {
-			continue
-		}
-		if err := copyEntry(src, dst, seed, filepath.Join(name, e.Name()), n); err != nil {
+		if err := c.copyEntry(filepath.Join(name, e.Name())); err != nil {
 			return err
 		}
 	}
@@ -317,45 +393,39 @@ func copyTree(src, dst *os.Root, seed, name string, skip []string, n *copied) er
 
 // copyEntry copies the entry p of src to a new entry of that name in dst: a folder with
 // its contents, a regular file with its bytes, each with its permission bits and its
-// time of change, and a link as a link to the same target, never followed. It fails on
-// an entry of any other kind, naming it relative to seed, src's folder. n counts the
-// regular files it copies and their bytes.
-func copyEntry(src, dst *os.Root, seed, p string, n *copied) error {
-	fi, err := src.Lstat(p)
+// time of change, and a link as a link to the same target, never followed. A regular
+// file goes to the workers. It fails on an entry of any other kind, naming it relative
+// to seed, src's folder.
+func (c *seedCopy) copyEntry(p string) error {
+	fi, err := c.src.Lstat(p)
 	if err != nil {
 		return localIn(err)
 	}
 	switch mode := fi.Mode(); {
 	case mode&fs.ModeSymlink != 0:
-		target, err := src.Readlink(p)
+		target, err := c.src.Readlink(p)
 		if err != nil {
 			return localIn(err)
 		}
-		if err := dst.Symlink(target, p); err != nil {
+		if err := c.dst.Symlink(target, p); err != nil {
 			return localIn(err)
 		}
 	case mode.IsDir():
-		if err := dst.Mkdir(p, 0o700); err != nil {
+		if err := c.dst.Mkdir(p, 0o700); err != nil {
 			return localIn(err)
 		}
-		if err := copyTree(src, dst, seed, p, nil, n); err != nil {
+		if err := c.copyTree(p); err != nil {
 			return err
 		}
-		if err := keepMode(dst, p, fi); err != nil {
-			return err
-		}
+		c.folders = append(c.folders, seedEntry{p, fi})
 	case mode.IsRegular():
-		size, err := copyFile(src, dst, p)
-		if err != nil {
-			return err
-		}
-		n.files++
-		n.bytes += size
-		if err := keepMode(dst, p, fi); err != nil {
-			return err
+		select {
+		case c.files <- seedEntry{p, fi}:
+		case <-c.stop:
+			return c.err
 		}
 	default:
-		return fmt.Errorf(textSeedEntry, seed, integration.Printable(exports.HidePath(filepath.ToSlash(p))))
+		return fmt.Errorf(textSeedEntry, c.seed, integration.Printable(exports.HidePath(filepath.ToSlash(p))))
 	}
 	return nil
 }
