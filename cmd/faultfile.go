@@ -122,10 +122,10 @@ func (r *suiteRun) clearAfterFault() {
 }
 
 // skipHolds reports whether a suite that the after step skipped had no command to run: HEAD
-// of the workspace is the tested commit, or has no commit. The script also skips a workspace
-// with a fault file that qory reads, but qory then ends the session on that file and reads no
-// result of the suite.
+// of the workspace is the tested commit or the commit that the session started at, or has no
+// commit. The script also skips a workspace with a fault file that qory reads, but qory then
+// ends the session on that file and reads no result of the suite.
 func (r *suiteRun) skipHolds(ctx context.Context) bool {
 	head := headCommit(ctx, r.dir)
-	return head == "" || head == r.tested
+	return head == "" || head == r.tested || head == r.start
 }

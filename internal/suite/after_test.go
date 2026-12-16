@@ -164,10 +164,11 @@ func TestASessionWithNoCommitAtStartAndNoneAtEndRunsNoSuite(t *testing.T) {
 	}
 }
 
-// TestAHeadThatIsNotTheTestedCommitRunsTheSuite: the suite runs on HEAD when the run has
-// no suite result, when its suite result is for an older commit than HEAD that did not
-// move, and when HEAD went back to a commit that the run did not test. It does not run
-// when HEAD went back to the commit that the run tested, whatever the session started at.
+// TestAHeadThatIsNotTheTestedCommitRunsTheSuite: the suite runs on HEAD when the session
+// made a commit that the run did not test, and when HEAD went back to a commit that the run
+// did not test. It does not run when HEAD went back to the commit that the run tested,
+// whatever the session started at, nor when HEAD did not move, with no suite result or one
+// of an older commit.
 func TestAHeadThatIsNotTheTestedCommitRunsTheSuite(t *testing.T) {
 	dir, first := workspace(t)
 	second := commit(t, dir, "second.txt", "second\n")
@@ -179,8 +180,9 @@ func TestAHeadThatIsNotTheTestedCommitRunsTheSuite(t *testing.T) {
 		tested        string
 		wantRun, want string
 	}{
-		{"no suite result, HEAD did not move", second, second, "", "ran", second},
-		{"a suite result of an older commit, HEAD did not move", second, second, first, "ran", second},
+		{"no suite result, HEAD has a new commit", second, first, "", "ran", second},
+		{"no suite result, HEAD did not move", second, second, "", "skipped", ""},
+		{"a suite result of an older commit, HEAD did not move", second, second, first, "skipped", ""},
 		{"HEAD went back to a commit that was not tested", first, second, second, "ran", first},
 		{"HEAD went back to the tested commit", first, second, first, "skipped", ""},
 		{"HEAD is the tested commit", second, second, second, "skipped", ""},

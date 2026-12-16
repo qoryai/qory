@@ -97,27 +97,28 @@ func TestReadRegularSaysTextReadTooBig(t *testing.T) {
 	}
 }
 
-// TestASkipHoldsOnlyAtTheTestedCommitOrWithNoCommit is [suiteRun.skipHolds]: a workspace with
-// no commit, as after a session that started at none, and a HEAD that is the tested commit
-// keep the script's skip; a HEAD that is not the tested commit, or a run with no tested
-// commit, does not.
-func TestASkipHoldsOnlyAtTheTestedCommitOrWithNoCommit(t *testing.T) {
+// TestASkipHoldsOnlyAtTheTestedOrStartCommitOrWithNoCommit is [suiteRun.skipHolds]: a
+// workspace with no commit, as after a session that started at none, a HEAD that is the
+// tested commit, and a HEAD that is the start commit keep the script's skip; a HEAD that is
+// neither, with a tested commit or with none, does not.
+func TestASkipHoldsOnlyAtTheTestedOrStartCommitOrWithNoCommit(t *testing.T) {
 	empty := t.TempDir()
 	gitIn(t, empty, "init", "--quiet")
 	dir := t.TempDir()
 	first := newRepo(t, dir, "a.txt", "a\n")
 	for name, c := range map[string]struct {
-		dir, tested string
-		want        bool
+		dir, tested, start string
+		want               bool
 	}{
-		"no commit, no tested commit": {empty, "", true},
-		"no commit, a tested commit":  {empty, "1212121212121212121212121212121212121212", true},
-		"HEAD is the tested commit":   {dir, first, true},
-		"HEAD is another commit":      {dir, "1212121212121212121212121212121212121212", false},
-		"no tested commit":            {dir, "", false},
+		"no commit, no tested commit": {empty, "", "", true},
+		"no commit, a tested commit":  {empty, "1212121212121212121212121212121212121212", "", true},
+		"HEAD is the tested commit":   {dir, first, "", true},
+		"HEAD is the start commit":    {dir, "", first, true},
+		"HEAD is another commit":      {dir, "1212121212121212121212121212121212121212", "3434343434343434343434343434343434343434", false},
+		"no tested commit":            {dir, "", "", false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r := &suiteRun{dir: c.dir, tested: c.tested}
+			r := &suiteRun{dir: c.dir, tested: c.tested, start: c.start}
 			if got := r.skipHolds(t.Context()); got != c.want {
 				t.Errorf("skipHolds = %v, want %v", got, c.want)
 			}

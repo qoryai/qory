@@ -335,11 +335,11 @@ func TestACheckoutWithNoTestCommandRunsNoSuite(t *testing.T) {
 	}
 }
 
-// TestASessionWithNoCommitRunsTheSuiteWhenTheRunHasNoResult is qory run with a session
-// that made no commit and a run with no suite result for the commit: the suite runs on
-// that commit and is red, qory posts one changes-requested, and the run succeeds. The
-// after step has no tested commit.
-func TestASessionWithNoCommitRunsTheSuiteWhenTheRunHasNoResult(t *testing.T) {
+// TestASessionWithNoCommitRunsNoSuiteWhenTheRunHasNoResult is qory run with a session
+// that made no commit and a run with no suite result for the commit: HEAD is the start
+// commit, so the suite does not run, qory posts nothing, and the run succeeds. The after
+// step has no tested commit.
+func TestASessionWithNoCommitRunsNoSuiteWhenTheRunHasNoResult(t *testing.T) {
 	api := newSuiteAPI(t, http.StatusCreated)
 	var seen session.SessionSpec
 	end := suiteEnd{exit: 1, stay: true, seen: &seen}
@@ -347,13 +347,13 @@ func TestASessionWithNoCommitRunsTheSuiteWhenTheRunHasNoResult(t *testing.T) {
 	if err != nil || closed.State != event.StateSucceeded {
 		t.Fatalf("%v, closed %+v\n%s", err, closed, out)
 	}
-	if posted := api.posted(); len(posted) != 1 || posted[0] != changesRequested {
-		t.Errorf("posted %q, want one changes-requested", posted)
+	if posted := api.posted(); len(posted) != 0 {
+		t.Errorf("posted %q, want nothing", posted)
 	}
-	if len(seen.After) != 9 || seen.After[6] != "" {
-		t.Errorf("After = %q, want 9 words and no tested commit", seen.After)
+	if len(seen.After) != 9 || seen.After[5] == "" || seen.After[6] != "" {
+		t.Errorf("After = %q, want 9 words, the start commit and no tested commit", seen.After)
 	}
-	wants(t, out, "the full suite failed on ")
+	wants(t, out, "the full suite did not run: HEAD has no new commit\n")
 }
 
 // TestARunWithFullSuiteFalseRunsNoSuite: with SetFullSuite(true) left out, the session has no

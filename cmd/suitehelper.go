@@ -31,6 +31,7 @@ import (
 // and has at most 100 characters in its first line.
 const (
 	textSuiteHasLast = "the full suite did not run: the run has a suite result for the commit of HEAD"
+	textSuiteNoNew   = "the full suite did not run: HEAD has no new commit"
 	textSuiteGreen   = "the full suite passed, so qory posts no verdict"
 	textSuiteCut     = "qory run was stopped while the full suite ran, so the run closes cancelled"
 	textSuiteStands  = "the verdict %s of the agent stands over the red full suite"
@@ -60,6 +61,7 @@ const (
 // verdict above and below. textPointHostsIn has the hosts first, then the name.
 const (
 	textSuiteHasLastIn     = "the full suite of %s did not run: the run has a suite result for the commit of its HEAD"
+	textSuiteNoNewIn       = "the full suite of %s did not run: its HEAD has no new commit"
 	textShownOwnStatusIn   = "The full suite of %s wrote its status to %s/.git/qory-suite, so qory could not trust its result."
 	textPointOwnStatusIn   = "The agents' tests changed the result of the full suite of %s, so Qory can't trust it."
 	textPointHostsIn       = "Allow %[2]s in the run's policy, or change the suite of %[1]s: it failed after the refusal%[3]s."
@@ -147,6 +149,9 @@ type suiteSetup struct {
 	// branch is the run's work branch, nil for none: the suite of each change request folder
 	// other than the working folder whose commands set a test runs after the working folder's.
 	branch *preparation.WorkBranch
+	// heads is the commit that the session starts from in each folder, see [headsOf], nil to
+	// read HEAD when the suite opens.
+	heads map[string]string
 }
 
 // suiteRun is the full suite of one session: the after step that runs it, and the judgement of
@@ -167,14 +172,16 @@ type suiteRun struct {
 	findings *findingsRun
 	// record is the suite of this session that [suiteRun.kept] hands to the loop, set by
 	// [suiteRun.after]: nil for a suite that did not run and for a session whose HEAD is the
-	// commit that the run has a suite result for.
+	// commit that the run has a suite result for, or the commit that the session started at.
 	record *suiteRecord
 	// faulted is whether record is that of a fault, which has no after step.
 	faulted bool
 	// fault is why no suite runs for this session, nil when the after step is set.
 	fault *suiteFault
-	// tested is the commit that the after step skips the suite for, see [suite.Command].
-	tested string
+	// tested is the commit that the after step skips the suite for, see [suite.Command], and
+	// start the commit that the session started from, see [headsOf], which it skips the
+	// suite for too.
+	tested, start string
 	// folders is the suite of each change request folder whose commands set a test, in the
 	// order of the branch, and last the run's suite record before the session, nil for none.
 	folders []*folderRun
@@ -253,8 +260,9 @@ type folderRun struct {
 	// name is the entry's name, and dir the folder relative to the working folder.
 	name, dir string
 	full      suite.Full
-	// tested is the commit that the run has the folder's suite result for, see [testedCommit].
-	tested string
+	// tested is the commit that the run has the folder's suite result for, see [testedCommit],
+	// and start the commit that the session started from in the folder, see [headsOf].
+	tested, start string
 	// fault is why the folder's suite does not run, nil when the after step runs it.
 	fault *suiteFault
 	// got is how the suite ended and head the commit of its marker line, see [suiteRun.after].
@@ -302,13 +310,13 @@ func openSuites(ctx context.Context, s suiteSetup) *suiteRun {
 		s.said(r.fault.line())
 		return r
 	}
-	start := headCommit(ctx, s.spec.Dir)
+	start := startIn(ctx, s.heads, s.spec.Dir, ".")
 	tested := testedCommit(s.last)
 	r.folders = folders
 	var running []suite.Folder
 	for _, f := range r.running() {
-		start := headCommit(ctx, filepath.Join(s.spec.Dir, filepath.FromSlash(f.dir)))
-		running = append(running, suite.Folder{Dir: f.dir, Name: f.name, Full: f.full, Start: start, Tested: f.tested})
+		f.start = startIn(ctx, s.heads, s.spec.Dir, f.dir)
+		running = append(running, suite.Folder{Dir: f.dir, Name: f.name, Full: f.full, Start: f.start, Tested: f.tested})
 	}
 	after, err := suite.Command(start, tested, r.full, s.readsFault, running...)
 	if err != nil {
@@ -323,7 +331,7 @@ func openSuites(ctx context.Context, s suiteSetup) *suiteRun {
 	}
 	r.minutes *= max(suites, 1)
 	s.spec.After, s.spec.AfterTimeout = after, afterLimit(r.minutes)
-	r.tested = tested
+	r.tested, r.start = tested, start
 	return r
 }
 
@@ -391,6 +399,54 @@ func testedCommit(last *suiteRecord) string {
 	return last.head
 }
 
+// noNewCommit reports whether a skipped suite of the folder dir skipped because the session
+// made no commit: HEAD is start, the commit the session started at, and not tested, the
+// commit that the run has a suite result for.
+func noNewCommit(ctx context.Context, dir, start, tested string) bool {
+	head := headCommit(ctx, dir)
+	return head != "" && head == start && head != tested
+}
+
+// headsOf is HEAD of the working folder dir, as ".", and of the folder of each other
+// repository of branch, by its folder relative to dir. qory reads it before session 1's merge
+// of the base and as each session ends, before the push step's commits and merges and the
+// merge after a review join, so a session that only starts at qory's commit has a new commit
+// and runs the suite on it.
+func headsOf(ctx context.Context, dir string, branch *preparation.WorkBranch) map[string]string {
+	out := map[string]string{".": headCommit(ctx, dir)}
+	if branch != nil {
+		for _, r := range branch.Repositories {
+			if r.Dir != "." {
+				out[r.Dir] = headCommit(ctx, filepath.Join(dir, filepath.FromSlash(r.Dir)))
+			}
+		}
+	}
+	return out
+}
+
+// startIn is the commit that the session starts from in the folder rel of dir: the one of
+// heads, see [headsOf], or HEAD of the folder when heads has none.
+func startIn(ctx context.Context, heads map[string]string, dir, rel string) string {
+	if h := heads[rel]; h != "" {
+		return h
+	}
+	return headCommit(ctx, filepath.Join(dir, filepath.FromSlash(rel)))
+}
+
+// started returns the commit that the session started at in the folder of each suite, by
+// the folder's name and "." for the working folder, for the review join after the
+// session. A nil r returns before, as [suiteRun.kept] does.
+func (r *suiteRun) started(before map[string]string) map[string]string {
+	if r == nil {
+		return before
+	}
+	out := map[string]string{".": r.start}
+	for _, f := range r.folders {
+		out[f.name] = f.start
+	}
+	return out
+}
+
 // afterLimit is the time limit of the after step: the suite's cap alone. The session's time
 // limit covers the agent's runtime only.
 func afterLimit(minutes int) time.Duration { return time.Duration(minutes) * suiteMinutes }
@@ -454,6 +510,12 @@ func (r *suiteRecord) folder(name string) *suiteRecord {
 	return r.folders[name]
 }
 
+// none reports whether r holds no suite of its folder: nil, or the record that only has the
+// folders' records, see [suiteRun.kept].
+func (r *suiteRecord) none() bool {
+	return r == nil || r.path == "" && r.head == "" && r.outcome.State == ""
+}
+
 // sectioned reports whether the folder name has a suite, as its commands set a test:
 // whether r has a record of it, which may be nil.
 func (r *suiteRecord) sectioned(name string) bool {
@@ -513,10 +575,10 @@ const reviewDir = "review"
 // keep sets r.record for the suite that ended as got, and writes its
 // suite result file for the review session: the counts of the result file and the last
 // lines of the after step's output from the run's events. A session whose HEAD is the
-// commit that the run has a suite result for has no record. A fault has a record and no
-// file, since the after step did not run. A file that cannot be written leaves the record
-// with no path and prints the line. Then it does the same for each folder's suite, whose
-// file is suite-<session>-<name>.json.
+// commit that the run has a suite result for, or the commit that it started at, has no
+// record. A fault has a record and no file, since the after step did not run. A file that
+// cannot be written leaves the record with no path and prints the line. Then it does the
+// same for each folder's suite, whose file is suite-<session>-<name>.json.
 func (r *suiteRun) keep(res *session.Result, fault *suiteFault, got suite.Outcome) {
 	switch {
 	case fault != nil:
@@ -654,9 +716,10 @@ func (r *suiteRun) after(ctx, again context.Context, limit time.Time, res *sessi
 			ownStatus = got.Owned
 		} else {
 			got = suite.Judge(r.dir, end)
-			// A skip holds only when HEAD is the tested commit, or has no commit, or the
-			// working folder has no suite. Any other "skipped" is a status file that the
-			// suite's command wrote: a suite that did not start, which never counts as passed.
+			// A skip holds only when HEAD is the tested commit or the start commit, or has no
+			// commit, or the working folder has no suite. Any other "skipped" is a status file
+			// that the suite's command wrote: a suite that did not start, which never counts as
+			// passed.
 			if got.State == suite.Skipped && !r.noTest && !r.skipHolds(ctx) {
 				got.State, ownStatus = suite.Failed, true
 			}
@@ -723,6 +786,8 @@ func (r *suiteRun) after(ctx, again context.Context, limit time.Time, res *sessi
 	case fault != nil:
 		r.said(shownLine(point.Text))
 	case got.State == suite.Skipped && r.noTest:
+	case got.State == suite.Skipped && noNewCommit(ctx, r.dir, r.start, r.tested):
+		r.said(textSuiteNoNew)
 	case got.State == suite.Skipped:
 		r.said(textSuiteHasLast)
 	case got.State == suite.Passed:
@@ -738,7 +803,7 @@ func (r *suiteRun) after(ctx, again context.Context, limit time.Time, res *sessi
 		r.said(endedLine(got))
 	}
 	for _, f := range r.folders {
-		r.saidFolder(f, fault == nil)
+		r.saidFolder(ctx, f, fault == nil)
 	}
 	postCtx, cancelPost := pushContext(ctx, again, limit, pushTimes.limit, pushTimes.signal)
 	defer cancelPost()
@@ -802,11 +867,13 @@ func (r *suiteRun) folderPoint(f *folderRun, refused func() suite.Refused) (*run
 
 // saidFolder prints the line of qory run for the suite of folder f, as [suiteRun.after] does
 // for the working folder's; ran is whether the after step ran.
-func (r *suiteRun) saidFolder(f *folderRun, ran bool) {
+func (r *suiteRun) saidFolder(ctx context.Context, f *folderRun, ran bool) {
 	switch {
 	case f.fault != nil:
 		r.said(shownLine(f.fault.point.Text))
 	case !ran || f.got.State == "":
+	case f.got.State == suite.Skipped && noNewCommit(ctx, filepath.Join(r.dir, filepath.FromSlash(f.dir)), f.start, f.tested):
+		r.said(fmt.Sprintf(textSuiteNoNewIn, f.name))
 	case f.got.State == suite.Skipped:
 		r.said(fmt.Sprintf(textSuiteHasLastIn, f.name))
 	case f.got.Owned:

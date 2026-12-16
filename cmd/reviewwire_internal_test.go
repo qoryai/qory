@@ -228,7 +228,7 @@ func TestReviewTarget(t *testing.T) {
 func TestReviewSuiteFileReadsTheMarkerAndNotTheStatusFile(t *testing.T) {
 	started := suite.Outcome{Started: true}
 	ok := &suiteRecord{path: "/run/review/suite-1.json", head: headA, outcome: started}
-	if got, err := reviewSuiteFile(t.Context(), ok, headA, ""); err != nil || got != ok.path {
+	if got, err := reviewSuiteFile(t.Context(), ok, headA, "", headA); err != nil || got != ok.path {
 		t.Errorf("a suite of the pushed commit returned %q, %v", got, err)
 	}
 	for _, c := range []struct {
@@ -242,9 +242,28 @@ func TestReviewSuiteFileReadsTheMarkerAndNotTheStatusFile(t *testing.T) {
 		{"a suite that did not start", &suiteRecord{path: ok.path}, "The full suite of the pushed commit did not start, so the review did not start"},
 		{"another commit", &suiteRecord{path: ok.path, head: headB, outcome: started}, "The last suite ran on another commit than the pushed one, so the review did not start"},
 	} {
-		if _, err := reviewSuiteFile(t.Context(), c.last, headA, ""); !hasStop(err, c.want) {
+		if _, err := reviewSuiteFile(t.Context(), c.last, headA, "", headB); !hasStop(err, c.want) {
 			t.Errorf("%s returned %v, want %q", c.name, err, c.want)
 		}
+	}
+}
+
+// TestAReviewOfTheStartCommitWithNoSuiteReadsNone: after a session that made no commit, the
+// after step ran no suite, so a run with no suite result for the session's start commit
+// reviews it with no suite. A record of a fault still stops the join.
+func TestAReviewOfTheStartCommitWithNoSuiteReadsNone(t *testing.T) {
+	for name, last := range map[string]*suiteRecord{
+		"no record":                 nil,
+		"a record of folders alone": {folders: map[string]*suiteRecord{}},
+		"a suite of another commit": {path: "/run/review/suite-1.json", head: headB, outcome: suite.Outcome{Started: true}},
+	} {
+		if got, err := reviewSuiteFile(t.Context(), last, headA, "", headA); err != nil || got != "" {
+			t.Errorf("%s returned %q, %v, want no suite", name, got, err)
+		}
+	}
+	fault := &suiteRecord{outcome: suite.Outcome{State: suite.Failed}}
+	if _, err := reviewSuiteFile(t.Context(), fault, headA, "", headA); !hasStop(err, "The run has no suite result for the pushed commit, so the review did not start") {
+		t.Errorf("a fault returned %v", err)
 	}
 }
 
@@ -281,11 +300,18 @@ func TestReviewSuiteFileNamesChangesLeftByTheAgent(t *testing.T) {
 		return &suiteRecord{path: "/run/suite.json", head: head, outcome: started}
 	}
 
-	_, err := reviewSuiteFile(t.Context(), suiteOf(first), left, source)
+	_, err := reviewSuiteFile(t.Context(), suiteOf(first), left, source, first)
 	want := "The agent left changes uncommitted,\n  so the suite did not run on the pushed commit and the review did not start\n" +
 		"  The push committed them as " + left + " on top of " + first + ", the commit the suite ran on" + codeUsed
 	if err == nil || err.Error() != want {
 		t.Errorf("changes left by the agent returned %q, want %q", err, want)
+	}
+	// A session that made no commit ran no suite: the stop names its start commit.
+	_, err = reviewSuiteFile(t.Context(), nil, left, source, first)
+	want = "The agent left changes uncommitted,\n  so the suite did not run on the pushed commit and the review did not start\n" +
+		"  The push committed them as " + left + " on top of " + first + ", the commit the session started from" + codeUsed
+	if err == nil || err.Error() != want {
+		t.Errorf("changes left by a session with no commit returned %q, want %q", err, want)
 	}
 	other := "The last suite ran on another commit than the pushed one, so the review did not start"
 	for name, c := range map[string]struct{ suite, head, source string }{
@@ -295,7 +321,7 @@ func TestReviewSuiteFileNamesChangesLeftByTheAgent(t *testing.T) {
 		"a git folder that is missing":           {first, left, filepath.Join(dir, "none")},
 		"a commit that is missing":               {first, headB, source},
 	} {
-		if _, err := reviewSuiteFile(t.Context(), suiteOf(c.suite), c.head, c.source); !hasStop(err, other) {
+		if _, err := reviewSuiteFile(t.Context(), suiteOf(c.suite), c.head, c.source, c.suite); !hasStop(err, other) {
 			t.Errorf("%s returned %v, want the text of another commit", name, err)
 		}
 	}
