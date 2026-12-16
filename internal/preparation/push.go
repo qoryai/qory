@@ -1152,7 +1152,7 @@ func pushRef(ctx context.Context, git, read gitRunner, dir string, b *WorkBranch
 			if readErr != nil {
 				now = cmp.Or(lease, r.Commit)
 			}
-			return &HeadChanged{Branch: ref, System: b.system, Path: r.Path, Head: now, Expected: r.Commit, LastPush: r.Commit != r.Start}
+			return b.headChanged(r, ref, now)
 		}
 	}
 	return pushFailed(b, ref, r.Path, err)

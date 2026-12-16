@@ -4280,17 +4280,16 @@ is stored. The branch is then past every version of the target's artifact. When 
 Apiary has no record of the push (see The report of a push), the head of the branch is past
 the commit the next run starts at, and the next run ends `failed` with the end code
 `push_head_changed`, with the line that [The head check](#the-head-check) lists. To go on,
-delete the branch, or move it back to the commit that the second line of that text shows
-after `Expected:`. Both lose the commits on the branch that no version has. Moving it back works
+move the branch back to the commit that the second line of that text shows after
+`Expected:`, or delete it when the text offers that. Both lose the commits on the branch that no version has. Moving it back works
 when the `Expected:` line shows `the start commit`. When it shows `this run's last
 push`, the next run starts at the newest push that Qory Apiary recorded: moving the branch
 back works only when Apiary recorded that push, and otherwise the next run stops at the head check
-again, so delete the branch. A branch that is not on the forge, with `Head: none`, cannot be deleted:
+again, so delete the branch when the text offers that. A branch that is not on the forge, with `Head: none`, cannot be deleted:
 the line starts with `Create the branch at the expected commit on the forge; it is not
 there.` and has the `git push` command that creates it. It occurs when the work item has a
-version or a pushed commit and the forge has no such branch. When the work item has no
-version, the next run creates a deleted branch at `target_version`, not at the commit that
-the deleted branch had; with a version, it starts from the last one.
+version or a pushed commit and the forge has no such branch. The next run creates a deleted
+branch at `target_version`, not at the commit that the deleted branch had.
 
 On a run that can push, each of these lines stops the run after the setup, before the
 agent starts, and closes it `failed` with `no_session`:
@@ -4322,7 +4321,11 @@ Each of these lines fails the step. `<commit>` is the commit's first 12 characte
   line indented by two spaces: `Branch <write_place.ref>. Repository <system>/<path>. Head:
   <head>. Expected: <commit>, <the start commit or this run's last push>. qory did not push.`
   Both commits are in full. Line 3 of the text, indented by two spaces, is `Setting the
-  branch to that commit or deleting it loses the commits on it that no version has.` For
+  branch to that commit or deleting it loses the commits on it that no version has.` The text
+  offers to delete the branch only when the next run creates it again: it is no person's
+  branch, and the work item has no version of the repository and no pushed commit of a run
+  that a person did not cancel. Otherwise line 1 is `Set the branch to the expected commit;
+  its head is not that commit.`, and line 3 has no `or deleting it`. For
   `this run's last push`, line 4 is `Expected is this run's last push: moving the branch to
   it works only if Qory Apiary recorded that push.` When the branch is not on the forge, the
   text starts with `Create the branch at the expected commit on the forge; it is not there.`,
@@ -4426,7 +4429,7 @@ credential alone. The result is one of these:
   10000 commits that the start commit does not have) or the branch missing where the run did
   not start at the checkout:
   qory pushes nothing, and the step fails with the line in the list above, which starts with
-  `Set the branch to the expected commit or delete it`, or with `Create the branch at the
+  `Set the branch to the expected commit`, or with `Create the branch at the
   expected commit on the forge` for a missing branch.
 
 A push that the forge rejects with the status `[rejected]`, such as a lease that no longer

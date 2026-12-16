@@ -170,6 +170,37 @@ func TestAHeadThatAnotherPushMovedStopsThePush(t *testing.T) {
 	}
 }
 
+// TestOnlyABranchTheNextRunCreatesOffersItsDeletion is a head that another push moved: a first
+// run's refusal offers to delete the branch, and that of a work item with a pushed commit, which
+// the next run would refuse with no branch, and that of a person's branch do not.
+func TestOnlyABranchTheNextRunCreatesOffersItsDeletion(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		setup  func(b *WorkBranch)
+		delete bool
+	}{
+		{"a first run", func(*WorkBranch) {}, true},
+		{"a pushed commit", func(b *WorkBranch) {
+			b.Pushed = []Landed{{System: "git.example.com", Path: "acme/shop", Commit: b.Repositories[0].Commit}}
+		}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir, b, base := onBranchIn(t, "acme/shop")
+			c.setup(b)
+			bareCommit(t, filepath.Join(base, "acme", "shop.git"), b.Ref, b.Repositories[0].Commit, "another push")
+			leave(t, dir)
+			_, _, err := pushOf(dir, b)
+			if changed := headError(t, err); changed.Deletable != c.delete || strings.Contains(err.Error(), "delet") != c.delete {
+				t.Errorf("the refusal %+v is\n%s\nwant the deletion offered: %v", changed, err, c.delete)
+			}
+		})
+	}
+	b := &WorkBranch{system: "git.example.com"}
+	if b.headChanged(WorkRepository{Path: "acme/shop", Listed: true}, "fix-login", "").Deletable {
+		t.Error("a person's branch is deletable")
+	}
+}
+
 // TestACancelledRunsCommitsAreReplacedWithALease is a branch with 2 commits of a cancelled
 // run on top of the start commit: the first push replaces them, with a lease on the head,
 // and the branch is the run's commit afterwards.
@@ -882,7 +913,8 @@ func TestSeveralRecordedHeadsOfCancelledRuns(t *testing.T) {
 func TestTheTextsOfTheHeadCheckStartWithTheFix(t *testing.T) {
 	branch := "qory/wi_" + strings.Repeat("a", 64)
 	for name, c := range map[string]struct{ text, start string }{
-		"textHeadChanged":  {(&HeadChanged{Branch: branch, System: "git.example.com", Path: "acme/shop", Head: strings.Repeat("a", 40), Expected: strings.Repeat("b", 40)}).Error(), "qory run: Set "},
+		"textHeadChanged":  {(&HeadChanged{Branch: branch, System: "git.example.com", Path: "acme/shop", Head: strings.Repeat("a", 40), Expected: strings.Repeat("b", 40), Deletable: true}).Error(), "qory run: Set "},
+		"textHeadSet":      {(&HeadChanged{Branch: branch, System: "git.example.com", Path: "acme/shop", Head: strings.Repeat("a", 40), Expected: strings.Repeat("b", 40)}).Error(), "qory run: Set "},
 		"textHeadMissing":  {(&HeadChanged{Branch: branch, System: "git.example.com", Path: "acme/shop", Expected: strings.Repeat("b", 40)}).Error(), "qory run: Create "},
 		"textHeadNoRead":   {fmt.Sprintf(textHeadNoRead, "acme/shop", "git.example.com", "cause"), "qory run: Take "},
 		"textOutboxCommit": {fmt.Sprintf(textOutboxCommitted, "git.example.com/acme/shop", strings.Repeat("a", 40), ".qory/outbox/pull-request/pull-request.json"), "qory run: Keep "},
@@ -917,13 +949,16 @@ func TestAnUnreadableHeadStopsThePushWithTheFixFirst(t *testing.T) {
 // TestTheRefusalOfAMovedBranchSaysWhatIsLostAndWhatApiaryRecorded is the whole text of a refusal
 // for each case: a head that moved, with the start commit and with the run's last push as the
 // expected commit, and a branch that is not on the forge, with the same two. The loss is on the
-// terminal for a head that exists, and the caveat of the record for the run's last push.
+// terminal for a head that exists, and the caveat of the record for the run's last push. Only a
+// branch that the next run creates again offers its deletion.
 func TestTheRefusalOfAMovedBranchSaysWhatIsLostAndWhatApiaryRecorded(t *testing.T) {
 	head, expected := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	const (
 		fixMoved   = "qory run: Set the branch to the expected commit or delete it; its head is not that commit.\n"
+		fixSet     = "qory run: Set the branch to the expected commit; its head is not that commit.\n"
 		fixMissing = "qory run: Create the branch at the expected commit on the forge; it is not there.\n"
 		loss       = "\n  Setting the branch to that commit or deleting it loses the commits on it that no version has."
+		setLoss    = "\n  Setting the branch to that commit loses the commits on it that no version has."
 		recorded   = "\n  Expected is this run's last push: moving the branch to it works only if Qory Apiary recorded that push."
 		created    = "\n  Expected is this run's last push: creating the branch at it works only if Qory Apiary recorded that push."
 		push       = "\n  Run git push <remote> %s:refs/heads/qory/wi_1, where <remote> is the remote that points to git.example.com/acme/shop; fetch the commit first if the checkout has no such commit."
@@ -936,8 +971,11 @@ func TestTheRefusalOfAMovedBranchSaysWhatIsLostAndWhatApiaryRecorded(t *testing.
 		err  *HeadChanged
 		want string
 	}{
-		{"moved, start commit", &HeadChanged{Head: head}, fixMoved + line2(head, "the start commit") + loss},
-		{"moved, last push", &HeadChanged{Head: head, LastPush: true}, fixMoved + line2(head, "this run's last push") + loss + recorded},
+		{"moved, start commit", &HeadChanged{Head: head, Deletable: true}, fixMoved + line2(head, "the start commit") + loss},
+		{"moved, last push", &HeadChanged{Head: head, LastPush: true, Deletable: true}, fixMoved + line2(head, "this run's last push") + loss + recorded},
+		{"moved, start commit, kept commits", &HeadChanged{Head: head}, fixSet + line2(head, "the start commit") + setLoss},
+		{"moved, last push, kept commits", &HeadChanged{Head: head, LastPush: true}, fixSet + line2(head, "this run's last push") + setLoss + recorded},
+		{"missing, deletable", &HeadChanged{Deletable: true}, fixMissing + line2("none", "the start commit") + fmt.Sprintf(push, expected)},
 		{"missing, start commit", &HeadChanged{}, fixMissing + line2("none", "the start commit") + fmt.Sprintf(push, expected)},
 		{"missing, last push", &HeadChanged{LastPush: true}, fixMissing + line2("none", "this run's last push") + fmt.Sprintf(push, expected) + created},
 	} {

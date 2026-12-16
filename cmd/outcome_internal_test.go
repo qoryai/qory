@@ -655,7 +655,7 @@ func TestPushEndingPrintsTheRefusalOfAMovedBranchAfterACut(t *testing.T) {
 	succeeded := session.Outcome{State: event.StateSucceeded}
 	failed := session.Outcome{State: event.StateFailed, ExitCode: 3}
 	timedOut := session.Outcome{State: event.StateCancelled, Reason: event.ReasonTimeout, ExitCode: exitTimeout}
-	moved := &preparation.HeadChanged{Branch: "qory/w1", System: "git.example.com", Path: "acme/shop", Head: strings.Repeat("a", 40), Expected: strings.Repeat("b", 40)}
+	moved := &preparation.HeadChanged{Branch: "qory/w1", System: "git.example.com", Path: "acme/shop", Head: strings.Repeat("a", 40), Expected: strings.Repeat("b", 40), Deletable: true}
 	refusal := "Set the branch to the expected commit or delete it; its head is not that commit.\n" +
 		"  Branch qory/w1. Repository git.example.com/acme/shop. Head: " + strings.Repeat("a", 40) + ". Expected: " + strings.Repeat("b", 40) + ", the start commit. qory did not push.\n" +
 		"  Setting the branch to that commit or deleting it loses the commits on it that no version has."

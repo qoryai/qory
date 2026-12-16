@@ -3064,6 +3064,9 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- The refusal of a branch that moved offers to delete the branch only when the next run
+  creates it again. Before, it offered that also for a work item with pushed commits, whose
+  next run then stopped on the missing branch.
 - The session that writes the locked checks may run `<versions> time <type> <N>` for a locked
   type, and `<versions> time`. No rule allowed them, so the run could not take the time of
   the lock it pushed.
