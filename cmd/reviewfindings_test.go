@@ -83,7 +83,7 @@ func (l *ledger) post(_ context.Context, body []byte) ([]byte, error) {
 		}
 	}
 	if l.open > 0 {
-		answer.OpenBlocking = []contracts.FindingsOpenBlocking{{Stage: "a", Count: l.open}}
+		answer.OpenBlocking = []contracts.FindingsOpenBlocking{{Stage: "st_a", Count: l.open}}
 	}
 	return json.Marshal(answer)
 }
@@ -124,11 +124,11 @@ func ledgerTarget() contracts.Target {
 // code-reviewer raised in round 1.
 func reviewerFinding(id string) contracts.Finding {
 	by := contracts.FindingActor{Kind: "qory", Name: "code-reviewer"}
-	return contracts.Finding{ID: id, Target: ledgerTarget(), Stage: "a",
+	return contracts.Finding{ID: id, Target: ledgerTarget(), Stage: "st_a",
 		Source: contracts.FindingSource{Kind: "reviewer", Name: "code-reviewer"}, Severity: "blocking",
 		Place: contracts.FindingPlace{Quote: "quote", File: "a.go", Line: 1}, Point: "Point of " + id,
 		Problem: "Problem", Fix: "Fix", Proof: "Proof", State: "open",
-		Events: []contracts.FindingEvent{{Kind: "raised", Round: 1, Stage: "a", Actor: by}}}
+		Events: []contracts.FindingEvent{{Kind: "raised", Round: 1, Stage: "st_a", Actor: by}}}
 }
 
 // TestASecondRunReviewsFromTheBaseThatQoryApiaryStoresAndGetsThePreviousFindings is a run
@@ -147,7 +147,7 @@ func TestASecondRunReviewsFromTheBaseThatQoryApiaryStoresAndGetsThePreviousFindi
 		side = proxygittest.Git(t, p.bare, "-c", "user.name=qory", "-c", "user.email=qory@localhost", "commit-tree", tree, "-p", p.first, "-m", "Side")
 		proxygittest.Git(t, p.bare, "update-ref", "refs/heads/side", side)
 		old := p.earlierPush(t)
-		p.api.pushedCommits = fmt.Sprintf(`[{"system":%q,"path":"acme/site","commit":%q,"run_id":"run_old","cancelled":false,"at":"2026-11-16T09:00:00Z"}]`, proxygittest.Host, old)
+		p.api.pushedCommits = fmt.Sprintf(`[{"system":%q,"path":"acme/site","collection":"R_1001","write_path":"qory/wi_8Kx2mQ4vT9","commit":%q,"run_id":"run_old","cancelled":false,"at":"2026-11-16T09:00:00Z"}]`, proxygittest.Host, old)
 		l.got = contracts.Findings{Bases: []contracts.FindingBase{{Target: ledgerTarget(), Base: side}}, Findings: []contracts.Finding{reviewerFinding("f1")}}
 	}}
 	r, joins, _ := reviewRunWith(t, cfg, answerFor(2, "review-changes"))
@@ -641,7 +641,7 @@ func TestARunThatStartsAtAPushedCommitOfTheTargetSendsItsBase(t *testing.T) {
 		writeReport(t, seen, "code-reviewer", reportOf)
 	}, setup: func(p *pushRepo) {
 		old := p.earlierPush(t)
-		p.api.pushedCommits = fmt.Sprintf(`[{"system":%q,"path":"acme/site","commit":%q,"run_id":"run_old","cancelled":false,"at":"2026-11-16T09:00:00Z"}]`, proxygittest.Host, old)
+		p.api.pushedCommits = fmt.Sprintf(`[{"system":%q,"path":"acme/site","collection":"R_1001","write_path":"qory/wi_8Kx2mQ4vT9","commit":%q,"run_id":"run_old","cancelled":false,"at":"2026-11-16T09:00:00Z"}]`, proxygittest.Host, old)
 		l.got = contracts.Findings{Findings: []contracts.Finding{reviewerFinding("f1")}}
 	}}
 	r, _, p := reviewRunWith(t, cfg, answerFor(2, "review-changes"))
@@ -713,7 +713,7 @@ func TestAReviewJoinAfterAMergeOfTheTargetDiffsFromTheMerge(t *testing.T) {
 		proxygittest.Git(t, other, "-c", "user.name=Agent", "-c", "user.email=agent@example.com", "merge", "--quiet", "--no-edit", moved)
 		proxygittest.Git(t, other, "push", "--quiet", "origin", "HEAD:refs/heads/qory/"+workItem)
 		merged := p.branchHead(t)
-		p.api.pushedCommits = fmt.Sprintf(`[{"system":%q,"path":"acme/site","commit":%q,"run_id":"run_old","cancelled":false,"at":"2026-11-16T09:00:00Z"}]`, proxygittest.Host, merged)
+		p.api.pushedCommits = fmt.Sprintf(`[{"system":%q,"path":"acme/site","collection":"R_1001","write_path":"qory/wi_8Kx2mQ4vT9","commit":%q,"run_id":"run_old","cancelled":false,"at":"2026-11-16T09:00:00Z"}]`, proxygittest.Host, merged)
 		change := p.change
 		p.change = func(d map[string]any) {
 			if change != nil {
@@ -810,8 +810,8 @@ func TestARepeatedFindingGetsNoReplyOfAPassThatAnEarlierSessionRan(t *testing.T)
 			l := &ledger{}
 			f3 := reviewerFinding("f3")
 			f3.Events = append(f3.Events,
-				contracts.FindingEvent{Kind: "replied_fixed", Round: 1, Stage: "a", Actor: contracts.FindingActor{Kind: "qory", Name: "implement-changes"}, Reason: "Fixed in pass 1."},
-				contracts.FindingEvent{Kind: "repeated", Round: 2, Stage: "a", Actor: contracts.FindingActor{Kind: "qory", Name: "code-reviewer"}})
+				contracts.FindingEvent{Kind: "replied_fixed", Round: 1, Stage: "st_a", Actor: contracts.FindingActor{Kind: "qory", Name: "implement-changes"}, Reason: "Fixed in pass 1."},
+				contracts.FindingEvent{Kind: "repeated", Round: 2, Stage: "st_a", Actor: contracts.FindingActor{Kind: "qory", Name: "code-reviewer"}})
 			cfg := reviewCfg{green: true, findings: l.get, postFindings: l.post, next: writesLedger(c.ledger),
 				setup: func(p *pushRepo) {
 					l.got = contracts.Findings{Findings: []contracts.Finding{f3}}

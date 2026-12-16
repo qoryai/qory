@@ -1172,28 +1172,30 @@ func TestPushedCommitsBodyIsTheBodyTheRunAPIReads(t *testing.T) {
 	const commit = "0123456789abcdef0123456789abcdef01234567"
 
 	body, err := runapi.PushedCommitsBody([]runapi.PushedCommit{
-		{System: "github.com", Path: "acme/web", Commit: commit},
-		{System: "github.com", Path: "acme/lib", Commit: strings.Repeat("b", 64)},
+		{System: "github.com", Path: "acme/web", Collection: "R_1001", WritePath: "qory/wi_1", Commit: commit},
+		{System: "github.com", Path: "acme/lib", Collection: "R_1002", WritePath: "pr-34", Commit: strings.Repeat("b", 64)},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	want := `{"repositories":[{"system":"github.com","path":"acme/web","commit":"` + commit +
-		`"},{"system":"github.com","path":"acme/lib","commit":"` + strings.Repeat("b", 64) + `"}]}`
+	want := `{"repositories":[{"system":"github.com","path":"acme/web","collection":"R_1001","write_path":"qory/wi_1","commit":"` + commit +
+		`"},{"system":"github.com","path":"acme/lib","collection":"R_1002","write_path":"pr-34","commit":"` + strings.Repeat("b", 64) + `"}]}`
 	if string(body) != want {
 		t.Errorf("body = %s, want %s", body, want)
 	}
 }
 
 func TestPushedCommitsBodyRejectsAnInvalidList(t *testing.T) {
-	good := runapi.PushedCommit{System: "s", Path: "p", Commit: strings.Repeat("a", 40)}
+	good := runapi.PushedCommit{System: "s", Path: "p", Collection: "c", WritePath: "w", Commit: strings.Repeat("a", 40)}
 
 	for name, commits := range map[string][]runapi.PushedCommit{
-		"none":      nil,
-		"65":        append(make([]runapi.PushedCommit, 64), good),
-		"short":     {{System: "s", Path: "p", Commit: "abc1234"}},
-		"uppercase": {{System: "s", Path: "p", Commit: strings.Repeat("A", 40)}},
+		"none":          nil,
+		"65":            append(make([]runapi.PushedCommit, 64), good),
+		"short":         {{System: "s", Path: "p", Collection: "c", WritePath: "w", Commit: "abc1234"}},
+		"uppercase":     {{System: "s", Path: "p", Collection: "c", WritePath: "w", Commit: strings.Repeat("A", 40)}},
+		"no collection": {{System: "s", Path: "p", WritePath: "w", Commit: strings.Repeat("a", 40)}},
+		"no write_path": {{System: "s", Path: "p", Collection: "c", Commit: strings.Repeat("a", 40)}},
 	} {
 		if body, err := runapi.PushedCommitsBody(commits); body != nil || !runapi.HasCode(err, runapi.CodeInvalidRequest) {
 			t.Errorf("%s: body = %s, err = %v, want invalid_request", name, body, err)

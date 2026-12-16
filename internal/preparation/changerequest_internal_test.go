@@ -6,12 +6,16 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
 // fallbackRef is the branch of the work item that a test of change requests has.
 const fallbackRef = "qory/wi_01"
+
+// testCollection is the collection of acme/shop in the tests of change requests.
+const testCollection = "R_1001"
 
 // crRemote makes acme/shop, bare, with main and the branches of a person: each name of
 // branches gets a commit with the file <name>.txt on top of main. It returns the folder of
@@ -60,7 +64,7 @@ func headAt(t *testing.T, base, branch string) string {
 func onListed(t *testing.T, main string, listed ...Listed) (string, *WorkBranch, string) {
 	t.Helper()
 	dir := emptyFolder(t)
-	b := &WorkBranch{Ref: fallbackRef, Fallback: fallbackRef}
+	b := &WorkBranch{Ref: fallbackRef, Place: fallbackRef, Collection: testCollection, Fallback: fallbackRef}
 	for _, l := range listed {
 		if l.Dir == "." {
 			b.Ref = l.WritePath
@@ -83,7 +87,7 @@ func listedAt(name, dir, writePath, baseRef string) Listed {
 	if dir != "." {
 		dir = ChangeRequests + "/" + name
 	}
-	return Listed{Name: name, Ref: "#" + name, Path: "acme/shop", Dir: dir, WritePath: writePath, BaseRefs: []string{baseRef}}
+	return Listed{Name: name, Ref: "#" + name, Path: "acme/shop", Dir: dir, WritePath: writePath, BaseRefs: []string{baseRef}, Collection: testCollection}
 }
 
 // TestARunWorksOnAPersonsBranchAndPushesToIt is a change request in the working folder: the
@@ -170,6 +174,54 @@ func TestABranchNameGitDoesNotTakeStopsBeforeAnyFetch(t *testing.T) {
 	}
 }
 
+// TestAWritePlaceQoryDoesNotWriteStopsBeforeTheBranchFetch is a write place that is no branch
+// name, has no qory/ prefix, or is a branch that changes merge into: the default branch or a
+// base_ref. The run stops before the branch is fetched, and the line names the place.
+func TestAWritePlaceQoryDoesNotWriteStopsBeforeTheBranchFetch(t *testing.T) {
+	_, main := crRemote(t)
+	for _, c := range []struct {
+		place  string
+		listed []Listed
+		want   string
+	}{
+		{"-x", nil, fmt.Sprintf(textBadPlace, "-x")},
+		{"HEAD", nil, fmt.Sprintf(textBadPlace, "HEAD")},
+		{"qory/a..b", nil, fmt.Sprintf(textBadPlace, "qory/a..b")},
+		{"wi_01", nil, fmt.Sprintf(textPlaceNotQory, placeWhat, "wi_01")},
+		{"main", nil, fmt.Sprintf(textPlaceNotQory, placeWhat, "main")},
+		{"qory/release", []Listed{listedAt("r-34", "", "pr-34", "qory/release")}, fmt.Sprintf(textPlaceIsBase, placeWhat, "qory/release")},
+	} {
+		dir := emptyFolder(t)
+		b := &WorkBranch{Ref: c.place, Place: c.place}
+		_, err := fetchListAt(dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: main, Branch: b, Listed: c.listed})
+		if err == nil || err.Error() != c.want {
+			t.Errorf("place %q: %v\nwant %s", c.place, err, c.want)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "README.md")); err == nil {
+			t.Errorf("place %q: the fetch ran", c.place)
+		}
+	}
+}
+
+// TestAWritePlaceThatIsTheDefaultBranchStops is a write place under qory/ that is the default
+// branch of the target's repository: the run stops once the fetch has read the default
+// branch, before the work branch is fetched.
+func TestAWritePlaceThatIsTheDefaultBranchStops(t *testing.T) {
+	needGit(t)
+	base := t.TempDir()
+	remote(t, base, "acme/shop", "qory/main", nil)
+	main := run(t, filepath.Join(base, "acme", "shop.git"), "rev-parse", "qory/main")
+	dir := emptyFolder(t)
+	b := &WorkBranch{Ref: "qory/main", Place: "qory/main"}
+	_, err := fetchListAt(dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: main, Branch: b})
+	if want := fmt.Sprintf(textPlaceIsBase, placeWhat, "qory/main"); err == nil || err.Error() != want {
+		t.Errorf("the fetch: %v\nwant %s", err, want)
+	}
+	if b.Repositories != nil {
+		t.Errorf("the branch was fetched: %+v", b.Repositories)
+	}
+}
+
 // TestTwoChangeRequestsOfOneRepositoryHaveTwoFolders is two change requests of acme/shop:
 // one in the working folder, one in its folder under .qory/change-requests, each on its
 // branch, which git status of the working folder does not list. A session that changes
@@ -208,10 +260,12 @@ func TestTwoChangeRequestsOfOneRepositoryHaveTwoFolders(t *testing.T) {
 	if len(p.Repositories) != 1 || p.Repositories[0].Commit != headAt(t, base, "pr-34") {
 		t.Errorf("the version is %+v, want the working folder's alone", p.Repositories)
 	}
-	// No folder of a change request is recorded, the working folder on pr-34 included: each
-	// starts at its branch's head at the forge.
-	if got := b.Landed(); len(got) != 0 {
-		t.Errorf("landed %+v, want none", got)
+	// Each folder is reported by its place, the working folder on pr-34 included.
+	if got := b.Landed(); len(got) != 2 || got[0].WritePath != "pr-34" || got[1].WritePath != "pr-35" || got[0].Collection != testCollection || got[1].Collection != testCollection {
+		t.Errorf("landed %+v, want pr-34 and pr-35", got)
+	}
+	if got := b.RecordedPaths(); got != "" {
+		t.Errorf("the recorded paths are %q, want none", got)
 	}
 	if !strings.Contains(report, "pushed pr-35 to acme/shop") {
 		t.Errorf("the push printed %q", report)
@@ -419,6 +473,118 @@ func TestAPersonsBranchThatMovedIsMergedAndPushed(t *testing.T) {
 	}
 }
 
+// groupedAt is [listedAt] for a grouped change request: a branch that qory alone writes.
+func groupedAt(name, writePath, baseRef string) Listed {
+	l := listedAt(name, "", writePath, baseRef)
+	l.Grouped = true
+	return l
+}
+
+// TestAGroupedBranchThatIsNotThereIsCreatedFromItsBase is a grouped change request whose
+// write_path is not at the forge: the folder starts at the head of its base, and the push
+// creates the branch there with the run's commit on top.
+func TestAGroupedBranchThatIsNotThereIsCreatedFromItsBase(t *testing.T) {
+	base, main := crRemote(t)
+	other := groupedAt("r-2", "qory/wi_2", "")
+	dir, b, _ := onListed(t, main, other)
+	folder := filepath.Join(dir, filepath.FromSlash(other.Dir))
+	if got := run(t, folder, "rev-parse", "HEAD"); got != main {
+		t.Fatalf("the folder starts at %s, want the base %s", got, main)
+	}
+	write(t, filepath.Join(folder, "work.txt"), "work\n")
+	if _, report, err := pushOf(dir, b); err != nil {
+		t.Fatalf("the push: %v\n%s", err, report)
+	}
+	head := run(t, folder, "rev-parse", "HEAD")
+	if got := headAt(t, base, "qory/wi_2"); got != head || run(t, folder, "rev-parse", head+"^") != main {
+		t.Errorf("qory/wi_2 is at %q, want the run's commit %s on %s", got, head, main)
+	}
+}
+
+// TestAGroupedBranchThatMovedStopsThePush is a push to a grouped branch that moved while the
+// run worked: qory merges nothing and pushes to no fallback, and the push stops as a head
+// that changed.
+func TestAGroupedBranchThatMovedStopsThePush(t *testing.T) {
+	base, main := crRemote(t, "qory/wi_2")
+	other := groupedAt("r-2", "qory/wi_2", "")
+	dir, b, _ := onListed(t, main, other)
+	moved := personPush(t, base, "qory/wi_2", "qory/wi_2", "other.txt", "meanwhile\n")
+	write(t, filepath.Join(dir, filepath.FromSlash(other.Dir), "work.txt"), "work\n")
+	_, report, err := pushOf(dir, b)
+	var changed *HeadChanged
+	if !errors.As(err, &changed) || changed.Head != moved {
+		t.Fatalf("the push: %v, want the head %s that changed\n%s", err, moved, report)
+	}
+	if got := headAt(t, base, "qory/wi_2"); got != moved {
+		t.Errorf("qory/wi_2 is at %s, want %s", got, moved)
+	}
+	if got := headAt(t, base, b.FallbackOf(b.Repositories[1])); got != "" {
+		t.Errorf("the fallback was created at %s", got)
+	}
+}
+
+// TestAGroupedBranchStartsAtItsRecordedHead is a grouped branch whose place has a push that
+// Qory Apiary recorded, and a newer head at the forge: the folder starts at the recorded head,
+// an entry of another place in the same repository moves nothing, and the push stops as a
+// head that changed.
+func TestAGroupedBranchStartsAtItsRecordedHead(t *testing.T) {
+	base, main := crRemote(t, "qory/wi_2")
+	recorded := headAt(t, base, "qory/wi_2")
+	moved := personPush(t, base, "qory/wi_2", "qory/wi_2", "other.txt", "meanwhile\n")
+	person := personPush(t, base, "qory/wi_2", "pr-34", "pr.txt", "a person's\n")
+	other := groupedAt("r-2", "qory/wi_2", "")
+	dir := emptyFolder(t)
+	b := &WorkBranch{Ref: fallbackRef, Place: fallbackRef, Collection: testCollection, Fallback: fallbackRef, Pushed: []Landed{
+		{System: "git.example.com", Path: "acme/shop", Commit: recorded, Collection: testCollection, WritePath: "qory/wi_2"},
+		{System: "git.example.com", Path: "acme/shop", Commit: person, Collection: testCollection, WritePath: "pr-34"},
+	}}
+	if _, err := fetchListAt(dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: main, Branch: b, Listed: []Listed{other}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := switchTo(dir, b); err != nil {
+		t.Fatal(err)
+	}
+	folder := filepath.Join(dir, filepath.FromSlash(other.Dir))
+	if got := run(t, folder, "rev-parse", "HEAD"); got != recorded {
+		t.Fatalf("the folder starts at %s, want the recorded head %s", got, recorded)
+	}
+	if got := run(t, dir, "rev-parse", "HEAD"); got != main {
+		t.Errorf("the working folder starts at %s, want %s", got, main)
+	}
+	write(t, filepath.Join(folder, "work.txt"), "work\n")
+	_, report, err := pushOf(dir, b)
+	var changed *HeadChanged
+	if !errors.As(err, &changed) || changed.Head != moved || changed.Expected != recorded {
+		t.Fatalf("the push: %v, want the head %s that changed from %s\n%s", err, moved, recorded, report)
+	}
+}
+
+// TestAGroupedBranchQoryDoesNotWriteStopsTheFetch is a grouped write_path with no qory/
+// prefix, which the caller never sends as grouped, one that is a base_ref, and one that is the
+// default branch: the fetch stops with the line that names the change request. A person's
+// branch with no prefix passes, see [TestTwoChangeRequestsOfOneRepositoryHaveTwoFolders].
+func TestAGroupedBranchQoryDoesNotWriteStopsTheFetch(t *testing.T) {
+	needGit(t)
+	base := t.TempDir()
+	remote(t, base, "acme/shop", "qory/main", nil)
+	main := run(t, filepath.Join(base, "acme", "shop.git"), "rev-parse", "qory/main")
+	for _, c := range []struct {
+		listed []Listed
+		want   string
+	}{
+		{[]Listed{groupedAt("r-2", "shop-2", "")}, fmt.Sprintf(textPlaceNotQory, "change request #r-2", "shop-2")},
+		{[]Listed{groupedAt("r-2", "qory/wi_2", ""), listedAt("r-34", "", "pr-34", "qory/wi_2")}, fmt.Sprintf(textPlaceIsBase, "change request #r-2", "qory/wi_2")},
+		{[]Listed{groupedAt("r-2", "qory/main", "")}, fmt.Sprintf(textPlaceIsBase, "change request #r-2", "qory/main")},
+	} {
+		dir := emptyFolder(t)
+		b := &WorkBranch{Ref: fallbackRef, Place: fallbackRef, Fallback: fallbackRef}
+		_, err := fetchListAt(dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: main, Branch: b, Listed: c.listed})
+		if err == nil || err.Error() != c.want {
+			t.Errorf("%+v: %v\nwant %s", c.listed, err, c.want)
+		}
+	}
+}
+
 // TestAPersonsBranchThatMovedWithAChangeOfQoryKeepsTheRunsCommits is a person's push to the
 // branch while the run worked, of a file under .qory, which conflicts with no file of the
 // run: qory does not merge it, the working folder keeps the .qory that the run was composed
@@ -450,6 +616,13 @@ func TestAPersonsBranchThatMovedWithAChangeOfQoryKeepsTheRunsCommits(t *testing.
 	head := run(t, dir, "rev-parse", "HEAD")
 	if kept := headAt(t, base, fallbackRef); kept != head || run(t, dir, "rev-parse", head+"^") != start {
 		t.Errorf("%s is at %q, want the run's commit %s on %s", fallbackRef, kept, head, start)
+	}
+	// The push to the fallback is reported for its place, and is no branch to delete.
+	if got := b.Landed(); !slices.Contains(got, Landed{System: "git.example.com", Path: "acme/shop", Commit: head, Collection: testCollection, WritePath: fallbackRef}) {
+		t.Errorf("landed %+v, want the push to %s", got, fallbackRef)
+	}
+	if got := b.RecordedPaths(); got != "" {
+		t.Errorf("the recorded paths are %q, want none", got)
 	}
 	if got := run(t, dir, "ls-tree", "-r", "--name-only", "HEAD", "--", ".qory"); got != "" {
 		t.Errorf(".qory of the working folder has %q, want no file", got)
@@ -562,11 +735,11 @@ func TestTwoFoldersOfOneRepositoryFallBackToTwoBranches(t *testing.T) {
 	}
 }
 
-// TestAChangeRequestsFolderIsNotRecorded is a run on qory/<work item id> with a change
-// request in its folder, both with new commits: the record of pushed commits lists the
-// working folder alone, so a later run on qory/<work item id> starts at the working folder's
-// push, never at the change request's commit.
-func TestAChangeRequestsFolderIsNotRecorded(t *testing.T) {
+// TestAChangeRequestsFolderIsRecordedForItsPlace is a run on qory/<work item id> with a change
+// request in its folder, both with new commits: the record of pushed commits lists each by its
+// place, so a later run on qory/<work item id> starts at the working folder's push, never at
+// the change request's commit, though the newer entry is the change request's.
+func TestAChangeRequestsFolderIsRecordedForItsPlace(t *testing.T) {
 	base, main := crRemote(t, "pr-35")
 	dir, b, _ := onListed(t, main, listedAt("r-35", "", "pr-35", ""))
 	write(t, filepath.Join(dir, "one.txt"), "one\n")
@@ -575,10 +748,15 @@ func TestAChangeRequestsFolderIsNotRecorded(t *testing.T) {
 		t.Fatalf("the push: %v\n%s", err, report)
 	}
 	head := headAt(t, base, fallbackRef)
-	if got := b.Landed(); len(got) != 1 || got[0].Commit != head {
-		t.Fatalf("the record is %+v, want %s alone", got, head)
+	want := []Landed{{System: "git.example.com", Path: "acme/shop", Commit: head, Collection: testCollection, WritePath: fallbackRef},
+		{System: "git.example.com", Path: "acme/shop", Commit: headAt(t, base, "pr-35"), Collection: testCollection, WritePath: "pr-35"}}
+	if got := b.Landed(); !slices.Equal(got, want) {
+		t.Fatalf("the record is %+v, want %+v", got, want)
 	}
-	later := &WorkBranch{Ref: fallbackRef, Pushed: b.Landed(),
+	if got := b.RecordedPaths(); got != "acme/shop" {
+		t.Errorf("the recorded paths are %q, want the working folder's alone", got)
+	}
+	later := &WorkBranch{Ref: fallbackRef, Place: fallbackRef, Collection: testCollection, Pushed: b.Landed(),
 		Version: []Repository{{System: "git.example.com", Path: "acme/shop", Commit: main}}}
 	again := emptyFolder(t)
 	if _, err := fetchListAt(again, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: main, Branch: later}); err != nil {

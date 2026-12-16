@@ -900,7 +900,7 @@ func TestAReviewJoinStopsBeforeTheJoinWithoutItsInputs(t *testing.T) {
 		{"no suite", reviewCfg{noSuite: true}, []string{answerFor(2, "review-changes")}, "The run has no suite result for the pushed commit, so the review did not start"},
 		// Session 2 writes a commit past the suite of session 1, and runs no suite.
 		{"a suite of another commit", reviewCfg{writes: []int{1, 2}}, []string{answerFor(2, "hello"), answerFor(3, "review-changes")}, "The last suite ran on another commit than the pushed one"},
-		{"no round", reviewCfg{noRound: true}, []string{answerFor(2, "review-changes")}, "The work item's stage has no valid round, so the review did not start"},
+		{"no round", reviewCfg{noRound: true}, []string{answerFor(2, "review-changes")}, "Report the run to the instance admin of Qory Apiary: the review did not start\n  The work item needs stage.id"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r, joins, _ := reviewRunWith(t, c.cfg, c.answers...)

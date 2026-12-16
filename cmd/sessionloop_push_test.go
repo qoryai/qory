@@ -313,6 +313,57 @@ func TestInputsHaveTheSameBranchBaseInEverySession(t *testing.T) {
 	}
 }
 
+// TestInputsHaveTheProcessAndWhatStartedIt is a run of two sessions whose documents have a
+// process, a trigger and started_by: session 1's inputs.json has them in the qory member, with
+// the shapes of the documents, and so has session 2, whose answer has a process of its own,
+// which session 2's inputs.json carries.
+func TestInputsHaveTheProcessAndWhatStartedIt(t *testing.T) {
+	var answer map[string]any
+	if err := json.Unmarshal([]byte(laterAnswer(2, "claude", "example-provider-2", 30)), &answer); err != nil {
+		t.Fatal(err)
+	}
+	answer["process"] = map[string]any{"id": "pr_6t2m9k4v0q", "stage": "st_3x7n1p5r9z"}
+	later, _ := json.Marshal(answer)
+	p, _ := sharedPushRepo(t, string(later))
+	p.noOutput = true
+	change := p.change
+	p.change = func(d map[string]any) {
+		change(d)
+		d["process"] = map[string]any{"id": "pr_6t2m9k4v0q", "stage": "st_8w3k0q9t2v"}
+		d["trigger"] = "event"
+		d["started_by"] = map[string]any{"event": "case.replied"}
+	}
+	var members []string
+	p.mountsOf = func(spec session.SessionSpec) {
+		for _, m := range spec.Mounts {
+			data, err := os.ReadFile(filepath.Join(m.Path, "inputs.json"))
+			if !m.ReadOnly || filepath.Base(m.Path) != "in" || err != nil {
+				continue
+			}
+			var inputs struct {
+				Qory struct {
+					Process   json.RawMessage `json:"process"`
+					Trigger   json.RawMessage `json:"trigger"`
+					StartedBy json.RawMessage `json:"started_by"`
+				}
+			}
+			if err := json.Unmarshal(data, &inputs); err != nil {
+				t.Fatal(err)
+			}
+			members = append(members, string(inputs.Qory.Process)+" "+string(inputs.Qory.Trigger)+" "+string(inputs.Qory.StartedBy))
+		}
+	}
+	r := p.run(t, func(string) {}, numbered())
+	r.wantsClose(t, event.StateSucceeded, 0)
+	want := []string{
+		`{"id":"pr_6t2m9k4v0q","stage":"st_8w3k0q9t2v"} "event" {"event":"case.replied"}`,
+		`{"id":"pr_6t2m9k4v0q","stage":"st_3x7n1p5r9z"} "event" {"event":"case.replied"}`,
+	}
+	if !slices.Equal(members, want) {
+		t.Errorf("the qory member of the sessions has %q, want %q\n%s", members, want, r.out)
+	}
+}
+
 // TestALaterSessionTurnsOnPushChecksThatSession1DidNotHave is a walled write run of two
 // sessions whose home has no push check for session 1 and a check of pull-request for session
 // 2. As Forager does, the run takes the check only before a join: the run sets it once,

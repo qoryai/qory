@@ -71,11 +71,11 @@ var agentFiles = []agentFile{
 // agentFinding is the stored finding of the agent file in the state, on target.
 func agentFinding(id string, file agentFile, state string, target contracts.Target) contracts.Finding {
 	by := contracts.FindingActor{Kind: "qory", Name: agentFilesCheck}
-	events := []contracts.FindingEvent{{Kind: storedRaised, Round: 1, Stage: "build", Actor: by}}
+	events := []contracts.FindingEvent{{Kind: storedRaised, Round: 1, Stage: buildStage, Actor: by}}
 	if state == "accepted" {
-		events = append(events, contracts.FindingEvent{Kind: "accepted", Round: 1, Stage: "build", Actor: contracts.FindingActor{Kind: "person"}})
+		events = append(events, contracts.FindingEvent{Kind: "accepted", Round: 1, Stage: buildStage, Actor: contracts.FindingActor{Kind: "person"}})
 	}
-	return contracts.Finding{ID: id, Target: target, Stage: "build",
+	return contracts.Finding{ID: id, Target: target, Stage: buildStage,
 		Source: contracts.FindingSource{Kind: sourceCheck, Name: agentFilesCheck}, Severity: severityNeedsApproval,
 		Place: contracts.FindingPlace{Quote: "q", File: file.path}, Point: "p", Problem: "p", Fix: "f", Proof: file.key,
 		State: state, Events: events}
@@ -94,7 +94,7 @@ func TestEachAgentFileRaisesOneFindingForEachContent(t *testing.T) {
 	for i, e := range events {
 		f := agentFiles[i]
 		if e.Kind != eventRaise || e.By != agentFilesCheck || e.Ref != "r"+strconv.Itoa(i+1) || e.Severity != "needs-approval" ||
-			*e.Source != (contracts.FindingSource{Kind: "check", Name: "agent-files"}) || e.Stage != "build" ||
+			*e.Source != (contracts.FindingSource{Kind: "check", Name: "agent-files"}) || e.Stage != buildStage ||
 			e.Proof != f.key || e.Place.File != f.path || e.Place.Quote != e.Point || e.Target.Collection != ledgerTarget.Collection {
 			t.Errorf("raise %d is %+v, want the agent file %+v", i, e, f)
 		}
@@ -109,7 +109,7 @@ func TestEachAgentFileRaisesOneFindingForEachContent(t *testing.T) {
 		agentFinding("f2", agentFiles[1], "accepted", ledgerTarget),
 		agentFinding("f3", agentFiles[2], "open", other),
 	}}
-	found.Findings[1].Stage = "verify"
+	found.Findings[1].Stage = verifyStage
 	notAgent := agentFinding("f4", changed, "open", ledgerTarget)
 	notAgent.Source.Name = "suite"
 	found.Findings = append(found.Findings, notAgent)

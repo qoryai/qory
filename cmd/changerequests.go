@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -112,7 +113,7 @@ func changeRequestFolders(doc contracts.Documents) (listed []preparation.Listed,
 	}
 	// A run with no repository as its target fetches no repository, and writes to none.
 	if doc.Target == nil || doc.Target.Address == nil {
-		return nil, nil, nil, fmt.Errorf(textChangeRequestOutside, shownRef(doc.ChangeRequests[0].Ref))
+		return nil, nil, nil, fmt.Errorf(textChangeRequestOutside, shownRef(refOf(doc.ChangeRequests[0])))
 	}
 	target := doc.Target.Collection
 	// A folder is one branch of one repository: the change requests with its collection and
@@ -125,7 +126,7 @@ func changeRequestFolders(doc contracts.Documents) (listed []preparation.Listed,
 	var dot *folder
 	for _, c := range doc.ChangeRequests {
 		if _, ok := repositories[c.Collection]; !ok {
-			return nil, nil, nil, fmt.Errorf(textChangeRequestOutside, shownRef(c.Ref))
+			return nil, nil, nil, fmt.Errorf(textChangeRequestOutside, shownRef(refOf(c)))
 		}
 		f := folder{c.Collection, c.WritePath}
 		if _, ok := groups[f]; !ok {
@@ -140,18 +141,24 @@ func changeRequestFolders(doc contracts.Documents) (listed []preparation.Listed,
 	dirs := map[folder]string{}
 	for _, f := range order {
 		group := groups[f]
-		name := changeRequestName(group[0].Collection, group[0].Ref)
+		name := changeRequestName(group[0].Collection, refOf(group[0]))
 		var bases []string
+		// A folder with a person's change request is a person's branch, also when another of
+		// its change requests is grouped. A grouped folder is on a branch that qory alone
+		// writes only when the branch starts with qory/: any other branch is a person's.
+		grouped := strings.HasPrefix(f.writePath, preparation.BranchPrefix)
 		for _, c := range group {
-			name = min(name, changeRequestName(c.Collection, c.Ref))
+			name = min(name, changeRequestName(c.Collection, refOf(c)))
 			bases = append(bases, c.BaseRef)
+			grouped = grouped && c.Why == contracts.ChangeRequestGrouped
 		}
 		dir := path.Join(preparation.ChangeRequests, name)
 		if dot != nil && f == *dot {
 			dir = "."
 		}
 		names[f], dirs[f] = name, dir
-		listed = append(listed, preparation.Listed{Name: name, Ref: group[0].Ref, Path: repositories[f.collection], Dir: dir, WritePath: f.writePath, BaseRefs: bases})
+		listed = append(listed, preparation.Listed{Name: name, Ref: refOf(group[0]), Path: repositories[f.collection], Dir: dir, WritePath: f.writePath,
+			BaseRefs: bases, Collection: f.collection, Grouped: grouped})
 	}
 	for _, c := range doc.ChangeRequests {
 		f := folder{c.Collection, c.WritePath}
@@ -160,6 +167,10 @@ func changeRequestFolders(doc contracts.Documents) (listed []preparation.Listed,
 	}
 	return listed, entries, readsOf(doc, listed), nil
 }
+
+// refOf is the ref of c as a folder's name and a line take it: its write_path for a grouped
+// change request with no ref, whose work item has no change request yet.
+func refOf(c contracts.RunChangeRequest) string { return cmp.Or(c.Ref, c.WritePath) }
 
 // readsOf is the address of each read target of doc that has one, in their order, except a
 // repository of listed: it is checked out in a change request's folder alone.

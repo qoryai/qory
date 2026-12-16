@@ -152,7 +152,7 @@ func TestARunThatStartsAtAnEarlierRunsCommitRunsNoSuiteWhenHeadDoesNotMove(t *te
 	}
 	suiteServed(t, p, nil)
 	old := p.earlierPush(t)
-	p.api.pushedCommits = fmt.Sprintf(`[{"system":%q,"path":"acme/site","commit":%q,"run_id":"run_old","cancelled":false,"at":"2026-11-16T09:00:00Z"}]`, proxygittest.Host, old)
+	p.api.pushedCommits = fmt.Sprintf(`[{"system":%q,"path":"acme/site","collection":"R_1001","write_path":"qory/wi_8Kx2mQ4vT9","commit":%q,"run_id":"run_old","cancelled":false,"at":"2026-11-16T09:00:00Z"}]`, proxygittest.Host, old)
 	var spec session.SessionSpec
 	p.mountsOf = func(s session.SessionSpec) { spec = s }
 	p.noOutput = true

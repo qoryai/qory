@@ -2371,7 +2371,7 @@ match the domain and the subject's `id`. qory does not read a member that the sc
 does not define, and matches each member's name by exact case, so `Workflow` is not
 `workflow`. When the documents' `must_understand` lists a member that qory does not read,
 the run stops as it does for documents that break the schema. Only a run whose subject has the kind
-`work_item` works on the branch `qory/<work item id>`. A run that writes and pushes is
+`work_item` works on a branch, the documents' `write_place.ref`. A run that writes and pushes is
 for a work item: with a subject of another kind, a run whose documents and workflow both
 have the access `write` stops in the compose step, before the image, the setup and the
 session, with exit 2 and `qory run: Start the workflow <name> from a work item in Qory
@@ -2418,7 +2418,8 @@ kind. Then a run of the step `workflow`:
   launch snapshot, `<in>/start-artifacts` (see [The scope check before the
   push](#the-scope-check-before-the-push)). `agent_variables` is the variables, sorted, that
   any runtime with a descriptor in Forager's `runtimes.json` sets to mark a process as run
-  by an agent, such as `CLAUDECODE`, or `[]` when none sets any.
+  by an agent, such as `CLAUDECODE`, or `[]` when none sets any. `process`, `trigger` and
+  `started_by` are those of the run documents, or of the next-session answer when it has them.
   `branch_base` is `{"commit": <id>, "tree": <id>}`:
   the commit where the work branch was cut from the target's history, and its tree id. qory
   computes it before any session. After a merge of the base that has no conflict, or that
@@ -2635,7 +2636,13 @@ When the target has no address, its address is on another system than
 `QORY_RUN_SYSTEM`, or `QORY_RUN_SYSTEM` is not set, qory does not use `target_version`.
 
 A run of a work item at a `target_version` of a target on `QORY_RUN_SYSTEM` works on the
-branch `qory/<work item id>`. qory reads the work item and its artifacts through the run API
+branch `write_place.ref` of the documents, at any access. A run with no `write_place.ref`
+stops before the fetch. A ref that is no branch name, does not start with `qory/`, or is the
+default branch or a `base_ref` stops the fetch with `qory run: Ask the instance admin of Qory
+Apiary to fix write_place:`, then the cause. The start line of each session ends with its
+`process` and what started it.
+
+qory reads the work item and its artifacts through the run API
 before the fetch. A read that fails at the run API, with an error status, no answer or an
 answer that is not the run API's, stops the run before the agent starts and closes it `failed`
 with the end code `run_api_failed`. A 404 with no error code at the read of the work item is a
@@ -2664,7 +2671,7 @@ cancelled, and when a withdrawal follows each, step 1 finds none. When several t
 version for a step, the version with the latest time wins.
 
 The start commit is the newest commit that the run which wrote the version pushed to the
-target's repository, from `pushed_commits` in the response to `GET /work-item`, and that a
+write place, from `pushed_commits` in the response to `GET /work-item`, and that a
 version of that run confirms: the version's file, or the file of another version of the same
 run, has exactly one top-level `reference` whose `collection` is the target's and whose
 `address.path` is that commit. A version with a later withdrawal of its artifact that is not
@@ -2678,11 +2685,11 @@ start commit and it, except the commits that count as a cancelled run's (see [Th
 check](#the-head-check)). A read target starts at the commit that the version lists for its
 repository, and at the head of its default branch when the version lists none.
 
-Then the run moves to the newest commit of the repository that an earlier run pushed, when
+Then the run moves to the newest commit that an earlier run pushed to the write place, when
 a person did not cancel that run and the commit descends from the start commit. qory reads
 these commits from `pushed_commits` in the response to `GET /work-item`, which lists each
-commit of the work item's earlier runs, ordered by run number and then by push order, and
-marks the commits of cancelled runs. A commit of a cancelled run, and a commit that does not descend from the start
+commit of the work item's earlier runs, ordered by run number and then by push order, with
+the place it moved, and marks the commits of cancelled runs. A commit of a cancelled run, and a commit that does not descend from the start
 commit, moves the run nowhere.
 
 A run whose start version is the one that a gate approved (step 2) starts at that version's
@@ -3923,15 +3930,16 @@ push.
 
 The run documents may list `change_requests`: the change requests that the run writes to,
 such as pull requests that people opened. Each has a `collection`, a `ref`, a `write_path`,
-which is its branch, a `why`, `source` or `named`, and may have a `base_ref`, the branch it
-merges into.
+which is its branch, a `why`, `source`, `named` or `grouped`, and may have a `base_ref`, the
+branch it merges into. A `grouped` one with no `ref` has no change request yet.
 
 Each change request gets a folder, a checkout of its repository on its branch:
 
 - The change request with `why` `source` in the target's collection is the working folder:
-  the run's branch is its `write_path`, in place of `qory/<work item id>`.
+  the run's branch is its `write_path`, in place of `<write_place.ref>`.
 - Every other one gets `.qory/change-requests/<name>`, which git status of the working
-  folder leaves out. `<name>` is the collection and the ref in lower-case letters, digits
+  folder leaves out. `<name>` is the collection and the ref, or the `write_path` for a change
+  request with no `ref`, in lower-case letters, digits
   and `-`, cut to 40 characters, then `-` and the first 8 hexadecimal digits of their
   SHA-256. It is the same in every run, whatever the order of the list, so a later run works
   in the same folder.
@@ -4013,14 +4021,21 @@ different bases, a change request with no `base_ref` counting as one with the de
 branch, merges no base, and the fetch prints `qory run: no base merged into
 <branch>: its change requests have different bases.`
 
+A folder whose change requests all have `why` `grouped` and whose `write_path` starts with
+`qory/` is on a branch that qory alone writes; any other folder is on a person's branch. Such
+a branch may not be the default branch or a `base_ref`. It starts at the newest commit that
+`pushed_commits` lists for its place, else at its head at the forge, else at the head of its
+base or the default branch, and the push creates it. A branch that moved while the run worked stops the push with
+`push_head_changed`, with no merge.
+
 The push step checks each folder that has new commits with the scope rule of the session's
 plan (see [The scope check before the push](#the-scope-check-before-the-push)) and pushes
 it to its branch alone, as a fast-forward with no lease. When a person pushed to the branch
 while the run worked, qory merges the branch's new head into the folder, as it merges a base,
 and pushes once more, plainly. It prints `qory run: merged the new commits on <branch> and
 pushed again.` The commits that the run records leave out the person's. When qory cannot do
-that, it pushes the run's commits to a branch of its own instead: `qory/<work item id>` for
-the working folder, `qory/<work item id>-<name>` for any other folder. A folder with a shallow
+that, it pushes the run's commits to a branch of its own instead: `write_place.ref` for
+the working folder, `<write_place.ref>-<name>` for any other folder. A folder with a shallow
 history fetches all of it first, so the forge takes that branch also when the person's
 commits are on no branch there anymore. The run closes `failed` with the reason
 `push_head_changed`, and the step ends with one of these lines, then `  The run's commits
@@ -4055,8 +4070,8 @@ any folder:
   again before it fetches a folder's base and before it copies a folder's commit.
 
 The version that the step stores covers the working folder. The record of pushed commits
-leaves out the folder of every change request: a later run starts it at its branch's head at
-the forge, and a later run on `qory/<work item id>` starts at that branch's own push. When the working folder is a change request's branch,
+lists each place that the step pushed. A later run of a person's branch starts at its head
+at the forge, and a later run on `write_place.ref` at that branch's own push. When the working folder is a change request's branch,
 an output that marks `pushed-branch` gets no version, and the step prints `qory run: stored
 no <type> output: the run pushed to a change request's branch.`
 
@@ -4071,14 +4086,13 @@ session](#the-steps-before-the-session).
 ### The push step of a write run
 
 A write run of a work item ends with a push step: qory commits what the agent left, pushes
-it to the branch `qory/<work item id>`, and stores a version of each output that the
+it to the branch `<write_place.ref>`, and stores a version of each output that the
 session wrote (see [The outputs of a session](#the-outputs-of-a-session)). The next run
 of the work item starts at the newest commit that a run
 pushed and a person did not cancel, unless its start version is one that a gate approved: then
 it starts at that version's commit, or at a later stage's commit on top of it. See [What the run takes from the response](#what-the-run-takes-from-the-response). The step runs after each session of the run, once the agent exited, and before the
 next session or the run's close. A setup container is gone by then: qory removes it before the step, in the wall step `remove the setup
-container`, so no process in it writes the working folder after the check. Its kind is `push` and its name is `push qory/<work item
-id> to <system>/<path>`. In a run that merges the base, a step of kind `commit` and a step
+container`, so no process in it writes the working folder after the check. Its kind is `push` and its name is `push <write_place.ref> to <system>/<path>`. In a run that merges the base, a step of kind `commit` and a step
 of kind `merge` come first, see [The merge of the base](#the-merge-of-the-base). A read target of the documents is fetched and not pushed: the step
 checks, commits and pushes no read target, and the version it stores has no entry of one.
 When the agent made commits in a read target, the step prints, once in the run and before
@@ -4180,9 +4194,9 @@ each read target's checkout as the agent left it: no check, commit or push.
    and the run closes `failed` with the end code `outputs_invalid`.
 5. When `HEAD` is past the commit the run expected, qory checks the head of the branch on the
    forge: see [The head check](#the-head-check). A failure stops the step before the push.
-6. qory pushes the target to `refs/heads/qory/<work item id>`, through the run's push proxy:
+6. qory pushes the target to `refs/heads/<write_place.ref>`, through the run's push proxy:
    a fast-forward push, or a push with a lease where the head check requires one. It prints
-   `qory run: pushed qory/<work item id> to <path> at <commit>`, where `<commit>` is the
+   `qory run: pushed <write_place.ref> to <path> at <commit>`, where `<commit>` is the
    commit's first 12 characters. With no new commit, it prints `qory run: no new commits to
    push`, and pushes nothing.
    After the push and its [report](#the-report-of-a-push), and before the store of step 7,
@@ -4210,8 +4224,8 @@ run configuration's push credentials, on the hosts and paths of their items, and
 returns 403 to a push that is not a plain push to the refs of the push credential, its
 `push_refs`: the run's branch, the branch of each change request that the run works on, and
 the branches that qory pushes to when it cannot merge a change request's branch:
-`qory/<work item id>` when the working folder is a change request, and
-`qory/<work item id>-<name>` for each other folder (see [Work on a person's change
+`<write_place.ref>` when the working folder is a change request, and
+`<write_place.ref>-<name>` for each other folder (see [Work on a person's change
 request](#work-on-a-persons-change-request)). A push to any other ref, a signed push, and a
 push with push options get 403. qory pushes each folder to its branch alone.
 
@@ -4302,7 +4316,7 @@ Each of these lines fails the step. `<commit>` is the commit's first 12 characte
   not be a fast-forward; the code is used`, when the agent replaced the commit the run
   started at
 - `Set the branch to the expected commit or delete it; its head is not that commit.`, then a
-  line indented by two spaces: `Branch qory/<work item id>. Repository <system>/<path>. Head:
+  line indented by two spaces: `Branch <write_place.ref>. Repository <system>/<path>. Head:
   <head>. Expected: <commit>, <the start commit or this run's last push>. qory did not push.`
   Both commits are in full. Line 3 of the text, indented by two spaces, is `Setting the
   branch to that commit or deleting it loses the commits on it that no version has.` For
@@ -4330,7 +4344,7 @@ Each of these lines fails the step. `<commit>` is the commit's first 12 characte
 - `Take the work item in again in Qory Apiary: the run's host proxy did not open.`, then two
   lines indented by two spaces: `qory could not read the head of the branch, so it pushed
   nothing.` and `Cause: <error>; the code is used`
-- `change the rule on <system> that stops a push to qory/<work item id> of <path>, then take
+- `change the rule on <system> that stops a push to <write_place.ref> of <path>, then take
   the work item in again: the push failed: <error>; the code is used`, when a rule or a
   hook on the system stops the update
 - `The push was refused (403).`, then lines indented by two spaces:
@@ -4356,14 +4370,14 @@ Each of these lines fails the step. `<commit>` is the commit's first 12 characte
   used`, then `<error>` indented by two spaces, before any push
 - `Define <type> in the workspace's Artifact types, then run the round again.`, when the
   workspace has no artifact type of an output. After a push, a line indented by two spaces
-  follows: `Before the round, delete branch qory/<work item id> of <path> on <system>.`
+  follows: `Before the round, delete branch <write_place.ref> of <path> on <system>.`
 - `delete the pushed branch, then take the work item in again:`, then a line indented by
-  two spaces: `delete branch qory/<work item id> of <path> on <system>; qory pushed
+  two spaces: `delete branch <write_place.ref> of <path> on <system>; qory pushed
   <branch>, and the version of the artifact <type> was not stored: <error>; the code is
   used`. With no push, the text is `take the work item in again: output <type> was not
   stored; the code is used`, then `<error>` indented by two spaces
 - `check the artifact <type> of the work item in Qory Apiary;`, then a line indented by two
-  spaces: `with no version of this run, delete branch qory/<work item id> of <path> on
+  spaces: `with no version of this run, delete branch <write_place.ref> of <path> on
   <system>; then take the work item in again: qory pushed <branch>, and the request that
   stores its version ended with no response, so the version may or may not be stored:
   <error>; the code is used`. With no
@@ -4375,7 +4389,7 @@ Each of these lines fails the step. `<commit>` is the commit's first 12 characte
 
 #### The head check
 
-Before the push, qory reads the head of `refs/heads/qory/<work item id>` on the forge, when
+Before the push, qory reads the head of `refs/heads/<write_place.ref>` on the forge, when
 the target's `HEAD` is past the commit the run expected. The expected commit is the
 start commit, or, after a push of this run, the commit of its last push. qory reads through
 the run's host proxy, with the read credential, because the push proxy has the push
@@ -4400,8 +4414,8 @@ credential alone. The result is one of these:
   have is not among them. A
   span of more than 10000 commits is refused, as a head that changed. A head below, above or
   beside a recorded head, or one that the record does not list, is any other head, and the
-  push stops with no fetch. qory pushes with `--force-with-lease=refs/heads/qory/<work item
-  id>:<head>`, so the push replaces those commits only while the branch is still at the head
+  push stops with no fetch. qory pushes with
+  `--force-with-lease=refs/heads/<write_place.ref>:<head>`, so the push replaces those commits only while the branch is still at the head
   qory read.
 - Any other head (an unrecorded head, a recorded head after the run's first push, a recorded
   head that does not descend from the start commit, a recorded head with a kept commit at the
@@ -4517,7 +4531,7 @@ left and before the push, with the local head, and again after the push, with th
 landed. An output that fails before the push stops the step before any push: the commits stay
 in the working folder, the forge gets none of them, and the run closes `failed` with the end
 code `outputs_invalid`. An output that fails after the push adds the line `Before the round,
-delete branch qory/<work item id> of <path> on <system>.`, indented by two spaces, and the run
+delete branch <write_place.ref> of <path> on <system>.`, indented by two spaces, and the run
 closes `failed` with no end code. A run with no repository checks its outputs once, before it
 stores any version: an output that fails closes the run `failed` with the end code
 `outputs_invalid`. A store that fails at the run API closes the run `failed` with
@@ -4911,12 +4925,12 @@ branch name qory could not read, or whose name has more than 255 characters, has
 
 #### The report of a push
 
-After a push that moved a repository, and before it stores the outputs, the step reports
+After a push that moved a place, and before it stores the outputs, the step reports
 the push to Qory Apiary. qory sends the report over the link of the run's gateway, which
 forwards it to `POST /v1/runs/<run id>/pushed-commits` and signs the request. The run API
 client that the agent and the other steps use does not carry this report. The body is
-`{"repositories": [{"system", "path", "commit"}]}`: the repositories that the push moved, the
-target first, each with its head commit as 40 or 64 lowercase hex characters. A push of more
+`{"repositories": [{"system", "path", "collection", "write_path", "commit"}]}`: each place that
+the push moved, with its head commit as 40 or 64 lowercase hex characters. A push of more
 than 64 repositories, or a body of more than 65536 bytes (the limit of Qory Apiary), is
 reported in several calls of at most 64 repositories and 65536 bytes each, one after the
 other, in that order. A push that moved no repository, as one after a session that committed
@@ -4929,8 +4943,8 @@ Each send waits at most 65 s: the gateway waits 60 s for Qory Apiary (`server.Ho
 not counting a reopen of the run, and the 5 s more let the gateway's response arrive first.
 Forager's session waits up to 4 minutes for one call, a reopen of the run included, so a send
 that qory cuts at 65 s is still inside that wait. A cut send is sent again with the same body.
-A repeated report is safe: Qory Apiary records the same commit for the same run, system and
-path once, and returns 204 again. A send that got no response within its 65 s, or a response
+A repeated report is safe: Qory Apiary records the same commit for the same run and place
+once, and returns 204 again. A send that got no response within its 65 s, or a response
 with a status of 500 or above (the gateway's 502 `control_plane_unavailable` and 503 among
 them) or 429, is sent again with the same body, 3 times, after 1 s, 2 s and 4 s. Qory
 Apiary's 401 does not pass the gateway, and its 410 arrives as 502
@@ -4956,7 +4970,7 @@ Apiary's 401 does not pass the gateway, and its 410 arrives as 502
 - Any other 4xx status, the gateway's 413 `payload_too_large` among them, or the retries used
   up: the step fails, the run closes `failed` before the next session, and qory prints
   `qory run: Qory Apiary did not record the last push.`, then
-  `  qory pushed <commit> to qory/<work item id>.`, then `  Qory Apiary returned <status>:
+  `  qory pushed <commit> to <branch>.`, then `  Qory Apiary returned <status>:
   <message or code>`. For a status that the gateway returned, not Qory Apiary, the last line is
   `  The gateway returned <status>: <code>`, with the name of the status in place of the
   code when the response has none, as `Service Unavailable` for a 503 with no body. For a
@@ -4979,7 +4993,7 @@ run got a second signal`, `qory run got <signal>, and the step reached its limit
 - `take the work item in again in Qory Apiary: <cause> during the push step, and the run's
   commits may not have reached the branch; the code is used`
 - `check the artifacts of the work item in Qory Apiary; with no version of this run,
-  delete branch qory/<work item id> of <path> on <system>; then take the work item in
+  delete branch <write_place.ref> of <path> on <system>; then take the work item in
   again: qory pushed <branch>, and <cause>, so the versions may or may not be stored; the
   code is used`
 
@@ -8505,8 +8519,8 @@ and with no fetch and no git: the target version, or the start that a write run 
 from the versions before the run that wrote the version. That start is found as the
 start of a run is: of the versions of the target's artifact that a run before the writer
 wrote and a person did not cancel, the newest of the writer's stage, else the approved
-one; and of the commits that the run of that version pushed to the target's repository,
-the newest that a version of that run references once. `pushed_commits` is ordered by
+one; and of the commits that the run of that version pushed to the branch of the working
+folder, the newest that a version of that run references once. `pushed_commits` is ordered by
 run number and then by push order, so the runs before the writer are the ones whose
 entries come before the first entry of the run that wrote the version; an entry that a
 person cancelled does not count. Only a version of a type that has a `deliver` entry in

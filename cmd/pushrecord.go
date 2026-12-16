@@ -53,8 +53,10 @@ var recordAttemptLimit = 65 * time.Second
 // the response's body, empty for Qory Apiary's 204: [session.Run.PushedCommits].
 type pushedSender func(ctx context.Context, body []byte) ([]byte, error)
 
-// recordPushed reports what the last push of branch moved to Qory Apiary, with at most
-// [runapi.MaxPushedCommits] repositories and [runapi.MaxPushedCommitsBytes] bytes in a call, one
+// recordPushed reports each place that the last push of branch moved to Qory Apiary, keyed by
+// its collection and write_path: the write place, the folder of each listed change request, and
+// a fallback that a moved person's branch went to, see [preparation.WorkBranch.Landed]. It
+// sends at most [runapi.MaxPushedCommits] repositories and [runapi.MaxPushedCommitsBytes] bytes in a call, one
 // call after the other, in the order the push moved them, through the run's link to the gateway.
 // A push that moved nothing sends no call. It returns ended, the line that says how the run
 // ended, when the run is over, and "" otherwise: Qory Apiary returned run_ended, or the gateway
@@ -66,13 +68,13 @@ func recordPushed(ctx context.Context, run openedRun, branch *preparation.WorkBr
 	return recordLanded(ctx, run.PushedCommits, branch.Ref, branch.Landed())
 }
 
-// recordLanded is [recordPushed] for the repositories landed, sent with send, with ref as the
-// branch the failure line names.
+// recordLanded is [recordPushed] for the places landed, sent with send. The failure line names
+// the branch of the call's first place, or ref when it has none.
 func recordLanded(ctx context.Context, send pushedSender, ref string, landed []preparation.Landed) (ended string, err error) {
 	for _, commits := range pushedCalls(landed) {
 		body, err := runapi.PushedCommitsBody(commits)
 		if err != nil {
-			return "", recordFailed(ref, commits[0].Commit, err)
+			return "", recordFailed(cmp.Or(commits[0].WritePath, ref), commits[0].Commit, err)
 		}
 		err = sendPushed(ctx, send, body)
 		if err == nil {
@@ -81,7 +83,7 @@ func recordLanded(ctx context.Context, send pushedSender, ref string, landed []p
 		if line, over := runEndedLine(err); over {
 			return line, nil
 		}
-		return "", recordFailed(ref, commits[0].Commit, err)
+		return "", recordFailed(cmp.Or(commits[0].WritePath, ref), commits[0].Commit, err)
 	}
 	return "", nil
 }
@@ -91,7 +93,7 @@ func recordLanded(ctx context.Context, send pushedSender, ref string, landed []p
 func pushedCalls(landed []preparation.Landed) [][]runapi.PushedCommit {
 	commits := make([]runapi.PushedCommit, len(landed))
 	for i, l := range landed {
-		commits[i] = runapi.PushedCommit{System: l.System, Path: l.Path, Commit: l.Commit}
+		commits[i] = runapi.PushedCommit{System: l.System, Path: l.Path, Collection: l.Collection, WritePath: l.WritePath, Commit: l.Commit}
 	}
 	return runapi.SplitPushedCommits(commits)
 }

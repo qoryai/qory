@@ -121,10 +121,13 @@ func (r serverRun) RunAPI() (*http.Client, string, error) {
 }
 func (r serverRun) System() string { return "forge" }
 
+// reviewPlace is the collection and branch of the reviewed run's working folder.
+var reviewPlace = contracts.WritePlace{Collection: "R_1001", Ref: "qory/wi_1"}
+
 // pushedBy is an entry of the work item's pushed commits: commit pushed by run to the
-// repository acme/shop on forge.
+// branch of [reviewPlace] in the repository acme/shop on forge.
 func pushedBy(run, commit string) runapi.PushedEntry {
-	return runapi.PushedEntry{System: "forge", Path: "acme/shop", Commit: commit, RunID: run}
+	return runapi.PushedEntry{System: "forge", Path: "acme/shop", Collection: reviewPlace.Collection, WritePath: reviewPlace.Ref, Commit: commit, RunID: run}
 }
 
 // TestPushedBaseOfSkipsAPersonsVersionAndACancelledOrWithdrawnOne: of the inputs of the
@@ -169,7 +172,7 @@ func TestPushedBaseOfSkipsAPersonsVersionAndACancelledOrWithdrawnOne(t *testing.
 			}
 			// The version of run_0 confirms the commit that run_0 pushed, the start of run_2.
 			listed := append([]prVersion{{id: "av_0", writer: "run", run: "run_0", content: prFile(other, base)}}, c.versions...)
-			got, err := pushedBaseOf(t.Context(), pullRequestClient(t, listed...), snapshot, types, target, base, head)
+			got, err := pushedBaseOf(t.Context(), pullRequestClient(t, listed...), snapshot, types, target, reviewPlace, base, head)
 			switch {
 			case c.err == "" && (err != nil || got != c.want):
 				t.Errorf("pushedBaseOf returned %q and %v, want %q", got, err, c.want)
@@ -199,6 +202,9 @@ func TestPushedBaseOfAcceptsOnlyAStartOfTheWritersRun(t *testing.T) {
 	// otherSystem is a commit of the path of the target on another system.
 	otherSystem := pushedBy("run_1", c('5'))
 	otherSystem.System = "other-forge"
+	// personsBranch is a commit that run_1 pushed to a person's branch of the target's repository.
+	personsBranch := pushedBy("run_1", c('c'))
+	personsBranch.WritePath = "pr-34"
 	const stopped = "The base of the change request is not the start of its run, so the review did not start"
 
 	// run_1 pushed a1 and then a2, and run_w pushed w1 and then the head.
@@ -274,11 +280,13 @@ func TestPushedBaseOfAcceptsOnlyAStartOfTheWritersRun(t *testing.T) {
 		{"the newest commit of the run before a cancelled run", join(before, cancelledRun, writer), []prVersion{confirmsA2, confirmsCancelled}, a2, ""},
 		{"the target version, beside a cancelled run", join(before, cancelledRun, writer), []prVersion{confirmsA2}, version, ""},
 		{"the commit of the repository before another one", join(before, []runapi.PushedEntry{other}, writer), []prVersion{confirmsA2}, a2, ""},
+		{"a commit of the run before on a person's branch, that a version confirms", join(before, []runapi.PushedEntry{personsBranch}, writer), []prVersion{confirmsA2, confirms("av_p", "run_1", personsBranch.Commit)}, personsBranch.Commit, stopped},
+		{"the newest commit of the write place beside a person's branch", join(before, []runapi.PushedEntry{personsBranch}, writer), []prVersion{confirmsA2}, a2, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			v := prVersion{id: "av_1", writer: "run", run: "run_w", content: prFile(head, tc.base)}
 			snapshot := &runapi.Snapshot{PushedCommits: tc.pushed, Inputs: []runapi.Input{{Type: "pull-request", Version: &runapi.VersionRef{ID: "av_1"}}}}
-			got, err := pushedBaseOf(t.Context(), pullRequestClient(t, append(slices.Clone(tc.earlier), v)...), snapshot, types, target, strings.ToUpper(version), head)
+			got, err := pushedBaseOf(t.Context(), pullRequestClient(t, append(slices.Clone(tc.earlier), v)...), snapshot, types, target, reviewPlace, strings.ToUpper(version), head)
 			// The version of the writer is listed after the versions before it.
 			want := strings.ReplaceAll(tc.err, "Version 1 ", fmt.Sprintf("Version %d ", len(tc.earlier)+1))
 			switch {
@@ -360,7 +368,7 @@ func TestPushedBaseOfNeedsAMemberThatQoryFillsWithTheCommits(t *testing.T) {
 			if tc.typ.Name != tc.input.Name {
 				types = append(types, tc.typ)
 			}
-			got, err := pushedBaseOf(t.Context(), pullRequestClient(t, earlier, v), snapshot, types, target, version, head)
+			got, err := pushedBaseOf(t.Context(), pullRequestClient(t, earlier, v), snapshot, types, target, reviewPlace, version, head)
 			switch {
 			case !tc.stops && (err != nil || got != tc.base):
 				t.Errorf("pushedBaseOf returned %q and %v, want %q", got, err, tc.base)
@@ -384,12 +392,12 @@ func TestPushedBaseOfStopsWhenTheTargetMovedAfterTheBuild(t *testing.T) {
 		Inputs:        []runapi.Input{{Type: "pull-request", Version: &runapi.VersionRef{ID: "av_1"}}},
 	}
 	client := pullRequestClient(t, prVersion{id: "av_1", writer: "run", run: "run_w", content: prFile(head, t1)})
-	if got, err := pushedBaseOf(t.Context(), client, snapshot, types, target, t1, head); err != nil || got != t1 {
+	if got, err := pushedBaseOf(t.Context(), client, snapshot, types, target, reviewPlace, t1, head); err != nil || got != t1 {
 		t.Errorf("with the target at %s pushedBaseOf returned %q and %v, want that base", t1, got, err)
 	}
 	want := "The base of the change request is not the start of its run, so the review did not start" +
 		" Version 1 of pull-request, written by run run_w, has the base " + t1 + ", and the run started at the target version " + t2
-	if got, err := pushedBaseOf(t.Context(), client, snapshot, types, target, t2, head); !hasStop(err, want) || got != "" {
+	if got, err := pushedBaseOf(t.Context(), client, snapshot, types, target, reviewPlace, t2, head); !hasStop(err, want) || got != "" {
 		t.Errorf("with the target at %s pushedBaseOf returned %q and %v, want the stop %q", t2, got, err, want)
 	}
 }
@@ -409,7 +417,7 @@ func TestPushedBaseOfStopsWhenTheFileOfAVersionBeforeIsUnreadable(t *testing.T) 
 		prVersion{id: "av_0", writer: "run", run: "run_1", content: prFile(a1, version), unreadable: true},
 		prVersion{id: "av_1", writer: "run", run: "run_w", content: prFile(head, version)})
 	const want = "Reading a version of an earlier run failed, so the review did not start"
-	if got, err := pushedBaseOf(t.Context(), client, snapshot, types, target, version, head); !hasStop(err, want) || got != "" {
+	if got, err := pushedBaseOf(t.Context(), client, snapshot, types, target, reviewPlace, version, head); !hasStop(err, want) || got != "" {
 		t.Errorf("pushedBaseOf returned %q and %v, want the stop %q", got, err, want)
 	}
 }
@@ -427,11 +435,11 @@ func TestPushedBaseOfStopsWhenTheFileOfThePullRequestVersionIsUnreadable(t *test
 	}
 	client := pullRequestClient(t, prVersion{id: "av_1", writer: "run", run: "run_w", content: prFile(head, version), unreadable: true})
 	const want = "Fetching the change request version failed, so the review did not start"
-	if got, err := pushedBaseOf(t.Context(), client, snapshot, types, target, version, head); !hasStop(err, want) || got != "" {
+	if got, err := pushedBaseOf(t.Context(), client, snapshot, types, target, reviewPlace, version, head); !hasStop(err, want) || got != "" {
 		t.Errorf("pushedBaseOf returned %q and %v, want the stop %q", got, err, want)
 	}
 	noAddress := &contracts.Target{Collection: "R_1001"}
-	if _, err := pushedBaseOf(t.Context(), client, snapshot, types, noAddress, version, head); !hasStop(err, "The run has no base commit for the diff, so the review did not start") {
+	if _, err := pushedBaseOf(t.Context(), client, snapshot, types, noAddress, reviewPlace, version, head); !hasStop(err, "The run has no base commit for the diff, so the review did not start") {
 		t.Errorf("with a target that has no address pushedBaseOf returned %v, want the stop for no base", err)
 	}
 }
@@ -486,5 +494,21 @@ func TestThePlanOfTheReviewAfterVerifyStopsOnAVersionItCannotUse(t *testing.T) {
 				t.Errorf("the plan returned %v, want the stop %q", err, c.want)
 			}
 		})
+	}
+}
+
+// TestTheReviewedPlaceIsTheWorkingFoldersPlace: a working folder on the write place is
+// reviewed under the write place, and one on a person's change request under that change
+// request's collection and branch, as its pushes are reported.
+func TestTheReviewedPlaceIsTheWorkingFoldersPlace(t *testing.T) {
+	branch := &preparation.WorkBranch{Ref: "qory/wi_1", Place: "qory/wi_1", Collection: "R_1001",
+		Repositories: []preparation.WorkRepository{{Dir: ".", Path: "acme/shop"}}}
+	if got, want := reviewedPlace(branch), (contracts.WritePlace{Collection: "R_1001", Ref: "qory/wi_1"}); got != want {
+		t.Errorf("the place on the write place is %+v, want %+v", got, want)
+	}
+	branch.Ref = "pr-34"
+	branch.Repositories[0] = preparation.WorkRepository{Dir: ".", Path: "acme/shop", Listed: true, Collection: "R_2002", Ref: "pr-34"}
+	if got, want := reviewedPlace(branch), (contracts.WritePlace{Collection: "R_2002", Ref: "pr-34"}); got != want {
+		t.Errorf("the place on a change request is %+v, want %+v", got, want)
 	}
 }

@@ -65,14 +65,11 @@ func TestEachSessionThatPushesIsReported(t *testing.T) {
 		t.Errorf("%d reports before session 2, want 1", reportsBeforeSecond)
 	}
 	calls, rows := p.api.reports()
-	want := []recordedRow{
-		{proxygittest.Host, "acme/site", afterFirst},
-		{proxygittest.Host, "acme/site", head},
-	}
+	want := []recordedRow{placeRow(afterFirst), placeRow(head)}
 	if calls != 2 || !slices.Equal(rows, want) {
 		t.Errorf("%d reports with the rows %+v, want 2 with %+v", calls, rows, want)
 	}
-	wantBody := fmt.Sprintf(`{"repositories":[{"system":%q,"path":"acme/site","commit":%q}]}`, proxygittest.Host, afterFirst)
+	wantBody := fmt.Sprintf(`{"repositories":[{"system":%q,"path":"acme/site","collection":"R_1001","write_path":%q,"commit":%q}]}`, proxygittest.Host, recordBranch, afterFirst)
 	if got := p.api.recorded[0]; got != wantBody {
 		t.Errorf("the first report is %s, want %s", got, wantBody)
 	}
@@ -93,7 +90,7 @@ func TestAPushWithAReadTargetReportsTheTargetAlone(t *testing.T) {
 	}, nil)
 	r.wantsClose(t, event.StateSucceeded, 0)
 	calls, rows := p.api.reports()
-	want := []recordedRow{{proxygittest.Host, "acme/site", p.branchHead(t)}}
+	want := []recordedRow{placeRow(p.branchHead(t))}
 	if calls != 1 || !slices.Equal(rows, want) {
 		t.Errorf("%d reports with the rows %+v, want 1 with %+v", calls, rows, want)
 	}

@@ -28,6 +28,9 @@ const changeRequestsExclude = "/" + ChangeRequests + "/"
 // The words of the change requests of a run. Each is one format string.
 const (
 	textBadBranchName      = "qory run: Ask the instance admin of Qory Apiary to fix change request %[1]s: %[2]s %[3]s is no branch name."
+	textBadPlace           = "qory run: Ask the instance admin of Qory Apiary to fix write_place: ref %s is no branch name."
+	textPlaceNotQory       = "qory run: Ask the instance admin of Qory Apiary to fix %[1]s: branch %[2]s does not start with qory/."
+	textPlaceIsBase        = "qory run: Ask the instance admin of Qory Apiary to fix %[1]s: qory does not write to %[2]s, a branch that changes merge into."
 	textNoListedBranch     = "qory run: Push branch %[1]s of %[2]s again, or take change request %[3]s out of the run: the branch is gone."
 	textNoListedHead       = "qory run: Take the work item in again: qory could not read branch %[1]s of %[2]s: %[3]s"
 	textDifferentBases     = "qory run: no base merged into %[1]s: its change requests have different bases."
@@ -48,6 +51,13 @@ type Listed struct {
 	// folder, "" for one with none, which merges the default branch.
 	WritePath string
 	BaseRefs  []string
+	// Collection is the collection of the folder's change requests. Grouped is set when
+	// each of them has the why grouped and WritePath starts with [BranchPrefix]: the branch
+	// is one that qory alone writes, so a run creates it from its base when it is not at the
+	// forge, and [protectedBranch] checks it. A grouped change request on another branch is on
+	// a person's branch, and its folder has no Grouped.
+	Collection string
+	Grouped    bool
 }
 
 // base is the branch that the folder of l merges: its change requests' base_ref, with
@@ -88,13 +98,83 @@ func checkBranchNames(ctx context.Context, git gitRunner, dir string, listed []L
 	return nil
 }
 
+// placeWhat is the run's write place as a line of [checkPlace] names it.
+const placeWhat = "write_place"
+
+// changeRequestWhat is the change request of l as a line of [protectedBranch] names it.
+func changeRequestWhat(l Listed) string { return "change request " + shownPath(l.Ref) }
+
+// checkGrouped stops on the write_path of each grouped folder of listed that
+// [protectedBranch] refuses, before any git reads it: the default branch is checked once the
+// folder's clone has read it.
+func checkGrouped(listed []Listed) error {
+	for _, l := range listed {
+		if !l.Grouped {
+			continue
+		}
+		if err := protectedBranch(changeRequestWhat(l), l.WritePath, "", listed); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkPlace stops on place, the run's write place, before any other git sees it: one that
+// starts with "-", is HEAD, fails git check-ref-format for refs/heads/<place>, does not start
+// with [BranchPrefix], or is a base_ref of listed. [protectedBranch] checks it against the
+// default branch once the fetch has read it. An empty place is a branch with no write place,
+// which only a test makes: the caller stops a run whose documents have none.
+func checkPlace(ctx context.Context, git gitRunner, dir, place string, listed []Listed) error {
+	if place == "" {
+		return nil
+	}
+	bad := strings.HasPrefix(place, "-") || place == "HEAD"
+	if !bad {
+		_, err := git(ctx, dir, "check-ref-format", "refs/heads/"+place)
+		bad = err != nil
+	}
+	if bad {
+		return fmt.Errorf(textBadPlace, shownPath(place))
+	}
+	return protectedBranch(placeWhat, place, "", listed)
+}
+
+// protectedBranch stops on ref, a branch that qory alone writes, named what in the line: one
+// that does not start with [BranchPrefix], or that is defaultBranch or a base_ref of listed,
+// a branch that changes merge into. An empty defaultBranch is none.
+func protectedBranch(what, ref, defaultBranch string, listed []Listed) error {
+	if !strings.HasPrefix(ref, BranchPrefix) {
+		return fmt.Errorf(textPlaceNotQory, what, shownPath(ref))
+	}
+	isBase := ref == defaultBranch
+	for _, l := range listed {
+		isBase = isBase || slices.Contains(l.BaseRefs, ref)
+	}
+	if isBase {
+		return fmt.Errorf(textPlaceIsBase, what, shownPath(ref))
+	}
+	return nil
+}
+
 // fetchListed fetches the head of the branch of l at the forge, read through git, into the
 // repository at dest by its id at depth one, and returns it. A branch that is not there
-// stops the run: a person's branch is never created.
-func fetchListed(ctx context.Context, git gitRunner, dest, system string, l Listed) (string, error) {
+// stops the run: a person's branch is never created. A grouped folder starts at the head
+// that Qory Apiary recorded for its place in b, when there is one, see
+// [WorkBranch.placeHead]: the push stops when the branch is at another head. A grouped
+// folder's branch with no recorded head that is not there returns "", and the caller starts
+// the folder at its base.
+func fetchListed(ctx context.Context, git gitRunner, dest, system string, l Listed, b *WorkBranch) (string, error) {
 	head, err := remoteHead(ctx, git, dest, system, l.Path, l.WritePath)
 	if err != nil {
 		return "", fmt.Errorf(textNoListedHead, shownPath(l.WritePath), shownPath(l.Path), integration.Printable(exports.HideURLError(err).Error()))
+	}
+	if l.Grouped {
+		if recorded := b.placeHead(l.Path, l.Collection, l.WritePath); recorded != "" {
+			head = recorded
+		}
+	}
+	if head == "" && l.Grouped {
+		return "", nil
 	}
 	if head == "" {
 		return "", fmt.Errorf(textNoListedBranch, shownPath(l.WritePath), shownPath(l.Path), shownPath(l.Ref))
@@ -114,7 +194,7 @@ func fetchListed(ctx context.Context, git gitRunner, dest, system string, l List
 func listedRepository(l Listed, commit, defaultBranch, head string) WorkRepository {
 	base, noBase := l.base(defaultBranch)
 	return WorkRepository{Path: l.Path, Dir: l.Dir, Commit: commit, DefaultBranch: defaultBranch, Ref: l.WritePath, BaseRef: base,
-		Listed: true, NoBase: noBase, Name: l.Name, listedHead: head}
+		Listed: true, NoBase: noBase, Name: l.Name, Grouped: l.Grouped, Collection: l.Collection, listedHead: head}
 }
 
 // fetchListedFolders clones each folder of listed other than the working folder, under
@@ -146,7 +226,13 @@ func fetchListedFolders(ctx context.Context, git gitRunner, dir, system string, 
 		if _, err := git(ctx, dir, "clone", "--quiet", "--depth", "1", "--", repoURL(system, l.Path), dest); err != nil {
 			return notFetched(l.Path, system, err)
 		}
-		head, err := fetchListed(ctx, git, dest, system, l)
+		defaultBranch := cloneBranch(ctx, git, dest)
+		if l.Grouped {
+			if err := protectedBranch(changeRequestWhat(l), l.WritePath, defaultBranch, nil); err != nil {
+				return err
+			}
+		}
+		head, err := fetchListed(ctx, git, dest, system, l, b)
 		if err != nil {
 			return err
 		}
@@ -154,7 +240,14 @@ func fetchListedFolders(ctx context.Context, git gitRunner, dir, system string, 
 		if err != nil {
 			return notFetched(l.Path, system, err)
 		}
-		r := listedRepository(l, strings.TrimSpace(commit), cloneBranch(ctx, git, dest), head)
+		r := listedRepository(l, strings.TrimSpace(commit), defaultBranch, head)
+		// A grouped folder whose branch is not at the forge starts at the head of its base,
+		// and its first push creates the branch.
+		if head == "" {
+			r.New = true
+			r.listedHead = cmp.Or(baseHead(ctx, git, dest, system, r), r.Commit)
+			head = r.listedHead
+		}
 		// The folder's base is where its branch meets its base's head; with none found, the
 		// folder has none, and its entry for the agents no branch_base.
 		if tip := baseHead(ctx, git, dest, system, r); tip != "" {
@@ -188,7 +281,7 @@ func fetchTargetBranch(ctx context.Context, git gitRunner, dir, system, path, ta
 		return nil
 	}
 	l := listed[i]
-	head, err := fetchListed(ctx, git, dir, system, l)
+	head, err := fetchListed(ctx, git, dir, system, l, b)
 	if err != nil {
 		return err
 	}
@@ -264,6 +357,13 @@ func (b *WorkBranch) catchUp(ctx context.Context, dir string, base []string, i i
 		if err := pushRef(ctx, stepGit(&p, ""), readGit, folder, b, r, to, head, "", report); err != nil {
 			return "", nil, fmt.Errorf("%w\n%w", moved, err)
 		}
+		// The fallback of the working folder is the write place; of any other folder, a branch
+		// beside the folder's in its collection.
+		collection := r.Collection
+		if r.Dir == "." {
+			collection = b.Collection
+		}
+		b.landed = append(b.landed, Landed{System: b.system, Path: r.Path, Commit: head, Collection: collection, WritePath: to})
 		moved.text += fmt.Sprintf(textOnFallback, shownPath(to))
 		return "", nil, moved
 	}

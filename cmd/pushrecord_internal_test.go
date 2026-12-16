@@ -27,7 +27,7 @@ import (
 func TestMoreThan64RepositoriesAreReportedInCallsOf64(t *testing.T) {
 	var landed []preparation.Landed
 	for i := range 130 {
-		landed = append(landed, preparation.Landed{System: "github.com", Path: fmt.Sprintf("acme/r%03d", i), Commit: strings.Repeat("a", 40)})
+		landed = append(landed, preparation.Landed{System: "github.com", Path: fmt.Sprintf("acme/r%03d", i), Collection: "R_1001", WritePath: "qory/w-1", Commit: strings.Repeat("a", 40)})
 	}
 	calls := pushedCalls(landed)
 	if len(calls) != 3 || len(calls[0]) != 64 || len(calls[1]) != 64 || len(calls[2]) != 2 {
@@ -95,7 +95,7 @@ func throughLink(base string) pushedSender {
 func landedRepositories(n int) []preparation.Landed {
 	var landed []preparation.Landed
 	for i := range n {
-		landed = append(landed, preparation.Landed{System: "github.com", Path: fmt.Sprintf("acme/r%03d", i), Commit: strings.Repeat("b", 40)})
+		landed = append(landed, preparation.Landed{System: "github.com", Path: fmt.Sprintf("acme/r%03d", i), Collection: "R_1001", WritePath: "qory/w-1", Commit: strings.Repeat("b", 40)})
 	}
 	return landed
 }
@@ -124,7 +124,7 @@ func TestLongLabelsAreSplitBeforeABodyPasses64KiB(t *testing.T) {
 	}
 	var landed []preparation.Landed
 	for i := range 64 {
-		landed = append(landed, preparation.Landed{System: label("s", i), Path: label("p", i), Commit: strings.Repeat("c", 64)})
+		landed = append(landed, preparation.Landed{System: label("s", i), Path: label("p", i), Collection: "R_1001", WritePath: "qory/w-1", Commit: strings.Repeat("c", 64)})
 	}
 	var bodies [][]byte
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

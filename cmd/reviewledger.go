@@ -89,31 +89,10 @@ func fullWindow(found contracts.Findings, what string) error {
 var errFullWindow = fmt.Errorf("The GET of the findings lists %d, its limit, and the work item may have more findings", maxListedFindings)
 
 // where is the target and the stage that the events of a round are about. stage is the
-// name of the stage in a finding, see [stageNow.slug].
+// id of the stage, as a finding has it.
 type where struct {
 	target contracts.Target
 	stage  string
-}
-
-// stageSlug is a run of characters other than a-z and 0-9.
-var stageSlug = regexp.MustCompile(`[^a-z0-9]+`)
-
-// stageName is the name of the stage in a finding for a snapshot without stage.slug: the
-// name of the stage in lower case, each run of characters other than a-z and 0-9 written
-// as one hyphen, cut to 64 characters, then trimmed of hyphens, so "Code review" is
-// "code-review". A name with no character of a-z or 0-9 is replaced by id without "st_".
-//
-// shortcut: qory sees no other stage of the process, so a name that two stages share,
-// which Qory Apiary replaces by the id of each stage, is not detected, and the case
-// mapping of Go and Elixir may differ, as for "İ"; remove once every Qory Apiary that
-// qory runs against sends stage.slug.
-func stageName(name, id string) string {
-	slug := stageSlug.ReplaceAllString(strings.ToLower(name), "-")
-	slug = strings.Trim(slug[:min(len(slug), 64)], "-")
-	if slug != "" {
-		return slug
-	}
-	return strings.TrimPrefix(id, "st_")
 }
 
 // hasOpenFinding reports whether found has an open finding of the stage with the source

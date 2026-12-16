@@ -56,7 +56,7 @@ func (l *blockingLedger) post(ctx context.Context, body []byte) ([]byte, error) 
 	}
 	answer.OpenBlocking = nil
 	if n := l.blocking(); n > 0 {
-		answer.OpenBlocking = []contracts.FindingsOpenBlocking{{Stage: "a", Count: n}}
+		answer.OpenBlocking = []contracts.FindingsOpenBlocking{{Stage: "st_a", Count: n}}
 	}
 	return json.Marshal(answer)
 }

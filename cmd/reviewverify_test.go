@@ -38,7 +38,7 @@ func pullRequestOf(head, base string) []byte {
 func verifyWork(t *testing.T, p *pushRepo, based bool) (head string) {
 	t.Helper()
 	head = p.earlierPush(t)
-	p.api.pushedCommits = fmt.Sprintf(`[{"system":%q,"path":"acme/site","commit":%q,"run_id":"run_old","cancelled":false,"at":"2026-11-16T09:00:00Z"}]`, proxygittest.Host, head)
+	p.api.pushedCommits = fmt.Sprintf(`[{"system":%q,"path":"acme/site","collection":"R_1001","write_path":"qory/wi_8Kx2mQ4vT9","commit":%q,"run_id":"run_old","cancelled":false,"at":"2026-11-16T09:00:00Z"}]`, proxygittest.Host, head)
 	shown := head
 	if !based {
 		shown = p.first
@@ -499,7 +499,7 @@ func TestAReviewAfterVerifyThatRecordsChangesRequestedGetsItsRoundAndNoVerdict(t
 // qory sends no verdict.
 func TestAReviewAfterVerifyThatRecordsAVerdictAndLeavesNoReportGetsItsRound(t *testing.T) {
 	l := &liveLedger{}
-	l.got.Findings = []contracts.Finding{{ID: "f1", Stage: "a", State: "open", Severity: "blocking",
+	l.got.Findings = []contracts.Finding{{ID: "f1", Stage: "st_a", State: "open", Severity: "blocking",
 		Source: contracts.FindingSource{Kind: "check", Name: "verification"}}}
 	r, joins, p, _, _ := verifyReviewRun(t, l, verifyReview{verification: allMet, exit: 3, noReport: true, review: func(p *pushRepo, _ *reviewSeen) {
 		p.api.addVersion("verdict", "verdict.json", []byte(`{"verdict":"changes-requested"}`))
@@ -827,7 +827,7 @@ func TestTheReviewAfterVerifyStopsOnABaseThatIsNoStart(t *testing.T) {
 	cfg := reviewCfg{findings: l.get, postFindings: l.post, noSuite: true, writes: []int{}, stack: verifyStack,
 		setup: func(p *pushRepo) {
 			head := p.earlierPush(t)
-			p.api.pushedCommits = fmt.Sprintf(`[{"system":%q,"path":"acme/site","commit":%q,"run_id":"run_old","cancelled":false,"at":"2026-11-16T09:00:00Z"}]`, proxygittest.Host, head)
+			p.api.pushedCommits = fmt.Sprintf(`[{"system":%q,"path":"acme/site","collection":"R_1001","write_path":"qory/wi_8Kx2mQ4vT9","commit":%q,"run_id":"run_old","cancelled":false,"at":"2026-11-16T09:00:00Z"}]`, proxygittest.Host, head)
 			p.api.addVersionBy("run_old", "pull-request", "pull-request.json", pullRequestOf(head, head))
 			p.api.inputs = `[{"type":"pull-request","required":false,"version":{"id":"av_1","number":1}}]`
 		},
@@ -859,7 +859,7 @@ func TestTheReviewAfterVerifyDiffsFromTheNewerBase(t *testing.T) {
 		commitAll(t, other, "A run on the moved branch")
 		proxygittest.Git(t, other, "push", "--quiet", "origin", "HEAD:refs/heads/qory/"+workItem)
 		head := p.branchHead(t)
-		p.api.pushedCommits = fmt.Sprintf(`[{"system":%q,"path":"acme/site","commit":%q,"run_id":"run_old","cancelled":false,"at":"2026-11-16T09:00:00Z"}]`, proxygittest.Host, head)
+		p.api.pushedCommits = fmt.Sprintf(`[{"system":%q,"path":"acme/site","collection":"R_1001","write_path":"qory/wi_8Kx2mQ4vT9","commit":%q,"run_id":"run_old","cancelled":false,"at":"2026-11-16T09:00:00Z"}]`, proxygittest.Host, head)
 		p.api.addVersionBy("run_old", "pull-request", "pull-request.json", pullRequestOf(head, moved))
 		p.api.inputs = `[{"type":"pull-request","required":false,"version":{"id":"av_1","number":1}}]`
 		change := p.change
@@ -923,9 +923,9 @@ func TestVerifyRunsOnAChangeRequestWithNoAcceptanceCriteria(t *testing.T) {
 	}{{"no stored base", false}, {"a stored base", true}} {
 		t.Run(c.name, func(t *testing.T) {
 			l := &liveLedger{}
-			l.got.Findings = []contracts.Finding{{ID: "f1", Target: acmeSite, Stage: "a", State: "open", Severity: "blocking",
+			l.got.Findings = []contracts.Finding{{ID: "f1", Target: acmeSite, Stage: "st_a", State: "open", Severity: "blocking",
 				Source: contracts.FindingSource{Kind: "criterion", Name: "ac-1"},
-				Events: []contracts.FindingEvent{{Kind: "raised", Round: 1, Stage: "a"}}}}
+				Events: []contracts.FindingEvent{{Kind: "raised", Round: 1, Stage: "st_a"}}}}
 			var removed []int
 			r, joins, p, head, _ := verifyReviewRun(t, l, verifyReview{verification: nothingToCheck, noCriteria: true,
 				answers: []string{answerFor(2, "hello"), answerFor(3, "review-changes")},

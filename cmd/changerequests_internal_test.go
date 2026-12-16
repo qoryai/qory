@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -37,6 +38,7 @@ func changeRequestDocuments(t *testing.T, name string) json.RawMessage {
 	if _, ok := fields["run_settings"]; !ok {
 		fields["run_settings"] = map[string]any{"runtime": "claude"}
 	}
+	WithWritePlace(fields)
 	if raw, err = json.Marshal(fields); err != nil {
 		t.Fatal(err)
 	}
@@ -124,8 +126,8 @@ func TestTwoChangeRequestsOfTheTargetHaveTwoFolders(t *testing.T) {
 	}
 	second := changeRequestName("R_1001", "#35")
 	want := []preparation.Listed{
-		{Name: changeRequestName("R_1001", "#34"), Ref: "#34", Path: "acme/shop", Dir: ".", WritePath: "shop-12-delivery-date", BaseRefs: []string{""}},
-		{Name: second, Ref: "#35", Path: "acme/shop", Dir: ".qory/change-requests/" + second, WritePath: "shop-13-checkout-total", BaseRefs: []string{""}},
+		{Name: changeRequestName("R_1001", "#34"), Ref: "#34", Path: "acme/shop", Dir: ".", WritePath: "shop-12-delivery-date", BaseRefs: []string{""}, Collection: "R_1001"},
+		{Name: second, Ref: "#35", Path: "acme/shop", Dir: ".qory/change-requests/" + second, WritePath: "shop-13-checkout-total", BaseRefs: []string{""}, Collection: "R_1001"},
 	}
 	if !reflect.DeepEqual(r.target.Listed, want) {
 		t.Errorf("the folders are %+v\nwant %+v", r.target.Listed, want)
@@ -163,6 +165,57 @@ func TestAFoldersNameDoesNotDependOnTheOrder(t *testing.T) {
 	}
 	if !reflect.DeepEqual(dirs(first), dirs(second)) {
 		t.Errorf("the folders are %v and %v", dirs(first), dirs(second))
+	}
+}
+
+// TestGroupedChangeRequestsGetFoldersOfTheirOwn is two grouped change requests with no ref in
+// one collection, whose work items have no change request yet: each has its folder, named by
+// its write_path, and is a grouped folder. A grouped change request that shares its write_path
+// with a person's change request is a person's branch.
+func TestGroupedChangeRequestsGetFoldersOfTheirOwn(t *testing.T) {
+	grouped := func(writePath string) map[string]any {
+		return map[string]any{"collection": "R_1001", "write_path": writePath, "why": "grouped"}
+	}
+	r, err := changeRequestRun(t, []map[string]any{grouped("qory/wi_2"), grouped("qory/wi_3")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l := r.target.Listed; len(l) != 2 || l[0].Name != changeRequestName("R_1001", "qory/wi_2") || l[1].Name != changeRequestName("R_1001", "qory/wi_3") ||
+		l[0].Ref != "qory/wi_2" || !l[0].Grouped || !l[1].Grouped || l[0].Collection != "R_1001" {
+		t.Errorf("the folders are %+v", l)
+	}
+	for _, e := range r.changeRequests {
+		if e.Ref != "" || e.Why != "grouped" {
+			t.Errorf("the entry %+v", e)
+		}
+	}
+	r, err = changeRequestRun(t, []map[string]any{item("#36", "pr-35", "grouped", ""), item("#35", "pr-35", "named", "")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l := r.target.Listed; len(l) != 1 || l[0].Grouped {
+		t.Errorf("the folders are %+v", l)
+	}
+}
+
+// TestAGroupedChangeRequestIsOnQorysBranchOnlyUnderQory reads the contract's documents with
+// two grouped change requests: the one on qory/wi_3Hd7pN2sR5 is on a branch that qory alone
+// writes, and the one on shop-14-gift-cards, a person's pull request, is on a person's branch.
+func TestAGroupedChangeRequestIsOnQorysBranchOnlyUnderQory(t *testing.T) {
+	doc, err := codeDocumentsOf(changeRequestDocuments(t, "fixtures/documents/change-requests-grouped.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := codeRunOf(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grouped := map[string]bool{}
+	for _, l := range r.target.Listed {
+		grouped[l.WritePath] = l.Grouped
+	}
+	if want := map[string]bool{"qory/wi_3Hd7pN2sR5": true, "shop-14-gift-cards": false}; !maps.Equal(grouped, want) {
+		t.Errorf("the folders are grouped %v, want %v", grouped, want)
 	}
 }
 

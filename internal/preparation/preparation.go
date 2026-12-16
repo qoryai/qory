@@ -385,6 +385,12 @@ func fetchRepositories(ctx context.Context, dir string, base []string, getenv fu
 		if err := checkBranchNames(ctx, g, dir, at.Listed); err != nil {
 			return false, err
 		}
+		if err := checkPlace(ctx, g, dir, branch.Place, at.Listed); err != nil {
+			return false, err
+		}
+		if err := checkGrouped(at.Listed); err != nil {
+			return false, err
+		}
 	}
 	working, first, shown := "", "", ""
 	if target {
@@ -400,6 +406,11 @@ func fetchRepositories(ctx context.Context, dir string, base []string, getenv fu
 			return false, notFetched(paths[0], system, err)
 		}
 		if branch != nil {
+			if branch.Place != "" {
+				if err := protectedBranch(placeWhat, branch.Place, defaultName, nil); err != nil {
+					return false, err
+				}
+			}
 			branch.system = system
 			branch.Repositories = []WorkRepository{{Path: paths[0], Dir: ".", Commit: strings.TrimSpace(head), DefaultBranch: defaultName}}
 			if err := fetchTargetBranch(ctx, g, dir, system, paths[0], strings.TrimSpace(head), at.Listed, branch, report); err != nil {

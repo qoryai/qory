@@ -129,7 +129,6 @@ type Snapshot struct {
 		Round    *int    `json:"round,case:strict"`
 	} `json:"run,case:strict"`
 	// Name, Slug, Round, Rounds and State are nil for a work item that is in no stage.
-	// Slug is the stage's name in a finding and in an event.
 	Stage struct {
 		ID     *string `json:"id,case:strict"`
 		Name   *string `json:"name,case:strict"`
@@ -162,17 +161,20 @@ type TakeIn struct {
 	Number int `json:"number,case:strict"`
 }
 
-// PushedEntry is one commit that a run pushed: the repository, the commit, the run, whether a
-// member cancelled that run, and when the push was recorded. StageID is the stage of that
-// run, nil when the server sends none.
+// PushedEntry is one commit that a run pushed: the repository, the place, the commit, the run,
+// whether a member cancelled that run, and when the push was recorded. Collection and
+// WritePath are the place that the push moved, as [PushedCommit] has them. StageID is the
+// stage of that run, nil when the server sends none.
 type PushedEntry struct {
-	System    string  `json:"system,case:strict"`
-	Path      string  `json:"path,case:strict"`
-	Commit    string  `json:"commit,case:strict"`
-	RunID     string  `json:"run_id,case:strict"`
-	StageID   *string `json:"stage_id,case:strict"`
-	Cancelled bool    `json:"cancelled,case:strict"`
-	At        string  `json:"at,case:strict"`
+	System     string  `json:"system,case:strict"`
+	Path       string  `json:"path,case:strict"`
+	Collection string  `json:"collection,case:strict"`
+	WritePath  string  `json:"write_path,case:strict"`
+	Commit     string  `json:"commit,case:strict"`
+	RunID      string  `json:"run_id,case:strict"`
+	StageID    *string `json:"stage_id,case:strict"`
+	Cancelled  bool    `json:"cancelled,case:strict"`
+	At         string  `json:"at,case:strict"`
 }
 
 // Input is one input of the work item's stage. Version is nil when the input has no
@@ -530,21 +532,26 @@ const (
 	MaxPushedCommitsBytes = 64 * 1024
 )
 
-// PushedCommit is a repository that a push moved, and the commit its branch is at now: the
-// full id, 40 or 64 lowercase hexadecimal characters.
+// PushedCommit is a place that a push moved, and the commit its branch is at now: the full id,
+// 40 or 64 lowercase hexadecimal characters. System and Path are the repository. Collection
+// and WritePath are the place: the collection, as the run documents name it, and the branch,
+// such as the write place's ref or a change request's write_path. Qory Apiary keeps the head of
+// each place, so a later run checks a branch that qory alone writes against it.
 type PushedCommit struct {
-	System string `json:"system"`
-	Path   string `json:"path"`
-	Commit string `json:"commit"`
+	System     string `json:"system"`
+	Path       string `json:"path"`
+	Collection string `json:"collection"`
+	WritePath  string `json:"write_path"`
+	Commit     string `json:"commit"`
 }
 
 // PushedCommitsBody is the body of one pushed-commits call, the report of the repositories
 // that a push moved, in the order the push moved them, as POST pushed-commits of the run
 // API reads it. The call goes over the link of the run's gateway, not through this client.
 // Qory Apiary takes a repeat of a commit it has as a no-op, so a caller may send the same
-// body again. A list with no repository, with more than [MaxPushedCommits], or with a commit
-// that is not a full lowercase commit id returns an [Error] with the code
-// [CodeInvalidRequest]. PushedCommitsBody does not check the size of the body: split a long
+// body again. A list with no repository, with more than [MaxPushedCommits], with a commit
+// that is not a full lowercase commit id, or with no collection or write_path returns an
+// [Error] with the code [CodeInvalidRequest]. PushedCommitsBody does not check the size of the body: split a long
 // list with [SplitPushedCommits] first, one body for each list.
 func PushedCommitsBody(commits []PushedCommit) ([]byte, error) {
 	if len(commits) == 0 || len(commits) > MaxPushedCommits {
@@ -559,6 +566,12 @@ func PushedCommitsBody(commits []PushedCommit) ([]byte, error) {
 			return nil, &Error{
 				Code: CodeInvalidRequest, Names: []string{fmt.Sprintf("repositories[%d].commit", i)},
 				Message: "Send each commit as a full id of 40 or 64 lowercase hex characters.",
+			}
+		}
+		if commit.Collection == "" || commit.WritePath == "" {
+			return nil, &Error{
+				Code: CodeInvalidRequest, Names: []string{fmt.Sprintf("repositories[%d].collection", i), fmt.Sprintf("repositories[%d].write_path", i)},
+				Message: "Send each commit with the collection and the write_path of the place it moved.",
 			}
 		}
 	}

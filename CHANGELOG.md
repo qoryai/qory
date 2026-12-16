@@ -18,6 +18,10 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Added
 
+- A grouped change request on a `qory/` branch is on a branch that qory alone writes: a run
+  creates it from its base, and a push to it that finds another head stops with no merge.
+- A session's `inputs.json` has `qory.process`, `qory.trigger` and `qory.started_by`, and
+  its start line shows them.
 - Before the push of a write run, qory checks the session's commits for keys: each added or
   changed path, added line, message and header, for the key shapes of Forager's masker, a PEM
   private key and the run's secrets. A key, more than 500 commits or a file over 16 MiB stops
@@ -1506,10 +1510,8 @@ release may change what an existing document does, and states it under Upgrading
   that the group's reviewers raised in the rounds before, with their replies; it is left out
   when the work item has none. A session that writes gets `open-findings.json` in its inputs
   folder, the open findings of the work item, and once it has pushed, qory posts the replies
-  of its newest `build-ledger` before the next-session request. Each event has the stage
-  name that the work item's `stage.slug` gives; for a Qory Apiary without `stage.slug`,
-  qory makes the name from the stage's name, which can differ from Qory Apiary's when two
-  stages share a name, and then Qory Apiary refuses the event.
+  of its newest `build-ledger` before the next-session request. Each event has the id of
+  the work item's stage, such as `st_8w3k0q9t2v`.
 - A review join ends with the findings of its round. qory reads the report of each expected
   reviewer from the reports folder, posts the raise, repeat and close events in batches of at
   most 100 events and 8 MiB, and sends the verdict: `passed` when the answer lists no open
@@ -1537,6 +1539,10 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
+- A run of a work item works on the branch in the documents' `write_place.ref`, in place of
+  `qory/<work item id>`.
+- The report of a push lists each place that it moved with its `collection` and
+  `write_path`.
 - `qory run prepare` copies the image's copy of the repository with one worker per CPU.
 - A session that makes no commit runs no full suite: the after step skips the suite when
   HEAD is the session's start commit, in each folder, and qory prints `the full suite did

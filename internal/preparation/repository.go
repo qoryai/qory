@@ -1,10 +1,9 @@
 package preparation
 
-// branchPrefix starts the name of every work item's branch.
-const branchPrefix = "qory/"
-
-// WorkItemRef is the name of the branch of the work item with the id workItemID.
-func WorkItemRef(workItemID string) string { return branchPrefix + workItemID }
+// BranchPrefix starts the name of each branch that qory alone writes: the run's write place,
+// [WorkBranch.Place], and the write_path of a grouped change request on such a branch, see
+// [Listed]. A grouped change request on any other branch is on a person's branch.
+const BranchPrefix = "qory/"
 
 // Repository is one repository of a work item's branch, with the commit of the branch in
 // it: where a run starts and, after [Push], what the push moved.
