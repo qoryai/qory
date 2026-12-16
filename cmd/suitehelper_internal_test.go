@@ -611,18 +611,18 @@ func TestTheStartsOfFolderSuitesComeFromTheSessionsRecordWithNoEventsFile(t *tes
 }
 
 // TestAPointThatBecomesRunAgainLosesItsQuestion is [escalatePoints]: in the escalate that
-// qory posts, a point with an action other than answer becomes run_again and loses its
-// question, which only an answer point has; its text and fix stay, and an answer point
-// stays as it is.
+// qory posts, a go_back point becomes run_again and loses its question, which only an
+// answer point has; its text and fix stay. An answer point and a point with an action the
+// format does not define stay as they are.
 func TestAPointThatBecomesRunAgainLosesItsQuestion(t *testing.T) {
 	got := escalatePoints([]runapi.Point{
-		{Text: "a", Action: runapi.ActionGoBack, Fix: "f"},
+		{Text: "a", Action: runapi.ActionGoBack, Question: "q3", Fix: "f"},
 		{Text: "b", Action: "approve_spend", Question: "q1", Fix: "g"},
 		{Text: "c", Action: runapi.ActionAnswer, Question: "q2"},
 	})
 	want := []runapi.Point{
 		{Text: "a", Action: runapi.ActionRunAgain, Fix: "f"},
-		{Text: "b", Action: runapi.ActionRunAgain, Fix: "g"},
+		{Text: "b", Action: "approve_spend", Question: "q1", Fix: "g"},
 		{Text: "c", Action: runapi.ActionAnswer, Question: "q2"},
 	}
 	if !slices.Equal(got, want) {
@@ -733,7 +733,7 @@ func TestAnAgentsVerdictStandsOverARedSuite(t *testing.T) {
 		{"escalate with 19 points", `{"verdict":"escalate","points":[` + points(19) + `]}`, `{"verdict":"escalate","points":[` + points(19) + `,` + suitePointText + `]}`},
 		{"escalate with 20 points", `{"verdict":"escalate","points":[` + points(20) + `]}`, ""},
 		{"an unknown kind", `{"verdict":"approve-spend","points":[{"text":"Approve the spend.","action":"approve_spend"}],"track":{"id":"small","reason":"One file."}}`,
-			`{"verdict":"escalate","points":[{"text":"Approve the spend.","action":"run_again"},` + suitePointText + `],"track":{"id":"small","reason":"One file."}}`},
+			`{"verdict":"escalate","points":[{"text":"Approve the spend.","action":"approve_spend"},` + suitePointText + `],"track":{"id":"small","reason":"One file."}}`},
 		{"an unknown kind with 20 points", `{"verdict":"approve-spend","points":[` + points(20) + `]}`, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {

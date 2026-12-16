@@ -1572,9 +1572,6 @@ release may change what an existing document does, and states it under Upgrading
 - A push check's working folder also has the approved version of each artifact of the
   type and of each `reads` type, under `<type>/<name>/v<N>/`, when a newer version exists.
   An approved version that is a withdrawal or that a cancelled run wrote is left out.
-- The verdict format takes only the kinds `passed`, `changes-requested` and `escalate`, and
-  only the actions `answer`, `run_again` and `go_back`: `verdict.schema.json` lists them, and
-  no longer takes a kind or an action of the same form.
 - In every run where qory checks what a session sends to Qory Apiary, a session that
   judges gets a refusal for a POST to `/verdict` or `/artifacts` that cannot be read in one
   way, such as one with a member twice, as the other sessions do. Line 1 for a verdict is
@@ -1890,10 +1887,12 @@ release may change what an existing document does, and states it under Upgrading
   schema; for the next-session answer, the run closes `failed`, exit 1. qory reads the
   agent's `verdict.json` and the run API's answers by exact case too, and checks no
   `must_understand` in them.
-- qory reads a verdict of the agent with a kind that the verdict format does not have, and
-  takes it as not passed, so no draft follows. Over a red full suite, or a suite that did
-  not start, such a kind becomes `escalate` with the agent's points and the suite's point;
-  a point with an action other than `answer` then has the action `run_again`. `qory run
+- The verdict format takes a verdict kind and a point action that a later version adds:
+  a kind of lower-case letters, digits and hyphens, and an action of lower-case letters,
+  digits and underscores, each starting with a letter and at most 64 characters. qory
+  takes an agent's verdict with a kind it does not know as not passed, so no draft
+  follows. Over a red full suite, or a suite that did not start, qory posts it to Qory
+  Apiary as `escalate`, with the agent's points and the suite's point added. `qory run
   verdict` takes only `passed`, `changes-requested` and `escalate`, and only the actions
   `answer`, `run_again` and `go_back`.
 - `qory run pool` acts on a signed 403 or 409 from Qory Apiary whose body it cannot read

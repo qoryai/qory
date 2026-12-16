@@ -1124,10 +1124,13 @@ func TestVerdictSchema(t *testing.T) {
 		{`{"verdict": "changes-requested"}`, true},
 		{`{}`, false},
 		{`[]`, false},
-		// a kind is passed, changes-requested or escalate, and no other.
-		{`{"verdict": "failed"}`, false},
-		{`{"verdict": "approve-spend", "points": [{"text": "The checks script failed.", "action": "run_again"}]}`, false},
-		{`{"verdict": "` + strings.Repeat("a", 64) + `"}`, false},
+		// a kind is passed, changes-requested, escalate, or one in their form that a later
+		// version adds: a lower-case letter, then lower-case letters, digits and hyphens, at
+		// most 64 characters.
+		{`{"verdict": "failed"}`, true},
+		{`{"verdict": "approve-spend", "points": [{"text": "Approve the spend.", "action": "approve_spend"}]}`, true},
+		{`{"verdict": "` + strings.Repeat("a", 64) + `"}`, true},
+		{`{"verdict": "` + strings.Repeat("a", 65) + `"}`, false},
 		{`{"verdict": "Failed"}`, false},
 		{`{"verdict": "1st"}`, false},
 		{`{"verdict": "-failed"}`, false},
@@ -1172,10 +1175,14 @@ func TestVerdictSchema(t *testing.T) {
 		// text and action are required.
 		{replace(`, "action": "run_again"`, ``), false},
 		{replace(`"text": "The checks script failed on the spec's links.", `, ``), false},
-		// an action is answer, run_again or go_back, and no other.
-		{replace(`"action": "run_again"`, `"action": "ask"`), false},
-		{replace(`"action": "run_again"`, `"action": "ask", "question": "q4", "fix": "Ask Sam."`), false},
-		{replace(`"action": "run_again"`, `"action": "approve_spend"`), false},
+		// an action is answer, run_again, go_back, or one in their form that a later version
+		// adds: a lower-case letter, then lower-case letters, digits and underscores, at most
+		// 64 characters. The rules for question and fix are for the actions of this version
+		// alone.
+		{replace(`"action": "run_again"`, `"action": "ask"`), true},
+		{replace(`"action": "run_again"`, `"action": "ask", "question": "q4", "fix": "Ask Sam."`), true},
+		{replace(`"action": "run_again"`, `"action": "`+strings.Repeat("a", 64)+`"`), true},
+		{replace(`"action": "run_again"`, `"action": "`+strings.Repeat("a", 65)+`"`), false},
 		{replace(`"action": "run_again"`, `"action": "Ask"`), false},
 		{replace(`"action": "run_again"`, `"action": "run-again"`), false},
 		{replace(`"action": "run_again"`, `"action": "_ask"`), false},

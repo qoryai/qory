@@ -74,8 +74,8 @@ func TestPointsReadsTheFile(t *testing.T) {
 
 // TestPointsStopsAtTheFirstBrokenRule is each file that [verdictformat.Points] stops
 // at, with the error, which starts with the fix; an error about one point contains its
-// number. The schema fails the verdict of each such file too, and passes the verdict of
-// each file that Points reads.
+// number. The schema passes the verdict of each file that Points reads, and of a file
+// with an action of its form that Points does not take, and fails every other one.
 func TestPointsStopsAtTheFirstBrokenRule(t *testing.T) {
 	schema := compiled(t)
 	two := func(second string) string { return "[" + runAgainPoint + ", " + second + "]" }
@@ -86,50 +86,52 @@ func TestPointsStopsAtTheFirstBrokenRule(t *testing.T) {
 	fix := func(s string) string { return two(`{"text": "a", "action": "run_again", "fix": "` + s + `"}`) }
 	for _, c := range []struct {
 		file, want string
+		// schemaTakes is whether the schema takes the verdict escalate with the file's points.
+		schemaTakes bool
 	}{
-		{many(1), ""},
-		{many(20), ""},
-		{text(strings.Repeat("é", 500)), ""},
-		{text(`One sentence, with ' and \" and \\.`), ""},
-		{text(`One\tsentence.`), "Write the text of point 2 on one line. It has a tab (U+0009)."},
-		{text(`One\nsentence.`), "Write the text of point 2 on one line. It has a line break (U+000A)."},
-		{text(`One\r\nsentence.`), "Write the text of point 2 on one line. It has a line break (U+000D)."},
-		{two(`{"text": "a", "action": "answer", "question": "` + strings.Repeat("a", 32) + `"}`), ""},
-		{`{"text": "a", "action": "run_again"}`, `Write the points as a JSON array, such as [{"text": "…", "action": "run_again"}]. The file is a JSON object.`},
-		{`[` + runAgainPoint, `Write the points as one JSON array, such as [{"text": "…", "action": "run_again"}]. Reading the JSON failed: unexpected EOF`},
-		{many(1) + many(1), `Write the points as one JSON array, such as [{"text": "…", "action": "run_again"}]. Reading the JSON failed: the file continues after the JSON array`},
-		{many(1) + "\n\\ud800", `Write the points as one JSON array, such as [{"text": "…", "action": "run_again"}]. Reading the JSON failed: the file continues after the JSON array`},
-		{`{"text": "a"} []`, `Write the points as a JSON array, such as [{"text": "…", "action": "run_again"}]. The file is a JSON object.`},
-		{" \n", `Write the points as a JSON array, such as [{"text": "…", "action": "run_again"}]. The file is empty.`},
-		{`[]`, "Write at least one point. The array is empty."},
-		{many(21), "Write at most 20 points. The array has 21."},
-		{two(`"The spec's links are broken."`), "Write each point as {text, action}: point 2 is a JSON string."},
-		{two(`{"text": "The checks script failed."}`), "Write each point as {text, action}: point 2 has no action."},
-		{two(`{"action": "run_again"}`), "Write each point as {text, action}: point 2 has no text."},
-		{two(`{"text": "a", "action": "run_again", "gaps": "Add the empty cart."}`), `Remove "gaps" from point 2: a point has only text, action, question and fix.`},
-		{two(`{"text": 1, "action": "run_again"}`), "Write the text of point 2 as a JSON string. The text is a JSON number."},
-		{text(""), "Write the text of point 2: one sentence on one line, 1 to 500 characters. The text is empty."},
-		{text(strings.Repeat("a", 501)), "Shorten the text of point 2 to at most 500 characters. The text has 501."},
-		{text(`One\u0007sentence.`), "Remove the character U+0007 from the text of point 2: the contract's $defs line excludes it."},
-		{text("One \u202esentence."), "Remove the character U+202E from the text of point 2: the contract's $defs line excludes it."},
-		{two(`{"text": "a", "action": "ask"}`), `Set the action of point 2 to answer, run_again or go_back. The action is "ask".`},
-		{two(`{"text": "a", "action": "approve_spend"}`), `Set the action of point 2 to answer, run_again or go_back. The action is "approve_spend".`},
-		{two(`{"text": "a", "action": 3}`), `Set the action of point 2 to answer, run_again or go_back. The action is 3.`},
-		{two(`{"text": "a", "action": "answer"}`), "Add question, the id of an open question, to point 2: a point with the action answer has one."},
-		{two(`{"text": "a", "action": "run_again", "question": "q4"}`), "Remove question from point 2: a point with the action run_again has none."},
-		{two(`{"text": "a", "action": "answer", "question": "Q 4"}`), `Set the question of point 2 to a question's id, such as q1: 1 to 32 lower-case letters, digits and hyphens. The id is "Q 4".`},
-		{two(`{"text": "a", "action": "answer", "question": null}`), `Set the question of point 2 to a question's id, such as q1: 1 to 32 lower-case letters, digits and hyphens. The id is null.`},
-		{two(`{"text": "a", "action": "answer", "question": "` + strings.Repeat("a", 33) + `"}`), `Set the question of point 2 to a question's id, such as q1: 1 to 32 lower-case letters, digits and hyphens. The id is "` + strings.Repeat("a", 33) + `".`},
-		{fix(strings.Repeat("é", 500)), ""},
-		{fix(`Fix the link to /docs/start.`), ""},
-		{two(`{"text": "a", "action": "answer", "question": "q4", "fix": "Answer q4."}`), "Remove fix from point 2: a point with the action answer has none."},
-		{two(`{"text": "a", "action": "run_again", "fix": 1}`), "Write the fix of point 2 as a JSON string. The fix is a JSON number."},
-		{two(`{"text": "a", "action": "run_again", "fix": null}`), "Write the fix of point 2 as a JSON string. The fix is a JSON null."},
-		{fix(""), "Write the fix of point 2: one sentence on one line, 1 to 500 characters. The fix is empty."},
-		{fix(strings.Repeat("a", 501)), "Shorten the fix of point 2 to at most 500 characters. The fix has 501."},
-		{fix(`One\nsentence.`), "Write the fix of point 2 on one line. It has a line break (U+000A)."},
-		{fix(`One\tsentence.`), "Write the fix of point 2 on one line. It has a tab (U+0009)."},
-		{fix("One \u202esentence."), "Remove the character U+202E from the fix of point 2: the contract's $defs line excludes it."},
+		{many(1), "", true},
+		{many(20), "", true},
+		{text(strings.Repeat("é", 500)), "", true},
+		{text(`One sentence, with ' and \" and \\.`), "", true},
+		{text(`One\tsentence.`), "Write the text of point 2 on one line. It has a tab (U+0009).", false},
+		{text(`One\nsentence.`), "Write the text of point 2 on one line. It has a line break (U+000A).", false},
+		{text(`One\r\nsentence.`), "Write the text of point 2 on one line. It has a line break (U+000D).", false},
+		{two(`{"text": "a", "action": "answer", "question": "` + strings.Repeat("a", 32) + `"}`), "", true},
+		{`{"text": "a", "action": "run_again"}`, `Write the points as a JSON array, such as [{"text": "…", "action": "run_again"}]. The file is a JSON object.`, false},
+		{`[` + runAgainPoint, `Write the points as one JSON array, such as [{"text": "…", "action": "run_again"}]. Reading the JSON failed: unexpected EOF`, false},
+		{many(1) + many(1), `Write the points as one JSON array, such as [{"text": "…", "action": "run_again"}]. Reading the JSON failed: the file continues after the JSON array`, false},
+		{many(1) + "\n\\ud800", `Write the points as one JSON array, such as [{"text": "…", "action": "run_again"}]. Reading the JSON failed: the file continues after the JSON array`, false},
+		{`{"text": "a"} []`, `Write the points as a JSON array, such as [{"text": "…", "action": "run_again"}]. The file is a JSON object.`, false},
+		{" \n", `Write the points as a JSON array, such as [{"text": "…", "action": "run_again"}]. The file is empty.`, false},
+		{`[]`, "Write at least one point. The array is empty.", false},
+		{many(21), "Write at most 20 points. The array has 21.", false},
+		{two(`"The spec's links are broken."`), "Write each point as {text, action}: point 2 is a JSON string.", false},
+		{two(`{"text": "The checks script failed."}`), "Write each point as {text, action}: point 2 has no action.", false},
+		{two(`{"action": "run_again"}`), "Write each point as {text, action}: point 2 has no text.", false},
+		{two(`{"text": "a", "action": "run_again", "gaps": "Add the empty cart."}`), `Remove "gaps" from point 2: a point has only text, action, question and fix.`, false},
+		{two(`{"text": 1, "action": "run_again"}`), "Write the text of point 2 as a JSON string. The text is a JSON number.", false},
+		{text(""), "Write the text of point 2: one sentence on one line, 1 to 500 characters. The text is empty.", false},
+		{text(strings.Repeat("a", 501)), "Shorten the text of point 2 to at most 500 characters. The text has 501.", false},
+		{text(`One\u0007sentence.`), "Remove the character U+0007 from the text of point 2: the contract's $defs line excludes it.", false},
+		{text("One \u202esentence."), "Remove the character U+202E from the text of point 2: the contract's $defs line excludes it.", false},
+		{two(`{"text": "a", "action": "ask"}`), `Set the action of point 2 to answer, run_again or go_back. The action is "ask".`, true},
+		{two(`{"text": "a", "action": "approve_spend"}`), `Set the action of point 2 to answer, run_again or go_back. The action is "approve_spend".`, true},
+		{two(`{"text": "a", "action": 3}`), `Set the action of point 2 to answer, run_again or go_back. The action is 3.`, false},
+		{two(`{"text": "a", "action": "answer"}`), "Add question, the id of an open question, to point 2: a point with the action answer has one.", false},
+		{two(`{"text": "a", "action": "run_again", "question": "q4"}`), "Remove question from point 2: a point with the action run_again has none.", false},
+		{two(`{"text": "a", "action": "answer", "question": "Q 4"}`), `Set the question of point 2 to a question's id, such as q1: 1 to 32 lower-case letters, digits and hyphens. The id is "Q 4".`, false},
+		{two(`{"text": "a", "action": "answer", "question": null}`), `Set the question of point 2 to a question's id, such as q1: 1 to 32 lower-case letters, digits and hyphens. The id is null.`, false},
+		{two(`{"text": "a", "action": "answer", "question": "` + strings.Repeat("a", 33) + `"}`), `Set the question of point 2 to a question's id, such as q1: 1 to 32 lower-case letters, digits and hyphens. The id is "` + strings.Repeat("a", 33) + `".`, false},
+		{fix(strings.Repeat("é", 500)), "", true},
+		{fix(`Fix the link to /docs/start.`), "", true},
+		{two(`{"text": "a", "action": "answer", "question": "q4", "fix": "Answer q4."}`), "Remove fix from point 2: a point with the action answer has none.", false},
+		{two(`{"text": "a", "action": "run_again", "fix": 1}`), "Write the fix of point 2 as a JSON string. The fix is a JSON number.", false},
+		{two(`{"text": "a", "action": "run_again", "fix": null}`), "Write the fix of point 2 as a JSON string. The fix is a JSON null.", false},
+		{fix(""), "Write the fix of point 2: one sentence on one line, 1 to 500 characters. The fix is empty.", false},
+		{fix(strings.Repeat("a", 501)), "Shorten the fix of point 2 to at most 500 characters. The fix has 501.", false},
+		{fix(`One\nsentence.`), "Write the fix of point 2 on one line. It has a line break (U+000A).", false},
+		{fix(`One\tsentence.`), "Write the fix of point 2 on one line. It has a tab (U+0009).", false},
+		{fix("One \u202esentence."), "Remove the character U+202E from the fix of point 2: the contract's $defs line excludes it.", false},
 	} {
 		_, err := verdictformat.Points(runapi.VerdictEscalate, []byte(c.file))
 		switch {
@@ -144,7 +146,7 @@ func TestPointsStopsAtTheFirstBrokenRule(t *testing.T) {
 			continue
 		}
 		doc := map[string]any{"verdict": "escalate", "points": points}
-		if err := schema.Validate(doc); (err == nil) != (c.want == "") {
+		if err := schema.Validate(doc); (err == nil) != c.schemaTakes {
 			t.Errorf("%s: the schema's result is %v, Points' is %q", c.file, err, c.want)
 		}
 	}
@@ -263,9 +265,9 @@ func TestCheck(t *testing.T) {
 		{`{"verdict": "escalate"}`, false},
 		{`{"verdict": "passed", "points": [` + runAgainPoint + `]}`, false},
 		{`{"verdict": "passed", "gaps": "Add the empty cart."}`, false},
-		{`{"verdict": "maybe"}`, false},
-		{`{"verdict": "approve-spend", "points": [` + runAgainPoint + `]}`, false},
-		{`{"verdict": "escalate", "points": [{"text": "Approve the spend.", "action": "approve_spend"}]}`, false},
+		{`{"verdict": "maybe"}`, true},
+		{`{"verdict": "approve-spend", "points": [{"text": "Approve the spend.", "action": "approve_spend", "question": "q1", "fix": "Approve it."}]}`, true},
+		{`{"verdict": "escalate", "points": [{"text": "Approve the spend.", "action": "approve_spend"}]}`, true},
 		{`{"verdict": "changes-requested", "points": [{"text": "Approve the spend.", "action": "approve_spend"}]}`, false},
 		{`{"verdict": "escalate", "points": [{"text": "a", "action": "run_again", "question": "q1"}]}`, false},
 		{`{"verdict": "Passed"}`, false},
@@ -273,6 +275,7 @@ func TestCheck(t *testing.T) {
 		{`{"verdict": "approve_spend"}`, false},
 		{`{"verdict": ""}`, false},
 		{`{"verdict": "` + strings.Repeat("a", 65) + `"}`, false},
+		{`{"verdict": "` + strings.Repeat("a", 64) + `"}`, true},
 		{`{"verdict": "escalate", "points": [{"text": "a", "action": "run-again"}]}`, false},
 		{`{"verdict": "escalate", "points": [{"text": "a", "action": "` + strings.Repeat("a", 65) + `"}]}`, false},
 		{`{"verdict": "passed", "track": {"id": "small-change", "reason": "The change touches one file."}}`, true},
@@ -313,16 +316,19 @@ func TestCheck(t *testing.T) {
 	}
 }
 
-// TestKnownIsTheSchemasKinds keeps [verdictformat.Known] and the schema's verdict in step:
-// the schema takes a kind when Known is true for it, and no other.
-func TestKnownIsTheSchemasKinds(t *testing.T) {
-	for _, kind := range []string{"passed", "changes-requested", "escalate", "approve-spend", "a", "", "Passed", "none"} {
+// TestTheSchemaTakesAKindKnownDoesNotKnow: the schema takes each kind of its form, and
+// [verdictformat.Known] is true for the three kinds of this version alone.
+func TestTheSchemaTakesAKindKnownDoesNotKnow(t *testing.T) {
+	for kind, known := range map[string]bool{"passed": true, "changes-requested": true, "escalate": true, "approve-spend": false, "a": false, "none": false} {
 		doc := `{"verdict": ` + strconv.Quote(kind) + `}`
 		if kind == "escalate" {
 			doc = `{"verdict": "escalate", "points": [` + runAgainPoint + `]}`
 		}
-		if valid := verdictformat.Check([]byte(doc)) == nil; valid != verdictformat.Known(kind) {
-			t.Errorf("%q: the schema takes it: %v, Known: %v", kind, valid, !valid)
+		if err := verdictformat.Check([]byte(doc)); err != nil {
+			t.Errorf("%q: %v", kind, err)
+		}
+		if verdictformat.Known(kind) != known {
+			t.Errorf("Known(%q) is %v", kind, !known)
 		}
 	}
 }
