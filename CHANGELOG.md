@@ -1537,6 +1537,7 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
+- `qory run prepare` copies the image's copy of the repository with one worker per CPU.
 - A session that makes no commit runs no full suite: the after step skips the suite when
   HEAD is the session's start commit, in each folder, and qory prints `the full suite did
   not run: HEAD has no new commit`. The start commit is HEAD before qory's merges of the base

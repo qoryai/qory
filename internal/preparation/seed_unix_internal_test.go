@@ -4,13 +4,22 @@ package preparation
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
+
+	"github.com/qoryai/qory/internal/exports"
+	"github.com/qoryai/qory/internal/integration"
 )
 
 // seeded makes the repository base/path.git as [remote] does, with .gitignore naming
@@ -610,4 +619,302 @@ func TestGroupedPutsACommaEveryThreeDigits(t *testing.T) {
 	if plural(1, "file", "files") != "file" || plural(0, "file", "files") != "files" || plural(2, "file", "files") != "files" {
 		t.Errorf("plural gives the wrong word")
 	}
+}
+
+// TestWorkersCopyTheTreeOneThreadCopied is a copy with 400 files in folders of several
+// modes, a folder no one may write to, links, a working folder that has a file and a
+// folder already, and removed paths: the workers make the same tree and count as the
+// copy in one thread that came before them, byte for byte, with the same modes and
+// times.
+func TestWorkersCopyTheTreeOneThreadCopied(t *testing.T) {
+	seed := t.TempDir()
+	modes := []os.FileMode{0o644, 0o755, 0o600, 0o640}
+	for i := range 400 {
+		p := filepath.Join(seed, "pkg", strconv.Itoa(i%7), "lib", strconv.Itoa(i%3), "f"+strconv.Itoa(i)+".js")
+		write(t, p, strings.Repeat(strconv.Itoa(i), i*50))
+		if err := os.Chmod(p, modes[i%4]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(t, filepath.Join(seed, "pkg", "x", "removed.js"), "removed\n")
+	write(t, filepath.Join(seed, "lib", "gone.js"), "gone\n")
+	write(t, filepath.Join(seed, "lib", "added.js"), "added\n")
+	write(t, filepath.Join(seed, "README.md"), "from the copy\n")
+	write(t, filepath.Join(seed, "locked", "inside.txt"), "inside\n")
+	write(t, filepath.Join(seed, ".git", "config"), "[core]\n")
+	write(t, filepath.Join(seed, ".qory", "state"), "state\n")
+	for target, link := range map[string]string{"../pkg/1/lib/0/f1.js": "bin/tool", "pkg": "pkgs", "nowhere": "dangling"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(seed, link)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(seed, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(filepath.Join(seed, "pkg", "3"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	stamp := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
+	err := filepath.WalkDir(seed, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.Type()&fs.ModeSymlink != 0 {
+			return err
+		}
+		stamp = stamp.Add(time.Minute)
+		return os.Chtimes(p, stamp, stamp)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(seed, "locked"), 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(filepath.Join(seed, "locked"), 0o755) })
+	removed := map[string]bool{"lib/gone.js": true, "pkg/x/removed.js": true}
+	var trees [2]map[string]string
+	var counts [2]copied
+	for i, copyTo := range []func(dir string, n *copied) error{
+		func(dir string, n *copied) error { return copyInOneThread(dir, seed, removed, n) },
+		func(dir string, n *copied) error { return copySeed(dir, seed, removed, n) },
+	} {
+		dir := t.TempDir()
+		for _, name := range []string{"README.md", "lib/tracked.js"} {
+			write(t, filepath.Join(dir, name), "tracked\n")
+			if err := os.Chtimes(filepath.Join(dir, name), stamp, stamp); err != nil {
+				t.Fatal(err)
+			}
+		}
+		err := copyTo(dir, &counts[i])
+		t.Cleanup(func() { os.Chmod(filepath.Join(dir, "locked"), 0o755) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Neither copy sets the time of a folder the working folder had.
+		if err := os.Chtimes(filepath.Join(dir, "lib"), stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+		trees[i] = treeIn(t, dir)
+	}
+	if counts[0] != counts[1] {
+		t.Errorf("the workers count %+v, one thread %+v", counts[1], counts[0])
+	}
+	if len(trees[0]) < 400 {
+		t.Fatalf("the copy has %d entries, want at least 400", len(trees[0]))
+	}
+	if !maps.Equal(trees[0], trees[1]) {
+		for p, want := range trees[0] {
+			if got := trees[1][p]; got != want {
+				t.Errorf("%s: the workers made %q, one thread %q", p, got, want)
+			}
+		}
+		for p := range trees[1] {
+			if _, ok := trees[0][p]; !ok {
+				t.Errorf("%s: only the workers made it", p)
+			}
+		}
+	}
+}
+
+// TestAFileTheWorkersCannotReadStopsTheCopy is a copy of six folders with 100 files each
+// and one file no one may read: copySeed returns the error of an unreadable file, and the
+// workers stop before they copy all 600 others, in any order of the folders.
+func TestAFileTheWorkersCannotReadStopsTheCopy(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file no one may read")
+	}
+	seed := t.TempDir()
+	for d := range 6 {
+		unreadable := filepath.Join(seed, "d"+strconv.Itoa(d), "a.js")
+		write(t, unreadable, "x")
+		if err := os.Chmod(unreadable, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(unreadable, 0o644) })
+	}
+	for i := range 600 {
+		write(t, filepath.Join(seed, "d"+strconv.Itoa(i/100), "f"+strconv.Itoa(i)+".js"), "x")
+	}
+	var n copied
+	err := copySeed(t.TempDir(), seed, nil, &n)
+	if err == nil || !unreadableError.MatchString(err.Error()) {
+		t.Fatalf("the copy returned %v, want the error of an unreadable file", err)
+	}
+	if n.files == 600 {
+		t.Errorf("the copy went on: it copied all 600 other files")
+	}
+}
+
+// unreadableError matches the error of an unreadable file of
+// [TestAFileTheWorkersCannotReadStopsTheCopy].
+var unreadableError = regexp.MustCompile(`d[0-5]/a\.js: permission denied$`)
+
+// treeIn is each entry below dir with its mode, its time of change but for a link's,
+// its bytes or its link's target.
+func treeIn(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	tree := map[string]string{}
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || p == dir {
+			return err
+		}
+		fi, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, p)
+		entry := fi.Mode().String()
+		switch {
+		case fi.Mode()&fs.ModeSymlink != 0:
+			target, err := os.Readlink(p)
+			if err != nil {
+				return err
+			}
+			entry += " -> " + target
+		case fi.Mode().IsRegular():
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			entry += " " + fi.ModTime().String() + " " + string(b)
+		default:
+			entry += " " + fi.ModTime().String()
+		}
+		tree[rel] = entry
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tree
+}
+
+// copyInOneThread is [copySeed] as it was before the workers.
+func copyInOneThread(dir, seed string, removed map[string]bool, n *copied) error {
+	dst, err := os.OpenRoot(dir)
+	if err != nil {
+		return localIn(err)
+	}
+	defer dst.Close()
+	src, err := os.OpenRoot(seed)
+	if err != nil {
+		return localIn(err)
+	}
+	defer src.Close()
+	return addTreeInOneThread(src, dst, seed, ".", notCopied, removed, n)
+}
+
+// addTreeInOneThread is addTree as it was before the workers.
+func addTreeInOneThread(src, dst *os.Root, seed, name string, skip []string, removed map[string]bool, n *copied) error {
+	f, err := src.Open(name)
+	if err != nil {
+		return localIn(err)
+	}
+	entries, err := f.ReadDir(-1)
+	f.Close()
+	if err != nil {
+		return localIn(err)
+	}
+	for _, e := range entries {
+		if slices.Contains(skip, e.Name()) {
+			continue
+		}
+		p := filepath.Join(name, e.Name())
+		if removed[filepath.ToSlash(p)] {
+			continue
+		}
+		fi, err := src.Lstat(p)
+		if err != nil {
+			return localIn(err)
+		}
+		have, err := dst.Lstat(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			if !fi.IsDir() || !holdsRemoved(removed, p) {
+				if err := copyEntryInOneThread(src, dst, seed, p, n); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := dst.Mkdir(p, 0o700); err != nil {
+				return localIn(err)
+			}
+			if err := addTreeInOneThread(src, dst, seed, p, nil, removed, n); err != nil {
+				return err
+			}
+			if err := keepMode(dst, p, fi); err != nil {
+				return err
+			}
+			continue
+		}
+		if err != nil {
+			return localIn(err)
+		}
+		if have.IsDir() && fi.IsDir() {
+			if err := addTreeInOneThread(src, dst, seed, p, nil, removed, n); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// copyTreeInOneThread is copyTree as it was before the workers.
+func copyTreeInOneThread(src, dst *os.Root, seed, name string, skip []string, n *copied) error {
+	f, err := src.Open(name)
+	if err != nil {
+		return localIn(err)
+	}
+	entries, err := f.ReadDir(-1)
+	f.Close()
+	if err != nil {
+		return localIn(err)
+	}
+	for _, e := range entries {
+		if slices.Contains(skip, e.Name()) {
+			continue
+		}
+		if err := copyEntryInOneThread(src, dst, seed, filepath.Join(name, e.Name()), n); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// copyEntryInOneThread is copyEntry as it was before the workers.
+func copyEntryInOneThread(src, dst *os.Root, seed, p string, n *copied) error {
+	fi, err := src.Lstat(p)
+	if err != nil {
+		return localIn(err)
+	}
+	switch mode := fi.Mode(); {
+	case mode&fs.ModeSymlink != 0:
+		target, err := src.Readlink(p)
+		if err != nil {
+			return localIn(err)
+		}
+		if err := dst.Symlink(target, p); err != nil {
+			return localIn(err)
+		}
+	case mode.IsDir():
+		if err := dst.Mkdir(p, 0o700); err != nil {
+			return localIn(err)
+		}
+		if err := copyTreeInOneThread(src, dst, seed, p, nil, n); err != nil {
+			return err
+		}
+		if err := keepMode(dst, p, fi); err != nil {
+			return err
+		}
+	case mode.IsRegular():
+		size, err := copyFile(src, dst, p)
+		if err != nil {
+			return err
+		}
+		n.files++
+		n.bytes += size
+		if err := keepMode(dst, p, fi); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf(textSeedEntry, seed, integration.Printable(exports.HidePath(filepath.ToSlash(p))))
+	}
+	return nil
 }
