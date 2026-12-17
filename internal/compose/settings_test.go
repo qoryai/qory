@@ -12,6 +12,7 @@ import (
 
 	"github.com/qoryai/qory/internal/compose"
 	"github.com/qoryai/qory/internal/config"
+	"github.com/qoryai/qory/internal/prebuild"
 	"github.com/qoryai/qory/internal/stack"
 )
 
@@ -210,24 +211,27 @@ const nodeFragment = `{"hooks": {"Stop": [{"hooks": [
 ]}]}}`
 
 // TestSettingsForWritesNodesPath is $QORY_NODE in a settings fragment: a run with no wall
-// gets the node on the PATH, a walled run the image's /usr/local/bin/node, each as a bare
-// path, in command and in each element of args, as $QORY_HARNESS_HOME is.
-// ${CLAUDE_PROJECT_DIR}, which Claude Code fills in, stays as written.
+// gets the node on the PATH, a walled run the image's /usr/local/bin/node, also with no
+// node on the PATH, each as a bare path, in command and in each element of args, as
+// $QORY_HARNESS_HOME is. ${CLAUDE_PROJECT_DIR}, which Claude Code fills in, stays as
+// written.
 func TestSettingsForWritesNodesPath(t *testing.T) {
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "node"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", bin)
+	empty := t.TempDir()
 	home := "/checkout/.qory/harness"
 	for _, c := range []struct {
-		name   string
-		walled bool
-		node   string
+		name       string
+		walled     bool
+		path, node string
 	}{
-		{"no wall", false, filepath.Join(bin, "node")},
-		{"walled", true, "/usr/local/bin/node"},
+		{"no wall", false, bin, filepath.Join(bin, "node")},
+		{"walled", true, bin, "/usr/local/bin/node"},
+		{"walled, no node on the PATH", true, empty, "/usr/local/bin/node"},
 	} {
+		t.Setenv("PATH", c.path)
 		dir := writeTree(t, map[string]string{
 			stack.FileName: twoModules,
 			"modules/a/settings/claude/settings.json": nodeFragment,
@@ -249,6 +253,14 @@ func TestSettingsForWritesNodesPath(t *testing.T) {
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: settings:\n%s\nwant:\n%s", c.name, indent(t, got), indent(t, want))
 		}
+	}
+}
+
+// TestTheWalledNodeIsThePrebuilds is the walled run's node: the path where qory's prebuild
+// puts node in an image that has none.
+func TestTheWalledNodeIsThePrebuilds(t *testing.T) {
+	if compose.WalledNode != prebuild.NodePath {
+		t.Errorf("the walled node is %s, want prebuild's %s", compose.WalledNode, prebuild.NodePath)
 	}
 }
 

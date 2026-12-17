@@ -66,6 +66,8 @@ the folders above it as they are.
 
 In the home's settings, `$QORY_HARNESS_HOME` becomes the home's path and `$QORY_NODE` the
 path of `node`: `/usr/local/bin/node` behind a wall, the `node` on your `PATH` without one.
+Behind a wall, the image needs node at `/usr/local/bin/node`; qory's prebuild puts it there
+when the image has no node.
 Both are replaced in a hook's `command` and in each element of its `args`. A run with no
 wall whose settings have `$QORY_NODE` stops at the compose when `node` is not on your
 `PATH`.

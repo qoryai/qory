@@ -19,3 +19,6 @@ func SetMergeHook(t interface{ Cleanup(func()) }, before func(path string)) {
 	beforeMerge = before
 	t.Cleanup(func() { beforeMerge = nil })
 }
+
+// WalledNode is [walledNode].
+const WalledNode = walledNode

@@ -23,7 +23,6 @@ import (
 
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/module"
-	"github.com/qoryai/qory/internal/prebuild"
 	"github.com/qoryai/qory/internal/source"
 	"github.com/qoryai/qory/internal/stack"
 )
@@ -201,7 +200,7 @@ type Result struct {
 	// substitution. [Result.MCPFor] renders it for a home.
 	MCP map[string]map[string]any
 	// Node is the absolute path of node that every $QORY_NODE in a settings fragment
-	// becomes: [prebuild.NodePath] for a walled run, the node on the PATH otherwise; ""
+	// becomes: [walledNode] for a walled run, the node on the PATH otherwise; ""
 	// when no fragment has $QORY_NODE.
 	Node string
 	// Instructions are the modules' AGENTS.md files joined by a blank line, or "".
@@ -297,7 +296,8 @@ type Options struct {
 	// holds none. The compose opens such a module's directory before it reads the
 	// manifest, see [Module.Root]. Close the result after the build with [Result.Close].
 	Copies func(dir string) bool
-	// Walled is set for the compose of a walled run, whose Copies copies every module.
+	// Walled is set for the compose of a walled run, whose Copies copies every module. It
+	// also sets [Result.Node] to /usr/local/bin/node, see [walledNode].
 	Walled bool
 	// Hidden is set for the compose of a run whose harness is hidden, whose Copies copies
 	// every module as well, so the home contains no link.
@@ -2108,11 +2108,16 @@ func (r *Result) SettingsFor(runtime, file, home string) map[string]any {
 // with [Result.Node].
 const nodePlaceholder = "$QORY_NODE"
 
-// nodePath is the absolute path of node for a run: [prebuild.NodePath], where the image
+// walledNode is node's path in the image of a walled run, where qory's prebuild puts node
+// in an image that has none. It is prebuild.NodePath, which this package cannot import:
+// prebuild imports it.
+const walledNode = "/usr/local/bin/node"
+
+// nodePath is the absolute path of node for a run: [walledNode], where the image
 // of a walled run has it, or the node on qory's PATH for a run with no wall.
 func nodePath(walled bool) (string, error) {
 	if walled {
-		return prebuild.NodePath, nil
+		return walledNode, nil
 	}
 	return exec.LookPath("node")
 }
