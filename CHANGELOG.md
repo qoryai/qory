@@ -3077,6 +3077,11 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- A walled session on Claude Code that may write now reads outside its working folders
+  without approval: qory sets `permissions.blockReadsOutsideWorkingDirectories` to `false`
+  there. Before, a module that set it to `true` made Claude Code ask before such a read and
+  before a command it cannot parse, such as `node -e`, and a run with no one to answer was
+  denied. A read run keeps the setting.
 - The image build's commands get the variables the harness's modules set, such as pnpm's
   store. Before, pnpm in the run stopped on a store mismatch. Rebuild images built before.
 - The refusal of a branch that moved offers to delete the branch only when the next run

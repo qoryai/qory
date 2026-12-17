@@ -8005,12 +8005,14 @@ output: qory pushes no commit and creates no branch on the forge. This holds als
 whose documents have `access: write` and whose workflow is declared `write-no-push`. With no
 wall, such a run stops with `write_needs_wall`, as a write run does.
 
-On Claude Code, every walled session that may write runs with `permissions.defaultMode`
-set to `bypassPermissions`, over the mode of the composed settings, also when a person is
-at its terminal: Claude Code asks no approval for an edit or a command. The wall, the deny
+On Claude Code, every walled session that may write runs with `permissions.defaultMode` set
+to `bypassPermissions`, over the mode of the composed settings, also when a person is at
+its terminal: Claude Code asks no approval for an edit or a command. The wall, the deny
 rules and the PreToolUse hooks of the composed settings are the limit. qory removes
 `permissions.disableBypassPermissionsMode`, which would turn the mode off, from those
-settings, and sets `disableAllHooks` to `false`, so the agent cannot turn the hooks off in
+settings, sets `permissions.blockReadsOutsideWorkingDirectories` to `false`, so Claude Code
+asks no approval for a read outside the working folders or a command it cannot parse, and
+sets `disableAllHooks` to `false`, so the agent cannot turn the hooks off in
 `/tmp/qory-agent-home/settings.json`, which it can write. A deny rule stops only the tool
 call it names, not the same action through the shell: a deny of `Edit(//workspace/a/**)`
 does not stop `echo x > /workspace/a/f` in `Bash`. The agent's container has the harness
