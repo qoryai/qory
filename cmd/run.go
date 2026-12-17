@@ -1094,6 +1094,11 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				rep, harness, workflows := c.rep, c.harness, c.workflows
 				if !later {
 					composing.launched, composing.launchedConf = &rep, &c.conf
+					// The build's seed step gets the variables the modules export, as the
+					// sessions do.
+					if building != nil {
+						building.moduleEnv = moduleEnv(c.res, at.home)
+					}
 				}
 				// A run from a run code reads the artifact types of a fetched process.yaml, which
 				// the compose did not check.

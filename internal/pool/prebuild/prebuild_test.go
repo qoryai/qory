@@ -557,6 +557,8 @@ type env struct {
 	joins []session.SessionSpec
 	// largest is the run's LargestImageBytes, 0 for none.
 	largest int64
+	// moduleEnv is the run's ModuleEnv, nil for none.
+	moduleEnv []string
 	// docker is the step's StepSettings.Docker; "" is this test program, the fake docker.
 	docker string
 	// changed takes the run's environment places away after the commit's read, as qory
@@ -653,7 +655,7 @@ func (e *env) launchIn(t *testing.T, parent context.Context, stop bool) (buildEn
 		}()
 	}
 	run := testRun(e.script.EnvironmentImage)
-	run.LargestImageBytes = e.largest
+	run.LargestImageBytes, run.ModuleEnv = e.largest, e.moduleEnv
 	return e.buildParts(ctx, run)
 }
 

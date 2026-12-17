@@ -190,6 +190,9 @@ type Run struct {
 	// of the repository's image, before qory adds its tools, in decimal bytes, as docker
 	// image inspect reports it. A larger image stops the build. 0 is no limit.
 	LargestImageBytes int64
+	// ModuleEnv are the variables the harness's modules export, NAME=value, as
+	// [devimage.Options.ModuleEnv]: the seed step's commands get them. nil is none.
+	ModuleEnv []string
 }
 
 // Joiner runs a session behind the wall of an open run, as [session.Run.Join].
@@ -204,7 +207,7 @@ type Joiner interface {
 // no variable of this machine's, none of the run's and no model key: the wall gives it
 // the run's proxy and bundle, and nothing else. It may take [JoinLimit]: past it, the
 // result has TimedOut. Its output goes to the log. It reads
-// r's RunID, places and LargestImageBytes alone, and of s, RunConfig, User, Exec, Limits
+// r's RunID, places, LargestImageBytes and ModuleEnv alone, and of s, RunConfig, User, Exec, Limits
 // and Log; the caller checks that User is set. It returns the
 // session's result, and the error of a session that did not start or that ctx's end
 // stopped, a failure of [contracts.EndCodeBuildPlatformFailed], see [joinError]:
@@ -223,6 +226,13 @@ func (s Settings) JoinBuild(ctx context.Context, j Joiner, r Run, dir string) (*
 	}
 	if r.LargestImageBytes > 0 {
 		st.LargestImageBytes = strconv.FormatInt(r.LargestImageBytes, 10)
+	}
+	if len(r.ModuleEnv) > 0 {
+		env, err := jsonv2.Marshal(r.ModuleEnv)
+		if err != nil {
+			return nil, err
+		}
+		st.ModuleEnv = string(env)
 	}
 	// The session masks its output with the run's mask list, so lines gets it as it is: a
 	// second pass would mask inside a placeholder, such as qory-proxy-password.

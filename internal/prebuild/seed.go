@@ -134,9 +134,10 @@ func Seed(ctx context.Context, p SeedPaths, env []string, out, log io.Writer) er
 	if cfg == nil {
 		return withCause(CauseConfigRefused, errors.New(textNoConfig))
 	}
-	// Behind a wall the commands reach the outside through the run's proxy, which the
-	// container's environment does not set, so the image never keeps it: it comes from
-	// the folder bound at p.Proxy, and the configuration's values win over it.
+	// Behind a wall the commands reach the outside through the run's proxy, and get the
+	// harness modules' variables, which the container's environment does not set, so the
+	// image never keeps them: they come from the folder bound at p.Proxy, and the
+	// configuration's values win over them.
 	proxied, err := proxyEnv(p)
 	if err != nil {
 		return err

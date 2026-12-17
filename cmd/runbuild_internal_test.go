@@ -5,10 +5,14 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/qoryai/forager/event"
+	"github.com/qoryai/integrations/contracts"
+
+	"github.com/qoryai/qory/internal/compose"
 )
 
 // TestTheBuildsCauseIsItsLastLine is a record whose build join, step 3, wrote its lines
@@ -63,5 +67,28 @@ func TestTheBuildsCauseIsItsLastLine(t *testing.T) {
 	}
 	if got := buildCause(t.TempDir()); got != "" {
 		t.Errorf("a record with no session.jsonl has the cause %q", got)
+	}
+}
+
+// TestTheBuildGetsTheModulesVariablesAlone is a compose whose module pnpm exports the
+// store, whose module tools exports a folder of its own, and whose configuration sets a
+// token and decides TOOLS: the build gets the store and the module's folder in the home,
+// never the configuration's variables, which may hold a credential.
+func TestTheBuildGetsTheModulesVariablesAlone(t *testing.T) {
+	res := &compose.Result{
+		Env: map[string]string{
+			"pnpm_config_store_dir": "/tmp/pnpm-store", "TOOL_DIR": "$QORY_HARNESS_HOME/modules/tools",
+			"API_TOKEN": "token-value", "TOOLS": "/opt/tools",
+		},
+		Exported: map[string]string{"pnpm_config_store_dir": "pnpm", "TOOL_DIR": "tools"},
+	}
+	got := moduleEnv(res, "/home/agent/.qory/harness")
+	want := []string{"TOOL_DIR=/home/agent/.qory/harness/modules/tools", "pnpm_config_store_dir=/tmp/pnpm-store"}
+	if !slices.Equal(got, want) {
+		t.Errorf("the build gets %q, want %q", got, want)
+	}
+	b := &runBuild{build: &contracts.Build{ImageDestination: "registry.example/target"}, moduleEnv: got}
+	if r := b.part(); !slices.Equal(r.ModuleEnv, want) {
+		t.Errorf("the build part has %q", r.ModuleEnv)
 	}
 }

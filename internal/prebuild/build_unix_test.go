@@ -1604,6 +1604,41 @@ func TestBuildPinsBuildKit(t *testing.T) {
 	}
 }
 
+// TestBuildBehindAWallPassesTheModulesVariables is a build behind a wall with the
+// variables the harness's modules export: the seed step's container gets them in the
+// file of the folder bound at /qory/proxy, before the proxy's, which win over a module's
+// of the same name; no docker command has them, so the committed image does not keep
+// them. A docker configuration with no proxies binds the folder with them too.
+func TestBuildBehindAWallPassesTheModulesVariables(t *testing.T) {
+	for _, c := range []struct {
+		name, config, want string
+	}{
+		{"proxies", `{"proxies":{"default":{"httpsProxy":"http://172.30.0.1:3128"}}}`,
+			"pnpm_config_store_dir=/tmp/pnpm-store\nHTTPS_PROXY=http://172.30.0.1:3128\nhttps_proxy=http://172.30.0.1:3128\n"},
+		{"no proxies", `{}`, "pnpm_config_store_dir=/tmp/pnpm-store\nHTTPS_PROXY=http://module.example:3128\n"},
+	} {
+		f := newFakes(t)
+		t.Setenv("DOCKER_CONFIG", originalDockerConfig(t, c.config))
+		f.set(t, "start.sh", `src=$(grep '^create' `+f.dir+`/docker.log | sed -n 's/.*source=\([^,]*\),target=\/qory\/proxy,readonly.*/\1/p')
+cat "$src/env" > `+f.dir+`/proxy-env
+`)
+		o := options(t, repository(t, shopConfig), io.Discard, io.Discard)
+		o.Env, o.Walled = os.Environ(), true
+		o.ModuleEnv = []string{"pnpm_config_store_dir=/tmp/pnpm-store", "HTTPS_PROXY=http://module.example:3128"}
+		if _, err := prebuild.Build(t.Context(), o); err != nil {
+			t.Fatalf("%s: Build: %v", c.name, err)
+		}
+		if got := f.read("proxy-env"); got != c.want {
+			t.Errorf("%s: the commands' file is %q, want %q", c.name, got, c.want)
+		}
+		for _, l := range f.calls("docker") {
+			if strings.Contains(l, "pnpm-store") || strings.Contains(l, "module.example") {
+				t.Errorf("%s: docker %s", c.name, l)
+			}
+		}
+	}
+}
+
 // TestBuildBehindAWallPassesTheWallsProxies is a build behind a wall, whose docker
 // configuration has the run's proxies, as the wall's nested Docker writes it, and whose
 // bundle of authorities is in SSL_CERT_FILE and NODE_EXTRA_CA_CERTS: devcontainer build

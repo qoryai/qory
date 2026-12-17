@@ -33,13 +33,14 @@ func TestStepArgsReadBack(t *testing.T) {
 		{Out: "/w/out", RunID: testRunID, ImageDestination: testDestination, User: "1000:1000"},
 		{Out: "/w/out", RunID: testRunID, ImageDestination: testDestination, EnvironmentImage: testEnvImage, User: "1000:1000"},
 		{Out: "/w/out", RunID: testRunID, ImageDestination: testDestination, EnvironmentDestination: testEnvironmentDestination, User: "1000:1000", LargestImageBytes: "9223372036854775807"},
+		{Out: "/w/out", RunID: testRunID, ImageDestination: testDestination, User: "1000:1000", ModuleEnv: `["pnpm_config_store_dir=/tmp/pnpm-store"]`},
 	} {
 		got, err := prebuild.ParseStep(st.Args())
 		if err != nil || got != st {
 			t.Errorf("%q read as %+v, %v; want %+v", st.Args(), got, err, st)
 		}
 	}
-	if args := testStep("/w/out").Args(); slices.Contains(args, "--environment-image") || slices.Contains(args, "--largest-image-bytes") {
+	if args := testStep("/w/out").Args(); slices.Contains(args, "--environment-image") || slices.Contains(args, "--largest-image-bytes") || slices.Contains(args, "--module-env") {
 		t.Errorf("%q has an empty member", args)
 	}
 }
@@ -58,8 +59,8 @@ func TestParseStepErrors(t *testing.T) {
 		args []string
 		want string
 	}{
-		{"removed --agent-image", append(slices.Clone(args), "--agent-image", "x"), "give qory run prebuild-step only --out, --run-id, --image-destination, --environment-destination, --environment-image, --user and --largest-image-bytes: it does not take \"--agent-image\""},
-		{"unknown flag", append(slices.Clone(args), "--tag", "x"), "give qory run prebuild-step only --out, --run-id, --image-destination, --environment-destination, --environment-image, --user and --largest-image-bytes: it does not take "},
+		{"removed --agent-image", append(slices.Clone(args), "--agent-image", "x"), "give qory run prebuild-step only --out, --run-id, --image-destination, --environment-destination, --environment-image, --user, --largest-image-bytes and --module-env: it does not take \"--agent-image\""},
+		{"unknown flag", append(slices.Clone(args), "--tag", "x"), "give qory run prebuild-step only --out, --run-id, --image-destination, --environment-destination, --environment-image, --user, --largest-image-bytes and --module-env: it does not take "},
 		{"a flag twice", append(slices.Clone(args), "--user", "0:0"), "give --user once: qory run prebuild-step got it twice"},
 		{"no value", append(slices.Clone(args), "--environment-image"), "give a value after --environment-image: qory run prebuild-step got none"},
 		{"relative out", testStep("out").Args(), "give qory run prebuild-step --out with an absolute path: it writes its result there"},
@@ -70,6 +71,7 @@ func TestParseStepErrors(t *testing.T) {
 		{"largest +5", append(slices.Clone(args), "--largest-image-bytes", "+5"), largestWant("+5")},
 		{"largest a fraction", append(slices.Clone(args), "--largest-image-bytes", "1.5"), largestWant("1.5")},
 		{"largest above int64", append(slices.Clone(args), "--largest-image-bytes", "9223372036854775808"), largestWant("9223372036854775808")},
+		{"module env not an array", append(slices.Clone(args), "--module-env", "A=b"), "give qory run prebuild-step --module-env a JSON array of NAME=value strings"},
 		{"both environment members", prebuild.Step{Out: "/w", RunID: testRunID, ImageDestination: testDestination, EnvironmentDestination: testEnvironmentDestination, EnvironmentImage: testEnvImage, User: "1:1"}.Args(), "ask Qory Apiary's instance admin: the run has both or neither"},
 	} {
 		if _, err := prebuild.ParseStep(c.args); err == nil || !strings.HasPrefix(err.Error(), c.want) {
@@ -291,6 +293,25 @@ func TestBuildPassesTheLargestImageToTheBuild(t *testing.T) {
 		}
 		if len(e.built) != 1 || e.built[0].LargestImageBytes != largest {
 			t.Errorf("%d: the build was given %+v", largest, e.built)
+		}
+	}
+}
+
+// TestBuildPassesTheModulesVariablesToTheBuild is a run with ModuleEnv: the join takes
+// them in the step's arguments, never in the session's environment, and the step's
+// build is given them; a run without them gives the build none.
+func TestBuildPassesTheModulesVariablesToTheBuild(t *testing.T) {
+	for _, vars := range [][]string{{"npm_config_store_dir=/tmp/pnpm-store", "pnpm_config_store_dir=/tmp/pnpm-store"}, nil} {
+		e := newEnv(t)
+		e.moduleEnv = vars
+		if _, err := e.launch(t, false); err != nil {
+			t.Fatalf("%q: %v", vars, err)
+		}
+		if len(e.built) != 1 || !slices.Equal(e.built[0].ModuleEnv, vars) {
+			t.Errorf("%q: the build was given %+v", vars, e.built)
+		}
+		if len(e.joins) != 1 || len(e.joins[0].Env) != 0 || slices.Contains(e.joins[0].Args, "--module-env") != (vars != nil) {
+			t.Errorf("%q: the join was %+v", vars, e.joins)
 		}
 	}
 }
