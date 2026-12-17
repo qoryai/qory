@@ -328,6 +328,33 @@ func TestARunBuildsItsImageBeforeAnythingReadsIt(t *testing.T) {
 	}
 }
 
+// TestARunsBuildGetsTheModulesVariables is a run that builds, whose module exports a
+// package manager's store: the build join's step gets it in --module-env, and the join's
+// environment stays empty.
+func TestARunsBuildGetsTheModulesVariables(t *testing.T) {
+	files := buildFiles()
+	hello := helloFiles(t)
+	files["modules/hello/qory-module.yaml"] = hello["examples/hello/modules/hello/qory-module.yaml"] + helloScope + "env:\n  pnpm_config_store_dir: /tmp/pnpm-store\n"
+	p := buildRepoWith(t, "read", files)
+	var builds []session.SessionSpec
+	p.buildJoin = func(ctx context.Context, s session.SessionSpec) (*session.Result, error) {
+		builds = append(builds, s)
+		return standIn(t, builtResult, 0)(ctx, s)
+	}
+	r := p.run(t, nil, nil)
+	if r.err != nil {
+		t.Fatalf("%v\n%s", r.err, r.out)
+	}
+	if len(builds) != 1 {
+		t.Fatalf("%d build joins", len(builds))
+	}
+	args := builds[0].Args
+	i := slices.Index(args, "--module-env")
+	if i < 0 || i+1 >= len(args) || args[i+1] != `["pnpm_config_store_dir=/tmp/pnpm-store"]` || len(builds[0].Env) != 0 {
+		t.Errorf("the build join has the arguments %q and the environment %q", args, builds[0].Env)
+	}
+}
+
 // checkoutState is the head, "" for none, and the status of the git checkout dir.
 func checkoutState(t *testing.T, dir string) string {
 	t.Helper()
