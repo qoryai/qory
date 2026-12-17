@@ -301,7 +301,8 @@ type ForagerCredential struct {
 	OAuth            bool
 	KeyPrefixes      []string
 	// Steps is "read" for a credential that the gateway also sets on a step's GET and
-	// HEAD to Hosts and Paths, empty for none. Forager checks the value.
+	// HEAD to Hosts and Paths; on a token request, only when each scope is a pull of one
+	// repository. Empty for none. Forager checks the value.
 	Steps string
 	// Integration is the key of the integration the definition was expanded from,
 	// empty for one of the file's credentials section.
