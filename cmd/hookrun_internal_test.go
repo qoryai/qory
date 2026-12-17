@@ -1268,8 +1268,8 @@ func TestAStopDuringAHookAtTheEndPostsNothing(t *testing.T) {
 }
 
 // TestAHookAtALaterSessionsStartIsRedAndDoesNotRun: in session 2 of a shared run, a hook at
-// before-matrix is red at openHooks with the line of the missing pause, and its program does not
-// run. Once the session ended, the red hook changes the verdict as any red hook does:
+// before-matrix is red at openHooks with the line of hooks that are not built, and its
+// program does not run. Once the session ended, the red hook changes the verdict as any red hook does:
 // changes-requested over passed, and escalate stays escalate.
 func TestAHookAtALaterSessionsStartIsRedAndDoesNotRun(t *testing.T) {
 	point := `{"text":"The hook matrix.sh did not run: ` + causeLater + `.","action":"run_again"}`

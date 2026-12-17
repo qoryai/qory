@@ -3656,10 +3656,15 @@ exit 124, as session 1's setup does. The report beside the home, `<home>-report.
 lists each session's number, runtime and tier map in `sessions`.
 
 qory composes, installs and runs git for the next session only with proof that the session's
-processes stopped: the run has a wall, and no container of the run is kept. Without that
-proof the run closes `failed` before the next session, a run without a push step too, with
-a line that ends `so session <n> does not start; the code is used`. A read run with no wall
-has no such proof, so it ends after session 1 when Qory Apiary starts a session 2. A push
+processes stopped: the run has a wall, and no container of the run is kept. A walled run
+proves it before the next-session request, and a write run also removes the setup container
+then, so no process of the session pushes after Qory Apiary hears that it ended. Without that
+proof the run closes `failed` before the request, a run without a push step too, with a line
+that ends `so session <n> does not start; the code is used`. A removal that fails closes it
+`failed` too, with `Take the work item in again in Qory Apiary.`, then `Session <n> could not
+start: <cause>.` A read
+run with no wall has no such proof, so it ends after session 1 when Qory Apiary starts a
+session 2. A push
 between two sessions needs the same proof, and so does every push of a run with a change
 request; without it the push step fails with `qory run: Take the work item in again in Qory
 Apiary.`, then `A container of the session may still run and write the working folder, so
@@ -6164,10 +6169,8 @@ of the session's workflow:
   setup command in the setup container store nothing in Qory Apiary: no session runs yet, and Forager answers
   each request to the run API that no running session sent with 403
   `run_api_no_session`. The pushes from the session are checked as before.
-- in a later session of a shared run, the setup container runs from session 1 on, and Forager
-  cannot pause it. A hook at the start of a later session is red, never skipped, and its program
-  does not run: `A later session's start hooks are red: its setup container is already
-  running.`, with `Forager has no pause for it.` on the next line.
+- in a later session of a shared run, a hook at its start is red, never skipped, and its
+  program does not run: `Hooks at the start of a later session do not run.`
 
 A run with no run code runs no hook, also one whose `inputs.json` has `qory.workflow`. When qory
 cannot read `hooks.json`, or the file is not valid, the session does not join and the run closes
@@ -7941,7 +7944,9 @@ declared `read` with `access: write`. A read run sees the checkout read-only:
   when the agent starts. A read run's agent cannot reach a service that the setup started:
   the name `qory-setup` does not resolve, so a connection to `qory-setup:5432` fails. A run
   that gets the push step keeps the setup container until its session ended, and qory
-  removes it before the step. Any other run keeps it until the run closes. A workflow with
+  removes it before the step. A walled write run of several sessions whose session keeps no
+  work has it removed before the next-session request. Any other run keeps it until the run
+  closes. A workflow with
   steps before its session is the exception, read or write: qory removes the setup container
   once, after the steps (see [The steps before the session](#the-steps-before-the-session)).
   If a workflow's

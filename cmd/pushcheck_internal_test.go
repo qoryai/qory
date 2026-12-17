@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -857,23 +858,86 @@ func TestTheVerdictRuleOfARunFollowsTheSession(t *testing.T) {
 	refused("no session, passed", p, verdict("passed"), true)
 	refused("no session, escalate", p, verdict("escalate"), true)
 	refused("no session, another POST", p, other, false)
-	p.joining(joinNone, nil)
+	p.joining(joinNone, nil, "")
 	refused("judges false, passed", p, verdict("passed"), true)
 	refused("judges false, escalate", p, verdict("escalate"), false)
 	refused("judges false, another POST", p, other, false)
 	p.joined()
 	refused("after the join, escalate", p, verdict("escalate"), true)
-	p.joining(joinJudges, nil)
+	p.joining(joinJudges, nil, "")
 	refused("judges true, passed", p, verdict("passed"), false)
 	p.joined()
 	refused("after the join of a session that judges", p, verdict("passed"), true)
-	p.joining(joinReviews, nil)
+	p.joining(joinReviews, nil, "")
 	refused("review join, passed", p, verdict("passed"), true)
 	refused("review join, changes-requested", p, verdict("changes-requested"), false)
 	refused("review join, escalate", p, verdict("escalate"), false)
 	refused("review join, another POST", p, other, false)
 	p.joined()
 	refused("after the join of a review session", p, verdict("changes-requested"), true)
+}
+
+// TestAPushCheckGetsTheWorkflowOfTheSessionThatRuns is a push check of session 1's
+// workflow, one between two sessions and one of session 2's: the check's container has
+// QORY_SESSION_WORKFLOW with the workflow of the session that runs, and none between
+// sessions.
+func TestAPushCheckGetsTheWorkflowOfTheSessionThatRuns(t *testing.T) {
+	home := t.TempDir()
+	program := filepath.Join(home, "check")
+	if err := os.WriteFile(program, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var env [][]string
+	engine := func(_ context.Context, argv []string, stdout, _ io.Writer) error {
+		switch argv[1] {
+		case "create":
+			var vars []string
+			for i, a := range argv[:len(argv)-1] {
+				if a == "--env" {
+					vars = append(vars, argv[i+1])
+				}
+			}
+			env = append(env, vars)
+		case "inspect":
+			io.WriteString(stdout, `{"Status":"exited","ExitCode":0,"Error":""}`+"\n")
+		}
+		return nil
+	}
+	p := &runPushChecks{checker: &pushcheck.Checker{
+		Home: home, Checks: []compose.PushCheck{{Type: "spec", Command: []string{program}}},
+		Image: "registry.example/agent:1", User: "1000:1000",
+		Engine: pushcheck.Engine{Command: "docker", Run: engine},
+		Fetch: func(_ context.Context, dir string, _ []string) error {
+			return os.WriteFile(filepath.Join(dir, "index.json"), []byte(`{"version":1,"artifacts":[]}`), 0o644)
+		},
+	}}
+	body := `{"type":"spec","name":"main","files":[{"filename":"spec.md","content_type":"text/markdown","content_base64":"eA=="}]}`
+	push := func() {
+		t.Helper()
+		if r, err := p.runAPICheck(context.Background(), session.RunAPIRequest{Path: "/artifacts", Body: []byte(body)}); r != nil || err != nil {
+			t.Fatalf("the check: %+v, %v", r, err)
+		}
+	}
+	p.joining(joinJudges, nil, "build")
+	push()
+	p.joined()
+	push()
+	p.joining(joinJudges, nil, "verify")
+	push()
+	p.joined()
+	want := [][]string{{"QORY_SESSION_WORKFLOW=build"}, nil, {"QORY_SESSION_WORKFLOW=verify"}}
+	if len(env) != len(want) {
+		t.Fatalf("the variables of the checks' containers are %q, want %q", env, want)
+	}
+	for i := range want {
+		if !slices.Equal(env[i], want[i]) {
+			t.Errorf("the variables of the checks' containers are %q, want %q", env, want)
+			break
+		}
+	}
+	if p.current().Workflow != "" {
+		t.Errorf("the run's checker has the workflow %q, want none", p.current().Workflow)
+	}
 }
 
 // TestAReviewSessionRecordsPassedOnAHeadThatHadPassed is the verdict rule of a review
@@ -950,7 +1014,7 @@ func TestAReviewSessionRecordsPassedOnAHeadThatHadPassed(t *testing.T) {
 	}
 	p := &runPushChecks{}
 	p.limitVerdicts()
-	p.joining(joinReviews, &reviewedHead{head: head, checkout: checkoutDir, workflow: workflow, client: client})
+	p.joining(joinReviews, &reviewedHead{head: head, checkout: checkoutDir, workflow: workflow, client: client}, "")
 	check := func(what string, req session.RunAPIRequest, allowed bool) {
 		t.Helper()
 		r, err := p.runAPICheck(context.Background(), req)
@@ -1080,17 +1144,17 @@ func TestAReviewSessionRecordsPassedOnAHeadThatHadPassed(t *testing.T) {
 		{"no client", &reviewedHead{head: head, checkout: checkoutDir, workflow: workflow}, given("passed", head, workflow)},
 	} {
 		p.joined()
-		p.joining(joinReviews, c.reviewed)
+		p.joining(joinReviews, c.reviewed, "")
 		answer.Store(c.verdict)
 		check(c.what, post("passed"), false)
 	}
 
 	p.joined()
-	p.joining(joinReviews, nil)
+	p.joining(joinReviews, nil, "")
 	answer.Store(given("passed", head, workflow))
 	check("a review session with no reviewed head", post("passed"), false)
 	p.joined()
-	p.joining(joinNone, &reviewedHead{head: head, checkout: checkoutDir, workflow: workflow, client: client})
+	p.joining(joinNone, &reviewedHead{head: head, checkout: checkoutDir, workflow: workflow, client: client}, "")
 	if r, _ := p.runAPICheck(context.Background(), post("passed")); r == nil {
 		t.Error("a session that does not judge recorded passed")
 	}

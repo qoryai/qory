@@ -551,7 +551,7 @@ func specPush(t *testing.T) []byte {
 // gets 422 push_check_failed with the check's findings, a verdict passes unchecked, and
 // the check's container starts from the wall's default image, as the wall's user, with
 // the composed home read-only at its path, a copy of the run's inputs.json read-only at
-// the file's path, and --inputs.
+// the file's path, --inputs, and the run's workflow in QORY_SESSION_WORKFLOW.
 func TestTheAgentsPushIsCheckedBeforeItLeaves(t *testing.T) {
 	docker, log := checkDocker(t, 1, "spec.md: the section Goal is missing\n")
 	p, home := newCheckedRepo(t, docker)
@@ -619,7 +619,7 @@ func TestTheAgentsPushIsCheckedBeforeItLeaves(t *testing.T) {
 	}
 	for _, want := range []string{
 		"--label dev.qory.run=" + p.runID, "--pids-limit 512",
-		"--network none", "--user 1000:1000",
+		"--network none", "--user 1000:1000", "--env QORY_SESSION_WORKFLOW=hello",
 		"--entrypoint " + program + " example.com/agent:1 push spec --inputs " + inputs[2] + " /qory-push-check/files/spec.md",
 	} {
 		if !strings.Contains(created, want) {

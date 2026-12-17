@@ -91,6 +91,68 @@ func numbered() func() (*session.Result, error) {
 	}
 }
 
+// TestASessionThatKeepsNoWorkEndsItsContainersBeforeTheNextSessionRequest is a
+// write-no-push run of two sessions, whose sessions keep no work: after each session, qory
+// proves the agent's stop and removes the setup container before the next-session request.
+// A removal that fails, and an agent's container that may still run, end the run failed,
+// exit 1, after session 1 and before the request, with the line that starts with its fix.
+func TestASessionThatKeepsNoWorkEndsItsContainersBeforeTheNextSessionRequest(t *testing.T) {
+	type order struct {
+		mu    sync.Mutex
+		calls []string
+	}
+	run := func(t *testing.T, kept bool, remove func(context.Context) error) (pushed, *order, int) {
+		t.Helper()
+		p, requests := laterCheckoutRepo(t, "write-no-push", laterAnswer(2, "claude", "example-provider-2", 30))
+		p.noOutput, p.kept, p.removeSetup = true, kept, remove
+		o := &order{}
+		note := func(call string) {
+			o.mu.Lock()
+			defer o.mu.Unlock()
+			o.calls = append(o.calls, call)
+		}
+		p.onCall = note
+		next := p.nextSession
+		p.nextSession = func(ctx context.Context, body []byte) ([]byte, error) {
+			note("next session")
+			return next(ctx, body)
+		}
+		r := p.run(t, func(string) { note("join") }, numbered())
+		return r, o, requests()
+	}
+	t.Run("removed", func(t *testing.T) {
+		r, o, requests := run(t, false, nil)
+		r.wantsClose(t, event.StateSucceeded, 0)
+		var joins []string
+		for i, c := range o.calls {
+			if c == "join" {
+				joins = o.calls[i:]
+				break
+			}
+		}
+		want := []string{"join", "remove setup", "next session", "join", "remove setup", "next session"}
+		if requests != 2 || !slices.Equal(joins, want) {
+			t.Errorf("%d requests, and the calls from session 1's join are %q, want %q\n%s", requests, joins, want, r.out)
+		}
+	})
+	t.Run("removal fails", func(t *testing.T) {
+		r, _, requests := run(t, false, func(context.Context) error { return errors.New("the engine is gone.") })
+		r.wantsClose(t, event.StateFailed, 1)
+		if requests != 0 {
+			t.Errorf("%d next-session requests, want none", requests)
+		}
+		wants(t, r.out, "qory run: Take the work item in again in Qory Apiary.\n  Session 2 could not start: the engine is gone.\n")
+	})
+	t.Run("container kept", func(t *testing.T) {
+		r, _, requests := run(t, true, nil)
+		r.wantsClose(t, event.StateFailed, 1)
+		if requests != 0 {
+			t.Errorf("%d next-session requests, want none", requests)
+		}
+		wants(t, r.out, "qory run: Take the work item in again in Qory Apiary.\n  A container of the session may still run and write the working folder, so session 2 does not start; the code is used\n")
+	})
+}
+
 // TestTheNextSessionStartsAfterThePushOfTheSessionBefore is a write run of two sessions on
 // claude, each of which commits: session 1's commit is on the forge's branch, with its
 // version stored, before session 2 joins; session 2's commit follows it, with a second

@@ -486,6 +486,27 @@ func TestTheContainerIsClosedOff(t *testing.T) {
 	}
 }
 
+// TestTheContainerGetsTheSessionsWorkflow is a check of a checker with the workflow of
+// the session that runs: its container has that workflow in QORY_SESSION_WORKFLOW, and no
+// other variable.
+func TestTheContainerGetsTheSessionsWorkflow(t *testing.T) {
+	f := newFixture(t, "#!/usr/bin/env node")
+	f.c.Workflow = "build"
+	if _, err := f.post(t, "/artifacts", pushBody(t, "spec", [2]string{"spec.md", "x"})); err != nil {
+		t.Fatal(err)
+	}
+	c := f.e.created(t)
+	var env []string
+	for i, a := range c[:len(c)-1] {
+		if a == "--env" {
+			env = append(env, c[i+1])
+		}
+	}
+	if want := []string{pushcheck.WorkflowVariable + "=build"}; !slices.Equal(env, want) {
+		t.Errorf("the create's variables are %q, want %q:\n%s", env, want, strings.Join(c, " "))
+	}
+}
+
 // TestTheContainerRunsUnderTheChecksRuntime is the create's --runtime: before the image
 // when the checker has a runtime, and absent when it has none.
 func TestTheContainerRunsUnderTheChecksRuntime(t *testing.T) {
