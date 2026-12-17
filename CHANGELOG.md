@@ -18,6 +18,8 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Added
 
+- A run that closes `outputs_invalid` names the type of the output that failed as
+  `outputs` in its `dev.qory.run.exited`.
 - A grouped change request on a `qory/` branch is on a branch that qory alone writes: a run
   creates it from its base, and a push to it that finds another head stops with no merge.
 - A session's `inputs.json` has `qory.process`, `qory.trigger` and `qory.started_by`, and

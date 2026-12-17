@@ -470,14 +470,14 @@ func recordIn(version []preparation.Repository, ref string, target *contracts.Ta
 // to the target gets no version, and a line on w, and so does a type that marks pushed-branch
 // of a push to a change request's branch. An output that the outbox does not have is
 // no error: Qory Apiary checks that each required output exists when the stage's last session
-// succeeds.
+// succeeds. An output that fails is an [*outputFailed].
 func (o *runOutputs) ready(w io.Writer, rec *pushRecord, note string) (out []readyOutput, err error) {
 	for _, stage := range o.stage {
 		t := typeOf(o.types, stage.Type)
 		shown := provisioner.ShownType(t.Name)
 		files, found, err := readOutput(o.root, t)
 		if err != nil {
-			return nil, fmt.Errorf(textOutputUnread, shown, shownError(err))
+			return nil, &outputFailed{t.Name, fmt.Errorf(textOutputUnread, shown, shownError(err))}
 		}
 		if !found {
 			continue
@@ -493,17 +493,17 @@ func (o *runOutputs) ready(w io.Writer, rec *pushRecord, note string) (out []rea
 			}
 			content, err := fillOutput(files[0].Content, t, o.target, rec)
 			if err != nil {
-				return nil, err
+				return nil, &outputFailed{t.Name, err}
 			}
 			if err := checkOutput(content, t); err != nil {
-				return nil, err
+				return nil, &outputFailed{t.Name, err}
 			}
 			files[0].Content = content
 		}
 		// The next run reads a delivered output's file to find its start, see [references].
 		for _, f := range files {
 			if t.Send != "" && len(f.Content) > maxStartFile {
-				return nil, fmt.Errorf(textOutputTooBig, shown, maxStartFile, shownText(f.Filename), len(f.Content))
+				return nil, &outputFailed{t.Name, fmt.Errorf(textOutputTooBig, shown, maxStartFile, shownText(f.Filename), len(f.Content))}
 			}
 		}
 		sizes := make([]int64, len(files))
@@ -511,13 +511,24 @@ func (o *runOutputs) ready(w io.Writer, rec *pushRecord, note string) (out []rea
 			sizes[i] = int64(len(f.Content))
 		}
 		if err := runapi.CheckVersion(t.Name, sizes); err != nil {
-			return nil, fmt.Errorf(textOutputUnread, shown, shownError(err))
+			return nil, &outputFailed{t.Name, fmt.Errorf(textOutputUnread, shown, shownError(err))}
 		}
 		push := runapi.Push{Type: t.Name, Name: outputName(t, o.target), Note: note, Files: files}
 		out = append(out, readyOutput{push: push, folder: path.Join(outboxRel, t.Name)})
 	}
 	return out, nil
 }
+
+// outputFailed is the error of an output that fails [runOutputs.ready]: name is the
+// output's type.
+type outputFailed struct {
+	name string
+	err  error
+}
+
+func (e *outputFailed) Error() string { return e.err.Error() }
+
+func (e *outputFailed) Unwrap() error { return e.err }
 
 // targetShown is the target as a line shows it: its address, or its collection when it has no
 // address.

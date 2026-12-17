@@ -4534,7 +4534,8 @@ code `outputs_invalid`. An output that fails after the push adds the line `Befor
 delete branch <write_place.ref> of <path> on <system>.`, indented by two spaces, and the run
 closes `failed` with no end code. A run with no repository checks its outputs once, before it
 stores any version: an output that fails closes the run `failed` with the end code
-`outputs_invalid`. A store that fails at the run API closes the run `failed` with
+`outputs_invalid`. A run that closes `outputs_invalid` has `outputs` in its
+`dev.qory.run.exited`: the type of the output that failed. A store that fails at the run API closes the run `failed` with
 the end code `run_api_failed`. A version over the limit of a request, which qory does not
 send, and any other failure after a version was stored close it with no end code. An output
 that fails one of these stops the step before any version is stored:
