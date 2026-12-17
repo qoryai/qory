@@ -16,11 +16,14 @@ import (
 
 // The words of the head check before a push. The text is the one of the submit step's
 // contract: the branch, the repository, and the three commits that the person compares. A
-// head that is not there reads "none".
+// head that is not there reads "none". The texts with "delete" are for a branch that the next
+// run can create again, [HeadChanged.Deletable].
 const (
 	textHeadChanged  = "qory run: Set the branch to the expected commit or delete it; its head is not that commit.\n  Branch %[1]s. Repository %[2]s/%[3]s. Head: %[4]s. Expected: %[5]s, %[6]s. qory did not push."
+	textHeadSet      = "qory run: Set the branch to the expected commit; its head is not that commit.\n  Branch %[1]s. Repository %[2]s/%[3]s. Head: %[4]s. Expected: %[5]s, %[6]s. qory did not push."
 	textHeadMissing  = "qory run: Create the branch at the expected commit on the forge; it is not there.\n  Branch %[1]s. Repository %[2]s/%[3]s. Head: %[4]s. Expected: %[5]s, %[6]s. qory did not push.\n  Run git push <remote> %[5]s:refs/heads/%[1]s, where <remote> is the remote that points to %[2]s/%[3]s; fetch the commit first if the checkout has no such commit."
 	textHeadLoss     = "\n  Setting the branch to that commit or deleting it loses the commits on it that no version has."
+	textHeadSetLoss  = "\n  Setting the branch to that commit loses the commits on it that no version has."
 	textHeadRecorded = "\n  Expected is this run's last push: %s works only if Qory Apiary recorded that push."
 	textHeadStart    = "the start commit"
 	textHeadLastPush = "this run's last push"
@@ -37,9 +40,10 @@ type HeadChanged struct {
 	Branch, System, Path string
 	// Head is the branch's head at the forge, "" when the branch is missing. Expected is the
 	// commit the run expected, and LastPush is whether it is the run's last push, not
-	// its start commit.
-	Head, Expected string
-	LastPush       bool
+	// its start commit. Deletable is whether the next run creates the branch again when a
+	// person deletes it, as [WorkBranch.headChanged] says.
+	Head, Expected      string
+	LastPush, Deletable bool
 }
 
 // Error is the refusal's text.
@@ -51,14 +55,14 @@ func (e *HeadChanged) Error() string {
 	if e.LastPush {
 		from = textHeadLastPush
 	}
-	format := textHeadChanged
-	if e.Head == "" {
-		format = textHeadMissing
+	format, loss := textHeadSet, textHeadSetLoss
+	switch {
+	case e.Head == "":
+		format, loss = textHeadMissing, ""
+	case e.Deletable:
+		format, loss = textHeadChanged, textHeadLoss
 	}
-	text := fmt.Sprintf(format, e.Branch, shownPath(e.System), shownPath(e.Path), head, e.Expected, from)
-	if e.Head != "" {
-		text += textHeadLoss
-	}
+	text := fmt.Sprintf(format, e.Branch, shownPath(e.System), shownPath(e.Path), head, e.Expected, from) + loss
 	if e.LastPush {
 		action := "moving the branch to it"
 		if e.Head == "" {
@@ -217,7 +221,7 @@ func checkHead(ctx context.Context, read gitRunner, dir string, b *WorkBranch, r
 	if err != nil {
 		return headCheck{}, fmt.Errorf(textHeadNoRead, shownPath(r.Path), shownPath(b.system), integration.Printable(exports.HideURLError(err).Error()))
 	}
-	changed := &HeadChanged{Branch: b.RefOf(r), System: b.system, Path: r.Path, Head: got, Expected: r.Commit, LastPush: r.Commit != r.Start}
+	changed := b.headChanged(r, b.RefOf(r), got)
 	switch {
 	case got == r.Commit:
 		return headCheck{}, nil
@@ -265,6 +269,15 @@ func checkHead(ctx context.Context, read gitRunner, dir string, b *WorkBranch, r
 		}
 	}
 	return headCheck{lease: got}, nil
+}
+
+// headChanged is the refusal of the push of r to the branch ref, whose head is head. The branch
+// is deletable when it is no person's branch, the run has not pushed yet, and it started at the
+// checkout, as [WorkBranch.fresh] says: the next run creates it again. After a push of this run,
+// Qory Apiary lists that push, so the next run refuses a missing branch.
+func (b *WorkBranch) headChanged(r WorkRepository, ref, head string) *HeadChanged {
+	return &HeadChanged{Branch: ref, System: b.system, Path: r.Path, Head: head, Expected: r.Commit,
+		LastPush: r.Commit != r.Start, Deletable: !r.Listed && r.Commit == r.Start && b.fresh(b.system, r.Path)}
 }
 
 // headSpanLimit is the most commits that a recorded head has and the start commit does not, that

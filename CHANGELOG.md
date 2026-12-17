@@ -3071,6 +3071,15 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- The refusal of a branch that moved offers to delete the branch only when the next run
+  creates it again. Before, it offered that also for a work item with pushed commits, whose
+  next run then stopped on the missing branch.
+- The session that writes the locked checks may run `<versions> time <type> <N>` for a locked
+  type, and `<versions> time`. No rule allowed them, so the run could not take the time of
+  the lock it pushed.
+- A run of a work item with pushed commits and no version starts at the newest pushed commit,
+  also after main moved past it, and merges main in before the first session. Before, it
+  started at main's head, and its push failed with `push_head_changed`.
 - The session that writes the locked checks may run `<checks> end <folder>/ --inputs
   <inputs>`, which moves its `fault.json` to the outbox. No rule allowed it, so a run whose
   checks script was refused ended as an escalate and not as a fault of Qory.

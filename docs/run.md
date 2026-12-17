@@ -2689,8 +2689,10 @@ Then the run moves to the newest commit that an earlier run pushed to the write 
 a person did not cancel that run and the commit descends from the start commit. qory reads
 these commits from `pushed_commits` in the response to `GET /work-item`, which lists each
 commit of the work item's earlier runs, ordered by run number and then by push order, with
-the place it moved, and marks the commits of cancelled runs. A commit of a cancelled run, and a commit that does not descend from the start
-commit, moves the run nowhere.
+the place it moved, and marks the commits of cancelled runs. A commit of a cancelled run, and a commit that does not descend from the
+version's commit, moves the run nowhere. With no version's commit, the run moves to the newest
+pushed commit even when it does not descend from `target_version`: a run that merges the base
+first brings main in (see [The merge of the base](#the-merge-of-the-base)).
 
 A run whose start version is the one that a gate approved (step 2) starts at that version's
 commit, and then moves only to the newest commit that a later stage pushed. A later stage
@@ -2709,7 +2711,8 @@ A work item in no stage is the same. When no version is approved, or the approve
 does not count, the run starts at the checkout at `target_version` (step 3) and moves as the
 rule above says.
 
-When the run stays below a commit that another run pushed, its push fails with the end code
+When the run stays at a version's commit below a commit that another run pushed, its push
+fails with the end code
 `push_head_changed`, because the branch at the forge is at that commit. The push replaces a
 head with a lease only when a person cancelled the run that pushed it, or when the run which
 wrote the approved version pushed it and no version confirms it. The lease push never drops a
@@ -4282,17 +4285,17 @@ is stored. The branch is then past every version of the target's artifact. When 
 Apiary has no record of the push (see The report of a push), the head of the branch is past
 the commit the next run starts at, and the next run ends `failed` with the end code
 `push_head_changed`, with the line that [The head check](#the-head-check) lists. To go on,
-delete the branch, or move it back to the commit that the second line of that text shows
-after `Expected:`. Both lose the commits on the branch that no version has. Moving it back works
+move the branch back to the commit that the second line of that text shows after
+`Expected:`, or delete it when the text offers that. Both lose the commits on the branch that no version has. Moving it back works
 when the `Expected:` line shows `the start commit`. When it shows `this run's last
-push`, the next run starts at the newest push that Qory Apiary recorded: moving the branch
-back works only when Apiary recorded that push, and otherwise the next run stops at the head check
-again, so delete the branch. A branch that is not on the forge, with `Head: none`, cannot be deleted:
+push`, the text does not offer the deletion, and the next run starts at the newest push that
+Qory Apiary recorded: moving the branch back works only when Apiary recorded that push, and
+otherwise the next run stops at the head check again, with `the start commit`. A branch that is not on the forge, with `Head: none`, cannot be deleted:
 the line starts with `Create the branch at the expected commit on the forge; it is not
 there.` and has the `git push` command that creates it. It occurs when the work item has a
-version or a pushed commit and the forge has no such branch. When the work item has no
-version, the next run creates a deleted branch at `target_version`, not at the commit that
-the deleted branch had; with a version, it starts from the last one.
+version or a pushed commit and the forge has no such branch. After a deletion that the text
+offered, the next run creates the branch at `target_version`, not at the commit that the
+deleted branch had.
 
 On a run that can push, each of these lines stops the run after the setup, before the
 agent starts, and closes it `failed` with `no_session`:
@@ -4324,7 +4327,11 @@ Each of these lines fails the step. `<commit>` is the commit's first 12 characte
   line indented by two spaces: `Branch <write_place.ref>. Repository <system>/<path>. Head:
   <head>. Expected: <commit>, <the start commit or this run's last push>. qory did not push.`
   Both commits are in full. Line 3 of the text, indented by two spaces, is `Setting the
-  branch to that commit or deleting it loses the commits on it that no version has.` For
+  branch to that commit or deleting it loses the commits on it that no version has.` The text
+  offers to delete the branch only when the next run creates it again: it is no person's
+  branch, and the work item has no version of the repository and no pushed commit of a run
+  that a person did not cancel. Otherwise line 1 is `Set the branch to the expected commit;
+  its head is not that commit.`, and line 3 has no `or deleting it`. For
   `this run's last push`, line 4 is `Expected is this run's last push: moving the branch to
   it works only if Qory Apiary recorded that push.` When the branch is not on the forge, the
   text starts with `Create the branch at the expected commit on the forge; it is not there.`,
@@ -4428,7 +4435,7 @@ credential alone. The result is one of these:
   10000 commits that the start commit does not have) or the branch missing where the run did
   not start at the checkout:
   qory pushes nothing, and the step fails with the line in the list above, which starts with
-  `Set the branch to the expected commit or delete it`, or with `Create the branch at the
+  `Set the branch to the expected commit`, or with `Create the branch at the
   expected commit on the forge` for a missing branch.
 
 A push that the forge rejects with the status `[rejected]`, such as a lease that no longer
@@ -8825,7 +8832,8 @@ On Claude Code, qory changes the session's composed settings:
     `/qory/qory run verdict changes-requested --points <folder>/points.json`;
   - `/qory/qory artifact push questions <folder>/questions.json`. No other type is pushed
     from the session: the checks script pushes the lock;
-  - `<versions> compare questions <N> <folder>/questions.json`;
+  - `<versions> compare questions <N> <folder>/questions.json`, `<versions> time <type> <N>`
+    for each locked type, and `<versions> time`;
   - git in four forms: `git status --porcelain --untracked-files=all`, `git diff
     --name-only --no-renames <commit>`, `git stash push --include-untracked -- ':/'
     ':!/.qory'`, and `git reset --keep <commit>`, the last two as `step begin` prints them.
