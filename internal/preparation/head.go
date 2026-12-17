@@ -272,12 +272,12 @@ func checkHead(ctx context.Context, read gitRunner, dir string, b *WorkBranch, r
 }
 
 // headChanged is the refusal of the push of r to the branch ref, whose head is head. The branch
-// is deletable when it is no person's branch and the run started at the checkout, as
-// [WorkBranch.fresh] says: the next run creates it again, as long as Qory Apiary has no record
-// of a push of this run.
+// is deletable when it is no person's branch, the run has not pushed yet, and it started at the
+// checkout, as [WorkBranch.fresh] says: the next run creates it again. After a push of this run,
+// Qory Apiary lists that push, so the next run refuses a missing branch.
 func (b *WorkBranch) headChanged(r WorkRepository, ref, head string) *HeadChanged {
 	return &HeadChanged{Branch: ref, System: b.system, Path: r.Path, Head: head, Expected: r.Commit,
-		LastPush: r.Commit != r.Start, Deletable: !r.Listed && b.fresh(b.system, r.Path)}
+		LastPush: r.Commit != r.Start, Deletable: !r.Listed && r.Commit == r.Start && b.fresh(b.system, r.Path)}
 }
 
 // headSpanLimit is the most commits that a recorded head has and the start commit does not, that

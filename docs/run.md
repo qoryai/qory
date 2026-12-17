@@ -2691,8 +2691,8 @@ these commits from `pushed_commits` in the response to `GET /work-item`, which l
 commit of the work item's earlier runs, ordered by run number and then by push order, with
 the place it moved, and marks the commits of cancelled runs. A commit of a cancelled run, and a commit that does not descend from the
 version's commit, moves the run nowhere. With no version's commit, the run moves to the newest
-pushed commit even when it does not descend from `target_version`: the merge of the base
-before the first session brings main in (see [The merge of the base](#the-merge-of-the-base)).
+pushed commit even when it does not descend from `target_version`: a run that merges the base
+first brings main in (see [The merge of the base](#the-merge-of-the-base)).
 
 A run whose start version is the one that a gate approved (step 2) starts at that version's
 commit, and then moves only to the newest commit that a later stage pushed. A later stage
@@ -4283,9 +4283,9 @@ the commit the next run starts at, and the next run ends `failed` with the end c
 move the branch back to the commit that the second line of that text shows after
 `Expected:`, or delete it when the text offers that. Both lose the commits on the branch that no version has. Moving it back works
 when the `Expected:` line shows `the start commit`. When it shows `this run's last
-push`, the next run starts at the newest push that Qory Apiary recorded: moving the branch
-back works only when Apiary recorded that push, and otherwise the next run stops at the head check
-again, so delete the branch when the text offers that. A branch that is not on the forge, with `Head: none`, cannot be deleted:
+push`, the text does not offer the deletion, and the next run starts at the newest push that
+Qory Apiary recorded: moving the branch back works only when Apiary recorded that push, and
+otherwise the next run stops at the head check again, with `the start commit`. A branch that is not on the forge, with `Head: none`, cannot be deleted:
 the line starts with `Create the branch at the expected commit on the forge; it is not
 there.` and has the `git push` command that creates it. It occurs when the work item has a
 version or a pushed commit and the forge has no such branch. After a deletion that the text

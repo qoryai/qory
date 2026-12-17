@@ -171,23 +171,36 @@ func TestAHeadThatAnotherPushMovedStopsThePush(t *testing.T) {
 }
 
 // TestOnlyABranchTheNextRunCreatesOffersItsDeletion is a head that another push moved: a first
-// run's refusal offers to delete the branch, and that of a work item with a pushed commit, which
-// the next run would refuse with no branch, and that of a person's branch do not.
+// run's refusal offers to delete the branch, and that of a work item with a pushed commit, that
+// after the run's own push, both of which the next run would refuse with no branch, and that of
+// a person's branch do not.
 func TestOnlyABranchTheNextRunCreatesOffersItsDeletion(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		setup  func(b *WorkBranch)
+		own    bool // the run pushed before the other push moved the branch
 		delete bool
 	}{
-		{"a first run", func(*WorkBranch) {}, true},
+		{"a first run", func(*WorkBranch) {}, false, true},
 		{"a pushed commit", func(b *WorkBranch) {
 			b.Pushed = []Landed{{System: "git.example.com", Path: "acme/shop", Commit: b.Repositories[0].Commit}}
-		}, false},
+		}, false, false},
+		{"moved after the run's own push", func(*WorkBranch) {}, true, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir, b, base := onBranchIn(t, "acme/shop")
 			c.setup(b)
-			bareCommit(t, filepath.Join(base, "acme", "shop.git"), b.Ref, b.Repositories[0].Commit, "another push")
+			bare := filepath.Join(base, "acme", "shop.git")
+			head := b.Repositories[0].Commit
+			if c.own {
+				leave(t, dir)
+				if _, _, err := pushOf(dir, b); err != nil {
+					t.Fatalf("the run's push: %v", err)
+				}
+				head = run(t, bare, "rev-parse", b.Ref)
+				write(t, filepath.Join(dir, "more.txt"), "more\n")
+			}
+			bareCommit(t, bare, b.Ref, head, "another push")
 			leave(t, dir)
 			_, _, err := pushOf(dir, b)
 			if changed := headError(t, err); changed.Deletable != c.delete || strings.Contains(err.Error(), "delet") != c.delete {
@@ -972,7 +985,6 @@ func TestTheRefusalOfAMovedBranchSaysWhatIsLostAndWhatApiaryRecorded(t *testing.
 		want string
 	}{
 		{"moved, start commit", &HeadChanged{Head: head, Deletable: true}, fixMoved + line2(head, "the start commit") + loss},
-		{"moved, last push", &HeadChanged{Head: head, LastPush: true, Deletable: true}, fixMoved + line2(head, "this run's last push") + loss + recorded},
 		{"moved, start commit, kept commits", &HeadChanged{Head: head}, fixSet + line2(head, "the start commit") + setLoss},
 		{"moved, last push, kept commits", &HeadChanged{Head: head, LastPush: true}, fixSet + line2(head, "this run's last push") + setLoss + recorded},
 		{"missing, deletable", &HeadChanged{Deletable: true}, fixMissing + line2("none", "the start commit") + fmt.Sprintf(push, expected)},

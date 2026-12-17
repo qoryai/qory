@@ -347,9 +347,8 @@ func fetchBranchCommit(ctx context.Context, git gitRunner, dest, system, path st
 // at dest is at the target version: the commit of [WorkBranch.Version], or, when
 // [WorkBranch.Pushed] has a newer commit of the repository whose history has that commit,
 // the pushed commit, which it also sets in the version. With no commit in the version it is
-// the newest pushed commit, whether or not it descends from the target version: the merge of
-// the target before the first session brings the target in. It is "" for a repository with
-// neither.
+// the newest pushed commit, whether or not it descends from the target version: a run that
+// merges the base first brings the target in. It is "" for a repository with neither.
 //
 // With [WorkBranch.Approved] only a commit that is [Landed.Later] counts as pushed, and a
 // repository with no commit in the version has no start. The start stays at the version's
@@ -400,12 +399,14 @@ func (b *WorkBranch) startOf(ctx context.Context, git gitRunner, dest, system, p
 		}
 		return "", fmt.Errorf(textPushedGone, b.Ref, shortCommit(pushed), integration.Printable(exports.Value(path, false)), integration.Printable(exports.Value(system, false)))
 	}
-	above, err := h.descends(ctx, base, pushed)
-	if err != nil {
-		return "", notAtCommit(path, system, pushed, err)
-	}
-	if !above && commit != "" {
-		return commit, nil
+	if commit != "" {
+		above, err := h.descends(ctx, base, pushed)
+		if err != nil {
+			return "", notAtCommit(path, system, pushed, err)
+		}
+		if !above {
+			return commit, nil
+		}
 	}
 	if b.Approved {
 		line, err := h.line(ctx, base, pushed)
