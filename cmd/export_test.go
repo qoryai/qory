@@ -901,8 +901,9 @@ func (n *nowhere) Findings(ctx context.Context) ([]byte, error) {
 }
 
 // PostFindings is [session.Run.PostFindings] of the run: Nowhere.PostFindings, else an
-// answer that numbers each raise of the body f1, f2 and so on. After Close it returns an
-// error that wraps [session.ErrRunClosed].
+// answer that numbers each raise of the body f1, f2 and so on, and counts each blocking
+// raise as open on its stage. After Close it returns an error that wraps
+// [session.ErrRunClosed].
 func (n *nowhere) PostFindings(ctx context.Context, body []byte) ([]byte, error) {
 	if n.ended {
 		return nil, fmt.Errorf("Open another run to post the findings: %w.", session.ErrRunClosed)
@@ -915,10 +916,17 @@ func (n *nowhere) PostFindings(ctx context.Context, body []byte) ([]byte, error)
 		return nil, err
 	}
 	var answer contracts.FindingsPostAnswer
+	open := map[string]int{}
 	for _, e := range post.Events {
 		if e.Kind == "raise" {
 			answer.Created = append(answer.Created, contracts.FindingCreated{Ref: e.Ref, ID: fmt.Sprintf("f%d", len(answer.Created)+1)})
+			if e.Severity == "blocking" {
+				open[e.Stage]++
+			}
 		}
+	}
+	for _, stage := range slices.Sorted(maps.Keys(open)) {
+		answer.OpenBlocking = append(answer.OpenBlocking, contracts.FindingsOpenBlocking{Stage: stage, Count: open[stage]})
 	}
 	return json.Marshal(answer)
 }

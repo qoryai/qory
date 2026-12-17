@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -29,8 +30,10 @@ import (
 	"github.com/qoryai/qory/internal/hookrun"
 	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/render"
+	"github.com/qoryai/qory/internal/reviewround"
 	"github.com/qoryai/qory/internal/runapi"
 	"github.com/qoryai/qory/internal/secretmask"
+	"github.com/qoryai/qory/internal/suite"
 )
 
 // hookStep is a host step that a [hookFakeRun] started: its kind, name, lines and end.
@@ -166,6 +169,12 @@ func newHookCase(t *testing.T, files map[string]string, hooks ...compose.Hook) *
 		c.ran = append(c.ran, g)
 		cmd := exec.CommandContext(ctx, g.Session.Command, g.Session.Args...)
 		cmd.Dir, cmd.Stdout, cmd.Stderr = g.Session.Dir, g.Output, g.Output
+		// The program gets the path of an enrich hook's notes, as in its container.
+		for _, e := range g.Session.Env {
+			if strings.HasPrefix(e, envHookNotes+"=") {
+				cmd.Env = append(os.Environ(), e)
+			}
+		}
 		cmd.WaitDelay = time.Second
 		err := cmd.Run()
 		var exit *exec.ExitError
@@ -912,33 +921,47 @@ func TestRecordsThatCannotBeWrittenAreALine(t *testing.T) {
 	}
 }
 
-// TestAnAgentHookEntryIsRedWithItsLine: an agent hook of a kind other than review does not run
-// and is not skipped: it is red, with the line that agent hooks are not built yet and the fix
-// to remove it, and the verdict changes with a run_again point.
-func TestAnAgentHookEntryIsRedWithItsLine(t *testing.T) {
-	agent := compose.Hook{
-		Workflow: "review-changes", At: "after-review-round", PointAt: hookrun.PointEnd, Kind: "enrich",
-		Name: "licence-reviewer", Agent: "licence-reviewer", Required: true, TimeoutSeconds: 600, Index: 0,
-	}
-	hc := newHookCase(t, nil, agent)
-	hc.end(t, hc.open(t))
-	if len(hc.ran) != 0 {
-		t.Errorf("%d containers ran", len(hc.ran))
-	}
-	r := hc.records(t)
-	if len(r) != 1 || r[0].Verdict != hookrun.Red || r[0].Cause != "agent hooks are not built yet" ||
-		r[0].Findings[0].Fix != "Remove the agent hook licence-reviewer from the stack's hooks." {
-		t.Errorf("records %+v", r)
-	}
-	if strings.Contains(textHookAgent, "\n") {
-		t.Errorf("the agent hook's text %q has more than one line", textHookAgent)
-	}
-	if !strings.Contains(hc.logged(), "qory run: Agent hook licence-reviewer did not run: agent hooks are not built yet.\n") {
-		t.Errorf("the lines:\n%s", hc.logged())
-	}
-	if posted := hc.api.verdicts(); len(posted) != 1 || !strings.Contains(posted[0], `"verdict":"changes-requested"`) ||
-		!strings.Contains(posted[0], `"action":"run_again"`) {
-		t.Errorf("posted %q", posted)
+// TestAnAgentHookAtTheStartIsRed: an agent hook at a start point that reaches a run, in session
+// 1 and in a later session, does not run and is red at openHooks with the line to move it to an
+// end point. A program hook beside it at session 1's start still runs.
+func TestAnAgentHookAtTheStartIsRed(t *testing.T) {
+	for _, number := range []int{1, 2} {
+		t.Run(fmt.Sprint(number), func(t *testing.T) {
+			agent := compose.Hook{
+				Workflow: "verify-implementation", At: "before-matrix", PointAt: hookrun.PointStart, Kind: "check",
+				Name: "licence-reviewer", Agent: "licence-reviewer", Required: true, TimeoutSeconds: 600, Index: 0,
+			}
+			program := compose.Hook{
+				Workflow: "verify-implementation", At: "before-matrix", PointAt: hookrun.PointStart, Kind: "check",
+				Name: "matrix.sh", Run: []string{"scripts/matrix.sh"}, Required: true, TimeoutSeconds: 600, Index: 1,
+			}
+			hc := newHookCase(t, map[string]string{"scripts/matrix.sh": "#!/bin/sh\nexit 0\n"}, agent, program)
+			hc.setup.workflow, hc.setup.number = "verify-implementation", number
+			hc.end(t, hc.open(t))
+			// In a later session no hook at the start runs.
+			want := 0
+			if number == 1 {
+				want = 1
+			}
+			if len(hc.ran) != want {
+				t.Errorf("%d containers ran, want %d", len(hc.ran), want)
+			}
+			line := "qory run: Move the agent hook licence-reviewer to an end point: an agent hook runs only at the end of a session.\n"
+			if !strings.Contains(hc.logged(), line) {
+				t.Errorf("the lines:\n%s", hc.logged())
+			}
+			r := hc.records(t)
+			if len(r) != 2 || r[0].Name != "licence-reviewer" || r[0].Verdict != hookrun.Red ||
+				r[0].Cause != "an agent hook runs only at the end of a session" ||
+				r[0].Findings[0].Fix != "Move the agent hook licence-reviewer to an end point." {
+				t.Fatalf("records %+v", r)
+			}
+			// The program hook passes in session 1; in a later session it is red and does not run.
+			if number == 1 && (r[1].Name != "matrix.sh" || r[1].Verdict != hookrun.Green) ||
+				number > 1 && (r[1].Name != "matrix.sh" || r[1].Verdict != hookrun.Red || r[1].Cause != causeLater) {
+				t.Errorf("the program hook's record %+v", r[1])
+			}
+		})
 	}
 }
 
@@ -974,40 +997,6 @@ func readTarget(t *testing.T, dir string) string {
 	return lib
 }
 
-// TestAReviewHookIsRedWithItsLine: a review hook, with run, which compose accepts, or with agent,
-// is red with the line that review hooks are not built yet and the fix to remove it: its program
-// is not read and does not run, and the verdict changes with a run_again point.
-func TestAReviewHookIsRedWithItsLine(t *testing.T) {
-	withRun := checkHook(0, "review.sh", "scripts/review.sh")
-	withRun.Kind = "review"
-	withAgent := compose.Hook{
-		Workflow: "review-changes", At: "after-review-round", PointAt: hookrun.PointEnd, Kind: "review",
-		Name: "licence-reviewer", Agent: "licence-reviewer", Required: true, TimeoutSeconds: 600, Index: 0,
-	}
-	for _, hook := range []compose.Hook{withRun, withAgent} {
-		t.Run(hook.Name, func(t *testing.T) {
-			hc := newHookCase(t, map[string]string{"scripts/review.sh": "#!/bin/sh\nexit 0\n"}, hook)
-			hc.end(t, hc.open(t))
-			if _, err := os.Lstat(filepath.Join(hc.setup.run.Dir(), hookrun.Folder, "1", "0")); len(hc.ran) != 0 || err == nil {
-				t.Errorf("%d containers ran, the program read: %v", len(hc.ran), err == nil)
-			}
-			if r := hc.records(t); len(r) != 1 || r[0].Verdict != hookrun.Red || r[0].Cause != causeReview ||
-				r[0].Findings[0].Fix != "Remove the review hook "+hook.Name+" from the stack's hooks." {
-				t.Errorf("records %+v", r)
-			}
-			if strings.Contains(textHookReview, "\n") {
-				t.Errorf("the review hook's text %q has more than one line", textHookReview)
-			}
-			if want := "qory run: Review hook " + hook.Name + " did not run: review hooks are not built yet.\n"; !strings.Contains(hc.logged(), want) {
-				t.Errorf("the lines:\n%s", hc.logged())
-			}
-			if posted := hc.api.verdicts(); len(posted) != 1 || !strings.Contains(posted[0], `"verdict":"changes-requested"`) {
-				t.Errorf("posted %q", posted)
-			}
-		})
-	}
-}
-
 // TestARunWithNoWallMakesEachHookRed: no hook runs on this machine: each is red, with its line,
 // and no container starts.
 func TestARunWithNoWallMakesEachHookRed(t *testing.T) {
@@ -1032,33 +1021,42 @@ func TestARunWithNoWallMakesEachHookRed(t *testing.T) {
 	}
 }
 
-// TestAHookAtTheStartRunsBeforeTheJoin: a hook at before-matrix, the start of verify-a-ticket,
-// runs at session 1's openHooks, before the join, with its program from the hooks' commit, not
-// from a later commit at HEAD, and its red result changes the session's verdict once the
-// session ended.
+// TestAHookAtTheStartRunsBeforeTheJoin: a hook at before-matrix, the start of
+// verify-implementation, runs at session 1's openHooks, before the join, with its program from
+// the hooks' commit, not from a later commit at HEAD, and its red result changes the session's
+// verdict once the session ended. It does so also when the run's stage has the workflow.
 func TestAHookAtTheStartRunsBeforeTheJoin(t *testing.T) {
-	hook := compose.Hook{
-		Workflow: "verify-a-ticket", At: "before-matrix", PointAt: hookrun.PointStart, Kind: "check",
-		Name: "matrix.sh", Run: []string{"scripts/matrix.sh"}, Required: true, TimeoutSeconds: 600, Index: 0,
+	for _, stage := range [][]string{nil, {"record-demos", "verify-implementation"}} {
+		t.Run(fmt.Sprint(len(stage)), func(t *testing.T) {
+			hc := newHookCase(t, map[string]string{"scripts/matrix.sh": "#!/bin/sh\necho start\nexit 3\n"}, matrixHook(0, "verify-implementation"))
+			hookFile(t, hc.checkout, "scripts/matrix.sh", "#!/bin/sh\necho later\nexit 0\n")
+			hookGit(t, hc.checkout, "commit", "--quiet", "-am", "a later session's change")
+			hc.setup.workflow, hc.setup.stage, hc.setup.ran = "verify-implementation", stage, &stageStarts{}
+			h := hc.open(t)
+			if len(hc.ran) != 1 {
+				t.Fatalf("%d hooks ran before the join, want 1", len(hc.ran))
+			}
+			if hc.removed != 0 {
+				t.Error("the setup container was removed before the join")
+			}
+			hc.end(t, h)
+			if !strings.Contains(hc.logged(), "start\n") {
+				t.Errorf("the hook printed:\n%s", hc.logged())
+			}
+			want := `{"verdict":"changes-requested","points":[{"text":"The hook matrix.sh failed: it exited with status 3.","action":"run_again"}]}`
+			if posted := hc.api.verdicts(); len(posted) != 1 || posted[0] != want {
+				t.Errorf("posted %q, want %s", posted, want)
+			}
+		})
 	}
-	hc := newHookCase(t, map[string]string{"scripts/matrix.sh": "#!/bin/sh\necho start\nexit 3\n"}, hook)
-	hookFile(t, hc.checkout, "scripts/matrix.sh", "#!/bin/sh\necho later\nexit 0\n")
-	hookGit(t, hc.checkout, "commit", "--quiet", "-am", "a later session's change")
-	hc.setup.workflow = "verify-a-ticket"
-	h := hc.open(t)
-	if len(hc.ran) != 1 {
-		t.Fatalf("%d hooks ran before the join, want 1", len(hc.ran))
-	}
-	if hc.removed != 0 {
-		t.Error("the setup container was removed before the join")
-	}
-	hc.end(t, h)
-	if !strings.Contains(hc.logged(), "start\n") {
-		t.Errorf("the hook printed:\n%s", hc.logged())
-	}
-	want := `{"verdict":"changes-requested","points":[{"text":"The hook matrix.sh failed: it exited with status 3.","action":"run_again"}]}`
-	if posted := hc.api.verdicts(); len(posted) != 1 || posted[0] != want {
-		t.Errorf("posted %q, want %s", posted, want)
+}
+
+// matrixHook is a required check hook at before-matrix, the start of workflow, that runs
+// scripts/matrix.sh.
+func matrixHook(index int, workflow string) compose.Hook {
+	return compose.Hook{
+		Workflow: workflow, At: "before-matrix", PointAt: hookrun.PointStart, Kind: "check",
+		Name: "matrix.sh", Run: []string{"scripts/matrix.sh"}, Required: true, TimeoutSeconds: 600, Index: index,
 	}
 }
 
@@ -1267,10 +1265,11 @@ func TestAStopDuringAHookAtTheEndPostsNothing(t *testing.T) {
 	}
 }
 
-// TestAHookAtALaterSessionsStartIsRedAndDoesNotRun: in session 2 of a shared run, a hook at
-// before-matrix is red at openHooks with the line of hooks that are not built, and its
-// program does not run. Once the session ended, the red hook changes the verdict as any red hook does:
-// changes-requested over passed, and escalate stays escalate.
+// TestAHookAtALaterSessionsStartIsRedAndDoesNotRun: in session 2 of a shared run whose stage
+// qory did not find, as for a run with no process, a hook at before-matrix is red at openHooks
+// with the line that its workflow is not in the stage, and its program does not run. Once the
+// session ended, the red hook changes the verdict as any red hook does: changes-requested over
+// passed, and escalate stays escalate.
 func TestAHookAtALaterSessionsStartIsRedAndDoesNotRun(t *testing.T) {
 	point := `{"text":"The hook matrix.sh did not run: ` + causeLater + `.","action":"run_again"}`
 	question := `{"text":"Pick one.","action":"answer","question":"q1"}`
@@ -1280,18 +1279,18 @@ func TestAHookAtALaterSessionsStartIsRedAndDoesNotRun(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			hook := compose.Hook{
-				Workflow: "verify-a-ticket", At: "before-matrix", PointAt: hookrun.PointStart, Kind: "check",
+				Workflow: "verify-implementation", At: "before-matrix", PointAt: hookrun.PointStart, Kind: "check",
 				Name: "matrix.sh", Run: []string{"scripts/matrix.sh"}, Required: true, TimeoutSeconds: 600, Index: 0,
 			}
 			marker := filepath.Join(t.TempDir(), "ran")
 			hc := newHookCase(t, map[string]string{"scripts/matrix.sh": "#!/bin/sh\ntouch " + marker + "\n"}, hook)
-			hc.setup.workflow, hc.setup.number = "verify-a-ticket", 2
+			hc.setup.workflow, hc.setup.number = "verify-implementation", 2
 			hc.api.add(verdictOf(c.agent))
 			h := hc.open(t)
 			if len(hc.ran) != 0 || hc.removed != 0 {
 				t.Fatalf("%d hooks ran, the setup container was removed %d times", len(hc.ran), hc.removed)
 			}
-			if !strings.Contains(hc.logged(), "qory run: "+textHookLater+"\n") {
+			if !strings.Contains(hc.logged(), "qory run: The start hooks of verify-implementation do not run: it is not in this stage.\n") {
 				t.Errorf("the lines:\n%s", hc.logged())
 			}
 			hc.end(t, h)
@@ -1305,6 +1304,128 @@ func TestAHookAtALaterSessionsStartIsRedAndDoesNotRun(t *testing.T) {
 				t.Errorf("posted %q, want %s", posted, c.want)
 			}
 		})
+	}
+}
+
+// TestSession1RunsTheStartHooksOfItsStage: session 1 of record-demos, in a run whose stage runs
+// record-demos and verify-implementation, runs the hooks at before-matrix of both before its
+// join. record-demos's red record is session 1's and changes its verdict; verify-implementation's
+// is not session 1's. Session 2 of verify-implementation runs no hook at its start, takes the
+// record, with the finding id f1 of its own where session 1 counted f2, and posts
+// changes-requested with its point. Its inputs list the record, and the record's file has the
+// same id.
+func TestSession1RunsTheStartHooksOfItsStage(t *testing.T) {
+	demos := matrixHook(0, "record-demos")
+	demos.Name, demos.Run = "demos.sh", []string{"scripts/demos.sh"}
+	hc := newHookCase(t, map[string]string{"scripts/matrix.sh": "#!/bin/sh\necho start\nexit 3\n", "scripts/demos.sh": redScript}, demos, matrixHook(1, "verify-implementation"))
+	ran := &stageStarts{}
+	hc.setup.workflow, hc.setup.stage, hc.setup.ran = "record-demos", []string{"record-demos", "verify-implementation"}, ran
+	hc.end(t, hc.open(t))
+	if len(hc.ran) != 2 || !strings.Contains(hc.logged(), "start\n") {
+		t.Fatalf("%d hooks ran at session 1, the lines:\n%s", len(hc.ran), hc.logged())
+	}
+	if r := hc.records(t); len(r) != 1 || r[0].Name != "demos.sh" || r[0].Findings[0].ID != "f1" {
+		t.Errorf("session 1's records %+v", r)
+	}
+	demosPoint := `{"verdict":"changes-requested","points":[{"text":"The hook demos.sh failed: it exited with status 1.","action":"run_again"}]}`
+	if posted := hc.api.verdicts(); len(posted) != 1 || posted[0] != demosPoint {
+		t.Errorf("session 1 posted %q, want %s", posted, demosPoint)
+	}
+	if got := ran.records["verify-implementation"]; len(got) != 1 || got[0].Findings[0].ID != "f2" {
+		t.Fatalf("verify-implementation has the records %+v", got)
+	}
+	hc.setup.workflow, hc.setup.number, hc.setup.stage = "verify-implementation", 2, nil
+	hc.end(t, hc.open(t))
+	if len(hc.ran) != 2 {
+		t.Errorf("%d hooks ran, want session 1's alone", len(hc.ran))
+	}
+	r := hc.records(t)
+	if len(r) != 1 || r[0].Name != "matrix.sh" || r[0].At != "before-matrix" || r[0].Verdict != hookrun.Red || r[0].ExitCode != 3 || r[0].Findings[0].ID != "f1" {
+		t.Errorf("session 2's records %+v", r)
+	}
+	want := `{"verdict":"changes-requested","points":[{"text":"The hook matrix.sh failed: it exited with status 3.","action":"run_again"}]}`
+	if posted := hc.api.verdicts(); len(posted) != 2 || posted[1] != want {
+		t.Errorf("posted %q, want %s after session 1's", posted, want)
+	}
+	entries := ran.inputs("verify-implementation")
+	if len(entries) != 1 {
+		t.Fatalf("the entries %+v", entries)
+	}
+	e := entries[0]
+	if e.Workflow != "verify-implementation" || e.Point != "before-matrix" || e.Hook != "matrix.sh" || e.State != hookrun.Red || e.File != "start-hooks/1.json" {
+		t.Errorf("the entry %+v", e)
+	}
+	var record hookrun.Record
+	if err := json.Unmarshal(e.record, &record); err != nil || record.Name != "matrix.sh" || record.ExitCode != 3 || record.Findings[0].ID != "f1" {
+		t.Errorf("the record file %s, %v", e.record, err)
+	}
+	if got := ran.inputs("record-demos"); len(got) != 1 || got[0].Hook != "demos.sh" {
+		t.Errorf("record-demos's entries %+v", got)
+	}
+}
+
+// TestAFolderBesideInputsThatQoryDidNotMakeStopsTheWrite: a home with a folder start-hooks that
+// has a file of its own takes the notes, then stops the write of the start hooks with the fix
+// to remove start-hooks. Only hook-notes is passed on as made, so only it gets a cleanup, and
+// start-hooks stays with its file alone.
+func TestAFolderBesideInputsThatQoryDidNotMakeStopsTheWrite(t *testing.T) {
+	home := t.TempDir()
+	hookFile(t, home, "start-hooks/keep.txt", "kept\n")
+	ran := &stageStarts{records: map[string][]hookrun.Record{"verify-implementation": {{Name: "matrix.sh", Index: 0, At: "before-matrix", Verdict: hookrun.Green}}}}
+	q := qoryInputs{HookNotes: []hookNote{{Point: "after-plan", Hook: "notes.sh", File: "hook-notes/1-2.md", text: "notes\n"}}, StartHooks: ran.inputs("verify-implementation")}
+	var made []string
+	name, err := writeBeside(home, q, func(folder string) { made = append(made, folder) })
+	if name != startHooksDir || !errors.Is(err, fs.ErrExist) || !slices.Equal(made, []string{hookNotesDir}) {
+		t.Fatalf("the folder %q, %v, made %q", name, err, made)
+	}
+	if !strings.Contains(inputsNotCopied(home, name, err).Error(), "Remove start-hooks from the home or omit --home and harness.home, then take the work item in again.") {
+		t.Errorf("the line %v", inputsNotCopied(home, name, err))
+	}
+	entries, err := os.ReadDir(filepath.Join(home, startHooksDir))
+	if err != nil || len(entries) != 1 || entries[0].Name() != "keep.txt" {
+		t.Errorf("start-hooks has %v, %v", entries, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(home, "hook-notes", "1-2.md")); err != nil || string(data) != "notes\n" {
+		t.Errorf("the notes %q, %v", data, err)
+	}
+}
+
+// TestAnAgentHooksHomeHasTheStartHooksFiles: the copy of inputs.json in an agent hook's home
+// lists the session's start hooks, and each record's file is beside it, mode 0644.
+func TestAnAgentHooksHomeHasTheStartHooksFiles(t *testing.T) {
+	ran := &stageStarts{records: map[string][]hookrun.Record{"verify-implementation": {{Name: "matrix.sh", Index: 2, At: "before-matrix", Verdict: hookrun.Green}}}}
+	home := t.TempDir()
+	var r *codeRun
+	if err := r.writeHookInputs(home, qoryInputs{StartHooks: ran.inputs("verify-implementation")}, "/report.json", "", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(home, inputsFile))
+	if err != nil || !strings.Contains(string(data), `"start_hooks":[{"workflow":"verify-implementation","point":"before-matrix","hook":"matrix.sh","state":"green","file":"start-hooks/2.json"}]`) {
+		t.Fatalf("inputs.json %s, %v", data, err)
+	}
+	info, err := os.Stat(filepath.Join(home, "start-hooks", "2.json"))
+	if err != nil || info.Mode().Perm() != 0o644 {
+		t.Errorf("the record file %v, %v", info, err)
+	}
+}
+
+// TestALaterSessionsStartHookOutOfTheStageIsRed: session 2 of verify-implementation, in a run
+// whose stage runs record-demos and review-verification, did not get its hook at before-matrix
+// run at session 1: the hook is red with the line that its workflow is not in the stage.
+func TestALaterSessionsStartHookOutOfTheStageIsRed(t *testing.T) {
+	hc := newHookCase(t, map[string]string{"scripts/matrix.sh": "#!/bin/sh\nexit 0\n"}, matrixHook(0, "verify-implementation"))
+	ran := &stageStarts{}
+	hc.setup.workflow, hc.setup.stage, hc.setup.ran = "record-demos", []string{"record-demos", "review-verification"}, ran
+	if h, err := openHooks(context.Background(), hc.setup); h != nil || err != nil || len(hc.ran) != 0 {
+		t.Fatalf("session 1: %v, %v, %d hooks ran", h, err, len(hc.ran))
+	}
+	hc.setup.workflow, hc.setup.number, hc.setup.stage = "verify-implementation", 2, nil
+	hc.end(t, hc.open(t))
+	if len(hc.ran) != 0 || !strings.Contains(hc.logged(), "qory run: The start hooks of verify-implementation do not run: it is not in this stage.\n") {
+		t.Errorf("%d hooks ran, the lines:\n%s", len(hc.ran), hc.logged())
+	}
+	if r := hc.records(t); len(r) != 1 || r[0].Verdict != hookrun.Red || r[0].Cause != "its workflow is not in the run's stage" {
+		t.Errorf("records %+v", r)
 	}
 }
 
@@ -1501,9 +1622,10 @@ func TestHooksThatCannotBeReadAreHarnessInvalid(t *testing.T) {
 	}
 }
 
-// TestAFailedPostOfTheHooksVerdictClosesWithRunAPIFailed: a red required hook whose verdict
-// post gets 500 closes the run failed with run_api_failed, as the suite's post does; a second
-// stop that cuts the post closes it failed with no end code, since no call failed.
+// TestAFailedPostOfTheHooksVerdictClosesWithRunAPIFailed: in a run with no findings, a red
+// required hook whose verdict post gets 500 closes the run failed with run_api_failed, as the
+// suite's post does; a second stop that cuts the post closes it failed with no end code,
+// since no call failed.
 func TestAFailedPostOfTheHooksVerdictClosesWithRunAPIFailed(t *testing.T) {
 	was := submissionWait
 	submissionWait = func(context.Context, time.Duration) error { return nil }
@@ -1537,24 +1659,398 @@ func TestAFailedPostOfTheHooksVerdictClosesWithRunAPIFailed(t *testing.T) {
 	}
 }
 
-// TestARedHookWithMoreFindingsThanAVerdictHasPointsStillPostsChangesRequested: past 20 red
-// hooks, the verdict has the first 20 points, and it changes from passed.
+// TestARedHookWithMoreFindingsThanAVerdictHasPointsStillPostsChangesRequested: in a run with
+// no findings, past 20 red hooks the verdict has the first 20 points, and it changes from
+// passed. In a run with findings, each red hook raises its finding, and the verdict
+// changes-requested has no points.
 func TestARedHookWithMoreFindingsThanAVerdictHasPointsStillPostsChangesRequested(t *testing.T) {
-	hc := newHookCase(t, nil)
-	hc.api.add(verdictOf(`{"verdict":"passed"}`))
-	h := &sessionHooks{s: hc.setup}
-	for i := range 25 {
-		h.records = append(h.records, h.red(checkHook(i, fmt.Sprintf("c%d.sh", i), "c.sh"), 1, "it exited with status 1", ""))
+	for _, findings := range []bool{false, true} {
+		t.Run(fmt.Sprint("findings ", findings), func(t *testing.T) {
+			hc := newHookCase(t, nil)
+			hc.api.add(verdictOf(`{"verdict":"passed"}`))
+			fake := newFakeApiary()
+			if findings {
+				hc.setup.findings, hc.setup.judges = hookFindings(t, hc, fake), true
+			}
+			h := &sessionHooks{s: hc.setup}
+			for i := range 25 {
+				h.records = append(h.records, h.red(checkHook(i, fmt.Sprintf("c%d.sh", i), "c.sh"), 1, "it exited with status 1", ""))
+			}
+			if err := h.post(context.Background(), 1, true); err != nil {
+				t.Fatal(err)
+			}
+			posted := hc.api.verdicts()
+			switch {
+			case !findings && (len(posted) != 1 || !strings.HasPrefix(posted[0], `{"verdict":"changes-requested"`) || strings.Count(posted[0], `"action":"run_again"`) != 20):
+				t.Errorf("posted %q", posted)
+			case findings && (len(posted) != 1 || posted[0] != `{"verdict":"changes-requested"}` || len(fake.bodies) != 1 || len(fake.bodies[0].Events) != 25):
+				t.Errorf("posted %q after the posts %+v, want 25 raises and changes-requested with no points", posted, fake.bodies)
+			}
+			want := "posted the verdict changes-requested for the red hooks"
+			if findings {
+				want = "posted the verdict changes-requested for the hooks"
+			}
+			if !slices.Contains(hc.said, want) {
+				t.Errorf("the lines %q, want %q", hc.said, want)
+			}
+		})
 	}
-	if err := h.post(context.Background(), 1); err != nil {
+}
+
+// hookFindings is the findings of the hook case's run: a work item whose stage is Build, with
+// the findings of fake.
+func hookFindings(t *testing.T, hc *hookCase, fake *fakeApiary) *findingsRun {
+	t.Helper()
+	var snapshot runapi.Snapshot
+	if err := json.Unmarshal([]byte(`{"stage":{"id":"st_8w3k0q9t2v","name":"Build","slug":"build","round":1,"rounds":2,"state":null}}`), &snapshot); err != nil {
 		t.Fatal(err)
 	}
-	posted := hc.api.verdicts()
-	if len(posted) != 1 || !strings.HasPrefix(posted[0], `{"verdict":"changes-requested"`) || strings.Count(posted[0], `"action":"run_again"`) != 20 {
-		t.Errorf("posted %q", posted)
+	return &findingsRun{poster: newFindingsPoster(fake), run: hc.setup.run, runID: "r1", code: &codeRun{snapshot: &snapshot}, target: ledgerTarget}
+}
+
+// TestTheHooksPostTheirFindingsAndTheVerdictOfTheFindings: with findings, a red required hook
+// raises one blocking finding hook/hook-<index>, by hook-<index>, with no id of the record, and
+// an optional one raises none; qory sends changes-requested with no points. The hook green in
+// the next session closes the finding, and qory sends passed, since the run API refused the
+// session's passed while it was open. A session that does not judge gets the finding and no
+// verdict.
+func TestTheHooksPostTheirFindingsAndTheVerdictOfTheFindings(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		green      bool
+		notJudging bool
+		want       string
+	}{
+		{"red", false, false, `{"verdict":"changes-requested"}`},
+		{"green in the next session", true, false, `{"verdict":"passed"}`},
+		{"red in a session that does not judge", false, true, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			hc := newHookCase(t, nil)
+			fake := newFakeApiary()
+			hc.setup.findings, hc.setup.judges = hookFindings(t, hc, fake), !c.notJudging
+			h := &sessionHooks{s: hc.setup}
+			hook := checkHook(2, "check.sh", "scripts/check.sh")
+			optional := checkHook(3, "lint.sh", "scripts/lint.sh")
+			optional.Required = false
+			if c.green {
+				open := apiaryFinding("f7", sourceHook, hookrun.Reviewer(2), stateOpen)
+				fake.findings = []contracts.Finding{open}
+				h.records = []hookrun.Record{{Name: hook.Name, Index: 2, Kind: hook.Kind, Required: true, Verdict: hookrun.Green, Reviewer: hookrun.Reviewer(2)}}
+			} else {
+				h.records = []hookrun.Record{h.red(hook, 1, "it exited with status 1", ""), h.red(optional, 1, "it exited with status 1", "")}
+			}
+			if err := h.post(context.Background(), 1, true); err != nil {
+				t.Fatal(err)
+			}
+			if len(fake.bodies) != 1 || len(fake.bodies[0].Events) != 1 {
+				t.Fatalf("the posts are %+v, want one with one event", fake.bodies)
+			}
+			e := fake.bodies[0].Events[0]
+			switch {
+			case c.green && (e.Kind != eventCloseFixed || e.ID != "f7" || e.By != "hook-2"):
+				t.Errorf("the event is %+v, want close_fixed of f7 by hook-2", e)
+			case !c.green && (e.Kind != eventRaise || e.ID != "" || e.By != "hook-2" || e.Source == nil || *e.Source != (contracts.FindingSource{Kind: "hook", Name: "hook-2"}) ||
+				e.Severity != "blocking" || e.Place == nil || e.Place.Quote != "scripts/check.sh" || e.Ref == "f1"):
+				t.Errorf("the event is %+v, want a blocking raise of hook/hook-2 by hook-2 with no id", e)
+			}
+			posted := hc.api.verdicts()
+			switch {
+			case c.want == "" && len(posted) != 0:
+				t.Errorf("posted %q, want nothing", posted)
+			case c.want != "" && (len(posted) != 1 || posted[0] != c.want):
+				t.Errorf("posted %q, want %s", posted, c.want)
+			}
+		})
 	}
-	if want := "posted the verdict changes-requested for the red hooks"; !slices.Contains(hc.said, want) {
-		t.Errorf("the lines %q, want %q", hc.said, want)
+}
+
+// TestTheHooksOfASessionThatDoesNotJudgeRaiseTheirFindingsAndSendNoVerdict: in a session
+// whose workflow has judges: false, a red program hook raises its finding and a red agent
+// hook each finding of its report, by hook-<index>. qory sends no verdict and prints no line
+// of one: the judging review session of the loop counts the findings.
+func TestTheHooksOfASessionThatDoesNotJudgeRaiseTheirFindingsAndSendNoVerdict(t *testing.T) {
+	note := reviewround.Finding{Severity: reviewround.NonBlocking, Quote: "LICENSE", Problem: "p", Fix: "f", Proof: "broken rule: r", Point: "The licence file has no year."}
+	blocking := reviewround.Finding{Severity: reviewround.Blocking, Quote: "go.mod", Problem: "p", Fix: "f", Proof: "failing check: c", Point: "The licence of left-pad is not allowed."}
+	for _, c := range []struct {
+		name   string
+		record func(h *sessionHooks) hookrun.Record
+		want   []string
+	}{
+		{"a program hook", func(h *sessionHooks) hookrun.Record {
+			return h.red(checkHook(2, "check.sh", "scripts/check.sh"), 1, "it exited with status 1", "")
+		}, []string{"raise hook-2 hook/hook-2"}},
+		{"an agent hook", func(h *sessionHooks) hookrun.Record {
+			h.end = []hookProgram{{hook: compose.Hook{Name: "licence-reviewer", Agent: "licence-reviewer", Required: true, Index: 2}}}
+			h.reports = map[int]reviewround.Report{2: {Reviewer: "licence-reviewer", Findings: []reviewround.Finding{blocking, note}}}
+			return hookrun.Record{Name: "licence-reviewer", Index: 2, Kind: "review", Required: true, Verdict: hookrun.Red, ExitCode: -1,
+				Reviewer: hookrun.Reviewer(2), Findings: []reviewround.Finding{blocking, note}}
+		}, []string{"raise hook-2 hook/hook-2", "raise hook-2 hook/hook-2"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			hc := newHookCase(t, nil)
+			fake := newFakeApiary()
+			hc.setup.findings, hc.setup.judges = hookFindings(t, hc, fake), false
+			h := &sessionHooks{s: hc.setup}
+			h.records = []hookrun.Record{c.record(h)}
+			if err := h.post(context.Background(), 1, true); err != nil {
+				t.Fatal(err)
+			}
+			if len(fake.bodies) != 1 || !slices.Equal(shownEvents(fake.bodies[0].Events), c.want) {
+				t.Errorf("the posts are %+v, want one with %q", fake.bodies, c.want)
+			}
+			if got := hc.api.verdicts(); len(got) != 0 {
+				t.Errorf("posted %q, want no verdict", got)
+			}
+			if slices.ContainsFunc(hc.said, func(line string) bool { return strings.Contains(line, "posted the verdict") }) {
+				t.Errorf("the lines %q have a verdict line", hc.said)
+			}
+		})
+	}
+}
+
+// TestAGreenAgentHookWithANonBlockingFindingSendsNoVerdict: a green agent hook whose report
+// has a non-blocking finding raises it, and with no open blocking finding qory sends no
+// verdict and prints no line of one, since the hook closed none.
+func TestAGreenAgentHookWithANonBlockingFindingSendsNoVerdict(t *testing.T) {
+	hc := newHookCase(t, nil)
+	fake := newFakeApiary()
+	hc.setup.findings, hc.setup.judges = hookFindings(t, hc, fake), true
+	h := &sessionHooks{s: hc.setup}
+	note := []reviewround.Finding{{Severity: reviewround.NonBlocking, Quote: "LICENSE", Problem: "p", Fix: "f", Proof: "broken rule: r", Point: "The licence file has no year."}}
+	h.end = []hookProgram{{hook: compose.Hook{Name: "licence-reviewer", Agent: "licence-reviewer", Required: true, Index: 2}}}
+	h.reports = map[int]reviewround.Report{2: {Reviewer: "licence-reviewer", Findings: note}}
+	h.records = []hookrun.Record{{Name: "licence-reviewer", Index: 2, Kind: "review", Required: true, Verdict: hookrun.Green, ExitCode: -1,
+		Reviewer: hookrun.Reviewer(2), Findings: note}}
+	if err := h.post(context.Background(), 1, true); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"raise hook-2 hook/hook-2"}; len(fake.bodies) != 1 || !slices.Equal(shownEvents(fake.bodies[0].Events), want) {
+		t.Errorf("the posts are %+v, want one with %q", fake.bodies, want)
+	}
+	if got := hc.api.verdicts(); len(got) != 0 {
+		t.Errorf("posted %q, want no verdict", got)
+	}
+	if slices.ContainsFunc(hc.said, func(line string) bool { return strings.Contains(line, "posted the verdict") }) {
+		t.Errorf("the lines %q have a verdict line", hc.said)
+	}
+}
+
+// TestAnAgentHooksOwnFindingIsRaisedWithNoReportAndClosedByAValidReport: a green agent
+// hook whose report has the non-blocking finding N1 raises it, and qory sends no verdict. In
+// the next session the hook writes no report: qory raises its own blocking finding by
+// hook-2-run, though N1 is open, and sends changes-requested. The hook's next session does
+// not get that finding in previous_findings, only N1. In the session after, the hook writes
+// a valid report with no finding: it closes hook-2-run's finding as fixed, and qory sends
+// passed.
+func TestAnAgentHooksOwnFindingIsRaisedWithNoReportAndClosedByAValidReport(t *testing.T) {
+	hc := newHookCase(t, nil)
+	fake := newFakeApiary()
+	f := hookFindings(t, hc, fake)
+	hc.setup.findings, hc.setup.judges = f, true
+	hook := compose.Hook{Workflow: "review-changes", At: "after-review-round", PointAt: hookrun.PointEnd, Kind: "review",
+		Name: "licence-reviewer", Agent: "licence-reviewer", Required: true, TimeoutSeconds: 600, Index: 2}
+	session := func(report *reviewround.Report, record func(h *sessionHooks) hookrun.Record) {
+		t.Helper()
+		h := &sessionHooks{s: hc.setup, end: []hookProgram{{hook: hook}}}
+		if report != nil {
+			h.reports = map[int]reviewround.Report{2: *report}
+		}
+		h.records = []hookrun.Record{record(h)}
+		f.noteSession(context.Background())
+		if err := h.post(context.Background(), 1, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	green := func(findings []reviewround.Finding) func(*sessionHooks) hookrun.Record {
+		return func(*sessionHooks) hookrun.Record {
+			return hookrun.Record{Name: hook.Name, Index: 2, Kind: hook.Kind, Required: true, Verdict: hookrun.Green, ExitCode: -1,
+				Reviewer: hookrun.Reviewer(2), Findings: findings}
+		}
+	}
+	n1 := []reviewround.Finding{{Severity: reviewround.NonBlocking, Quote: "LICENSE", Problem: "p", Fix: "f", Proof: "broken rule: r", Point: "N1"}}
+	session(&reviewround.Report{Reviewer: hook.Agent, Findings: n1}, green(n1))
+	if got := hc.api.verdicts(); len(got) != 0 {
+		t.Fatalf("after N1, posted %q, want no verdict", got)
+	}
+
+	session(nil, func(h *sessionHooks) hookrun.Record { return h.qoryRed(hook, causeNoReport, "") })
+	if n := len(fake.bodies); n != 2 || !slices.Equal(shownEvents(fake.bodies[1].Events), []string{"raise hook-2-run hook/hook-2-run"}) || fake.bodies[1].Events[0].Severity != reviewround.Blocking {
+		t.Fatalf("the posts are %+v, want a second with a blocking raise of hook-2-run", fake.bodies)
+	}
+	if got := hc.api.verdicts(); len(got) != 1 || got[0] != `{"verdict":"changes-requested"}` {
+		t.Errorf("posted %q, want changes-requested", got)
+	}
+	data, owned, err := f.hookPrevious(context.Background(), hookrun.Reviewer(2))
+	var file findingsFile
+	if err != nil || json.Unmarshal(data, &file) != nil || len(file.Findings) != 1 || file.Findings[0].Point != "N1" || len(owned) != 1 {
+		t.Errorf("previous_findings %s, owned %v, %v; want N1 alone", data, owned, err)
+	}
+
+	session(&reviewround.Report{Reviewer: hook.Agent, Findings: []reviewround.Finding{}}, green(nil))
+	if n := len(fake.bodies); n != 3 || !slices.Equal(shownEvents(fake.bodies[2].Events), []string{"close_fixed hook-2-run f2"}) {
+		t.Errorf("the posts are %+v, want a third that closes f2 by hook-2-run", fake.bodies)
+	}
+	if got := hc.api.verdicts(); len(got) != 2 || got[1] != `{"verdict":"passed"}` {
+		t.Errorf("posted %q, want passed after changes-requested", got)
+	}
+}
+
+// TestAnAgentHookGetsOnlyItsOwnPreviousFindings: before an agent hook's session, qory reads
+// the findings and gives the hook hook-2 its own findings of the stage, with their ids to
+// repeat and close; with none, it gives no file. A run with no findings reads nothing.
+func TestAnAgentHookGetsOnlyItsOwnPreviousFindings(t *testing.T) {
+	hc := newHookCase(t, nil)
+	fake := newFakeApiary()
+	f := hookFindings(t, hc, fake)
+	if data, owned, err := (*findingsRun)(nil).hookPrevious(context.Background(), hookrun.Reviewer(2)); data != nil || owned != nil || err != nil {
+		t.Errorf("a run with no findings: %s, %v, %v", data, owned, err)
+	}
+	if data, owned, err := f.hookPrevious(context.Background(), hookrun.Reviewer(2)); data != nil || len(owned) != 0 || err != nil {
+		t.Errorf("no finding of the hook: %s, %v, %v", data, owned, err)
+	}
+	mine, theirs := apiaryFinding("f7", sourceHook, hookrun.Reviewer(2), stateOpen), apiaryFinding("f8", sourceHook, hookrun.Reviewer(3), stateOpen)
+	fake.findings = []contracts.Finding{mine, theirs}
+	data, owned, err := f.hookPrevious(context.Background(), hookrun.Reviewer(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file findingsFile
+	if err := json.Unmarshal(data, &file); err != nil || len(file.Findings) != 1 || file.Findings[0].ID != "f7" || len(owned) != 1 || !owned["f7"] {
+		t.Errorf("the file %s and owned %v, %v; want f7 alone", data, owned, err)
+	}
+}
+
+// TestTheNewestVerdictOfASessionIsTheOneThatCounts: the suite and the hooks of one session
+// that recorded no verdict follow the findings in turn, and qory's newest verdict is the one
+// that counts. Both red send changes-requested once. Both green after a round with both
+// open: the suite's close leaves the hook's finding open, so qory sends changes-requested,
+// and the hook's close then sends passed over it, since the session's passed was refused,
+// not qory's verdict.
+func TestTheNewestVerdictOfASessionIsTheOneThatCounts(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		green bool
+		want  []string
+	}{
+		{"both red", false, []string{`{"verdict":"changes-requested"}`}},
+		{"both green", true, []string{`{"verdict":"changes-requested"}`, `{"verdict":"passed"}`}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			hc := newHookCase(t, nil)
+			fake := newFakeApiary()
+			f := hookFindings(t, hc, fake)
+			hc.setup.findings, hc.setup.judges = f, true
+			hook := checkHook(2, "check.sh", "scripts/check.sh")
+			h := &sessionHooks{s: hc.setup}
+			suiteEnd, record := endingOf(nil, suite.Outcome{State: suite.Failed}, nil), h.red(hook, 1, "it exited with status 1", "")
+			if c.green {
+				open := suiteFinding()
+				open.Stage = buildStage
+				fake.findings = []contracts.Finding{open, apiaryFinding("f7", sourceHook, hookrun.Reviewer(2), stateOpen)}
+				suiteEnd = endingOf(nil, suite.Outcome{State: suite.Passed}, nil)
+				record = hookrun.Record{Name: hook.Name, Index: 2, Kind: hook.Kind, Required: true, Verdict: hookrun.Green, Reviewer: hookrun.Reviewer(2)}
+			}
+			f.noteSession(context.Background())
+			posted, err := f.postSuite(context.Background(), suiteEnd)
+			if err != nil || posted == nil {
+				t.Fatalf("the suite's post is %+v, %v", posted, err)
+			}
+			if _, err := f.followVerdict(context.Background(), posted, !c.green, false, true, true, 1); err != nil {
+				t.Fatal(err)
+			}
+			h.records = []hookrun.Record{record}
+			if err := h.post(context.Background(), 1, true); err != nil {
+				t.Fatal(err)
+			}
+			if got := hc.api.verdicts(); !slices.Equal(got, c.want) {
+				t.Errorf("posted %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// TestARedHookKeepsTheSuitesEscalate: after the suite of a session escalates for a cause
+// that the agent cannot fix, a red hook adds its point to that escalate and does not turn it
+// into changes-requested.
+func TestARedHookKeepsTheSuitesEscalate(t *testing.T) {
+	hc := newHookCase(t, nil)
+	fake := newFakeApiary()
+	f := hookFindings(t, hc, fake)
+	hc.setup.findings, hc.setup.judges = f, true
+	f.noteSession(context.Background())
+	posted, err := f.postSuite(context.Background(), endingOf(nil, suite.Outcome{State: suite.Failed}, nil))
+	if err != nil || posted == nil {
+		t.Fatalf("the suite's post is %+v, %v", posted, err)
+	}
+	if fw, err := f.followVerdict(context.Background(), posted, true, true, true, true, 1); err != nil || !fw.escalates {
+		t.Fatalf("the suite's verdict is %+v, %v, want escalates", fw, err)
+	}
+	// The suite posts its escalate as before, and the run stores it.
+	hc.api.add(verdictOf(`{"verdict":"escalate","points":[{"text":"The full suite did not start.","action":"run_again"}]}`))
+	h := &sessionHooks{s: hc.setup}
+	h.records = []hookrun.Record{h.red(checkHook(2, "check.sh", "scripts/check.sh"), 1, "it exited with status 1", "")}
+	if err := h.post(context.Background(), 1, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := hc.api.verdicts(); len(got) != 1 || !strings.HasPrefix(got[0], `{"verdict":"escalate","points":[{"text":"The full suite did not start."`) {
+		t.Errorf("posted %q, want escalate with the suite's point and the hook's", got)
+	}
+}
+
+// TestAGreenHookSendsPassedOnlyAfterASessionThatEndedClean: a green hook that closes the
+// last open blocking finding sends passed after a session that succeeded with no verdict,
+// and nothing after one that timed out or was stopped.
+func TestAGreenHookSendsPassedOnlyAfterASessionThatEndedClean(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		out  session.Outcome
+		want []string
+	}{
+		{"succeeded", succeeded, []string{`{"verdict":"passed"}`}},
+		{"timed out", session.Outcome{State: event.StateCancelled, Reason: event.ReasonTimeout, ExitCode: 124}, nil},
+		{"stopped", session.Outcome{State: event.StateCancelled, Reason: event.ReasonStopped, ExitCode: -1}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			hc := newHookCase(t, map[string]string{"scripts/check.sh": "#!/bin/sh\nexit 0\n"}, checkHook(2, "check.sh", "scripts/check.sh"))
+			fake := newFakeApiary()
+			fake.findings = []contracts.Finding{apiaryFinding("f7", sourceHook, hookrun.Reviewer(2), stateOpen)}
+			hc.setup.findings, hc.setup.judges = hookFindings(t, hc, fake), true
+			hc.setup.findings.noteSession(context.Background())
+			if _, err := hc.open(t).after(context.Background(), context.Background(), time.Time{}, c.out, true); err != nil {
+				t.Fatal(err)
+			}
+			if len(fake.bodies) != 1 || len(fake.bodies[0].Events) != 1 || fake.bodies[0].Events[0].Kind != eventCloseFixed {
+				t.Errorf("the posts are %+v, want the close of f7", fake.bodies)
+			}
+			if got := hc.api.verdicts(); !slices.Equal(got, c.want) {
+				t.Errorf("posted %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// TestAVerdictOfAnEarlierSessionIsNotTheSessions: in session 2 of a run whose session 1 got
+// changes-requested, a session that recorded no verdict and whose green hook closes the last
+// open blocking finding gets passed: the verdict before the session is not its own.
+func TestAVerdictOfAnEarlierSessionIsNotTheSessions(t *testing.T) {
+	hc := newHookCase(t, nil)
+	hc.api.add(verdictOf(`{"verdict":"changes-requested"}`))
+	fake := newFakeApiary()
+	fake.findings = []contracts.Finding{apiaryFinding("f7", sourceHook, hookrun.Reviewer(2), stateOpen)}
+	f := hookFindings(t, hc, fake)
+	hc.setup.findings, hc.setup.judges, hc.setup.number = f, true, 2
+	f.noteSession(context.Background())
+	if f.verdictBefore == "" {
+		t.Fatal("the note has no verdict before session 2")
+	}
+	h := &sessionHooks{s: hc.setup}
+	h.records = []hookrun.Record{{Name: "check.sh", Index: 2, Kind: "check", Required: true, Verdict: hookrun.Green, Reviewer: hookrun.Reviewer(2)}}
+	if err := h.post(context.Background(), 1, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := hc.api.verdicts(); !slices.Equal(got, []string{`{"verdict":"passed"}`}) {
+		t.Errorf("posted %q, want passed", got)
 	}
 }
 
@@ -1646,19 +2142,26 @@ func TestAHookFindingHasTheFormOfAReviewReport(t *testing.T) {
 	}
 	h := &sessionHooks{s: hookSetup{said: func(string) {}}}
 	long := strings.Repeat("n", 64)
-	review := checkHook(4, "review.sh", "scripts/review.sh")
-	review.Kind = "review"
 	for _, r := range []struct {
 		hook       compose.Hook
 		exit       int
 		cause, fix string
+		// qory is a finding that qory writes for an agent hook that joined, see
+		// [sessionHooks.qoryRed].
+		qory bool
 	}{
-		{checkHook(0, "check.sh", "scripts/check.sh --strict"), 1, "it exited with status 1", "Change the work so that the hook check.sh passes."},
-		{checkHook(2, long, "scripts/check.sh"), -1, causeNoWall, "Run the hook " + long + " again in a run where it can start."},
-		{compose.Hook{Name: "rev", Agent: "rev", Index: 3, Required: true}, -1, causeAgent, "Remove the agent hook rev from the stack's hooks."},
-		{review, -1, causeReview, "Remove the review hook review.sh from the stack's hooks."},
+		{checkHook(0, "check.sh", "scripts/check.sh --strict"), 1, "it exited with status 1", "Change the work so that the hook check.sh passes.", false},
+		{checkHook(2, long, "scripts/check.sh"), -1, causeNoWall, "Run the hook " + long + " again in a run where it can start.", false},
+		{compose.Hook{Name: "rev", Agent: "rev", Index: 3, Required: true}, -1, causeNoHookHome, "Run the hook rev again in a run where it can start.", false},
+		{compose.Hook{Name: "rev", Agent: "rev", Index: 4, Required: true}, -1, causeNoReport, "Run another round.", true},
+		{compose.Hook{Name: long, Agent: "rev", Index: 5, Required: true}, -1, causeSessionFailed, "Run another round.", true},
+		{compose.Hook{Name: "rev", Agent: "rev", Index: 6, Required: true}, -1, causeRunEndedDuring, "Run another round.", true},
+		{compose.Hook{Name: "rev", Agent: "rev", Index: 7, Required: true}, -1, fmt.Sprintf(causeNotForm, "Reviewer rev wrote a report for the reviewer other."), "Run another round.", true},
 	} {
 		record := h.red(r.hook, r.exit, r.cause, "")
+		if r.qory {
+			record = h.qoryRed(r.hook, r.cause, "")
+		}
 		entry := record.Entry()
 		if got := entry.Findings[0].Fix; got != r.fix {
 			t.Errorf("%s: the fix %q, want %q", r.hook.Name, got, r.fix)
@@ -1708,18 +2211,21 @@ func TestTheHookLinesHaveTheCauseAloneInAtMost100Characters(t *testing.T) {
 		fmt.Sprintf(textHookExited, name, 255),
 		fmt.Sprintf(textHookTimedOut, name, 600),
 		fmt.Sprintf(textHookStopped, name),
-		fmt.Sprintf(textHookAgent, name),
-		fmt.Sprintf(textHookReview, name),
+		fmt.Sprintf(textHookSessionFailed, name),
+		fmt.Sprintf(textHookRunEnded, name),
+		fmt.Sprintf(textHookBlocking, name),
+		fmt.Sprintf(textHookNoReport, name),
+		fmt.Sprintf(textHookNotForm, name, strings.Repeat("x", maxCauseLength)),
 		fmt.Sprintf(textHookNoWall, name),
 		fmt.Sprintf(textHookOptional, name),
 		fmt.Sprintf(textHooksPosted, "changes-requested"),
 		textHooksNoRoom,
 		textHooksCut,
 		textHooksNoJoin,
-		textHookLater,
+		fmt.Sprintf(textHookLater, name),
 	}
 	for _, cause := range []string{
-		causeAgent, causeReview, causeNoWall, causeStopped, causeSetupLimit, causeUnrestored, causeNoStart, causeNoQory,
+		causeSessionFailed, causeRunEndedDuring, causeBlocking, causeNoReport, causeRunEnded, causeNoHookHome, fmt.Sprintf(causeNoHookStart, "Copilot CLI"), causeNoWall, causeStopped, causeSetupLimit, causeUnrestored, causeNoStart, causeNoQory,
 		causeNoHead, causeLater, fmt.Sprintf(causeRestoreLimit, limitText(hookRestoreLimit)), causeRestoreStopped,
 		"the checkout has a repository in " + strings.Repeat("d", 100), strings.Repeat("x", maxCauseLength),
 	} {

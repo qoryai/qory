@@ -248,6 +248,9 @@ type Result struct {
 	// Cache is the folder git sources are fetched to, [Options.Cache] or
 	// [source.CacheDir]; "" when neither is known.
 	Cache string
+	// Agent is the agent that the session of the home runs as, set by [Result.ForAgent];
+	// "" for a home that a workflow starts in.
+	Agent string
 	// roots are the module roots the compose opened, which [Result.Close] closes.
 	roots []*os.Root
 	// setBy is the module that set each settings leaf, keyed

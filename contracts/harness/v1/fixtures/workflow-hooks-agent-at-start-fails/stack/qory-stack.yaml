@@ -1,0 +1,23 @@
+apiVersion: qory.dev/v1alpha1
+name: software
+modules:
+  - name: core
+    source: {path: modules/core}
+workflows:
+  plan-implementation:
+    name: Plan implementation
+    access: write
+    hook_points:
+      after-plan: {at: end, kinds: [check, enrich]}
+      after-code-map: {at: inside, kinds: [enrich]}
+  review-implementation:
+    name: Review implementation
+    hook_points:
+      after-review-round: {at: end, kinds: [check, review]}
+  verify:
+    name: Verify
+    hook_points:
+      before-matrix: {at: start, kinds: [check]}
+extending:
+  kinds: [agents]
+  hooks: {per_point: 3, per_workflow: 10, timeout: 10m}

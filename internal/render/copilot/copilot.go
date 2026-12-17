@@ -34,6 +34,7 @@ import (
 
 	"github.com/qoryai/qory/internal/compose"
 	"github.com/qoryai/qory/internal/render"
+	"github.com/qoryai/qory/internal/runtimeinstall"
 )
 
 // Runtime is the target.runtime value for GitHub Copilot CLI, and the name of its
@@ -52,6 +53,9 @@ func init() { render.Register(copilot{}) }
 
 // Name is the target.runtime value.
 func (copilot) Name() string { return Runtime }
+
+// Title is the program's name as a person reads it.
+func (copilot) Title() string { return runtimeinstall.DisplayName(Runtime) }
 
 // Links are soft .github/agents and .github/hooks, into the subdirectories of the
 // runtime's directory, a hard .agents/skills, a soft AGENTS.md at the checkout root, and

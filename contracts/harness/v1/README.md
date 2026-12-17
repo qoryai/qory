@@ -352,7 +352,16 @@ and an extending module never ships. A workflow hook has one of three kinds:
 - a `check` hook runs a program or an agent and reports pass or fail,
 - a `review` hook runs an agent that reviews the work,
 - an `enrich` hook runs a program or an agent that writes notes for the agents that
-  start after it.
+  start after it: a program to the path in `QORY_HOOK_NOTES`, an agent to the path in
+  `qory.hook_session.notes` of its `inputs.json`.
+
+An agent hook runs as a session of the run at the end of the workflow's session, before
+that session's verdict counts, and reads the work read-only. Its `inputs.json` has
+`qory.hook_session`: `report`, the path of the file that it writes its report to, in the
+review form (§The review report format); `notes`, for an enrich hook alone, the path of its
+notes file; and `previous_findings`, the path of `previous-findings.json`, the hook's
+findings of the stage in the form of `qory.review_session.previous_findings`, absent when
+it has none (docs/run.md, §Agent hooks).
 
 The base stack declares the points under `workflows.<id>.hook_points`, with the kinds
 each point takes, and the limits under `extending.hooks` (§The stack). The repository
@@ -431,6 +440,11 @@ compose fails with status 2 for a hook that breaks a rule of the base or the che
   ```
   Set hooks[1].kind to check or review.
     after-review-round allows only check and review, and hooks[1].kind is enrich.
+  ```
+- an agent at a start point:
+  ```
+  Move the agent hook licence-reviewer to an end point.
+    An agent hook runs only at the end of a session, and before-matrix is a start point.
   ```
 - more workflow hooks at a point than `per_point`, and in the points of one workflow
   than `per_workflow`:
@@ -1737,9 +1751,16 @@ steps (docs/run.md, §The steps before the session). The review session after su
 `write-no-push`, has the same `qory.step_results`, with `second/put-back.json` when the
 step manifest has a `put_back` (§The step manifest), and `qory.review_session.verification`,
 the path of the newest verification that the stage wrote (docs/run.md, §A review after
-Verify). Each review session has `qory.review_session.outputs` when the stage stored an
-output whose type has a `json_schema`: for each such output that the stage declares, keyed
-by type, the document of the newest version that the stage wrote for the run's target,
+Verify). A later session whose workflow's start hooks ran at session 1 has
+`qory.start_hooks`, one entry per hook: `workflow`, `point`, `hook`, `state`, `green` or `red`,
+and `file`, the hook's record, relative to the folder of that `inputs.json`, beside it
+(docs/run.md, §Hooks between sessions). A session after an enrich hook that wrote notes has
+`qory.hook_notes`, one entry per notes file: `point`, `hook` and `file`,
+`hook-notes/<session>-<index>.md` relative to the folder of that `inputs.json`, beside it; qory
+copies no notes file over 1 MiB (docs/run.md, §The notes of enrich hooks). The session of an
+agent hook also has `qory.hook_session` (§Workflow hooks). Each review session has
+`qory.review_session.outputs` when the stage stored an output whose type has a
+`json_schema`: for each such output that the stage declares, keyed by type, the document of the newest version that the stage wrote for the run's target,
 inline (docs/run.md, §A review session in a run that writes). A review session of a run
 with change requests in folders other than `.` has
 `qory.review_session.repositories`, one entry per folder: `name`, `folder`, `base`, `commit`,

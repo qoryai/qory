@@ -77,13 +77,19 @@ func (l *ledger) post(_ context.Context, body []byte) ([]byte, error) {
 		}
 	}
 	var answer contracts.FindingsPostAnswer
+	// A raise of the finding suite counts as open in the answer of its post, as in Qory
+	// Apiary; the later posts list l.open.
+	open := l.open
 	for _, e := range post.Events {
 		if e.Kind == "raise" {
 			answer.Created = append(answer.Created, contracts.FindingCreated{Ref: e.Ref, ID: fmt.Sprintf("f%d", len(answer.Created)+1)})
+			if e.By == "suite" {
+				open++
+			}
 		}
 	}
-	if l.open > 0 {
-		answer.OpenBlocking = []contracts.FindingsOpenBlocking{{Stage: "st_a", Count: l.open}}
+	if open > 0 {
+		answer.OpenBlocking = []contracts.FindingsOpenBlocking{{Stage: "st_a", Count: open}}
 	}
 	return json.Marshal(answer)
 }
@@ -105,10 +111,10 @@ func (l *ledger) events() []contracts.FindingsPostEvent {
 }
 
 // roundVerdicts are the verdicts that qory sent, except the first, which is the verdict
-// for the red full suite of session 1.
+// for the red full suite of session 1: changes-requested with no points.
 func roundVerdicts(t *testing.T, p *pushRepo) []string {
 	t.Helper()
-	if len(p.api.verdicts) == 0 || !strings.Contains(p.api.verdicts[0], "The full suite failed") {
+	if len(p.api.verdicts) == 0 || p.api.verdicts[0] != `{"verdict":"changes-requested"}` {
 		t.Fatalf("the first verdict is not the verdict for the full suite: %v", p.api.verdicts)
 	}
 	return p.api.verdicts[1:]
@@ -461,10 +467,11 @@ func TestAReviewRoundWhoseFindingsAreNotPostedStopsTheRunAndSendsNoVerdict(t *te
 	wants(t, r.out, "Findings batch 1 of 1 is not stored")
 }
 
-// TestARedSuiteRaisesTheFindingSuiteAndKeepsItsVerdict is a run whose session 1 has a red
-// full suite: qory posts a raise of the check finding suite, with the point and the output
-// of the suite as its proof, and the verdict for the suite is sent as before.
-func TestARedSuiteRaisesTheFindingSuiteAndKeepsItsVerdict(t *testing.T) {
+// TestARedSuiteRaisesTheFindingSuiteAndSendsChangesRequestedWithNoPoints is a run whose
+// session 1 has a red full suite: qory posts a raise of the check finding suite, with the
+// point and the output of the suite as its proof, then sends changes-requested with no
+// points, since the stage has the finding open.
+func TestARedSuiteRaisesTheFindingSuiteAndSendsChangesRequestedWithNoPoints(t *testing.T) {
 	l := &ledger{}
 	r, _, p := reviewRunWith(t, reviewCfg{findings: l.get, postFindings: l.post}, answerFor(2, "review-changes"))
 	r.wantsClose(t, event.StateSucceeded, 0)
@@ -475,8 +482,8 @@ func TestARedSuiteRaisesTheFindingSuiteAndKeepsItsVerdict(t *testing.T) {
 		first[0].Point != "The full suite failed: its command exited with status 1." || first[0].Proof == "" {
 		t.Errorf("the first post is %+v, want a blocking raise of suite with the point and a proof", first)
 	}
-	if len(p.api.verdicts) == 0 || !strings.Contains(p.api.verdicts[0], "The full suite failed: its command exited with status 1.") {
-		t.Errorf("the verdicts are %v, want the verdict for the red suite first", p.api.verdicts)
+	if len(p.api.verdicts) == 0 || p.api.verdicts[0] != `{"verdict":"changes-requested"}` {
+		t.Errorf("the verdicts are %v, want changes-requested with no points first", p.api.verdicts)
 	}
 }
 

@@ -356,16 +356,16 @@ func TestQorySendsTheVerdictOfTheReviewAfterVerify(t *testing.T) {
 		{"an earlier verification of the commit on older criteria", func(head string) []byte { return verificationOn(head, 2, metRow, "", "") }, 0, 0, "", "changes-requested",
 			[]string{"verification: Verify stored no verification of the newest acceptance criteria."}},
 		{"a criterion of the criteria that the verification leaves out", allMet, 5, 0, "", "changes-requested",
-			[]string{"verification: Acceptance criterion ac-2 was not verified."}},
+			[]string{"locked-checks: Acceptance criterion ac-2 was not verified."}},
 		{"a row that is not met", func(head string) []byte {
 			return verificationFor(head, metRow+`,{"criterion":"ac-2","state":"not_met","evidence":"The locked check failed: exit 1."}`, "", "")
-		}, 0, 0, "", "changes-requested", []string{"verification: Acceptance criterion ac-2 is not met."}},
+		}, 0, 0, "", "changes-requested", []string{"locked-checks: Acceptance criterion ac-2 is not met."}},
 		{"a criterion that was not verified", func(head string) []byte {
 			return verificationFor(head, metRow, `{"criterion":"ac-3","reason":"The service did not start."}`, "")
-		}, 0, 0, "", "changes-requested", []string{"verification: Acceptance criterion ac-3 was not verified."}},
+		}, 0, 0, "", "changes-requested", []string{"locked-checks: Acceptance criterion ac-3 was not verified."}},
 		{"a failed scenario", func(head string) []byte {
 			return verificationFor(head, metRow, "", `{"scenario":"scenario-2","cause":"The page showed an error."}`)
-		}, 0, 0, "", "changes-requested", []string{"verification: Demo scenario-2 failed."}},
+		}, 0, 0, "", "changes-requested", []string{"demo-evidence: Demo scenario-2 failed."}},
 		{"no verification", nil, 0, 0, "", "changes-requested", []string{"verification: Verify stored no verification for this commit."}},
 		{"a verification of another commit", func(string) []byte { return allMet(strings.Repeat("9", 40)) }, 0, 0, "", "changes-requested",
 			[]string{"verification: The stage has no verification of this commit that qory can read."}},
@@ -398,6 +398,59 @@ func TestQorySendsTheVerdictOfTheReviewAfterVerify(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestTheFindingsOfAVerifyRoundCloseInTheNextRound is two Verify runs on one work item. The
+// first verification has ac-1 not verified and scenario-1 failed: the round raises two
+// blocking findings, by locked-checks and demo-evidence, and sends changes-requested. They
+// count only on Verify's stage, so Build's passed is accepted. The next verification has
+// both met: the round closes both, by the same names, and sends passed.
+func TestTheFindingsOfAVerifyRoundCloseInTheNextRound(t *testing.T) {
+	l := &liveLedger{}
+	failing := func(head string) []byte {
+		return verificationFor(head, "", `{"criterion":"ac-1","reason":"The service did not start."}`, `{"scenario":"scenario-1","cause":"The page showed an error."}`)
+	}
+	// Each round is a subtest, so each run starts from the test's working folder.
+	t.Run("round 1", func(t *testing.T) {
+		r, _, p, _, _ := verifyReviewRun(t, l, verifyReview{verification: failing})
+		r.wantsClose(t, event.StateSucceeded, 0)
+		want := []string{"locked-checks: Acceptance criterion ac-1 was not verified.", "demo-evidence: Demo scenario-1 failed."}
+		if got := l.points(); !slices.Equal(got, want) {
+			t.Fatalf("the raises are %q, want %q", got, want)
+		}
+		if len(p.api.verdicts) != 1 || verdictOf(t, p.api.verdicts[0]) != "changes-requested" {
+			t.Errorf("the verdicts are %v, want one changes-requested", p.api.verdicts)
+		}
+		// Qory Apiary refuses passed only for an open blocking finding of the run's stage, so
+		// Build's passed, on another stage, is accepted: Build's stage has none open.
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		open := map[string]int{}
+		for _, f := range l.got.Findings {
+			if f.State == "open" && f.Severity == "blocking" {
+				open[f.Stage]++
+			}
+		}
+		if open["st_a"] != 2 || open["st_build"] != 0 || len(open) != 1 {
+			t.Errorf("the open blocking findings by stage are %v, want 2 on Verify's stage st_a and none on Build's", open)
+		}
+	})
+	t.Run("round 2", func(t *testing.T) {
+		r, _, p, _, _ := verifyReviewRun(t, l, verifyReview{verification: allMet})
+		r.wantsClose(t, event.StateSucceeded, 0)
+		l.mu.Lock()
+		var closes []string
+		for _, e := range l.posts[len(l.posts)-1].Events {
+			closes = append(closes, e.Kind+" "+e.By)
+		}
+		l.mu.Unlock()
+		if want := []string{"close_fixed locked-checks", "close_fixed demo-evidence"}; !slices.Equal(closes, want) {
+			t.Errorf("the events are %q, want %q", closes, want)
+		}
+		if len(p.api.verdicts) != 1 || verdictOf(t, p.api.verdicts[0]) != "passed" {
+			t.Errorf("the verdicts are %v, want one passed", p.api.verdicts)
+		}
+	})
 }
 
 // TestAFileLeftInVerifysWorkingTreeDoesNotReachTheReviewers is a Verify run whose Verify

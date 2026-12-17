@@ -562,6 +562,9 @@ type composeOptions struct {
 	// hooksAt is the commit the compose checks the hooks' programs in, the one a run reads
 	// them from, see [compose.Options.HooksAt]; "" is HEAD.
 	hooksAt string
+	// hookHomes, when set, is the session whose agent hooks get a home rendered right
+	// after the home, see [buildHookHomes].
+	hookHomes *hookHomesOf
 }
 
 // homeRuntimes is every runtime the home holds after a compose for targets, see
@@ -784,6 +787,9 @@ type composed struct {
 	res *compose.Result
 	// conf is the configuration that the compose read, see [composeOptions.launchedConf].
 	conf config.Config
+	// hookHomes are the homes of the session's agent hooks, see
+	// [composeOptions.hookHomes]; nil for none.
+	hookHomes []hookHome
 }
 
 // codexParts are the parts of a compose that [codex.WriteWalledHome] reads besides the
@@ -859,6 +865,12 @@ func composeHome(out, errOut io.Writer, o composeOptions) (*composed, error) {
 	if err := render.Build(res, at.home, all...); err != nil {
 		return nil, err
 	}
+	var hookHomes []hookHome
+	if o.hookHomes != nil {
+		if hookHomes, err = buildHookHomes(res, *o.hookHomes, targets); err != nil {
+			return nil, err
+		}
+	}
 	if err := write(out, o, at, res, rep, previous, targets, all, force, pr.noGit, pr.forceAt, pr.everyCompose, skippedConfig, u); err != nil {
 		return nil, err
 	}
@@ -876,7 +888,7 @@ func composeHome(out, errOut io.Writer, o composeOptions) (*composed, error) {
 		checkoutOnly[rt.Name()] = render.CheckoutOnly(rt, res)
 	}
 	parts := codexParts{skills: codex.AllowedSkills(res), readRules: res.CodexReadRules, sourceDirs: res.SourceDirs()}
-	return &composed{rep: rep, targets: targets, warnings: pr.warnings, harness: harnessSources(res, o.named()), workflows: workflows, runtimes: runtimes, pinFile: pinFile, checkoutOnly: checkoutOnly, submitProgram: res.SubmitProgramFor(at.home), codex: parts, res: res, conf: pr.conf}, nil
+	return &composed{rep: rep, targets: targets, warnings: pr.warnings, harness: harnessSources(res, o.named()), workflows: workflows, runtimes: runtimes, pinFile: pinFile, checkoutOnly: checkoutOnly, submitProgram: res.SubmitProgramFor(at.home), codex: parts, res: res, conf: pr.conf, hookHomes: hookHomes}, nil
 }
 
 // pushChecksWritable stops a walled run before the home is written when a module

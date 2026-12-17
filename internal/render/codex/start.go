@@ -27,6 +27,12 @@ func (codex) HeadlessArgs(kind, name, arg, in string) ([]string, bool) {
 	return []string{"exec", "--json", "--add-dir", in, "$" + name + " " + arg}, true
 }
 
+// HookArgs are [codex.HeadlessArgs] with prompt as it is. Codex has no flag that picks
+// the main agent: the hook's home has the agent's keys at the top of config.toml.
+func (codex) HookArgs(_, prompt, in string) []string {
+	return []string{"exec", "--json", "--add-dir", in, prompt}
+}
+
 // flags is Codex's flags that take a value, before exec and after it. Codex parses its
 // arguments with clap, so a short flag also takes its value in the same word, as -mo3 or
 // -m=o3. The --base, --commit and --title of exec review are left out: Codex exits with

@@ -15,6 +15,7 @@ import (
 
 	"github.com/qoryai/integrations/contracts"
 
+	"github.com/qoryai/qory/internal/hookrun"
 	"github.com/qoryai/qory/internal/integration"
 	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/reviewround"
@@ -43,6 +44,14 @@ type findingsRun struct {
 	// reply of a pass at or below it, since the pass ran in an earlier session. It has the
 	// key [unknownPasses] when that ledger was one that qory could not read.
 	since map[string]int
+	// verdictBefore is the id of the newest verdict of the run when the latest session
+	// joined, "" for none, see [findingsRun.noteSession]. agent is the verdict that the
+	// session recorded, read once by [findingsRun.sessionVerdict] when read is true, and
+	// sent the verdict that [findingsRun.followVerdict] sent after the session, "" for none.
+	verdictBefore string
+	agent         *priorVerdict
+	read          bool
+	sent          string
 }
 
 // newFindingsRun is the findings of a dispatched run that has a target and a run API; nil
@@ -154,13 +163,18 @@ func readStage(ctx context.Context, client *runapi.Client, what string) (stageNo
 // client is the client of the run's run API. what ends the cause of the stop: "so qory
 // ...".
 func (f *findingsRun) client(what string) (*runapi.Client, error) {
+	return f.clientOr("The run API client was not made, so " + what)
+}
+
+// clientOr is [findingsRun.client] whose stop has the cause cause.
+func (f *findingsRun) clientOr(cause string) (*runapi.Client, error) {
 	httpClient, base, err := f.run.RunAPI()
 	var client *runapi.Client
 	if err == nil {
 		client, err = runapi.New(base, httpClient)
 	}
 	if err != nil {
-		return nil, withCause(reviewStop("The run API client was not made, so "+what, shownError(err)), err)
+		return nil, withCause(reviewStop(cause, shownError(err)), err)
 	}
 	return client, nil
 }
@@ -435,45 +449,162 @@ func (f *findingsRun) postReplies(ctx context.Context, w io.Writer) error {
 // postSuite posts the check finding suite for the full suite of a session that ended as
 // ending: a red suite raises or repeats it, a green one closes it, and a skipped one posts
 // the base of the run alone, see [findingsRun.postBases]. The base of the run goes with
-// the finding. A run with no findings posts nothing.
-func (f *findingsRun) postSuite(ctx context.Context, ending suiteEnding) error {
+// the finding. It returns the post, for [findingsRun.followVerdict]: nil for a run with no
+// findings, which posts nothing, a skipped suite, and a post with no event.
+func (f *findingsRun) postSuite(ctx context.Context, ending suiteEnding) (*checkPost, error) {
 	if !f.active() {
-		return nil
+		return nil, nil
 	}
 	if ending.State == suite.Skipped {
-		return f.postBases(ctx, "the session did not end")
+		return nil, f.postBases(ctx, "the session did not end")
 	}
 	client, err := f.client("qory posted no finding of the suite")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	stage, err := readStage(ctx, client, "qory posted no finding of the suite")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	return f.postSuiteOf(ctx, stage.id, ending)
 }
 
 // postSuiteOf is [findingsRun.postSuite] for the stage whose id is stage.
-func (f *findingsRun) postSuiteOf(ctx context.Context, stage string, ending suiteEnding) error {
-	const what = "the session did not end"
-	found, err := f.poster.read(ctx, what)
-	if err != nil {
-		return err
+func (f *findingsRun) postSuiteOf(ctx context.Context, stage string, ending suiteEnding) (*checkPost, error) {
+	return f.postCheck(ctx, stage, "qory posted no finding of the suite", func(found contracts.Findings) ([]contracts.FindingsPostEvent, error) {
+		return where{f.target, stage}.suiteEvents(&refs{}, ending, found)
+	})
+}
+
+// hookPrevious is what the agent hook whose reviewer is by gets of the findings before its
+// session joins: data, previous_findings of the hook's findings of the stage, see
+// [previousFindingsOf], nil when it has none; and owned, the ids that its report may repeat
+// and close, see [ownedIDs]. qory's own findings of the hook, see [hookrun.RunName], are not
+// among them. A run with no findings reads nothing. Every error is [textHookNoFindings], with
+// its cause.
+func (f *findingsRun) hookPrevious(ctx context.Context, by string) (data []byte, owned map[string]bool, err error) {
+	if !f.active() {
+		return nil, nil, nil
 	}
-	if err := fullWindow(found, what); err != nil {
-		return err
-	}
-	events, err := where{f.target, stage}.suiteEvents(&refs{}, ending, found)
+	defer func() {
+		if err != nil {
+			data, owned, err = nil, nil, withCause(errors.New(textHookNoFindings), err)
+		}
+	}()
+	client, err := f.client(textHookNoFindings)
 	if err != nil {
-		return reviewStop("The findings of the work item do not pass qory's checks, so qory posted no finding of the suite", shownError(err))
+		return nil, nil, err
+	}
+	stage, err := readStage(ctx, client, textHookNoFindings)
+	if err != nil {
+		return nil, nil, err
+	}
+	found, err := f.poster.read(ctx, textHookNoFindings)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := fullWindow(found, textHookNoFindings); err != nil {
+		return nil, nil, err
+	}
+	if data, err = previousFindingsOf(stage.round, stage.id, sourceHook, []string{by}, found); err != nil {
+		return nil, nil, err
+	}
+	var file findingsFile
+	if err := json.Unmarshal(data, &file); err != nil {
+		return nil, nil, err
+	}
+	owned = ownedIDs(found, stage.id, sourceHook, by)
+	if len(file.Findings) == 0 {
+		return nil, owned, nil
+	}
+	return data, owned, nil
+}
+
+// textHookNoFindings is the cause of an agent hook that did not run because qory could not
+// read the findings that it gives the hook's session.
+const textHookNoFindings = "qory could not read the stage's findings"
+
+// postHooks posts the findings of the hooks of a session, records, with agents, the report
+// of each agent hook by the hook's index, nil for one whose report qory did not read, see
+// [where.hookEvents],
+// with the base of the run. It returns the post as [findingsRun.postSuite] does: nil for a
+// run with no findings and a post with no event.
+func (f *findingsRun) postHooks(ctx context.Context, records []hookrun.Record, agents map[int]*reviewround.Report) (*checkPost, error) {
+	if !f.active() {
+		return nil, nil
+	}
+	const what = "qory posted no hook findings"
+	client, err := f.client(what)
+	if err != nil {
+		return nil, err
+	}
+	stage, err := readStage(ctx, client, what)
+	if err != nil {
+		return nil, err
+	}
+	return f.postCheck(ctx, stage.id, what, func(found contracts.Findings) ([]contracts.FindingsPostEvent, error) {
+		return where{f.target, stage.id}.hookEvents(&refs{}, records, agents, found)
+	})
+}
+
+// postCheck reads the findings, then posts the events that events makes of them for a
+// check of the session in the stage, with the base of the run. what ends the cause of a
+// stop of events: "so qory ...". It returns the post, nil for one with no event.
+func (f *findingsRun) postCheck(ctx context.Context, stage, what string, events func(contracts.Findings) ([]contracts.FindingsPostEvent, error)) (*checkPost, error) {
+	const ended = "the session did not end"
+	found, err := f.poster.read(ctx, ended)
+	if err != nil {
+		return nil, err
+	}
+	if err := fullWindow(found, ended); err != nil {
+		return nil, err
+	}
+	posted, err := events(found)
+	if err != nil {
+		return nil, reviewStop("The findings of the work item do not pass qory's checks, so "+what, shownError(err))
 	}
 	bases := f.bases(found)
-	if len(events) == 0 && len(bases) == 0 {
-		return nil
+	if len(posted) == 0 && len(bases) == 0 {
+		return nil, nil
 	}
-	_, _, err = f.poster.post(ctx, f.occasion(), what, bases, events)
-	return err
+	answer, after, err := f.poster.post(ctx, f.occasion(), ended, bases, posted)
+	if err != nil || len(posted) == 0 {
+		return nil, err
+	}
+	return &checkPost{stage: stage, answer: answer, after: after, closed: closesBlocking(stage, posted, found)}, nil
+}
+
+// noteSession records the newest verdict of the run before a session joins, which
+// [findingsRun.sessionVerdict] compares with the newest one after it. A run with no
+// findings reads nothing. A read that fails records none, so the newest verdict of the run
+// counts as the session's.
+func (f *findingsRun) noteSession(ctx context.Context) {
+	if !f.active() {
+		return
+	}
+	f.verdictBefore, f.agent, f.read, f.sent = "", nil, false, ""
+	if client, err := f.client("qory read no verdict"); err == nil {
+		f.verdictBefore, _ = newestVerdict(ctx, client, f.runID)
+	}
+}
+
+// sessionVerdict is the verdict that the session recorded, see [findingsRun.noteSession],
+// nil for none. It is read once, before qory sends a verdict of its own after the session.
+func (f *findingsRun) sessionVerdict(ctx context.Context, client *runapi.Client) (*priorVerdict, error) {
+	if f.read {
+		return f.agent, nil
+	}
+	id, err := newestVerdict(ctx, client, f.runID)
+	if err != nil {
+		return nil, err
+	}
+	if id != f.verdictBefore {
+		if f.agent, err = agentVerdict(ctx, client, f.runID); err != nil {
+			return nil, err
+		}
+	}
+	f.read = true
+	return f.agent, nil
 }
 
 // postBases posts the base of the run with no event, see [findingsRun.bases]. It sends

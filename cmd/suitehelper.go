@@ -143,6 +143,8 @@ type suiteSetup struct {
 	// findings is the run's findings, nil for a run that has none: the suite's finding is
 	// posted with them.
 	findings *findingsRun
+	// judges is whether the session's workflow judges the work, see [workflowJudges].
+	judges bool
 	// readsFault is whether qory reads the session's fault file once it ends: the after step
 	// then runs no suite command when the workspace has the file.
 	readsFault bool
@@ -168,8 +170,10 @@ type suiteRun struct {
 	noTest bool
 	// session is the number of the session, which the suite result file's name has.
 	session int
-	// findings is the run's findings, see [suiteSetup].
+	// findings is the run's findings, and judges whether the session judges the work, see
+	// [suiteSetup].
 	findings *findingsRun
+	judges   bool
 	// record is the suite of this session that [suiteRun.kept] hands to the loop, set by
 	// [suiteRun.after]: nil for a suite that did not run and for a session whose HEAD is the
 	// commit that the run has a suite result for, or the commit that the session started at.
@@ -301,7 +305,7 @@ func openSuites(ctx context.Context, s suiteSetup) *suiteRun {
 	if noTest && len(folders) == 0 {
 		return nil
 	}
-	r := &suiteRun{run: s.run, runID: s.runID, said: s.said, dir: s.spec.Dir, minutes: suite.LimitMinutes(s.extensions), session: s.session, findings: s.findings, last: s.last, noTest: noTest}
+	r := &suiteRun{run: s.run, runID: s.runID, said: s.said, dir: s.spec.Dir, minutes: suite.LimitMinutes(s.extensions), session: s.session, findings: s.findings, judges: s.judges, last: s.last, noTest: noTest}
 	if !noTest {
 		r.full = suite.Full{Command: suiteCommand(s.commands)}
 	}
@@ -817,8 +821,21 @@ func (r *suiteRun) after(ctx, again context.Context, limit time.Time, res *sessi
 		}
 		return failed, &exitError{code: 1}
 	}
-	if err := r.findings.postSuite(postCtx, ending); err != nil {
+	ledger, err := r.findings.postSuite(postCtx, ending)
+	if err != nil {
 		return fail(err.Error(), err)
+	}
+	if ledger != nil {
+		line, escalates, err := r.followLedger(postCtx, ledger, len(points) > 0, kind == kindUnfixable, true, maxSubmissionTries)
+		if err != nil {
+			return fail(fmt.Sprintf(textSuiteNoPost, shownError(err)), err)
+		}
+		if line != "" {
+			r.said(line)
+		}
+		if !escalates {
+			return out, nil
+		}
 	}
 	if len(points) == 0 {
 		return out, nil
@@ -832,6 +849,23 @@ func (r *suiteRun) after(ctx, again context.Context, limit time.Time, res *sessi
 		r.said(posted)
 	}
 	return out, nil
+}
+
+// followLedger sends the stage's verdict after the post of the suite's finding, see
+// [findingsRun.followVerdict], for a session that ended clean when clean is true, and
+// returns the line for what it did, "" for nothing. escalates is true when the caller posts
+// the suite's verdict with [suiteRun.post].
+func (r *suiteRun) followLedger(ctx context.Context, ledger *checkPost, red, unfixable, clean bool, tries int) (line string, escalates bool, err error) {
+	fw, err := r.findings.followVerdict(ctx, ledger, red, unfixable, r.judges, clean, tries)
+	switch {
+	case err != nil:
+		return "", false, err
+	case fw.sent != "":
+		return fmt.Sprintf(textSuitePosted, fw.sent), false, nil
+	case fw.stands != "" && red:
+		return fmt.Sprintf(textSuiteStands, fw.stands), false, nil
+	}
+	return "", fw.escalates, nil
 }
 
 // cutShort reports whether o is a suite that did not get to its command, or that a stop cut:
@@ -984,26 +1018,35 @@ func endingOf(fault *suiteFault, got suite.Outcome, point *runapi.Point) suiteEn
 const cutPostWait = 5 * time.Second
 
 // cut ends the run after a stop cut the after step of a session that succeeded: qory posts the
-// red verdict of points with one try, then the finding of the suite, and closes the run
-// cancelled, interrupted, exit 1. Each post is limited to 5 seconds, [cutPostWait].
+// finding of the suite, then the red verdict of points with one try, and closes the run
+// cancelled, interrupted, exit 1. With findings, the verdict follows the stage's, see
+// [suiteRun.followLedger]. Each post is limited to 5 seconds, [cutPostWait].
 func (r *suiteRun) cut(ctx, again context.Context, limit time.Time, points []runapi.Point, ending suiteEnding) (session.Outcome, error) {
 	r.said(textSuiteCut)
 	postCtx, cancelPost := pushContext(ctx, again, limit, pushTimes.limit, pushTimes.signal)
 	defer cancelPost()
+	findingCtx, cancelFinding := context.WithTimeout(postCtx, cutPostWait)
+	defer cancelFinding()
+	ledger, findingErr := r.findings.postSuite(findingCtx, ending)
+	if findingErr != nil {
+		r.said(findingErr.Error())
+	}
 	verdictCtx, cancelVerdict := context.WithTimeout(postCtx, cutPostWait)
 	defer cancelVerdict()
-	r.extra = points[1:]
-	posted, err := r.post(verdictCtx, points[0], kindRed, 1)
+	posted, escalates := "", true
+	var err error
+	if ledger != nil {
+		posted, escalates, err = r.followLedger(verdictCtx, ledger, true, false, false, 1)
+	}
+	if err == nil && escalates {
+		r.extra = points[1:]
+		posted, err = r.post(verdictCtx, points[0], kindRed, 1)
+	}
 	switch {
 	case err != nil:
 		r.said(fmt.Sprintf(textSuiteNoPost, shownError(err)))
 	case posted != "":
 		r.said(posted)
-	}
-	findingCtx, cancelFinding := context.WithTimeout(postCtx, cutPostWait)
-	defer cancelFinding()
-	if err := r.findings.postSuite(findingCtx, ending); err != nil {
-		r.said(err.Error())
 	}
 	return session.Outcome{State: event.StateCancelled, Reason: event.ReasonInterrupted, ExitCode: -1}, &exitError{code: 1}
 }

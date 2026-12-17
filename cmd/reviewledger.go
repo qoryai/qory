@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,11 +14,13 @@ import (
 
 	"github.com/qoryai/integrations/contracts"
 
+	"github.com/qoryai/qory/internal/hookrun"
 	"github.com/qoryai/qory/internal/primitives"
 	"github.com/qoryai/qory/internal/reviewround"
 	"github.com/qoryai/qory/internal/runapi"
 	"github.com/qoryai/qory/internal/secretmask"
 	"github.com/qoryai/qory/internal/suite"
+	"github.com/qoryai/qory/internal/verdictformat"
 )
 
 // The functions of this file turn the reports of a review round, the full suite and the
@@ -49,6 +52,7 @@ const (
 const (
 	sourceReviewer = "reviewer"
 	sourceCheck    = "check"
+	sourceHook     = "hook"
 	stateOpen      = "open"
 	stateFixed     = "fixed"
 	stateDismissed = "dismissed"
@@ -279,12 +283,18 @@ func fileJSONWithin(round int, findings []fileFinding, limit int) ([]byte, error
 // (see [memberApproves]) stays out when a person closed it. round is the number of the round
 // that starts.
 func previousFindings(round int, stage string, roles []string, got contracts.Findings) ([]byte, error) {
+	return previousFindingsOf(round, stage, sourceReviewer, roles, got)
+}
+
+// previousFindingsOf is [previousFindings] for the findings whose source has the kind kind
+// and one of names, such as hook and hook-<index> for an agent hook.
+func previousFindingsOf(round int, stage, kind string, names []string, got contracts.Findings) ([]byte, error) {
 	if err := got.Check(); err != nil {
 		return nil, err
 	}
 	var out []fileFinding
 	for _, f := range got.Findings {
-		if f.Stage != stage || f.Source.Kind != sourceReviewer || !slices.Contains(roles, f.Source.Name) {
+		if f.Stage != stage || f.Source.Kind != kind || !slices.Contains(names, f.Source.Name) {
 			continue
 		}
 		switch {
@@ -342,16 +352,22 @@ func readRoleReport(role string, report reviewround.Report, err error, got contr
 	if err != nil {
 		return roleReport{Role: role, Why: err.Error()}
 	}
-	owned := map[string]bool{}
-	for _, f := range got.Findings {
-		if f.Stage == stage && f.Source.Kind == sourceReviewer && f.Source.Name == role {
-			owned[f.ID] = true
-		}
-	}
-	if err := report.Check(owned); err != nil {
+	if err := report.Check(ownedIDs(got, stage, sourceReviewer, role)); err != nil {
 		return roleReport{Role: role, Why: err.Error()}
 	}
 	return roleReport{Role: role, Report: &report}
+}
+
+// ownedIDs is the ids of the findings of the stage in got, in any state, whose source has
+// the kind kind and the name name: the ids that a report of that source may repeat and close.
+func ownedIDs(got contracts.Findings, stage, kind, name string) map[string]bool {
+	owned := map[string]bool{}
+	for _, f := range got.Findings {
+		if f.Stage == stage && f.Source.Kind == kind && f.Source.Name == name {
+			owned[f.ID] = true
+		}
+	}
+	return owned
 }
 
 // cut is s cut to at most n characters, ending with "…" when it is cut.
@@ -440,19 +456,29 @@ func (w where) reportEvents(r *refs, rr roleReport, found contracts.Findings) []
 			fix: "Write report.json of " + rr.Role + " in the review report format, then run the review again."})
 	}
 	events := w.checkPassed(found, name, "The report of "+rr.Role+" is valid.")
-	for _, f := range rr.Report.Findings {
+	return append(events, w.reportedEvents(r, rr.Role, sourceReviewer, *rr.Report, found)...)
+}
+
+// reportedEvents is the events of a valid report, posted by by. The source of each new
+// finding has the kind kind and the name by.
+//   - A finding with an id repeats that finding: it is still there.
+//   - A finding with no id is raised.
+//   - A close closes its finding as fixed or dismissed, except a close of a finding that a
+//     member approves, see [memberApproves].
+func (w where) reportedEvents(r *refs, by, kind string, report reviewround.Report, found contracts.Findings) []contracts.FindingsPostEvent {
+	var events []contracts.FindingsPostEvent
+	for _, f := range report.Findings {
 		if f.ID != "" {
-			events = append(events, contracts.FindingsPostEvent{Kind: eventRepeat, By: rr.Role, ID: f.ID})
+			events = append(events, contracts.FindingsPostEvent{Kind: eventRepeat, By: by, ID: f.ID})
 			continue
 		}
 		place := contracts.FindingPlace{Quote: f.Quote, File: f.File}
 		if f.File != "" {
 			place.Line = f.Line
 		}
-		events = append(events, w.raiseOf(r, rr.Role, sourceReviewer, rr.Role, f.Severity, place,
-			f.Point, f.Problem, f.Fix, f.Proof))
+		events = append(events, w.raiseOf(r, by, kind, by, f.Severity, place, f.Point, f.Problem, f.Fix, f.Proof))
 	}
-	for _, c := range rr.Report.Closes {
+	for _, c := range report.Closes {
 		// A run's close of a finding that a member approves is refused with the whole
 		// batch, so the round posts the other events and not this close.
 		if i := slices.IndexFunc(found.Findings, func(f contracts.Finding) bool { return f.ID == c.ID }); i >= 0 && memberApproves(found.Findings[i]) {
@@ -462,7 +488,7 @@ func (w where) reportEvents(r *refs, rr roleReport, found contracts.Findings) []
 		if c.State == reviewround.Dismissed {
 			kind = eventCloseDismiss
 		}
-		events = append(events, contracts.FindingsPostEvent{Kind: kind, By: rr.Role, ID: c.ID, Reason: c.Reason})
+		events = append(events, contracts.FindingsPostEvent{Kind: kind, By: by, ID: c.ID, Reason: c.Reason})
 	}
 	return events
 }
@@ -542,6 +568,80 @@ func (w where) suiteEvents(r *refs, s suiteEnding, found contracts.Findings) ([]
 		return w.checkPassed(found, checkSuite, "The full suite passed."), nil
 	}
 	return nil, nil
+}
+
+// hookEvents is the events of the hooks of a session, records, with the source kind hook.
+// agents has the report of each agent hook by the hook's index, nil for one whose report qory
+// did not read. An optional hook has no event.
+//   - An agent hook whose report qory read follows its report as a reviewer's does, by
+//     hook-<index>, see [where.reportedEvents]: the hook's agent got its earlier findings,
+//     so the report repeats and closes them by id. It also closes qory's own findings of
+//     the hook, see [hookrun.RunName], as fixed.
+//   - An agent hook with no report, such as one that did not run or wrote none, has the one
+//     finding that qory wrote. It raises it as a blocking finding by hook-<index>-run, or
+//     repeats the open one, see [where.sourceFailed].
+//   - A program hook has the finding that qory wrote, with an id local to the session, by
+//     hook-<index>. A red one repeats each open blocking finding of the hook, and raises its
+//     finding when it has none. A green one closes each open blocking finding of the hook as
+//     fixed.
+func (w where) hookEvents(r *refs, records []hookrun.Record, agents map[int]*reviewround.Report, found contracts.Findings) ([]contracts.FindingsPostEvent, error) {
+	if err := found.Check(); err != nil {
+		return nil, err
+	}
+	var events []contracts.FindingsPostEvent
+	for _, rec := range records {
+		if !rec.Required {
+			continue
+		}
+		if report, agent := agents[rec.Index]; agent {
+			run := hookrun.RunName(rec.Index)
+			switch {
+			case report != nil:
+				events = append(events, w.sourcePassed(found, run, sourceHook, func(name string) bool { return name == run }, "The hook wrote a valid report.")...)
+				events = append(events, w.reportedEvents(r, rec.Reviewer, sourceHook, *report, found)...)
+			case rec.Verdict == hookrun.Red && len(rec.Findings) > 0:
+				f := rec.Findings[0]
+				events = append(events, w.sourceFailed(r, found, run, sourceHook, run, checkText{point: f.Point, problem: f.Problem, fix: f.Fix, proof: f.Proof})...)
+			}
+			continue
+		}
+		var open []contracts.Finding
+		for _, f := range found.Findings {
+			if f.Stage == w.stage && f.State == stateOpen && f.Source.Kind == sourceHook && f.Source.Name == rec.Reviewer && f.Severity == reviewround.Blocking {
+				open = append(open, f)
+			}
+		}
+		for _, f := range open {
+			switch rec.Verdict {
+			case hookrun.Red:
+				events = append(events, contracts.FindingsPostEvent{Kind: eventRepeat, By: rec.Reviewer, ID: f.ID})
+			case hookrun.Green:
+				events = append(events, contracts.FindingsPostEvent{Kind: eventCloseFixed, By: rec.Reviewer, ID: f.ID, Reason: "The hook passed."})
+			}
+		}
+		if rec.Verdict == hookrun.Red && len(open) == 0 {
+			for _, f := range rec.Findings {
+				events = append(events, w.hookRaise(r, rec.Reviewer, f))
+			}
+		}
+	}
+	return events, nil
+}
+
+// hookRaise is the raise of f, a finding that qory wrote for the hook whose reviewer is by,
+// with no id: its texts are masked, then cut.
+func (w where) hookRaise(r *refs, by string, f reviewround.Finding) contracts.FindingsPostEvent {
+	point := oneLine(maskText(f.Point), maxPoint)
+	problem := cut(maskText(f.Problem), maxProof)
+	if strings.TrimSpace(problem) == "" {
+		problem = point
+	}
+	proof := cut(maskText(f.Proof), maxProof)
+	if strings.TrimSpace(proof) == "" {
+		proof = problem
+	}
+	return w.raiseOf(r, by, sourceHook, by, f.Severity,
+		contracts.FindingPlace{Quote: cut(maskText(f.Quote), maxProof)}, point, problem, cut(maskText(f.Fix), maxProof), proof)
 }
 
 // ledgerRow is a row of the build ledger that qory reads: the id of the step, its pass (1
@@ -912,6 +1012,105 @@ func openBlockingOf(stage string, answer *contracts.FindingsPostAnswer, got cont
 		}
 	}
 	return n, nil
+}
+
+// checkPost is a post of the findings of a check of a session, the suite or the hooks, for
+// [findingsRun.followVerdict]: the stage, the answer, the GET after it for a post with no
+// answer, and whether it closed an open blocking finding of the stage.
+type checkPost struct {
+	stage  string
+	answer *contracts.FindingsPostAnswer
+	after  contracts.Findings
+	closed bool
+}
+
+// closesBlocking reports whether events close an open blocking finding of the stage that
+// found lists.
+func closesBlocking(stage string, events []contracts.FindingsPostEvent, found contracts.Findings) bool {
+	return slices.ContainsFunc(events, func(e contracts.FindingsPostEvent) bool {
+		return e.Kind == eventCloseFixed && slices.ContainsFunc(found.Findings, func(f contracts.Finding) bool {
+			return f.ID == e.ID && f.Stage == stage && f.State == stateOpen && f.Severity == reviewround.Blocking
+		})
+	})
+}
+
+// followed is what [findingsRun.followVerdict] did: sent is the verdict that qory sent, ""
+// for none; stands is the session's verdict that stands, "" for none; escalates is true
+// when it sent nothing and the caller posts the check's verdict as before, see
+// [suiteRun.post].
+type followed struct {
+	sent, stands string
+	escalates    bool
+}
+
+// followVerdict sends the verdict of the stage after qory posted the findings of a check of
+// the session, p, as [roundVerdict] does for a review round. red is whether the check did
+// not pass, and unfixable whether its cause is one that the agent cannot fix. The verdict
+// that the session recorded, see [findingsRun.sessionVerdict], decides:
+//   - escalate, a kind that this qory does not know, or a red check that the agent cannot
+//     fix: nothing is sent, and escalates is true;
+//   - another verdict than passed: it stands;
+//   - passed or none: changes-requested with no points while the stage has an open blocking
+//     finding. With none left, passed when the session ended clean, as clean is true, with
+//     no verdict, and p closed a blocking finding: qory does not see the session's verdict,
+//     so it takes it that the run API refused the session's passed while the finding was
+//     open. A session that failed, timed out or was stopped gets no passed. A passed that
+//     the run API refuses for an open blocking finding is sent again as changes-requested.
+//
+// After qory posted escalate for the session, a red check escalates too, and any other
+// check sends nothing.
+// qory does not send the verdict that it sent after the session already. A session that
+// does not judge the work, see [workflowJudges], gets no verdict: a later workflow of the
+// stage judges it. Nor does a review join, whose round sends its verdict.
+func (f *findingsRun) followVerdict(ctx context.Context, p *checkPost, red, unfixable, judges, clean bool, tries int) (followed, error) {
+	if f.sent == runapi.VerdictEscalate {
+		return followed{escalates: red}, nil
+	}
+	client, err := f.clientOr("qory could not reach Qory Apiary, so it sent no verdict")
+	if err != nil {
+		return followed{}, err
+	}
+	agent, err := f.sessionVerdict(ctx, client)
+	if err != nil {
+		return followed{}, err
+	}
+	switch {
+	case red && (unfixable || agent != nil && (agent.verdict == runapi.VerdictEscalate || !verdictformat.Known(agent.verdict))):
+		f.sent = runapi.VerdictEscalate
+		return followed{escalates: true}, nil
+	case agent != nil && agent.verdict != runapi.VerdictPassed:
+		return followed{stands: agent.verdict}, nil
+	case !judges:
+		return followed{}, nil
+	}
+	n, err := openBlockingOf(p.stage, p.answer, p.after)
+	if err != nil {
+		return followed{}, reviewStop("Qory Apiary's answer on the findings was not valid, so qory sent no verdict", shownError(err))
+	}
+	verdict := runapi.VerdictChangesRequested
+	if n == 0 {
+		if agent != nil || !p.closed || !clean {
+			return followed{}, nil
+		}
+		verdict = runapi.VerdictPassed
+	}
+	if verdict == f.sent {
+		return followed{}, nil
+	}
+	var track *runapi.Track
+	if agent != nil {
+		track = agent.track
+	}
+	err = postVerdict(ctx, client, verdict, nil, track, tries)
+	if verdict == runapi.VerdictPassed && runapi.HasCode(err, codeOpenBlocking) {
+		verdict = runapi.VerdictChangesRequested
+		err = postVerdict(ctx, client, verdict, nil, track, tries)
+	}
+	if err != nil {
+		return followed{}, err
+	}
+	f.sent = verdict
+	return followed{sent: verdict}, nil
 }
 
 // roundVerdict is the verdict of a review round for the stage: passed when no open

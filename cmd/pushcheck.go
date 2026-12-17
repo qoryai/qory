@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/qoryai/forager/link"
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/forager/wall"
 
@@ -117,7 +118,8 @@ type runPushChecks struct {
 	scope runScope
 	// verdicts is whether the check limits the verdicts of each session, see
 	// [runPushChecks.limitVerdicts]. running is whether a session is joining the run, and
-	// mode is how the verdicts of that session are limited, see [runPushChecks.joining].
+	// mode is how the verdicts of that session are limited, see [runPushChecks.joining];
+	// [joinHook] refuses every POST, with or without verdicts.
 	// reviewed is the head that a review session reviews, nil for any other session, and
 	// workflow the workflow of the session that joins, "" between sessions, which each
 	// check of the checker gets, see [pushcheck.Checker.Workflow].
@@ -127,6 +129,9 @@ type runPushChecks struct {
 	mode              joinMode
 	reviewed          *reviewedHead
 	workflow          string
+	// hooks are the numbers of every hook session of the run so far, see
+	// [runPushChecks.joiningHook]. mu guards them.
+	hooks []int
 	// types are the artifact types of the latest session's composed process.yaml, which
 	// [pushcheck.FilledMember] reads the members that qory fills from. mu guards it.
 	types []exports.ProcessType
@@ -190,6 +195,11 @@ const (
 	// verdict, and qory sends passed after the round. It may record passed too when the
 	// head it reviews already had the last passed review, see [reviewedHead.hadPassed].
 	joinReviews
+	// joinHook is the session of an agent hook: it writes its findings to a report file,
+	// and [runPushChecks.runAPICheck] refuses each of its POSTs with
+	// [pushcheck.HookSessionPost]. [runPushChecks.joiningHook] sets it, and [joinModeOf]
+	// never gives it.
+	joinHook
 )
 
 // joinModeOf is the mode of a session whose workflow judges the work when judges is true,
@@ -213,6 +223,27 @@ func (p *runPushChecks) joining(mode joinMode, reviewed *reviewedHead, workflow 
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.running, p.mode, p.reviewed, p.workflow = true, mode, reviewed, workflow
+}
+
+// joiningHook records that hook session n, the session of an agent hook, joins the run in
+// [joinHook]; call it right before the join, and [runPushChecks.joined] as soon as the
+// join returns, with any result. The number stays after the join, so a POST of that
+// session that Forager checks later is refused too, see [runPushChecks.fromHook].
+func (p *runPushChecks) joiningHook(n int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.running, p.mode, p.reviewed = true, joinHook, nil
+	p.hooks = append(p.hooks, n)
+}
+
+// fromHook reports whether req comes from a hook session: one is joining the run, or req
+// carries the number of a hook session of the run in its [link.QorySessionHeader]. Forager
+// may check a POST after the session that sent it ended, see [pushcheck.NoSessionVerdict].
+func (p *runPushChecks) fromHook(req session.RunAPIRequest) bool {
+	n, ok := sessionNumber(req.Header.Values(link.QorySessionHeader))
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.mode == joinHook || ok && slices.Contains(p.hooks, n)
 }
 
 // joined records that no session runs.
@@ -323,16 +354,21 @@ func (p *runPushChecks) set(run openedRun, always bool) error {
 }
 
 // runAPICheck is the check of each POST for [session.Run.SetRunAPICheck]: the refusal of
-// [pushcheck.BeforeInputs] for every POST of a dispatched run before its session 1's
-// inputs are handed to the checks, the verdict rule, see [runPushChecks.limitVerdicts],
-// the rule of the types that the session may not
-// push, see [withheldTypes], the rule of the members that qory fills, see
-// [pushcheck.FilledMember], which applies in every run, the rule of the step results, see
-// [pushcheck.VerificationAboveStepsPost], then
-// [pushcheck.Checker.RunAPICheck] of the run's checker, which a run with no checker
-// lacks. Forager writes no line for the checker's error, so qory run writes it as a
-// status line.
+// [pushcheck.HookSessionPost] for every POST of a hook session, see [runPushChecks.fromHook],
+// the refusal of [pushcheck.BeforeInputs] for every POST of a dispatched run before its
+// session 1's inputs are handed to the checks, the verdict rule, see
+// [runPushChecks.limitVerdicts], the rule of the types that the session may not push, see
+// [withheldTypes], the rule of the members that qory fills, see [pushcheck.FilledMember],
+// which applies in every run, the rule of the step results, see
+// [pushcheck.VerificationAboveStepsPost], then [pushcheck.Checker.RunAPICheck] of the
+// run's checker, which a run with no checker lacks. Forager writes no line for the
+// checker's error, so qory run writes it as a status line.
 func (p *runPushChecks) runAPICheck(ctx context.Context, req session.RunAPIRequest) (*session.RunAPIRefusal, error) {
+	// A hook session writes its findings to a report file and stores nothing through the
+	// run API, whatever the path and body of its POST.
+	if p.fromHook(req) {
+		return pushcheck.HookSessionPost(), nil
+	}
 	// A dispatched run's checks read the session's inputs, which qory writes after session
 	// 1's setup and before its join. Forager answers 403 run_api_no_session to every POST
 	// that no running session sent, so a POST before session 1's join, such as one of a

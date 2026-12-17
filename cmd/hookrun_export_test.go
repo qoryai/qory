@@ -33,3 +33,12 @@ func SetHookMounts(f func(mounts []wall.Mount) int) func() {
 	runHookContainer = func(_ context.Context, c gitContainer) (int, error) { return f(c.Mounts), nil }
 	return func() { runHookContainer = before }
 }
+
+// SetHookEnv makes each program hook run f with its container's variables in place of its
+// container, with f's result as the program's exit status, and returns what restores the
+// default.
+func SetHookEnv(f func(env []string) int) func() {
+	before := runHookContainer
+	runHookContainer = func(_ context.Context, c gitContainer) (int, error) { return f(c.Session.Env), nil }
+	return func() { runHookContainer = before }
+}

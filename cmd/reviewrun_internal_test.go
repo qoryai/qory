@@ -50,7 +50,7 @@ func TestTheStageInAFindingIsTheStageID(t *testing.T) {
 			api.stage = c.stage
 			fake := newFakeApiary()
 			f := &findingsRun{poster: newFindingsPoster(fake), run: apiRun{api: api}, code: &codeRun{snapshot: &snapshot}, target: ledgerTarget}
-			if err := f.postSuite(t.Context(), endingOf(nil, suite.Outcome{State: suite.Failed}, nil)); err != nil {
+			if _, err := f.postSuite(t.Context(), endingOf(nil, suite.Outcome{State: suite.Failed}, nil)); err != nil {
 				t.Fatal(err)
 			}
 			if len(fake.bodies) != 1 || len(fake.bodies[0].Events) != 1 || fake.bodies[0].Events[0].Stage != c.want {
@@ -309,10 +309,10 @@ func TestASuiteThatEndedIsPostedAsTheFindingSuite(t *testing.T) {
 			}
 			ending := endingOf(fault, suite.Outcome{State: c.state}, point)
 			if c.none {
-				if err := r.findings.postSuite(t.Context(), ending); err != nil {
+				if _, err := r.findings.postSuite(t.Context(), ending); err != nil {
 					t.Fatal(err)
 				}
-			} else if err := r.findings.postSuiteOf(t.Context(), stageA, ending); err != nil {
+			} else if _, err := r.findings.postSuiteOf(t.Context(), stageA, ending); err != nil {
 				t.Fatal(err)
 			}
 			if c.fault && (ending.State != suite.Failed || ending.Point != textPointNoAfter) {
@@ -383,7 +383,7 @@ func TestABuildRoundWithNoEventsPostsItsBase(t *testing.T) {
 			var lines []string
 			f.poster.said = func(line string) { lines = append(lines, line) }
 			f.begin(c.branch, true)
-			if err := f.postSuiteOf(t.Context(), stageA, endingOf(nil, suite.Outcome{State: suite.Passed}, nil)); err != nil {
+			if _, err := f.postSuiteOf(t.Context(), stageA, endingOf(nil, suite.Outcome{State: suite.Passed}, nil)); err != nil {
 				t.Fatal(err)
 			}
 			if len(fake.bodies) != c.wantPosts {
@@ -406,7 +406,7 @@ func TestASkippedSuiteAndARoundWithNoReplyPostTheBase(t *testing.T) {
 	fake := newFakeApiary()
 	f := stagedRun(t, fake)
 	f.begin(&preparation.WorkBranch{Base: &preparation.BranchBase{Commit: cut}}, true)
-	if err := f.postSuite(t.Context(), suiteEnding{State: suite.Skipped}); err != nil {
+	if _, err := f.postSuite(t.Context(), suiteEnding{State: suite.Skipped}); err != nil {
 		t.Fatal(err)
 	}
 	if len(fake.bodies) != 1 || len(fake.bodies[0].Bases) != 1 || len(fake.bodies[0].Events) != 0 {

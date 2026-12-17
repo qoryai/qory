@@ -58,12 +58,12 @@ type hookPoint struct {
 // checkHooks checks the checkout's workflow hooks against the base stack, the checkout
 // at checkout and the composed agents, and sets [Result.Hooks]. It refuses a hook on a
 // base that allows none or declares no point, at a point the base does not declare, of a
-// kind the point does not take, with a timeout over the base's, that runs an agent no
-// module ships or a program that is no file in the checkout, with the name of another
-// hook at its point, and more hooks at a point or in a workflow than the base allows.
-// Each message is a line with the fix, of at most 100 characters, and a line with the
-// cause. opts.Checkout "" is the directory of the document; git reads the programs with
-// opts.Timeout.
+// kind the point does not take, that runs an agent at a start point, with a timeout over
+// the base's, that runs an agent no module ships or a program that is no file in the
+// checkout, with the name of another hook at its point, and more hooks at a point or in a
+// workflow than the base allows. Each message is a line with the fix, of at most 100
+// characters, and a line with the cause. opts.Checkout "" is the directory of the
+// document; git reads the programs with opts.Timeout.
 func checkHooks(res *Result, p *stack.Stack, opts Options) error {
 	base := opts.Base
 	if len(p.Hooks) == 0 {
@@ -114,6 +114,9 @@ func checkHooks(res *Result, p *stack.Stack, opts Options) error {
 				return exports.Errorf("Set hooks[%d].kind to %s.\n  %s allows only that kind.", i, hp.point.Kinds[0], h.At)
 			}
 			return exports.Errorf("Set hooks[%d].kind to %s.\n  %s allows only %s, and hooks[%d].kind is %s.", i, orList(hp.point.Kinds), h.At, andList(hp.point.Kinds), i, shown(h.Kind))
+		}
+		if h.Agent != "" && hp.point.At == stack.HookAtStart {
+			return exports.Errorf("Move the agent hook %s to an end point.\n  An agent hook runs only at the end of a session, and %s is a start point.", shown(h.Name()), h.At)
 		}
 		limit := timeout
 		if h.Timeout > 0 {

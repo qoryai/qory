@@ -1,0 +1,2 @@
+Move the agent hook licence-reviewer to an end point.
+  An agent hook runs only at the end of a session, and before-matrix is a start point.

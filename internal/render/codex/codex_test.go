@@ -345,3 +345,74 @@ func TestConfigHasHookStateOnlyForHooks(t *testing.T) {
 		}
 	}
 }
+
+// hookAgentConfig composes a module whose agent reviewer has the tier balanced and the
+// tools given, and the agent writer, for codex with a tier map, builds the home of a
+// session that runs as reviewer, and returns its config.toml, decoded.
+func hookAgentConfig(t *testing.T, tools string) map[string]any {
+	t.Helper()
+	src := filepath.Join(t.TempDir(), "src")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	for path, text := range map[string]string{
+		"qory.yaml":                          "apiVersion: qory.dev/v1alpha1\nharness:\n  target:\n    runtime: codex\n  modules:\n    - name: example\n      source: {path: modules/example}\n",
+		"modules/example/qory-module.yaml":   "apiVersion: qory.dev/v1alpha1\nname: example\n",
+		"modules/example/agents/reviewer.md": "---\nname: reviewer\ndescription: Reviews.\nmodel: ${qory:balanced}\n" + tools + "---\n\nReview the change.\n",
+		"modules/example/agents/writer.md":   "---\nname: writer\ndescription: Writes.\n---\n\nWrite the change.\n",
+	} {
+		full := filepath.Join(src, filepath.FromSlash(path))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := config.Compose(filepath.Join(src, "qory.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Target.Runtimes = stack.Runtimes{"codex"}
+	res, err := compose.ComposeWith(p, compose.Options{Tiers: map[string]stack.Tier{"balanced": {Model: "example-mid-model", Effort: "medium"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := render.Lookup("codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(t.TempDir(), "hook-home-1-0")
+	if err := render.Build(res.ForAgent("reviewer"), home, rt); err != nil {
+		t.Fatal(err)
+	}
+	m := map[string]any{}
+	if _, err := toml.DecodeFile(filepath.Join(home, "codex", "config.toml"), &m); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// TestAHookHomesConfigRunsAsTheAgent builds the home of a session that runs as the agent
+// reviewer: config.toml has reviewer's body as developer_instructions, its tier's model
+// and effort at the top level, and features.shell_tool = false beside unified_exec_tty
+// only when reviewer lists no shell tool.
+func TestAHookHomesConfigRunsAsTheAgent(t *testing.T) {
+	for _, c := range []struct {
+		tools string
+		shell bool
+	}{{"tools: [Read, Grep]\n", false}, {"tools: [Read, Bash]\n", true}} {
+		m := hookAgentConfig(t, c.tools)
+		for key, want := range map[string]any{"developer_instructions": "Review the change.", "model": "example-mid-model", "model_reasoning_effort": "medium"} {
+			if m[key] != want {
+				t.Errorf("%s: %s is %v, want %v", c.tools, key, m[key], want)
+			}
+		}
+		want := map[string]any{"unified_exec_tty": false}
+		if !c.shell {
+			want["shell_tool"] = false
+		}
+		if !reflect.DeepEqual(m["features"], want) {
+			t.Errorf("%s: features are %v, want %v", c.tools, m["features"], want)
+		}
+	}
+}
