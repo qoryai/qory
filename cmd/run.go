@@ -2556,7 +2556,13 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						if reviewJoin {
 							reviewed = review.reviewed()
 						}
-						checks.joining(joinModeOf(sessionJudges, reviewJoin), reviewed)
+						// A push check of the session gets its workflow, and one between
+						// sessions none.
+						workflow := ""
+						if fromCode != nil {
+							workflow = fromCode.workflow
+						}
+						checks.joining(joinModeOf(sessionJudges, reviewJoin), reviewed, workflow)
 						defer checks.joined()
 						res, err = joinSession(run, ctx, joinSpec)
 					}()
@@ -2766,6 +2772,23 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				}
 				// From here on number is the session that joins next.
 				number = res.Session + 1
+				// No process of the session may push once Qory Apiary hears that it ended: before
+				// the request, the stop of a walled agent is proven, and a write run's setup
+				// container is removed. The push step did both for a session that keeps work.
+				if walled && push == nil {
+					if laterErr = agentStopProof(true, run.ContainerKept(), fmt.Sprintf("session %d does not start", number)); laterErr != nil {
+						break
+					}
+					if !readOnly {
+						removeCtx, cancelRemove := context.WithTimeout(ctx, removeSetupLimit)
+						removeErr := run.RemoveSetup(removeCtx)
+						cancelRemove()
+						if removeErr != nil {
+							laterErr = &runLineError{fmt.Errorf(textSetupBeforeNext, number, strings.TrimSuffix(shownError(removeErr), "."))}
+							break
+						}
+					}
+				}
 				a, endLine, nextErr := askNextSession(ctx, run.NextSession, res.Session, asked, facts)
 				switch {
 				case nextErr != nil:
@@ -2782,9 +2805,10 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if merges != nil {
 					merges.held = a.BaseHeld
 				}
-				// No process of the session may run on when qory composes, installs or runs git
-				// on this machine for the next session, a run with no push step too.
-				if laterErr = agentStopProof(walled, run.ContainerKept(), fmt.Sprintf("session %d does not start", number)); laterErr != nil {
+				// A run with no wall has no proof that the session stopped, so no next session
+				// starts; a walled run proved the stop before the request.
+				if !walled {
+					laterErr = agentStopProof(false, false, fmt.Sprintf("session %d does not start", number))
 					break
 				}
 				previous = previousSessionOf(res, fromCode.workflow)
@@ -3112,7 +3136,8 @@ type openedRun interface {
 	// Setup runs the run's setup commands in the setup container, before the join.
 	Setup(ctx context.Context, spec session.SetupSpec) error
 	// RemoveSetup removes the run's setup container, if it has one: before the first join
-	// of a read run, and after the session of a run that gets the push step or the copy step.
+	// of a read run, after the session of a run that gets the push step or the copy step,
+	// and before the next-session request of a write run whose session keeps no work.
 	RemoveSetup(ctx context.Context) error
 	// RunStep runs one step of a step manifest in a step container, between joins and with
 	// no host step open; see [runSteps].

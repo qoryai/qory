@@ -442,7 +442,7 @@ release may change what an existing document does, and states it under Upgrading
   them: the hooks at the session's end after the agent exited, when the session succeeded or
   its work is pushed, and before the push step; the hooks at the start of session 1 before the
   setup commands. A hook at the start of a later session of a shared run is red and does not
-  run: Forager has no pause for the setup container that runs then. Each program hook runs
+  run: such hooks are not built yet. Each program hook runs
   from the file that `target_version` has, the commit that the run's fetch checked out, in
   every session, so a program that a session or an earlier stage changed on the work
   item's branch does not run. It runs in a container of the
@@ -1544,9 +1544,14 @@ release may change what an existing document does, and states it under Upgrading
   size and the time it took: `qory run prepare: 1,204 files, 38 MB, 44.4s`.
 - Each review session's `qory.review_session.outputs` has the stage's declared outputs
   whose type has a `json_schema`, keyed by type and inline.
+- A push check's container has `QORY_SESSION_WORKFLOW`, the workflow of the session that
+  runs as the push arrives; a check while no session runs has none.
 
 ### Changed
 
+- Before the next-session request, a walled run proves that the session's agent stopped, and
+  a write run removes the setup container, also after a session that keeps no work. A
+  failed proof or removal closes the run `failed` before the request.
 - A run of a work item works on the branch in the documents' `write_place.ref`, in place of
   `qory/<work item id>`.
 - The report of a push lists each place that it moved with its `collection` and
@@ -3072,6 +3077,15 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- The refusal of a branch that moved offers to delete the branch only when the next run
+  creates it again. Before, it offered that also for a work item with pushed commits, whose
+  next run then stopped on the missing branch.
+- The session that writes the locked checks may run `<versions> time <type> <N>` for a locked
+  type, and `<versions> time`. No rule allowed them, so the run could not take the time of
+  the lock it pushed.
+- A run of a work item with pushed commits and no version starts at the newest pushed commit,
+  also after main moved past it, and merges main in before the first session. Before, it
+  started at main's head, and its push failed with `push_head_changed`.
 - The session that writes the locked checks may run `<checks> end <folder>/ --inputs
   <inputs>`, which moves its `fault.json` to the outbox. No rule allowed it, so a run whose
   checks script was refused ended as an escalate and not as a fault of Qory.

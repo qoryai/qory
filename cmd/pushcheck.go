@@ -118,12 +118,15 @@ type runPushChecks struct {
 	// verdicts is whether the check limits the verdicts of each session, see
 	// [runPushChecks.limitVerdicts]. running is whether a session is joining the run, and
 	// mode is how the verdicts of that session are limited, see [runPushChecks.joining].
-	// reviewed is the head that a review session reviews, nil for any other session.
+	// reviewed is the head that a review session reviews, nil for any other session, and
+	// workflow the workflow of the session that joins, "" between sessions, which each
+	// check of the checker gets, see [pushcheck.Checker.Workflow].
 	// They are separate from scope, which follows the session that pushes. mu guards all
-	// four.
+	// five.
 	verdicts, running bool
 	mode              joinMode
 	reviewed          *reviewedHead
+	workflow          string
 	// types are the artifact types of the latest session's composed process.yaml, which
 	// [pushcheck.FilledMember] reads the members that qory fills from. mu guards it.
 	types []exports.ProcessType
@@ -202,20 +205,21 @@ func joinModeOf(judges, review bool) joinMode {
 	return joinJudges
 }
 
-// joining records that a session joins the run, with the mode, see [joinModeOf], and for a
-// review session the head that it reviews, nil for none; call it right before the join, and
-// [runPushChecks.joined] as soon as the join returns, with any result.
-func (p *runPushChecks) joining(mode joinMode, reviewed *reviewedHead) {
+// joining records that a session of workflow, "" for none, joins the run, with the mode,
+// see [joinModeOf], and for a review session the head that it reviews, nil for none; call
+// it right before the join, and [runPushChecks.joined] as soon as the join returns, with
+// any result.
+func (p *runPushChecks) joining(mode joinMode, reviewed *reviewedHead, workflow string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.running, p.mode, p.reviewed = true, mode, reviewed
+	p.running, p.mode, p.reviewed, p.workflow = true, mode, reviewed, workflow
 }
 
 // joined records that no session runs.
 func (p *runPushChecks) joined() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.running, p.mode, p.reviewed = false, joinNone, nil
+	p.running, p.mode, p.reviewed, p.workflow = false, joinNone, nil, ""
 }
 
 // verdictRefusal is the refusal of a POST by the verdict rule, nil for a POST that passes.
@@ -285,6 +289,20 @@ func (p *runPushChecks) current() *pushcheck.Checker {
 	return p.checker
 }
 
+// forPush is a copy of the checker, nil when [runPushChecks.current] is, with the workflow
+// of the session that runs as the push arrives, see [runPushChecks.joining]. The copy is
+// made under mu, so [runPushChecks.joined] does not change it during the check.
+func (p *runPushChecks) forPush() *pushcheck.Checker {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.checker == nil {
+		return nil
+	}
+	c := *p.checker
+	c.Workflow = p.workflow
+	return &c
+}
+
 // set turns on the check of each POST of the run API from behind the wall of run, with
 // [runPushChecks.runAPICheck], when the load found push checks or always is true; with
 // neither, it sets no check. Forager sets no check once a join passed its checks, so a run
@@ -342,7 +360,7 @@ func (p *runPushChecks) runAPICheck(ctx context.Context, req session.RunAPIReque
 	if refusal := pushcheck.VerificationAboveStepsPost(notMet, req); refusal != nil {
 		return refusal, nil
 	}
-	c := p.current()
+	c := p.forPush()
 	if c == nil {
 		return nil, nil
 	}
@@ -367,7 +385,7 @@ func (p *runPushChecks) check(ctx context.Context, artifactType string, files []
 	if f := pushcheck.VerificationAboveSteps(notMet, artifactType, files); f != nil {
 		return f, nil
 	}
-	c := p.current()
+	c := p.forPush()
 	if c == nil {
 		return nil, nil
 	}

@@ -1688,7 +1688,10 @@ before the first `.`, and no `/`, such as `io.containerd.runsc.v1`. A runtime na
 `/` stops the run there with exit 2 too: `Fix the runtime name in wall.images, and run
 again.`, and on the next line `The push checks' container runs under the runtime
 <runtime>, and Docker accepts no runtime name with a "/".` The container has
-no variable but the image's and those Docker sets: `HOME`, `HOSTNAME` and `PATH`. It has
+no variable but the image's, those Docker sets (`HOME`, `HOSTNAME` and `PATH`), and
+`QORY_SESSION_WORKFLOW`, the workflow of the session that runs as the push arrives. A
+check while no session runs, such as one of the push step, has no `QORY_SESSION_WORKFLOW`,
+and neither has a check in a run with no workflow. It has
 the wall's CPU and memory limits of the run's containers, the wall's process limit or 512
 processes, and the label of the run's containers, so the clean-up of the run removes a
 container that a stopped qory left. The container gets three read-only folders:

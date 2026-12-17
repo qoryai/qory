@@ -50,6 +50,9 @@ const (
 	// nothing", and [codeUsed].
 	textNoStopProof   = "Run the stage behind a wall.\n  Without one, a process of the session could still write .git/config, so %s%s"
 	textContainerKept = "Take the work item in again in Qory Apiary.\n  A container of the session may still run and write the working folder, so %s%s"
+	// textSetupBeforeNext has the number of the next session and the error of the setup
+	// container's removal before the next-session request.
+	textSetupBeforeNext = "Take the work item in again in Qory Apiary.\n  Session %d could not start: %s."
 )
 
 // laterHarnessDir is the folder of the run directory that a later session's harness document
@@ -236,15 +239,15 @@ func causeOf(err error) string {
 	return text
 }
 
-// agentStopProof is the error of a push between two sessions of a run, or of the steps
-// before a later session, when no proof shows that the session's processes stopped, as
-// [preparation.Push] requires: a process left could write .git/config or the working folder,
-// and the push, the next compose and every later session would read them. skipped is what
-// qory did not do, for the line. walled
-// is whether the run has a wall, whose join removes the agent's container; kept is
-// [openedRun.ContainerKept], whether a container of the run may still run. A run with no
-// wall has no proof. qory run stops a write run from a run code with no wall before its join,
-// so a read run with no wall reaches that branch, before its session 2.
+// agentStopProof is the error of a push between two sessions of a run, of the next-session
+// request, or of the steps before a later session, when no proof shows that the session's
+// processes stopped, as [preparation.Push] requires: a process left could write
+// .git/config or the working folder, and the push, the next compose and every later session
+// would read them. skipped is what qory did not do, for the line. walled is whether the run
+// has a wall, whose join removes the agent's container; kept is [openedRun.ContainerKept],
+// whether a container of the run may still run. A run with no wall has no proof. qory run
+// stops a write run from a run code with no wall before its join, so a read run with no wall
+// reaches that branch, before its session 2.
 func agentStopProof(walled, kept bool, skipped string) error {
 	switch {
 	case !walled:
