@@ -64,6 +64,12 @@ the push checks, and the scope checks of a walled run read the home as qory's ui
 the home keeps the mode of what it leads to. qory sets modes inside the home only, and leaves
 the folders above it as they are.
 
+In the home's settings, `$QORY_HARNESS_HOME` becomes the home's path and `$QORY_NODE` the
+path of `node`: `/usr/local/bin/node` behind a wall, the `node` on your `PATH` without one.
+Both are replaced in a hook's `command` and in each element of its `args`. A run with no
+wall whose settings have `$QORY_NODE` stops at the compose when `node` is not on your
+`PATH`.
+
 A home that is not for one run alone is held for the run's life: your unwalled run's
 `.qory/harness`, and the home of a walled run with `--home` or `harness.home`. Before it
 redeems a run code or composes, `qory run` takes a lock on the file `<home>.lock` beside the
@@ -2394,8 +2400,8 @@ kind. Then a run of the step `workflow`:
   in their text written as `<U+XXXX>` (see [Hidden characters](#hidden-characters)), then one
   member that qory adds once the harness is composed, `qory`:
   `{"run_id": "…", "harness_extensions": {…}, "commands": {…}, "outbox": "…",
-  "start_commits": […], "start_artifacts": "…", "agent_variables": […], "branch_base": {…},
-  "workflow": {"judges": true, "name": "…"}}`. `run_id` is the id of the run, the same as `QORY_RUN_ID`, the
+  "start_commits": […], "start_artifacts": "…", "agent_variables": […], "session_env": "…",
+  "branch_base": {…}, "workflow": {"judges": true, "name": "…"}}`. `run_id` is the id of the run, the same as `QORY_RUN_ID`, the
   variable that Forager gives each session with the run's id. `harness_extensions` is the
   harness report's `extensions`, or `{}` when the harness has none. `commands` is the
   `commands` section of the checkout's `qory.yaml` or `harness.yaml`, with only the keys it
@@ -2418,7 +2424,10 @@ kind. Then a run of the step `workflow`:
   launch snapshot, `<in>/start-artifacts` (see [The scope check before the
   push](#the-scope-check-before-the-push)). `agent_variables` is the variables, sorted, that
   any runtime with a descriptor in Forager's `runtimes.json` sets to mark a process as run
-  by an agent, such as `CLAUDECODE`, or `[]` when none sets any. `process`, `trigger` and
+  by an agent, such as `CLAUDECODE`, or `[]` when none sets any. `session_env` is the path,
+  as the session sees it, of Forager's file of the session's environment:
+  `/qory/session-env.json` behind a wall, `session-env.json` in the run's directory without
+  one. Every copy of `inputs.json` has the same value. `process`, `trigger` and
   `started_by` are those of the run documents, or of the next-session answer when it has them.
   `branch_base` is `{"commit": <id>, "tree": <id>}`:
   the commit where the work branch was cut from the target's history, and its tree id. qory
@@ -2496,13 +2505,13 @@ kind. Then a run of the step `workflow`:
   remove`. A run with a run key and no run code gets the same
   `inputs.json`, with the member `qory` alone, since it has no inputs: `{"qory": {"run_id": "…",
   "harness_extensions": {…}, "commands": {…}, "start_commits": […], "start_artifacts": "…",
-  "agent_variables": […]}}`
+  "agent_variables": […], "session_env": "…"}}`
   in `in/` (read-only behind a wall), in the composed home, and after `--inputs` of its push
   checks, and `outputs.json` with `[]` beside it in `in/` and in the composed home. A run
   with neither a run code nor a run key, also one that registers itself
   through `gateway.server.via`, gets the file with the member `qory` alone in the composed
   home only, the run's id as its `run_id`, `[]` as its `start_commits`, `""` as its
-  `start_artifacts`, the same `agent_variables` as any run, `qory.outbox` when its harness has a submit program (see [The submit
+  `start_artifacts`, the same `agent_variables` and `session_env` as any run, `qory.outbox` when its harness has a submit program (see [The submit
   program](#the-submit-program)) and the run has an outbox, and `qory.workflow` when its
   prompt starts with the command of a workflow of the table; qory adds no path of the file
   to its prompt, and its push checks get it after `--inputs`. Beside it, in the composed home,

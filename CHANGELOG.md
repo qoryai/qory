@@ -18,6 +18,11 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Added
 
+- A session's `inputs.json` has `qory.session_env`, the path of Forager's file of the
+  session's environment as the session sees it.
+- A settings fragment can start node as `$QORY_NODE`: the compose writes node's absolute
+  path there, the image's for a walled run and the one on the `PATH` otherwise.
+  `$QORY_NODE` and `$QORY_HARNESS_HOME` are replaced in each element of a hook's `args` too.
 - A run that closes `outputs_invalid` names the type of the output that failed as
   `outputs` in its `dev.qory.run.exited`.
 - A grouped change request on a `qory/` branch is on a branch that qory alone writes: a run
