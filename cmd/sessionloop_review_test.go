@@ -547,10 +547,11 @@ func TestAReviewSessionJoinsReadOnlyBetweenTwoWriteSessions(t *testing.T) {
 		}
 	}
 	// The push step of session 1 removed the setup container, and the review join removed
-	// it once more before its own join; session 2 has no push step and session 3's push
-	// step is the third call.
-	if joins[0].removed != 0 || joins[1].removed != 2 || joins[2].removed != 2 {
-		t.Errorf("RemoveSetup had been called %d, %d and %d times at the joins, want 0, 2 and 2", joins[0].removed, joins[1].removed, joins[2].removed)
+	// it once more before its own join; session 2 has no push step, so qory removes it a
+	// third time before the next-session request, and session 3's push step is the fourth
+	// call.
+	if joins[0].removed != 0 || joins[1].removed != 2 || joins[2].removed != 3 {
+		t.Errorf("RemoveSetup had been called %d, %d and %d times at the joins, want 0, 2 and 3", joins[0].removed, joins[1].removed, joins[2].removed)
 	}
 	if got := r.pushSteps(); len(got) != 2 || got[0] != event.StateSucceeded || got[1] != event.StateSucceeded {
 		t.Errorf("the push steps exited %v, want two succeeded", got)

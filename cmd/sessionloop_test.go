@@ -744,29 +744,17 @@ func TestTheStepsBeforeALaterSessionPastTheSetupLimitCloseTheRun(t *testing.T) {
 }
 
 // TestALaterSessionNeedsProofThatTheSessionBeforeStopped is a read run, with no push step,
-// whose container of session 1 may still run. With an answer that starts session 2, the run
-// closes failed, exit 1, after the next-session request, with the line that starts with its
-// fix, and session 2 does not join. With the end, the run closes succeeded, as a run whose
-// container stays does after its one session.
+// whose container of session 1 may still run: the run closes failed, exit 1, before the
+// next-session request, with the line that starts with its fix, and session 2 does not join.
 func TestALaterSessionNeedsProofThatTheSessionBeforeStopped(t *testing.T) {
-	kept := func(n *cmd.Nowhere) { n.ContainerKept = true }
-	t.Run("session 2", func(t *testing.T) {
-		r := runLoop(t, loopSetup{answers: []string{laterAnswer(2, "claude", "example-provider-2", 30)}, nowhere: kept})
-		if len(r.joins) != 1 || len(r.bodies) != 1 || cmd.ExitCode(r.err) != 1 {
-			t.Fatalf("%d joins and %d requests, %v (exit %d)\n%s", len(r.joins), len(r.bodies), r.err, cmd.ExitCode(r.err), r.out)
-		}
-		if len(r.closes) != 1 || r.closes[0].State != event.StateFailed {
-			t.Errorf("the run closed with %+v, want failed", r.closes)
-		}
-		wants(t, r.out, "qory run: Take the work item in again in Qory Apiary.\n  A container of the session may still run and write the working folder, so session 2 does not start; the code is used\n")
-	})
-	t.Run("end", func(t *testing.T) {
-		r := runLoop(t, loopSetup{answers: []string{`{"next":"end"}`}, nowhere: kept})
-		if len(r.joins) != 1 || len(r.bodies) != 1 || len(r.closes) != 1 || r.closes[0].State != event.StateSucceeded {
-			t.Errorf("%d joins, %d requests, the closes %+v, %v\n%s", len(r.joins), len(r.bodies), r.closes, r.err, r.out)
-		}
-		lacks(t, r.out, "does not start")
-	})
+	r := runLoop(t, loopSetup{answers: []string{laterAnswer(2, "claude", "example-provider-2", 30)}, nowhere: func(n *cmd.Nowhere) { n.ContainerKept = true }})
+	if len(r.joins) != 1 || len(r.bodies) != 0 || cmd.ExitCode(r.err) != 1 {
+		t.Fatalf("%d joins and %d requests, %v (exit %d)\n%s", len(r.joins), len(r.bodies), r.err, cmd.ExitCode(r.err), r.out)
+	}
+	if len(r.closes) != 1 || r.closes[0].State != event.StateFailed {
+		t.Errorf("the run closed with %+v, want failed", r.closes)
+	}
+	wants(t, r.out, "qory run: Take the work item in again in Qory Apiary.\n  A container of the session may still run and write the working folder, so session 2 does not start; the code is used\n")
 }
 
 // TestACodexHomeThatStaysEndsTheRunBeforeTheNextSession is a run of two Codex sessions

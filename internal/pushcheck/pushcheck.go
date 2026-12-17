@@ -76,6 +76,10 @@ const (
 	CloneDir = "/qory-push-check/clone"
 )
 
+// WorkflowVariable is the variable that has, in the check's container, the workflow of the
+// session that runs, see [Checker.Workflow].
+const WorkflowVariable = "QORY_SESSION_WORKFLOW"
+
 // The texts of a check that did not pass. The program that pushed gets the fix alone in
 // line 1, ", and push again.", or ", then run again." for textNoNode and textNoProgram,
 // then the cause on the next line; the push step's text has the fix, then the cause on
@@ -214,6 +218,10 @@ type Checker struct {
 	Clone func(ctx context.Context, artifactType, at string) (string, error)
 	// Limit, when set, replaces [Limit]. Tests set it.
 	Limit time.Duration
+	// Workflow is the workflow of the session that runs while the check runs, which the
+	// check's container gets in [WorkflowVariable]; "" between sessions and in a run with
+	// no workflow, and the container then has no such variable.
+	Workflow string
 }
 
 // Failure is a check that did not pass, or a push that the check cannot read.
@@ -533,6 +541,9 @@ func (c *Checker) run(ctx context.Context, spec container) (end ended, err error
 	}
 	for _, kv := range spec.env {
 		create = append(create, "--env", kv)
+	}
+	if c.Workflow != "" {
+		create = append(create, "--env", WorkflowVariable+"="+c.Workflow)
 	}
 	create = append(create, c.limits()...)
 	create = append(create, mounts...)

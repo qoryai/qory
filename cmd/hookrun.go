@@ -55,7 +55,7 @@ const (
 	textHooksNoJoin   = "The session did not start: qory could not undo what a hook at its start changed."
 	textHooksNoRecord = "qory could not write the hooks' records.\n  %s"
 	textHooksNoFolder = "qory could not make the hooks' folder.\n  %s"
-	textHookLater     = "A later session's start hooks are red: its setup container is already running.\n  Forager has no pause for it."
+	textHookLater     = "Hooks at the start of a later session do not run."
 )
 
 // The causes of a red hook that did not run, as its record and its finding have them.
@@ -78,7 +78,7 @@ const (
 	// read before session 1, see [hookPin].
 	causeNoHead = "qory could not read the checkout's HEAD before session 1"
 	// causeLater is the cause of a hook at the start of a later session of a shared run.
-	causeLater = "a later session's setup container is already running, and Forager has no pause for it"
+	causeLater = "hooks at the start of a later session are not built yet"
 )
 
 // The points and the findings of a red hook. A point is one line for the agent of the next
@@ -224,10 +224,8 @@ func openHooks(ctx context.Context, s hookSetup) (*sessionHooks, error) {
 			h.end = append(h.end, hookProgram{hook: hook})
 		}
 		h.unread = true
-		// shortcut: a later session's setup container runs from session 1 on, and a process of
-		// it could write the checkout, .git and .qory during a hook's snapshot, mounts and
-		// restore, so each hook at a later session's start is red, never skipped, and its program
-		// does not run. Replace it when Forager can pause the setup container around the hooks.
+		// shortcut: hooks at the start of a later session are not built, so each of them is red,
+		// never skipped, and its program does not run. Replace it when qory runs them.
 		for _, hook := range start {
 			h.records = append(h.records, h.red(hook, -1, causeLater, textHookLater))
 		}
