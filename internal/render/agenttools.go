@@ -72,14 +72,6 @@ type CommandGuard interface {
 	// key of settings stays as it is. shown is the settings file as an error shows it,
 	// "" for none. The error starts with the fix.
 	ReviewSettings(settings map[string]any, shown string, p ReviewPlaces) ([]byte, error)
-	// ProjectPaths are the paths, with forward slashes, that the runtime reads as a
-	// project's configuration, such as its settings, skills, agents, commands and
-	// servers, at the root of a folder that it reads and in any folder below it. A path
-	// covers the file at it and everything under the folder at it, at any depth and in
-	// any case: .claude covers sub/.claude/x and not .claude-notes. A review join raises
-	// a finding, which a member approves, for each file at one of
-	// them that the change adds, changes or removes.
-	ProjectPaths() []string
 }
 
 // ReviewPlaces are the places of a review session that [CommandGuard.ReviewSettings]

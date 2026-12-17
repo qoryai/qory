@@ -347,34 +347,6 @@ func SetPushTimes(limit, signal time.Duration) func() {
 	return func() { pushTimes = before }
 }
 
-// SetProjectBaseRead makes the push step call read in place of the read of the project
-// base, with the step's context, and returns what restores the read.
-func SetProjectBaseRead(read func(ctx context.Context)) func() {
-	before := readProjectBase
-	readProjectBase = func(ctx context.Context, _ string, _ []string, _ *preparation.WorkBranch, _ proxygit.Proxy) {
-		read(ctx)
-	}
-	return func() { readProjectBase = before }
-}
-
-// SetProjectBaseFound makes the read of the project base find base for the run's target. It
-// returns what reports the target's project base when the run ended, and whether a read ran,
-// and what restores the read.
-func SetProjectBaseFound(base string) (found func() (string, bool), restore func()) {
-	before := readProjectBase
-	var branch *preparation.WorkBranch
-	readProjectBase = func(_ context.Context, _ string, _ []string, b *preparation.WorkBranch, _ proxygit.Proxy) {
-		branch = b
-		b.Repositories[0].ProjectBase = base
-	}
-	return func() (string, bool) {
-		if branch == nil {
-			return "", false
-		}
-		return branch.Repositories[0].ProjectBase, true
-	}, func() { readProjectBase = before }
-}
-
 // ArtifactsForCheck is the fetch of a push check through the run API at base.
 func ArtifactsForCheck(base string) (func(ctx context.Context, dir string, types []string) error, error) {
 	client, err := runapi.New(base, http.DefaultClient)

@@ -263,7 +263,7 @@ func TestFindBaseReturnsTheErrorOfTheHistory(t *testing.T) {
 }
 
 // TestASlowHistoryReadLeavesBranchBaseOutAndPrintsTheLine is a start commit whose history
-// read does not end: setBase stops it at [projectBaseLimit], the base stays nil, the line
+// read does not end: setBase stops it at [historyLimit], the base stays nil, the line
 // shows that the read took longer than the limit, and the setup context is not cut.
 func TestASlowHistoryReadLeavesBranchBaseOutAndPrintsTheLine(t *testing.T) {
 	needGit(t)
@@ -275,9 +275,9 @@ func TestASlowHistoryReadLeavesBranchBaseOutAndPrintsTheLine(t *testing.T) {
 	b, dir, _ := baseFetch(t, head, versionOf("acme/shop", commit))
 	b.Base = nil
 
-	was := projectBaseLimit
-	t.Cleanup(func() { projectBaseLimit = was })
-	projectBaseLimit = 200 * time.Millisecond
+	was := historyLimit
+	t.Cleanup(func() { historyLimit = was })
+	historyLimit = 200 * time.Millisecond
 	host := hostRunner(&testProxy)
 	hangs := func(ctx context.Context, dir string, args ...string) (string, error) {
 		if slices.Contains(args, "--filter=tree:0") || slices.Contains(args, "merge-base") {
@@ -358,7 +358,7 @@ func TestAFailedReadOfTheMergeBasesLeavesBranchBaseOut(t *testing.T) {
 }
 
 // TestAFetchIntoTheCheckoutIsNotCutByTheHistoryLimit is a branch whose history is read
-// within [projectBaseLimit]: the fetch of the base into dest, the checkout, runs under the
+// within [historyLimit]: the fetch of the base into dest, the checkout, runs under the
 // context of setBase, with no deadline, since a git that the limit killed could leave a
 // lock in dest.
 func TestAFetchIntoTheCheckoutIsNotCutByTheHistoryLimit(t *testing.T) {
@@ -371,9 +371,9 @@ func TestAFetchIntoTheCheckoutIsNotCutByTheHistoryLimit(t *testing.T) {
 	b, dir, _ := baseFetch(t, head, versionOf("acme/shop", commit))
 	b.Base = nil
 
-	was := projectBaseLimit
-	t.Cleanup(func() { projectBaseLimit = was })
-	projectBaseLimit = time.Minute
+	was := historyLimit
+	t.Cleanup(func() { historyLimit = was })
+	historyLimit = time.Minute
 	host := hostRunner(&testProxy)
 	var checked, limitedHistory bool
 	watch := func(ctx context.Context, where string, args ...string) (string, error) {

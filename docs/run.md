@@ -4236,17 +4236,8 @@ each read target's checkout as the agent left it: no check, commit or push.
    `qory run: pushed <write_place.ref> to <path> at <commit>`, where `<commit>` is the
    commit's first 12 characters. With no new commit, it prints `qory run: no new commits to
    push`, and pushes nothing.
-   After the push and its [report](#the-report-of-a-push), and before the store of step 7,
-   qory reads the project base of the target for a review join, then closes the read proxy.
-   A store that fails drops the project base that this read found. After a
-   session with no new commit, qory reads it only when no earlier push of the run read one.
-   qory reads the head of the default branch on the forge through the read proxy, fetches
-   the history of that head and of the target's head, with no trees, into a scratch
-   repository, and fetches their merge base into the checkout by its id. The reads end
-   after 60 seconds in all, or at a signal. A failed read, or one that ends there, keeps
-   the project base that an earlier push of the run read, leaves the run with none when
-   there is none, and does not stop the step. After a signal, or when the report found the
-   run over, qory reads no project base.
+   After the push and its [report](#the-report-of-a-push), qory closes the read proxy
+   before the store of step 7.
 7. After a session that succeeded, qory stores a version of each output of the outbox, see
    [The outputs of a session](#the-outputs-of-a-session). After a 429, qory waits for
    `Retry-After`, at most 60 seconds, and sends the request again, at most 5 requests in
@@ -8214,7 +8205,7 @@ reads a fresh copy of the commit that the run pushed, not the checkout:
   the files of the pushed head of the target repository, with no `.git`, to `commit/`, and
   the diff from the base commit of the review to that head to `commit.diff`, see [The
   findings of a run](#the-findings-of-a-run). It first copies the objects of the pushed
-  head, the base commit and the project base, with their trees and blobs, into a new git
+  head and the base commit, with their trees and blobs, into a new git
   folder with no alternates, through `git pack-objects` and `git index-pack`, which hashes
   each object, and reads only that folder after: an object of the checkout whose bytes do
   not have its id stops the copy. It checks every object against its id, and leaves a link
@@ -8294,27 +8285,7 @@ reads a fresh copy of the commit that the run pushed, not the checkout:
   review reads that one.
 - The diff starts at the base commit of the review, and `previous_findings` is the file of
   the findings of the earlier rounds, see [The findings of a run](#the-findings-of-a-run).
-- A change from the project base that adds, changes or removes an agent file, a project
-  file of the runtime, gets a finding that a member approves on Claude Code, see [Agent
-  files in a change](#agent-files-in-a-change). On Claude Code the agent files are a `.claude` folder
-  or anything under it, a `.mcp.json`, and the instruction files `CLAUDE.md`,
-  `CLAUDE.local.md` and `AGENTS.md`, at the root of the repository or in any folder below
-  it, in any case, such as `sub/.claude/agents/a.md` or `sub/AGENTſ.md`, whose long s
-  Unicode case folding reads as an s; `.claude-notes` is no agent file. The
-  project base is the merge base of the pushed head with the head of the repository's
-  default branch at the forge: the commit that a change request into the default branch
-  shows its change from. The push step reads it after each push, once it has reported the
-  push, and after a session with no new commit when no earlier push of the run read one.
-  It fetches the project base into the checkout by its id. The copy checks the project
-  base's commit, and that its file list builds its tree, as it checks the base commit. A
-  rerun does not move the project base, so an agent file that an earlier run of the work
-  item added is still listed. A file that is the same at the project base is not listed.
-  With no default branch, or when no read of the run found a base, the join counts each
-  agent file of the commit as changed. qory reads no target branch of a change request: the
-  default branch is the one that `git ls-remote --symref` shows for the repository's
-  `HEAD` when the run fetches it. The git that lists the paths runs with
-  `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS` and
-  `GIT_ICASE_PATHSPECS` unset, so the run's image cannot change which paths match.
+- Reviewers judge a change to the project's agent settings files against the work item.
 - The agent's arguments end with `--tools Read,Grep,Glob,Skill,Write,Agent,Bash`, so the
   session has no edit tool. On Claude Code, the settings of the session deny `NotebookEdit`
   and every edit under the copy's `commit/` folder and `//workspace/**`, set
@@ -8373,10 +8344,9 @@ go one at a time. A call that fails stops the run with the cause on the first li
 qory sends no verdict after a post that failed.
 
 - A session that writes starts with `open-findings.json` in its inputs folder, read-only:
-  each open finding of the work item, with the replies to it, except the findings that a
-  member approves (see [Agent files in a change](#agent-files-in-a-change)). The session
-  gets no file when the work item has no other open finding, and qory removes the file of
-  the session before.
+  each open finding of the work item and each finding that a person accepted, each with
+  its replies. Each has the `state` `open` or `accepted`. The session gets no file when
+  the work item has no such finding, and qory removes the file of the session before.
 - When a session that writes starts, qory reads the highest pass of each `fix:f<n>` row in
   the newest `build-ledger` version of the stage, from any writer. The ledger is
   cumulative, so a row of a pass (1 for the first run of a step, one more for each later
@@ -8418,8 +8388,7 @@ qory sends no verdict after a post that failed.
   "person"`, and its `state` is `accepted` or `dismissed`; any other finding has no
   `closed_by`. With the id in the file, a reviewer raises no new finding for a problem
   that a person closed. A report that repeats such a finding leaves it closed: a run
-  cannot open it again. A closed finding that a member approves (see
-  [Agent files in a change](#agent-files-in-a-change)) is not in the file.
+  cannot open it again.
 - After a review session that succeeded, qory reads `<reports>/<role>.json` of each
   expected role: each member of the review group whose `paths` match a file of the change,
   and each member with an open finding of the stage. A finding with no `id` is raised, one
@@ -8512,63 +8481,6 @@ qory sends no verdict after a post that failed.
 - The round of the review after Verify also has the findings for Verify's result, see
   [A review after Verify](#a-review-after-verify).
 
-#### Agent files in a change
-
-An agent file sets what an agent may do in a repository, such as `.claude/settings.json`,
-a skill, a hook, `.mcp.json` or `CLAUDE.md`. The reviewers do not judge such a file, so
-a member approves each change to one. Only Claude Code lists agent files: on Claude Code,
-before a review session starts, the copy step posts one finding for
-each agent file that the change adds, changes or removes, then the session starts. On
-another runtime the copy step posts none:
-
-- The severity is `needs-approval`: by the run contract, it never refuses the verdict
-  `passed`, and a member accepts it when they approve the stage.
-- The session that writes does not get these findings: its `open-findings.json` leaves
-  out each finding of the check `agent-files` and each `needs-approval` finding, and qory
-  posts no reply from the build ledger to one. qory posts no reviewer's close of one
-  either, since Qory Apiary refuses a run's close of a `needs-approval` finding.
-- The source is the check `agent-files`. `place.file` is the path, quoted as Go quotes a
-  string and cut at 300 characters when it has a character that is not printable or is
-  longer.
-- The point is `Check the change to "<path>" before you approve: a file at this path sets
-  what an agent may do in the repository, and the review did not judge it.` The fix is
-  `Read the change to "<path>" and check what it lets an agent run, read or send. If you
-  agree with it, approve the stage, which accepts this finding. If you do not, request
-  changes.` The path in both is cut at 200 characters with `...`, with each character
-  that is not printable as `?`.
-- The proof is the file's key, `agent-file:<path>:<content>`. `<content>` is the SHA-256
-  of the file's bytes at the reviewed commit, in lower-case hex; `link-<object id>` for a
-  link and `submodule-<commit>` for a submodule; and `deleted` for a removed file, also
-  for a file or a link that the change replaces by a folder, whose files get findings of
-  their own. A path that is not printable UTF-8, or that starts with `"`, is quoted as Go
-  quotes a string, and a path longer than 3,000 bytes is `sha256-path-<SHA-256 of the
-  path>`. A change of the file's mode alone keeps the key.
-- A finding of the check with the same key on the target, in any stage and any state of
-  the findings that the work item's GET lists, raises no second one: the same content
-  raises one finding, also after a member accepted it. Changed content has a new key and
-  gets a new finding. qory closes none of these findings. A key that qory's mask changes
-  never matches, so its file gets a new finding in each round.
-- A file that qory cannot read in the copy stops the run before the session: `Start the
-  stage again from the work item in Qory Apiary: qory could not read "<path>" in the copy
-  of the commit, so the review did not start`, then the cause.
-- A review join sends the base of the target with the first batch, as its round does,
-  unless an earlier post of the run sent it; the review after Verify sends none.
-- A run that posts no findings stops before the session: `Move the change to agent files
-  out of the reviewed change in the Build session`, then `The review did not start: a
-  member approves the change to "<path>", ... through a finding, and this run posts no
-  findings. The run code is used: start the stage again from the work item in Qory
-  Apiary.`, with at most five paths.
-
-On Claude Code, by its docs read at version 2.1.332, a review session loads no agent file
-of the change. A review session reads the copy through
-`permissions.additionalDirectories`, which grants file access only. Every Claude Code
-session of a dispatched run starts with `--setting-sources user` and
-`--strict-mcp-config`, so Claude Code reads no settings, hooks, `.mcp.json`, `CLAUDE.md`,
-rules, skills, commands or agents of the project, also in the checkout of a Verify
-session. Its changelog has fixes in this area up to 2.1.314, and qory checks no version
-of Claude Code. The docs say nothing about `AGENTS.md`, which the checkout of a Verify
-session holds, so this does not cover it.
-
 ### A review after Verify
 
 Verify takes two sessions of one run at `write-no-push`. The Verify session writes its
@@ -8646,18 +8558,10 @@ The review after Verify differs from the review of a write run in what it reads:
   and each such copy, and deny it an edit of both. For a change request folder of
   `put_back.base`, the entry has the folder's `name` as `repository` and no `review_copy`:
   the copy is the folder's `commit_folder` in `qory.review_session.repositories`, which
-  must be of the commit that the steps ran on. Each agent file that the change of a
-  further repository adds, changes or removes from its `put_back.base` gets a finding
-  before the review session starts, as one of the run's repository does, see [Agent files
-  in a change](#agent-files-in-a-change). The path of the finding starts with the
-  repository's folder in the checkout, and the finding's problem has the repository's name.
+  must be of the commit that the steps ran on.
 - **Findings are required.** A run that reads no findings of the work item stops before
   the review with `The run reads no findings of the work item, so the review did not
   start`.
-
-On Claude Code, each agent file that the change from the base of the diff adds, changes
-or removes gets a finding before the review session starts, see
-[Agent files in a change](#agent-files-in-a-change).
 
 The base of the diff is the base that Qory Apiary stores for the target, else
 from the version of the stage's input that a run wrote, that is neither cancelled nor

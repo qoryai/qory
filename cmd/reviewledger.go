@@ -279,9 +279,8 @@ func fileJSONWithin(round int, findings []fileFinding, limit int) ([]byte, error
 // previousFindings is previous_findings for the reviewers of a group, one file for all
 // roles: each finding of the stage that a role of roles raised, open or closed, with its
 // replies, in the order of got. A finding that a person closed has closed_by "person", so
-// the reviewer reads its id and raises no new finding for it; one that a member approves
-// (see [memberApproves]) stays out when a person closed it. round is the number of the round
-// that starts.
+// the reviewer reads its id and raises no new finding for it. round is the number of the
+// round that starts.
 func previousFindings(round int, stage string, roles []string, got contracts.Findings) ([]byte, error) {
 	return previousFindingsOf(round, stage, sourceReviewer, roles, got)
 }
@@ -300,7 +299,7 @@ func previousFindingsOf(round int, stage, kind string, names []string, got contr
 		switch {
 		case f.State == stateOpen, (f.State == stateFixed || f.State == stateDismissed) && runClosed(f):
 			out = append(out, fileOf(f))
-		case personClosed(f) && !memberApproves(f):
+		case personClosed(f):
 			closed := fileOf(f)
 			closed.ClosedBy = closedByPerson
 			out = append(out, closed)
@@ -309,17 +308,16 @@ func previousFindingsOf(round int, stage, kind string, names []string, got contr
 	return fileJSON(round, out)
 }
 
-// builderFindings is open-findings.json for the builder: each open finding of every stage,
-// of every source, with its replies, in the order of got, in the form of
-// previous_findings. A finding that a member approves, see [memberApproves], stays out:
-// the builder can neither approve it nor fix it by a reply.
+// builderFindings is open-findings.json for the builder: each open finding and each
+// finding that a person accepted, of every stage, of every source, with its replies, in the
+// order of got, in the form of previous_findings.
 func builderFindings(round int, got contracts.Findings) ([]byte, error) {
 	if err := got.Check(); err != nil {
 		return nil, err
 	}
 	var out []fileFinding
 	for _, f := range got.Findings {
-		if f.State == stateOpen && !memberApproves(f) {
+		if f.State == stateOpen || f.State == stateAccepted {
 			out = append(out, fileOf(f))
 		}
 	}
@@ -441,8 +439,7 @@ func (w where) checkPassed(found contracts.Findings, name, reason string) []cont
 
 // reportEvents is the events of the report of one expected role. A valid report becomes
 // a raise for each finding with no id, a repeat for each finding with an id, and a close
-// for each close, except a close of a finding that a member approves (see
-// [memberApproves]), and closes an open check finding report-<role>. A role with no valid
+// for each close, and closes an open check finding report-<role>. A role with no valid
 // report gets a blocking check finding report-<role>: a raise, or a repeat while one is
 // open.
 func (w where) reportEvents(r *refs, rr roleReport, found contracts.Findings) []contracts.FindingsPostEvent {
@@ -456,16 +453,15 @@ func (w where) reportEvents(r *refs, rr roleReport, found contracts.Findings) []
 			fix: "Write report.json of " + rr.Role + " in the review report format, then run the review again."})
 	}
 	events := w.checkPassed(found, name, "The report of "+rr.Role+" is valid.")
-	return append(events, w.reportedEvents(r, rr.Role, sourceReviewer, *rr.Report, found)...)
+	return append(events, w.reportedEvents(r, rr.Role, sourceReviewer, *rr.Report)...)
 }
 
 // reportedEvents is the events of a valid report, posted by by. The source of each new
 // finding has the kind kind and the name by.
 //   - A finding with an id repeats that finding: it is still there.
 //   - A finding with no id is raised.
-//   - A close closes its finding as fixed or dismissed, except a close of a finding that a
-//     member approves, see [memberApproves].
-func (w where) reportedEvents(r *refs, by, kind string, report reviewround.Report, found contracts.Findings) []contracts.FindingsPostEvent {
+//   - A close closes its finding as fixed or dismissed.
+func (w where) reportedEvents(r *refs, by, kind string, report reviewround.Report) []contracts.FindingsPostEvent {
 	var events []contracts.FindingsPostEvent
 	for _, f := range report.Findings {
 		if f.ID != "" {
@@ -479,11 +475,6 @@ func (w where) reportedEvents(r *refs, by, kind string, report reviewround.Repor
 		events = append(events, w.raiseOf(r, by, kind, by, f.Severity, place, f.Point, f.Problem, f.Fix, f.Proof))
 	}
 	for _, c := range report.Closes {
-		// A run's close of a finding that a member approves is refused with the whole
-		// batch, so the round posts the other events and not this close.
-		if i := slices.IndexFunc(found.Findings, func(f contracts.Finding) bool { return f.ID == c.ID }); i >= 0 && memberApproves(found.Findings[i]) {
-			continue
-		}
 		kind := eventCloseFixed
 		if c.State == reviewround.Dismissed {
 			kind = eventCloseDismiss
@@ -598,7 +589,7 @@ func (w where) hookEvents(r *refs, records []hookrun.Record, agents map[int]*rev
 			switch {
 			case report != nil:
 				events = append(events, w.sourcePassed(found, run, sourceHook, func(name string) bool { return name == run }, "The hook wrote a valid report.")...)
-				events = append(events, w.reportedEvents(r, rec.Reviewer, sourceHook, *report, found)...)
+				events = append(events, w.reportedEvents(r, rec.Reviewer, sourceHook, *report)...)
 			case rec.Verdict == hookrun.Red && len(rec.Findings) > 0:
 				f := rec.Findings[0]
 				events = append(events, w.sourceFailed(r, found, run, sourceHook, run, checkText{point: f.Point, problem: f.Problem, fix: f.Fix, proof: f.Proof})...)
@@ -673,13 +664,12 @@ var fixStep = regexp.MustCompile(`^fix:(f[1-9][0-9]{0,8})$`)
 // that has a reply gives the event, and the later of two rows with one pass wins. A
 // finding with no such row has no event: a fix step that is not run again after a repeat
 // gives none, since the reply of the pass before it is not about the repeat. A row for a
-// finding that is not open, that a member approves (see [memberApproves]), or that the
-// work item does not have, has no event, and is not counted in hidden. The error
-// is for a ledger that is not JSON in the form, or a reply with another kind or a reason
-// of no or more than 2,000 characters. by is the name of the workflow. A reply goes to an
-// open finding of any stage of the work item: Qory Apiary stores a reply to a finding of
-// another stage, and gives an error only for a raise, a close or a repeat on another
-// stage.
+// finding that is not open, or that the work item does not have, has no event, and is not
+// counted in hidden. The error is for a ledger that is not JSON in the form, or a reply
+// with another kind or a reason of no or more than 2,000 characters. by is the name of
+// the workflow. A reply goes to an open finding of any stage of the work item: Qory
+// Apiary stores a reply to a finding of another stage, and gives an error only for a
+// raise, a close or a repeat on another stage.
 //
 // hidden is the number of ids that have a row with a reply and an open finding that no
 // reply follows, and whose since is above every pass of the ledger: the ledger of an
@@ -743,7 +733,7 @@ func replyEvents(data []byte, by string, found contracts.Findings, since map[str
 			return nil, 0, fmt.Errorf("The reply of the step %s of the build ledger has a reason of %d characters, not 1 to 2000 with no NUL", row.ID, n)
 		}
 		f := slices.IndexFunc(found.Findings, func(f contracts.Finding) bool { return f.ID == id })
-		if f < 0 || found.Findings[f].State != stateOpen || repliedSinceOpened(found.Findings[f]) || memberApproves(found.Findings[f]) {
+		if f < 0 || found.Findings[f].State != stateOpen || repliedSinceOpened(found.Findings[f]) {
 			continue
 		}
 		kind := eventReplyFixed
@@ -758,7 +748,7 @@ func replyEvents(data []byte, by string, found contracts.Findings, since map[str
 	hidden := 0
 	for id := range replied {
 		if f := slices.IndexFunc(found.Findings, func(f contracts.Finding) bool { return f.ID == id }); f >= 0 &&
-			since[id] > top[id] && found.Findings[f].State == stateOpen && !repliedSinceOpened(found.Findings[f]) && !memberApproves(found.Findings[f]) {
+			since[id] > top[id] && found.Findings[f].State == stateOpen && !repliedSinceOpened(found.Findings[f]) {
 			hidden++
 		}
 	}

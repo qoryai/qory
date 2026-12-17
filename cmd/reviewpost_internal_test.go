@@ -911,10 +911,10 @@ func TestRetryAfterReadsARefusalOfTheLink(t *testing.T) {
 	}
 }
 
-// TestFindingsPostMasksTheKeysOfTheTextThatAnAgentFileHad is a raise, a close and a reply
+// TestFindingsPostMasksTheKeysOfTheTexts is a raise, a close and a reply
 // whose texts, as qory read them from a report and from the build ledger, have a key of a
 // known shape: the POST has *** in each text and the key in none.
-func TestFindingsPostMasksTheKeysOfTheTextThatAnAgentFileHad(t *testing.T) {
+func TestFindingsPostMasksTheKeysOfTheTexts(t *testing.T) {
 	const key = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz"
 	has := func(label string) string { return label + " " + key + " end" }
 	raise := ledgerWhere.raiseOf(&refs{}, "code-reviewer", sourceReviewer, "code-reviewer", reviewround.Blocking,

@@ -33,7 +33,7 @@ const (
 	textOnBranchIn      = "qory run: on branch %s at %s in %s"
 )
 
-// errBaseLimit is the cause of a context that ran past [projectBaseLimit] in
+// errBaseLimit is the cause of a context that ran past [historyLimit] in
 // [WorkBranch.findBase].
 var errBaseLimit = errors.New("the limit of the read of the branch base")
 
@@ -46,7 +46,7 @@ func (e limitError) Error() string { return fmt.Sprintf(textBaseLimit, e.limit.S
 // its limit while ctx, the context that limited came from, was still running.
 func limited(ctx, limitedCtx context.Context, err error) error {
 	if err != nil && errors.Is(context.Cause(limitedCtx), errBaseLimit) && ctx.Err() == nil {
-		return limitError{projectBaseLimit}
+		return limitError{historyLimit}
 	}
 	return err
 }
@@ -223,13 +223,6 @@ type WorkRepository struct {
 	// DefaultBranch is the name of the repository's default branch that [RunAt] read when it
 	// fetched the repository, "" when it did not read one: a delivered output has it as pushed-base-branch.
 	DefaultBranch string
-	// ProjectBase is the merge base of the commit that [Push] pushed with the head of
-	// DefaultBranch at the forge, fetched into the checkout by its id: the commit that a pull
-	// request of the branch into the default branch shows its change from, set by
-	// [ReadProjectBase]. A rerun does not move it. It is "" before a push, with no
-	// DefaultBranch, and when every read or fetch failed; a review then counts each project
-	// file of the commit, see [projectBase].
-	ProjectBase string
 	// ReadOnly is a read target of the run's documents, which the run only reads: [Push]
 	// commits and pushes nothing in it, and the version it returns has no entry of it.
 	ReadOnly bool
@@ -430,7 +423,7 @@ func (b *WorkBranch) startOf(ctx context.Context, git gitRunner, dest, system, p
 // and the target: nil, with no error, for none and for several, which a merge of the
 // target into the branch makes. A base other than the target is fetched into dest at depth
 // one, for the id of its tree, which replaces FETCH_HEAD. The reads of the history end at
-// [projectBaseLimit] with a [limitError]; the fetch into dest does not, so a git that the
+// [historyLimit] with a [limitError]; the fetch into dest does not, so a git that the
 // limit cut cannot leave a lock in dest.
 // shortcut: a target that was rewound, or read late, makes the base an older commit;
 // replace it when a run can keep an old target version.
@@ -439,9 +432,9 @@ func (b *WorkBranch) startOf(ctx context.Context, git gitRunner, dest, system, p
 func (b *WorkBranch) findBase(ctx context.Context, git gitRunner, dest, system, path, start, target string) (*BranchBase, error) {
 	commit := target
 	if start != "" && start != target {
-		// Only the reads of the history get [projectBaseLimit]: a git that the limit cut in
+		// Only the reads of the history get [historyLimit]: a git that the limit cut in
 		// the checkout could leave a lock there.
-		reads, cancel := context.WithTimeoutCause(ctx, projectBaseLimit, errBaseLimit)
+		reads, cancel := context.WithTimeoutCause(ctx, historyLimit, errBaseLimit)
 		defer cancel()
 		h, remove, err := openHistory(reads, git, system, path, start, target)
 		defer remove()
@@ -473,7 +466,7 @@ func (b *WorkBranch) findBase(ctx context.Context, git gitRunner, dest, system, 
 // when cut is in the history of stored. It is cut in every other case: when stored is in
 // the history of cut, and when neither commit is in the history of the other. The history
 // is fetched into a scratch repository through p, never into a checkout, and its reads end
-// at [projectBaseLimit] with a [limitError].
+// at [historyLimit] with a [limitError].
 func NewerBase(ctx context.Context, base []string, system, path, stored, cut, head string, p proxygit.Proxy) (string, error) {
 	switch {
 	case cut == "" || cut == stored:
@@ -482,7 +475,7 @@ func NewerBase(ctx context.Context, base []string, system, path, stored, cut, he
 		return cut, nil
 	}
 	ctx = hostgit.WithBase(ctx, base)
-	reads, cancel := context.WithTimeoutCause(ctx, projectBaseLimit, errBaseLimit)
+	reads, cancel := context.WithTimeoutCause(ctx, historyLimit, errBaseLimit)
 	defer cancel()
 	h, remove, err := openHistory(reads, hostRunner(&p), system, path, stored, cut, head)
 	defer remove()
@@ -507,7 +500,7 @@ func NewerBase(ctx context.Context, base []string, system, path, stored, cut, he
 }
 
 // setBase sets [WorkBranch.Base] by [WorkBranch.findBase]. A git error, or a read of the
-// history that ends at [projectBaseLimit], leaves it nil and prints [textNoBase] on
+// history that ends at [historyLimit], leaves it nil and prints [textNoBase] on
 // report; the run goes on.
 func (b *WorkBranch) setBase(ctx context.Context, git gitRunner, report io.Writer, dest, system, path, start, target string) {
 	base, err := b.findBase(ctx, git, dest, system, path, start, target)

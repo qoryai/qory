@@ -235,7 +235,7 @@ func (p *sessionPush) after(ending *pushEnding, out session.Outcome) (session.Ou
 	ctx, cancel := pushContext(p.ctx, p.again, p.limit, pushTimes.limit, pushTimes.signal)
 	defer cancel()
 	var err error
-	ending.noStep, err = removeThenPush(ctx, p.ctx, p.run, p.stderr, p.branch, p.dir, p.runID, p.runNumber, out, p.agentStopped, p.checks, &p.ended, p.outputs, p.fault, p.merge)
+	ending.noStep, err = removeThenPush(ctx, p.run, p.stderr, p.branch, p.dir, p.runID, p.runNumber, out, p.agentStopped, p.checks, &p.ended, p.outputs, p.fault, p.merge)
 	ending.settle(p.stopNow())
 	ending.cut = ctx.Err() != nil
 	if p.ended != "" {
@@ -262,11 +262,11 @@ var pushAfterSession = func(p *sessionPush, ending *pushEnding, out session.Outc
 // working folder, so the check of the step is valid only once the container is gone. After a
 // failed removal [openedRun.PushProxy] fails and [openedRun.StartStep] still works, so this
 // check alone stops the push, and the run has no step.
-func removeThenPush(ctx, signal context.Context, run openedRun, stderr io.Writer, branch *preparation.WorkBranch, dir, runID string, runNumber int, out session.Outcome, agentStopped bool, checks *runPushChecks, ended *string, outputs *runOutputs, fault error, merge *baseMerge) (noStep bool, err error) {
+func removeThenPush(ctx context.Context, run openedRun, stderr io.Writer, branch *preparation.WorkBranch, dir, runID string, runNumber int, out session.Outcome, agentStopped bool, checks *runPushChecks, ended *string, outputs *runOutputs, fault error, merge *baseMerge) (noStep bool, err error) {
 	if err := run.RemoveSetup(ctx); err != nil {
 		return true, fmt.Errorf(textSetupStays, shownError(err))
 	}
-	return false, pushWork(ctx, signal, run, stderr, branch, dir, runID, runNumber, out, agentStopped, checks, ended, outputs, fault, merge)
+	return false, pushWork(ctx, run, stderr, branch, dir, runID, runNumber, out, agentStopped, checks, ended, outputs, fault, merge)
 }
 
 // pushWork is the run's step of kind push: it pushes what the agent left, through the
@@ -286,11 +286,10 @@ func removeThenPush(ctx, signal context.Context, run openedRun, stderr io.Writer
 // The step then stores no version, and ends with no error unless the push failed. A
 // session that did not succeed stores no version. fault, the fault file that the session left
 // in its outbox as [readFault] read it, fails the step before all of this, so it pushes and
-// stores nothing. signal is qory run's context, which a first signal ends. With merge, the
-// merge of the base after a session that pushes a branch, the step is of kind [commitStepKind]
-// up to the merge, which moves its lines to a merge step and then a push step, see
-// [baseMerge.inPush].
-func pushWork(ctx, signal context.Context, run openedRun, stderr io.Writer, branch *preparation.WorkBranch, dir, runID string, runNumber int, out session.Outcome, agentStopped bool, checks *runPushChecks, ended *string, outputs *runOutputs, fault error, merge *baseMerge) error {
+// stores nothing. With merge, the merge of the base after a session that pushes a branch,
+// the step is of kind [commitStepKind] up to the merge, which moves its lines to a merge
+// step and then a push step, see [baseMerge.inPush].
+func pushWork(ctx context.Context, run openedRun, stderr io.Writer, branch *preparation.WorkBranch, dir, runID string, runNumber int, out session.Outcome, agentStopped bool, checks *runPushChecks, ended *string, outputs *runOutputs, fault error, merge *baseMerge) error {
 	cut := func() bool { return ctx.Err() != nil }
 	name, kind, stepName := pushStepName(branch, run.System()), event.StepPush, pushStepName(branch, run.System())
 	if merge != nil && branch != nil {
@@ -339,7 +338,7 @@ func pushWork(ctx, signal context.Context, run openedRun, stderr io.Writer, bran
 				branch.Merge = merge.inPush(lines, cut, name)
 				defer func() { branch.Merge = nil }()
 			}
-			runEnded, err := pushWorkBranch(ctx, signal, run, w, branch, dir, runNumber, end, agentStopped, check, store)
+			runEnded, err := pushWorkBranch(ctx, run, w, branch, dir, runNumber, end, agentStopped, check, store)
 			*ended = runEnded
 			// A merge that failed, after a push that passed, ends the run, and leaves the push
 			// step succeeded: its step has the merge's failure. The session's outputs are
@@ -377,10 +376,9 @@ func pushWork(ctx, signal context.Context, run openedRun, stderr io.Writer, bran
 // pushWorkBranch pushes what the agent left on branch, as [pushWork] has it, and reports what
 // the push moved. check is the check of [preparation.Push] before the first push, nil for
 // none. runEnded is the line of [runEndedLine] when the report found the run over. After
-// the report, unless the push or the report failed or the run is over, it reads the project
-// base, see [preparation.ReadProjectBase], on a context that also ends at signal, closes the
-// read proxy and calls store. A store that fails drops the base that the read found.
-func pushWorkBranch(ctx, signal context.Context, run openedRun, w io.Writer, branch *preparation.WorkBranch, dir string, runNumber int, end string, agentStopped bool, check func([]preparation.Repository) error, store func() error) (runEnded string, err error) {
+// the report, unless the push or the report failed or the run is over, it closes the read
+// proxy and calls store.
+func pushWorkBranch(ctx context.Context, run openedRun, w io.Writer, branch *preparation.WorkBranch, dir string, runNumber int, end string, agentStopped bool, check func([]preparation.Repository) error, store func() error) (runEnded string, err error) {
 	h, err := run.PushProxy()
 	if err != nil {
 		return "", &runLineError{pushProxyError(err)}
@@ -401,8 +399,8 @@ func pushWorkBranch(ctx, signal context.Context, run openedRun, w io.Writer, bra
 		message += "\n\n" + end
 	}
 	_, pushErr := preparation.Push(ctx, dir, os.Environ(), branch, message, read.proxy, h.proxy, agentStopped, check, w)
-	// The push proxy ends with the push. The read proxy stays open for the project base
-	// alone, and closes before the store, which does not use it.
+	// The push proxy ends with the push. The read proxy closes before the store, which does
+	// not use it.
 	h.close()
 	runEnded, recordErr := recordPushed(ctx, run, branch)
 	switch {
@@ -415,45 +413,13 @@ func pushWorkBranch(ctx, signal context.Context, run openedRun, w io.Writer, bra
 	case runEnded != "":
 		return runEnded, nil
 	}
-	// The project base, which a review after the session reads, comes before the store, on a
-	// context that a signal ends too: after a signal no review follows, and the step's time
-	// after the signal stays with the record and the store. The read proxy closes before the
-	// store starts, so the read credential is not open while the store waits.
-	before := projectBaseOf(branch)
-	readCtx, cancel := context.WithCancel(ctx)
-	stop := context.AfterFunc(signal, cancel)
-	if readCtx.Err() == nil && signal.Err() == nil {
-		readProjectBase(readCtx, dir, os.Environ(), branch, read.proxy)
-	}
-	stop()
-	cancel()
+	// The read credential is not open while the store waits.
 	read.close()
 	if err := store(); err != nil {
-		// A base read for a version that was not stored is dropped, as when no read ran.
-		setProjectBase(branch, before)
 		return "", err
 	}
 	return "", nil
 }
-
-// projectBaseOf is the [preparation.WorkRepository.ProjectBase] of the run's target, the first
-// repository of branch, "" for none.
-func projectBaseOf(branch *preparation.WorkBranch) string {
-	if len(branch.Repositories) == 0 {
-		return ""
-	}
-	return branch.Repositories[0].ProjectBase
-}
-
-// setProjectBase sets the [preparation.WorkRepository.ProjectBase] of the run's target to base.
-func setProjectBase(branch *preparation.WorkBranch, base string) {
-	if len(branch.Repositories) > 0 {
-		branch.Repositories[0].ProjectBase = base
-	}
-}
-
-// readProjectBase is [preparation.ReadProjectBase]; a test replaces it with a slow one.
-var readProjectBase = preparation.ReadProjectBase
 
 // noPushProxyWords is the part of Forager's error from [session.Run.PushProxy] for a run
 // with no push credential: "Add a push credential to the run configuration: this run has

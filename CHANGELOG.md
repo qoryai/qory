@@ -353,8 +353,7 @@ release may change what an existing document does, and states it under Upgrading
   them with `status`, `where`, `binary` and `put_back`, and with `unread` and
   `tree_config` when they hold. The review session also gets a read-only copy of each
   further repository of `put_back.base`, at `review_copy`. On Claude Code its settings
-  allow it to read the step results and these copies, and each agent file that the change
-  of such a repository adds, changes or removes gets a finding that a member approves.
+  allow it to read the step results and these copies.
   When qory cannot write the file, the review does not start: `Start the stage again from
   the work item in Qory Apiary.` with `qory could not list the changed check files for
   the reviewers, so the review did not start: <cause>`. See [The list of changed check
@@ -629,60 +628,27 @@ release may change what an existing document does, and states it under Upgrading
 - A review join reads a fresh copy of the commit that the run pushed, in place of the
   checkout: qory copies the commit's files, with no `.git`, and the diff from the base
   commit of the review, in a container of the run's image, and checks them against the commit's
-  ids. The join's working folder is an empty folder that qory makes, bound read-only, so
-  the runtime finds none of the commit's `.claude`, `CLAUDE.md` or `.mcp.json` files
-  there, and the copy is a second read-only mount. The join gets a new, empty reports
-  folder, writable and owned by qory's user, whose uid is the wall user's. The three
-  folders are named by the session's number. qory removes the copy and the working folder
-  before the next session, and the reports folder when the run ends. `inputs.json` has
-  `qory.review_session` with `commit`, `commit_folder`, the path of the copy, `diff`,
-  `reports`, `suite_result`, and `build_report` when the stage has a `build-report`
-  version. The round comes from the run API's `stage.round`. The session does not start,
-  and the run closes `failed`, when its runtime, image or wall cannot run a review
-  session, or when it has no suite result file of the pushed commit, no round, or a wall
-  user whose uid is not qory's. These stops show the cause alone and end with
-  `; the code is used`. The stops of a run with no wall, with `wall.setup: inside` or on
-  an image with nested Docker end with `so the review did not start` in a review join, and
+  ids. Before any check, the copy puts the objects of the pushed head and the base commit
+  into a new git folder with no alternates, through `git pack-objects` and `git
+  index-pack`, which hashes each object, and reads only that folder: an object of the
+  checkout whose bytes do not have its id, in a loose file or in one of two packs that
+  list one id, stops the copy. The join's working folder is an empty folder that qory
+  makes, bound read-only, so the runtime finds none of the commit's `.claude`, `CLAUDE.md`
+  or `.mcp.json` files there, and the copy is a second read-only mount. The join gets a
+  new, empty reports folder, writable and owned by qory's user, whose uid is the wall
+  user's. The three folders are named by the session's number. qory removes the copy and
+  the working folder before the next session, and the reports folder when the run ends.
+  `inputs.json` has `qory.review_session` with `commit`, `commit_folder`, the path of the
+  copy, `diff`, `reports`, `suite_result`, and `build_report` when the stage has a
+  `build-report` version. The round comes from the run API's `stage.round`. The session
+  does not start, and the run closes `failed`, when its runtime, image or wall cannot run
+  a review session, or when it has no suite result file of the pushed commit, no round, or
+  a wall user whose uid is not qory's. These stops show the cause alone and end with
+  `; the code is used`. The stops of a run with no wall, with `wall.setup: inside` or on an
+  image with nested Docker end with `so the review did not start` in a review join, and
   with `so the run did not start` in a read run. See docs/run.md, §A review session in a
   run that writes.
-- On Claude Code, a review join posts a finding, which a member
-  approves, for each agent file that the change from the project base (from the base of
-  the diff, in the review after Verify) adds, changes or removes: a `.claude` folder or anything under it,
-  a `.mcp.json`, and the instruction files `CLAUDE.md`, `CLAUDE.local.md` and `AGENTS.md`,
-  at any depth and in any case, as Unicode case folding compares letters, so `AGENTſ.md`
-  with a long s counts. On another runtime the copy step posts none. By Claude
-  Code's docs, read at 2.1.332, a review session loads no such file, `AGENTS.md` aside, which
-  the docs do not cover; qory checks no version of Claude Code. The reviewers do not judge
-  such a file. The finding has the severity `needs-approval` and the source check
-  `agent-files`; its proof is the key `agent-file:<path>:<SHA-256 of the content>`, or
-  `deleted` for a removed file and for a file or link that becomes a folder. A finding of
-  the check with the same key on the target, in any state, raises no second one, so
-  changed content gets a new finding and the same content does not reopen one that a
-  member accepted. The session that writes does not get these findings in
-  `open-findings.json`, and qory posts no reply to one and no reviewer's close of one. A
-  run that posts no findings stops before the session with `Move the change to agent
-  files out of the reviewed change in the Build session`. See docs/run.md, §Agent files in
-  a change. The project base is the
-  merge base of the pushed head with the head of the
-  repository's default branch at the forge: the commit that a pull request into the
-  default branch shows its change from. The push step reads it after each push, once it
-  has reported the push, and after a session with no new commit when no earlier push of
-  the run read one. It fetches the project base into the checkout by its id. The copy
-  checks the project base's commit, and that its file list builds its tree, as it checks
-  the start commit. Before any check, the copy puts the objects of the pushed head, the
-  start commit and the project base into a new git folder with no alternates, through `git
-  pack-objects` and `git index-pack`, which hashes each object, and reads only that
-  folder: an object of the checkout whose bytes do not have its id, in a loose file or in
-  one of two packs that list one id, stops the copy. A rerun does not move the project
-  base, so an agent file that an earlier run of the work item added still gets its
-  finding. A file that is the same at the project base gets none. With no default branch,
-  or when no read of the run found a base, the review counts each agent file of the commit
-  as changed. qory reads no target branch of a pull request: the default branch is the one
-  that `git ls-remote --symref` shows for the repository's `HEAD` when the run fetches it.
-  A runtime with a review guard lists these paths in its `ProjectPaths`. The git that
-  lists the paths runs with
-  `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS` and
-  `GIT_ICASE_PATHSPECS` unset, so the run's image cannot change which paths match.
+- Reviewers judge a change to the project's agent settings files against the work item.
 - A walled write run from a run code, at a checkout or working folder that is your home
   folder, qory's state directory or contains one, stops with `The folder <folder> is your
   home folder, so the run did not start`, then `A write run from a run code binds the
@@ -1480,8 +1446,7 @@ release may change what an existing document does, and states it under Upgrading
   the `report.json` that one reviewer of a review round writes. No qory command reads
   it. It has `reviewer`, the reviewer's agent name, and `findings`, each `blocking` or
   `non-blocking`, with `quote`, `problem`, `fix`, `proof` and `point`, a line with at
-  least one character that is not a space. A blocking finding has a `failing check` or a
-  `failing input` as its proof. See The review report format in
+  least one character that is not a space. See The review report format in
   `contracts/harness/v1/README.md`.
 - Version 1 of the primitives, `contracts/harness/v1/primitives.schema.json`: the `line`,
   `title`, `text`, `reference`, `link` and `amount` that the schemas of artifact types have in
@@ -1539,9 +1504,9 @@ release may change what an existing document does, and states it under Upgrading
   by its id, at depth 1. `qory.review_session.previous_findings` is the file of the findings
   that the group's reviewers raised in the rounds before, with their replies; it is left out
   when the work item has none. A session that writes gets `open-findings.json` in its inputs
-  folder, the open findings of the work item, and once it has pushed, qory posts the replies
-  of its newest `build-ledger` before the next-session request. Each event has the id of
-  the work item's stage, such as `st_8w3k0q9t2v`.
+  folder, the open findings of the work item and those that a person accepted, and once it
+  has pushed, qory posts the replies of its newest `build-ledger` before the next-session
+  request. Each event has the id of the work item's stage, such as `st_8w3k0q9t2v`.
 - A review join ends with the findings of its round. qory reads the report of each expected
   reviewer from the reports folder, posts the raise, repeat and close events in batches of at
   most 100 events and 8 MiB, and sends the verdict: `passed` when the answer lists no open
@@ -1713,7 +1678,7 @@ release may change what an existing document does, and states it under Upgrading
   findings that a person closed, each with `"closed_by": "person"` and the `state`
   `accepted` or `dismissed`. The file left them out until this change, so a reviewer could
   raise the same problem again as a new finding. A report that repeats such a finding
-  leaves it closed. A finding that a member approves stays out once a person closed it.
+  leaves it closed.
   When `previous_findings` would be over 64 MiB, line 1 of the stop is `Take the work
   item in again in Qory Apiary`: closing findings no longer makes that file smaller.
   For `open-findings.json`, line 1 stays `Close findings of the work item in Qory Apiary,
@@ -3510,8 +3475,7 @@ release may change what an existing document does, and states it under Upgrading
   and `git ls-remote` have its password. `git init`, `git remote add`, `git checkout` and
   `git rev-parse` no longer do.
 - The push step closes the host proxy before it stores the outputs, so the read credential
-  is no longer open while the store waits, up to 60 seconds after a 429. qory now reads the
-  project base before the store, and drops it when the store fails.
+  is no longer open while the store waits, up to 60 seconds after a 429.
 - The read of the session's `HEAD`, which decides whether the full suite runs and starts the
   snapshot for the session's program hooks, refuses a link that it finds at a folder of
   `.git`, such as `refs/heads`. qory takes such a `HEAD` as one it cannot read: the full

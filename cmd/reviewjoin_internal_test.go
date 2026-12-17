@@ -72,8 +72,7 @@ func (guardOnly) CheckEntry(render.EntryCheck) error { return nil }
 func (guardOnly) WithoutCommands(data []byte, _, _ string) ([]byte, error) {
 	return data, nil
 }
-func (guardOnly) ReviewArgs() []string   { return []string{"--tools", "Read"} }
-func (guardOnly) ProjectPaths() []string { return []string{".fake"} }
+func (guardOnly) ReviewArgs() []string { return []string{"--tools", "Read"} }
 func (guardOnly) ReviewSettings(map[string]any, string, render.ReviewPlaces) ([]byte, error) {
 	return []byte("{}"), nil
 }

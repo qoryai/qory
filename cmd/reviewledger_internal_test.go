@@ -102,8 +102,6 @@ func TestReviewLedgerPreviousFindings(t *testing.T) {
 	replied.Disputed = true
 	verify := apiaryFinding("f7", "reviewer", "code-reviewer", "open")
 	verify.Stage = verifyStage
-	approval := apiaryFinding("f15", "reviewer", "code-reviewer", "accepted", person("accepted"))
-	approval.Severity = severityNeedsApproval
 	got := listing(
 		replied,
 		apiaryFinding("f2", "reviewer", "code-reviewer", "fixed", stored("closed_fixed", "code-reviewer", 2, "Now fixed.")),
@@ -119,7 +117,7 @@ func TestReviewLedgerPreviousFindings(t *testing.T) {
 		apiaryFinding("f12", "reviewer", "code-reviewer", "fixed", stored("closed_fixed", "code-reviewer", 2, "Fixed."), person("accepted")),
 		apiaryFinding("f13", "reviewer", "code-reviewer", "dismissed", stored("closed_dismissed", "code-reviewer", 2, "No."), person("dismissed_by_person")),
 		apiaryFinding("f14", "check", "code-reviewer", "open"),
-		approval,
+		apiaryFinding("f15", "reviewer", "code-reviewer", "accepted", person("accepted")),
 		apiaryFinding("f16", "reviewer", "code-reviewer", "fixed"),
 		apiaryFinding("f17", "reviewer", "docs-reviewer", "accepted", person("accepted")),
 		// What a GET lists after a reviewer's report closed a finding that a person accepted.
@@ -133,14 +131,14 @@ func TestReviewLedgerPreviousFindings(t *testing.T) {
 	if round != 4 {
 		t.Errorf("the round is %d", round)
 	}
-	if want := []string{"f1", "f2", "f3", "f4", "f5", "f6", "f10", "f11", "f12", "f13", "f18"}; !slices.Equal(ids(findings), want) {
-		t.Errorf("the findings are %v, want %v: the roles' open and closed findings of the stage; none that a member approves and a person closed, none whose events have no close, none of another role", ids(findings), want)
+	if want := []string{"f1", "f2", "f3", "f4", "f5", "f6", "f10", "f11", "f12", "f13", "f15", "f18"}; !slices.Equal(ids(findings), want) {
+		t.Errorf("the findings are %v, want %v: the roles' open and closed findings of the stage; none whose events have no close, none of another role", ids(findings), want)
 	}
-	// Only a finding that a person closed has closed_by: f4, f5, f12 and f13, whose last
+	// Only a finding that a person closed has closed_by: f4, f5, f12, f13 and f15, whose last
 	// close is a person's, and f18, whose state is accepted. f11, which a run closed last,
 	// is as a finding that a run closed. f12 is a defensive case: the run contract gives no
 	// finding that a person closed the state fixed.
-	marked := map[string]string{"f4": "dismissed", "f5": "accepted", "f12": "fixed", "f13": "dismissed", "f18": "accepted"}
+	marked := map[string]string{"f4": "dismissed", "f5": "accepted", "f12": "fixed", "f13": "dismissed", "f15": "accepted", "f18": "accepted"}
 	for _, f := range findings {
 		id := f["id"].(string)
 		by, has := f["closed_by"]
@@ -204,14 +202,22 @@ func TestReviewLedgerBuilderFindings(t *testing.T) {
 		t.Fatal(err)
 	}
 	round, findings := decodedFile(t, data)
-	if round != 2 || !slices.Equal(ids(findings), []string{"f1", "f3", "f5"}) {
-		t.Errorf("the round is %d and the findings are %v, want round 2 and the open findings of every stage and source", round, ids(findings))
+	if round != 2 || !slices.Equal(ids(findings), []string{"f1", "f3", "f4", "f5"}) {
+		t.Errorf("the round is %d and the findings are %v, want round 2 and the open and accepted findings of every stage and source", round, ids(findings))
+	}
+	if findings[2]["state"] != "accepted" {
+		t.Errorf("the accepted finding has the state %v, want accepted", findings[2]["state"])
 	}
 	if !strings.Contains(string(data), `"point": "a <b> & c"`) {
 		t.Errorf("the file escapes <, > or &:\n%s", data)
 	}
-	if _, has := findings[2]["file"]; has {
-		t.Errorf("a finding with no file has the member file: %v", findings[2])
+	if _, has := findings[3]["file"]; has {
+		t.Errorf("a finding with no file has the member file: %v", findings[3])
+	}
+	// A work item whose only finding a person accepted still gets the file.
+	data, err = builderFindings(2, listing(apiaryFinding("f4", "reviewer", "code-reviewer", "accepted", person("accepted"))))
+	if _, accepted := decodedFile(t, data); err != nil || !slices.Equal(ids(accepted), []string{"f4"}) {
+		t.Errorf("a work item with one accepted finding gives %v (%v), want f4", ids(accepted), err)
 	}
 	if _, err := builderFindings(0, listing()); err == nil {
 		t.Error("round 0 gives a file")
@@ -281,7 +287,8 @@ func TestFindingsFileHasALimit(t *testing.T) {
 		!strings.Contains(second, fmt.Sprintf("previous_findings would have %d bytes, over the 64 MiB that a session reads, so the review did not start", len(data))) {
 		t.Errorf("the stop is %q", stop)
 	}
-	// Only open findings are in open-findings.json, so closing findings makes it smaller.
+	// open-findings.json has no finding that a run closed, so closing findings makes it
+	// smaller.
 	stop = findingsFileStop(err, openFindingsFile, "the session did not start").Error()
 	first, second, _ = strings.Cut(stop, "\n")
 	if first != "Close findings of the work item in Qory Apiary, then start the stage again" ||

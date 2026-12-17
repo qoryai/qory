@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"compress/zlib"
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -143,31 +142,24 @@ func shells(t *testing.T) []string {
 // copyWith is [copyOf] with the script run by shell, "" for the session's command.
 func copyWith(t *testing.T, shell, source, commit, base string) (Folder, string, error) {
 	t.Helper()
-	return copyIn(t, shell, source, commit, base, nil)
+	return copyIn(t, shell, source, commit, base)
 }
 
 // headCopy is [copyOf] with the session that also reads the HEAD of the source.
 func headCopy(t *testing.T, source, commit, base string) (Folder, string, error) {
 	t.Helper()
-	return copyStarted(t, "", source, commit, base, base, nil, true)
+	return copyStarted(t, "", source, commit, base, true)
 }
 
-// copyIn is [copyWith] with project as the paths of the runtime's project files, and env
-// added to the session's environment. The project base is base.
-func copyIn(t *testing.T, shell, source, commit, base string, project []string, env ...string) (Folder, string, error) {
+// copyIn is [copyWith] with env added to the session's environment.
+func copyIn(t *testing.T, shell, source, commit, base string, env ...string) (Folder, string, error) {
 	t.Helper()
-	return copyFrom(t, shell, source, commit, base, base, project, env...)
+	return copyStarted(t, shell, source, commit, base, false, env...)
 }
 
-// copyFrom is [copyIn] with pbase as the project base.
-func copyFrom(t *testing.T, shell, source, commit, base, pbase string, project []string, env ...string) (Folder, string, error) {
-	t.Helper()
-	return copyStarted(t, shell, source, commit, base, pbase, project, false, env...)
-}
-
-// copyStarted is [copyFrom] with the session that reads the HEAD of the source when head
+// copyStarted is [copyIn] with the session that reads the HEAD of the source when head
 // is true.
-func copyStarted(t *testing.T, shell, source, commit, base, pbase string, project []string, head bool, env ...string) (Folder, string, error) {
+func copyStarted(t *testing.T, shell, source, commit, base string, head bool, env ...string) (Folder, string, error) {
 	t.Helper()
 	f, err := New(filepath.Join(t.TempDir(), "review"))
 	if err != nil {
@@ -180,7 +172,7 @@ func copyStarted(t *testing.T, shell, source, commit, base, pbase string, projec
 	if head {
 		start = f.SessionWithHead
 	}
-	s, err := start(source, commit, base, pbase, project)
+	s, err := start(source, commit, base)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -450,7 +442,7 @@ func TestTheDiffShowsAFileThatAttributesMarkBinary(t *testing.T) {
 
 // copyFailed is the cause of a copy whose fresh git folder lacks an object under its id:
 // the source has an object whose bytes do not have its id.
-const copyFailed = "the objects of the commit, the base and the project base could not be copied by their ids"
+const copyFailed = "the objects of the commit and the base could not be copied by their ids"
 
 // plant writes the loose object id of the git folder dir again, with the object of the given
 // kind and bytes in its place, as an agent that can write the git folder could.
@@ -598,28 +590,16 @@ func TestSessionChecksItsArguments(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := strings.Repeat("a", 40)
-	for name, args := range map[string][4]string{
-		"a short commit":           {"/src/.git", "abc123", ""},
-		"a base of other len":      {"/src/.git", id, strings.Repeat("b", 64)},
-		"a relative source":        {"src/.git", id, ""},
-		"a source with a ..":       {"/src/../.git", id, ""},
-		"an absolute project path": {"/src/.git", id, "", "/.claude"},
-		"a project path with a ..": {"/src/.git", id, "", "../.claude"},
-		"a project path that is .": {"/src/.git", id, "", "."},
-		"an unclean project path":  {"/src/.git", id, "", ".claude/"},
+	for name, args := range map[string][3]string{
+		"a short commit":      {"/src/.git", "abc123", ""},
+		"a base of other len": {"/src/.git", id, strings.Repeat("b", 64)},
+		"a relative source":   {"src/.git", id, ""},
+		"a source with a ..":  {"/src/../.git", id, ""},
 	} {
-		var project []string
-		if args[3] != "" {
-			project = []string{args[3]}
-		}
 		var stop *Stop
-		if _, err := f.Session(args[0], args[1], args[2], "", project); !errors.As(err, &stop) || stop.Cause == "" || stop.Detail == "" || len(stop.Cause) > 90 {
+		if _, err := f.Session(args[0], args[1], args[2]); !errors.As(err, &stop) || stop.Cause == "" || stop.Detail == "" || len(stop.Cause) > 90 {
 			t.Errorf("%s: the error is %v", name, err)
 		}
-	}
-	// [Folder.Changed] compares the project paths as text, so * ? [ and \ are letters.
-	if _, err := f.Session("/src/.git", id, "", "", []string{".claude*", "a?[b]", "a\\b"}); err != nil {
-		t.Errorf("project paths with * ? [ and \\: the error is %v", err)
 	}
 	if _, err := New(f.Root()); err == nil {
 		t.Error("New made a folder that exists")
@@ -733,7 +713,7 @@ func TestEachStopHasItsCauseAndDetail(t *testing.T) {
 	}
 	exists := newFolder()
 	script := newFolder()
-	if _, err := script.Session("/src/.git", id, "", "", nil); err != nil {
+	if _, err := script.Session("/src/.git", id, ""); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
@@ -745,13 +725,13 @@ func TestEachStopHasItsCauseAndDetail(t *testing.T) {
 			"The path of the review's copy is not an absolute, clean path on one line", `The path is "/a\nb"`},
 		{"52 a folder that exists", func() error { _, err := New(exists.Root()); return err },
 			"The folder of the review's copy exists already", strconv.Quote(exists.Root()) + " exists"},
-		{"53 a short commit", func() error { _, err := newFolder().Session("/src/.git", "abc", "", "", nil); return err },
+		{"53 a short commit", func() error { _, err := newFolder().Session("/src/.git", "abc", ""); return err },
 			"The commit of the review's copy is not a full commit id", `The commit is "abc"`},
-		{"54 a base of another length", func() error { _, err := newFolder().Session("/src/.git", id, "bb", "", nil); return err },
+		{"54 a base of another length", func() error { _, err := newFolder().Session("/src/.git", id, "bb"); return err },
 			"The base of the review's copy is not a full commit id of the commit's length", `The base is "bb"`},
-		{"55 a relative git folder", func() error { _, err := newFolder().Session("src/.git", id, "", "", nil); return err },
+		{"55 a relative git folder", func() error { _, err := newFolder().Session("src/.git", id, ""); return err },
 			"The git folder of the review's copy is not an absolute, clean path", `The path is "src/.git"`},
-		{"56 a script that exists", func() error { _, err := script.Session("/src/.git", id, "", "", nil); return err },
+		{"56 a script that exists", func() error { _, err := script.Session("/src/.git", id, ""); return err },
 			"qory could not write the script that copies the commit", "file exists"},
 		{"57 a failed check", func() error {
 			f := newFolder()
@@ -797,14 +777,6 @@ func TestEachStopHasItsCauseAndDetail(t *testing.T) {
 			_, err := f.Result()
 			return err
 		}, "The list of paths that the copy left out has a line qory cannot read", `"120000 x"`},
-		{"63 a project path that is not relative", func() error {
-			_, err := newFolder().Session("/src/.git", id, "", "", []string{"/.claude"})
-			return err
-		}, "A path of the runtime's project files is not a clean, relative path", `The path is "/.claude"`},
-		{"64 no list of project files", func() error { _, err := newFolder().Changed([]string{".claude"}); return err },
-			"The list of the project files that the change touches could not be read", "is missing"},
-		{"65 a project base of another length", func() error { _, err := newFolder().Session("/src/.git", id, "", "bb", nil); return err },
-			"The project base of the review is not a full commit id of the commit's length", `The project base is "bb"`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var s *Stop
@@ -1195,258 +1167,6 @@ func TestTheHeadOfTheSourceStopsWhenTheSourceIsALink(t *testing.T) {
 	}
 }
 
-// TestTheCopyListsTheProjectFilesThatTheChangeTouches: the change from the base that adds
-// .claude/skills/x/SKILL.md, changes .mcp.json, removes .claude/agents/a.md, adds
-// .Claude/commands/c.md, sub/AGENTſ.md or .mcp.jſon, whose long s Unicode folds to s, or
-// adds sub/.claude/skills/y/SKILL.md or sub/deep/.mcp.json, below the root, or changes
-// CLAUDE.md, adds sub/CLAUDE.md, CLAUDE.local.md or sub/AGENTS.md, lists each path. The
-// same files at the base list none, nor do .claude-notes and sub/x.claude, whose names
-// only start or end with .claude.
-func TestTheCopyListsTheProjectFilesThatTheChangeTouches(t *testing.T) {
-	sessionGit(t)
-	project := []string{".claude", ".mcp.json", "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md"}
-	for name, c := range map[string]struct {
-		base, head map[string]string
-		want       []string
-	}{
-		"an added skill": {map[string]string{"README.md": "a\n"}, map[string]string{".claude/skills/x/SKILL.md": "s\n"},
-			[]string{".claude/skills/x/SKILL.md"}},
-		"a skill at the base": {map[string]string{".claude/skills/x/SKILL.md": "s\n"}, map[string]string{"README.md": "b\n"}, nil},
-		"a changed .mcp.json": {map[string]string{".mcp.json": "{}\n"}, map[string]string{".mcp.json": "{\"mcpServers\": {}}\n"},
-			[]string{".mcp.json"}},
-		"a removed agent": {map[string]string{".claude/agents/a.md": "a\n"}, map[string]string{".claude/agents/a.md": ""},
-			[]string{".claude/agents/a.md"}},
-		"another case":  {map[string]string{"README.md": "a\n"}, map[string]string{".Claude/commands/c.md": "c\n"}, []string{".Claude/commands/c.md"}},
-		"a longer name": {map[string]string{"README.md": "a\n"}, map[string]string{".claude-notes": "n\n", "sub/x.claude": "n\n"}, nil},
-		"a nested skill": {map[string]string{"README.md": "a\n"}, map[string]string{"sub/.claude/skills/y/SKILL.md": "s\n"},
-			[]string{"sub/.claude/skills/y/SKILL.md"}},
-		"a changed CLAUDE.md": {map[string]string{"CLAUDE.md": "a\n"}, map[string]string{"CLAUDE.md": "b\n"}, []string{"CLAUDE.md"}},
-		"a nested CLAUDE.md":  {map[string]string{"README.md": "a\n"}, map[string]string{"sub/CLAUDE.md": "c\n"}, []string{"sub/CLAUDE.md"}},
-		"a CLAUDE.local.md":   {map[string]string{"README.md": "a\n"}, map[string]string{"CLAUDE.local.md": "c\n"}, []string{"CLAUDE.local.md"}},
-		"a nested AGENTS.md":  {map[string]string{"README.md": "a\n"}, map[string]string{"sub/AGENTS.md": "c\n"}, []string{"sub/AGENTS.md"}},
-		"a nested .mcp.json": {map[string]string{"README.md": "a\n"}, map[string]string{"sub/deep/.mcp.json": "{}\n"},
-			[]string{"sub/deep/.mcp.json"}},
-		// git's icase pathspec folds ASCII letters alone.
-		"a case outside ASCII": {map[string]string{"README.md": "a\n"}, map[string]string{"sub/AGENTſ.md": "c\n", ".mcp.jſon": "{}\n"},
-			[]string{".mcp.jſon", "sub/AGENTſ.md"}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			testGit(t, dir, "init", "-q", "-b", "main")
-			commit := func(files map[string]string) string {
-				for rel, text := range files {
-					if text == "" {
-						testGit(t, dir, "rm", "-q", rel)
-						continue
-					}
-					write(t, dir, rel, text, 0o644)
-				}
-				testGit(t, dir, "add", "-A")
-				testGit(t, dir, "commit", "-q", "--allow-empty", "-m", "c")
-				return testGit(t, dir, "rev-parse", "HEAD")
-			}
-			base := commit(c.base)
-			head := commit(c.head)
-			f, out, err := copyIn(t, "", filepath.Join(dir, ".git"), head, base, project)
-			if err != nil {
-				t.Fatalf("the session: %v\n%s", err, out)
-			}
-			if _, err := f.Result(); err != nil {
-				t.Fatal(err)
-			}
-			got, err := f.Changed(project)
-			if err != nil || !slices.Equal(got, c.want) {
-				t.Errorf("Changed returned %q, %v; want %q", got, err, c.want)
-			}
-		})
-	}
-}
-
-// TestChangedFindsTheProjectFilesInTheList is a list of changed paths as the session
-// writes it, and the project files that Changed finds in it: a name in another letter
-// case, in ASCII and outside it, in composed and in decomposed form, at any depth, as a
-// file and as a folder. A path with bytes that are no UTF-8 is a project file when its
-// other names are one, and a name with such a byte in it is none. A longer name is none,
-// and with no project file of the runtime the list has none.
-func TestChangedFindsTheProjectFilesInTheList(t *testing.T) {
-	changed := func(list string, project ...string) ([]string, error) {
-		f, err := New(filepath.Join(t.TempDir(), "review"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Mkdir(f.state(), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(f.state(), changedName), []byte(list), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return f.Changed(project)
-	}
-	claude := []string{".claude", ".mcp.json", "CLAUDE.md", "AGENTS.md"}
-	for name, c := range map[string]struct {
-		paths   []string
-		project []string
-		want    []string
-	}{
-		"ASCII letters in another case": {[]string{"a/.CLAUDE/x", "claude.MD", "README.md"}, claude, []string{"a/.CLAUDE/x", "claude.MD"}},
-		"a long s and a Kelvin sign":    {[]string{"AGENTſ.md", "a/.mcp.jſon", "x/\u212a.txt"}, append([]string{"k.txt"}, claude...), []string{"AGENTſ.md", "a/.mcp.jſon", "x/\u212a.txt"}},
-		"a sharp s":                     {[]string{"STRASSE/a", "straße", "strase"}, []string{"Straße"}, []string{"STRASSE/a", "straße"}},
-		"composed and decomposed":       {[]string{"a/re\u0301sume\u0301", "R\u00c9SUM\u00c9/b"}, []string{"r\u00e9sum\u00e9"}, []string{"a/re\u0301sume\u0301", "R\u00c9SUM\u00c9/b"}},
-		"a path of two names":           {[]string{"x/A/B/c", "a/x/b", "b/a", "a/b"}, []string{"a/b"}, []string{"x/A/B/c", "a/b"}},
-		"bytes that are no UTF-8":       {[]string{".claude/\xff", "\xff/AGENTS.md", "\xc3/.Claude/\xff\xfe", ".cla\xffude/x", ".claude\xff", "\xff.mcp.json"}, claude, []string{".claude/\xff", "\xff/AGENTS.md", "\xc3/.Claude/\xff\xfe"}},
-		"wildcards as text":             {[]string{"x/.claude*/y", ".claudeX", "a\\b", "ab"}, []string{".claude*", "a\\b"}, []string{"x/.claude*/y", "a\\b"}},
-		"a longer name":                 {[]string{".claude-notes", "sub/x.claude", "CLAUDE.md.bak", ".claude"}, claude, []string{".claude"}},
-		"no project file":               {[]string{".claude/x"}, nil, nil},
-		"an empty list":                 {nil, claude, nil},
-	} {
-		t.Run(name, func(t *testing.T) {
-			list := ""
-			for _, p := range c.paths {
-				list += p + "\x00"
-			}
-			if got, err := changed(list, c.project...); err != nil || !slices.Equal(got, c.want) {
-				t.Errorf("Changed returned %q, %v; want %q", got, err, c.want)
-			}
-		})
-	}
-	if got, err := changed(".claude/a\x00\x00x\x00sub/CLAUDE.md", claude...); err != nil || !slices.Equal(got, []string{".claude/a", "sub/CLAUDE.md"}) {
-		t.Errorf("a list with an empty path and no NUL at its end gives %q, %v", got, err)
-	}
-	// A list of every path of a large change passes the limit of a state file, and the
-	// project files in it are still found.
-	large := strings.Repeat("src/"+strings.Repeat("d", 200)+"\x00", maxStateFile/200) + ".Claude/x\x00"
-	if got, err := changed(large, claude...); err != nil || !slices.Equal(got, []string{".Claude/x"}) {
-		t.Errorf("a list of %d bytes gives %d paths, %v; want .Claude/x alone", len(large), len(got), err)
-	}
-	const cause = "The list of the project files that the change touches could not be read"
-	_, err := changed(strings.Repeat(".claude/"+strings.Repeat("d", 200)+"\x00", maxStateFile/200), claude...)
-	if !isStop(err, cause, "The project files in the list take more than 4194304 bytes") {
-		t.Errorf("project files of more than the limit: %v", err)
-	}
-	// A path of the limit is read, with or without its NUL, and one byte more stops.
-	for _, list := range []string{strings.Repeat("d", maxStateFile) + "\x00.claude/x", strings.Repeat("d", maxStateFile)} {
-		want := []string(nil)
-		if strings.HasSuffix(list, "x") {
-			want = []string{".claude/x"}
-		}
-		if got, err := changed(list, claude...); err != nil || !slices.Equal(got, want) {
-			t.Errorf("a path of %d bytes gives %q, %v; want %q", maxStateFile, got, err, want)
-		}
-	}
-	_, err = changed(strings.Repeat("d", maxStateFile+1)+"\x00", claude...)
-	if !isStop(err, cause, "A path in the list has more than 4194304 bytes") {
-		t.Errorf("a path of more than the limit: %v", err)
-	}
-}
-
-// TestThePathspecVariablesDoNotChangeTheListOfProjectFiles: with GIT_LITERAL_PATHSPECS,
-// GIT_GLOB_PATHSPECS, GIT_NOGLOB_PATHSPECS or GIT_ICASE_PATHSPECS set to 1 in the
-// session's environment, as the run's image can set them, the copy still lists the added
-// skill: the copy session passes its git no pathspec.
-func TestThePathspecVariablesDoNotChangeTheListOfProjectFiles(t *testing.T) {
-	sessionGit(t)
-	dir := t.TempDir()
-	testGit(t, dir, "init", "-q", "-b", "main")
-	write(t, dir, "README.md", "a\n", 0o644)
-	testGit(t, dir, "add", "-A")
-	testGit(t, dir, "commit", "-q", "-m", "base")
-	base := testGit(t, dir, "rev-parse", "HEAD")
-	write(t, dir, "sub/.claude/skills/x/SKILL.md", "s\n", 0o644)
-	testGit(t, dir, "add", "-A")
-	testGit(t, dir, "commit", "-q", "-m", "head")
-	head := testGit(t, dir, "rev-parse", "HEAD")
-	for _, name := range []string{"GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"} {
-		t.Run(name, func(t *testing.T) {
-			f, out, err := copyIn(t, "", filepath.Join(dir, ".git"), head, base, []string{".claude"}, name+"=1")
-			if err != nil {
-				t.Fatalf("the session: %v\n%s", err, out)
-			}
-			if _, err := f.Result(); err != nil {
-				t.Fatal(err)
-			}
-			if got, err := f.Changed([]string{".claude"}); err != nil || !slices.Equal(got, []string{"sub/.claude/skills/x/SKILL.md"}) {
-				t.Errorf("Changed returned %q, %v", got, err)
-			}
-		})
-	}
-}
-
-// TestTheCopyChecksTheTreesOfTheProjectBase is a rerun: the project base has no .claude,
-// the run's start added .claude/x, and the pushed commit keeps it. An agent that can write
-// the git folder puts the pushed commit's root tree in place of the project base's, so a
-// diff that read it would find .claude unchanged. The copy stops on the project base's
-// tree.
-func TestTheCopyChecksTheTreesOfTheProjectBase(t *testing.T) {
-	sessionGit(t)
-	dir := t.TempDir()
-	testGit(t, dir, "init", "-q", "-b", "main")
-	commit := func(rel, text string) string {
-		write(t, dir, rel, text, 0o644)
-		testGit(t, dir, "add", "-A")
-		testGit(t, dir, "commit", "-q", "-m", rel)
-		return testGit(t, dir, "rev-parse", "HEAD")
-	}
-	pbase := commit("README.md", "a\n")
-	start := commit(".claude/x", "x\n")
-	head := commit("README.md", "b\n")
-	headTree := testGit(t, dir, "rev-parse", head+"^{tree}")
-	data, err := gitCommand(t, dir, "cat-file", "tree", headTree).Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	plant(t, filepath.Join(dir, ".git"), testGit(t, dir, "rev-parse", pbase+"^{tree}"), "tree", data)
-	f, out, err := copyFrom(t, "", filepath.Join(dir, ".git"), head, start, pbase, []string{".claude"})
-	if err == nil {
-		got, _ := f.Changed([]string{".claude"})
-		t.Fatalf("the copy session ended with no error, and listed %q:\n%s", got, out)
-	}
-	if _, err := f.Result(); err == nil || !strings.Contains(err.Error(), copyFailed) {
-		t.Errorf("the result is %v, want %q\n%s", err, copyFailed, out)
-	}
-}
-
-// TestTheCopyChecksTheProjectBaseCommit is a project base that is no commit, the pushed
-// commit's tree, and a project base commit whose tree has its entries out of order: git
-// hashes such a tree, so it gets past the fresh copy, and git write-tree builds another
-// tree from its file list. Each stops the copy with its line.
-func TestTheCopyChecksTheProjectBaseCommit(t *testing.T) {
-	sessionGit(t)
-	dir := t.TempDir()
-	testGit(t, dir, "init", "-q", "-b", "main")
-	write(t, dir, "a.txt", "a\n", 0o644)
-	write(t, dir, "b.txt", "b\n", 0o644)
-	testGit(t, dir, "add", "-A")
-	testGit(t, dir, "commit", "-q", "-m", "c")
-	head := testGit(t, dir, "rev-parse", "HEAD")
-	headTree := testGit(t, dir, "rev-parse", "HEAD^{tree}")
-	blobA, blobB := testGit(t, dir, "rev-parse", "HEAD:a.txt"), testGit(t, dir, "rev-parse", "HEAD:b.txt")
-	raw := func(id string) string {
-		b, err := hex.DecodeString(id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(b)
-	}
-	c := gitCommand(t, dir, "hash-object", "-w", "-t", "tree", "--literally", "--stdin")
-	c.Stdin = strings.NewReader("100644 b.txt\x00" + raw(blobB) + "100644 a.txt\x00" + raw(blobA))
-	out, err := c.Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	unsorted := testGit(t, dir, "commit-tree", strings.TrimSpace(string(out)), "-m", "unsorted")
-	for _, tc := range []struct{ name, pbase, want string }{
-		{"no commit", headTree, "the source has no project base commit " + headTree + " with the bytes of that id"},
-		{"a tree out of order", unsorted, "the file list of the project base commit does not build its tree"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f, out, _ := copyFrom(t, "", filepath.Join(dir, ".git"), head, "", tc.pbase, []string{".claude"})
-			if _, err := f.Result(); err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("the result is %v, want %q\n%s", err, tc.want, out)
-			}
-		})
-	}
-}
-
 // TestEachGitOfTheCopyRunsNoRemoteHelper: with the environment of each git that the copy
 // session runs, git ls-remote ::x and none::x run neither git-remote- nor git-remote-none,
 // which are on the PATH. An empty GIT_ALLOW_PROTOCOL allows the first, and none the second.
@@ -1475,7 +1195,7 @@ func TestEachGitOfTheCopyRunsNoRemoteHelper(t *testing.T) {
 	testGit(t, dir, "add", "-A")
 	testGit(t, dir, "commit", "-q", "-m", "c")
 	head := testGit(t, dir, "rev-parse", "HEAD")
-	f, out, err := copyIn(t, "", filepath.Join(dir, ".git"), head, "", []string{".claude"})
+	f, out, err := copyIn(t, "", filepath.Join(dir, ".git"), head, "")
 	if err != nil {
 		t.Fatalf("the session: %v\n%s", err, out)
 	}
@@ -1502,7 +1222,7 @@ func TestEachGitOfTheCopyRunsNoRemoteHelper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s, err := other.Session(filepath.Join(dir, ".git"), head, "", "", nil); err != nil || slices.Contains(s.Args, lines[0]) {
+	if s, err := other.Session(filepath.Join(dir, ".git"), head, ""); err != nil || slices.Contains(s.Args, lines[0]) {
 		t.Errorf("another session has the name %s too: %q, %v", lines[0], s.Args, err)
 	}
 }

@@ -24,7 +24,6 @@ import (
 	"github.com/qoryai/qory/internal/config"
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/hostgit"
-	"github.com/qoryai/qory/internal/integration"
 	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/provisioner"
 	"github.com/qoryai/qory/internal/render"
@@ -123,12 +122,6 @@ type reviewJoinPlan struct {
 	fromLedger   bool
 	// source is the git folder that has the commit.
 	source string
-	// project are the paths of the runtime's project files, see
-	// [render.CommandGuard.ProjectPaths]. projectBase is the commit that the list of
-	// changed project files starts at, [preparation.WorkRepository.ProjectBase]: "" for
-	// none, and the list then has each project file of the commit.
-	project     []string
-	projectBase string
 	// round is the stage's round of the review, from the run API's work item.
 	round int
 	// stage is the id of the stage of the round, which a build report is pushed in, and
@@ -332,14 +325,14 @@ func planReviewJoin(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, er
 		return nil, err
 	}
 	rt, _ := render.Lookup(s.runtime)
-	guard, ok := render.ReviewGuard(rt)
+	_, ok := render.ReviewGuard(rt)
 	if !ok {
 		return nil, noReviewGuard(s.runtime)
 	}
 	if s.copied {
 		return nil, reviewStop("The run works in a copy of the checkout, so the review did not start", "The review reads the pushed commit from the checkout's git folder")
 	}
-	p := &reviewJoinPlan{home: s.home, artifacts: filepath.Join(checkout.QoryDir(s.root), artifactsDir), res: s.res, workflow: s.workflow, project: guard.ProjectPaths(), types: s.types, target: s.target}
+	p := &reviewJoinPlan{home: s.home, artifacts: filepath.Join(checkout.QoryDir(s.root), artifactsDir), res: s.res, workflow: s.workflow, types: s.types, target: s.target}
 	var err error
 	if p.commit, p.base, p.source, err = reviewTarget(s.branch, s.cwd); err != nil {
 		return nil, err
@@ -354,7 +347,6 @@ func planReviewJoin(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, er
 		return nil, err
 	}
 	p.cwd = s.cwd
-	p.projectBase = targetProjectBase(s.branch)
 	p.noTest, p.name = s.noTest, workingFolderName(s.branch)
 	if !p.noTest {
 		if p.suiteFile, err = reviewSuiteFile(ctx, s.suite, p.commit, p.source, s.starts["."]); err != nil {
@@ -495,9 +487,7 @@ func (p *reviewJoinPlan) readLedger(ctx context.Context, s reviewJoinSetup, syst
 // base comes from Qory Apiary, or from a pull-request version, and the checkout lacks it,
 // through the run's host proxy and the git that fetched the checkout. Before that, a base
 // that Qory Apiary stores is replaced with the newer of it and cut, see
-// [preparation.NewerBase]: in the review after Verify, the result is also the start of the
-// list of changed project files. The run has no session or setup container when it is
-// called.
+// [preparation.NewerBase]. The run has no session or setup container when it is called.
 func (p *reviewJoinPlan) fetchBase(ctx context.Context, run openedRun) error {
 	if !p.fromLedger && !p.pushedBase && !slices.ContainsFunc(p.listed, func(l listedReview) bool { return l.fromLedger }) {
 		return nil
@@ -514,9 +504,6 @@ func (p *reviewJoinPlan) fetchBase(ctx context.Context, run openedRun) error {
 			return withCause(reviewStop(textNoBaseHistory, shownError(err)), err)
 		}
 		p.base = newer
-		if p.verify {
-			p.projectBase = newer
-		}
 	}
 	if p.fromLedger || p.pushedBase {
 		if err := preparation.FetchCommit(ctx, p.cwd, os.Environ(), p.system, p.path, p.base, h.proxy); err != nil {
@@ -555,8 +542,7 @@ const textNoBaseHistory = "Run it again. If it stops again, take the work item i
 //
 // The folder of each change request other than the working folder is read beside it, see
 // [listedReviews]. The base is the commit the run started at;
-// [planReviewJoin] replaces it with the base that Qory Apiary stores for the target. The
-// list of changed project files starts at [targetProjectBase] instead.
+// [planReviewJoin] replaces it with the base that Qory Apiary stores for the target.
 func reviewTarget(branch *preparation.WorkBranch, cwd string) (commit, base, source string, err error) {
 	if branch == nil {
 		return "", "", "", reviewStop("The run has no branch, so it has no pushed commit and the review did not start", "")
@@ -764,45 +750,19 @@ func workingFolderName(branch *preparation.WorkBranch) string {
 	return ""
 }
 
-// targetProjectBase is the [preparation.WorkRepository.ProjectBase] of the repository of
-// branch at ".", the target: the merge base of the pushed head with the default branch, or
-// "" for none. A rerun does not move it, so a project file that an earlier run of the work
-// item added is still in the list of changed project files.
-func targetProjectBase(branch *preparation.WorkBranch) string {
-	if branch == nil {
-		return ""
-	}
-	for _, r := range branch.Repositories {
-		if r.Dir == "." {
-			return r.ProjectBase
-		}
-	}
-	return ""
-}
-
 // makeCopy runs the copy session in a container of the run's image, as the git session of
 // [runCopy.inContainer] runs, with the checkout's git folder read-only and the copy's
-// folder writable, and no other bind. Its lines go to out. Each project file of the runtime
-// that the change from the project base adds, changes or removes gets a finding, posted
-// before the session starts, see [reviewJoinPlan.postAgentFiles].
+// folder writable, and no other bind. Its lines go to out.
 func (p *reviewJoinPlan) makeCopy(ctx context.Context, run openedRun, spec *runSpec, out io.Writer) error {
 	start := p.copy.Session
 	if p.verify {
 		start = p.copy.SessionWithHead
 	}
-	s, err := start(p.source, p.commit, p.base, p.projectBase, p.project)
+	s, err := start(p.source, p.commit, p.base)
 	if err != nil {
 		return reviewCopyStop(err)
 	}
 	left, err := copyInContainer(ctx, run, spec, s, p.source, p.copy, "", out)
-	if err != nil {
-		return err
-	}
-	changed, err := p.copy.Changed(p.project)
-	if err != nil {
-		return reviewCopyStop(err)
-	}
-	files, err := agentFilesOf(p.copy.Commit(), changed, left)
 	if err != nil {
 		return err
 	}
@@ -824,18 +784,11 @@ func (p *reviewJoinPlan) makeCopy(ctx context.Context, run openedRun, spec *runS
 		}
 		// The reviewers get the list of the changed check files and the copy of each
 		// further repository, from the commits that the steps ran on.
-		further, err := p.writePutBack(ctx, run, spec, out)
-		if err != nil {
+		if err := p.writePutBack(ctx, run, spec, out); err != nil {
 			return err
 		}
-		files = append(files, further...)
 	}
-	listed, err := p.copyListed(ctx, run, spec, out)
-	if err != nil {
-		return err
-	}
-	files = append(files, listed...)
-	if err := p.postAgentFiles(ctx, files); err != nil {
+	if err := p.copyListed(ctx, run, spec, out); err != nil {
 		return err
 	}
 	p.readChanged()
@@ -858,61 +811,27 @@ func (p *reviewJoinPlan) readChanged() {
 
 // copyListed makes the copy of the folder of each change request other than the working
 // folder, as [reviewJoinPlan.makeCopy] makes the copy of the run's repository, from the
-// folder's git folder, after [listedLinkStop] checked the way to it again, and returns the agent files that the change of each adds, changes or
-// removes from its base: a member approves these files too.
-func (p *reviewJoinPlan) copyListed(ctx context.Context, run openedRun, spec *runSpec, out io.Writer) ([]agentFile, error) {
-	var files []agentFile
+// folder's git folder, after [listedLinkStop] checked the way to it again.
+func (p *reviewJoinPlan) copyListed(ctx context.Context, run openedRun, spec *runSpec, out io.Writer) error {
 	for _, l := range p.listed {
 		// The setup and a session could write the working folder since the plan was made.
 		if err := listedLinkStop(p.cwd, filepath.Dir(l.source), l.path); err != nil {
-			return nil, err
+			return err
 		}
-		s, err := l.copy.Session(l.source, l.commit, l.base, l.base, p.project)
+		s, err := l.copy.Session(l.source, l.commit, l.base)
 		if err != nil {
-			return nil, reviewCopyStop(err)
+			return reviewCopyStop(err)
 		}
 		left, err := copyInContainer(ctx, run, spec, s, l.source, l.copy, "-cr-"+l.name, out)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		changed, err := l.copy.Changed(p.project)
-		if err != nil {
-			return nil, reviewCopyStop(err)
-		}
-		more, err := agentFilesIn(l.copy.Commit(), l.name, l.dir, changed, left)
-		if err != nil {
-			return nil, err
-		}
-		files = append(files, more...)
 		if len(left) > 0 {
 			fmt.Fprintf(out, "the copy of %s for the reviewers leaves out %d links and submodules of the commit\n", strconv.Quote(l.name), len(left))
 		}
 		p.sayNoSuite(out, l)
 	}
-	return files, nil
-}
-
-// maxShownProjectFiles is the most paths that [shownProjectFiles] shows, and
-// maxShownProjectPath the most characters of each.
-const (
-	maxShownProjectFiles = 5
-	maxShownProjectPath  = 200
-)
-
-// shownProjectFiles is changed as a stop of project files shows it: each path cut at
-// [maxShownProjectPath] characters with "...", its characters that are not printable as
-// ?, and quoted, at most [maxShownProjectFiles] of them, joined by commas, with the count
-// of the rest.
-func shownProjectFiles(changed []string) string {
-	shown := make([]string, 0, maxShownProjectFiles)
-	for _, p := range changed[:min(len(changed), maxShownProjectFiles)] {
-		shown = append(shown, strconv.Quote(integration.PrintableWithin(p, maxShownProjectPath)))
-	}
-	list := strings.Join(shown, ", ")
-	if more := len(changed) - len(shown); more > 0 {
-		list += fmt.Sprintf(" and %d more", more)
-	}
-	return list
+	return nil
 }
 
 // inputs writes the files of qory.review_session into in/review-session, read-only, and
