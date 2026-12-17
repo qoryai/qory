@@ -300,7 +300,7 @@ jobs:
   # One job per platform, as for the agent image, on the agent image that platform's job
   # pushed. Each builds agent-docker and the prebuild image FROM it.
   prebuild-amd64:
-    name: Build and check the prebuild image for amd64
+    name: Build and check the agent-docker and prebuild images for amd64
     needs: [image, agent-amd64]
     runs-on: ubuntu-latest
     permissions: &prebuild-permissions
@@ -386,7 +386,7 @@ jobs:
           "$RUNNER_TEMP/qory" image check "${AGENT_DOCKER_IMAGE}@${AGENT_DOCKER_DIGEST}" "${PREBUILD_IMAGE}@${DIGEST}"
 
   prebuild-arm64:
-    name: Build and check the prebuild image for arm64
+    name: Build and check the agent-docker and prebuild images for arm64
     needs: [image, agent-arm64]
     runs-on: ubuntu-24.04-arm
     permissions: *prebuild-permissions
