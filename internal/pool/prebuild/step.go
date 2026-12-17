@@ -152,13 +152,13 @@ func largestBytes(v string) (int64, error) {
 }
 
 // moduleEnv reads the flag --module-env: "" is none, and any other value is a JSON array
-// of strings.
+// of strings, each NAME=value as [devimage.ProxyEntry] has it.
 func moduleEnv(v string) ([]string, error) {
 	if v == "" {
 		return nil, nil
 	}
 	var env []string
-	if err := jsonv2.Unmarshal([]byte(v), &env); err != nil {
+	if err := jsonv2.Unmarshal([]byte(v), &env); err != nil || slices.ContainsFunc(env, func(kv string) bool { return !devimage.ProxyEntry.MatchString(kv) }) {
 		return nil, errors.New("give qory run prebuild-step --module-env a JSON array of NAME=value strings")
 	}
 	return env, nil
@@ -167,8 +167,9 @@ func moduleEnv(v string) ([]string, error) {
 // checkStep returns an error for a step whose run id is not a UUID in the canonical
 // lower-case form, whose places [CheckPlaces] refuses, with no user, with a
 // --largest-image-bytes that [largestBytes] refuses, with a --module-env that
-// [moduleEnv] refuses, or with an out folder that is not an absolute path. Unlike [CheckPlaces], it takes a step with neither
-// environment_destination nor environment_image.
+// [moduleEnv] refuses, or with an out folder that is not an absolute path. Unlike
+// [CheckPlaces], it takes a step with neither environment_destination nor
+// environment_image.
 func checkStep(s Step) error {
 	if !filepath.IsAbs(s.Out) {
 		return errors.New("give qory run prebuild-step --out with an absolute path: it writes its result there")

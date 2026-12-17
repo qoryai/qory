@@ -56,8 +56,8 @@ var ContainerPaths = SeedPaths{Workspace: Workspace, Seed: SeedPath, Hooks: Hook
 // maxProxyFile is the most bytes the seed step reads of [ProxyFile].
 const maxProxyFile = 64 << 10
 
-// proxyEntry is a line of [ProxyFile]: a variable's name and its value.
-var proxyEntry = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=[^\x00\n]*$`)
+// ProxyEntry is a line of [ProxyFile]: a variable's name and its value.
+var ProxyEntry = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=[^\x00\n]*$`)
 
 // textProxyFile is a [ProxyFile] the seed step does not read.
 const textProxyFile = "check the run's proxy in " + ProxyPath + ": it does not read as lines of NAME=value, and the commands do not run without it"
@@ -87,7 +87,7 @@ func proxyEnv(p SeedPaths) ([]string, error) {
 		if line == "" {
 			continue
 		}
-		if !proxyEntry.MatchString(line) {
+		if !ProxyEntry.MatchString(line) {
 			return nil, errors.New(textProxyFile)
 		}
 		out = append(out, line)

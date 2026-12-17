@@ -206,15 +206,15 @@ type Joiner interface {
 // [Settings.MakeDir] makes it, with the build's code fetched into work. The session gets
 // no variable of this machine's, none of the run's and no model key: the wall gives it
 // the run's proxy and bundle, and nothing else. It may take [JoinLimit]: past it, the
-// result has TimedOut. Its output goes to the log. It reads
-// r's RunID, places, LargestImageBytes and ModuleEnv alone, and of s, RunConfig, User, Exec, Limits
-// and Log; the caller checks that User is set. It returns the
-// session's result, and the error of a session that did not start or that ctx's end
-// stopped, a failure of [contracts.EndCodeBuildPlatformFailed], see [joinError]:
-// [textRefused] for a join the gateway returned an error for, [textNoAnswer] for one
-// that got no response, which the gateway may have taken, [textGatewayKey] for one whose
-// gateway did not prove the key the run key names, and [textNotJoined] for a session
-// that did not start. [ReadBuild] then reads what the build wrote.
+// result has TimedOut. Its output goes to the log. It reads r's RunID, places,
+// LargestImageBytes and ModuleEnv alone, and of s, RunConfig, User, Exec, Limits and Log;
+// the caller checks that User is set. It returns the session's result, and the error of a
+// session that did not start or that ctx's end stopped, a failure of
+// [contracts.EndCodeBuildPlatformFailed], see [joinError]: [textRefused] for a join the
+// gateway returned an error for, [textNoAnswer] for one that got no response, which the
+// gateway may have taken, [textGatewayKey] for one whose gateway did not prove the key
+// the run key names, and [textNotJoined] for a session that did not start. [ReadBuild]
+// then reads what the build wrote.
 func (s Settings) JoinBuild(ctx context.Context, j Joiner, r Run, dir string) (*session.Result, error) {
 	work, out := filepath.Join(dir, "work"), filepath.Join(dir, "out")
 	if err := os.Mkdir(out, 0o700); err != nil {

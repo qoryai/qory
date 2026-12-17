@@ -72,6 +72,7 @@ func TestParseStepErrors(t *testing.T) {
 		{"largest a fraction", append(slices.Clone(args), "--largest-image-bytes", "1.5"), largestWant("1.5")},
 		{"largest above int64", append(slices.Clone(args), "--largest-image-bytes", "9223372036854775808"), largestWant("9223372036854775808")},
 		{"module env not an array", append(slices.Clone(args), "--module-env", "A=b"), "give qory run prebuild-step --module-env a JSON array of NAME=value strings"},
+		{"module env not NAME=value", append(slices.Clone(args), "--module-env", `["A=b","export C=d"]`), "give qory run prebuild-step --module-env a JSON array of NAME=value strings"},
 		{"both environment members", prebuild.Step{Out: "/w", RunID: testRunID, ImageDestination: testDestination, EnvironmentDestination: testEnvironmentDestination, EnvironmentImage: testEnvImage, User: "1:1"}.Args(), "ask Qory Apiary's instance admin: the run has both or neither"},
 	} {
 		if _, err := prebuild.ParseStep(c.args); err == nil || !strings.HasPrefix(err.Error(), c.want) {

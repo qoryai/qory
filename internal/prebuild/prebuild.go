@@ -1191,7 +1191,7 @@ func (b *build) wallProxies(config, original string, proxies json.RawMessage) er
 	// replaces it. A line the seed step would refuse is left out.
 	for _, kv := range b.o.ModuleEnv {
 		name, _, _ := strings.Cut(kv, "=")
-		if proxyEntry.MatchString(kv) && !slices.ContainsFunc(entries, func(e string) bool { return strings.HasPrefix(e, name+"=") }) {
+		if ProxyEntry.MatchString(kv) && !slices.ContainsFunc(entries, func(e string) bool { return strings.HasPrefix(e, name+"=") }) {
 			text.WriteString(kv + "\n")
 		}
 	}

@@ -3077,9 +3077,8 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
-- The image build's install commands get the variables the harness modules set, such as a
-  package manager's store. Before, they used the default store, and the run's install failed
-  on a store mismatch. Rebuild an image that was built before.
+- The image build's commands get the variables the harness's modules set, such as pnpm's
+  store. Before, pnpm in the run stopped on a store mismatch. Rebuild images built before.
 - The refusal of a branch that moved offers to delete the branch only when the next run
   creates it again. Before, it offered that also for a work item with pushed commits, whose
   next run then stopped on the missing branch.

@@ -424,8 +424,9 @@ func TestSeedRefusesARelativeHome(t *testing.T) {
 
 // TestSeedRunsTheCommandsThroughTheRunsProxy is a build behind a wall: the commands get
 // the variables of the proxy's file in the folder bound at the proxy's path, the proxy's
-// and the harness modules', and the configuration's values win over them. A file that is a link, too large or has a line
-// of another form stops the seed before any command runs.
+// and the harness modules', and the configuration's values win over them. A file that
+// is a link, too large or has a line of another form stops the seed before any command
+// runs.
 func TestSeedRunsTheCommandsThroughTheRunsProxy(t *testing.T) {
 	config := `{"image": "alpine", "containerEnv": {"NO_PROXY": "shop.example.com", "npm_config_store_dir": "/cache/store"}, "onCreateCommand": "echo \"$HTTPS_PROXY $https_proxy $NO_PROXY $SSL_CERT_FILE $pnpm_config_store_dir $npm_config_store_dir\" > created.txt"}`
 	p := seedPaths(t, config)
