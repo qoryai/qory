@@ -22,7 +22,8 @@
 // onCreateCommand and updateContentCommand there in a container of the image as the
 // wall user, moves the tree to [SeedPath] and commits the container as the target
 // image. The programs it runs see only [AllowedEnv] of this process's environment, and
-// the commands only the image's environment and the configuration's.
+// the commands only the image's environment and the configuration's, with, behind a
+// wall, the run's proxy and [Options.ModuleEnv].
 //
 // At run time Forager starts the image as the wall user, mounts the run's working
 // folder at [Workspace], the hook socket's folder at [HooksPath] and the qory helper at
@@ -78,7 +79,8 @@ const (
 	// run's proxy, bound read-only: [ProxyFile], and ca.pem when the run has a bundle.
 	ProxyPath = "/qory/proxy"
 	// ProxyFile is the file in [ProxyPath] whose lines, NAME=value, the seed step's
-	// commands get in their environment: the proxy's variables, and the bundle's.
+	// commands get in their environment: [Options.ModuleEnv], then the proxy's
+	// variables and the bundle's.
 	ProxyFile = "env"
 )
 
@@ -285,6 +287,12 @@ type Options struct {
 	// step's commands get it as ca.pem in [ProxyPath], in each variable of Env that is
 	// set to CABundle.
 	CABundle string
+	// ModuleEnv are the variables the harness's modules export, NAME=value, which a
+	// session of the run gets too, such as a package manager's store. Behind a wall the
+	// seed step's commands get them from [ProxyFile], never from the container's
+	// environment, which docker commit keeps; a proxy's or the bundle's variable of the
+	// same name wins.
+	ModuleEnv []string
 }
 
 // Result is what [Build] made.
@@ -465,7 +473,7 @@ func (b *build) run(ctx context.Context) error {
 		b.e.env = withValue(b.e.env, "DOCKER_CERT_PATH", original)
 	}
 	b.buildEnv = b.e.env
-	if b.o.Walled && proxies != nil {
+	if b.o.Walled && (proxies != nil || len(b.o.ModuleEnv) > 0) {
 		if err := b.wallProxies(config, original, proxies); err != nil {
 			return err
 		}
@@ -1126,32 +1134,37 @@ func (b *build) runCommands(ctx context.Context, top string) error {
 }
 
 // wallProxies sets what a build behind a wall reaches the outside with, from proxies,
-// the proxies member of the original docker configuration: the environment of
-// devcontainer build, with DOCKER_CONFIG at a copy of config, the build's docker
-// configuration in its folder, with the proxies, [buildConfig]; and the folder the seed
-// step's container gets at [ProxyPath], [ProxyFile] with the proxies' variables and the
-// variables of Env set to CABundle, then ca.pem, a copy of CABundle. The folder is in
-// the temporary folder, which the nested engine reads, and its files are mode 0644: the
-// seed step runs as the wall user, and they contain no password. It prints the line of
-// each proxy that the entries or the build's docker configuration leave out, once.
+// the proxies member of the original docker configuration, nil for none: the
+// environment of devcontainer build, with DOCKER_CONFIG at a copy of config, the build's
+// docker configuration in its folder, with the proxies, [buildConfig]; and the folder the
+// seed step's container gets at [ProxyPath], [ProxyFile] with [Options.ModuleEnv], the
+// proxies' variables and the variables of Env set to CABundle, then ca.pem, a copy of
+// CABundle. The folder is in the temporary folder, which the nested engine reads, and its
+// files are mode 0644: the seed step runs as the wall user, and they contain no password.
+// It prints the line of each proxy that the entries or the build's docker configuration
+// leave out, once.
 func (b *build) wallProxies(config, original string, proxies json.RawMessage) error {
-	entries, withheld, err := proxyEntries(proxies)
-	if err != nil {
-		return err
-	}
-	folder, left, err := buildConfig(b.tmp, config, original, proxies)
-	if err != nil {
-		return err
-	}
-	for _, name := range left {
-		if !slices.Contains(withheld, name) {
-			withheld = append(withheld, name)
+	var entries []string
+	if proxies != nil {
+		var withheld []string
+		var err error
+		if entries, withheld, err = proxyEntries(proxies); err != nil {
+			return err
 		}
+		folder, left, err := buildConfig(b.tmp, config, original, proxies)
+		if err != nil {
+			return err
+		}
+		for _, name := range left {
+			if !slices.Contains(withheld, name) {
+				withheld = append(withheld, name)
+			}
+		}
+		for _, name := range withheld {
+			b.withheldLine(name)
+		}
+		b.buildEnv = withValue(slices.Clone(b.e.env), "DOCKER_CONFIG", folder)
 	}
-	for _, name := range withheld {
-		b.withheldLine(name)
-	}
-	b.buildEnv = withValue(slices.Clone(b.e.env), "DOCKER_CONFIG", folder)
 	dir := filepath.Join(b.tmp, "proxy")
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		return err
@@ -1174,6 +1187,14 @@ func (b *build) wallProxies(config, original string, proxies json.RawMessage) er
 		}
 	}
 	var text strings.Builder
+	// A module's variable comes first, and a proxy's or the bundle's of the same name
+	// replaces it. A line the seed step would refuse is left out.
+	for _, kv := range b.o.ModuleEnv {
+		name, _, _ := strings.Cut(kv, "=")
+		if ProxyEntry.MatchString(kv) && !slices.ContainsFunc(entries, func(e string) bool { return strings.HasPrefix(e, name+"=") }) {
+			text.WriteString(kv + "\n")
+		}
+	}
 	for _, e := range entries {
 		text.WriteString(e + "\n")
 	}

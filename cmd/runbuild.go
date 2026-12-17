@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/qoryai/forager/wall"
 	"github.com/qoryai/integrations/contracts"
 
+	"github.com/qoryai/qory/internal/compose"
 	"github.com/qoryai/qory/internal/config"
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/integration"
@@ -122,6 +124,9 @@ type runBuild struct {
 	// for none.
 	noShare     bool
 	noShareLine string
+	// moduleEnv is what the harness's modules export, as [moduleEnv] has it: the seed
+	// step's commands get it, see [prebuild.Run.ModuleEnv].
+	moduleEnv []string
 }
 
 // buildFetchLimit is the time limit of the build's fetch, [prebuild.FetchLimit], and
@@ -155,7 +160,7 @@ func newRunBuild(r *codeRun, runID, state, user string, w *config.ForagerWall, l
 // is never pushed to the environment image's place, and the build never starts from an
 // image of another definition.
 func (b *runBuild) part() prebuild.Run {
-	r := prebuild.Run{RunID: b.runID, Target: b.target, ImageDestination: b.build.ImageDestination}
+	r := prebuild.Run{RunID: b.runID, Target: b.target, ImageDestination: b.build.ImageDestination, ModuleEnv: b.moduleEnv}
 	if !b.noShare {
 		r.EnvironmentDestination, r.EnvironmentImage = b.build.EnvironmentDestination, b.build.EnvironmentImage
 	}
@@ -343,6 +348,20 @@ func (b *runBuild) join(ctx context.Context, run openedRun, log func(string), re
 		return &runLineError{&reasonError{code: string(contracts.EndCodeBuildPlatformFailed), text: textSwitchFailed}}
 	}
 	return nil
+}
+
+// moduleEnv is what the modules of the compose res export, NAME=value sorted by name,
+// rendered for home as a session's launch has them. It takes nothing a person writes in
+// a configuration: neither its env, which may hold a credential and replaces a module's
+// value, nor harness.launch's, nor a settings fragment's.
+func moduleEnv(res *compose.Result, home string) []string {
+	env := res.EnvFor(home)
+	out := make([]string, 0, len(res.Exported))
+	for name := range res.Exported {
+		out = append(out, name+"="+env[name])
+	}
+	slices.Sort(out)
+	return out
 }
 
 // codeImageNotAllowed is the gateway's code of a switch to an image under none of the

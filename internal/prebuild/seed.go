@@ -56,8 +56,8 @@ var ContainerPaths = SeedPaths{Workspace: Workspace, Seed: SeedPath, Hooks: Hook
 // maxProxyFile is the most bytes the seed step reads of [ProxyFile].
 const maxProxyFile = 64 << 10
 
-// proxyEntry is a line of [ProxyFile]: a variable's name and its value.
-var proxyEntry = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=[^\x00\n]*$`)
+// ProxyEntry is a line of [ProxyFile]: a variable's name and its value.
+var ProxyEntry = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=[^\x00\n]*$`)
 
 // textProxyFile is a [ProxyFile] the seed step does not read.
 const textProxyFile = "check the run's proxy in " + ProxyPath + ": it does not read as lines of NAME=value, and the commands do not run without it"
@@ -87,7 +87,7 @@ func proxyEnv(p SeedPaths) ([]string, error) {
 		if line == "" {
 			continue
 		}
-		if !proxyEntry.MatchString(line) {
+		if !ProxyEntry.MatchString(line) {
 			return nil, errors.New(textProxyFile)
 		}
 		out = append(out, line)
@@ -134,9 +134,10 @@ func Seed(ctx context.Context, p SeedPaths, env []string, out, log io.Writer) er
 	if cfg == nil {
 		return withCause(CauseConfigRefused, errors.New(textNoConfig))
 	}
-	// Behind a wall the commands reach the outside through the run's proxy, which the
-	// container's environment does not set, so the image never keeps it: it comes from
-	// the folder bound at p.Proxy, and the configuration's values win over it.
+	// Behind a wall the commands reach the outside through the run's proxy, and get the
+	// harness modules' variables, which the container's environment does not set, so the
+	// image never keeps them: they come from the folder bound at p.Proxy, and the
+	// configuration's values win over them.
 	proxied, err := proxyEnv(p)
 	if err != nil {
 		return err

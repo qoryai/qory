@@ -3150,7 +3150,9 @@ The `docker build` steps get the run's proxy as Docker's predefined build argume
 not keep. The configuration's commands get the proxy, and the run's authorities as
 `ca.pem` when the run has them, from a folder bound read-only at `/qory/proxy`, never from
 the container's environment. So `ssh`, `git://`, anything over UDP, and a pull from a
-registry outside the run's egress fail in the build.
+registry outside the run's egress fail in the build. The same folder gives the commands
+the variables the harness's modules export, as a session gets them, such as a package
+manager's store; the proxy's and the configuration's values win.
 
 **The run's certificates in each step.** Behind the wall, the run's proxy ends TLS for
 each host that the run holds a credential for, such as the host of the run's

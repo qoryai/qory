@@ -65,6 +65,8 @@ type Step struct {
 	// LargestImageBytes is the run's, as [Run] has it, in decimal digits; "" sets no
 	// limit.
 	LargestImageBytes string
+	// ModuleEnv is the run's, as [Run] has it, a JSON array of NAME=value; "" is none.
+	ModuleEnv string
 }
 
 // stepFlags are the flags of qory run prebuild-step, in the order [Step.Args] writes them,
@@ -79,7 +81,7 @@ func (s *Step) stepFlags() []struct {
 	}{
 		{"--out", &s.Out}, {"--run-id", &s.RunID}, {"--image-destination", &s.ImageDestination},
 		{"--environment-destination", &s.EnvironmentDestination}, {"--environment-image", &s.EnvironmentImage},
-		{"--user", &s.User}, {"--largest-image-bytes", &s.LargestImageBytes},
+		{"--user", &s.User}, {"--largest-image-bytes", &s.LargestImageBytes}, {"--module-env", &s.ModuleEnv},
 	}
 }
 
@@ -149,16 +151,33 @@ func largestBytes(v string) (int64, error) {
 	return n, nil
 }
 
+// moduleEnv reads the flag --module-env: "" is none, and any other value is a JSON array
+// of strings, each NAME=value as [devimage.ProxyEntry] has it.
+func moduleEnv(v string) ([]string, error) {
+	if v == "" {
+		return nil, nil
+	}
+	var env []string
+	if err := jsonv2.Unmarshal([]byte(v), &env); err != nil || slices.ContainsFunc(env, func(kv string) bool { return !devimage.ProxyEntry.MatchString(kv) }) {
+		return nil, errors.New("give qory run prebuild-step --module-env a JSON array of NAME=value strings")
+	}
+	return env, nil
+}
+
 // checkStep returns an error for a step whose run id is not a UUID in the canonical
 // lower-case form, whose places [CheckPlaces] refuses, with no user, with a
-// --largest-image-bytes that [largestBytes] refuses, or with an out folder that is not an
-// absolute path. Unlike [CheckPlaces], it takes a step with neither
-// environment_destination nor environment_image.
+// --largest-image-bytes that [largestBytes] refuses, with a --module-env that
+// [moduleEnv] refuses, or with an out folder that is not an absolute path. Unlike
+// [CheckPlaces], it takes a step with neither environment_destination nor
+// environment_image.
 func checkStep(s Step) error {
 	if !filepath.IsAbs(s.Out) {
 		return errors.New("give qory run prebuild-step --out with an absolute path: it writes its result there")
 	}
 	if _, err := largestBytes(s.LargestImageBytes); err != nil {
+		return err
+	}
+	if _, err := moduleEnv(s.ModuleEnv); err != nil {
 		return err
 	}
 	if !runIDShape.MatchString(s.RunID) {
@@ -297,6 +316,10 @@ func (s StepSettings) run(ctx context.Context, st Step, res *stepResult) (string
 	if err != nil {
 		return stoppedBuild, err
 	}
+	modules, err := moduleEnv(st.ModuleEnv)
+	if err != nil {
+		return stoppedBuild, err
+	}
 	tag := st.ImageDestination + ":" + st.RunID
 	envTag := ""
 	if st.EnvironmentDestination != "" {
@@ -306,7 +329,7 @@ func (s StepSettings) run(ctx context.Context, st Step, res *stepResult) (string
 		Repository: s.Dir, User: st.User, Tag: tag, Helper: helper, SeedArgs: devimage.SeedArgs,
 		EnvironmentImage: st.EnvironmentImage, EnvironmentTag: envTag, LargestImageBytes: largest,
 		NoEnvironment: st.EnvironmentDestination == "" && st.EnvironmentImage == "",
-		Env:           s.Env, Out: s.Out, Log: s.Log, Walled: true, CABundle: bundle,
+		Env:           s.Env, Out: s.Out, Log: s.Log, Walled: true, CABundle: bundle, ModuleEnv: modules,
 	})
 	switch {
 	case ctx.Err() != nil:

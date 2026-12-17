@@ -423,17 +423,18 @@ func TestSeedRefusesARelativeHome(t *testing.T) {
 }
 
 // TestSeedRunsTheCommandsThroughTheRunsProxy is a build behind a wall: the commands get
-// the variables of the proxy's file in the folder bound at the proxy's path, and the
-// configuration's values win over them. A file that is a link, too large or has a line
-// of another form stops the seed before any command runs.
+// the variables of the proxy's file in the folder bound at the proxy's path, the proxy's
+// and the harness modules', and the configuration's values win over them. A file that
+// is a link, too large or has a line of another form stops the seed before any command
+// runs.
 func TestSeedRunsTheCommandsThroughTheRunsProxy(t *testing.T) {
-	config := `{"image": "alpine", "containerEnv": {"NO_PROXY": "shop.example.com"}, "onCreateCommand": "echo \"$HTTPS_PROXY $https_proxy $NO_PROXY $SSL_CERT_FILE\" > created.txt"}`
+	config := `{"image": "alpine", "containerEnv": {"NO_PROXY": "shop.example.com", "npm_config_store_dir": "/cache/store"}, "onCreateCommand": "echo \"$HTTPS_PROXY $https_proxy $NO_PROXY $SSL_CERT_FILE $pnpm_config_store_dir $npm_config_store_dir\" > created.txt"}`
 	p := seedPaths(t, config)
 	p.Proxy = filepath.Join(filepath.Dir(p.Seed), "proxy")
 	if err := os.MkdirAll(p.Proxy, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	body := "HTTPS_PROXY=http://172.30.0.1:3128\nhttps_proxy=http://172.30.0.1:3128\nNO_PROXY=localhost\nSSL_CERT_FILE=/qory/proxy/ca.pem\n"
+	body := "pnpm_config_store_dir=/tmp/pnpm-store\nnpm_config_store_dir=/tmp/pnpm-store\nHTTPS_PROXY=http://172.30.0.1:3128\nhttps_proxy=http://172.30.0.1:3128\nNO_PROXY=localhost\nSSL_CERT_FILE=/qory/proxy/ca.pem\n"
 	if err := os.WriteFile(filepath.Join(p.Proxy, prebuild.ProxyFile), []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -442,7 +443,7 @@ func TestSeedRunsTheCommandsThroughTheRunsProxy(t *testing.T) {
 		t.Fatalf("Seed: %v\n%s", err, log.String())
 	}
 	created, _ := os.ReadFile(filepath.Join(p.Seed, "created.txt"))
-	if got := string(created); got != "http://172.30.0.1:3128 http://172.30.0.1:3128 shop.example.com /qory/proxy/ca.pem\n" {
+	if got := string(created); got != "http://172.30.0.1:3128 http://172.30.0.1:3128 shop.example.com /qory/proxy/ca.pem /tmp/pnpm-store /cache/store\n" {
 		t.Errorf("onCreateCommand saw %q", got)
 	}
 	const want = "check the run's proxy in /qory/proxy: it does not read as lines of NAME=value, and the commands do not run without it"
