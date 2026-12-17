@@ -298,7 +298,9 @@ release may change what an existing document does, and states it under Upgrading
 - `steps: read` on a credential in `forager.yaml` lets a check download from a private
   package source: the gateway adds the key to a check's `GET` and `HEAD` requests to the
   credential's hosts and paths, and the check never gets the key. The credential needs
-  `paths`, and a model key takes no `steps`. Use a token that can only read packages.
+  `paths`, and a model key takes no `steps`. Use a token that can only read packages. A
+  registry's token request gets the credential only for pulls, such as
+  `repository:app:pull`; any other scope gets none.
 - A scope check gets a read-only copy of the session's `inputs.json`, as `--inputs <path>`
   before `--base`. In the copy, `qory.start_artifacts` is `/qory-push-check/files` and the
   entry of `qory.start_commits` for the checked repository has the path

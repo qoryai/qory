@@ -6657,8 +6657,12 @@ gateway:
 ```
 
 - Use a token that can only read packages. With `steps: read`, the gateway adds the key to
-  a check's or an install's `GET` and `HEAD` requests to these hosts and paths. Leave the
-  auth and token addresses out of `paths`.
+  a check's or an install's `GET` and `HEAD` requests to these hosts and paths. Leave a
+  login address out of `paths`.
+- For a container registry, give the credential `basic` auth on its token host, with
+  `paths` that cover only the token path, such as `/token`. The token request then gets
+  the credential only for pulls, such as `scope=repository:app:pull`; any other scope
+  gets none.
 - A check's or an install's requests to these hosts with another method, such as `POST`,
   get 403. For example, `npm audit` warns and the install goes on. A check's or an
   install's `GET` outside `paths` goes through without the key.
