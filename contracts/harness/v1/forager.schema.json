@@ -497,7 +497,7 @@
                 "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
               },
               "docker": {
-                "description": "Experimental. Nested Docker, a Docker daemon inside the wall, separate from the machine's: qory's helper starts it before the agent; the image holds dockerd. Needs Docker Engine 28 or later and a runtime that runs a daemon without privileges: sysbox-runc. Any policy can select the image, so define one only where every run may get a daemon. Default false.",
+                "description": "Experimental. Nested Docker, a Docker daemon inside the wall, separate from the machine's: qory's helper starts it before the agent of a session whose workflow sets docker: true; the image holds dockerd. Needs Docker Engine 28 or later and a runtime that runs a daemon without privileges: sysbox-runc. Any policy can select the image, so define one only where every such session may get a daemon. Default false.",
                 "type": "boolean"
               }
             },
@@ -524,11 +524,53 @@
           "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$"
         },
         "images_allow": {
-          "description": "Where a run's image may come from when the run's policy, the server's signed run configuration or --policy, names one by a reference pinned by digest: the prefixes of the references the machine runs, in lower case and up to a whole part of a reference, such as a registry, a name or a path ending in a slash, or a name and its @. An image by reference starts under the default image's runtime, so a list needs image or --image. Default none: a run whose policy names an image by reference is refused.",
+          "description": "Where a run's image may come from when the run's policy, the server's signed run configuration or --policy, names one by a reference pinned by digest: the prefixes of the references the machine runs, in lower case and up to a whole part of a reference, such as a registry, a name or a path ending in a slash, or a name and its @. An entry may be a mapping of a prefix with the runtime and nested Docker of the images under it; an image under a plain prefix starts under the default image's runtime, with no nested Docker. A list needs image or --image. Default none: a run whose policy names an image by reference is refused.",
           "type": "array",
           "items": {
-            "type": "string",
-            "pattern": "^[a-z0-9][a-z0-9._:/@-]*$"
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9._:/@-]*$"
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "prefix"
+                ],
+                "properties": {
+                  "prefix": {
+                    "description": "The prefix, as a plain entry has it.",
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9._:/@-]*$"
+                  },
+                  "runtime": {
+                    "description": "The container runtime an image under the prefix starts under, one the engine has, such as sysbox-runc. Default the default image's.",
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+                  },
+                  "docker": {
+                    "description": "Experimental. Nested Docker for an image under the prefix, as an entry of images has it. Needs a runtime that runs a daemon without privileges: sysbox-runc. Default false.",
+                    "type": "boolean"
+                  }
+                },
+                "if": {
+                  "properties": {
+                    "docker": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "docker"
+                  ]
+                },
+                "then": {
+                  "required": [
+                    "runtime"
+                  ]
+                }
+              }
+            ]
           }
         },
         "command": {

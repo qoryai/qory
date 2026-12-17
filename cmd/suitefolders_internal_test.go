@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -65,6 +66,55 @@ func markers(t *testing.T, h helperRun, dot, web string) {
 
 // redStep is the end of an after step whose script exited 1.
 var redStep = &session.AfterResult{Step: 2, State: event.StateFailed, ExitCode: 1}
+
+// TestAMergeRedStepKeepsTheFolderSuiteRed: an after step that Forager ended succeeded on
+// suite.ExitMergeRed is red, so the folder's suite keeps the status of its exit line and
+// stays red, and the working folder's green suite is in doubt.
+func TestAMergeRedStepKeepsTheFolderSuiteRed(t *testing.T) {
+	h := newHelper(t)
+	withWeb(h)
+	h.merge = suiteSHA
+	markers(t, h, suiteSHA, webSHA)
+	stateIn(t, h, ".", "ran "+suiteSHA+"\nexit 0\n")
+	stateIn(t, h, webFolder, "ran "+webSHA+"\nexit 1\n")
+	end := &session.AfterResult{Step: 2, State: event.StateSucceeded, ExitCode: suite.ExitMergeRed}
+	if got, err := h.after(end, succeeded); err != nil || got != succeeded {
+		t.Fatalf("outcome %+v, error %v", got, err)
+	}
+	if f := h.folders[0].record; f == nil || f.outcome.State != suite.Failed || f.outcome.ExitCode != 1 {
+		t.Errorf("the folder's record %+v, want failed with status 1", f)
+	}
+	if h.record == nil || h.record.outcome.State != suite.Passed || !h.record.doubt {
+		t.Errorf("the working folder's record %+v, want passed in doubt", h.record)
+	}
+}
+
+// TestTheMergeLineNeedsEverySuiteOnItsMergeCommit: the working folder's suite passed on its
+// merge commit. With the folder's suite red on its own merge commit, the line says some
+// failed; with the folder's suite on a commit of the session, the line is the ended line.
+func TestTheMergeLineNeedsEverySuiteOnItsMergeCommit(t *testing.T) {
+	for _, c := range []struct {
+		name, merge, want string
+	}{
+		{"the folder on its merge commit", webSHA, fmt.Sprintf(textSuiteMergeRed, "main")},
+		{"the folder on a commit of the session", "", "the full suite passed on 0123456789ab"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHelper(t)
+			f := withWeb(h)
+			h.merge, h.base, f.merge = suiteSHA, "main", c.merge
+			markers(t, h, suiteSHA, webSHA)
+			stateIn(t, h, ".", "ran "+suiteSHA+"\nexit 0\n")
+			stateIn(t, h, webFolder, "ran "+webSHA+"\nexit 1\n")
+			if _, err := h.after(redStep, succeeded); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Contains(*h.said, c.want) {
+				t.Errorf("lines %q, want %q", *h.said, c.want)
+			}
+		})
+	}
+}
 
 // TestARedFolderSuiteAddsAPointThatNamesTheFolder: with the working folder's suite green and
 // the folder's red, qory posts changes-requested with the folder's point; with both red, the
@@ -283,8 +333,8 @@ func TestOpenSuitesRunsTheSuiteOfEachFolderWithATest(t *testing.T) {
 			if r == nil || r.fault != nil || len(said) != 0 {
 				t.Fatalf("suite %+v, lines %q", r, said)
 			}
-			want := []string{webFolder, webEntry, "npm ci && npm test", webStart, c.tested}
-			if len(spec.After) != 14 || spec.After[4] != "make test" || !reflect.DeepEqual(spec.After[9:], want) {
+			want := []string{webFolder, webEntry, "npm ci && npm test", webStart, c.tested, ""}
+			if len(spec.After) != 16 || spec.After[4] != "make test" || !reflect.DeepEqual(spec.After[10:], want) {
 				t.Errorf("After %q, want the folder's words %q", spec.After, want)
 			}
 			if spec.AfterTimeout != 120*time.Minute || r.minutes != 120 {
@@ -541,8 +591,8 @@ func TestAFolderWithATestRunsItsSuiteWhenTheWorkingFolderSetsNone(t *testing.T) 
 	if r == nil || r.fault != nil || !r.noTest {
 		t.Fatalf("suite %+v", r)
 	}
-	want := []string{webFolder, webEntry, "npm test", webStart, ""}
-	if len(spec.After) != 14 || spec.After[4] != "" || !reflect.DeepEqual(spec.After[9:], want) {
+	want := []string{webFolder, webEntry, "npm test", webStart, "", ""}
+	if len(spec.After) != 16 || spec.After[4] != "" || !reflect.DeepEqual(spec.After[10:], want) {
 		t.Errorf("After %q, want no command of the working folder and the folder's words %q", spec.After, want)
 	}
 	if spec.AfterTimeout != 60*time.Minute {

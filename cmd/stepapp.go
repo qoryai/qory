@@ -1,0 +1,200 @@
+package cmd
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/qoryai/forager/session"
+	"github.com/qoryai/forager/wall"
+
+	"github.com/qoryai/qory/internal/checkout"
+	"github.com/qoryai/qory/internal/runcopy"
+	"github.com/qoryai/qory/internal/stepclone"
+)
+
+// envAppAddress is the variable that the command of each step of a pass gets when the pass's
+// app started: the app's URL, http://qory-app:<port>/.
+const envAppAddress = "QORY_APP_ADDRESS"
+
+// appInFolder is [installInFolder] for the command of a step in a pass whose app started: it
+// also sets QORY_APP_ADDRESS to $4. As [installInFolder] says, Forager's StepSpec takes no
+// variable, so the shell sets it.
+const appInFolder = `export HOME="$1" ` + envAppAddress + `="$4" && cd -- "./$2" && exec /bin/sh -c "$3"`
+
+// The results of an app's start in start.json.
+const (
+	appStarted  = "started"
+	appFailed   = "failed"
+	appTimedOut = "timed_out"
+)
+
+// startRecord is start.json of a pass, in <step results>/<pass>/: how the app's start ended,
+// and in how many whole seconds, counted from the image resolver's start, or from the app
+// container's start with no resolver. Cause is the first line of the stop line that each
+// step of the pass got, null when the app started. Exit and Signal are as in [stepRecord],
+// of the app's command when it ended before its port opened, and null otherwise. Skipped
+// are the names that the image resolver skipped, and Pulled the images that the app
+// container pulled, with their digests; [] for none. The app's variables are never in it.
+type startRecord struct {
+	Pass    string        `json:"pass"`
+	Result  string        `json:"result"`
+	Seconds int           `json:"seconds"`
+	Cause   *string       `json:"cause"`
+	Exit    *int          `json:"exit"`
+	Signal  *int          `json:"signal"`
+	Skipped []skippedName `json:"skipped"`
+	Pulled  []pulledImage `json:"pulled"`
+}
+
+// pulledImage is one image that the app container pulled: its name, as images.json has it,
+// and the digest that it pulled.
+type pulledImage struct {
+	Image  string `json:"image"`
+	Digest string `json:"digest"`
+}
+
+// passApp is the app of a pass: address, its URL, when it started; otherwise cause, the
+// stop line of each step of the pass, which starts with its fix.
+type passApp struct{ address, cause string }
+
+// startApp starts the app of s.manifest's start for pass, whose steps are ids, and writes
+// start.json, start.log and resolve.log to out, the pass's folder of the step results. The
+// caller runs the pass's steps with the app's address, then removes the app container.
+//
+// It makes the app copy at <pass>.app in clonesDir, which [runSteps] resolved: an absolute,
+// clean path, as each step's clone has. The copy lies outside each step's clone of the
+// pass, the session's Dir, its .qory/artifacts and its writable mounts, see
+// [stepclone.Clones.AppCopy]. Then it runs the image resolver on the copy, see
+// [stepsRun.resolveAppImages], and starts the app container with [session.Run.StartApp]
+// from the copy: the start command with sh -c, the port, the session's SetupEnv, the images
+// to pull, and what the resolver left of start.minutes. It removes the copy once StartApp
+// returns.
+//
+// A stop of the copy, a failure of the resolver, or a [*session.AppError] gives the cause,
+// and no step of the pass runs; the cause of an AppError is its line, which Forager masked.
+// Once ctx's deadline, the run's time limit, has passed, the cause is the time stop. An
+// error of StartApp that matches [wall.ErrContainerKept], an app container that may still
+// run, is the error, also with an AppError, as is any other error of StartApp, of SetupEnv
+// or of this machine. On an error, start.json is not written.
+func (s stepsRun) startApp(ctx context.Context, pass string, ids []string, out, clonesDir string) (app passApp, err error) {
+	start := s.manifest.Start
+	rec := startRecord{Pass: pass, Result: appFailed, Skipped: []skippedName{}, Pulled: []pulledImage{}}
+	var begin time.Time
+	defer func() {
+		if err != nil {
+			return
+		}
+		if !begin.IsZero() {
+			rec.Seconds = int(time.Since(begin) / time.Second)
+		}
+		if app.cause != "" {
+			first, _, _ := strings.Cut(app.cause, "\n")
+			rec.Cause = &first
+		}
+		err = writeJSONFile(filepath.Join(out, "start.json"), rec)
+	}()
+	if err := os.MkdirAll(out, 0o700); err != nil {
+		return passApp{}, fmt.Errorf(textStepDisk+"qory could not write the step results.\n%w", err)
+	}
+	if pastDeadline(ctx) {
+		return passApp{cause: textStepTimeBefore}, nil
+	}
+	avoid := []string{s.spec.Dir, filepath.Join(checkout.QoryDir(s.spec.Dir), artifactsDir)}
+	for _, m := range s.spec.Mounts {
+		if !m.ReadOnly {
+			avoid = append(avoid, m.Path)
+		}
+	}
+	for _, id := range ids {
+		avoid = append(avoid, filepath.Join(clonesDir, pass+"-"+id))
+	}
+	clone, err := s.clones.AppCopy(ctx, filepath.Join(clonesDir, pass+".app"), pass == passSecond, avoid)
+	var stop *stepclone.Stop
+	switch {
+	case errors.As(err, &stop):
+		return passApp{cause: stop.Line}, nil
+	// As for a step's clone, only an error that is ctx's is a time stop.
+	case err != nil && pastDeadline(ctx) && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Cause(ctx))):
+		return passApp{cause: textStepTimeBefore}, nil
+	case err != nil:
+		return passApp{}, err
+	}
+	defer func() {
+		if rmErr := runcopy.RemoveFolder(clone.Dir); rmErr != nil && err == nil {
+			err = fmt.Errorf(textStepCopyRemove, "app start", pass, rmErr)
+		}
+	}()
+
+	begin = time.Now()
+	images, err := s.resolveAppImages(ctx, pass, clone.Dir, s.spec.HarnessHome, clonesDir, out)
+	if err != nil {
+		return passApp{}, err
+	}
+	if images.cause != "" {
+		if images.timedOut {
+			rec.Result = appTimedOut
+		}
+		return passApp{cause: images.cause}, nil
+	}
+	rec.Skipped = images.skipped
+	env, err := s.run.SetupEnv(s.spec)
+	if err != nil {
+		return passApp{}, err
+	}
+	// Whole seconds, as Forager's line shows the limit. A Timeout of 0 is no limit, so a
+	// resolver that left less than a second gives the start one second.
+	timeout := time.Duration(start.Minutes) * time.Minute
+	if start.Resolve != "" {
+		timeout = max((timeout - time.Since(begin)).Truncate(time.Second), time.Second)
+	}
+	res, startErr := s.run.StartApp(ctx, session.AppSpec{
+		Name: "app start/" + pass, CopyDir: clone.Dir, Command: []string{"sh", "-c", start.Command},
+		Port: start.Port, Timeout: timeout, Env: env, Pull: images.pull, Limits: s.limits,
+	})
+	var appErr *session.AppError
+	switch {
+	case startErr == nil:
+		if err := writeStepLog(filepath.Join(out, "start.log"), res.Output, res.OutputCut, textStepLogCut); err != nil {
+			return passApp{}, err
+		}
+		rec.Result, rec.Pulled = appStarted, pulledImages(res.Pulled)
+		return passApp{address: "http://" + res.Address + "/"}, nil
+	// Forager could not remove the failed app container, which may still run.
+	case errors.Is(startErr, wall.ErrContainerKept):
+		return passApp{}, startErr
+	case errors.As(startErr, &appErr):
+		if err := writeStepLog(filepath.Join(out, "start.log"), appErr.Output, appErr.OutputCut, textStepLogCut); err != nil {
+			return passApp{}, err
+		}
+		rec.Pulled = pulledImages(appErr.Pulled)
+		switch {
+		case appErr.TimedOut:
+			rec.Result = appTimedOut
+		case appErr.Signal > 0:
+			rec.Signal = &appErr.Signal
+		case appErr.ExitCode >= 0:
+			rec.Exit = &appErr.ExitCode
+		}
+		// startErr's text, not appErr's: Forager's masker replaced the run's secrets in it.
+		return passApp{cause: startErr.Error()}, nil
+	}
+	line, err := timeStop(ctx, nil, startErr, true)
+	if err != nil {
+		return passApp{}, err
+	}
+	return passApp{cause: line}, nil
+}
+
+// pulledImages is pulled as start.json has it, [] for none.
+func pulledImages(pulled []session.PulledImage) []pulledImage {
+	out := make([]pulledImage, 0, len(pulled))
+	for _, p := range pulled {
+		out = append(out, pulledImage{Image: p.Image, Digest: p.Digest})
+	}
+	return out
+}

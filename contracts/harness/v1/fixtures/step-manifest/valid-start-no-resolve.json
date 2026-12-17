@@ -1,0 +1,20 @@
+{
+  "steps": [
+    {
+      "id": "build",
+      "command": "sh checks/build.sh",
+      "result_file": "out/build.json",
+      "minutes": 20,
+      "read_only": [
+        {
+          "path": "checks/build.sh"
+        }
+      ]
+    }
+  ],
+  "start": {
+    "command": "sh checks/start.sh",
+    "port": 1,
+    "minutes": 1
+  }
+}

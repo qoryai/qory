@@ -26,12 +26,11 @@ such as `qory run: composed 42 entries from 3 modules for claude`. `-f`/`--file`
 `qory.yaml` and `harness.yaml`. A compose that fails stops the run before the agent
 starts, with the exit status of `qory harness compose`. The run's record shows that the
 run failed with no session started (`no_session`), and qory prints the path of the run's
-record after the error line. Five stops of a run from a run code, right after the
+record after the error line. Four stops of a run from a run code, right after the
 compose, close with their reason in place of `no_session`: `workflow_not_in_harness` (see
 [What the run takes from the response](#what-the-run-takes-from-the-response)),
-`read_needs_wall`, `read_needs_setup_outside` or `read_needs_no_nested_docker` (see [Read
-workflows](#read-workflows)), or `write_needs_wall` for a run that may write and has no
-wall. A read run whose setup container was not removed stops after
+`read_needs_wall` or `read_needs_setup_outside` (see [Read workflows](#read-workflows)),
+or `write_needs_wall` for a run that may write and has no wall. A read run whose setup container was not removed stops after
 the setup and closes with `read_needs_setup_removed`. In a folder that is not a git
 working tree, `qory run` starts only with the home outside the folder, as `qory harness
 compose` composes only then.
@@ -2601,9 +2600,9 @@ the runtime runs by no name from a headless start closes the run with `no_sessio
 
 A run sees the checkout read-only when `access` in its documents is `read`, or when
 `workflows` of the stack declares its workflow's access as `read`. Such a run with no
-wall, with `wall.setup: inside` or on an image with nested Docker stops after the compose,
-exit 1, and qory closes it `failed` with `read_needs_wall`, `read_needs_setup_outside` or
-`read_needs_no_nested_docker`. A writable mount that contains the checkout, lies inside it
+wall or with `wall.setup: inside` stops after the compose, exit 1, and qory closes it
+`failed` with `read_needs_wall` or `read_needs_setup_outside`. It gets no Docker daemon,
+also on an image with Docker. A writable mount that contains the checkout, lies inside it
 or links to it also stops the run, later, and the agent does not start. qory removes the
 setup container of such a run before the agent starts, and closes the run `failed` with
 `read_needs_setup_removed` when the removal fails. Any other run from a run code may write
@@ -2940,11 +2939,10 @@ These stop it after the redemption, exit 1. The code is used, so qory needs a ne
 - `The workflow <workflow> only reads the checkout and wall.setup is inside, so the run
   did not start`, after the compose, for a read run with `wall.setup: inside`, which
   closes the run with the reason `read_needs_setup_outside`
-- `The workflow <workflow> only reads the checkout, so the run did not start`, then the
-  detail `The image <image> runs nested Docker, and beside it the checkout cannot be made
-  read-only`, after the compose, for a read run on an image with `docker: true`, which
-  closes the run with the reason `read_needs_no_nested_docker`; see [Read
-  workflows](#read-workflows)
+- `Allow Docker for the image <image>, or remove docker: true from the workflow
+  <workflow> (image_without_docker)`, at the join, for a session whose workflow sets
+  `docker: true` on an image with no Docker; a run from a run code ends it with `; the
+  code is used`; see [Nested Docker](#nested-docker)
 - `The setup container of this run was not removed, so the session did not start`,
   after the setup, for a read run whose setup container was not removed, which closes the
   run with the reason `read_needs_setup_removed`; see [Read workflows](#read-workflows)
@@ -3042,8 +3040,8 @@ the built image.
    of the run may still run, so ask Qory Apiary's instance admin to remove it; the code
    is used`. A switch to an image outside `wall.images_allow` ends it with
    `machine_setup_invalid` and the line of step 1.
-6. The run then goes on as any run, in the built image: the read rules of a read run
-   check that image, then come the image's fetch, the hooks, the setup and the sessions.
+6. The run then goes on as any run, in the built image: the image's fetch, the hooks, the
+   setup and the sessions.
 
 **What the instance admin installs.** A machine that runs builds needs:
 
@@ -3140,9 +3138,9 @@ configuration of the fetched repository on the wall's nested Docker, in two step
    image, with `build: pulled the environment image <image> in <seconds>s; the
    environment step is skipped`.
 2. The target step builds the target image from the environment image, tagged
-   `<build.image_destination>:<run id>`. It adds Chromium, ffmpeg and the parsers, as
-   **The tools step** in this section describes, and makes the wall user, `wall.user` in
-   `forager.yaml`, the image's user. Then it copies the repository to `/workspace` and
+   `<build.image_destination>:<run id>`. It adds the Docker engine, Chromium, ffmpeg and
+   the parsers, as **The tools step** in this section describes, and makes the wall
+   user, `wall.user` in `forager.yaml`, the image's user. Then it copies the repository to `/workspace` and
    runs the configuration's commands there, as the wall user.
 
 The `docker build` steps get the run's proxy as Docker's predefined build arguments,
@@ -3285,6 +3283,16 @@ with the size such as `4.1 GiB (4400000000 bytes)`.
 the configuration builds that image or names a prebuilt one, such as
 `mcr.microsoft.com/devcontainers/base`. The run's sessions find them without a download:
 
+- The Docker engine, so a session under the nested Docker daemon that Forager starts can
+  run `docker compose up`: `dockerd`, `containerd`, `containerd-shim-runc-v2`, `runc`,
+  `docker-init`, `docker-proxy` and `docker` in `/usr/local/bin`, from Docker's static
+  release 29.8.1 from `https://download.docker.com/linux/static/stable/`, and the Compose
+  plugin 5.8.0 from the `docker/compose` release on GitHub at
+  `/usr/local/lib/docker/cli-plugins/docker-compose`. The step checks the sha256 sum of
+  each download, which is in `internal/prebuild/tools.go` and equals the one in
+  `images/agent-docker/Dockerfile`, before it installs the file. `apt-get` installs
+  `iptables`, which brings `ip6tables`, with the base image's libraries. The step adds no
+  `docker` group and no `/etc/docker/daemon.json`.
 - Chromium at `/usr/bin/chromium`, and `ffmpeg` with `ffprobe`, with Noto's fonts for
   Latin and other scripts, CJK, and color emoji. Where Chromium comes from depends on the
   base image:
@@ -3314,14 +3322,18 @@ the configuration builds that image or names a prebuilt one, such as
   or later.
 
 Then the step checks, as the wall user, that Chromium starts, `ffmpeg`, `ffprobe` and
-`node` run, each parser loads at the version of `package.json`, and the wall user cannot
-write to `/opt/qory/parsers`. The build's log prints the versions of Chromium, ffmpeg,
-ffprobe, node and each parser. A failed check prints its fix first in the build's log, and
-the run stops with `build: read the build log for the step that failed, adding Chromium,
-ffmpeg and the parsers`, then the last line that `docker build` wrote to stderr. Behind
-the wall, `apt-get` reaches the base image's apt sources, and on Ubuntu `curl` reaches
-`storage.googleapis.com`, through the run's proxy, so the run's egress must include them.
-`storage.googleapis.com` is the one host of the download.
+`node` run, `dockerd --version`, `docker --version` and `docker compose version` (with
+`DOCKER_CONFIG` unset) run, each parser loads at the version of `package.json`, and the
+wall user cannot write to `/opt/qory/parsers`. The build's log prints the versions of
+Chromium, ffmpeg, ffprobe, dockerd, docker, Compose, node and each parser. A failed check
+prints its fix first in the build's log, and the run stops with `build: read the build log
+for the failed step, adding Docker, Chromium, ffmpeg and the parsers`, then the last line
+that `docker build` wrote to stderr. Behind the wall, `apt-get` reaches the base image's
+apt sources, and `curl` reaches `download.docker.com`, `github.com` and
+`release-assets.githubusercontent.com`, where the Compose release redirects, and, on
+Ubuntu, `storage.googleapis.com`, through the run's proxy, so the run's egress must include
+them.
+`storage.googleapis.com` is the one host of the Chromium download.
 
 Before it builds a layer, the step reads `ID` and `VERSION_ID` of `/etc/os-release`, the
 architecture, and whether `apt-get` and `node` are on the `PATH`, in a container of the
@@ -3351,7 +3363,8 @@ wall.prebuild_image FROM Qory's agent image`, then `there is no node program at
 The step adds about 1.6 GiB to the image, measured on
 `mcr.microsoft.com/devcontainers/base` for arm64 (1.3 GiB before, 3.0 GiB after), and
 about 1.4 GiB on `mcr.microsoft.com/devcontainers/typescript-node` (2.7 GiB before, 4.1
-GiB after).
+GiB after). Those sizes are from before the step added the Docker engine, which adds more;
+the added size is not measured.
 
 **The size limit.** The build keeps an image of any size, unless the documents' `build`
 has `largest_prebuilt_image_bytes`: an integer of 1 or more, in decimal bytes, as Docker
@@ -3369,7 +3382,7 @@ pushes nothing. It removes an image it built, and leaves the image of
 
 ```text
 qory run: build: The repository's image is over the limit for an environment image.
-  The image is 5.0 GB (5000000001 bytes), before qory adds Chromium, ffmpeg and the parsers.
+  The image is 5.0 GB (5000000001 bytes), before qory adds Docker, Chromium, ffmpeg and the parsers.
   The limit is 5.0 GB (5000000000 bytes). The image is removed.
 ```
 
@@ -5669,8 +5682,8 @@ In a run that cannot write its checkout, such as a [read run](#read-workflows), 
 `/tmp/qory-artifacts` in the agent's container, and it ends with the container. `qory
 artifact pull` and `qory artifact push` check whether they can write the checkout, so no
 setting is needed. In a wall they find the checkout from the folder the run started in, so
-a `cd` does not change the store. On an image with nested Docker, and with no wall, they
-find it from the working folder. In a run, read the files from the directory that `qory
+a `cd` does not change the store. Under `sysbox-runc`, and with no wall, they find it
+from the working folder. In a run, read the files from the directory that `qory
 artifact pull` prints, which is a whole path. Outside a run the store is `.qory/artifacts`.
 
 `qory artifact pull` fetches the newest version of each output of the stage, and the
@@ -5873,7 +5886,11 @@ session that makes no commit runs no suite. The start commit is HEAD before qory
 since the session before: before the merge of the base before session 1, and as the session
 before ends, before its push step commits what the agent left and merges the base, and before
 the merge after a review join. A session that starts at such a commit of qory and makes none
-runs the suite on it.
+runs the suite on it, and its result is kept as any suite's. When that commit is qory's merge
+of the base, a red suite makes the script exit 3, and Forager ends the after step `succeeded`
+on 3, so the step is not shown as failed. qory still counts the suite red: it reads the exit
+status of the step, never the status file. A command that exits 3 itself makes the script exit
+1.
 
 **Command.** The repository sets its commands in the `commands` section at the top of its
 `qory.yaml` or `harness.yaml`, beside `worktree`, `git` and `env`:
@@ -5921,8 +5938,9 @@ working folder's file sets no `test`, the working folder runs no suite, its mark
   suite alone, in a new process group that `setsid` makes. When the command ends, the script
   kills that process group; a process that left the group can still run on. Then it adds the
   line `exit <status>` to the status file. The script exits 0
-  when every command exited 0, else with the first status that is not 0, the working
-  folder's first.
+  when every command exited 0, and 3 when each command that exited other than 0 ran on its
+  folder's merge of the base, on which the session made no commit. Else it exits with the first
+  status that is not 0, the working folder's first, and 1 in place of 3.
 - **Judgement.** qory reads exactly as many lines as there are suites, each the marker line
   of the suite at that place; it stops at the first line that is not, and a suite after it
   did not start. A marker line that a command prints comes after them and does not count. A
@@ -6018,10 +6036,14 @@ of qory:
    in the clone with a home folder that the command can write, and with `GIT_CONFIG_COUNT`
    unset, so the command's git has no limit on its transports. A file that the agent left
    untracked or ignored in the workspace is not in the clone.
-6. It exits with the command's exit status.
+6. It exits with the command's exit status, and 1 when that status is 3. When HEAD is qory's
+   merge of the base that the session started from, so the session made no commit, it writes
+   `exit <status>` to the status file and exits 3 for any status but 0. qory takes the
+   suite as red from the exit status 3, and shows the status of that line.
 
 The image needs `sh`, `git` 2.32 or later and `mktemp`. The command is an argument of the
-script, not part of its text. The suite's code runs with the workspace
+script, not part of its text, and the script is an argument of `sh -c`, so sh reads it from no
+file that the suite can write. The suite's code runs with the workspace
 mounted for writing, so it can write the files of `.git/qory-suite`, or move HEAD or a ref in the
 workspace. qory reads the files with a read that stays below the workspace, and removes the folder
 before the copy step and the push step. The status file can have a commit that the suite
@@ -6053,7 +6075,10 @@ suite that did not start; a `timeout` after the command started is red. A step t
 
 **After the session.** When the session succeeded and the suite ended, qory prints one
 line: `the full suite passed on <short commit>`, `the full suite failed on <short commit>`, or
-`the full suite timed out on <short commit>`. For a suite that did not start
+`the full suite timed out on <short commit>`. When the session made no commit on qory's merge
+of the base, and no folder's suite ran on a commit of the session, it prints `The checks ran on
+the merge of <base>, because the session made no commit: all passed.` in place of the first, or
+`…: some failed.` in place of the second when any suite is red. For a suite that did not start
 or run it prints the cause alone, in the point's words or, when "qory run: " and the point's text would
 pass 100 characters, in fewer words with the same cause. A launch cause with a fix prints the fix on
 the first line and the cause on the next. A `passed` suite posts no verdict, and the agent's verdict
@@ -8016,10 +8041,9 @@ sets `disableAllHooks` to `false`, so the agent cannot turn the hooks off in
 `/tmp/qory-agent-home/settings.json`, which it can write. A deny rule stops only the tool
 call it names, not the same action through the shell: a deny of `Edit(//workspace/a/**)`
 does not stop `echo x > /workspace/a/f` in `Bash`. The agent's container has the harness
-home read-only, except on an image with [nested Docker](#nested-docker): there a read-only
-mount protects nothing from the agent, which can replace it through the Docker daemon in
-its container. An image that the run builds is used by its reference and has no nested
-Docker.
+home read-only, also in a session with a Docker daemon: see [Nested
+Docker](#nested-docker). An image that the run builds is used by its reference, and has
+nested Docker only when its entry of `wall.images_allow` sets `docker: true`.
 
 A read run is a run whose level is `read`: either value is `read`. A workflow declared
 `write` with `access: read` in the documents gives a read run, and so does a workflow
@@ -8082,12 +8106,12 @@ declared `read` with `access: write`. A read run sees the checkout read-only:
   agent needs such a service, declare the workflow `write`, and check that `access` in the
   run's documents is not `read`.
 
-A read run with no wall, with `wall.setup: inside` or on an image with nested Docker
-cannot see the checkout read-only. It stops after the compose, before the image's fetch,
+A read run gets no Docker daemon, also on an image with Docker. A read run with no wall
+or with `wall.setup: inside` cannot see the checkout read-only. It stops after the compose, before the image's fetch,
 the setup and the agent, exit 1. qory closes the run `failed` with the
 reason of the stop, in place of `no_session`. Line 1 shows the cause, and the reason is
 not in the text. When line 1 has more than 100 characters after `qory run: `, `so …`
-moves to line 2 and the detail is line 3, as in the first two samples:
+moves to line 2 and the detail is line 3, as in both samples:
 
 - With no wall, as a run with `--run-code-file` and `--gateway` and no `wall` section
   has, `read_needs_wall`:
@@ -8105,19 +8129,6 @@ moves to line 2 and the detail is line 3, as in the first two samples:
     so the run did not start
     A setup inside runs in the agent's container, which sees the checkout read-only; the code is used
   ```
-
-- On an image of `wall.images` with `docker: true`, `read_needs_no_nested_docker`:
-
-  ```
-  The workflow <workflow> only reads the checkout, so the run did not start
-    The image <image> runs nested Docker, and beside it the checkout cannot be made read-only; the code is used
-  ```
-
-  qory checks the image chosen at the run's open, whichever way it was selected: by the
-  run's policy, which with a server is the run configuration's, or by `--image` or
-  `wall.image` when the policy selects none. A policy that selects an entry with
-  `docker: true` stops the run even when `wall.image` is a pinned reference. An image
-  selected by its reference runs no nested Docker.
 
 A read run whose setup container was not removed stops before the agent starts, exit 1,
 because a process in the container can still write the checkout. qory closes the run
@@ -8187,8 +8198,7 @@ raises the level, and the session after it is at the run's level again, so a ses
 `write` can follow a review join and push.
 
 Before a review join, qory checks what needs no folder: a wall, a setup outside the agent's
-container, an image with no nested Docker, a runtime that qory has a tool limit for (Claude
-Code), no copy of the checkout for the run, a branch with a pushed commit, a suite result
+container, a runtime that qory has a tool limit for (Claude Code), no copy of the checkout for the run, a branch with a pushed commit, a suite result
 file of that commit when the working folder's `qory.yaml` sets `commands.test`, a run API,
 a round, and a wall user whose uid is not qory's. A run that fails one of them stops
 before qory makes any folder or runs the copy container, `failed`, with the cause on the
@@ -8327,15 +8337,14 @@ reads a fresh copy of the commit that the run pushed, not the checkout:
   session, qory reads the reports and sends the verdict of the round, see [The findings of
   a run](#the-findings-of-a-run).
 - A read-write mount other than the checkout, a checkout that overlaps qory's cache folder
-  or the harness report, a run with `wall.setup: inside`, an image with nested Docker and a
-  runtime other than Claude Code stop the run before the join. A read-write mount and an
+  or the harness report, a run with `wall.setup: inside` and a runtime other than Claude
+  Code stop the run before the join. A review join gets no Docker daemon. A read-write mount and an
   overlap with the cache folder or the harness report show the lines of a read run, which
   show the cause and end with `so the run did not start` (`The mount <folder> is
   writable, so the run did not start`). These stops end with `so the review did not
   start`: `The workflow <workflow> only reads the checkout and the run has no wall, so the
   review did not start`, `The workflow <workflow> only reads the checkout and wall.setup
-  is inside, so the review did not start`, `The run's
-  image runs an inner Docker daemon, so the review did not start`, `qory has no argument
+  is inside, so the review did not start`, `qory has no argument
   that limits a review session's tools on <runtime>, so the review did not start`, and, for
   a mount that contains the checkout or lies inside it, `A mount contains the checkout or
   lies inside it, so the review did not start`.
@@ -9151,19 +9160,25 @@ is the step manifest ([step-manifest.schema.json](../contracts/harness/v1/step-m
    does not allow request for unadvertised object`.
 2. The setup container starts with no credential and no run API, and runs the setup
    commands.
-3. The steps run beside it, each in a fresh clone outside the checkout and every folder of
+3. The steps run beside the setup container, or after its removal when the manifest has
+   `start` (see item 4), each in a fresh clone outside the checkout and every folder of
    the session. No step reaches the checkout, the harness home, `inputs.json` or the
-   session's artifact folder. A clone has only files of the commits that qory copied. A
-   file that the setup writes in the checkout never reaches a step, even in a folder that
-   git ignores. The setup commands do not run in a clone, so a submodule there is an empty
-   folder until an install or the step's command fills it. On a Mac whose disk
-   ignores letter case, the clones are on a case-sensitive disk image, so the steps run
-   there too (see [Step copies on a Mac](#step-copies-on-a-mac)). Before each step's
+   session's artifact folder; only the image resolver of `start.resolve` reads the harness
+   home, read-only. When the harness is hidden, its text is masked in the resolver's
+   output as in a session's (see [A hidden harness](#a-hidden-harness)). A clone has only
+   files of the commits that qory copied. A file that the setup writes in the checkout
+   never reaches a step, even in a folder that git ignores. The setup commands do not run
+   in a clone, so a submodule there is an empty folder until an install or the step's
+   command fills it. On a Mac whose disk ignores letter case, the clones are on a
+   case-sensitive disk image, so the steps run there too (see
+   [Step copies on a Mac](#step-copies-on-a-mac)). Before each step's
    command, qory runs the manifest's installs in the step's clone (see **Installs** in
    this section).
 4. qory removes the setup container, once, also in a read run, and empties
    `.qory/artifacts` of the session's checkout, so nothing that the setup wrote there
-   reaches the session.
+   reaches the session. With the manifest's `start`, the setup container goes before the
+   first step instead, since the app's start pulls images with the run's credentials (see
+   **The app start** in this section).
 5. `inputs.json` gets `qory.step_results`, the absolute path of the results, and the session
    gets that folder mounted read-only. Its folders have mode 0555 and its files 0444.
 
@@ -9199,6 +9214,36 @@ Verify](#a-review-after-verify), a locked check of the first pass whose install 
 gets the finding
 `An install before locked check <id> failed, so the check did not run.`
 
+**The app start.** The manifest's optional `start` gives the app that the steps reach: its
+command, its port, its `minutes` and an optional image resolver (see [The app start of the
+step manifest](../contracts/harness/v1/README.md#the-app-start-of-the-step-manifest)). qory
+checks `start` with the rest of the manifest, before any step: a `minutes` over the run's
+time limit stops the run as a step's does. `start.resolve` is the image resolver; the files
+it writes, the caps on them and the lines of its failures are in [The image
+resolver](../contracts/harness/v1/README.md#the-image-resolver).
+
+Before the steps of each pass, qory starts the app:
+
+1. It makes a copy for the app beside the step clones: the commits that the first pass runs
+   on, or the put-back copy for the second pass.
+2. It runs the image resolver on the copy, when the manifest has `start.resolve`.
+3. It starts the app container from the copy, a container of the run's image with a Docker
+   daemon, which pulls the images of `images.json` first, then runs `start.command` with
+   `sh -c` in `/workspace`. The app container gets the variables and secrets that the setup
+   container gets. qory waits until a connection to `start.port` opens, within what the
+   resolver left of `start.minutes`, and removes the copy.
+4. When the app started, each step's command of the pass gets `QORY_APP_ADDRESS`,
+   `http://qory-app:<port>/`. The app container goes after the pass's last step.
+
+When the app does not start, no step of the pass runs: each step gets the start's stop line,
+which starts with its fix, as a step that stops does (see **A step that stops** in this
+section). A failed pull, a start command that exits before its port opens, or a start past
+`start.minutes` gives Forager's line, such as `Fix the app's start command: app step 4 exited
+with 1 before port 8080 opened.` When Forager could not remove the app container that did
+not start, the run stops with Forager's line, as the container may still run. The run's
+image must allow Docker: on an image without Docker, the run stops at the app's start with
+Forager's line.
+
 **The home folder of a step.** A step's installs and its command share one home folder,
 `/home/qory-step`, which is `HOME` in each of their containers. The folder is empty at the
 step's start and removed at its end, and it has what an install writes to its home folder,
@@ -9215,8 +9260,13 @@ from, with the SHA-256 of its file. `first/<id>/` has each step's `result.json`,
 `result_file`; `second/<id>/` has each step of `put_back.steps`, run again on its put-back
 copy. When the installs wrote more than 1 MiB, `install.log` has the first 1 MiB, then the
 line `[qory] The installs wrote more than 1 MiB of output: the run's log has all of it.`
-Before a review after Verify, qory adds `second/put-back.json`, see [The list of changed
-check files](#the-list-of-changed-check-files).
+With the manifest's `start`, each pass's folder has `start.json`, how the app's start ended;
+`start.log`, the app's output until its port opened, when the app container ran; and
+`resolve.log`, when the image resolver ran (see [The app start of the step
+manifest](../contracts/harness/v1/README.md#the-app-start-of-the-step-manifest)). Each log has
+at most 1 MiB, with the run's secret values masked. The app's variables are in no file of the
+results. Before a review after Verify, qory adds `second/put-back.json`, see [The list of
+changed check files](#the-list-of-changed-check-files).
 
 **The judgement of the criteria.** Once the steps end, qory judges each acceptance
 criterion from their results, outside every session, and keeps the judgement in the
@@ -9352,7 +9402,7 @@ docker build -t qory-prebuild --build-arg BASE=qory-agent-docker images/prebuild
 | Image | What it holds |
 |---|---|
 | `agent` | `git`, `gh`, Node, the system's authorities, Chromium, and the tools under **Tools** below |
-| `agent-docker` | `agent`, and Docker's daemon and command |
+| `agent-docker` | `agent`, and Docker's daemon, command and Compose plugin |
 | `prebuild` | `agent-docker`, the `devcontainer` command `@devcontainers/cli` 0.89.0, and Docker's `buildx` plugin: the image a run builds its target's image in, behind its wall |
 
 Every version and every download's sum is a build argument, with its default in the
@@ -9376,8 +9426,8 @@ What each of them does:
   denied connections.
 - **Docker.** `agent-docker` holds the daemon for nested Docker, under a
   runtime such as Sysbox. The image starts nothing: define it in `wall.images` with
-  `runtime: sysbox-runc` and `docker: true`, and `qory run nest` starts the daemon. See
-  [Nested Docker](#nested-docker).
+  `runtime: sysbox-runc` and `docker: true`, and `qory run nest` starts the daemon for a
+  session whose workflow sets `docker: true`. See [Nested Docker](#nested-docker).
 - **Browser.** `agent` has Chromium at `/usr/bin/chromium` and the packages Chromium
   depends on, with no recommended packages, and Noto's fonts for Latin and other
   scripts, CJK and color emoji. It has no sandbox helper, so start Chromium with
@@ -9475,9 +9525,10 @@ image: go-docker
 - `ref` is the image. Pin it by digest to run the same image every time.
 - `runtime` is the container runtime the wall starts the image under. Your engine must
   have it. Without it, the engine's default runs the image. The push checks' container
-  runs under the `runtime` of the entry that the run's policy selects, when it has one,
-  and otherwise under the `runtime` of the default image's entry, or the engine's default
-  for an entry with none and for a reference.
+  runs under the `runtime` of the entry that the run's policy selects, or of the
+  `wall.images_allow` entry of a reference, when it has one, and otherwise under the
+  `runtime` of the default image's entry, or the engine's default for an entry with none
+  and for a default that is a reference.
 - `wall.image` sets the default, and `--image` sets another for one run: a name of
   `wall.images`, or a reference. A name is read as that image first.
 - A policy's selection wins over the default, `--image` included. A run whose policy
@@ -9490,8 +9541,22 @@ image: go-docker
   names it by a reference instead of a name of `wall.images`: the prefixes of the
   references the machine runs, such as `registry.example/agents/`. The reference must
   be pinned by digest, `NAME@sha256:` and 64 lower-case hexadecimal digits. The list
-  needs a default, `wall.image` or `--image`, whose runtime such an image starts under.
-  Without the list, a run whose policy names an image by reference is refused.
+  needs a default, `wall.image` or `--image`, whose runtime an image under a plain prefix
+  starts under. Without the list, a run whose policy names an image by reference is
+  refused.
+- An entry of `wall.images_allow` can also give a `runtime` and nested Docker. An image
+  under it starts under that runtime, with nested Docker when `docker` is true. The
+  longest entry that covers a reference decides:
+
+  ```yaml
+  wall:
+    image: agent                     # a default is still required
+    images_allow:
+      - registry.example/tools/      # the default's runtime, no Docker
+      - prefix: registry.example/org/
+        runtime: sysbox-runc
+        docker: true
+  ```
 - `qory config` lists the images, and shows whether `wall.image` is a name of
   `wall.images` or a reference. A mistyped name shows as a reference.
 
@@ -9502,22 +9567,38 @@ reference under none of `wall.images_allow` stops the run as it starts,
 `image_not_allowed`, and the run is recorded. A server's run configuration that selects
 an image `wall.images` does not define, or a reference under none of the prefixes, stops
 the run as it starts. Every command that
-reads `forager.yaml` refuses `docker: true` without a `runtime`.
+reads `forager.yaml` refuses `docker: true` without a `runtime`, and a prefix with a
+`runtime` or `docker` that another entry of `wall.images_allow` also lists.
 
-`dev.qory.run.started` names the image the run started in: `image`, the reference. For an
-image of `wall.images` it also has `image_name`, and `container_runtime` and
-`docker: true` when they apply. `dev.qory.run.policy_applied` records `image` when the
-policy selects one.
+`dev.qory.session.started` names the image the session started in: `image`, the
+reference. For an image of `wall.images` it also has `image_name`. It has
+`container_runtime` when the image starts under a runtime, an image by reference
+included, and `docker: true` when the session has a Docker daemon. `dev.qory.run.policy_applied` records `image` when
+the policy selects one.
 
 ### Nested Docker
 
 *Experimental: it may change.*
 
-With `docker: true`, the agent gets nested Docker: a Docker daemon inside the wall,
-separate from the machine's. Its tests can start a database. It can build and run images.
+An image with `docker: true` allows nested Docker: a Docker daemon inside the wall,
+separate from the machine's. A session gets one only when its workflow sets `docker: true`
+in the stack and the session writes, and so does the join that builds the target's
+image. Any other session gets none, a read run, a review join and a run with no workflow
+included. With the daemon, the agent's tests can start a database, and the agent can
+build and run images.
 
-Define an image with `docker: true` only where every run may get one: any policy can
-select it.
+A session whose workflow sets `docker: true` on an image without Docker stops before the
+agent starts, exit 1:
+
+```
+Allow Docker for the image <image>, or remove docker: true from the workflow <workflow> (image_without_docker)
+```
+
+`<image>` is the image's name in `wall.images`, or its reference. A run from a run code
+ends the line with `; the code is used`.
+
+Define an image with `docker: true` only where every such session may get one: any
+policy can select it.
 
 It needs Docker Engine 28 or later, with [Sysbox](https://github.com/nestybox/sysbox)
 registered as `sysbox-runc`, and `runtime: sysbox-runc` on the image; with an older
@@ -9537,9 +9618,11 @@ What the image holds:
 
 How it works:
 
-- The wall starts the container as its root, and `qory`'s helper runs there as that
-  root. It starts `dockerd` on its Unix socket alone, then runs the agent as its user,
-  with no capabilities.
+- The wall starts the session's container as its root, and `qory`'s helper runs there as
+  that root. It starts `dockerd` on a socket only that root reaches, and a filter on
+  `/var/run/docker.sock`. Then it runs the agent as its user, with no capabilities.
+- Under `sysbox-runc`, a session without a daemon also starts as the container's root:
+  the helper runs `nest --no-daemon`, drops every capability and becomes the agent's user.
 - The daemon gets none of the run's environment but the proxy and, when the run has
   one, its certificate bundle. The agent gets the run's environment.
 - The daemon and the agent's docker configuration get the proxy with no user name or
@@ -9551,17 +9634,26 @@ How it works:
   `/run/qory` already in the image is set to that owner and mode, and a link at either
   path stops the run. A `DOCKER_CONFIG` the run sets, and not empty, takes the place of
   this configuration, and must then set the proxy itself.
-- The agent reaches the daemon's socket through its group. Whoever reaches the socket is
-  the container's root: inside the container, and nowhere else.
-- The containers the agent starts are inside the wall. A plain one, one on the host's
-  network and a privileged one all reach the proxy and nothing else. What they reach is
-  decided and recorded like the agent's traffic, apart from the run API and the route to
-  qory: through the proxy that the docker configuration gives them, their requests to the
-  run API get 403 `run_api_no_session`, and the proxy denies `host.qory.invalid` to them.
+- The agent reaches the daemon only through the filter. The filter refuses what could
+  change the wall's read-only places, with one line the `docker` command prints, such as
+  `qory: --privileged is not allowed in this session`. It refuses, for example, a
+  privileged container, the host's namespaces, added capabilities, devices, security
+  options other than `no-new-privileges`, a runtime other than `runc`, a bind outside the
+  working folder or read-write over a read-only path, a network driver other than
+  `bridge`, and `docker build --network=host`.
+- Files a container writes to its binds go back to the agent's user when the container
+  ends, so the agent can change and delete them. When the session ends, the containers
+  still running are stopped.
+- The daemon does not read the image's `/etc/docker/daemon.json`.
+- The containers the agent starts are inside the wall. They reach the proxy and nothing
+  else. What they reach is decided and recorded like the agent's traffic, apart from the
+  run API and the route to qory: through the proxy that the docker configuration gives
+  them, their requests to the run API get 403 `run_api_no_session`, and the proxy denies
+  `host.qory.invalid` to them.
 - The daemon pulls through the proxy, so allow the registries it pulls from. For Docker
   Hub: `registry-1.docker.io`, `auth.docker.io`, and the hosts it sends the layers from,
   such as `production.cloudfront.docker.com`. The record lists the ones it was denied.
-- The containers the agent starts do not trust the run's authority unless the agent mounts
-  its bundle into them.
+- The containers the agent starts do not trust the run's authority unless the agent copies
+  its bundle into them, as a bind outside the working folder is refused.
 - Mount nothing your machine's root must protect: the container's root may reach the
   mounts as your machine's root.

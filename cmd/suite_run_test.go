@@ -209,7 +209,7 @@ func runAfter(t *testing.T, spec session.SessionSpec, e suiteEnd) *session.After
 }
 
 // runAfterStep is runAfter for the after step number step, and returns the step's output
-// too.
+// too. As Forager does, the step succeeds on 0 and on spec.AfterResultExit.
 func runAfterStep(t *testing.T, spec session.SessionSpec, e suiteEnd, step int) (*session.AfterResult, []byte) {
 	t.Helper()
 	home := filepath.Join(t.TempDir(), "home")
@@ -233,7 +233,7 @@ func runAfterStep(t *testing.T, spec session.SessionSpec, e suiteEnd, step int) 
 		t.Fatalf("%v\n%s", err, out)
 	}
 	state := event.StateSucceeded
-	if code != 0 {
+	if code != 0 && code != spec.AfterResultExit {
 		state = event.StateFailed
 	}
 	return &session.AfterResult{Step: step, State: state, ExitCode: code}, out
@@ -350,8 +350,8 @@ func TestASessionWithNoCommitRunsNoSuiteWhenTheRunHasNoResult(t *testing.T) {
 	if posted := api.posted(); len(posted) != 0 {
 		t.Errorf("posted %q, want nothing", posted)
 	}
-	if len(seen.After) != 9 || seen.After[5] == "" || seen.After[6] != "" {
-		t.Errorf("After = %q, want 9 words, the start commit and no tested commit", seen.After)
+	if len(seen.After) != 10 || seen.After[5] == "" || seen.After[6] != "" {
+		t.Errorf("After = %q, want 10 words, the start commit and no tested commit", seen.After)
 	}
 	wants(t, out, "the full suite did not run: HEAD has no new commit\n")
 }

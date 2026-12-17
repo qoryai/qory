@@ -21,12 +21,12 @@ const textOddFile = "the repository's %s is neither a file, a folder nor a link;
 
 // writeTree writes, as a tar stream to w, the folders [Workspace] and [SeedPath],
 // [AgentHome] with mode 0700 when home is true, and, in the first, the repository at
-// root, its .git included: every folder, regular file
+// root, its .git included, but for the folder skip: every folder, regular file
 // and symbolic link, the link as it is, never followed. Every entry belongs to uid:gid
 // and keeps its permission bits, without setuid, setgid or sticky. The paths are
 // relative to the container's root, as docker cp extracts them at /. A file of another
 // kind is refused.
-func writeTree(w io.Writer, root string, uid, gid int, home bool) error {
+func writeTree(w io.Writer, root, skip string, uid, gid int, home bool) error {
 	tw := tar.NewWriter(w)
 	now := time.Now()
 	dirs := []struct {
@@ -48,6 +48,9 @@ func writeTree(w io.Writer, root string, uid, gid int, home bool) error {
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+		if p == skip {
+			return filepath.SkipDir
 		}
 		rel, err := filepath.Rel(root, p)
 		if err != nil || rel == "." {

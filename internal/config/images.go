@@ -129,24 +129,142 @@ func readImages(path string, node *yaml.Node) ([]ForagerImage, error) {
 	return out, nil
 }
 
+// prefixKeys are the keys of an entry of wall.images_allow that is a mapping.
+var prefixKeys = []string{"prefix", "runtime", "docker"}
+
 // readImagesAllow reads wall.images_allow, a list of the prefixes of the references
-// pinned by digest a run's policy may name its image by. It refuses an entry Forager
-// would refuse, by its index and without its value: an empty one, *, and one that is
-// not the start of such a reference in lower case, up to a whole part of it.
-func readImagesAllow(path string, node *yaml.Node) ([]string, error) {
-	notPrefix := func(i, _ int) error {
-		return exports.Refuse(fmt.Sprintf("Set wall.images_allow[%d] to the start of an image reference pinned by digest, in lower case.", i), "The start is a whole part of it: a registry, a name, or a path ending in a slash, or a name and its @. The entry is not one.", "wall.images_allow is in "+exports.HidePath(path)+".")
+// pinned by digest a run's policy may name its image by. An entry is a prefix, which
+// goes to the first list, or a mapping of a prefix with the runtime and nested Docker of
+// the images under it, which goes to the second; each list keeps the file's order. It
+// refuses an entry Forager would refuse, by its index and without its value: an empty
+// prefix, *, one that is not the start of such a reference in lower case, up to a whole
+// part of it, docker without a runtime, and a mapping's prefix that another entry has,
+// unless both entries are strings.
+func readImagesAllow(path string, node *yaml.Node) ([]string, []session.ImagePrefix, error) {
+	const key = "wall.images_allow"
+	where := key + " is in " + exports.HidePath(path) + "."
+	notPrefix := func(at string) error {
+		return exports.Refuse(fmt.Sprintf("Set %s to the start of an image reference pinned by digest, in lower case.", at), "The start is a whole part of it: a registry, a name, or a path ending in a slash, or a name and its @. The entry is not one.", where)
 	}
-	allow, err := stringList(path, "wall.images_allow", node, notPrefix)
-	if err != nil {
-		return nil, err
+	line, n := node.Line, unalias(node)
+	if n.Kind == 0 {
+		return nil, nil, nil
 	}
-	for i, entry := range allow {
-		if policy.CheckImagePrefix(entry) != nil {
-			return nil, notPrefix(i, 0)
+	if f := tagFault(n, line, key); f != nil {
+		return nil, nil, f.error(path)
+	}
+	if null(n) {
+		return nil, nil, nil
+	}
+	if n.Kind != yaml.SequenceNode {
+		return nil, nil, keyFault(line, key, "is not a list").error(path)
+	}
+	allow := []string{}
+	var prefixes []session.ImagePrefix
+	first := map[string]int{} // a string's prefix, by the index of its first entry
+	var places []int          // the index of each entry of prefixes
+	for i, entry := range n.Content {
+		at := fmt.Sprintf("%s[%d]", key, i)
+		entry = unalias(entry)
+		switch {
+		case entry.Kind == yaml.ScalarNode && entry.ShortTag() == "!!str":
+			if policy.CheckImagePrefix(entry.Value) != nil {
+				return nil, nil, notPrefix(at)
+			}
+			if _, ok := first[entry.Value]; !ok {
+				first[entry.Value] = i
+			}
+			allow = append(allow, entry.Value)
+		case entry.Kind == yaml.MappingNode:
+			p, err := readImagePrefix(path, at, entry, notPrefix)
+			if err != nil {
+				return nil, nil, err
+			}
+			prefixes = append(prefixes, p)
+			places = append(places, i)
+		default:
+			return nil, nil, notPrefix(at)
 		}
 	}
-	return allow, nil
+	for m, p := range prefixes {
+		j, ok := first[p.Prefix]
+		for k := range m {
+			if !ok && prefixes[k].Prefix == p.Prefix {
+				j, ok = places[k], true
+			}
+		}
+		if ok {
+			return nil, nil, exports.Refuse(fmt.Sprintf("Remove %s[%d], or give it another prefix.", key, places[m]), fmt.Sprintf("%s[%d] has the same prefix.", key, j), where)
+		}
+	}
+	return allow, prefixes, nil
+}
+
+// readImagePrefix reads the entry at of wall.images_allow that is a mapping: prefix,
+// required, and runtime and docker, as an entry of wall.images has them.
+func readImagePrefix(path, at string, entry *yaml.Node, notPrefix func(at string) error) (session.ImagePrefix, error) {
+	var p session.ImagePrefix
+	fail := func(fix, cause string) error {
+		return exports.Refuse(fix, cause, "wall.images_allow is in "+exports.HidePath(path)+".")
+	}
+	keys := map[string]bool{}
+	for k := 0; k+1 < len(entry.Content); k += 2 {
+		key, value := entry.Content[k].Value, unalias(entry.Content[k+1])
+		if !slices.Contains(prefixKeys, key) {
+			return p, keyNotOne(path, at, entry.Content[k], ". An entry has "+strings.Join(prefixKeys, ", "))
+		}
+		if keys[key] {
+			return p, fail(fmt.Sprintf("Write %s.%s once.", at, key), fmt.Sprintf("%s.%s appears twice.", at, key))
+		}
+		keys[key] = true
+		switch key {
+		case "prefix":
+			if value.Kind != yaml.ScalarNode || value.ShortTag() != "!!str" || policy.CheckImagePrefix(value.Value) != nil {
+				return p, notPrefix(at + ".prefix")
+			}
+			p.Prefix = value.Value
+		case "runtime":
+			if value.Kind != yaml.ScalarNode || value.ShortTag() != "!!str" || !runtimeName.MatchString(value.Value) {
+				return p, fail("Set "+at+".runtime to a container runtime's name, such as sysbox-runc.", "The value is not one.")
+			}
+			p.Runtime = value.Value
+		case "docker":
+			if value.Kind != yaml.ScalarNode || value.ShortTag() != "!!bool" || value.Decode(&p.Docker) != nil {
+				return p, fail("Set "+at+".docker to true or false.", "The value is neither.")
+			}
+		}
+	}
+	if !keys["prefix"] {
+		return p, fail("Set "+at+".prefix to the start of an image reference pinned by digest.", at+".prefix is required.")
+	}
+	if p.Docker && p.Runtime == "" {
+		return p, fail("Set a runtime, such as sysbox-runc, on "+at+".", "docker: true needs a runtime that runs a daemon without privileges.")
+	}
+	return p, nil
+}
+
+// AllowedPrefixes are the prefixes of wall.images_allow that a reference may start
+// with: ImagesAllow, then the prefix of each entry of ImagePrefixes.
+func (w *ForagerWall) AllowedPrefixes() []string {
+	out := slices.Clone(w.ImagesAllow)
+	for _, p := range w.ImagePrefixes {
+		out = append(out, p.Prefix)
+	}
+	return out
+}
+
+// imagePrefixRow is an entry of ImagePrefixes as qory config shows it: the prefix, then
+// its runtime and docker when it sets them.
+func imagePrefixRow(p session.ImagePrefix) string {
+	v := exports.Value(p.Prefix, false)
+	if p.Runtime == "" {
+		return v
+	}
+	v += " (runtime " + exports.Value(p.Runtime, false)
+	if p.Docker {
+		v += ", docker"
+	}
+	return v + ")"
 }
 
 // readPrebuildImage reads wall.prebuild_image, the name of the entry of images, the

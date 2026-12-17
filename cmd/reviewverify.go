@@ -46,7 +46,7 @@ const textNoReviewBase = "The run has no base commit for the diff, so the review
 // replaces a stored base with the newer of it and the run's branch base, the merge base of
 // the commit and the run's target version. Every error is a [reviewStop].
 func planVerifyReview(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, error) {
-	if _, err := readOnlyJoin(*s.spec, s.root, s.workflow, s.runtime, s.img); err != nil {
+	if _, err := readOnlyJoin(*s.spec, s.root, s.workflow, s.runtime); err != nil {
 		return nil, err
 	}
 	rt, _ := render.Lookup(s.runtime)

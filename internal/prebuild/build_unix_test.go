@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -303,6 +304,9 @@ func TestBuildFindsItsProgramsOnTheGivenPATH(t *testing.T) {
 // and images, not of the image made.
 func TestBuildBuildsTheImage(t *testing.T) {
 	f := newFakes(t)
+	f.set(t, "start.sh", `src=$(grep '^create' `+f.dir+`/docker.log | sed -n 's/.*source=\([^,]*\),target=\/qory\/qory,readonly.*/\1/p')
+cat "$src" > `+f.dir+`/helper
+`)
 	var out, log bytes.Buffer
 	o := options(t, repository(t, shopConfig), &out, &log)
 	res, err := prebuild.Build(t.Context(), o)
@@ -320,7 +324,7 @@ func TestBuildBuildsTheImage(t *testing.T) {
 		"build: pulled the base image example.com/acme/shop-dev@sha256:" + baseDigest + " in ",
 		"build: built the development container image in ",
 		"build: kept the environment image as " + testName + ":environment",
-		"build: added Chromium, ffmpeg and the parsers in ",
+		"build: added the Docker engine, Chromium, ffmpeg and the parsers in ",
 		"build: made the wall user the image's user in ",
 		"build: copied the repository to /workspace in ",
 		"build: ran onCreateCommand in 1.0s",
@@ -350,7 +354,14 @@ func TestBuildBuildsTheImage(t *testing.T) {
 	if got := f.calls("devcontainer"); !slices.Equal(got, wantDev) {
 		t.Errorf("devcontainer ran\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(wantDev, "\n"))
 	}
-	create := "create --name " + testName + " --pull never --user 1234:2345 --workdir /workspace --cap-drop ALL --security-opt no-new-privileges --mount type=bind,source=" + o.Helper + ",target=" + wall.HelperPath + ",readonly --entrypoint /qory/qory " + testName + ":top run seed"
+	// The seed step's container binds the helper read-only from a copy in the working
+	// folder, the only place the nested Docker's filter binds from.
+	runFiles, _ := filepath.Glob(filepath.Join(repo, ".qory-run-files-*"))
+	create := "create --name " + testName + " --pull never --user 1234:2345 --workdir /workspace --cap-drop ALL --security-opt no-new-privileges --mount type=bind,source=" + repo + "/.qory-run-files-"
+	wantCreate := regexp.MustCompile("^" + regexp.QuoteMeta(create) + "[0-9]+/qory," + regexp.QuoteMeta("target="+wall.HelperPath+",readonly --entrypoint /qory/qory "+testName+":top run seed") + "$")
+	if helper, _ := os.ReadFile(o.Helper); f.read("helper") != string(helper) || len(runFiles) != 0 {
+		t.Errorf("the container got another helper, or the working folder keeps %v", runFiles)
+	}
 	wantDocker := []string{
 		"version --format {{.Server.Os}}/{{.Server.Arch}}",
 		"pull example.com/acme/shop-dev:1",
@@ -377,7 +388,7 @@ func TestBuildBuildsTheImage(t *testing.T) {
 		t.Fatalf("docker ran\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(wantDocker, "\n"))
 	}
 	for i, w := range wantDocker {
-		if !strings.HasPrefix(got[i], w) {
+		if !strings.HasPrefix(got[i], w) || w == create && !wantCreate.MatchString(got[i]) {
 			t.Errorf("docker call %d is %q, want it to start with %q", i+1, got[i], w)
 		}
 	}
@@ -438,6 +449,13 @@ func TestBuildCopiesTheRepositoryAsTheWallUser(t *testing.T) {
 	for _, name := range []string{"workspace/README.md", "workspace/.git/HEAD", "workspace/.devcontainer/devcontainer.json", "workspace/bin/run.sh", "workspace/LINK"} {
 		if got[name] == nil {
 			t.Errorf("the stream lacks %s: %v", name, names)
+		}
+	}
+	// The copies of the helper and the proxy's folder, which the container binds from the
+	// working folder, are not copied into it, so the image committed from it has neither.
+	for _, name := range names {
+		if strings.Contains(name, ".qory-run-files-") {
+			t.Errorf("the stream has %s", name)
 		}
 	}
 	for name, h := range got {
@@ -753,8 +771,9 @@ func TestBuildRefusesTheLabelOfTheBuiltImage(t *testing.T) {
 
 // TestBuildFailsWithTheSeedStepsLine is a seed step that failed in the container: its
 // line, printed once by the step, is the failure, and the container and the images are
-// removed. The step's status is the cause, as [prebuild.SeedStatus] sets it: 4 a
-// lifecycle command, 3 a refusal, 1 anything else.
+// removed, with the folder of the copies it bound from the working folder. The step's
+// status is the cause, as [prebuild.SeedStatus] sets it: 4 a lifecycle command, 3 a
+// refusal, 1 anything else.
 func TestBuildFailsWithTheSeedStepsLine(t *testing.T) {
 	for _, c := range []struct {
 		status int
@@ -795,6 +814,9 @@ func TestBuildFailsWithTheSeedStepsLine(t *testing.T) {
 			}
 			if !f.called("docker", "rm --force --volumes "+testName) || !f.called("docker", images) || f.called("docker", "commit") {
 				t.Errorf("docker ran\n%s", f.read("docker.log"))
+			}
+			if left, _ := filepath.Glob(filepath.Join(o.Repository, ".qory-run-files-*")); len(left) != 0 || !f.called("docker", "create --name "+testName+" ") {
+				t.Errorf("the working folder keeps %v", left)
 			}
 		})
 	}
@@ -998,7 +1020,7 @@ func TestBuildRefusesARepositoryImageOverTheLargestSize(t *testing.T) {
 	o.LargestImageBytes = 5000000000
 	_, err := prebuild.Build(t.Context(), o)
 	var refusal *prebuild.RefusedError
-	want := tooBig + "\n  The image is 5.0 GB (5000000001 bytes), before qory adds Chromium, ffmpeg and the parsers.\n  The limit is 5.0 GB (5000000000 bytes). The image is removed."
+	want := tooBig + "\n  The image is 5.0 GB (5000000001 bytes), before qory adds Docker, Chromium, ffmpeg and the parsers.\n  The limit is 5.0 GB (5000000000 bytes). The image is removed."
 	if !errors.As(err, &refusal) || err.Error() != want {
 		t.Fatalf("Build: %v", err)
 	}
@@ -1031,7 +1053,7 @@ func TestBuildRefusesAPulledImageOverTheLargestSize(t *testing.T) {
 	o.Registry, o.EnvironmentImage = testRegistry, testRegistry+"/acme/environments/0123456789abcdef@"+pinnedDigest
 	o.LargestImageBytes = 3000000000
 	_, err := prebuild.Build(t.Context(), o)
-	want := tooBig + "\n  The image is 3.0 GB (3000000001 bytes), before qory adds Chromium, ffmpeg and the parsers.\n  The limit is 3.0 GB (3000000000 bytes)."
+	want := tooBig + "\n  The image is 3.0 GB (3000000001 bytes), before qory adds Docker, Chromium, ffmpeg and the parsers.\n  The limit is 3.0 GB (3000000000 bytes)."
 	if err == nil || err.Error() != want {
 		t.Fatalf("Build: %v", err)
 	}
@@ -1057,7 +1079,7 @@ func TestBuildRefusesAStandardImageOverTheLargestSize(t *testing.T) {
 	o.Registry = testRegistry
 	o.LargestImageBytes = 3000000000
 	_, err := prebuild.Build(t.Context(), o)
-	want := tooBig + "\n  The image is 3.0 GB (3000000001 bytes), before qory adds Chromium, ffmpeg and the parsers.\n  The limit is 3.0 GB (3000000000 bytes)."
+	want := tooBig + "\n  The image is 3.0 GB (3000000001 bytes), before qory adds Docker, Chromium, ffmpeg and the parsers.\n  The limit is 3.0 GB (3000000000 bytes)."
 	if err == nil || err.Error() != want {
 		t.Fatalf("Build: %v", err)
 	}
@@ -1645,7 +1667,8 @@ cat "$src/env" > `+f.dir+`/proxy-env
 // reads a docker configuration with the proxies, so docker passes them to the build's
 // steps; every other docker command reads one without them, so docker create puts none
 // in the commands' container; and that container gets the proxies' variables and the
-// bundle, in both cases, from a folder bound read-only at /qory/proxy. A proxy with a
+// bundle, in both cases, from a folder bound read-only at /qory/proxy from the working
+// folder, as the helper is, and from nowhere else. A proxy with a
 // user comes without it, in the folder and in the build's docker configuration, of
 // every host; a proxy that has an @ but is not such a URL is left out of both, with one
 // line for its variable. A build that is not walled binds no such folder.
@@ -1668,8 +1691,8 @@ func TestBuildBehindAWallPassesTheWallsProxies(t *testing.T) {
 	f.set(t, "start.sh", `src=$(grep '^create' `+f.dir+`/docker.log | sed -n 's/.*source=\([^,]*\),target=\/qory\/proxy,readonly.*/\1/p')
 cat "$src/env" > `+f.dir+`/proxy-env
 cat "$src/ca.pem" > `+f.dir+`/proxy-ca
-grep -rlF `+secret+` "$TMPDIR" > `+f.dir+`/with-password
-ls "$TMPDIR"/*/docker-build/config.json "$TMPDIR"/*/proxy/env > `+f.dir+`/written
+grep -rlF `+secret+` "$TMPDIR" "$src" > `+f.dir+`/with-password
+ls "$TMPDIR"/*/docker-build/config.json "$src/env" > `+f.dir+`/written
 `)
 	var out, log bytes.Buffer
 	o := options(t, repository(t, shopConfig), &out, &log)
@@ -1721,6 +1744,13 @@ ls "$TMPDIR"/*/docker-build/config.json "$TMPDIR"/*/proxy/env > `+f.dir+`/writte
 	for _, l := range f.calls("docker") {
 		if strings.HasPrefix(l, "create") && (strings.Contains(l, "HTTP") || strings.Contains(l, "172.30.0.1")) {
 			t.Errorf("docker %s", l)
+		}
+		if strings.HasPrefix(l, "create --name "+testName+" ") {
+			mounts := regexp.MustCompile(`--mount (\S+)`).FindAllStringSubmatch(l, -1)
+			bind := regexp.MustCompile("^type=bind,source=" + regexp.QuoteMeta(o.Repository) + `/\.qory-run-files-[0-9]+/(qory|proxy),target=/qory/(qory|proxy),readonly$`)
+			if len(mounts) != 2 || !bind.MatchString(mounts[0][1]) || !bind.MatchString(mounts[1][1]) {
+				t.Errorf("docker %s binds %v", l, mounts)
+			}
 		}
 	}
 	// Not walled: no folder is bound.

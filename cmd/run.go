@@ -948,6 +948,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			var startsRan stageStarts
 			// previous is how the session before the next one ended, nil before session 2.
 			var previous *previousSession
+			// promptStarted is the workflow the prompt of a run with no run code starts,
+			// empty when it starts none.
+			var promptStarted string
 			// join is the spec of the session's join, after the image's switch, as
 			// [session.Run.Inside] reads it.
 			writeSessionInputs := func(join session.SessionSpec) error {
@@ -1121,6 +1124,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				}
 				extensions, commands, pins, pinFile = rep.Extensions, c.conf.Commands, c.runtimes, c.pinFile
 				planWorkflow, planType = planOf(fromCode, workflows)
+				// A session gets a Docker daemon only when its workflow sets docker: true and
+				// the session writes. Forager reads it from here on, the session's inputs too.
+				spec.Docker = fromCode != nil && !readsOnly(fromCode, workflows) && (&stack.Stack{Workflows: workflows}).DockerOf(fromCode.workflow)
 				if fromCode != nil {
 					// The steps before a session run before session 1 alone, behind the docker
 					// wall with the setup outside: anything else stops here, before the setup. A
@@ -1243,11 +1249,15 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				}
 				// A run with no run code gets qory.workflow when its prompt starts with the
 				// command of a workflow in the composed table, read from extra, before a wall
-				// rewrites the arguments.
+				// rewrites the arguments. Behind a wall, its session gets a Docker daemon by that
+				// workflow, as a run from a run code does; with no wall the agent has the
+				// machine's Docker.
 				if fromCode == nil {
 					if workflow, ok := promptWorkflow(renderer, rep, workflows, extra); ok {
 						inputs := newWorkflowInputs(workflows, workflow)
 						inputsPending.Workflow = &inputs
+						promptStarted = workflow
+						spec.Docker = walled && !workflowReadsOnly(workflows, workflow) && (&stack.Stack{Workflows: workflows}).DockerOf(workflow)
 					}
 				}
 				// A review join writes its inputs.json once its copy exists, see
@@ -1317,7 +1327,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					setup := reviewJoinSetup{
 						run: run, spec: &spec, workflow: fromCode.workflow, root: at.root, cwd: cwd, home: at.home,
 						branch: branch, in: in, suite: lastSuite, starts: lastStarts, folderCommands: fromCode.folderCommands(), noTest: commands.Test == "", copied: copied != nil,
-						number: n, runtime: name, img: run.Image(), findings: findings, res: c.res,
+						number: n, runtime: name, findings: findings, res: c.res,
 					}
 					plan, err := (*reviewJoinPlan)(nil), error(nil)
 					// The types have the send of the run documents, not of the harness's
@@ -1341,14 +1351,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				case later:
 					// Session 1 made the checkout's mounts, and checked them.
 				case readOnly:
-					// A run that builds opens in the build's image, which has nested Docker: its
-					// read rules check the image it switches to, see buildWork.
-					img := run.Image()
-					opened := &img
-					if building != nil {
-						opened = nil
-					}
-					if err := readOnlyCheckout(&spec, at.root, fromCode.workflow, opened, startedRun); err != nil {
+					if err := readOnlyCheckout(&spec, at.root, fromCode.workflow, startedRun); err != nil {
 						return false, err
 					}
 					// The checkout's mount is read-only by now, so any other mount that writes stops.
@@ -1551,7 +1554,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				}
 				s, err := hookJoinSpec(hookSpecParts{
 					spec: spec, sessionMounts: sessionMounts, home: at.home, root: at.root, workflow: fromCode.workflow,
-					runtime: name, img: run.Image(), launch: launch, args: args, onVariables: onVariablesBase, deny: serverNames,
+					runtime: name, launch: launch, args: args, onVariables: onVariablesBase, deny: serverNames,
 				}, home, limit)
 				if err != nil {
 					return session.SessionSpec{}, done, err
@@ -1676,22 +1679,15 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			}
 			// buildWork runs the build of a run that builds its image, once the harness is
 			// composed, see [runBuild.join]: the build join, dev.qory.run.built and the switch to
-			// the built image, and then, for a read run, the read rules' check of that image. No
-			// setup container runs yet, and no host step is open: the setup starts after the
-			// image's fetch, and the compose step has exited. The build has a separate limit,
-			// [devimage.Limit], and does not count in the setup's.
+			// the built image. No setup container runs yet, and no host step is open: the setup
+			// starts after the image's fetch, and the compose step has exited. The build has a
+			// separate limit, [devimage.Limit], and does not count in the setup's.
 			buildWork := func() error {
 				enter(stepBuild)
 				defer leaveOut(time.Now())
 				// The build's lines are its program's output: they go to stderr, masked, never to
 				// the status descriptor, as a hook's output does.
-				if err := building.join(ctx, run, buildLog(streams.errOut), record); err != nil {
-					return err
-				}
-				if readOnly {
-					return readImageChecked(fromCode.workflow, run.Image(), startedRun)
-				}
-				return nil
+				return building.join(ctx, run, buildLog(streams.errOut), record)
 			}
 			// hostWork is the run's work on this machine before its session joins, in two
 			// steps of the run's record: the fetch, when the run configuration lists
@@ -2389,7 +2385,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					}
 					// The review join binds its working folder in place of the checkout, so
 					// Inside reads the join's spec.
-					join, err := reviewJoinSpec(spec, at.root, fromCode.workflow, name, run.Image(), review.workspace())
+					join, err := reviewJoinSpec(spec, at.root, fromCode.workflow, name, review.workspace())
 					if err != nil {
 						return err
 					}
@@ -2425,7 +2421,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				}
 				// A review join that cannot be made stops the run here, before the join.
 				if reviewJoin {
-					_, err := reviewJoinSpec(spec, at.root, fromCode.workflow, name, run.Image(), review.workspace())
+					_, err := reviewJoinSpec(spec, at.root, fromCode.workflow, name, review.workspace())
 					return err
 				}
 				// The step results keep the rules that session 1's join checked, on this
@@ -2579,7 +2575,12 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				// The steps before the session run beside the setup container, which goes after
 				// them, once, also in a read run; then the session's artifact folder is emptied.
 				// A run from a run code always has a control plane, so the emptied folder holds
-				// no person's artifacts to copy in again.
+				// no person's artifacts to copy in again. With the manifest's start, the setup
+				// container goes before the first step instead: Forager starts no app beside
+				// it, since the app's pulls get the run's credentials.
+				if prepErr == nil && steps != nil && steps.manifest.Start != nil {
+					prepErr = removeSetupWork()
+				}
 				if prepErr == nil && steps != nil {
 					prepErr = stepsWork()
 				}
@@ -2708,7 +2709,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if fromCode != nil {
 					spec.ModelProviderCredentialName = fromCode.modelCredential
 				}
-				spec.After, spec.AfterTimeout = nil, 0
+				spec.After, spec.AfterTimeout, spec.AfterResultExit = nil, 0, 0
 				// The programs of a later session's hooks are read from git before its join, see
 				// [openHooks]; session 1's were read before its setup commands.
 				hooks := firstHooks
@@ -2717,14 +2718,14 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						break
 					}
 				}
-				suites := openSuites(ctx, suiteSetup{findings: findings, judges: sessionJudges, branch: branch, run: run, spec: &spec, runID: spec.RunID, walled: walled, readOnly: readOnly || reviewJoin, fullSuite: fullSuiteOf(fromCode), commands: commands, folderCommands: fromCode.folderCommands(), extensions: extensions, said: said, last: lastSuite, heads: heads, session: number, readsFault: outputs != nil || copied != nil && copied.submits})
+				suites := openSuites(ctx, suiteSetup{findings: findings, judges: sessionJudges, branch: branch, run: run, spec: &spec, runID: spec.RunID, walled: walled, readOnly: readOnly || reviewJoin, fullSuite: fullSuiteOf(fromCode), commands: commands, folderCommands: fromCode.folderCommands(), extensions: extensions, said: said, last: lastSuite, heads: heads, merges: merges.mergeCommits(), session: number, readsFault: outputs != nil || copied != nil && copied.submits})
 				closeRoute := route.open(number)
 				// The session's time limit counts from the agent's start, here, see [sessionDeadline].
 				deadline := sessionDeadline(time.Now(), left)
 				// A review join gets the read-only spec, and the session after it gets spec again.
 				joinSpec, joinErr := spec.SessionSpec, error(nil)
 				if reviewJoin {
-					joinSpec, joinErr = reviewJoinSpec(spec, at.root, fromCode.workflow, name, run.Image(), review.workspace())
+					joinSpec, joinErr = reviewJoinSpec(spec, at.root, fromCode.workflow, name, review.workspace())
 					// The last checks, on the final bind list and the places the join may write.
 					if joinErr == nil {
 						joinErr = review.check(joinSpec)
@@ -2746,6 +2747,13 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						checks.joining(joinModeOf(sessionJudges, reviewJoin), reviewed, workflow)
 						defer checks.joined()
 						res, err = joinSession(run, ctx, joinSpec)
+						docked := workflow
+						if fromCode == nil {
+							docked = promptStarted
+						}
+						if d := dockerRefused(err, docked, run.Image(), fromCode != nil); d != nil {
+							err = d
+						}
 					}()
 				} else {
 					res, err = nil, joinErr
@@ -3335,7 +3343,8 @@ type openedRun interface {
 	// and before the next-session request of a write run whose session keeps no work.
 	RemoveSetup(ctx context.Context) error
 	// RunStep runs one step of a step manifest in a step container, between joins and with
-	// no host step open; see [runSteps].
+	// no host step open, and StartApp and RemoveApp start and remove the app that the steps
+	// of a pass reach; see [runSteps].
 	stepRunner
 	// ContainerKept is whether a container of the run that can write its binds may still run:
 	// a removal of the agent's container or of the setup container failed. See
@@ -4020,7 +4029,8 @@ const wallOff = "none"
 // wall.image, as the name of one of them first and as a reference otherwise, and
 // starts the one the policy selects instead. The prefixes of wall.images_allow go to
 // Forager too: it starts an image a policy names by a reference pinned by digest only
-// under one of them, and under the default's runtime, so a list needs a default.
+// under one of them. The image starts under its entry's runtime and Docker, when the
+// entry gives a runtime, or else under the default's runtime, so a list needs a default.
 // selected is the image the policy this process holds selects, empty when it selects
 // none: qory refuses a selection by name Forager would refuse before the run, so it is
 // an input error, and leaves a reference to Forager. A run whose policy selects an
@@ -4076,10 +4086,11 @@ func enclose(spec *runSpec, r *config.Forager, o wallOptions, selected string, f
 		err = fmt.Errorf("%w; to build Qory's and check yours, see https://github.com/qoryai/qory/blob/main/docs/run.md#qorys-images", err)
 		return input(err)
 	}
-	if len(section.ImagesAllow) > 0 && spec.Image == "" {
-		return input(fmt.Errorf("wall.images_allow in %s needs a default image, which an image by reference starts under: --image, or wall.image", config.ForagerFileName))
+	if len(section.AllowedPrefixes()) > 0 && spec.Image == "" {
+		return input(fmt.Errorf("wall.images_allow in %s needs a default image: --image, or wall.image", config.ForagerFileName))
 	}
 	spec.ImagesAllow = section.ImagesAllow
+	spec.ImagePrefixes = section.ImagePrefixes
 	for _, i := range section.Images {
 		spec.Images = append(spec.Images, i.Session())
 	}
@@ -4367,6 +4378,30 @@ func (p passed) modes(path string) (writable, readOnly, changed bool) {
 		add(true)
 	}
 	return writable, readOnly, changed
+}
+
+// textImageWithoutDocker is the stop of a session whose workflow sets docker: true in a
+// run whose image has no Docker, with the image and the workflow.
+const textImageWithoutDocker = "Allow Docker for the image %s, or remove docker: true from the workflow %s (" + refusal.ImageWithoutDocker + ")"
+
+// dockerRefused words Forager's image_without_docker, the refusal of a join that asks
+// for a Docker daemon in a run whose image has no Docker, for the session of workflow.
+// The image is img's name, or Forager's reference when img has none. A run from a run
+// code adds that the code is used. It returns nil for any other error.
+func dockerRefused(err error, workflow string, img session.Image, fromCode bool) error {
+	var ref *session.Refusal
+	if !errors.As(err, &ref) || ref.Code != refusal.ImageWithoutDocker {
+		return nil
+	}
+	shown := accesskey.ShownName(img.Name, false)
+	if img.Name == "" && len(ref.Names) > 0 {
+		shown = ref.Names[0]
+	}
+	line := fmt.Sprintf(textImageWithoutDocker, shown, workflow)
+	if fromCode {
+		line += codeUsed
+	}
+	return errors.New(exports.HideValues(line))
 }
 
 // mountRefused words Forager's refusals of the run's places behind a wall for the
@@ -5346,15 +5381,21 @@ func newRelay() *cobra.Command {
 }
 
 // newNest builds the hidden nest verb, what the wall starts from the qory binary as the
-// entry point of a container whose image has a nested Docker: it runs as the
-// container's root, which the runtime maps to a user of the machine's that is not
-// root, starts dockerd on its socket alone, drops every capability and executes the
-// launch as the agent's user. Its arguments, --user uid:gid, -- and the launch, go to
-// [wall.Nest] as they are, so it parses no flag of its own. It returns only on an error.
+// entry point of a session's container with a Docker daemon, and of every container
+// under sysbox-runc: it runs as the container's root, which the runtime maps to a user
+// of the machine's that is not root. With --dir and the working folder, which the wall
+// passes, it starts dockerd and the filter on the daemon's socket, then starts the launch
+// as the agent's user and stays its parent; with --no-daemon it drops every capability
+// and executes the launch as the agent's user. Its arguments, --dir folder or
+// --no-daemon, --user uid:gid, -- and the launch, go to [wall.Nest] as they are, so it
+// parses no flag of its own. They are the last of the command line, as [wall.Nest] needs
+// to start the filter by running the same binary with --filter in their place. It returns
+// only on an error. Forager's app container runs it in the other modes of [wall.Nest],
+// such as --copy for the app's files.
 func newNest() *cobra.Command {
 	return &cobra.Command{
-		Use:                "nest --user uid:gid -- command [argument...]",
-		Short:              "Start nested Docker, then the agent as its user",
+		Use:                "nest (--dir folder | --no-daemon) --user uid:gid -- command [argument...]",
+		Short:              "Start the agent as its user, with nested Docker for --dir",
 		Hidden:             true,
 		Annotations:        map[string]string{inWall: "nest"},
 		DisableFlagParsing: true,

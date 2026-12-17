@@ -24,6 +24,7 @@ import (
 	"github.com/qoryai/forager/accesskey"
 	"github.com/qoryai/forager/event"
 	"github.com/qoryai/forager/gateway"
+	"github.com/qoryai/forager/refusal"
 	"github.com/qoryai/forager/server"
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/forager/wall"
@@ -528,6 +529,9 @@ type Nowhere struct {
 	OnAgentEnv  func([]string, error)
 	PolicyImage string
 	OnImage     func(session.Image)
+	// JoinImage, when not nil, gets the run's image at each join of a run without Real:
+	// the image the session starts in.
+	JoinImage func(session.Image)
 	// CloseErr, when not nil, is the error of the run's Close, which then returns no result.
 	CloseErr error
 	// WallKept is [session.Closed.WallKept] of the run's Close. A RemoveSetup that returns
@@ -570,6 +574,12 @@ type Nowhere struct {
 	// refusals that Forager makes: an open host step, a join, a closed run, and a setup
 	// container that is up and started without Unprivileged.
 	RunStep func(ctx context.Context, spec session.StepSpec) (*session.StepResult, error)
+	// StartApp, when not nil, is each StartApp of a run without Real, called after the
+	// refusals that Forager makes: an open host step, a closed run, an app container that
+	// is up and a setup container that is up. With StartApp nil, StartApp returns an
+	// error. A start that returns no error leaves the app container up until RemoveApp,
+	// and Join refuses while it is up, as Forager does.
+	StartApp func(ctx context.Context, spec session.AppSpec) (*session.AppResult, error)
 	// BuildJoin, when not nil, is the build join of a run without Real, a Join with
 	// SessionSpec.Build, called after the refusals Forager makes; nil returns
 	// [ErrJoinedNowhere]. With RealEnv and OnAgentEnv, OnAgentEnv gets the AgentEnv of the
@@ -694,8 +704,9 @@ type nowhere struct {
 	ended   bool
 	joining bool
 	// setupUp is whether the setup container is up: Setup starts it, RemoveSetup removes it.
-	// unprivileged is whether the last Setup had Unprivileged.
-	setupUp, unprivileged bool
+	// unprivileged is whether the last Setup had Unprivileged. appUp is whether the app
+	// container is up: StartApp starts it, RemoveApp removes it.
+	setupUp, unprivileged, appUp bool
 	// images and defaultImage are the open's Images and Image, which a switch reads.
 	images       []session.Image
 	defaultImage string
@@ -1003,10 +1014,22 @@ func (noRunAPI) RoundTrip(r *http.Request) (*http.Response, error) {
 
 // Join is Forager's of a run with Real. Any other run keeps Forager's rules of a build
 // join: it comes first, once, with no setup container up, and no other join comes before
-// the switch; then it is [Nowhere.BuildJoin] for a build join.
+// the switch; then it is [Nowhere.BuildJoin] for a build join. It also refuses Docker in a
+// run whose image has none, image_without_docker, as Forager does.
 func (n *nowhere) Join(ctx context.Context, spec session.SessionSpec) (*session.Result, error) {
 	if !n.values.Real {
+		img := n.image
+		if n.at != nil {
+			img = n.at.run.Image()
+		}
+		if n.values.JoinImage != nil {
+			n.values.JoinImage(img)
+		}
 		switch {
+		case n.appUp:
+			return nil, errors.New("Call RemoveApp before the join: the app container runs.")
+		case spec.Docker && !img.Docker:
+			return nil, refusal.New(refusal.ImageWithoutDocker, refusal.Shown(img.Ref), "Leave SessionSpec.Docker false, or open the run in an image with Docker: the run's image has no Docker")
 		case n.maybeBuilt:
 			return nil, errMaybeBuilt
 		case slices.Contains(spec.Variables.Deny, "*"):
@@ -1169,6 +1192,45 @@ func (n *nowhere) RunStep(ctx context.Context, spec session.StepSpec) (*session.
 		return n.values.RunStep(ctx, spec)
 	}
 	return nil, errors.New("this test run runs no step")
+}
+
+// StartApp is Forager's for a run with Real. Any other run refuses the start as Forager
+// does: while a host step is open, after Close, while the app container or a setup
+// container is up. Then it is [Nowhere.StartApp], or, with none, an error.
+func (n *nowhere) StartApp(ctx context.Context, spec session.AppSpec) (*session.AppResult, error) {
+	if n.values.Real {
+		return n.at.run.StartApp(ctx, spec)
+	}
+	switch {
+	case n.open != nil:
+		return nil, fmt.Errorf("exit step %d before the app's start", n.open.n)
+	case n.ended:
+		return nil, errNowhereClosed
+	case n.appUp:
+		return nil, errors.New("Call RemoveApp before you start the app again: the app container runs.")
+	case n.setupUp:
+		return nil, errors.New("Call RemoveSetup before you start the app: the setup container would get credentials while the app's images are pulled.")
+	}
+	n.note("start " + spec.Name)
+	if n.values.StartApp == nil {
+		return nil, errors.New("this test run starts no app")
+	}
+	res, err := n.values.StartApp(ctx, spec)
+	n.appUp = err == nil
+	return res, err
+}
+
+// RemoveApp is Forager's for a run with Real. Any other run removes the app container
+// that StartApp left up, and does nothing with none.
+func (n *nowhere) RemoveApp(ctx context.Context) error {
+	if n.values.Real {
+		return n.at.run.RemoveApp(ctx)
+	}
+	if n.appUp {
+		n.note("remove app")
+		n.appUp = false
+	}
+	return nil
 }
 
 // ContainerKept is [Nowhere.ContainerKept] until the close and [Nowhere.WallKept] after it, and

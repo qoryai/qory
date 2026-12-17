@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/qoryai/forager/event"
@@ -73,6 +74,10 @@ type baseMerge struct {
 	// results is what the last merges did in the folder of each change request other than the
 	// working folder, by its index in branch's repositories.
 	results map[int]preparation.MergeResult
+	// commits is the merge commit that the last merges made in each folder, by its folder
+	// relative to the working folder: the full suite of a session that starts there and
+	// makes no commit still runs, see [suite.ExitMergeRed].
+	commits map[string]string
 	// committed is whether the hook of the last push ran, so the commit step had ended; and
 	// abortTried whether an abort ran in the commit step, which the close does not run again.
 	committed, abortTried bool
@@ -140,6 +145,12 @@ func (m *baseMerge) merge(ctx context.Context, w io.Writer, i int, base []string
 		return err
 	}
 	m.merged = m.merged || result.State == preparation.MergeMerged
+	if result.State == preparation.MergeMerged {
+		if m.commits == nil {
+			m.commits = map[string]string{}
+		}
+		m.commits[r.Dir] = headCommit(ctx, filepath.Join(m.dir, filepath.FromSlash(r.Dir)))
+	}
 	switch {
 	case result.State != preparation.MergeConflicted:
 	case r.Dir == ".":
@@ -173,7 +184,7 @@ func conflictList(paths []string, shown func(string) string) string {
 // m.held, no merge runs, and the push step follows the first step at once.
 func (m *baseMerge) inPush(w *stepLines, stopped func() bool, pushName string) func(context.Context, string, []string, proxygit.Proxy) error {
 	return func(ctx context.Context, _ string, base []string, read proxygit.Proxy) error {
-		m.result, m.results, m.err, m.committed, m.merged = preparation.MergeResult{}, nil, nil, true, false
+		m.result, m.results, m.err, m.committed, m.merged, m.commits = preparation.MergeResult{}, nil, nil, true, false, nil
 		if m.held {
 			return w.switchTo(m.run, nil, stopped, event.StepPush, pushName)
 		}
@@ -197,7 +208,7 @@ func (m *baseMerge) inPush(w *stepLines, stopped func() bool, pushName string) f
 // before the first session, and after a review join. A failure is the step's error; a host
 // proxy that did not open ends the run with forge_unreachable.
 func (m *baseMerge) step(ctx context.Context, stopped func() bool) error {
-	m.merged = false
+	m.merged, m.commits = false, nil
 	for _, i := range mergedFolders(m.branch) {
 		err := inStep(m.run, m.stderr, event.StepMerge, m.stepName(i), stopped, func(w io.Writer) error {
 			h, err := m.run.HostProxy()
@@ -216,6 +227,14 @@ func (m *baseMerge) step(ctx context.Context, stopped func() bool) error {
 		}
 	}
 	return nil
+}
+
+// mergeCommits is m.commits, nil for a nil m: a run that merges no base.
+func (m *baseMerge) mergeCommits() map[string]string {
+	if m == nil {
+		return nil
+	}
+	return m.commits
 }
 
 // pushMerge pushes qory's merge commits that [baseMerge.step] made, in a step of kind push,

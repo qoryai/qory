@@ -582,23 +582,20 @@ func TestRemoveCopyKeepsTheReportsAndRemoveTakesAll(t *testing.T) {
 	(&reviewJoinPlan{}).remove()
 }
 
-// TestAReviewJoinThatCannotRunStopsBeforeAnyFolder: a runtime other than claude, an image
-// with an inner Docker daemon, a setup inside the agent's container and a run with no wall
-// stop at the plan's first check, before the plan makes its copy, working folder or
+// TestAReviewJoinThatCannotRunStopsBeforeAnyFolder: a runtime other than claude, a setup
+// inside the agent's container and a run with no wall stop at the plan's first check, before the plan makes its copy, working folder or
 // reports folder.
 func TestAReviewJoinThatCannotRunStopsBeforeAnyFolder(t *testing.T) {
 	for _, c := range []struct {
 		name    string
 		runtime string
-		img     session.Image
 		inside  bool
 		noWall  bool
 		want    string
 	}{
-		{"codex", "codex", session.Image{}, false, false, "qory has no argument that limits a review session's tools on codex,\n  so the review did not start" + codeUsed},
-		{"nested Docker", "claude", session.Image{Docker: true}, false, false, "The run's image runs an inner Docker daemon, so the review did not start\n  A read-only review session cannot run beside it" + codeUsed},
-		{"setup inside", "claude", session.Image{}, true, false, "The workflow review-changes only reads the checkout and wall.setup is inside,\n  so the review did not start\n  A setup inside runs in the agent's container, which sees the checkout read-only" + codeUsed},
-		{"no wall", "claude", session.Image{}, false, true, "The workflow review-changes only reads the checkout and the run has no wall,\n  so the review did not start\n  A run with no wall mounts nothing read-only" + codeUsed},
+		{"codex", "codex", false, false, "qory has no argument that limits a review session's tools on codex,\n  so the review did not start" + codeUsed},
+		{"setup inside", "claude", true, false, "The workflow review-changes only reads the checkout and wall.setup is inside,\n  so the review did not start\n  A setup inside runs in the agent's container, which sees the checkout read-only" + codeUsed},
+		{"no wall", "claude", false, true, "The workflow review-changes only reads the checkout and the run has no wall,\n  so the review did not start\n  A run with no wall mounts nothing read-only" + codeUsed},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			parent := t.TempDir()
@@ -616,7 +613,7 @@ func TestAReviewJoinThatCannotRunStopsBeforeAnyFolder(t *testing.T) {
 			}
 			_, err := planReviewJoin(t.Context(), reviewJoinSetup{
 				spec: spec, workflow: "review-changes", root: "/checkout", cwd: "/checkout", in: in,
-				number: 2, runtime: c.runtime, img: c.img,
+				number: 2, runtime: c.runtime,
 			})
 			if err == nil || err.Error() != c.want {
 				t.Errorf("the plan returned %v, want %q", err, c.want)

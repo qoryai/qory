@@ -151,7 +151,7 @@ func TestTheSuiteOfAChangeRequestsFolderJoinsTheAfterStep(t *testing.T) {
 	var after []string
 	p.mountsOf = func(spec session.SessionSpec) { after = spec.After }
 	r := p.run(t, func(dir string) { writeFile(t, filepath.Join(dir, "page.md"), "one\n") }, nil)
-	if len(after) != 14 || after[4] != suiteTest || !slices.Equal(after[9:12], []string{".qory/change-requests/" + name, name, "npm ci && make web"}) {
+	if len(after) != 16 || after[4] != suiteTest || !slices.Equal(after[10:13], []string{".qory/change-requests/" + name, name, "npm ci && make web"}) {
 		t.Errorf("After = %q, want the folder's suite after the working folder's\n%s", after, r.out)
 	}
 }

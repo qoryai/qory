@@ -41,6 +41,9 @@ type fakeClones struct {
 	// fail, when not nil, is called before each clone, and an error it returns is the
 	// clone's.
 	fail func() error
+	// appSecond is second of each AppCopy, and appAvoid avoid of the last.
+	appSecond []bool
+	appAvoid  []string
 }
 
 func (f *fakeClones) First(_ context.Context, id, dir string) (*stepclone.Clone, error) {
@@ -49,6 +52,21 @@ func (f *fakeClones) First(_ context.Context, id, dir string) (*stepclone.Clone,
 
 func (f *fakeClones) Second(_ context.Context, id, dir string) (*stepclone.Clone, error) {
 	return f.make(passSecond, id, dir)
+}
+
+// AppCopy makes the app copy as a clone of pass "app first" or "app second", and records
+// second of each call and avoid of the last.
+func (f *fakeClones) AppCopy(_ context.Context, dir string, second bool, avoid []string) (*stepclone.Clone, error) {
+	f.appSecond, f.appAvoid = append(f.appSecond, second), avoid
+	pass := passFirst
+	if second {
+		pass = passSecond
+	}
+	c, err := f.make("app "+pass, "", dir)
+	if c != nil {
+		c.Binds = nil
+	}
+	return c, err
 }
 
 func (f *fakeClones) SetCaseCause(string) {}
@@ -85,14 +103,37 @@ func (f *fakeClones) make(pass, id, dir string) (*stepclone.Clone, error) {
 	return c, nil
 }
 
-// fakeStepRun is a run whose RunStep records each spec and calls do.
+// fakeStepRun is a run whose RunStep records each spec and calls do. StartApp records each
+// spec and calls start; calls has each step's name, "start <name>" of each StartApp and
+// "remove app" of each RemoveApp, in order. SetupEnv returns env.
 type fakeStepRun struct {
 	specs []session.StepSpec
 	do    func(ctx context.Context, spec session.StepSpec) (*session.StepResult, error)
+	apps  []session.AppSpec
+	start func(ctx context.Context, spec session.AppSpec) (*session.AppResult, error)
+	calls []string
+	env   []string
 }
+
+func (r *fakeStepRun) StartApp(ctx context.Context, spec session.AppSpec) (*session.AppResult, error) {
+	r.apps = append(r.apps, spec)
+	r.calls = append(r.calls, "start "+spec.Name)
+	if r.start == nil {
+		return nil, errors.New("this test starts no app")
+	}
+	return r.start(ctx, spec)
+}
+
+func (r *fakeStepRun) RemoveApp(context.Context) error {
+	r.calls = append(r.calls, "remove app")
+	return nil
+}
+
+func (r *fakeStepRun) SetupEnv(session.SessionSpec) ([]string, error) { return r.env, nil }
 
 func (r *fakeStepRun) RunStep(ctx context.Context, spec session.StepSpec) (*session.StepResult, error) {
 	r.specs = append(r.specs, spec)
+	r.calls = append(r.calls, spec.Name)
 	if r.do == nil {
 		return exited(0, "ok\n"), nil
 	}

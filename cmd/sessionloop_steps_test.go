@@ -292,6 +292,37 @@ func TestTheStepsRunBeforeTheSessionThatReadsTheirResults(t *testing.T) {
 	}
 }
 
+// TestTheSetupGoesBeforeTheAppOfAManifestWithStart: with the manifest's start, the setup
+// container goes before the app's start, and so before the first step, which reaches the
+// app at its address; the app container goes before the session joins.
+func TestTheSetupGoesBeforeTheAppOfAManifestWithStart(t *testing.T) {
+	lock := `{"criteria": {"version": 3}, "step_manifest": {"steps": [{"id": "check", "command": "sh run.sh", ` +
+		`"result_file": "out/check.json", "minutes": 5, "read_only": []}], "start": {"command": "sh start.sh", "port": 8080, "minutes": 5}}}`
+	s := newStepsRepo(t, nil, lockOf{lock, "write-checks"})
+	s.startApp = func(context.Context, session.AppSpec) (*session.AppResult, error) {
+		return &session.AppResult{Address: "qory-app:8080"}, nil
+	}
+	r := s.run(t, nil, nil)
+	if r.err != nil {
+		t.Fatalf("%v\n%s", r.err, r.out)
+	}
+	var calls []string
+	for _, c := range r.calls {
+		if c == "setup" || c == "remove setup" || c == "remove app" || strings.HasPrefix(c, "run step ") || strings.HasPrefix(c, "start app ") {
+			calls = append(calls, c)
+		}
+	}
+	if want := []string{"setup", "remove setup", "start app start/first", "run step first/check", "remove app"}; !slices.Equal(calls[:min(len(calls), 5)], want) {
+		t.Errorf("calls %q, want %q first", calls, want)
+	}
+	if len(s.specs) != 1 || !slices.Contains(s.specs[0].Command, "http://qory-app:8080/") {
+		t.Errorf("the steps %+v, want one with the app's address", s.specs)
+	}
+	if s.session == nil {
+		t.Errorf("the session did not join\n%s", r.out)
+	}
+}
+
 // TestNothingBeforeTheSessionWritesWhatItReads is what the session relies on: a step and a
 // setup command cannot write the step results, source.json among them, the session's
 // $QORY_HARNESS_HOME or inputs.json, or its artifact folder. Each step container binds its

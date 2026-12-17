@@ -81,10 +81,9 @@ type reviewJoinSetup struct {
 	// copied is whether the run works in a copy of the checkout, see [runCopy].
 	copied bool
 	// number is the number of the review session, from 1, which is in the names of the
-	// folders of the join. runtime is the runtime's name and img the run's image.
+	// folders of the join. runtime is the runtime's name.
 	number  int
 	runtime string
-	img     session.Image
 	// findings is the run's findings, nil for a run that reads none: the diff then starts at
 	// the run's start and the session has no previous_findings. res is the composed harness
 	// of the session, which lists the reviewers of its group.
@@ -315,13 +314,13 @@ func (p *reviewJoinPlan) workspace() reviewWorkspace {
 
 // planReviewJoin makes the plan of a review join and its folders, and returns the first
 // error. The cheap stops come before any folder: a run that cannot join a review session
-// (no wall, a runtime other than claude, nested Docker, a setup inside the agent's
-// container), no run API or no round of the stage, no suite result file of the reviewed
-// commit when the checkout's commands set a test and the session made a commit, and a wall
+// (no wall, a runtime other than claude, a setup inside the agent's container), no run
+// API or no round of the stage, no suite result file of the reviewed commit when the
+// checkout's commands set a test and the session made a commit, and a wall
 // user whose uid is not qory's. The review session never starts without its round, or
 // without such a suite result file for a commit that the session made.
 func planReviewJoin(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, error) {
-	if _, err := readOnlyJoin(*s.spec, s.root, s.workflow, s.runtime, s.img); err != nil {
+	if _, err := readOnlyJoin(*s.spec, s.root, s.workflow, s.runtime); err != nil {
 		return nil, err
 	}
 	rt, _ := render.Lookup(s.runtime)

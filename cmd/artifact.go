@@ -65,8 +65,9 @@ var checkoutWritable = canWrite
 // runStartFolder returns the folder that the run's container started in. Forager starts
 // the container with --workdir at the checkout or a folder in it, and the container's
 // first process stays there, so no cd in the agent's shell changes the value. The value
-// is empty outside a wall, and on an image with nested Docker, where process 1 runs as
-// root and the agent's user cannot read its link; a read run has no nested Docker. A
+// is empty outside a wall, and under sysbox-runc: there every session's container starts
+// as its root, a session with no Docker daemon too, so process 1 is root's and the
+// agent's user cannot read its link. Forager passes the start folder in no other way. A
 // process is in a wall when it is the qory at [wall.HelperPath]; elsewhere process 1 is
 // the machine's. A variable for the tests.
 var runStartFolder = func() string {
@@ -1208,9 +1209,9 @@ func checkoutRoot() (string, error) {
 }
 
 // storeRoot returns the checkout of the store. In a wall it is the checkout of
-// [runStartFolder], so each command of the run finds one store from any folder. On an
-// image with nested Docker, and with no wall, it is the checkout that the working
-// directory is in.
+// [runStartFolder], so each command of the run finds one store from any folder. Under
+// sysbox-runc, a read run and a review join included, and with no wall, it is the
+// checkout that the working directory is in.
 func storeRoot() (string, error) {
 	if os.Getenv(envRunAPI) != "" {
 		if start := runStartFolder(); start != "" {

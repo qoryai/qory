@@ -346,9 +346,15 @@ type ForagerWall struct {
 	// selects among them by name.
 	Images []ForagerImage
 	// ImagesAllow are the prefixes of the references pinned by digest a run's policy may
-	// name its image by, Forager's OpenSpec.ImagesAllow; nil allows no reference. A list
-	// needs a default image, Image or --image.
+	// name its image by, the string entries of wall.images_allow and Forager's
+	// OpenSpec.ImagesAllow; an image under one starts under the default's runtime, with
+	// no nested Docker. Nil allows no reference by these. A list needs a default image,
+	// Image or --image.
 	ImagesAllow []string
+	// ImagePrefixes are the mapping entries of wall.images_allow, in the file's order,
+	// Forager's OpenSpec.ImagePrefixes: more prefixes, each with the runtime and nested
+	// Docker an image under it starts with. A list needs a default image too.
+	ImagePrefixes []session.ImagePrefix
 	// PrebuildImage is the name of the entry of Images that a run that builds its
 	// target's image opens in: one with nested Docker, and so a runtime. Empty is none:
 	// such a run stops with machine_setup_invalid before any container starts.
@@ -506,8 +512,8 @@ type foragerFile struct {
 		// EngineProxyFile is read as a path alone; qory run reads the file.
 		EngineProxyFile *string `yaml:"engine_proxy_file"`
 
-		// ImagesAllow is read as a node, so an entry that is not a string is refused
-		// by its index.
+		// ImagesAllow is read as a node, so an entry that is neither a string nor a
+		// mapping is refused by its index.
 		ImagesAllow yaml.Node `yaml:"images_allow,omitempty"`
 	} `yaml:"wall,omitempty"`
 	Pool *poolSection `yaml:"pool,omitempty"`
@@ -784,7 +790,7 @@ func LoadForagerIn(dir string) (*Forager, error) {
 				return nil, err
 			}
 		}
-		if r.Wall.ImagesAllow, err = readImagesAllow(path, &w.ImagesAllow); err != nil {
+		if r.Wall.ImagesAllow, r.Wall.ImagePrefixes, err = readImagesAllow(path, &w.ImagesAllow); err != nil {
 			return nil, err
 		}
 		if w.PrebuildImage != nil {
@@ -1983,8 +1989,12 @@ func (r *Forager) Rows() []Row {
 		for _, i := range r.Wall.Images {
 			rows = append(rows, Row{"wall.images." + accesskey.ShownName(i.Name, false), imageRow(i), origin})
 		}
-		if len(r.Wall.ImagesAllow) > 0 {
-			rows = append(rows, Row{"wall.images_allow", strings.Join(exports.Values(r.Wall.ImagesAllow), ", "), origin})
+		if len(r.Wall.AllowedPrefixes()) > 0 {
+			shown := exports.Values(r.Wall.ImagesAllow)
+			for _, p := range r.Wall.ImagePrefixes {
+				shown = append(shown, imagePrefixRow(p))
+			}
+			rows = append(rows, Row{"wall.images_allow", strings.Join(shown, ", "), origin})
 		}
 		if r.Wall.PrebuildImage != "" {
 			rows = append(rows, Row{"wall.prebuild_image", accesskey.ShownName(r.Wall.PrebuildImage, false) + " (wall.images." + accesskey.ShownName(r.Wall.PrebuildImage, false) + ")", origin})

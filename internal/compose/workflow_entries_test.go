@@ -2,6 +2,7 @@ package compose_test
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -126,5 +127,41 @@ func TestACheckoutsExcludeOfThePrefixedSkillDoesNotCount(t *testing.T) {
 		if strings.Join(got, " ") != want {
 			t.Errorf("with %q: %v, want %s", more, got, want)
 		}
+	}
+}
+
+// TestDockerOnAReadWorkflowIsRefused is docker: true on a workflow whose access is read or
+// left out: the compose is refused with the fix first and the cause after it, though the
+// workflow's skill ships. docker: true on a workflow that writes, with or without a push,
+// composes and reads as true.
+func TestDockerOnAReadWorkflowIsRefused(t *testing.T) {
+	const head = "apiVersion: qory.dev/v1alpha1\nmodules:\n  - name: core\n    source: {path: modules/core}\nworkflows:\n  fix:\n    name: Fix\n"
+	for _, access := range []string{"", "    access: read\n"} {
+		dir := writeTree(t, map[string]string{
+			stack.FileName:                     head + access + "    docker: true\n",
+			"modules/core/skills/fix/SKILL.md": "text\n",
+		})
+		file := filepath.Join(dir, stack.FileName)
+		_, err := loadFor(file, "claude")
+		want := "Remove docker: true from the workflow fix, or give it write access.\n" +
+			"  A read session gets no Docker daemon, and the access of fix is read.\n" +
+			"  workflows.fix is in " + file + "."
+		if err == nil || err.Error() != want {
+			t.Errorf("access %q:\n%v\nwant:\n%s", access, err, want)
+		}
+	}
+	for _, access := range []string{"write", "write-no-push"} {
+		res, err := composeTree(t, map[string]string{
+			stack.FileName:                     head + "    access: " + access + "\n    docker: true\n",
+			"modules/core/skills/fix/SKILL.md": "text\n",
+		})
+		if err != nil {
+			t.Errorf("access %s: %v", access, err)
+			continue
+		}
+		if !res.Stack.DockerOf("fix") {
+			t.Errorf("access %s: docker is false, want true", access)
+		}
+		res.Close()
 	}
 }

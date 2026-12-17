@@ -25,16 +25,21 @@ import (
 	"github.com/qoryai/qory/internal/stepmanifest"
 )
 
-// stepRunner is what [runSteps] needs of the run: [session.Run.RunStep].
+// stepRunner is what [runSteps] needs of the run: [session.Run.RunStep], and for a
+// manifest with start, StartApp, RemoveApp and SetupEnv of [session.Run].
 type stepRunner interface {
 	RunStep(ctx context.Context, spec session.StepSpec) (*session.StepResult, error)
+	StartApp(ctx context.Context, spec session.AppSpec) (*session.AppResult, error)
+	RemoveApp(ctx context.Context) error
+	SetupEnv(spec session.SessionSpec) ([]string, error)
 }
 
-// stepClones makes the folder that one step runs in, as [*stepclone.Clones] does.
-// SetCaseCause is called once, before the first clone.
+// stepClones makes the folder that one step runs in, and the app copy of a pass, as
+// [*stepclone.Clones] does. SetCaseCause is called once, before the first clone.
 type stepClones interface {
 	First(ctx context.Context, id, dir string) (*stepclone.Clone, error)
 	Second(ctx context.Context, id, dir string) (*stepclone.Clone, error)
+	AppCopy(ctx context.Context, dir string, second bool, avoid []string) (*stepclone.Clone, error)
 	SetCaseCause(line string)
 }
 
@@ -77,6 +82,10 @@ type stepsRun struct {
 	// Limits, which each step container gets as the setup container does.
 	foragerFiles, written []string
 	limits                wall.Limits
+	// spec is the spec of the session after the steps, for a manifest with start: the app
+	// container gets SetupEnv of it, the image resolver its HarnessHome, and the app copy
+	// lies outside its Dir and its writable mounts.
+	spec session.SessionSpec
 }
 
 // stepStop is a step that did not run, or that qory stopped: the step, as <pass>/<id>, and
@@ -160,6 +169,10 @@ const (
 	textStepDisk = "Check this machine's disk, then run again: "
 )
 
+// textStepCopyRemove is the line of a step's copy, or of a pass's app copy, that qory could
+// not remove.
+const textStepCopyRemove = textStepDisk + "qory could not remove the copy of a step.\nThe step is %s/%s.\n%w"
+
 // Lines of a step's home folder that qory could not make or remove.
 const (
 	textStepHomeMake   = textStepDisk + "qory could not make a step's home folder.\nThe step is %s/%s.\n%w"
@@ -201,6 +214,11 @@ const textInstallLogCut = "[qory] The installs wrote more than 1 MiB of output: 
 // deadline, the run's time limit, has passed, the step that runs and each step left get
 // a stop line, and no further step runs.
 //
+// With the manifest's start, each pass first starts its app, see [stepsRun.startApp]. When
+// it started, the command of each step of the pass gets its address in QORY_APP_ADDRESS,
+// and the app container goes after the pass's last step. When it did not, each step of
+// the pass gets the start's stop line and does not run.
+//
 // The results are written to a private folder beside the final one and renamed into place
 // once complete, files 0444 and folders 0555: a returned folder has source.json and a
 // result.json for every step of both passes. Any other error leaves no folder.
@@ -240,6 +258,12 @@ func runSteps(ctx context.Context, s stepsRun) (folder string, stops []stepStop,
 	}
 	timeUp := false
 	for _, p := range passes {
+		var app passApp
+		if s.manifest.Start != nil {
+			if app, err = s.startApp(ctx, p.name, p.ids, filepath.Join(staging, p.name), clonesDir); err != nil {
+				return "", nil, err
+			}
+		}
 		for _, id := range p.ids {
 			step, ok := s.step(id)
 			if !ok {
@@ -257,15 +281,26 @@ func runSteps(ctx context.Context, s stepsRun) (folder string, stops []stepStop,
 				timeUp = true
 			}
 			var rec stepRecord
-			if timeUp {
+			switch {
+			case timeUp:
 				rec = stoppedRecord(id, p.name, textStepTimeBefore)
-			} else if rec, err = s.runOne(ctx, p.name, step, out, clonesDir); err != nil {
-				return "", nil, err
+			case app.cause != "":
+				rec = stoppedRecord(id, p.name, app.cause)
+			default:
+				if rec, err = s.runOne(ctx, p.name, step, out, clonesDir, app.address); err != nil {
+					return "", nil, err
+				}
 			}
 			if rec.Stop != nil {
 				stops = append(stops, stepStop{step: p.name + "/" + id, line: rec.line})
 			}
 			if err := writeJSONFile(filepath.Join(out, "result.json"), rec); err != nil {
+				return "", nil, err
+			}
+		}
+		// After the run's time limit too: the app container goes before the next pass.
+		if app.address != "" {
+			if err := s.run.RemoveApp(context.WithoutCancel(ctx)); err != nil {
 				return "", nil, err
 			}
 		}
@@ -294,8 +329,9 @@ func (s stepsRun) step(id string) (stepmanifest.Step, bool) {
 
 // runOne runs step in pass, writes its log and its Result file to out, and returns its
 // result.json. The clone and the step's home folder are made in clonesDir and removed
-// before runOne returns.
-func (s stepsRun) runOne(ctx context.Context, pass string, step stepmanifest.Step, out, clonesDir string) (rec stepRecord, err error) {
+// before runOne returns. address is the URL of the pass's app, which the step's command
+// gets in QORY_APP_ADDRESS through [appInFolder], "" for none.
+func (s stepsRun) runOne(ctx context.Context, pass string, step stepmanifest.Step, out, clonesDir, address string) (rec stepRecord, err error) {
 	repo, ok := s.repoDir(step.Repository)
 	if !ok {
 		return stepRecord{}, fmt.Errorf(textStepBug+"a step has no repository.\nThe repository is %s.", stepText(step.Repository))
@@ -324,8 +360,7 @@ func (s stepsRun) runOne(ctx context.Context, pass string, step stepmanifest.Ste
 	home := dir + stepHomeSuffix
 	defer func() {
 		if rmErr := runcopy.RemoveFolder(clone.Dir); rmErr != nil && err == nil {
-			err = fmt.Errorf(textStepDisk+"qory could not remove the copy of a step.\nThe step is %s/%s.\n%w",
-				pass, stepText(step.ID), rmErr)
+			err = fmt.Errorf(textStepCopyRemove, pass, stepText(step.ID), rmErr)
 		}
 		if rmErr := runcopy.RemoveFolder(home); rmErr != nil && err == nil {
 			err = fmt.Errorf(textStepHomeRemove, pass, stepText(step.ID), rmErr)
@@ -351,7 +386,11 @@ func (s stepsRun) runOne(ctx context.Context, pass string, step stepmanifest.Ste
 	rec = stepRecord{ID: step.ID, Pass: pass, State: "ran", Install: installs,
 		ReadOnly: make([]stepPlaceHash, len(step.ReadOnly))}
 	if !failed {
-		res, runErr := s.run.RunStep(ctx, s.stepSpec(pass+"/"+step.ID, inFolder(repo, step.Command), clone, home, step.Minutes))
+		command := inFolder(repo, step.Command)
+		if address != "" {
+			command = []string{"/bin/sh", "-c", appInFolder, "sh", stepHome, repo, step.Command, address}
+		}
+		res, runErr := s.run.RunStep(ctx, s.stepSpec(pass+"/"+step.ID, command, clone, home, step.Minutes))
 		if res != nil {
 			if err := writeStepLog(filepath.Join(out, "log"), res.Output, res.OutputCut, textStepLogCut); err != nil {
 				return stepRecord{}, err

@@ -1160,3 +1160,133 @@ func TestFoldsCaseLeavesNoProbe(t *testing.T) {
 		t.Errorf("the file at the probe's name has %q, %v; want it kept", data, err)
 	}
 }
+
+// TestAppCopyIsTheCommitOrThePutBackState makes the app copy of the first pass at the
+// commit under review and that of the second pass in the put-back state, as the step
+// clones have them, with no binds.
+func TestAppCopyIsTheCommitOrThePutBackState(t *testing.T) {
+	web := newHistory(t, webBase, webHead)
+	clones, err := New(manifest([]stepmanifest.Place{{Path: "checks/run.sh"}}, []stepmanifest.Base{{Commit: web.base}},
+		[]stepmanifest.Place{{Path: "checks"}}, []stepmanifest.Place{{Path: "checks/keep.txt"}}),
+		[]Repository{{Name: runName, Dir: ".", Commit: web.head, Source: web.source}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	back := files{
+		"checks/run.sh":   "locked head\n",
+		"checks/data.txt": "data base\n",
+		"checks/old.txt":  "old\n",
+		"checks/keep.txt": "keep head\n",
+		"linked":          "-> lib",
+		"was-link/b.txt":  "b\n",
+		"lib/code.txt":    "code head\n",
+	}
+	for _, c := range []struct {
+		name   string
+		second bool
+		want   files
+	}{{"first", false, webHead}, {"second", true, back}} {
+		dir := filepath.Join(t.TempDir(), "app")
+		got, err := clones.AppCopy(t.Context(), dir, c.second, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if got.Dir != dir || got.Binds != nil || got.Missing != nil {
+			t.Errorf("%s: the copy is %+v; want the folder %s with no binds", c.name, got, dir)
+		}
+		checkTree(t, dir, c.want)
+	}
+}
+
+// TestAppCopyStopsAsTheClones stops the app copy where the step clones stop: on a volume
+// that ignores case for both passes, and on a changed .gitattributes for the second. It
+// leaves no folder.
+func TestAppCopyStopsAsTheClones(t *testing.T) {
+	plain := files{"checks/run.sh": "run\n", "checks/.gitattributes": "*.sh text\n"}
+	h := newHistory(t, plain, merge(plain, files{"checks/.gitattributes": "* -text\n"}))
+	clones, err := New(manifest([]stepmanifest.Place{{Path: "checks/run.sh"}}, []stepmanifest.Base{{Commit: h.base}},
+		[]stepmanifest.Place{{Path: "checks"}}, nil), []Repository{{Name: runName, Dir: ".", Commit: h.head,
+		Source: h.source}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(name string, second bool, first string) {
+		t.Helper()
+		dir := filepath.Join(t.TempDir(), "app")
+		_, err := clones.AppCopy(t.Context(), dir, second, nil)
+		var stop *Stop
+		if !errors.As(err, &stop) || !strings.HasPrefix(stop.Line, first+"\n") {
+			t.Errorf("%s: error %v; want a stop that starts %q", name, err, first)
+		}
+		if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+			t.Errorf("%s: the copy is left: %v", name, err)
+		}
+	}
+	check("second, .gitattributes", true, "Undo the change to .gitattributes or .gitmodules for a second run.")
+	withCase(t, func(string) (bool, error) { return true, nil })
+	const caseFix = "Run on Linux, or put the run folder on a case-sensitive volume, then run again."
+	check("first, case", false, caseFix)
+}
+
+// TestAppCopyStopsOnAPlaceThatAContainerUses refuses an app copy that is, lies inside or
+// holds a place to avoid, also through a link to it, or a place that cannot be resolved,
+// makes no copy, and makes one beside those places.
+func TestAppCopyStopsOnAPlaceThatAContainerUses(t *testing.T) {
+	h := newHistory(t, files{"run.sh": "base\n"}, files{"run.sh": "head\n"})
+	clones, err := New(&stepmanifest.Manifest{Steps: []stepmanifest.Step{{ID: "build", Command: "true",
+		ResultFile: "r.json", Minutes: 1, ReadOnly: []stepmanifest.Place{}}}},
+		[]Repository{{Name: runName, Dir: ".", Commit: h.head, Source: h.source}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(parent, "app")
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(parent, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		place, how string
+	}{
+		{dir, "is"},
+		{parent, "contains"},
+		{filepath.Join(dir, "web"), "lies inside"},
+		{link, "contains"},
+	} {
+		_, err := clones.AppCopy(t.Context(), dir, false, []string{filepath.Join(parent, "beside"), c.place})
+		first, second, _ := strings.Cut(fmt.Sprint(err), "\n")
+		if !strings.HasPrefix(first, "Report a qory bug at github.com/qoryai/qory/issues: ") ||
+			second != fmt.Sprintf("%s %s the copy at %s.", cut(c.place), c.how, cut(dir)) {
+			t.Errorf("%s: error %v; want the bug line and %q", c.place, err, c.how)
+		}
+		if len(first) > 100 {
+			t.Errorf("the first line has %d characters", len(first))
+		}
+		if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+			t.Fatalf("%s: a copy was made: %v", c.place, err)
+		}
+	}
+	// A place on a loop of links cannot be resolved: the copy is refused, not made.
+	loop := t.TempDir()
+	if err := os.Symlink("b", filepath.Join(loop, "a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("a", filepath.Join(loop, "b")); err != nil {
+		t.Fatal(err)
+	}
+	place := filepath.Join(loop, "a", "web")
+	_, err = clones.AppCopy(t.Context(), dir, false, []string{place})
+	if first, second, _ := strings.Cut(fmt.Sprint(err), "\n"); !strings.HasPrefix(first, "Report a qory bug") ||
+		!strings.HasPrefix(second, "qory could not resolve "+cut(place)+": ") {
+		t.Errorf("a place on a loop of links: error %v; want the bug line", err)
+	}
+	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+		t.Fatalf("a copy was made beside a place on a loop of links: %v", err)
+	}
+	if _, err := clones.AppCopy(t.Context(), dir, false, []string{filepath.Join(parent, "beside")}); err != nil {
+		t.Fatal(err)
+	}
+}

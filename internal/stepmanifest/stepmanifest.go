@@ -41,6 +41,21 @@ type Manifest struct {
 	// Install are the install commands, at most one for each repository, which run in
 	// this order before each step, in that step's clone; nil for none.
 	Install []Install `json:"install,omitempty"`
+	// Start is the app that the steps reach, nil for none.
+	Start *Start `json:"start,omitempty"`
+}
+
+// Start is the app that the steps reach: the command that starts it in a copy of the
+// run's repositories, its port and its time limit.
+type Start struct {
+	// Command is the command that starts the app.
+	Command string `json:"command"`
+	// Port is the port that the app listens on, from 1 to 65535.
+	Port int `json:"port"`
+	// Minutes is the most minutes of the app's start, the image resolver's included.
+	Minutes int `json:"minutes"`
+	// Resolve is the image resolver's command, "" for none.
+	Resolve string `json:"resolve,omitempty"`
 }
 
 // Install is a command that installs what the steps need, in one repository of a step's
@@ -307,9 +322,9 @@ func lessPlace(a, b []string) int {
 
 // The bounds of a number in a manifest. The schema's check reads each number exactly,
 // and its cost grows with the digits and the exponent: 200 numbers with the exponent
-// 1000000 take seconds. A manifest's only number is minutes, of at most 9 digits. A
-// number written in more than [maxNumber] characters, such as `20.` and 100 zeros, is
-// refused although the schema takes it.
+// 1000000 take seconds. A manifest's numbers are minutes, of at most 9 digits, and the
+// app's port. A number written in more than [maxNumber] characters, such as `20.` and 100
+// zeros, is refused although the schema takes it.
 const (
 	maxNumber   = 100
 	maxExponent = 1000
@@ -375,11 +390,11 @@ func numberInBounds(number string) bool {
 	return err == nil && e >= -maxExponent && e <= maxExponent
 }
 
-// checkMinutes checks the minutes of each step and each install in doc, a manifest that
-// passed the schema, before it is decoded: at most [maxMinutes], and at most runLimit in
-// whole minutes unless runLimit is 0 or less. As in the schema, any number with no
-// fraction is whole, such as 1.0 or 1e1; checkMinutes writes it back to doc as digits,
-// which the decoder reads into an int.
+// checkMinutes checks the minutes of each step, each install and the start in doc, a
+// manifest that passed the schema, before it is decoded: at most [maxMinutes], and at most
+// runLimit in whole minutes unless runLimit is 0 or less. As in the schema, any number
+// with no fraction is whole, such as 1.0 or 1e1; checkMinutes writes it back to doc as
+// digits, which the decoder reads into an int, and the start's port too.
 func checkMinutes(doc any, runLimit time.Duration) error {
 	object := doc.(map[string]any)
 	for _, s := range object["steps"].([]any) {
@@ -394,11 +409,20 @@ func checkMinutes(doc any, runLimit time.Duration) error {
 			return err
 		}
 	}
+	if start, ok := object["start"].(map[string]any); ok {
+		if err := checkEntryMinutes(start, "start", "start", runLimit); err != nil {
+			return err
+		}
+		// The schema has checked that the port is whole and from 1 to 65535.
+		if n, ok := wholeNumber(string(start["port"].(json.Number))); ok {
+			start["port"] = json.Number(strconv.FormatInt(n, 10))
+		}
+	}
 	return nil
 }
 
-// checkEntryMinutes checks the minutes of entry, a step or an install that a refusal
-// names where and calls a kind, as [checkMinutes] says, and writes them back as digits.
+// checkEntryMinutes checks the minutes of entry, a step, an install or the start that a
+// refusal names where and calls a kind, as [checkMinutes] says, and writes them back as digits.
 func checkEntryMinutes(entry map[string]any, where, kind string, runLimit time.Duration) error {
 	limit := int64(runLimit / time.Minute)
 	given := entry["minutes"].(json.Number)

@@ -20,6 +20,7 @@ import (
 
 	"github.com/qoryai/qory/internal/config"
 	"github.com/qoryai/qory/internal/hookrun"
+	"github.com/qoryai/qory/internal/integration"
 	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/runapi"
 	"github.com/qoryai/qory/internal/stack"
@@ -43,6 +44,11 @@ const (
 
 	// textSuiteNoClearIn is textSuiteNoClear for a change request folder, with its path.
 	textSuiteNoClearIn = "Remove %s/.git/qory-suite from the session's folder: qory could not remove it.\n  %s"
+
+	// textSuiteMergeRed and textSuiteMergeGreen replace the line of the suites of a session
+	// that made no commit on qory's merge commit, with the name of the base branch.
+	textSuiteMergeRed   = "The checks ran on the merge of %s, because the session made no commit: some failed."
+	textSuiteMergeGreen = "The checks ran on the merge of %s, because the session made no commit: all passed."
 )
 
 // The lines of the point of the verdict that a red suite sets. Each is one sentence on one line
@@ -154,6 +160,9 @@ type suiteSetup struct {
 	// heads is the commit that the session starts from in each folder, see [headsOf], nil to
 	// read HEAD when the suite opens.
 	heads map[string]string
+	// merges is qory's merge commit that the session starts from in each folder, by the
+	// folder relative to the working folder, see [baseMerge.commits].
+	merges map[string]string
 }
 
 // suiteRun is the full suite of one session: the after step that runs it, and the judgement of
@@ -184,8 +193,9 @@ type suiteRun struct {
 	fault *suiteFault
 	// tested is the commit that the after step skips the suite for, see [suite.Command], and
 	// start the commit that the session started from, see [headsOf], which it skips the
-	// suite for too.
-	tested, start string
+	// suite for too. merge is qory's merge commit that the session started from, "" for none,
+	// and base the shown name of the base branch that qory merged.
+	tested, start, merge, base string
 	// folders is the suite of each change request folder whose commands set a test, in the
 	// order of the branch, and last the run's suite record before the session, nil for none.
 	folders []*folderRun
@@ -265,8 +275,9 @@ type folderRun struct {
 	name, dir string
 	full      suite.Full
 	// tested is the commit that the run has the folder's suite result for, see [testedCommit],
-	// and start the commit that the session started from in the folder, see [headsOf].
-	tested, start string
+	// start the commit that the session started from in the folder, see [headsOf], and merge
+	// qory's merge commit that the session started from in the folder, "" for none.
+	tested, start, merge string
 	// fault is why the folder's suite does not run, nil when the after step runs it.
 	fault *suiteFault
 	// got is how the suite ended and head the commit of its marker line, see [suiteRun.after].
@@ -319,10 +330,14 @@ func openSuites(ctx context.Context, s suiteSetup) *suiteRun {
 	r.folders = folders
 	var running []suite.Folder
 	for _, f := range r.running() {
-		f.start = startIn(ctx, s.heads, s.spec.Dir, f.dir)
-		running = append(running, suite.Folder{Dir: f.dir, Name: f.name, Full: f.full, Start: f.start, Tested: f.tested})
+		f.start, f.merge = startIn(ctx, s.heads, s.spec.Dir, f.dir), s.merges[f.dir]
+		running = append(running, suite.Folder{Dir: f.dir, Name: f.name, Full: f.full, Start: f.start, Tested: f.tested, Merge: f.merge})
 	}
-	after, err := suite.Command(start, tested, r.full, s.readsFault, running...)
+	merge := s.merges["."]
+	if merge != "" && s.branch != nil && len(s.branch.Repositories) > 0 {
+		r.base = integration.Printable(preparation.BaseOf(s.branch.Repositories[0]))
+	}
+	after, err := suite.Command(start, tested, merge, r.full, s.readsFault, running...)
 	if err != nil {
 		r.fault = faultOf(err)
 		s.said(r.fault.line())
@@ -334,8 +349,8 @@ func openSuites(ctx context.Context, s suiteSetup) *suiteRun {
 		suites++
 	}
 	r.minutes *= max(suites, 1)
-	s.spec.After, s.spec.AfterTimeout = after, afterLimit(r.minutes)
-	r.tested, r.start = tested, start
+	s.spec.After, s.spec.AfterTimeout, s.spec.AfterResultExit = after, afterLimit(r.minutes), suite.ExitMergeRed
+	r.tested, r.start, r.merge = tested, start, merge
 	return r
 }
 
@@ -608,7 +623,7 @@ func (r *suiteRun) keep(res *session.Result, fault *suiteFault, got suite.Outcom
 // writes its suite result file named file, with the output of the suite name ("." for the
 // working folder's), see [suiteRun.output].
 func (r *suiteRun) recordOf(res *session.Result, got suite.Outcome, head, file, name string) *suiteRecord {
-	record := &suiteRecord{outcome: got, head: head, doubt: got.State == suite.Passed && res.After.State != event.StateSucceeded}
+	record := &suiteRecord{outcome: got, head: head, doubt: got.State == suite.Passed && !afterEnd(res.After).Succeeded}
 	dir := filepath.Join(r.run.Dir(), reviewDir)
 	path := filepath.Join(dir, file)
 	err := os.MkdirAll(dir, 0o700)
@@ -708,12 +723,7 @@ func (r *suiteRun) after(ctx, again context.Context, limit time.Time, res *sessi
 	}
 	if fault == nil {
 		a := res.After
-		end := suite.End{
-			Succeeded: a.State == event.StateSucceeded,
-			Cancelled: a.State == event.StateCancelled,
-			TimedOut:  a.Reason == event.ReasonTimeout,
-			ExitCode:  a.ExitCode,
-		}
+		end := afterEnd(a)
 		if len(r.running()) > 0 {
 			// The marker lines decide which suite was skipped, see [suite.JudgeSuites].
 			got = r.judgeFolders(end, a.Step)
@@ -795,7 +805,7 @@ func (r *suiteRun) after(ctx, again context.Context, limit time.Time, res *sessi
 	case got.State == suite.Skipped:
 		r.said(textSuiteHasLast)
 	case got.State == suite.Passed:
-		r.said(endedLine(got))
+		r.said(r.endedLine(got))
 		if len(points) == 0 {
 			r.said(textSuiteGreen)
 		}
@@ -804,7 +814,7 @@ func (r *suiteRun) after(ctx, again context.Context, limit time.Time, res *sessi
 	case got.NotStarted():
 		r.said(shownLine(point.Text))
 	default:
-		r.said(endedLine(got))
+		r.said(r.endedLine(got))
 	}
 	for _, f := range r.folders {
 		r.saidFolder(ctx, f, fault == nil)
@@ -849,6 +859,40 @@ func (r *suiteRun) after(ctx, again context.Context, limit time.Time, res *sessi
 		r.said(posted)
 	}
 	return out, nil
+}
+
+// afterEnd is how the after step a ended, for [suite.Judge]: a step that Forager ended
+// succeeded on [suite.ExitMergeRed], SessionSpec.AfterResultExit, is red. qory reads the
+// exit status of Forager's result, never the status file, which the suite's code can write.
+func afterEnd(a *session.AfterResult) suite.End {
+	return suite.End{
+		Succeeded: a.State == event.StateSucceeded && a.ExitCode != suite.ExitMergeRed,
+		Cancelled: a.State == event.StateCancelled,
+		TimedOut:  a.Reason == event.ReasonTimeout,
+		ExitCode:  a.ExitCode,
+	}
+}
+
+// endedLine is [endedLine] for the working folder's suite, got, once [suiteRun.keep] ran.
+// When that suite passed or failed on qory's merge commit that the session started from, and
+// no folder's suite ran on a commit of the session, it is the merge line: "some failed" when
+// any suite is red. A marker commit, which the script prints before the suite's code runs,
+// tells the commit a suite ran on.
+func (r *suiteRun) endedLine(got suite.Outcome) string {
+	if r.merge == "" || r.record == nil || r.record.head != r.merge || got.State != suite.Passed && got.State != suite.Failed {
+		return endedLine(got)
+	}
+	red := got.State == suite.Failed
+	for _, f := range r.running() {
+		if f.got.Started && f.head != f.merge {
+			return endedLine(got)
+		}
+		red = red || f.got.State.Red()
+	}
+	if red {
+		return fmt.Sprintf(textSuiteMergeRed, r.base)
+	}
+	return fmt.Sprintf(textSuiteMergeGreen, r.base)
 }
 
 // followLedger sends the stage's verdict after the post of the suite's finding, see
