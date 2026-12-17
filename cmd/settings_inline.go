@@ -259,7 +259,8 @@ const readWho = "a run of a read workflow adds rules to it"
 
 // writeDefaultMode is the permissions.defaultMode of a walled session that writes, also
 // when a person is at its terminal: Claude Code asks no approval for an edit or a
-// command. The wall, the deny rules and the PreToolUse hooks are the limit in this mode.
+// command. The wall, the deny rules and the PreToolUse hooks are the limit in this mode,
+// so the session also reads outside its working folders without approval.
 const writeDefaultMode = "bypassPermissions"
 
 // writeWho is a walled session that writes and what it does to the settings, as the text
@@ -267,18 +268,23 @@ const writeDefaultMode = "bypassPermissions"
 const writeWho = "a walled run that writes sets the permission mode in it"
 
 // writeRules is object, Claude Code's settings, as JSON with permissions.defaultMode set
-// to [writeDefaultMode], permissions.disableBypassPermissionsMode removed and
-// disableAllHooks set to false; every other key stays as it is, and < > & stay unescaped.
-// shown is as at [readRules]. A permissions that is no object stops the run. A composed
-// disableBypassPermissionsMode would turn the mode off, and Claude Code would refuse the
-// session's edits again. The settings of the launch win over the user settings, which the
-// agent can write, so the agent cannot turn the hooks off there.
+// to [writeDefaultMode], permissions.blockReadsOutsideWorkingDirectories set to false,
+// permissions.disableBypassPermissionsMode removed and disableAllHooks set to false; every
+// other key stays as it is, and < > & stay unescaped. shown is as at [readRules]. A
+// permissions that is no object stops the run. A composed disableBypassPermissionsMode
+// would turn the mode off, and Claude Code would refuse the session's edits again. A
+// composed blockReadsOutsideWorkingDirectories still asks approval in this mode for a read
+// outside the working folders and for a command whose code Claude Code cannot parse, such
+// as node -e, and a session with nobody to answer is denied. The settings of the launch
+// win over the user settings, which the agent can write, so the agent cannot turn the
+// hooks off there.
 func writeRules(object map[string]any, shown string) ([]byte, error) {
 	permissions, err := addPermissions(object, shown, writeWho, nil)
 	if err != nil {
 		return nil, err
 	}
 	permissions["defaultMode"] = writeDefaultMode
+	permissions["blockReadsOutsideWorkingDirectories"] = false
 	delete(permissions, "disableBypassPermissionsMode")
 	object["disableAllHooks"] = false
 	return encodeSettings(object)

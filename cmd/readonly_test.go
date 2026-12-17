@@ -178,6 +178,28 @@ func TestAWriteWorkflowSeesTheCheckoutWritable(t *testing.T) {
 	lacks(t, settings, "/qory/qory", "dontAsk", "NotebookEdit", "additionalDirectories", "qory-destinations")
 }
 
+// TestAWalledWriteSessionTurnsOffAComposedReadBlock is a walled write run whose module
+// sets blockReadsOutsideWorkingDirectories in its settings, as the software factory's
+// does: the settings of the launch set it to false. With it, Claude Code asks approval
+// for a read outside the working folders also in bypassPermissions mode, and a session
+// with nobody to answer is denied.
+func TestAWalledWriteSessionTurnsOffAComposedReadBlock(t *testing.T) {
+	r := runFromCodeLinks(t, func(string) []string {
+		docker, _ := fakeDocker(t)
+		writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml"),
+			"wall:\n  adapter: docker\n  command: "+docker+"\n  helper: "+staticELF(t)+"\n  user: \"1000:1000\"\n  image: "+readImage+"\n")
+		return nil
+	}, []string{"--home", filepath.Join(tempDir(t), "home")}, declares("write"), nil, map[string]string{
+		"examples/hello/modules/hello/settings/claude/settings.json": `{"permissions": {"blockReadsOutsideWorkingDirectories": true}}`,
+	}, nil)
+	if !r.joined {
+		t.Fatalf("%v (exit %d), want the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
+	}
+	settings := settingsOf(t, r.spec.Args)
+	wants(t, settings, `"defaultMode": "bypassPermissions"`, `"blockReadsOutsideWorkingDirectories": false`)
+	lacks(t, settings, `"blockReadsOutsideWorkingDirectories": true`)
+}
+
 // noTarget leaves out the target of a run's documents, and with it access and
 // target_version, so the workflow's access in the stack applies alone.
 func noTarget(d map[string]any) {

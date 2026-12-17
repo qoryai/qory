@@ -209,20 +209,21 @@ func TestInlineSettingsLeavesAWriteRunsSettings(t *testing.T) {
 }
 
 // TestInlineSettingsOfAWalledWriteSession is the settings of a walled session that writes:
-// the file's permissions get defaultMode bypassPermissions in place of the file's, with
-// allow and deny as they are and no disableBypassPermissionsMode, and disableAllHooks is
-// false in place of the file's true; every other key stays, < > & as they are. Settings
-// the launch passes as JSON get the same, and a launch with no settings gets --settings
-// with that mode and that key alone. Permissions that is no object, and settings of the
+// the file's permissions get defaultMode bypassPermissions in place of the file's and
+// blockReadsOutsideWorkingDirectories false in place of the file's true, with allow and
+// deny as they are and no disableBypassPermissionsMode, and disableAllHooks is false in
+// place of the file's true; every other key stays, < > & as they are. Settings the launch
+// passes as JSON get the same, and a launch with no settings gets --settings with those
+// permissions and that key alone. Permissions that is no object, and settings of the
 // launch that are no JSON object, stop the run with their lines.
 func TestInlineSettingsOfAWalledWriteSession(t *testing.T) {
-	content := `{"model": "a-model", "disableAllHooks": true, "hooks": {"Stop": "a && b <c>"}, "permissions": {"allow": ["WebSearch"], "deny": ["Read(./.env)"], "defaultMode": "dontAsk", "disableBypassPermissionsMode": "disable"}}`
+	content := `{"model": "a-model", "disableAllHooks": true, "hooks": {"Stop": "a && b <c>"}, "permissions": {"allow": ["WebSearch"], "deny": ["Read(./.env)"], "defaultMode": "dontAsk", "blockReadsOutsideWorkingDirectories": true, "disableBypassPermissionsMode": "disable"}}`
 	home, file := settingsHome(t, content)
 	got, err := inlineSettings("--settings", []string{"--settings", file}, []string{"-p", "hi"}, home, "", nil, true)
 	if err != nil || len(got) != 4 || got[0] != "--settings" || !slices.Equal(got[2:], []string{"-p", "hi"}) {
 		t.Fatalf("got %q, %v", got, err)
 	}
-	want := map[string]any{"allow": []any{"WebSearch"}, "deny": []any{"Read(./.env)"}, "defaultMode": "bypassPermissions"}
+	want := map[string]any{"allow": []any{"WebSearch"}, "deny": []any{"Read(./.env)"}, "defaultMode": "bypassPermissions", "blockReadsOutsideWorkingDirectories": false}
 	if p := permissionsOf(t, got[1]); !reflect.DeepEqual(p, want) {
 		t.Errorf("permissions %v, want %v", p, want)
 	}
@@ -237,7 +238,7 @@ func TestInlineSettingsOfAWalledWriteSession(t *testing.T) {
 	if err != nil || len(got) != 1 || !strings.HasPrefix(got[0], "--settings={") {
 		t.Fatalf("JSON already: got %q, %v", got, err)
 	}
-	alone := map[string]any{"defaultMode": "bypassPermissions"}
+	alone := map[string]any{"defaultMode": "bypassPermissions", "blockReadsOutsideWorkingDirectories": false}
 	if p := permissionsOf(t, strings.TrimPrefix(got[0], "--settings=")); !reflect.DeepEqual(p, alone) || !strings.Contains(got[0], `"model": "x"`) || hooksOffOf(t, strings.TrimPrefix(got[0], "--settings=")) != false {
 		t.Errorf("JSON already: %s", got[0])
 	}
