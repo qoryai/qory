@@ -214,7 +214,7 @@ func loadPool() (*poolSettings, error) {
 	if !policy.ImageReference(runs.Wall.Image) {
 		return nil, input(fmt.Errorf("%s: pool.run_config is %s, whose forager.yaml's wall.image is not pinned by its digest, name@sha256: and 64 lower-case hexadecimal digits, with no tag", r.File, p.RunConfig))
 	}
-	if _, ok := policy.ImageAllowed(runs.Wall.ImagesAllow, p.Registry+"/x"+poolSampleDigest); !ok {
+	if _, ok := policy.ImageAllowed(runs.Wall.AllowedPrefixes(), p.Registry+"/x"+poolSampleDigest); !ok {
 		return nil, input(fmt.Errorf("%s: pool.run_config is %s, whose forager.yaml's wall.images_allow does not cover pool.registry; a run could not start the image built for it", r.File, p.RunConfig))
 	}
 	if p.Runs > 1 && (runs.Wall.PIDs == 0 || runs.Wall.Memory == "") {

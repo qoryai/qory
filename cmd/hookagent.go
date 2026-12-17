@@ -280,9 +280,8 @@ type hookSpecParts struct {
 	spec          runSpec
 	sessionMounts []wall.Mount
 	// home is session n's harness home, root the checkout, workflow session n's workflow
-	// and runtime its runtime's name; img is the run's image.
+	// and runtime its runtime's name.
 	home, root, workflow, runtime string
-	img                           session.Image
 	// launch is the hook's launch, resolved against the hook's home, and args its
 	// arguments.
 	launch render.Launch
@@ -313,13 +312,13 @@ func hookJoinSpec(p hookSpecParts, home hookHome, limit time.Duration) (runSpec,
 	// deny list of * would also drop the launch's defaults, such as the Codex home.
 	s.Variables.Run, s.Variables.Machine = nil, nil
 	s.Variables.Deny = append(slices.Clone(s.Variables.Deny), p.deny...)
-	s.After, s.AfterTimeout = nil, 0
+	s.After, s.AfterTimeout, s.AfterResultExit = nil, 0, 0
 	s.Timeout = limit
 	rt, _ := render.Lookup(p.runtime)
 	if _, ok := render.ReviewGuard(rt); ok {
-		return readOnlyJoin(s, p.root, p.workflow, p.runtime, p.img)
+		return readOnlyJoin(s, p.root, p.workflow, p.runtime)
 	}
-	if err := readOnlyCheckout(&s, p.root, p.workflow, &p.img, startedReview); err != nil {
+	if err := readOnlyCheckout(&s, p.root, p.workflow, startedReview); err != nil {
 		return runSpec{}, err
 	}
 	return s, nil

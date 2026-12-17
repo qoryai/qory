@@ -4,7 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/qoryai/forager/session"
 	"github.com/qoryai/forager/wall"
 
 	"github.com/qoryai/qory/internal/config"
@@ -68,53 +67,36 @@ func TestARunTakesTheLowerOfItsTwoLevels(t *testing.T) {
 	}
 }
 
-// TestTheNestedDockerLineShowsTheImage is line 2 of a read run on an image with nested
-// Docker: it shows the image's name, its reference when the image has no name, and a
-// phrase in place of a value that contains a secret.
-func TestTheNestedDockerLineShowsTheImage(t *testing.T) {
-	for _, c := range []struct {
-		name string
-		img  session.Image
-		want string
-	}{
-		{"a name", session.Image{Name: "nested", Ref: "example.com/nested:1", Docker: true}, "image nested runs nested Docker"},
-		{"a reference", session.Image{Ref: "example.com/nested:1", Docker: true}, "image example.com/nested:1 runs nested Docker"},
-		{"a secret in the name", session.Image{Name: "qak_" + strings.Repeat("a", 8), Docker: true}, "image (a name that contains an access key secret) runs nested Docker"},
-		{"a secret in the reference", session.Image{Ref: "example.com/qak_" + strings.Repeat("a", 8), Docker: true}, "image (a name that contains an access key secret) runs nested Docker"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			spec := &runSpec{}
-			spec.Wall = &wall.Docker{}
-			err := readOnlyCheckout(spec, "/checkout", "hello", &c.img, startedRun)
-			if err == nil || !strings.Contains(err.Error(), c.want) {
-				t.Errorf("the line is %v, want %q in it", err, c.want)
-			}
-			if spec.WorkspaceReadOnly {
-				t.Error("the refused run binds the workspace read-only")
-			}
-		})
+// TestAReadCheckoutHasNoDocker is a walled read checkout of a spec that asks for a
+// Docker daemon: it binds the workspace read-only and asks for none.
+func TestAReadCheckoutHasNoDocker(t *testing.T) {
+	spec := &runSpec{}
+	spec.Wall, spec.Docker = &wall.Docker{}, true
+	if err := readOnlyCheckout(spec, "/checkout", "hello", startedRun); err != nil {
+		t.Fatal(err)
+	}
+	if !spec.WorkspaceReadOnly || spec.Docker {
+		t.Errorf("read-only %v, Docker %v, want read-only and no Docker", spec.WorkspaceReadOnly, spec.Docker)
 	}
 }
 
-// TestTheStopsOfAReadCheckoutEndWithTheSubject is the three stops of a read checkout: each
+// TestTheStopsOfAReadCheckoutEndWithTheSubject is the two stops of a read checkout: each
 // ends with "so the run did not start" for a read run and "so the review did not start"
 // for a review join.
 func TestTheStopsOfAReadCheckoutEndWithTheSubject(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		spec func() *runSpec
-		img  session.Image
 	}{
-		{"no wall", func() *runSpec { return &runSpec{} }, session.Image{}},
+		{"no wall", func() *runSpec { return &runSpec{} }},
 		{"setup inside", func() *runSpec {
 			s := &runSpec{}
 			s.Wall, s.setupWhere = &wall.Docker{}, config.SetupInside
 			return s
-		}, session.Image{}},
-		{"nested Docker", func() *runSpec { s := &runSpec{}; s.Wall = &wall.Docker{}; return s }, session.Image{Name: "nested", Docker: true}},
+		}},
 	} {
 		for subject, want := range map[string]string{startedRun: "so the run did not start", startedReview: "so the review did not start"} {
-			err := readOnlyCheckout(c.spec(), "/checkout", "hello", &c.img, subject)
+			err := readOnlyCheckout(c.spec(), "/checkout", "hello", subject)
 			if err == nil || !strings.Contains(strings.ReplaceAll(err.Error(), ",\n  so", ", so"), want) {
 				t.Errorf("%s, %s: the line is %v, want %q in it", c.name, subject, err, want)
 			}

@@ -14,6 +14,7 @@ import (
 
 	"github.com/qoryai/qory/cmd"
 	"github.com/qoryai/qory/internal/proxygit/proxygittest"
+	"github.com/qoryai/qory/internal/suite"
 )
 
 // suiteFilesOf is the names of the suite result files in the review folder of the run
@@ -47,7 +48,7 @@ func TestAReviewAfterASessionWithNoCommitStartsWithNoSuiteResult(t *testing.T) {
 		t.Fatalf("%d joins, want 2\n%s", len(joins), r.out)
 	}
 	after := joins[0].spec.After
-	if len(after) != 9 || after[5] != p.first || after[6] != "" {
+	if len(after) != 10 || after[5] != p.first || after[6] != "" {
 		t.Errorf("session 1 has the after step %q, want the start commit %s and no tested commit", after, p.first)
 	}
 	if len(joins[1].spec.After) != 0 {
@@ -85,7 +86,7 @@ func TestASecondSessionWithNoCommitRunsNoSuiteAndKeepsTheFirstsRecord(t *testing
 	if len(joins) != 3 {
 		t.Fatalf("%d joins, want 3\n%s", len(joins), r.out)
 	}
-	if after := joins[1].spec.After; head == "" || head == p.first || len(after) != 9 || after[5] != head || after[6] != head {
+	if after := joins[1].spec.After; head == "" || head == p.first || len(after) != 10 || after[5] != head || after[6] != head {
 		t.Errorf("session 2 has the after step %q, want the start and the tested commit %s", after, head)
 	}
 	if got := suiteFilesOf(t, p.h.runDir); !slices.Equal(got, []string{"suite-1.json"}) {
@@ -124,7 +125,7 @@ func TestAFirstRoundWithNoCommitDoesNotHoldBackTheNextRound(t *testing.T) {
 	if len(joins) != 3 {
 		t.Fatalf("%d joins, want 3\n%s", len(joins), r.out)
 	}
-	if after := joins[1].spec.After; len(after) != 9 || after[5] != p.first || after[6] != "" {
+	if after := joins[1].spec.After; len(after) != 10 || after[5] != p.first || after[6] != "" {
 		t.Errorf("session 2 has the after step %q, want the start commit %s and no tested commit", after, p.first)
 	}
 	if got := suiteFilesOf(t, p.h.runDir); !slices.Equal(got, []string{"suite-2.json"}) {
@@ -158,7 +159,7 @@ func TestARunThatStartsAtAnEarlierRunsCommitRunsNoSuiteWhenHeadDoesNotMove(t *te
 	p.noOutput = true
 	r := p.run(t, nil, suiteResultsIn(t, &spec, func() string { return p.h.runDir }))
 	r.wantsClose(t, event.StateSucceeded, 0)
-	if len(spec.After) != 9 || spec.After[5] != old || spec.After[6] != "" {
+	if len(spec.After) != 10 || spec.After[5] != old || spec.After[6] != "" {
 		t.Fatalf("the after step is %q, want the start commit %s and no tested commit\n%s", spec.After, old, r.out)
 	}
 	if got := suiteFilesOf(t, p.h.runDir); len(got) != 0 {
@@ -200,7 +201,7 @@ func TestAFailedSessionWithNoCommitRunsNoSuiteAndGetsNoVerdictForIt(t *testing.T
 	if len(joins) == 0 {
 		t.Fatalf("no session joined\n%s", r.out)
 	}
-	if after := joins[0].spec.After; len(after) != 9 || after[5] != p.first || after[6] != "" {
+	if after := joins[0].spec.After; len(after) != 10 || after[5] != p.first || after[6] != "" {
 		t.Errorf("session 1 has the after step %q, want the start commit %s and no tested commit", after, p.first)
 	}
 	if got := suiteFilesOf(t, p.h.runDir); len(got) != 0 {
@@ -222,7 +223,8 @@ func TestAFailedSessionWithNoCommitRunsNoSuiteAndGetsNoVerdictForIt(t *testing.T
 // commits and runs the suite, whose session 2 reviews while the base moves, after which qory
 // merges the base, and whose session 3 makes no commit. Session 3 started from session 1's
 // commit, before the merge, so its suite runs on qory's merge commit, and the review in
-// session 4 reads that result.
+// session 4 reads that result. The red suite on the merge commit exits suite.ExitMergeRed,
+// so its after step succeeds, and qory keeps the suite red.
 func TestASessionWithNoCommitAfterAMergeRunsTheSuiteOnTheMerge(t *testing.T) {
 	var p *pushRepo
 	var first, merged string
@@ -252,16 +254,57 @@ func TestASessionWithNoCommitAfterAMergeRunsTheSuiteOnTheMerge(t *testing.T) {
 	if first == "" || merged == "" || merged == first || len(parentsOf(t, p, merged)) != 2 {
 		t.Fatalf("session 1's commit %q, the commit after the merge %q\n%s", first, merged, r.out)
 	}
-	if after := joins[2].spec.After; len(after) != 9 || after[5] != first || after[6] != first {
-		t.Errorf("session 3 has the after step %q, want the start and the tested commit %s", after, first)
+	if s := joins[2].spec; len(s.After) != 10 || s.After[5] != first || s.After[6] != first || s.After[7] != merged || s.AfterResultExit != suite.ExitMergeRed {
+		t.Errorf("session 3 has the after step %.400q and AfterResultExit %d, want the start and the tested commit %s and the merge commit %s", s.After[3:], s.AfterResultExit, first, merged)
 	}
 	file, err := os.ReadFile(filepath.Join(p.h.runDir, "review", "suite-3.json"))
-	if err != nil || !strings.Contains(string(file), "qory-suite-head "+merged) {
-		t.Errorf("session 3's suite result file is %q (%v), want a suite on %s", file, err, merged)
+	if err != nil || !strings.Contains(string(file), "qory-suite-head "+merged) || !strings.Contains(string(file), `"exit":1`) {
+		t.Errorf("session 3's suite result file is %q (%v), want a red suite on %s", file, err, merged)
 	}
+	wants(t, r.out, "The checks ran on the merge of main, because the session made no commit: some failed.")
 	if seen := reviewSessionOf(t, joins, 3); seen.commit != merged || !seen.hasSuite || !strings.Contains(seen.suite, "qory-suite-head "+merged) {
 		t.Errorf("the review reads %s with the suite result %q, want the suite on %s", seen.commit, seen.suite, merged)
 	}
+}
+
+// TestASessionWithNoCommitAfterThePushStepsMergeEndsItsAfterStepSucceeded is a write run
+// whose session 1 commits while the base moves, so the push step after it merges the base,
+// and whose session 2 makes no commit. Session 2's red suite runs on qory's merge commit,
+// exits suite.ExitMergeRed, and ends its after step succeeded, and qory keeps the suite red.
+func TestASessionWithNoCommitAfterThePushStepsMergeEndsItsAfterStepSucceeded(t *testing.T) {
+	var p *pushRepo
+	var merged string
+	joined := 0
+	withSuite := strings.Replace(answerFor(2, "hello"), `"full_suite":false`, `"full_suite":true`, 1)
+	r, joins, p := reviewRunWith(t, reviewCfg{
+		writes: []int{1},
+		setup:  func(q *pushRepo) { p = q },
+		joined: func(session.SessionSpec) {
+			if joined++; joined == 1 {
+				moveMain(t, p, map[string]string{"base.txt": "base\n"})
+			}
+		},
+		next: func(q *pushRepo, n int) {
+			if n == 2 {
+				merged = q.branchHead(t)
+			}
+		},
+	}, withSuite)
+	r.wantsClose(t, event.StateSucceeded, 0)
+	if len(joins) != 2 {
+		t.Fatalf("%d joins, want 2\n%s", len(joins), r.out)
+	}
+	if merged == "" || len(parentsOf(t, p, merged)) != 2 {
+		t.Fatalf("the commit after the push step %q is no merge\n%s", merged, r.out)
+	}
+	if s := joins[1].spec; len(s.After) != 10 || s.After[7] != merged || s.AfterResultExit != suite.ExitMergeRed {
+		t.Errorf("session 2 has the merge commit %q and AfterResultExit %d, want %s and %d", s.After[7], s.AfterResultExit, merged, suite.ExitMergeRed)
+	}
+	file, err := os.ReadFile(filepath.Join(p.h.runDir, "review", "suite-2.json"))
+	if err != nil || !strings.Contains(string(file), "qory-suite-head "+merged) || !strings.Contains(string(file), `"exit":1`) {
+		t.Errorf("session 2's suite result file is %q (%v), want a red suite on %s", file, err, merged)
+	}
+	wants(t, r.out, "The checks ran on the merge of main, because the session made no commit: some failed.")
 }
 
 // TestAReviewAfterChangesLeftBySessionWithNoCommitStopsWithTheirText is a write run whose

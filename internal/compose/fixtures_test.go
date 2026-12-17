@@ -233,6 +233,16 @@ func TestFixtures(t *testing.T) {
 			if _, err := os.Stat("expected/before-session.txt"); err == nil || b.Len() > 0 {
 				expectText(t, "expected/before-session.txt", b.String())
 			}
+			// expected/docker.txt is each workflow that sets docker: true.
+			b.Reset()
+			for _, name := range slices.Sorted(maps.Keys(res.Stack.Workflows)) {
+				if res.Stack.DockerOf(name) {
+					fmt.Fprintf(&b, "%s\n", name)
+				}
+			}
+			if _, err := os.Stat("expected/docker.txt"); err == nil || b.Len() > 0 {
+				expectText(t, "expected/docker.txt", b.String())
+			}
 			// expected/hooks.txt is each workflow hook, in the order of harness.hooks, with
 			// its workflow, point, place in the session, kind, name, what it runs, whether
 			// it is required and its timeout in seconds, when the checkout lists any.

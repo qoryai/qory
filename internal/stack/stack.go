@@ -496,6 +496,11 @@ type Workflow struct {
 	// access write names one. A module of the stack declares the scope check of the type
 	// in its manifest's scope_checks, which the compose requires.
 	Plan string `yaml:"plan,omitempty"`
+	// Docker is docker as written: true gives each session of the workflow that writes a
+	// Docker daemon, in a run whose image allows Docker; false when the workflow sets
+	// none, and its sessions get no daemon. Only a workflow whose access is not read sets
+	// it.
+	Docker bool `yaml:"docker,omitempty"`
 	// HookPoints are the points of the workflow where a checkout extending the stack
 	// may add workflow hooks, by the point's name; nil for none.
 	HookPoints map[string]HookPoint `yaml:"hook_points,omitempty"`
@@ -688,14 +693,14 @@ func sameName(name string) string {
 }
 
 // workflowKeys are the keys of a workflow entry.
-var workflowKeys = []string{"name", "access", "judges", "review_group", "tier", "plan", "hook_points", "before_session"}
+var workflowKeys = []string{"name", "access", "judges", "review_group", "tier", "plan", "docker", "hook_points", "before_session"}
 
-// UnmarshalYAML reads an entry of workflows. judges is read only as true or false: the
-// decoder reads a quoted y, yes, on, n, no or off as a boolean, and qory does not.
-// name is read only as a string or null, and review_group only as a non-empty string:
-// the decoder reads a number or a boolean into a string field, and qory does not. A key
-// that the entry does not have is reported as the decoder reports an unknown field: the
-// decode of the entry into plain runs without the decoder's check of keys.
+// UnmarshalYAML reads an entry of workflows. judges and docker are read only as true or
+// false: the decoder reads a quoted y, yes, on, n, no or off as a boolean, and qory does
+// not. name is read only as a string or null, and review_group only as a non-empty
+// string: the decoder reads a number or a boolean into a string field, and qory does
+// not. A key that the entry does not have is reported as the decoder reports an unknown
+// field: the decode of the entry into plain runs without the decoder's check of keys.
 func (w *Workflow) UnmarshalYAML(n *yaml.Node) error {
 	type plain Workflow
 	var problems []string
@@ -712,7 +717,7 @@ func (w *Workflow) UnmarshalYAML(n *yaml.Node) error {
 			switch {
 			case !slices.Contains(workflowKeys, key.Value):
 				problems = append(problems, fmt.Sprintf("line %d: field %s not found in type stack.Workflow", key.Line, key.Value))
-			case key.Value == "judges" && (value.Kind != yaml.ScalarNode || value.ShortTag() != "!!bool" || (value.Value != "true" && value.Value != "false")):
+			case (key.Value == "judges" || key.Value == "docker") && (value.Kind != yaml.ScalarNode || value.ShortTag() != "!!bool" || (value.Value != "true" && value.Value != "false")):
 				problems = append(problems, fmt.Sprintf("line %d: cannot unmarshal %s into bool", value.Line, value.ShortTag()))
 			// An empty or null name reaches validate, whose refusal starts with the fix.
 			case key.Value == "name" && (value.Kind != yaml.ScalarNode || (value.ShortTag() != "!!str" && value.ShortTag() != "!!null")):
@@ -873,6 +878,10 @@ func (p *Stack) AccessOf(name string) string {
 	}
 	return AccessRead
 }
+
+// DockerOf is true when the workflow name sets docker: true; false when the stack has no
+// such workflow or the workflow sets none.
+func (p *Stack) DockerOf(name string) bool { return p.Workflows[name].Docker }
 
 // Dir returns the directory that contains the stack file. A module's relative path source
 // resolves against it.
@@ -1167,6 +1176,12 @@ func (p *Stack) validate(compose, runDocument bool) error {
 		}
 		if err := w.BeforeSession.validate(name); err != nil {
 			return err
+		}
+		if w.Docker && p.AccessOf(name) == AccessRead {
+			return exports.Refuse(
+				fmt.Sprintf("Remove docker: true from the workflow %s, or give it write access.", name),
+				fmt.Sprintf("A read session gets no Docker daemon, and the access of %s is read.", name),
+				fmt.Sprintf("workflows.%s is in %s.", name, exports.FilePlace))
 		}
 	}
 	if err := p.validateNamesDiffer(); err != nil {

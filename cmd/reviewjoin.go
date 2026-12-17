@@ -11,35 +11,21 @@ import (
 	"github.com/qoryai/qory/internal/render"
 )
 
-// reasonReviewNeedsNoNestedDocker is the code of a read session that cannot run beside
-// an inner Docker daemon, as Forager's read_needs_no_nested_docker is for a read run.
-const reasonReviewNeedsNoNestedDocker = "review_needs_no_nested_docker"
-
-// textReviewNeedsNoNestedDocker is the error of that session, as a stop of a review join
-// shows it, see [reviewStop].
-var textReviewNeedsNoNestedDocker = reviewStop("The run's image runs an inner Docker daemon, so the review did not start", "A read-only review session cannot run beside it").Error()
-
 // readSessionSpec is spec adjusted for a session whose workflow has access: read: the
-// workspace is bound read-only, and the runtime's arguments limit the tools. runtime
-// is the runtime's name, and nestedDocker is whether the run's image runs a Docker daemon
-// (session.Image.Docker). Credentials and every other member of spec stay as they are.
-// It returns an error that starts with the fix, and no spec, for an image with nested
-// Docker (code [reasonReviewNeedsNoNestedDocker]) and for a runtime that has no review
-// guard, see [render.ReviewGuard]: it has no argument or no settings that limit the tools
-// of a read session. For a session that does not read only, call nothing: the spec is
-// unchanged.
-func readSessionSpec(spec session.SessionSpec, runtime string, nestedDocker bool) (session.SessionSpec, error) {
+// workspace is bound read-only, and the runtime's arguments limit the tools. runtime is
+// the runtime's name. Credentials and every other member of spec stay as they are. It returns an error that starts with the fix, and no
+// spec, for a runtime that has no review guard, see [render.ReviewGuard]: it has no
+// argument or no settings that limit the tools of a read session. For a session that
+// does not read only, call nothing: the spec is unchanged.
+func readSessionSpec(spec session.SessionSpec, runtime string) (session.SessionSpec, error) {
 	// An unknown runtime is nil, which has no review guard.
 	rt, _ := render.Lookup(runtime)
-	return readSessionSpecOf(spec, runtime, rt, nestedDocker)
+	return readSessionSpecOf(spec, runtime, rt)
 }
 
 // readSessionSpecOf is [readSessionSpec] for rt, the runtime named runtime, nil for
 // none.
-func readSessionSpecOf(spec session.SessionSpec, runtime string, rt render.Runtime, nestedDocker bool) (session.SessionSpec, error) {
-	if nestedDocker {
-		return session.SessionSpec{}, &reasonError{code: reasonReviewNeedsNoNestedDocker, text: textReviewNeedsNoNestedDocker}
-	}
+func readSessionSpecOf(spec session.SessionSpec, runtime string, rt render.Runtime) (session.SessionSpec, error) {
 	guard, ok := render.ReviewGuard(rt)
 	if !ok {
 		return session.SessionSpec{}, noReviewGuard(runtime)
@@ -69,18 +55,18 @@ type reviewWorkspace struct {
 }
 
 // readOnlyJoin is spec, a copy, for a review join: the workspace and the checkout's mount
-// are read-only and the tools are limited, as [readSessionSpec] and [readOnlyCheckout]
+// are read-only, the session gets no Docker daemon, and the tools are limited, as [readSessionSpec] and [readOnlyCheckout]
 // make a read run's. It is the part of [reviewJoinSpec] that needs no folder, so a run
-// whose runtime or image cannot join a review session stops before the join makes any.
+// whose runtime cannot join a review session stops before the join makes any.
 // The arguments are those of [reviewJoinSpec].
-func readOnlyJoin(spec runSpec, root, workflow, runtime string, img session.Image) (runSpec, error) {
-	read, err := readSessionSpec(spec.SessionSpec, runtime, img.Docker)
+func readOnlyJoin(spec runSpec, root, workflow, runtime string) (runSpec, error) {
+	read, err := readSessionSpec(spec.SessionSpec, runtime)
 	if err != nil {
 		return runSpec{}, err
 	}
 	spec.SessionSpec = read
 	spec.Mounts = slices.Clone(spec.Mounts)
-	if err := readOnlyCheckout(&spec, root, workflow, &img, startedReview); err != nil {
+	if err := readOnlyCheckout(&spec, root, workflow, startedReview); err != nil {
 		return runSpec{}, err
 	}
 	return spec, nil
@@ -97,15 +83,14 @@ func readOnlyJoin(spec runSpec, root, workflow, runtime string, img session.Imag
 // not have. A mount that contains or lies inside the checkout stops the join. The places
 // that the run may write stay in the join's Written, and the working folder and the
 // reports folder are added. The join's inputs.json has no qory.outbox, since the join
-// binds no checkout that has an outbox. runtime is the runtime's name, workflow the
-// review session's workflow, and img the run's image. A run with no wall, one whose
-// setup runs inside the agent's container, and one whose image runs nested Docker stop
-// here with the stops of a read run, which end with "so the review did not start", see
-// [readOnlyCheckout]. It makes no folder, so [planReviewJoin] (the first caller),
+// binds no checkout that has an outbox. runtime is the runtime's name, and workflow the
+// review session's workflow. A run with no wall, and one whose setup runs inside the
+// agent's container, stop here with the stops of a read run, which end with "so the
+// review did not start", see [readOnlyCheckout]. It makes no folder, so [planReviewJoin] (the first caller),
 // prepareLater in cmd/run.go (the second) and the last check before the join get the
 // same spec.
-func reviewJoinSpec(spec runSpec, root, workflow, runtime string, img session.Image, ws reviewWorkspace) (session.SessionSpec, error) {
-	spec, err := readOnlyJoin(spec, root, workflow, runtime, img)
+func reviewJoinSpec(spec runSpec, root, workflow, runtime string, ws reviewWorkspace) (session.SessionSpec, error) {
+	spec, err := readOnlyJoin(spec, root, workflow, runtime)
 	if err != nil {
 		return session.SessionSpec{}, err
 	}

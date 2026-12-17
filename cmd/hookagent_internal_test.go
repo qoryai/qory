@@ -445,3 +445,24 @@ func TestAnAgentHookThatCannotStartLeavesNoReportsFolder(t *testing.T) {
 		t.Errorf("%d joins, records %+v", len(*joins), r)
 	}
 }
+
+// TestAnAgentHookJoinsWithoutDocker: session n's spec has Docker, and the hook's join, a
+// read session, has none, through the review guard's join and through the read-only
+// checkout alike.
+func TestAnAgentHookJoinsWithoutDocker(t *testing.T) {
+	for _, runtime := range []string{"claude", "codex"} {
+		checkout := t.TempDir()
+		base := runSpec{setupWhere: config.SetupOutside}
+		base.Wall, base.Dir, base.Docker = &wall.Docker{}, checkout, true
+		base.Mounts = []wall.Mount{{Path: checkout}}
+		s, err := hookJoinSpec(hookSpecParts{spec: base, home: t.TempDir(), root: checkout, workflow: "review-changes", runtime: runtime,
+			launch: render.Launch{Command: runtime, HarnessHome: t.TempDir()}},
+			hookHome{hook: agentHook(0), dir: t.TempDir()}, time.Minute)
+		if err != nil {
+			t.Fatalf("%s: %v", runtime, err)
+		}
+		if s.Docker || !base.Docker {
+			t.Errorf("%s: the hook's join has Docker %t and session n's spec %t, want false and true", runtime, s.Docker, base.Docker)
+		}
+	}
+}

@@ -56,7 +56,7 @@ func TestBuildAddsTheToolsToTheImage(t *testing.T) {
 	if strings.Contains(dockerfile, "COPY --chown=0:0 --chmod=0755 node") {
 		t.Error("the step copies node into an image that has it")
 	}
-	if !strings.Contains(out.String(), "build: added Chromium, ffmpeg and the parsers in ") {
+	if !strings.Contains(out.String(), "build: added the Docker engine, Chromium, ffmpeg and the parsers in ") {
 		t.Errorf("printed\n%s", out.String())
 	}
 }
@@ -292,7 +292,10 @@ func TestBuildAddsChromiumToUbuntuFromTheDownload(t *testing.T) {
 			if release == "24.04" {
 				checkDownloadErrors(t, got)
 			}
-			if strings.Contains(got, "--location") || strings.Contains(got, "curl -L") || strings.Contains(got, "cdn.playwright.dev") {
+			// Chromium's download follows no redirect; the Compose download does, see
+			// [TestToolsDockerfileAddsTheDockerEngine].
+			chromiumCurl := lineWith(got, "--output /tmp/chromium.zip")
+			if !strings.Contains(chromiumCurl, "--max-redirs 0") || strings.Contains(chromiumCurl, "--location") || strings.Contains(chromiumCurl, "curl -L") || strings.Contains(got, "cdn.playwright.dev") {
 				t.Error("the download follows a redirect or uses Playwright's site")
 			}
 			if strings.Index(got, "sha256sum -c -") > strings.Index(got, "unzip -q") {
@@ -329,13 +332,13 @@ func TestBuildFailsInTheToolsStepWithItsFix(t *testing.T) {
 	f.set(t, "build-fails", toolsTag)
 	var out bytes.Buffer
 	_, err := prebuild.Build(t.Context(), options(t, repository(t, shopConfig), &out, io.Discard))
-	if err == nil || !strings.HasPrefix(err.Error(), "read the build log for the step that failed, adding Chromium, ffmpeg and the parsers\nERROR: failed to solve") || prebuild.CauseOf(err) != prebuild.CausePlatformFailed {
+	if err == nil || !strings.HasPrefix(err.Error(), "read the build log for the failed step, adding Docker, Chromium, ffmpeg and the parsers\nERROR: failed to solve") || prebuild.CauseOf(err) != prebuild.CausePlatformFailed {
 		t.Fatalf("Build: %v, cause %q", err, prebuild.CauseOf(err))
 	}
-	if first, _, _ := strings.Cut(err.Error(), "\n"); len(first) > 100 {
-		t.Errorf("line 1 has %d characters", len(first))
+	if first, _, _ := strings.Cut(err.Error(), "\n"); len(prebuild.Prefix+first) > 100 {
+		t.Errorf("line 1 has %d characters with its prefix", len(prebuild.Prefix+first))
 	}
-	if strings.Contains(out.String(), "added Chromium") || f.called("docker", "create") {
+	if strings.Contains(out.String(), "added the Docker engine") || f.called("docker", "create") {
 		t.Errorf("printed\n%s\ndocker ran\n%s", out.String(), f.read("docker.log"))
 	}
 	if !f.called("docker", "image rm --force "+testName+":base "+toolsTag) {
@@ -399,4 +402,96 @@ func checkDownloadErrors(t *testing.T, dockerfile string) {
 			t.Errorf("status %s: line 2 of stderr is %q, want %q", status, rest, want)
 		}
 	}
+}
+
+// TestToolsDockerfileAddsTheDockerEngine is the Dockerfile for Debian and for Ubuntu 22.04
+// and 24.04: it downloads Docker's static archive and the Compose plugin, checks each sum
+// before it uses the file, puts the binaries in /usr/local/bin and the plugin in the
+// system's cli-plugins folder, installs iptables with apt, and prints the versions.
+func TestToolsDockerfileAddsTheDockerEngine(t *testing.T) {
+	pins := prebuild.DockerPins
+	for _, kind := range []string{"debian", "ubuntu22.04", "ubuntu24.04"} {
+		t.Run(kind, func(t *testing.T) {
+			got := prebuild.ToolsDockerfile("base", kind, "1234:2345", false)
+			install := got[strings.Index(got, "apt-get install"):]
+			install = install[:strings.Index(install, "apt-get clean")]
+			for _, pkg := range []string{" iptables", " curl", " ca-certificates"} {
+				if !strings.Contains(install, pkg) {
+					t.Errorf("the apt install lacks%s:\n%s", pkg, install)
+				}
+			}
+			for _, want := range []string{
+				"amd64) docker_dir=x86_64; docker_sum=" + pins["DOCKER_SHA256_AMD64"] + "; compose_arch=x86_64; compose_sum=" + pins["COMPOSE_SHA256_AMD64"] + " ;;",
+				"arm64) docker_dir=aarch64; docker_sum=" + pins["DOCKER_SHA256_ARM64"] + "; compose_arch=aarch64; compose_sum=" + pins["COMPOSE_SHA256_ARM64"] + " ;;",
+				"https://download.docker.com/linux/static/stable/$docker_dir/docker-" + pins["DOCKER_VERSION"] + ".tgz",
+				"https://github.com/docker/compose/releases/download/v" + pins["COMPOSE_VERSION"] + "/docker-compose-linux-$compose_arch",
+				`echo "$docker_sum  /tmp/docker.tgz" | sha256sum -c -`,
+				`echo "$compose_sum  /tmp/docker-compose" | sha256sum -c -`,
+				"tar -xzf /tmp/docker.tgz -C /usr/local/bin --strip-components=1 --no-same-owner",
+				"docker/dockerd docker/containerd docker/containerd-shim-runc-v2 docker/runc",
+				"docker/docker-init docker/docker-proxy docker/docker",
+				"install -D -m 0755 -o 0 -g 0 /tmp/docker-compose /usr/local/lib/docker/cli-plugins/docker-compose",
+				`echo "dockerd: $(dockerd --version)"`,
+				`echo "docker: $(docker --version)"`,
+				"env -u DOCKER_CONFIG docker compose version",
+			} {
+				if !strings.Contains(got, want) {
+					t.Errorf("the Dockerfile lacks %q:\n%s", want, got)
+				}
+			}
+			// Each sum is checked before the file is used, and the install runs as root.
+			tgz, tar := strings.Index(got, "sha256sum -c - \\\n      || { echo \"Update the sums in internal/prebuild/tools.go: the download of docker-"), strings.Index(got, "tar -xzf")
+			plugin := strings.Index(got, "sha256sum -c - \\\n      || { echo \"Update the sums in internal/prebuild/tools.go: the download of docker-compose")
+			if tgz < 0 || tgz > tar || plugin < tar || plugin > strings.Index(got, "install -D") {
+				t.Errorf("a sum is not checked before its file is used:\n%s", got)
+			}
+			if i, u := strings.Index(got, "tar -xzf"), strings.Index(got, "\nUSER 1234:2345\n"); i < strings.Index(got, "\nUSER 0:0\n") || i > u {
+				t.Error("the install does not run as root")
+			}
+			// Docker's site does not redirect, so its download follows none. GitHub serves
+			// the Compose release from a redirect, which the download follows on https alone.
+			if c := lineWith(got, "--output /tmp/docker.tgz"); !strings.Contains(c, "--max-redirs 0") || strings.Contains(c, "--location") {
+				t.Errorf("the Docker download follows a redirect: %s", c)
+			}
+			if c := lineWith(got, "--output /tmp/docker-compose"); !strings.Contains(c, "--location") || !strings.Contains(c, "--proto-redir '=https'") || !strings.Contains(c, "--max-redirs 5") {
+				t.Errorf("the Compose download does not follow its redirect on https: %s", c)
+			}
+			if strings.Contains(got, "daemon.json") || strings.Contains(got, "groupadd") {
+				t.Error("the Dockerfile adds a daemon configuration or a docker group")
+			}
+		})
+	}
+}
+
+// TestToolsDockerVersionsEqualTheAgentDockerImage is the ARGs of images/agent-docker/Dockerfile
+// for Docker and Compose: each has the value the tools step has, so there is one version
+// to change.
+func TestToolsDockerVersionsEqualTheAgentDockerImage(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "images", "agent-docker", "Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := map[string]string{}
+	for _, line := range strings.Split(string(b), "\n") {
+		if name, value, ok := strings.Cut(strings.TrimPrefix(line, "ARG "), "="); ok && strings.HasPrefix(line, "ARG ") {
+			args[name] = value
+		}
+	}
+	for name, want := range prebuild.DockerPins {
+		if got, ok := args[name]; !ok {
+			t.Errorf("images/agent-docker/Dockerfile has no ARG %s", name)
+		} else if got != want {
+			t.Errorf("images/agent-docker/Dockerfile has %s=%s, internal/prebuild/tools.go has %s", name, got, want)
+		}
+	}
+}
+
+// lineWith is the whole line of text that contains s, "" when none does.
+func lineWith(text, s string) string {
+	for _, line := range strings.Split(text, "\n") {
+		if strings.Contains(line, s) {
+			return line
+		}
+	}
+	return ""
 }

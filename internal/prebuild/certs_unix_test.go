@@ -144,8 +144,8 @@ readlink "$certs/docker" > `+f.dir+`/link
 		t.Errorf("the tools step ran docker %s", tools)
 	}
 	toolsFile := f.read("ctx-" + testName + "_tools/Dockerfile")
-	// The link to the base's node, the install and the check.
-	if strings.Count(toolsFile, "RUN "+mountFlags+" ") != 3 || strings.Count(toolsFile, "RUN ") != 3 {
+	// The link to the base's node, the install, the Docker engine and the check.
+	if strings.Count(toolsFile, "RUN "+mountFlags+" ") != 4 || strings.Count(toolsFile, "RUN ") != 4 {
 		t.Errorf("the tools step's Dockerfile is\n%s", toolsFile)
 	}
 	exe, _ := os.Executable()

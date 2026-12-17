@@ -76,3 +76,16 @@ func TestTheStepsOutputIsMaskedOnce(t *testing.T) {
 		t.Errorf("the log got %q, want %q", lines, want)
 	}
 }
+
+// TestTheBuildJoinAsksForDocker is the build join's spec: the build runs on the session's
+// Docker daemon, so the join asks for one.
+func TestTheBuildJoinAsksForDocker(t *testing.T) {
+	var docker bool
+	run := joinOnly{join: func(spec session.SessionSpec) { docker = spec.Docker }}
+	if _, err := (Settings{}).JoinBuild(context.Background(), run, Run{RunID: "run-1"}, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if !docker {
+		t.Error("the build join asks for no Docker daemon")
+	}
+}

@@ -326,6 +326,44 @@ func TestAGreenSuiteAndASkippedSuitePostNothing(t *testing.T) {
 	}
 }
 
+// TestASuiteOnTheMergeCommitHasItsOwnLine: a suite whose marker commit is qory's merge commit,
+// on which the session made no commit, prints the merge line with the base's name in place of
+// its ended line. An after step that Forager ended succeeded on suite.ExitMergeRed is a red
+// suite: qory posts changes-requested with the command's status from the status file, and
+// keeps the red record.
+func TestASuiteOnTheMergeCommitHasItsOwnLine(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		end    *session.AfterResult
+		merge  string
+		line   string
+		posted int
+	}{
+		{"red", &session.AfterResult{Step: 2, State: event.StateSucceeded, ExitCode: suite.ExitMergeRed}, suiteSHA, fmt.Sprintf(textSuiteMergeRed, "main"), 1},
+		{"green", &session.AfterResult{Step: 2, State: event.StateSucceeded}, suiteSHA, fmt.Sprintf(textSuiteMergeGreen, "main"), 0},
+		{"red on another commit", &session.AfterResult{Step: 2, State: event.StateFailed, ExitCode: 1}, "", "the full suite failed on " + suiteSHA[:12], 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHelper(t)
+			h.merge, h.base = c.merge, "main"
+			h.state(t, "ran "+suiteSHA+"\nexit 1")
+			writeEvents(t, h.runDir, afterStarted(3, 2), headLine(4, suiteSHA), afterExited(5, 2))
+			if _, err := h.after(c.end, succeeded); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Contains(*h.said, c.line) {
+				t.Errorf("lines %q, want %q", *h.said, c.line)
+			}
+			if posted := h.api.verdicts(); len(posted) != c.posted || c.posted > 0 && posted[0] != bodyChanges {
+				t.Errorf("posted %q, want %d verdicts of status 1", posted, c.posted)
+			}
+			if red := c.posted > 0; h.record == nil || h.record.outcome.State.Red() != red || h.record.doubt {
+				t.Errorf("the record is %+v, want red %v", h.record, red)
+			}
+		})
+	}
+}
+
 // TestTheFirstLineOfThePointFollowsHowTheSuiteEnded: each end of a red suite has its first line:
 // a red command and the cap.
 func TestTheFirstLineOfThePointFollowsHowTheSuiteEnded(t *testing.T) {
@@ -1227,7 +1265,7 @@ func TestTheTestedCommitIsTheMarkerCommitOfALastSuiteWithAResultFile(t *testing.
 				commands: testCommands, last: c.last,
 				run: apiRun{api: api, dir: t.TempDir()}, spec: spec, runID: "r1", walled: true, fullSuite: true, said: func(string) {},
 			})
-			if r == nil || len(spec.After) != 9 || spec.After[6] != c.want || len(spec.After[5]) != 40 {
+			if r == nil || len(spec.After) != 10 || spec.After[6] != c.want || len(spec.After[5]) != 40 {
 				t.Errorf("suite %v, After %q, want the tested commit %q after the start commit", r, spec.After, c.want)
 			}
 		})
@@ -1286,6 +1324,7 @@ func TestTheLinesOfQoryRunStartWithTheFixInAtMost100Characters(t *testing.T) {
 		fmt.Sprintf(textSuitePosted, "changes-requested"), textSuiteNoRoom, fmt.Sprintf(textSuiteNoPost, "x"), fmt.Sprintf(textSuiteNoClear, "x"), fmt.Sprintf(textSuiteNoFile, "x"),
 		endedLine(suite.Outcome{State: suite.Timeout, Commit: suiteSHA}),
 		endedLine(suite.Outcome{State: suite.Passed, Commit: suiteSHA}),
+		fmt.Sprintf(textSuiteMergeRed, "main"), fmt.Sprintf(textSuiteMergeGreen, "main"),
 	}
 	for _, f := range allFaults() {
 		lines = append(lines, f.line(), shownLine(f.point.Text))

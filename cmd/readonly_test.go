@@ -336,13 +336,6 @@ const readImage = "example.com/agent:1"
 const readImages = "  images:\n    nested:\n      ref: example.com/nested:1\n      runtime: sysbox-runc\n      docker: true\n" +
 	"    plain:\n      ref: example.com/plain:1\n"
 
-// Each of these is the image of a run on an entry of [readImages], as the gateway's run
-// answer sets it.
-var (
-	nestedEntry = session.Image{Name: "nested", Ref: "example.com/nested:1", Runtime: "sysbox-runc", Docker: true}
-	plainEntry  = session.Image{Name: "plain", Ref: "example.com/plain:1"}
-)
-
 // selectsImage has the policy of the runs of test t select image, [cmd.Nowhere]
 // PolicyImage, for the rest of the test.
 func selectsImage(t *testing.T, image string) {
@@ -359,6 +352,13 @@ func atGateway(t *testing.T) {
 	t.Cleanup(func() { codeAtGateway = false })
 }
 
+// Each of these is the image of a run on an entry of [readImages], as the gateway's run
+// answer sets it.
+var (
+	nestedEntry = session.Image{Name: "nested", Ref: "example.com/nested:1", Runtime: "sysbox-runc", Docker: true}
+	plainEntry  = session.Image{Name: "plain", Ref: "example.com/plain:1"}
+)
+
 // readRefusals are the runs from a run code of the workflow hello, which the stack does
 // not declare, so read, that cannot see the checkout read-only: each with its wall.image
 // and the rest of its wall section, "" for no wall, the image its policy selects, its
@@ -370,8 +370,6 @@ var readRefusals = []struct {
 		"The workflow hello only reads the checkout and the run has no wall,\n  so the run did not start\n  A run with no wall mounts nothing read-only; the code is used"},
 	{"setup inside", readImage, "  setup: inside\n", "", "read_needs_setup_outside",
 		"The workflow hello only reads the checkout and wall.setup is inside,\n  so the run did not start\n  A setup inside runs in the agent's container, which sees the checkout read-only; the code is used"},
-	{"nested Docker", pinnedImage, readImages, "nested", "read_needs_no_nested_docker",
-		"The workflow hello only reads the checkout, so the run did not start\n  The image nested runs nested Docker, and beside it the checkout cannot be made read-only; the code is used"},
 }
 
 // refusedRead runs the run of a refusal of [readRefusals] with image and wall.
@@ -437,9 +435,7 @@ func checkGatewayRecord(t *testing.T, r codeRun, reason string) {
 }
 
 // TestAReadWorkflowThatCannotBeReadOnlyStops is a run from a run code of a read
-// workflow with no wall, with wall.setup inside, and on an image with nested Docker that
-// its policy selects while wall.image is a pinned reference: each stops after the
-// compose, before the image's fetch, the setup and the join, exit 1, with its line,
+// workflow with no wall, and with wall.setup inside: each stops after the compose, before the image's fetch, the setup and the join, exit 1, with its line,
 // closes failed with its reason and -1, and starts no container.
 func TestAReadWorkflowThatCannotBeReadOnlyStops(t *testing.T) {
 	for _, c := range readRefusals {
@@ -454,8 +450,8 @@ func TestAReadWorkflowThatCannotBeReadOnlyStops(t *testing.T) {
 
 // TestALoweredRunThatCannotBeReadOnlyStops is each run of
 // [TestAReadWorkflowThatCannotBeReadOnlyStops] with its workflow declared write and
-// access read in its documents: no wall, wall.setup inside and an image with nested
-// Docker each stop it in the same way, with the same line and reason, and no agent or
+// access read in its documents: no wall and wall.setup inside each stop it in the same
+// way, with the same line and reason, and no agent or
 // container starts.
 func TestALoweredRunThatCannotBeReadOnlyStops(t *testing.T) {
 	for _, c := range readRefusals {
@@ -508,64 +504,39 @@ var readImageRuns = []struct {
 	}},
 }
 
-// TestAReadWorkflowStopsOnNestedDockerHoweverItsImageIsSelected is a run from a run
-// code of a read workflow whose image is an entry of wall.images with docker: true,
-// selected by the policy, --image or wall.image: with no gateway, and at a gateway of
-// Forager's in this process, Image returns the whole entry, the run stops before the
-// join, exit 1, closes failed with read_needs_no_nested_docker and -1, and starts no
-// container. The line shows the entry's name.
-func TestAReadWorkflowStopsOnNestedDockerHoweverItsImageIsSelected(t *testing.T) {
-	const reason = "read_needs_no_nested_docker"
-	for _, c := range readImageRuns {
-		image, args, policy := c.image("nested", "plain")
-		for where, gateway := range map[string]bool{"with no gateway": false, "at a gateway": true} {
-			t.Run(c.name+" "+where, func(t *testing.T) {
-				selectsImage(t, policy)
-				if gateway {
-					atGateway(t)
-				}
-				r, log := readRunArgs(t, args, nil, image, readImages)
-				checkStopped(t, r, log, reason)
-				wants(t, r.out+r.err.Error(), "image nested runs nested Docker")
-				if r.image != nestedEntry {
-					t.Errorf("Image returned %+v, want %+v", r.image, nestedEntry)
-				}
-				if gateway {
-					checkGatewayRecord(t, r, reason)
-				}
-			})
-		}
-	}
-}
-
-// TestAReadWorkflowOnAnImageWithoutNestedDockerRuns is a walled run from a run code of a
-// read workflow whose image is an entry of wall.images with no nested Docker, selected
-// by the policy, --image or wall.image, over an entry with nested Docker where one is
-// set: with no gateway, and at a gateway of Forager's in this process, the run joins
-// with the checkout read-only.
-func TestAReadWorkflowOnAnImageWithoutNestedDockerRuns(t *testing.T) {
-	for _, c := range readImageRuns {
-		image, args, policy := c.image("plain", "nested")
-		for where, gateway := range map[string]bool{"with no gateway": false, "at a gateway": true} {
-			t.Run(c.name+" "+where, func(t *testing.T) {
-				selectsImage(t, policy)
-				if gateway {
-					atGateway(t)
-				}
-				r, _ := readRunArgs(t, args, nil, image, readImages)
-				if !r.joined {
-					t.Fatalf("%v (exit %d), want the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
-				}
-				if !r.spec.WorkspaceReadOnly {
-					t.Error("the session does not bind the workspace read-only")
-				}
-				if got := checkoutMounts(r.spec); len(got) != 1 || got[0] != (wall.Mount{Path: r.spec.Dir, ReadOnly: true}) {
-					t.Errorf("the mounts of the checkout are %+v, want %s read-only alone", got, r.spec.Dir)
-				}
-				if r.image != plainEntry {
-					t.Errorf("Image returned %+v, want %+v", r.image, plainEntry)
-				}
-			})
+// TestAReadWorkflowRunsWithoutDockerOnTheImageItSelects is a walled run from a run code
+// of a read workflow whose image is an entry of wall.images, selected by the policy,
+// --image or wall.image over the other entry: with no gateway, and at a gateway of
+// Forager's in this process, the session joins in the selected entry, with the checkout
+// read-only and no Docker daemon, on the entry with docker: true and on the one without.
+func TestAReadWorkflowRunsWithoutDockerOnTheImageItSelects(t *testing.T) {
+	for _, e := range []struct {
+		entry, other string
+		want         session.Image
+	}{
+		{"nested", "plain", nestedEntry},
+		{"plain", "nested", plainEntry},
+	} {
+		for _, c := range readImageRuns {
+			image, args, policy := c.image(e.entry, e.other)
+			for where, gateway := range map[string]bool{"with no gateway": false, "at a gateway": true} {
+				t.Run(e.entry+" "+c.name+" "+where, func(t *testing.T) {
+					selectsImage(t, policy)
+					if gateway {
+						atGateway(t)
+					}
+					r, _ := readRunArgs(t, args, nil, image, readImages)
+					if !r.joined {
+						t.Fatalf("%v (exit %d), want the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
+					}
+					if !r.spec.WorkspaceReadOnly || r.spec.Docker {
+						t.Errorf("read-only %v, Docker %v, want read-only and no Docker", r.spec.WorkspaceReadOnly, r.spec.Docker)
+					}
+					if r.joinImage != e.want {
+						t.Errorf("the join's image is %+v, want %+v", r.joinImage, e.want)
+					}
+				})
+			}
 		}
 	}
 }

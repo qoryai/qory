@@ -688,6 +688,30 @@ func TestSchemasKnowBeforeSession(t *testing.T) {
 	}
 }
 
+// TestTheSchemasTakeDockerAsABoolean is a workflow with docker true or false, which both
+// schemas take, and with a string or a number, which neither takes.
+func TestTheSchemasTakeDockerAsABoolean(t *testing.T) {
+	c := jsonschema.NewCompiler()
+	for file, wrap := range map[string]string{
+		"stack.schema.json":  `{"apiVersion": "qory.dev/v1alpha1", "modules": [{"name": "app"}], "workflows": {"fix": {"name": "Fix", "access": "write", "docker": %s}}}`,
+		"config.schema.json": `{"apiVersion": "qory.dev/v1alpha1", "harness": {"target": {"runtime": "claude"}, "modules": [{"name": "app"}], "workflows": {"fix": {"name": "Fix", "access": "write", "docker": %s}}}}`,
+	} {
+		schema, err := c.Compile("../../contracts/harness/v1/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for value, valid := range map[string]bool{"true": true, "false": true, `"yes"`: false, "1": false, "null": false} {
+			var doc any
+			if err := json.Unmarshal([]byte(strings.Replace(wrap, "%s", value, 1)), &doc); err != nil {
+				t.Fatal(err)
+			}
+			if err := schema.Validate(doc); (err == nil) != valid {
+				t.Errorf("%s, docker %s: %v, want valid %v", file, value, err, valid)
+			}
+		}
+	}
+}
+
 // TestSchemasKnowWorkflowHooks takes harness.hooks with a program or an agent, and hook
 // points and extending.hooks in a stack, and refuses a hook with both or neither, a
 // review with a program, an unknown kind or key, a point outside end, start and inside,

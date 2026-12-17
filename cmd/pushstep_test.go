@@ -558,8 +558,10 @@ type pushRepo struct {
 	// GatewayAllow.
 	gatewayAllow   []string
 	gatewayObserve bool
-	// runStep, when set, is the run's RunStep, see [cmd.Nowhere].
-	runStep func(ctx context.Context, spec session.StepSpec) (*session.StepResult, error)
+	// runStep, when set, is the run's RunStep, and startApp its StartApp, see
+	// [cmd.Nowhere].
+	runStep  func(ctx context.Context, spec session.StepSpec) (*session.StepResult, error)
+	startApp func(ctx context.Context, spec session.AppSpec) (*session.AppResult, error)
 }
 
 // outboxOf is qory.outbox of the session's $QORY_HARNESS_HOME/inputs.json, "" with no file
@@ -781,6 +783,7 @@ func (p *pushRepo) run(t *testing.T, agent func(dir string), result func() (*ses
 		Findings:     p.findings,
 		PostFindings: p.postFindings,
 		RunStep:      p.runStep,
+		StartApp:     p.startApp,
 		BuildJoin:    p.buildJoin, Built: p.built, SwitchImage: p.switchImage, InsideErr: p.insideErr, PolicySource: p.policySource,
 		GatewayServer: p.gatewayServer, GatewayAllow: p.gatewayAllow, GatewayObserve: p.gatewayObserve,
 	}

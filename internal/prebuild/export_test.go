@@ -49,3 +49,15 @@ func WriteToolsContext(dir, base, kind, user, parsers, node string, copyNode boo
 
 // NodeLink is [nodeLink].
 func NodeLink(at string) string { return nodeLink(at) }
+
+// DockerPins is the Docker engine and Compose plugin versions and sums the tools step
+// installs, by the name of the ARG of images/agent-docker/Dockerfile that has the same
+// value.
+var DockerPins = map[string]string{
+	"DOCKER_VERSION":       dockerVersion,
+	"DOCKER_SHA256_AMD64":  dockerAMD64Sum,
+	"DOCKER_SHA256_ARM64":  dockerARM64Sum,
+	"COMPOSE_VERSION":      composeVersion,
+	"COMPOSE_SHA256_AMD64": composeAMD64Sum,
+	"COMPOSE_SHA256_ARM64": composeARM64Sum,
+}

@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -16,7 +15,7 @@ import (
 
 func TestReadSessionSpec(t *testing.T) {
 	base := session.SessionSpec{Args: []string{"claude", "--model", "m"}, WorkspaceReadOnly: false}
-	got, err := readSessionSpec(base, "claude", false)
+	got, err := readSessionSpec(base, "claude")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,14 +39,8 @@ func TestReadSessionSpec(t *testing.T) {
 	}
 }
 
-func TestReadSessionSpecRefusesNestedDockerAndOtherRuntimes(t *testing.T) {
-	_, err := readSessionSpec(session.SessionSpec{}, "claude", true)
-	var re *reasonError
-	if !errors.As(err, &re) || re.code != "review_needs_no_nested_docker" ||
-		err.Error() != "The run's image runs an inner Docker daemon, so the review did not start\n  A read-only review session cannot run beside it; the code is used" {
-		t.Errorf("nested Docker returned %v", err)
-	}
-	if _, err := readSessionSpec(session.SessionSpec{}, "codex", false); flatStop(err) != "qory has no argument that limits a review session's tools on codex, so the review did not start; the code is used" {
+func TestReadSessionSpecRefusesOtherRuntimes(t *testing.T) {
+	if _, err := readSessionSpec(session.SessionSpec{}, "codex"); flatStop(err) != "qory has no argument that limits a review session's tools on codex, so the review did not start; the code is used" {
 		t.Errorf("codex returned %v", err)
 	}
 }
@@ -81,7 +74,7 @@ func (guardOnly) ReviewSettings(map[string]any, string, render.ReviewPlaces) ([]
 // [render.SettingsInliner] stops the session, as a runtime with no guard does, and Claude
 // Code passes.
 func TestReadSessionSpecStopsAGuardThatCannotApplyItsSettings(t *testing.T) {
-	_, err := readSessionSpecOf(session.SessionSpec{}, "fake", guardOnly{}, false)
+	_, err := readSessionSpecOf(session.SessionSpec{}, "fake", guardOnly{})
 	if want := "qory has no argument that limits a review session's tools on fake, so the review did not start; the code is used"; flatStop(err) != want {
 		t.Errorf("a guard with no settings flag returned %v, want %q", err, want)
 	}
@@ -92,7 +85,7 @@ func TestReadSessionSpecStopsAGuardThatCannotApplyItsSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readSessionSpecOf(session.SessionSpec{}, "claude", rt, false); err != nil {
+	if _, err := readSessionSpecOf(session.SessionSpec{}, "claude", rt); err != nil {
 		t.Errorf("claude returned %v", err)
 	}
 }
@@ -101,9 +94,9 @@ func TestReadSessionSpecStopsAGuardThatCannotApplyItsSettings(t *testing.T) {
 // writable mount of the checkout: the join binds an empty working folder read-only as its
 // workspace, the fresh copy read-only in place of the checkout, and the reports folder
 // writable, and the run's spec keeps its writable mount of the checkout, its variables
-// and its arguments for the session after. The join keeps the run's inactivity limit. A
-// setup inside the agent's container, an image
-// with nested Docker and a mount inside the checkout stop the join.
+// and its arguments for the session after. The join keeps the run's inactivity limit and
+// asks for no Docker daemon, also after a session that had one. A setup inside the
+// agent's container and a mount inside the checkout stop the join.
 func TestReviewJoinSpecLeavesTheRunsSpecWritable(t *testing.T) {
 	spec := runSpec{}
 	spec.Wall = &wall.Docker{}
@@ -113,13 +106,17 @@ func TestReviewJoinSpecLeavesTheRunsSpecWritable(t *testing.T) {
 	spec.Written = []string{"/checkout"}
 	spec.Variables.Run = []string{"A=1", "B=2"}
 	spec.Inactivity = 90 * time.Minute
+	spec.Docker = true
 	ws := reviewWorkspace{work: "/in/review-work-2", commit: "/in/review-copy-2/commit", reports: wall.Mount{Path: "/in/review-reports-2"}}
-	got, err := reviewJoinSpec(spec, "/checkout", "review-changes", "claude", session.Image{}, ws)
+	got, err := reviewJoinSpec(spec, "/checkout", "review-changes", "claude", ws)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got.Inactivity != 90*time.Minute {
 		t.Errorf("the join's inactivity limit is %v, want the run's 1h30m", got.Inactivity)
+	}
+	if got.Docker || !spec.Docker {
+		t.Errorf("the join's Docker is %v and the run's %v, want false and true", got.Docker, spec.Docker)
 	}
 	wantMounts := []wall.Mount{{Path: "/cache", ReadOnly: true}, {Path: ws.work, ReadOnly: true}, {Path: ws.commit, ReadOnly: true}, ws.reports}
 	if !got.WorkspaceReadOnly || got.Dir != ws.work || !slices.Equal(got.Mounts, wantMounts) || !slices.Contains(got.Args, "--tools") {
@@ -136,23 +133,20 @@ func TestReviewJoinSpecLeavesTheRunsSpecWritable(t *testing.T) {
 	}
 	inside := spec
 	inside.setupWhere = config.SetupInside
-	if _, err := reviewJoinSpec(inside, "/checkout", "review-changes", "claude", session.Image{}, ws); err == nil || !strings.Contains(err.Error(), "wall.setup is inside") {
+	if _, err := reviewJoinSpec(inside, "/checkout", "review-changes", "claude", ws); err == nil || !strings.Contains(err.Error(), "wall.setup is inside") {
 		t.Errorf("a setup inside returned %v", err)
-	}
-	if _, err := reviewJoinSpec(spec, "/checkout", "review-changes", "claude", session.Image{Docker: true}, ws); err == nil || !strings.Contains(err.Error(), "Docker daemon") {
-		t.Errorf("nested Docker returned %v", err)
 	}
 	within := spec
 	for _, path := range []string{"/checkout/sub", "/"} {
 		within.Mounts = append(slices.Clone(spec.Mounts), wall.Mount{Path: path, ReadOnly: true})
-		if _, err := reviewJoinSpec(within, "/checkout", "review-changes", "claude", session.Image{}, ws); err == nil || !strings.HasPrefix(err.Error(), "A mount contains the checkout or lies inside it, so the review did not start\n  The mount ") {
+		if _, err := reviewJoinSpec(within, "/checkout", "review-changes", "claude", ws); err == nil || !strings.HasPrefix(err.Error(), "A mount contains the checkout or lies inside it, so the review did not start\n  The mount ") {
 			t.Errorf("a mount at %s returned %v", path, err)
 		}
 	}
-	if _, err := reviewJoinSpec(spec, "/checkout", "review-changes", "claude", session.Image{}, reviewWorkspace{work: ws.work, commit: "copy", reports: ws.reports}); err == nil || !strings.HasPrefix(err.Error(), "The review has no copy of the commit or no writable reports folder, so it did not start\n  The copy is ") {
+	if _, err := reviewJoinSpec(spec, "/checkout", "review-changes", "claude", reviewWorkspace{work: ws.work, commit: "copy", reports: ws.reports}); err == nil || !strings.HasPrefix(err.Error(), "The review has no copy of the commit or no writable reports folder, so it did not start\n  The copy is ") {
 		t.Errorf("a relative copy returned %v", err)
 	}
-	if _, err := reviewJoinSpec(spec, "/checkout", "review-changes", "claude", session.Image{}, reviewWorkspace{work: "work", commit: ws.commit, reports: ws.reports}); err == nil || !strings.HasPrefix(err.Error(), "The review's working folder is not the empty folder qory made, so the review did not start\n  The working folder is ") {
+	if _, err := reviewJoinSpec(spec, "/checkout", "review-changes", "claude", reviewWorkspace{work: "work", commit: ws.commit, reports: ws.reports}); err == nil || !strings.HasPrefix(err.Error(), "The review's working folder is not the empty folder qory made, so the review did not start\n  The working folder is ") {
 		t.Errorf("a relative working folder returned %v", err)
 	}
 }

@@ -121,6 +121,7 @@ func TestParseReadsEachMember(t *testing.T) {
 			{Command: "sh checks/install.sh", Minutes: 10},
 			{Repository: api, Command: "sh checks/install.sh", Minutes: 5},
 		},
+		Start: &Start{Command: "sh checks/start.sh", Port: 8080, Minutes: 5, Resolve: "sh checks/resolve-images.sh"},
 	}
 	if !reflect.DeepEqual(m, want) {
 		t.Fatalf("got %+v\nwant %+v", m, want)
@@ -145,6 +146,11 @@ func step(id, minutes, readOnly string) string {
 // withInstall is a step manifest with the step build and the install entries.
 func withInstall(entries ...string) []byte {
 	return []byte(`{"steps": [` + step("build", "5", "") + `], "install": [` + strings.Join(entries, ", ") + `]}`)
+}
+
+// withStart is a step manifest with the step build and start, a JSON object.
+func withStart(start string) []byte {
+	return []byte(`{"steps": [` + step("build", "5", "") + `], "start": ` + start + `}`)
 }
 
 // install is an install entry for repo, "" for the run's repository, with minutes.
@@ -311,6 +317,12 @@ func TestParseChecksTheRulesTheSchemaCannotState(t *testing.T) {
 		{"a further repository twice in install", withInstall(install("example-org/api", "5"), install("", "5"),
 			install("example-org/api", "10")), thirty,
 			"Remove one install entry for repository example-org/api: it has two."},
+		{"start at the limit", withStart(`{"command": "sh start.sh", "port": 8080, "minutes": 30}`), thirty, ""},
+		{"start minutes over the limit", withStart(`{"command": "sh start.sh", "port": 8080, "minutes": 45}`), thirty,
+			"Set minutes of start to at most 30, the run's time limit.\nThe start has 45."},
+		{"start minutes past a time.Duration and no limit",
+			withStart(`{"command": "sh start.sh", "port": 8080, "minutes": 153722868}`), 0,
+			"Set minutes of start to a whole number up to 153722867.\nThe start has 153722868."},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			m, err := Parse(c.data, c.runLimit)
@@ -350,6 +362,18 @@ func TestParseReadsWholeInstallMinutes(t *testing.T) {
 		{Repository: "example-org/api", Command: "sh checks/install.sh", Minutes: 5}}
 	if !reflect.DeepEqual(m.Install, want) {
 		t.Fatalf("install is %+v; want %+v", m.Install, want)
+	}
+}
+
+// TestParseReadsAWholeStartPortAndMinutes reads the start's port and minutes written with
+// a fraction of zeros or an exponent, as the schema takes them, into whole numbers.
+func TestParseReadsAWholeStartPortAndMinutes(t *testing.T) {
+	m, err := Parse(withStart(`{"command": "sh start.sh", "port": 8.08e3, "minutes": 1.0e1}`), 30*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (&Start{Command: "sh start.sh", Port: 8080, Minutes: 10}); !reflect.DeepEqual(m.Start, want) {
+		t.Fatalf("start is %+v; want %+v", m.Start, want)
 	}
 }
 
@@ -832,6 +856,9 @@ func TestParseNamesThePlaceOfASchemaRule(t *testing.T) {
 		{withInstall(install("../api", "5")), "Fix install[0].repository" + suffix},
 		{withInstall(`{"command": "c", "minutes": 5, "env": {}}`), "Fix install[0].env" + suffix},
 		{[]byte(`{"steps": [` + step("build", "5", "") + `], "install": {}}`), "Fix install" + suffix},
+		{withStart(`{"command": "sh start.sh", "port": 0, "minutes": 5}`), "Fix start.port" + suffix},
+		{withStart(`{"command": "sh start.sh", "port": 8080}`), "Fix start.minutes" + suffix},
+		{withStart(`{"command": "sh start.sh", "port": 8080, "minutes": 5, "resolve": ""}`), "Fix start.resolve" + suffix},
 		{[]byte(`[]`), "Fix the step manifest" + suffix},
 	} {
 		_, err := Parse(c.data, 0)

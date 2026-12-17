@@ -66,5 +66,11 @@
       "command": "sh checks/install.sh",
       "minutes": 5
     }
-  ]
+  ],
+  "start": {
+    "command": "sh checks/start.sh",
+    "port": 8080,
+    "minutes": 5,
+    "resolve": "sh checks/resolve-images.sh"
+  }
 }

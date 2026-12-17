@@ -88,7 +88,7 @@ func scriptCommand(t *testing.T, dir, start, tested string, full suite.Full, hoo
 // scriptCommandOf is [scriptCommand] with fault, whether qory reads the session's fault file.
 func scriptCommandOf(t *testing.T, dir, start, tested string, full suite.Full, hooksPath, fault bool, extra ...string) *exec.Cmd {
 	t.Helper()
-	words, err := suite.Command(start, tested, full, fault)
+	words, err := suite.Command(start, tested, "", full, fault)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -431,8 +431,8 @@ func TestEachGitOfTheScriptFetchesNoMissingObject(t *testing.T) {
 			t.Errorf("the clone's upload-pack does not have the name %s: %q", name, args)
 		}
 	}
-	if a, _ := suite.Command("", "", suite.Full{Command: "true"}, false); a != nil {
-		if b, _ := suite.Command("", "", suite.Full{Command: "true"}, false); b[len(b)-2] == a[len(a)-2] {
+	if a, _ := suite.Command("", "", "", suite.Full{Command: "true"}, false); a != nil {
+		if b, _ := suite.Command("", "", "", suite.Full{Command: "true"}, false); b[len(b)-2] == a[len(a)-2] {
 			t.Errorf("two scripts have the same protocol name %s", a[len(a)-2])
 		}
 	}
@@ -467,16 +467,96 @@ func TestAPromisorRemoteRunsNoProgramOnAGitThatFetchesMissingObjects(t *testing.
 }
 
 // TestTheCommandExitStatusIsTheScripts: the script exits with the command's status, and Judge
-// says Failed for it.
+// says Failed for it. A command that exits ExitMergeRed makes the script exit 1, so no suite
+// picks the status that ends the step succeeded.
 func TestTheCommandExitStatusIsTheScripts(t *testing.T) {
 	dir, first := workspace(t)
 	commit(t, dir, "second.txt", "second\n")
-	exit, log := runScript(t, dir, first, "", suite.Full{Command: "exit 3"})
-	if exit != 3 {
-		t.Fatalf("exit %d, want 3\n%s", exit, log)
+	exit, log := runScript(t, dir, first, "", suite.Full{Command: "exit 4"})
+	if exit != 4 {
+		t.Fatalf("exit %d, want 4\n%s", exit, log)
 	}
-	if got := suite.Judge(dir, suite.End{ExitCode: 3}); got.State != suite.Failed || !got.Started || got.ExitCode != 3 {
+	if got := suite.Judge(dir, suite.End{ExitCode: 4}); got.State != suite.Failed || !got.Started || got.ExitCode != 4 {
 		t.Errorf("Judge = %+v", got)
+	}
+	if exit, log := runScript(t, dir, first, "", suite.Full{Command: fmt.Sprintf("exit %d", suite.ExitMergeRed)}); exit != 1 {
+		t.Errorf("a command that exits %d: exit %d, want 1\n%s", suite.ExitMergeRed, exit, log)
+	}
+}
+
+// runOnMerge runs the after command of full in dir, as [runScript] does, with merge as qory's
+// merge commit that the session started from, and returns the exit status and the output.
+func runOnMerge(t *testing.T, dir, start, merge string, full suite.Full) (int, string) {
+	t.Helper()
+	words, err := suite.Command(start, "", merge, full, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := scriptCommand(t, dir, start, "", full, true)
+	cmd.Args = words
+	out, err := cmd.CombinedOutput()
+	if ee, ok := err.(*exec.ExitError); ok {
+		return ee.ExitCode(), string(out)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return 0, string(out)
+}
+
+// TestARedSuiteOnTheMergeCommitExitsMergeRed: when HEAD is still qory's merge commit, so the
+// session made no commit, the suite runs, and a red command makes the script exit
+// ExitMergeRed, which Judge reads as Failed with the command's status once Forager ends the
+// step succeeded on it. A green command exits 0. Once the session moved HEAD, a red command exits with its own
+// status, as without a merge commit.
+func TestARedSuiteOnTheMergeCommitExitsMergeRed(t *testing.T) {
+	dir, first := workspace(t)
+	merge := commit(t, dir, "merge.txt", "merge\n")
+	for _, c := range []struct {
+		name, command string
+		want, status  int
+	}{
+		{"red", "exit 1", suite.ExitMergeRed, 1},
+		{"red with the status itself", fmt.Sprintf("exit %d", suite.ExitMergeRed), suite.ExitMergeRed, suite.ExitMergeRed},
+		{"green", "true", 0, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			exit, log := runOnMerge(t, dir, first, merge, suite.Full{Command: c.command})
+			if exit != c.want || !strings.HasPrefix(log, suite.HeadMarker+merge+"\n") {
+				t.Fatalf("exit %d, want %d\n%s", exit, c.want, log)
+			}
+			if exit != suite.ExitMergeRed {
+				return
+			}
+			got := suite.Judge(dir, suite.End{ExitCode: exit})
+			if got.State != suite.Failed || !got.Started || got.Commit != merge || got.ExitCode != c.status {
+				t.Errorf("Judge = %+v, want a failed suite on the merge commit with status %d", got, c.status)
+			}
+		})
+	}
+	// The status file gives only the number: a forged "exit 0" leaves the suite red.
+	write(t, filepath.Join(dir, suite.StateFolder, "status"), "ran "+merge+"\nexit 0\n")
+	if got := suite.Judge(dir, suite.End{ExitCode: suite.ExitMergeRed}); got.State != suite.Failed || got.ExitCode != suite.ExitMergeRed {
+		t.Errorf("Judge = %+v with a status file of exit 0, want failed with status %d", got, suite.ExitMergeRed)
+	}
+	commit(t, dir, "agent.txt", "agent\n")
+	if exit, log := runOnMerge(t, dir, first, merge, suite.Full{Command: "exit 4"}); exit != 4 {
+		t.Errorf("a session that changed HEAD: exit %d, want 4\n%s", exit, log)
+	}
+	if exit, log := runOnMerge(t, dir, first, merge, suite.Full{Command: fmt.Sprintf("exit %d", suite.ExitMergeRed)}); exit != 1 {
+		t.Errorf("a session that changed HEAD, a command that exits %d: exit %d, want 1\n%s", suite.ExitMergeRed, exit, log)
+	}
+}
+
+// TestTheScriptIsAnArgumentOfShC: sh gets the script's text with -c, so it never reads the
+// script from a file that a suite can write while the script runs.
+func TestTheScriptIsAnArgumentOfShC(t *testing.T) {
+	words, err := suite.Command("", "", "", suite.Full{Command: "true"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if words[0] != "sh" || words[1] != "-c" || !strings.HasPrefix(words[2], "cmd=$1;") || !strings.HasSuffix(words[2], "\nexit $final\n") {
+		t.Errorf("the command does not pass the script's text to sh -c: %.80q", words[:3])
 	}
 }
 
@@ -526,12 +606,12 @@ func TestCommandRefusesWhatTheScriptCannotTake(t *testing.T) {
 		"an upper start": {strings.ToUpper(first), suite.Full{Command: "true"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if words, err := suite.Command(c.start, "", c.full, false); err == nil {
+			if words, err := suite.Command(c.start, "", "", c.full, false); err == nil {
 				t.Errorf("Command = %q, want an error", words)
 			}
 		})
 	}
-	words, err := suite.Command("", first, suite.Full{Command: "make test; echo '$(x)'"}, false)
+	words, err := suite.Command("", first, "", suite.Full{Command: "make test; echo '$(x)'"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -26,6 +26,9 @@
       "items": {
         "$ref": "#/$defs/install"
       }
+    },
+    "start": {
+      "$ref": "#/$defs/start"
     }
   },
   "$defs": {
@@ -163,6 +166,41 @@
           "description": "The most minutes the command runs, from 1 to the run's time limit. This time limit is separate from the step's minutes.",
           "type": "integer",
           "minimum": 1
+        }
+      }
+    },
+    "start": {
+      "description": "The app that the steps reach: the command that starts it in a copy of the run's repositories, its port and its time limit.",
+      "type": "object",
+      "required": [
+        "command",
+        "port",
+        "minutes"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "description": "The command that starts the app, at the top of the copy.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "port": {
+          "description": "The port that the app listens on.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "minutes": {
+          "description": "The most minutes of the app's start, from 1 to the run's time limit. The image resolver's time counts against it.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "resolve": {
+          "description": "The image resolver: a command that writes images.json and skipped.json to the folder $QORY_RESOLVE_OUTPUT. Left out, no image is pulled for the app.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
         }
       }
     },

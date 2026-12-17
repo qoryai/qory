@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/qoryai/forager/session"
 	"github.com/qoryai/forager/wall"
 
 	"github.com/qoryai/qory/internal/config"
@@ -49,11 +50,11 @@ func TestStartUpdateCheckIsSilentOffATerminal(t *testing.T) {
 }
 
 // TestNoUpdateCheckInsideTheWall feeds the command lines enclose gives the wall to run
-// the qory binary as the relay, the start of a nested Docker, the hook forwarder, the
-// exec step and the hold of the setup container, and the setup commands with their
-// runner inside the wall, to the check that keeps the look for a release out of the
-// container: each is a verb the wall runs inside, with -v before it too, and no verb a
-// person runs is. The setup command is qory run prepare from the qory inside.
+// the qory binary as the relay, the start of a nested Docker and its filter on the
+// daemon's socket, the hook forwarder, the exec step and the hold of the setup
+// container, and the setup commands with their runner inside the wall, to the check
+// that keeps the look for a release out of the container: each is a verb the wall runs
+// inside, with -v before it too, and no verb a person runs is. The setup command is qory run prepare from the qory inside.
 func TestNoUpdateCheckInsideTheWall(t *testing.T) {
 	var spec runSpec
 	r := &config.Forager{Wall: &config.ForagerWall{Adapter: config.WallDocker, Image: "example.com/agent:1", Helper: "/opt/qory/qory-linux", Setup: config.SetupInside}}
@@ -79,7 +80,8 @@ func TestNoUpdateCheckInsideTheWall(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		append(slices.Clone(d.RelayArgs), "3128=172.30.0.1:40000"),
-		append(slices.Clone(d.NestArgs), "--user", "1000:1000", "--", "claude", "--settings", "/w/settings.json"),
+		append(slices.Clone(d.NestArgs), "--dir", "/w", "--user", "1000:1000", "--", "claude", "--settings", "/w/settings.json"),
+		append(slices.Clone(d.NestArgs), "--filter", "--dir", "/w", "--owner", "1000:1000"),
 		spec.Forwarder[1:],
 		setup[0].Args[1:],
 		append(slices.Clone(spec.SetupRunner[1:]), "1", "--", wall.HelperPath, "run", "prepare"),
@@ -147,28 +149,33 @@ func TestEveryWalledRunStartsThroughExec(t *testing.T) {
 }
 
 // TestWallImagesAllowGoesToForager holds enclose to passing wall.images_allow to
-// Forager as OpenSpec.ImagesAllow, and none when the file lists none. A policy that names
-// its image by a reference pinned by digest is Forager's to allow or refuse under the
-// list, not qory's to refuse as a name wall.images does not define; and a list without
-// a default image, which an image by reference starts under, is refused as input.
+// Forager as OpenSpec.ImagesAllow, its mapping entries as OpenSpec.ImagePrefixes, and none
+// when the file lists none. A policy that names its image by a reference pinned by digest
+// is Forager's to allow or refuse under the list, not qory's to refuse as a name
+// wall.images does not define; and a list without a default image, a list of mapping
+// entries alone included, is refused as input.
 func TestWallImagesAllowGoesToForager(t *testing.T) {
 	const ref = "registry.example/agents/go@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	allow := []string{"registry.example/agents/", "ghcr.io/acme"}
-	section := func(image string, allow []string) *config.Forager {
-		return &config.Forager{Wall: &config.ForagerWall{Adapter: config.WallDocker, Image: image, Helper: "/opt/qory/qory-linux", ImagesAllow: allow}}
+	prefixes := []session.ImagePrefix{{Prefix: "registry.example/org/", Runtime: "sysbox-runc", Docker: true}, {Prefix: "ghcr.io/other/"}}
+	section := func(image string, allow []string, prefixes []session.ImagePrefix) *config.Forager {
+		return &config.Forager{Wall: &config.ForagerWall{Adapter: config.WallDocker, Image: image, Helper: "/opt/qory/qory-linux", ImagesAllow: allow, ImagePrefixes: prefixes}}
 	}
 	for _, c := range []struct {
-		name     string
-		r        *config.Forager
-		o        wallOptions
-		selected string
-		want     []string
+		name         string
+		r            *config.Forager
+		o            wallOptions
+		selected     string
+		want         []string
+		wantPrefixes []session.ImagePrefix
 	}{
-		{"the list", section("example.com/agent:1", allow), wallOptions{}, "", allow},
-		{"the list, a policy's reference", section("example.com/agent:1", allow), wallOptions{}, ref, allow},
-		{"the list, --image the default", section("", allow), wallOptions{image: "example.com/agent:1"}, ref, allow},
-		{"none", section("example.com/agent:1", nil), wallOptions{}, "", nil},
-		{"none, a policy's reference", section("example.com/agent:1", nil), wallOptions{}, ref, nil},
+		{"the list", section("example.com/agent:1", allow, nil), wallOptions{}, "", allow, nil},
+		{"the list, a policy's reference", section("example.com/agent:1", allow, nil), wallOptions{}, ref, allow, nil},
+		{"the list, --image the default", section("", allow, nil), wallOptions{image: "example.com/agent:1"}, ref, allow, nil},
+		{"both forms", section("example.com/agent:1", allow, prefixes), wallOptions{}, ref, allow, prefixes},
+		{"mapping entries alone", section("example.com/agent:1", nil, prefixes), wallOptions{}, ref, nil, prefixes},
+		{"none", section("example.com/agent:1", nil, nil), wallOptions{}, "", nil, nil},
+		{"none, a policy's reference", section("example.com/agent:1", nil, nil), wallOptions{}, ref, nil, nil},
 	} {
 		var spec runSpec
 		if err := enclose(&spec, c.r, c.o, c.selected, false, "/opt/qory/qory-linux", t.TempDir(), t.TempDir()); err != nil {
@@ -177,11 +184,16 @@ func TestWallImagesAllowGoesToForager(t *testing.T) {
 		if !slices.Equal(spec.ImagesAllow, c.want) || (c.want == nil) != (spec.ImagesAllow == nil) {
 			t.Errorf("%s: OpenSpec.ImagesAllow is %q, want %q", c.name, spec.ImagesAllow, c.want)
 		}
+		if !slices.Equal(spec.ImagePrefixes, c.wantPrefixes) {
+			t.Errorf("%s: OpenSpec.ImagePrefixes is %+v, want %+v", c.name, spec.ImagePrefixes, c.wantPrefixes)
+		}
 	}
-	var spec runSpec
-	err := enclose(&spec, section("", allow), wallOptions{}, ref, false, "/opt/qory/qory-linux", t.TempDir(), t.TempDir())
-	want := "wall.images_allow in forager.yaml needs a default image, which an image by reference starts under: --image, or wall.image"
-	if err == nil || err.Error() != want || ExitCode(err) != ExitInput {
-		t.Errorf("a list without a default: %v (exit %d), want %q", err, ExitCode(err), want)
+	want := "wall.images_allow in forager.yaml needs a default image: --image, or wall.image"
+	for name, r := range map[string]*config.Forager{"a list": section("", allow, nil), "a list of mapping entries": section("", nil, prefixes)} {
+		var spec runSpec
+		err := enclose(&spec, r, wallOptions{}, ref, false, "/opt/qory/qory-linux", t.TempDir(), t.TempDir())
+		if err == nil || err.Error() != want || ExitCode(err) != ExitInput {
+			t.Errorf("%s without a default: %v (exit %d), want %q", name, err, ExitCode(err), want)
+		}
 	}
 }

@@ -28,7 +28,7 @@ const (
 // The words of the tools step. Line 1 of a refusal is the fix, at most 100 characters
 // whatever the values; the values follow on line 2.
 const (
-	textTools       = prefix + "added Chromium, ffmpeg and the parsers in %s"
+	textTools       = prefix + "added the Docker engine, Chromium, ffmpeg and the parsers in %s"
 	textNoParsers   = "build the image of wall.prebuild_image FROM Qory's agent image, which has the parsers\nthe folder %s has none"
 	textNoNode      = "use a base image with node, or build the image of wall.prebuild_image FROM Qory's agent image\nthere is no node program at %s"
 	textNotServed   = "use a Debian or Ubuntu image: the build adds Chromium only to these\nthis image's ID is %s"
@@ -36,7 +36,7 @@ const (
 	textUbuntuArch  = "use an amd64 or arm64 Ubuntu image: the build adds Chromium only for these\nthis image's architecture is %s"
 	textNoApt       = "use a Debian or Ubuntu image that has apt-get: the build installs ffmpeg and fonts with it"
 	textBaseUnread  = "use a base image with sh and /etc/os-release: the build could not read its system\n%s"
-	textToolsFailed = "read the build log for the step that failed, adding Chromium, ffmpeg and the parsers\n%s"
+	textToolsFailed = "read the build log for the failed step, adding Docker, Chromium, ffmpeg and the parsers\n%s"
 )
 
 // The Chromium an Ubuntu base gets: Chrome for Testing, the build Playwright installs,
@@ -63,6 +63,24 @@ const (
 	ChromiumPath = "/opt/qory/chromium"
 )
 
+// The Docker engine and the Compose plugin the step adds, at the versions of
+// images/agent-docker/Dockerfile, which holds the same values in its ARGs; a test fails
+// when the two differ. download.docker.com publishes no checksums for the static
+// archives, so those sums are of the archives as downloaded on 2026-09-29. The Compose
+// sums are the ones in the release's docker-compose-linux-<arch>.sha256 files, confirmed
+// with shasum -a 256 on the downloaded binaries on 2026-11-27.
+const (
+	dockerVersion     = "29.8.1"
+	dockerAMD64Sum    = "d8db66739d2e28d4933786d73e918d9be643a67fbd835db1bf740d650a259e70"
+	dockerARM64Sum    = "667395fbffab52901b80181dfbb39ea76da2fbd7642c4fbddd24e42146b07b48"
+	composeVersion    = "5.8.0"
+	composeAMD64Sum   = "b8840f5008c447f41fce0a57ae3adeab42c89b1eb6e6012524bcabbfb4ffbaf6"
+	composeARM64Sum   = "1a9c918b2fb49b9c87f0018c64b5abd0d30715155e98dc939779fbaee6c414d3"
+	dockerSiteURL     = "https://download.docker.com/linux/static/stable/"
+	composeSiteURL    = "https://github.com/docker/compose/releases/download/v" + composeVersion + "/"
+	composePluginPath = "/usr/local/lib/docker/cli-plugins/docker-compose"
+)
+
 // toolsBase is the kind of base the tools step serves.
 type toolsBase string
 
@@ -76,24 +94,27 @@ const (
 
 // debianPackages are the packages the step installs on Debian: Chromium, ffmpeg with
 // ffprobe, and the Noto fonts of the agent image for Latin and other scripts, CJK, and
-// color emoji.
-var debianPackages = []string{"chromium", "ffmpeg", "fonts-noto-cjk", "fonts-noto-color-emoji", "fonts-noto-core"}
+// color emoji. They add what the Docker download needs (curl and the authorities) and
+// iptables, which brings ip6tables, for the Docker daemon's networks.
+var debianPackages = []string{"chromium", "ffmpeg", "fonts-noto-cjk", "fonts-noto-color-emoji", "fonts-noto-core",
+	"ca-certificates", "curl", "iptables"}
 
 // ubuntuPackages are the packages the step installs on Ubuntu release rel: ffmpeg and the
 // same fonts, what the download needs (curl, unzip, and the authorities), and the libraries
 // of Chromium that Playwright's install-deps list names for the release, with
-// fontconfig and freetype.
+// fontconfig and freetype, and iptables with its ip6tables for the Docker daemon's
+// networks.
 var ubuntuPackages = map[toolsBase][]string{
 	baseUbuntu2204: {"ffmpeg", "fonts-noto-cjk", "fonts-noto-color-emoji", "fonts-noto-core",
 		"ca-certificates", "curl", "unzip", "libfontconfig1", "libfreetype6",
 		"libasound2", "libatk-bridge2.0-0", "libatk1.0-0", "libatspi2.0-0", "libcairo2", "libcups2", "libdbus-1-3",
 		"libdrm2", "libgbm1", "libglib2.0-0", "libnspr4", "libnss3", "libpango-1.0-0", "libwayland-client0",
-		"libx11-6", "libxcb1", "libxcomposite1", "libxdamage1", "libxext6", "libxfixes3", "libxkbcommon0", "libxrandr2"},
+		"libx11-6", "libxcb1", "libxcomposite1", "libxdamage1", "libxext6", "libxfixes3", "libxkbcommon0", "libxrandr2", "iptables"},
 	baseUbuntu2404: {"ffmpeg", "fonts-noto-cjk", "fonts-noto-color-emoji", "fonts-noto-core",
 		"ca-certificates", "curl", "unzip", "libfontconfig1", "libfreetype6",
 		"libasound2t64", "libatk-bridge2.0-0t64", "libatk1.0-0t64", "libatspi2.0-0t64", "libcairo2", "libcups2t64", "libdbus-1-3",
 		"libdrm2", "libgbm1", "libglib2.0-0t64", "libnspr4", "libnss3", "libpango-1.0-0",
-		"libx11-6", "libxcb1", "libxcomposite1", "libxdamage1", "libxext6", "libxfixes3", "libxkbcommon0", "libxrandr2"},
+		"libx11-6", "libxcb1", "libxcomposite1", "libxdamage1", "libxext6", "libxfixes3", "libxkbcommon0", "libxrandr2", "iptables"},
 }
 
 // baseFacts is what the build reads of the image the target step starts from.
@@ -180,12 +201,12 @@ func shownID(id string) string {
 }
 
 // addTools builds tools from base, an image of Debian with apt, as the root user: it
-// adds Chromium, ffmpeg and ffprobe with apt, the Node parsers from [Options.Parsers],
-// and node from [Options.Node] when the image has none, or else a link to its node at
-// [NodePath]. It then runs, as the wall user,
-// a check that each program starts, each parser loads at the version of package.json,
-// and the wall user cannot write the parsers. It leaves the wall user as the image's
-// user. A base that is not Debian, or has no apt-get, is refused before it builds.
+// adds the Docker engine and its Compose plugin, Chromium, ffmpeg and ffprobe, the Node
+// parsers from [Options.Parsers], and node from [Options.Node] when the image has none,
+// or else a link to its node at [NodePath]. It then runs, as the wall user, a check that
+// each program starts, each parser loads at the version of package.json, and the wall
+// user cannot write the parsers. It leaves the wall user as the image's user. A base that
+// is not Debian or Ubuntu 22.04 or 24.04, or has no apt-get, is refused before it builds.
 func (b *build) addTools(ctx context.Context, base, tools string) error {
 	start := time.Now()
 	facts, err := b.readBase(ctx, base)
@@ -351,6 +372,7 @@ func toolsDockerfile(base string, kind toolsBase, u user, copyNode bool) string 
  && ln -s ` + ChromiumPath + `/chrome /usr/bin/chromium
 `)
 	}
+	d.WriteString(dockerInstall)
 	d.WriteString("USER " + u.String() + "\n")
 	d.WriteString(toolsCheck)
 	return d.String()
@@ -362,6 +384,34 @@ func nodeLink(at string) string {
 	return `test -e ` + at + ` || ln -s "$(command -v node)" ` + at
 }
 
+// dockerInstall adds the Docker engine's static binaries to /usr/local/bin, the folder the
+// nested daemon's PATH has, and the Compose plugin to the system's cli-plugins folder,
+// which the docker command reads whatever DOCKER_CONFIG is. Each download is checked
+// against its sum before it is used. The Docker site does not redirect, so that download
+// follows none; the Compose release is served from a redirect, which stays on https.
+const dockerInstall = `RUN set -eu \
+ && case "$(dpkg --print-architecture)" in \
+      amd64) docker_dir=x86_64; docker_sum=` + dockerAMD64Sum + `; compose_arch=x86_64; compose_sum=` + composeAMD64Sum + ` ;; \
+      arm64) docker_dir=aarch64; docker_sum=` + dockerARM64Sum + `; compose_arch=aarch64; compose_sum=` + composeARM64Sum + ` ;; \
+      *) echo "Use an amd64 or arm64 image: dpkg --print-architecture prints $(dpkg --print-architecture)" >&2; exit 1 ;; \
+    esac \
+ && status="$(curl --silent --show-error --proto '=https' --proto-redir '=https' --max-redirs 0 --retry 3 --output /tmp/docker.tgz --write-out '%{http_code}' "` + dockerSiteURL + `$docker_dir/docker-` + dockerVersion + `.tgz" || true)" \
+ && { test "$status" = 200 \
+      || { echo "Check that the build can reach download.docker.com." >&2; echo "the download of ` + dockerSiteURL + `$docker_dir/docker-` + dockerVersion + `.tgz returned status $status, not 200" >&2; exit 1; }; } \
+ && { echo "$docker_sum  /tmp/docker.tgz" | sha256sum -c - \
+      || { echo "Update the sums in internal/prebuild/tools.go: the download of docker-` + dockerVersion + `.tgz is not Docker ` + dockerVersion + `" >&2; exit 1; }; } \
+ && tar -xzf /tmp/docker.tgz -C /usr/local/bin --strip-components=1 --no-same-owner \
+      docker/dockerd docker/containerd docker/containerd-shim-runc-v2 docker/runc \
+      docker/docker-init docker/docker-proxy docker/docker \
+ && status="$(curl --silent --show-error --location --proto '=https' --proto-redir '=https' --max-redirs 5 --retry 3 --output /tmp/docker-compose --write-out '%{http_code}' "` + composeSiteURL + `docker-compose-linux-$compose_arch" || true)" \
+ && { test "$status" = 200 \
+      || { echo "Check that the build can reach github.com and release-assets.githubusercontent.com." >&2; echo "the download of ` + composeSiteURL + `docker-compose-linux-$compose_arch returned status $status, not 200" >&2; exit 1; }; } \
+ && { echo "$compose_sum  /tmp/docker-compose" | sha256sum -c - \
+      || { echo "Update the sums in internal/prebuild/tools.go: the download of docker-compose-linux-$compose_arch is not Compose ` + composeVersion + `" >&2; exit 1; }; } \
+ && install -D -m 0755 -o 0 -g 0 /tmp/docker-compose ` + composePluginPath + ` \
+ && rm -f /tmp/docker.tgz /tmp/docker-compose
+`
+
 // toolsCheck runs as the wall user. Each failure prints its fix first.
 const toolsCheck = `RUN set -eu \
  && { test "$(command -v chromium)" = /usr/bin/chromium \
@@ -369,6 +419,11 @@ const toolsCheck = `RUN set -eu \
  && echo "chromium: $(chromium --version)" \
  && echo "ffmpeg: $(ffmpeg -version | head -n 1)" \
  && echo "ffprobe: $(ffprobe -version | head -n 1)" \
+ && echo "dockerd: $(dockerd --version)" \
+ && echo "docker: $(docker --version)" \
+ && { env -u DOCKER_CONFIG docker compose version >/dev/null \
+      || { echo "Install the Compose plugin at ` + composePluginPath + `: docker compose version fails" >&2; exit 1; }; } \
+ && echo "compose: $(env -u DOCKER_CONFIG docker compose version)" \
  && { node --version >/dev/null \
       || { echo "Use a base image whose node runs as the wall user, 20.19 or later: node --version fails" >&2; exit 1; }; } \
  && echo "node: $(node --version)" \

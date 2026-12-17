@@ -38,10 +38,11 @@ func imagePolicy(t *testing.T, image string) string {
 // TestRunStartsTheImageTheMachineDefines runs behind the Docker wall with a program
 // standing in for docker. wall.image names the default by its name in wall.images,
 // --image sets another by name, and the run's policy, its own or the server's, selects
-// one by name over both; a reference is still one. An image with a Docker of its own
-// starts under its runtime as the container's root, with qory's helper as the entry
-// point in its nest mode, the agent's user and the launch after it; the record names the
-// image, its runtime and its daemon.
+// one by name over both; a reference is still one. A run with no workflow gets no
+// Docker daemon: on an image with Docker it starts under the image's runtime as the
+// container's root, with every capability dropped and qory's helper as the entry point
+// in its nest mode with --no-daemon, the agent's user and the launch after it; the
+// record names the image and its runtime, and no daemon.
 func TestRunStartsTheImageTheMachineDefines(t *testing.T) {
 	root := newCheckout(t)
 	copyFixture(t, "two-modules", root)
@@ -50,9 +51,9 @@ func TestRunStartsTheImageTheMachineDefines(t *testing.T) {
 	helper := staticELF(t)
 	writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml"), imagesSection(docker, helper))
 	nested := []string{
-		"--runtime sysbox-runc --user 0:0 --security-opt no-new-privileges --init --mount type=volume,dst=/var/lib/docker ",
+		"--runtime sysbox-runc --user 0:0 --cap-drop ALL --security-opt no-new-privileges --init ",
 		"src=" + helper + ",dst=/qory/qory,readonly",
-		"--entrypoint /qory/qory example.com/agent-go-docker:1 run nest --user 1000:1000 -- /qory/qory run exec --unset ",
+		"--entrypoint /qory/qory example.com/agent-go-docker:1 run nest --no-daemon --user 1000:1000 -- /qory/qory run exec --unset ",
 		" -- /qory/runtime/claude/bin/claude --settings " + runsDir(t, root),
 	}
 	for _, c := range []struct {
@@ -67,13 +68,13 @@ func TestRunStartsTheImageTheMachineDefines(t *testing.T) {
 			[]string{"--runtime", "run nest", "agent-go-docker", session.PreparationScript},
 			map[string]any{"image": "example.com/agent-go:1", "image_name": "go", "container_runtime": nil, "docker": nil}},
 		{"--image, by name", []string{"--image", "go-docker"}, nested, []string{"--entrypoint claude"},
-			map[string]any{"image": "example.com/agent-go-docker:1", "image_name": "go-docker", "container_runtime": "sysbox-runc", "docker": true}},
+			map[string]any{"image": "example.com/agent-go-docker:1", "image_name": "go-docker", "container_runtime": "sysbox-runc", "docker": nil}},
 		{"the policy's selection", []string{"--policy", imagePolicy(t, "go-docker")}, nested, []string{"--entrypoint claude"},
-			map[string]any{"image": "example.com/agent-go-docker:1", "image_name": "go-docker", "container_runtime": "sysbox-runc", "docker": true}},
+			map[string]any{"image": "example.com/agent-go-docker:1", "image_name": "go-docker", "container_runtime": "sysbox-runc", "docker": nil}},
 		{"the policy's selection over --image", []string{"--image", "go", "--policy", imagePolicy(t, "go-docker")}, nested, []string{"--entrypoint claude"},
-			map[string]any{"image": "example.com/agent-go-docker:1", "image_name": "go-docker", "container_runtime": "sysbox-runc", "docker": true}},
+			map[string]any{"image": "example.com/agent-go-docker:1", "image_name": "go-docker", "container_runtime": "sysbox-runc", "docker": nil}},
 		{"--image over the policy's none", []string{"--image", "go-docker", "--policy", imagePolicy(t, "")}, nested, []string{"--entrypoint claude"},
-			map[string]any{"image": "example.com/agent-go-docker:1", "image_name": "go-docker", "container_runtime": "sysbox-runc", "docker": true}},
+			map[string]any{"image": "example.com/agent-go-docker:1", "image_name": "go-docker", "container_runtime": "sysbox-runc", "docker": nil}},
 		{"--image, a reference", []string{"--image", "example.com/other:3"},
 			[]string{"--entrypoint /qory/qory example.com/other:3 run exec --unset ", " -- /qory/runtime/claude/bin/claude --settings"},
 			[]string{"--runtime", "run nest"},
@@ -112,7 +113,7 @@ func TestRunStartsTheImageTheMachineDefines(t *testing.T) {
 		t.Fatalf("the server's selection: run returned %v (exit %d)\n%s", err, cmd.ExitCode(err), out)
 	}
 	_, evs := events(t, root)
-	if started := sessionStarted(t, evs); started["image_name"] != "go-docker" || started["docker"] != true {
+	if started := sessionStarted(t, evs); started["image_name"] != "go-docker" || started["docker"] != nil {
 		t.Errorf("the server's selection: session.started %v", started)
 	}
 	if applied := sessionApplied(t, evs); applied["image"] != "go-docker" {
@@ -218,8 +219,9 @@ func TestConfigListsTheImages(t *testing.T) {
 }
 
 // TestNestIsHiddenAndTakesItsArgumentsAsTheyAre pins the helper's nest mode, what the
-// wall starts in a container with a Docker of its own: it is not in the help, and its
-// arguments, --user and -- among them, reach Forager's nest unparsed. The root user
+// wall starts in a container with a Docker daemon and in every container under
+// sysbox-runc: it is not in the help, and its
+// arguments, --dir, --user and -- among them, reach Forager's nest unparsed. Each call
 // is refused wherever it runs, so nothing is started.
 func TestNestIsHiddenAndTakesItsArgumentsAsTheyAre(t *testing.T) {
 	emptyDir(t)
@@ -232,13 +234,22 @@ func TestNestIsHiddenAndTakesItsArgumentsAsTheyAre(t *testing.T) {
 		t.Fatal(err)
 	}
 	lacks(t, out, "nest")
-	const unread = "nest: want --user uid:gid -- command [args]"
-	if _, err := run(t, "run", "nest", "--user", "1000:1000", "claude"); err == nil || err.Error() != unread {
-		t.Errorf("without --: %v", err)
+	const unread = "nest: want --dir folder or --no-daemon, then --user uid:gid -- command [args]; " +
+		"--user uid:gid --hold file --own dir [--pull image]... -- command [args]; --wait file; --dial host:port; " +
+		"--copy folder; or --pull image [--pull image]..."
+	for _, args := range [][]string{
+		{"--no-daemon", "--user", "1000:1000", "claude"},
+		{"--user", "1000:1000", "--", "claude"},
+	} {
+		if _, err := run(t, append([]string{"run", "nest"}, args...)...); err == nil || err.Error() != unread {
+			t.Errorf("%v: %v", args, err)
+		}
 	}
-	_, err = run(t, "run", "nest", "--user", "0:0", "--", "claude", "--settings", "x")
-	if err == nil || !strings.HasPrefix(err.Error(), "nest: ") || err.Error() == unread {
-		t.Errorf("with its arguments: %v", err)
+	for _, mode := range [][]string{{"--no-daemon"}, {"--dir", "/w"}} {
+		_, err = run(t, append(append([]string{"run", "nest"}, mode...), "--user", "0:0", "--", "claude", "--settings", "x")...)
+		if err == nil || !strings.HasPrefix(err.Error(), "nest: ") || err.Error() == unread {
+			t.Errorf("%v with its arguments: %v", mode, err)
+		}
 	}
 }
 
@@ -293,7 +304,7 @@ func TestARunsPolicyNamesAnImageByReference(t *testing.T) {
 
 	writeFile(t, file, strings.Replace(imagesSection(docker, helper), "  image: go\n", "", 1)+allowed+localGateway)
 	_, err = run(t, "run", "--policy", policy)
-	want := "wall.images_allow in forager.yaml needs a default image, which an image by reference starts under: --image, or wall.image"
+	want := "wall.images_allow in forager.yaml needs a default image: --image, or wall.image"
 	if err == nil || err.Error() != want || cmd.ExitCode(err) != cmd.ExitInput {
 		t.Errorf("a list without a default: %v (exit %d), want %q", err, cmd.ExitCode(err), want)
 	}

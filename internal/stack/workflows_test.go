@@ -9,6 +9,8 @@ import (
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"gopkg.in/yaml.v3"
+
+	"github.com/qoryai/qory/internal/exports"
 )
 
 // withWorkflows is a valid stack with workflows set to body, each entry of body, a line
@@ -285,6 +287,66 @@ func TestLoadRefusesAPlanThatIsNoArtifactType(t *testing.T) {
 	}
 }
 
+// TestLoadReadsDocker reads docker as written, and a workflow that leaves it out as
+// false; a value that is no boolean, a quoted "yes" included, is refused.
+func TestLoadReadsDocker(t *testing.T) {
+	isolate(t)
+	p, err := Load(write(t, withWorkflows("  a:\n    access: write\n    docker: true\n"+
+		"  b:\n    access: write-no-push\n    docker: true\n"+
+		"  c:\n    access: write\n    docker: false\n  d:\n    access: write\n  e:\n    access: read\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{"a": true, "b": true, "c": false, "d": false, "e": false, "none": false} {
+		if got := p.DockerOf(name); got != want {
+			t.Errorf("%s: DockerOf %v, want %v", name, got, want)
+		}
+	}
+	for _, value := range []string{`"yes"`, `"true"`, "1", "[]", ""} {
+		_, err := Load(write(t, withWorkflows("  a:\n    access: write\n    docker: "+value+"\n")))
+		if err == nil || !strings.Contains(err.Error(), "Set each value in the file to the type its key takes.") {
+			t.Errorf("docker: %s: %v", value, err)
+		}
+	}
+}
+
+// TestLoadRefusesDockerOnAWorkflowThatOnlyReads refuses docker: true on a workflow whose
+// access is read or left out, with the fix first, the cause, and the file last. The error
+// is compared whole. docker: false stays valid beside read.
+func TestLoadRefusesDockerOnAWorkflowThatOnlyReads(t *testing.T) {
+	isolate(t)
+	for _, access := range []string{"", "    access: read\n"} {
+		path := write(t, withWorkflows("  hello:\n"+access+"    docker: true\n"))
+		_, err := Load(path)
+		want := "Remove docker: true from the workflow hello, or give it write access.\n" +
+			"  A read session gets no Docker daemon, and the access of hello is read.\n" +
+			"  workflows.hello is in " + path + "."
+		if err == nil || err.Error() != want {
+			t.Errorf("access %q:\n%v\nwant:\n%s", access, err, want)
+		}
+	}
+	if _, err := Load(write(t, withWorkflows("  hello:\n    access: read\n    docker: false\n"))); err != nil {
+		t.Errorf("docker: false beside read: %v", err)
+	}
+}
+
+// TestTheDockerRefusalFirstLineFitsWithTheLongestName is a workflow named with 55
+// characters and docker: true beside read: the first line of the refusal has at most
+// 98 characters, so it has at most 100 after the "✗ " that qory prints, and it starts
+// with the fix.
+func TestTheDockerRefusalFirstLineFitsWithTheLongestName(t *testing.T) {
+	isolate(t)
+	name := "a" + strings.Repeat("b", 54)
+	_, err := Load(write(t, withWorkflows("  "+name+":\n    docker: true\n")))
+	if err == nil {
+		t.Fatal("no refusal")
+	}
+	first, _, _ := strings.Cut(err.Error(), "\n")
+	if !strings.HasPrefix(first, "Remove docker: true from the workflow ") || len([]rune(first)) > exports.LineMax {
+		t.Errorf("first line %q (%d characters), want the fix within %d", first, len([]rune(first)), exports.LineMax)
+	}
+}
+
 // TestLoadRefusesABrokenWorkflow is Load ending with an error for a workflow name outside
 // the contract's form, an access other than read, write-no-push or write, and a key a
 // workflow does not have, time_limit among them: a dispatched run's time limit comes only
@@ -320,13 +382,13 @@ func TestLoadRefusesABrokenWorkflow(t *testing.T) {
 // stack that composes has the base's workflows, with their names.
 func TestExtendTakesTheBaseWorkflows(t *testing.T) {
 	base := &Stack{Modules: []Module{{Name: "core", Source: Source{Path: "modules/core"}}}, Extending: &Extending{},
-		Workflows: map[string]Workflow{"hello": {Name: "Say hello", Access: AccessWrite}}, Root: "/repo", File: "/repo/qory-stack.yaml"}
+		Workflows: map[string]Workflow{"hello": {Name: "Say hello", Access: AccessWrite, Docker: true}}, Root: "/repo", File: "/repo/qory-stack.yaml"}
 	p := &Stack{Extends: Source{Path: "../base"}, File: "/app/qory-stack.yaml"}
 	out, err := Extend(base, p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.AccessOf("hello") != AccessWrite || out.Workflows["hello"].Name != "Say hello" {
+	if out.AccessOf("hello") != AccessWrite || out.Workflows["hello"].Name != "Say hello" || !out.DockerOf("hello") {
 		t.Errorf("workflows %+v", out.Workflows)
 	}
 }
@@ -366,6 +428,10 @@ func TestTheSchemaTakesTheWorkflows(t *testing.T) {
 		{"  hello:\n    plan: change-plan\n", false},
 		{"  hello:\n    access: read\n    plan: change-plan\n", false},
 		{"  hello:\n    access: write-no-push\n    plan: change-plan\n", false},
+		{"  hello:\n    access: write\n    docker: true\n", true},
+		{"  hello:\n    access: write-no-push\n    docker: false\n", true},
+		{"  hello:\n    docker: \"yes\"\n", false},
+		{"  hello:\n    docker: 1\n", false},
 		{"  hello:\n    prompt: x\n", false},
 		{"  hello:\n    before_session: {artifact: check-lock, member: step_manifest, pinned_by: {artifact: check-criteria, member: criteria.version}, pushed_by: write-checks}\n", true},
 		{"  hello:\n    before_session: {artifact: check-lock, member: step_manifest}\n", false},

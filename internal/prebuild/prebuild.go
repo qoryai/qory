@@ -16,14 +16,15 @@
 // shared/<name> under [Options.Registry], with no feature and no Dockerfile. The build
 // keeps the environment image apart, for other targets with the same definition, only
 // when it depends on the definition's bytes alone, as [build.chooseSource] has it. The
-// target step first adds Chromium, ffmpeg and the Node parsers to the image,
-// [build.addTools]: apt installs the programs, so the base image must be Debian. It then
-// makes the wall user the image's user, copies the target's files to [Workspace], runs
-// onCreateCommand and updateContentCommand there in a container of the image as the
-// wall user, moves the tree to [SeedPath] and commits the container as the target
-// image. The programs it runs see only [AllowedEnv] of this process's environment, and
-// the commands only the image's environment and the configuration's, with, behind a
-// wall, the run's proxy and [Options.ModuleEnv].
+// target step first adds the Docker engine and its Compose plugin, Chromium, ffmpeg and
+// the Node parsers to the image, [build.addTools]: apt installs some of the programs, so
+// the base image must be Debian or Ubuntu 22.04 or 24.04. It then makes the wall user
+// the image's user, copies the target's files to [Workspace], runs onCreateCommand and
+// updateContentCommand there in a container of the image as the wall user, moves the
+// tree to [SeedPath] and commits the container as the target image. The programs it
+// runs see only [AllowedEnv] of this process's environment, and the commands only the
+// image's environment and the configuration's, with, behind a wall, the run's proxy and
+// [Options.ModuleEnv].
 //
 // At run time Forager starts the image as the wall user, mounts the run's working
 // folder at [Workspace], the hook socket's folder at [HooksPath] and the qory helper at
@@ -138,7 +139,7 @@ const (
 	textEnvImage     = "the image sets %s in its environment, which change what the agent does; the image is removed"
 	textProxyBaked   = "the final image sets %s in its environment to a value the image before the commands did not; the image is removed"
 	textSizeUnread   = "docker image inspect printed a size that does not read: %s"
-	textTooBig       = "The repository's image is over the limit for an environment image.\n  The image is %s, before qory adds Chromium, ffmpeg and the parsers.\n  The limit is %s.%s"
+	textTooBig       = "The repository's image is over the limit for an environment image.\n  The image is %s, before qory adds Docker, Chromium, ffmpeg and the parsers.\n  The limit is %s.%s"
 	textTooBigGone   = " The image is removed."
 	textNotCopied    = "the repository could not be copied to " + Workspace + ": %s"
 	textConfigUnread = "docker image inspect printed a configuration that does not read"
@@ -356,10 +357,14 @@ type build struct {
 	// created says the container may exist: docker create ran. probed says the same of
 	// the container that reads the base image's facts.
 	created, probed bool
-	// buildEnv is the environment of devcontainer build, and proxyDir the folder bound
-	// at [ProxyPath] in the seed step's container, "" for none: [build.wallProxies].
-	buildEnv []string
-	proxyDir string
+	// buildEnv is the environment of devcontainer build, and proxyEnv and proxyCA the
+	// [ProxyFile] and the bundle of the folder at [ProxyPath] in the seed step's
+	// container, proxyEnv nil for no folder: [build.wallProxies].
+	buildEnv          []string
+	proxyEnv, proxyCA []byte
+	// runFiles is the folder in the working folder that the seed step's container binds
+	// the helper and the proxy's folder from, "" until [build.writeRunFiles] makes it.
+	runFiles string
 	// certs is the folder of the docker shim, which gives each RUN step of the build the
 	// run's bundle, [build.writeShim]; "" for a build without one.
 	certs string
@@ -1082,16 +1087,21 @@ func (b *build) dockerBuild(ctx context.Context, sub, tag, dockerfile string) er
 
 // runCommands creates a container of top that runs the seed step from the helper, as
 // the wall user, at [Workspace], with no capability, no new privilege, docker's default
-// network, no socket and no mount but the helper's; copies the repository into it; and
-// starts it, passing on the lines it prints. A step that failed printed its line.
+// network, no socket and no mount but the helper's and the proxy's folder, read-only
+// from copies in [build.runFiles]; copies the repository into it, without that
+// folder; and starts it, passing on the lines it prints. A step that failed printed
+// its line.
 func (b *build) runCommands(ctx context.Context, top string) error {
 	start := time.Now()
+	if err := b.writeRunFiles(); err != nil {
+		return err
+	}
 	args := []string{"create", "--name", b.name, "--pull", "never",
 		"--user", b.u.String(), "--workdir", Workspace,
 		"--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-		"--mount", mountArg(b.o.Helper)}
-	if b.proxyDir != "" {
-		args = append(args, "--mount", "type=bind,source="+b.proxyDir+",target="+ProxyPath+",readonly")
+		"--mount", bindArg(filepath.Join(b.runFiles, runHelper), wall.HelperPath)}
+	if b.proxyEnv != nil {
+		args = append(args, "--mount", bindArg(filepath.Join(b.runFiles, runProxy), ProxyPath))
 	}
 	args = append(args, "--entrypoint", wall.HelperPath, top)
 	b.created = true
@@ -1101,7 +1111,7 @@ func (b *build) runCommands(ctx context.Context, top string) error {
 	r, w := io.Pipe()
 	written := make(chan error, 1)
 	go func() {
-		err := writeTree(w, b.repo, b.u.uid, b.u.gid, !b.homeSet)
+		err := writeTree(w, b.repo, b.runFiles, b.u.uid, b.u.gid, !b.homeSet)
 		w.CloseWithError(err)
 		written <- err
 	}()
@@ -1139,10 +1149,9 @@ func (b *build) runCommands(ctx context.Context, top string) error {
 // docker configuration in its folder, with the proxies, [buildConfig]; and the folder the
 // seed step's container gets at [ProxyPath], [ProxyFile] with [Options.ModuleEnv], the
 // proxies' variables and the variables of Env set to CABundle, then ca.pem, a copy of
-// CABundle. The folder is in the temporary folder, which the nested engine reads, and its
-// files are mode 0644: the seed step runs as the wall user, and they contain no password.
-// It prints the line of each proxy that the entries or the build's docker configuration
-// leave out, once.
+// CABundle, which [build.writeRunFiles] writes. They contain no password. It prints the
+// line of each proxy that the entries or the build's docker configuration leave out,
+// once.
 func (b *build) wallProxies(config, original string, proxies json.RawMessage) error {
 	var entries []string
 	if proxies != nil {
@@ -1165,21 +1174,12 @@ func (b *build) wallProxies(config, original string, proxies json.RawMessage) er
 		}
 		b.buildEnv = withValue(slices.Clone(b.e.env), "DOCKER_CONFIG", folder)
 	}
-	dir := filepath.Join(b.tmp, "proxy")
-	if err := os.Mkdir(dir, 0o755); err != nil {
-		return err
-	}
-	if err := os.Chmod(dir, 0o755); err != nil {
-		return err
-	}
 	if b.o.CABundle != "" {
 		data, err := os.ReadFile(b.o.CABundle)
 		if err != nil {
 			return fmt.Errorf(textNoBundle, integration.Printable(reason(err)))
 		}
-		if err := writePublic(filepath.Join(dir, proxyBundle), data); err != nil {
-			return err
-		}
+		b.proxyCA = data
 		for _, kv := range b.o.Env {
 			if name, value, ok := strings.Cut(kv, "="); ok && value == b.o.CABundle && !slices.ContainsFunc(entries, func(e string) bool { return strings.HasPrefix(e, name+"=") }) {
 				entries = append(entries, name+"="+path.Join(ProxyPath, proxyBundle))
@@ -1198,11 +1198,73 @@ func (b *build) wallProxies(config, original string, proxies json.RawMessage) er
 	for _, e := range entries {
 		text.WriteString(e + "\n")
 	}
-	if err := writePublic(filepath.Join(dir, ProxyFile), []byte(text.String())); err != nil {
+	b.proxyEnv = []byte(text.String())
+	return nil
+}
+
+// runFilesPrefix starts the name of [build.runFiles]. os.MkdirTemp adds a random part
+// and makes a folder that did not exist, so it never takes a path of the repository's.
+const runFilesPrefix = ".qory-run-files-"
+
+// The names in [build.runFiles] of the helper's copy and of the proxy's folder.
+const (
+	runHelper = "qory"
+	runProxy  = "proxy"
+)
+
+// writeRunFiles makes [build.runFiles] in the working folder and writes into it copies
+// of the helper, mode 0755, and of the proxy's folder, mode 0755 with files of mode
+// 0644. The seed step's container binds them read-only from there: the nested Docker's
+// filter binds no path outside the working folder.
+func (b *build) writeRunFiles() error {
+	dir, err := os.MkdirTemp(b.repo, runFilesPrefix)
+	if err != nil {
 		return err
 	}
-	b.proxyDir = dir
-	return nil
+	b.runFiles = dir
+	if err := os.Chmod(dir, 0o755); err != nil {
+		return err
+	}
+	if err := copyNew(filepath.Join(dir, runHelper), b.o.Helper, 0o755); err != nil {
+		return err
+	}
+	if b.proxyEnv == nil {
+		return nil
+	}
+	proxy := filepath.Join(dir, runProxy)
+	if err := os.Mkdir(proxy, 0o755); err != nil {
+		return err
+	}
+	if err := os.Chmod(proxy, 0o755); err != nil {
+		return err
+	}
+	if b.proxyCA != nil {
+		if err := writePublic(filepath.Join(proxy, proxyBundle), b.proxyCA); err != nil {
+			return err
+		}
+	}
+	return writePublic(filepath.Join(proxy, ProxyFile), b.proxyEnv)
+}
+
+// copyNew copies the file src to the new file p, with mode whatever the umask.
+func copyNew(p, src string, mode os.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+	return os.Chmod(p, mode)
 }
 
 // withheldLine prints the line of the proxy variable name, which the build runs
@@ -1227,14 +1289,14 @@ func writePublic(p string, data []byte) error {
 	return os.Chmod(p, 0o644)
 }
 
-// mountArg is the --mount value that mounts the helper read-only at
-// [wall.HelperPath], its source quoted as a CSV field when it holds a comma or a quote.
-func mountArg(helper string) string {
-	src := "source=" + helper
+// bindArg is the --mount value that binds source read-only at target, the source
+// quoted as a CSV field when it holds a comma or a quote.
+func bindArg(source, target string) string {
+	src := "source=" + source
 	if strings.ContainsAny(src, ",\"") {
 		src = `"` + strings.ReplaceAll(src, `"`, `""`) + `"`
 	}
-	return "type=bind," + src + ",target=" + wall.HelperPath + ",readonly"
+	return "type=bind," + src + ",target=" + target + ",readonly"
 }
 
 // finish commits the container, the image's user the wall user and its working folder
@@ -1351,6 +1413,9 @@ func (b *build) clean(ctx context.Context) {
 	}
 	if b.created {
 		b.e.clean(ctx, "rm", "--force", "--volumes", b.name)
+	}
+	if b.runFiles != "" {
+		_ = os.RemoveAll(b.runFiles)
 	}
 	images := slices.Clone(b.images)
 	if b.environment != "" {

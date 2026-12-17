@@ -99,6 +99,10 @@ func (s stopClones) Second(context.Context, string, string) (*stepclone.Clone, e
 	return nil, &stepclone.Stop{Line: string(s)}
 }
 
+func (s stopClones) AppCopy(context.Context, string, bool, []string) (*stepclone.Clone, error) {
+	return nil, &stepclone.Stop{Line: string(s)}
+}
+
 func (stopClones) SetCaseCause(string) {}
 
 // plainClones are the clones of [SetPlainStepClones].
@@ -109,6 +113,12 @@ func (p plainClones) First(ctx context.Context, _, dir string) (*stepclone.Clone
 }
 
 func (p plainClones) Second(ctx context.Context, _, dir string) (*stepclone.Clone, error) {
+	return p.make(ctx, dir)
+}
+
+// AppCopy is a plain checkout too, for the first pass and the second, with no check of
+// avoid.
+func (p plainClones) AppCopy(ctx context.Context, dir string, _ bool, _ []string) (*stepclone.Clone, error) {
 	return p.make(ctx, dir)
 }
 

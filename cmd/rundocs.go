@@ -334,8 +334,9 @@ const sampleDigest = "@sha256:00000000000000000000000000000000000000000000000000
 // [prebuild.CheckRegistry] checks it; or wall.images_allow does not cover
 // image_destination, [textBuildAllow], so the run could not switch to the built image.
 // The run opens in wall.prebuild_image's image, and wall.image is its default: the
-// image it switches to takes the default's runtime, and wall.images_allow needs a
-// default, which need not be pinned by its digest. It is checked before the open, which
+// image it switches to takes the runtime and Docker of its entry of wall.images_allow
+// when the entry gives a runtime, or else the default's runtime, and wall.images_allow
+// needs a default, which need not be pinned by its digest. It is checked before the open, which
 // then starts no container, and the error closes the run machine_setup_invalid.
 func (r *codeRun) buildOn(f *config.Forager, walled bool) error {
 	if r == nil || r.build == nil {
@@ -359,7 +360,7 @@ func (r *codeRun) buildOn(f *config.Forager, walled bool) error {
 			return stop(err.Error() + codeUsed)
 		}
 	}
-	if _, ok := policy.ImageAllowed(w.ImagesAllow, r.build.ImageDestination+sampleDigest); !ok {
+	if _, ok := policy.ImageAllowed(w.AllowedPrefixes(), r.build.ImageDestination+sampleDigest); !ok {
 		return stop(fmt.Sprintf(textBuildAllow, integration.Printable(exports.Value(r.build.ImageDestination, false))))
 	}
 	return nil

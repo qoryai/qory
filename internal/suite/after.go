@@ -57,12 +57,20 @@ const (
 	ExitNoHead = 72
 )
 
+// ExitMergeRed is the exit status of a script whose red suites all ran on qory's merge
+// commit, on which the session made no commit. qory sets it as SessionSpec.AfterResultExit, so
+// Forager ends the after step succeeded, and qory still judges the suite red, see [End]. The
+// script exits 1 for a command that exits 3 itself.
+const ExitMergeRed = 3
+
 // script is the shell script of the after step. Its arguments are the full suite's command,
 // the commit that the session started at ("" for none), the commit that the run has a suite
-// result for ("" for none), the protocol name of [scriptGit], and "1" when qory reads the
-// session's fault file ("" when it does not), and then five for each [Folder]: its folder,
-// its name, its command, its start commit and its tested commit. The commands are arguments,
-// never part of the script's text.
+// result for ("" for none), qory's merge commit that the session started from ("" for none),
+// the protocol name of [scriptGit], and "1" when qory reads the session's fault file ("" when
+// it does not), and then six for each [Folder]: its folder, its name, its command, its start
+// commit, its tested commit and its merge commit. The commands are arguments, never part of
+// the script's text, and so is the script: sh gets it with -c, never from a file that a suite
+// can write.
 //
 // The script clears [StateFolder]. When qory reads the session's fault file and the
 // workspace has [faultFile], as a file, a folder or a link, in a .qory and an outbox that are
@@ -74,7 +82,9 @@ const (
 // tested commit or the start commit, so the session made no commit, or has no commit and the
 // session started at none, it writes "skipped" to the status file and, with no folder, exits
 // 0. Otherwise it clones HEAD into a new folder of the container with git, hooks off and no
-// hard link, so no file that the agent left untracked or ignored reaches the suite.
+// hard link, so no file that the agent left untracked or ignored reaches the suite. Before
+// any command runs, it notes for each suite whether HEAD is its merge commit: the session
+// made no commit.
 // Each git of the script starts with [scriptGit]. The read of HEAD keeps its standard
 // output, the commit. The clone and the checkout send theirs to /dev/null. Each sends its
 // standard error to [gitError]. So no filter, attribute or file name of the commit reaches
@@ -100,12 +110,17 @@ const (
 // <commit>" to the status file, and runs the command in the clone, in a new process group that
 // setsid makes, with a home folder and a temporary folder for that suite alone. When the command
 // ends, the script kills its process group; a process that left the group can still run on.
-// It adds the line "exit <status>" to the status file. It exits 0 when every command exited 0, else with the first status that is not 0. The
-// suites run one after the other in one container,
-// so a command can write the files of another suite; the exit status is the script's alone.
-var script = `cmd=$1; start=$2; tested=$3; proto=$4; fault=$5
-shift 5
-folders=$(($# / 5))
+// It adds the line "exit <status>" to the status file. It exits 0 when every command exited 0.
+// When every status that is not 0 is that of a command on its merge commit, it exits
+// [ExitMergeRed]. Else it exits with the first status that is not 0, and 1 in place of 3. The
+// script with no folder exits the same way for its one command; before it exits
+// ExitMergeRed, it writes the "exit <status>" line too, so the point has the command's
+// status. The suites run one after the
+// other in one container, so a command can write the files of another suite; the exit status
+// is the script's alone.
+var script = `cmd=$1; start=$2; tested=$3; merge=$4; proto=$5; fault=$6
+shift 6
+folders=$(($# / 6))
 d=` + StateFolder + `
 err=` + gitError + `
 top=$PWD
@@ -130,6 +145,7 @@ reason() {
   done <"$err"
 }
 prepare() {
+  merged=
   head=$(` + scriptGit(`"$proto"`) + ` rev-parse --verify --quiet 'HEAD^{commit}' 2>"$err")
   st=$?
   if [ "$st" -gt 1 ] || { [ "$st" -eq 1 ] && [ -n "$1" ]; }; then
@@ -140,6 +156,8 @@ prepare() {
   if [ -z "$head" ] || [ "$head" = "$2" ] || [ "$head" = "$1" ]; then
     echo skipped >"$d/status"
     head=
+  elif [ "$head" = "$3" ]; then
+    merged=1
   fi
 }
 work=
@@ -157,10 +175,10 @@ clone() {
 }
 where="the workspace"
 if [ -n "$cmd" ]; then
-  prepare "$start" "$tested"
+  prepare "$start" "$tested" "$merge"
 else
   echo skipped >"$d/status"
-  head=
+  head= merged=
 fi
 if [ "$folders" -eq 0 ]; then
   if [ -z "$head" ]; then exit 0; fi
@@ -170,18 +188,24 @@ if [ "$folders" -eq 0 ]; then
   unset GIT_CONFIG_COUNT
   echo "ran $head" >"$d/status" || exit 70
   (cd "$src" && exec sh -c "$cmd")
-  exit $?
+  st=$?
+  if [ "$st" -ne 0 ] && [ -n "$merged" ]; then
+    printf 'ran %s\nexit %s\n' "$head" "$st" 2>/dev/null >"$d/status"
+    exit ` + strconv.Itoa(ExitMergeRed) + `
+  fi
+  if [ "$st" -eq ` + strconv.Itoa(ExitMergeRed) + ` ]; then exit 1; fi
+  exit $st
 fi
 any=$head
 mark="` + HeadMarker + `${head:-skipped}"
 echo "$mark" || exit 70
-head_0=$head dir_0=$top where_0=$where cmd_0=$cmd mark_0=$mark
+head_0=$head dir_0=$top where_0=$where cmd_0=$cmd mark_0=$mark merged_0=$merged
 GIT_CEILING_DIRECTORIES=$top && export GIT_CEILING_DIRECTORIES
 i=0
 while [ "$i" -lt "$folders" ]; do
   i=$((i + 1))
-  b=$((5 * i - 4))
-  eval "fdir=\${$b} where=\${$((b + 1))} fcmd=\${$((b + 2))} fstart=\${$((b + 3))} ftested=\${$((b + 4))}"
+  b=$((6 * i - 5))
+  eval "fdir=\${$b} where=\${$((b + 1))} fcmd=\${$((b + 2))} fstart=\${$((b + 3))} ftested=\${$((b + 4))} fmerge=\${$((b + 5))}"
   if ! cd "$top" || ! cd "$fdir"; then
     echo "qory: git could not read HEAD of $where." >&2
     exit 72
@@ -190,34 +214,38 @@ while [ "$i" -lt "$folders" ]; do
     echo "qory: could not make the folder $d in $where." >&2
     exit 70
   fi
-  prepare "$fstart" "$ftested"
+  prepare "$fstart" "$ftested" "$fmerge"
   any=$any$head
   mark="` + HeadMarker + `${head:-skipped} $where"
   echo "$mark" || exit 70
-  eval "head_$i=\$head dir_$i=\$PWD where_$i=\$where cmd_$i=\$fcmd mark_$i=\$mark"
+  eval "head_$i=\$head dir_$i=\$PWD where_$i=\$where cmd_$i=\$fcmd mark_$i=\$mark merged_$i=\$merged"
 done
 cd "$top" || exit 70
 if [ -z "$any" ]; then exit 0; fi
 exec 3<&0
 final=0
+other=
 i=0
 while [ "$i" -le "$folders" ]; do
-  eval "head=\$head_$i fd=\$dir_$i where=\$where_$i c=\$cmd_$i m=\$mark_$i"
+  eval "head=\$head_$i fd=\$dir_$i where=\$where_$i c=\$cmd_$i m=\$mark_$i merged=\$merged_$i"
   n=$i
   i=$((i + 1))
   if [ -z "$head" ]; then continue; fi
   if ! cd "$fd" 2>/dev/null; then
     echo "qory: could not clone the commit '$head' of $where." >&2
     if [ "$final" -eq 0 ]; then final=71; fi
+    other=1
     continue
   fi
   if ! clone "-$n"; then
     if [ "$final" -eq 0 ]; then final=71; fi
+    other=1
     continue
   fi
   sd=$PWD/$d
   if ! echo "$m" || ! mkdir "$work/home-$n" "$work/tmp-$n" || ! echo "ran $head" >"$sd/status"; then
     if [ "$final" -eq 0 ]; then final=70; fi
+    other=1
     break
   fi
   (
@@ -230,8 +258,11 @@ while [ "$i" -le "$folders" ]; do
   st=$?
   kill -s KILL -- "-$p" 2>/dev/null
   printf 'ran %s\nexit %s\n' "$head" "$st" 2>/dev/null >"$sd/status"
+  if [ "$st" -ne 0 ] && [ -z "$merged" ]; then other=1; fi
   if [ "$final" -eq 0 ]; then final=$st; fi
 done
+if [ "$final" -ne 0 ] && [ -z "$other" ]; then exit ` + strconv.Itoa(ExitMergeRed) + `; fi
+if [ "$final" -eq ` + strconv.Itoa(ExitMergeRed) + ` ]; then exit 1; fi
 exit $final
 `
 
@@ -289,9 +320,10 @@ type Folder struct {
 	Dir, Name string
 	// Full is the folder's full suite.
 	Full Full
-	// Start is the commit the session started at in the folder, "" for none, and Tested the
-	// commit that the run has the folder's suite result for, "" for none.
-	Start, Tested string
+	// Start is the commit the session started at in the folder, "" for none, Tested the
+	// commit that the run has the folder's suite result for, "" for none, and Merge qory's
+	// merge commit that the session started from in the folder, "" for none.
+	Start, Tested, Merge string
 }
 
 // entryName is the form of the name of a change request entry: lower-case letters, digits
@@ -301,8 +333,9 @@ var entryName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 // Command is the command of the session's after step, SessionSpec.After, that runs the
 // full suite of full on the commit that HEAD has in the workspace when the session ends,
 // unless HEAD is tested, the commit that the run has a suite result for, or "" for none, or
-// start, the commit the session started from, or "" for none: a session with no commit. A
-// full with no command runs only the folders' suites. With fault, the session's fault file
+// start, the commit the session started from, or "" for none: a session with no commit.
+// merge is qory's merge commit that the session started from, "" for none: a red suite on it
+// exits [ExitMergeRed]. A full with no command runs only the folders' suites. With fault, the session's fault file
 // is one that qory reads, and the script runs no command when the workspace has it;
 // without, a fault file in the workspace changes nothing. folders are the suites of the
 // change request folders that run after it, in their order. The script is described at
@@ -310,24 +343,24 @@ var entryName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 // shortcut: tested is not checked for its form, since a value that is no commit id never
 // equals HEAD and the suite runs; replace it when a caller passes a value that is not
 // from a marker line.
-func Command(start, tested string, full Full, fault bool, folders ...Folder) ([]string, error) {
+func Command(start, tested, merge string, full Full, fault bool, folders ...Folder) ([]string, error) {
 	switch {
-	case start != "" && !commitID.MatchString(start):
+	case start != "" && !commitID.MatchString(start), merge != "" && !commitID.MatchString(merge):
 		return nil, ErrBadStart
 	}
 	armed := ""
 	if fault {
 		armed = "1"
 	}
-	words := []string{"sh", "-c", script, "sh", full.Command, start, tested, hostgit.NoProtocolName(), armed}
+	words := []string{"sh", "-c", script, "sh", full.Command, start, tested, merge, hostgit.NoProtocolName(), armed}
 	for _, f := range folders {
 		switch {
 		case !CleanPath(f.Dir) || !entryName.MatchString(f.Name):
 			return nil, ErrBadFolder
-		case f.Start != "" && !commitID.MatchString(f.Start):
+		case f.Start != "" && !commitID.MatchString(f.Start), f.Merge != "" && !commitID.MatchString(f.Merge):
 			return nil, ErrBadStart
 		}
-		words = append(words, f.Dir, f.Name, f.Full.Command, f.Start, f.Tested)
+		words = append(words, f.Dir, f.Name, f.Full.Command, f.Start, f.Tested, f.Merge)
 	}
 	return words, nil
 }
@@ -351,7 +384,8 @@ func (s State) Red() bool { return s == Failed || s == Timeout || s == Stopped }
 
 // End is how the after step ended, as Forager's session reports it.
 type End struct {
-	// Succeeded is the step state succeeded: the script exited 0.
+	// Succeeded is the step state succeeded with an exit status other than [ExitMergeRed]:
+	// the script exited 0. A step that ended succeeded on ExitMergeRed is red.
 	Succeeded bool
 	// Cancelled is the step state cancelled, and TimedOut its reason timeout, the cap.
 	Cancelled, TimedOut bool
@@ -382,7 +416,9 @@ func (o Outcome) NotStarted() bool { return (o.State == Failed || o.State == Tim
 // and judges the suite that end describes. A suite is Skipped when the status file is
 // "skipped" and the script exited 0; Timeout at the cap, and Stopped when a stop from outside
 // cut the step; Failed when the script did not get to the command, or when the command
-// exited other than 0; and Passed when the command exited 0.
+// exited other than 0; and Passed when the command exited 0. For a step that exited
+// [ExitMergeRed], which is red, the exit status is the one of the status file's "exit"
+// line when it is not 0: the suite's code can write that file, so it gives only the number.
 func Judge(workspace string, end End) Outcome {
 	st := readStatus(workspace, ".")
 	out := Outcome{Commit: st.commit, Started: st.kind == "ran", ExitCode: end.ExitCode}
@@ -400,6 +436,9 @@ func Judge(workspace string, end End) Outcome {
 	case !out.Started:
 		out.State = Failed
 		return out
+	}
+	if end.ExitCode == ExitMergeRed && st.ended && st.exit != 0 {
+		out.ExitCode = st.exit
 	}
 	return judgeRan(out)
 }

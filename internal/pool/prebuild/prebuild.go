@@ -240,12 +240,13 @@ func (s Settings) JoinBuild(ctx context.Context, j Joiner, r Run, dir string) (*
 	// A build session takes none of the server's variables by Forager's rule; it sets no
 	// Run, Machine, LaunchDefaults or LaunchFixed, and Env has nothing. The wall's and
 	// Forager's names stay: the proxy, with no password in a build session, NO_PROXY,
-	// the bundle's variables and QORY_RUN_ID.
+	// the bundle's variables and QORY_RUN_ID. The build runs on the session's Docker
+	// daemon, so the join asks for one.
 	joined, err := j.Join(ctx, session.SessionSpec{
 		Command: wall.HelperPath, Args: append(slices.Clone(StepArgs), st.Args()...), Dir: work,
 		Mounts: []wall.Mount{{Path: out}}, Written: []string{work, out},
 		ForagerFiles: []string{filepath.Join(s.RunConfig, "qory")},
-		Exec:         s.Exec, Limits: s.Limits, Build: true, Timeout: JoinLimit,
+		Exec:         s.Exec, Limits: s.Limits, Build: true, Docker: true, Timeout: JoinLimit,
 		Env:   []string{},
 		Stdin: strings.NewReader(""), Stdout: lines, Stderr: lines,
 	})

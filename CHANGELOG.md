@@ -15,9 +15,51 @@ release may change what an existing document does, and states it under Upgrading
 - qory needs git 2.38 or later.
 - Compose again each home outside the checkout that has a module in the checkout. Until
   then, `--check` exits 6 with a `kind` row for each of the module's entries.
+- Add `download.docker.com`, `github.com` and `release-assets.githubusercontent.com` to the
+  egress of a prebuild's run. Its target step now downloads Docker and the Compose plugin
+  from them.
+- With nested Docker, the agent's docker commands may bind only paths in the working
+  folder. Remove `--privileged`, `--cap-add`, `--device`, `--network host` (and the other
+  host namespaces), and every `--security-opt` but `no-new-privileges`: the filter refuses
+  them.
+- Set `docker: true` on each workflow whose sessions run Docker. A session gets a Docker
+  daemon only then, also on an image with `docker: true`; a run with no workflow gets
+  none.
 
 ### Added
 
+- A step manifest takes `start`: the app that the steps reach, with its `command`, `port`,
+  `minutes` and an optional image resolver, `resolve`. qory checks it with the rest of the
+  manifest; `minutes` may not exceed the run's time limit.
+- The harness contract describes the image resolver of `start.resolve`: it writes
+  `images.json`, at most 20 image names, and `skipped.json`, at most 20 names it could not
+  resolve, to `$QORY_RESOLVE_OUTPUT`, and each failure has a line that starts with its fix.
+- A run whose step manifest has `start` starts the app before the steps of each pass, from
+  a copy of what the pass runs on, with the run's variables and secrets and the images of
+  `images.json`. Each step's command of the pass gets `QORY_APP_ADDRESS`,
+  `http://qory-app:<port>/`. The setup container goes before the first step. Each pass has
+  `start.json` and `start.log` in the step results. When the app does not start, no step of
+  the pass runs, and each step gets the start's line. When its container may still run,
+  the run stops with Forager's line.
+- An entry of wall.images_allow can give a runtime and nested Docker: {prefix:
+  registry.example/org/, runtime: sysbox-runc, docker: true}. An image by reference under
+  it starts under that runtime, with nested Docker when docker is true. A plain prefix
+  works as before.
+- The target step of a prebuild adds Docker 29.8.1 and the Compose plugin 5.8.0 to the
+  image, with `iptables`, so a session under the nested Docker daemon can run `docker
+  compose up`. It downloads them from `download.docker.com`, `github.com` and
+  `release-assets.githubusercontent.com`.
+- The `agent-docker` image has the Docker Compose plugin 5.8.0, so `docker compose up`
+  works in a session under the nested Docker daemon. The Dockerfile checks the plugin's
+  sha256 sum for each architecture and installs it at
+  `/usr/local/lib/docker/cli-plugins/docker-compose`.
+- A workflow of a stack takes `docker: true`: each session of it that writes gets a Docker
+  daemon, on an image that allows Docker. Left out, it is false. The compose refuses
+  `docker: true` on a workflow whose access is `read`, since a read session never gets a
+  daemon. On an image without Docker, such a session stops before the agent starts with
+  `Allow Docker for the image <image>, or remove docker: true from the workflow
+  <workflow> (image_without_docker)`, which a run from a run code ends with `; the code
+  is used`.
 - An enrich hook writes notes in Markdown for the sessions after it: a program hook to the
   path in `QORY_HOOK_NOTES`, an agent hook to `qory.hook_session.notes` of its
   `inputs.json`. qory copies each non-empty notes file beside every later `inputs.json` of
@@ -191,9 +233,8 @@ release may change what an existing document does, and states it under Upgrading
     to 2 minutes. A switch still refused closes the run `failed` with
     `build_platform_failed` and `take the work item in again in Qory Apiary: the run
     built its image, and could not start in it; the code is used`; a switch to an image
-    outside `wall.images_allow` closes it with `machine_setup_invalid`. The read rules of
-    a read run check the built image; the image's fetch, the hooks, the setup and the
-    sessions follow in it.
+    outside `wall.images_allow` closes it with `machine_setup_invalid`. The image's
+    fetch, the hooks, the setup and the sessions follow in it.
   - The fetch for the build may take 15 minutes and the build 30 minutes, and neither
     counts in the 30 minutes of the steps before the agent's start; the build's session,
     with the push, may take 40 minutes. Past its limit, the run closes `cancelled` with
@@ -641,11 +682,11 @@ release may change what an existing document does, and states it under Upgrading
   `inputs.json` has `qory.review_session` with `commit`, `commit_folder`, the path of the
   copy, `diff`, `reports`, `suite_result`, and `build_report` when the stage has a
   `build-report` version. The round comes from the run API's `stage.round`. The session
-  does not start, and the run closes `failed`, when its runtime, image or wall cannot run
+  does not start, and the run closes `failed`, when its runtime or wall cannot run
   a review session, or when it has no suite result file of the pushed commit, no round, or
   a wall user whose uid is not qory's. These stops show the cause alone and end with
-  `; the code is used`. The stops of a run with no wall, with `wall.setup: inside` or on an
-  image with nested Docker end with `so the review did not start` in a review join, and
+  `; the code is used`. The stops of a run with no wall or with `wall.setup: inside` end
+  with `so the review did not start` in a review join, and
   with `so the run did not start` in a read run. See docs/run.md, §A review session in a
   run that writes.
 - Reviewers judge a change to the project's agent settings files against the work item.
@@ -870,8 +911,8 @@ release may change what an existing document does, and states it under Upgrading
   `arm64`, qory downloads Chrome for Testing 159.0.8154.6, the Chromium of Playwright
   1.65.1, from `storage.googleapis.com`, checks its sha256 sum and extracts it to
   `/opt/qory/chromium`, because Ubuntu's package is a snap. qory copies the parsers from the `prebuild` image, and `node` from it
-  when the base image has none. It prints `build: added Chromium, ffmpeg and the
-  parsers in <time>`. See `docs/run.md`.
+  when the base image has none. It prints `build: added the Docker engine, Chromium,
+  ffmpeg and the parsers in <time>`. See `docs/run.md`.
 - A run takes the lower of its workflow's `access` and `access` in its documents, in
   the order `read`, `write-no-push`, `write`. A workflow's `access` in a stack takes
   `write-no-push` in both schemas and in the stack check, and documents may have it. A
@@ -1156,11 +1197,9 @@ release may change what an existing document does, and states it under Upgrading
   Bash, with `Bash(/qory/qory artifact *)`, `Bash(/qory/qory run verdict *)` and
   `Bash(/qory/qory work-item *)`, allow reads and edits in `/tmp/qory-artifacts`, add that
   folder to `permissions.additionalDirectories`, and set `permissions.defaultMode` to
-  `dontAsk`. Such
-  a run with no wall, with `wall.setup:
-  inside`, or whose image chosen at the run's open has `docker: true`, whichever way it
-  was selected, stops after the compose, exit 1, and closes `failed` with
-  `read_needs_wall`, `read_needs_setup_outside` or `read_needs_no_nested_docker`. qory
+  `dontAsk`. Such a run gets no Docker daemon. Such a run with no wall or with
+  `wall.setup: inside` stops after the compose, exit 1, and closes `failed` with
+  `read_needs_wall` or `read_needs_setup_outside`. qory
   removes the setup container of such a run before the agent starts, so no process in
   that container runs while the agent works, and the agent cannot reach a service that
   the setup started. A removal that fails closes the run `failed` with
@@ -1840,8 +1879,8 @@ release may change what an existing document does, and states it under Upgrading
   stays), and the detail follows on a line indented by two spaces. When line 1 has more
   than 100 characters after `qory run: `, `so …` moves to line 2 and the detail is line
   3. The text ends with `; the code is used`. The stops are a read run or a write run
-  with no wall, a read run with `wall.setup: inside` or on an image with nested Docker, a
-  read run whose setup container stays, a read-write mount in a read run or a review
+  with no wall, a read run with `wall.setup: inside`, a read run whose setup container
+  stays, a read-write mount in a read run or a review
   join, a checkout or working folder of a read run that overlaps qory's cache folder or
   the harness report, and a read run at the home folder. The text has no fix, and no
   reason code in parentheses: the reason stays the close reason of the run. A run you
@@ -2145,8 +2184,8 @@ release may change what an existing document does, and states it under Upgrading
   runtime's install, and the build of the target's image stay on the run's proxy.
 - The build of a run's target image applies the instance's Largest environment image
   setting, which the run documents carry as `build.largest_prebuilt_image_bytes`, in decimal
-  bytes. The limit applies to the repository's image, before qory adds Chromium, ffmpeg
-  and the parsers. When that image is larger, the build stops before the tools step with
+  bytes. The limit applies to the repository's image, before qory adds Docker, Chromium,
+  ffmpeg and the parsers. When that image is larger, the build stops before the tools step with
   `The repository's image is over the limit for an environment image.` on line 1,
   then the size and the limit in GB and in bytes, and removes an image the build made. An
   image of exactly the limit is kept, and without the member any size is kept. The last
@@ -3077,6 +3116,10 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- A session that made no commit no longer ends the after step failed when the full suite is
+  red on qory's merge of the base. qory prints `The checks ran on the merge of <base>, because
+  the session made no commit: some failed.` and still counts the suite red for the verdict,
+  the findings and the review.
 - A walled session on Claude Code that may write now reads outside its working folders
   without approval: qory sets `permissions.blockReadsOutsideWorkingDirectories` to `false`
   there. Before, a module that set it to `true` made Claude Code ask before such a read and
@@ -3157,8 +3200,8 @@ release may change what an existing document does, and states it under Upgrading
   in the settings of every walled session that writes, also when a person is at its
   terminal, removes `permissions.disableBypassPermissionsMode` there, and sets
   `disableAllHooks` to `false`. The wall, the deny rules and the PreToolUse hooks are the
-  limit. The harness home stays read-only, except on an image with nested Docker, where a
-  read-only mount protects nothing from the agent. An image that the run builds has no
+  limit. The harness home stays read-only, except in a session with a Docker daemon, where
+  a read-only mount protects nothing from the agent. An image that the run builds has no
   nested Docker. A read run, a review session and the session that writes the locked
   checks keep `dontAsk` and their rules, and a run with no wall is unchanged.
 - A run that builds its target's image no longer shares an environment image built from a
@@ -3446,6 +3489,12 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Security
 
+- With nested Docker, the agent reaches the daemon only through a filter. It refuses, for
+  example, a privileged container, the host's namespaces, added capabilities, devices,
+  security options other than `no-new-privileges`, a bind outside the working folder or
+  read-write over a read-only path, and a network driver other than `bridge`, with a line
+  such as `qory: --privileged is not allowed in this session`. Files a container writes to
+  its binds go back to the agent's user when it ends. The daemon no longer reads the image's `/etc/docker/daemon.json`.
 - On Copilot CLI, an agent with `writes: []` loses the tools in its list that edit files.
 - Only a session of the workflow that a `before_session.pushed_by` names may push or
   withdraw a version of that entry's `artifact`. Any other session, and a run with no

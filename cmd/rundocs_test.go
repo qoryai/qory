@@ -240,8 +240,9 @@ type codeRun struct {
 	commit   string
 	calls    []string
 	closes   []session.Outcome
-	// image is the last value the run's Image returned, the zero Image when nothing read it.
-	image session.Image
+	// image is the last value the run's Image returned, the zero Image when nothing read it,
+	// and joinImage the run's image at the last join.
+	image, joinImage session.Image
 	// outputs is in/outputs.json at the join and homeOutputs the home's copy, each with
 	// its mode in outputModes.
 	outputs, homeOutputs string
@@ -403,6 +404,7 @@ func runFromCodeGiven(t *testing.T, before func(code string) []string, args []st
 		GatewayAllow:  codeGatewayAllow,
 		PolicyImage:   codePolicyImage,
 		OnImage:       func(i session.Image) { r.image = i },
+		JoinImage:     func(i session.Image) { r.joinImage = i },
 		RunAPI:        codeRunAPI,
 		NextSession:   nextSession,
 	})

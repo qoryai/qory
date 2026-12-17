@@ -139,7 +139,8 @@ func before(t *testing.T, calls []string, first, then string) {
 // have a build, on machines whose forager.yaml lacks a setting the build takes: wall.image,
 // wall.user or wall.prebuild_image, or a pool.registry that the build's places are not
 // under. The run stops before any container starts, with the fix on its line, exit 1, and
-// closes failed machine_setup_invalid. With every setting, wall.image by a tag too, the run
+// closes failed machine_setup_invalid. With every setting, wall.image by a tag too, and
+// with a mapping entry of wall.images_allow alone covering image_destination, the run
 // builds and goes on to its session.
 func TestARunWithABuildNeedsTheMachinesBuildSettings(t *testing.T) {
 	const wallLine = "qory run: set wall.image, wall.user and wall.prebuild_image in forager.yaml: qory needs them to build the target's image; the code is used\n"
@@ -157,6 +158,7 @@ func TestARunWithABuildNeedsTheMachinesBuildSettings(t *testing.T) {
 			"qory run: add registry.example.com/targets/0123456789abcdef to wall.images_allow in forager.yaml: a run that builds its target's image starts in the image it pushes there; the code is used\n"},
 		{"every setting", "pool:\n  registry: registry.example.com\n  run_config: /srv/pool/runs\n", "  image: " + buildAgent + "\n  user: \"1000:1000\"\n" + buildImages, ""},
 		{"image by tag", "", "  image: example.com/agent:1\n  user: \"1000:1000\"\n" + buildImages, ""},
+		{"a mapping entry of images_allow for the built image", "", "  image: " + buildAgent + "\n  user: \"1000:1000\"\n" + strings.Replace(buildImages, "[registry.example.com/targets/]", "[registry.example.com/other/, {prefix: registry.example.com/targets/, runtime: sysbox-runc, docker: true}]", 1), ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := newPushRepoWith(t, "read", buildFiles())
@@ -1060,36 +1062,31 @@ func TestARunWithABuildStopsBeforeItWhenItCannotBuild(t *testing.T) {
 	}
 }
 
-// TestABuildingReadRunChecksTheImageItSwitchesTo is a read run whose documents have a
-// build: it opens in the build's image, which has nested Docker, and its read rules check
-// the image it switches to. An image by reference passes; one with nested Docker stops
-// the run read_needs_no_nested_docker before the image's fetch and the session.
-func TestABuildingReadRunChecksTheImageItSwitchesTo(t *testing.T) {
+// TestABuildingReadRunJoinsWithoutDocker is a read run whose documents have a build: it
+// opens in the build's image, which has Docker, and switches to the image it built. On an
+// image by reference and on one with Docker, its session joins with the workspace
+// read-only and no Docker daemon.
+func TestABuildingReadRunJoinsWithoutDocker(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		docker bool
 	}{
 		{"by reference", false},
-		{"with nested Docker", true},
+		{"with Docker", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := buildRepo(t, "read")
 			p.switchImage = func(_ context.Context, ref string) (session.Image, error) {
 				return session.Image{Ref: ref, Docker: c.docker}, nil
 			}
-			joined := false
-			r := p.run(t, func(string) { joined = true }, nil)
-			if !c.docker {
-				if r.err != nil || !joined {
-					t.Errorf("%v: %q\n%s", r.err, r.calls, r.out)
-				}
-				return
+			var joined []session.SessionSpec
+			p.mountsOf = func(spec session.SessionSpec) { joined = append(joined, spec) }
+			r := p.run(t, nil, nil)
+			if r.err != nil || len(joined) != 1 {
+				t.Fatalf("%v: %q\n%s", r.err, r.calls, r.out)
 			}
-			if len(r.closes) != 1 || r.closes[0].Reason != event.ReasonReadNeedsNoNestedDocker {
-				t.Errorf("the run closed with %+v\n%s", r.closes, r.out)
-			}
-			if slices.Contains(r.calls, "fetch image") || joined {
-				t.Errorf("the run went on: %q", r.calls)
+			if !joined[0].WorkspaceReadOnly || joined[0].Docker {
+				t.Errorf("read-only %v, Docker %v, want read-only and no Docker", joined[0].WorkspaceReadOnly, joined[0].Docker)
 			}
 		})
 	}

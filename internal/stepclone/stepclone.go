@@ -22,6 +22,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/qoryai/forager/session"
 	"github.com/qoryai/forager/wall"
 
 	"github.com/qoryai/qory/internal/hostgit"
@@ -311,6 +312,13 @@ func (c *Clones) Second(ctx context.Context, id, dir string) (*Clone, error) {
 		return nil, fmt.Errorf("Add the step to put_back.steps, or run it in the first run alone.\n"+
 			"The step is %s.", cut(id))
 	}
+	return c.putBackCopy(ctx, dir, func(roots map[string]*os.Root) (*Clone, error) { return c.binds(roots, dir, s) })
+}
+
+// putBackCopy makes the put-back copy at dir, as [Clones.Second] says, and returns what then
+// returns on it.
+func (c *Clones) putBackCopy(ctx context.Context, dir string,
+	then func(roots map[string]*os.Root) (*Clone, error)) (*Clone, error) {
 	if err := c.secondRunStop(ctx); err != nil {
 		return nil, err
 	}
@@ -331,8 +339,62 @@ func (c *Clones) Second(ctx context.Context, id, dir string) (*Clone, error) {
 		if err := c.m.CheckPlaces(roots, c.repoFolders()); err != nil {
 			return nil, err
 		}
-		return c.binds(roots, dir, s)
+		return then(roots)
 	})
+}
+
+// AppCopy makes the app copy of a pass at dir, a path that does not exist yet: the clone
+// of [Clones.First], or the put-back copy of [Clones.Second] when second is set, with
+// their stops and no binds. AppCopy does not check dir: qory's steps give it an absolute,
+// clean path in the folder of the step clones. Before the copy, it returns an error when
+// dir is, lies inside or holds a place of avoid, compared after links, or when a link on
+// the way to dir or to a place cannot be resolved: each place of avoid is one that a
+// container of the run binds writable or works in. On an error it leaves no folder at dir.
+func (c *Clones) AppCopy(ctx context.Context, dir string, second bool, avoid []string) (*Clone, error) {
+	const overlaps = "Report a qory bug at github.com/qoryai/qory/issues: the app copy overlaps a container's folder.\n"
+	real, err := resolved(dir)
+	if err != nil {
+		return nil, fmt.Errorf(overlaps+"qory could not resolve %s: %s", cut(dir), cut(err.Error()))
+	}
+	for _, place := range avoid {
+		at, err := resolved(place)
+		if err != nil {
+			return nil, fmt.Errorf(overlaps+"qory could not resolve %s: %s", cut(place), cut(err.Error()))
+		}
+		if how := session.Overlap(at, real); how != "" {
+			return nil, fmt.Errorf(overlaps+"%s %s the copy at %s.", cut(place), how, cut(dir))
+		}
+	}
+	done := func(map[string]*os.Root) (*Clone, error) { return &Clone{Dir: dir}, nil }
+	if !second {
+		return c.clone(ctx, dir, false, func(roots map[string]*os.Root) (*Clone, error) {
+			if err := c.m.CheckPlaces(roots, c.repoFolders()); err != nil {
+				return nil, err
+			}
+			return done(roots)
+		})
+	}
+	if c.m.PutBack == nil {
+		return nil, errors.New("Add put_back to the manifest for an app copy of the second pass.")
+	}
+	return c.putBackCopy(ctx, dir, done)
+}
+
+// resolved is p, an absolute path, with each link on the way to the nearest part of it that
+// exists replaced by its target, and the names below that part as they are. The error is
+// that of a part that exists, or may exist, and cannot be resolved, such as a loop of links.
+func resolved(p string) (string, error) {
+	var below []string
+	for at := p; ; at = filepath.Dir(at) {
+		real, err := filepath.EvalSymlinks(at)
+		if err == nil {
+			return filepath.Join(append([]string{real}, below...)...), nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) || at == filepath.Dir(at) {
+			return "", err
+		}
+		below = append([]string{filepath.Base(at)}, below...)
+	}
 }
 
 // step is the step with id, after a check of dir.

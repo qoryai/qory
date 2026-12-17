@@ -39,7 +39,14 @@ func withFolder(t *testing.T) (dir, first, web string) {
 // error, and the events file of the step.
 func runFolders(t *testing.T, dir, start, tested string, full suite.Full, folders ...suite.Folder) (exit int, stdout, stderr, events string) {
 	t.Helper()
-	words, err := suite.Command(start, tested, full, false, folders...)
+	return runFoldersOn(t, dir, start, tested, "", full, folders...)
+}
+
+// runFoldersOn is [runFolders] with merge, qory's merge commit that the session started from
+// in the working folder.
+func runFoldersOn(t *testing.T, dir, start, tested, merge string, full suite.Full, folders ...suite.Folder) (exit int, stdout, stderr, events string) {
+	t.Helper()
+	words, err := suite.Command(start, tested, merge, full, false, folders...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +184,7 @@ func TestTheScriptExitsWithTheFirstStatusThatIsNotZero(t *testing.T) {
 	for _, c := range []struct {
 		dot, web string
 		want     int
-	}{{"exit 0", "exit 3", 3}, {"exit 5", "exit 3", 5}, {"exit 4", "exit 0", 4}, {"true", "true", 0}} {
+	}{{"exit 0", "exit 4", 4}, {"exit 5", "exit 4", 5}, {"exit 4", "exit 0", 4}, {"true", "true", 0}, {"true", "exit 3", 1}} {
 		exit, _, _, _ := runFolders(t, dir, "", "", suite.Full{Command: c.dot}, web(c.web, "", ""))
 		if exit != c.want {
 			t.Errorf("%s, %s: exit %d, want %d", c.dot, c.web, exit, c.want)
@@ -189,6 +196,36 @@ func TestTheScriptExitsWithTheFirstStatusThatIsNotZero(t *testing.T) {
 	}
 	if got := readAll(t, filepath.Join(dir, suite.StateFolder, "status")); got != "ran "+first+"\nexit 5\n" {
 		t.Errorf("the working folder's status %q", got)
+	}
+}
+
+// TestRedSuitesOnlyOnMergeCommitsExitMergeRed: the script exits ExitMergeRed when each red
+// suite ran on its merge commit, on which the session made no commit, and with the first status
+// that is not 0 when a red suite ran on a commit that the session made.
+func TestRedSuitesOnlyOnMergeCommitsExitMergeRed(t *testing.T) {
+	dir, first, webFirst := withFolder(t)
+	merge := commit(t, dir, "merge.txt", "merge\n")
+	onMerge := web("exit 4", "", "")
+	onMerge.Merge = webFirst
+	for _, c := range []struct {
+		name string
+		dot  string
+		f    suite.Folder
+		want int
+	}{
+		{"both red on their merge commits", "exit 5", onMerge, suite.ExitMergeRed},
+		{"the folder red on a commit of the session", "exit 5", web("exit 4", "", ""), 5},
+		{"the working folder green", "true", web("exit 4", "", ""), 4},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			exit, out, _, _ := runFoldersOn(t, dir, first, "", merge, suite.Full{Command: c.dot}, c.f)
+			if exit != c.want {
+				t.Errorf("exit %d, want %d\n%s", exit, c.want, out)
+			}
+		})
+	}
+	if got := readAll(t, filepath.Join(dir, webDir, suite.StateFolder, "status")); got != "ran "+webFirst+"\nexit 4\n" {
+		t.Errorf("the folder's status %q", got)
 	}
 }
 
@@ -214,7 +251,7 @@ func TestCommandRefusesAFolderItCannotRun(t *testing.T) {
 		{Dir: webDir, Name: "Web name", Full: suite.Full{Command: "true"}},
 		{Dir: webDir, Name: webName, Full: suite.Full{Command: "true"}, Start: "abc"},
 	} {
-		if _, err := suite.Command("", "", suite.Full{Command: "true"}, false, f); err == nil {
+		if _, err := suite.Command("", "", "", suite.Full{Command: "true"}, false, f); err == nil {
 			t.Errorf("Command(%+v) = nil error", f)
 		}
 	}
@@ -354,7 +391,7 @@ func TestASuiteOfAFolderNeedsSetsid(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	words, err := suite.Command("", "", suite.Full{Command: "echo ran"}, false, web("echo ran", webFirst, ""))
+	words, err := suite.Command("", "", "", suite.Full{Command: "echo ran"}, false, web("echo ran", webFirst, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
