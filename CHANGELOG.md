@@ -24,6 +24,12 @@ release may change what an existing document does, and states it under Upgrading
   the run, as `hook-notes/<session>-<index>.md`, and lists it in `qory.hook_notes`. A link,
   or a file over 1 MiB, is not copied; `notes_skipped` in the hook's record gives the
   reason.
+- A session's `inputs.json` has `qory.session_env`, the path of Forager's file of the
+  session's environment as the session sees it.
+- A settings fragment can start node as `$QORY_NODE`, in a hook's `command` or in an element
+  of its `args`: the compose writes node's absolute path there, the image's for a walled run
+  and the one on the `PATH` otherwise. The prebuild links `/usr/local/bin/node` to an
+  image's node that is elsewhere, such as `/usr/bin/node`.
 - A run that closes `outputs_invalid` names the type of the output that failed as
   `outputs` in its `dev.qory.run.exited`.
 - A grouped change request on a `qory/` branch is on a branch that qory alone writes: a run
@@ -1254,6 +1260,10 @@ release may change what an existing document does, and states it under Upgrading
 - `images/gateway`, an image that runs `qory gateway` as the user 65532, with no shell.
   A push to the branch `prerelease` publishes it, and the `agent` image, to private
   packages beside qory's, tagged `sha-<the commit's first 7 characters>`.
+- A push to the branch `prerelease` publishes the `agent-docker` image to
+  `ghcr.io/qoryai/qory-agent-docker-prerelease`, tagged
+  `sha-<the commit's first 7 characters>`. The `prebuild` image of the same push is built
+  FROM it by digest.
 - `gateway.server.enrolment_code_file` in forager.yaml: a `qory gateway` with no access
   key waits until that file exists, enrols with the gateway's enrolment code (`qecg_…`)
   that Qory Apiary wrote there, as `qory access-key enrol` does, and starts. qory reads

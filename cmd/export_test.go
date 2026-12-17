@@ -1268,6 +1268,18 @@ func (n *nowhere) SwitchImage(ctx context.Context, ref string) (session.Image, e
 	return img, nil
 }
 
+// SessionEnvPath is Forager's of a run at a gateway. Any other run's is Forager's path for
+// a run with a wall, or the file in its run directory without one.
+func (n *nowhere) SessionEnvPath() string {
+	switch {
+	case n.at != nil:
+		return n.at.run.SessionEnvPath()
+	case n.walled:
+		return wall.SessionEnvPath
+	}
+	return filepath.Join(n.dir, session.SessionEnvFile)
+}
+
 // Inside is Forager's of a run at a gateway. Any other run refuses it before the switch
 // after a build join, as Forager does; after the switch, the run's image is by reference,
 // so the function writes each path in the outermost mount with no Target that holds

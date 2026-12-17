@@ -1745,7 +1745,9 @@ members. `qory.start_artifacts` is the
 folder of the session's launch snapshot, read-only, and `qory.outbox` the session's outbox
 (§Outputs). `qory.agent_variables` is the variables, sorted, that any runtime qory ships a
 descriptor for sets to mark a process as run by an agent, such as `CLAUDECODE`, or `[]`
-when none sets any. A session whose workflow declares `before_session` also has `qory.step_results`,
+when none sets any. `qory.session_env` is the path, as the session sees it, of Forager's file
+of the session's environment, the same in every copy of the file. A session whose workflow
+declares `before_session` also has `qory.step_results`,
 the folder of the results of the steps before the session, read-only, unless the run has no
 steps (docs/run.md, §The steps before the session). The review session after such a session, in a run at
 `write-no-push`, has the same `qory.step_results`, with `second/put-back.json` when the
@@ -2416,8 +2418,15 @@ and the plugin's copies of the same documents differ from the checkout's in that
 Every
 `$QORY_HARNESS_HOME`, braced or not, in a settings fragment or an MCP server becomes the
 tree's absolute path, so `$QORY_HARNESS_HOME/modules/core/scripts/check.sh` runs the script
-the core module ships. The links survive a moved checkout; the absolute paths written into
-settings do not, so a checkout that moves is composed again.
+the core module ships. Every `$QORY_NODE`, not braced, in a settings fragment becomes the
+absolute path of `node`: `/usr/local/bin/node` for a walled run, the `node` on qory's `PATH`
+otherwise; with no wall and no `node` there, the compose of such a fragment fails. For a walled
+run, qory's prebuild links `/usr/local/bin/node` to the image's node, or puts node there
+when the image has none. A `wall.image` needs node at `/usr/local/bin/node`. Both
+are replaced in every string, `command` and each element of a hook's `args` alike; any
+other variable, such as `${CLAUDE_PROJECT_DIR}`, stays as written. The links survive a
+moved checkout; the absolute paths written into settings do not, so a checkout that moves
+is composed again.
 
 A tree contains every runtime the checkout is composed for, so one checkout serves two agents
 at once and a person can stop working in one and continue in the other. A compose renders

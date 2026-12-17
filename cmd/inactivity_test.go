@@ -3,6 +3,7 @@ package cmd_test
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +24,7 @@ const inactiveLine = "Find what the agent waited for in output.log of the run's 
 // exits 1 for the signal that stopped the runtime.
 func TestARunGetsTheInactivityLimitOfForagerYAML(t *testing.T) {
 	const id = "0192f0c1-7d4e-7a2b-8c3d-777777777777"
-	const before = `{"qory":{"run_id":"` + id + `","harness_extensions":{},"commands":{},"start_commits":[],"start_artifacts":"",` + agentVariablesJSON
+	before := regexp.QuoteMeta(`{"qory":{"run_id":"`+id+`","harness_extensions":{},"commands":{},"start_commits":[],"start_artifacts":"",`+agentVariablesJSON+`,`) + unwalledSessionEnv
 	for name, c := range map[string]struct {
 		forager string
 		res     *session.Result
@@ -32,9 +33,9 @@ func TestARunGetsTheInactivityLimitOfForagerYAML(t *testing.T) {
 		exit    int
 		line    string
 	}{
-		"no limit": {"", &session.Result{}, 0, before + "}}\n", 0, "claude exited 0\n"},
+		"no limit": {"", &session.Result{}, 0, before + `\}\}\n`, 0, "claude exited 0\n"},
 		"stopped by the limit": {"session:\n  run:\n    inactivity: 90m\n", &session.Result{Inactive: true, State: event.StateFailed, ExitCode: -1, Signal: "SIGTERM"},
-			90 * time.Minute, before + `,"runtime_limits":{"inactivity_ms":5400000}}}` + "\n", 1, inactiveLine},
+			90 * time.Minute, before + regexp.QuoteMeta(`,"runtime_limits":{"inactivity_ms":5400000}}}`+"\n"), 1, inactiveLine},
 	} {
 		t.Run(name, func(t *testing.T) {
 			committedFixture(t)
@@ -59,7 +60,7 @@ func TestARunGetsTheInactivityLimitOfForagerYAML(t *testing.T) {
 			if limit != c.limit {
 				t.Errorf("the session joined with the inactivity limit %v, want %v", limit, c.limit)
 			}
-			if readErr != nil || string(data) != c.inputs {
+			if readErr != nil || !regexp.MustCompile(`^`+c.inputs+`$`).Match(data) {
 				t.Errorf("inputs.json is %s (%v), want %s", data, readErr, c.inputs)
 			}
 			if !strings.Contains(out, c.line) || strings.Contains(out, "ended on the signal") {

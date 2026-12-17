@@ -963,6 +963,9 @@ type qoryInputs struct {
 	// them as run by an agent, over every runtime that qory ships a descriptor for, see
 	// [agentVariables]; [] when none has any.
 	AgentVariables []string `json:"agent_variables"`
+	// SessionEnv is the path of the file of the session's environment as the session sees
+	// it, [session.Run.SessionEnvPath], written unchanged: the push checks get it too.
+	SessionEnv string `json:"session_env"`
 	// BranchBase is the commit where the run's work branch was cut from the target's history,
 	// with its tree id, or the base's head after a merge of the base, see
 	// [preparation.MergeBase]; nil, and no member, for a run with no branch and for one with

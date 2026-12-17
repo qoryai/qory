@@ -46,3 +46,6 @@ func WriteToolsContext(dir, base, kind, user, parsers, node string, copyNode boo
 	}
 	return writeToolsContext(dir, base, toolsBase(kind), u, parsers, node, copyNode)
 }
+
+// NodeLink is [nodeLink].
+func NodeLink(at string) string { return nodeLink(at) }

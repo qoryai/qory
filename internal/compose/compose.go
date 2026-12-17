@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -198,6 +199,10 @@ type Result struct {
 	// mcp/<name>.json contains, with every $QORY_HARNESS_HOME as written, before
 	// substitution. [Result.MCPFor] renders it for a home.
 	MCP map[string]map[string]any
+	// Node is the absolute path of node that every $QORY_NODE in a settings fragment
+	// becomes: [walledNode] for a walled run, the node on the PATH otherwise; ""
+	// when no fragment has $QORY_NODE.
+	Node string
 	// Instructions are the modules' AGENTS.md files joined by a blank line, or "".
 	Instructions string
 	// Bind is the harness's single roles, <kind>/<role> to the name of the entry that
@@ -294,7 +299,8 @@ type Options struct {
 	// holds none. The compose opens such a module's directory before it reads the
 	// manifest, see [Module.Root]. Close the result after the build with [Result.Close].
 	Copies func(dir string) bool
-	// Walled is set for the compose of a walled run, whose Copies copies every module.
+	// Walled is set for the compose of a walled run, whose Copies copies every module. It
+	// also sets [Result.Node] to /usr/local/bin/node, see [walledNode].
 	Walled bool
 	// Hidden is set for the compose of a run whose harness is hidden, whose Copies copies
 	// every module as well, so the home contains no link.
@@ -643,6 +649,11 @@ func ComposeWith(p *stack.Stack, opts Options) (_ *Result, err error) {
 	}
 	for name, value := range opts.Env {
 		res.Env[name] = value
+	}
+	if usesNode(res) {
+		if res.Node, err = nodePath(opts.Walled); err != nil {
+			return nil, err
+		}
 	}
 	sort.Slice(res.PushChecks, func(i, j int) bool { return res.PushChecks[i].Type < res.PushChecks[j].Type })
 	return res, nil
@@ -2084,15 +2095,63 @@ func contains(list []any, v any) bool {
 }
 
 // SettingsFor is a copy of one merged settings file rendered for a home: every
-// "$QORY_HARNESS_HOME" and "${QORY_HARNESS_HOME}" in a string becomes the home path, at
-// any depth. The copy shares nothing with [Result.Settings], so the caller may write to
-// it. A file no module contributed to is an empty map.
+// "$QORY_HARNESS_HOME" and "${QORY_HARNESS_HOME}" in a string becomes the home path, and
+// every "$QORY_NODE" [Result.Node], at any depth, so also in each element of a hook's
+// args. The copy shares nothing with [Result.Settings], so the caller may write to it. A
+// file no module contributed to is an empty map.
 func (r *Result) SettingsFor(runtime, file, home string) map[string]any {
 	src := r.Settings[runtime][file]
 	if src == nil {
 		src = map[string]any{}
 	}
-	return ForHome(src, home).(map[string]any)
+	return substitute(ForHome(src, home), nodePlaceholder, r.Node).(map[string]any)
+}
+
+// nodePlaceholder is the text in a settings fragment that [Result.SettingsFor] replaces
+// with [Result.Node].
+const nodePlaceholder = "$QORY_NODE"
+
+// walledNode is node's path in the image of a walled run, where qory's prebuild puts node
+// in an image that has none. It is prebuild.NodePath, which this package cannot import:
+// prebuild imports it.
+const walledNode = "/usr/local/bin/node"
+
+// nodePath is the absolute path of node for a run: [walledNode], where the image
+// of a walled run has it, or the node on qory's PATH for a run with no wall.
+func nodePath(walled bool) (string, error) {
+	if walled {
+		return walledNode, nil
+	}
+	return exec.LookPath("node")
+}
+
+// hasText reports whether a string inside v, at any depth, contains text.
+func hasText(v any, text string) bool {
+	switch x := v.(type) {
+	case string:
+		return strings.Contains(x, text)
+	case map[string]any:
+		for _, e := range x {
+			if hasText(e, text) {
+				return true
+			}
+		}
+	case []any:
+		return slices.ContainsFunc(x, func(e any) bool { return hasText(e, text) })
+	}
+	return false
+}
+
+// usesNode reports whether a merged settings file of res has [nodePlaceholder].
+func usesNode(res *Result) bool {
+	for _, files := range res.Settings {
+		for _, file := range files {
+			if hasText(file, nodePlaceholder) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // SourceDirs are the folders the compose read its modules from: each module's Dir and,
