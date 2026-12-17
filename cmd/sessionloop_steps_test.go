@@ -25,6 +25,7 @@ import (
 	"github.com/qoryai/qory/cmd"
 	"github.com/qoryai/qory/internal/compose"
 	"github.com/qoryai/qory/internal/hookrun"
+	"github.com/qoryai/qory/internal/stepclone"
 )
 
 // stepsBefore is the before_session of the workflow hello in a run of [newStepsRepo]: the
@@ -539,10 +540,20 @@ func TestTheStepsReadTheCommitThatTheSetupCannotChange(t *testing.T) {
 
 // TestAFileThatTheSetupLeavesInAnIgnoredFolderDoesNotReachAStep is a run whose setup
 // writes a file into a folder of the checkout that .gitignore lists, and whose step writes
-// that file as its result when its clone has it: the clone has the commit's files and not
-// that one, so the session reads the step's own result.
+// that file as its result when its clone has it: the clone, which stepclone makes as in
+// qory run, has the commit's files and not that one, so the session reads the result that
+// the step wrote. On a disk that ignores letter case, as on a Mac, stepclone makes no
+// clone, and the test is skipped.
 func TestAFileThatTheSetupLeavesInAnIgnoredFolderDoesNotReachAStep(t *testing.T) {
+	folds, err := stepclone.FoldsCase(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if folds {
+		t.Skip("the temporary folder is on a disk that ignores letter case")
+	}
 	s := newStepsRepo(t, map[string]string{".gitignore": "cache/\n"}, lockOf{stepsLock(3, "check"), "write-checks"})
+	t.Cleanup(cmd.SetStepcloneClones())
 	planted := ""
 	s.setup = func(dir string) {
 		planted = filepath.Join(dir, "cache", "check.json")

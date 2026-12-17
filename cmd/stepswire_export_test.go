@@ -16,6 +16,10 @@ import (
 // replaces it.
 var stepvolumeClonesDir = stepClonesDirOf
 
+// stepcloneClones is the value that qory run gives newStepClones, kept before a test
+// replaces it.
+var stepcloneClones = newStepClones
+
 // No test of cmd attaches a disk image for the step clones: they stay in the run's
 // folder, unless a test sets [SetStepClonesDir].
 func init() {
@@ -55,6 +59,15 @@ func SetPlainStepClones() (restore func()) {
 	newStepClones = func(_ *stepmanifest.Manifest, repos []stepclone.Repository) (stepClones, error) {
 		return plainClones(repos), nil
 	}
+	return func() { newStepClones = old }
+}
+
+// SetStepcloneClones makes each step's clone with [stepclone.New], as qory run does, and
+// returns what restores the clones that the test had. Its temporary folder must be on a
+// disk that tells letter case apart, or stepclone makes no clone.
+func SetStepcloneClones() (restore func()) {
+	old := newStepClones
+	newStepClones = stepcloneClones
 	return func() { newStepClones = old }
 }
 
