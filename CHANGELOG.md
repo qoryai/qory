@@ -41,6 +41,12 @@ release may change what an existing document does, and states it under Upgrading
   `start.json` and `start.log` in the step results. When the app does not start, no step of
   the pass runs, and each step gets the start's line. When its container may still run,
   the run stops with Forager's line.
+- Each step's command gets a writable folder at `/run/qory/output` (`QORY_STEP_OUTPUT`),
+  which qory copies to `output/` in the step's results, at most 64 MiB a step and 256 MiB a
+  run. A step manifest takes `inputs`, 1 to 10 artifact types, whose files each step's
+  command reads at `/run/qory/inputs/<type>/` (`QORY_STEP_INPUTS`), in the versions that
+  the session reads. Each step, install and image resolver container gets 1 GiB of
+  `/dev/shm` when the session's limits set no size.
 - An entry of wall.images_allow can give a runtime and nested Docker: {prefix:
   registry.example/org/, runtime: sysbox-runc, docker: true}. An image by reference under
   it starts under that runtime, with nested Docker when docker is true. A plain prefix

@@ -75,7 +75,7 @@ func TestTheStepsOfAPassReachTheAppThatStarted(t *testing.T) {
 	if _, err := os.Lstat(want.CopyDir); !copied || err == nil {
 		t.Errorf("the copy was there at the start: %t, and is gone after it: %v", copied, err)
 	}
-	wantCommand := []string{"/bin/sh", "-c", appInFolder, "sh", stepHome, ".", "make test", "http://qory-app:8080/"}
+	wantCommand := []string{"/bin/sh", "-c", commandExports + appInFolder, "sh", stepHome, ".", "make test", "http://qory-app:8080/"}
 	if !slices.Equal(c.run.specs[0].Command, wantCommand) {
 		t.Errorf("the step's command %q, want %q", c.run.specs[0].Command, wantCommand)
 	}

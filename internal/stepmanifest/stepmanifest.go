@@ -43,6 +43,9 @@ type Manifest struct {
 	Install []Install `json:"install,omitempty"`
 	// Start is the app that the steps reach, nil for none.
 	Start *Start `json:"start,omitempty"`
+	// Inputs are the artifact types whose files each step's command reads, read-only;
+	// nil for none.
+	Inputs []string `json:"inputs,omitempty"`
 }
 
 // Start is the app that the steps reach: the command that starts it in a copy of the

@@ -1,0 +1,14 @@
+{
+  "steps": [
+    {
+      "id": "film",
+      "command": "sh checks/film.sh",
+      "result_file": "out/film.json",
+      "minutes": 10,
+      "read_only": []
+    }
+  ],
+  "inputs": [
+    "Demo_Script"
+  ]
+}

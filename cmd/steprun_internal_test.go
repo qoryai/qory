@@ -27,6 +27,10 @@ import (
 	"github.com/qoryai/qory/internal/stepmanifest"
 )
 
+// commandExports is the shell text before the command of each step of a manifest with no
+// inputs: QORY_STEP_OUTPUT has the step's output folder.
+const commandExports = "export QORY_STEP_OUTPUT=/run/qory/output && "
+
 // fakeClones makes each step's clone as a folder with files, as [stepclone.Clones] would
 // lay it out, with the binds of the read_only places that exist.
 type fakeClones struct {
@@ -235,15 +239,17 @@ func TestRunStepsRunsEachStepInItsClone(t *testing.T) {
 		t.Errorf("folder %s, want step-results-1 in %s", folder, c.s.under)
 	}
 	clones, _ := filepath.EvalSymlinks(c.s.clonesDir)
-	want := session.StepSpec{Name: "step first/a", Command: []string{"/bin/sh", "-c", installInFolder, "sh", stepHome, ".", "make test"},
+	want := session.StepSpec{Name: "step first/a", Command: []string{"/bin/sh", "-c", commandExports + installInFolder, "sh", stepHome, ".", "make test"},
 		Dir: filepath.Join(clones, "first-a"), Timeout: 3 * time.Minute,
 		Mounts: []wall.Mount{{Path: filepath.Join(clones, "first-a", "tests", "a.sh"), ReadOnly: true},
-			{Path: filepath.Join(clones, "first-a"+stepHomeSuffix), Target: stepHome}}}
+			{Path: filepath.Join(clones, "first-a"+stepHomeSuffix), Target: stepHome},
+			{Path: filepath.Join(clones, "first-a"+stepOutputSuffix), Target: "/run/qory/output"}},
+		Limits: wall.Limits{ShmSize: "1g"}}
 	if len(c.run.specs) != 1 || !reflect.DeepEqual(c.run.specs[0], want) {
 		t.Errorf("specs %+v, want %+v", c.run.specs, want)
 	}
 	for _, m := range c.run.specs[0].Mounts {
-		if m.Target != stepHome && !strings.HasPrefix(m.Path, c.run.specs[0].Dir+string(filepath.Separator)) {
+		if m.Target != stepHome && m.Target != stepOutput && !strings.HasPrefix(m.Path, c.run.specs[0].Dir+string(filepath.Separator)) {
 			t.Errorf("bind %s lies outside the step's folder %s", m.Path, c.run.specs[0].Dir)
 		}
 	}
@@ -1162,11 +1168,16 @@ func TestTheInstallsRunBeforeTheCommandInEachClone(t *testing.T) {
 	specs := sc.run.specs[3:6]
 	wantCommands := [][]string{{"/bin/sh", "-c", installInFolder, "sh", stepHome, ".", "sh install.sh"},
 		{"/bin/sh", "-c", installInFolder, "sh", stepHome, "lib/web", "make deps"},
-		{"/bin/sh", "-c", installInFolder, "sh", stepHome, ".", "b"}}
+		{"/bin/sh", "-c", commandExports + installInFolder, "sh", stepHome, ".", "b"}}
 	for i, minutes := range []time.Duration{4, 5, 2} {
 		got := specs[i]
+		// The step's command binds its output folder too, after the binds of the installs.
+		binds := 2
+		if i == 2 {
+			binds = 3
+		}
 		if !slices.Equal(got.Command, wantCommands[i]) || got.Timeout != minutes*time.Minute ||
-			got.Dir != specs[2].Dir || len(got.Mounts) != 2 || !reflect.DeepEqual(got.Mounts, specs[2].Mounts) ||
+			got.Dir != specs[2].Dir || len(got.Mounts) != binds || !reflect.DeepEqual(got.Mounts[:2], specs[2].Mounts[:2]) ||
 			!got.Mounts[0].ReadOnly || got.Image != "" {
 			t.Errorf("spec %+v, want %q for %d minutes with the step's folder and binds", got, wantCommands[i], minutes)
 		}
@@ -1373,7 +1384,7 @@ func TestAStepOfAFurtherRepositoryRunsInItsFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	sc.run.do = func(_ context.Context, spec session.StepSpec) (*session.StepResult, error) {
-		want := []string{"/bin/sh", "-c", installInFolder, "sh", stepHome, "lib/web", m.Steps[0].Command}
+		want := []string{"/bin/sh", "-c", commandExports + installInFolder, "sh", stepHome, "lib/web", m.Steps[0].Command}
 		if !slices.Equal(spec.Command, want) || spec.Dir != filepath.Join(clones, "first-a") {
 			t.Errorf("command %q in %s, want %q in the clone's top", spec.Command, spec.Dir, want)
 		}
@@ -1415,7 +1426,7 @@ func TestAStepOfTheRunsRepositoryByNameRunsAtTheTop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(sc.run.specs) != 1 || !slices.Equal(sc.run.specs[0].Command, []string{"/bin/sh", "-c", installInFolder, "sh", stepHome, ".", "make test"}) {
+	if len(sc.run.specs) != 1 || !slices.Equal(sc.run.specs[0].Command, []string{"/bin/sh", "-c", commandExports + installInFolder, "sh", stepHome, ".", "make test"}) {
 		t.Errorf("specs %+v, want make test at the clone's top", sc.run.specs)
 	}
 	if got, _ := readFile(t, folder, "first/a/result"); got != "<testsuite/>" {
@@ -1628,5 +1639,202 @@ func TestTheInstallLogIsCutAt1MiBAndMasked(t *testing.T) {
 				t.Errorf("install.log has %d bytes, want %d", len(log), len(c.want))
 			}
 		})
+	}
+}
+
+// TestAStepReadsTheInputsReadOnly runs a step of a manifest with an install and the inputs
+// demo-script: the step's command gets the type's folder of the launch snapshot read-only
+// at /run/qory/inputs/demo-script, and QORY_STEP_INPUTS; the install gets neither.
+func TestAStepReadsTheInputsReadOnly(t *testing.T) {
+	m := oneStep()
+	m.Inputs = []string{"demo-script"}
+	m.Install = []stepmanifest.Install{{Command: "sh install.sh", Minutes: 1}}
+	sc := newStepCase(t, m)
+	sc.s.snapshot = t.TempDir()
+	writeIn(t, sc.s.snapshot, "demo-script/main/v2/script.md", "# Demo\n")
+	if _, stops, err := runSteps(context.Background(), sc.s); err != nil || len(stops) != 0 {
+		t.Fatalf("runSteps: %v, stops %q", err, stops)
+	}
+	if len(sc.run.specs) != 2 {
+		t.Fatalf("%d step containers, want an install and the command", len(sc.run.specs))
+	}
+	install, command := sc.run.specs[0], sc.run.specs[1]
+	input := wall.Mount{Path: filepath.Join(sc.s.snapshot, "demo-script"), Target: "/run/qory/inputs/demo-script", ReadOnly: true}
+	if !slices.Contains(command.Mounts, input) {
+		t.Errorf("the command's mounts %+v lack %+v", command.Mounts, input)
+	}
+	if !strings.Contains(command.Command[2], "QORY_STEP_INPUTS=/run/qory/inputs ") {
+		t.Errorf("the command's shell text %q does not set QORY_STEP_INPUTS", command.Command[2])
+	}
+	if slices.Contains(install.Mounts, input) || install.Command[2] != installInFolder {
+		t.Errorf("the install got the inputs: %+v, %q", install.Mounts, install.Command[2])
+	}
+}
+
+// TestAMissingInputTypeStopsEachStep runs a manifest whose inputs name a type that the
+// launch snapshot lacks: no step runs, and each step of both passes stops with the line
+// that has the type.
+func TestAMissingInputTypeStopsEachStep(t *testing.T) {
+	m := putBackManifest()
+	m.Inputs = []string{"demo-script", "design-spec"}
+	sc := newStepCase(t, m)
+	sc.s.snapshot = t.TempDir()
+	writeIn(t, sc.s.snapshot, "demo-script/main/v1/script.md", "# Demo\n")
+	folder, stops, err := runSteps(context.Background(), sc.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const line = "Have an earlier stage push design-spec: the steps read it."
+	if len(sc.run.specs) != 0 || !slices.Equal(stopLines(stops), []string{line, line, line}) {
+		t.Errorf("ran %d steps with stops %q, want none and the line for each step", len(sc.run.specs), stops)
+	}
+	for _, p := range []string{"first/a", "first/b", "second/b"} {
+		pass, id, _ := strings.Cut(p, "/")
+		if rec, raw := record(t, folder, pass, id); rec.State != "stopped" || rec.Stop == nil || *rec.Stop != line {
+			t.Errorf("%s: result.json %s, want the line", p, raw)
+		}
+	}
+	if len(sc.clones.made) != 0 {
+		t.Errorf("clones %q, want none", sc.clones.made)
+	}
+}
+
+// outputOf is the folder that spec binds at /run/qory/output, "" for none.
+func outputOf(spec session.StepSpec) string {
+	for _, m := range spec.Mounts {
+		if m.Target == "/run/qory/output" && !m.ReadOnly {
+			return m.Path
+		}
+	}
+	return ""
+}
+
+// TestAStepsOutputIsCopied runs a step whose command writes files and a folder to its
+// output folder: the step's results have them in output/, and result.json has
+// output_refused null.
+func TestAStepsOutputIsCopied(t *testing.T) {
+	sc := newStepCase(t, oneStep())
+	sc.run.do = func(_ context.Context, spec session.StepSpec) (*session.StepResult, error) {
+		out := outputOf(spec)
+		if out == "" {
+			t.Fatalf("%s binds no output folder: %+v", spec.Name, spec.Mounts)
+		}
+		writeIn(t, out, "film.mp4", "film")
+		writeIn(t, out, "frames/001.png", "frame")
+		if err := os.Mkdir(filepath.Join(out, "empty"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return exited(0, ""), nil
+	}
+	folder, stops, err := runSteps(context.Background(), sc.s)
+	if err != nil || len(stops) != 0 {
+		t.Fatalf("runSteps: %v, stops %q", err, stops)
+	}
+	for rel, want := range map[string]string{"first/a/output/film.mp4": "film", "first/a/output/frames/001.png": "frame"} {
+		if got, ok := readFile(t, folder, rel); !ok || got != want {
+			t.Errorf("%s is %q (%v), want %q", rel, got, ok, want)
+		}
+	}
+	if info, err := os.Lstat(filepath.Join(folder, "first", "a", "output", "empty")); err != nil || !info.IsDir() {
+		t.Errorf("the empty folder was not copied: %v", err)
+	}
+	if rec, raw := record(t, folder, passFirst, "a"); rec.OutputRefused != nil || !strings.Contains(raw, `"output_refused":null`) {
+		t.Errorf("result.json %s, want output_refused null", raw)
+	}
+}
+
+// TestAnOutputLinkOrPipeIsRefused runs a step whose output folder has an entry other than a
+// folder or a regular file: the results have no output/ for the step, result.json has the
+// refusal, and the run goes on.
+func TestAnOutputLinkOrPipeIsRefused(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		make func(t *testing.T, out string)
+	}{
+		{"a link to a file", func(t *testing.T, out string) {
+			writeIn(t, out, "a.txt", "a")
+			if err := os.Symlink("a.txt", filepath.Join(out, "b.txt")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a link to a folder outside", func(t *testing.T, out string) {
+			if err := os.Symlink(t.TempDir(), filepath.Join(out, "frames")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a pipe in a folder", func(t *testing.T, out string) {
+			writeIn(t, out, "frames/001.png", "frame")
+			if err := syscall.Mkfifo(filepath.Join(out, "frames", "pipe"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a file that cannot be read", func(t *testing.T, out string) {
+			writeIn(t, out, "secret.txt", "x")
+			if err := os.Chmod(filepath.Join(out, "secret.txt"), 0); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if c.name == "a file that cannot be read" && os.Geteuid() == 0 {
+				t.Skip("root reads every file")
+			}
+			sc := newStepCase(t, oneStep())
+			sc.run.do = func(_ context.Context, spec session.StepSpec) (*session.StepResult, error) {
+				c.make(t, outputOf(spec))
+				return exited(0, ""), nil
+			}
+			folder, _, err := runSteps(context.Background(), sc.s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec, raw := record(t, folder, passFirst, "a")
+			if rec.State != "ran" || rec.OutputRefused == nil || *rec.OutputRefused != textOutputType {
+				t.Errorf("result.json %s, want the refusal %q", raw, textOutputType)
+			}
+			if _, err := os.Lstat(filepath.Join(folder, "first", "a", "output")); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("a refused output folder was copied: %v", err)
+			}
+			if left, err := os.ReadDir(sc.s.clonesDir); err != nil || len(left) != 0 {
+				t.Errorf("the clones' folder has %v after the step, %v, want nothing", left, err)
+			}
+		})
+	}
+}
+
+// TestTheOutputBoundsOfAStepAndTheRun runs three steps with bounds of 10 bytes a step and
+// 15 a run: first/a writes 11 bytes in two files and is refused for the step's bound;
+// first/b writes 10 and is copied; second/b writes 6, more than the 5 left of the run, and
+// is refused for the run's bound.
+func TestTheOutputBoundsOfAStepAndTheRun(t *testing.T) {
+	step, run := maxStepOutput, maxRunOutput
+	t.Cleanup(func() { maxStepOutput, maxRunOutput = step, run })
+	maxStepOutput, maxRunOutput = 10, 15
+	sc := newStepCase(t, putBackManifest())
+	written := map[string][]string{"step first/a": {"123456", "12345"}, "step first/b": {"1234567890"}, "step second/b": {"123456"}}
+	sc.run.do = func(_ context.Context, spec session.StepSpec) (*session.StepResult, error) {
+		for i, text := range written[spec.Name] {
+			writeIn(t, outputOf(spec), fmt.Sprintf("part/%d", i), text)
+		}
+		return exited(0, ""), nil
+	}
+	folder, _, err := runSteps(context.Background(), sc.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		pass, id, refused string
+	}{{passFirst, "a", textOutputStep}, {passFirst, "b", ""}, {passSecond, "b", textOutputRun}} {
+		rec, raw := record(t, folder, c.pass, c.id)
+		_, statErr := os.Lstat(filepath.Join(folder, c.pass, c.id, "output"))
+		if c.refused == "" {
+			if rec.OutputRefused != nil || statErr != nil {
+				t.Errorf("%s/%s: result.json %s and %v, want the output copied", c.pass, c.id, raw, statErr)
+			}
+			continue
+		}
+		if rec.OutputRefused == nil || *rec.OutputRefused != c.refused || !errors.Is(statErr, fs.ErrNotExist) {
+			t.Errorf("%s/%s: result.json %s and %v, want %q and no output", c.pass, c.id, raw, statErr, c.refused)
+		}
 	}
 }

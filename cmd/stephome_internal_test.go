@@ -71,8 +71,9 @@ func shellOf(t *testing.T, spec session.StepSpec, bound bool, env ...string) str
 }
 
 // TestAStepsHomeIsRemovedOnEveryReturn is a step whose container wrote to the step's home
-// folder, for each way that the step returns: the clones' folder has neither the home nor
-// the clone afterwards.
+// folder, and a command that wrote to its output folder, for each way that the step
+// returns: the clones' folder has neither the home, the output folder nor the clone
+// afterwards.
 func TestAStepsHomeIsRemovedOnEveryReturn(t *testing.T) {
 	type end func(ctx *limitCtx, cancel context.CancelFunc, spec session.StepSpec) (*session.StepResult, error)
 	timedOut := exited(-1, "")
@@ -133,10 +134,16 @@ func TestAStepsHomeIsRemovedOnEveryReturn(t *testing.T) {
 			if c.name == "a stop of the run" {
 				ctx = stopped
 			}
-			var home string
+			var home, output string
 			sc.run.do = func(_ context.Context, spec session.StepSpec) (*session.StepResult, error) {
 				home = homeOf(t, spec)
 				fillHome(t, home)
+				for _, m := range spec.Mounts {
+					if m.Target == stepOutput {
+						output = m.Path
+						fillHome(t, output)
+					}
+				}
 				return c.end(limit, cancel, spec)
 			}
 			if _, _, err := runSteps(ctx, sc.s); (err != nil) != c.failed {
@@ -147,6 +154,13 @@ func TestAStepsHomeIsRemovedOnEveryReturn(t *testing.T) {
 			}
 			if _, err := os.Lstat(home); !errors.Is(err, fs.ErrNotExist) {
 				t.Errorf("the home folder stayed after the step: %v", err)
+			}
+			if output != "" {
+				if _, err := os.Lstat(output); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("the output folder stayed after the step: %v", err)
+				}
+			} else if !c.install {
+				t.Errorf("the command had no output folder")
 			}
 			if left, err := os.ReadDir(sc.s.clonesDir); err != nil || len(left) != 0 {
 				t.Errorf("the clones' folder has %v after the step, %v, want nothing", left, err)
@@ -191,11 +205,16 @@ func TestEachStepStartsWithANewEmptyHome(t *testing.T) {
 		step, _, _ := strings.Cut(strings.TrimPrefix(spec.Name, "step "), ",")
 		home := homeOf(t, spec)
 		// The length check comes first: a shorter command fails here, not in a panic.
-		if want := []string{"/bin/sh", "-c", installInFolder, "sh", stepHome}; len(spec.Command) < len(want) ||
+		// The command of a step gets its output folder too, see TestRunStepsRunsEachStepInItsClone.
+		text, mounts := installInFolder, 2
+		if !isInstall(spec) {
+			text, mounts = commandExports+installInFolder, 3
+		}
+		if want := []string{"/bin/sh", "-c", text, "sh", stepHome}; len(spec.Command) < len(want) ||
 			!slices.Equal(spec.Command[:len(want)], want) {
 			t.Errorf("%s runs %q, want %q first", spec.Name, spec.Command, want)
 		}
-		if n := len(spec.Mounts); n != 2 || !spec.Mounts[0].ReadOnly || spec.Mounts[0].Target != "" ||
+		if n := len(spec.Mounts); n != mounts || !spec.Mounts[0].ReadOnly || spec.Mounts[0].Target != "" ||
 			spec.Mounts[0].Path != filepath.Join(spec.Dir, "tests", "b.sh") {
 			t.Errorf("%s binds %+v, want the clone's read_only place, then the home", spec.Name, spec.Mounts)
 		}

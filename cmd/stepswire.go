@@ -79,6 +79,10 @@ type stepsPlan struct {
 	under        string
 	clonesDir    string
 	done         func() error
+
+	// snapshot is session 1's launch snapshot, which the steps read the manifest's inputs
+	// from.
+	snapshot string
 }
 
 // removeClones removes the folder of the clones on a disk image, see [stepvolume.ClonesDir].
@@ -177,7 +181,7 @@ func planSteps(ctx context.Context, s stepsSetup) (*stepsPlan, error) {
 	// The one call, before the first clone: it may set the cause of each clone's stop. ctx
 	// has the setup's deadline, the only limit on hdiutil.
 	folder, done := stepClonesDirOf(ctx, clonesDir, clones)
-	return &stepsPlan{workflow: s.workflow, criteria: criteria, criteriaType: s.before.PinnedBy.Artifact, manifest: m, source: src, repos: repos, clones: clones,
+	return &stepsPlan{workflow: s.workflow, criteria: criteria, criteriaType: s.before.PinnedBy.Artifact, snapshot: s.snapshot, manifest: m, source: src, repos: repos, clones: clones,
 		under: under, clonesDir: folder, done: done}, nil
 }
 
@@ -327,6 +331,7 @@ func runPlannedSteps(ctx context.Context, p *stepsPlan, run stepRunner, spec *ru
 		run: run, clones: p.clones, manifest: p.manifest, repos: p.repos, source: p.source,
 		under: p.under, number: number, clonesDir: p.clonesDir,
 		foragerFiles: spec.ForagerFiles, written: spec.Written, limits: spec.Limits, spec: spec.SessionSpec,
+		snapshot: p.snapshot,
 	})
 	if ctx.Err() != nil && !pastDeadline(ctx) {
 		if folder != "" {
