@@ -1614,6 +1614,9 @@ func TestAPushedHeadThatDiffersFailsTheStoreWithTheWayOut(t *testing.T) {
 	r := p.run(t, writesAndCommits(t), nil)
 	r.wantsClose(t, event.StateFailed, 1)
 	r.wantsReason(t, "")
+	if len(r.outputs) != 1 || r.outputs[0] != nil {
+		t.Errorf("the run closed with the outputs %q, want none", r.outputs)
+	}
 	if p.branchHead(t) == "" {
 		t.Fatalf("the forge has no branch\n%s", r.out)
 	}
@@ -3554,6 +3557,9 @@ func TestARunWithNoRepositoryThatFailsItsOutputCheckStoresNothing(t *testing.T) 
 	r := p.run(t, nil, nil)
 	r.wantsClose(t, event.StateFailed, 1)
 	r.wantsReason(t, string(contracts.EndCodeOutputsInvalid))
+	if len(r.outputs) != 1 || !slices.Equal(r.outputs[0], []string{"reply"}) {
+		t.Errorf("the run closed with the outputs %q, want [reply]", r.outputs)
+	}
 	if posts, _, stored := p.api.counts(); posts != 0 || stored != 0 {
 		t.Errorf("%d POST and %d versions stored, want none", posts, stored)
 	}
