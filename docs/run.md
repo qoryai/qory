@@ -4288,8 +4288,9 @@ back works only when Apiary recorded that push, and otherwise the next run stops
 again, so delete the branch when the text offers that. A branch that is not on the forge, with `Head: none`, cannot be deleted:
 the line starts with `Create the branch at the expected commit on the forge; it is not
 there.` and has the `git push` command that creates it. It occurs when the work item has a
-version or a pushed commit and the forge has no such branch. The next run creates a deleted
-branch at `target_version`, not at the commit that the deleted branch had.
+version or a pushed commit and the forge has no such branch. After a deletion that the text
+offered, the next run creates the branch at `target_version`, not at the commit that the
+deleted branch had.
 
 On a run that can push, each of these lines stops the run after the setup, before the
 agent starts, and closes it `failed` with `no_session`:
