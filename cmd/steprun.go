@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -25,8 +27,8 @@ import (
 	"github.com/qoryai/qory/internal/stepmanifest"
 )
 
-// stepRunner is what [runSteps] needs of the run: [session.Run.RunStep], and for a
-// manifest with start, StartApp, RemoveApp and SetupEnv of [session.Run].
+// stepRunner is what [runSteps] needs of [session.Run]: RunStep; StartApp and RemoveApp
+// for a manifest with start; and SetupEnv for the app and for each step with variables.
 type stepRunner interface {
 	RunStep(ctx context.Context, spec session.StepSpec) (*session.StepResult, error)
 	StartApp(ctx context.Context, spec session.AppSpec) (*session.AppResult, error)
@@ -82,10 +84,17 @@ type stepsRun struct {
 	// Limits, which each step container gets as the setup container does.
 	foragerFiles, written []string
 	limits                wall.Limits
-	// spec is the spec of the session after the steps, for a manifest with start: the app
-	// container gets SetupEnv of it, the image resolver its HarnessHome, and the app copy
-	// lies outside its Dir and its writable mounts.
+	// spec is the spec of the session after the steps. The image resolver and the command of
+	// each step with harness get its HarnessHome, and the command of each step with variables
+	// the listed variables of its SetupEnv. For a manifest with start, the app container gets
+	// its SetupEnv, and the app copy lies outside its Dir and its writable mounts.
 	spec session.SessionSpec
+	// snapshot is session 1's launch snapshot, see [startArtifacts]: the command of each step
+	// reads the types of manifest.Inputs from it.
+	snapshot string
+	// outputBytes is how many bytes of the steps' output folders qory copied in the run, see
+	// [maxRunOutput]. runSteps sets it.
+	outputBytes *int64
 }
 
 // stepStop is a step that did not run, or that qory stopped: the step, as <pass>/<id>, and
@@ -122,6 +131,9 @@ type stepRecord struct {
 	// ReadOnly is each read_only place of the step, [] for none.
 	ReadOnly   []stepPlaceHash `json:"read_only"`
 	ResultFile *stepResultFile `json:"result_file,omitempty"`
+	// OutputRefused is the line, fix first, of a step's output folder that qory did not copy,
+	// null otherwise.
+	OutputRefused *string `json:"output_refused"`
 }
 
 // limitMinutes is [stepRecord.Limit] of a step stopped at its minutes.
@@ -172,6 +184,60 @@ const (
 // textStepCopyRemove is the line of a step's copy, or of a pass's app copy, that qory could
 // not remove.
 const textStepCopyRemove = textStepDisk + "qory could not remove the copy of a step.\nThe step is %s/%s.\n%w"
+
+// textStepInputMissing is the stop line of each step when the launch snapshot has no
+// version of a type of the manifest's inputs; %s is the type.
+const textStepInputMissing = "Have an earlier stage push %s: the steps read it."
+
+// stepInputs is where the command of each step has the folder of each type of the
+// manifest's inputs, read-only, and envStepInputs the variable that has this path.
+const (
+	stepInputs    = "/run/qory/inputs"
+	envStepInputs = "QORY_STEP_INPUTS"
+)
+
+// maxStepVariables is the most variable names that the input files of a step with
+// variables list in all.
+const maxStepVariables = 32
+
+// textStepVariables is the stop line of a step with variables when the top-level variables
+// of a JSON file of its inputs is not an array of variable names, or makes the names of all
+// the files more than [maxStepVariables]; %s is the file, <type>/<name>/v<n>/<file>.
+const textStepVariables = "Fix `variables` in %s: list at most 32 variable names."
+
+// textStepVariablesRead is the line of a folder or file of a step's inputs that qory could
+// not read for the step's variables.
+const textStepVariablesRead = textStepDisk + "qory could not read the inputs of a step.\nThe step is %s/%s.\n%w"
+
+// stepVariableName is the form of a variable name.
+var stepVariableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// stepOutput is where the command of each step has its output folder, writable, and
+// envStepOutput the variable that has this path. stepOutputSuffix is the end of the
+// folder's name, after the name of the step's clone, in the clones' folder.
+const (
+	stepOutput       = "/run/qory/output"
+	envStepOutput    = "QORY_STEP_OUTPUT"
+	stepOutputSuffix = ".output"
+)
+
+// maxStepOutput is the most bytes of a step's output folder that qory copies, and
+// maxRunOutput the most of all the output folders of a run. Variables for the tests.
+var maxStepOutput, maxRunOutput int64 = 64 << 20, 256 << 20
+
+// Refusals of a step's output folder.
+const (
+	textOutputType = "Write only folders and regular files to the step's output folder."
+	textOutputStep = "Keep the step's output folder within 64 MiB."
+	textOutputRun  = "Keep the run's step output folders within 256 MiB in all."
+)
+
+// Lines of a step's output folder that qory could not make, remove or copy.
+const (
+	textStepOutputMake   = textStepDisk + "qory could not make a step's output folder.\nThe step is %s/%s.\n%w"
+	textStepOutputRemove = textStepDisk + "qory could not remove a step's output folder.\nThe step is %s/%s.\n%w"
+	textStepOutputCopy   = textStepDisk + "qory could not copy a step's output folder.\nThe step is %s/%s.\n%w"
+)
 
 // Lines of a step's home folder that qory could not make or remove.
 const (
@@ -231,6 +297,7 @@ func runSteps(ctx context.Context, s stepsRun) (folder string, stops []stepStop,
 	if err != nil {
 		return "", nil, fmt.Errorf(textStepDisk+"qory found no folder for the step copies.\n%w", err)
 	}
+	s.outputBytes = new(int64)
 	staging, err := os.MkdirTemp(s.under, ".step-results-")
 	if err != nil {
 		return "", nil, fmt.Errorf(textStepDisk+"qory could not write the step results.\n%w", err)
@@ -327,14 +394,30 @@ func (s stepsRun) step(id string) (stepmanifest.Step, bool) {
 	return stepmanifest.Step{}, false
 }
 
-// runOne runs step in pass, writes its log and its Result file to out, and returns its
-// result.json. The clone and the step's home folder are made in clonesDir and removed
-// before runOne returns. address is the URL of the pass's app, which the step's command
-// gets in QORY_APP_ADDRESS through [appInFolder], "" for none.
+// runOne runs step in pass, writes its log, its Result file and a copy of its output
+// folder to out, and returns its result.json. The clone, the step's home folder and its
+// output folder are made in clonesDir and removed before runOne returns. address is the
+// URL of the pass's app, which the step's command gets in QORY_APP_ADDRESS through
+// [appInFolder], "" for none.
 func (s stepsRun) runOne(ctx context.Context, pass string, step stepmanifest.Step, out, clonesDir, address string) (rec stepRecord, err error) {
 	repo, ok := s.repoDir(step.Repository)
 	if !ok {
 		return stepRecord{}, fmt.Errorf(textStepBug+"a step has no repository.\nThe repository is %s.", stepText(step.Repository))
+	}
+	inputs, missing := s.inputMounts()
+	if missing != "" {
+		return stoppedRecord(step.ID, pass, fmt.Sprintf(textStepInputMissing, stepText(missing))), nil
+	}
+	var names []string
+	if step.Variables {
+		var stopLine string
+		names, stopLine, err = s.inputVariables()
+		if err != nil {
+			return stepRecord{}, fmt.Errorf(textStepVariablesRead, pass, stepText(step.ID), err)
+		}
+		if stopLine != "" {
+			return stoppedRecord(step.ID, pass, stopLine), nil
+		}
 	}
 	makeClone := s.clones.First
 	if pass == passSecond {
@@ -358,6 +441,9 @@ func (s stepsRun) runOne(ctx context.Context, pass string, step stepmanifest.Ste
 	// The home folder lies beside the clone: a step id has no dot, so no clone has its name.
 	// qory writes nothing to it, reads nothing from it and follows no link in it.
 	home := dir + stepHomeSuffix
+	// The output folder lies beside the clone as the home folder does, and qory reads it only
+	// through [copyStepOutput].
+	output := dir + stepOutputSuffix
 	defer func() {
 		if rmErr := runcopy.RemoveFolder(clone.Dir); rmErr != nil && err == nil {
 			err = fmt.Errorf(textStepCopyRemove, pass, stepText(step.ID), rmErr)
@@ -365,9 +451,15 @@ func (s stepsRun) runOne(ctx context.Context, pass string, step stepmanifest.Ste
 		if rmErr := runcopy.RemoveFolder(home); rmErr != nil && err == nil {
 			err = fmt.Errorf(textStepHomeRemove, pass, stepText(step.ID), rmErr)
 		}
+		if rmErr := runcopy.RemoveFolder(output); rmErr != nil && err == nil {
+			err = fmt.Errorf(textStepOutputRemove, pass, stepText(step.ID), rmErr)
+		}
 	}()
 	if err := os.Mkdir(home, 0o700); err != nil {
 		return stepRecord{}, fmt.Errorf(textStepHomeMake, pass, stepText(step.ID), err)
+	}
+	if err := os.Mkdir(output, 0o700); err != nil {
+		return stepRecord{}, fmt.Errorf(textStepOutputMake, pass, stepText(step.ID), err)
 	}
 	// shortcut: the before hashes are not compared with each file's blob id at the commit,
 	// so a checkout filter that rewrites a locked file goes unseen until the harness compares
@@ -390,7 +482,16 @@ func (s stepsRun) runOne(ctx context.Context, pass string, step stepmanifest.Ste
 		if address != "" {
 			command = []string{"/bin/sh", "-c", appInFolder, "sh", stepHome, repo, step.Command, address}
 		}
-		res, runErr := s.run.RunStep(ctx, s.stepSpec(pass+"/"+step.ID, command, clone, home, step.Minutes))
+		command[2] = s.stepExports() + command[2]
+		spec := s.stepSpec(pass+"/"+step.ID, command, clone, home, step.Minutes)
+		spec.Mounts = append(append(spec.Mounts, wall.Mount{Path: output, Target: stepOutput}), inputs...)
+		if step.Harness {
+			bindHarness(&spec, s.spec.HarnessHome)
+		}
+		if spec.Env, err = s.stepEnv(names); err != nil {
+			return stepRecord{}, err
+		}
+		res, runErr := s.run.RunStep(ctx, spec)
 		if res != nil {
 			if err := writeStepLog(filepath.Join(out, "log"), res.Output, res.OutputCut, textStepLogCut); err != nil {
 				return stepRecord{}, err
@@ -426,8 +527,83 @@ func (s stepsRun) runOne(ctx context.Context, pass string, step stepmanifest.Ste
 			return stepRecord{}, err
 		}
 		rec.ResultFile = &file
+		limit, overLine := maxStepOutput, textOutputStep
+		if left := maxRunOutput - *s.outputBytes; left < limit {
+			limit, overLine = left, textOutputRun
+		}
+		n, refused, err := copyStepOutput(output, filepath.Join(out, "output"), limit, overLine)
+		if err != nil {
+			return stepRecord{}, fmt.Errorf(textStepOutputCopy, pass, stepText(step.ID), err)
+		}
+		if refused != "" {
+			rec.OutputRefused = &refused
+		}
+		*s.outputBytes += n
 	}
 	return rec, nil
+}
+
+// errOutputRefused ends the walk of [copyStepOutput] at an entry that it refuses, with the
+// refusal in refused.
+var errOutputRefused = errors.New("refused")
+
+// copyStepOutput copies src, the output folder of a step's command, to dst, a new folder,
+// and returns how many bytes it copied. It copies folders and regular files alone, and at
+// most limit bytes. An entry of another type, a link or one that cannot be read gives
+// [textOutputType], and more than limit bytes overLine, in refused; dst is then removed
+// and n is 0. An error is one of this machine, which runOne wraps in [textStepOutputCopy].
+func copyStepOutput(src, dst string, limit int64, overLine string) (n int64, refused string, err error) {
+	root, err := os.OpenRoot(src)
+	if err != nil {
+		return 0, "", err
+	}
+	defer root.Close()
+	refuse := func(line string) error {
+		refused = line
+		return errOutputRefused
+	}
+	err = fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, walkErr error) error {
+		target := filepath.Join(dst, filepath.FromSlash(rel))
+		switch {
+		case walkErr != nil:
+			return refuse(textOutputType)
+		case d.IsDir():
+			return os.Mkdir(target, 0o700)
+		case !d.Type().IsRegular():
+			return refuse(textOutputType)
+		}
+		f, problem := openRegular(root, rel)
+		if problem != fileFound {
+			return refuse(textOutputType)
+		}
+		defer f.Close()
+		w, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return err
+		}
+		copied, err := io.Copy(w, io.LimitReader(f, limit-n+1))
+		n += copied
+		if closeErr := w.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			return err
+		}
+		if n > limit {
+			return refuse(overLine)
+		}
+		return nil
+	})
+	if err != nil {
+		if rmErr := runcopy.RemoveFolder(dst); rmErr != nil {
+			return 0, "", rmErr
+		}
+		if refused != "" {
+			return 0, refused, nil
+		}
+		return 0, "", err
+	}
+	return n, "", nil
 }
 
 // stepHome is where every step container has the home folder of its step, and the HOME
@@ -441,15 +617,24 @@ const stepHome = "/home/qory-step"
 // step's clone, in the clones' folder.
 const stepHomeSuffix = ".home"
 
+// stepShmSize is the size of /dev/shm in each step container when the session's limits set
+// none: a headless browser needs more than the engine's 64 MiB.
+const stepShmSize = "1g"
+
 // stepSpec is the step container named "step <what>", which runs command in clone, with
 // the clone's binds and home, the step's home folder, writable at [stepHome], for at most
-// minutes, with the Forager files, the written places and the limits of s.
+// minutes, with the Forager files, the written places and the limits of s, and
+// [stepShmSize] when the limits set no ShmSize.
 func (s stepsRun) stepSpec(what string, command []string, clone *stepclone.Clone, home string, minutes int) session.StepSpec {
 	// The home folder is never trusted, and it gives the scripts of the change no new power:
 	// an install already writes the clone that the step's command runs from. qory writes the
 	// install record and result.json outside the containers, and copies the Result file from
 	// the clone alone.
 	mounts := append(slices.Clone(clone.Binds), wall.Mount{Path: home, Target: stepHome})
+	limits := s.limits
+	if limits.ShmSize == "" {
+		limits.ShmSize = stepShmSize
+	}
 	return session.StepSpec{
 		Name:         "step " + what,
 		Command:      command,
@@ -458,14 +643,152 @@ func (s stepsRun) stepSpec(what string, command []string, clone *stepclone.Clone
 		Timeout:      time.Duration(minutes) * time.Minute,
 		ForagerFiles: s.foragerFiles,
 		Written:      s.written,
-		Limits:       s.limits,
+		Limits:       limits,
 	}
+}
+
+// stepHarnessHome is where the image resolver, and the command of a step with harness, has
+// the composed harness home, read-only.
+const stepHarnessHome = "/opt/qory/harness"
+
+// bindHarness binds the composed harness home at harnessHome read-only at
+// [stepHarnessHome] in spec, and sets spec's HarnessHome to it, so that Forager masks its
+// text in the step's output when the harness is hidden.
+func bindHarness(spec *session.StepSpec, harnessHome string) {
+	spec.Mounts = append(spec.Mounts, wall.Mount{Path: harnessHome, Target: stepHarnessHome, ReadOnly: true})
+	spec.HarnessHome = harnessHome
+}
+
+// inputMounts are the read-only mounts of the folder of each type of the manifest's inputs
+// in s.snapshot, at [stepInputs]/<type>; missing is the first type that the snapshot has no
+// folder of, "" for none.
+func (s stepsRun) inputMounts() (mounts []wall.Mount, missing string) {
+	for _, t := range s.manifest.Inputs {
+		dir := filepath.Join(s.snapshot, t)
+		if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+			return nil, t
+		}
+		mounts = append(mounts, wall.Mount{Path: dir, Target: path.Join(stepInputs, t), ReadOnly: true})
+	}
+	return mounts, ""
+}
+
+// inputVariables is the names, each once, that the top-level variables of each JSON file
+// directly in a version folder of the manifest's inputs in s.snapshot lists, the folder of
+// <type>/<name>/v<n>/ that the command of a step has at [stepInputs]. A file that is not a
+// JSON object, or that has no variables, lists none. stopLine is [textStepVariables] of the
+// first file whose variables is not an array of variable names, or that makes the names more
+// than [maxStepVariables], "" for none.
+func (s stepsRun) inputVariables() (names []string, stopLine string, err error) {
+	for _, t := range s.manifest.Inputs {
+		named, err := os.ReadDir(filepath.Join(s.snapshot, t))
+		if err != nil {
+			return nil, "", err
+		}
+		for _, name := range named {
+			if !name.IsDir() {
+				continue
+			}
+			versions, err := os.ReadDir(filepath.Join(s.snapshot, t, name.Name()))
+			if err != nil {
+				return nil, "", err
+			}
+			for _, v := range versions {
+				if !v.IsDir() {
+					continue
+				}
+				dir := filepath.Join(s.snapshot, t, name.Name(), v.Name())
+				files, err := os.ReadDir(dir)
+				if err != nil {
+					return nil, "", err
+				}
+				for _, f := range files {
+					if !f.Type().IsRegular() || filepath.Ext(f.Name()) != ".json" {
+						continue
+					}
+					data, err := os.ReadFile(filepath.Join(dir, f.Name()))
+					if err != nil {
+						return nil, "", err
+					}
+					listed, ok := listedVariables(data)
+					if ok {
+						for _, n := range listed {
+							if !slices.Contains(names, n) {
+								names = append(names, n)
+							}
+						}
+					}
+					if !ok || len(names) > maxStepVariables {
+						file := sourcetext.Escape(path.Join(t, name.Name(), v.Name(), f.Name()))
+						return nil, fmt.Sprintf(textStepVariables, file), nil
+					}
+				}
+			}
+		}
+	}
+	return names, "", nil
+}
+
+// listedVariables is the top-level variables of data, a JSON file, nil for a file that is
+// not a JSON object or has no variables; ok is false when variables is not an array of
+// variable names.
+func listedVariables(data []byte) (names []string, ok bool) {
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(data, &doc) != nil {
+		return nil, true
+	}
+	raw, found := doc["variables"]
+	if !found {
+		return nil, true
+	}
+	var list []json.RawMessage
+	if json.Unmarshal(raw, &list) != nil || list == nil {
+		return nil, false
+	}
+	for _, item := range list {
+		var n string
+		if json.Unmarshal(item, &n) != nil || !stepVariableName.MatchString(n) {
+			return nil, false
+		}
+		names = append(names, n)
+	}
+	return names, true
+}
+
+// stepEnv is each entry NAME=value of the session's SetupEnv whose name is one of names,
+// nil for no names. A name that SetupEnv lacks is left out. Forager masks each value in the
+// step's lines and output, and refuses an entry that it cannot pass.
+func (s stepsRun) stepEnv(names []string) ([]string, error) {
+	if len(names) == 0 {
+		return nil, nil
+	}
+	setup, err := s.run.SetupEnv(s.spec)
+	if err != nil {
+		return nil, err
+	}
+	var env []string
+	for _, e := range setup {
+		if n, _, _ := strings.Cut(e, "="); slices.Contains(names, n) {
+			env = append(env, e)
+		}
+	}
+	return env, nil
+}
+
+// stepExports is the shell text before the command of each step, which sets the variables
+// of the step's folders: [envStepOutput], and [envStepInputs] when the manifest has inputs.
+func (s stepsRun) stepExports() string {
+	vars := envStepOutput + "=" + stepOutput
+	if len(s.manifest.Inputs) > 0 {
+		vars += " " + envStepInputs + "=" + stepInputs
+	}
+	return "export " + vars + " && "
 }
 
 // installInFolder is the shell text of every install and every step: it sets HOME to $1,
 // enters the folder $2 and runs the command $3 there, so none of the three is part of the
-// shell text. Forager's StepSpec takes no variable, so the shell sets HOME, for the command
-// and each process that it starts. The "./" keeps cd from reading a folder named - as
+// shell text. The shell sets HOME, so the command and each process that it starts get
+// it. The "./" keeps cd from reading a folder named - as
 // $OLDPWD, and from searching $CDPATH.
 const installInFolder = `export HOME="$1" && cd -- "./$2" && exec /bin/sh -c "$3"`
 

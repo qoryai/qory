@@ -9162,10 +9162,11 @@ is the step manifest ([step-manifest.schema.json](../contracts/harness/v1/step-m
    commands.
 3. The steps run beside the setup container, or after its removal when the manifest has
    `start` (see item 4), each in a fresh clone outside the checkout and every folder of
-   the session. No step reaches the checkout, the harness home, `inputs.json` or the
-   session's artifact folder; only the image resolver of `start.resolve` reads the harness
-   home, read-only. When the harness is hidden, its text is masked in the resolver's
-   output as in a session's (see [A hidden harness](#a-hidden-harness)). A clone has only
+   the session. No step reaches the checkout, `inputs.json` or the session's artifact
+   folder. Only the image resolver of `start.resolve` and the command of a step with
+   `harness: true` read the harness home, read-only, at `/opt/qory/harness`; the installs
+   never do. When the harness is hidden, its text is masked in their output as in a
+   session's (see [A hidden harness](#a-hidden-harness)). A clone has only
    files of the commits that qory copied. A file that the setup writes in the checkout
    never reaches a step, even in a folder that git ignores. The setup commands do not run
    in a clone, so a submodule there is an empty folder until an install or the step's
@@ -9254,11 +9255,37 @@ step, also in a step with no install, so a check does not find what the run's im
 the image's home folder, such as a tool's settings file. Put such settings in the clone or
 under a system path of the image.
 
+**The output and inputs of a step.** The command of each step gets an empty, writable
+folder at `/run/qory/output`, which `QORY_STEP_OUTPUT` has. After the command, qory copies
+it to `<pass>/<id>/output/` in the results: folders and regular files alone, at most 64 MiB
+for a step and 256 MiB for all the steps of the run. A link, a pipe, a file that cannot be
+read, or an output folder over a bound leaves no `output/`, and `output_refused` in the
+step's `result.json` has the line, which starts with its fix. With the manifest's
+`inputs`, the command also gets the files of each type from session 1's launch snapshot,
+read-only at `/run/qory/inputs/<type>/`, which `QORY_STEP_INPUTS` has: the versions that
+the session reads. When the snapshot has no version of a type, no step runs, and each step
+gets `Have an earlier stage push <type>: the steps read it.` The session still starts.
+Every step, install and image resolver container gets 1 GiB of `/dev/shm`, unless
+`wall.shm_size` or `--shm-size` sets its size. See [The folders of a step's
+command](../contracts/harness/v1/README.md#the-folders-of-a-steps-command).
+
+**The variables of a step.** The command of a step with `variables: true` also gets each
+variable of the setup container whose name a JSON file of its inputs lists, in a top-level
+`variables` array: a file directly in `/run/qory/inputs/<type>/<name>/v<n>/`, at most 32
+names in all. A name that the setup container lacks is left out, and each value is masked
+in the step's log. The step's installs, and a step without `variables`, get none. When a
+`variables` member is not an array of variable names, or the names are more than 32, the
+step does not run and gets ``Fix `variables` in <type>/<name>/v<n>/<file>: list at most 32
+variable names.`` A value with a line break or of more than 4096 bytes ends the run with
+Forager's line, such as ``Leave <name> out of the step's variables: its value has a line
+break.``
+
 **The results.** `step-results-1/source.json` names the version that the manifest came
 from, with the SHA-256 of its file. `first/<id>/` has each step's `result.json`, `log`,
-`install.log`, the output of its installs when one ran, and `result`, a copy of its
-`result_file`; `second/<id>/` has each step of `put_back.steps`, run again on its put-back
-copy. When the installs wrote more than 1 MiB, `install.log` has the first 1 MiB, then the
+`install.log`, the output of its installs when one ran, `result`, a copy of its
+`result_file`, and `output/`, a copy of its output folder; `second/<id>/` has each step
+of `put_back.steps`, run again on its put-back copy. When the installs wrote more than
+1 MiB, `install.log` has the first 1 MiB, then the
 line `[qory] The installs wrote more than 1 MiB of output: the run's log has all of it.`
 With the manifest's `start`, each pass's folder has `start.json`, how the app's start ended;
 `start.log`, the app's output until its port opened, when the app container ran; and

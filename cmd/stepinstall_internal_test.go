@@ -13,7 +13,7 @@ import (
 // TestAnInstallGetsTheSpecsLimits runs the planned steps of a manifest with two installs,
 // one of them in a further repository: each install's step container gets the Forager
 // files, the written places and the limits of the session's spec, as each step's command
-// does.
+// does, with /dev/shm of 1 GiB, since the spec sets no size.
 func TestAnInstallGetsTheSpecsLimits(t *testing.T) {
 	m := putBackManifest()
 	m.Install = []stepmanifest.Install{{Command: "sh install.sh", Minutes: 1},
@@ -35,12 +35,14 @@ func TestAnInstallGetsTheSpecsLimits(t *testing.T) {
 		t.Fatalf("%d step containers, want %d", len(sc.run.specs), n*(len(m.Install)+1))
 	}
 	installs := 0
+	limits := spec.Limits
+	limits.ShmSize = "1g"
 	for _, s := range sc.run.specs {
 		if isInstall(s) {
 			installs++
 		}
-		if !slices.Equal(s.ForagerFiles, spec.ForagerFiles) || !slices.Equal(s.Written, spec.Written) || s.Limits != spec.Limits {
-			t.Errorf("%s got %v, %v, %+v, want the spec's", s.Name, s.ForagerFiles, s.Written, s.Limits)
+		if !slices.Equal(s.ForagerFiles, spec.ForagerFiles) || !slices.Equal(s.Written, spec.Written) || s.Limits != limits {
+			t.Errorf("%s got %v, %v, %+v, want the spec's with 1g of shm", s.Name, s.ForagerFiles, s.Written, s.Limits)
 		}
 	}
 	if installs != n*len(m.Install) {

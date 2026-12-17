@@ -22,13 +22,11 @@ import (
 	"github.com/qoryai/qory/internal/stepclone"
 )
 
-// The places of the resolve step container: the composed harness home, read-only, and
-// the folder that the image resolver writes images.json and skipped.json to, whose path
-// QORY_RESOLVE_OUTPUT has.
+// resolveOutput is the folder of the resolve step container that the image resolver writes
+// images.json and skipped.json to, whose path QORY_RESOLVE_OUTPUT has.
 const (
-	resolveHarnessHome = "/opt/qory/harness"
-	resolveOutput      = "/run/qory/resolve"
-	envResolveOutput   = "QORY_RESOLVE_OUTPUT"
+	resolveOutput    = "/run/qory/resolve"
+	envResolveOutput = "QORY_RESOLVE_OUTPUT"
 )
 
 // The files of the image resolver in its folder, and the caps that qory reads them with.
@@ -63,8 +61,8 @@ const (
 const maxResolveCause = 100
 
 // resolveInFolder is the shell text of the resolve step: it sets HOME to $1 and
-// QORY_RESOLVE_OUTPUT to $2, and runs the command $3, at the top of the app copy. As
-// [installInFolder] says, Forager's StepSpec takes no variable, so the shell sets them.
+// QORY_RESOLVE_OUTPUT to $2, and runs the command $3, at the top of the app copy. The
+// shell sets both, as [installInFolder] sets HOME.
 const resolveInFolder = `export HOME="$1" ` + envResolveOutput + `="$2" && exec /bin/sh -c "$3"`
 
 // skippedName is one entry of skipped.json: a name that the image resolver could not
@@ -94,7 +92,7 @@ type appImages struct {
 // start.resolve, it runs nothing and returns no image.
 //
 // The container runs the run's image with copyDir as its working folder, the composed
-// harness home at harnessHome bound read-only at [resolveHarnessHome], a new empty folder
+// harness home at harnessHome bound read-only at [stepHarnessHome], a new empty folder
 // bound writable at [resolveOutput], and a step home at [stepHome], for at most
 // start.minutes. Both folders are made in clonesDir, which no mount reaches, and removed
 // before it returns. The step's output goes to resolve.log in out.
@@ -130,12 +128,8 @@ func (s stepsRun) resolveAppImages(ctx context.Context, pass, copyDir, harnessHo
 	}()
 	spec := s.stepSpec("resolve/"+pass, []string{"/bin/sh", "-c", resolveInFolder, "sh", stepHome, resolveOutput, start.Resolve},
 		&stepclone.Clone{Dir: copyDir}, home, start.Minutes)
-	spec.Mounts = append(spec.Mounts,
-		wall.Mount{Path: harnessHome, Target: resolveHarnessHome, ReadOnly: true},
-		wall.Mount{Path: folder, Target: resolveOutput})
-	// The bound home, so that Forager masks its text in the step's output when the
-	// harness is hidden.
-	spec.HarnessHome = harnessHome
+	bindHarness(&spec, harnessHome)
+	spec.Mounts = append(spec.Mounts, wall.Mount{Path: folder, Target: resolveOutput})
 	res, runErr := s.run.RunStep(ctx, spec)
 	if res != nil {
 		if err := writeStepLog(filepath.Join(out, "resolve.log"), res.Output, res.OutputCut, textStepLogCut); err != nil {

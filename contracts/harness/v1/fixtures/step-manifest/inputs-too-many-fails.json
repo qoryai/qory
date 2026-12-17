@@ -1,0 +1,24 @@
+{
+  "steps": [
+    {
+      "id": "film",
+      "command": "sh checks/film.sh",
+      "result_file": "out/film.json",
+      "minutes": 10,
+      "read_only": []
+    }
+  ],
+  "inputs": [
+    "type-1",
+    "type-2",
+    "type-3",
+    "type-4",
+    "type-5",
+    "type-6",
+    "type-7",
+    "type-8",
+    "type-9",
+    "type-10",
+    "type-11"
+  ]
+}

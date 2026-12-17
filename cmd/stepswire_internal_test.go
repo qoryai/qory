@@ -29,15 +29,16 @@ func stepsPlanOf(sc *stepCase) *stepsPlan {
 }
 
 // TestThePlannedStepsGetTheSpecsLimitsAndPrintEachStop runs the steps of a plan with the
-// Forager files, the written places and the limits of the session's spec, and prints the
-// line of each step that stopped, its second line indented, with the step.
+// Forager files, the written places and the limits of the session's spec, its /dev/shm
+// size included, and prints the line of each step that stopped, its second line indented,
+// with the step.
 func TestThePlannedStepsGetTheSpecsLimitsAndPrintEachStop(t *testing.T) {
 	sc := newStepCase(t, putBackManifest())
 	sc.clones.stop = map[string]string{"second/b": "Restore tests/.gitattributes, then run Verify again.\nThe file changed."}
 	spec := &runSpec{}
 	spec.Dir = t.TempDir()
 	spec.ForagerFiles, spec.Written = []string{"/forager/files"}, []string{spec.Dir}
-	spec.Limits = wall.Limits{CPUs: "2", Memory: "4g", PIDs: 512}
+	spec.Limits = wall.Limits{CPUs: "2", Memory: "4g", PIDs: 512, ShmSize: "2g"}
 	var said []string
 	folder, err := runPlannedSteps(context.Background(), stepsPlanOf(sc), sc.run, spec, 1, func(line string) { said = append(said, line) })
 	if err != nil || folder != stepResultsDir(sc.s.under, 1) {
@@ -148,11 +149,11 @@ func TestStepClonesInAFolderWithASpace(t *testing.T) {
 	if filepath.Dir(step.Dir) != clones {
 		t.Errorf("the step ran in %q, want a clone in %q", step.Dir, clones)
 	}
-	if len(step.Mounts) != 2 {
-		t.Errorf("the step binds %+v, want its clone's read_only place and its home", step.Mounts)
+	if len(step.Mounts) != 3 {
+		t.Errorf("the step binds %+v, want its clone's read_only place, its home and its output folder", step.Mounts)
 	}
 	for _, m := range step.Mounts {
-		if m.Target == stepHome && filepath.Dir(m.Path) == clones {
+		if (m.Target == stepHome || m.Target == stepOutput) && filepath.Dir(m.Path) == clones {
 			continue
 		}
 		if !strings.HasPrefix(m.Path, step.Dir+string(filepath.Separator)) {

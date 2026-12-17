@@ -22,8 +22,7 @@ import (
 const envAppAddress = "QORY_APP_ADDRESS"
 
 // appInFolder is [installInFolder] for the command of a step in a pass whose app started: it
-// also sets QORY_APP_ADDRESS to $4. As [installInFolder] says, Forager's StepSpec takes no
-// variable, so the shell sets it.
+// also sets QORY_APP_ADDRESS to $4. The shell sets it, as [installInFolder] sets HOME.
 const appInFolder = `export HOME="$1" ` + envAppAddress + `="$4" && cd -- "./$2" && exec /bin/sh -c "$3"`
 
 // The results of an app's start in start.json.

@@ -1335,6 +1335,23 @@ withdrawn nor a version of a cancelled run, that a run of the workflow
 with no workflow, or of another workflow never counts. A lock made again for the same
 approved version replaces the earlier one.
 
+A step with `harness: true` runs a command of the harness: its command gets the composed
+harness home, read-only, at `/opt/qory/harness`, and its installs do not. When the harness
+is hidden, its text is masked in the step's output as in a session's. A step without
+`harness` gets no harness home.
+
+A step with `variables: true` gets run variables: its command gets each variable of the
+setup container whose name the top-level `variables` array of a JSON file of its inputs
+lists, a file directly in `/run/qory/inputs/<type>/<name>/v<n>/`. The files list at most 32
+names in all, each a variable name such as `AGENT_TOKEN`. A name that the setup container
+lacks is left out. Each value is masked in the step's log. The step's installs, and a
+step without `variables`, get none. When a `variables` member is not an array of variable
+names, or the names are more than 32, the step does not run: its `result.json` has `state`
+`stopped` and `stop` ``Fix `variables` in <type>/<name>/v<n>/<file>: list at most 32
+variable names.`` A value with a line break or of more than 4096 bytes ends the run with
+Forager's line, such as ``Leave <name> out of the step's variables: its value has a line
+break.``
+
 The session reads the results at `qory.step_results` of `inputs.json`, a folder mounted
 read-only, with folders of mode 0555 and files of mode 0444:
 
@@ -1345,6 +1362,7 @@ read-only, with folders of mode 0555 and files of mode 0444:
 | `first/<id>/log` | the step's output, at most 1 MiB, then a line from qory when it was cut |
 | `first/<id>/install.log` | the output of the manifest's installs in the step's clone, at most 1 MiB, then a line from qory when it was cut, when an install ran |
 | `first/<id>/result` | a copy of the step's `result_file`, a regular file of at most the size qory copies, when the step wrote one |
+| `first/<id>/output/` | a copy of the step's output folder, when its command ran and qory copied the folder (see [The folders of a step's command](#the-folders-of-a-steps-command)) |
 | `second/<id>/…` | the same for each step of `put_back.steps`, run again on its put-back copy |
 | `first/start.json`, `second/start.json` | with the manifest's `start`: how the app's start of the pass ended (see [The app start of the step manifest](#the-app-start-of-the-step-manifest)) |
 | `first/start.log`, `second/start.log` | the app's output until its port opened, at most 1 MiB, then a line from qory when it was cut, when the app container ran |
@@ -1546,6 +1564,59 @@ pass gets, is one line that starts with its fix:
 - a name that is no image name: `Fix the image name <name>: it is not a valid image name.`;
 - `skipped.json` missing, or not such an array:
   `Fix the image resolver: its list of skipped names is not valid.`
+
+## The inputs of the step manifest
+
+The optional member `inputs` of a step manifest
+([step-manifest.schema.json](step-manifest.schema.json)) lists the artifact types whose
+files each step's command reads:
+
+```json
+"inputs": ["demo-script"]
+```
+
+It has 1 to 10 artifact type names, each once. A name has 1 to 64 bytes: lowercase letters
+and digits in groups joined by single hyphens, starting with a letter. qory refuses the
+whole manifest before any step runs when `inputs` breaks a rule of the schema:
+`Fix inputs.`, or `Fix inputs[<n>].` for one name, with `It does not match
+contracts/harness/v1/step-manifest.schema.json: <rule>` on the next line.
+
+The command of each step gets the files of each type read-only at
+`/run/qory/inputs/<type>/<name>/v<n>/`, and `QORY_STEP_INPUTS` set to `/run/qory/inputs`.
+They are the versions in session 1's launch snapshot, the ones that the session reads: the
+approved version, or the newest version of a type that the session's stage writes. When the
+snapshot has no version of a type, no step runs: each step's `result.json` has
+`state` `stopped` and `stop` `Have an earlier stage push <type>: the steps read it.` The
+session still starts. The installs, the image resolver and the app get no inputs.
+
+## The folders of a step's command
+
+Besides its clone and its home folder, the command of each step gets:
+
+| Path | Variable | What it is |
+|---|---|---|
+| `/run/qory/output` | `QORY_STEP_OUTPUT` | an empty folder, writable |
+| `/run/qory/inputs/<type>/` | `QORY_STEP_INPUTS`, set to `/run/qory/inputs` | the files of each type of `inputs`, read-only; with no `inputs`, neither the folder nor the variable |
+| `/opt/qory/harness` | | the composed harness home, read-only, for a step with `harness: true` |
+| `/dev/shm` | | 1 GiB, unless the session's limits set its size (`wall.shm_size` or `--shm-size`) |
+
+The installs and the image resolver get the same `/dev/shm`, and neither the output nor
+the inputs folder. The image resolver also gets the harness home; the installs never do.
+The app container gets the session's limits.
+
+After the command, qory copies the output folder to `output/` in the step's folder of the
+results. It copies folders and regular files alone, at most 64 MiB for a step and 256 MiB
+for all the steps of a run. Otherwise it copies nothing of the step's output folder, and
+the step's `result.json` has the line in `output_refused`:
+
+- a link, a pipe, a socket, a device, or a file that cannot be read:
+  `Write only folders and regular files to the step's output folder.`;
+- more than 64 MiB: `Keep the step's output folder within 64 MiB.`;
+- more than what the run's 256 MiB leave:
+  `Keep the run's step output folders within 256 MiB in all.`
+
+`output_refused` is `null` when qory copied the folder or the command did not run. An
+install that fails runs no command, so the step has no `output/`.
 
 ## The module manifest
 

@@ -113,7 +113,7 @@ func TestResolveRunsTheResolverOnTheAppCopy(t *testing.T) {
 	folder := filepath.Join(c.s.clonesDir, "first.resolve")
 	wantMounts := []wall.Mount{
 		{Path: folder + stepHomeSuffix, Target: stepHome},
-		{Path: c.harnessHome, Target: resolveHarnessHome, ReadOnly: true},
+		{Path: c.harnessHome, Target: stepHarnessHome, ReadOnly: true},
 		{Path: folder, Target: resolveOutput},
 	}
 	wantCommand := []string{"/bin/sh", "-c", resolveInFolder, "sh", stepHome, resolveOutput, "sh resolve.sh"}

@@ -128,6 +128,54 @@ func TestParseReadsEachMember(t *testing.T) {
 	}
 }
 
+// TestParseReadsTheInputs reads the contract's fixture valid-inputs.json: Inputs has the
+// artifact types in the manifest's order.
+func TestParseReadsTheInputs(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(fixtures, "valid-inputs.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := Parse(data, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"demo-script", "design-spec"}; !slices.Equal(m.Inputs, want) {
+		t.Fatalf("inputs %q, want %q", m.Inputs, want)
+	}
+}
+
+// TestParseReadsTheHarness reads the contract's fixture valid-harness.json: Harness is true
+// for the step that sets it, and false for the step that leaves it out.
+func TestParseReadsTheHarness(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(fixtures, "valid-harness.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := Parse(data, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Steps) != 2 || !m.Steps[0].Harness || m.Steps[1].Harness {
+		t.Fatalf("steps %+v, want harness on film alone", m.Steps)
+	}
+}
+
+// TestParseReadsTheVariables reads the contract's fixture valid-variables.json: Variables
+// is true for the step that sets it, and false for the step that leaves it out.
+func TestParseReadsTheVariables(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(fixtures, "valid-variables.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := Parse(data, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Steps) != 2 || !m.Steps[0].Variables || m.Steps[1].Variables {
+		t.Fatalf("steps %+v, want variables on film alone", m.Steps)
+	}
+}
+
 // manifest is a step manifest with the steps, and with put_back when putBack is not "".
 func manifest(putBack string, steps ...string) []byte {
 	doc := `{"steps": [` + strings.Join(steps, ", ") + `]`
@@ -859,6 +907,8 @@ func TestParseNamesThePlaceOfASchemaRule(t *testing.T) {
 		{withStart(`{"command": "sh start.sh", "port": 0, "minutes": 5}`), "Fix start.port" + suffix},
 		{withStart(`{"command": "sh start.sh", "port": 8080}`), "Fix start.minutes" + suffix},
 		{withStart(`{"command": "sh start.sh", "port": 8080, "minutes": 5, "resolve": ""}`), "Fix start.resolve" + suffix},
+		{[]byte(`{"steps": [` + step("build", "5", "") + `], "inputs": ["demo-script", "Demo"]}`), "Fix inputs[1]" + suffix},
+		{[]byte(`{"steps": [` + step("build", "5", "") + `], "inputs": ["demo-script", "demo-script"]}`), "Fix inputs" + suffix},
 		{[]byte(`[]`), "Fix the step manifest" + suffix},
 	} {
 		_, err := Parse(c.data, 0)

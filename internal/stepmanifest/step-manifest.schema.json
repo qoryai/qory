@@ -29,9 +29,25 @@
     },
     "start": {
       "$ref": "#/$defs/start"
+    },
+    "inputs": {
+      "description": "The artifact types whose files each step's command reads, read-only, at /run/qory/inputs/<type>/: the versions that the session reads.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 10,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/artifact_type_name"
+      }
     }
   },
   "$defs": {
+    "artifact_type_name": {
+      "description": "The name of an artifact type: lowercase letters and digits in groups joined by single hyphens, starting with a letter, 1 to 64 bytes.",
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"
+    },
     "id": {
       "type": "string",
       "pattern": "^[a-z0-9-]{1,64}$"
@@ -140,6 +156,14 @@
           "items": {
             "$ref": "#/$defs/place"
           }
+        },
+        "harness": {
+          "description": "true for a command that runs from the harness: the command gets the composed harness home, read-only, at /opt/qory/harness, and its installs do not. Left out, false.",
+          "type": "boolean"
+        },
+        "variables": {
+          "description": "true for a command that needs run variables: the command gets the run variables that the JSON files of the step's inputs list, by name, in a top-level variables array, at most 32 names in all. Its installs do not. Left out, false.",
+          "type": "boolean"
         }
       }
     },
