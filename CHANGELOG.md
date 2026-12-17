@@ -47,6 +47,12 @@ release may change what an existing document does, and states it under Upgrading
   command reads at `/run/qory/inputs/<type>/` (`QORY_STEP_INPUTS`), in the versions that
   the session reads. Each step, install and image resolver container gets 1 GiB of
   `/dev/shm` when the session's limits set no size.
+- A step of the step manifest takes `harness: true`: its command gets the composed harness
+  home, read-only, at `/opt/qory/harness`, and its installs do not.
+- A step of the step manifest takes `variables: true`: its command gets each variable of
+  the setup container that the top-level `variables` array of a JSON file of its inputs
+  lists, at most 32 names in all, and its installs do not. Each value is masked in the
+  step's log.
 - An entry of wall.images_allow can give a runtime and nested Docker: {prefix:
   registry.example/org/, runtime: sysbox-runc, docker: true}. An image by reference under
   it starts under that runtime, with nested Docker when docker is true. A plain prefix

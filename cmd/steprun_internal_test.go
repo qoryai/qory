@@ -1671,6 +1671,154 @@ func TestAStepReadsTheInputsReadOnly(t *testing.T) {
 	}
 }
 
+// TestOnlyAStepWithHarnessGetsTheHarnessHome runs two steps with an install: the command
+// of the step with harness gets the session's harness home read-only at
+// /opt/qory/harness and as its HarnessHome; its installs and the other step get neither.
+func TestOnlyAStepWithHarnessGetsTheHarnessHome(t *testing.T) {
+	m := oneStep()
+	m.Steps = append(m.Steps, stepmanifest.Step{ID: "film", Command: "sh /opt/qory/harness/film.sh",
+		ResultFile: "out/film.json", Minutes: 3, ReadOnly: []stepmanifest.Place{}, Harness: true})
+	m.Install = []stepmanifest.Install{{Command: "sh install.sh", Minutes: 1}}
+	sc := newStepCase(t, m)
+	sc.s.spec.HarnessHome = t.TempDir()
+	if _, stops, err := runSteps(context.Background(), sc.s); err != nil || len(stops) != 0 {
+		t.Fatalf("runSteps: %v, stops %q", err, stops)
+	}
+	if len(sc.run.specs) != 4 {
+		t.Fatalf("%d step containers, want an install and the command of each step", len(sc.run.specs))
+	}
+	harness := wall.Mount{Path: sc.s.spec.HarnessHome, Target: "/opt/qory/harness", ReadOnly: true}
+	for _, spec := range sc.run.specs {
+		bound := slices.ContainsFunc(spec.Mounts, func(m wall.Mount) bool { return m.Target == harness.Target })
+		if spec.Name == "step first/film" {
+			if !slices.Contains(spec.Mounts, harness) || spec.HarnessHome != harness.Path {
+				t.Errorf("%s has mounts %+v and HarnessHome %q, want %+v and its path", spec.Name, spec.Mounts, spec.HarnessHome, harness)
+			}
+			continue
+		}
+		if bound || spec.HarnessHome != "" {
+			t.Errorf("%s has mounts %+v and HarnessHome %q, want no harness home", spec.Name, spec.Mounts, spec.HarnessHome)
+		}
+	}
+}
+
+// TestOnlyAStepWithVariablesGetsTheListedVariables runs two steps with an install. The
+// command of the step with variables gets the variables of the session's SetupEnv that the
+// JSON files directly in the inputs' version folders list, across files and types, each
+// once; a listed name that SetupEnv lacks is left out. Its installs and the other step get
+// none, nor does a name listed only in a file that is not JSON or lies in a subfolder.
+func TestOnlyAStepWithVariablesGetsTheListedVariables(t *testing.T) {
+	m := oneStep()
+	m.Steps = append(m.Steps, stepmanifest.Step{ID: "film", Command: "sh checks/film.sh",
+		ResultFile: "out/film.json", Minutes: 3, ReadOnly: []stepmanifest.Place{}, Variables: true})
+	m.Inputs = []string{"demo-script", "design-spec"}
+	m.Install = []stepmanifest.Install{{Command: "sh install.sh", Minutes: 1}}
+	sc := newStepCase(t, m)
+	sc.s.snapshot = t.TempDir()
+	writeIn(t, sc.s.snapshot, "demo-script/main/v2/agent.json", `{"variables": ["AGENT_TOKEN", "SHARED_KEY"]}`)
+	writeIn(t, sc.s.snapshot, "demo-script/main/v2/script.json", `{"title": "Demo"}`)
+	writeIn(t, sc.s.snapshot, "demo-script/main/v2/notes.txt", `{"variables": ["IN_TEXT"]}`)
+	writeIn(t, sc.s.snapshot, "demo-script/main/v2/deeper/more.json", `{"variables": ["IN_SUBFOLDER"]}`)
+	writeIn(t, sc.s.snapshot, "design-spec/main/v1/spec.json", `{"variables": ["SHARED_KEY", "NOT_IN_RUN", "DESIGN_KEY"]}`)
+	sc.run.env = []string{"PATH=/usr/bin", "AGENT_TOKEN=token-1", "DESIGN_KEY=key-2", "SHARED_KEY=key-3",
+		"IN_TEXT=text-4", "IN_SUBFOLDER=sub-5"}
+	if _, stops, err := runSteps(context.Background(), sc.s); err != nil || len(stops) != 0 {
+		t.Fatalf("runSteps: %v, stops %q", err, stops)
+	}
+	if len(sc.run.specs) != 4 {
+		t.Fatalf("%d step containers, want an install and the command of each step", len(sc.run.specs))
+	}
+	want := []string{"AGENT_TOKEN=token-1", "DESIGN_KEY=key-2", "SHARED_KEY=key-3"}
+	for _, spec := range sc.run.specs {
+		if spec.Name == "step first/film" {
+			if !slices.Equal(spec.Env, want) {
+				t.Errorf("%s has Env %q, want %q", spec.Name, spec.Env, want)
+			}
+			continue
+		}
+		if spec.Env != nil {
+			t.Errorf("%s has Env %q, want none", spec.Name, spec.Env)
+		}
+	}
+}
+
+// TestMalformedVariablesStopTheStep runs a step with variables whose input file has a
+// top-level variables that is not an array of variable names, or makes the names more than
+// 32: no step container runs, and the step stops with the fix line that has the file.
+func TestMalformedVariablesStopTheStep(t *testing.T) {
+	var many []string
+	for i := range 20 {
+		many = append(many, fmt.Sprintf(`"FIRST_%d"`, i))
+	}
+	var more []string
+	for i := range 13 {
+		more = append(more, fmt.Sprintf(`"SECOND_%d"`, i))
+	}
+	cases := []struct {
+		name  string
+		files map[string]string
+		file  string
+	}{
+		{"a string", map[string]string{"agent-variables.json": `{"variables": "AGENT_TOKEN"}`}, "agent-variables.json"},
+		{"null", map[string]string{"agent-variables.json": `{"variables": null}`}, "agent-variables.json"},
+		{"an object", map[string]string{"agent-variables.json": `{"variables": {"AGENT_TOKEN": true}}`}, "agent-variables.json"},
+		{"a number entry", map[string]string{"agent-variables.json": `{"variables": [1]}`}, "agent-variables.json"},
+		{"an entry that is no name", map[string]string{"agent-variables.json": `{"variables": ["AGENT-TOKEN"]}`}, "agent-variables.json"},
+		{"an empty entry", map[string]string{"agent-variables.json": `{"variables": [""]}`}, "agent-variables.json"},
+		{"over 32 names", map[string]string{
+			"a.json": `{"variables": [` + strings.Join(many, ", ") + `]}`,
+			"b.json": `{"variables": [` + strings.Join(more, ", ") + `]}`,
+		}, "b.json"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			m := oneStep()
+			m.Steps[0].Variables = true
+			m.Inputs = []string{"demo-script"}
+			sc := newStepCase(t, m)
+			sc.s.snapshot = t.TempDir()
+			for name, text := range c.files {
+				writeIn(t, sc.s.snapshot, "demo-script/main/v2/"+name, text)
+			}
+			sc.run.env = []string{"AGENT_TOKEN=token-1"}
+			folder, stops, err := runSteps(context.Background(), sc.s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			line := "Fix `variables` in demo-script/main/v2/" + c.file + ": list at most 32 variable names."
+			if len(sc.run.specs) != 0 || !slices.Equal(stopLines(stops), []string{line}) {
+				t.Errorf("ran %d step containers with stops %q, want none and %q", len(sc.run.specs), stops, line)
+			}
+			if rec, raw := record(t, folder, "first", "a"); rec.State != "stopped" || rec.Stop == nil || *rec.Stop != line {
+				t.Errorf("result.json %s, want the line", raw)
+			}
+		})
+	}
+}
+
+// TestThirtyTwoVariablesRun runs a step with variables whose input files list 32 names, one
+// of them twice: the step runs.
+func TestThirtyTwoVariablesRun(t *testing.T) {
+	var names []string
+	for i := range 32 {
+		names = append(names, fmt.Sprintf(`"NAME_%d"`, i))
+	}
+	m := oneStep()
+	m.Steps[0].Variables = true
+	m.Inputs = []string{"demo-script"}
+	sc := newStepCase(t, m)
+	sc.s.snapshot = t.TempDir()
+	writeIn(t, sc.s.snapshot, "demo-script/main/v2/a.json", `{"variables": [`+strings.Join(names, ", ")+`]}`)
+	writeIn(t, sc.s.snapshot, "demo-script/main/v2/b.json", `{"variables": ["NAME_0"]}`)
+	sc.run.env = []string{"NAME_0=zero"}
+	if _, stops, err := runSteps(context.Background(), sc.s); err != nil || len(stops) != 0 {
+		t.Fatalf("runSteps: %v, stops %q", err, stops)
+	}
+	if len(sc.run.specs) != 1 || !slices.Equal(sc.run.specs[0].Env, []string{"NAME_0=zero"}) {
+		t.Errorf("step containers %+v, want the command with NAME_0", sc.run.specs)
+	}
+}
+
 // TestAMissingInputTypeStopsEachStep runs a manifest whose inputs name a type that the
 // launch snapshot lacks: no step runs, and each step of both passes stops with the line
 // that has the type.

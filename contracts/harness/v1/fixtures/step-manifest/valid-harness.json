@@ -1,0 +1,19 @@
+{
+  "steps": [
+    {
+      "id": "film",
+      "command": "sh /opt/qory/harness/tools/film.sh",
+      "result_file": "out/film.json",
+      "minutes": 10,
+      "read_only": [],
+      "harness": true
+    },
+    {
+      "id": "build",
+      "command": "sh checks/build.sh",
+      "result_file": "out/build.json",
+      "minutes": 10,
+      "read_only": []
+    }
+  ]
+}

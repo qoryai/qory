@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -25,8 +27,8 @@ import (
 	"github.com/qoryai/qory/internal/stepmanifest"
 )
 
-// stepRunner is what [runSteps] needs of the run: [session.Run.RunStep], and for a
-// manifest with start, StartApp, RemoveApp and SetupEnv of [session.Run].
+// stepRunner is what [runSteps] needs of [session.Run]: RunStep; StartApp and RemoveApp
+// for a manifest with start; and SetupEnv for the app and for each step with variables.
 type stepRunner interface {
 	RunStep(ctx context.Context, spec session.StepSpec) (*session.StepResult, error)
 	StartApp(ctx context.Context, spec session.AppSpec) (*session.AppResult, error)
@@ -82,9 +84,10 @@ type stepsRun struct {
 	// Limits, which each step container gets as the setup container does.
 	foragerFiles, written []string
 	limits                wall.Limits
-	// spec is the spec of the session after the steps, for a manifest with start: the app
-	// container gets SetupEnv of it, the image resolver its HarnessHome, and the app copy
-	// lies outside its Dir and its writable mounts.
+	// spec is the spec of the session after the steps. The image resolver and the command of
+	// each step with harness get its HarnessHome, and the command of each step with variables
+	// the listed variables of its SetupEnv. For a manifest with start, the app container gets
+	// its SetupEnv, and the app copy lies outside its Dir and its writable mounts.
 	spec session.SessionSpec
 	// snapshot is session 1's launch snapshot, see [startArtifacts]: the command of each step
 	// reads the types of manifest.Inputs from it.
@@ -192,6 +195,22 @@ const (
 	stepInputs    = "/run/qory/inputs"
 	envStepInputs = "QORY_STEP_INPUTS"
 )
+
+// maxStepVariables is the most variable names that the input files of a step with
+// variables list in all.
+const maxStepVariables = 32
+
+// textStepVariables is the stop line of a step with variables when the top-level variables
+// of a JSON file of its inputs is not an array of variable names, or makes the names of all
+// the files more than [maxStepVariables]; %s is the file, <type>/<name>/v<n>/<file>.
+const textStepVariables = "Fix `variables` in %s: list at most 32 variable names."
+
+// textStepVariablesRead is the line of a folder or file of a step's inputs that qory could
+// not read for the step's variables.
+const textStepVariablesRead = textStepDisk + "qory could not read the inputs of a step.\nThe step is %s/%s.\n%w"
+
+// stepVariableName is the form of a variable name.
+var stepVariableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // stepOutput is where the command of each step has its output folder, writable, and
 // envStepOutput the variable that has this path. stepOutputSuffix is the end of the
@@ -389,6 +408,17 @@ func (s stepsRun) runOne(ctx context.Context, pass string, step stepmanifest.Ste
 	if missing != "" {
 		return stoppedRecord(step.ID, pass, fmt.Sprintf(textStepInputMissing, stepText(missing))), nil
 	}
+	var names []string
+	if step.Variables {
+		var stopLine string
+		names, stopLine, err = s.inputVariables()
+		if err != nil {
+			return stepRecord{}, fmt.Errorf(textStepVariablesRead, pass, stepText(step.ID), err)
+		}
+		if stopLine != "" {
+			return stoppedRecord(step.ID, pass, stopLine), nil
+		}
+	}
 	makeClone := s.clones.First
 	if pass == passSecond {
 		makeClone = s.clones.Second
@@ -455,6 +485,12 @@ func (s stepsRun) runOne(ctx context.Context, pass string, step stepmanifest.Ste
 		command[2] = s.stepExports() + command[2]
 		spec := s.stepSpec(pass+"/"+step.ID, command, clone, home, step.Minutes)
 		spec.Mounts = append(append(spec.Mounts, wall.Mount{Path: output, Target: stepOutput}), inputs...)
+		if step.Harness {
+			bindHarness(&spec, s.spec.HarnessHome)
+		}
+		if spec.Env, err = s.stepEnv(names); err != nil {
+			return stepRecord{}, err
+		}
 		res, runErr := s.run.RunStep(ctx, spec)
 		if res != nil {
 			if err := writeStepLog(filepath.Join(out, "log"), res.Output, res.OutputCut, textStepLogCut); err != nil {
@@ -611,6 +647,18 @@ func (s stepsRun) stepSpec(what string, command []string, clone *stepclone.Clone
 	}
 }
 
+// stepHarnessHome is where the image resolver, and the command of a step with harness, has
+// the composed harness home, read-only.
+const stepHarnessHome = "/opt/qory/harness"
+
+// bindHarness binds the composed harness home at harnessHome read-only at
+// [stepHarnessHome] in spec, and sets spec's HarnessHome to it, so that Forager masks its
+// text in the step's output when the harness is hidden.
+func bindHarness(spec *session.StepSpec, harnessHome string) {
+	spec.Mounts = append(spec.Mounts, wall.Mount{Path: harnessHome, Target: stepHarnessHome, ReadOnly: true})
+	spec.HarnessHome = harnessHome
+}
+
 // inputMounts are the read-only mounts of the folder of each type of the manifest's inputs
 // in s.snapshot, at [stepInputs]/<type>; missing is the first type that the snapshot has no
 // folder of, "" for none.
@@ -625,6 +673,108 @@ func (s stepsRun) inputMounts() (mounts []wall.Mount, missing string) {
 	return mounts, ""
 }
 
+// inputVariables is the names, each once, that the top-level variables of each JSON file
+// directly in a version folder of the manifest's inputs in s.snapshot lists, the folder of
+// <type>/<name>/v<n>/ that the command of a step has at [stepInputs]. A file that is not a
+// JSON object, or that has no variables, lists none. stopLine is [textStepVariables] of the
+// first file whose variables is not an array of variable names, or that makes the names more
+// than [maxStepVariables], "" for none.
+func (s stepsRun) inputVariables() (names []string, stopLine string, err error) {
+	for _, t := range s.manifest.Inputs {
+		named, err := os.ReadDir(filepath.Join(s.snapshot, t))
+		if err != nil {
+			return nil, "", err
+		}
+		for _, name := range named {
+			if !name.IsDir() {
+				continue
+			}
+			versions, err := os.ReadDir(filepath.Join(s.snapshot, t, name.Name()))
+			if err != nil {
+				return nil, "", err
+			}
+			for _, v := range versions {
+				if !v.IsDir() {
+					continue
+				}
+				dir := filepath.Join(s.snapshot, t, name.Name(), v.Name())
+				files, err := os.ReadDir(dir)
+				if err != nil {
+					return nil, "", err
+				}
+				for _, f := range files {
+					if !f.Type().IsRegular() || filepath.Ext(f.Name()) != ".json" {
+						continue
+					}
+					data, err := os.ReadFile(filepath.Join(dir, f.Name()))
+					if err != nil {
+						return nil, "", err
+					}
+					listed, ok := listedVariables(data)
+					if ok {
+						for _, n := range listed {
+							if !slices.Contains(names, n) {
+								names = append(names, n)
+							}
+						}
+					}
+					if !ok || len(names) > maxStepVariables {
+						file := sourcetext.Escape(path.Join(t, name.Name(), v.Name(), f.Name()))
+						return nil, fmt.Sprintf(textStepVariables, file), nil
+					}
+				}
+			}
+		}
+	}
+	return names, "", nil
+}
+
+// listedVariables is the top-level variables of data, a JSON file, nil for a file that is
+// not a JSON object or has no variables; ok is false when variables is not an array of
+// variable names.
+func listedVariables(data []byte) (names []string, ok bool) {
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(data, &doc) != nil {
+		return nil, true
+	}
+	raw, found := doc["variables"]
+	if !found {
+		return nil, true
+	}
+	var list []json.RawMessage
+	if json.Unmarshal(raw, &list) != nil || list == nil {
+		return nil, false
+	}
+	for _, item := range list {
+		var n string
+		if json.Unmarshal(item, &n) != nil || !stepVariableName.MatchString(n) {
+			return nil, false
+		}
+		names = append(names, n)
+	}
+	return names, true
+}
+
+// stepEnv is each entry NAME=value of the session's SetupEnv whose name is one of names,
+// nil for no names. A name that SetupEnv lacks is left out. Forager masks each value in the
+// step's lines and output, and refuses an entry that it cannot pass.
+func (s stepsRun) stepEnv(names []string) ([]string, error) {
+	if len(names) == 0 {
+		return nil, nil
+	}
+	setup, err := s.run.SetupEnv(s.spec)
+	if err != nil {
+		return nil, err
+	}
+	var env []string
+	for _, e := range setup {
+		if n, _, _ := strings.Cut(e, "="); slices.Contains(names, n) {
+			env = append(env, e)
+		}
+	}
+	return env, nil
+}
+
 // stepExports is the shell text before the command of each step, which sets the variables
 // of the step's folders: [envStepOutput], and [envStepInputs] when the manifest has inputs.
 func (s stepsRun) stepExports() string {
@@ -637,8 +787,8 @@ func (s stepsRun) stepExports() string {
 
 // installInFolder is the shell text of every install and every step: it sets HOME to $1,
 // enters the folder $2 and runs the command $3 there, so none of the three is part of the
-// shell text. Forager's StepSpec takes no variable, so the shell sets HOME, for the command
-// and each process that it starts. The "./" keeps cd from reading a folder named - as
+// shell text. The shell sets HOME, so the command and each process that it starts get
+// it. The "./" keeps cd from reading a folder named - as
 // $OLDPWD, and from searching $CDPATH.
 const installInFolder = `export HOME="$1" && cd -- "./$2" && exec /bin/sh -c "$3"`
 

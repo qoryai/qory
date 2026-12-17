@@ -156,6 +156,14 @@
           "items": {
             "$ref": "#/$defs/place"
           }
+        },
+        "harness": {
+          "description": "true for a command that runs from the harness: the command gets the composed harness home, read-only, at /opt/qory/harness, and its installs do not. Left out, false.",
+          "type": "boolean"
+        },
+        "variables": {
+          "description": "true for a command that needs run variables: the command gets the run variables that the JSON files of the step's inputs list, by name, in a top-level variables array, at most 32 names in all. Its installs do not. Left out, false.",
+          "type": "boolean"
         }
       }
     },

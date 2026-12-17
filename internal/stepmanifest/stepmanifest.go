@@ -90,6 +90,12 @@ type Step struct {
 	Minutes int `json:"minutes"`
 	// ReadOnly are the places that the step container binds read-only.
 	ReadOnly []Place `json:"read_only"`
+	// Harness is true when the command gets the composed harness home, read-only; its
+	// installs never get it.
+	Harness bool `json:"harness,omitempty"`
+	// Variables is true when the command gets the run variables that the JSON files of the
+	// step's inputs list in their top-level variables; its installs never get them.
+	Variables bool `json:"variables,omitempty"`
 }
 
 // Place is a file or folder in a repository.

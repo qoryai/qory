@@ -1335,6 +1335,23 @@ withdrawn nor a version of a cancelled run, that a run of the workflow
 with no workflow, or of another workflow never counts. A lock made again for the same
 approved version replaces the earlier one.
 
+A step with `harness: true` runs a command of the harness: its command gets the composed
+harness home, read-only, at `/opt/qory/harness`, and its installs do not. When the harness
+is hidden, its text is masked in the step's output as in a session's. A step without
+`harness` gets no harness home.
+
+A step with `variables: true` gets run variables: its command gets each variable of the
+setup container whose name the top-level `variables` array of a JSON file of its inputs
+lists, a file directly in `/run/qory/inputs/<type>/<name>/v<n>/`. The files list at most 32
+names in all, each a variable name such as `AGENT_TOKEN`. A name that the setup container
+lacks is left out. Each value is masked in the step's log. The step's installs, and a
+step without `variables`, get none. When a `variables` member is not an array of variable
+names, or the names are more than 32, the step does not run: its `result.json` has `state`
+`stopped` and `stop` ``Fix `variables` in <type>/<name>/v<n>/<file>: list at most 32
+variable names.`` A value with a line break or of more than 4096 bytes ends the run with
+Forager's line, such as ``Leave <name> out of the step's variables: its value has a line
+break.``
+
 The session reads the results at `qory.step_results` of `inputs.json`, a folder mounted
 read-only, with folders of mode 0555 and files of mode 0444:
 
@@ -1580,10 +1597,12 @@ Besides its clone and its home folder, the command of each step gets:
 |---|---|---|
 | `/run/qory/output` | `QORY_STEP_OUTPUT` | an empty folder, writable |
 | `/run/qory/inputs/<type>/` | `QORY_STEP_INPUTS`, set to `/run/qory/inputs` | the files of each type of `inputs`, read-only; with no `inputs`, neither the folder nor the variable |
+| `/opt/qory/harness` | | the composed harness home, read-only, for a step with `harness: true` |
 | `/dev/shm` | | 1 GiB, unless the session's limits set its size (`wall.shm_size` or `--shm-size`) |
 
-The installs and the image resolver get the same `/dev/shm`, and neither folder. The app
-container gets the session's limits.
+The installs and the image resolver get the same `/dev/shm`, and neither the output nor
+the inputs folder. The image resolver also gets the harness home; the installs never do.
+The app container gets the session's limits.
 
 After the command, qory copies the output folder to `output/` in the step's folder of the
 results. It copies folders and regular files alone, at most 64 MiB for a step and 256 MiB

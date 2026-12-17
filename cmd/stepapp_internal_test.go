@@ -278,7 +278,7 @@ func TestNoVariableOfTheAppReachesTheStepResults(t *testing.T) {
 }
 
 // TestOnlyTheResolverMasksTheBoundHarnessHome: the resolve step's HarnessHome is the folder
-// bound at /opt/qory/harness, and no other step sets one.
+// bound at /opt/qory/harness, and no step without harness sets one.
 func TestOnlyTheResolverMasksTheBoundHarnessHome(t *testing.T) {
 	m := oneStep()
 	m.Install = []stepmanifest.Install{{Command: "sh install.sh", Minutes: 1}}
@@ -304,12 +304,12 @@ func TestOnlyTheResolverMasksTheBoundHarnessHome(t *testing.T) {
 	resolve := c.run.specs[0]
 	bound := ""
 	for _, mount := range resolve.Mounts {
-		if mount.Target == resolveHarnessHome {
+		if mount.Target == stepHarnessHome {
 			bound = mount.Path
 		}
 	}
 	if bound == "" || resolve.HarnessHome != bound {
-		t.Errorf("the resolver's HarnessHome %q, want the folder bound at %s, %q", resolve.HarnessHome, resolveHarnessHome, bound)
+		t.Errorf("the resolver's HarnessHome %q, want the folder bound at %s, %q", resolve.HarnessHome, stepHarnessHome, bound)
 	}
 	for _, spec := range c.run.specs[1:] {
 		if spec.HarnessHome != "" {
