@@ -625,6 +625,17 @@ func (e *outputsInvalid) Unwrap() error { return e.err }
 // EndCode is outputs_invalid.
 func (e *outputsInvalid) EndCode() contracts.EndCode { return contracts.EndCodeOutputsInvalid }
 
+// failedOutputs is the name of the output that an [*outputsInvalid] in err's tree failed on,
+// for the outputs of the close: nil when there is none.
+func failedOutputs(err error) []string {
+	var invalid *outputsInvalid
+	var failed *outputFailed
+	if !errors.As(err, &invalid) || !errors.As(invalid, &failed) {
+		return nil
+	}
+	return []string{failed.name}
+}
+
 // withDeleteBranch is err with the line of [preparation.WorkBranch.DeleteBranch] when the
 // run pushed branch, as [notStored] has it. A run that pushed only folders of change requests
 // pushed no branch to delete, and gets the line of a run that pushed none, here and in every

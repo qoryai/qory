@@ -798,12 +798,19 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			var beforeClose func(*session.Outcome)
 			// closeRun closes the run with out, and returns what the close came to, nil when
 			// it failed, which Forager's line says, and the outcome it closed with: out, or
-			// failed after an abort at the close that failed.
-			closeRun := func(out session.Outcome) (*session.Closed, session.Outcome) {
+			// failed after an abort at the close that failed. outputs, the names of the outputs
+			// that failed qory's check, go with the close when it is outputs_invalid.
+			closeRun := func(out session.Outcome, outputs ...string) (*session.Closed, session.Outcome) {
 				if beforeClose != nil {
 					beforeClose(&out)
 				}
-				closed, err := run.Close(ctx, out)
+				var closed *session.Closed
+				var err error
+				if len(outputs) > 0 && out.Reason == string(contracts.EndCodeOutputsInvalid) {
+					closed, err = run.CloseWithOutputs(ctx, out, outputs)
+				} else {
+					closed, err = run.Close(ctx, out)
+				}
 				if err != nil {
 					lines.line(err.Error())
 				}
@@ -2824,7 +2831,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					out = faultOutcome(out)
 				}
 			}
-			closed, closedAs := closeRun(out)
+			closed, closedAs := closeRun(out, failedOutputs(pushErr)...)
 			// Nothing of the copy comes back when a process of the run could have written it past
 			// its session's end: a close that failed may leave a container, and with WallKept
 			// a container of the run could not be removed at some point of the run.
@@ -3123,6 +3130,9 @@ type openedRun interface {
 	// [session.Run.Built].
 	Built(b session.Built) error
 	Close(ctx context.Context, out session.Outcome) (*session.Closed, error)
+	// CloseWithOutputs is Close that also writes outputs, the names of the outputs that failed
+	// qory's check, for a run that closes outputs_invalid; see [session.Run.CloseWithOutputs].
+	CloseWithOutputs(ctx context.Context, out session.Outcome, outputs []string) (*session.Closed, error)
 	// StartStep starts a step of the run's host work, of kind fetch, compose, push, machine
 	// or copy.
 	StartStep(kind, name string) (hostStep, error)

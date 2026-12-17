@@ -536,8 +536,10 @@ type Nowhere struct {
 	// OnCall, when not nil, gets each call [OpenNowhereWith] lists, as the call is made.
 	OnCall func(call string)
 	// OnClose, when not nil, gets the outcome of each Close, as the close is made.
-	OnClose   func(session.Outcome)
-	AtGateway bool
+	OnClose func(session.Outcome)
+	// OnCloseOutputs, when not nil, gets the outputs of each close, nil for a Close.
+	OnCloseOutputs func([]string)
+	AtGateway      bool
 	// GatewayServer, when not nil, is the control plane the gateway of AtGateway reports
 	// each run to and takes each run's configuration from; nil starts it with none.
 	GatewayServer *gateway.Server
@@ -1318,6 +1320,13 @@ func (n *nowhere) SetupEnv(spec session.SessionSpec) ([]string, error) {
 }
 
 func (n *nowhere) Close(ctx context.Context, out session.Outcome) (*session.Closed, error) {
+	return n.CloseWithOutputs(ctx, out, nil)
+}
+
+func (n *nowhere) CloseWithOutputs(ctx context.Context, out session.Outcome, outputs []string) (*session.Closed, error) {
+	if n.values.OnCloseOutputs != nil {
+		n.values.OnCloseOutputs(outputs)
+	}
 	if n.open != nil {
 		n.open.Exit("cancelled", -1)
 	}
@@ -1327,7 +1336,7 @@ func (n *nowhere) Close(ctx context.Context, out session.Outcome) (*session.Clos
 		return nil, n.values.CloseErr
 	}
 	if n.at != nil {
-		closed, err := n.at.run.Close(ctx, out)
+		closed, err := n.at.run.CloseWithOutputs(ctx, out, outputs)
 		_, endErr := n.at.g.Close(ctx)
 		return closed, errors.Join(err, endErr)
 	}

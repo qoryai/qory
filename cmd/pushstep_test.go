@@ -683,9 +683,11 @@ type pushed struct {
 	out    string
 	err    error
 	closes []session.Outcome
-	steps  []cmd.StepEvent
-	calls  []string
-	runID  string
+	// outputs are the outputs of each close, nil for one with none.
+	outputs [][]string
+	steps   []cmd.StepEvent
+	calls   []string
+	runID   string
 }
 
 // succeeded is the result of a session that ended with exit 0.
@@ -756,6 +758,7 @@ func (p *pushRepo) run(t *testing.T, agent func(dir string), result func() (*ses
 			return p.setupErr
 		},
 		OnClose: p.onClose, ContainerKept: p.kept,
+		OnCloseOutputs: func(outputs []string) { got.outputs = append(got.outputs, outputs) },
 		OnStep: func(e cmd.StepEvent) {
 			got.steps = append(got.steps, e)
 			if e.Type == "step_started" && e.Kind == event.StepPush && p.pushStarted != nil {
@@ -1622,7 +1625,7 @@ func TestAPushedHeadThatDiffersFailsTheStoreWithTheWayOut(t *testing.T) {
 
 // TestAnOutputThatBreaksItsSchemaPostsNothing is a session whose output has no title, which
 // the type requires: qory pushes and posts nothing, and the run fails with the line that names
-// the type and the end code outputs_invalid.
+// the type and the end code outputs_invalid, with the type as the close's outputs.
 func TestAnOutputThatBreaksItsSchemaPostsNothing(t *testing.T) {
 	p := newPushRepo(t, "write")
 	p.noOutput = true
@@ -1633,6 +1636,9 @@ func TestAnOutputThatBreaksItsSchemaPostsNothing(t *testing.T) {
 	}, nil)
 	r.wantsClose(t, event.StateFailed, 1)
 	r.wantsReason(t, string(contracts.EndCodeOutputsInvalid))
+	if len(r.outputs) != 1 || !slices.Equal(r.outputs[0], []string{"pull-request"}) {
+		t.Errorf("the run closed with the outputs %q, want [pull-request]", r.outputs)
+	}
 	wants(t, r.out, "Fix the pull-request output: it breaks its schema at ")
 	if posts, _, _ := p.api.counts(); posts != 0 {
 		t.Errorf("%d POST, want 0", posts)
