@@ -27,14 +27,6 @@ import (
 // agent cannot run a command; the first run on the cloud shows it.
 var reviewTools = []string{"Read", "Grep", "Glob", "Skill", "Write", "Agent", "Bash"}
 
-// ProjectPaths are .claude, the folder of a project's settings, skills, agents, commands,
-// output styles, hooks and rules; .mcp.json, the file of its MCP servers; and the
-// instruction files CLAUDE.md, CLAUDE.local.md and AGENTS.md, which Claude Code 2.1.332
-// loads as project instructions, AGENTS.md by default where the project has no CLAUDE.md.
-func (claude) ProjectPaths() []string {
-	return []string{".claude", ".mcp.json", "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md"}
-}
-
 // ReviewArgs are --tools with [reviewTools].
 func (claude) ReviewArgs() []string {
 	return []string{"--tools", strings.Join(reviewTools, ",")}

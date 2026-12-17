@@ -2470,7 +2470,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						}
 						findings.begin(branch, true)
 						var ended string
-						if err := merges.pushMerge(setupCtx, ctx, fromCode.runNumber, true, &ended); err != nil {
+						if err := merges.pushMerge(setupCtx, fromCode.runNumber, true, &ended); err != nil {
 							return err
 						}
 						if ended != "" {
@@ -2944,7 +2944,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						if merges.result.State != "" {
 							findings.begin(branch, true)
 						}
-						return merges.pushMerge(mergeCtx, ctx, fromCode.runNumber, walled, &ended)
+						return merges.pushMerge(mergeCtx, fromCode.runNumber, walled, &ended)
 					}()
 					if laterErr != nil {
 						break

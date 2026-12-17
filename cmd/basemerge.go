@@ -222,13 +222,13 @@ func (m *baseMerge) step(ctx context.Context, stopped func() bool) error {
 // with no check: the step pushes no commit of an agent. runNumber is the number in the
 // message of a commit of what was left, and ended is set as [pushWork] sets it. Merges that
 // made no merge commit push nothing and run no step.
-func (m *baseMerge) pushMerge(ctx, signal context.Context, runNumber int, agentStopped bool, ended *string) error {
+func (m *baseMerge) pushMerge(ctx context.Context, runNumber int, agentStopped bool, ended *string) error {
 	if !m.merged {
 		return nil
 	}
 	stopped := func() bool { return ctx.Err() != nil }
 	return inStep(m.run, m.stderr, event.StepPush, pushStepName(m.branch, m.run.System()), stopped, func(w io.Writer) error {
-		runEnded, err := pushWorkBranch(ctx, signal, m.run, w, m.branch, m.dir, runNumber, "", agentStopped, nil, func() error { return nil })
+		runEnded, err := pushWorkBranch(ctx, m.run, w, m.branch, m.dir, runNumber, "", agentStopped, nil, func() error { return nil })
 		*ended = runEnded
 		return err
 	})

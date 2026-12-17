@@ -50,7 +50,7 @@ func planVerifyReview(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, 
 		return nil, err
 	}
 	rt, _ := render.Lookup(s.runtime)
-	guard, ok := render.ReviewGuard(rt)
+	_, ok := render.ReviewGuard(rt)
 	if !ok {
 		return nil, noReviewGuard(s.runtime)
 	}
@@ -62,7 +62,7 @@ func planVerifyReview(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, 
 	}
 	p := &reviewJoinPlan{
 		home: s.home, artifacts: filepath.Join(checkout.QoryDir(s.root), artifactsDir), res: s.res,
-		workflow: s.workflow, project: guard.ProjectPaths(), verify: true, noCriteria: s.noCriteria,
+		workflow: s.workflow, verify: true, noCriteria: s.noCriteria,
 		stepResults: s.stepResults, stepIDs: firstPassSteps(s.steps), steps: s.steps, notMet: s.notMet,
 		types: s.types, target: s.target,
 	}
@@ -101,9 +101,6 @@ func planVerifyReview(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, 
 		}
 		p.pushedBase = true
 	}
-	// The Verify session pushed nothing, so the run read no project base: the project files
-	// of the change are listed from the base of the diff.
-	p.projectBase = p.base
 	if err := p.folders(s, true); err != nil {
 		return nil, err
 	}

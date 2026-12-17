@@ -120,21 +120,14 @@ func putBackPlanWith(t *testing.T, m *stepmanifest.Manifest, repos []stepclone.R
 // when there is none.
 func writePutBackOf(t *testing.T, p *reviewJoinPlan) ([]byte, error) {
 	t.Helper()
-	data, _, err := putBackOf(t, p)
-	return data, err
-}
-
-// putBackOf is [writePutBackOf] with the agent files of the further repositories.
-func putBackOf(t *testing.T, p *reviewJoinPlan) ([]byte, []agentFile, error) {
-	t.Helper()
 	spec := &runSpec{}
 	spec.RunID = "r1"
-	files, err := p.writePutBack(t.Context(), copyRun{}, spec, &bytes.Buffer{})
+	err := p.writePutBack(t.Context(), copyRun{}, spec, &bytes.Buffer{})
 	data, readErr := os.ReadFile(filepath.Join(p.stepResults, passSecond, putBackName))
 	if readErr != nil {
 		data = nil
 	}
-	return data, files, err
+	return data, err
 }
 
 // putBackListManifest is a manifest with the step check, whose read_only places are locked,
@@ -317,8 +310,8 @@ func TestThePutBackFileOfARunWithOneRepository(t *testing.T) {
 // TestThePutBackFileOfAChangeRequestFolderHasItsName is a review after Verify whose manifest
 // has a put_back.base of a change request folder, by its name: the folder gets no further
 // copy, since the review copies the folder anyway as its commit_folder, and put-back.json
-// has the folder's name and no review_copy, with no agent file of a further copy. A folder
-// at another commit than the steps ran on stops the review.
+// has the folder's name and no review_copy. A folder at another commit than the steps ran
+// on stops the review.
 func TestThePutBackFileOfAChangeRequestFolderHasItsName(t *testing.T) {
 	web := newPutBackRepo(t, map[string]string{"checks/a.txt": "a\n"}, map[string]string{"checks/a.txt": "a\n"})
 	cr := newPutBackRepo(t, map[string]string{"checks/b.txt": "b\n"}, map[string]string{"checks/b.txt": "b2\n", "CLAUDE.md": "x\n"})
@@ -336,17 +329,17 @@ func TestThePutBackFileOfAChangeRequestFolderHasItsName(t *testing.T) {
 	if len(p.further) != 0 {
 		t.Fatalf("further copies %+v, want none for the folder", p.further)
 	}
-	data, files, err := putBackOf(t, p)
+	data, err := writePutBackOf(t, p)
 	want := `{"repository":"r-35","base":"` + cr.base + `","commit":"` + cr.head +
 		`","check_folders":["checks"],"folders_above":["."],"files":[` +
 		`{"path":"CLAUDE.md","status":"A","where":"above","binary":false,"put_back":false},` +
 		`{"path":"checks/b.txt","status":"M","where":"check","binary":false,"put_back":true}]}]}` + "\n"
-	if err != nil || !strings.HasSuffix(string(data), want) || len(files) != 0 {
-		t.Errorf("put-back.json is %s, agent files %+v (%v), want it to end %s", data, files, err, want)
+	if err != nil || !strings.HasSuffix(string(data), want) {
+		t.Errorf("put-back.json is %s (%v), want it to end %s", data, err, want)
 	}
 	listed[0].commit = web.head
 	p, _ = putBackPlanWith(t, m, repos, listed)
-	_, _, err = putBackOf(t, p)
+	_, err = writePutBackOf(t, p)
 	wantStop := "Start the stage again from the work item in Qory Apiary.\n  The steps before session 1 ran on commit " + cr.head +
 		", and the review reads " + web.head + ", so the review did not start" + codeUsed
 	if err == nil || err.Error() != wantStop {
@@ -435,52 +428,6 @@ func TestTheReviewSessionReadsTheStepResultsAndTheFurtherCopies(t *testing.T) {
 		if strings.Contains(string(plain), dir) {
 			t.Errorf("the settings of a review with no such folder name %s", dir)
 		}
-	}
-}
-
-// TestAFurtherCopyGetsAgentFileFindings: the change of a further repository adds a
-// CLAUDE.md, changes a file under .claude and removes a .mcp.json. Each is an agent file
-// with the repository's name, a path that starts with the repository's folder in the
-// checkout, and a key of that path, so that a member approves it as one of the run's
-// repository; a file that the change leaves as it was is none. The text of the finding
-// names the repository.
-func TestAFurtherCopyGetsAgentFileFindings(t *testing.T) {
-	web := newPutBackRepo(t, map[string]string{"a.txt": "a\n"}, map[string]string{"a.txt": "b\n"})
-	api := newPutBackRepo(t, map[string]string{".claude/settings.json": "{}\n", ".mcp.json": "{}\n", "AGENTS.md": "same\n", "x.sh": "x\n"},
-		map[string]string{".claude/settings.json": "{\"hooks\":{}}\n", "CLAUDE.md": "new\n", "AGENTS.md": "same\n", "x.sh": "x\n"})
-	const apiName, apiDir = "example-org/api", ".qory/repositories/example-org/api"
-	repos := []stepclone.Repository{
-		{Name: "example-org/web", Dir: ".", Commit: web.head, Source: web.source},
-		{Name: apiName, Dir: apiDir, Commit: api.head, Source: api.source},
-	}
-	m := putBackListManifest(nil, []stepmanifest.Base{{Commit: web.base}, {Repository: apiName, Commit: api.base}},
-		[]stepmanifest.Place{{Path: "."}, {Repository: apiName, Path: "."}}, nil)
-	p, _ := putBackPlan(t, m, repos)
-	p.project = claudeGuard().ProjectPaths()
-	_, files, err := putBackOf(t, p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := map[string]agentFile{}
-	for _, f := range files {
-		got[f.path] = f
-	}
-	for path, removed := range map[string]bool{apiDir + "/.claude/settings.json": false, apiDir + "/CLAUDE.md": false, apiDir + "/.mcp.json": true} {
-		f, ok := got[path]
-		if !ok || f.removed != removed || f.repository != apiName || !strings.HasPrefix(f.key, "agent-file:"+path+":") {
-			t.Errorf("%s: the agent file is %+v (%v), want one of %s with removed %v", path, f, ok, apiName, removed)
-		}
-	}
-	if len(files) != 3 {
-		t.Errorf("the agent files are %+v, want three", files)
-	}
-	text := agentFileText(got[apiDir+"/CLAUDE.md"], true)
-	if !strings.Contains(text.problem, `The file is in the repository "example-org/api", which the reviewers also read.`) ||
-		!strings.Contains(text.point, strconv.Quote(apiDir+"/CLAUDE.md")) {
-		t.Errorf("the finding's text is %+v, want the repository and the path", text)
-	}
-	if plain := agentFileText(agentFile{path: "CLAUDE.md"}, true); strings.Contains(plain.problem, "The file is in the repository") {
-		t.Errorf("a file of the run's repository names a repository: %s", plain.problem)
 	}
 }
 

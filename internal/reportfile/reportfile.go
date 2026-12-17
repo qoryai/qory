@@ -116,12 +116,7 @@ func Read(root, rel string, limit int64) ([]byte, error) {
 	return data, nil
 }
 
-// Open opens the file at rel below root for reading, with the checks of [Read] and no limit
-// on its size, so a caller can stream a large file. The caller closes the file. An error is
-// an [Error], whose Limit is -1.
-func Open(root, rel string) (*os.File, error) { return open(root, rel, -1) }
-
-// open is the open of [Read], with no check of the size when limit is below 0.
+// open is the open of [Read].
 func open(root, rel string, limit int64) (*os.File, error) {
 	fail := func(c Cause, err error) (*os.File, error) {
 		return nil, &Error{Path: root + string(filepath.Separator) + rel, Cause: c, Limit: limit, Err: err}
@@ -160,7 +155,7 @@ func open(root, rel string, limit int64) (*os.File, error) {
 		return fail(NotRegular, nil)
 	case hardLinks(info) != 1:
 		return fail(HardLink, nil)
-	case limit >= 0 && info.Size() > limit:
+	case info.Size() > limit:
 		return fail(TooLarge, nil)
 	}
 	f, err := r.OpenFile(rel, os.O_RDONLY|openFlags, 0)

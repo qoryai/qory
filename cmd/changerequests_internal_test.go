@@ -487,7 +487,7 @@ func TestALinkLeftAfterTheReviewPlanStopsItsReads(t *testing.T) {
 	}
 	spec := &runSpec{}
 	spec.RunID = "r1"
-	if _, err := p.copyListed(t.Context(), copyRun{}, spec, io.Discard); err == nil || err.Error() != reviewLinkStop(folder) || ran != 0 {
+	if err := p.copyListed(t.Context(), copyRun{}, spec, io.Discard); err == nil || err.Error() != reviewLinkStop(folder) || ran != 0 {
 		t.Errorf("the copy: %v after %d containers, want no container and %s", err, ran, reviewLinkStop(folder))
 	}
 }

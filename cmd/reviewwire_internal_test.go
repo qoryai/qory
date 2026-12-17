@@ -28,7 +28,6 @@ import (
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/integration"
 	"github.com/qoryai/qory/internal/preparation"
-	"github.com/qoryai/qory/internal/render"
 	_ "github.com/qoryai/qory/internal/render/claude"
 	"github.com/qoryai/qory/internal/reviewcopy"
 	"github.com/qoryai/qory/internal/runapi"
@@ -248,8 +247,7 @@ func TestBuildReportPicksTheNewestVersionOfTheStage(t *testing.T) {
 	}
 }
 
-// TestReviewTarget is the pushed head, base and git folder of the branch, and each stop,
-// and the project base of the repository at ".", not of another repository or the start.
+// TestReviewTarget is the pushed head, base and git folder of the branch, and each stop.
 func TestReviewTarget(t *testing.T) {
 	cwd := t.TempDir()
 	branch := func(dir string) *preparation.WorkBranch {
@@ -264,15 +262,6 @@ func TestReviewTarget(t *testing.T) {
 	}
 	if _, _, _, err := reviewTarget(nil, cwd); !hasStop(err, "The run has no branch, so it has no pushed commit and the review did not start") {
 		t.Errorf("no branch returned %v", err)
-	}
-	target := &preparation.WorkBranch{Repositories: []preparation.WorkRepository{
-		{Dir: "sub", ProjectBase: headB}, {Dir: ".", Commit: headB, Start: headB, ProjectBase: headA},
-	}}
-	if got := targetProjectBase(target); got != headA {
-		t.Errorf("the project base of the target is %q, want %s", got, headA)
-	}
-	if got := targetProjectBase(nil); got != "" {
-		t.Errorf("no branch has the project base %q", got)
 	}
 	if _, _, _, err := reviewTarget(branch("sub"), cwd); !hasStop(err, `The branch has no repository at ".", so the review did not start`) {
 		t.Errorf("no repository at . returned %v", err)
@@ -413,7 +402,7 @@ func TestReviewCopyStopMakesTheStopOfTheJoin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = f.Session("src/.git", headA, "", "", nil)
+	_, err = f.Session("src/.git", headA, "")
 	if err = reviewCopyStop(err); err == nil || !strings.HasPrefix(err.Error(), "The git folder of the review's copy is not an absolute, clean path,\n  so the review did not start\n  The path is ") {
 		t.Errorf("a relative git folder returned %q", err)
 	}
@@ -549,293 +538,6 @@ func TestMakeCopyStopsWithTheCauseOfEachFailure(t *testing.T) {
 	})
 	if err != nil || !strings.Contains(out, "leaves out 2 links and submodules") {
 		t.Errorf("a copy that ended well printed %q and returned %v", out, err)
-	}
-}
-
-// TestAChangeToAgentFilesRaisesAFindingForEachInAReviewAndInVerify: in a review join and
-// in a Verify session, a change from the project base to each kind of agent file of
-// Claude Code (settings, hooks, .mcp.json, CLAUDE.md, CLAUDE.local.md, AGENTS.md, skills,
-// commands, agents, below the root too, a removed file, a link, and a file or a link that
-// becomes a folder) does not stop the session: the copy step posts one needs-approval
-// finding for each file, keyed by its path and content, and goes on; a path that becomes a
-// folder is removed. A file that is the same at the project base raises none.
-// The same content in a later round raises no second finding, and changed content raises
-// a new one. The copy's script runs with this machine's git in place of the copy
-// container, with the project paths of Claude Code's review guard.
-func TestAChangeToAgentFilesRaisesAFindingForEachInAReviewAndInVerify(t *testing.T) {
-	gitPath, err := exec.LookPath("git")
-	if err != nil {
-		t.Skip("git is not installed")
-	}
-	path := filepath.Dir(gitPath) + ":/usr/bin:/bin"
-	rt, _ := render.Lookup("claude")
-	guard, ok := render.ReviewGuard(rt)
-	if !ok {
-		t.Fatal("claude has no review guard")
-	}
-	was := runGitContainer
-	t.Cleanup(func() { runGitContainer = was })
-	runGitContainer = func(ctx context.Context, c gitContainer) (int, error) {
-		args := slices.Clone(c.Session.Args)
-		args[1] = path
-		cmd := exec.CommandContext(ctx, c.Session.Command, args...)
-		cmd.Dir = c.Session.Dir
-		for _, kv := range c.Session.Env {
-			if strings.HasPrefix(kv, "PATH=") {
-				kv = "PATH=" + path
-			}
-			cmd.Env = append(cmd.Env, kv)
-		}
-		cmd.Stdout, cmd.Stderr = c.Output, c.Output
-		var exit *exec.ExitError
-		if err := cmd.Run(); errors.As(err, &exit) {
-			return exit.ExitCode(), nil
-		} else if err != nil {
-			return -1, err
-		}
-		return 0, nil
-	}
-	spec := &runSpec{}
-	spec.RunID = "r1"
-	git := func(dir string, args ...string) string {
-		t.Helper()
-		c := exec.Command("git", args...)
-		c.Dir = dir
-		c.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_AUTHOR_NAME=T",
-			"GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=T", "GIT_COMMITTER_EMAIL=t@example.com")
-		out, err := c.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-		return strings.TrimSpace(string(out))
-	}
-	// A file's text "-" removes it, and "->target" makes it a link to target.
-	const skill = ".claude/skills/x/SKILL.md"
-	readme := map[string]string{"README.md": "a\n"}
-	for name, c := range map[string]struct {
-		base, head map[string]string
-		// files are the paths of the raises, in the order of the change.
-		files []string
-		// start is the commit of a rerun between base and head, where the run starts; nil
-		// for a first run, which starts at base. noProjectBase is a run with no project
-		// base, whose list has each project file of the commit.
-		start         map[string]string
-		noProjectBase bool
-	}{
-		"settings": {readme, map[string]string{".claude/settings.json": `{"permissions":{"allow":["Bash(*)"]}}` + "\n"},
-			[]string{".claude/settings.json"}, nil, false},
-		"hooks": {readme, map[string]string{".claude/settings.local.json": `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":".claude/hooks/stop.sh"}]}]}}` + "\n",
-			".claude/hooks/stop.sh": "#!/bin/sh\n"}, []string{".claude/hooks/stop.sh", ".claude/settings.local.json"}, nil, false},
-		"a changed .mcp.json": {map[string]string{".mcp.json": "{}\n"}, map[string]string{".mcp.json": "{\"mcpServers\": {}}\n"}, []string{".mcp.json"}, nil, false},
-		"a changed CLAUDE.md": {map[string]string{"CLAUDE.md": "a\n"}, map[string]string{"CLAUDE.md": "b\n"}, []string{"CLAUDE.md"}, nil, false},
-		"a removed CLAUDE.md": {map[string]string{"CLAUDE.md": "a\n"}, map[string]string{"CLAUDE.md": "-"}, []string{"CLAUDE.md"}, nil, false},
-		"a CLAUDE.local.md":   {readme, map[string]string{"sub/CLAUDE.local.md": "c\n"}, []string{"sub/CLAUDE.local.md"}, nil, false},
-		"an AGENTS.md":        {readme, map[string]string{"AGENTS.md": "c\n"}, []string{"AGENTS.md"}, nil, false},
-		"a skill":             {readme, map[string]string{skill: "---\nname: x\n---\n"}, []string{skill}, nil, false},
-		"a command":           {readme, map[string]string{".claude/commands/deploy.md": "Deploy.\n"}, []string{".claude/commands/deploy.md"}, nil, false},
-		"an agent":            {readme, map[string]string{".claude/agents/helper.md": "---\nname: helper\n---\n"}, []string{".claude/agents/helper.md"}, nil, false},
-		"a link":              {readme, map[string]string{".claude/skills": "->../shared"}, []string{".claude/skills"}, nil, false},
-		"a file that becomes a folder": {map[string]string{".claude/skills": "a\n"}, map[string]string{".claude/skills": "-", skill: "---\nname: x\n---\n"},
-			[]string{".claude/skills", skill}, nil, false},
-		"a link that becomes a folder": {map[string]string{".claude/skills": "->../shared"}, map[string]string{".claude/skills": "-", skill: "---\nname: x\n---\n"},
-			[]string{".claude/skills", skill}, nil, false},
-		"nested files": {readme, map[string]string{"sub/.claude/agents/a.md": "a\n", "sub/.mcp.json": "{}\n"},
-			[]string{"sub/.claude/agents/a.md", "sub/.mcp.json"}, nil, false},
-		"a skill at the start": {map[string]string{skill: "---\nname: x\n---\n"}, map[string]string{"README.md": "b\n"}, nil, nil, false},
-		"a rerun whose start has the skill": {readme, map[string]string{"README.md": "b\n"},
-			[]string{skill}, map[string]string{skill: "---\nname: x\n---\n"}, false},
-		"a timed-out base with a skill in the commit": {map[string]string{skill: "---\nname: x\n---\n"}, map[string]string{"README.md": "b\n"},
-			[]string{skill}, nil, true},
-		"a timed-out base with no project file": {readme, map[string]string{"README.md": "b\n"}, nil, nil, true},
-	} {
-		for _, verify := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s, Verify %v", name, verify), func(t *testing.T) {
-				dir := t.TempDir()
-				git(dir, "init", "-q", "-b", "main")
-				// commit removes first, so a removed file's path can become a folder.
-				commit := func(files map[string]string) string {
-					var rels []string
-					for rel, text := range files {
-						if text == "-" {
-							rels = append([]string{rel}, rels...)
-						} else {
-							rels = append(rels, rel)
-						}
-					}
-					for _, rel := range rels {
-						text := files[rel]
-						at := filepath.Join(dir, rel)
-						if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
-							t.Fatal(err)
-						}
-						var err error
-						switch {
-						case text == "-":
-							err = os.Remove(at)
-						case strings.HasPrefix(text, "->"):
-							err = os.Symlink(strings.TrimPrefix(text, "->"), at)
-						default:
-							err = os.WriteFile(at, []byte(text), 0o644)
-						}
-						if err != nil {
-							t.Fatal(err)
-						}
-					}
-					git(dir, "add", "-A")
-					git(dir, "commit", "-q", "-m", "c")
-					return git(dir, "rev-parse", "HEAD")
-				}
-				base := commit(c.base)
-				start := base
-				if c.start != nil {
-					start = commit(c.start)
-				}
-				head := commit(c.head)
-				projectBase := base
-				if c.noProjectBase {
-					projectBase = ""
-				}
-				l := &agentLedger{}
-				// review is one copy step of head, as the join of a round makes it.
-				review := func(head string) error {
-					copied, err := reviewcopy.New(filepath.Join(t.TempDir(), "review-copy-1"))
-					if err != nil {
-						t.Fatal(err)
-					}
-					p := &reviewJoinPlan{commit: head, base: start, source: filepath.Join(dir, ".git"), copy: copied,
-						project: guard.ProjectPaths(), projectBase: projectBase, verify: verify, stage: buildStage,
-						findings: &findingsRun{poster: newFindingsPoster(l), target: ledgerTarget}}
-					t.Cleanup(p.removeCopy)
-					var out bytes.Buffer
-					if err := p.makeCopy(t.Context(), copyRun{}, spec, &out); err != nil {
-						return fmt.Errorf("%w\n%s", err, out.String())
-					}
-					return nil
-				}
-				if err := review(head); err != nil {
-					t.Fatalf("the copy step stopped: %v", err)
-				}
-				raises := l.raises()
-				if len(raises) != len(c.files) {
-					t.Fatalf("the raises are %+v, want one for each of %v", raises, c.files)
-				}
-				for i, path := range c.files {
-					mark := ""
-					switch text := c.head[path]; {
-					case text == "-":
-						mark = markRemoved
-					case strings.HasPrefix(text, "->"):
-						mark = markLink + git(dir, "rev-parse", head+":"+path)
-					case text == "":
-						mark = sha256Hex(c.base[path] + c.start[path])
-					default:
-						mark = sha256Hex(text)
-					}
-					e := raises[i]
-					if e.Proof != agentFileKey(path, mark) || e.Place.File != path || e.Severity != "needs-approval" ||
-						e.Source.Kind != "check" || e.Source.Name != "agent-files" || e.By != "agent-files" {
-						t.Errorf("raise %d is %+v, want the file %s with the mark %s", i, e, path, mark)
-					}
-					why := "The change adds or changes "
-					if c.noProjectBase {
-						why = "qory could not read the base of the change"
-					} else if mark == markRemoved {
-						why = "The change removes "
-					}
-					if !strings.HasPrefix(e.Problem, why) {
-						t.Errorf("raise %d has the problem %q, want it to start with %q", i, e.Problem, why)
-					}
-				}
-				for _, post := range l.posts {
-					if len(post.Bases) != 0 && verify {
-						t.Errorf("a Verify post has the bases %+v", post.Bases)
-					}
-				}
-				// A later round of the same commit raises nothing more.
-				if err := review(head); err != nil || len(l.raises()) != len(c.files) {
-					t.Errorf("a second round returned %v and the raises %+v, want no new raise", err, l.raises())
-				}
-			})
-		}
-	}
-}
-
-// TestAChangedAgentFileRaisesANewFinding: a later commit that changes the content of an
-// agent file that has a finding raises a new one, with the new content's key.
-func TestAChangedAgentFileRaisesANewFinding(t *testing.T) {
-	gitPath, err := exec.LookPath("git")
-	if err != nil {
-		t.Skip("git is not installed")
-	}
-	path := filepath.Dir(gitPath) + ":/usr/bin:/bin"
-	was := runGitContainer
-	t.Cleanup(func() { runGitContainer = was })
-	runGitContainer = func(ctx context.Context, c gitContainer) (int, error) {
-		args := slices.Clone(c.Session.Args)
-		args[1] = path
-		cmd := exec.CommandContext(ctx, c.Session.Command, args...)
-		cmd.Dir, cmd.Env = c.Session.Dir, []string{"PATH=" + path, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
-		cmd.Stdout, cmd.Stderr = c.Output, c.Output
-		var exit *exec.ExitError
-		if err := cmd.Run(); errors.As(err, &exit) {
-			return exit.ExitCode(), nil
-		} else if err != nil {
-			return -1, err
-		}
-		return 0, nil
-	}
-	dir := t.TempDir()
-	git := func(args ...string) string {
-		t.Helper()
-		c := exec.Command("git", args...)
-		c.Dir = dir
-		c.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_AUTHOR_NAME=T",
-			"GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=T", "GIT_COMMITTER_EMAIL=t@example.com")
-		out, err := c.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-		return strings.TrimSpace(string(out))
-	}
-	commit := func(text string) string {
-		if err := os.MkdirAll(filepath.Join(dir, ".claude"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, ".claude", "settings.json"), []byte(text), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		git("add", "-A")
-		git("commit", "-q", "-m", "c")
-		return git("rev-parse", "HEAD")
-	}
-	git("init", "-q", "-b", "main")
-	writeTestFile(t, filepath.Join(dir, "README.md"), "a\n")
-	git("add", "-A")
-	git("commit", "-q", "-m", "c")
-	base := git("rev-parse", "HEAD")
-	l := &agentLedger{}
-	spec := &runSpec{}
-	spec.RunID = "r1"
-	rt, _ := render.Lookup("claude")
-	guard, _ := render.ReviewGuard(rt)
-	for i, text := range []string{"{}\n", "{\"model\":\"x\"}\n"} {
-		head := commit(text)
-		copied, err := reviewcopy.New(filepath.Join(t.TempDir(), "review-copy-1"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		p := &reviewJoinPlan{commit: head, base: base, source: filepath.Join(dir, ".git"), copy: copied,
-			project: guard.ProjectPaths(), projectBase: base, stage: buildStage,
-			findings: &findingsRun{poster: newFindingsPoster(l), target: ledgerTarget}}
-		t.Cleanup(p.removeCopy)
-		var out bytes.Buffer
-		if err := p.makeCopy(t.Context(), copyRun{}, spec, &out); err != nil {
-			t.Fatalf("round %d stopped: %v\n%s", i+1, err, out.String())
-		}
-		raises := l.raises()
-		if len(raises) != i+1 || raises[i].Proof != agentFileKey(".claude/settings.json", sha256Hex(text)) {
-			t.Errorf("after round %d the raises are %+v, want one more for the content %q", i+1, raises, text)
-		}
 	}
 }
 

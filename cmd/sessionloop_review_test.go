@@ -779,7 +779,7 @@ func TestAReviewJoinReadsAFreshCopyOfThePushedCommit(t *testing.T) {
 // commits files that a runtime reads as configuration. Outside the project paths of Claude
 // Code, such as the configuration of other runtimes: the review session's working folder
 // stays empty, so the runtime finds none of them there, and the copy has them. Under the
-// project paths: the review stops before the join, and the run closes failed.
+// project paths: the review session runs and loads none of them.
 func TestAReviewJoinWorksInAnEmptyFolderWhateverTheCommitHolds(t *testing.T) {
 	commits := func(files []string) reviewCfg {
 		return reviewCfg{extra: func(dir string, n int) {
@@ -806,39 +806,11 @@ func TestAReviewJoinWorksInAnEmptyFolderWhateverTheCommitHolds(t *testing.T) {
 	})
 	t.Run("project files", func(t *testing.T) {
 		files := []string{".claude/agents/helper.md", ".claude/settings.json", "CLAUDE.md", ".mcp.json"}
-		l := &ledger{}
-		cfg := commits(files)
-		cfg.findings, cfg.postFindings = l.get, l.post
-		r, joins, _ := reviewRunWith(t, cfg, answerFor(2, "review-changes"), answerFor(3, "hello"))
+		r, joins, _ := reviewRunWith(t, commits(files), answerFor(2, "review-changes"), answerFor(3, "hello"))
 		r.wantsClose(t, event.StateSucceeded, 0)
-		wantsAgentFileRaises(t, l, files)
 		seen := reviewSessionOf(t, joins, 1)
 		wantsNoProjectSettings(t, joins[1].spec, seen.commitFolder)
 	})
-}
-
-// wantsAgentFileRaises checks that l has one needs-approval raise of the check agent-files
-// for each of files, in any order, and no other event of that check.
-func wantsAgentFileRaises(t *testing.T, l *ledger, files []string) {
-	t.Helper()
-	var got []string
-	for _, e := range l.events() {
-		if e.By != "agent-files" {
-			continue
-		}
-		if e.Kind != "raise" || e.Severity != "needs-approval" || e.Source == nil || e.Source.Kind != "check" || e.Source.Name != "agent-files" ||
-			e.Place == nil || !strings.HasPrefix(e.Proof, "agent-file:"+e.Place.File+":") {
-			t.Errorf("the event %+v is no needs-approval raise of an agent file", e)
-		}
-		if e.Place != nil {
-			got = append(got, e.Place.File)
-		}
-	}
-	slices.Sort(got)
-	want := slices.Sorted(slices.Values(files))
-	if !slices.Equal(got, want) {
-		t.Errorf("the agent-files raises are for %v, want %v", got, want)
-	}
 }
 
 // wantsNoProjectSettings checks that a session that reads the commit's agent files loads

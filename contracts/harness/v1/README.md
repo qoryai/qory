@@ -1294,7 +1294,7 @@ is version 1 of the format ([review-report.schema.json](review-report.schema.jso
 | `quote` | the text of the reviewed commit that the finding is about, 1 to 2000 characters. Required |
 | `problem` | what is wrong, 1 to 2000 characters. Required |
 | `fix` | what the next session changes, 1 to 2000 characters. Required |
-| `proof` | `failing check: `, `failing input: ` or `broken rule: `, then the evidence, at most 1000 characters. A blocking finding has a failing check or a failing input. Required |
+| `proof` | `failing check: `, `failing input: ` or `broken rule: `, then the evidence, at most 1000 characters. Required |
 | `point` | the finding in one line, 1 to 500 characters, a `line` of the primitives (no control character, so no tab, line feed or carriage return, no U+2028 or U+2029, and no Cf character such as U+200B or U+E0041, except U+200C and U+200D), with at least one character that is not a space. qory trims the spaces at its ends, and reads a point of spaces and characters that show nothing, such as U+00A0 or U+3164, as a report that does not match the format. Required |
 | `file` | the path of the file that the finding is about, 1 to 300 characters on one line, by the character rule of `point`. Optional |
 | `line` | the line of `file`, a whole number from 1. Optional |
@@ -1314,7 +1314,6 @@ schema:
 {"reviewer": "code-reviewer"}
 {"reviewer": "code-reviewer", "findings": [], "result": "clean"}
 {"reviewer": "code-reviewer", "findings": [{"severity": "minor", "quote": "q", "problem": "p", "fix": "f", "proof": "failing input: x", "point": "p"}]}
-{"reviewer": "code-reviewer", "findings": [{"severity": "blocking", "quote": "q", "problem": "p", "fix": "f", "proof": "broken rule: r", "point": "p"}]}
 {"reviewer": "code-reviewer", "findings": [{"severity": "non-blocking", "quote": "q", "problem": "p", "fix": "f", "proof": "broken rule: r", "point": " "}]}
 {"reviewer": "code-reviewer", "findings": [], "closes": [{"id": "f3", "state": "accepted", "reason": "r"}]}
 {"reviewer": "code-reviewer", "findings": [], "closes": [{"id": "f3", "state": "fixed"}]}
@@ -1771,9 +1770,10 @@ with change requests in folders other than `.` has
 folder's `qory.yaml` sets `commands.test`. An entry with no `suite_result` had no full
 suite. A finding there names its file `<name>: <path>` (docs/run.md, §A review session in a run that writes). The files of the findings that a session reads, `open-findings.json` of the
 inputs folder and `qory.review_session.previous_findings`, are each at most 64 MiB: qory
-writes no larger file, and stops the run before the session. In `previous_findings`, a
-finding that a person closed has `"closed_by": "person"`, and its `state` is `accepted`
-or `dismissed`; any other finding has no `closed_by`. A reviewer raises no new
+writes no larger file, and stops the run before the session. `open-findings.json` has each
+open finding and each finding that a person accepted, whose `state` is `accepted`. In
+`previous_findings`, a finding that a person closed has `"closed_by": "person"`, and its
+`state` is `accepted` or `dismissed`; any other finding has no `closed_by`. A reviewer raises no new
 finding for the problem of such a finding: a run cannot open it again
 (docs/run.md, §The findings of a run). `qory.branch_base` is `{"commit": <id>, "tree": <id>}`:
 the commit where the work branch was cut from the target's history, and its tree id, or the

@@ -162,52 +162,38 @@ func (p *reviewJoinPlan) listedAt(dir string) int {
 // commits: nothing of a checkout is read. A manifest with no put_back has no folder
 // second, and no file is written. Every error stops the review before it starts.
 //
-// It returns the agent files that the change of each further repository adds, changes or
-// removes, from its put_back.base, see [agentFilesIn]: the review session reads the copy
-// of such a repository as it reads the copy of the run's repository, so a member approves
-// these files too. A change request folder of put_back.base has the copy that
-// [reviewJoinPlan.copyListed] makes, its commit_folder, which must be of the commit that the
-// steps ran on.
-func (p *reviewJoinPlan) writePutBack(ctx context.Context, run openedRun, spec *runSpec, out io.Writer) ([]agentFile, error) {
+// A change request folder of put_back.base has the copy that [reviewJoinPlan.copyListed]
+// makes, its commit_folder, which must be of the commit that the steps ran on.
+func (p *reviewJoinPlan) writePutBack(ctx context.Context, run openedRun, spec *runSpec, out io.Writer) error {
 	if !p.stepsPutBack() {
-		return nil, nil
+		return nil
 	}
 	repos := p.steps.repos
-	var agentFiles []agentFile
 	for _, r := range repos {
 		if r.Dir == "." && r.Commit != p.commit {
-			return nil, fmt.Errorf(textPutBackCommit, r.Commit, p.commit)
+			return fmt.Errorf(textPutBackCommit, r.Commit, p.commit)
 		}
 		if at := p.listedAt(r.Dir); r.Dir != "." && at >= 0 && r.Commit != p.listed[at].commit {
-			return nil, fmt.Errorf(textPutBackCommit, r.Commit, p.listed[at].commit)
+			return fmt.Errorf(textPutBackCommit, r.Commit, p.listed[at].commit)
 		}
 	}
 	for _, f := range p.further {
 		r := repos[f.index]
-		s, err := f.folder.Session(r.Source, r.Commit, f.base, f.base, p.project)
+		s, err := f.folder.Session(r.Source, r.Commit, f.base)
 		if err != nil {
-			return nil, reviewCopyStop(err)
+			return reviewCopyStop(err)
 		}
 		left, err := copyInContainer(ctx, run, spec, s, r.Source, f.folder, "-"+strconv.Itoa(f.index), out)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		changed, err := f.folder.Changed(p.project)
-		if err != nil {
-			return nil, reviewCopyStop(err)
-		}
-		files, err := agentFilesIn(f.folder.Commit(), r.Name, r.Dir, changed, left)
-		if err != nil {
-			return nil, err
-		}
-		agentFiles = append(agentFiles, files...)
 		if len(left) > 0 {
 			fmt.Fprintf(out, "the copy of %s for the reviewers leaves out %d links and submodules of the commit\n", strconv.Quote(r.Name), len(left))
 		}
 	}
 	listed, err := stepclone.PutBackList(ctx, p.steps.manifest, repos)
 	if err != nil {
-		return nil, putBackListStop(err)
+		return putBackListStop(err)
 	}
 	file := putBackFile{Repositories: []putBackRepository{}}
 	for _, l := range listed {
@@ -217,7 +203,7 @@ func (p *reviewJoinPlan) writePutBack(ctx context.Context, run openedRun, spec *
 			if at := slices.IndexFunc(p.further, func(f furtherCopy) bool { return f.index == l.Index }); at >= 0 {
 				r.ReviewCopy = p.further[at].folder.Commit()
 			} else if p.listedAt(dir) < 0 {
-				return nil, putBackStop(fmt.Errorf("the repository %s has no copy", strconv.Quote(repos[l.Index].Name)))
+				return putBackStop(fmt.Errorf("the repository %s has no copy", strconv.Quote(repos[l.Index].Name)))
 			}
 		}
 		for _, f := range l.Files {
@@ -231,9 +217,9 @@ func (p *reviewJoinPlan) writePutBack(ctx context.Context, run openedRun, spec *
 		file.Repositories = append(file.Repositories, r)
 	}
 	if err := writePutBackFile(filepath.Join(p.stepResults, passSecond), file); err != nil {
-		return nil, putBackStop(err)
+		return putBackStop(err)
 	}
-	return agentFiles, nil
+	return nil
 }
 
 // writePutBackFile writes file as put-back.json into dir, the folder second of the step

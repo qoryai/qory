@@ -83,14 +83,13 @@ func forgeIndex(t *testing.T, idx, from, to string) {
 	}
 }
 
-// TestTwoPacksWithOneIdStopTheReview is a rerun whose source has two packs: the first has
-// the project base and every real object but the pushed commit; the second has the pushed
-// commit and, under the project base's tree id, the bytes of the pushed commit's tree. git
-// reads an object from the pack that it found the last object in, without hashing it, so
-// the check of the project base's tree reads the real tree, and the diff after the pushed
-// commit reads the false one and finds .claude unchanged: the script before the fresh copy
-// listed no path. Now index-pack hashes each object into the fresh git folder, so the copy
-// stops or lists .claude/x.
+// TestTwoPacksWithOneIdStopTheReview is a source with two packs: the first has the base
+// and every real object but the pushed commit; the second has the pushed commit and, under
+// the base's tree id, the bytes of the pushed commit's tree. git reads an object from the
+// pack that it found the last object in, without hashing it, so the check of the base's
+// tree reads the real tree, and the diff after the pushed commit reads the false one and
+// finds .claude unchanged. index-pack hashes each object into the fresh git folder, so the
+// copy stops or lists .claude/x.
 func TestTwoPacksWithOneIdStopTheReview(t *testing.T) {
 	sessionGit(t)
 	dir := t.TempDir()
@@ -101,10 +100,10 @@ func TestTwoPacksWithOneIdStopTheReview(t *testing.T) {
 		testGit(t, dir, "commit", "-q", "-m", rel)
 		return testGit(t, dir, "rev-parse", "HEAD")
 	}
-	pbase := commit("README.md", "a\n")
-	start := commit(".claude/x", "x\n")
+	base := commit("README.md", "a\n")
+	commit(".claude/x", "x\n")
 	head := commit("README.md", "b\n")
-	ptree := testGit(t, dir, "rev-parse", pbase+"^{tree}")
+	btree := testGit(t, dir, "rev-parse", base+"^{tree}")
 	htree := testGit(t, dir, "rev-parse", head+"^{tree}")
 	var real []string
 	for _, id := range strings.Fields(testGit(t, dir, "rev-list", "--objects", "--no-object-names", "--all")) {
@@ -114,7 +113,7 @@ func TestTwoPacksWithOneIdStopTheReview(t *testing.T) {
 	}
 	source := filepath.Join(t.TempDir(), "source.git")
 	packOf(t, dir, source, real...)
-	forgeIndex(t, packOf(t, dir, source, head, htree), htree, ptree)
+	forgeIndex(t, packOf(t, dir, source, head, htree), htree, btree)
 	for _, sub := range []string{"refs/heads", "objects/info"} {
 		if err := os.MkdirAll(filepath.Join(source, sub), 0o755); err != nil {
 			t.Fatal(err)
@@ -125,10 +124,10 @@ func TestTwoPacksWithOneIdStopTheReview(t *testing.T) {
 
 	// Which pack the fresh copy reads the tree id from depends on the order of the packs:
 	// with the false bytes, the fresh folder lacks the id and the copy stops; with the real
-	// bytes, every read finds them, and the list has .claude/x, which stops the review.
-	f, out, err := copyFrom(t, "", source, head, start, pbase, []string{".claude"})
+	// bytes, every read finds them, and the diff has .claude/x.
+	f, out, err := copyIn(t, "", source, head, base)
 	if err == nil {
-		if got, err := f.Changed([]string{".claude"}); err != nil || !slices.Equal(got, []string{".claude/x"}) {
+		if got, err := f.DiffPaths(); err != nil || !slices.Equal(got, []string{".claude/x", "README.md"}) {
 			t.Errorf("the copy session ended with no error, and listed %q, %v:\n%s", got, err, out)
 		}
 		return

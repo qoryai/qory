@@ -11,30 +11,22 @@
 // not reaches the copy. It checks that the commit's bytes have the commit's id, that the
 // commit's file list builds the commit's tree, and that each file of the copy has the
 // bytes and the mode that the list has. It checks the bytes and the file list of the base
-// commit and of the project base the same way, and that each file that the diff reads from
-// an object, of the base or a link of the commit, has the bytes of its object id. It lists
-// the paths that the change from the project base adds, changes or removes, and
-// [Folder.Changed] finds the runtime's project files among them. A link or a submodule of
+// commit the same way, and that each file that the diff reads from an object, of the base
+// or a link of the commit, has the bytes of its object id. A link or a submodule of
 // the commit stays out of the copy, so no read of the copy follows a link;
 // [Folder.Result] lists them. After the session, [Folder.Result] reads what the script
 // wrote.
 package reviewcopy
 
 import (
-	"bufio"
-	"bytes"
 	"errors"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-
-	"golang.org/x/text/cases"
-	"golang.org/x/text/unicode/norm"
 
 	"github.com/qoryai/qory/internal/hostgit"
 	"github.com/qoryai/qory/internal/reportfile"
@@ -45,7 +37,6 @@ const (
 	commitName    = "commit"
 	diffName      = "commit.diff"
 	stateName     = "state"
-	changedName   = "changed"
 	diffPathsName = "diff-paths"
 	// ScriptName is the file of the copy's folder that has the session's script. The host
 	// writes it for the session and never reads it back.
@@ -139,46 +130,31 @@ type Session struct {
 // Session writes the script of the session that copies commit from source, the git folder
 // of a repository that has it, such as the .git of a run's copy or a bare repository, and
 // writes the diff from base to commit beside it. base is "" for a commit with no base: the
-// diff then has every file. projectBase is the commit that the list of changed project
-// files starts at, "" for none: the list then has each project file of the commit. Each id
-// is a full commit id, and all have one length. project are the paths of the runtime's
-// project files, see [render.CommandGuard.ProjectPaths]: each a clean, relative path with
-// forward slashes on one line.
-func (f Folder) Session(source, commit, base, projectBase string, project []string) (Session, error) {
-	return f.session(source, commit, base, projectBase, project, "")
+// diff then has every file. Each id is a full commit id, and both have one length.
+func (f Folder) Session(source, commit, base string) (Session, error) {
+	return f.session(source, commit, base, "")
 }
 
 // SessionWithHead is [Folder.Session] for a source that is a checkout: the script also
 // reads the commit that the source's HEAD points to, and [Folder.Head] returns it. The
 // script reads HEAD and the ref that it points to as files, never with git, so no file of
 // the source's configuration is read.
-func (f Folder) SessionWithHead(source, commit, base, projectBase string, project []string) (Session, error) {
-	return f.session(source, commit, base, projectBase, project, "head")
+func (f Folder) SessionWithHead(source, commit, base string) (Session, error) {
+	return f.session(source, commit, base, "head")
 }
 
 // session is [Folder.Session] with head "head" to read the source's HEAD, "" for no read.
-func (f Folder) session(source, commit, base, projectBase string, project []string, head string) (Session, error) {
+func (f Folder) session(source, commit, base, head string) (Session, error) {
 	if !commitID.MatchString(commit) {
 		return Session{}, &Stop{Cause: "The commit of the review's copy is not a full commit id", Detail: "The commit is " + strconv.Quote(commit)}
 	}
 	if base != "" && (!commitID.MatchString(base) || len(base) != len(commit)) {
 		return Session{}, &Stop{Cause: "The base of the review's copy is not a full commit id of the commit's length", Detail: "The base is " + strconv.Quote(base)}
 	}
-	if projectBase != "" && (!commitID.MatchString(projectBase) || len(projectBase) != len(commit)) {
-		return Session{}, &Stop{Cause: "The project base of the review is not a full commit id of the commit's length", Detail: "The project base is " + strconv.Quote(projectBase)}
-	}
 	if err := checkSource(source); err != nil {
 		return Session{}, err
 	}
-	args := []string{"", sessionPath, source, f.root, commit, base, projectBase, head, hostgit.NoProtocolName()}
-	for _, p := range project {
-		if p == "" || p == "." || path.IsAbs(p) || path.Clean(p) != p || p == ".." || strings.HasPrefix(p, "../") ||
-			strings.ContainsAny(p, "\n\r\x00") {
-			return Session{}, &Stop{Cause: "A path of the runtime's project files is not a clean, relative path", Detail: "The path is " + strconv.Quote(p)}
-		}
-		// The script counts the paths alone: [Folder.Changed] compares them.
-		args = append(args, p)
-	}
+	args := []string{"", sessionPath, source, f.root, commit, base, head, hostgit.NoProtocolName()}
 	args[0] = filepath.Join(f.root, ScriptName)
 	file, err := os.OpenFile(args[0], os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
@@ -296,87 +272,6 @@ func (f Folder) DiffPaths() ([]string, error) {
 	return paths, nil
 }
 
-// Changed reads the paths that the session listed in state/changed, once [Folder.Result]
-// returned no error, and returns each that is a project file of the runtime, in git's
-// order: a path that the change from the project base adds, changes or removes, none when
-// the change has none. With no project base, each such path of the commit is in the list.
-// project are the paths that Session got. A changed path is a project file when one of
-// project is at its root or in any folder below it: the file or link there, or anything
-// under the folder there. Names are compared as a file system that ignores letter case
-// and normalization compares them, see [folded]. The error is a [*Stop], also when the
-// paths returned pass [maxStateFile] bytes.
-func (f Folder) Changed(project []string) ([]string, error) {
-	const cause = "The list of the project files that the change touches could not be read"
-	file, err := reportfile.Open(f.root, filepath.Join(stateName, changedName))
-	if err != nil {
-		return nil, stop(cause, err)
-	}
-	defer file.Close()
-	fold := cases.Fold()
-	want := make([][]string, len(project))
-	for i, p := range project {
-		want[i] = folded(fold, p)
-	}
-	// The list has every changed path, so it is read path by path, with no limit of its
-	// size. A path of maxStateFile bytes needs one byte more, for its NUL.
-	lines := bufio.NewScanner(file)
-	lines.Buffer(nil, maxStateFile+1)
-	lines.Split(func(data []byte, atEOF bool) (int, []byte, error) {
-		if i := bytes.IndexByte(data, 0); i >= 0 {
-			return i + 1, data[:i], nil
-		}
-		if atEOF && len(data) > 0 {
-			return len(data), data, nil
-		}
-		return 0, nil, nil
-	})
-	var out []string
-	size := 0
-	for lines.Scan() {
-		p := lines.Text()
-		if p == "" {
-			continue
-		}
-		names := folded(fold, p)
-		if !slices.ContainsFunc(want, func(w []string) bool { return within(names, w) }) {
-			continue
-		}
-		if size += len(p) + 1; size > maxStateFile {
-			return nil, &Stop{Cause: cause, Detail: "The project files in the list take more than " + strconv.Itoa(maxStateFile) + " bytes"}
-		}
-		out = append(out, p)
-	}
-	if err := lines.Err(); errors.Is(err, bufio.ErrTooLong) {
-		return nil, &Stop{Cause: cause, Detail: "A path in the list has more than " + strconv.Itoa(maxStateFile) + " bytes", Err: err}
-	} else if err != nil {
-		return nil, stop(cause, err)
-	}
-	return out, nil
-}
-
-// folded is the names of the path p, split at each slash, as a file system that ignores
-// letter case and normalization compares them: case-folded by Unicode, so U+017F is s
-// and the Kelvin sign is k, and in NFD. git's icase pathspec folds ASCII letters alone. A
-// byte that is no UTF-8 stays or becomes U+FFFD, so it matches no letter of a project
-// file's name.
-func folded(fold cases.Caser, p string) []string {
-	names := strings.Split(p, "/")
-	for i, name := range names {
-		names[i] = norm.NFD.String(fold.String(name))
-	}
-	return names
-}
-
-// within reports whether the names of want follow each other somewhere in names.
-func within(names, want []string) bool {
-	for i := 0; i+len(want) <= len(names); i++ {
-		if slices.Equal(names[i:i+len(want)], want) {
-			return true
-		}
-	}
-	return false
-}
-
 // FreshObjects is POSIX shell text that defines two functions for a script that reads
 // objects from a git folder that a program it does not trust could write, such as a run's
 // checkout:
@@ -450,23 +345,19 @@ fresh_objects() (
 var FreshObjectsFiles = []string{"ids", "list", "found", "pack"}
 
 // script is the session's script. Its arguments are the PATH, the source's git folder, the
-// copy's folder, the commit, the base commit, "" for none, the project base, "" for none,
-// "head" to read the source's HEAD, "" for no read, the one protocol that its git allows,
-// a name of [hostgit.NoProtocolName], and the paths of the runtime's project files, which
-// it counts alone. With "head" it writes state/head, the commit that HEAD
+// copy's folder, the commit, the base commit, "" for none, "head" to read the source's
+// HEAD, "" for no read, and the one protocol that its git allows, a name of
+// [hostgit.NoProtocolName]. With "head" it writes state/head, the commit that HEAD
 // points to, see [headRead]. It writes the files of the commit to commit, the diff to
 // commit.diff, and in state: failed, with the reason, when it stops at a check; left-out,
 // the list of the links and submodules of the commit as ls-tree lists them; diff-paths,
-// the paths of the diff, each ended by a NUL; changed, every path that the change from
-// the project base adds, changes or removes, each followed by a NUL, and no path when the
-// runtime has no project files; and done, last. The tools it runs besides git are the git
-// session's.
+// the paths of the diff, each ended by a NUL; and done, last. The tools it runs besides
+// git are the git session's.
 var script = scriptStart + "if [ -n \"$readhead\" ]; then\n" + headRead + "fi\n" + scriptEnd
 
 // scriptStart is the script up to the read of HEAD.
 const scriptStart = `set -eu
-PATH=$1 S=$2 R=$3 commit=$4 base=$5 pbase=$6 readhead=$7 proto=$8
-shift 8
+PATH=$1 S=$2 R=$3 commit=$4 base=$5 readhead=$6 proto=$7
 export PATH
 unset XDG_CONFIG_HOME GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_CONFIG_SYSTEM \
 	GIT_EXEC_PATH GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
@@ -611,17 +502,12 @@ if [ -n "$base" ]; then
 		fail "the source has no base commit $base with the bytes of that id"
 	ids="$ids $base"
 fi
-if [ -n "$pbase" ]; then
-	[ "$(g cat-file -t "$pbase" 2>/dev/null)" = commit ] ||
-		fail "the source has no project base commit $pbase with the bytes of that id"
-	ids="$ids $pbase"
-fi
 # Every check and diff below reads the fresh folder G, which has no alternates: index-pack
 # hashed each object into it, so no pack or loose file of the source can show other bytes
 # for an id to one read than to another. The ids are hex, so the split is safe.
 # shellcheck disable=SC2086
 fresh_objects "$G" $ids ||
-	fail "the objects of the commit, the base and the project base could not be copied by their ids"
+	fail "the objects of the commit and the base could not be copied by their ids"
 export GIT_DIR="$G" GIT_INDEX_FILE="$G/index"
 empty=$(g hash-object -t tree /dev/null)
 # git 2.40 and later read attributes from the empty tree alone, so no .gitattributes of
@@ -646,13 +532,6 @@ if [ -n "$base" ]; then
 	read -r word basetree < "$T/object"
 	[ "$word" = tree ] || fail "the base commit $base has no tree"
 	from=$base
-fi
-pfrom=$empty
-if [ -n "$pbase" ]; then
-	checked "$pbase" || fail "the source has no project base commit $pbase with the bytes of that id"
-	read -r word ptree < "$T/object"
-	[ "$word" = tree ] || fail "the project base commit $pbase has no tree"
-	pfrom=$pbase
 fi
 # The file list: ls-tree's lines, with a NUL in place of each line end. A path with a line
 # break, or with 0x01, which stands for one, stops the copy.
@@ -734,12 +613,6 @@ tree_built() (
 if [ -n "$base" ]; then
 	tree_built "$base" "$basetree" base-index || fail "the file list of the base commit does not build its tree"
 fi
-# The project base's trees, which the list of changed project files reads; a project base
-# that is the base had its check.
-if [ -n "$pbase" ] && [ "$pbase" != "$base" ]; then
-	tree_built "$pbase" "$ptree" pbase-index ||
-		fail "the file list of the project base commit does not build its tree"
-fi
 # The diff reads from its object each file of the base that it lists, and each link of the
 # commit; the check of the copy covers the commit's other files. Each has the bytes of its
 # object id. The mode 000000 stands for no file, and a submodule has no object here.
@@ -756,14 +629,6 @@ done < "$T/raw"
 # The paths of the diff above, each ended by a NUL, so a path with a line break stays one
 # path. A rename is its old path and its new path.
 g diff --name-only -z --no-renames "$from" "$commit" > "$T/diff-paths"
-# Every path that the change from the project base adds, changes or removes, or none when
-# the runtime has no project files. qory finds the project files among them: git's icase
-# pathspec folds ASCII letters alone.
-# --no-renames lists both paths of a move.
-: > "$T/changed"
-if [ $# -gt 0 ]; then
-	g diff --name-only -z --no-renames "$pfrom" "$commit" > "$T/changed"
-fi
 # --text: no attribute marks a file binary and leaves its change out of the diff, also in git
 # before 2.40, which does not read GIT_ATTR_SOURCE.
 g diff --text --no-ext-diff --no-textconv --no-color "$from" "$commit" > "$R/commit.diff"

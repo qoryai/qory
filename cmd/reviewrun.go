@@ -184,9 +184,8 @@ const maxLedger = 4 << 20
 
 // maxShownLedgerName is the most characters of a ledger's file name that a stop shows
 // on line 2, and maxCheckedLedgerName the most that the check of the warning for a
-// ledger of another writer shows, each with "..." after a cut, as [shownProjectFiles]
-// cuts a path. The check is shown cut at 200 characters, so its name is cut at 100 and
-// the end of the check stays.
+// ledger of another writer shows, each with "..." after a cut. The check is shown cut at
+// 200 characters, so its name is cut at 100 and the end of the check stays.
 const (
 	maxShownLedgerName   = 200
 	maxCheckedLedgerName = 100
@@ -348,10 +347,11 @@ func (f *findingsRun) earlierPasses(ctx context.Context, client *runapi.Client, 
 }
 
 // writeOpen writes open-findings.json into in, the run's inputs folder, read-only: the
-// open findings of the work item, with the replies to them, as [builderFindings] has them.
-// A work item with no open finding gets no file. It also reads the passes of the newest
-// build ledger of the stage into f.since, before the session runs; w gets the line for a
-// ledger that qory cannot read, see [findingsRun.earlierPasses].
+// open and accepted findings of the work item, with the replies to them, as
+// [builderFindings] has them. A work item with no such finding gets no file. It also
+// reads the passes of the newest build ledger of the stage into f.since, before the session
+// runs; w gets the line for a ledger that qory cannot read, see
+// [findingsRun.earlierPasses].
 func (f *findingsRun) writeOpen(ctx context.Context, in string, w io.Writer) error {
 	client, err := f.client("the session did not start")
 	if err != nil {
@@ -396,7 +396,7 @@ func (f *findingsRun) writeOpen(ctx context.Context, in string, w io.Writer) err
 	return nil
 }
 
-// openFindingsFile is the file of the open findings in the run's inputs folder.
+// openFindingsFile is the file of the open and accepted findings in the run's inputs folder.
 const openFindingsFile = "open-findings.json"
 
 // postReplies posts the replies of the build ledger to the findings of the work item,

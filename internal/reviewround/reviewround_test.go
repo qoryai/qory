@@ -90,6 +90,15 @@ func TestAReportWithNoClosesIsValid(t *testing.T) {
 	}
 }
 
+// TestABlockingFindingMayHaveABrokenRuleAsItsProof is a blocking finding whose proof is
+// a broken rule: the report is valid.
+func TestABlockingFindingMayHaveABrokenRuleAsItsProof(t *testing.T) {
+	r, err := Parse("code-reviewer", []byte(report([]string{finding(t, map[string]any{"severity": "blocking"})})), nil)
+	if err != nil || len(r.Findings) != 1 || r.Findings[0].Severity != Blocking || r.Findings[0].Proof != "broken rule: r" {
+		t.Errorf("the report is %+v, the error %v", r, err)
+	}
+}
+
 func TestAnIdHasUpToNineDigitsAndNoLeadingZero(t *testing.T) {
 	for id, valid := range map[string]bool{"f1": true, "f123456789": true, "f1234567890": false, "f0": false,
 		"f01": false, "F1": false, "1": false, "f": false} {
@@ -116,7 +125,6 @@ func TestAReportThatBreaksTheFormatIsRefusedWithItsCause(t *testing.T) {
 		{"a member twice in a close", report(nil, `{"id":"f1","state":"fixed","state":"dismissed","reason":"r"}`), "Reviewer code-reviewer wrote a report with a member twice in one object"},
 		{"result word", `{"reviewer":"code-reviewer","findings":[],"result":"clean"}`, format},
 		{"bad severity", report([]string{finding(t, map[string]any{"severity": "minor"})}), format + "at '/findings/0/severity'"},
-		{"blocking on a broken rule", report([]string{finding(t, map[string]any{"severity": "blocking"})}), format},
 		{"a member of a finding that the format has not", report([]string{finding(t, map[string]any{"result": "x"})}), format},
 		{"a file of 301 characters", report([]string{finding(t, map[string]any{"file": long(301)})}), format + "at '/findings/0/file'"},
 		{"a file of two lines", report([]string{finding(t, map[string]any{"file": "a\nb"})}), format + "at '/findings/0/file'"},
