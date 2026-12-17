@@ -73,10 +73,10 @@ func TestTheInputsGetTheMemberQory(t *testing.T) {
 		commands     config.Commands
 		want         string
 	}{
-		{"members and extensions", "{\"version\": 1,\n \"b\": [2]}\n", ext, config.Commands{}, "{\"version\": 1,\n \"b\": [2]," + `"qory":{"run_id":"` + runID + `","harness_extensions":{"software-factory":{"command_limits_minutes":{"test":10}}},"commands":{},"start_commits":[],"start_artifacts":"","agent_variables":[]}}` + "\n"},
-		{"no extensions", `{"version":1}`, nil, config.Commands{}, `{"version":1,"qory":{"run_id":"` + runID + `","harness_extensions":{},"commands":{},"start_commits":[],"start_artifacts":"","agent_variables":[]}}` + "\n"},
-		{"no member", " { } ", map[string]any{}, config.Commands{}, `{ "qory":{"run_id":"` + runID + `","harness_extensions":{},"commands":{},"start_commits":[],"start_artifacts":"","agent_variables":[]}}` + "\n"},
-		{"commands", `{}`, nil, config.Commands{Install: "npm ci", Test: "npm test"}, `{"qory":{"run_id":"` + runID + `","harness_extensions":{},"commands":{"install":"npm ci","test":"npm test"},"start_commits":[],"start_artifacts":"","agent_variables":[]}}` + "\n"},
+		{"members and extensions", "{\"version\": 1,\n \"b\": [2]}\n", ext, config.Commands{}, "{\"version\": 1,\n \"b\": [2]," + `"qory":{"run_id":"` + runID + `","harness_extensions":{"software-factory":{"command_limits_minutes":{"test":10}}},"commands":{},"start_commits":[],"start_artifacts":"","agent_variables":[],"session_env":""}}` + "\n"},
+		{"no extensions", `{"version":1}`, nil, config.Commands{}, `{"version":1,"qory":{"run_id":"` + runID + `","harness_extensions":{},"commands":{},"start_commits":[],"start_artifacts":"","agent_variables":[],"session_env":""}}` + "\n"},
+		{"no member", " { } ", map[string]any{}, config.Commands{}, `{ "qory":{"run_id":"` + runID + `","harness_extensions":{},"commands":{},"start_commits":[],"start_artifacts":"","agent_variables":[],"session_env":""}}` + "\n"},
+		{"commands", `{}`, nil, config.Commands{Install: "npm ci", Test: "npm test"}, `{"qory":{"run_id":"` + runID + `","harness_extensions":{},"commands":{"install":"npm ci","test":"npm test"},"start_commits":[],"start_artifacts":"","agent_variables":[],"session_env":""}}` + "\n"},
 	} {
 		got, err := withQoryMember([]byte(c.inputs), qoryInputs{RunID: runID, HarnessExtensions: c.ext, Commands: c.commands})
 		if err != nil || string(got) != c.want {
@@ -97,7 +97,7 @@ func TestTheInputsGetTheMemberQory(t *testing.T) {
 func TestTheAgentsInputsShowEachHiddenCharacter(t *testing.T) {
 	inputs := "{\"ticket\": {\"title\": \"Fix ‮the cart\"},\n \"comments\": [{\"body\": \"ok\\udb40\\udc41\", \"n\": 1.50}]}"
 	q := qoryInputs{RunID: "run_1", HarnessExtensions: map[string]any{"x": "a‮b"}}
-	qory := `"qory":{"run_id":"run_1","harness_extensions":{"x":"a` + "‮" + `b"},"commands":{},"start_commits":[],"start_artifacts":"","agent_variables":[]}}` + "\n"
+	qory := `"qory":{"run_id":"run_1","harness_extensions":{"x":"a` + "‮" + `b"},"commands":{},"start_commits":[],"start_artifacts":"","agent_variables":[],"session_env":""}}` + "\n"
 	path, data, outputs, raw, err := (&codeRun{inputs: []byte(inputs)}).writeInputs(t.TempDir(), q, q)
 	if err != nil {
 		t.Fatal(err)
@@ -125,19 +125,19 @@ func TestTheAgentsInputsShowEachHiddenCharacter(t *testing.T) {
 // file, its bytes and the raw bytes have the same paths. With the checkout at
 // /workspace, as in a run whose image is by reference, the file and its bytes have the
 // paths below /workspace and the raw bytes, for the push checks, the paths on this
-// machine. A path outside the checkout and the folder of the launch snapshot stay as
-// they are.
+// machine. A path outside the checkout, the folder of the launch snapshot and the file of
+// the session's environment, which Forager gives as the session sees it, stay as they are.
 func TestTheSessionsInputsHaveItsPaths(t *testing.T) {
 	branch := &preparation.WorkBranch{Repositories: []preparation.WorkRepository{
 		{Path: "acme/site", Dir: ".", Commit: "1111111111111111111111111111111111111111"},
 		{Path: "acme/docs", Dir: ".qory/repositories/acme/docs", Commit: "2222222222222222222222222222222222222222", ReadOnly: true},
 	}}
-	q := qoryInputs{RunID: "run_1", Outbox: outboxPath("/srv/work"), StartCommits: startCommits(branch, "/srv/work"), StartArtifacts: "/tmp/in/start-artifacts"}
+	q := qoryInputs{RunID: "run_1", Outbox: outboxPath("/srv/work"), StartCommits: startCommits(branch, "/srv/work"), StartArtifacts: "/tmp/in/start-artifacts", SessionEnv: "/srv/work/session-env.json"}
 	qory := func(work string) string {
 		return `"qory":{"run_id":"run_1","harness_extensions":{},"commands":{},"outbox":"` + work + `/.qory/outbox",` +
 			`"start_commits":[{"path":"` + work + `","commit":"1111111111111111111111111111111111111111"},` +
 			`{"path":"` + work + `/.qory/repositories/acme/docs","commit":"2222222222222222222222222222222222222222","read_only":true}],` +
-			`"start_artifacts":"/tmp/in/start-artifacts","agent_variables":[]}}` + "\n"
+			`"start_artifacts":"/tmp/in/start-artifacts","agent_variables":[],"session_env":"/srv/work/session-env.json"}}` + "\n"
 	}
 	atWorkspace := func(p string) string {
 		if p == "/srv/work" || strings.HasPrefix(p, "/srv/work/") {
@@ -211,7 +211,7 @@ func TestInputsHaveNoBranchBaseForARunWithNoBranch(t *testing.T) {
 		{"a base", &preparation.WorkBranch{Base: &preparation.BranchBase{Commit: "c1", Tree: "t1"}}, `,"branch_base":{"commit":"c1","tree":"t1"}`},
 	} {
 		got, err := withQoryMember([]byte(`{}`), qoryInputs{StartArtifacts: "a", BranchBase: branchBase(c.branch)})
-		if err != nil || !strings.HasSuffix(string(got), `"start_artifacts":"a","agent_variables":[]`+c.want+"}}\n") {
+		if err != nil || !strings.HasSuffix(string(got), `"start_artifacts":"a","agent_variables":[],"session_env":""`+c.want+"}}\n") {
 			t.Errorf("%s: %q, %v", c.name, got, err)
 		}
 	}
@@ -237,7 +237,7 @@ func TestInputsHaveTheMergeStartOnlyWithOne(t *testing.T) {
 		{"a start and its commits", "s1", []string{"c1", "c2"}, `,"merge_start":"s1","unfinished_merge_commits":["c1","c2"]`},
 	} {
 		got, err := withQoryMember([]byte(`{}`), qoryInputs{StartArtifacts: "a", MergeStart: c.start, UnfinishedMergeCommits: c.unfinished})
-		if err != nil || !strings.HasSuffix(string(got), `"start_artifacts":"a","agent_variables":[]`+c.want+"}}\n") {
+		if err != nil || !strings.HasSuffix(string(got), `"start_artifacts":"a","agent_variables":[],"session_env":""`+c.want+"}}\n") {
 			t.Errorf("%s: %q, %v", c.name, got, err)
 		}
 	}
