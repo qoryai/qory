@@ -140,7 +140,7 @@ id=$(docker create --platform linux/arm64 ghcr.io/qoryai/qory-prerelease@sha256:
 docker cp "$id:/qory/qory" ./qory
 ```
 
-The same run publishes three more images of the pushed commit, each tagged
+The same run publishes four more images of the pushed commit, each tagged
 `sha-<the commit's first 7 characters>`, with its index digest in the run's summary:
 
 - `images/agent`, the image a walled run of Claude Code runs in, to the public package
@@ -150,18 +150,23 @@ The same run publishes three more images of the pushed commit, each tagged
 - `images/gateway`, which runs `qory gateway` as the user 65532, to the public package
   `ghcr.io/qoryai/qory-gateway-prerelease`. It is built FROM the image of qory's build, by
   digest.
+- `images/agent-docker`, the agent image with nested Docker, to the public package
+  `ghcr.io/qoryai/qory-agent-docker-prerelease`. It is built FROM the agent image of the
+  same run, by digest.
 - `images/prebuild`, the image a run builds its target's image in, to the public package
-  `ghcr.io/qoryai/qory-prebuild-prerelease`. It is built FROM `images/agent-docker`, which
-  is built FROM the agent image of the same run, by digest, and is not pushed. Each
-  platform's image is built on a runner of that platform and passes `qory image check`,
-  with the qory of the same commit, before the tag.
+  `ghcr.io/qoryai/qory-prebuild-prerelease`. It is built FROM the agent-docker image of
+  the same run, by digest.
 
-The four packages are public, so `docker pull` and `docker create` need no login or token.
+Each platform's agent-docker and prebuild image is built on a runner of that platform and
+passes `qory image check`, with the qory of the same commit, before the tag.
+
+The five packages are public, so `docker pull` and `docker create` need no login or token.
 Pull any by its index digest:
 
 ```sh
 docker pull ghcr.io/qoryai/qory-agent-prerelease@sha256:<digest>
 docker pull ghcr.io/qoryai/qory-gateway-prerelease@sha256:<digest>
+docker pull ghcr.io/qoryai/qory-agent-docker-prerelease@sha256:<digest>
 docker pull ghcr.io/qoryai/qory-prebuild-prerelease@sha256:<digest>
 ```
 

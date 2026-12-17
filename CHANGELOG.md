@@ -1238,6 +1238,9 @@ release may change what an existing document does, and states it under Upgrading
 - `images/gateway`, an image that runs `qory gateway` as the user 65532, with no shell.
   A push to the branch `prerelease` publishes it, and the `agent` image, to private
   packages beside qory's, tagged `sha-<the commit's first 7 characters>`.
+- A push to the branch `prerelease` publishes the `agent-docker` image to
+  `ghcr.io/qoryai/qory-agent-docker-prerelease`, tagged `sha-<the commit's first 7
+  characters>`. The `prebuild` image of the same push is built FROM it by digest.
 - `gateway.server.enrolment_code_file` in forager.yaml: a `qory gateway` with no access
   key waits until that file exists, enrols with the gateway's enrolment code (`qecg_…`)
   that Qory Apiary wrote there, as `qory access-key enrol` does, and starts. qory reads
