@@ -66,8 +66,8 @@ the folders above it as they are.
 
 In the home's settings, `$QORY_HARNESS_HOME` becomes the home's path and `$QORY_NODE` the
 path of `node`: `/usr/local/bin/node` behind a wall, the `node` on your `PATH` without one.
-Behind a wall, the image needs node at `/usr/local/bin/node`; qory's prebuild puts it there
-when the image has no node.
+Behind a wall, qory's prebuild links `/usr/local/bin/node` to the image's node, or puts
+node there when the image has none.
 Both are replaced in a hook's `command` and in each element of its `args`. A run with no
 wall whose settings have `$QORY_NODE` stops at the compose when `node` is not on your
 `PATH`.
@@ -3292,8 +3292,9 @@ the configuration builds that image or names a prebuilt one, such as
   images](#qorys-images)): a copy of the folder of the same path in the `prebuild` image.
   The folder belongs to root and is read-only for every other user.
 - `node`, when the base image has none on its `PATH`: a copy of the `prebuild` image's
-  `/usr/local/bin/node`, Node 24. An image that has `node` keeps it. The parsers need
-  Node 20.19 or later.
+  `/usr/local/bin/node`, Node 24. An image that has `node` keeps it, and gets
+  `/usr/local/bin/node` as a link to it when nothing is there. The parsers need Node 20.19
+  or later.
 
 Then the step checks, as the wall user, that Chromium starts, `ffmpeg`, `ffprobe` and
 `node` run, each parser loads at the version of `package.json`, and the wall user cannot

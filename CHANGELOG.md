@@ -22,7 +22,8 @@ release may change what an existing document does, and states it under Upgrading
   session's environment as the session sees it.
 - A settings fragment can start node as `$QORY_NODE`, in a hook's `command` or in an element
   of its `args`: the compose writes node's absolute path there, the image's for a walled run
-  and the one on the `PATH` otherwise.
+  and the one on the `PATH` otherwise. The prebuild links `/usr/local/bin/node` to an
+  image's node that is elsewhere, such as `/usr/bin/node`.
 - A run that closes `outputs_invalid` names the type of the output that failed as
   `outputs` in its `dev.qory.run.exited`.
 - A grouped change request on a `qory/` branch is on a branch that qory alone writes: a run

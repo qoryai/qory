@@ -2396,9 +2396,9 @@ Every
 tree's absolute path, so `$QORY_HARNESS_HOME/modules/core/scripts/check.sh` runs the script
 the core module ships. Every `$QORY_NODE`, not braced, in a settings fragment becomes the
 absolute path of `node`: `/usr/local/bin/node` for a walled run, the `node` on qory's `PATH`
-otherwise; with no wall and no `node` there, the compose of such a fragment fails. A walled
-run's image needs node at `/usr/local/bin/node`; qory's prebuild puts it there when the
-image has no node. Both
+otherwise; with no wall and no `node` there, the compose of such a fragment fails. For a walled
+run, qory's prebuild links `/usr/local/bin/node` to the image's node, or puts node there
+when the image has none. Both
 are replaced in every string, `command` and each element of a hook's `args` alike; any
 other variable, such as `${CLAUDE_PROJECT_DIR}`, stays as written. The links survive a
 moved checkout; the absolute paths written into settings do not, so a checkout that moves

@@ -181,7 +181,8 @@ func shownID(id string) string {
 
 // addTools builds tools from base, an image of Debian with apt, as the root user: it
 // adds Chromium, ffmpeg and ffprobe with apt, the Node parsers from [Options.Parsers],
-// and node from [Options.Node] when the image has none. It then runs, as the wall user,
+// and node from [Options.Node] when the image has none, or else a link to its node at
+// [NodePath]. It then runs, as the wall user,
 // a check that each program starts, each parser loads at the version of package.json,
 // and the wall user cannot write the parsers. It leaves the wall user as the image's
 // user. A base that is not Debian, or has no apt-get, is refused before it builds.
@@ -298,7 +299,9 @@ func (b *build) checkParsers() error {
 }
 
 // toolsDockerfile is the Dockerfile of the tools step, which builds from the context
-// [build.addTools] writes: Dockerfile, parsers and, when copyNode is set, node. Debian's
+// [build.addTools] writes: Dockerfile, parsers and, when copyNode is set, node, which it
+// copies to [NodePath]; with no copyNode, it links [NodePath] to the image's node, see
+// [nodeLink]. Debian's
 // apt installs [toolsPackages] from the sources the base has, so their versions are the
 // ones its suite serves on the day of the build; the last step prints them. The folder
 // of the parsers belongs to root, mode 0755 for folders and 0644 for files, as the context
@@ -307,7 +310,9 @@ func toolsDockerfile(base string, kind toolsBase, u user, copyNode bool) string 
 	var d strings.Builder
 	d.WriteString("FROM " + base + "\nUSER 0:0\n")
 	if copyNode {
-		d.WriteString("COPY --chown=0:0 --chmod=0755 node /usr/local/bin/node\n")
+		d.WriteString("COPY --chown=0:0 --chmod=0755 node " + NodePath + "\n")
+	} else {
+		d.WriteString("RUN " + nodeLink(NodePath) + "\n")
 	}
 	d.WriteString("COPY --chown=0:0 parsers " + ParsersPath + "\n")
 	if kind == baseDebian {
@@ -349,6 +354,12 @@ func toolsDockerfile(base string, kind toolsBase, u user, copyNode bool) string 
 	d.WriteString("USER " + u.String() + "\n")
 	d.WriteString(toolsCheck)
 	return d.String()
+}
+
+// nodeLink is the shell line that links at to the node on the PATH, such as
+// /usr/bin/node, so a hook finds the image's node at at; it leaves a file at at as it is.
+func nodeLink(at string) string {
+	return `test -e ` + at + ` || ln -s "$(command -v node)" ` + at
 }
 
 // toolsCheck runs as the wall user. Each failure prints its fix first.
