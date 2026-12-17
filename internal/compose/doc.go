@@ -124,8 +124,8 @@
 // # $QORY_NODE
 //
 // A settings fragment starts node as $QORY_NODE, not braced. [Result.SettingsFor] replaces
-// it inside every string with [Result.Node], so also in a hook's args, which a runtime does
-// not expand: the image's node for a walled run, the node on the PATH otherwise. Only a
+// it inside every string with [Result.Node], so also in each element of a hook's args: the
+// image's node for a walled run, the node on the PATH otherwise. Only a
 // compose with $QORY_NODE in a fragment looks for node, and with no wall and no node on
 // the PATH it fails.
 //

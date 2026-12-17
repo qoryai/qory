@@ -2397,10 +2397,10 @@ tree's absolute path, so `$QORY_HARNESS_HOME/modules/core/scripts/check.sh` runs
 the core module ships. Every `$QORY_NODE`, not braced, in a settings fragment becomes the
 absolute path of `node`: `/usr/local/bin/node` for a walled run, the `node` on qory's `PATH`
 otherwise; with no wall and no `node` there, the compose of such a fragment fails. Both
-are replaced in every string, `command` and each element of a hook's `args` alike, since a
-runtime fills in no variable in `args`; any other variable, such as
-`${CLAUDE_PROJECT_DIR}`, stays as written. The links survive a moved checkout; the absolute
-paths written into settings do not, so a checkout that moves is composed again.
+are replaced in every string, `command` and each element of a hook's `args` alike; any
+other variable, such as `${CLAUDE_PROJECT_DIR}`, stays as written. The links survive a
+moved checkout; the absolute paths written into settings do not, so a checkout that moves
+is composed again.
 
 A tree contains every runtime the checkout is composed for, so one checkout serves two agents
 at once and a person can stop working in one and continue in the other. A compose renders
