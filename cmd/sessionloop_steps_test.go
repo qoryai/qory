@@ -537,6 +537,39 @@ func TestTheStepsReadTheCommitThatTheSetupCannotChange(t *testing.T) {
 	}
 }
 
+// TestAFileThatTheSetupLeavesInAnIgnoredFolderDoesNotReachAStep is a run whose setup
+// writes a file into a folder of the checkout that .gitignore lists, and whose step writes
+// that file as its result when its clone has it: the clone has the commit's files and not
+// that one, so the session reads the step's own result.
+func TestAFileThatTheSetupLeavesInAnIgnoredFolderDoesNotReachAStep(t *testing.T) {
+	s := newStepsRepo(t, map[string]string{".gitignore": "cache/\n"}, lockOf{stepsLock(3, "check"), "write-checks"})
+	planted := ""
+	s.setup = func(dir string) {
+		planted = filepath.Join(dir, "cache", "check.json")
+		writeFile(t, planted, `{"passed":false}`)
+	}
+	s.step = func(dir string) {
+		if _, err := os.Lstat(planted); err != nil {
+			t.Errorf("the setup's file is not in the checkout: %v", err)
+		}
+		if _, err := os.Lstat(filepath.Join(dir, "README.md")); err != nil {
+			t.Errorf("the step's clone has no README.md: %v", err)
+		}
+		result := `{"passed":true}`
+		if data, err := os.ReadFile(filepath.Join(dir, "cache", "check.json")); err == nil {
+			result = string(data)
+		}
+		writeFile(t, filepath.Join(dir, "out", "check.json"), result)
+	}
+	r := s.run(t, nil, nil)
+	if len(s.specs) != 1 || s.session == nil {
+		t.Fatalf("%d steps ran, and the session joined: %t\n%s", len(s.specs), s.session != nil, r.out)
+	}
+	if s.session.result != `{"passed":true}` {
+		t.Errorf("the session reads the step's result %q, want %q", s.session.result, `{"passed":true}`)
+	}
+}
+
 // TestAStartHookRunsBeforeTheSetupAndBindsNoStepFolder is a run whose hook is at the start of
 // hello: the hook runs before the setup, and no bind of its container reaches the folders of
 // the steps, the step results, the inputs folder or the harness home.
