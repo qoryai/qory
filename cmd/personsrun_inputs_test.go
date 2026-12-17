@@ -79,7 +79,7 @@ func TestAPersonsUnwalledRunGetsInputsWithTheRunsID(t *testing.T) {
 			if readErr != nil {
 				t.Fatalf("the home has no inputs.json while the agent runs: %v", readErr)
 			}
-			if want := `{"qory":{"run_id":"` + id + `","harness_extensions":{},"commands":{},"start_commits":[],"start_artifacts":"",` + agentVariablesJSON + `}}` + "\n"; string(data) != want {
+			if want := regexp.MustCompile(`^` + regexp.QuoteMeta(`{"qory":{"run_id":"`+id+`","harness_extensions":{},"commands":{},"start_commits":[],"start_artifacts":"",`+agentVariablesJSON+`,`) + unwalledSessionEnv + `\}\}\n$`); !want.Match(data) {
 				t.Errorf("inputs.json is\n%s\nwant\n%s", data, want)
 			}
 			personsInputs(t, data, id)
@@ -245,7 +245,7 @@ func TestAPersonsUnwalledRunWithASubmitProgramGetsInputsWithNoOutbox(t *testing.
 	if readErr != nil {
 		t.Fatalf("the home has no inputs.json while the agent runs: %v", readErr)
 	}
-	want := regexp.MustCompile(`^\{"qory":\{"run_id":"[0-9a-f-]{36}","harness_extensions":\{\},"commands":\{\},"start_commits":\[\],"start_artifacts":"",` + regexp.QuoteMeta(agentVariablesJSON) + `\}\}\n$`)
+	want := regexp.MustCompile(`^\{"qory":\{"run_id":"[0-9a-f-]{36}","harness_extensions":\{\},"commands":\{\},"start_commits":\[\],"start_artifacts":"",` + regexp.QuoteMeta(agentVariablesJSON) + `,` + unwalledSessionEnv + `\}\}\n$`)
 	if !want.Match(data) {
 		t.Errorf("inputs.json is\n%s\nwant\n%s", data, want)
 	}
@@ -529,8 +529,11 @@ func checksCheckout(t *testing.T, extra string) string {
 }
 
 // workflowInputsWant matches the inputs.json of a run with no run code whose prompt starts
-// with the command of write-acceptance-checks in the checkout of [workflowCheckout].
-var workflowInputsWant = regexp.MustCompile(`^\{"qory":\{"run_id":"[0-9a-f-]{36}","harness_extensions":\{"software-factory":\{"command_limits_minutes":\{"test":10\}\}\},"commands":\{\},"start_commits":\[\],"start_artifacts":"",` + regexp.QuoteMeta(agentVariablesJSON) + `,"workflow":\{"judges":false,"name":"write-acceptance-checks"\}\}\}\n$`)
+// with the command of write-acceptance-checks in the checkout of [workflowCheckout], whose
+// member session_env sessionEnv matches.
+func workflowInputsWant(sessionEnv string) *regexp.Regexp {
+	return regexp.MustCompile(`^\{"qory":\{"run_id":"[0-9a-f-]{36}","harness_extensions":\{"software-factory":\{"command_limits_minutes":\{"test":10\}\}\},"commands":\{\},"start_commits":\[\],"start_artifacts":"",` + regexp.QuoteMeta(agentVariablesJSON) + `,` + sessionEnv + `,"workflow":\{"judges":false,"name":"write-acceptance-checks"\}\}\}\n$`)
+}
 
 // workflowCheckout adds to root, a checkout of the two-modules fixture, the skill
 // workflow-write-acceptance-checks, the workflow write-acceptance-checks with judges false
@@ -556,12 +559,12 @@ func workflowCheckout(t *testing.T, root string) {
 // unwalled run's home has no inputs.json after the run.
 func TestAPersonsRunWhosePromptStartsAWorkflowGetsItsInputs(t *testing.T) {
 	for _, c := range []struct {
-		name, last string
-		args       []string
+		name, last, sessionEnv string
+		args                   []string
 	}{
-		{"claude no wall", "123", []string{"claude", "--wall", "none", "--", "/workflow-write-acceptance-checks", "123"}},
-		{"claude walled", "123", []string{"claude", "--", "/workflow-write-acceptance-checks", "123"}},
-		{"codex walled", "[$workflow-write-acceptance-checks](/var/lib/qory-codex-home/skills/workflow-write-acceptance-checks/SKILL.md) 123",
+		{"claude no wall", "123", unwalledSessionEnv, []string{"claude", "--wall", "none", "--", "/workflow-write-acceptance-checks", "123"}},
+		{"claude walled", "123", regexp.QuoteMeta(walledSessionEnvJSON), []string{"claude", "--", "/workflow-write-acceptance-checks", "123"}},
+		{"codex walled", "[$workflow-write-acceptance-checks](/var/lib/qory-codex-home/skills/workflow-write-acceptance-checks/SKILL.md) 123", regexp.QuoteMeta(walledSessionEnvJSON),
 			[]string{"codex", "--", "exec", "$workflow-write-acceptance-checks 123"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -581,8 +584,8 @@ func TestAPersonsRunWhosePromptStartsAWorkflowGetsItsInputs(t *testing.T) {
 			if readErr != nil {
 				t.Fatalf("the home has no inputs.json while the agent runs: %v", readErr)
 			}
-			if !workflowInputsWant.Match(data) {
-				t.Errorf("inputs.json is\n%s\nwant\n%s", data, workflowInputsWant)
+			if want := workflowInputsWant(c.sessionEnv); !want.Match(data) {
+				t.Errorf("inputs.json is\n%s\nwant\n%s", data, want)
 			}
 			if len(args) == 0 || args[len(args)-1] != c.last {
 				t.Errorf("the agent's arguments are %q, want the last %q", args, c.last)

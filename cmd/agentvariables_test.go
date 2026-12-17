@@ -14,6 +14,14 @@ import (
 // this build: the agent variables of every runtime in Forager's runtime list, sorted.
 const agentVariablesJSON = `"agent_variables":["AI_AGENT","CLAUDECODE","CLAUDE_CODE_CHILD_SESSION","CLAUDE_CODE_ENTRYPOINT","CODEX_CI","CODEX_SANDBOX","CODEX_SESSION_ID","CODEX_THREAD_ID","CODEX_VERSION"]`
 
+// walledSessionEnvJSON is the member session_env of qory in the inputs.json of a walled
+// run: the path of Forager's file of the session's environment inside the wall.
+const walledSessionEnvJSON = `"session_env":"/qory/session-env.json"`
+
+// unwalledSessionEnv matches the member session_env of qory in the inputs.json of a run
+// with no wall: the file in the run's directory, whose path the test does not know.
+const unwalledSessionEnv = `"session_env":"/[^"]+/session-env\.json"`
+
 // TestARunsInputsHaveTheAgentVariablesOfEveryRuntime is a walled run from a run code on
 // claude, with a runtime list whose runtimes share names, list them out of order, or have
 // none: qory.agent_variables in inputs.json is every runtime's names, sorted, each once,

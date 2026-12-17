@@ -103,6 +103,43 @@ func TestBuildCopiesNodeIntoAnImageWithoutIt(t *testing.T) {
 	}
 }
 
+// TestBuildLinksTheImagesNode is a base with node at /usr/bin/node: the Dockerfile links
+// /usr/local/bin/node to it as root, before the wall user's check, and a base with no node
+// gets the copy and no link. The link's line, run with node at <dir>/usr/bin/node on the
+// PATH, links <dir>/usr/local/bin/node to it, and leaves a node that is there already.
+func TestBuildLinksTheImagesNode(t *testing.T) {
+	link := "\nRUN " + prebuild.NodeLink(prebuild.NodePath) + "\n"
+	withNode := prebuild.ToolsDockerfile("base", "debian", "1234:2345", false)
+	if at, user := strings.Index(withNode, link), strings.Index(withNode, "\nUSER 1234:2345\n"); at < 0 || at > user {
+		t.Errorf("the Dockerfile does not link node before the wall user:\n%s", withNode)
+	}
+	if strings.Contains(prebuild.ToolsDockerfile("base", "debian", "1234:2345", true), link) {
+		t.Error("the Dockerfile links node in an image that gets the copy")
+	}
+	dir := t.TempDir()
+	bin, local := filepath.Join(dir, "usr", "bin"), filepath.Join(dir, "usr", "local", "bin")
+	for _, d := range []string{bin, local} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	node := filepath.Join(bin, "node")
+	if err := os.WriteFile(node, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	at := filepath.Join(local, "node")
+	for range 2 {
+		sh := exec.Command("/bin/sh", "-c", prebuild.NodeLink(at))
+		sh.Env = []string{"PATH=" + bin + ":/bin:/usr/bin"}
+		if out, err := sh.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		if target, err := os.Readlink(at); err != nil || target != node {
+			t.Errorf("%s leads to %q (%v), want %s", at, target, err, node)
+		}
+	}
+}
+
 // TestBuildRefusesABaseItCannotAddTheToolsTo is a base that is not Debian, or has no
 // apt-get, or whose system the probe cannot read, a folder of parsers that is none, or a
 // base with no node while the build has none to copy: each refused with its fix first,

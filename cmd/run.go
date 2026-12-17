@@ -944,6 +944,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				q := inputsPending
 				// The run's id is the one the session gets as QORY_RUN_ID.
 				q.RunID = spec.RunID
+				q.SessionEnv = run.SessionEnvPath()
 				q.StartCommits = startCommits(branch, cwd)
 				q.BranchBase = branchBase(branch)
 				q.MergeStart, q.UnfinishedMergeCommits = mergeInputs(branch)
@@ -3185,6 +3186,9 @@ type openedRun interface {
 	// in a run whose image is by reference, a path in the bind that holds the workspace
 	// below /workspace; see [session.Run.Inside]. qory run writes inputs.json with it.
 	Inside(spec session.SessionSpec) (func(string) string, error)
+	// SessionEnvPath is the path of the file of the session's environment as the session
+	// sees it, fixed at the open; see [session.Run.SessionEnvPath].
+	SessionEnvPath() string
 	// System and Repositories are the server's values of [preparation.EnvSystem] and
 	// [preparation.EnvRepositories], "" when it sets none; the fetch on this machine
 	// reads them.
