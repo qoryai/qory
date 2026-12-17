@@ -2398,7 +2398,7 @@ the core module ships. Every `$QORY_NODE`, not braced, in a settings fragment be
 absolute path of `node`: `/usr/local/bin/node` for a walled run, the `node` on qory's `PATH`
 otherwise; with no wall and no `node` there, the compose of such a fragment fails. For a walled
 run, qory's prebuild links `/usr/local/bin/node` to the image's node, or puts node there
-when the image has none. Both
+when the image has none. A `wall.image` needs node at `/usr/local/bin/node`. Both
 are replaced in every string, `command` and each element of a hook's `args` alike; any
 other variable, such as `${CLAUDE_PROJECT_DIR}`, stays as written. The links survive a
 moved checkout; the absolute paths written into settings do not, so a checkout that moves
