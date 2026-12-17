@@ -935,9 +935,9 @@ const inputsMember = "qory"
 // qoryInputs is the value of [inputsMember]: what qory adds to the inputs of a run from
 // a run code, and all that inputs.json has for a run with a run key and no run code, or
 // for a person's run. Each field is one member, always written, except BranchBase,
-// MergeStart, UnfinishedMergeCommits, Workflow, ReviewSession, StepResults, Outbox,
-// RuntimeLimits, PreviousSession, ChangeRequests, Process, Trigger and StartedBy, and
-// Outputs, which is no member.
+// MergeStart, UnfinishedMergeCommits, Workflow, ReviewSession, HookSession, HookNotes,
+// StepResults, StartHooks, Outbox, RuntimeLimits, PreviousSession, ChangeRequests, Process,
+// Trigger and StartedBy, and Outputs, which is no member.
 type qoryInputs struct {
 	// RunID is the id of the run, the same as the session's QORY_RUN_ID.
 	RunID string `json:"run_id"`
@@ -983,9 +983,20 @@ type qoryInputs struct {
 	// ReviewSession is the files and folders of a review session, see
 	// [reviewSession]; nil, and no member, for any other session.
 	ReviewSession *reviewSession `json:"review_session,omitempty"`
+	// HookSession marks the session of an agent hook, see [hookSession]; nil, and no
+	// member, for any other session. It is only in the copy of inputs.json in the hook's
+	// home, see [codeRun.writeHookInputs].
+	HookSession *hookSession `json:"hook_session,omitempty"`
+	// HookNotes is the notes of the run's enrich hooks so far, see [runNotes]: in an agent
+	// hook's home also those of the hooks before it at the same session's end. Each is in
+	// the folder [hookNotesDir] beside the inputs.json; nil, and no member, for none.
+	HookNotes []hookNote `json:"hook_notes,omitempty"`
 	// StepResults is the absolute path of the session's step results, which the session
 	// reads read-only, see [runSteps]; "", and no member, for a session with no steps.
 	StepResults string `json:"step_results,omitempty"`
+	// StartHooks is the records of the start hooks of a later session's workflow that ran
+	// at session 1, see [stageStarts.inputs]; nil, and no member, for none.
+	StartHooks []startHookEntry `json:"start_hooks,omitempty"`
 	// RuntimeLimits is the limits of the session's runtime that the harness reads, see
 	// [runtimeLimits]; nil, and no member, when no limit is set.
 	RuntimeLimits *runtimeLimits `json:"runtime_limits,omitempty"`
@@ -1001,6 +1012,82 @@ type qoryInputs struct {
 	Process   *contracts.RunProcess `json:"process,omitempty"`
 	Trigger   string                `json:"trigger,omitempty"`
 	StartedBy *contracts.StartedBy  `json:"started_by,omitempty"`
+}
+
+// startHooksDir is the folder of the record files of [qoryInputs.StartHooks], beside each
+// inputs.json that lists them.
+const startHooksDir = "start-hooks"
+
+// startHookEntry is one entry of [qoryInputs.StartHooks]: the workflow, point and name of a
+// start hook that ran at session 1, its state, [hookrun.Green] or [hookrun.Red], and File, the
+// path of its record's file relative to the folder of the inputs.json, start-hooks/<index>.json.
+// record is that file's content, the hook's [hookrun.Record].
+type startHookEntry struct {
+	Workflow string `json:"workflow"`
+	Point    string `json:"point"`
+	Hook     string `json:"hook"`
+	State    string `json:"state"`
+	File     string `json:"file"`
+	record   []byte
+}
+
+// writeBeside writes the files that q lists into dir, the folder of its inputs.json: the copy of
+// each note of q.HookNotes and the record of each entry of q.StartHooks, at its file, each mode
+// 0644 in its folder, [hookNotesDir] or [startHooksDir], which it makes, mode 0755, as
+// [copyInputs] writes a home's files, and passes to made, when made is not nil. It returns the
+// folder whose write failed, "" when none did. With no files it writes nothing; a folder of the
+// same name in dir stops it.
+func writeBeside(dir string, q qoryInputs, made func(folder string)) (string, error) {
+	type file struct {
+		path string
+		data []byte
+	}
+	write := func(folder string, files []file) error {
+		if len(files) == 0 {
+			return nil
+		}
+		if err := os.Mkdir(filepath.Join(dir, folder), 0o755); err != nil {
+			return err
+		}
+		if made != nil {
+			made(folder)
+		}
+		if err := os.Chmod(filepath.Join(dir, folder), 0o755); err != nil {
+			return err
+		}
+		for _, f := range files {
+			if err := copyFileVia(dir, filepath.FromSlash(f.path), f.data, fillCopy); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	var notes []file
+	for _, note := range q.HookNotes {
+		notes = append(notes, file{note.File, []byte(note.text)})
+	}
+	if err := write(hookNotesDir, notes); err != nil {
+		return hookNotesDir, err
+	}
+	var records []file
+	for _, e := range q.StartHooks {
+		records = append(records, file{e.File, e.record})
+	}
+	if err := write(startHooksDir, records); err != nil {
+		return startHooksDir, err
+	}
+	return "", nil
+}
+
+// hookSession is [qoryInputs.HookSession]: Report is the absolute path of the file that
+// the hook's agent writes its report to, and Notes, for an enrich hook alone, the absolute
+// path of the file that it writes its notes to, in the same folder. PreviousFindings is the
+// absolute path of the hook's findings of the stage, in the form of
+// [reviewSession.PreviousFindings], left out when it has none.
+type hookSession struct {
+	Report           string `json:"report"`
+	Notes            string `json:"notes,omitempty"`
+	PreviousFindings string `json:"previous_findings,omitempty"`
 }
 
 // runtimeLimits is [qoryInputs.RuntimeLimits]: InactivityMS is session.run.inactivity of
@@ -1262,6 +1349,26 @@ func fetchedProcessError(err error, folder, name string) error {
 	return errors.New(text)
 }
 
+// harnessStage is the workflows of the run's stage, the stage of process, in the composed
+// harness rep: those of the stage with that id in the process.yaml of the first module in stack
+// order that has one, see [exports.StageWorkflows]; nil for no process, and for a stage that the
+// file does not have.
+//
+// shortcut: a person can change a stage's sequence in Qory Apiary after the template was taken,
+// and the composed file has the template's sequence. Replace it when the run documents give the
+// stage's workflows.
+func harnessStage(rep report.Report, process *contracts.RunProcess) []string {
+	if process == nil || process.Stage == "" {
+		return nil
+	}
+	for _, m := range rep.Modules {
+		if workflows, ok := exports.StageWorkflows(filepath.Join(rep.Home, "modules", m.Name), process.Stage); ok {
+			return workflows
+		}
+	}
+	return nil
+}
+
 // harnessTypes is the artifact types of the composed harness rep: those of the process.yaml
 // of the first module in stack order that has one, and found false when no module has one.
 func harnessTypes(rep report.Report) (types []exports.ProcessType, found bool) {
@@ -1286,21 +1393,10 @@ func harnessTypes(rep report.Report) (types []exports.ProcessType, found bool) {
 // [outputsJSON] has them, and returns those bytes as outputs, so inputs.json is never in
 // in without it.
 func (r *codeRun) writeInputs(in string, agent, checks qoryInputs) (path string, data, outputs, raw []byte, err error) {
-	inputs := []byte("{}")
-	if r != nil {
-		inputs = r.inputs
-	}
-	escaped, err := sourcetext.EscapeJSON(inputs)
-	if err != nil {
+	if data, outputs, err = r.agentInputs(agent); err != nil {
 		return "", nil, nil, nil, err
 	}
-	if data, err = withQoryMember(escaped, agent); err != nil {
-		return "", nil, nil, nil, err
-	}
-	if raw, err = withQoryMember(inputs, checks); err != nil {
-		return "", nil, nil, nil, err
-	}
-	if outputs, err = outputsJSON(agent.Outputs); err != nil {
+	if raw, err = withQoryMember(r.inputsOrEmpty(), checks); err != nil {
 		return "", nil, nil, nil, err
 	}
 	if err := createFile(filepath.Join(in, outputsFile), outputs); err != nil {
@@ -1311,6 +1407,53 @@ func (r *codeRun) writeInputs(in string, agent, checks qoryInputs) (path string,
 		return "", nil, nil, nil, err
 	}
 	return path, data, outputs, raw, nil
+}
+
+// inputsOrEmpty is r's inputs, {} for a nil r.
+func (r *codeRun) inputsOrEmpty() []byte {
+	if r == nil {
+		return []byte("{}")
+	}
+	return r.inputs
+}
+
+// agentInputs are the bytes of inputs.json and outputs.json as a session reads them: r's
+// inputs with their escapes and the member qory set to agent, and agent's outputs.
+func (r *codeRun) agentInputs(agent qoryInputs) (data, outputs []byte, err error) {
+	escaped, err := sourcetext.EscapeJSON(r.inputsOrEmpty())
+	if err != nil {
+		return nil, nil, err
+	}
+	if data, err = withQoryMember(escaped, agent); err != nil {
+		return nil, nil, err
+	}
+	if outputs, err = outputsJSON(agent.Outputs); err != nil {
+		return nil, nil, err
+	}
+	return data, outputs, nil
+}
+
+// writeHookInputs writes inputs.json and outputs.json into home, the home of an agent
+// hook's session, see [hookHomeDir], as [copyInputs] writes them into a session's home:
+// agent is the member qory of the session that the hook follows, as that session read it,
+// and the hook's copy adds qory.hook_session with report, the path of the hook's report
+// file, notes, the path of an enrich hook's notes file, "" for another hook, and previous,
+// the path of the hook's previous_findings, "" for none. The wall
+// shows those files at the same paths. The copy's qory.hook_notes is taken, the run's notes
+// so far. The files of its qory.hook_notes and qory.start_hooks go into home too, see
+// [writeBeside].
+func (r *codeRun) writeHookInputs(home string, agent qoryInputs, report, notes, previous string, taken []hookNote) error {
+	agent.HookSession = &hookSession{Report: report, Notes: notes, PreviousFindings: previous}
+	agent.HookNotes = taken
+	data, outputs, err := r.agentInputs(agent)
+	if err != nil {
+		return err
+	}
+	if _, err := writeBeside(home, agent, nil); err != nil {
+		return err
+	}
+	_, err = copyInputs(home, data, outputs)
+	return err
 }
 
 // createFile writes data to a new file at path, mode 0600. A file at path stops it.

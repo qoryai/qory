@@ -17,6 +17,7 @@ package amp
 import (
 	"github.com/qoryai/qory/internal/compose"
 	"github.com/qoryai/qory/internal/render"
+	"github.com/qoryai/qory/internal/runtimeinstall"
 )
 
 // Runtime is the target.runtime value for Amp, and the name of its directory in the home.
@@ -29,6 +30,9 @@ func init() { render.Register(amp{}) }
 
 // Name is the target.runtime value.
 func (amp) Name() string { return Runtime }
+
+// Title is the program's name as a person reads it.
+func (amp) Title() string { return runtimeinstall.DisplayName(Runtime) }
 
 // Links are the hard links .amp, for the settings, and .agents/skills, plus a soft
 // AGENTS.md at the checkout root, left out when the compose produced no instructions.

@@ -347,6 +347,30 @@ type Headless interface {
 	HeadlessArgs(kind, name, arg, in string) ([]string, bool)
 }
 
+// Titled is a [Runtime] with a name for people, such as Claude Code for claude.
+type Titled interface {
+	// Title is the program's name as a person reads it.
+	Title() string
+}
+
+// TitleOf is rt's [Titled.Title], or its name for a runtime with none.
+func TitleOf(rt Runtime) string {
+	if t, ok := rt.(Titled); ok {
+		return t.Title()
+	}
+	return rt.Name()
+}
+
+// HookStarter is a [Headless] runtime that starts the session of an agent hook, whose main
+// agent is the hook's agent. A runtime that does not implement it starts no such session,
+// and the hook is red.
+type HookStarter interface {
+	// HookArgs are the arguments after the launch's that run prompt with agent, the hook's
+	// agent as the runtime registers it, as the main agent, and exit, with in as at
+	// [Headless.HeadlessArgs].
+	HookArgs(agent, prompt, in string) []string
+}
+
 // PromptReader is a [Headless] runtime that reads back the command at the start of the
 // prompt of a run's arguments, in the form of its [Headless.HeadlessArgs]: how a run with
 // no run code finds its workflow. A runtime that does not implement it has no such read.

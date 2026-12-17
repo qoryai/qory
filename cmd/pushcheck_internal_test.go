@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/qoryai/forager/link"
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/forager/wall"
 	"github.com/qoryai/qory/internal/compose"
@@ -875,6 +876,85 @@ func TestTheVerdictRuleOfARunFollowsTheSession(t *testing.T) {
 	refused("review join, another POST", p, other, false)
 	p.joined()
 	refused("after the join of a review session", p, verdict("changes-requested"), true)
+}
+
+// TestAHookSessionStoresNothing checks the rule of a hook session: while one runs, every
+// POST is refused with the line of [pushcheck.HookSessionPost], with or without the verdict
+// rule, before the checker. In every other mode, and with no session, a POST reaches the
+// checker: a push with a file named twice gets the checker's line, and a verdict and a
+// withdrawal, which the checker passes, pass. A POST that carries the number of a hook
+// session is refused after that session's join, also while a later session runs.
+func TestAHookSessionStoresNothing(t *testing.T) {
+	const line = "Write your findings to the report file: a hook session records no verdict and pushes no artifact."
+	twice := session.RunAPIRequest{Path: "/artifacts", Body: []byte(`{"type":"build-plan","name":"main","files":[` +
+		`{"filename":"a.md","content_base64":"YQ=="},{"filename":"a.md","content_base64":"Yg=="}]}`)}
+	checks := func() *runPushChecks {
+		p := &runPushChecks{checker: &pushcheck.Checker{Checks: []compose.PushCheck{{Type: "build-plan"}}}, dispatched: true}
+		p.setInputs("/in/inputs.json", []byte(`{"qory":{}}`))
+		return p
+	}
+	requests := map[string]session.RunAPIRequest{"push with a file named twice": twice}
+	for name, req := range storingRequests {
+		requests[name] = req
+	}
+	for _, verdicts := range []bool{false, true} {
+		p := checks()
+		if verdicts {
+			p.limitVerdicts()
+		}
+		p.joiningHook(2)
+		for name, req := range requests {
+			r, err := p.runAPICheck(context.Background(), req)
+			if err != nil || r == nil || r.Message != line || r.Status != http.StatusUnprocessableEntity || r.Code != "push_check_failed" {
+				t.Errorf("a hook session, verdict rule %t: the %s got %+v, %v", verdicts, name, r, err)
+			}
+		}
+	}
+	modes := map[string]func(*runPushChecks){
+		"no session":     func(*runPushChecks) {},
+		"after the hook": func(p *runPushChecks) { p.joiningHook(2); p.joined() },
+		"joinNone":       func(p *runPushChecks) { p.joining(joinNone, nil, "") },
+		"joinJudges":     func(p *runPushChecks) { p.joining(joinJudges, nil, "") },
+		"joinReviews":    func(p *runPushChecks) { p.joining(joinReviews, nil, "") },
+	}
+	for mode, set := range modes {
+		p := checks()
+		set(p)
+		r, err := p.runAPICheck(context.Background(), twice)
+		if err != nil || r == nil || !strings.HasPrefix(r.Message, "Give each file a different name") {
+			t.Errorf("%s: the push with a file named twice got %+v, %v", mode, r, err)
+		}
+		for _, name := range []string{"verdict", "withdrawal"} {
+			if r, err := p.runAPICheck(context.Background(), storingRequests[name]); r != nil || err != nil {
+				t.Errorf("%s: the %s got %+v, %v", mode, name, r, err)
+			}
+		}
+	}
+
+	from := func(n string) session.RunAPIRequest {
+		req := twice
+		req.Header = http.Header{link.QorySessionHeader: {n}}
+		return req
+	}
+	p := checks()
+	p.joiningHook(2)
+	p.joined()
+	p.joining(joinJudges, nil, "")
+	if r, err := p.runAPICheck(context.Background(), from("2")); err != nil || r == nil || r.Message != line {
+		t.Errorf("during session 3, the POST of hook session 2 got %+v, %v", r, err)
+	}
+	if r, err := p.runAPICheck(context.Background(), from("3")); err != nil || r == nil || !strings.HasPrefix(r.Message, "Give each file a different name") {
+		t.Errorf("during session 3, its POST got %+v, %v", r, err)
+	}
+	p.joined()
+	p.joiningHook(4)
+	p.joined()
+	p.joining(joinJudges, nil, "")
+	for _, n := range []string{"2", "4"} {
+		if r, err := p.runAPICheck(context.Background(), from(n)); err != nil || r == nil || r.Message != line {
+			t.Errorf("during session 5, the POST of hook session %s got %+v, %v", n, r, err)
+		}
+	}
 }
 
 // TestAPushCheckGetsTheWorkflowOfTheSessionThatRuns is a push check of session 1's

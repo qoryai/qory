@@ -754,6 +754,69 @@ func TestAnAgentsVerdictStandsOverARedSuite(t *testing.T) {
 	}
 }
 
+// TestASuiteWithFindingsSendsTheVerdictOfTheFindings: with findings, a red suite raises the
+// finding suite, and qory sends the verdict from the stage's open blocking findings:
+// changes-requested with no points over none or passed; nothing over changes-requested;
+// escalate with the suite's point over escalate; nothing in a session that does not judge.
+// A green suite that closes the last open blocking finding sends passed when the session
+// recorded none, since the run API refused its passed while the finding was open.
+func TestASuiteWithFindingsSendsTheVerdictOfTheFindings(t *testing.T) {
+	const suitePointText = `{"text":"The full suite failed: its command exited with status 1.","action":"run_again"}`
+	for _, c := range []struct {
+		name, agent string
+		green, open bool
+		notJudging  bool
+		event, want string
+	}{
+		{"red, no verdict", "", false, false, false, eventRaise, `{"verdict":"changes-requested"}`},
+		{"red over passed", `{"verdict":"passed"}`, false, false, false, eventRaise, `{"verdict":"changes-requested"}`},
+		{"red over changes-requested", `{"verdict":"changes-requested"}`, false, false, false, eventRaise, ""},
+		{"red over escalate", `{"verdict":"escalate","points":[{"text":"Pick one.","action":"answer","question":"q1"}]}`, false, false, false, eventRaise,
+			`{"verdict":"escalate","points":[{"text":"Pick one.","action":"answer","question":"q1"},` + suitePointText + `]}`},
+		{"red in a session that does not judge", "", false, false, true, eventRaise, ""},
+		{"green after a refused passed", "", true, true, false, eventCloseFixed, `{"verdict":"passed"}`},
+		{"green after a refused passed, in a session that does not judge", "", true, true, true, eventCloseFixed, ""},
+		{"green over passed", `{"verdict":"passed"}`, true, true, false, eventCloseFixed, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHelper(t)
+			fake := newFakeApiary()
+			if c.open {
+				open := suiteFinding()
+				open.Stage = buildStage
+				fake.findings = []contracts.Finding{open}
+			}
+			var snapshot runapi.Snapshot
+			if err := json.Unmarshal([]byte(`{"stage":{"id":"st_8w3k0q9t2v","name":"Build","slug":"build","round":1,"rounds":2,"state":null}}`), &snapshot); err != nil {
+				t.Fatal(err)
+			}
+			h.suiteRun.findings = &findingsRun{poster: newFindingsPoster(fake), run: h.suiteRun.run, runID: "r1", code: &codeRun{snapshot: &snapshot}, target: ledgerTarget}
+			h.suiteRun.judges = !c.notJudging
+			if c.agent != "" {
+				h.api.add(fakeVersion{artifact: "verdict", name: "main", number: 1, runID: "r1", file: "verdict.json", content: c.agent})
+			}
+			writeEvents(t, h.runDir, afterStarted(3, 2), afterExited(4, 2))
+			end := ranRed(t, h)
+			if c.green {
+				end = &session.AfterResult{Step: 2, State: event.StateSucceeded}
+			}
+			if got, err := h.after(end, succeeded); err != nil || got != succeeded {
+				t.Fatalf("outcome %+v, error %v", got, err)
+			}
+			if len(fake.bodies) != 1 || len(fake.bodies[0].Events) != 1 || fake.bodies[0].Events[0].Kind != c.event || fake.bodies[0].Events[0].By != checkSuite {
+				t.Errorf("the posts are %+v, want one %s by suite", fake.bodies, c.event)
+			}
+			posted := h.api.verdicts()
+			switch {
+			case c.want == "" && len(posted) != 0:
+				t.Errorf("posted %q, want nothing", posted)
+			case c.want != "" && (len(posted) != 1 || posted[0] != c.want):
+				t.Errorf("posted %q, want %s", posted, c.want)
+			}
+		})
+	}
+}
+
 // TestAVerdictMemberInAnotherCaseIsNotRead reads the agent's verdict.json with a second
 // member written in another case, such as "Verdict", "Points", or "Text" in a point,
 // before and after the defined one: the verdict keeps the defined members' values. A
@@ -939,26 +1002,27 @@ func TestAStopDuringTheAfterStepClosesTheRunCancelled(t *testing.T) {
 }
 
 // TestAStopDuringTheAfterStepPostsTheFindingOfTheSuite: a stop that cuts the suite of a
-// session that succeeded posts the red verdict first, then raises the check finding
-// suite. Each post is limited to 5 seconds: the verdict takes 1.2 seconds, and the post of
-// the finding still has more than 4.5 seconds left.
+// session that succeeded raises the check finding suite first, then sends the verdict from
+// the findings: changes-requested with no points. Each post is limited to 5 seconds: the
+// post of the finding takes 1.2 seconds, and the verdict is still sent.
 func TestAStopDuringTheAfterStepPostsTheFindingOfTheSuite(t *testing.T) {
 	h := newHelper(t)
-	h.api.verdictDelay = 1200 * time.Millisecond
 	fake := newFakeApiary()
 	var snapshot runapi.Snapshot
 	if err := json.Unmarshal([]byte(`{"stage":{"id":"st_8w3k0q9t2v","name":"Build","slug":"build","round":1,"rounds":2,"state":null}}`), &snapshot); err != nil {
 		t.Fatal(err)
 	}
-	var verdictsBefore int
+	verdictsBefore := -1
 	var left time.Duration
 	fake.onPost = func(ctx context.Context) {
 		verdictsBefore = len(h.api.verdicts())
 		if deadline, ok := ctx.Deadline(); ok {
 			left = time.Until(deadline)
 		}
+		time.Sleep(1200 * time.Millisecond)
 	}
 	h.suiteRun.findings = &findingsRun{poster: newFindingsPoster(fake), run: h.suiteRun.run, code: &codeRun{snapshot: &snapshot}, target: ledgerTarget}
+	h.suiteRun.judges = true
 	h.state(t, "ran "+suiteSHA)
 	if _, err := h.after(&session.AfterResult{Step: 2, State: event.StateCancelled, ExitCode: -1}, succeeded); ExitCode(err) != 1 {
 		t.Fatalf("exit status %d, want 1", ExitCode(err))
@@ -970,8 +1034,8 @@ func TestAStopDuringTheAfterStepPostsTheFindingOfTheSuite(t *testing.T) {
 	if e.Kind != eventRaise || e.By != checkSuite || e.Stage != buildStage || e.Point != textPointStopped {
 		t.Errorf("the event is %+v, want a raise of suite on the stage %s with the point of a stopped suite", e, buildStage)
 	}
-	if len(h.api.verdicts()) != 1 || verdictsBefore != 1 {
-		t.Errorf("%d verdicts posted, %d before the finding, want 1 and 1", len(h.api.verdicts()), verdictsBefore)
+	if got := h.api.verdicts(); len(got) != 1 || got[0] != `{"verdict":"changes-requested"}` || verdictsBefore != 0 {
+		t.Errorf("the verdicts %q, %d before the finding, want changes-requested with no points after it", got, verdictsBefore)
 	}
 	if left < 4500*time.Millisecond {
 		t.Errorf("the post of the finding had %v left, want a limit of 5 seconds for each post", left)
@@ -979,8 +1043,8 @@ func TestAStopDuringTheAfterStepPostsTheFindingOfTheSuite(t *testing.T) {
 }
 
 // TestAStopDuringTheAfterStepStopsWithTheCauseOfTheFinding: a finding of the suite that
-// cannot be posted prints the cause first, with the code is used, and the verdict was
-// posted before it.
+// cannot be posted prints the cause, with the code is used, and the red verdict is posted
+// after it, as in a run with no findings.
 func TestAStopDuringTheAfterStepStopsWithTheCauseOfTheFinding(t *testing.T) {
 	h := newHelper(t)
 	fake := newFakeApiary()
@@ -998,10 +1062,14 @@ func TestAStopDuringTheAfterStepStopsWithTheCauseOfTheFinding(t *testing.T) {
 	if _, err := h.after(&session.AfterResult{Step: 2, State: event.StateCancelled, ExitCode: -1}, succeeded); ExitCode(err) != 1 {
 		t.Fatalf("exit status %d, want 1", ExitCode(err))
 	}
-	last := said[len(said)-1]
-	first, _, _ := strings.Cut(last, "\n")
-	if first != "Findings batch 1 of 1 is not stored, so the session did not end" || !strings.HasSuffix(last, codeUsed) || len(h.api.verdicts()) != 1 {
-		t.Errorf("the last line is %q with %d verdicts, want the cause first and the verdict posted", last, len(h.api.verdicts()))
+	if len(said) < 2 {
+		t.Fatalf("the lines are %q, want the cause and the verdict", said)
+	}
+	cause := said[len(said)-2]
+	first, _, _ := strings.Cut(cause, "\n")
+	if first != "Findings batch 1 of 1 is not stored, so the session did not end" || !strings.HasSuffix(cause, codeUsed) ||
+		said[len(said)-1] != "posted the verdict changes-requested for the full suite" || len(h.api.verdicts()) != 1 {
+		t.Errorf("the lines are %q with %d verdicts, want the cause, then the verdict posted", said, len(h.api.verdicts()))
 	}
 }
 

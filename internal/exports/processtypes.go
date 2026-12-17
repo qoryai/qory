@@ -91,6 +91,53 @@ func ProcessTypes(dir string) (types []ProcessType, ok bool) {
 	return types, true
 }
 
+// StageWorkflows returns the workflows of the stage whose id is stage in the process.yaml at
+// the root of the module folder dir, read as [ProcessTypes] reads it: each workflow of the
+// stage's sequence, a loop's body included, once, in their order. It reads the stages of a
+// qory.process/v1 document, process.stages, and of a qory.process/v2 one, the stages of each
+// process of process.processes. ok is false when the folder has no such file, and when the
+// file cannot be read or decoded or has an alias. workflows is nil when no stage has the id.
+func StageWorkflows(dir, stage string) (workflows []string, ok bool) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, false
+	}
+	defer root.Close()
+	data, err := root.ReadFile(ProcessFileName)
+	if err != nil || RefuseAliases(ProcessFileName, data) != nil {
+		return nil, false
+	}
+	var f struct {
+		Process yaml.Node `yaml:"process"`
+	}
+	if err := yaml.Unmarshal(data, &f); err != nil {
+		return nil, false
+	}
+	lists := []*yaml.Node{value(&f.Process, "stages")}
+	if processes := value(&f.Process, "processes"); processes != nil && processes.Kind == yaml.SequenceNode {
+		for _, p := range processes.Content {
+			lists = append(lists, value(p, "stages"))
+		}
+	}
+	for _, list := range lists {
+		if list == nil || list.Kind != yaml.SequenceNode {
+			continue
+		}
+		for _, s := range list.Content {
+			if id := value(s, "id"); id == nil || id.Kind != yaml.ScalarNode || id.Value != stage {
+				continue
+			}
+			for _, ref := range stageWorkflows(s) {
+				if ref.name.Kind == yaml.ScalarNode && !slices.Contains(workflows, ref.name.Value) {
+					workflows = append(workflows, ref.name.Value)
+				}
+			}
+			return workflows, true
+		}
+	}
+	return nil, true
+}
+
 // fillMarks is each top-level member of schema, a decoded JSON Schema, whose [fillKey] is a
 // string, with that string; nil for none.
 func fillMarks(schema any) map[string]string {

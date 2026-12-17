@@ -1,0 +1,11 @@
+process:
+  schema: qory.process/v1
+  stages:
+    - id: st_0000000001
+      name: Build
+      sequence: [{workflow: hello}]
+    - id: st_0000000002
+      name: Verify
+      sequence:
+        - workflow: record-demos
+        - workflow: verify-implementation

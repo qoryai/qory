@@ -900,6 +900,24 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// codexFrom is what a walled Codex run writes its Codex home from, set by the
 			// compose, see [walledCodexHome].
 			var codexFrom codexParts
+			// hookHomes are the homes of the agent hooks of the session composed last, see
+			// [buildHookHomes]; hookLaunchOf makes the launch of such a hook's session against
+			// its home, set by prepareLaunch; sessionAgent is the member qory of the inputs.json
+			// of the session that joined last, as writeSessionInputs wrote it, and sessionFresh
+			// whether that session started on a fresh agent home.
+			var hookHomes []hookHome
+			// enrichNotes is the notes of the run's enrich hooks, which every inputs.json after
+			// them lists, see [runNotes].
+			enrichNotes := &runNotes{}
+			var hookLaunchOf func(agent, home, reports string) (render.Launch, []string, error)
+			var sessionAgent qoryInputs
+			var sessionFresh bool
+			// gitHooks is the copy of the checkout's .git/hooks that a walled run from a run code
+			// takes before session 1's setup, see [takeGitHooks].
+			var gitHooks *gitHooksCopy
+			// serverNames are the names of the variables that the server set for the session that
+			// joined last, which an agent hook's session does not get, see [serverVariableNames].
+			var serverNames []string
 			// stepsBefore is before_session of session 1's workflow, set by its compose, nil
 			// when it declares none; snapshotPlans are the plan types of session 1's launch
 			// snapshot. steps is the plan of the steps before session 1, see
@@ -925,6 +943,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// outputs for outputs.json, set by prepareLaunch, which writeSessionInputs writes
 			// with the session's start values.
 			var inputsPending qoryInputs
+			// startsRan is the records of the start hooks that session 1 ran for the workflows of
+			// the run's stage, which a later session of one of them gets, see [openHooks].
+			var startsRan stageStarts
 			// previous is how the session before the next one ended, nil before session 2.
 			var previous *previousSession
 			// join is the spec of the session's join, after the image's switch, as
@@ -950,6 +971,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				q.MergeStart, q.UnfinishedMergeCommits = mergeInputs(branch)
 				q.RuntimeLimits = runtimeLimitsOf(inactivity)
 				q.PreviousSession = previous
+				q.HookNotes = enrichNotes.entries()
 				if fromCode != nil {
 					// Session 1 reads each folder's extensions; a later session writes the same.
 					if err := fromCode.readFolderExtensions(setupCtx, branch, cwd); err != nil {
@@ -992,20 +1014,36 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					}
 					agent = insideInputs(agent, inside)
 				}
+				sessionAgent = agent
+				// The files that inputs.json lists are beside it before it lists them.
+				if _, err := writeBeside(in, q, nil); err != nil {
+					return keyedError(fromCode, inputsNotWritten(err))
+				}
 				file, data, outputs, raw, err := fromCode.writeInputs(in, agent, q)
 				if err != nil {
 					return keyedError(fromCode, inputsNotWritten(err))
 				}
 				// Every push check gets --inputs: the harness reads the repository's commands there.
 				checks.setInputs(file, raw)
-				if name, err := copyInputs(at.home, data, outputs); err != nil {
+				// A home that is not this run's alone, from --home or harness.home, or an
+				// unwalled run's .qory/harness, keeps no copy once the run is over: a folder
+				// beside inputs.json that qory made goes also when a write into it fails, so
+				// the next run there finds none.
+				name, err := writeBeside(at.home, q, func(folder string) {
+					if runHome == "" {
+						copied := filepath.Join(at.home, folder)
+						cleanups = append(cleanups, func() { removeFolderCopy(copied, said) })
+					}
+				})
+				if err == nil {
+					name, err = copyInputs(at.home, data, outputs)
+				}
+				if err != nil {
 					if !dispatched {
 						return personsInputsNotCopied(at.home, name, err)
 					}
 					return keyedError(fromCode, inputsNotCopied(at.home, name, err))
 				}
-				// A home that is not this run's alone, from --home or harness.home, or an
-				// unwalled run's .qory/harness, keeps no copy once the run is over.
 				if runHome == "" {
 					for _, name := range []string{inputsFile, outputsFile} {
 						copied := filepath.Join(at.home, name)
@@ -1035,6 +1073,12 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						composing.writable = append(composing.writable, m.Path)
 					}
 				}
+				// Hooks run only in a run from a run code. The homes of the session's agent
+				// hooks lie beside its inputs folder.
+				composing.hookHomes = nil
+				if fromCode != nil {
+					composing.hookHomes = &hookHomesOf{workflow: fromCode.workflow, under: filepath.Dir(in), number: n}
+				}
 				c, err := composeForRun(w, composing, at, runtime, dispatched, walled)
 				if err != nil && composing.git != nil && composing.git.Named != nil {
 					return false, namedComposeError(err, composing.git.Named)
@@ -1045,6 +1089,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if err != nil {
 					return false, err
 				}
+				hookHomes = c.hookHomes
 				// The report on disk can be another run's by now, so the run reads what it composed.
 				rep, harness, workflows := c.rep, c.harness, c.workflows
 				if !later {
@@ -1128,6 +1173,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					// the path where session 1 read them, bound read-only.
 					if laterSteps {
 						inputsPending.StepResults = stepResults
+					}
+					if later {
+						inputsPending.StartHooks = startsRan.inputs(fromCode.workflow)
 					}
 				}
 				if fromCode != nil {
@@ -1414,6 +1462,40 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					spec.LaunchFixed, spec.LaunchDefaults = withCodexHome(spec.LaunchFixed, spec.LaunchDefaults)
 					codexFrom = c.codex
 				}
+				// The session of an agent hook after this session starts the hook's agent with the
+				// hook's prompt, from the hook's home, with the settings of the runtime's review
+				// guard, which let it write only reports, the hook's reports folder.
+				hookLaunchOf = func(agent, home, reports string) (render.Launch, []string, error) {
+					_, launch, err := resolveLaunch(rep, conf, name, home)
+					if err != nil {
+						return render.Launch{}, nil, err
+					}
+					starter, ok := renderer.(render.HookStarter)
+					if !ok {
+						return render.Launch{}, nil, fmt.Errorf(causeNoHookStart, render.TitleOf(renderer))
+					}
+					if dispatched {
+						launch.Args = dispatchedArgs(renderer, launch.Args)
+					}
+					extra := starter.HookArgs(render.AddressOf(renderer)("agents", agent), hookPrompt, in)
+					args := append(slices.Clone(launch.Args), extra...)
+					if s, ok := renderer.(render.SettingsInliner); ok {
+						guard, ok := render.ReviewGuard(renderer)
+						if !ok {
+							return render.Launch{}, nil, noReviewGuard(name)
+						}
+						folders := &reviewFolders{inputs: in, reports: reports, guard: guard}
+						if args, err = inlineSettings(s.SettingsFlag(), launch.Args, extra, home, at.root, folders, walled); err != nil {
+							return render.Launch{}, nil, err
+						}
+					}
+					if walled {
+						if args, err = walledArgs(renderer, args, home); err != nil {
+							return render.Launch{}, nil, err
+						}
+					}
+					return launch, args, nil
+				}
 				return freshHome, nil
 			}
 			// prepareSession makes the rest of the session's spec once its launch is made:
@@ -1428,6 +1510,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if !based {
 					onVariablesBase, based = spec.OnVariables, true
 				}
+				sessionFresh = freshHome
 				if wrapsAgentEnv(freshHome, walled) {
 					before := len(spec.Mounts)
 					done, err := wrapAgentEnv(&spec, hasRunAPI(run), link, said)
@@ -1444,6 +1527,63 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					spec.Written = writtenPlaces(at.root, spec.Mounts)
 				}
 				return nil
+			}
+			// hookSpecOf is the spec of the join of the agent hook whose home is home, after the
+			// session that joined last, see [hookJoinSpec], with the agent-env wrap and the Codex
+			// home of a session of the runtime, and the writable mount of reports, the hook's
+			// reports folder. number is the hook session's number, and limit its time limit. done
+			// removes the folders it made.
+			hookSpecOf := func(home hookHome, reports string, number int, limit time.Duration) (session.SessionSpec, func(), error) {
+				var dones []func()
+				done := func() {
+					for _, d := range slices.Backward(dones) {
+						d()
+					}
+				}
+				launch, args, err := hookLaunchOf(home.hook.Agent, home.dir, reports)
+				if err != nil {
+					return session.SessionSpec{}, done, err
+				}
+				s, err := hookJoinSpec(hookSpecParts{
+					spec: spec, sessionMounts: sessionMounts, home: at.home, root: at.root, workflow: fromCode.workflow,
+					runtime: name, img: run.Image(), launch: launch, args: args, onVariables: onVariablesBase, deny: serverNames,
+				}, home, limit)
+				if err != nil {
+					return session.SessionSpec{}, done, err
+				}
+				if renderer, _ := render.Lookup(name); walled {
+					if h, ok := renderer.(render.AgentHomer); ok {
+						s.LaunchFixed = withAgentHome(s.LaunchFixed, h.AgentHomeVariable())
+					}
+				}
+				if wrapsAgentEnv(sessionFresh, walled) {
+					d, err := wrapAgentEnv(&s, hasRunAPI(run), link, said)
+					if err != nil {
+						return session.SessionSpec{}, done, err
+					}
+					dones = append(dones, d)
+				}
+				// The hook's Codex home is new, beside the inputs folder, as its reports folder is.
+				if walled && name == codex.Runtime {
+					s.LaunchFixed, s.LaunchDefaults = withCodexHome(s.LaunchFixed, s.LaunchDefaults)
+					root := filepath.Join(filepath.Dir(in), fmt.Sprintf("hook-codex-%d", number))
+					if err := os.Mkdir(root, 0o700); err != nil {
+						return session.SessionSpec{}, done, err
+					}
+					dones = append(dones, func() {
+						if _, err := removeCodexHome(root, said); err == nil {
+							_ = os.Remove(root)
+						}
+					})
+					mounts, err := walledCodexHome(root, home.dir, at.root, s.Dir, s.Args, true, codexFrom)
+					if err != nil {
+						return session.SessionSpec{}, done, err
+					}
+					s.Mounts = append(s.Mounts, mounts...)
+				}
+				s.Mounts = append(s.Mounts, wall.Mount{Path: reports})
+				s.Written = writtenPlaces(at.root, s.Mounts)
+				return s.SessionSpec, done, nil
 			}
 			// stopped reports whether qory run was stopped or its setup passed setupDeadline.
 			stopped := func() bool {
@@ -2044,17 +2184,38 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				said("the record is in " + record)
 				return reported(&exitError{code: exitTimeout})
 			}
+			// number is the number the gateway gives the session that joins next, set by the
+			// session loop.
+			var number int
 			// hooksOf opens the hooks of session n, see [openHooks]. A run with no run code
 			// has none.
 			hooksOf := func(n int) (*sessionHooks, error) {
 				if fromCode == nil {
 					return nil, nil
 				}
+				enrichNotes.under = filepath.Dir(in)
+				// Session 1 runs the start hooks of the workflows of the run's stage too.
+				var stage []string
+				if n == 1 && composing.launched != nil {
+					stage = harnessStage(*composing.launched, fromCode.process)
+				}
 				// The hooks at session 1's start end at the setup's limit, as its other steps do.
 				return openHooks(setupCtx, hookSetup{
 					run: run, spec: &spec, runID: spec.RunID, walled: walled, home: at.home, checkout: at.root,
 					workflow: fromCode.workflow, number: n, commit: hookHead.head(at.root), stderr: streams.errOut, said: said,
-					starting: func() { enter(stepStartHooks) }, again: again,
+					starting: func() { enter(stepStartHooks) }, again: again, findings: findings, judges: sessionJudges && !reviewJoin,
+					reviewJoin: reviewJoin, stage: stage, ran: &startsRan,
+					agents: &hookAgents{
+						homes: hookHomes, next: &number, route: route, checks: checks, under: filepath.Dir(in), gitHooks: gitHooks,
+						inputs: func(home, report, notes, previous string) error {
+							return fromCode.writeHookInputs(home, sessionAgent, report, notes, previous, enrichNotes.entries())
+						},
+						spec: hookSpecOf,
+						join: func(ctx context.Context, s session.SessionSpec) (*session.Result, error) {
+							return joinSession(run, ctx, s)
+						},
+					},
+					notes: enrichNotes,
 				})
 			}
 			// firstHooks is the hooks of session 1. The hooks at its start run after the fetch of
@@ -2109,9 +2270,15 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					}
 				}
 				// The session's inputs.json and outputs.json replace the ones before, in the
-				// inputs folder and in the home, which qory wrote and the compose would find.
+				// inputs folder and in the home, which qory wrote and the compose would find,
+				// and so do the copies of the enrich hooks' notes.
 				for _, f := range []string{filepath.Join(in, inputsFile), filepath.Join(at.home, inputsFile), filepath.Join(in, outputsFile), filepath.Join(at.home, outputsFile)} {
 					if err := os.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
+						return &runLineError{keyedError(fromCode, inputsNotWritten(err))}
+					}
+				}
+				for _, dir := range []string{filepath.Join(in, hookNotesDir), filepath.Join(at.home, hookNotesDir), filepath.Join(in, startHooksDir), filepath.Join(at.home, startHooksDir)} {
+					if err := os.RemoveAll(dir); err != nil {
 						return &runLineError{keyedError(fromCode, inputsNotWritten(err))}
 					}
 				}
@@ -2394,6 +2561,10 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if prepErr == nil && walled {
 					prepErr = imageWork()
 				}
+				// The copy of .git/hooks is the checkout's before any agent ran.
+				if prepErr == nil && fromCode != nil && walled {
+					gitHooks = takeGitHooks(at.root, run.Dir())
+				}
 				if prepErr == nil {
 					firstHooks, prepErr = hooksOf(1)
 				}
@@ -2477,6 +2648,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				onVariables := spec.OnVariables
 				spec.OnVariables = func(a session.Applied) {
 					joined = true
+					serverNames = serverVariableNames(a)
 					if onVariables != nil {
 						onVariables(a)
 					}
@@ -2484,12 +2656,12 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			}
 			markJoined()
 			// number is the number the gateway gives the session that joins next: 1 for the
-			// run's first join, one more than the last session's after it. The route serves that
+			// run's first join, one more after each join, an agent hook's too. The route serves that
 			// number during the join. qory predicts it: Forager returns a session's number only
 			// in its join's result, once the session ended. A session the gateway numbered
-			// otherwise got 503 from the route for its requests, and ends the run failed after
-			// its join, see [textSessionNumber].
-			number := 1
+			// otherwise got 503 from the route for its requests, and in a shared run ends the run
+			// failed right after its join, see [textSessionNumber].
+			number = 1
 			var res *session.Result
 			var out session.Outcome
 			var suiteErr, pushErr, sessionErr error
@@ -2509,7 +2681,10 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			var laterTimedOut bool
 		sessions:
 			for {
+				// A pass that ends before its return context leaves nothing for the deferred call to
+				// end: cancelBack ends each context once.
 				cancelBack()
+				cancelBack = func() {}
 				joined = false
 				if merges != nil {
 					merges.result, merges.results, merges.err = preparation.MergeResult{}, nil, nil
@@ -2537,7 +2712,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						break
 					}
 				}
-				suites := openSuites(ctx, suiteSetup{findings: findings, branch: branch, run: run, spec: &spec, runID: spec.RunID, walled: walled, readOnly: readOnly || reviewJoin, fullSuite: fullSuiteOf(fromCode), commands: commands, folderCommands: fromCode.folderCommands(), extensions: extensions, said: said, last: lastSuite, heads: heads, session: number, readsFault: outputs != nil || copied != nil && copied.submits})
+				suites := openSuites(ctx, suiteSetup{findings: findings, judges: sessionJudges, branch: branch, run: run, spec: &spec, runID: spec.RunID, walled: walled, readOnly: readOnly || reviewJoin, fullSuite: fullSuiteOf(fromCode), commands: commands, folderCommands: fromCode.folderCommands(), extensions: extensions, said: said, last: lastSuite, heads: heads, session: number, readsFault: outputs != nil || copied != nil && copied.submits})
 				closeRoute := route.open(number)
 				// The session's time limit counts from the agent's start, here, see [sessionDeadline].
 				deadline := sessionDeadline(time.Now(), left)
@@ -2556,6 +2731,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						if reviewJoin {
 							reviewed = review.reviewed()
 						}
+						findings.noteSession(ctx)
 						// A push check of the session gets its workflow, and one between
 						// sessions none.
 						workflow := ""
@@ -2570,6 +2746,17 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					res, err = nil, joinErr
 				}
 				closeRoute()
+				// From here on number is the session that joins next: an agent hook's session, see
+				// [hookAgents], or the next session of the run.
+				joinedAs := number
+				number++
+				// number is the prediction that the route served during the join; in a shared run, a
+				// session the gateway numbered otherwise ends the run failed before an agent hook
+				// joins with the next prediction.
+				if fromCode != nil && fromCode.shared && res != nil && res.Session != joinedAs {
+					laterErr = &runLineError{fmt.Errorf(textSessionNumber, res.Session, joinedAs, codeUsed)}
+					break
+				}
 				out = sessionOutcome(res, err)
 				heads = headsOf(ctx, spec.Dir, branch)
 				// asked is how the session ended, as the next-session request sends it.
@@ -2613,6 +2800,17 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						out, suiteErr = hookOut, hookErr
 					}
 				}
+				// An agent hook's join that failed closes the run failed, as a session's does, and a
+				// hook's session that the gateway closed the run in, or that paused at the model key
+				// limit, ends the run as that session ended: with neither, no push and no request
+				// follow.
+				if hookErr := hooks.joinError(); hookErr != nil {
+					err, out = hookErr, sessionOutcome(nil, hookErr)
+				}
+				if ended := hooks.endedBy(); ended != nil {
+					res, out = ended, sessionOutcome(ended, nil)
+					asked = out
+				}
 				// pushWork is the push step of a run with an agent session that may write, see
 				// [keepsWork], before the close: Qory Apiary takes no version of a run that ended.
 				// The step runs under [pushContext], since a stop has ended ctx or spent the time
@@ -2638,7 +2836,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				// fails after the close changes only qory run's exit status: only the close proves
 				// that no container is left.
 				ending = pushEnding{session: out, limit: timeout}
-				pushes := !reviewJoin && keepsWork(fromCode, level, branch, outputs, res, err) && hooks.restored()
+				pushes := !reviewJoin && keepsWork(fromCode, level, branch, outputs, res, err) && hooks.restored() && hooks.endedBy() == nil
 				returns = copied != nil && !copied.readOnly && (err == nil && res != nil || joined)
 				if copied != nil {
 					copied.cutBy = func() string { return ending.cutLine(stopNow(), returnAfterSignal) }
@@ -2713,12 +2911,6 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					push != nil && push.ended != "" {
 					break
 				}
-				// number is the prediction that the route served during the join; a session the
-				// gateway numbered otherwise ends the run failed.
-				if res.Session != number {
-					laterErr = &runLineError{fmt.Errorf(textSessionNumber, res.Session, number, codeUsed)}
-					break
-				}
 				// The findings of the session are posted before the next-session request, which
 				// the verdict of a review round and the replies of a write session decide.
 				switch {
@@ -2770,8 +2962,6 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				case draftsRepository(fromCode, level, branch):
 					facts = provisioner.DraftFacts{DraftVersion: branch.Repositories[0].Commit, ChangeRequests: folderFacts(branch, nil, true)}
 				}
-				// From here on number is the session that joins next.
-				number = res.Session + 1
 				// No process of the session may push once Qory Apiary hears that it ended: before
 				// the request, the stop of a walled agent is proven, and a write run's setup
 				// container is removed. The push step did both for a session that keeps work.
@@ -3741,7 +3931,8 @@ func keyedError(fromCode *codeRun, err error) error {
 }
 
 // The lines of [inputsNotCopied]: the first line is the fix, the second the cause.
-// %[1]s is the file, inputs.json or outputs.json, and %[2]s the home.
+// %[1]s is the file, inputs.json or outputs.json, or the folder hook-notes or start-hooks,
+// and %[2]s the home.
 const (
 	textInputsCopyExists = "Remove %[1]s from the home or omit --home and harness.home, then take the work item in again.\n" +
 		"The home %[2]s has %[1]s, where qory writes the run's files. With no --home or harness.home, a run gets a home for that run alone"
@@ -3750,7 +3941,8 @@ const (
 )
 
 // inputsNotCopied is the error of a run from Qory Apiary whose copy of name, inputs.json
-// or outputs.json, could not be written into the home at home, see [copyInputs].
+// or outputs.json, or the folder hook-notes or start-hooks, could not be written into the
+// home at home, see [copyInputs] and [writeBeside].
 func inputsNotCopied(home, name string, err error) error {
 	if errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf(textInputsCopyExists+codeUsed, name, exports.Value(home, false))
@@ -3759,7 +3951,8 @@ func inputsNotCopied(home, name string, err error) error {
 }
 
 // The lines of [personsInputsNotCopied]: the first line is the fix, the second the cause.
-// %[1]s is the file, inputs.json or outputs.json, and %[2]s the home.
+// %[1]s is the file, inputs.json or outputs.json, or the folder hook-notes, and %[2]s the
+// home.
 const (
 	textPersonsInputsCopyExists = "Remove %[1]s from the harness home, then run the command again.\n" +
 		"The home %[2]s has %[1]s, where qory writes the run's files."
@@ -3781,6 +3974,14 @@ func personsInputsNotCopied(home, name string, err error) error {
 // when the run ends. report prints a line of qory run.
 func removeInputsCopy(copied string, report func(string)) {
 	if err := os.Remove(copied); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		report(fmt.Sprintf(textCopyNoRemove, exports.Value(copied, false), shownError(err)))
+	}
+}
+
+// removeFolderCopy is [removeInputsCopy] for copied, the folder [hookNotesDir] or
+// [startHooksDir] in such a home.
+func removeFolderCopy(copied string, report func(string)) {
+	if err := os.RemoveAll(copied); err != nil {
 		report(fmt.Sprintf(textCopyNoRemove, exports.Value(copied, false), shownError(err)))
 	}
 }

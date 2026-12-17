@@ -29,16 +29,18 @@ const (
 	// verificationType is the artifact type of the verification, see
 	// contracts/harness/v1/verification.schema.json.
 	verificationType = "verification"
-	// byVerification writes the events of the findings from the verification. The harness
-	// reserves the name, so no agent writes a report under it.
+	// byVerification writes the events of the check finding verification. The harness
+	// reserves the name, so no agent writes a report under it. The events of the finding of
+	// a criterion are by [byLockedChecks], and those of a scenario by byDemoEvidence.
 	byVerification = "verification"
+	byDemoEvidence = "demo-evidence"
 	// sourceCriterion and sourceScenario are the source kinds of the finding of an
 	// acceptance criterion and of a demo scenario, named by the criterion's or the
 	// scenario's id.
 	sourceCriterion = "criterion"
 	sourceScenario  = "scenario"
-	// byLockedChecks writes the events of the findings from the step results, and
-	// lockedCheck starts the name of the check of one step: locked-check-<step id>.
+	// byLockedChecks writes the events of the findings from the step results and of the
+	// findings of a criterion, and lockedCheck starts the name of the check of one step: locked-check-<step id>.
 	byLockedChecks = "locked-checks"
 	lockedCheck    = "locked-check-"
 )
@@ -241,6 +243,15 @@ func (w where) sourceFailed(r *refs, found contracts.Findings, by, kind, name st
 		contracts.FindingPlace{Quote: point}, point, problem, t.fix, proof)}
 }
 
+// bySource is the by of the events of a finding of the source kind from the verification:
+// [byLockedChecks] for a criterion, [byDemoEvidence] for a scenario.
+func bySource(kind string) string {
+	if kind == sourceScenario {
+		return byDemoEvidence
+	}
+	return byLockedChecks
+}
+
 // sourcePassed is a close_fixed by by, with the reason, for each open finding of the stage
 // whose source has kind and for whose name passed is true.
 func (w where) sourcePassed(found contracts.Findings, by, kind string, passed func(name string) bool, reason string) []contracts.FindingsPostEvent {
@@ -300,7 +311,7 @@ func (w where) verificationEvents(r *refs, found contracts.Findings, data []byte
 			failures = append(failures, f)
 			continue
 		}
-		fromSteps = append(fromSteps, w.sourceFailed(r, found, byVerification, f.kind, f.name, f.text)...)
+		fromSteps = append(fromSteps, w.sourceFailed(r, found, bySource(f.kind), f.kind, f.name, f.text)...)
 	}
 	if cause != "" {
 		fix := "Start the stage again from the work item so that Verify runs on this commit. If the finding comes back, read the cause in the log of Verify's session."
@@ -326,9 +337,9 @@ func (w where) verificationEvents(r *refs, found contracts.Findings, data []byte
 			continue
 		}
 		failed[f.kind+" "+f.name] = true
-		events = append(events, w.sourceFailed(r, found, byVerification, f.kind, f.name, f.text)...)
+		events = append(events, w.sourceFailed(r, found, bySource(f.kind), f.kind, f.name, f.text)...)
 	}
-	events = append(events, w.sourcePassed(found, byVerification, sourceCriterion, func(name string) bool {
+	events = append(events, w.sourcePassed(found, byLockedChecks, sourceCriterion, func(name string) bool {
 		return met[name] && !failed[sourceCriterion+" "+name]
 	}, "The verification of this commit records the criterion as met.")...)
 	// A criterion that the verification leaves out was not checked: its finding stays open,
@@ -339,13 +350,13 @@ func (w where) verificationEvents(r *refs, found contracts.Findings, data []byte
 			continue
 		}
 		if criteria.ids != nil && !slices.Contains(criteria.ids, n) {
-			events = append(events, contracts.FindingsPostEvent{Kind: eventCloseFixed, By: byVerification, ID: f.ID,
+			events = append(events, contracts.FindingsPostEvent{Kind: eventCloseFixed, By: byLockedChecks, ID: f.ID,
 				Reason: "The acceptance criteria no longer have this criterion."})
 			continue
 		}
-		events = append(events, contracts.FindingsPostEvent{Kind: eventRepeat, By: byVerification, ID: f.ID})
+		events = append(events, contracts.FindingsPostEvent{Kind: eventRepeat, By: byLockedChecks, ID: f.ID})
 	}
-	return append(events, w.sourcePassed(found, byVerification, sourceScenario, func(name string) bool {
+	return append(events, w.sourcePassed(found, byDemoEvidence, sourceScenario, func(name string) bool {
 		return !failed[sourceScenario+" "+name]
 	}, "The verification of this commit records no failure of the scenario.")...)
 }

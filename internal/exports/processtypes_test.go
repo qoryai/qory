@@ -191,3 +191,29 @@ func TestFirstBrokenPlaceIsThePointerOfTheFirstRule(t *testing.T) {
 		}
 	}
 }
+
+// TestStageWorkflowsFindsTheStageByItsID reads the process files of testdata in
+// qory.process/v1 and qory.process/v2, whose stage st_0000000002 runs record-demos, then
+// verify-implementation, then a loop of verify-implementation and review-verification:
+// each file gives the three workflows once, in their order. An id that no stage has, and
+// "", which the stage with no id does not match, give none; a folder with no process.yaml
+// is not ok.
+func TestStageWorkflowsFindsTheStageByItsID(t *testing.T) {
+	want := []string{"record-demos", "verify-implementation", "review-verification"}
+	for _, dir := range []string{"stage-v1", "stage-v2"} {
+		t.Run(dir, func(t *testing.T) {
+			dir := filepath.Join("testdata", dir)
+			if got, ok := exports.StageWorkflows(dir, "st_0000000002"); !ok || !reflect.DeepEqual(got, want) {
+				t.Errorf("the workflows %q, ok %v, want %q", got, ok, want)
+			}
+			for _, id := range []string{"st_0000000009", ""} {
+				if got, ok := exports.StageWorkflows(dir, id); !ok || got != nil {
+					t.Errorf("the stage %q: the workflows %q, ok %v", id, got, ok)
+				}
+			}
+		})
+	}
+	if _, ok := exports.StageWorkflows(t.TempDir(), "st_0000000002"); ok {
+		t.Error("a folder with no process.yaml is ok")
+	}
+}

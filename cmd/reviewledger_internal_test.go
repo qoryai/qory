@@ -10,6 +10,7 @@ import (
 
 	"github.com/qoryai/integrations/contracts"
 
+	"github.com/qoryai/qory/internal/hookrun"
 	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/reviewround"
 	"github.com/qoryai/qory/internal/runapi"
@@ -1390,5 +1391,166 @@ func TestANamedBaseIsListedInMustUnderstand(t *testing.T) {
 	}
 	if posts, err := postBatches(bases[:1], nil); err != nil || posts[0].MustUnderstand != nil {
 		t.Errorf("the working folder's base alone lists %v, %v", posts[0].MustUnderstand, err)
+	}
+}
+
+// TestARedStartHookRaisesItsFindingAndTheVerifyRoundCountsIt: a red required hook at a
+// session's start, such as before-matrix of Verify, raises a blocking finding hook-<index> as a
+// hook at the end does, with no id of the record. The round of the review after Verify counts
+// it as open blocking on Verify's stage and sends changes-requested; the same hook green
+// closes it.
+func TestARedStartHookRaisesItsFindingAndTheVerifyRoundCountsIt(t *testing.T) {
+	const verifyStage = "st_verify0001"
+	w := where{ledgerTarget, verifyStage}
+	red := hookrun.Record{Name: "matrix-ready.sh", Index: 4, At: "before-matrix", Kind: "check", Required: true, Verdict: hookrun.Red,
+		Reviewer: hookrun.Reviewer(4), Findings: []reviewround.Finding{{ID: "f1", Severity: reviewround.Blocking, Quote: "scripts/matrix-ready.sh",
+			Point: "The hook matrix-ready.sh failed: it exited with status 1.", Problem: "it exited with status 1", Fix: "Fix it.", Proof: "failing check: hook matrix-ready.sh exited 1"}}}
+	fake := newFakeApiary()
+	events, err := w.hookEvents(&refs{}, []hookrun.Record{red}, nil, contracts.Findings{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := shownEvents(events), []string{"raise hook-4 hook/hook-4"}; !slices.Equal(got, want) || events[0].ID != "" || events[0].Severity != reviewround.Blocking {
+		t.Fatalf("the events are %q, %+v, want %q, blocking, with no id", got, events, want)
+	}
+	answer := fake.apply(contracts.FindingsPost{Events: events})
+	if verdict, err := roundVerdict(verifyStage, &answer, contracts.Findings{}); err != nil || verdict != runapi.VerdictChangesRequested {
+		t.Errorf("the round's verdict is %q, %v, want changes-requested", verdict, err)
+	}
+	if verdict, err := roundVerdict(buildStage, &answer, contracts.Findings{}); err != nil || verdict != runapi.VerdictPassed {
+		t.Errorf("the verdict of Build's stage is %q, %v, want passed: the finding is Verify's", verdict, err)
+	}
+	green := red
+	green.Verdict, green.Findings = hookrun.Green, nil
+	events, err = w.hookEvents(&refs{}, []hookrun.Record{green}, nil, contracts.Findings{Findings: fake.findings})
+	if got, want := shownEvents(events), []string{"close_fixed hook-4 f1"}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("the green hook gave %q, %v, want %q", got, err, want)
+	}
+}
+
+// TestAnAgentHooksReportRaisesEachFinding: an agent hook's findings follow its report as a
+// reviewer's do. Red, it raises each finding, blocking and non-blocking, by hook-<index>,
+// with its place. Red again, its report repeats f1 by id and raises only its new finding.
+// Green, its report closes f1 as fixed and f3 as dismissed and raises a non-blocking
+// finding; f2, which it does not name, and another source's open blocking finding stay as
+// they are.
+func TestAnAgentHooksReportRaisesEachFinding(t *testing.T) {
+	blocking := newFinding("The licence of left-pad is not allowed.")
+	blocking.File, blocking.Line = "go.mod", 7
+	note := newFinding("The licence file has no year.")
+	note.Severity = reviewround.NonBlocking
+	agent := hookrun.Record{Name: "licence-reviewer", Index: 1, At: "after-hello", Kind: "review", Required: true, Verdict: hookrun.Red,
+		ExitCode: -1, Reviewer: hookrun.Reviewer(1), Findings: []reviewround.Finding{blocking, note}}
+	report := func(closes []reviewround.Close, findings ...reviewround.Finding) map[int]*reviewround.Report {
+		return map[int]*reviewround.Report{1: {Reviewer: "licence-reviewer", Findings: findings, Closes: closes}}
+	}
+	fake := newFakeApiary()
+	events, err := ledgerWhere.hookEvents(&refs{}, []hookrun.Record{agent}, report(nil, blocking, note), contracts.Findings{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := shownEvents(events), []string{"raise hook-1 hook/hook-1", "raise hook-1 hook/hook-1"}; !slices.Equal(got, want) {
+		t.Fatalf("the events are %q, want %q", got, want)
+	}
+	if e := events[0]; e.Severity != reviewround.Blocking || e.Point != blocking.Point || *e.Place != (contracts.FindingPlace{Quote: blocking.Quote, File: "go.mod", Line: 7}) {
+		t.Errorf("the first raise is %+v, want the blocking finding at go.mod:7", e)
+	}
+	if e := events[1]; e.Severity != reviewround.NonBlocking || e.Point != note.Point {
+		t.Errorf("the second raise is %+v, want the non-blocking finding", e)
+	}
+	post := contracts.FindingsPost{Events: events}
+	if err := post.Check(); err != nil {
+		t.Fatalf("the post does not pass the contract's check: %v", err)
+	}
+	fake.apply(post)
+
+	repeated := blocking
+	repeated.ID = "f1"
+	again := newFinding("The licence of right-pad is not allowed.")
+	events, err = ledgerWhere.hookEvents(&refs{}, []hookrun.Record{agent}, report(nil, repeated, again), contracts.Findings{Findings: fake.findings})
+	if got, want := shownEvents(events), []string{"repeat hook-1 f1", "raise hook-1 hook/hook-1"}; err != nil || !slices.Equal(got, want) || events[1].Point != again.Point {
+		t.Fatalf("red again: %q, %v, want %q with the new finding", got, err, want)
+	}
+	fake.apply(contracts.FindingsPost{Events: events})
+
+	other := apiaryFinding("f50", sourceReviewer, "code-reviewer", stateOpen)
+	found := contracts.Findings{Findings: append(slices.Clone(fake.findings), other)}
+	agent.Verdict, agent.Cause, agent.Findings = hookrun.Green, "", []reviewround.Finding{note}
+	closes := []reviewround.Close{{ID: "f1", State: reviewround.Fixed, Reason: "Fixed."}, {ID: "f3", State: reviewround.Dismissed, Reason: "Not true."}}
+	events, err = ledgerWhere.hookEvents(&refs{}, []hookrun.Record{agent}, report(closes, note), found)
+	if got, want := shownEvents(events), []string{"raise hook-1 hook/hook-1", "close_fixed hook-1 f1", "close_dismissed hook-1 f3"}; err != nil || !slices.Equal(got, want) || events[0].Severity != reviewround.NonBlocking {
+		t.Errorf("green: %q, %v, want %q with a non-blocking raise", got, err, want)
+	}
+}
+
+// TestAProgramHooksFindingFollowsItsOpenBlockingFindings: a hook whose findings qory wrote,
+// such as a program hook, repeats its open blocking finding when red and raises no second
+// one. With only a non-blocking finding open, as an agent hook's report may leave, it raises
+// its blocking finding. Green, it closes its own open blocking finding and no other source's.
+func TestAProgramHooksFindingFollowsItsOpenBlockingFindings(t *testing.T) {
+	program := hookrun.Record{Name: "check.sh", Index: 2, At: "after-hello", Kind: "check", Required: true, Verdict: hookrun.Red, ExitCode: 1,
+		Reviewer: hookrun.Reviewer(2), Findings: []reviewround.Finding{{ID: "f1", Severity: reviewround.Blocking, Quote: "scripts/check.sh",
+			Point: "The hook check.sh failed.", Problem: "it exited with status 1", Fix: "Fix it.", Proof: "failing check: check.sh exited 1"}}}
+	nonBlocking := apiaryFinding("f8", sourceHook, hookrun.Reviewer(2), stateOpen)
+	nonBlocking.Severity = reviewround.NonBlocking
+	open := apiaryFinding("f9", sourceHook, hookrun.Reviewer(2), stateOpen)
+	other := apiaryFinding("f10", sourceHook, hookrun.Reviewer(3), stateOpen)
+	for _, c := range []struct {
+		name  string
+		green bool
+		found contracts.Findings
+		want  []string
+	}{
+		{"red with an open blocking finding", false, listing(nonBlocking, open), []string{"repeat hook-2 f9"}},
+		{"red with only a non-blocking finding open", false, listing(nonBlocking), []string{"raise hook-2 hook/hook-2"}},
+		{"green", true, listing(nonBlocking, open, other), []string{"close_fixed hook-2 f9"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rec := program
+			if c.green {
+				rec.Verdict, rec.Findings = hookrun.Green, nil
+			}
+			events, err := ledgerWhere.hookEvents(&refs{}, []hookrun.Record{rec}, nil, c.found)
+			if got := shownEvents(events); err != nil || !slices.Equal(got, c.want) {
+				t.Errorf("the events are %q, %v, want %q", got, err, c.want)
+			}
+			if !c.green && len(events) == 1 && events[0].Kind == eventRaise && (events[0].ID != "" || events[0].Severity != reviewround.Blocking) {
+				t.Errorf("the raise is %+v, want a blocking one with no id", events[0])
+			}
+		})
+	}
+}
+
+// TestAnAgentHooksPreviousFindingsHoldOnlyItsOwn: previous_findings of the agent hook
+// hook-1 holds its findings of the stage, open and closed by a run, and no finding of
+// another hook, of a reviewer or of another stage; owned has the same ids.
+func TestAnAgentHooksPreviousFindingsHoldOnlyItsOwn(t *testing.T) {
+	otherStage := apiaryFinding("f5", sourceHook, hookrun.Reviewer(1), stateOpen)
+	otherStage.Stage = verifyStage
+	got := listing(
+		apiaryFinding("f1", sourceHook, hookrun.Reviewer(1), stateOpen),
+		apiaryFinding("f2", sourceHook, hookrun.Reviewer(1), stateFixed, stored("closed_fixed", hookrun.Reviewer(1), 1, "Fixed.")),
+		apiaryFinding("f3", sourceHook, hookrun.Reviewer(2), stateOpen),
+		apiaryFinding("f4", sourceReviewer, hookrun.Reviewer(1), stateOpen),
+		otherStage,
+	)
+	data, err := previousFindingsOf(2, buildStage, sourceHook, []string{hookrun.Reviewer(1)}, got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file findingsFile
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, f := range file.Findings {
+		ids = append(ids, f.ID+" "+f.State+" "+f.Source.Kind+"/"+f.Source.Name)
+	}
+	if want := []string{"f1 open hook/hook-1", "f2 fixed hook/hook-1"}; file.Round != 2 || !slices.Equal(ids, want) {
+		t.Errorf("round %d, findings %q, want round 2 and %q", file.Round, ids, want)
+	}
+	owned := ownedIDs(got, buildStage, sourceHook, hookrun.Reviewer(1))
+	if len(owned) != 2 || !owned["f1"] || !owned["f2"] {
+		t.Errorf("owned is %v, want f1 and f2", owned)
 	}
 }

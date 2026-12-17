@@ -65,6 +65,7 @@ import (
 	"github.com/qoryai/qory/internal/compose"
 	"github.com/qoryai/qory/internal/modelplace"
 	"github.com/qoryai/qory/internal/render"
+	"github.com/qoryai/qory/internal/runtimeinstall"
 )
 
 // Runtime is the target.runtime value for Claude Code, and the name of its directory in
@@ -95,6 +96,9 @@ func init() { render.Register(claude{}) }
 
 // Name is the target.runtime value.
 func (claude) Name() string { return Runtime }
+
+// Title is the program's name as a person reads it.
+func (claude) Title() string { return runtimeinstall.DisplayName(Runtime) }
 
 // Links are the hard link .claude, a directory link so the checkout's files in it stay,
 // without the plugin and the launch directory, which a checkout has no use for and whose

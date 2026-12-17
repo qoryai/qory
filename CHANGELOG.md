@@ -18,6 +18,12 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Added
 
+- An enrich hook writes notes in Markdown for the sessions after it: a program hook to the
+  path in `QORY_HOOK_NOTES`, an agent hook to `qory.hook_session.notes` of its
+  `inputs.json`. qory copies each non-empty notes file beside every later `inputs.json` of
+  the run, as `hook-notes/<session>-<index>.md`, and lists it in `qory.hook_notes`. A link,
+  or a file over 1 MiB, is not copied; `notes_skipped` in the hook's record gives the
+  reason.
 - A session's `inputs.json` has `qory.session_env`, the path of Forager's file of the
   session's environment as the session sees it.
 - A settings fragment can start node as `$QORY_NODE`, in a hook's `command` or in an element
@@ -441,10 +447,10 @@ release may change what an existing document does, and states it under Upgrading
 - `qory run` from a run code runs the workflow hooks of each session, as `hooks.json` lists
   them: the hooks at the session's end after the agent exited, when the session succeeded or
   its work is pushed, and before the push step; the hooks at the start of session 1 before the
-  setup commands. A hook at the start of a later session of a shared run is red and does not
-  run: such hooks are not built yet. Each program hook runs
-  from the file that `target_version` has, the commit that the run's fetch checked out, in
-  every session, so a program that a session or an earlier stage changed on the work
+  setup commands. qory runs start hooks once, before session 1, so a hook at the start of a
+  later session of a shared run that did not run at session 1 is red and does not run. Each
+  program hook runs from the file that `target_version` has, the commit that the
+  run's fetch checked out, in every session, so a program that a session or an earlier stage changed on the work
   item's branch does not run. It runs in a container of the
   run's image with no network, a read-only `.git` and `.qory`, with the read targets under
   `.qory`, for at most its timeout; qory restores the checkout after each hook. No hook
@@ -453,15 +459,25 @@ release may change what an existing document does, and states it under Upgrading
   hook that changes a submodule entry's folder, or leaves a pipe, a socket or a device in a
   folder that git does not ignore. So does one that changes a `.gitattributes` in an
   ignored folder with tracked files. A red required hook turns the verdict into
-  `changes-requested`, and an `escalate` stays `escalate`. An agent hook and a review hook
-  do not run and are red, with the line
-  `Agent hook <name> did not run: agent hooks are not built yet.` or
-  `Review hook <name> did not run: review hooks are not built yet.` Every hook of a run with
-  no wall is red. A stop while a hook runs posts no verdict. Each hook has a record in the
-  run's folder, `hooks/session-<n>.json`. The log keeps the first 64 KiB of a line of a
-  hook's output, masked, and ends a longer line with `[qory cut the rest of this line]`; a
-  secret that crosses the cut leaves none of its bytes in the log, unless the secret's text
-  has a run of `*`.
+  `changes-requested`, and an `escalate` stays `escalate`. An agent hook, and so every
+  review hook, runs as a session of the run before the push step. That session takes the
+  next session number and reads the checkout read-only with the session's model key. It
+  writes its report in the review form to the file at `qory.hook_session.report` of its
+  `inputs.json`, and the run API refuses every POST of it. The hook is red when its report
+  has a blocking finding, is missing or is not in the review form, or when its session
+  failed. Claude Code and Codex run agent hooks; on another runtime an agent hook is red.
+  Every hook of a run with no wall is red. A stop while a hook runs posts no verdict. Each
+  hook has a record in the run's folder, `hooks/session-<n>.json`. The log keeps the first
+  64 KiB of a line of a hook's output, masked, and ends a longer line with `[qory cut the
+  rest of this line]`; a secret that crosses the cut leaves none of its bytes in the log,
+  unless the secret's text has a run of `*`.
+- Session 1 of a run from a run code runs the start hooks of every workflow of the run's
+  stage, which qory finds by the documents' `process.stage` in the composed `process.yaml`,
+  `qory.process/v1` or `v2`. A later session of one of those workflows takes their records as
+  its own, and its `inputs.json` lists them in `qory.start_hooks`, `[{workflow, point, hook,
+  state, file}]`, with each record's file in `start-hooks/` beside it. The start hook of a
+  later session whose workflow is not in the stage stays red, with the line `The start hooks
+  of <workflow> do not run: it is not in this stage.`
 - A workflow entry of a stack takes `review_group`, the name of a group role:
   `workflows: {review-implementation: {review_group: reviewers}}`. A review session of the
   workflow expects a report from the members of the group `agents/<review_group>`. A
@@ -1553,6 +1569,19 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
+- A red full suite and a red required hook raise findings of the work item, and qory sends
+  the verdict from its open blocking findings, with no points. In a session whose workflow
+  has `judges: false`, they raise their findings, and qory sends no verdict, except over
+  `escalate`. The hooks of a review join raise their findings, and the round sends the
+  verdict, unless an agent hook of the join could not join. Verify's findings of a
+  criterion are by `locked-checks`, and of a scenario by `demo-evidence`.
+- An agent hook's session gets the hook's earlier findings of the stage in
+  `qory.hook_session.previous_findings`, in the form of `qory.review_session.previous_findings`.
+  The report of a required agent hook raises, repeats and closes the hook's findings, blocking
+  and non-blocking, by `hook-<index>`, as a reviewer's report does. When the hook did not
+  run, wrote no report or wrote one not in the review form, qory raises a blocking finding
+  by `hook-<index>-run`, which the hook's agent does not get; the hook's next valid report
+  closes it.
 - Before the next-session request, a walled run proves that the session's agent stopped, and
   a write run removes the setup container, also after a session that keeps no work. A
   failed proof or removal closes the run `failed` before the request.

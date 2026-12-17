@@ -24,6 +24,7 @@ package opencode
 import (
 	"github.com/qoryai/qory/internal/compose"
 	"github.com/qoryai/qory/internal/render"
+	"github.com/qoryai/qory/internal/runtimeinstall"
 )
 
 // Runtime is the target.runtime value for OpenCode, and the name of its directory in the
@@ -37,6 +38,9 @@ func init() { render.Register(opencode{}) }
 
 // Name is the target.runtime value.
 func (opencode) Name() string { return Runtime }
+
+// Title is the program's name as a person reads it.
+func (opencode) Title() string { return runtimeinstall.DisplayName(Runtime) }
 
 // Links are the hard links .opencode, for the agents, commands and hooks, and
 // .agents/skills, plus a soft opencode.json and a soft AGENTS.md at the checkout root.

@@ -17,6 +17,7 @@ import (
 
 	"github.com/qoryai/qory/internal/compose"
 	"github.com/qoryai/qory/internal/render"
+	"github.com/qoryai/qory/internal/runtimeinstall"
 )
 
 // Runtime is the target.runtime value for Goose, and the name of its directory in the
@@ -30,6 +31,9 @@ func init() { render.Register(goose{}) }
 
 // Name is the target.runtime value.
 func (goose) Name() string { return Runtime }
+
+// Title is the program's name as a person reads it.
+func (goose) Title() string { return runtimeinstall.DisplayName(Runtime) }
 
 // Links are the hard links .agents/skills and .agents/agents, the second pointing at the
 // agents directory the runtime writes, plus a soft AGENTS.md at the checkout root, left

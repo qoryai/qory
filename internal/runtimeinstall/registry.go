@@ -512,20 +512,34 @@ func (r *registry) note(ctx context.Context, version, answer string) {
 		return
 	}
 	r.noted, r.lastNote = true, t
-	subject := displayName(r.runtime)
+	subject := DisplayName(r.runtime)
 	if version != "newest" {
 		subject += " " + version
 	}
 	report(fmt.Sprintf("%s has not returned %s (%s); check pool.registry", r.host, subject, answer))
 }
 
-// displayName is the runtime's name as a person reads it.
-func displayName(runtime string) string {
+// DisplayName is the runtime's name as a person reads it, such as Claude Code for claude,
+// and the name itself for a runtime with no title. Each runtime of internal/render takes
+// its title from here.
+func DisplayName(runtime string) string {
 	switch runtime {
 	case "claude":
 		return "Claude Code"
 	case "codex":
 		return "Codex"
+	case "gemini":
+		return "Gemini CLI"
+	case "opencode":
+		return "OpenCode"
+	case "cursor":
+		return "Cursor"
+	case "copilot":
+		return "Copilot CLI"
+	case "amp":
+		return "Amp"
+	case "goose":
+		return "Goose"
 	}
 	return runtime
 }

@@ -67,8 +67,9 @@ func At(hooks []compose.Hook, workflow, pointAt string) []compose.Hook {
 // Record is the record of one hook of a session: its name, place and kind, its verdict, the
 // cause of a red verdict, and its findings. Reviewer and Findings have the form of a
 // reviewer's entry of a review report, [reviewround.ReviewerFindings], see [Record.Entry].
-// The point of each finding of a red required hook goes into the changes-requested verdict
-// of the session.
+// A required hook raises its findings in the work item's findings, by Reviewer; in a run
+// with no findings, the points of a red one go into the changes-requested verdict of the
+// session.
 type Record struct {
 	Name     string `json:"name"`
 	Index    int    `json:"index"`
@@ -82,6 +83,13 @@ type Record struct {
 	ExitCode int                   `json:"exit_code"`
 	Reviewer string                `json:"reviewer"`
 	Findings []reviewround.Finding `json:"findings"`
+	// Session is the number of an agent hook's session in the run, and Report the path of
+	// its report file; 0 and "" for a hook that ran no session.
+	Session int    `json:"session,omitempty"`
+	Report  string `json:"report,omitempty"`
+	// NotesSkipped is why qory did not copy the notes of an enrich hook, so no agent gets
+	// them, one line; "" when it copied them or the hook wrote none.
+	NotesSkipped string `json:"notes_skipped,omitempty"`
 }
 
 // Entry is the record's Reviewer and Findings in the form of a review report's entry.
@@ -92,6 +100,12 @@ func (r Record) Entry() reviewround.ReviewerFindings {
 // Reviewer is the reviewer's name of the hook at index of harness.hooks: hook-<index>, of the
 // form of a reviewer's name, which a hook's name need not have.
 func Reviewer(index int) string { return "hook-" + strconv.Itoa(index) }
+
+// RunName is the name of the findings that qory raises for the agent hook at index of
+// harness.hooks when it has no report to read, such as when the hook did not run or wrote
+// no report: hook-<index>-run. The hook's agent never gets them: its earlier findings are
+// those of [Reviewer], about the work.
+func RunName(index int) string { return Reviewer(index) + "-run" }
 
 // Records is the file of a session's hook records.
 type Records struct {

@@ -44,6 +44,7 @@ import (
 	"github.com/qoryai/qory/internal/modelplace"
 	"github.com/qoryai/qory/internal/module"
 	"github.com/qoryai/qory/internal/render"
+	"github.com/qoryai/qory/internal/runtimeinstall"
 )
 
 // Runtime is the target.runtime value for Codex CLI, and the name of its directory in the
@@ -57,6 +58,9 @@ func init() { render.Register(codex{}) }
 
 // Name is the target.runtime value.
 func (codex) Name() string { return Runtime }
+
+// Title is the program's name as a person reads it.
+func (codex) Title() string { return runtimeinstall.DisplayName(Runtime) }
 
 // Links are the hard links .codex, for config.toml and the agents, and .agents/skills,
 // plus a soft AGENTS.override.md for the instructions. Codex reads the override file
@@ -124,7 +128,11 @@ func (codex) Reserved() []render.Reserved {
 // model and the tier's effort, when the entry sets one, as model_reasoning_effort, and a
 // [features] table with shell_tool = false for an agent that declares no shell tool, see
 // [keepsShell]. A home composed for Codex and another runtime gets no tier, see
-// [render.AloneModel], and an agent whose tier has no map gets neither key.
+// [render.AloneModel], and an agent whose tier has no map gets neither key. In the home of
+// a session that runs as an agent, [compose.Result.Agent], config.toml also has that
+// agent's developer_instructions, model and model_reasoning_effort at the top level, and
+// features.shell_tool = false when the agent declares no shell tool, since Codex applies
+// an agent file only to an agent that a session starts.
 //
 // config.toml also gets features.unified_exec_tty = false, so the agent cannot start a
 // shell with a terminal and send it commands with write_stdin, for which Codex 0.170.0
@@ -167,7 +175,11 @@ func (codex) Render(res *compose.Result, dir, home string) error {
 			return err
 		}
 	}
-	err := render.WriteSettings(res, Runtime, dir, home, []string{"config.toml"}, func(file string, m map[string]any) {
+	runAs, err := mainRole(res)
+	if err != nil {
+		return err
+	}
+	err = render.WriteSettings(res, Runtime, dir, home, []string{"config.toml"}, func(file string, m map[string]any) {
 		if file != "config.toml" {
 			return
 		}
@@ -177,7 +189,16 @@ func (codex) Render(res *compose.Result, dir, home string) error {
 		render.PutServers(m, "mcp_servers", res.MCPFor(home))
 		render.DropEnv(m, setKey)
 		// A fragment may set neither features, web_search nor hooks.state, see [reservedKeys].
-		m["features"] = map[string]any{"unified_exec_tty": false}
+		features := map[string]any{"unified_exec_tty": false}
+		m["features"] = features
+		for _, key := range []string{"developer_instructions", "model", effortKey} {
+			if v, ok := runAs[key]; ok {
+				m[key] = v
+			}
+		}
+		if _, ok := runAs["features"]; ok {
+			features["shell_tool"] = false
+		}
 		m["web_search"] = "disabled"
 		hooks, _ := m["hooks"].(map[string]any)
 		fromJSON, _ := res.SettingsFor(Runtime, "hooks.json", home)["hooks"].(map[string]any)
@@ -197,27 +218,9 @@ func (codex) Render(res *compose.Result, dir, home string) error {
 		if e.Kind != "agents" {
 			continue
 		}
-		doc, err := render.ReadDocument(res, render.Bare, e.Path)
+		role, err := roleOf(res, e)
 		if err != nil {
 			return err
-		}
-		name := doc.String("name")
-		if name == "" {
-			name = e.Name
-		}
-		role := map[string]any{
-			"name":                   name,
-			"description":            doc.String("description"),
-			"developer_instructions": strings.TrimRight(doc.Body, "\n"),
-		}
-		if t, ok := res.Tiers[e.Tier]; ok {
-			role["model"] = t.Model
-			if t.Effort != "" {
-				role[effortKey] = t.Effort
-			}
-		}
-		if !keepsShell(doc.Front) {
-			role["features"] = map[string]any{"shell_tool": false}
 		}
 		data, err := render.EncodeTOML(role)
 		if err != nil {
@@ -236,6 +239,49 @@ func (codex) Render(res *compose.Result, dir, home string) error {
 		}
 	}
 	return nil
+}
+
+// roleOf is the table of agents/<name>.toml for e, a composed agent: its name, its
+// description, its body as developer_instructions, the model and effort of its tier when
+// the tier has a map, and features.shell_tool = false when it declares no shell tool.
+func roleOf(res *compose.Result, e compose.Entry) (map[string]any, error) {
+	doc, err := render.ReadDocument(res, render.Bare, e.Path)
+	if err != nil {
+		return nil, err
+	}
+	name := doc.String("name")
+	if name == "" {
+		name = e.Name
+	}
+	role := map[string]any{
+		"name":                   name,
+		"description":            doc.String("description"),
+		"developer_instructions": strings.TrimRight(doc.Body, "\n"),
+	}
+	if t, ok := res.Tiers[e.Tier]; ok {
+		role["model"] = t.Model
+		if t.Effort != "" {
+			role[effortKey] = t.Effort
+		}
+	}
+	if !keepsShell(doc.Front) {
+		role["features"] = map[string]any{"shell_tool": false}
+	}
+	return role, nil
+}
+
+// mainRole is the [roleOf] table of [compose.Result.Agent], the agent that the session
+// runs as; nil for a home that a workflow starts in.
+func mainRole(res *compose.Result) (map[string]any, error) {
+	if res.Agent == "" {
+		return nil, nil
+	}
+	for _, e := range res.Entries {
+		if e.Kind == "agents" && e.Name == res.Agent {
+			return roleOf(res, e)
+		}
+	}
+	return nil, fmt.Errorf("the harness has no agent %s", res.Agent)
 }
 
 // effortKey is the key of an agent file that Codex reads the agent's effort from, the

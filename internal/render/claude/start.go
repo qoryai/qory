@@ -17,6 +17,12 @@ func (claude) HeadlessArgs(kind, name, arg, in string) ([]string, bool) {
 	return []string{"--output-format", "stream-json", "--verbose", "--add-dir", in, "-p", "/" + name + " " + arg}, true
 }
 
+// HookArgs are [claude.HeadlessArgs] with prompt as it is and --agent, so the agent is
+// the session's main agent.
+func (claude) HookArgs(agent, prompt, in string) []string {
+	return []string{"--agent", agent, "--output-format", "stream-json", "--verbose", "--add-dir", in, "-p", prompt}
+}
+
 // flags is Claude Code's flags that take a value. -p, --print takes none, and --debug and
 // --tmux take one only after =. --teleport is left out: the reference does not show its
 // form. --betas is listed as One; if it took several words, a command right after it

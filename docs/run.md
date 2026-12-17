@@ -2423,9 +2423,20 @@ kind. Then a run of the step `workflow`:
   request](#work-on-a-persons-change-request)). A session of a workflow with steps before it also has `step_results`, the folder
   of their results (see [The steps before the
   session](#the-steps-before-the-session)), and so has the review session after it in a
-  run at `write-no-push` (see [A review after Verify](#a-review-after-verify)). `start_artifacts` is the folder of the session's
-  launch snapshot, `<in>/start-artifacts` (see [The scope check before the
-  push](#the-scope-check-before-the-push)). `agent_variables` is the variables, sorted, that
+  run at `write-no-push` (see [A review after Verify](#a-review-after-verify)). A later
+  session whose workflow's start hooks ran at session 1 has `start_hooks`, one entry per hook:
+  `{"workflow": "verify-implementation", "point": "before-matrix", "hook": "matrix.sh", "state":
+  "red", "file": "start-hooks/0.json"}`, with `state` `green` or `red`. `file` is the hook's
+  record, relative to the folder of that `inputs.json`: qory writes the folder `start-hooks`
+  beside each `inputs.json` that lists it, in `in/` and in the home (see [Hooks between
+  sessions](#hooks-between-sessions)). A session after an enrich hook that wrote notes has
+  `hook_notes`, one entry per notes file: `{"point": "after-implementation", "hook":
+  "context.sh", "file": "hook-notes/1-0.md"}`, with the folder `hook-notes` beside the
+  `inputs.json` (see [The notes of enrich hooks](#the-notes-of-enrich-hooks)). The session
+  of an agent hook also has `hook_session` (see [Agent hooks](#agent-hooks)).
+  `start_artifacts` is the folder of the session's launch snapshot, `<in>/start-artifacts`
+  (see [The scope check before the push](#the-scope-check-before-the-push)).
+  `agent_variables` is the variables, sorted, that
   any runtime with a descriptor in Forager's `runtimes.json` sets to mark a process as run
   by an agent, such as `CLAUDECODE`, or `[]` when none sets any. `session_env` is the path,
   as the session sees it, of Forager's file of the session's environment:
@@ -3626,6 +3637,11 @@ result is posted and the push step passed, qory sends the next-session request o
 gateway's link: the session's number, the state the session ended in, and its reason. qory
 sends no request after a session that ended `paused`, that a stop ended, that did not join,
 or whose push step failed or found the run ended; the run closes as that session ended.
+
+An agent hook at a session's end runs as a session too, and takes the next number (see
+[Agent hooks](#agent-hooks)). qory sends no next-session request for it. So with one agent
+hook after session 1, the hook's session is 2. After it, qory sends the request for session
+1, and the next session is session 3, whose `previous_session` is session 1.
 
 qory also sends a request before the first session, with `"session": 0` and `"state":
 null`, after the fetch and the compose, and after the merge of the base (see [The merge of
@@ -6051,6 +6067,10 @@ the first line and the cause on the next. A `passed` suite posts no verdict, and
 stands. A suite that did not pass makes qory post a verdict through the run API. That
 verdict never has the agent's `stage`, which comes only with `passed`.
 
+This section is for a run with no findings. A run with findings posts the finding `suite`,
+then the verdict from the findings; the tables below hold for it only over `escalate`, and
+for a cause the agent cannot fix.
+
 A red suite, whose command ran (`failed` or `timeout`):
 
 | The agent's newest verdict in this run | What qory posts |
@@ -6094,10 +6114,11 @@ qory cannot post the verdict, it closes the run `failed` and exits 1, so a verdi
 that the agent posted does not stand over a suite that did not pass. A call to the run API in
 this step that fails, such as the post or the read of the agent's verdict, closes the run with
 the end code `run_api_failed`. A post that a stop or a time limit cuts closes the run with no
-end code. A stop of `qory run` that cuts the step posts the red verdict with the point `The
-full suite did not finish: the run was stopped.`, with one request that has 5 seconds,
-then posts the finding `suite` of the run's findings with a second request that has 5
-seconds, which cover its GET of the findings and its POST together. qory closes the run
+end code. A stop of `qory run` that cuts the step posts the finding `suite` of the run's findings
+with one request that has 5 seconds, which cover its GET of the findings and its POST
+together, then the red verdict with the point `The full suite did not finish: the run was
+stopped.` with a second request that has 5 seconds. A run with findings sends the
+verdict from the findings instead, see [The findings of a run](#the-findings-of-a-run). qory closes the run
 `cancelled` with the reason `interrupted` and exit status 1, whether or not either post
 worked. qory checks each verdict against the verdict format before it posts it.
 
@@ -6181,16 +6202,31 @@ of the session's workflow:
 - a hook at a point with `at: end` runs after the agent exited and the suite's verdict is posted,
   before the push step, so its result counts before the session's verdict does;
 - a hook at a point with `at: start`, such as `before-matrix`, runs in session 1, the first
-  session of the run, whose workflow declares the point, such as verify-implementation: after
-  the fetch of the run's image and before the setup commands start the setup container, so no
-  process of the setup runs beside it. The hooks at session 1's start count in the setup's
+  session of the run: the start hooks of session 1's workflow, and those of every workflow of
+  the run's stage, a loop's body included. qory finds the stage by the id in the documents'
+  `process.stage`, among the stages of the composed `process.yaml`, `qory.process/v1` or
+  `qory.process/v2`. So when record-demos opens Verify's run, the `before-matrix` hooks of
+  verify-implementation run at session 1. They run after the fetch of the run's image and
+  before the setup commands start the setup container, so no process of the setup runs beside
+  them. The hooks at session 1's start count in the setup's
   limit of 30 minutes (see [Time limits](#time-limits)): a hook that runs at that limit is
   stopped and red, `it ran past the setup's limit`, and the run ends. Such a hook and a
   setup command in the setup container store nothing in Qory Apiary: no session runs yet, and Forager answers
   each request to the run API that no running session sent with 403
   `run_api_no_session`. The pushes from the session are checked as before.
-- in a later session of a shared run, a hook at its start is red, never skipped, and its
-  program does not run: `Hooks at the start of a later session do not run.`
+- the records of the start hooks that ran at session 1 for a later workflow are not session 1's:
+  they change no verdict of session 1. A later session whose answer names that workflow takes
+  them as its own, so a red required one changes its verdict, and its `inputs.json` lists them
+  in `qory.start_hooks` (see [What the run takes from the
+  response](#what-the-run-takes-from-the-response)).
+- qory runs start hooks once, before session 1. A hook at the start of a later session of a
+  shared run whose workflow's start hooks did not run at session 1 is red, never skipped, and
+  its program does not run: `The start hooks of verify-implementation do not run: it is not in
+  this stage.`, and the cause `its workflow is not in the run's stage`. That holds for a run
+  with no `process`, a stage id that the composed
+  `process.yaml` does not have, such as a stage added in Qory Apiary after the template was
+  taken, and a workflow that is not in the stage. qory reads the stage's sequence from the
+  composed file, so a sequence changed in Qory Apiary after the template was taken is not seen.
 
 A run with no run code runs no hook, also one whose `inputs.json` has `qory.workflow`. When qory
 cannot read `hooks.json`, or the file is not valid, the session does not join and the run closes
@@ -6335,22 +6371,19 @@ restores`. So does a restore after more than 16 new `.gitignore` files in nested
 match every file. The restore runs as qory's user; with a wall user that differs, a folder that the
 hook made can stay, and the restore fails.
 
-**Red hooks.** A hook is green when its program exits 0. It is red when the program exits with
-another status, runs past its limit, or its container does not start, and also:
+**Red hooks.** A program hook is green when its program exits 0. It is red when the program exits
+with another status, runs past its limit, or its container does not start. An agent hook is green
+or red by its report, see [Agent hooks](#agent-hooks). Also:
 
 - a container that did not start has the line `the hook <name> is red.`, with the cause on the
   next line: `its container did not start, or its program exited with status 125`. docker run exits
   125 for both, so no line of the output goes into the cause;
-
-- an agent hook (`agent` in place of `run`) is red, with
-  `Agent hook <name> did not run: agent hooks are not built yet.`, and a hook of kind `review`,
-  with `run` or `agent`, is red, with
-  `Review hook <name> did not run: review hooks are not built yet.`; neither is ever skipped, and
-  no program of theirs runs;
 - in a run with no wall every hook is red, with `Hook <name> is red: this stage runs with no
   wall.`; no hook runs on this machine.
 
-When a required hook is red, qory posts `changes-requested` with one `run_again` point per red
+In a run with findings, a red required hook raises its finding, and qory sends the verdict
+from the findings, as for the suite. In a run with no findings, or over the agent's
+`escalate`: when a required hook is red, qory posts `changes-requested` with one `run_again` point per red
 hook, such as `The hook check-licences.sh failed: it exited with status 1.`, by the rules of the
 full suite for a cause that the agent can fix: over no verdict or `passed`, the hooks' points; over
 the agent's `changes-requested`, the agent's points and the hooks'; an `escalate` stays
@@ -6367,7 +6400,84 @@ has one finding in the form of the review report (`review-report.schema.json`), 
 reviewer name `hook-<index>` and the proof `failing check: hook <name> exited <n>`, -1 for a hook
 with no exit status, followed by the cause, or `failing check: hook <name> ran past its limit of
 <n> seconds`. The records of the hooks at a session's start are in the same file, which is
-written also when the session does not join.
+written also when the session does not join. The record of an agent hook that ran a session also
+has `session`, the number of that session, and `report`, the path of its report file. Its findings
+are those of its report. With no report that qory can use, it has one finding that qory writes:
+with the fix `Run the hook <name> again in a run where it can start.` when the hook did not run,
+and `Run another round.` when its session ran.
+
+#### Agent hooks
+
+An agent hook (`agent` in place of `run`) runs as a session of the run. Every `review` hook is an
+agent hook. The compose refuses an agent hook at a start point.
+
+At a point with `at: end`, the hook runs after the session's agent exited and the suite's verdict
+is posted. It runs in the order of the session's end hooks, before the hooks' verdict and the
+push step. Its session:
+
+- takes the next session number, see [A run of several sessions](#a-run-of-several-sessions);
+- gets the session's model key, and the hook's limit as its time limit (see **Limit**);
+- reads the checkout read-only, with the session's home where the only agent is the hook's
+  agent and the only skills are those that agent reaches;
+- writes its report in the review form (`review-report.schema.json`) to the file at
+  `qory.hook_session.report` of its `inputs.json`, outside the checkout, with the hook's agent
+  as the reviewer;
+- stores nothing in Qory Apiary: the run API refuses every POST of the session.
+
+Before the hook's session joins, qory puts back `.git/hooks` as it was before session 1's setup,
+so git runs no program that the session's agent left there.
+
+The hook does not run, and is red, with `Hook <name> did not run, so it is red.` and a cause on
+the next line, such as:
+
+- `<runtime> runs no agent hook`, on a runtime other than Claude Code and Codex;
+- the error of the restore of `.git/hooks`, when it fails;
+- `qory could not read the stage's findings`.
+
+The hook's `inputs.json` is the session's, with `qory.hook_session`:
+
+- `report`, the path of the file that the hook writes its report to;
+- `notes`, for an enrich hook alone, the path of the file that it writes its notes to, see
+  [The notes of enrich hooks](#the-notes-of-enrich-hooks);
+- `previous_findings`, the path of `previous-findings.json`: the hook's findings of the stage, in
+  the form of `qory.review_session.previous_findings`. A hook with no findings yet, and a run with
+  no findings, has no such member.
+
+After its session, the hook is red in these cases, each with one line in the run's output. A
+report of another reviewer is not in the review form.
+
+- `the hook <name> is red: its report has a blocking finding`
+- `the hook <name> is red: it wrote no report`
+- `the hook <name> is red: its report is not in the review form`, and on the next line the cause
+- `the hook <name> is red: its session failed`
+
+After a session that failed, the later hooks still run. Two cases end the hooks:
+
+- qory cannot join the hook's session at all, and has no result of it. The hook is red, and no
+  hook runs after it. qory posts the hooks' verdict, and the run closes `failed` with no
+  next-session request.
+- the run ends during the hook's session: `the hook <name> is red: the run ended during its
+  session`. No hook runs after it, and qory posts nothing. No push and no next-session request
+  follow, and the run ends as that session ended.
+
+In a run with findings, a required agent hook's report raises, repeats and closes the hook's
+findings by `hook-<index>`, as a reviewer's report does (see [The findings of a
+run](#the-findings-of-a-run)). When qory has no report of the hook to use, such as when the hook
+did not run or wrote none, it raises a blocking finding by `hook-<index>-run`, or repeats the open
+one. That finding is not in the agent's `previous_findings`, and the hook's next valid report
+closes it.
+
+#### The notes of enrich hooks
+
+An enrich hook writes notes in Markdown for the agents that start after it. A program hook
+writes them to the path in `QORY_HOOK_NOTES`, in a folder outside the checkout. An agent hook
+writes them to the path in `qory.hook_session.notes`. qory copies a notes file that is not empty
+beside every `inputs.json` that it writes later in the run, as `hook-notes/<session>-<index>.md`,
+where `<session>` is the number of the session the hook ran at. It lists the copies in
+`qory.hook_notes`, `[{point, hook, file}]`, with `file` relative to the folder of that
+`inputs.json`. A later agent hook at the same session's end gets the notes too. qory copies no
+link and no file over 1 MiB; `notes_skipped` in the hook's record gives the reason, such as `The
+notes file is larger than 1 MiB, so no agent gets it.`
 
 ## Credentials the agent never has
 
@@ -8365,6 +8475,20 @@ qory sends no verdict after a post that failed.
   start or was stopped, repeats it while it is open, and closes it as fixed when the suite
   is green. qory posts it where it posts the verdict of the suite, so a session that did
   not succeed posts none.
+- Each red required program hook of a session raises the finding `hook-<index>`, source
+  kind `hook`, by `hook-<index>`, or repeats it while it is open; the hook green closes it as
+  fixed. A required agent hook's findings follow its report, see [Agent
+  hooks](#agent-hooks).
+- After qory posts the findings of the suite or the hooks, it sends the verdict from the
+  stage's open blocking findings, by the verdict that the session recorded:
+  `changes-requested` with no points over `passed` or none while one is open; `passed`
+  when none is left, the session recorded none, and the post closed a blocking finding;
+  nothing over `changes-requested`. Over `escalate`, or for a suite whose cause the agent
+  cannot fix, qory posts the suite's or the hooks' verdict as in a run with no findings.
+  qory sends each verdict once per session. For a session whose workflow has `judges:
+  false`, qory posts the findings of the suite and the hooks and sends no verdict, except
+  over `escalate`. For the hooks of a review join, qory posts their findings, and the round
+  sends the verdict; when an agent hook of the join could not join, qory sends it.
 - `open-findings.json` and `previous_findings` are each at most 64 MiB. A larger file is
   not written, and the run stops before the session. For `open-findings.json`, line 1 is
   `Close findings of the work item in Qory Apiary, then start the stage again` and line 2
@@ -8608,11 +8732,11 @@ them open:
 | The stage stored no verification | check `verification` | `verification` | `Verify stored no verification for this commit.` |
 | The newest verification of the stage is one that qory cannot read as a verification of the commit, see the list after this table | check `verification` | `verification` | `The stage has no verification of this commit that qory can read.` |
 | The newest verification of the stage has a `criteria_version` other than the version of the acceptance criteria that the run reads, see the paragraph after the list | check `verification` | `verification` | `Verify stored no verification of the newest acceptance criteria.` |
-| A row of `matrix` has the state `not_met` | criterion `<id>` | `verification` | `Acceptance criterion <id> is not met.` |
-| A criterion is in `not_verified` | criterion `<id>` | `verification` | `Acceptance criterion <id> was not verified.` |
+| A row of `matrix` has the state `not_met` | criterion `<id>` | `locked-checks` | `Acceptance criterion <id> is not met.` |
+| A criterion is in `not_verified` | criterion `<id>` | `locked-checks` | `Acceptance criterion <id> was not verified.` |
 | qory cannot read the file of the acceptance criteria that the run reads, see the paragraph after the list | check `verification` | `verification` | `The acceptance criteria could not be read.` |
-| A criterion of the acceptance criteria that the run reads, not removed, is in neither `matrix` nor `not_verified` | criterion `<id>` | `verification` | `Acceptance criterion <id> was not verified.` |
-| A scenario is in `failed_scenarios` | scenario `<id>` | `verification` | `Demo <id> failed.` |
+| A criterion of the acceptance criteria that the run reads, not removed, is in neither `matrix` nor `not_verified` | criterion `<id>` | `locked-checks` | `Acceptance criterion <id> was not verified.` |
+| A scenario is in `failed_scenarios` | scenario `<id>` | `demo-evidence` | `Demo <id> failed.` |
 | A locked check of the first pass did not succeed, see the second list | check `locked-check-<step id>` | `locked-checks` | see the list |
 
 qory cannot read a verification, and the problem of the finding has the cause, when:

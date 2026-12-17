@@ -194,6 +194,9 @@ func (f *fakeApiary) apply(post contracts.FindingsPost) contracts.FindingsPostAn
 			if f.findings[i].ID == e.ID {
 				f.findings[i].Events = append(f.findings[i].Events, contracts.FindingEvent{
 					Kind: storedKinds[e.Kind][0], Round: 1, Stage: f.findings[i].Stage, Actor: actor, Reason: e.Reason})
+				if e.Kind == eventCloseFixed {
+					f.findings[i].State = stateFixed
+				}
 			}
 		}
 	}

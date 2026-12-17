@@ -2,7 +2,9 @@ package cmd_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -187,8 +189,8 @@ func verdictAPI(p *pushRepo) *[]string {
 	return &verdicts
 }
 
-// TestARedHooksVerdictIsPostedBeforeTheNextSessionRequest is a shared run of two sessions
-// whose hook is red after each: the verdict of session n is posted before the n-th
+// TestARedHooksVerdictIsPostedBeforeTheNextSessionRequest is a shared run with no findings,
+// of two sessions whose hook is red after each: the verdict of session n is posted before the n-th
 // next-session request, the last of which ends the run.
 func TestARedHooksVerdictIsPostedBeforeTheNextSessionRequest(t *testing.T) {
 	p, requests := sharedPushRepo(t, laterAnswer(2, "claude", "example-provider-2", 30))
@@ -407,5 +409,145 @@ func TestALaterSessionsEndHookRunsTheProgramOfTheRunsStart(t *testing.T) {
 	r.wantsClose(t, event.StateSucceeded, 0)
 	if want := []string{program, program}; !slices.Equal(programs, want) {
 		t.Errorf("the hook ran the programs %q, want %q\n%s", programs, want, r.out)
+	}
+}
+
+// enrichPushHook is an enrich hook at the end of the workflow hello, which runs
+// scripts/notes.sh.
+var enrichPushHook = compose.Hook{
+	Workflow: "hello", At: "after-hello", PointAt: hookrun.PointEnd, Kind: "enrich", Name: "notes.sh",
+	Run: []string{"scripts/notes.sh"}, Required: true, TimeoutSeconds: 60, Index: 0,
+}
+
+// notesSeen is what one session of a run read of the enrich hooks' notes: qory.hook_notes of
+// the inputs.json of its home and of its inputs folder, and the file of each entry beside
+// each.
+type notesSeen struct {
+	home, in           string
+	homeFiles, inFiles []string
+}
+
+// seenNotes reads the notes that the session of spec gets, in its home and in its inputs
+// folder, the value of --add-dir.
+func seenNotes(t *testing.T, spec session.SessionSpec) notesSeen {
+	t.Helper()
+	in := ""
+	if i := slices.Index(spec.Args, "--add-dir"); i >= 0 && i+1 < len(spec.Args) {
+		in = spec.Args[i+1]
+	}
+	read := func(dir string) (string, []string) {
+		data, err := os.ReadFile(filepath.Join(dir, "inputs.json"))
+		if err != nil {
+			t.Errorf("the inputs.json in %s: %v", dir, err)
+			return "", nil
+		}
+		var doc struct {
+			Qory struct {
+				HookNotes json.RawMessage `json:"hook_notes"`
+			} `json:"qory"`
+		}
+		if err := json.Unmarshal(data, &doc); err != nil {
+			t.Fatal(err)
+		}
+		var entries []struct {
+			File string `json:"file"`
+		}
+		_ = json.Unmarshal(doc.Qory.HookNotes, &entries)
+		var files []string
+		for _, e := range entries {
+			copied, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(e.File)))
+			if err != nil {
+				t.Errorf("the notes of %s: %v", e.File, err)
+			}
+			files = append(files, string(copied))
+		}
+		return string(doc.Qory.HookNotes), files
+	}
+	var s notesSeen
+	s.home, s.homeFiles = read(spec.HarnessHome)
+	s.in, s.inFiles = read(in)
+	return s
+}
+
+// TestAnEnrichHooksNotesReachEveryLaterSession is a write run of three sessions whose enrich
+// hook at the end of hello writes notes after each session: session 2 gets the notes of
+// session 1's hook in qory.hook_notes, and session 3 those of sessions 1 and 2, each with
+// its copy beside inputs.json in the home and in the inputs folder; session 1 gets none.
+func TestAnEnrichHooksNotesReachEveryLaterSession(t *testing.T) {
+	t.Cleanup(cmd.SetReadHooks(func(string) ([]compose.Hook, error) { return []compose.Hook{enrichPushHook}, nil }))
+	ran := 0
+	t.Cleanup(cmd.SetHookEnv(func(env []string) int {
+		ran++
+		for _, e := range env {
+			if path, ok := strings.CutPrefix(e, "QORY_HOOK_NOTES="); ok {
+				writeFile(t, path, fmt.Sprintf("Notes of session %d.\n", ran))
+			}
+		}
+		return 0
+	}))
+	p, requests := sharedPushRepoWith(t, map[string]string{"scripts/notes.sh": "#!/bin/sh\n"}, nil,
+		laterAnswer(2, "claude", "example-provider-2", 30), laterAnswer(3, "claude", "example-provider-3", 30))
+	p.noOutput = true
+	var seen []notesSeen
+	p.mountsOf = func(spec session.SessionSpec) { seen = append(seen, seenNotes(t, spec)) }
+	joins := 0
+	r := p.run(t, func(d string) {
+		joins++
+		writeFile(t, filepath.Join(d, fmt.Sprintf("session-%d.txt", joins)), "work\n")
+		commitAll(t, d, "Add the work")
+	}, numbered())
+	if joins != 3 || requests() != 3 || ran != 3 {
+		t.Fatalf("%d joins, %d next-session requests and %d hooks, want 3 of each: %v\n%s", joins, requests(), ran, r.err, r.out)
+	}
+	r.wantsClose(t, event.StateSucceeded, 0)
+	if s := seen[0]; s.home != "" || s.in != "" {
+		t.Errorf("session 1 gets the notes %+v, want none", s)
+	}
+	const first = `{"point":"after-hello","hook":"notes.sh","file":"hook-notes/1-0.md"}`
+	const second = `{"point":"after-hello","hook":"notes.sh","file":"hook-notes/2-0.md"}`
+	wants := []struct {
+		entries string
+		files   []string
+	}{
+		{"[" + first + "]", []string{"Notes of session 1.\n"}},
+		{"[" + first + "," + second + "]", []string{"Notes of session 1.\n", "Notes of session 2.\n"}},
+	}
+	for i, s := range seen[1:] {
+		w := wants[i]
+		if s.home != w.entries || s.in != w.entries || !slices.Equal(s.homeFiles, w.files) || !slices.Equal(s.inFiles, w.files) {
+			t.Errorf("session %d gets the notes %+v, want %s with their copy in both folders", i+2, s, w.entries)
+		}
+	}
+}
+
+// TestAStartEnrichHooksNotesReachSession1 is a write run whose enrich hook at before-hello,
+// the start of hello, writes notes: session 1 gets them in qory.hook_notes, with their copy
+// beside inputs.json in the home and in the inputs folder.
+func TestAStartEnrichHooksNotesReachSession1(t *testing.T) {
+	start := enrichPushHook
+	start.At, start.PointAt = "before-hello", hookrun.PointStart
+	t.Cleanup(cmd.SetReadHooks(func(string) ([]compose.Hook, error) { return []compose.Hook{start}, nil }))
+	ran := 0
+	t.Cleanup(cmd.SetHookEnv(func(env []string) int {
+		ran++
+		for _, e := range env {
+			if path, ok := strings.CutPrefix(e, "QORY_HOOK_NOTES="); ok {
+				writeFile(t, path, "Use the cache.\n")
+			}
+		}
+		return 0
+	}))
+	p := newPushRepoWith(t, "write", map[string]string{"scripts/notes.sh": "#!/bin/sh\n"})
+	var seen []notesSeen
+	p.mountsOf = func(spec session.SessionSpec) { seen = append(seen, seenNotes(t, spec)) }
+	r := p.run(t, nil, nil)
+	r.wantsClose(t, event.StateSucceeded, 0)
+	if ran != 1 || len(seen) != 1 {
+		t.Fatalf("%d hooks and %d joins, want 1 of each\n%s", ran, len(seen), r.out)
+	}
+	const entry = `[{"point":"before-hello","hook":"notes.sh","file":"hook-notes/1-0.md"}]`
+	want := []string{"Use the cache.\n"}
+	if s := seen[0]; s.home != entry || s.in != entry || !slices.Equal(s.homeFiles, want) || !slices.Equal(s.inFiles, want) {
+		t.Errorf("session 1 gets the notes %+v, want %s with their copy in both folders", s, entry)
 	}
 }

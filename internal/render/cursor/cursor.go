@@ -31,6 +31,7 @@ import (
 
 	"github.com/qoryai/qory/internal/compose"
 	"github.com/qoryai/qory/internal/render"
+	"github.com/qoryai/qory/internal/runtimeinstall"
 )
 
 // Plugin is the plugin's directory under the runtime's directory in the home, the value
@@ -48,6 +49,9 @@ func init() { render.Register(cursor{}) }
 
 // Name is the target.runtime value.
 func (cursor) Name() string { return Runtime }
+
+// Title is the program's name as a person reads it.
+func (cursor) Title() string { return runtimeinstall.DisplayName(Runtime) }
 
 // Links are the hard links .cursor, for the agents, hooks and settings files, and
 // .agents/skills, plus a soft AGENTS.md at the checkout root, left out when the compose

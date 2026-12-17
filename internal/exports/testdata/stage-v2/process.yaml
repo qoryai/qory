@@ -1,0 +1,30 @@
+apiVersion: qory.dev/v1alpha1
+name: Software
+summary: Agents build and verify each change.
+description: An agent builds each change, and agents verify it.
+type: software
+stack: software
+process:
+  schema: qory.process/v2
+  processes:
+    - id: pr_0000000001
+      name: Build
+      start: {take_in: true}
+      stages:
+        - id: st_0000000001
+          name: Build
+          sequence: [{workflow: implement-plan}]
+    - id: pr_0000000002
+      name: Verify
+      stages:
+        - id: st_0000000002
+          name: Verify
+          sequence:
+            - workflow: record-demos
+            - workflow: verify-implementation
+            - loop:
+                body:
+                  - workflow: verify-implementation
+                  - workflow: review-verification
+        - name: Deliver
+          sequence: [{workflow: open-pull-request}]
