@@ -121,6 +121,14 @@
 // owns. [Result.Settings] and [Result.MCP] are shared: a caller reads them and does not
 // write to them.
 //
+// # $QORY_NODE
+//
+// A settings fragment starts node as $QORY_NODE, not braced. [Result.SettingsFor] replaces
+// it inside every string with [Result.Node], so also in a hook's args, which a runtime does
+// not expand: the image's node for a walled run, the node on the PATH otherwise. Only a
+// compose with $QORY_NODE in a fragment looks for node, and with no wall and no node on
+// the PATH it fails.
+//
 // # Using it
 //
 // A caller loads a stack, composes it, and matches the collision with errors.As:

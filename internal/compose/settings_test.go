@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -197,6 +198,82 @@ func TestSettingsForSubstitutesTheHarnessHome(t *testing.T) {
 	empty := res.SettingsFor("claude", "mcp.json", home)
 	if empty == nil || len(empty) != 0 {
 		t.Fatalf("a file no module contributed to is %v, want an empty map", empty)
+	}
+}
+
+// nodeFragment is a settings fragment that starts a hook with $QORY_NODE: in the exec
+// form, with the script and Claude Code's ${CLAUDE_PROJECT_DIR} in args, and in a command
+// string of the kind another runtime takes.
+const nodeFragment = `{"hooks": {"Stop": [{"hooks": [
+	{"type": "command", "command": "$QORY_NODE", "args": ["$QORY_HARNESS_HOME/modules/a/hooks/stop.cjs", "${QORY_HARNESS_HOME}/x", "${CLAUDE_PROJECT_DIR}"]},
+	{"type": "command", "command": "env -i $QORY_NODE $QORY_HARNESS_HOME/modules/a/hooks/stop.cjs"}
+]}]}}`
+
+// TestSettingsForWritesNodesPath is $QORY_NODE in a settings fragment: a run with no wall
+// gets the node on the PATH, a walled run the image's /usr/local/bin/node, each as a bare
+// path, in command and in each element of args, as $QORY_HARNESS_HOME is.
+// ${CLAUDE_PROJECT_DIR}, which Claude Code fills in, stays as written.
+func TestSettingsForWritesNodesPath(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "node"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	home := "/checkout/.qory/harness"
+	for _, c := range []struct {
+		name   string
+		walled bool
+		node   string
+	}{
+		{"no wall", false, filepath.Join(bin, "node")},
+		{"walled", true, "/usr/local/bin/node"},
+	} {
+		dir := writeTree(t, map[string]string{
+			stack.FileName: twoModules,
+			"modules/a/settings/claude/settings.json": nodeFragment,
+			"modules/b/": "",
+		})
+		p, err := loadFor(filepath.Join(dir, stack.FileName), "claude")
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := compose.ComposeWith(p, compose.Options{Walled: c.walled})
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		got := res.SettingsFor("claude", "settings.json", home)
+		want := jsonValue(t, `{"hooks": {"Stop": [{"hooks": [
+			{"type": "command", "command": "`+c.node+`", "args": ["`+home+`/modules/a/hooks/stop.cjs", "`+home+`/x", "${CLAUDE_PROJECT_DIR}"]},
+			{"type": "command", "command": "env -i `+c.node+` `+home+`/modules/a/hooks/stop.cjs"}
+		]}]}}`)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: settings:\n%s\nwant:\n%s", c.name, indent(t, got), indent(t, want))
+		}
+	}
+}
+
+// TestComposeLooksForNodeOnlyForQoryNode is a run with no wall and no node on the PATH: a
+// fragment with $QORY_NODE stops the compose with the error of the search, and one
+// without composes.
+func TestComposeLooksForNodeOnlyForQoryNode(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	if _, err := composeTree(t, map[string]string{
+		stack.FileName: twoModules,
+		"modules/a/settings/claude/settings.json": nodeFragment,
+		"modules/b/": "",
+	}); !errors.Is(err, exec.ErrNotFound) {
+		t.Errorf("the compose returned %v, want node not found", err)
+	}
+	res, err := composeTree(t, map[string]string{
+		stack.FileName: twoModules,
+		"modules/a/settings/claude/settings.json": `{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "$QORY_HARNESS_HOME/hooks/stop.sh"}]}]}}`,
+		"modules/b/": "",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Node != "" {
+		t.Errorf("the compose found node %q, want none", res.Node)
 	}
 }
 
