@@ -25,6 +25,7 @@ import (
 	"github.com/qoryai/qory/cmd"
 	"github.com/qoryai/qory/internal/compose"
 	"github.com/qoryai/qory/internal/hookrun"
+	"github.com/qoryai/qory/internal/stepclone"
 )
 
 // stepsBefore is the before_session of the workflow hello in a run of [newStepsRepo]: the
@@ -534,6 +535,49 @@ func TestTheStepsReadTheCommitThatTheSetupCannotChange(t *testing.T) {
 	}
 	if readme != "acme/site\n" {
 		t.Errorf("the step's clone has README.md %q, want the commit's %q", readme, "acme/site\n")
+	}
+}
+
+// TestAFileThatTheSetupLeavesInAnIgnoredFolderDoesNotReachAStep is a run whose setup
+// writes a file into a folder of the checkout that .gitignore lists, and whose step writes
+// that file as its result when its clone has it: the clone, which stepclone makes as in
+// qory run, has the commit's files and not that one, so the session reads the result that
+// the step wrote. On a disk that ignores letter case, as on a Mac, stepclone makes no
+// clone, and the test is skipped.
+func TestAFileThatTheSetupLeavesInAnIgnoredFolderDoesNotReachAStep(t *testing.T) {
+	folds, err := stepclone.FoldsCase(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if folds {
+		t.Skip("the temporary folder is on a disk that ignores letter case")
+	}
+	s := newStepsRepo(t, map[string]string{".gitignore": "cache/\n"}, lockOf{stepsLock(3, "check"), "write-checks"})
+	t.Cleanup(cmd.SetStepcloneClones())
+	planted := ""
+	s.setup = func(dir string) {
+		planted = filepath.Join(dir, "cache", "check.json")
+		writeFile(t, planted, `{"passed":false}`)
+	}
+	s.step = func(dir string) {
+		if _, err := os.Lstat(planted); err != nil {
+			t.Errorf("the setup's file is not in the checkout: %v", err)
+		}
+		if _, err := os.Lstat(filepath.Join(dir, "README.md")); err != nil {
+			t.Errorf("the step's clone has no README.md: %v", err)
+		}
+		result := `{"passed":true}`
+		if data, err := os.ReadFile(filepath.Join(dir, "cache", "check.json")); err == nil {
+			result = string(data)
+		}
+		writeFile(t, filepath.Join(dir, "out", "check.json"), result)
+	}
+	r := s.run(t, nil, nil)
+	if len(s.specs) != 1 || s.session == nil {
+		t.Fatalf("%d steps ran, and the session joined: %t\n%s", len(s.specs), s.session != nil, r.out)
+	}
+	if s.session.result != `{"passed":true}` {
+		t.Errorf("the session reads the step's result %q, want %q", s.session.result, `{"passed":true}`)
 	}
 }
 

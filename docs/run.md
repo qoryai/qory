@@ -9096,10 +9096,14 @@ is the step manifest ([step-manifest.schema.json](../contracts/harness/v1/step-m
    commands.
 3. The steps run beside it, each in a fresh clone outside the checkout and every folder of
    the session. No step reaches the checkout, the harness home, `inputs.json` or the
-   session's artifact folder. On a Mac whose disk ignores letter case, the clones are on a
-   case-sensitive disk image, so the steps run there too (see [Step copies on a
-   Mac](#step-copies-on-a-mac)). Before each step's command, qory runs the manifest's
-   installs in the step's clone (see **Installs** in this section).
+   session's artifact folder. A clone has only files of the commits that qory copied. A
+   file that the setup writes in the checkout never reaches a step, even in a folder that
+   git ignores. The setup commands do not run in a clone, so a submodule there is an empty
+   folder until an install or the step's command fills it. On a Mac whose disk
+   ignores letter case, the clones are on a case-sensitive disk image, so the steps run
+   there too (see [Step copies on a Mac](#step-copies-on-a-mac)). Before each step's
+   command, qory runs the manifest's installs in the step's clone (see **Installs** in
+   this section).
 4. qory removes the setup container, once, also in a read run, and empties
    `.qory/artifacts` of the session's checkout, so nothing that the setup wrote there
    reaches the session.
