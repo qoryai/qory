@@ -161,7 +161,8 @@ Each platform's agent-docker and prebuild image is built on a runner of that pla
 passes `qory image check`, with the qory of the same commit, before the tag.
 
 The five packages are public, so `docker pull` and `docker create` need no login or token.
-Pull any by its index digest:
+A new package starts private: after its first push, set it to public in its package
+settings on GitHub. Pull any by its index digest:
 
 ```sh
 docker pull ghcr.io/qoryai/qory-agent-prerelease@sha256:<digest>
