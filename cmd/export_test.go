@@ -73,6 +73,16 @@ func SetStartGateway(f func(gateway.Config) error) func() {
 	return func() { startGateway = gateway.Start }
 }
 
+// SetBeforeStartGateway makes qory gateway, and a qory run with no separate gateway, call f
+// before they start the gateway, and returns what restores the default.
+func SetBeforeStartGateway(f func()) func() {
+	startGateway = func(ctx context.Context, cfg gateway.Config) (*gateway.Gateway, error) {
+		f()
+		return gateway.Start(ctx, cfg)
+	}
+	return func() { startGateway = gateway.Start }
+}
+
 // ShortenSocketGrace has every run's socket keep accepting for d after the runtime
 // exits, in place of Forager's 200 ms, and returns what restores the default.
 func ShortenSocketGrace(d time.Duration) func() {

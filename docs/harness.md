@@ -140,11 +140,11 @@ exports:
   modules:
     - core                     # harness/modules/core
     - marketing
-    - {name: nextjs, path: software-factory/technologies/nextjs}
+    - {name: nextjs, path: software-factory/plugins/nextjs}
 ```
 
 A module listed with a `path` is read from that folder under the modules directory, here
-`harness/modules/software-factory/technologies/nextjs`. A consumer selects it by its name,
+`harness/modules/software-factory/plugins/nextjs`. A consumer selects it by its name,
 `module: nextjs`. When the folder is inside another module, such as `software-factory`, a
 copy of `software-factory` in the home leaves the folder out. A stack that selects
 `nextjs`, by its name or by its folder, composes `nextjs` at `modules/nextjs`.
@@ -994,11 +994,12 @@ in the checkout goes with the whole `.qory` directory, also `.qory/artifacts` an
 
 - A home outside the checkout is removed with its report. The checkout is not touched:
   nothing was written there.
-- `--runtime <name>` removes that runtime's links and directory, and `inputs.json` and
-  `outputs.json` from the home: a copy that a run left there, such as a run that was
-  killed, makes `qory harness compose --check` report the home as stale. The rest stays
-  composed. While other runtimes stay composed, a folder at the home's `inputs.json` or
-  `outputs.json` stops the remove before it removes anything, with exit 4 and
+- `--runtime <name>` removes that runtime's links and directory, and `inputs.json`,
+  `outputs.json` and `key-shapes.json` from the home: a file that a run left there, such
+  as a run that was killed, makes `qory harness compose --check` report the home as stale.
+  The rest stays composed. While other runtimes stay composed, a folder at the home's
+  `inputs.json`, `outputs.json` or `key-shapes.json` stops the remove before it removes
+  anything, with exit 4 and
   `Remove the folder <path>, then run the command again.` For the last composed runtime,
   it removes the whole home, as above.
 

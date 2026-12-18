@@ -1396,7 +1396,7 @@ func TestAnAgentHooksHomeHasTheStartHooksFiles(t *testing.T) {
 	ran := &stageStarts{records: map[string][]hookrun.Record{"verify-implementation": {{Name: "matrix.sh", Index: 2, At: "before-matrix", Verdict: hookrun.Green}}}}
 	home := t.TempDir()
 	var r *codeRun
-	if err := r.writeHookInputs(home, qoryInputs{StartHooks: ran.inputs("verify-implementation")}, "/report.json", "", "", nil); err != nil {
+	if err := r.writeHookInputs(home, qoryInputs{StartHooks: ran.inputs("verify-implementation")}, "/report.json", "", "", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(home, inputsFile))

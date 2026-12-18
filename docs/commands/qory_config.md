@@ -15,7 +15,7 @@ before it:
 
 A compose flag overrides every file.
 
-The machine's forager.yaml is listed under its sections, gateway, session and wall.
+The machine's forager.yaml is listed under its sections gateway, session, wall and mask, and its keys machine and credential_variables.
 Each integration it declares is described as before a run; one that does not describe is
 an error. An integration whose name gateway.credentials defines too is listed as shadowed.
 

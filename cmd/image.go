@@ -85,6 +85,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md#qorys-images`,
 			if err != nil {
 				return input(err)
 			}
+			if err := maskAddedShapes(r); err != nil {
+				return err
+			}
 			var section config.ForagerWall
 			if r != nil && r.Wall != nil {
 				section = *r.Wall

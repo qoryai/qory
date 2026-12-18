@@ -248,7 +248,8 @@ func writeError(err error) error {
 
 // starterServer is forager.yaml, which must define a server, the one a starter's command
 // sends its request to, and whose gateway.server.via, when it sets one, Forager can send
-// through; what names the request in the refusal of a file without one.
+// through; what names the request in the refusal of a file without one. The key shapes
+// that the file adds join the command's mask list.
 func starterServer(what string) (*config.Forager, error) {
 	r, err := config.LoadForager()
 	if err != nil {
@@ -256,6 +257,9 @@ func starterServer(what string) (*config.Forager, error) {
 	}
 	if r == nil || r.Server == nil {
 		return nil, input(fmt.Errorf("%s defines no server to %s", config.ForagerFileName, what))
+	}
+	if err := maskAddedShapes(r); err != nil {
+		return nil, err
 	}
 	if err := checkVia(r); err != nil {
 		return nil, err

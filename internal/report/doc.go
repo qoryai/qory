@@ -23,9 +23,10 @@
 // these names, and a caller that cares compares the version itself.
 //
 // A reader may also rely on the shape. Modules are in stack order, entries are sorted by
-// kind then name, and excludes are in module order. Modules, Entries and Excludes are always
-// arrays, empty rather than absent. Every other field marked omitempty is absent when unset,
-// so a reader treats absent as the zero value. The file, checkout and home fields are
+// kind then name, excludes are in module order, and exclude lines are sorted. Modules,
+// Entries, Excludes and ExcludeLines are always arrays, empty rather than absent. Every
+// other field marked omitempty is absent when unset, so a reader treats absent as the
+// zero value. The file, checkout and home fields are
 // absolute paths on the machine that composed; a module's source is the stack's own text,
 // which for a path source is relative to the stack file.
 //

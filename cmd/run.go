@@ -227,6 +227,13 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			if err != nil {
 				return err
 			}
+			// The key shapes that forager.yaml adds join the mask list before the run's session
+			// gets its masker: qory's lines and the run's record, the build's too, mask them.
+			// The run's composes read forager.yaml again, and keep these shapes.
+			if err := maskAddedShapes(conf.Forager); err != nil {
+				return err
+			}
+			composing.shapesAdded = true
 			if err := runcopy.InRunCopies(at.root); err != nil {
 				return input(err)
 			}
@@ -633,7 +640,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				}
 			}
 			if r := conf.Forager; r != nil && !remote {
-				gw.LockMemory, gw.RunLimits, gw.StackHosts = r.LockMemory, gatewayRunLimits(r), r.StackHosts
+				gw.LockMemory, gw.RunLimits, gw.StackHosts, gw.MaskShapes = r.LockMemory, gatewayRunLimits(r), r.StackHosts, r.MaskShapes
 				e := expansion(r, pol, server != nil && !local, at.root, cwd, spec.Mounts)
 				var err error
 				if gw.Credentials, err = machineCredentials(ctx, r, e, "run", stderr); err != nil {
@@ -948,6 +955,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			var startsRan stageStarts
 			// previous is how the session before the next one ended, nil before session 2.
 			var previous *previousSession
+			// credentials is qory.credential_variables of the session that prepareLaunch
+			// prepares, see [sessionCredentialVariables].
+			var credentials []string
 			// promptStarted is the workflow the prompt of a run with no run code starts,
 			// empty when it starts none.
 			var promptStarted string
@@ -965,6 +975,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					}
 					in = dir
 				}
+				// shapes are the key shapes that forager.yaml adds, which go to key-shapes.json
+				// in the home.
+				shapes := addedKeyShapes(conf.Forager)
 				q := inputsPending
 				// The run's id is the one the session gets as QORY_RUN_ID.
 				q.RunID = spec.RunID
@@ -974,6 +987,10 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				q.MergeStart, q.UnfinishedMergeCommits = mergeInputs(branch)
 				q.RuntimeLimits = runtimeLimitsOf(inactivity)
 				q.PreviousSession = previous
+				q.CredentialVariables = credentials
+				if len(shapes) > 0 {
+					q.KeyShapes = keyShapesFile
+				}
 				q.HookNotes = enrichNotes.entries()
 				if fromCode != nil {
 					// Session 1 reads each folder's extensions; a later session writes the same.
@@ -1038,6 +1055,16 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						cleanups = append(cleanups, func() { removeFolderCopy(copied, said) })
 					}
 				})
+				// The file of the key shapes goes before inputs.json, so that inputs.json never
+				// names a file that is not there yet.
+				if err == nil && len(shapes) > 0 {
+					if err = writeKeyShapes(at.home, shapes); err != nil {
+						name = keyShapesFile
+					} else if runHome == "" {
+						copied := filepath.Join(at.home, keyShapesFile)
+						cleanups = append(cleanups, func() { removeInputsCopy(copied, said) })
+					}
+				}
 				if err == nil {
 					name, err = copyInputs(at.home, data, outputs)
 				}
@@ -1047,6 +1074,8 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					}
 					return keyedError(fromCode, inputsNotCopied(at.home, name, err))
 				}
+				// A home that is not this run's alone, from --home or harness.home, or an
+				// unwalled run's .qory/harness, keeps no file of the run once the run is over.
 				if runHome == "" {
 					for _, name := range []string{inputsFile, outputsFile} {
 						copied := filepath.Join(at.home, name)
@@ -1166,6 +1195,14 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if err != nil {
 					return false, input(err)
 				}
+				// The session's runtime is looked up before its inputs.json is written, which
+				// lists the variables of its credentials: a later session writes it before
+				// its spec gets the runtime.
+				rt, err := catalog.Lookup(name, filepath.Join(user, DescriptorsDir))
+				if err != nil {
+					return false, input(err)
+				}
+				credentials = sessionCredentialVariables(rt, conf.Forager)
 				// A dispatched run has no person who could start it with --wall none.
 				if parts := c.checkoutOnly[name]; walled && !dispatched && len(parts) > 0 {
 					fmt.Fprintln(w, "qory run:", checkoutOnlyLine(name, parts, homeGiven || linksNone))
@@ -1439,10 +1476,6 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					if launchArgs, err = walledArgs(renderer, launchArgs, at.home); err != nil {
 						return false, err
 					}
-				}
-				rt, err := catalog.Lookup(name, filepath.Join(user, DescriptorsDir))
-				if err != nil {
-					return false, input(err)
 				}
 				// A walled run given a run key takes the model's credential and a forge token
 				// only through the gateway that its run key points to, so neither --env nor
@@ -2209,7 +2242,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					agents: &hookAgents{
 						homes: hookHomes, next: &number, route: route, checks: checks, under: filepath.Dir(in), gitHooks: gitHooks,
 						inputs: func(home, report, notes, previous string) error {
-							return fromCode.writeHookInputs(home, sessionAgent, report, notes, previous, enrichNotes.entries())
+							return fromCode.writeHookInputs(home, sessionAgent, report, notes, previous, enrichNotes.entries(), addedKeyShapes(conf.Forager))
 						},
 						spec: hookSpecOf,
 						join: func(ctx context.Context, s session.SessionSpec) (*session.Result, error) {
@@ -3946,8 +3979,8 @@ func keyedError(fromCode *codeRun, err error) error {
 }
 
 // The lines of [inputsNotCopied]: the first line is the fix, the second the cause.
-// %[1]s is the file, inputs.json or outputs.json, or the folder hook-notes or start-hooks,
-// and %[2]s the home.
+// %[1]s is the file, inputs.json, outputs.json or key-shapes.json, or the folder hook-notes
+// or start-hooks, and %[2]s the home.
 const (
 	textInputsCopyExists = "Remove %[1]s from the home or omit --home and harness.home, then take the work item in again.\n" +
 		"The home %[2]s has %[1]s, where qory writes the run's files. With no --home or harness.home, a run gets a home for that run alone"
@@ -3956,8 +3989,9 @@ const (
 )
 
 // inputsNotCopied is the error of a run from Qory Apiary whose copy of name, inputs.json
-// or outputs.json, or the folder hook-notes or start-hooks, could not be written into the
-// home at home, see [copyInputs] and [writeBeside].
+// or outputs.json, its file [keyShapesFile], or the folder hook-notes or start-hooks, could
+// not be written into the home at home, see [copyInputs], [writeKeyShapes] and
+// [writeBeside].
 func inputsNotCopied(home, name string, err error) error {
 	if errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf(textInputsCopyExists+codeUsed, name, exports.Value(home, false))
@@ -3966,8 +4000,8 @@ func inputsNotCopied(home, name string, err error) error {
 }
 
 // The lines of [personsInputsNotCopied]: the first line is the fix, the second the cause.
-// %[1]s is the file, inputs.json or outputs.json, or the folder hook-notes, and %[2]s the
-// home.
+// %[1]s is the file, inputs.json, outputs.json or key-shapes.json, or the folder
+// hook-notes, and %[2]s the home.
 const (
 	textPersonsInputsCopyExists = "Remove %[1]s from the harness home, then run the command again.\n" +
 		"The home %[2]s has %[1]s, where qory writes the run's files."
@@ -3984,9 +4018,9 @@ func personsInputsNotCopied(home, name string, err error) error {
 	return fmt.Errorf(textPersonsInputsNotCopied, exports.Value(filepath.Join(home, name), false), exports.HideError(err))
 }
 
-// removeInputsCopy removes copied, the copy of inputs.json or outputs.json in a home that
-// is not the run's alone, from --home or harness.home or an unwalled run's .qory/harness,
-// when the run ends. report prints a line of qory run.
+// removeInputsCopy removes copied, the copy of inputs.json or outputs.json, or the file of
+// the key shapes, in a home that is not the run's alone, from --home or harness.home or an
+// unwalled run's .qory/harness, when the run ends. report prints a line of qory run.
 func removeInputsCopy(copied string, report func(string)) {
 	if err := os.Remove(copied); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		report(fmt.Sprintf(textCopyNoRemove, exports.Value(copied, false), shownError(err)))
@@ -5083,6 +5117,10 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md#resending-a-runs-reco
 				return err
 			}
 			r := conf.Forager
+			// The key shapes that forager.yaml adds join the mask list of the resend's lines.
+			if err := maskAddedShapes(r); err != nil {
+				return err
+			}
 			if err := session.CheckRunID(args[0]); err != nil {
 				return input(err)
 			}

@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/qoryai/forager/mask"
 )
 
 // replaced is text with each range replaced by its put.
@@ -90,7 +92,7 @@ func TestTheRangesAreWhatReplaceReplaces(t *testing.T) {
 		if got, want := replaced(out, query), set.Replace(string(text)); string(got) != want {
 			t.Fatalf("%q: with the ranges replaced %q, Replace %q", text, got, want)
 		}
-		if _, ok := withPuts(text, out, scanRanges(set.Masker().Finds(), text)); !ok && !bytes.Equal(text, out) {
+		if _, ok := withPuts(text, out, scanRanges(set.Masker().Finds(), shapeFinds, text)); !ok && !bytes.Equal(text, out) {
 			t.Fatalf("%q: with the scan's ranges replaced the text differs from the masker's %q", text, out)
 		}
 	}
@@ -119,7 +121,7 @@ func TestTheScanFindsTheShapesTheMaskerFinds(t *testing.T) {
 		m := New().Masker()
 		text := []byte(c.text)
 		out := []byte(m.Replace(c.text))
-		ranges := scanRanges(m.Finds(), text)
+		ranges := scanRanges(m.Finds(), shapeFinds, text)
 		if !c.find {
 			if !bytes.Equal(text, out) || len(ranges) != 0 {
 				t.Errorf("%q: the masker made %q and the scan found %v, want the text as it is and no range", text, out, ranges)
@@ -132,5 +134,21 @@ func TestTheScanFindsTheShapesTheMaskerFinds(t *testing.T) {
 		if _, ok := withPuts(text, out, ranges); !ok {
 			t.Errorf("%q: with the scan's ranges replaced the text differs from the masker's %q", text, out)
 		}
+	}
+}
+
+// TestTheRangesHaveTheAddedShapes is a Set with a key shape that UseShapes adds: Ranges
+// gives the key's place in the text, from the scan, not one range from the key to the
+// end of the text.
+func TestTheRangesHaveTheAddedShapes(t *testing.T) {
+	set := New()
+	if err := set.UseShapes([]mask.Shape{{Name: "cloud-token", Prefix: "ck_", WordStart: true, Alphabet: "A-Za-z0-9", Min: 20, Max: 64}}); err != nil {
+		t.Fatal(err)
+	}
+	const key = "ck_A1b2C3d4E5f6G7h8I9j0K1l2"
+	text := []byte("a " + key + " b")
+	known, _ := set.Ranges(text)
+	if len(known) != 1 || known[0].Start != 2 || known[0].End != 2+len(key) || string(known[0].Put) != mask.Secret {
+		t.Errorf("Ranges = %+v, want the key from 2 to %d", known, 2+len(key))
 	}
 }

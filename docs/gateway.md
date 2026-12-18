@@ -63,9 +63,11 @@ name, and that the run's policy allows:
   `::ffff:10.0.0.5`.
 
 A `*.` entry, such as `"*.corp.example"`, does not open them, and no entry of Qory
-Apiary's policy does. Behind a wall, and for every run through a separate gateway, the
-gateway never reaches a link-local address, such as `169.254.169.254`, or a cloud metadata
-address, whatever the lists contain.
+Apiary's policy does. When `gateway.egress` observes, the host must also match the allow
+list of Qory Apiary's policy, whatever that policy's mode. Behind a wall, and for every run
+through a separate gateway, the gateway never reaches a link-local address, such as
+`169.254.169.254`, a multicast address, or a cloud metadata address, whatever the lists
+contain.
 
 For example, if your model proxy's host name `models.corp.example` resolves to
 `10.0.0.5`, list that name:

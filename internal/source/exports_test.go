@@ -78,9 +78,9 @@ func TestResolveReadsAModuleExportedWithAPath(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(os.Getenv("HOME"), ".cache"))
 	dir := t.TempDir()
-	write(t, filepath.Join(dir, "qory.yaml"), "apiVersion: qory.dev/v1alpha1\nexports:\n  modules:\n    - {name: nextjs, path: software-factory/technologies/nextjs}\n    - {name: link, path: software-factory/link}\n")
+	write(t, filepath.Join(dir, "qory.yaml"), "apiVersion: qory.dev/v1alpha1\nexports:\n  modules:\n    - {name: nextjs, path: software-factory/plugins/nextjs}\n    - {name: link, path: software-factory/link}\n")
 	write(t, filepath.Join(dir, "modules", "software-factory", "qory-module.yaml"), "apiVersion: qory.dev/v1alpha1\nname: software-factory\n")
-	write(t, filepath.Join(dir, "modules", "software-factory", "technologies", "nextjs", "qory-module.yaml"), "apiVersion: qory.dev/v1alpha1\nname: nextjs\n")
+	write(t, filepath.Join(dir, "modules", "software-factory", "plugins", "nextjs", "qory-module.yaml"), "apiVersion: qory.dev/v1alpha1\nname: nextjs\n")
 	if err := os.Symlink("/", filepath.Join(dir, "modules", "software-factory", "link")); err != nil {
 		t.Fatal(err)
 	}
@@ -94,11 +94,11 @@ func TestResolveReadsAModuleExportedWithAPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasSuffix(got.Dir, filepath.Join("modules", "software-factory", "technologies", "nextjs")) || len(got.Pin) != 12 {
+	if !strings.HasSuffix(got.Dir, filepath.Join("modules", "software-factory", "plugins", "nextjs")) || len(got.Pin) != 12 {
 		t.Errorf("module nextjs: %+v", got)
 	}
 	got, err = source.Resolve("/nowhere", stack.Source{Path: dir, Module: "nextjs"}, source.Options{})
-	if err != nil || got.Dir != filepath.Join(dir, "modules", "software-factory", "technologies", "nextjs") {
+	if err != nil || got.Dir != filepath.Join(dir, "modules", "software-factory", "plugins", "nextjs") {
 		t.Errorf("module nextjs from the path: %+v, %v", got, err)
 	}
 	_, err = source.Resolve("/nowhere", stack.Source{Git: url, Ref: "main", Module: "link"}, source.Options{})

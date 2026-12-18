@@ -94,7 +94,7 @@ func TestAModuleByNameReadsTheRepositoryModulesDir(t *testing.T) {
 // does not list, from the folder of its name too.
 func TestAModuleByNameReadsTheExportedPath(t *testing.T) {
 	path := write(t, "apiVersion: qory.dev/v1alpha1\nmodules:\n  - name: core\n  - name: nextjs\n  - name: tools\n")
-	section := "apiVersion: qory.dev/v1alpha1\nexports:\n  dir: harness\n  modules:\n    - core\n    - {name: nextjs, path: software-factory/technologies/nextjs}\n"
+	section := "apiVersion: qory.dev/v1alpha1\nexports:\n  dir: harness\n  modules:\n    - core\n    - {name: nextjs, path: software-factory/plugins/nextjs}\n"
 	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "qory.yaml"), []byte(section), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func TestAModuleByNameReadsTheExportedPath(t *testing.T) {
 	}
 	for i, want := range []string{
 		filepath.Join("harness", "modules", "core"),
-		filepath.Join("harness", "modules", "software-factory", "technologies", "nextjs"),
+		filepath.Join("harness", "modules", "software-factory", "plugins", "nextjs"),
 		filepath.Join("harness", "modules", "tools"),
 	} {
 		if got := p.SourceOf(p.Modules[i]); got.Path != want || p.DirOf(p.Modules[i]) != p.Root {

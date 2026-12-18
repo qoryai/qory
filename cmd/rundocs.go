@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/qoryai/forager/accesskey"
+	"github.com/qoryai/forager/mask"
 	"github.com/qoryai/forager/policy"
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/forager/wall"
@@ -55,6 +56,11 @@ const codeUsedStartStage = codeUsed + ", so start the stage again from the work 
 
 // inputsFile is the file of a run code's inputs, in the run's inputs folder.
 const inputsFile = "inputs.json"
+
+// keyShapesFile is the file of the key shapes that forager.yaml adds, mask.shapes, which
+// qory writes beside the copy of inputs.json in the home and names in qory.key_shapes, see
+// [writeKeyShapes].
+const keyShapesFile = "key-shapes.json"
 
 // outputsFile is the file of the outputs of the run's stage, beside each [inputsFile]
 // that qory writes, see [codeRun.writeInputs] and [copyInputs].
@@ -938,7 +944,7 @@ const inputsMember = "qory"
 // for a person's run. Each field is one member, always written, except BranchBase,
 // MergeStart, UnfinishedMergeCommits, Workflow, ReviewSession, HookSession, HookNotes,
 // StepResults, StartHooks, Outbox, RuntimeLimits, PreviousSession, ChangeRequests, Process,
-// Trigger and StartedBy, and Outputs, which is no member.
+// Trigger, StartedBy and KeyShapes, and Outputs, which is no member.
 type qoryInputs struct {
 	// RunID is the id of the run, the same as the session's QORY_RUN_ID.
 	RunID string `json:"run_id"`
@@ -967,6 +973,12 @@ type qoryInputs struct {
 	// SessionEnv is the path of the file of the session's environment as the session sees
 	// it, [session.Run.SessionEnvPath], written unchanged: the push checks get it too.
 	SessionEnv string `json:"session_env"`
+	// CredentialVariables is the names of the variables of the session's credentials, see
+	// [sessionCredentialVariables], [] for none.
+	CredentialVariables []string `json:"credential_variables"`
+	// KeyShapes is [keyShapesFile], the file in the home with the key shapes that
+	// forager.yaml adds, and "", and no member, when it adds none.
+	KeyShapes string `json:"key_shapes,omitempty"`
 	// BranchBase is the commit where the run's work branch was cut from the target's history,
 	// with its tree id, or the base's head after a merge of the base, see
 	// [preparation.MergeBase]; nil, and no member, for a run with no branch and for one with
@@ -1442,8 +1454,9 @@ func (r *codeRun) agentInputs(agent qoryInputs) (data, outputs []byte, err error
 // the path of the hook's previous_findings, "" for none. The wall
 // shows those files at the same paths. The copy's qory.hook_notes is taken, the run's notes
 // so far. The files of its qory.hook_notes and qory.start_hooks go into home too, see
-// [writeBeside].
-func (r *codeRun) writeHookInputs(home string, agent qoryInputs, report, notes, previous string, taken []hookNote) error {
+// [writeBeside], and so does [keyShapesFile] with shapes, the key shapes that forager.yaml
+// adds, when the copy names it.
+func (r *codeRun) writeHookInputs(home string, agent qoryInputs, report, notes, previous string, taken []hookNote, shapes []mask.Shape) error {
 	agent.HookSession = &hookSession{Report: report, Notes: notes, PreviousFindings: previous}
 	agent.HookNotes = taken
 	data, outputs, err := r.agentInputs(agent)
@@ -1452,6 +1465,11 @@ func (r *codeRun) writeHookInputs(home string, agent qoryInputs, report, notes, 
 	}
 	if _, err := writeBeside(home, agent, nil); err != nil {
 		return err
+	}
+	if agent.KeyShapes != "" {
+		if err := writeKeyShapes(home, shapes); err != nil {
+			return err
+		}
 	}
 	_, err = copyInputs(home, data, outputs)
 	return err
@@ -1507,6 +1525,26 @@ func copyInputsVia(home string, data, outputs []byte, fill func(f *os.File, data
 	return "", nil
 }
 
+// writeKeyShapes writes shapes, the key shapes that forager.yaml adds, to
+// [keyShapesFile] in home, the composed home, as Forager's key-shapes.json has them
+// ([mask.ShapesJSON]), mode 0444 whatever the umask, so the harness scans for the shapes
+// that qory masks. As with [copyInputs], a file of that name in the home stops the run
+// and stays as it was, and a failure after the file's creation removes it.
+func writeKeyShapes(home string, shapes []mask.Shape) error {
+	return copyFileVia(home, keyShapesFile, mask.ShapesJSON(shapes), func(f *os.File, data []byte) error {
+		return fillWithMode(f, 0o444, data)
+	})
+}
+
+// addedKeyShapes is mask.shapes of f, the key shapes that forager.yaml adds; nil for a
+// machine with no forager.yaml.
+func addedKeyShapes(f *config.Forager) []mask.Shape {
+	if f == nil {
+		return nil
+	}
+	return f.MaskShapes
+}
+
 // copyFileVia writes data to a new file name in home with fill, see [copyInputsVia], and
 // removes the file when a step after its creation fails.
 func copyFileVia(home, name string, data []byte, fill func(f *os.File, data []byte) error) error {
@@ -1528,7 +1566,13 @@ func copyFileVia(home, name string, data []byte, fill func(f *os.File, data []by
 
 // fillCopy sets the mode of f to 0644 whatever the umask and writes data to it.
 func fillCopy(f *os.File, data []byte) error {
-	if err := f.Chmod(0o644); err != nil {
+	return fillWithMode(f, 0o644, data)
+}
+
+// fillWithMode sets the mode of f to mode whatever the umask and writes data to it. The
+// file was opened for writing, so a mode without write access still takes the write.
+func fillWithMode(f *os.File, mode os.FileMode, data []byte) error {
+	if err := f.Chmod(mode); err != nil {
 		return err
 	}
 	_, err := f.Write(data)
@@ -1537,8 +1581,8 @@ func fillCopy(f *os.File, data []byte) error {
 
 // withQoryMember is inputs, a JSON object, with the member [inputsMember] set to q added
 // after its last member. The bytes of inputs from its opening brace to its last member
-// stay as given, a nil map of q is written as {}, and a nil StartCommits or
-// AgentVariables as [].
+// stay as given, a nil map of q is written as {}, and a nil StartCommits, AgentVariables
+// or CredentialVariables as [].
 func withQoryMember(inputs []byte, q qoryInputs) ([]byte, error) {
 	if q.HarnessExtensions == nil {
 		q.HarnessExtensions = map[string]any{}
@@ -1548,6 +1592,9 @@ func withQoryMember(inputs []byte, q qoryInputs) ([]byte, error) {
 	}
 	if q.AgentVariables == nil {
 		q.AgentVariables = []string{}
+	}
+	if q.CredentialVariables == nil {
+		q.CredentialVariables = []string{}
 	}
 	value, err := json.Marshal(q)
 	if err != nil {

@@ -5,9 +5,10 @@
 // value that has several, and [Set.AddQuery] adds the query values of a URL. Forager's
 // mask package does the matching, with one [mask.Masker] per Set: each value is replaced
 // as it is, percent-encoded and JSON-escaped, with ***, and so is each key shape of
-// [mask.Shapes]. A value shorter than [MinLength] is left out, since it would also
-// replace ordinary text. [Set.Masker] is that masker, which qory run gives Forager's
-// session of the run, so the run's record and events are masked with the same values.
+// [mask.Shapes], and each key shape that [Set.UseShapes] adds. A value shorter than
+// [MinLength] is left out, since it would also replace ordinary text. [Set.Masker] is
+// that masker, which qory run gives Forager's session of the run, so the run's record
+// and events are masked with the same values and key shapes.
 //
 // A Set also replaces the value of each URL query parameter whose name is one of
 // [QueryNames], its ASCII letters in any case, since a signed URL, such as a registry's signed blob
@@ -21,9 +22,11 @@ package secretmask
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -55,14 +58,22 @@ var QueryNames = []string{"X-Amz-Signature", "X-Amz-Security-Token", "Signature"
 // one. A nil Set masks only the query parameters of [QueryNames]. A Set is safe for
 // concurrent use, Add included.
 type Set struct {
-	// mu guards values, and orders an Add after a scan that started before it.
-	mu     sync.RWMutex
-	m      *mask.Masker
+	// mu guards m, shapes, added, values and handed, and orders an Add after a scan that
+	// started before it.
+	mu sync.RWMutex
+	m  *mask.Masker
+	// shapes are the key shapes of m, as [Set.Ranges] looks for them, and added the
+	// list of [Set.UseShapes] that made m, nil for the default shapes alone.
+	shapes []shapeFind
+	added  []mask.Shape
 	values [][]byte
+	// handed is set once [Set.Masker] returned m: [Set.UseShapes] would leave out the
+	// values that the masker's user adds to it.
+	handed bool
 }
 
 // New returns an empty Set.
-func New() *Set { return &Set{m: mask.New()} }
+func New() *Set { return &Set{m: mask.New(), shapes: shapeFinds} }
 
 // process is the Set that [Default] returns.
 var process atomic.Pointer[Set]
@@ -119,7 +130,44 @@ func (s *Set) Masker() *mask.Masker {
 	if s == nil {
 		return nil
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.handed = true
 	return s.m
+}
+
+// UseShapes makes s replace each match of added, the key shapes that a deployment adds
+// to the default ones, besides the default ones: s gets a masker from [mask.NewWith]
+// with the list [mask.Merge] returns, with every value s has. A [Writer] made before
+// masks with that masker from its next write or Flush on, the bytes it kept back
+// included. Empty added, or the list of the call before, changes nothing; another list
+// replaces the shapes of the call before. UseShapes returns Merge's error, and an error
+// when the list changes once [Set.Masker] returned the masker, since a value added to
+// that masker directly would not be in the new one: call UseShapes first.
+func (s *Set) UseShapes(added []mask.Shape) error {
+	if len(added) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if slices.Equal(added, s.added) {
+		return nil
+	}
+	if s.handed {
+		return errors.New("add the key shapes to the mask list before its masker is handed out")
+	}
+	shapes, err := mask.Merge(added)
+	if err != nil {
+		return err
+	}
+	m := mask.NewWith(shapes)
+	for _, v := range s.values {
+		if err := m.AddSecret(v); err != nil {
+			return err
+		}
+	}
+	s.m, s.shapes, s.added = m, findsOf(shapes), slices.Clone(added)
+	return nil
 }
 
 // AddQuery adds the value of each query parameter of rawURL, as [Set.Add] adds a value,
@@ -183,7 +231,8 @@ func (s *Set) Replace(text string) string {
 
 // Writer returns a writer that writes to w what is written to it, masked as
 // [Set.Replace] masks it. A value added to s after the writer is made is masked from the
-// next write on. Call [Writer.Flush] when the stream ends.
+// next write on, and so are key shapes that [Set.UseShapes] adds. Call [Writer.Flush]
+// when the stream ends.
 func (s *Set) Writer(w io.Writer) *Writer {
 	m := s
 	if m == nil {
@@ -191,7 +240,6 @@ func (s *Set) Writer(w io.Writer) *Writer {
 	}
 	mw := &Writer{set: m, w: w}
 	mw.query.w = &mw.out
-	mw.known = mask.NewWriter(&mw.query, m.m)
 	return mw
 }
 
@@ -201,13 +249,27 @@ func (s *Set) Writer(w io.Writer) *Writer {
 // buffer to w after it releases that lock, so a slow w delays no [Set.Add], and w may
 // call the Set. It is safe for concurrent writes, which reach w in the order they were
 // masked.
+//
+// It scans with [mask.Masker.Scan] of the Set's masker at each write, and keeps the
+// bytes it keeps back as they were written. So when [Set.UseShapes] gives the Set
+// another masker, which has every value of the one before, a value or a key that those
+// bytes start is masked whole. Unlike a [mask.Writer], it keeps those bytes after
+// [mask.Masker.Clear]: qory clears no Set's masker.
 type Writer struct {
 	set *Set
 	w   io.Writer
 	// mu orders the writes: a write is masked and written to w before the next starts.
-	mu    sync.Mutex
-	known *mask.Writer
-	query queryWriter
+	mu sync.Mutex
+	// tail is the end of the stream kept back, as it was written, and covered how many
+	// of its first bytes a put written before stands for, as [mask.Masker.Scan] has them.
+	tail    []byte
+	covered int
+	// before and nbefore are the last bytes of the stream right before tail, at most
+	// [maxBefore], none at its start and after a Flush: a key shape with WordStart reads
+	// them.
+	before  [maxBefore]byte
+	nbefore int
+	query   queryWriter
 	// out is what the masking of one write produced, for w.
 	out bytes.Buffer
 }
@@ -217,7 +279,7 @@ func (w *Writer) Write(b []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.set.mu.RLock()
-	_, err := w.known.Write(b)
+	err := w.scan(b, false)
 	w.set.mu.RUnlock()
 	if err == nil {
 		err = w.drain()
@@ -232,14 +294,54 @@ func (w *Writer) Write(b []byte) (int, error) {
 func (w *Writer) Flush() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.set.mu.RLock()
-	err := w.known.Flush()
-	w.set.mu.RUnlock()
+	var err error
+	if len(w.tail) > 0 {
+		w.set.mu.RLock()
+		err = w.scan(nil, true)
+		w.set.mu.RUnlock()
+	}
+	clear(w.before[:])
+	w.nbefore = 0
 	w.query.flush()
 	if derr := w.drain(); err == nil {
 		err = derr
 	}
 	return err
+}
+
+// scan writes the bytes kept back and b, masked with the Set's masker, to query, and
+// keeps back again the end a value or a key shape could start in, unless final. The
+// caller holds mu and the Set's read lock.
+func (w *Writer) scan(b []byte, final bool) error {
+	tail := w.tail
+	buf := append(tail, b...)
+	out, rest, kept := w.set.m.Scan(nil, buf, w.covered, w.before[:w.nbefore], final)
+	w.before, w.nbefore = lastBytes(w.before[:w.nbefore], buf[:rest])
+	w.tail, w.covered = nil, kept
+	if rest < len(buf) {
+		w.tail = append([]byte(nil), buf[rest:]...)
+	}
+	// When the append took a new array, the bytes kept back are still in the old one,
+	// which Forager's mask package clears too.
+	clear(buf)
+	clear(tail)
+	defer clear(out)
+	if len(out) == 0 {
+		return nil
+	}
+	_, err := w.query.Write(out)
+	return err
+}
+
+// lastBytes is the last bytes, at most [maxBefore], of before and then b, and how many,
+// as Forager's mask package keeps them.
+func lastBytes(before, b []byte) (out [maxBefore]byte, n int) {
+	if len(b) >= maxBefore {
+		return out, copy(out[:], b[len(b)-maxBefore:])
+	}
+	keep := min(len(before), maxBefore-len(b))
+	n = copy(out[:], before[len(before)-keep:])
+	return out, n + copy(out[n:], b)
 }
 
 // Terminal is w's terminal, so qory's ui on the writer colours its text as it would on
@@ -419,7 +521,7 @@ func (q *queryWriter) flush() {
 	}
 }
 
-// The kinds of key that [Set.KeyKind] returns besides the names of [mask.Shapes].
+// The kinds of key that [Set.KeyKind] returns besides the names of the key shapes.
 const (
 	// KindPrivateKey is a PEM private key, by its first line.
 	KindPrivateKey = "private key"
@@ -477,13 +579,24 @@ var shapeMaskers = sync.OnceValue(func() []shapeMasker {
 })
 
 // KeyKind is the kind of a key that text has, "" for none: the kind of the first shape of
-// [mask.Shapes] that text has, such as Anthropic key, [KindPrivateKey], or [KindRunSecret]
-// for a text that the Set's masker changes otherwise, a value in any form that the masker
-// looks for. A nil Set has no value.
+// [mask.Shapes] that text has, such as Anthropic key, the name of the first shape that
+// [Set.UseShapes] added that text has, [KindPrivateKey], or [KindRunSecret] for a text that
+// the Set's masker changes otherwise, a value in any form that the masker looks for. A nil
+// Set has no value.
 func (s *Set) KeyKind(text string) string {
 	for _, shape := range shapeMaskers() {
 		if shape.m.Replace(text) != text {
 			return shape.name
+		}
+	}
+	if s != nil {
+		s.mu.RLock()
+		added := s.shapes[len(shapeFinds):]
+		s.mu.RUnlock()
+		for i := range added {
+			if start, _ := added[i].next([]byte(text), 0); start >= 0 {
+				return added[i].Name
+			}
 		}
 	}
 	if privateKey.MatchString(text) {

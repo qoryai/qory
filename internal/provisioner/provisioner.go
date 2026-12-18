@@ -127,6 +127,10 @@ type Client struct {
 	Sleep func(ctx context.Context, d time.Duration) error
 	// Log takes a line for each try sent again; nil logs nothing.
 	Log *slog.Logger
+	// PrebuildImage is the reference, pinned by its digest, of the image a run that
+	// builds its target's image opens in on the pool's machines; each claim sends it.
+	// Empty sends none.
+	PrebuildImage string
 
 	// mu guards last, the SHA-256 of each request identity sent within the clock's
 	// second pruned and the second it was sent at, and pruned. See [Client.nextTime].
@@ -154,12 +158,12 @@ type Claimed struct {
 	MaxLifetimeMinutes int
 }
 
-// Claim sends POST /v1/pools/claim, claim.schema.json, which Qory Apiary holds up to
-// [WaitSeconds] while no dispatch can be made. A signed 204 is no dispatch: ok is
-// false, and the pool claims again. A signed 200 is the dispatch claimed, once it is
-// checked, see [Claimed]; one with another revision than the one sent is
-// [ErrAnswerUnusable]. A refusal is a [*Refusal]: [ErrForbidden], [ErrNoGateway],
-// [ErrNotFound], [ErrUnsupportedRevision] or [ErrRateLimited].
+// Claim sends POST /v1/pools/claim, claim.schema.json, with [Client.PrebuildImage] when
+// set, which Qory Apiary holds up to [WaitSeconds] while no dispatch can be made. A
+// signed 204 is no dispatch: ok is false, and the pool claims again. A signed 200 is
+// the dispatch claimed, once it is checked, see [Claimed]; one with another revision
+// than the one sent is [ErrAnswerUnusable]. A refusal is a [*Refusal]: [ErrForbidden],
+// [ErrNoGateway], [ErrNotFound], [ErrUnsupportedRevision] or [ErrRateLimited].
 //
 // The answer's bytes are cleared once read, and the run code is unquoted from them
 // straight into its [Hidden]: the schema checks a copy in which a stand-in takes the
@@ -170,7 +174,9 @@ func (c *Client) Claim(ctx context.Context) (claimed Claimed, ok bool, err error
 		what: what, kind: kindClaim, path: routeClaim, schema: "claim.schema.json",
 		limit: MaxClaimAnswer, timeout: ClaimTimeout,
 		body: func(t string) any {
-			return contracts.Claim{Version: 1, Time: t, WaitSeconds: WaitSeconds}
+			return contracts.Claim{
+				Version: 1, Time: t, WaitSeconds: WaitSeconds, PrebuildImage: c.PrebuildImage,
+			}
 		},
 	})
 	if err != nil {

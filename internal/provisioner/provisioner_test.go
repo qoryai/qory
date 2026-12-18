@@ -126,15 +126,21 @@ func last(t *testing.T, srv *provisionertest.Server) provisionertest.Call {
 // TestARunGoesThroughEveryRequest claims a dispatch, says it started twice, and claims
 // and releases another, each request signed with the pool's key, with the headers of
 // the contract, a body its schema takes, and the clock's time, and each answer
-// verified under the pin. The claim's run code is the one offered.
+// verified under the pin. The claim's run code is the one offered. A claim sends the
+// client's prebuild image, and none when the client has none.
 func TestARunGoesThroughEveryRequest(t *testing.T) {
 	srv, c, clk, _ := setup(t)
 	ctx := context.Background()
 	run := srv.Offer(provisionertest.Run{Machine: "small"})[0]
+	c.PrebuildImage = prebuildImage
 	cl, ok, err := c.Claim(ctx)
 	if err != nil || !ok {
 		t.Fatalf("claim: %v %v", ok, err)
 	}
+	if got, ok := claimPrebuildImage(t, last(t, srv).Body); got != prebuildImage {
+		t.Errorf("the claim's prebuild_image is %q (%v), want %q", got, ok, prebuildImage)
+	}
+	c.PrebuildImage = ""
 	if cl.PoolID != provisionertest.PoolID || cl.Machine != "small" || cl.GatewayURL != provisionertest.GatewayURL ||
 		cl.MaxLifetimeMinutes != provisionertest.MaxLifetimeMinutes || !cl.LeaseUntil.Equal(testTime.Add(provisionertest.Lease)) {
 		t.Errorf("claimed %+v", cl)
@@ -157,6 +163,9 @@ func TestARunGoesThroughEveryRequest(t *testing.T) {
 	other := claimed(t, srv, c, provisionertest.Run{})
 	if other.Machine != "" {
 		t.Errorf("a run with no machine is claimed with %q", other.Machine)
+	}
+	if got, ok := claimPrebuildImage(t, last(t, srv).Body); ok {
+		t.Errorf("a client with no prebuild image sends prebuild_image %q", got)
 	}
 	if err := c.Release(ctx, other.DispatchID, "the pool program stopped before the job started"); err != nil {
 		t.Fatal(err)
@@ -183,6 +192,20 @@ func TestARunGoesThroughEveryRequest(t *testing.T) {
 	if got := srv.Routes(); !slices.Equal(got, want) {
 		t.Errorf("routes %v, want %v", got, want)
 	}
+}
+
+// prebuildImage is a prebuild image, pinned by its digest.
+const prebuildImage = "registry.example.com/prebuild@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+
+// claimPrebuildImage is the prebuild_image of a claim's body, and whether it has one.
+func claimPrebuildImage(t *testing.T, body []byte) (string, bool) {
+	t.Helper()
+	var doc map[string]any
+	if err := json.Unmarshal(body, &doc); err != nil {
+		t.Fatalf("the claim is not JSON: %v", err)
+	}
+	v, ok := doc["prebuild_image"].(string)
+	return v, ok
 }
 
 // written is what h writes.

@@ -266,6 +266,18 @@ func credentialVariables(rt runtimes.Runtime) []string {
 	return names
 }
 
+// sessionCredentialVariables is qory.credential_variables of inputs.json for a session on
+// rt: [credentialVariables] of rt and credential_variables of f, forager.yaml, nil for
+// none, sorted, each name once, and [] for no name.
+func sessionCredentialVariables(rt runtimes.Runtime, f *config.Forager) []string {
+	names := append([]string{}, credentialVariables(rt)...)
+	if f != nil {
+		names = append(names, f.CredentialVariables...)
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
 // textForgeTokenPassed is the line of a forge token's variable, %s, that %s, --env or
 // wall.env, passes to a walled run given a run key.
 const textForgeTokenPassed = "remove %s from %s: a walled run given a run key takes a forge token only through the gateway"

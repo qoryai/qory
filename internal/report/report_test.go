@@ -73,6 +73,7 @@ func want() report.Report {
 		Excludes: []report.Exclude{
 			{Module: "core", Kind: "skills", Name: "old"},
 		},
+		ExcludeLines: []string{},
 		Egress: []report.Egress{
 			{Host: "*.github.com", Modules: []string{"core"}},
 			{Host: "api.example.com", Modules: []string{"core", "review"}},
@@ -140,14 +141,14 @@ func TestNewNamesEveryModuleEntryAndExclude(t *testing.T) {
 func TestNewOnAnEmptyResultKeepsTheListsEmptyNotNull(t *testing.T) {
 	res := &compose.Result{Stack: &stack.Stack{Target: stack.Target{Runtimes: []string{"codex"}}}}
 	r := report.New(res, "app", "/work/app", "/work/app/.qory/harness")
-	if r.Modules == nil || r.Entries == nil || r.Excludes == nil {
+	if r.Modules == nil || r.Entries == nil || r.Excludes == nil || r.ExcludeLines == nil {
 		t.Fatalf("a list is nil: %+v", r)
 	}
 	data, err := json.Marshal(r)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{`"modules":[]`, `"entries":[]`, `"excludes":[]`} {
+	for _, key := range []string{`"modules":[]`, `"entries":[]`, `"excludes":[]`, `"exclude_lines":[]`} {
 		if !strings.Contains(string(data), key) {
 			t.Errorf("the JSON lacks %s:\n%s", key, data)
 		}

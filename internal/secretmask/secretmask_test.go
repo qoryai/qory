@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/qoryai/forager/mask"
+
 	"github.com/qoryai/qory/internal/secretmask"
 )
 
@@ -388,6 +390,184 @@ func TestTheMaskerHasTheSetsValues(t *testing.T) {
 	}
 }
 
+// addedShape is a key shape that a deployment adds, which no default shape matches,
+// and addedKey a key of it.
+var addedShape = mask.Shape{Name: "cloud-token", Prefix: "ck_", WordStart: true, Alphabet: "A-Za-z0-9", Min: 20, Max: 64}
+
+const addedKey = "ck_A1b2C3d4E5f6G7h8I9j0K1l2"
+
+// TestUseShapesMasksTheAddedShapes is a Set with a value and a writer before
+// UseShapes: after it, Replace, the writer made before, a writer made after and the
+// masker mask a key of the added shape, the value added before, and a value added
+// after; a default shape stays masked. Without UseShapes, the key prints as it is.
+func TestUseShapesMasksTheAddedShapes(t *testing.T) {
+	if got := secretmask.New().Replace("key " + addedKey); got != "key "+addedKey {
+		t.Fatalf("a Set with the default shapes replaced the key: %q", got)
+	}
+	s := secretmask.New()
+	s.Add("value-added-before")
+	var before strings.Builder
+	w := s.Writer(&before)
+	if err := s.UseShapes([]mask.Shape{addedShape}); err != nil {
+		t.Fatal(err)
+	}
+	s.Add("value-added-after")
+	text := "a " + addedKey + " b value-added-before c value-added-after d ghp_0123456789abcdefghijABCDEFGHIJklmnop e\n"
+	const want = "a *** b *** c *** d *** e\n"
+	if got := s.Replace(text); got != want {
+		t.Errorf("Replace = %q", got)
+	}
+	w.Write([]byte(text))
+	w.Flush()
+	if before.String() != want {
+		t.Errorf("the writer made before the shapes wrote %q", before.String())
+	}
+	if got := writeInPieces(t, s, text, 3); got != want {
+		t.Errorf("a writer made after the shapes wrote %q", got)
+	}
+	if got := s.Masker().Replace(text); got != want {
+		t.Errorf("the masker replaced to %q", got)
+	}
+}
+
+// TestAWriterCarriesItsKeptBytesToTheShapes is a value of the Set split by UseShapes
+// between two writes of a writer made before it, at each byte in turn: the bytes the
+// writer kept back go through the new masker, and the value is replaced whole. Bytes
+// that the writer wrote before UseShapes stay as they were written.
+func TestAWriterCarriesItsKeptBytesToTheShapes(t *testing.T) {
+	const text = "value value-added-before end\n"
+	for i := 1; i < len(text); i++ {
+		s := secretmask.New()
+		s.Add("value-added-before")
+		var out strings.Builder
+		w := s.Writer(&out)
+		w.Write([]byte(text[:i]))
+		if err := s.UseShapes([]mask.Shape{addedShape}); err != nil {
+			t.Fatal(err)
+		}
+		w.Write([]byte(text[i:]))
+		w.Flush()
+		if out.String() != "value *** end\n" {
+			t.Errorf("split at %d: %q", i, out.String())
+		}
+	}
+}
+
+// TestAKeySplitByUseShapesIsMaskedWhole is a key of a default shape, longer than the
+// shape's least length, split by UseShapes between two writes of a writer made before
+// it, at each byte in turn: the writer hands the bytes it kept back to the new masker
+// as they were written, so no part of the key prints.
+func TestAKeySplitByUseShapesIsMaskedWhole(t *testing.T) {
+	const key = "ghp_0123456789abcdefghijABCDEFGHIJklmnopQRSTUVWXYZqrstuvwxyz"
+	const text = "a " + key + " end\n"
+	for i := 1; i < len(text); i++ {
+		s := secretmask.New()
+		var out strings.Builder
+		w := s.Writer(&out)
+		w.Write([]byte(text[:i]))
+		if err := s.UseShapes([]mask.Shape{addedShape}); err != nil {
+			t.Fatal(err)
+		}
+		w.Write([]byte(text[i:]))
+		w.Flush()
+		if out.String() != "a *** end\n" || s.Replace(text) != "a *** end\n" {
+			t.Errorf("split at %d: %q", i, out.String())
+		}
+	}
+}
+
+// TestAValueForagerAddsAfterTheShapesIsMasked is the masker that qory run gives
+// Forager's session once the shapes are set: a value Forager adds to it is masked by a
+// writer made before the shapes.
+func TestAValueForagerAddsAfterTheShapesIsMasked(t *testing.T) {
+	s := secretmask.New()
+	var out strings.Builder
+	w := s.Writer(&out)
+	if err := s.UseShapes([]mask.Shape{addedShape}); err != nil {
+		t.Fatal(err)
+	}
+	s.Masker().AddSecret([]byte("server-variable-value"))
+	w.Write([]byte("c server-variable-value d " + addedKey + "\n"))
+	w.Flush()
+	if out.String() != "c *** d ***\n" {
+		t.Errorf("the writer wrote %q", out.String())
+	}
+}
+
+// TestUseShapesRefusals is UseShapes with no shape, which keeps the masker; with a shape
+// that mask.Merge refuses; and after the masker was handed out, which would lose the
+// values added to it.
+func TestUseShapesRefusals(t *testing.T) {
+	s := secretmask.New()
+	if err := s.UseShapes(nil); err != nil {
+		t.Errorf("no shape: %v", err)
+	}
+	clash := addedShape
+	clash.Name = "anthropic-key"
+	if err := s.UseShapes([]mask.Shape{clash}); err == nil || !strings.HasPrefix(err.Error(), "Rename key shape 1: a default shape has that name.") {
+		t.Errorf("a default shape's name: %v", err)
+	}
+	m := s.Masker()
+	if err := s.UseShapes([]mask.Shape{addedShape}); err == nil {
+		t.Error("UseShapes after Masker took the shapes")
+	}
+	if s.Masker() != m || m.Replace(addedKey) != addedKey {
+		t.Error("a refused UseShapes changed the masker")
+	}
+}
+
+// TestUseShapesWithTheSameListAgain is UseShapes after the masker was handed out, with
+// the list the Set has already: it changes nothing and returns no error, since every
+// command that reads forager.yaml calls it after each read. Another list still fails.
+func TestUseShapesWithTheSameListAgain(t *testing.T) {
+	s := secretmask.New()
+	if err := s.UseShapes([]mask.Shape{addedShape}); err != nil {
+		t.Fatal(err)
+	}
+	m := s.Masker()
+	if err := s.UseShapes([]mask.Shape{addedShape}); err != nil {
+		t.Errorf("the same list again: %v", err)
+	}
+	if s.Masker() != m || m.Replace(addedKey) != "***" {
+		t.Error("the same list again changed the masker")
+	}
+	other := addedShape
+	other.Name, other.Prefix = "other-token", "ok_"
+	if err := s.UseShapes([]mask.Shape{addedShape, other}); err == nil {
+		t.Error("another list after Masker took the shapes")
+	}
+}
+
+// TestWritersWriteWhileTheShapesChange writes from several goroutines while UseShapes
+// replaces the masker: every line written after it masks the added shape.
+func TestWritersWriteWhileTheShapesChange(t *testing.T) {
+	s := secretmask.New()
+	var mu sync.Mutex
+	var out strings.Builder
+	w := s.Writer(writerFunc(func(b []byte) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return out.Write(b)
+	}))
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for range 50 {
+				w.Write([]byte("noise line\n"))
+			}
+		})
+	}
+	if err := s.UseShapes([]mask.Shape{addedShape}); err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+	w.Write([]byte("now " + addedKey + "\n"))
+	w.Flush()
+	if strings.Contains(out.String(), addedKey) || !strings.HasSuffix(out.String(), "now ***\n") {
+		t.Errorf("the output ends %q", out.String()[max(0, out.Len()-40):])
+	}
+}
+
 // TestKeyKindNamesTheKindOfAKey is a line with an invented key of each kind that KeyKind
 // returns: a shape of Forager's list, a PEM private key, and a value of the Set, as it is
 // and percent-encoded. A line with none, and a query value that the Set masks in printed
@@ -407,5 +587,17 @@ func TestKeyKindNamesTheKindOfAKey(t *testing.T) {
 		if got := s.KeyKind(c.line); got != c.want {
 			t.Errorf("KeyKind(%q) = %q, want %q", c.line, got, c.want)
 		}
+	}
+}
+
+// TestKeyKindNamesAnAddedShape is a key of a shape that UseShapes added: its kind is the
+// shape's name, not the kind of a value of the Set.
+func TestKeyKindNamesAnAddedShape(t *testing.T) {
+	s := secretmask.New()
+	if err := s.UseShapes([]mask.Shape{addedShape}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.KeyKind("key = " + addedKey); got != addedShape.Name {
+		t.Errorf("KeyKind of a key of an added shape = %q, want %q", got, addedShape.Name)
 	}
 }
