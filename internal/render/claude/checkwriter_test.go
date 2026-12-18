@@ -161,6 +161,9 @@ func TestCheckWriterSettingsAllowOnlyTheSessionsCommands(t *testing.T) {
 	for _, c := range "ghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ~^@/._{}" {
 		wantDeny = append(wantDeny, "Bash("+git+" reset --keep *"+string(c)+"*)")
 	}
+	for _, c := range "$`&;|<>(" {
+		wantDeny = append(wantDeny, "Bash("+git+" stash push --include-untracked -- ':/' ':!/[.]qory/*"+string(c)+"*)")
+	}
 	wantDeny = append(wantDeny, "Edit(//work/**/.git)", "Edit(//work/**/.git/**)", "Edit(//workspace/**/.git)", "Edit(//workspace/**/.git/**)")
 	if !slices.Equal(strs(p["deny"]), wantDeny) {
 		t.Errorf("deny\n%q\nwant\n%q", strs(p["deny"]), wantDeny)
@@ -901,6 +904,12 @@ func TestEachChangeRequestFolderGetsTheStepEndTheStashAndTheReset(t *testing.T) 
 			wantDeny = append(wantDeny, "Bash(git -C .qory/change-requests/"+name+" reset --keep *"+string(c)+"*)")
 		}
 	}
+	for _, c := range "$`&;|<>(" {
+		for _, name := range requestPlaces.ChangeRequests {
+			wantDeny = append(wantDeny,
+				"Bash(git -C .qory/change-requests/"+name+" stash push --include-untracked -- ':/' ':!/[.]qory/*"+string(c)+"*)")
+		}
+	}
 	added := func(list, without []string) []string {
 		return slices.DeleteFunc(slices.Clone(list), func(r string) bool { return slices.Contains(without, r) })
 	}
@@ -1004,6 +1013,36 @@ func TestEachChangeRequestFolderGetsTheStepEndTheStashAndTheReset(t *testing.T) 
 	} {
 		if m.bash(c) {
 			t.Errorf("the rules run %q", c)
+		}
+	}
+}
+
+// TestTheStashTakesInNoSecondCommand: the * of the stash rule takes in no second command
+// and no redirect typed with no space before it, in the checkout and in a change request
+// folder, with the closing quotes or without them.
+func TestTheStashTakesInNoSecondCommand(t *testing.T) {
+	got, err := checkWriterGuard(t).CheckWriterSettings(map[string]any{}, "", requestPlaces)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settings map[string]any
+	if err := json.Unmarshal(got, &settings); err != nil {
+		t.Fatal(err)
+	}
+	m := modelOf(settings)
+	for _, git := range []string{"git", "git -C " + libDir} {
+		stash := git + " stash push --include-untracked -- ':/' ':!/[.]qory/"
+		for _, c := range []string{stash + "*'", git + " stash push --include-untracked -- ':/' ':!/.qory'"} {
+			if !m.bash(c) {
+				t.Errorf("the rules deny %q", c)
+			}
+		}
+		for _, text := range []string{"'$(id)", "'`id`", "'&&id", "';id", "'|id", "'<x", "'>x", "'(id)"} {
+			for _, c := range []string{stash + text + "''", stash + text} {
+				if m.bash(c) {
+					t.Errorf("the rules run %q", c)
+				}
+			}
 		}
 	}
 }

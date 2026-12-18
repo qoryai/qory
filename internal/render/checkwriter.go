@@ -62,6 +62,11 @@ const (
 // Code; a revision of hex digits and : names no commit, so a reset to it fails.
 const notInACommitID = "ghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ~^@/._{}"
 
+// notInTheStash are the characters with which the * of the stash rule could take in a second
+// command or a redirect with no space before it, such as ':!/[.]qory/';id” or
+// ':!/[.]qory/'$(id)”. The stash as the skills write it has none of them.
+const notInTheStash = "$`&;|<>("
+
 // checkWriterForms are the commands of the session that writes the locked checks: the forms
 // of the checks script, the qory commands of the workflow, each in the one form that its
 // skills write, with the lock types pulled by name; the versions script's compare of
@@ -154,13 +159,14 @@ var checkWriterForms = []CheckForm{
 // can run a table or a build plan that the session wrote, in "." and in each folder; each
 // find action that runs a command, deletes or writes a file, or reads the paths from a file;
 // git diff and git reset with an option or a second argument, such as --output=<file>; the
-// stash with a space after [.]qory/, such as a further pathspec ':!/src', and with nothing
-// after [.]qory/; and git reset to a commit with a character of [notInACommitID], such as
-// HEAD~1 or main. ':!/[.]qory/' stashes the files of .qory where the checkout tracks files
-// under .qory. The diff, the stash and the reset in the folder of a change request get the
-// rules of the diff, the stash and the reset. Each rule matches the command as typed, so a
-// word in quotes or one that the shell builds can pass it. A find rule also stops a word of
-// a path that has the action's text, such as tests-exec.
+// stash with a space after [.]qory/, such as a further pathspec ':!/src', with nothing after
+// [.]qory/, or with a character of [notInTheStash] after [.]qory/; and git reset to a commit
+// with a character of [notInACommitID], such as HEAD~1 or main. ':!/[.]qory/' stashes the
+// files of .qory where the checkout tracks files under .qory. The diff, the stash and the
+// reset in the folder of a change request get the rules of the diff, the stash and the
+// reset. Each rule matches the command as typed, so a word in quotes or one that the shell
+// builds can pass it. A find rule also stops a word of a path that has the action's text,
+// such as tests-exec.
 var checkWriterDenied = append([]string{
 	"{checks} probe *",
 	"{checks} run lint *",
@@ -189,14 +195,15 @@ var checkWriterDenied = append([]string{
 	gitStashRequest + "'",
 	gitResetRequest + " -*",
 	gitResetRequest + " * *",
-}, append(notACommit(gitReset), notACommit(gitResetRequest)...)...)
+}, slices.Concat(withACharOf(gitReset+" ", notInACommitID), withACharOf(gitResetRequest+" ", notInACommitID),
+	withACharOf(gitStash, notInTheStash), withACharOf(gitStashRequest, notInTheStash))...)
 
-// notACommit are the forms of prefix followed by a word with a character of
-// [notInACommitID], one form for each character.
-func notACommit(prefix string) []string {
+// withACharOf are the forms of prefix followed by text with a character of chars, one form
+// for each character.
+func withACharOf(prefix, chars string) []string {
 	var forms []string
-	for _, c := range notInACommitID {
-		forms = append(forms, prefix+" *"+string(c)+"*")
+	for _, c := range chars {
+		forms = append(forms, prefix+"*"+string(c)+"*")
 	}
 	return forms
 }
