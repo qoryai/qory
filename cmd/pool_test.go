@@ -168,14 +168,15 @@ func TestRunPoolStartsWithThePoolsSettings(t *testing.T) {
 	}
 
 	// Set, runs is the file's; an entry of wall.images_allow without its slash covers
-	// pool.registry too. With runs above 1, the wall sets both limits.
+	// pool.registry too. With runs above 1, the wall sets both limits. A
+	// wall.prebuild_image whose image is pinned by its digest starts the pool.
 	m = newPoolMachine(t, "runs: 3", "registry: localhost:5001/qory-env", "run_config: {runs}")
-	writeFile(t, filepath.Join(m.runs, "qory", "forager.yaml"), "apiVersion: qory.dev/v1alpha1\nwall:\n  adapter: docker\n  image: "+agentImage+"\n  images_allow: [localhost:5001/qory-env]\n  pids_limit: 512\n  memory: 8g\n  engine_proxy_file: "+engineProxyFile+"\n")
+	writeFile(t, filepath.Join(m.runs, "qory", "forager.yaml"), "apiVersion: qory.dev/v1alpha1\nwall:\n  adapter: docker\n  image: "+agentImage+"\n  images: {prebuild: {ref: "+agentImage+", runtime: sysbox-runc, docker: true}}\n  prebuild_image: prebuild\n  images_allow: [localhost:5001/qory-env]\n  pids_limit: 512\n  memory: 8g\n  engine_proxy_file: "+engineProxyFile+"\n")
 	got = nil
 	if _, err := run(t, "run", "pool"); err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 || got[0].Pool.Runs != 3 {
+	if len(got) != 1 || got[0].Pool.Runs != 3 || got[0].Runs.Wall.PrebuildImage != "prebuild" {
 		t.Errorf("the loop got %+v", got)
 	}
 }
@@ -267,6 +268,10 @@ const (
 	notPinned = ", whose forager.yaml's wall.image is not pinned by its digest, name@sha256: and 64 lower-case hexadecimal digits, with no tag"
 )
 
+// prebuildNotPinned ends the refusal of a run_config whose wall.images entry that
+// wall.prebuild_image names, prebuild, is not pinned by its digest.
+const prebuildNotPinned = ", whose forager.yaml's wall.images.prebuild.ref is not pinned by its digest, name@sha256: and 64 lower-case hexadecimal digits, with no tag"
+
 // engineProxyFile is the runs' wall.engine_proxy_file. qory run pool does not read it.
 const engineProxyFile = "/etc/qory/engine-proxy.json"
 
@@ -283,7 +288,8 @@ const agentImage = "registry.example.com/agent@sha256:11111111111111111111111111
 // no secret in what it prints: forager.yaml without a pool section or a server, a pool
 // section with a key that earlier releases read, a run_config whose qory folder holds an access key or no forager.yaml, whose forager.yaml has a gateway
 // section or does not read, sets no wall, a wall with mounts, a wall with no image, a wall.image not pinned
-// by its digest, by an upper-case one or with a tag, or whose wall.images_allow does not
+// by its digest, by an upper-case one or with a tag, a wall.prebuild_image whose image is
+// not pinned by its digest, a run_config whose wall.images_allow does not
 // cover pool.registry, a wall with no engine_proxy_file, pool.runs above 1 with a wall
 // that does not set both
 // wall.pids_limit and wall.memory, a run_config that is no folder, and an access key
@@ -411,6 +417,9 @@ func TestRunPoolRefusesWhatItCannotRunBy(t *testing.T) {
 		{"a wall.image by its tag and digest", nil, func(t *testing.T, m *poolMachine) {
 			writeFile(t, filepath.Join(m.runs, "qory", "forager.yaml"), "apiVersion: qory.dev/v1alpha1\nwall:\n  adapter: docker\n  image: registry.example.com/agent:1.0@sha256:"+strings.Repeat("1", 64)+"\n  images_allow: [localhost:5001/qory-env/]\n")
 		}, func(m *poolMachine) string { return m.file + ": pool.run_config is " + m.runs + notPinned }},
+		{"a wall.prebuild_image by its tag", nil, func(t *testing.T, m *poolMachine) {
+			writeFile(t, filepath.Join(m.runs, "qory", "forager.yaml"), "apiVersion: qory.dev/v1alpha1\nwall:\n  adapter: docker\n  image: "+agentImage+"\n  images: {prebuild: {ref: registry.example.com/prebuild:1.0, runtime: sysbox-runc, docker: true}}\n  prebuild_image: prebuild\n  images_allow: [localhost:5001/qory-env/]\n")
+		}, func(m *poolMachine) string { return m.file + ": pool.run_config is " + m.runs + prebuildNotPinned }},
 		{"run_config without wall.images_allow", nil, func(t *testing.T, m *poolMachine) {
 			writeFile(t, filepath.Join(m.runs, "qory", "forager.yaml"), "apiVersion: qory.dev/v1alpha1\nwall:\n  adapter: docker\n  image: "+agentImage+"\n")
 		}, func(m *poolMachine) string { return m.file + ": pool.run_config is " + m.runs + noCover }},

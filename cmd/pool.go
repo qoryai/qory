@@ -214,6 +214,9 @@ func loadPool() (*poolSettings, error) {
 	if !policy.ImageReference(runs.Wall.Image) {
 		return nil, input(fmt.Errorf("%s: pool.run_config is %s, whose forager.yaml's wall.image is not pinned by its digest, name@sha256: and 64 lower-case hexadecimal digits, with no tag", r.File, p.RunConfig))
 	}
+	if name := runs.Wall.PrebuildImage; name != "" && !policy.ImageReference(prebuildRef(runs.Wall)) {
+		return nil, input(fmt.Errorf("%s: pool.run_config is %s, whose forager.yaml's wall.images.%s.ref is not pinned by its digest, name@sha256: and 64 lower-case hexadecimal digits, with no tag", r.File, p.RunConfig, accesskey.ShownName(name, false)))
+	}
 	if _, ok := policy.ImageAllowed(runs.Wall.AllowedPrefixes(), p.Registry+"/x"+poolSampleDigest); !ok {
 		return nil, input(fmt.Errorf("%s: pool.run_config is %s, whose forager.yaml's wall.images_allow does not cover pool.registry; a run could not start the image built for it", r.File, p.RunConfig))
 	}
@@ -301,9 +304,10 @@ func runPool(ctx context.Context, s *poolSettings, key *accesskey.Key, pin acces
 }
 
 // poolLoop is the loop [runPool] runs with s, key and pin, logging to log: it reaches the
-// server directly for every call, and checks the cloud metadata service with the runs'
-// wall first, [poolProbe]. Each qory run it starts is this binary. A qory run left from
-// before the pool started has its wall removed as [poolReap] has it.
+// server directly for every call, each claim with [prebuildRef] of the runs' wall, and
+// checks the cloud metadata service with the runs' wall first, [poolProbe]. Each qory
+// run it starts is this binary. A qory run left from before the pool started has its
+// wall removed as [poolReap] has it.
 func poolLoop(s *poolSettings, key *accesskey.Key, pin accesskey.Pin, log *slog.Logger) *pool.Pool {
 	return &pool.Pool{
 		Settings: pool.Settings{
@@ -313,10 +317,22 @@ func poolLoop(s *poolSettings, key *accesskey.Key, pin accesskey.Pin, log *slog.
 		Client: &provisioner.Client{
 			URL: strings.TrimSuffix(s.Forager.Server.URL, "/"), KeyID: s.Forager.Server.AccessKeyID, Key: key, Pin: pin,
 			InstanceID: s.InstanceID, UserAgent: userAgent(), Log: log,
+			PrebuildImage: prebuildRef(s.Runs.Wall),
 		},
 		Log:  log,
 		Reap: poolReap(s.Runs),
 	}
+}
+
+// prebuildRef is the reference of the entry of w's images that wall.prebuild_image
+// names, which each claim sends; empty when wall.prebuild_image is not set.
+func prebuildRef(w *config.ForagerWall) string {
+	for _, i := range w.Images {
+		if i.Name == w.PrebuildImage {
+			return i.Ref
+		}
+	}
+	return ""
 }
 
 // poolReap removes the containers and networks of a run's wall with the wall command of

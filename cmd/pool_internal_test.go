@@ -160,6 +160,31 @@ func TestRunPoolRunsTheLoop(t *testing.T) {
 	}
 }
 
+// TestPoolLoopClaimsWithThePrebuildImage gives the loop's client the reference of the
+// entry of the runs' wall.images that wall.prebuild_image names, which each claim sends,
+// and none when wall.prebuild_image is not set.
+func TestPoolLoopClaimsWithThePrebuildImage(t *testing.T) {
+	const ref = "registry.example.com/prebuild@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+	srv := provisionertest.New(t)
+	wall := &config.ForagerWall{Image: agentImageOf, Images: []config.ForagerImage{
+		{Name: "agent", Ref: agentImageOf},
+		{Name: "prebuild", Ref: ref, Runtime: "sysbox-runc", Docker: true},
+	}}
+	s := &poolSettings{
+		Forager: &config.Forager{Server: &config.ForagerServer{URL: srv.URL, AccessKeyID: provisionertest.KeyID, Pin: srv.Pin()}},
+		Pool:    &config.ForagerPool{Runs: 1, Registry: "localhost:5001/qory-env", RunConfig: t.TempDir()},
+		Runs:    &config.Forager{Wall: wall},
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if got := poolLoop(s, srv.Pool, srv.Pin(), log).Client.PrebuildImage; got != "" {
+		t.Errorf("with no wall.prebuild_image, the claims send %q", got)
+	}
+	wall.PrebuildImage = "prebuild"
+	if got := poolLoop(s, srv.Pool, srv.Pin(), log).Client.PrebuildImage; got != ref {
+		t.Errorf("the claims send %q, want %q", got, ref)
+	}
+}
+
 // unreachedProbe is a docker program whose run of the pool's check of the cloud
 // metadata service exits 0, as when neither address connects.
 func unreachedProbe(t *testing.T) string {

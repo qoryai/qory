@@ -5162,6 +5162,15 @@ run's gateway (see The engine proxy in [The wall](#the-wall)):
 set wall.engine_proxy_file in <pool.run_config>/qory/forager.yaml, as The engine proxy in docs/run.md shows: without it, the engine pulls each run's image over this machine's network, not through the run's gateway
 ```
 
+When the runs' `forager.yaml` sets `wall.prebuild_image`, each claim sends the `ref` of
+the `wall.images` entry it names, so Qory Apiary builds again a target's image that
+another prebuild image built. The pool stops before its first claim, with exit 2, when
+that `ref` is not pinned by its digest:
+
+```text
+<the pool's forager.yaml>: pool.run_config is <pool.run_config>, whose forager.yaml's wall.images.<name>.ref is not pinned by its digest, name@sha256: and 64 lower-case hexadecimal digits, with no tag
+```
+
 Before its first claim, `qory run pool` checks that a container on the engine's default
 bridge network cannot reach `169.254.169.254` or `fd00:ec2::254`, the addresses of a cloud
 metadata service. It runs one container, removed when it ends, from `wall.image` of the
