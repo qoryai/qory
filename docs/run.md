@@ -5703,7 +5703,9 @@ format](../contracts/harness/v1/README.md#the-verdict-format):
 ```
 
 A `run_again` point may have `fix`, one line on how a person fixes the point; an
-`answer` point has none.
+`answer` point has none. A `run_again` point may also have `variables`, the names of 1 to
+32 run variables that a check needed and the run did not have, such as `["API_TOKEN"]`,
+for a person to set; an `answer` or `go_back` point has none.
 
 `changes-requested` with `--points` takes the same file with `run_again` and `go_back`
 points alone: the points are what is wrong or missing for the next round. With a `go_back`

@@ -34,6 +34,8 @@ const (
 	MaxTrackID = 40
 	// MaxReason is the most characters of a track's reason, and of a stage's reason.
 	MaxReason = 300
+	// MaxVariables is the most names in a point's variables.
+	MaxVariables = 32
 )
 
 // schemaURL is the schema's $id, which it is compiled under.
@@ -88,6 +90,10 @@ func Known(kind string) bool {
 	return kind == runapi.VerdictPassed || kind == runapi.VerdictChangesRequested || kind == runapi.VerdictEscalate
 }
 
+// variableName is the form of a variable's name in Qory Apiary: a letter or an
+// underscore, then letters, digits and underscores, at most 128 characters.
+var variableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
+
 // commandAction reports whether action is one that a point of qory run verdict takes:
 // answer, run_again or go_back, the actions this version of the format defines. The
 // format takes any action of their form.
@@ -136,7 +142,7 @@ func CheckStage(stage runapi.Stage) error {
 }
 
 // pointMembers are the members a point has.
-var pointMembers = []string{"text", "action", "question", "fix"}
+var pointMembers = []string{"text", "action", "question", "fix", "variables"}
 
 // Check checks document, one verdict document, against the schema. The error starts with
 // the fix, and then has each rule the document breaks, with its place in the document.
@@ -302,7 +308,7 @@ func readPoint(n int, item any) (runapi.Point, error) {
 	}
 	if len(extra) > 0 {
 		sort.Strings(extra)
-		return runapi.Point{}, fmt.Errorf("Remove %s from point %d: a point has only text, action, question and fix.", shown(extra[0]), n)
+		return runapi.Point{}, fmt.Errorf("Remove %s from point %d: a point has only text, action, question, fix and variables.", shown(extra[0]), n)
 	}
 
 	text, ok := members["text"].(string)
@@ -336,7 +342,44 @@ func readPoint(n int, item any) (runapi.Point, error) {
 		return runapi.Point{}, err
 	}
 
-	return runapi.Point{Text: text, Action: action, Question: question, Fix: fix}, nil
+	variables, err := readVariables(n, action, members)
+	if err != nil {
+		return runapi.Point{}, err
+	}
+
+	return runapi.Point{Text: text, Action: action, Question: question, Fix: fix, Variables: variables}, nil
+}
+
+// readVariables checks the variables of point number n, which has members and action,
+// and returns them, nil for none. Only a point with the action run_again has variables.
+func readVariables(n int, action string, members map[string]any) ([]string, error) {
+	value, ok := members["variables"]
+	if !ok {
+		return nil, nil
+	}
+	if action != runapi.ActionRunAgain {
+		return nil, fmt.Errorf("Remove variables from point %d: a point with the action %s has none.", n, action)
+	}
+	items, ok := value.([]any)
+	if !ok {
+		return nil, fmt.Errorf("Write the variables of point %d as a JSON array of names. The variables are a JSON %s.", n, kind(value))
+	}
+	if len(items) == 0 || len(items) > MaxVariables {
+		return nil, fmt.Errorf("List 1 to %d names in the variables of point %d. The list has %d.", MaxVariables, n, len(items))
+	}
+	names := make([]string, 0, len(items))
+	for _, item := range items {
+		name, ok := item.(string)
+		if !ok || !variableName.MatchString(name) {
+			return nil, fmt.Errorf("Set each variable of point %d to a variable's name, such as API_TOKEN: a letter or _, then letters, digits and _, at most 128 characters. The name is %s.",
+				n, shown(item))
+		}
+		if slices.Contains(names, name) {
+			return nil, fmt.Errorf("List each variable of point %d once. %s is there twice.", n, shown(name))
+		}
+		names = append(names, name)
+	}
+	return names, nil
 }
 
 // readFix checks the fix of point number n, which has members and action, and returns

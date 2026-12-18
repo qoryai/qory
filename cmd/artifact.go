@@ -834,8 +834,9 @@ point is {text, action}: text is one sentence on one line, 1 to 500 characters, 
 is wrong or missing, with no action, and action is answer or run_again. A point with the
 action answer also has question, the id of an open question. A point with the action
 run_again may have fix, one line of 1 to 500 characters on how a person fixes the
-point. qory checks the file against contracts/harness/v1/verdict.schema.json before it
-sends or keeps anything.
+point, and variables, the names of 1 to 32 run variables that a check needed and the run
+did not have, such as ["API_TOKEN"], for a person to set. qory checks the file against
+contracts/harness/v1/verdict.schema.json before it sends or keeps anything.
 
 changes-requested takes --points too, a file in the same form with 1 to 20 points, each
 with the action run_again or go_back: what is wrong or missing for the next round. With

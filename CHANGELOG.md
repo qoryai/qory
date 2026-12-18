@@ -30,6 +30,9 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Added
 
+- A `run_again` point of a verdict may have `variables`, the names of 1 to 32 run variables
+  that a check needed and the run did not have, so Qory Apiary can ask a person to set
+  them. `qory run verdict --points` takes it; an `answer` or `go_back` point has none.
 - A step manifest takes `start`: the app that the steps reach, with its `command`, `port`,
   `minutes` and an optional image resolver, `resolve`. qory checks it with the rest of the
   manifest; `minutes` may not exceed the run's time limit.
