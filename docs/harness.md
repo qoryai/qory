@@ -465,13 +465,13 @@ paths: ["**/*.py", pyproject.toml]
 ---
 ```
 
-Technology modules and the modules of a repository write notes. A skill with `paths`
-and no `notes_for` is no note. `paths` has the grammar of an agent's `paths`, which [the
-contract](../contracts/harness/v1/README.md#the-module-manifest) states: `**` matches any
-number of directories, `*` and `?` match within one directory, and every other character,
-`[`, `{` and `\` included, is literal. The compose checks both keys of each note it
-composes, and not a skill that an `exclude` or an `only` leaves out. It stops with exit 2
-when:
+Modules such as `typescript` and the modules of a repository write notes. A skill with
+`paths` and no `notes_for` is no note. `paths` has the grammar of an agent's `paths`,
+which [the contract](../contracts/harness/v1/README.md#the-module-manifest) states: `**`
+matches any number of directories, `*` and `?` match within one directory, and every
+other character, `[`, `{` and `\` included, is literal. The compose checks both keys of
+each note it composes, and not a skill that an `exclude` or an `only` leaves out. It
+stops with exit 2 when:
 
 - a role in `notes_for` is one that no agent fills: `Set notes_for in python-naming of
   module python to a role the stack fills.`, then `The stack fills no tester
