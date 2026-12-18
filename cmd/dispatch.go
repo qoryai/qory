@@ -219,14 +219,17 @@ func locateRun(o homeOptions, keyed, composes bool, walled func(config.Config) b
 }
 
 // homeReportsNoLinks reports whether the checkout at root has its home at
-// [config.DefaultHome] and that home's report says the last compose wrote no link, as
-// one with --no-links does. A missing or unreadable report counts as links.
+// [config.DefaultHome] under conf and [noLinksAtDefaultHome].
 func homeReportsNoLinks(root string, conf config.Config) bool {
 	home, err := configuredHome(root, conf, homeOptions{})
-	if err != nil || home != filepath.Join(root, config.DefaultHome) {
-		return false
-	}
-	rep, err := report.Read(reportFor(home))
+	return err == nil && home == filepath.Join(root, config.DefaultHome) && noLinksAtDefaultHome(root)
+}
+
+// noLinksAtDefaultHome reports whether the last compose at the checkout's
+// [config.DefaultHome] wrote no link, as one with --no-links does. A missing or
+// unreadable report counts as links.
+func noLinksAtDefaultHome(root string) bool {
+	rep, err := report.Read(reportFor(filepath.Join(root, config.DefaultHome)))
 	return err == nil && rep.Links == report.NoLinks
 }
 

@@ -217,11 +217,11 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					return err
 				}
 			}
-			// linksNone is harness.links: none as the configuration sets it: [locateRun] sets it
-			// for every walled run.
-			linksNone := false
+			// links is harness.links as the configuration sets it: [locateRun] sets none for
+			// every walled run.
+			links := ""
 			at, conf, err := locateRun(h, remote, true, func(c config.Config) bool {
-				linksNone = c.Links == config.LinksNone
+				links = c.Links
 				return wallNamed(c.Forager, o)
 			})
 			if err != nil {
@@ -1205,7 +1205,14 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				credentials = sessionCredentialVariables(rt, conf.Forager)
 				// A dispatched run has no person who could start it with --wall none.
 				if parts := c.checkoutOnly[name]; walled && !dispatched && len(parts) > 0 {
-					fmt.Fprintln(w, "qory run:", checkoutOnlyLine(name, parts, homeGiven || linksNone))
+					first := ""
+					switch {
+					case homeGiven || links == config.LinksNone:
+						first = textCheckoutOnlyNoLinks
+					case links == "" && noLinksAtDefaultHome(at.root):
+						first = textCheckoutOnlyCompose
+					}
+					fmt.Fprintln(w, "qory run:", first+checkoutOnlyLine(name, parts))
 				}
 				if dispatched {
 					// inputs.json has the inputs of a run code, if any, and what qory adds, which the
@@ -5583,6 +5590,10 @@ const setupStep = "prepare"
 // links with --wall none as well.
 const textCheckoutOnlyNoLinks = "remove --home, harness.home and harness.links: none, and "
 
+// textCheckoutOnlyCompose starts the line of [checkoutOnlyLine] for a run that would follow
+// a last compose at .qory/harness that wrote no links, so --wall none alone gives none.
+const textCheckoutOnlyCompose = "run qory harness compose, then "
+
 // textCheckoutOnly is the line of [checkoutOnlyLine].
 const textCheckoutOnly = "run with --wall none for %s's %s: a walled run has the harness in a home outside the checkout, and %s reads those from the checkout."
 
@@ -5989,19 +6000,15 @@ func composeForRun(stderr io.Writer, o composeOptions, at places, runtime string
 }
 
 // checkoutOnlyLine is the line of a walled run of the runtime name, whose program reads
-// parts of the composed harness from the checkout alone, see [render.CheckoutOnly].
-// noLinks is a run that has no links with --wall none as well: --home, harness.home or
-// harness.links: none.
-func checkoutOnlyLine(name string, parts []string, noLinks bool) string {
+// parts of the composed harness from the checkout alone, see [render.CheckoutOnly]. A run
+// that has no links with --wall none as well puts [textCheckoutOnlyNoLinks] or
+// [textCheckoutOnlyCompose] before it.
+func checkoutOnlyLine(name string, parts []string) string {
 	listed := parts[len(parts)-1]
 	if len(parts) > 1 {
 		listed = strings.Join(parts[:len(parts)-1], ", ") + " and " + listed
 	}
-	line := fmt.Sprintf(textCheckoutOnly, name, listed, name)
-	if noLinks {
-		return textCheckoutOnlyNoLinks + line
-	}
-	return line
+	return fmt.Sprintf(textCheckoutOnly, name, listed, name)
 }
 
 // harnessSources is the harness's git sources a compose resolved, each with the full
