@@ -907,11 +907,11 @@ the printed compose has them too. A plain `qory harness launch` works after it. 
 `qory harness compose --check` the flags you gave the stopped compose: a plain `--check`
 exits 6 when the flags changed what the compose wrote, such as after `--runtime`,
 `--effort` or `--tier`. A later compose without `--no-links` stops at the path again.
-With `harness.links: none` set, every compose keeps the path with no flag. The last line of the refusal names the
-file to set it in: the checkout's
-`qory.yaml`, or, under `extends`, which leaves that file's harness keys out, your file,
-such as `~/.config/qory/qory.yaml`. When a file sets `harness.links: checkout`, the line
-names that file: `To keep it on every compose, change harness.links: checkout to
+With `harness.links: none` set, every compose keeps the path with no flag. The last line
+of the refusal names the file to set it in: the checkout's `qory.yaml`, or, under
+`extends`, which leaves that file's harness keys out, your file, such as
+`~/.config/qory/qory.yaml`. When a file sets `harness.links: checkout`, the line names
+that file: `To keep it on every compose, change harness.links: checkout to
 harness.links: none in ~/.config/qory/qory.yaml.`
 
 `--force` replaces only a path git can restore: it deletes the path from the working
