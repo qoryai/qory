@@ -766,7 +766,7 @@ func (p *reviewJoinPlan) makeCopy(ctx context.Context, run openedRun, spec *runS
 		return err
 	}
 	if len(left) > 0 {
-		fmt.Fprintf(out, "the copy for the reviewers leaves out %d links and submodules of the commit\n", len(left))
+		fmt.Fprintf(out, "the copy for the reviewers leaves out %s of the commit\n", linksLeftOut(len(left)))
 	}
 	p.sayNoSuite(out, listedReview{name: p.name, commit: p.commit, base: p.base, noTest: p.noTest})
 	if p.verify {
@@ -826,7 +826,7 @@ func (p *reviewJoinPlan) copyListed(ctx context.Context, run openedRun, spec *ru
 			return err
 		}
 		if len(left) > 0 {
-			fmt.Fprintf(out, "the copy of %s for the reviewers leaves out %d links and submodules of the commit\n", strconv.Quote(l.name), len(left))
+			fmt.Fprintf(out, "the copy of %s for the reviewers leaves out %s of the commit\n", strconv.Quote(l.name), linksLeftOut(len(left)))
 		}
 		p.sayNoSuite(out, l)
 	}

@@ -3173,6 +3173,8 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- The line of a review whose copy leaves out one link or submodule reads `leaves out 1
+  link or submodule of the commit`. Before, it read `1 links and submodules`.
 - A `process.yaml` with a key written twice in one object, or a YAML merge key `<<`, is
   refused: `Remove the key that is written twice.` or `Write the keys out in full in place
   of the YAML merge key.`. Before, qory read the first of two keys and did not follow a
