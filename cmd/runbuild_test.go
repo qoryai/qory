@@ -1202,7 +1202,7 @@ func TestABuildsRunWithNoHostProxyEndsTheRun(t *testing.T) {
 // past its limit: the run closes cancelled timeout, exit 124, with the line that names the
 // fetch's limit; or one that qory run's SIGTERM stops during that fetch: the run closes
 // cancelled interrupted, exit 1. Neither builds nor joins. The stopped fetch's limit is an
-// hour, so only the stop can end it, however late the signal arrives.
+// hour, so the limit cannot end it before the stop does.
 func TestABuildsFetchPastItsLimitOrStoppedEndsTheRun(t *testing.T) {
 	for _, c := range []struct {
 		name   string
