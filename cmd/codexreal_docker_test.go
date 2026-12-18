@@ -203,7 +203,7 @@ func upstreamBinary(t *testing.T) string {
 	t.Helper()
 	_, arch, _ := strings.Cut(dockerOut(t, "", "version", "--format", "{{.Server.Os}}/{{.Server.Arch}}"), "/")
 	bin := filepath.Join(t.TempDir(), "upstream")
-	build := exec.Command("go", "build", "-o", bin, "./cmd/testdata/codexupstream")
+	build := exec.Command("go", "build", "-buildvcs=false", "-o", bin, "./cmd/testdata/codexupstream")
 	build.Dir = ".."
 	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+arch)
 	if out, err := build.CombinedOutput(); err != nil {
