@@ -9009,14 +9009,14 @@ On Claude Code, qory changes the session's composed settings:
     for each locked type, and `<versions> time`;
   - git in four commands: `git status --porcelain --untracked-files=all`, `git diff
     --name-only --no-renames <commit>`, `git stash push --include-untracked -- ':/'
-    ':!/[.]qory/'`, and `git reset --keep <commit>`, the last two as `step begin` prints
-    them. The stash is also allowed with `':!/.qory'` in place of `':!/[.]qory/'`. Where
-    git ignores `/.qory`, the stash with `':!/.qory'` exits 1 and leaves the changes in
-    place. Deny rules refuse the diff and the reset with a word that starts with `-` or with
-    a second word after the form, and the reset with a word that has a character no commit
-    id has, such as the `~` of `HEAD~1` or the `m` of `main`. The rules match the command as
-    it is typed: a word in quotes, or one that the shell builds, can pass them, and so can
-    a short id or a name of hex digits and `-`;
+    ':!/[.]qory/'`, and `git reset --keep <commit>`. The stash is also allowed with
+    `':!/.qory'` in place of `':!/[.]qory/'`. Where git ignores `/.qory`, only the stash
+    with `':!/[.]qory/'` works: the stash with `':!/.qory'` exits 1 and leaves the changes
+    in place. Deny rules refuse the diff and the reset with a word that starts with `-` or
+    with a second word after the form, and the reset with a word that has a character no
+    commit id has, such as the `~` of `HEAD~1` or the `m` of `main`. The rules match the
+    command as it is typed: a word in quotes, or one that the shell builds, can pass them,
+    and so can a short id or a name of hex digits and `-`;
   - for each change request folder other than `.`, the same git commands in the folder:
     `git -C .qory/change-requests/<name> status --porcelain --untracked-files=all`, `git -C
     .qory/change-requests/<name> diff --name-only --no-renames <commit>`, `git -C

@@ -3174,9 +3174,9 @@ release may change what an existing document does, and states it under Upgrading
 ### Fixed
 
 - The session that writes the locked checks may run `git stash push --include-untracked
-  -- ':/' ':!/[.]qory/'`, in the checkout and in each change request folder. Where git
-  ignores `/.qory`, the stash with `':!/.qory'`, the only form allowed before, exits 1 and
-  leaves the changes in place. The form with `':!/.qory'` is still allowed.
+  -- ':/' ':!/[.]qory/'`, in the checkout and in each change request folder, and still
+  the stash with `':!/.qory'`. Before, only that stash was allowed, and where git ignores
+  `/.qory` it exits 1 and leaves the changes in place.
 - When `qory harness compose` or `qory run` stops at a path in the way (exit 4), the
   compose it prints has the `--runtime`, `--model`, `--effort` and each `--tier` and
   `--tier-effort` you gave, and for `qory harness compose` the `--home` too; for
