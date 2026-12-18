@@ -3542,13 +3542,14 @@ var beforeJoin func()
 // sessionOutcome is the run's outcome qory closes the run with once its one session
 // ended with res, or did not start, err: the time limit's, cancelled with timeout and
 // 124; the inactivity limit's, failed with no reason and the runtime's exit code, also
-// when the runtime exited 0 at its stop signal; a stop from where the run was started, cancelled with interrupted and the
-// runtime's exit code; a session paused with model_key_switch, which Forager gives when a
-// 401 of the model provider caused the stop and a key is usable, or when no key is usable,
-// none is at its limit and a renewal is pending, paused with model_key_switch and the
-// runtime's exit code; any other paused session, at a model key's limit, paused with
-// model_key_limit and the runtime's exit code; a session failed after the model provider rejected every key,
-// failed with model_key_unauthorized and the runtime's exit code; otherwise succeeded or
+// when the runtime exited 0 at its stop signal; a stop from where the run was started,
+// cancelled with interrupted and the runtime's exit code; a session paused with
+// model_key_switch, which Forager gives when a 401 of the model provider caused the stop
+// and a key is usable, or when no key is usable, none is at its limit and a renewal is
+// pending: paused with that reason and the runtime's exit code; any other paused session,
+// at a model key's limit, paused with model_key_limit and the runtime's exit code; a
+// session failed after the model provider rejected every key, failed with
+// model_key_unauthorized and the runtime's exit code; otherwise succeeded or
 // failed by the session's state, with the runtime's exit code. A session that did not
 // start, or whose run the gateway closed, is failed with -1: Forager closes a run the
 // gateway closed with the gateway's end.

@@ -65,9 +65,9 @@ type outcome struct {
 // said with its limit by the caller, so here it has no words, nor has a run stopped from
 // where it was started, interrupted, or a quiet one. A run in the state paused stopped
 // with model_key_switch after the model provider rejected a model key, see
-// [outcome.paused], and otherwise with model_key_limit at a model key's limit. Any other reason is the run's starter's, said as it gave it with
-// spaces for underscores, under the state, or as [exports.Value] prints it when it
-// contains a key or a code.
+// [outcome.paused], and otherwise with model_key_limit at a model key's limit. Any other
+// reason is the run's starter's, said as it gave it with spaces for underscores, under
+// the state, or as [exports.Value] prints it when it contains a key or a code.
 func outcomeOf(state, reason string) outcome {
 	o := outcome{known: true}
 	if state == event.StatePaused {
