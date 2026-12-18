@@ -59,6 +59,11 @@ A change to the compose format starts with a fixture. Each fixture directory con
 `entries.txt` (one `kind/name module` line per composed entry, with `AGENTS.md` beside it
 and a merged settings file at `settings/<runtime>/<file>.json`, a TOML target as
 `<file>.toml.json`, when the fixture exercises them) or `error.txt` (the exact error text).
+Beside `entries.txt`, `expected/` may contain `env.txt` (each variable a module exports,
+with its module and value), `egress.txt` (each declared host, with the modules that declare
+it) and `push-checks.txt` (each push check, with its module, command and the types it
+reads). The test compares each of these files that exists, and fails when one is missing
+while a module exports a variable, declares egress or declares a push check.
 The test suite runs every fixture and validates every document against the schemas, so the
 schema, the fixtures and the reader cannot drift apart. Write the fixture, watch it fail,
 then change the code.
