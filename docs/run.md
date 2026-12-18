@@ -153,8 +153,8 @@ either, so its line starts with what to remove:
 qory run: remove --home, harness.home and harness.links: none, and run with --wall none for gemini's skills, agents, commands, instructions and files: a walled run has the harness in a home outside the checkout, and gemini reads those from the checkout.
 ```
 
-With none of these set, after a compose at `.qory/harness` that wrote no links, the line
-starts with the compose that writes them:
+With no `--home`, `harness.home` or `harness.links` set, after a compose at `.qory/harness`
+that wrote no links, the line starts with the compose that writes them:
 
 ```text
 qory run: run qory harness compose, then run with --wall none for gemini's skills, agents, commands, instructions and files: a walled run has the harness in a home outside the checkout, and gemini reads those from the checkout.

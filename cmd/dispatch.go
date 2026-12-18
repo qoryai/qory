@@ -219,7 +219,7 @@ func locateRun(o homeOptions, keyed, composes bool, walled func(config.Config) b
 }
 
 // homeReportsNoLinks reports whether the checkout at root has its home at
-// [config.DefaultHome] under conf and [noLinksAtDefaultHome].
+// [config.DefaultHome] under conf, and [noLinksAtDefaultHome] is true for root.
 func homeReportsNoLinks(root string, conf config.Config) bool {
 	home, err := configuredHome(root, conf, homeOptions{})
 	return err == nil && home == filepath.Join(root, config.DefaultHome) && noLinksAtDefaultHome(root)
