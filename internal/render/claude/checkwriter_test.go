@@ -110,6 +110,7 @@ var theAllowList = []string{
 	"Bash(" + versions + " time)",
 	"Bash(" + git + " status --porcelain --untracked-files=all)",
 	"Bash(" + git + " diff --name-only --no-renames *)",
+	"Bash(" + git + " stash push --include-untracked -- ':/' ':!/[.]qory/*')",
 	"Bash(" + git + " stash push --include-untracked -- ':/' ':!/.qory')",
 	"Bash(" + git + " reset --keep *)",
 	"Bash(find * -name .git -prune -o -type l -print)",
@@ -154,6 +155,7 @@ func TestCheckWriterSettingsAllowOnlyTheSessionsCommands(t *testing.T) {
 		"Bash(find *-exec*)", "Bash(find *-ok*)", "Bash(find *-delete*)", "Bash(find *-fprint*)", "Bash(find *-fls*)",
 		"Bash(find *-files0-from*)",
 		"Bash(" + git + " diff --name-only --no-renames -*)", "Bash(" + git + " diff --name-only --no-renames * *)",
+		"Bash(" + git + " stash push --include-untracked -- ':/' ':!/[.]qory/* *)",
 		"Bash(" + git + " reset --keep -*)", "Bash(" + git + " reset --keep * *)"}
 	for _, c := range "ghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ~^@/._{}" {
 		wantDeny = append(wantDeny, "Bash("+git+" reset --keep *"+string(c)+"*)")
@@ -369,7 +371,10 @@ var deniedForms = []string{
 	git + " stash push",
 	git + " stash push --include-untracked -- ':/'",
 	git + " stash push --include-untracked -- ':/' ':!/.qory' ':!/src'",
+	git + " stash push --include-untracked -- ':/' ':!/[.]qory/*' ':!/src'",
+	git + " stash push --include-untracked -- ':/' ':!/[.]qory'",
 	git + " stash push -- ':/' ':!/.qory'",
+	git + " stash push -- ':/' ':!/[.]qory/*'",
 	git + " stash pop",
 	git + " stash drop",
 	git + " commit -m x",
@@ -428,6 +433,7 @@ var allowedForms = []string{
 	git + " status --porcelain --untracked-files=all",
 	git + " diff --name-only --no-renames " + sha1,
 	git + " diff --name-only --no-renames " + sha256,
+	git + " stash push --include-untracked -- ':/' ':!/[.]qory/*'",
 	git + " stash push --include-untracked -- ':/' ':!/.qory'",
 	git + " reset --keep " + sha1,
 	git + " reset --keep " + sha256,
@@ -460,13 +466,15 @@ func TestCheckWriterRulesDenyEachFormPastTheWall(t *testing.T) {
 }
 
 // TestTheSessionStashesAndResetsOnlyAsStepBeginPrints checks the two commands that step
-// begin prints after a failed step: the stash of every change outside .qory, and the reset
-// to a full commit id of 40 or 64 hex digits, each in that one form. Another pathspec, an
-// option such as --hard, a name of a revision and another stash command are denied. A short
-// id passes: a rule has no form for a count of characters.
+// begin prints after a failed step: the stash of every change outside .qory, with
+// ':!/[.]qory/*' or with the earlier ':!/.qory', and the reset to a full commit id of 40 or
+// 64 hex digits. Another or a further pathspec, an option such as --hard, a name of a
+// revision and another stash command are denied. A short id passes: a rule has no form for
+// a count of characters.
 func TestTheSessionStashesAndResetsOnlyAsStepBeginPrints(t *testing.T) {
 	m := modelOf(checkWriterSettings(t, map[string]any{}))
 	for _, c := range []string{
+		"git stash push --include-untracked -- ':/' ':!/[.]qory/*'",
 		"git stash push --include-untracked -- ':/' ':!/.qory'",
 		"git reset --keep " + sha1,
 		"git reset --keep " + sha256,
@@ -480,6 +488,10 @@ func TestTheSessionStashesAndResetsOnlyAsStepBeginPrints(t *testing.T) {
 		"git stash push --include-untracked -- ':/'",
 		"git stash push --include-untracked",
 		"git stash push --keep-index --include-untracked -- ':/' ':!/.qory'",
+		"git stash push --include-untracked -- ':/' ':!/[.]qory/*' ':!/src'",
+		"git stash push --include-untracked -- ':/' ':!/[.]qory/*' -- ':!/src'",
+		"git stash push --include-untracked -- ':/' ':!/[.]qory'",
+		"git stash push --keep-index --include-untracked -- ':/' ':!/[.]qory/*'",
 		"git stash pop",
 		"git reset --hard " + sha1,
 		"git reset --keep --hard " + sha1,
@@ -861,6 +873,7 @@ func TestEachChangeRequestFolderGetsTheStepEndTheStashAndTheReset(t *testing.T) 
 	for _, rule := range []string{
 		" status --porcelain --untracked-files=all",
 		" diff --name-only --no-renames *",
+		" stash push --include-untracked -- ':/' ':!/[.]qory/*'",
 		" stash push --include-untracked -- ':/' ':!/.qory'",
 		" reset --keep *",
 	} {
@@ -868,7 +881,8 @@ func TestEachChangeRequestFolderGetsTheStepEndTheStashAndTheReset(t *testing.T) 
 			wantAllow = append(wantAllow, "Bash(git -C .qory/change-requests/"+name+rule+")")
 		}
 	}
-	for _, rule := range []string{" diff --name-only --no-renames -*", " diff --name-only --no-renames * *", " reset --keep -*", " reset --keep * *"} {
+	for _, rule := range []string{" diff --name-only --no-renames -*", " diff --name-only --no-renames * *",
+		" stash push --include-untracked -- ':/' ':!/[.]qory/* *", " reset --keep -*", " reset --keep * *"} {
 		for _, name := range requestPlaces.ChangeRequests {
 			wantDeny = append(wantDeny, "Bash(git -C .qory/change-requests/"+name+rule+")")
 		}
@@ -903,6 +917,7 @@ func TestEachChangeRequestFolderGetsTheStepEndTheStashAndTheReset(t *testing.T) 
 		"git -C " + libDir + " status --porcelain --untracked-files=all",
 		"git -C " + libDir + " diff --name-only --no-renames " + sha1,
 		"git -C .qory/change-requests/" + docs + " diff --name-only --no-renames " + sha256,
+		"git -C " + libDir + " stash push --include-untracked -- ':/' ':!/[.]qory/*'",
 		"git -C " + libDir + " stash push --include-untracked -- ':/' ':!/.qory'",
 		"git -C " + libDir + " reset --keep " + sha1,
 		"git -C .qory/change-requests/" + docs + " reset --keep " + sha256,
@@ -961,6 +976,8 @@ func TestEachChangeRequestFolderGetsTheStepEndTheStashAndTheReset(t *testing.T) 
 		"git -C " + libDir + " stash pop",
 		"git -C " + libDir + " stash push --include-untracked -- ':/'",
 		"git -C " + libDir + " stash push --include-untracked -- ':/' ':!/.qory' ':!/src'",
+		"git -C " + libDir + " stash push --include-untracked -- ':/' ':!/[.]qory/*' ':!/src'",
+		"git -C " + libDir + " stash push --include-untracked -- ':/' ':!/[.]qory'",
 		"git -C " + libDir + " commit -m x",
 		"git -C " + libDir + "/../.. reset --keep " + sha1,
 		"git -C " + libDir + "0 reset --keep " + sha1,
@@ -969,6 +986,8 @@ func TestEachChangeRequestFolderGetsTheStepEndTheStashAndTheReset(t *testing.T) 
 		"git -C .qory/change-requests/*/ stash push --include-untracked -- ':/' ':!/.qory'",
 		"git -C . reset --keep " + sha1,
 		"git -C . stash push --include-untracked -- ':/' ':!/.qory'",
+		"git -C . stash push --include-untracked -- ':/' ':!/[.]qory/*'",
+		"git -C .qory/repositories/org/lib stash push --include-untracked -- ':/' ':!/[.]qory/*'",
 		"git -C .qory/repositories/org/lib reset --keep " + sha1,
 		"git -C .qory/repositories/org/lib stash push --include-untracked -- ':/' ':!/.qory'",
 		"git -C /work reset --keep " + sha1,
