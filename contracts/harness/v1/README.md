@@ -2976,7 +2976,7 @@ program's flags differ from its template, set `harness.launch` to replace the te
 
 `.qory/harness-report.json`, or `<home>-report.json` beside a home outside the
 checkout, `version` 1: the stack name and file, the target, the checkout, the home,
-`links: none` when the compose wrote nothing into the checkout, the modules, the entries with their module, the excludes,
+`links: none` when the compose wrote no link into the checkout, the modules, the entries with their module, the excludes,
 `exclude_lines` (see below), the checkout
 paths a `--force` compose replaced, the `env` the harness exports with
 `$QORY_HARNESS_HOME` in place of the home, `launch_env`, per runtime with a launch, every

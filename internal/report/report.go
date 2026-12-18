@@ -218,9 +218,9 @@ type Report struct {
 	// Home is the absolute path of the composed tree: .qory/harness in the checkout, or a
 	// directory outside it, one per checkout under the root harness.home defines.
 	Home string `json:"home"`
-	// Links is "none" when the compose wrote nothing into the checkout, no link and no
-	// exclude line, so a runtime reads the home through its launch spec; absent when the
-	// checkout links into the home.
+	// Links is "none" when the compose wrote no link into the checkout, so a runtime
+	// reads the home through its launch spec; absent when the checkout links into the
+	// home.
 	Links string `json:"links,omitempty"`
 	// Modules are the stack's modules in order.
 	Modules []Module `json:"modules"`
