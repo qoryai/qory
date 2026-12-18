@@ -123,8 +123,13 @@ is killed, its containers and networks stay until you remove those that
 `docker network ls --filter label=dev.qory.run=<run-id>` list.
 
 A walled run gets no link in the folder, whatever `harness.links` sets, so
-`harness.links: checkout` does not stop it. A run with no wall keeps its links. Without the
-links, some programs lose part of the harness, since they read that part from the checkout alone:
+`harness.links: checkout` does not stop it. A run with no wall, no run key and no `--home`
+follows `harness.links`. When `harness.links` is unset and the last compose at
+`.qory/harness` wrote no links, as one with `--no-links` does, the run writes none either,
+until a plain `qory harness compose` writes them. So after `qory run` stops at a path in the
+way (exit 4) and you run the compose it prints, the next run goes through. Without the
+links, some programs lose part of the harness, since they read that part from the checkout
+alone:
 
 | Runtime    | What does not reach a walled session                                       |
 | ---------- | -------------------------------------------------------------------------- |
@@ -146,6 +151,13 @@ either, so its line starts with what to remove:
 
 ```text
 qory run: remove --home, harness.home and harness.links: none, and run with --wall none for gemini's skills, agents, commands, instructions and files: a walled run has the harness in a home outside the checkout, and gemini reads those from the checkout.
+```
+
+With no `--home`, `harness.home` or `harness.links` set, after a compose at `.qory/harness`
+that wrote no links, the line starts with the compose that writes them:
+
+```text
+qory run: run qory harness compose, then run with --wall none for gemini's skills, agents, commands, instructions and files: a walled run has the harness in a home outside the checkout, and gemini reads those from the checkout.
 ```
 
 A run with a run key prints no such line. `codex` gets all of it from the home, which is its

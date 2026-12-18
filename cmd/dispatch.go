@@ -13,6 +13,7 @@ import (
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/render"
+	"github.com/qoryai/qory/internal/report"
 )
 
 // dispatchedArgs are the launch arguments of a dispatched run of rt, one given a run
@@ -162,6 +163,8 @@ func removeRunHome(home string, report func(string)) {
 // the run with [homeInFolder] before any other check of the home, and before anything
 // is written. Without keyed, walled reports whether the configuration starts a wall: a run
 // with no wall takes the home as [locate] does, and a walled run takes it as a keyed one. A
+// run with no wall and no --home keeps no links when harness.links is unset and the
+// report of the home at [config.DefaultHome] says the last compose wrote none. A
 // walled run is a run with no links, whatever harness.links sets: it writes nothing into the
 // folder it runs in.
 func locateRun(o homeOptions, keyed, composes bool, walled func(config.Config) bool) (places, config.Config, error) {
@@ -171,8 +174,14 @@ func locateRun(o homeOptions, keyed, composes bool, walled func(config.Config) b
 		}
 		return locateWith(o, func(root string) (config.Config, error) {
 			conf, err := configFor(root)
-			if err != nil || !walled(conf) {
+			if err != nil {
 				return conf, err
+			}
+			if !walled(conf) {
+				if o.home == "" && conf.Links == "" && homeReportsNoLinks(root, conf) {
+					conf.Links = config.LinksNone
+				}
+				return conf, nil
 			}
 			conf.Links = config.LinksNone
 			if o.home != "" {
@@ -207,6 +216,21 @@ func locateRun(o homeOptions, keyed, composes bool, walled func(config.Config) b
 		}
 		return withCacheHome(root, conf)
 	}, check)
+}
+
+// homeReportsNoLinks reports whether the checkout at root has its home at
+// [config.DefaultHome] under conf, and [noLinksAtDefaultHome] is true for root.
+func homeReportsNoLinks(root string, conf config.Config) bool {
+	home, err := configuredHome(root, conf, homeOptions{})
+	return err == nil && home == filepath.Join(root, config.DefaultHome) && noLinksAtDefaultHome(root)
+}
+
+// noLinksAtDefaultHome reports whether the last compose at the checkout's
+// [config.DefaultHome] wrote no link, as one with --no-links does. A missing or
+// unreadable report counts as links.
+func noLinksAtDefaultHome(root string) bool {
+	rep, err := report.Read(reportFor(filepath.Join(root, config.DefaultHome)))
+	return err == nil && rep.Links == report.NoLinks
 }
 
 // homeInFolders is [homeInFolder] for the checkout at root, then for the working

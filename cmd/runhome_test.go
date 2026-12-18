@@ -500,19 +500,22 @@ func TestALaterWalledRunReadsThePins(t *testing.T) {
 }
 
 // TestAWalledRunWithNoLinksPrintsWhatToRemove is the line of a run for which --wall none alone gives
-// no links, and the default, for which it does.
+// no links, also after a compose with --no-links, and the default, for which it does.
 func TestAWalledRunWithNoLinksPrintsWhatToRemove(t *testing.T) {
 	const rest = "run with --wall none for gemini's skills, agents, commands and instructions: a walled run has the harness in a home outside the checkout, and gemini reads those from the checkout.\n"
 	const removes = "remove --home, harness.home and harness.links: none, and "
 	for name, c := range map[string]struct {
 		machine string
 		home    bool
+		noLinks bool
 		want    string
 	}{
-		"--home":              {home: true, want: removes},
-		"harness.home":        {machine: "harness:\n  home: @HOMES@\n", want: removes},
-		"harness.links: none": {machine: "harness:\n  links: none\n", want: removes},
-		"the default":         {},
+		"--home":                                 {home: true, want: removes},
+		"harness.home":                           {machine: "harness:\n  home: @HOMES@\n", want: removes},
+		"harness.links: none":                    {machine: "harness:\n  links: none\n", want: removes},
+		"--no-links":                             {noLinks: true, want: "run qory harness compose, then "},
+		"--no-links and harness.links: checkout": {machine: "harness:\n  links: checkout\n", noLinks: true},
+		"the default":                            {},
 	} {
 		t.Run(name, func(t *testing.T) {
 			committedFixture(t)
@@ -523,6 +526,11 @@ func TestAWalledRunWithNoLinksPrintsWhatToRemove(t *testing.T) {
 			}
 			if c.machine != "" {
 				machineConfig(t, strings.ReplaceAll(c.machine, "@HOMES@", homes))
+			}
+			if c.noLinks {
+				if out, err := run(t, "harness", "compose", "--no-links"); err != nil {
+					t.Fatalf("%v\n%s", err, out)
+				}
 			}
 			agentInCopy(t, func(session.SessionSpec) {})
 			out, err := run(t, append(args, "--", "-p", "hi")...)

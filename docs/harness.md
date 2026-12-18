@@ -465,7 +465,7 @@ paths: ["**/*.py", pyproject.toml]
 ---
 ```
 
-Modules such as `nextjs` and the modules of a repository write notes. A skill with
+Exported modules and the modules of a repository write notes. A skill with
 `paths` and no `notes_for` is no note. `paths` has the grammar of an agent's `paths`,
 which [the contract](../contracts/harness/v1/README.md#the-module-manifest) states: `**`
 matches any number of directories, `*` and `?` match within one directory, and every
@@ -907,6 +907,8 @@ the printed compose has them too. A plain `qory harness launch` works after it. 
 `qory harness compose --check` the flags you gave the stopped compose: a plain `--check`
 exits 6 when the flags changed what the compose wrote, such as after `--runtime`,
 `--effort` or `--tier`. A later compose without `--no-links` stops at the path again.
+Unless `harness.links: checkout` is set, each later `qory run` with no wall writes no
+links either, until a plain compose writes them.
 With `harness.links: none` set, every compose keeps the path with no flag. The last line
 of the refusal names the file to set it in: the checkout's `qory.yaml`, or, under
 `extends`, which leaves that file's harness keys out, your file, such as
