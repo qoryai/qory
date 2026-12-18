@@ -340,7 +340,8 @@ type Config struct {
 	Home string
 	// Links is what the checkout gets: [LinksCheckout] for links into the home,
 	// [LinksNone] for no link, "" to follow the home: links when it is inside the
-	// checkout, no link when it is outside.
+	// checkout, no link when it is outside. With "", a qory run with no wall also
+	// writes no link when the last compose wrote none.
 	Links string
 	// Launch is how a runtime's program is started on the home, by runtime name, for
 	// the runtimes a file sets; each field set stands in for the runtime's own.
