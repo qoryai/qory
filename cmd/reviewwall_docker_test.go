@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -19,8 +20,8 @@ import (
 // reviewerWithBash is the agent file of the review group's member in
 // [TestARealWallShowsAReviewerNoBashAndALockedCopy]: it lists Bash with a rule in tools,
 // and denies another Bash rule.
-const reviewerWithBash = "---\nname: code-reviewer\ndescription: Review code.\ntools: Read, Grep, Bash(git log *), Write\n" +
-	"disallowedTools: Bash(git push *)\n---\n\nReview.\n"
+const reviewerWithBash = "---\nname: code-reviewer\ndescription: Review code.\ntools: Read, Grep, Bash(git), Write\n" +
+	"disallowedTools: Bash(rm)\n---\n\nReview.\n"
 
 // reviewWallAgent is the program of the agent's container in
 // [TestARealWallShowsAReviewerNoBashAndALockedCopy], in place of Claude Code. A session
@@ -62,10 +63,11 @@ fi
 // the agent's container, a shell script, prints what the review session sees. The agent
 // file of the review group's member, in the harness home at claude/agents and
 // claude/plugin/agents, is the frontmatter that qory writes: no Bash in tools, and
-// disallowedTools with the bare Bash first and then the rule the file denied. A write
-// into the copy of the commit fails, and `ls` of the copy lists the files of the commit.
-// It runs only with QORY_TEST_DOCKER=1 and docker on the PATH, and not as root. The wall
-// runs as the uid and gid of this process, which the run takes as qory's, as
+// disallowedTools with the bare Bash and Agent first and then the rule the file denied. A
+// write into the copy of the commit fails, and `ls` of the copy lists the files of the
+// commit.
+// It runs only on Linux, with QORY_TEST_DOCKER=1 and docker on the PATH, and not as root.
+// The wall runs as the uid and gid of this process, which the run takes as qory's, as
 // [walledAsThisUser] does.
 //
 // shortcut: this test runs a shell stand-in, not Claude Code, so it does not show that a
@@ -80,12 +82,16 @@ func TestARealWallShowsAReviewerNoBashAndALockedCopy(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("a walled run takes the uid of qory from a user that is not root")
 	}
+	if runtime.GOOS != "linux" {
+		t.Skip("the full suite needs a Linux machine")
+	}
 	t.Cleanup(cmd.SetQoryUID(os.Geteuid()))
 	helper, image := realWallImage(t, "review-agent", reviewWallAgent)
 	files := maps.Clone(reviewFiles)
 	files["modules/hello/agents/code-reviewer.md"] = reviewerWithBash
 	p, _ := sharedPushRepoWith(t, files, reviewWorkflows, answerFor(2, "review-changes"), answerFor(3, "hello"))
 	p.real = true
+	p.gatewayServer = buildControl(t)
 	p.flags = []string{"--home", filepath.Join(tempDir(t), "home")}
 	executableScope(t, p)
 	change := p.change
@@ -101,11 +107,11 @@ func TestARealWallShowsAReviewerNoBashAndALockedCopy(t *testing.T) {
 	r := p.run(t, nil, nil)
 	r.wantsClose(t, event.StateSucceeded, 0)
 	wants(t, r.out, "agent: a review session", "agent: the write into the copy failed", "agent: ls of the copy lists the files of the commit")
-	lacks(t, r.out, "agent: the write into the copy worked", "agent: no file", "agent: ls of the copy lists no file", "Bash(git log")
+	lacks(t, r.out, "agent: the write into the copy worked", "agent: no file", "agent: ls of the copy lists no file", "Bash(git)")
 	// Each of the two agent files has the tools without Bash and the denied entries with the
-	// bare Bash first.
+	// bare Bash and Agent first.
 	const tools = "agent: | tools:\nagent: |   - Read\nagent: |   - Grep\nagent: |   - Write\n"
-	const denied = "agent: | disallowedTools:\nagent: |   - Bash\nagent: |   - \"Bash(git push *)\"\n"
+	const denied = "agent: | disallowedTools:\nagent: |   - Bash\nagent: |   - Agent\nagent: |   - \"Bash(rm)\"\n"
 	if n := strings.Count(r.out, tools); n != 2 {
 		t.Errorf("%d agent files have the tools Read, Grep and Write, want 2\n%s", n, r.out)
 	}
@@ -113,7 +119,7 @@ func TestARealWallShowsAReviewerNoBashAndALockedCopy(t *testing.T) {
 		t.Errorf("%d tools lines, want 2\n%s", n, r.out)
 	}
 	if n := strings.Count(r.out, denied); n != 2 {
-		t.Errorf("%d agent files have disallowedTools with the bare Bash first, want 2\n%s", n, r.out)
+		t.Errorf("%d agent files have disallowedTools with the bare Bash and Agent first, want 2\n%s", n, r.out)
 	}
 	if n := strings.Count(r.out, "agent: | disallowedTools:"); n != 2 {
 		t.Errorf("%d disallowedTools lines, want 2\n%s", n, r.out)

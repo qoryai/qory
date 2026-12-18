@@ -1522,7 +1522,7 @@ gateway:
   by name and the allow list of the gateway's policy lists by name: `gateway.egress.allow`,
   or for `qory run --policy`, that file's allow list as `gateway.egress` narrows it. A
   `*.` pattern in either list opens no such address. The stack proxy never reaches a
-  link-local or cloud metadata address.
+  link-local, multicast, or cloud metadata address.
 - The stack proxy counts its connections and requests at the limits of
   `gateway.run_limits`, apart from the run's proxy.
 - An entry of another form stops every qory command that reads `forager.yaml`, with the
@@ -7320,8 +7320,9 @@ What to know:
   machine: the rule covers that machine, and the list that counts is in the gateway's
   `forager.yaml`. See [The gateway's machine and private
   addresses](gateway.md#the-gateways-machine-and-private-addresses). It never reaches a
-  link-local or cloud metadata address. For a local model endpoint or MCP server, list your machine's host name, and
-  point the harness at that name. `localhost` inside the container is the container.
+  link-local, multicast, or cloud metadata address. For a local model endpoint or MCP
+  server, list your machine's host name, and point the harness at that name. `localhost`
+  inside the container is the container.
 - **Hooks in a virtual machine.** With the engine in a virtual machine, as on a Mac, the
   runtime's hooks do not reach the session. So a walled run there has no hook events. The
   log, the egress record and the structured output are there. On a Linux host, the hooks
