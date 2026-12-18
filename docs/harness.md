@@ -906,7 +906,8 @@ links that the stopped compose wrote. The home stays at `.qory/harness`. When yo
 the printed compose has them too. A plain `qory harness launch` works after it. Give
 `qory harness compose --check` the flags you gave the stopped compose: a plain `--check`
 exits 6 when the flags changed what the compose wrote, such as after `--runtime`,
-`--effort` or `--tier`. A later compose without `--no-links` stops at the path again.
+`--effort` or `--tier`. A plain `qory run` after it writes no links either, until a
+compose without `--no-links`, which stops at the path again.
 With `harness.links: none` set, every compose keeps the path with no flag. The last line
 of the refusal names the file to set it in: the checkout's `qory.yaml`, or, under
 `extends`, which leaves that file's harness keys out, your file, such as
