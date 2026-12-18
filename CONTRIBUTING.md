@@ -70,7 +70,7 @@ Beside `entries.txt`, `expected/` may contain these files, which
 - `push-checks.txt`: each push check, with its module, command and the types it reads
 - `submit-program.txt`: the submit program's module and command
 - `scope-checks.txt`: each scope check's command, with its module
-- `plans.txt`: each workflow that names a plan type
+- `plans.txt`: each workflow that sets a plan type
 - `before-session.txt`: each workflow that declares `before_session`
 - `docker.txt`: each workflow that sets `docker: true`
 - `hooks.txt`: each workflow hook

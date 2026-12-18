@@ -450,11 +450,10 @@ When the run ends, qory says how, and its exit status goes with it:
   the exit status is the runtime's.
 - `✗ <runtime> ended on the signal <signal>`, such as `SIGKILL` from elsewhere: exit 1.
 - `✗ the run stopped: usage limit`, after the runtime's line: the gateway stopped the
-  session at the limit of a model key of the run at the model provider, exit 1. qory
-  closes the run `paused` with the reason `model_key_limit` and the runtime's exit
-  status, and a control plane can continue the run. When no model key is usable, a key
-  at its limit gives this line also when the model provider rejected another key that
-  waits for its renewal.
+  session at the limit of a model key of the run, exit 1. qory closes the run `paused`
+  with the reason `model_key_limit` and the runtime's exit status, and a control plane
+  can continue the run. When no model key is usable and one key is at its limit, qory
+  prints this line, also while another key waits for its renewal.
 - `✗ the run stopped: access refused`, after the runtime's line: the gateway stopped the
   session because the model provider rejected a model key of the run, and either a model
   key of the run is usable, or no model key is usable, none is at its limit and a
@@ -4385,8 +4384,9 @@ The run closes as its last session ended, whatever the step did:
   key of the run is usable, or when no model key is usable, none is at its limit
   and a rejected key waits for its renewal.
 - Any other session that stopped for the run's model keys closes `paused` with the
-  reason `model_key_limit` and the runtime's exit status. With no usable key, a key at
-  its limit gives this reason before a key that waits for its renewal.
+  reason `model_key_limit` and the runtime's exit status. With no usable key, the reason
+  is `model_key_limit` when a key is at its limit, also while another key waits for its
+  renewal.
 - A session that failed because the model provider rejected every model key of the run
   closes `failed` with the reason `model_key_unauthorized` and the runtime's exit status.
 - Any other session that failed closes `failed`.
