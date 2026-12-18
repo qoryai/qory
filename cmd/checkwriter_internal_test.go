@@ -441,7 +441,7 @@ func TestACheckWriterSessionEndsAndResetsInEachChangeRequestFolder(t *testing.T)
 			"Bash(" + checks + " run targeted * --inputs /in/inputs.json --folder " + name + ")",
 			"Bash(git -C " + preparation.ChangeRequests + "/" + name + " status --porcelain --untracked-files=all)",
 			"Bash(git -C " + preparation.ChangeRequests + "/" + name + " diff --name-only --no-renames *)",
-			"Bash(git -C " + preparation.ChangeRequests + "/" + name + " stash push --include-untracked -- ':/' ':!/[.]qory/*')",
+			"Bash(git -C " + preparation.ChangeRequests + "/" + name + " stash push --include-untracked -- ':/' ':!/[.]qory/')",
 			"Bash(git -C " + preparation.ChangeRequests + "/" + name + " stash push --include-untracked -- ':/' ':!/.qory')",
 			"Bash(git -C " + preparation.ChangeRequests + "/" + name + " reset --keep *)",
 		} {
@@ -452,7 +452,6 @@ func TestACheckWriterSessionEndsAndResetsInEachChangeRequestFolder(t *testing.T)
 		for _, rule := range []string{
 			"Bash(git -C " + preparation.ChangeRequests + "/" + name + " diff --name-only --no-renames -*)",
 			"Bash(git -C " + preparation.ChangeRequests + "/" + name + " diff --name-only --no-renames * *)",
-			"Bash(git -C " + preparation.ChangeRequests + "/" + name + " stash push --include-untracked -- ':/' ':!/[.]qory/* *)",
 			"Bash(git -C " + preparation.ChangeRequests + "/" + name + " reset --keep * *)",
 		} {
 			if !slices.Contains(deny, any(rule)) {

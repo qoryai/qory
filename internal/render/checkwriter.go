@@ -23,16 +23,17 @@ type CheckForm struct {
 const SecretFilesFolder = "modules/core/skills/run-artifacts"
 
 // The git commands of the session: the status of the checkout, the diff of the start commit,
-// whose last argument is the commit, the stash of every change outside .qory up to the *' of
-// ':!/[.]qory/*', and the reset to a commit that the checks script prints. Where git ignores
-// /.qory, the stash with ':!/.qory' exits 1 and leaves the changes in place (git 2.55).
+// whose last argument is the commit, the stash of every change outside .qory, and the reset
+// to a commit that the checks script prints. Where git ignores /.qory, the stash with
+// ':!/.qory' exits 1 and leaves the changes in place (git 2.55); the stash with
+// ':!/[.]qory/' does not.
 //
 // shortcut: oldStashArgs is the stash that the harness writes up to its change to
-// ':!/[.]qory/*'; remove it when no harness writes ':!/.qory'.
+// ':!/[.]qory/'; remove it when no harness writes ':!/.qory'.
 const (
 	statusArgs   = " status --porcelain --untracked-files=all"
 	diffArgs     = " diff --name-only --no-renames"
-	stashArgs    = " stash push --include-untracked -- ':/' ':!/[.]qory/"
+	stashArgs    = " stash push --include-untracked -- ':/' ':!/[.]qory/'"
 	oldStashArgs = " stash push --include-untracked -- ':/' ':!/.qory'"
 	gitStatus    = "git" + statusArgs
 	gitDiff      = "git" + diffArgs
@@ -121,12 +122,12 @@ var checkWriterForms = []CheckForm{
 	{"{versions} time", ""},
 	{gitStatus, ""},
 	{gitDiff + " *", "any one word typed with no leading -, such as HEAD~1, and a word in quotes"},
-	{gitStash + "*'", "any text with no space after [.]qory/; a space, and so a further pathspec, is denied"},
+	{gitStash, ""},
 	{"git" + oldStashArgs, ""},
 	{gitReset + " *", "a short commit id, such as 0123abc, a name of hex digits and -, and a word in quotes"},
 	{gitStatusRequest, ""},
 	{gitDiffRequest + " *", "any one word typed with no leading -, such as HEAD~1, and a word in quotes"},
-	{gitStashRequest + "*'", "any text with no space after [.]qory/; a space, and so a further pathspec, is denied"},
+	{gitStashRequest, ""},
 	{inRequest + oldStashArgs, ""},
 	{gitResetRequest + " *", "a short commit id, such as 0123abc, a name of hex digits and -, and a word in quotes"},
 	{"find * -name .git -prune -o -type l -print",
@@ -146,11 +147,10 @@ var checkWriterForms = []CheckForm{
 // check of a lock type, notes --tree, and run targeted with --commands or --artifacts, which
 // can run a table or a build plan that the session wrote, in "." and in each folder; each
 // find action that runs a command, deletes or writes a file, or reads the paths from a file;
-// git diff and git reset with an option or a second argument, such as --output=<file>; the
-// stash with a space after [.]qory/, such as a further pathspec ':!/src'; and git reset to a
-// commit with a character of [notInACommitID], such as HEAD~1 or main. The diff, the stash
-// and the reset in the folder of a change request get the rules of the diff, the stash and
-// the reset. Each rule matches the command as typed, so a word in quotes or one that the shell
+// git diff and git reset with an option or a second argument, such as --output=<file>; and
+// git reset to a commit with a character of [notInACommitID], such as HEAD~1 or main. The
+// diff and the reset in the folder of a change request get the rules of the diff and the
+// reset. Each rule matches the command as typed, so a word in quotes or one that the shell
 // builds can pass it. A find rule also stops a word of a path that has the action's text,
 // such as tests-exec.
 var checkWriterDenied = append([]string{
@@ -171,12 +171,10 @@ var checkWriterDenied = append([]string{
 	"find *-files0-from*",
 	gitDiff + " -*",
 	gitDiff + " * *",
-	gitStash + "* *",
 	gitReset + " -*",
 	gitReset + " * *",
 	gitDiffRequest + " -*",
 	gitDiffRequest + " * *",
-	gitStashRequest + "* *",
 	gitResetRequest + " -*",
 	gitResetRequest + " * *",
 }, append(notACommit(gitReset), notACommit(gitResetRequest)...)...)
