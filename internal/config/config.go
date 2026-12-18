@@ -143,8 +143,9 @@ const (
 	// LinksCheckout writes the runtime's links and the module links into the checkout,
 	// each excluded from git. It needs a home inside the checkout.
 	LinksCheckout = "checkout"
-	// LinksNone writes nothing into the checkout: a runtime reads the home through the
-	// launch spec qory harness launch prints.
+	// LinksNone writes no link into the checkout: a runtime reads the home through the
+	// launch spec qory harness launch prints. With the home at .qory/harness, compose
+	// still writes the /.qory exclude line.
 	LinksNone = "none"
 )
 
@@ -338,8 +339,8 @@ type Config struct {
 	// absolute path outside the checkout, a root that contains one home per checkout.
 	Home string
 	// Links is what the checkout gets: [LinksCheckout] for links into the home,
-	// [LinksNone] for nothing, "" to follow the home: links when it is inside the
-	// checkout, nothing when it is outside.
+	// [LinksNone] for no link, "" to follow the home: links when it is inside the
+	// checkout, no link when it is outside.
 	Links string
 	// Launch is how a runtime's program is started on the home, by runtime name, for
 	// the runtimes a file sets; each field set stands in for the runtime's own.

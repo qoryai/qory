@@ -20,7 +20,7 @@ import (
 // Version is the report format version a [New] report contains.
 const Version = 1
 
-// NoLinks is the Links value of a compose that wrote nothing into the checkout.
+// NoLinks is the Links value of a compose that wrote no link into the checkout.
 const NoLinks = "none"
 
 // Module is one composed module.
