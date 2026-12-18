@@ -901,10 +901,12 @@ is, names the path, and says whether `--force` replaces it:
 ```
 
 The compose with `--no-links` leaves the path and its changes as they are, and removes the
-links that the stopped compose wrote. The home stays at `.qory/harness`. A plain
-`qory harness launch` and `qory harness compose --check` work after it. When you gave
-`-f <stack>`, `--runtime`, `--effort` or `--tier`, the printed compose has them too. A
-later compose without `--no-links` stops at the path again. With `harness.links: none`
+links that the stopped compose wrote. The home stays at `.qory/harness`. When you gave
+`-f <stack>`, `--runtime`, `--model`, `--effort`, `--tier`, `--tier-effort` or `--home`,
+the printed compose has them too. A plain `qory harness launch` works after it. Give
+`qory harness compose --check` the flags you gave the stopped compose: a plain `--check`
+after a compose with `--runtime` or `--effort` exits 6. A later compose without
+`--no-links` stops at the path again. With `harness.links: none`
 set, every compose keeps the path with no flag. The last line of the refusal names the
 file to set it in: the checkout's
 `qory.yaml`, or, under `extends`, which leaves that file's harness keys out, your file,

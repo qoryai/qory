@@ -1951,8 +1951,9 @@ const maxChanges = 5
 // --no-links, which leaves the path as it is and removes the links this compose wrote
 // before it stopped, under every harness.links value. It prints no --force command,
 // because --force deletes the path from the working tree. Its last line is everyCompose.
-// The command it prints has the -f, --runtime, --effort and each --tier value of o that
-// the command line set, so it composes the same stack for the same runtime. A run given a run
+// The command it prints has the -f, --runtime, --model, --effort, --home and each --tier
+// and --tier-effort value of o that the command line set, so it composes the same stack
+// for the same runtime, model and home. A run given a run
 // key, o.inCheckout, runs no git in the checkout here, whose .git a process of the run could
 // write: its refusal says what stands at the path from the file system alone, see
 // [foreignInRun]. No such run reaches the link step today, see [composeOptions.inCheckout]'s
@@ -2002,14 +2003,19 @@ func explainForeign(err error, o composeOptions, root string, replaced []string,
 	if file != "" {
 		command += " -f " + exports.URL(file)
 	}
-	if o.runtime != "" {
-		command += " --runtime " + exports.Value(o.runtime, false)
-	}
-	if o.effort != "" {
-		command += " --effort " + exports.Value(o.effort, false)
+	for _, flag := range []struct{ name, value string }{{"runtime", o.runtime}, {"model", o.model}, {"effort", o.effort}} {
+		if flag.value != "" {
+			command += " --" + flag.name + " " + exports.Value(flag.value, false)
+		}
 	}
 	for _, tier := range o.tiers {
 		command += " --tier " + exports.Value(tier, false)
+	}
+	for _, effort := range o.tierEfforts {
+		command += " --tier-effort " + exports.Value(effort, false)
+	}
+	if o.home != "" {
+		command += " --home " + exports.Value(o.home, false)
 	}
 	lines := []string{
 		"To keep " + rel + " as it is, compose with no links in the checkout: " + command + " --no-links",
