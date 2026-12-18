@@ -188,7 +188,7 @@ func (p *reviewJoinPlan) writePutBack(ctx context.Context, run openedRun, spec *
 			return err
 		}
 		if len(left) > 0 {
-			fmt.Fprintf(out, "the copy of %s for the reviewers leaves out %d links and submodules of the commit\n", strconv.Quote(r.Name), len(left))
+			fmt.Fprintf(out, "the copy of %s for the reviewers leaves out %s of the commit\n", strconv.Quote(r.Name), linksLeftOut(len(left)))
 		}
 	}
 	listed, err := stepclone.PutBackList(ctx, p.steps.manifest, repos)
@@ -300,4 +300,13 @@ func copyInContainer(ctx context.Context, run openedRun, spec *runSpec, s review
 		return nil, reviewCopyStop(rerr)
 	}
 	return left, nil
+}
+
+// linksLeftOut is n, the count of links and submodules a copy leaves out, as a line
+// prints it: "1 link or submodule", and "2 links and submodules".
+func linksLeftOut(n int) string {
+	if n == 1 {
+		return "1 link or submodule"
+	}
+	return strconv.Itoa(n) + " links and submodules"
 }

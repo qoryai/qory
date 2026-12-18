@@ -1731,11 +1731,11 @@ Set roles.agents.developer.contract of module core to a path inside the module.
 
 Apart from `many` and the contracts, the compose checks nothing else against `roles`.
 `provides`, optional, fills roles (§References), by kind and then by role, each to the
-name of one entry of that kind, as `bind` does: a technology module `typescript` writes
-`provides: {agents: {developer: typescript-developer}}`, and a workflow skill's
-`${qory:agents/developer}` resolves to `typescript-developer` with no `bind` in the
-checkout. The name is a composed entry of any module. A group role takes a list of the
-agents the module adds to the group, `provides: {agents: {reviewers: [python-reviewer]}}`.
+name of one entry of that kind, as `bind` does: with `provides: {agents: {developer:
+typescript-developer}}` in a module, a workflow skill's `${qory:agents/developer}`
+resolves to `typescript-developer` with no `bind` in the checkout. The name is a
+composed entry of any module. A group role takes a list of the agents the module adds to
+the group, `provides: {agents: {reviewers: [python-reviewer]}}`.
 A name for a group role fails the compose, `Write provides.agents.reviewers in module
 python as a list: it is a group role.`, and so does a list for a role no module declares
 `many`: `Write one name for provides.agents.developer in module python.` with `No module
@@ -2088,10 +2088,10 @@ as `reviewers` too. A note also sets `paths`, one glob or a list of globs from t
 root, read as an agent's `paths` is read, with the grammar of that key above: `**` matches
 any number of directories, `*` and `?` match within one directory, and every other
 character, `[`, `{` and `\` included, is literal. A skill with `paths` and no `notes_for`
-is no note. Technology modules and the modules of a repository write notes; a script
-attaches the ones that match a change to the start of an agent that fills a role. The
-compose checks both keys of every note it composes. A skill that an `exclude` or an `only`
-leaves out is not checked. Each refusal has the fix as line 1, then the cause:
+is no note. Modules such as `nextjs` and the modules of a repository write notes; a
+script attaches the ones that match a change to the start of an agent that fills a role.
+The compose checks both keys of every note it composes. A skill that an `exclude` or an
+`only` leaves out is not checked. Each refusal has the fix as line 1, then the cause:
 
 - a role that no agent fills, a role with no row in `roles.json`: `Set notes_for in
   python-naming of module python to a role the stack fills.` with `The stack fills no
@@ -2974,61 +2974,66 @@ program's flags differ from its template, set `harness.launch` to replace the te
 
 ## The report
 
-`.qory/harness-report.json`, or `<home>-report.json` beside a home outside the
-checkout, `version` 1: the stack name and file, the target, the checkout, the home,
-`links: none` when the compose wrote nothing into the checkout, the modules, the entries with their module, the excludes,
-`exclude_lines` (see below), the checkout
-paths a `--force` compose replaced, the `env` the harness exports with
-`$QORY_HARNESS_HOME` in place of the home, `launch_env`, per runtime with a launch, every
-variable the harness sets in it, `{name, value, from, fixed}`, `from` being `module
-<name>`, `module <name>, settings/<runtime>/<file>` or `configuration` and `fixed` false,
-since every one is a default, and the stack's `extensions` as written. The
-target's `runtime` is always an array: the runtimes the home contains after the compose,
-the targeted ones first, and its `effort` is the effort value of the compose, absent when
-it has none, which a launch passes in the place the runtime's descriptor lists for the effort. A module has its `name`, its `source` as the stack writes it,
-its `pin`, `dirty` when git saw uncommitted changes under a path source, the `variant`
-chosen, its `link` when the stack sets one, `copied` when the home contains copies of its
-entries, and `base` when it is the base stack's. A
-source that selects an export is written as the stack wrote it, `<url>#<ref> module
-<name>`. An entry an `only` brought in has `for`, the `<kind>/<name>` that required it,
-and an entry whose documents reference others has `references`, the `<kind>/<name>` keys
-as written, a role's included; the roles are `bind`, `<kind>/<role>` to the name of the
-entry that fills it, from the base's `bind`, the modules' `provides` and the checkout's
-`bind`, absent when there are none; and `roles`, the same roles sorted, each `{role,
-agent, from}`, `from` being `base`, `provides <module>` or `bind`:
+`.qory/harness-report.json`, or `<home>-report.json` beside a home outside the checkout,
+`version` 1: the stack name and file, the target, the checkout, the home, `links: none`
+when the compose wrote no link into the checkout, the modules, the entries with their
+module, the excludes, `exclude_lines` (see below), the checkout paths a `--force` compose
+replaced, the `env` the harness exports with `$QORY_HARNESS_HOME` in place of the home,
+`launch_env`, per runtime with a launch, every variable the harness sets in it, `{name,
+value, from, fixed}`, `from` being `module <name>`, `module <name>,
+settings/<runtime>/<file>` or `configuration` and `fixed` false, since every one is a
+default, and the stack's `extensions` as written. The target's `runtime` is always an
+array: the runtimes the home contains after the compose, the targeted ones first, and its
+`effort` is the effort value of the compose, absent when it has none, which a launch
+passes in the place the runtime's descriptor lists for the effort. A module has its
+`name`, its `source` as the stack writes it, its `pin`, `dirty` when git saw uncommitted
+changes under a path source, the `variant` chosen, its `link` when the stack sets one,
+`copied` when the home contains copies of its entries, and `base` when it is the base
+stack's. A source that selects an export is written as the stack wrote it, `<url>#<ref>
+module <name>`. An entry an `only` brought in has `for`, the `<kind>/<name>` that
+required it, and an entry whose documents reference others has `references`, the
+`<kind>/<name>` keys as written, a role's included; the roles are `bind`, `<kind>/<role>`
+to the name of the entry that fills it, from the base's `bind`, the modules' `provides`
+and the checkout's `bind`, absent when there are none; and `roles`, the same roles
+sorted, each `{role, agent, from}`, `from` being `base`, `provides <module>` or `bind`:
 `[{"role": "agents/developer", "agent": "typescript-developer", "from": "provides
 typescript"}]`. A group role (§References) is in `roles` alone, one row per member in the
 members' order, each with `group: true`, and after them one row with `replaced: true` for
 each member the checkout's `bind` replaced, so a reader sees which member the checkout
-dropped. `qory harness inspect` and `qory harness compose --dry-run` print them in
-the Bind table, with `from` as the third column and `group` or `replaced by bind` as the
-fourth. An agent with a tier has `tier`. `tiers` lists each tier the agents use that has a map, with `model`, `effort` when set, and `from`: `--tier`, for an entry of `--tier` and `--tier-effort`, or the file that set it. `sessions` is in the report of a `qory run` whose documents set `shared_run`, and absent from every other: one row per session composed so far, in order, each `{session, runtime, tiers}`, `tiers` as above for that session's compose, so the report shows the runtime and the tier map of each session. `egress` is the union of the hosts the modules
-declared (§The module manifest), sorted by host, each with the `modules` that declared it
-in stack order, and absent when no module declares; when one does, the target runtime's
-hosts, the model endpoint for `claude`, join under the runtime's name, so a stack
-declares what its modules reach and not what the program needs. A harness whose modules
-declare and list no host writes `egress: []`. `qory run` passes the hosts to Forager
-(§Launching).
-`exclude_lines` are the lines the compose keeps in the checkout's `.git/info/exclude`,
-each as written there, sorted: `/.qory` and one line for each link that stands in the
-checkout, such as `/.claude/agents`. The field is `[]` when the compose keeps no line, as
-for a home outside the checkout. The repository's worktrees share one exclude file, and
-the field lists only the lines of this checkout's compose. A tool that checks
-`.git/info/exclude` accepts these lines.
-`worktree.base` is the repository's base branch, the configuration's `worktree.base`
-resolved against the refs already fetched when the compose ran, so a program beside
-qory reads the answer and derives nothing: `branch`, the branch's name with no remote
-before it, what a pull request targets, absent when the base is a tag or a commit; `ref`,
-what git reads for a diff or a merge, `<remote>/<branch>` when the remote has the
-branch; and `source`, the absolute path of the file that set the key, `remote HEAD`, or
-`checkout` for the main checkout's current branch, the default when the remote has no
-HEAD branch. The compose reaches no remote for it. A repository with no commit, or a
-main checkout on no branch and no key, has no `worktree` in its report; a `worktree.base`
-that resolves to nothing is a row of the compose, which goes on, and the report leaves it out.
-The report of a checkout that extends a stack records the `base`: its `name`, `source` and `pin`. A path source's pin is `working-tree`; a git source's pin is twelve
-characters of its commit. The report records the `qory` that wrote it, its `version`,
-`commit` and `source`, `release` or `source`, as `qory version --json` reports them,
-and leaves the field out when the build has no version. `qory harness inspect`
+dropped. `qory harness inspect` and `qory harness compose --dry-run` print them in the
+Bind table, with `from` as the third column and `group` or `replaced by bind` as the
+fourth. An agent with a tier has `tier`. `tiers` lists each tier the agents use that has
+a map, with `model`, `effort` when set, and `from`: `--tier`, for an entry of `--tier`
+and `--tier-effort`, or the file that set it. `sessions` is in the report of a `qory run`
+whose documents set `shared_run`, and absent from every other: one row per session
+composed so far, in order, each `{session, runtime, tiers}`, `tiers` as above for that
+session's compose, so the report shows the runtime and the tier map of each session.
+`egress` is the union of the hosts the modules declared (§The module manifest), sorted by
+host, each with the `modules` that declared it in stack order, and absent when no module
+declares; when one does, the target runtime's hosts, the model endpoint for `claude`,
+join under the runtime's name, so a stack declares what its modules reach and not what
+the program needs. A harness whose modules declare and list no host writes `egress: []`.
+`qory run` passes the hosts to Forager (§Launching). `exclude_lines` are the lines the
+compose keeps in the checkout's `.git/info/exclude`, each as written there, sorted:
+`/.qory` and one line for each link that stands in the checkout, such as
+`/.claude/agents`. The field is `[]` when the compose keeps no line, as for a home
+outside the checkout. The repository's worktrees share one exclude file, and the field
+lists only the lines of this checkout's compose. A tool that checks `.git/info/exclude`
+accepts these lines. `worktree.base` is the repository's base branch, the configuration's
+`worktree.base` resolved against the refs already fetched when the compose ran, so a
+program beside qory reads the answer and derives nothing: `branch`, the branch's name
+with no remote before it, what a pull request targets, absent when the base is a tag or a
+commit; `ref`, what git reads for a diff or a merge, `<remote>/<branch>` when the remote
+has the branch; and `source`, the absolute path of the file that set the key, `remote
+HEAD`, or `checkout` for the main checkout's current branch, the default when the remote
+has no HEAD branch. The compose reaches no remote for it. A repository with no commit, or
+a main checkout on no branch and no key, has no `worktree` in its report; a
+`worktree.base` that resolves to nothing is a row of the compose, which goes on, and the
+report leaves it out. The report of a checkout that extends a stack records the `base`:
+its `name`, `source` and `pin`. A path source's pin is `working-tree`; a git source's pin
+is twelve characters of its commit. The report records the `qory` that wrote it, its
+`version`, `commit` and `source`, `release` or `source`, as `qory version --json` reports
+them, and leaves the field out when the build has no version. `qory harness inspect`
 refuses a report of another version.
 
 ## The configuration
@@ -3097,7 +3102,7 @@ exports:                         # in a repository delivering stacks or modules 
 | `harness.update` | `never` | `always` fetches every git source again on each compose; `--update` and `--update=false` win over it |
 | `harness.home` | `.qory/harness` | where the harness is composed: `.qory/harness` in the checkout, or a directory outside it, absolute or under `~`, containing one home per checkout as `<name>-<digest>` (§Rendering); `--home` wins over it |
 | `harness.launch.<runtime>` | the runtime's template | how the runtime's program is started on the home, for `qory harness launch`: `command`, the program; `args`, a list of groups, each a word or a list of words; `env`, a mapping; each key set stands in for the template's, with `${home}` the home and `${dir}` the runtime's directory in it (§Launching) |
-| `harness.links` | `checkout` inside the checkout, `none` outside | `checkout` links the checkout into the home and excludes the links; `none` writes nothing into the checkout, and a runtime reads the home through `qory harness launch` (§Launching); `checkout` is refused with a home outside the checkout; `--no-links` wins over it |
+| `harness.links` | `checkout` inside the checkout, `none` outside | `checkout` links the checkout into the home and excludes the links; `none` writes no link into the checkout, only the `/.qory` exclude line with the home at `.qory/harness`, and a runtime reads the home through `qory harness launch` (§Launching); `checkout` is refused with a home outside the checkout; `--no-links` wins over it |
 | `harness.target`, `harness.modules` | none | in a checkout's file, a stack the checkout defines: the target, `runtime` and `model`, and the modules, with `name`, `description`, `bind` and `extensions` beside them, as in a `qory-stack.yaml`, which has every one of them but the target |
 | `harness.extends`, `harness.target`, `harness.modules` | none | in a checkout's file, the stack it extends, the target it composes it for and the modules it appends; `extends` may be left out when `qory harness compose -f <stack>` selects the base; `target` may be left out when `harness.runtime` or `--runtime` supplies the runtime, and is checked against the base's `extending.target`; `modules` may be left out under `extends` or `-f`, for a document containing its target or its extensions alone (§Extending a stack) |
 | `worktree.dir` | `..` | where `qory worktree add` puts a worktree, relative to the main checkout unless absolute |

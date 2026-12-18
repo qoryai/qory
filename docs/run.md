@@ -450,13 +450,15 @@ When the run ends, qory says how, and its exit status goes with it:
   the exit status is the runtime's.
 - `✗ <runtime> ended on the signal <signal>`, such as `SIGKILL` from elsewhere: exit 1.
 - `✗ the run stopped: usage limit`, after the runtime's line: the gateway stopped the
-  session because every model key of the run reached its limit at the model provider,
-  exit 1. qory closes the run `paused` with the reason `model_key_limit` and the
-  runtime's exit status, and a control plane can continue the run.
+  session at the limit of a model key of the run, exit 1. qory closes the run `paused`
+  with the reason `model_key_limit` and the runtime's exit status, and a control plane
+  can continue the run. When no model key is usable and one key is at its limit, qory
+  prints this line, also while another key waits for its renewal.
 - `✗ the run stopped: access refused`, after the runtime's line: the gateway stopped the
-  session because the model provider rejected a model key of the run, and a model key of
-  the run is usable or waits for its renewal, exit 1. qory closes the run `paused` with
-  the reason `model_key_switch` and the runtime's exit status, and a control plane can
+  session because the model provider rejected a model key of the run, and either a model
+  key of the run is usable, or no model key is usable, none is at its limit and a
+  rejected key waits for its renewal, exit 1. qory closes the run `paused` with the
+  reason `model_key_switch` and the runtime's exit status, and a control plane can
   continue the run on a usable key, or once the key is renewed.
 - `✗ the run failed: the model provider rejected every model key`, after the runtime's
   line: the gateway stopped the session because the model provider rejected every model
@@ -4377,11 +4379,14 @@ second signal ends the step at once. A step that one of these ended has the stat
 The run closes as its last session ended, whatever the step did:
 
 - A session that timed out closes `cancelled` with the reason `timeout`, exit 124.
-- A session that stopped because the model provider rejected a model key, while a model
-  key of the run is usable or waits for its renewal, closes `paused` with the reason
-  `model_key_switch` and the runtime's exit status.
-- Any other session that stopped at the model key limit closes `paused` with the reason
-  `model_key_limit` and the runtime's exit status.
+- A session that stopped because the model provider rejected a model key closes
+  `paused` with the reason `model_key_switch` and the runtime's exit status, when a model
+  key of the run is usable, or when no model key is usable, none is at its limit
+  and a rejected key waits for its renewal.
+- Any other session that stopped for the run's model keys closes `paused` with the
+  reason `model_key_limit` and the runtime's exit status. With no usable key, the reason
+  is `model_key_limit` when a key is at its limit, also while another key waits for its
+  renewal.
 - A session that failed because the model provider rejected every model key of the run
   closes `failed` with the reason `model_key_unauthorized` and the runtime's exit status.
 - Any other session that failed closes `failed`.

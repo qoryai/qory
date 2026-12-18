@@ -28,8 +28,10 @@ const (
 )
 
 // The reasons of Forager's contract for a model key the model provider rejected with a
-// 401: model_key_switch, with paused, when a key of the run is usable or waits for its
-// renewal, and model_key_unauthorized, with failed, when no key is left.
+// 401: model_key_switch, with paused, when a 401 caused the stop and a key of the run is
+// usable, or when no key is usable, none is at its limit and a renewal is pending; and
+// model_key_unauthorized, with failed, when no key is left. Forager checks for a key at
+// its limit, model_key_limit, before a pending renewal.
 const (
 	reasonModelKeySwitch       = event.ReasonModelKeySwitch
 	reasonModelKeyUnauthorized = event.ReasonModelKeyUnauthorized
@@ -43,9 +45,9 @@ type outcome struct {
 	// recorded, failed with session_lost or gateway_lost, as Qory Apiary shows it.
 	completed, failed, cancelled, lost bool
 	// paused is the outcome of a run in the state paused, which qory says as stopped:
-	// every model key of the run reached its limit, the reason model_key_limit, or the
-	// model provider rejected a model key and a key is usable or waits for its renewal,
-	// model_key_switch.
+	// model_key_switch when a 401 of the model provider caused the stop and a key is
+	// usable, or when no key is usable, none is at its limit and a renewal is pending;
+	// otherwise model_key_limit, at the limit of a model key.
 	paused bool
 	// keysRejected is a run failed because the model provider rejected every model key,
 	// model_key_unauthorized. Forager stopped the runtime, so the runtime's exit does not
@@ -62,10 +64,10 @@ type outcome struct {
 // outcome they always end a run with, and are said in qory's words; the time limit's is
 // said with its limit by the caller, so here it has no words, nor has a run stopped from
 // where it was started, interrupted, or a quiet one. A run in the state paused stopped
-// after the model provider rejected a model key, with model_key_switch, and otherwise at
-// the model key limit. Any other reason is the run's starter's, said as it gave it with
-// spaces for underscores, under the state, or as [exports.Value] prints it when it
-// contains a key or a code.
+// with model_key_switch after the model provider rejected a model key, see
+// [outcome.paused], and otherwise with model_key_limit at a model key's limit. Any other
+// reason is the run's starter's, said as it gave it with spaces for underscores, under
+// the state, or as [exports.Value] prints it when it contains a key or a code.
 func outcomeOf(state, reason string) outcome {
 	o := outcome{known: true}
 	if state == event.StatePaused {

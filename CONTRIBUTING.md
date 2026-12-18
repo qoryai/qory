@@ -55,10 +55,31 @@ go run github.com/mgechev/revive@v1.16.0 -config revive.toml ./...
 ```
 
 A change to the compose format starts with a fixture. Each fixture directory contains a
-`qory-stack.yaml`, its modules under `modules/`, and under `expected/` either
-`entries.txt` (one `kind/name module` line per composed entry, with `AGENTS.md` beside it
-and a merged settings file at `settings/<runtime>/<file>.json`, a TOML target as
-`<file>.toml.json`, when the fixture exercises them) or `error.txt` (the exact error text).
+`qory-stack.yaml`, its modules under `modules/`, and under `expected/` either `error.txt`
+(the exact error text) or `entries.txt` (one `kind/name module` line per composed entry).
+Beside `entries.txt`, `expected/` may contain these files, which
+`internal/compose/fixtures_test.go` compares:
+
+- `AGENTS.md`: the merged instructions
+- `settings/<runtime>/<file>.json`: a merged settings file, a TOML target as
+  `<file>.toml.json`
+- `references.txt`: the entries that reference others
+- `bind.txt`: each role, with the entry that fills it
+- `egress.txt`: each declared host, with the modules that declare it
+- `env.txt`: each variable a module exports, with its module and value
+- `push-checks.txt`: each push check, with its module, command and the types it reads
+- `submit-program.txt`: the submit program's module and command
+- `scope-checks.txt`: each scope check's command, with its module
+- `plans.txt`: each workflow that sets a plan type
+- `before-session.txt`: each workflow that declares `before_session`
+- `docker.txt`: each workflow that sets `docker: true`
+- `hooks.txt`: each workflow hook
+- `access.txt`: the access level of each workflow
+- `review-groups.txt`: each workflow that sets `review_group`
+- `runtimes.txt`: the version each runtime is pinned to
+
+The test compares `AGENTS.md` only when it exists. For each other file, the test fails
+when the file is missing and the compose has something for it to list.
 The test suite runs every fixture and validates every document against the schemas, so the
 schema, the fixtures and the reader cannot drift apart. Write the fixture, watch it fail,
 then change the code.

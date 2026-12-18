@@ -1951,12 +1951,14 @@ const maxChanges = 5
 // --no-links, which leaves the path as it is and removes the links this compose wrote
 // before it stopped, under every harness.links value. It prints no --force command,
 // because --force deletes the path from the working tree. Its last line is everyCompose.
-// o.file is the stack -f
-// named, "" for none, so the command it prints composes the same stack. A run given a run
-// key, o.inCheckout, runs no git in the checkout here, whose .git a process of the run could
-// write: its refusal says what stands at the path from the file system alone, see
-// [foreignInRun]. No such run reaches the link step today, see [composeOptions.inCheckout]'s
-// guard in prepare.
+// The command it prints has each -f, --runtime, --model, --effort, --home, --tier and
+// --tier-effort value of o that the person gave, so it composes the same stack for the
+// same runtime, model and home. For qory run, --runtime is the run's runtime argument,
+// and the command has no --home: the run does not pass its --home to o. A run given a
+// run key, o.inCheckout, runs no git in the checkout here, whose .git a process of the
+// run could write: its refusal says what stands at the path from the file system alone,
+// see [foreignInRun]. No such run reaches the link step today, see
+// [composeOptions.inCheckout]'s guard in prepare.
 func explainForeign(err error, o composeOptions, root string, replaced []string, force bool, everyCompose string) error {
 	var foreign *render.ForeignPathError
 	if !errors.As(err, &foreign) {
@@ -2001,6 +2003,20 @@ func explainForeign(err error, o composeOptions, root string, replaced []string,
 	command := "qory harness compose"
 	if file != "" {
 		command += " -f " + exports.URL(file)
+	}
+	for _, flag := range []struct{ name, value string }{{"runtime", o.runtime}, {"model", o.model}, {"effort", o.effort}} {
+		if flag.value != "" {
+			command += " --" + flag.name + " " + exports.Value(flag.value, false)
+		}
+	}
+	for _, tier := range o.tiers {
+		command += " --tier " + exports.Value(tier, false)
+	}
+	for _, effort := range o.tierEfforts {
+		command += " --tier-effort " + exports.Value(effort, false)
+	}
+	if o.home != "" {
+		command += " --home " + exports.Value(o.home, false)
 	}
 	lines := []string{
 		"To keep " + rel + " as it is, compose with no links in the checkout: " + command + " --no-links",

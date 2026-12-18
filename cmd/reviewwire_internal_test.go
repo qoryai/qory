@@ -479,7 +479,7 @@ func copyPlan(t *testing.T) *reviewJoinPlan {
 
 // TestMakeCopyStopsWithTheCauseOfEachFailure: the copy container does not start, exits
 // with a code and no result, exits 0 and leaves no result, and the run is cut; a copy that
-// ends well prints how many links and submodules it left out.
+// ends well prints how many links and submodules it left out, for one and for two.
 func TestMakeCopyStopsWithTheCauseOfEachFailure(t *testing.T) {
 	was := runGitContainer
 	t.Cleanup(func() { runGitContainer = was })
@@ -512,32 +512,37 @@ func TestMakeCopyStopsWithTheCauseOfEachFailure(t *testing.T) {
 		t.Errorf("a cut run returned %v, want its context error", err)
 	}
 
-	p := copyPlan(t)
-	out, err := run(p, func(c gitContainer) (int, error) {
-		root := p.copy.Root()
-		state := filepath.Join(root, "state")
-		for _, d := range []string{state, p.copy.Commit()} {
-			if err := os.MkdirAll(d, 0o755); err != nil {
-				return -1, err
+	for leftOut, want := range map[string]string{
+		"120000 blob abc\tlink\n":                         "leaves out 1 link or submodule of the commit\n",
+		"120000 blob abc\tlink\n160000 commit def\tsub\n": "leaves out 2 links and submodules of the commit\n",
+	} {
+		p := copyPlan(t)
+		out, err := run(p, func(c gitContainer) (int, error) {
+			root := p.copy.Root()
+			state := filepath.Join(root, "state")
+			for _, d := range []string{state, p.copy.Commit()} {
+				if err := os.MkdirAll(d, 0o755); err != nil {
+					return -1, err
+				}
 			}
-		}
-		for path, text := range map[string]string{
-			filepath.Join(state, "done"):       "ok\n",
-			filepath.Join(state, "left-out"):   "120000 blob abc\tlink\n160000 commit def\tsub\n",
-			filepath.Join(state, "changed"):    "",
-			filepath.Join(root, "commit.diff"): "diff\n",
-		} {
-			if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
-				return -1, err
+			for path, text := range map[string]string{
+				filepath.Join(state, "done"):       "ok\n",
+				filepath.Join(state, "left-out"):   leftOut,
+				filepath.Join(state, "changed"):    "",
+				filepath.Join(root, "commit.diff"): "diff\n",
+			} {
+				if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+					return -1, err
+				}
 			}
+			if len(c.Mounts) != 2 || !c.Mounts[0].ReadOnly || c.Mounts[0].Path != p.source || c.Mounts[1].ReadOnly || c.Mounts[1].Path != root {
+				t.Errorf("the copy container has the mounts %+v, want the source read-only and the copy writable", c.Mounts)
+			}
+			return 0, nil
+		})
+		if err != nil || !strings.Contains(out, want) {
+			t.Errorf("a copy that left out %q printed %q and returned %v", leftOut, out, err)
 		}
-		if len(c.Mounts) != 2 || !c.Mounts[0].ReadOnly || c.Mounts[0].Path != p.source || c.Mounts[1].ReadOnly || c.Mounts[1].Path != root {
-			t.Errorf("the copy container has the mounts %+v, want the source read-only and the copy writable", c.Mounts)
-		}
-		return 0, nil
-	})
-	if err != nil || !strings.Contains(out, "leaves out 2 links and submodules") {
-		t.Errorf("a copy that ended well printed %q and returned %v", out, err)
 	}
 }
 

@@ -5,10 +5,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/qoryai/qory/cmd"
+	"github.com/qoryai/qory/internal/report"
 )
 
 // linkedCheckout is the two-modules fixture with the core module linked as harness and a
@@ -170,6 +172,34 @@ func TestRefusalPrintsTheStackFileGiven(t *testing.T) {
 		"--force would not replace it either: it has uncommitted changes, which git checkout -- would not bring back: harness/own.txt.\n"+
 		"To keep it on every compose, set harness.links: none in qory.yaml.")
 	keptByThePrintedCompose(t, root, text)
+}
+
+// TestRefusalPrintsTheComposeFlagsGiven is the tracked harness directory with a change,
+// composed with --runtime, --model, --effort, two --tier flags, --tier-effort and --home:
+// the command the refusal prints has each of them, and composes for that runtime, model
+// and effort. A --check then needs the same flags: a plain one exits 6.
+func TestRefusalPrintsTheComposeFlagsGiven(t *testing.T) {
+	root := linkedCheckout(t)
+	writeFile(t, filepath.Join(root, "harness", "own.txt"), "mine, edited\n")
+	text := refusal(t, "--runtime", "codex", "--model", "example-model", "--effort", "high", "--tier", "light=example-small", "--tier", "thinking=example-large", "--tier-effort", "light=low", "--home", ".qory/harness")
+	first, _, _ := strings.Cut(text, "\n")
+	wantsText(t, first, "To keep harness as it is, compose with no links in the checkout: qory harness compose --runtime codex --model example-model --effort high --tier light=example-small --tier thinking=example-large --tier-effort light=low --home .qory/harness --no-links")
+	_, line, _ := strings.Cut(first, ": qory ")
+	if out, err := run(t, strings.Fields(line)...); err != nil {
+		t.Fatalf("%s: %v\n%s", line, err, out)
+	}
+	if rep := readReport(t, root); !slices.Equal(rep.Target.Runtimes, report.Runtimes{"codex"}) || rep.Target.Model != "example-model" || rep.Target.Effort != "high" {
+		t.Errorf("the printed compose wrote the target %+v, want codex, example-model and high", rep.Target)
+	}
+	if got, err := os.ReadFile(filepath.Join(root, "harness", "own.txt")); err != nil || string(got) != "mine, edited\n" {
+		t.Errorf("harness/own.txt = %q, %v", got, err)
+	}
+	if out, err := run(t, "harness", "compose", "--check"); cmd.ExitCode(err) != cmd.ExitStale {
+		t.Errorf("a plain --check after the printed compose returned %v, want exit %d\n%s", err, cmd.ExitStale, out)
+	}
+	if out, err := run(t, "harness", "compose", "--check", "--runtime", "codex", "--model", "example-model", "--effort", "high", "--tier", "light=example-small", "--tier", "thinking=example-large", "--tier-effort", "light=low"); err != nil {
+		t.Errorf("a --check with the same flags: %v\n%s", err, out)
+	}
 }
 
 // TestRefusalUnderLinksCheckoutPrintsTheSameCompose is the tracked harness directory with

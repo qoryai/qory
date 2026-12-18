@@ -52,7 +52,7 @@
           "minLength": 1
         },
         "links": {
-          "description": "What the checkout gets: checkout, links into the home, the default with the home inside the checkout; or none, nothing, the default and the only value with the home outside it.",
+          "description": "What the checkout gets: checkout, links into the home, the default with the home inside the checkout; or none, no link into the checkout, the default and the only value with the home outside it.",
           "type": "string",
           "enum": ["checkout", "none"]
         },

@@ -3173,6 +3173,13 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- When `qory harness compose` or `qory run` stops at a path in the way (exit 4), the
+  compose it prints has the `--runtime`, `--model`, `--effort` and each `--tier` and
+  `--tier-effort` you gave, and for `qory harness compose` the `--home` too; for
+  `qory run`, `--runtime` is the runtime you run. Before, it had only `-f`, so running it
+  composed for the stack's runtime.
+- The line of a review whose copy leaves out one link or submodule reads `leaves out 1
+  link or submodule of the commit`. Before, it read `1 links and submodules`.
 - A `process.yaml` with a key written twice in one object, or a YAML merge key `<<`, is
   refused: `Remove the key that is written twice.` or `Write the keys out in full in place
   of the YAML merge key.`. Before, qory read the first of two keys and did not follow a

@@ -20,7 +20,7 @@ import (
 // Version is the report format version a [New] report contains.
 const Version = 1
 
-// NoLinks is the Links value of a compose that wrote nothing into the checkout.
+// NoLinks is the Links value of a compose that wrote no link into the checkout.
 const NoLinks = "none"
 
 // Module is one composed module.
@@ -218,9 +218,9 @@ type Report struct {
 	// Home is the absolute path of the composed tree: .qory/harness in the checkout, or a
 	// directory outside it, one per checkout under the root harness.home defines.
 	Home string `json:"home"`
-	// Links is "none" when the compose wrote nothing into the checkout, no link and no
-	// exclude line, so a runtime reads the home through its launch spec; absent when the
-	// checkout links into the home.
+	// Links is "none" when the compose wrote no link into the checkout, so a runtime
+	// reads the home through its launch spec; absent when the checkout links into the
+	// home.
 	Links string `json:"links,omitempty"`
 	// Modules are the stack's modules in order.
 	Modules []Module `json:"modules"`
