@@ -1201,22 +1201,24 @@ func TestABuildsRunWithNoHostProxyEndsTheRun(t *testing.T) {
 // TestABuildsFetchPastItsLimitOrStoppedEndsTheRun is a run whose fetch for the build runs
 // past its limit: the run closes cancelled timeout, exit 124, with the line that names the
 // fetch's limit; or one that qory run's SIGTERM stops during that fetch: the run closes
-// cancelled interrupted, exit 1. Neither builds nor joins.
+// cancelled interrupted, exit 1. Neither builds nor joins. The stopped fetch's limit is an
+// hour, so only the stop can end it, however late the signal arrives.
 func TestABuildsFetchPastItsLimitOrStoppedEndsTheRun(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		stop   bool
+		limit  time.Duration
 		reason string
 		exit   int
 		want   string
 	}{
-		{"past its limit", false, event.ReasonTimeout, 124,
+		{"past its limit", false, 200 * time.Millisecond, event.ReasonTimeout, 124,
 			"the run was cancelled during the fetch of the target's default branch for the build:\n  the fetch for the build may take at most 15 minutes; the code is used\n"},
-		{"stopped", true, event.ReasonInterrupted, 1, ""},
+		{"stopped", true, time.Hour, event.ReasonInterrupted, 1, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := buildRepo(t, "read")
-			t.Cleanup(cmd.SetBuildFetch(200*time.Millisecond, func(ctx context.Context, _ string, _ []string, _ func(string) string, _ preparation.Target, _ proxygit.Proxy, _ io.Writer) (bool, error) {
+			t.Cleanup(cmd.SetBuildFetch(c.limit, func(ctx context.Context, _ string, _ []string, _ func(string) string, _ preparation.Target, _ proxygit.Proxy, _ io.Writer) (bool, error) {
 				if c.stop {
 					if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
 						t.Error(err)
