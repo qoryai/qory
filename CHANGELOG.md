@@ -3173,6 +3173,12 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- After the compose that `qory run` prints when it stops at a path in the way (exit 4),
+  the next `qory run` goes through. A run with no wall, no run key and no `--home` writes no
+  links when `harness.links` is unset and the last compose at `.qory/harness` wrote none,
+  until a plain `qory harness compose` writes them. Before, the run wrote the links again
+  and stopped at the same path. A walled run's line that points to `--wall none` then
+  starts with `run qory harness compose, then`.
 - When `qory harness compose` or `qory run` stops at a path in the way (exit 4), the
   compose it prints has the `--runtime`, `--model`, `--effort` and each `--tier` and
   `--tier-effort` you gave, and for `qory harness compose` the `--home` too; for

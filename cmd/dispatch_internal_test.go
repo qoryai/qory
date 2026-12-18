@@ -226,3 +226,49 @@ func TestARunKeyReadsNoMachineHarnessSettingOfTheCheckout(t *testing.T) {
 		t.Errorf("ignored %q, want %q", keyed.Ignored, want)
 	}
 }
+
+// TestOnlyAPlainRunFollowsTheReportsNoLinks is a report at .qory/harness that says the
+// last compose wrote no link: a run with no run key keeps no links, a run given a run key
+// trusts no report, and an explicit harness.links wins over the report.
+func TestOnlyAPlainRunFollowsTheReportsNoLinks(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "init", "--quiet", root).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	if err := os.MkdirAll(filepath.Join(root, ".qory"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".qory", "harness-report.json"), []byte(`{"checkout": "`+root+`", "links": "none"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(root)
+	links := func(keyed bool) string {
+		t.Helper()
+		_, conf, err := locateRun(homeOptions{}, keyed, true, func(config.Config) bool { return false })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return conf.Links
+	}
+	if got := links(false); got != config.LinksNone {
+		t.Errorf("plain run: harness.links %q, want %q", got, config.LinksNone)
+	}
+	if got := links(true); got != "" {
+		t.Errorf("run with a run key: harness.links %q, want unset", got)
+	}
+	if err := os.WriteFile(filepath.Join(root, "qory.yaml"), []byte("apiVersion: qory.dev/v1alpha1\nharness:\n  links: checkout\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := links(false); got != config.LinksCheckout {
+		t.Errorf("plain run under harness.links: checkout: %q, want %q", got, config.LinksCheckout)
+	}
+}

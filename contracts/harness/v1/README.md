@@ -2088,7 +2088,7 @@ as `reviewers` too. A note also sets `paths`, one glob or a list of globs from t
 root, read as an agent's `paths` is read, with the grammar of that key above: `**` matches
 any number of directories, `*` and `?` match within one directory, and every other
 character, `[`, `{` and `\` included, is literal. A skill with `paths` and no `notes_for`
-is no note. Modules such as `nextjs` and the modules of a repository write notes; a
+is no note. Exported modules and the modules of a repository write notes; a
 script attaches the ones that match a change to the start of an agent that fills a role.
 The compose checks both keys of every note it composes. A skill that an `exclude` or an
 `only` leaves out is not checked. Each refusal has the fix as line 1, then the cause:
