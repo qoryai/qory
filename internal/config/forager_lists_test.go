@@ -42,6 +42,7 @@ var foragerLists = []foragerList{
 		return out
 	}},
 	{"wall: {adapter: docker, ca_env: %s}\n", "SSL_CERT_FILE", "Set wall.ca_env[%d] to a variable's name.\n  The entry is not one.\n  wall.ca_env is in {path}.", func(r *config.Forager) []string { return r.Wall.CAEnv }},
+	{"credential_variables: %s\n", "CLOUD_TOKEN", "Set credential_variables[%[1]d] to a string.\n  credential_variables[%[1]d] is not a string.\n  It is at line 1 of {path}.", func(r *config.Forager) []string { return r.CredentialVariables }},
 	{"wall: {adapter: docker, step_file_env: %s}\n", "CI_STEP_ENV_FILE", "Set wall.step_file_env[%d] to a variable's name.\n  The entry is not one.\n  wall.step_file_env is in {path}.", func(r *config.Forager) []string { return r.Wall.StepFileEnv }},
 }
 

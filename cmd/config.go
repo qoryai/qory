@@ -31,7 +31,7 @@ before it:
 
 A compose flag overrides every file.
 
-The machine's ` + config.ForagerFileName + ` is listed under its sections, gateway, session and wall.
+The machine's ` + config.ForagerFileName + ` is listed under its sections gateway, session, wall and mask, and its keys machine and credential_variables.
 Each integration it declares is described as before a run; one that does not describe is
 an error. An integration whose name gateway.credentials defines too is listed as shadowed.
 
@@ -49,6 +49,9 @@ an error. An integration whose name gateway.credentials defines too is listed as
 			conf, err := config.Load(root, true)
 			if err != nil {
 				return input(err)
+			}
+			if err := maskAddedShapes(conf.Forager); err != nil {
+				return err
 			}
 			for _, key := range conf.Forager.Shadowed() {
 				fmt.Fprintln(cmd.ErrOrStderr(), "qory config:", shadowed(key))

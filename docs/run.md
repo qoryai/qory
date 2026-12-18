@@ -558,7 +558,10 @@ prints `***` in place of:
   `Signature`, `sig`, `token` or `access_token`, its ASCII letters in any case;
 - a whole key of a shape that Forager's mask package lists, such as a GitHub token that
   starts with `ghp_`, an Anthropic key that starts with `sk-ant-`, an AWS access key id
-  that starts with `AKIA`, or the token after `Bearer `.
+  that starts with `AKIA`, or the token after `Bearer `;
+- a whole key of a shape that `mask.shapes` of `forager.yaml` adds, from the moment qory
+  has read the file: the lines that qory prints before are masked with the default shapes
+  only (see [Key shapes and credential names](#key-shapes-and-credential-names)).
 
 It does so in qory's lines and errors, in the last error line, in the lines of the fetch
 and of the compose, and in the lines that the fetch and the compose write into the run's
@@ -573,7 +576,7 @@ the value `fakevalue123`, the line `ESC [ fake ESC [ 0m value123`, without the s
 `qory run prepare`, `qory run prebuild-step` and `qory
 run pool` mask their output too. Their mask lists contain no value of a run: there qory
 replaces a URL's signature or token and a key of a listed shape, and in `qory run pool`
-also the access key's secret.
+also the access key's secret and a key of a shape that the pool's `forager.yaml` adds.
 
 `qory run resend`, `qory gateway`, `qory run register` and `qory run end` mask every line
 that they print, on stdout and on stderr, Forager's lines among them, in the same way. The
@@ -606,7 +609,7 @@ These are not masked:
 
 - a value that neither qory nor the session reads: a credential that an adapter or an
   integration supplies, and the credentials of a separate gateway, which a run given a
-  run key goes through, unless the key has a listed shape;
+  run key goes through, unless the key has a listed shape or one that `mask.shapes` adds;
 - a token or a key that the agent, a setup command or a build step reads from a file or
   the network and then prints;
 - a value printed in another encoding, such as base64;
@@ -859,11 +862,15 @@ wall](#behind-a-wall) and [The wall](#the-wall).
 
 One optional file defines what Forager does on this machine:
 `~/.config/qory/forager.yaml`. It lives beside your `qory.yaml`, and nowhere else. So a
-repository cannot set it. It has three sections beside `apiVersion`: `gateway`, the
+repository cannot set it. It has five sections beside `apiVersion`: `gateway`, the
 proxy's policy, the server, the credentials, the tools, the integrations and the limits of
-each run; `session`, this instance and what applies to every run; and `wall`, the
-container. `gateway.listen`, `gateway.tls` and `gateway.server.enrolment_code_file` are
-`qory gateway`'s: `qory run` does not use them, and stops with an error when
+each run; `session`, this instance and what applies to every run; `wall`, the
+container; `pool`, what a node pool runs by (see [Runs of a node pool](#runs-of-a-node-pool));
+and `mask`, the key shapes to mask beside the default ones. The file also has two keys beside
+`apiVersion`: `machine`, the adapter that made this machine, and `credential_variables`,
+the variables of a session that hold a credential. [Key shapes and credential
+names](#key-shapes-and-credential-names) describes `mask` and `credential_variables`. `gateway.listen`, `gateway.tls` and
+`gateway.server.enrolment_code_file` are `qory gateway`'s: `qory run` does not use them, and stops with an error when
 `gateway.server.enrolment_code_file` is set. See [the gateway as a service](gateway.md).
 
 `gateway.server.via` reaches the server through a gateway, on a machine whose node goes
@@ -934,6 +941,69 @@ or `none`: 1 to 64 of a-z, 0-9 and -, the first a letter. `qory run` passes it t
 which reports it as `machine` in `dev.qory.run.started`; without it, `run.started` has no
 `machine`. Any other value stops every command that reads `forager.yaml`. `qory config`
 lists it.
+
+### Key shapes and credential names
+
+A **key shape** is the form of one kind of key, such as a GitHub token: `ghp_` and at
+least 36 letters and digits. qory and Forager print `***` in place of each key of a shape they
+know, whether or not the run knows the key (see [Secret values in qory's
+lines](#secret-values-in-qorys-lines)). Forager's mask package lists the default shapes.
+To mask the keys of another vendor, add the vendor's shape to `mask.shapes`. To tell the
+harness which variables of a session hold a credential, add their names to
+`credential_variables`. Both are lists that only add: neither removes a default shape or a
+name of the runtime.
+
+```yaml
+# ~/.config/qory/forager.yaml
+mask:
+  shapes:                  # key shapes to mask beside the default ones
+    - name: acme-key       # lower-case letters and digits, in parts joined by -
+      prefix: ck_          # the text each key starts with
+      any_case: false      # true: the prefix's letters in any case
+      blank: false         # true: 1 to 16 spaces or tabs after the prefix
+      word_start: true     # true: no letter, digit or _ right before the prefix
+      alphabet: A-Za-z0-9  # the characters of the rest of the key, as ranges and characters
+      min: 20              # at least this many of them, 8 or more
+      max: 64              # the most of them that one find covers
+credential_variables: [ACME_API_KEY, CLOUD_*]   # a variable's name, or a prefix that ends in *
+```
+
+- Each entry of `mask.shapes` has the eight members of the example, and no other. qory
+  checks each entry against Forager's `key-shapes.schema.json`. An entry with a name of a
+  default shape, a name twice, or more shapes than the 64 that a masker takes, the default
+  ones included, stops every command that reads `forager.yaml`, with an error that starts
+  with the fix and contains the file's path. The error names the entry, such as
+  `mask.shapes[1]`, or its member, such as `mask.shapes[1].prefix`, and prints no name,
+  prefix or alphabet from the file, since one may be a key written by mistake.
+- `qory run`, `qory run resend`, `qory run register`, `qory run end`, `qory gateway` and
+  `qory run pool` mask the added shapes, from the moment they have read
+  `forager.yaml`. A line that one of them prints before is masked with the default shapes
+  only. `qory run` masks with the shapes of its first read of `forager.yaml` until it ends,
+  also when `mask.shapes` changes in the file during the run. Every other command that reads
+  `forager.yaml`, such as `qory config`, masks the added shapes in its last error line.
+  `qory run pool` masks with the
+  shapes of its `forager.yaml`; each run of the pool masks with the shapes of the runs'
+  `forager.yaml`, in `pool.run_config`.
+- `qory gateway` on another machine masks its lines with the `mask.shapes` of that
+  machine's `forager.yaml`. The run's machine masks the session, and writes
+  `key-shapes.json`, with the `mask.shapes` of the run machine's `forager.yaml`. To mask a
+  key on both machines, add its shape to both files.
+- When `mask.shapes` adds a shape, each session gets `key-shapes.json`, with the added
+  shapes alone, mode 0444, beside `inputs.json` in the composed home, and `inputs.json`
+  has `qory.key_shapes` (see [What the run takes from the
+  response](#what-the-run-takes-from-the-response)), so the harness's checks match keys of
+  those shapes too. Without an added shape there is no file.
+- Each entry of `credential_variables` is a variable's name, or a prefix that ends in
+  `*`, such as `CLOUD_*`, which covers each variable whose name starts with `CLOUD_`.
+  Another form stops every command that reads `forager.yaml`, and so does an entry that a
+  default or an added key shape matches, such as a key pasted by mistake: that error prints
+  no entry, and the error of another form prints the entry with `***` in place of a key.
+  Each session's
+  `inputs.json` has the entries in `qory.credential_variables`, with the variables that the
+  descriptor of the session's runtime lists for its credentials, such as
+  `ANTHROPIC_API_KEY` for Claude Code.
+- `qory config` lists both: `mask.shapes` with the names of the added shapes, and
+  `credential_variables` with its entries.
 
 ## Runtimes
 
@@ -2403,7 +2473,8 @@ kind. Then a run of the step `workflow`:
   member that qory adds once the harness is composed, `qory`:
   `{"run_id": "…", "harness_extensions": {…}, "commands": {…}, "outbox": "…",
   "start_commits": […], "start_artifacts": "…", "agent_variables": […], "session_env": "…",
-  "branch_base": {…}, "workflow": {"judges": true, "name": "…"}}`. `run_id` is the id of the run, the same as `QORY_RUN_ID`, the
+  "credential_variables": […], "key_shapes": "key-shapes.json", "branch_base": {…},
+  "workflow": {"judges": true, "name": "…"}}`. `run_id` is the id of the run, the same as `QORY_RUN_ID`, the
   variable that Forager gives each session with the run's id. `harness_extensions` is the
   harness report's `extensions`, or `{}` when the harness has none. `commands` is the
   `commands` section of the checkout's `qory.yaml` or `harness.yaml`, with only the keys it
@@ -2440,7 +2511,13 @@ kind. Then a run of the step `workflow`:
   by an agent, such as `CLAUDECODE`, or `[]` when none sets any. `session_env` is the path,
   as the session sees it, of Forager's file of the session's environment:
   `/qory/session-env.json` behind a wall, `session-env.json` in the run's directory without
-  one. Every copy of `inputs.json` has the same value. `process`, `trigger` and
+  one. Every copy of `inputs.json` has the same value. `credential_variables` is the list of
+  the variables that hold a credential: those that the descriptor of the session's runtime
+  lists for its credentials, and the entries of `credential_variables` of `forager.yaml`,
+  each once, sorted, and `[]` for none; an entry may be a prefix that ends in `*`.
+  `key_shapes` is `key-shapes.json`, the file in the composed home with the key shapes that
+  `mask.shapes` of `forager.yaml` adds; it is absent when the file adds none (see [Key shapes
+  and credential names](#key-shapes-and-credential-names)). `process`, `trigger` and
   `started_by` are those of the run documents, or of the next-session answer when it has them.
   `branch_base` is `{"commit": <id>, "tree": <id>}`:
   the commit where the work branch was cut from the target's history, and its tree id. qory
@@ -2508,23 +2585,33 @@ kind. Then a run of the step `workflow`:
   `contracts/harness/v1/README.md`). qory
   also writes the session's file, with its escapes, to `inputs.json` in the composed home,
   mode 0644, so the harness's hooks read it as `$QORY_HARNESS_HOME/inputs.json`, and
-  `outputs.json` beside it, mode 0644, with the bytes of `outputs.json` in `in/`. In a home
-  from `--home` or `harness.home`, and in an unwalled run's `.qory/harness`, qory removes
-  those copies when the run ends, also after a failure or a stop; a home for that run alone
-  goes as a whole. While a person's run without a wall, or one with `--home` or
+  `outputs.json` beside it, mode 0644, with the bytes of `outputs.json` in `in/`. When
+  `forager.yaml` adds key shapes, qory writes `key-shapes.json` beside that copy, mode 0444.
+  In a home from `--home` or `harness.home`, and in an unwalled run's `.qory/harness`, qory
+  removes those files when the run ends, also after a failure or a stop; a home for that
+  run alone goes as a whole. A `key-shapes.json` already in a home from `--home` or
+  `harness.home` stops the run before the session, as an `inputs.json` there does: `Remove
+  key-shapes.json from the home or omit --home and harness.home, then take the work item in
+  again.`, and for a person's run `Remove key-shapes.json from the harness home, then run
+  the command again.` While a person's run without a wall, or one with `--home` or
   `harness.home`, is open, `qory harness compose --check` reports `inputs.json extra` and
-  `outputs.json extra` and exits 6. It passes again when the run ends. After a run that was
-  killed, it reports the files until the next `qory harness compose` or `qory harness
-  remove`. A run with a run key and no run code gets the same
+  `outputs.json extra`, and `key-shapes.json extra` when the run wrote that file, and exits
+  6. It passes again when the run ends. After a run that was killed, it reports the files
+  until the next `qory harness compose` or `qory harness remove`. A run with a run key and
+  no run code gets the same
   `inputs.json`, with the member `qory` alone, since it has no inputs: `{"qory": {"run_id": "…",
   "harness_extensions": {…}, "commands": {…}, "start_commits": […], "start_artifacts": "…",
-  "agent_variables": […], "session_env": "…"}}`
+  "agent_variables": […], "session_env": "…", "credential_variables": […], "key_shapes":
+  "key-shapes.json"}}`
   in `in/` (read-only behind a wall), in the composed home, and after `--inputs` of its push
-  checks, and `outputs.json` with `[]` beside it in `in/` and in the composed home. A run
+  checks, with `key_shapes` only when `forager.yaml` adds key shapes, and `outputs.json`
+  with `[]` beside it in `in/` and in the composed home. A run
   with neither a run code nor a run key, also one that registers itself
   through `gateway.server.via`, gets the file with the member `qory` alone in the composed
   home only, the run's id as its `run_id`, `[]` as its `start_commits`, `""` as its
-  `start_artifacts`, the same `agent_variables` and `session_env` as any run, `qory.outbox` when its harness has a submit program (see [The submit
+  `start_artifacts`, the same `agent_variables` and `session_env` as any run, its
+  `credential_variables`, `key_shapes` when `forager.yaml` adds key shapes, `qory.outbox`
+  when its harness has a submit program (see [The submit
   program](#the-submit-program)) and the run has an outbox, and `qory.workflow` when its
   prompt starts with the command of a workflow of the table; qory adds no path of the file
   to its prompt, and its push checks get it after `--inputs`. Beside it, in the composed home,

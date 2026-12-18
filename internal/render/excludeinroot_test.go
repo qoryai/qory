@@ -185,3 +185,68 @@ func TestExcludeWithNoGitWritesNothingOutsideTheCheckout(t *testing.T) {
 		})
 	}
 }
+
+// TestInExcludeReturnsTheLinesTheFileHas checks, with git and with [render.WithNoGit], that
+// InExclude returns the given lines the exclude file has, sorted and each once, an escaped
+// trailing space included, and an empty slice for a checkout with no .git.
+func TestInExcludeReturnsTheLinesTheFileHas(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "config"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	asked := []string{"/b", "/.qory", "/a\\ ", "/gone", "/b"}
+	want := []string{"/.qory", "/a\\ ", "/b"}
+	for _, noGit := range []bool{false, true} {
+		root, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command("git", "-C", root, "init", "-q").CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		text := "# comment\n/b\n/.qory\n/a\\ \n/other\n"
+		if err := os.WriteFile(filepath.Join(root, ".git", "info", "exclude"), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		done := func() {}
+		if noGit {
+			done = render.WithNoGit(root)
+		}
+		got, err := render.InExclude(root, asked)
+		done()
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("no git %v: InExclude = %q, %v, want %q", noGit, got, err, want)
+		}
+	}
+	got, err := render.InExclude(t.TempDir(), asked)
+	if err != nil || got == nil || len(got) != 0 {
+		t.Errorf("no .git: InExclude = %#v, %v, want an empty slice", got, err)
+	}
+}
+
+// TestLinkLinesKeepsTheLinesOfQorysLinks checks that LinkLines keeps a line whose path has
+// a link into the checkout's qory folder, an escaped name included, and leaves out a link
+// elsewhere, a path with nothing there, the qory folder itself, a wildcard and a path
+// outside the checkout.
+func TestLinkLinesKeepsTheLinesOfQorysLinks(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, ".qory", "harness", "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range map[string]string{
+		"a":  filepath.Join(".qory", "harness", "x"),
+		"s*": filepath.Join(".qory", "harness", "x"),
+		"b":  "elsewhere",
+	} {
+		if err := os.Symlink(target, filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := render.LinkLines(root, []string{"/a", "/s\\*", "/b", "/c", "/.qory", "/*", "/../a", "a"})
+	if want := []string{"/a", "/s\\*"}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("LinkLines = %q, %v, want %q", got, err, want)
+	}
+}

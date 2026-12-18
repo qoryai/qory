@@ -287,7 +287,7 @@ func configFor(root string) (config.Config, error) {
 	if err != nil {
 		return conf, input(err)
 	}
-	return conf, nil
+	return conf, maskAddedShapes(conf.Forager)
 }
 
 // placesFor derives the places for the checkout at root from the configuration and the
@@ -549,6 +549,11 @@ type composeOptions struct {
 	// section of it: the compose of a later session reads no qory.yaml, which a session
 	// before could write in the checkout, such as harness.tiers.
 	launchedConf *config.Config
+	// shapesAdded is set for the compose of a qory run, which added the key shapes of
+	// forager.yaml to the mask list when it first read the file: the compose leaves the
+	// list as it is, so the run masks with the shapes of that read, even when mask.shapes
+	// changes in the file during the run.
+	shapesAdded bool
 	// alone is set for the compose of a later session of a qory run in the home that the
 	// run made for itself: the home holds the session's runtime alone, see
 	// [composeOptions.homeRuntimes].
@@ -1040,7 +1045,10 @@ func prepare(out, errOut io.Writer, o composeOptions) (pr *prepared, err error) 
 		if conf, err = config.Load(root, checkoutKeys); err != nil {
 			return input(err)
 		}
-		return nil
+		if o.shapesAdded {
+			return nil
+		}
+		return maskAddedShapes(conf.Forager)
 	}
 	checkConf := func() error {
 		for _, r := range conf.Qory {
@@ -1565,13 +1573,31 @@ func write(out io.Writer, o composeOptions, at places, res *compose.Result, rep,
 	linked := map[string]render.Linked{}
 	var moduleLinks render.Linked
 	var takenBack []string
+	// The report's exclude lines are the lines this compose wrote, and the lines of the
+	// previous report whose link qory wrote still stands, that the exclude file contains
+	// after the link step: a line whose link went drops out, and so does a line that
+	// someone else added to the file and the report. A run with a run key starts from no
+	// previous report, and under WithNoGit unexclude leaves lines in the file, so the file
+	// can then contain a line of qory that the report does not list; no run reaches this
+	// link step today, see composeOptions.inCheckout.
+	var lines []string
+	fill := func(extra ...string) error {
+		kept, err := render.LinkLines(at.root, previous.ExcludeLines)
+		if err != nil {
+			return err
+		}
+		rep.ExcludeLines, err = render.InExclude(at.root, slices.Concat(lines, kept, extra))
+		return err
+	}
 	record := func(l render.Linked, err error) error {
 		for _, path := range l.Replaced {
 			if !slices.Contains(rep.Replaced, path) {
 				rep.Replaced = append(rep.Replaced, path)
 			}
 		}
+		lines = append(lines, l.Excluded...)
 		if err != nil && len(rep.Replaced) > 0 {
+			_ = fill()
 			_ = report.Write(at.report, rep)
 		}
 		return err
@@ -1607,7 +1633,9 @@ func write(out io.Writer, o composeOptions, at places, res *compose.Result, rep,
 				}
 				return composeError(explainForeign(err, o, at.root, rep.Replaced, force, everyCompose))
 			}
-			return nil
+			// fill runs before the scope of noGit ends, so it reads the exclude file
+			// without git.
+			return fill()
 		}()
 		if err != nil {
 			return err
@@ -1621,6 +1649,9 @@ func write(out io.Writer, o composeOptions, at places, res *compose.Result, rep,
 		}
 		var err error
 		if takenBack, err = unlinkAll(at.root); err != nil {
+			return err
+		}
+		if err := fill("/" + checkout.Dir); err != nil {
 			return err
 		}
 	}
@@ -2461,7 +2492,7 @@ that run to end.`,
 			return unlinkErr
 		},
 	}
-	c.Flags().StringVar(&runtime, "runtime", "", "remove this runtime's links and directory, and a run's inputs.json and outputs.json in the home, and keep the rest composed; the last composed runtime removes the whole home")
+	c.Flags().StringVar(&runtime, "runtime", "", "remove this runtime's links and directory, and a run's inputs.json, outputs.json and key-shapes.json in the home, and keep the rest composed; the last composed runtime removes the whole home")
 	homeFlags(c, &h)
 	return c
 }
@@ -2510,15 +2541,15 @@ func removeOutside(u *ui.UI, at places) error {
 }
 
 // textInputsFolder stops a remove --runtime that finds a folder, %s, where a run keeps
-// its copy of inputs.json or outputs.json.
+// its copy of inputs.json or outputs.json, or its file of the key shapes.
 const textInputsFolder = "Remove the folder %s, then run the command again.\n" +
 	"  A run keeps a file of that name there, and qory removes only that file."
 
 // removeRuntime takes one runtime out of a composed checkout: its links, except the ones
 // another runtime in the home shares, its directory in the home, and its name in the
-// report's target, and the copies of a run's inputs.json and outputs.json in the home.
-// When it was the last runtime in the home, the whole harness goes, the way remove
-// without --runtime takes it.
+// report's target, and the copies of a run's inputs.json and outputs.json and its file of
+// the key shapes in the home. When it was the last runtime in the home, the whole harness
+// goes, the way remove without --runtime takes it.
 // A replaced file whose link went is named with the git command that restores it, and
 // drops out of the report.
 func removeRuntime(u *ui.UI, at places, rt render.Runtime) error {
@@ -2536,11 +2567,11 @@ func removeRuntime(u *ui.UI, at places, rt render.Runtime) error {
 			composed = true
 		}
 	}
-	// A folder where a run keeps its copy of inputs.json or outputs.json is not one qory
-	// wrote, so a remove that would take the copy stops before it removes anything, with
-	// [ExitForeign]: one that takes the whole home takes the folder with it, and one for
-	// a runtime the home does not hold removes nothing.
-	copies := []string{filepath.Join(at.home, inputsFile), filepath.Join(at.home, outputsFile)}
+	// A folder where a run keeps its copy of inputs.json or outputs.json, or its file of the
+	// key shapes, is not one qory wrote, so a remove that would take the file stops before
+	// it removes anything, with [ExitForeign]: one that takes the whole home takes the
+	// folder with it, and one for a runtime the home does not hold removes nothing.
+	copies := []string{filepath.Join(at.home, inputsFile), filepath.Join(at.home, outputsFile), filepath.Join(at.home, keyShapesFile)}
 	for _, copied := range copies {
 		if info, err := os.Lstat(copied); err == nil && info.IsDir() && composed && len(others) > 0 {
 			return &foreignError{
@@ -2612,16 +2643,30 @@ func removeRuntime(u *ui.UI, at places, rt render.Runtime) error {
 				delete(rep.LaunchEnv, rt)
 			}
 		}
+		// Unlink removed the lines of the links it removed, except where another worktree
+		// has something at the path. The report keeps the lines whose link still stands,
+		// and the qory directory's line while the home is in the checkout, that the file
+		// still contains.
+		kept, err := render.LinkLines(at.root, rep.ExcludeLines)
+		if err != nil {
+			return err
+		}
+		if at.dir != "" {
+			kept = append(kept, "/"+checkout.Dir)
+		}
+		if rep.ExcludeLines, err = render.InExclude(at.root, kept); err != nil {
+			return err
+		}
 		if err := report.Write(at.report, rep); err != nil {
 			return err
 		}
 	}
-	// A copy of inputs.json or outputs.json that a run left in the home, such as a run
-	// that was killed, makes --check report the home as stale until the next compose, so
-	// it goes as it goes with the whole home. It goes after the report is written, so the
-	// report is right even when its removal fails. The remove holds the home's lock, so no
-	// run reads the copy while it goes. A folder there stays: qory did not write it, and
-	// the stop above names it whenever the runtime is in the home.
+	// A copy of inputs.json or outputs.json, or a file of the key shapes, that a run left in
+	// the home, such as a run that was killed, makes --check report the home as stale until
+	// the next compose, so it goes as it goes with the whole home. It goes after the report
+	// is written, so the report is right even when its removal fails. The remove holds the
+	// home's lock, so no run reads the file while it goes. A folder there stays: qory did
+	// not write it, and the stop above names it whenever the runtime is in the home.
 	for _, copied := range copies {
 		if info, err := os.Lstat(copied); err == nil && !info.IsDir() {
 			if err := os.Remove(copied); err != nil {

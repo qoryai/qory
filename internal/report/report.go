@@ -228,6 +228,13 @@ type Report struct {
 	Entries []Entry `json:"entries"`
 	// Excludes are the entries the modules left out, in module order.
 	Excludes []Exclude `json:"excludes"`
+	// ExcludeLines are the lines the compose keeps in the checkout's .git/info/exclude,
+	// each as written there, such as /.qory and /.claude/agents, sorted and each once: the
+	// qory directory's line and one line per link that stands in this checkout. Empty when
+	// the compose keeps none, as for a home outside the checkout. The repository's
+	// worktrees share one exclude file, and the field lists only the lines of this
+	// checkout's compose. A tool that checks the exclude file accepts these lines.
+	ExcludeLines []string `json:"exclude_lines"`
 	// Replaced are the checkout paths whose tracked file or directory the compose removed
 	// under --force to put a link there, absent when it replaced none. git checkout --
 	// restores each of them, and qory harness remove prints that.
@@ -351,21 +358,23 @@ func (r Report) Hosts() []string {
 
 // New builds the report of a result rendered into home for a checkout. The name is the
 // stack's name, which the caller resolves, because a stack without one is named after
-// the checkout. Modules, entries and excludes come out as empty arrays rather than null;
-// env and extensions are left out when empty.
+// the checkout. Modules, entries, excludes and exclude lines come out as empty arrays
+// rather than null; env and extensions are left out when empty. The caller fills the
+// exclude lines once its link step has run.
 func New(res *compose.Result, name, checkout, home string) Report {
 	r := Report{
-		Version:     Version,
-		Stack:       name,
-		Description: res.Stack.Description,
-		File:        res.Stack.File,
-		Target:      Target{Runtimes: Runtimes(res.Stack.Target.Runtimes), Model: res.Stack.Target.Model, Effort: res.Stack.Target.Effort},
-		Checkout:    checkout,
-		Home:        home,
-		Modules:     []Module{},
-		Entries:     []Entry{},
-		Excludes:    []Exclude{},
-		Extensions:  res.Stack.Extensions,
+		Version:      Version,
+		Stack:        name,
+		Description:  res.Stack.Description,
+		File:         res.Stack.File,
+		Target:       Target{Runtimes: Runtimes(res.Stack.Target.Runtimes), Model: res.Stack.Target.Model, Effort: res.Stack.Target.Effort},
+		Checkout:     checkout,
+		Home:         home,
+		Modules:      []Module{},
+		Entries:      []Entry{},
+		Excludes:     []Exclude{},
+		ExcludeLines: []string{},
+		Extensions:   res.Stack.Extensions,
 	}
 	if len(res.Env) > 0 {
 		r.Env = res.Env

@@ -58,6 +58,9 @@ func worktreeOptions(root string) (worktree.Options, error) {
 	if err != nil {
 		return worktree.Options{}, input(err)
 	}
+	if err := maskAddedShapes(conf.Forager); err != nil {
+		return worktree.Options{}, err
+	}
 	// A file whose qory key excludes this qory is refused before a worktree is made,
 	// since the compose after it would refuse the same file.
 	checks := newQoryChecks(root)

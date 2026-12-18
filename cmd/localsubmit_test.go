@@ -214,7 +214,7 @@ func TestALocalRunWithASubmitProgramHasItsOutboxInItsInputs(t *testing.T) {
 	}
 	// The copy is runs/<the run's id>/work.
 	runID := filepath.Base(filepath.Dir(dir))
-	want := `{"qory":{"run_id":"` + runID + `","harness_extensions":{},"commands":{},"outbox":` + string(outbox) + `,"start_commits":[],"start_artifacts":"",` + agentVariablesJSON + "," + walledSessionEnvJSON + `}}` + "\n"
+	want := `{"qory":{"run_id":"` + runID + `","harness_extensions":{},"commands":{},"outbox":` + string(outbox) + `,"start_commits":[],"start_artifacts":"",` + agentVariablesJSON + "," + walledSessionEnvJSON + claudeCredentialsMember + `}}` + "\n"
 	if string(data) != want {
 		t.Errorf("inputs.json is\n%s\nwant\n%s", data, want)
 	}
@@ -254,7 +254,7 @@ func TestALocalRunWithASubmitProgramAndAWorkflowPromptHasBoth(t *testing.T) {
 	// The copy is runs/<the run's id>/work.
 	runID := filepath.Base(filepath.Dir(dir))
 	want := `{"qory":{"run_id":"` + runID + `","harness_extensions":{"software-factory":{"command_limits_minutes":{"test":10}}},"commands":{},"outbox":` + string(outbox) +
-		`,"start_commits":[],"start_artifacts":"",` + agentVariablesJSON + "," + walledSessionEnvJSON + `,"workflow":{"judges":false,"name":"write-acceptance-checks"}}}` + "\n"
+		`,"start_commits":[],"start_artifacts":"",` + agentVariablesJSON + "," + walledSessionEnvJSON + claudeCredentialsMember + `,"workflow":{"judges":false,"name":"write-acceptance-checks"}}}` + "\n"
 	if string(data) != want {
 		t.Errorf("inputs.json is\n%s\nwant\n%s", data, want)
 	}

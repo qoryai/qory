@@ -126,9 +126,9 @@ func TestLoadRefusesAnExportsMistake(t *testing.T) {
 func TestTheExportsRowPrintsAModulePathAsAMap(t *testing.T) {
 	hermetic(t)
 	root := t.TempDir()
-	write(t, filepath.Join(root, "qory.yaml"), "exports:\n  modules:\n    - core\n    - {name: nextjs, path: software-factory/technologies/nextjs}\n")
+	write(t, filepath.Join(root, "qory.yaml"), "exports:\n  modules:\n    - core\n    - {name: nextjs, path: software-factory/plugins/nextjs}\n")
 	write(t, filepath.Join(root, "modules", "core", "qory-module.yaml"), "name: core\n")
-	write(t, filepath.Join(root, "modules", "software-factory", "technologies", "nextjs", "qory-module.yaml"), "name: nextjs\n")
+	write(t, filepath.Join(root, "modules", "software-factory", "plugins", "nextjs", "qory-module.yaml"), "name: nextjs\n")
 	c, err := config.Load(root, true)
 	if err != nil {
 		t.Fatal(err)
@@ -139,7 +139,7 @@ func TestTheExportsRowPrintsAModulePathAsAMap(t *testing.T) {
 			continue
 		}
 		found = true
-		if r.Value != "core, {name: nextjs, path: software-factory/technologies/nextjs}" {
+		if r.Value != "core, {name: nextjs, path: software-factory/plugins/nextjs}" {
 			t.Errorf("exports.modules = %q", r.Value)
 		}
 	}
