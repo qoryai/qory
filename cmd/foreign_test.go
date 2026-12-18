@@ -5,10 +5,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/qoryai/qory/cmd"
+	"github.com/qoryai/qory/internal/report"
 )
 
 // linkedCheckout is the two-modules fixture with the core module linked as harness and a
@@ -170,6 +172,27 @@ func TestRefusalPrintsTheStackFileGiven(t *testing.T) {
 		"--force would not replace it either: it has uncommitted changes, which git checkout -- would not bring back: harness/own.txt.\n"+
 		"To keep it on every compose, set harness.links: none in qory.yaml.")
 	keptByThePrintedCompose(t, root, text)
+}
+
+// TestRefusalPrintsTheRuntimeEffortAndTiersGiven is the tracked harness directory with a
+// change, composed with --runtime, --effort and two --tier flags: the command the refusal
+// prints has each of them, and composes for that runtime and effort.
+func TestRefusalPrintsTheRuntimeEffortAndTiersGiven(t *testing.T) {
+	root := linkedCheckout(t)
+	writeFile(t, filepath.Join(root, "harness", "own.txt"), "mine, edited\n")
+	text := refusal(t, "--runtime", "codex", "--effort", "high", "--tier", "light=example-small", "--tier", "thinking=example-large")
+	first, _, _ := strings.Cut(text, "\n")
+	wantsText(t, first, "To keep harness as it is, compose with no links in the checkout: qory harness compose --runtime codex --effort high --tier light=example-small --tier thinking=example-large --no-links")
+	_, line, _ := strings.Cut(first, ": qory ")
+	if out, err := run(t, strings.Fields(line)...); err != nil {
+		t.Fatalf("%s: %v\n%s", line, err, out)
+	}
+	if rep := readReport(t, root); !slices.Equal(rep.Target.Runtimes, report.Runtimes{"codex"}) || rep.Target.Effort != "high" {
+		t.Errorf("the printed compose wrote the target %+v, want codex at high", rep.Target)
+	}
+	if got, err := os.ReadFile(filepath.Join(root, "harness", "own.txt")); err != nil || string(got) != "mine, edited\n" {
+		t.Errorf("harness/own.txt = %q, %v", got, err)
+	}
 }
 
 // TestRefusalUnderLinksCheckoutPrintsTheSameCompose is the tracked harness directory with
