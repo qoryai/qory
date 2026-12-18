@@ -9009,21 +9009,25 @@ On Claude Code, qory changes the session's composed settings:
     for each locked type, and `<versions> time`;
   - git in four commands: `git status --porcelain --untracked-files=all`, `git diff
     --name-only --no-renames <commit>`, `git stash push --include-untracked -- ':/'
-    ':!/[.]qory/'`, and `git reset --keep <commit>`. The stash is also allowed with
-    `':!/.qory'` in place of `':!/[.]qory/'`. Where git ignores `/.qory`, only the stash
-    with `':!/[.]qory/'` works: the stash with `':!/.qory'` exits 1 and leaves the changes
-    in place. Deny rules refuse the diff and the reset with a word that starts with `-` or
-    with a second word after the form, and the reset with a word that has a character no
-    commit id has, such as the `~` of `HEAD~1` or the `m` of `main`. The rules match the
-    command as it is typed: a word in quotes, or one that the shell builds, can pass them,
-    and so can a short id or a name of hex digits and `-`;
+    ':!/[.]qory/*'`, and `git reset --keep <commit>`. The stash is also allowed with
+    `':!/.qory'` in place of `':!/[.]qory/*'`. Only `':!/[.]qory/*'` keeps every file of
+    `.qory` out of the stash, tracked or not, whether git ignores `/.qory` or not. Where git
+    ignores `/.qory`, the stash with `':!/.qory'` exits 1 and leaves the changes in place.
+    The `*` of the stash rule matches any text, so the stash also runs with other text
+    there, such as `':!/[.]qory/x'`, which leaves only `.qory/x` out of the stash. Deny
+    rules refuse the diff and the reset with a word that starts with `-` or with a second
+    word after the form, the stash with a space after `[.]qory/`, such as a further
+    pathspec, or with nothing after `[.]qory/`, and the reset with a word that has a
+    character no commit id has, such as the `~` of `HEAD~1` or the `m` of `main`. The rules
+    match the command as it is typed: a word in quotes, or one that the shell builds, can
+    pass them, and so can a short id or a name of hex digits and `-`;
   - for each change request folder other than `.`, the same git commands in the folder:
     `git -C .qory/change-requests/<name> status --porcelain --untracked-files=all`, `git -C
     .qory/change-requests/<name> diff --name-only --no-renames <commit>`, `git -C
-    .qory/change-requests/<name> stash push --include-untracked -- ':/' ':!/[.]qory/'`,
+    .qory/change-requests/<name> stash push --include-untracked -- ':/' ':!/[.]qory/*'`,
     the stash with `':!/.qory'`, and `git -C .qory/change-requests/<name> reset --keep
-    <commit>`, with the deny rules of the diff and the reset above. No rule allows any
-    other `git stash` or `git reset`, so the session cannot run one.
+    <commit>`, with the deny rules of the diff, the stash and the reset above. No rule
+    allows any other `git stash` or `git reset`, so the session cannot run one.
 - A command that sets a variable first, such as `QORY_HARNESS_HOME=/tmp/x <checks> …`,
   matches no rule, so the session cannot run the checks script of another home. Claude
   Code splits a command at `&&`, `;`, `|` and the like, and each part must match a rule.
