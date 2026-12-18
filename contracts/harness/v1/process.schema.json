@@ -60,7 +60,22 @@
         "schema": {"const": "qory.process/v2"},
         "machine": {"description": "The machine type of each run, unless its process or its entry sets another.", "$ref": "#/$defs/machine"},
         "chain_limit": {"description": "The most starts that one start may cause in a chain, through then and the starts that those cause, before a member is asked. An answer counts again from 0. An integer of 1 or more. Optional, and 5 when the document has none.", "type": "integer", "minimum": 1, "default": 5},
-        "tracks": {"description": "The tracks that a gate may offer, for every process of a work item. Optional.", "type": "array"},
+        "tracks": {
+          "description": "The tracks that a gate may offer, for every process of a work item. Optional.",
+          "type": "array",
+          "items": {
+            "description": "A track. At a gate that offers it, Qory Apiary shows its name with its description, and its hint behind an icon.",
+            "type": "object",
+            "required": ["id", "name", "description"],
+            "additionalProperties": false,
+            "properties": {
+              "id": {"$ref": "#/$defs/track_id"},
+              "name": {"description": "The name that people see for the track: one line of text, not empty or white space alone.", "type": "string", "pattern": "\\S", "allOf": [{"$ref": "#/$defs/line"}]},
+              "description": {"description": "What the track does: one line of text, at most 80 characters.", "type": "string", "pattern": "\\S", "maxLength": 80, "allOf": [{"$ref": "#/$defs/line"}]},
+              "hint": {"description": "More on the track: one line of plain text, at most 300 characters. Optional.", "type": "string", "pattern": "\\S", "maxLength": 300, "allOf": [{"$ref": "#/$defs/line"}]}
+            }
+          }
+        },
         "processes": {
           "description": "The processes, 1 or more entries. The order of the list is the rank: when runs of two processes wait to write the same place, the run of the earlier process goes first.",
           "type": "array",

@@ -755,7 +755,7 @@ processes at once, each in one of its stages.
 | `schema` | `qory.process/v2` |
 | `machine` | optional, the machine type of each run, unless its process sets another: a lower-case letter, then up to 63 lower-case letters, digits and hyphens, such as `large` |
 | `chain_limit` | optional, a whole number of 1 or more, and 5 when the document has none: the most starts that one start may cause through `then` before a member is asked |
-| `tracks` | optional, a list of the tracks that a gate may offer |
+| `tracks` | optional, a list of the tracks that a gate may offer. A track has `id`, lower-case words joined by hyphens, at most 40 characters, such as `fast-track`; `name`, one line, not blank; `description`, one line of at most 80 characters; optionally `hint`, one line of at most 300 characters; and no other keys |
 | `processes` | the list of processes, 1 or more. The order of the list is the rank |
 
 A process has these keys and no others:
