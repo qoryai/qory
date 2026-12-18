@@ -67,7 +67,7 @@ func TestBuildWithDocker(t *testing.T) {
 	platform := docker(t, "version", "--format", "{{.Server.Os}}/{{.Server.Arch}}")
 	_, arch, _ := strings.Cut(platform, "/")
 	helper := filepath.Join(dir, "qory-linux")
-	build := exec.Command("go", "build", "-o", helper, ".")
+	build := exec.Command("go", "build", "-buildvcs=false", "-o", helper, ".")
 	build.Dir = filepath.Join("..", "..")
 	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+arch)
 	if out, err := build.CombinedOutput(); err != nil {

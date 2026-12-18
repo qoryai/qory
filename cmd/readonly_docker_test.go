@@ -86,7 +86,7 @@ func wallHelper(t *testing.T) string {
 	t.Helper()
 	_, arch, _ := strings.Cut(dockerOut(t, "", "version", "--format", "{{.Server.Os}}/{{.Server.Arch}}"), "/")
 	helper := filepath.Join(t.TempDir(), "qory-linux")
-	build := exec.Command("go", "build", "-o", helper, ".")
+	build := exec.Command("go", "build", "-buildvcs=false", "-o", helper, ".")
 	build.Dir = ".."
 	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+arch)
 	if out, err := build.CombinedOutput(); err != nil {
