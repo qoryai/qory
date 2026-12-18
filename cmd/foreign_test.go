@@ -352,8 +352,8 @@ func runRefused(t *testing.T) []string {
 
 // TestARunGoesThroughAfterThePrintedCompose is a plain qory run that stops at the tracked
 // harness directory: after the compose its refusal prints, the next plain run starts
-// with no link and keeps the directory, and so does the run after it, until a plain
-// compose writes the links again.
+// with no link and keeps the directory, and so does each run after it, also after a
+// plain compose that stops at the directory, until a plain compose writes the links.
 func TestARunGoesThroughAfterThePrintedCompose(t *testing.T) {
 	root := linkedCheckout(t)
 	fakeClaude(t, "")
@@ -373,6 +373,22 @@ func TestARunGoesThroughAfterThePrintedCompose(t *testing.T) {
 		t.Errorf("report links %q, %v; want %q", rep.Links, err, report.NoLinks)
 	}
 	refusal(t)
+	if out, err := run(t, "run", "claude", "--", "-p", "hi"); err != nil {
+		t.Fatalf("run after a stopped compose: %v\n%s", err, out)
+	}
+	noLinkIntoQory(t, root)
+	if err := os.RemoveAll(filepath.Join(root, "harness")); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run(t, "harness", "compose"); err != nil {
+		t.Fatalf("plain compose: %v\n%s", err, out)
+	}
+	if out, err := run(t, "run", "claude", "--", "-p", "hi"); err != nil {
+		t.Fatalf("run after a plain compose: %v\n%s", err, out)
+	}
+	if info, err := os.Lstat(filepath.Join(root, "harness")); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("the run after a plain compose wrote no link at harness: %v", err)
+	}
 }
 
 // TestARunFollowsHarnessLinksOverTheReport is the printed compose under harness.links:
