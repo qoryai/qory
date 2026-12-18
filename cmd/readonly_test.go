@@ -95,7 +95,8 @@ func checkoutMounts(spec session.SessionSpec) []wall.Mount {
 // binds the workspace read-only, the checkout's mount is read-only, the checkout stays
 // among the places the run may write, and Claude Code's settings deny the edit tools,
 // allow the commands of a work item and qory destination clone on /qory/qory in Bash,
-// allow reads of the folder of the clones, and set defaultMode to dontAsk.
+// allow reads of the folder of the clones, set defaultMode to dontAsk, and turn off the
+// auto and bypassPermissions modes.
 func TestAReadRunSeesTheCheckoutReadOnly(t *testing.T) {
 	for _, c := range []struct {
 		name      string
@@ -128,7 +129,8 @@ func TestAReadRunSeesTheCheckoutReadOnly(t *testing.T) {
 			wants(t, settings, `"Edit(/`+r.spec.Dir+`/**)"`, `"Edit(//workspace/**)"`, `"NotebookEdit"`,
 				`"Bash(/qory/qory artifact *)"`, `"Bash(/qory/qory run verdict *)"`, `"Bash(/qory/qory work-item *)"`,
 				`"Read(//tmp/qory-artifacts/**)"`, `"Edit(//tmp/qory-artifacts/**)"`, `"defaultMode": "dontAsk"`,
-				`"Bash(/qory/qory destination *)"`, `"Read(//tmp/qory-destinations/**)"`)
+				`"Bash(/qory/qory destination *)"`, `"Read(//tmp/qory-destinations/**)"`,
+				`"disableAutoMode": "disable"`, `"disableBypassPermissionsMode": "disable"`)
 			lacks(t, settings, `"Edit"`, `"Write"`, `"Bash(/qory/qory *)"`, `"Edit(//tmp/qory-destinations/**)"`, `"bypassPermissions"`)
 		})
 	}

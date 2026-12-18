@@ -963,7 +963,7 @@ func CheckHome(home string) error {
 // [HooksFile], roles.json when the harness has a role, [RolesFile], and role-notes.json,
 // [RoleNotesFile], then calls each runtime's Render for the subdirectory named after it and
 // links the runtime's files entries into that subdirectory. Last, it sets the modes of the
-// tree with [setModes], so a home and a check's stage have the same modes. The links
+// tree with [SetModes], so a home and a check's stage have the same modes. The links
 // point at the modules by absolute path, so a tree staged anywhere contains the same
 // links. A module the home holds a copy of, see [compose.Module.Copy], is copied in place
 // of each link, and its modules/<name> comes first: a copy of one of its entries leaves
@@ -1027,15 +1027,15 @@ func BuildAt(res *compose.Result, stage, home string, runtimes ...Runtime) error
 		}
 	}
 	// The paths of a module's copy may contain an access key secret.
-	return exports.HideError(setModes(stage))
+	return exports.HideError(SetModes(stage))
 }
 
-// setModes gives every directory under root, root included, mode 0755, and every regular
+// SetModes gives every directory under root, root included, mode 0755, and every regular
 // file 0644, or 0755 when its owner may run it, whatever the umask was. A link is not
 // followed and keeps its target's mode, so a linked module keeps the modes of its source.
 // In a walled run or a run whose harness is hidden every module is a copy, see
 // [compose.Module.Copy].
-func setModes(root string) error {
+func SetModes(root string) error {
 	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err

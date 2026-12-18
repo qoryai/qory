@@ -846,12 +846,17 @@ func TestACheckThatCannotBeSetStopsTheRun(t *testing.T) {
 
 // TestThePushStepChecksItsVersion is a walled run whose harness declares a check for
 // branch: a check that exits 1 stops the step before its POST, the step's lines have
-// the fix line and the findings, and the run fails as on another push failure.
+// the fix line and the findings, and the run closes failed with the end code
+// outputs_invalid, with the type as the close's outputs.
 func TestThePushStepChecksItsVersion(t *testing.T) {
 	docker, log := checkDocker(t, 1, "pull-request.json: the title is not the work item's\n")
 	p, _ := newCheckedRepo(t, docker)
 	r := p.run(t, func(dir string) { writeFile(t, filepath.Join(dir, "left.txt"), "left\n") }, nil)
 	r.wantsClose(t, event.StateFailed, 1)
+	r.wantsReason(t, string(contracts.EndCodeOutputsInvalid))
+	if len(r.outputs) != 1 || !slices.Equal(r.outputs[0], []string{"pull-request"}) {
+		t.Errorf("the run closed with the outputs %q, want [pull-request]", r.outputs)
+	}
 	if posts, _, _ := p.api.counts(); posts != 0 {
 		t.Errorf("%d POST, want none", posts)
 	}

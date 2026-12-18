@@ -535,15 +535,11 @@ func (o *runOutputs) store(ctx context.Context, w io.Writer, client *runapi.Clie
 		return nil
 	}
 	// The check before the push passed on the version the push leaves, so an error here is
-	// of a pushed head that differs from the local head: the branch has no version, and the
-	// run closes with no end code. A run with no branch pushes nothing, so its outputs that
-	// fail here close it outputs_invalid, as before a push.
+	// of a pushed head that differs from the local head: the branch has no version. An
+	// output that fails here closes the run outputs_invalid, as before a push.
 	ready, err := o.ready(w, recordOf(branch, o.target), note)
 	if err != nil {
-		if branch == nil {
-			return &outputsInvalid{err}
-		}
-		return withDeleteBranch(branch, err)
+		return &outputsInvalid{withDeleteBranch(branch, err)}
 	}
 	for _, r := range ready {
 		if err := checkOutputVersion(ctx, checks, branch, r.push); err != nil {
@@ -579,9 +575,9 @@ func (o *runOutputs) beforePush(ref string, version []preparation.Repository) er
 	return nil
 }
 
-// outputsInvalid is the error of an output that fails [runOutputs.ready] before the push, or
-// in a run with no branch before any version is stored: its line, and the end code
-// outputs_invalid. The same failure after a push, in [runOutputs.store], has no end code.
+// outputsInvalid is the error of an output that fails [runOutputs.ready], before or after
+// the push, or its push check after the push, see [checkOutputVersion]: its line, and the
+// end code outputs_invalid.
 type outputsInvalid struct{ err error }
 
 func (e *outputsInvalid) Error() string { return e.err.Error() }
@@ -856,13 +852,13 @@ func (e pushEnding) cutBy() string {
 		return textCutSecondSignal
 	case e.stopped:
 		if e.afterSignal > 0 {
-			return fmt.Sprintf(textCutSignal, e.got, e.afterSignal)
+			return fmt.Sprintf(textCutSignal, e.got, limitText(e.afterSignal))
 		}
-		return fmt.Sprintf(textCutSignal, e.got, pushTimes.signal)
+		return fmt.Sprintf(textCutSignal, e.got, limitText(pushTimes.signal))
 	case e.session.Reason == event.ReasonTimeout:
-		return fmt.Sprintf(textCutPushLimit, pushTimes.limit)
+		return fmt.Sprintf(textCutPushLimit, limitText(pushTimes.limit))
 	}
-	return fmt.Sprintf(textCutTimeLimit, e.limit)
+	return fmt.Sprintf(textCutTimeLimit, limitText(e.limit))
 }
 
 // ended prints how a push step that failed with err ended, for a run on branch, and

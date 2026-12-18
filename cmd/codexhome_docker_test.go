@@ -169,7 +169,7 @@ func TestARealWalledCodexRunStopsOnALinkAtEtcCodex(t *testing.T) {
 			if !r.spec.WorkspaceReadOnly || setup != repositories {
 				t.Errorf("read-only %v, a setup step %v, want %v: %s", r.spec.WorkspaceReadOnly, setup, repositories, fmt.Sprint(steps))
 			}
-			wants(t, r.out, `✗ wall docker: make "/etc/codex" a directory or file in the image, not a symbolic link: `)
+			wants(t, r.out, "✗ wall docker: replace the symbolic link in the image with a directory or file.", `"/etc/codex" is a symbolic link in the image`)
 			lacks(t, r.out, "stub: Codex started")
 		})
 	}

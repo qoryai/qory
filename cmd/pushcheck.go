@@ -753,8 +753,9 @@ func stageForCheck(raw json.RawMessage) ([]byte, error) {
 
 // checkOutputVersion runs the push check of push's artifact type on push's files, before
 // the step stores the version. A check that does not pass is the step's error: the step's
-// fix line, then the check's line and its findings, each a line of qory run. So is a check
-// that could not run. branch is the branch that the step pushed, nil for none.
+// fix line, then the check's line and its findings, each a line of qory run, as an
+// [*outputsInvalid] of the type. A check that could not run is the step's error too,
+// with the cause's end code. branch is the branch that the step pushed, nil for none.
 func checkOutputVersion(ctx context.Context, checks *runPushChecks, branch *preparation.WorkBranch, push runapi.Push) error {
 	files := make([]pushcheck.File, len(push.Files))
 	for i, f := range push.Files {
@@ -769,5 +770,5 @@ func checkOutputVersion(ctx context.Context, checks *runPushChecks, branch *prep
 	}
 	lines := []string{notStored(branch, push.Type, fmt.Sprintf(textNotChecked, provisioner.ShownType(push.Type))).Error(), failed.Step}
 	lines = append(lines, failed.Findings...)
-	return errors.New(strings.Join(lines, "\nqory run: "))
+	return &outputsInvalid{&outputFailed{push.Type, errors.New(strings.Join(lines, "\nqory run: "))}}
 }

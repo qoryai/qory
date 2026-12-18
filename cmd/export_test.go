@@ -479,7 +479,8 @@ func OpenNowhere() (outcomes func() []session.Outcome, restore func()) {
 // against the open's images, as that gateway does. Image returns what the gateway
 // answered, and OnImage, when not nil, gets each value Image returns. With Real set,
 // which needs AtGateway, the run's Setup, RemoveSetup and Join are those of the run at
-// that gateway, so they use a real wall, and every other call is the fake's.
+// that gateway, so they use a real wall, RunAPI refuses when that run refuses, and every
+// other call is the fake's.
 type Nowhere struct {
 	System, Repositories string
 	Proxy, CABundle      string
@@ -840,13 +841,20 @@ func openAtGateway(ctx context.Context, spec session.OpenSpec, image string, all
 	return &gatewayRun{run: r, g: g}, nil
 }
 
-// RunAPI is the client and base URL of [Nowhere.RunAPI].
+// RunAPI is the client and base URL of [Nowhere.RunAPI]. With Real it refuses when the
+// run at the gateway refuses, so a run whose gateway has no control plane has no run API.
+// It keeps the fake's client and base: the test control planes answer no run API path.
 func (n *nowhere) RunAPI() (*http.Client, string, error) {
 	if n.ended {
 		return nil, "", errNowhereClosed
 	}
 	if n.values.RunAPIErr != nil {
 		if err := n.values.RunAPIErr(); err != nil {
+			return nil, "", err
+		}
+	}
+	if n.values.Real {
+		if _, _, err := n.at.run.RunAPI(); err != nil {
 			return nil, "", err
 		}
 	}

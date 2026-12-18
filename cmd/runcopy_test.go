@@ -454,7 +454,7 @@ func TestTheTimeLimitOfTheGitSessionKeepsTheCopy(t *testing.T) {
 	if cmd.ExitCode(err) != 1 {
 		t.Errorf("exit %d (%v), want 1", cmd.ExitCode(err), err)
 	}
-	wants(t, out, "read the run's files in "+filepath.Dir(copyDir)+"/work, and run no git there: the git session ran past its limit of 5m0s, so the run's commits did not come back")
+	wants(t, out, "read the run's files in "+filepath.Dir(copyDir)+"/work, and run no git there: the git session ran past its limit of 5 minutes, so the run's commits did not come back")
 	if _, err := os.Stat(filepath.Join(copyDir, "left.txt")); err != nil {
 		t.Errorf("the copy did not stay: %v", err)
 	}
@@ -493,7 +493,7 @@ func TestTheTimeLimitOfTheGitSessionGrowsWithTheCopy(t *testing.T) {
 	if cmd.ExitCode(err) != 1 {
 		t.Errorf("exit %d (%v), want 1", cmd.ExitCode(err), err)
 	}
-	wants(t, out, "and run no git there: the git session ran past its limit of 6m0s, so the run's commits did not come back")
+	wants(t, out, "and run no git there: the git session ran past its limit of 6 minutes, so the run's commits did not come back")
 	t.Cleanup(func() { os.RemoveAll(filepath.Dir(copyDir)) })
 }
 
@@ -644,7 +644,7 @@ func TestAFirstSignalLeavesTheGitSessionItsTime(t *testing.T) {
 		return cmd.GitSessionOnHost(ctx, spec)
 	}))
 	out, _ := run(t, "run", "claude", "--", "-p", "hi")
-	wants(t, out, "qory run: got SIGTERM: bringing the run's work back, for at most 30m0s. Send a second signal to stop that.")
+	wants(t, out, "qory run: got SIGTERM: bringing the run's work back, for at most 30 minutes. Send a second signal to stop that.")
 	branch := runBranchOf(t, out)
 	gitOutput(t, root, "cat-file", "-e", branch+":left.txt")
 }
@@ -1281,8 +1281,8 @@ func TestTheCopyStepEndsWithTheGitSession(t *testing.T) {
 		line string
 	}{
 		{"git fails", &session.Result{ExitCode: 128}, nil, "exited failed 128", "the git session exited with 128, so the run's commits did not come back"},
-		{"the time limit", &session.Result{TimedOut: true}, nil, "exited failed -1", "the git session ran past its limit of 5m0s, so the run's commits did not come back"},
-		{"the time limit with an exit code", &session.Result{TimedOut: true, ExitCode: 143}, nil, "exited failed -1", "the git session ran past its limit of 5m0s, so the run's commits did not come back"},
+		{"the time limit", &session.Result{TimedOut: true}, nil, "exited failed -1", "the git session ran past its limit of 5 minutes, so the run's commits did not come back"},
+		{"the time limit with an exit code", &session.Result{TimedOut: true, ExitCode: 143}, nil, "exited failed -1", "the git session ran past its limit of 5 minutes, so the run's commits did not come back"},
 		{"no start", nil, errors.New("the engine is gone"), "exited failed -1", "the git session did not start, so the run's commits did not come back: the engine is gone"},
 	}
 	for _, c := range cases {
@@ -2069,7 +2069,7 @@ func TestAClosedRunWithASignalBringsTheWorkBack(t *testing.T) {
 		return &session.Result{RunClosed: true}, nil
 	}))
 	out, _ := run(t, "run", "claude", "--", "-p", "hi")
-	wants(t, out, "qory run: got SIGTERM: bringing the run's work back, for at most 30m0s. Send a second signal to stop that.")
+	wants(t, out, "qory run: got SIGTERM: bringing the run's work back, for at most 30 minutes. Send a second signal to stop that.")
 	gitOutput(t, root, "cat-file", "-e", runBranchOf(t, out)+":left.txt")
 }
 
