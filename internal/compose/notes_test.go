@@ -34,8 +34,8 @@ func notesTree(t *testing.T, front string) string {
 	})
 }
 
-// TestANoteOfABaseModuleAndOneOfTheCheckoutAreListedWithTheirLayers is a module such as
-// typescript of the base stack with a note and a module of the checkout's qory.yaml with another: both
+// TestANoteOfABaseModuleAndOneOfTheCheckoutAreListedWithTheirLayers is a module of the
+// base stack with a note and a module of the checkout's qory.yaml with another: both
 // are in RoleNotes, layer 0 first, with their module and layer 0 and 1, the roles written
 // agents/<role>; a skill with paths and no notes_for is no note.
 func TestANoteOfABaseModuleAndOneOfTheCheckoutAreListedWithTheirLayers(t *testing.T) {
