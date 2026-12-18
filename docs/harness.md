@@ -465,7 +465,7 @@ paths: ["**/*.py", pyproject.toml]
 ---
 ```
 
-Modules such as `typescript` and the modules of a repository write notes. A skill with
+Modules such as `nextjs` and the modules of a repository write notes. A skill with
 `paths` and no `notes_for` is no note. `paths` has the grammar of an agent's `paths`,
 which [the contract](../contracts/harness/v1/README.md#the-module-manifest) states: `**`
 matches any number of directories, `*` and `?` match within one directory, and every

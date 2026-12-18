@@ -1731,11 +1731,11 @@ Set roles.agents.developer.contract of module core to a path inside the module.
 
 Apart from `many` and the contracts, the compose checks nothing else against `roles`.
 `provides`, optional, fills roles (§References), by kind and then by role, each to the
-name of one entry of that kind, as `bind` does: a module such as `typescript` writes
-`provides: {agents: {developer: typescript-developer}}`, and a workflow skill's
-`${qory:agents/developer}` resolves to `typescript-developer` with no `bind` in the
-checkout. The name is a composed entry of any module. A group role takes a list of the
-agents the module adds to the group, `provides: {agents: {reviewers: [python-reviewer]}}`.
+name of one entry of that kind, as `bind` does: with `provides: {agents: {developer:
+typescript-developer}}` in a module, a workflow skill's `${qory:agents/developer}`
+resolves to `typescript-developer` with no `bind` in the checkout. The name is a
+composed entry of any module. A group role takes a list of the agents the module adds to
+the group, `provides: {agents: {reviewers: [python-reviewer]}}`.
 A name for a group role fails the compose, `Write provides.agents.reviewers in module
 python as a list: it is a group role.`, and so does a list for a role no module declares
 `many`: `Write one name for provides.agents.developer in module python.` with `No module
@@ -2088,7 +2088,7 @@ as `reviewers` too. A note also sets `paths`, one glob or a list of globs from t
 root, read as an agent's `paths` is read, with the grammar of that key above: `**` matches
 any number of directories, `*` and `?` match within one directory, and every other
 character, `[`, `{` and `\` included, is literal. A skill with `paths` and no `notes_for`
-is no note. Modules such as `typescript` and the modules of a repository write notes; a
+is no note. Modules such as `nextjs` and the modules of a repository write notes; a
 script attaches the ones that match a change to the start of an agent that fills a role.
 The compose checks both keys of every note it composes. A skill that an `exclude` or an
 `only` leaves out is not checked. Each refusal has the fix as line 1, then the cause:
