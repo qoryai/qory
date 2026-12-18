@@ -321,27 +321,3 @@ func TestRefusalUnderExtendsNamesTheMachinesFile(t *testing.T) {
 		t.Errorf("harness/own.txt = %q, %v", got, err)
 	}
 }
-
-// TestARunFromAnotherFolderPrintsItsHome is a qory run from a folder outside the checkout,
-// with --home set to the checkout's .qory/harness, whose report links the checkout into
-// it, and the tracked harness directory with a change back at its path: the run stops at
-// the path, and the compose it prints has --home, so it composes that checkout.
-func TestARunFromAnotherFolderPrintsItsHome(t *testing.T) {
-	root := linkedCheckout(t)
-	if out, err := run(t, "harness", "compose", "--force"); err != nil {
-		t.Fatalf("%v\n%s", err, out)
-	}
-	if err := os.Remove(filepath.Join(root, "harness")); err != nil {
-		t.Fatal(err)
-	}
-	runGit(t, root, "checkout", "--", "harness")
-	writeFile(t, filepath.Join(root, "harness", "own.txt"), "mine, edited\n")
-	home := filepath.Join(root, ".qory", "harness")
-	t.Chdir(t.TempDir())
-	t.Setenv("QORY_RUN_KEY", "")
-	out, err := run(t, "run", "claude", "--home", home, "--", "-p", "hi")
-	if cmd.ExitCode(err) != cmd.ExitForeign {
-		t.Fatalf("run returned %v (exit %d), want exit %d\n%s", err, cmd.ExitCode(err), cmd.ExitForeign, out)
-	}
-	wants(t, err.Error(), "To keep harness as it is, compose with no links in the checkout: qory harness compose --runtime claude --home "+home+" --no-links\n")
-}

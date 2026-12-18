@@ -227,9 +227,6 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			if err != nil {
 				return err
 			}
-			// The compose takes its places from at. composing.home is set only so that a
-			// refusal at a path in the way prints --home, see [explainForeign].
-			composing.home = h.home
 			// The key shapes that forager.yaml adds join the mask list before the run's session
 			// gets its masker: qory's lines and the run's record, the build's too, mask them.
 			// The run's composes read forager.yaml again, and keep these shapes.
