@@ -215,6 +215,25 @@ func TestVerifyChecksAV2Process(t *testing.T) {
 			t.Errorf("schema: %q passes", c.body)
 		}
 	}
+	// A value whose tag does not fit its text, such as !!null abc, is shown as written, not
+	// as missing. The rows above cannot have one: the YAML decoder of the schema check fails
+	// on it.
+	for _, c := range []struct{ body, want string }{
+		{processV2[:strings.Index(processV2, "  processes:")] + "  processes: !!null abc\n", "Set process.processes to a list of processes.\n  process.processes is \"abc\"."},
+		{v2With(t, "      stages: [{id: st_0000000004, name: Reply, sequence: []}]\n", "      stages: !!null abc\n"), "Set stages of process pr_0000000003 to a list of stages.\n  stages of process pr_0000000003 is \"abc\"."},
+		// A value in the place of a string, whose text alone looks right, has the cause that
+		// YAML reads it as no string.
+		{v2With(t, "      name: Reply\n", "      name: !!null Reply\n"), "Set name of process pr_0000000003 to one line of text.\n  YAML reads \"Reply\" as a value that is not a string."},
+		{v2With(t, "        picked_by: pr_0000000002\n", "        picked_by: !!int pr_0000000002\n"), "Set picked_by in start_stage of process pr_0000000001 to a process id, or remove it.\n  YAML reads picked_by, \"pr_0000000002\", as a value that is not a string."},
+		{v2With(t, "        from: [st_0000000002]\n", "        from: [!!int st_0000000002]\n"), "Set entry 1 of from in start_stage of process pr_0000000001 to a stage id.\n  YAML reads entry 1 of from, \"st_0000000002\", as a value that is not a string."},
+		{v2With(t, "            - workflow: draft-an-answer\n", "            - workflow: !!null draft-an-answer\n"), "Set the workflow of entry 1 in stage Answer to a workflow id.\n  YAML reads the workflow of stage Answer of process pr_0000000001, \"draft-an-answer\", as a value that is not a string."},
+	} {
+		e := factory(t, c.body)
+		want := c.want + "\n  The file is " + filepath.Join(e.Root, "modules", "desk", exports.ProcessFileName) + "."
+		if err := e.Verify(); err == nil || err.Error() != want {
+			t.Errorf("%q: %v\nwant %s", c.body, err, want)
+		}
+	}
 }
 
 // TestVerifyChecksWhatTheSchemaCannotState is each rule of a qory.process/v2 document that

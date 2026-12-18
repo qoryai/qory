@@ -15,6 +15,9 @@ const (
 	minRoundLimit = 1
 )
 
+// processIDForm is the form of a process id, for a message.
+const processIDForm = "a process id is pr_ and 10 characters of 0-9 and a-z but i, l, o and u"
+
 var (
 	// processID is the form of a process id, as Qory Apiary makes it: pr_ and 10
 	// characters of Crockford's base32 alphabet.
@@ -72,7 +75,7 @@ func checkDocumentV1(shown string, process *yaml.Node) ([]stageList, error) {
 		}
 	}
 	stages := value(process, "stages")
-	if stages == nil || stages.Tag == "!!null" {
+	if stages == nil || isNull(stages) {
 		return nil, processRefusal(shown, "Add stages under process, the list of the process's stages.", "process has no stages.")
 	}
 	if stages.Kind != yaml.SequenceNode {
@@ -100,7 +103,7 @@ func checkDocumentV2(shown string, process *yaml.Node) ([]stageList, error) {
 	}
 	list := value(process, "processes")
 	switch {
-	case list == nil || list.Tag == "!!null":
+	case list == nil || isNull(list):
 		return nil, processRefusal(shown, "Add processes under process, a list of 1 or more processes.", "process has no processes.")
 	case list.Kind != yaml.SequenceNode:
 		return nil, processRefusal(shown, "Set process.processes to a list of processes.", "process.processes is "+nodeKind(list)+".")
@@ -123,7 +126,7 @@ func checkDocumentV2(shown string, process *yaml.Node) ([]stageList, error) {
 		case id == nil:
 			return nil, processRefusal(shown, "Add id to "+entry+", a process id such as pr_0000000001.", capital(entry)+" has no id.")
 		case !isText(id) || !processID.MatchString(id.Value):
-			return nil, processRefusal(shown, "Set id of "+entry+" to a process id such as pr_0000000001.", "id of "+entry+" is "+idText(id)+", and a process id is pr_ and 10 characters of 0-9 and a-z but i, l, o and u.")
+			return nil, processRefusal(shown, "Set id of "+entry+" to a process id such as pr_0000000001.", idCause("id of "+entry, id, processIDForm))
 		}
 		if first, ok := ids[id.Value]; ok {
 			return nil, processRefusal(shown, "Give each process of process.processes a different id.", fmt.Sprintf("Entries %d and %d of process.processes both have the id %s.", first, n, id.Value))
@@ -146,6 +149,9 @@ func checkProcessEntry(shown, at string, p *yaml.Node) error {
 	switch {
 	case name == nil:
 		return processRefusal(shown, "Add name to "+at+", the name people see for it.", capital(at)+" has no name.")
+	case misfit(name):
+		return processRefusal(shown, "Set name of "+at+" to one line of text.",
+			readsNoString("", name))
 	case !isText(name):
 		return processRefusal(shown, "Set name of "+at+" to one line of text.", "name of "+at+" is "+nodeKind(name)+".")
 	case strings.TrimSpace(name.Value) == "":
@@ -156,7 +162,7 @@ func checkProcessEntry(shown, at string, p *yaml.Node) error {
 	}
 	stages := value(p, "stages")
 	switch {
-	case stages == nil || stages.Tag == "!!null":
+	case stages == nil || isNull(stages):
 		return processRefusal(shown, "Add stages to "+at+", a list of 1 or more stages.", capital(at)+" has no stages.")
 	case stages.Kind != yaml.SequenceNode:
 		return processRefusal(shown, "Set stages of "+at+" to a list of stages.", "stages of "+at+" is "+nodeKind(stages)+".")
@@ -253,7 +259,7 @@ func checkStartStage(shown, at string, p *yaml.Node) error {
 		return err
 	}
 	if v := value(ss, "picked_by"); v != nil && (!isText(v) || !processID.MatchString(v.Value)) {
-		return processRefusal(shown, "Set picked_by in "+where+" to a process id, or remove it.", "picked_by is "+idText(v)+", and a process id is pr_ and 10 characters of 0-9 and a-z but i, l, o and u.")
+		return processRefusal(shown, "Set picked_by in "+where+" to a process id, or remove it.", idCause("picked_by", v, processIDForm))
 	}
 	from := value(ss, "from")
 	switch {
@@ -267,7 +273,11 @@ func checkStartStage(shown, at string, p *yaml.Node) error {
 	once := map[string]bool{}
 	for i, id := range from.Content {
 		if !isStageID(id) {
-			return processRefusal(shown, fmt.Sprintf("Set entry %d of from in %s to a stage id.", i+1, where), fmt.Sprintf("Entry %d of from is %s, and %s.", i+1, idText(id), stageIDForm))
+			cause := fmt.Sprintf("Entry %d of from is %s, and %s.", i+1, idText(id), stageIDForm)
+			if misfit(id) {
+				cause = readsNoString(fmt.Sprintf("entry %d of from", i+1), id)
+			}
+			return processRefusal(shown, fmt.Sprintf("Set entry %d of from in %s to a stage id.", i+1, where), cause)
 		}
 		if once[id.Value] {
 			return processRefusal(shown, "List each stage of from in "+where+" once.", "from has "+id.Value+" twice.")
@@ -279,7 +289,7 @@ func checkStartStage(shown, at string, p *yaml.Node) error {
 	case def == nil:
 		return processRefusal(shown, "Add default to "+where+", the stage a member is offered first.", opening(where)+" has no default.")
 	case !isStageID(def):
-		return processRefusal(shown, "Set default in "+where+" to a stage id.", "default is "+idText(def)+", and "+stageIDForm+".")
+		return processRefusal(shown, "Set default in "+where+" to a stage id.", idCause("default", def, stageIDForm))
 	}
 	return nil
 }
@@ -324,11 +334,11 @@ func checkPlace(shown, where string, place *yaml.Node) error {
 	case p == nil:
 		return processRefusal(shown, "Add process to "+where+", the id of a process.", opening(where)+" has no process.")
 	case !isText(p) || !processID.MatchString(p.Value):
-		return processRefusal(shown, "Set process of "+where+" to a process id.", "process is "+idText(p)+", and a process id is pr_ and 10 characters of 0-9 and a-z but i, l, o and u.")
+		return processRefusal(shown, "Set process of "+where+" to a process id.", idCause("process", p, processIDForm))
 	case s == nil:
 		return processRefusal(shown, "Add stage to "+where+", the id of a stage of the process.", opening(where)+" has no stage.")
 	case !isStageID(s):
-		return processRefusal(shown, "Set stage of "+where+" to a stage id.", "stage is "+idText(s)+", and "+stageIDForm+".")
+		return processRefusal(shown, "Set stage of "+where+" to a stage id.", idCause("stage", s, stageIDForm))
 	}
 	return nil
 }
@@ -440,12 +450,12 @@ func isTrue(n *yaml.Node) bool {
 }
 
 // trueText is n, a value in the place of true, for a message: false as written, and any
-// other value as [boolText] prints it.
+// other value as [nodeKind] has it.
 func trueText(n *yaml.Node) string {
 	if isBool(n) {
 		return n.Value
 	}
-	return boolText(n)
+	return nodeKind(n)
 }
 
 // isText reports whether n is a string scalar.

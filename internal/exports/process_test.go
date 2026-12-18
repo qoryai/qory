@@ -147,14 +147,19 @@ func TestVerifyChecksTheProcessFields(t *testing.T) {
 		{with("process", "[a]"), "Set process in process.yaml to an object.\n  process is the template's process document, and the value is a list.\n  The file is {file}."},
 		{with("process", "stages"), "Set process in process.yaml to an object.\n  process is the template's process document, and the value is a string.\n  The file is {file}."},
 		{with("process", "3"), "Set process in process.yaml to an object.\n  process is the template's process document, and the value is a number.\n  The file is {file}."},
+		{with("process", "!!null abc"), "Set process in process.yaml to an object.\n  process is the template's process document, and the value is \"abc\".\n  The file is {file}."},
 		{with("process", "{stages: []}"), "Add schema: qory.process/v2 under process.\n  process has no schema.\n  The file is {file}."},
 		{with("process", "{schema: qory.process/v3, stages: []}"), "Set process.schema to qory.process/v2.\n  process.schema is \"qory.process/v3\".\n  The file is {file}."},
 		{with("process", "{schema: [a], stages: []}"), "Set process.schema to qory.process/v2.\n  process.schema is a list.\n  The file is {file}."},
+		{with("process", "{schema: !!null abc, stages: []}"), "Set process.schema to qory.process/v2.\n  process.schema is \"abc\".\n  The file is {file}."},
+		{with("process", "{schema: !!null qory.process/v1, stages: []}"), "Set process.schema to qory.process/v2.\n  YAML reads \"qory.process/v1\" as a value that is not a string.\n  The file is {file}."},
+		{with("process", "{schema: !!int qory.process/v1, stages: []}"), "Set process.schema to qory.process/v2.\n  YAML reads \"qory.process/v1\" as a value that is not a string.\n  The file is {file}."},
 		{with("process", "{schema: qory.process/v2, stages: []}"), "Remove the unknown key from process.\n  process has the key \"stages\", and a qory.process/v2 document has only schema, machine, chain_limit, tracks and processes.\n  The file is {file}."},
 		{with("process", "{schema: qory.process/v1, stages: [], processes: []}"), "Set process.schema to qory.process/v2, or remove process.processes.\n  process.processes is a key of qory.process/v2, and process.schema is qory.process/v1.\n  The file is {file}."},
 		{with("process", "{schema: qory.process/v1, stages: [], chain_limit: 5}"), "Set process.schema to qory.process/v2, or remove process.chain_limit.\n  process.chain_limit is a key of qory.process/v2, and process.schema is qory.process/v1.\n  The file is {file}."},
 		{with("process", "{schema: qory.process/v1}"), "Add stages under process, the list of the process's stages.\n  process has no stages.\n  The file is {file}."},
 		{with("process", "{schema: qory.process/v1, stages: {a: 1}}"), "Set process.stages to a list of stages.\n  process.stages is an object.\n  The file is {file}."},
+		{with("process", "{schema: qory.process/v1, stages: !!null abc}"), "Set process.stages to a list of stages.\n  process.stages is \"abc\".\n  The file is {file}."},
 		{strings.Replace(process, "    - name: Check\n", "    - name: Check\n      hands_over: yes\n", 1), "Set hands_over of the stage to true or false.\n  hands_over of stage Check is a string.\n  The file is {file}."},
 		{strings.Replace(process, "    - name: Check\n", "    - name: Check\n      hands_over: 1\n", 1), "Set hands_over of the stage to true or false.\n  hands_over of stage Check is a number.\n  The file is {file}."},
 		{strings.Replace(process, "    - name: Check\n", "    - name: Check\n      hands_over: ~\n", 1), "Set hands_over of the stage to true or false.\n  hands_over of stage Check is null.\n  The file is {file}."},
@@ -238,6 +243,8 @@ func TestVerifyKeepsTheFixLineShortUnderALongPath(t *testing.T) {
 		"a schema too big":        withTypes(custom("structured", "size_limit: 1, max_files: 1, json_schema: {x-a: ["+strings.Repeat("1, ", 1100)+"1]}")),
 		"a stage id in no form":   strings.Replace(staged(""), "id: st_0000000002", "id: Check", 1),
 		"a stage id twice":        strings.Replace(staged(""), "id: st_0000000002", "id: st_0000000001", 1),
+		"a stage key twice":       strings.Replace(staged(""), "      name: Check\n", "      name: Check\n      id: bad\n", 1),
+		"a merge key":             strings.Replace(staged(""), "    - id: st_0000000002\n", "    - <<: {id: st_0000000001}\n", 1),
 		"a work_stage unknown":    staged("st_0000000003"),
 		"a work_stage in no form": staged("Build"),
 		"a hands_over not a bool": strings.Replace(process, "    - name: Check\n", "    - name: Check\n      hands_over: yes\n", 1),
@@ -517,11 +524,41 @@ func TestVerifyChecksTheStageIDs(t *testing.T) {
 	if err := e.Verify(); err == nil || err.Error() != want {
 		t.Errorf("a stage that is no object: %v\nwant %s", err, want)
 	}
-	// A value with the tag !!bool that is no boolean is shown as written, not as a boolean.
+	// A value whose tag does not fit its text, such as !!bool yes or !!int abc, is shown as
+	// written, with the cause that YAML reads it as no string, and not by the kind of its
+	// tag. A number with the tag !!int is still a number.
 	// The schema rows above cannot have one: the YAML decoder of the schema check fails on it.
 	for _, c := range []struct{ body, want string }{
-		{strings.Replace(staged(""), "id: st_0000000002", "id: !!bool yes", 1), "Set id of the stage to a stage id such as st_0000000001, or remove it.\n  id of stage Check is \"yes\", and " + form + "\n  The file is {file}."},
-		{staged("!!bool yes"), "Set process.work_stage to the id of a stage in process.stages.\n  process.work_stage is \"yes\", and " + form + "\n  The file is {file}."},
+		{strings.Replace(staged(""), "id: st_0000000002", "id: !!bool yes", 1), "Set id of the stage to a stage id such as st_0000000001, or remove it.\n  YAML reads id of stage Check, \"yes\", as a value that is not a string.\n  The file is {file}."},
+		{strings.Replace(staged(""), "id: st_0000000002", "id: !!int abc", 1), "Set id of the stage to a stage id such as st_0000000001, or remove it.\n  YAML reads id of stage Check, \"abc\", as a value that is not a string.\n  The file is {file}."},
+		{strings.Replace(staged(""), "id: st_0000000002", "id: !!int st_0000000002", 1), "Set id of the stage to a stage id such as st_0000000001, or remove it.\n  YAML reads id of stage Check, \"st_0000000002\", as a value that is not a string.\n  The file is {file}."},
+		{strings.Replace(staged(""), "id: st_0000000002", "id: !!float abc", 1), "Set id of the stage to a stage id such as st_0000000001, or remove it.\n  YAML reads id of stage Check, \"abc\", as a value that is not a string.\n  The file is {file}."},
+		{strings.Replace(staged(""), "id: st_0000000002", "id: !!null abc", 1), "Set id of the stage to a stage id such as st_0000000001, or remove it.\n  YAML reads id of stage Check, \"abc\", as a value that is not a string.\n  The file is {file}."},
+		{strings.Replace(staged(""), "id: st_0000000002", "id: !!int 3", 1), "Set id of the stage to a stage id such as st_0000000001, or remove it.\n  id of stage Check is a number, and " + form + "\n  The file is {file}."},
+		{staged("!!bool yes"), "Set process.work_stage to the id of a stage in process.stages.\n  YAML reads process.work_stage, \"yes\", as a value that is not a string.\n  The file is {file}."},
+		{staged("!!int abc"), "Set process.work_stage to the id of a stage in process.stages.\n  YAML reads process.work_stage, \"abc\", as a value that is not a string.\n  The file is {file}."},
+	} {
+		e := factory(t, c.body)
+		file := filepath.Join(e.Root, "modules", "desk", exports.ProcessFileName)
+		if err := e.Verify(); err == nil || err.Error() != refusalIn(file, c.want) {
+			t.Errorf("%q: %v\nwant %s", c.body, err, refusalIn(file, c.want))
+		}
+	}
+}
+
+// TestVerifyRefusesAKeyTwiceAndAMergeKey is a key written twice in a stage, at the top of
+// the process document and at the top of the file, and a YAML merge key in a stage. qory's
+// checks would read the first of two keys and miss a key that a merge key brings in, so
+// each is refused before it could pass.
+func TestVerifyRefusesAKeyTwiceAndAMergeKey(t *testing.T) {
+	const twice = "Remove the key that is written twice.\n  "
+	for _, c := range []struct{ body, want string }{
+		{strings.Replace(staged(""), "      name: Check\n", "      name: Check\n      id: bad\n", 1), twice + "Line 17: mapping key \"id\" already defined at line 15.\n  The file is {file}."},
+		{strings.Replace(staged(""), "      name: Check\n", "      name: Check\n      name: \"B\\nx\"\n", 1), twice + "Line 17: mapping key \"name\" already defined at line 16.\n  The file is {file}."},
+		{strings.Replace(process, "  schema: qory.process/v1\n", "  schema: qory.process/v1\n  stages: []\n", 1), twice + "Line 10: mapping key \"stages\" already defined at line 9.\n  The file is {file}."},
+		{process + "name: Other\n", twice + "Line 15: mapping key \"name\" already defined at line 2.\n  The file is {file}."},
+		{strings.Replace(staged(""), "    - id: st_0000000002\n", "    - <<: {id: st_0000000001}\n", 1), "Write the keys out in full in place of the YAML merge key.\n  << at line 15 is a YAML merge key, which process.yaml may not contain.\n  The file is {file}."},
+		{strings.Replace(strings.Replace(staged(""), "    - id: st_0000000001\n", "    - &base\n      id: st_0000000001\n", 1), "    - id: st_0000000002\n", "    - <<: *base\n", 1), "Write the keys out in full in place of the YAML merge key.\n  << at line 16 is a YAML merge key, which process.yaml may not contain.\n  The file is {file}."},
 	} {
 		e := factory(t, c.body)
 		file := filepath.Join(e.Root, "modules", "desk", exports.ProcessFileName)
@@ -635,15 +672,16 @@ func TestVerifyRefusesBadWorkflowNames(t *testing.T) {
 // or a date, which YAML reads as no string: each is refused with the entry's place, and
 // the same text quoted is a name the stack must declare.
 func TestVerifyRefusesAWorkflowThatIsNoString(t *testing.T) {
-	for _, c := range []struct{ value, why string }{
-		{"123", "is a number"},
-		{"1.5", "is a number"},
-		{"true", "is a boolean"},
-		{"2026-11-02", "is not a string"},
+	for _, c := range []struct{ value, cause string }{
+		{"123", "The workflow is a number."},
+		{"1.5", "The workflow is a number."},
+		{"true", "The workflow is a boolean."},
+		{"2026-11-02", "The workflow is not a string."},
+		{"!!null abc", "YAML reads \"abc\" as a value that is not a string."},
 	} {
 		e := factory(t, strings.Replace(process, "workflow: draft-an-answer", "workflow: "+c.value, 1))
 		file := filepath.Join(e.Root, "modules", "desk", exports.ProcessFileName)
-		want := "Set the workflow of entry 1 in stage Answer to a workflow id.\n  The workflow " + c.why + ".\n  The file is " + file + "."
+		want := "Set the workflow of entry 1 in stage Answer to a workflow id.\n  " + c.cause + "\n  The file is " + file + "."
 		if err := e.Verify(); err == nil || err.Error() != want {
 			t.Errorf("%s: %v\nwant %s", c.value, err, want)
 		}
@@ -725,6 +763,7 @@ func TestVerifyChecksArtifactTypes(t *testing.T) {
 		{"\n  - {name: ~}", "Set the name of entry 1 of artifact_types to a string.\n  A name is lowercase letters and digits in groups joined by single hyphens, starting with a letter, and the name is null.\n  The entry is in {file}."},
 		{"\n  - {name: 2026-11-02}", "Set the name of entry 1 of artifact_types to a quoted string.\n  YAML reads \"2026-11-02\" as a value that is not a string.\n  The entry is in {file}."},
 		{"\n  - {name: !!binary aGk=}", "Set the name of entry 1 of artifact_types to a quoted string.\n  YAML reads \"aGk=\" as a value that is not a string.\n  The entry is in {file}."},
+		{"\n  - {name: !!int abc}", "Set the name of entry 1 of artifact_types to a quoted string.\n  YAML reads \"abc\" as a value that is not a string.\n  The entry is in {file}."},
 		{"\n  - {name: \"\"}", "Rename entry 1 of artifact_types.\n  A name is lowercase letters and digits in groups joined by single hyphens, starting with a letter, at most 64 bytes.\n  The name is " + `""` + ".\n  The entry is in {file}."},
 		{"\n  - {name: a--b}", "Rename entry 1 of artifact_types.\n  A name is lowercase letters and digits in groups joined by single hyphens, starting with a letter, at most 64 bytes.\n  The name is " + `"a--b"` + ".\n  The entry is in {file}."},
 		{"\n  - {name: \"123\"}", "Rename entry 1 of artifact_types.\n  A name is lowercase letters and digits in groups joined by single hyphens, starting with a letter, at most 64 bytes.\n  The name is " + `"123"` + ".\n  The entry is in {file}."},
@@ -738,11 +777,14 @@ func TestVerifyChecksArtifactTypes(t *testing.T) {
 		{"\n  - {name: mockup, withdrawable: !!bool no}", "Set withdrawable of artifact type mockup to true or false.\n  withdrawable is \"no\".\n  The type is in {file}."},
 		{"\n  - {name: mockup, withdrawable: !!bool off}", "Set withdrawable of artifact type mockup to true or false.\n  withdrawable is \"off\".\n  The type is in {file}."},
 		{"\n  - {name: mockup, withdrawable: ~}", "Set withdrawable of artifact type mockup to true or false.\n  withdrawable is null.\n  The type is in {file}."},
+		{"\n  - {name: mockup, withdrawable: !!null abc}", "Set withdrawable of artifact type mockup to true or false.\n  withdrawable is \"abc\".\n  The type is in {file}."},
 		{"\n  - {name: mockup, withdrawable: [a]}", "Set withdrawable of artifact type mockup to true or false.\n  withdrawable is a list.\n  The type is in {file}."},
 		{"\n  - {name: mockup, audience: machines}", "Set audience of artifact type mockup to people or agents, or remove it.\n  audience is \"machines\".\n  The type is in {file}."},
 		{"\n  - {name: mockup, audience: Agents}", "Set audience of artifact type mockup to people or agents, or remove it.\n  audience is \"Agents\".\n  The type is in {file}."},
 		{"\n  - {name: mockup, audience: \"\"}", "Set audience of artifact type mockup to people or agents, or remove it.\n  audience is \"\".\n  The type is in {file}."},
 		{"\n  - {name: mockup, audience: ~}", "Set audience of artifact type mockup to people or agents, or remove it.\n  audience is null.\n  The type is in {file}."},
+		{"\n  - {name: mockup, audience: !!null abc}", "Set audience of artifact type mockup to people or agents, or remove it.\n  audience is \"abc\".\n  The type is in {file}."},
+		{"\n  - {name: mockup, audience: !!null people}", "Set audience of artifact type mockup to people or agents, or remove it.\n  YAML reads \"people\" as a value that is not a string.\n  The type is in {file}."},
 		{"\n  - {name: mockup, audience: [agents]}", "Set audience of artifact type mockup to people or agents, or remove it.\n  audience is a list.\n  The type is in {file}."},
 		{"\n  - {name: mockup, audience: true}", "Set audience of artifact type mockup to people or agents, or remove it.\n  audience is \"true\".\n  The type is in {file}."},
 		{"\n  - {name: mockup, audience: agents, audience: people}", "Remove the second audience from entry 1 of artifact_types.\n  The entry has the key twice.\n  The entry is in {file}."},
@@ -1720,11 +1762,20 @@ func TestVerifyChecksOutputs(t *testing.T) {
 	if err := e.Verify(); err == nil || err.Error() != want {
 		t.Errorf("a long stage name: %v\nwant:\n%s", err, want)
 	}
-	// A value with the tag !!bool that is no boolean is shown as written, not as a boolean.
-	e = factory(t, withOutputs("[{type: mockup, required: !!bool yes}]", types))
-	want = "Set required of the entry of outputs to true or false.\n  required of entry 1 of outputs of stage Check is \"yes\".\n  The file is " + filepath.Join(e.Root, "modules", "desk", exports.ProcessFileName) + "."
+	// A type whose tag does not fit its text is shown as written, with the cause that YAML
+	// reads it as no string.
+	e = factory(t, withOutputs("[{type: !!null mockup}]", types))
+	want = "Set type of the entry of outputs to a quoted string, a name from artifact_types.\n  YAML reads type of entry 1 of outputs of stage Check, \"mockup\", as a value that is not a string.\n  The file is " + filepath.Join(e.Root, "modules", "desk", exports.ProcessFileName) + "."
 	if err := e.Verify(); err == nil || err.Error() != want {
-		t.Errorf("!!bool yes: %v\nwant:\n%s", err, want)
+		t.Errorf("!!null mockup: %v\nwant:\n%s", err, want)
+	}
+	// A value whose tag does not fit its text is shown as written, not by the kind of its tag.
+	for _, value := range []string{"!!bool yes", "!!int yes", "!!null yes"} {
+		e = factory(t, withOutputs("[{type: mockup, required: "+value+"}]", types))
+		want = "Set required of the entry of outputs to true or false.\n  required of entry 1 of outputs of stage Check is \"yes\".\n  The file is " + filepath.Join(e.Root, "modules", "desk", exports.ProcessFileName) + "."
+		if err := e.Verify(); err == nil || err.Error() != want {
+			t.Errorf("%s: %v\nwant:\n%s", value, err, want)
+		}
 	}
 }
 

@@ -153,9 +153,9 @@ func checkArtifactType(entry *yaml.Node, i int, patterns *patternBudget) (name, 
 	if n == nil {
 		return "", fmt.Sprintf("Add name to %s.\n  The entry has no name.\n  The entry is in %s.", label, FilePlace)
 	}
-	if n.Kind == yaml.ScalarNode && n.Tag != "!!str" && nodeKind(n) == "a string" {
+	if n.Kind == yaml.ScalarNode && n.Tag != "!!str" && (nodeKind(n) == "a string" || misfit(n)) {
 		// A date or a value with an explicit tag: unquoted, YAML reads it as no string.
-		return "", fmt.Sprintf("Set the name of %s to a quoted string.\n  YAML reads %s as a value that is not a string.\n  The entry is in %s.", label, scalarText(n), FilePlace)
+		return "", fmt.Sprintf("Set the name of %s to a quoted string.\n  %s\n  The entry is in %s.", label, readsNoString("", n), FilePlace)
 	}
 	if n.Kind != yaml.ScalarNode || n.Tag != "!!str" {
 		return "", fmt.Sprintf("Set the name of %s to a string.\n  A name is lowercase letters and digits in groups joined by single hyphens, starting with a letter, and the name is %s.\n  The entry is in %s.", label, nodeKind(n), FilePlace)
@@ -167,17 +167,21 @@ func checkArtifactType(entry *yaml.Node, i int, patterns *patternBudget) (name, 
 	label = "artifact type " + name
 	if w := value(entry, "withdrawable"); w != nil && !isBool(w) {
 		shown := scalarText(w)
-		if w.Tag == "!!null" {
+		if isNull(w) {
 			shown = "null"
 		}
 		return name, fmt.Sprintf("Set withdrawable of %s to true or false.\n  withdrawable is %s.\n  The type is in %s.", label, shown, FilePlace)
 	}
 	if a := value(entry, "audience"); a != nil && (a.Kind != yaml.ScalarNode || a.Tag != "!!str" || !slices.Contains(audiences, a.Value)) {
-		shown := scalarText(a)
-		if a.Tag == "!!null" {
-			shown = "null"
+		cause := "audience is " + scalarText(a) + "."
+		switch {
+		case isNull(a):
+			cause = "audience is null."
+		case a.Kind == yaml.ScalarNode && slices.Contains(audiences, a.Value):
+			// A value with a tag such as !!null: its text alone looks right.
+			cause = readsNoString("", a)
 		}
-		return name, fmt.Sprintf("Set audience of %s to people or agents, or remove it.\n  audience is %s.\n  The type is in %s.", label, shown, FilePlace)
+		return name, fmt.Sprintf("Set audience of %s to people or agents, or remove it.\n  %s\n  The type is in %s.", label, cause, FilePlace)
 	}
 	deliver := value(entry, "deliver")
 	if deliver != nil {
@@ -273,9 +277,10 @@ func checkDeliver(label string, n *yaml.Node) string {
 	switch {
 	case send == nil:
 		return fmt.Sprintf("Add send to deliver, %s.\n  deliver of %s has no send.\n  The type is in %s.", sends, label, FilePlace)
-	case send.Kind == yaml.ScalarNode && send.Tag != "!!str" && nodeKind(send) == "a string":
+	case send.Kind == yaml.ScalarNode && send.Tag != "!!str" &&
+		(nodeKind(send) == "a string" || misfit(send)):
 		// A value with an explicit tag: YAML reads it as no string.
-		return fmt.Sprintf("Set send in deliver to a quoted string.\n  YAML reads send of %s, %s, as a value that is not a string.\n  The type is in %s.", label, scalarText(send), FilePlace)
+		return fmt.Sprintf("Set send in deliver to a quoted string.\n  %s\n  The type is in %s.", readsNoString("send of "+label, send), FilePlace)
 	case send.Kind != yaml.ScalarNode || send.Tag != "!!str":
 		return fmt.Sprintf("Set send in deliver to %s.\n  send of %s is %s.\n  The type is in %s.", sends, label, nodeKind(send), FilePlace)
 	case !slices.Contains(deliverSends, send.Value):
@@ -490,16 +495,11 @@ func wholeNumber(n *yaml.Node, most int64) bool {
 	return n.Kind == yaml.ScalarNode && n.Tag == "!!int" && n.Decode(&v) == nil && v >= 1 && v <= most
 }
 
-// numberText is a limit's value for a message: a number as written, any other value by
-// its kind, and a value tagged as a number that does not decode as one as [scalarText]
-// prints it, since an explicit tag lets any text have that kind.
+// numberText is a limit's value for a message: a number as written, and any other value
+// as [nodeKind] has it.
 func numberText(n *yaml.Node) string {
 	if kind := nodeKind(n); kind != "a number" {
 		return kind
-	}
-	var v any
-	if n.Decode(&v) != nil {
-		return scalarText(n)
 	}
 	return n.Value
 }

@@ -179,12 +179,27 @@ func (e *Exports) checkProcess(path string, data []byte) error {
 // workflows in the stack's qory-stack.yaml, as [Exports.checkWorkflows] checks,
 // artifact_types, when it is set, is as [checkArtifactTypes] checks, type_settings, when it
 // is set, is as [checkTypeSettings] checks, each hands_over is as [checkHandsOver] checks,
-// and the stage ids and work_stage are as [checkStageIDs] checks. The JSON
+// and the stage ids and work_stage are as [checkStageIDs] checks. No object in the file
+// has a key written twice or a YAML merge key. The JSON
 // Schemas of the artifact types and of type_settings share one [patternBudget]. Each
 // refusal has the file in it; for the workflows and the artifact types the error has one
 // refusal for each entry.
 func (e *Exports) parseProcess(path string, data []byte) (*processFile, error) {
 	shown := HidePath(path)
+	// The decode leaves process and artifact_types as written, so a merge key is refused here
+	// and a key written twice at the end: qory's checks would miss the keys a merge key brings
+	// in and read the first of two keys, where process.schema.json reads the others. The merge
+	// key comes before the aliases, so <<: *base is refused once, as a merge key: the node
+	// tree holds the alias unexpanded.
+	var doc yaml.Node
+	if yaml.Unmarshal(data, &doc) == nil {
+		if k := mergeKey(&doc); k != nil {
+			cause := fmt.Sprintf("<< at line %d is a YAML merge key, which %s may not contain.",
+				k.Line, ProcessFileName)
+			return nil, Refuse("Write the keys out in full in place of the YAML merge key.", cause,
+				"The file is "+shown+".")
+		}
+	}
 	if err := RefuseAliases(shown, data); err != nil {
 		return nil, err
 	}
@@ -240,18 +255,24 @@ func (e *Exports) parseProcess(path string, data []byte) (*processFile, error) {
 		}
 		return nil, fmt.Errorf("Set stack in %s to a name that exports.stacks lists.\n  The value is %s, and exports.stacks lists %s.\n  The file is %s.", ProcessFileName, accesskey.ShownName(t.Stack, false), listed, shown)
 	}
-	if t.Process.Kind == 0 || t.Process.Tag == "!!null" {
+	if t.Process.Kind == 0 || isNull(&t.Process) {
 		return nil, processRefusal(shown, "Add process to "+ProcessFileName+", the template's process document as an object.", "The file has no process.")
 	}
 	if t.Process.Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("Set process in %s to an object.\n  process is the template's process document, and the value is %s.\n  The file is %s.", ProcessFileName, nodeKind(&t.Process), shown)
 	}
 	schema := value(&t.Process, "schema")
-	if schema == nil || schema.Tag == "!!null" {
+	if schema == nil || isNull(schema) {
 		return nil, processRefusal(shown, "Add schema: "+ProcessSchema+" under process.", "process has no schema.")
 	}
-	if schema.Kind != yaml.ScalarNode || schema.Value != ProcessSchema && schema.Value != ProcessSchemaV1 {
-		return nil, processRefusal(shown, "Set process.schema to "+ProcessSchema+".", "process.schema is "+scalarText(schema)+".")
+	known := schema.Value == ProcessSchema || schema.Value == ProcessSchemaV1
+	if schema.Kind != yaml.ScalarNode || schema.Tag != "!!str" || !known {
+		cause := "process.schema is " + scalarText(schema) + "."
+		if schema.Kind == yaml.ScalarNode && known {
+			// A schema with a tag such as !!null: its text alone looks right.
+			cause = readsNoString("", schema)
+		}
+		return nil, processRefusal(shown, "Set process.schema to "+ProcessSchema+".", cause)
 	}
 	check := checkDocumentV2
 	if schema.Value == ProcessSchemaV1 {
@@ -287,7 +308,58 @@ func (e *Exports) parseProcess(path string, data []byte) (*processFile, error) {
 			return nil, err
 		}
 	}
+	// The checks above refuse a key written twice where they name its place; this refuses
+	// one anywhere else, as the decoder refuses one at the top of the file.
+	if err := keyTwice(&doc); err != nil {
+		return nil, DecodeError(shown, err)
+	}
 	return &t, nil
+}
+
+// mergeKey returns a YAML merge key under n, nil for none: a key that the decoder takes as
+// one, a scalar << untagged, tagged ! or tagged !!merge. A quoted "<<" is no merge key.
+func mergeKey(n *yaml.Node) *yaml.Node {
+	if n.Kind == yaml.MappingNode {
+		for i := 0; i < len(n.Content); i += 2 {
+			k := n.Content[i]
+			merge := k.Tag == "" || k.Tag == "!" || k.Tag == "!!merge" ||
+				k.Tag == "tag:yaml.org,2002:merge"
+			if k.Kind == yaml.ScalarNode && k.Value == "<<" && merge {
+				return k
+			}
+		}
+	}
+	for _, c := range n.Content {
+		if k := mergeKey(c); k != nil {
+			return k
+		}
+	}
+	return nil
+}
+
+// keyTwice returns the decoder's error for the first object under n that has a scalar key
+// written twice, nil when none has. The decoder refuses such an object before it reads any
+// of its values, so the error is about the keys alone.
+func keyTwice(n *yaml.Node) error {
+	if n.Kind == yaml.MappingNode {
+		for i := 0; i < len(n.Content); i += 2 {
+			for j := i + 2; j < len(n.Content); j += 2 {
+				a, b := n.Content[i], n.Content[j]
+				if a.Kind == yaml.ScalarNode && b.Kind == yaml.ScalarNode && a.Value == b.Value {
+					var v any
+					if err := n.Decode(&v); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+	for _, c := range n.Content {
+		if err := keyTwice(c); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // checkHandsOver checks hands_over of each stage of l: true or false, and false when left
@@ -295,7 +367,7 @@ func (e *Exports) parseProcess(path string, data []byte) (*processFile, error) {
 func checkHandsOver(shown string, l stageList) error {
 	for i, stage := range l.stages.Content {
 		if v := value(stage, "hands_over"); v != nil && !isBool(v) {
-			return processRefusal(shown, "Set hands_over of the stage to true or false.", "hands_over of stage "+stageLabel(i, stage)+l.in+" is "+boolText(v)+".")
+			return processRefusal(shown, "Set hands_over of the stage to true or false.", "hands_over of stage "+stageLabel(i, stage)+l.in+" is "+nodeKind(v)+".")
 		}
 	}
 	return nil
@@ -390,14 +462,18 @@ func checkOutputs(shown string, l stageList, types *yaml.Node) error {
 			case typ == nil:
 				return processRefusal(shown, "Add type to the entry of outputs, the name of an entry of artifact_types.", capital(at)+" has no type.")
 			case typ.Kind != yaml.ScalarNode || typ.Tag != "!!str":
-				return processRefusal(shown, "Set type of the entry of outputs to a quoted string, a name from artifact_types.", "type of "+at+" is "+nodeKind(typ)+".")
+				cause := "type of " + at + " is " + nodeKind(typ) + "."
+				if misfit(typ) {
+					cause = readsNoString("type of "+at, typ)
+				}
+				return processRefusal(shown, "Set type of the entry of outputs to a quoted string, a name from artifact_types.", cause)
 			case !runapi.ArtifactName(typ.Value):
 				return processRefusal(shown, fmt.Sprintf("Set type of the entry of outputs to a name such as reply-draft, at most %d bytes.", runapi.MaxArtifactName), "type of "+at+" is "+scalarText(typ)+".")
 			case !listed[typ.Value]:
 				return processRefusal(shown, "Add "+typ.Value+" to artifact_types.", "Stage "+label+" has the output "+typ.Value+", and no entry of artifact_types is called "+typ.Value+".")
 			}
 			if req := value(entry, "required"); req != nil && !isBool(req) {
-				return processRefusal(shown, "Set required of the entry of outputs to true or false.", "required of "+at+" is "+boolText(req)+".")
+				return processRefusal(shown, "Set required of the entry of outputs to true or false.", "required of "+at+" is "+nodeKind(req)+".")
 			}
 			if once[typ.Value] {
 				fix := fmt.Sprintf("List each output type of stage %s once: %s appears twice.", label, typ.Value)
@@ -427,7 +503,7 @@ func checkStageIDs(shown string, process *yaml.Node, lists []stageList) ([]proce
 			label := stageLabel(i, stage) + l.in
 			if id := value(stage, "id"); id != nil {
 				if !isStageID(id) {
-					return nil, "", processRefusal(shown, "Set id of the stage to a stage id such as st_0000000001, or remove it.", "id of stage "+label+" is "+idText(id)+", and "+stageIDForm+".")
+					return nil, "", processRefusal(shown, "Set id of the stage to a stage id such as st_0000000001, or remove it.", idCause("id of stage "+label, id, stageIDForm))
 				}
 				if first, ok := at[id.Value]; ok {
 					fix := "Give each stage of process.stages a different id."
@@ -449,7 +525,7 @@ func checkStageIDs(shown string, process *yaml.Node, lists []stageList) ([]proce
 	}
 	const fix = "Set process.work_stage to the id of a stage in process.stages."
 	if !isStageID(work) {
-		return nil, "", processRefusal(shown, fix, "process.work_stage is "+idText(work)+", and "+stageIDForm+".")
+		return nil, "", processRefusal(shown, fix, idCause("process.work_stage", work, stageIDForm))
 	}
 	if _, ok := at[work.Value]; !ok {
 		return nil, "", processRefusal(shown, fix, "process.work_stage is "+work.Value+", and no stage has that id.")
@@ -462,12 +538,21 @@ func isStageID(n *yaml.Node) bool {
 	return n.Kind == yaml.ScalarNode && n.Tag == "!!str" && stageID.MatchString(n.Value)
 }
 
-// idText is a value in the place of a stage id, for a message: a string, or a value with
-// the tag !!bool that is no boolean, such as !!bool yes, quoted, as [scalarText] prints
-// it, and any other value by its kind, so a number is not shown as the string it is
-// written as.
+// idCause is the cause line for n in the place of an id, what, such as "id of stage Check",
+// with form, such as [stageIDForm]: n as [idText] has it and the form, or, for a value whose
+// tag does not fit its text, as [readsNoString] has it.
+func idCause(what string, n *yaml.Node, form string) string {
+	if misfit(n) {
+		return readsNoString(what, n)
+	}
+	return what + " is " + idText(n) + ", and " + form + "."
+}
+
+// idText is a value in the place of a stage id, for a message: a string quoted, as
+// [scalarText] prints it, and any other value as [nodeKind] has it, so a number is not
+// shown as the string it is written as.
 func idText(n *yaml.Node) string {
-	if n.Tag == "!!str" || n.Tag == "!!bool" && !isBool(n) {
+	if n.Tag == "!!str" {
 		return scalarText(n)
 	}
 	return nodeKind(n)
@@ -518,7 +603,18 @@ func (e *Exports) checkWorkflows(shown, stackName string, lists []stageList) err
 			seen := map[string]bool{}
 			for _, ref := range stageWorkflows(stage) {
 				if why := badWorkflow(ref.name); why != "" {
-					lines = append(lines, processRefusal(shown, fmt.Sprintf("Set the workflow of %s in stage %s to a workflow id.", ref.where, label), causeIn("The workflow", "stage "+label, l.in, why)).Error())
+					cause := causeIn("The workflow", "stage "+label, l.in, why)
+					if misfit(ref.name) {
+						// The fix line places the workflow in a qory.process/v1 document.
+						place := ""
+						if l.in != "" {
+							place = "the workflow of stage " + label + l.in
+						}
+						cause = readsNoString(place, ref.name)
+					}
+					fix := fmt.Sprintf("Set the workflow of %s in stage %s to a workflow id.",
+						ref.where, label)
+					lines = append(lines, processRefusal(shown, fix, cause).Error())
 					continue
 				}
 				name := ref.name.Value
@@ -549,13 +645,13 @@ func causeIn(what, stage, in, why string) string {
 }
 
 // badWorkflow is why the workflow value n is no workflow name, for a message: it is
-// null, not a string, empty, or not one line of text; "" for a value that is one. A
-// number or a boolean is not a string: a quoted "123" is one.
+// another kind of value, as [nodeKind] has it, not a string, empty, or not one line of
+// text; "" for a value that is one. Null, a number or a boolean is not a string: a quoted
+// "123" is one.
 func badWorkflow(n *yaml.Node) string {
 	switch {
-	case n.Tag == "!!null":
-		return "is null"
-	case n.Kind != yaml.ScalarNode, n.Tag == "!!int", n.Tag == "!!float", n.Tag == "!!bool":
+	case n.Kind != yaml.ScalarNode,
+		n.Tag == "!!null", n.Tag == "!!int", n.Tag == "!!float", n.Tag == "!!bool":
 		return "is " + nodeKind(n)
 	case n.Tag != "!!str":
 		return "is not a string"
@@ -672,20 +768,14 @@ func scalarText(n *yaml.Node) string {
 	return nodeKind(n)
 }
 
-// boolText is a value in the place of true or false, for which [isBool] is false, for a
-// message: a value with the tag !!bool that is no boolean, such as !!bool yes, quoted as
-// [scalarText] prints it, and any other value by its kind, as [nodeKind] has it.
-func boolText(n *yaml.Node) string {
-	if n.Kind == yaml.ScalarNode && n.Tag == "!!bool" {
-		return scalarText(n)
-	}
-	return nodeKind(n)
-}
-
 // nodeKind is what a YAML value is, for a message: an object, a list, null, a string, a
-// number or a boolean.
+// number or a boolean. A scalar that is not written as a value of its tag, such as
+// !!int abc, is shown as written, as [scalarText] prints it, since an explicit tag lets any
+// text have that kind.
 func nodeKind(n *yaml.Node) string {
 	switch {
+	case misfit(n):
+		return scalarText(n)
 	case n.Tag == "!!null":
 		return "null"
 	case n.Kind == yaml.MappingNode:
@@ -698,4 +788,38 @@ func nodeKind(n *yaml.Node) string {
 		return "a boolean"
 	}
 	return "a string"
+}
+
+// readsNoString is the cause line for n, a scalar in a place that takes a string, whose tag
+// is not !!str, so its text alone looks like a string: "YAML reads <n> as a value that is not
+// a string.", or with what, such as "type of entry 1 of outputs", for a fix line that does
+// not place n, "YAML reads <what>, <n>, as a value that is not a string."
+func readsNoString(what string, n *yaml.Node) string {
+	if what == "" {
+		return "YAML reads " + scalarText(n) + " as a value that is not a string."
+	}
+	return "YAML reads " + what + ", " + scalarText(n) + ", as a value that is not a string."
+}
+
+// misfit reports whether n is a scalar whose tag does not fit its text, see [fitsTag].
+func misfit(n *yaml.Node) bool {
+	return n.Kind == yaml.ScalarNode && !fitsTag(n)
+}
+
+// isNull reports whether n is null as written: the tag !!null, with a text that fits it,
+// see [fitsTag]. !!null abc is no null.
+func isNull(n *yaml.Node) bool {
+	return n.Tag == "!!null" && fitsTag(n)
+}
+
+// fitsTag reports whether the scalar n decodes as a value of its tag, which a value with an
+// explicit tag, such as !!int abc, may not. Any tag but !!null, !!bool, !!int and !!float
+// fits any text.
+func fitsTag(n *yaml.Node) bool {
+	switch n.Tag {
+	case "!!null", "!!bool", "!!int", "!!float":
+		var v any
+		return n.Decode(&v) == nil
+	}
+	return true
 }

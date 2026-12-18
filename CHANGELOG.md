@@ -3133,6 +3133,20 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- A `process.yaml` with a key written twice in one object, or a YAML merge key `<<`, is
+  refused: `Remove the key that is written twice.` or `Write the keys out in full in place
+  of the YAML merge key.`. Before, qory read the first of two keys and did not follow a
+  merge key, while a check against process.schema.json reads the last key and the merged
+  ones, so a stage's `id`, `name` or `workflow` could escape qory's checks.
+- A refusal of a `process.yaml` value whose YAML tag does not fit its text, such as
+  `!!int abc`, shows the value as written: `"abc"`. Before, it called `!!int abc` and
+  `!!float abc` a number and `!!null abc` null, and it called a `process`, `schema`,
+  `processes` or `stages` written `!!null abc` missing. For a workflow, a process's name,
+  an output's type and each stage and process id, the cause says that YAML reads the value
+  as a value that is not a string, as it does for a schema or audience whose text alone is
+  right.
+- A `process.yaml` whose `schema` has a YAML tag other than `!!str`, such as
+  `schema: !!int qory.process/v1`, is refused. Before, qory read it as the schema.
 - An output that fails its push check, or its schema after the push, now closes the run
   with the end code `outputs_invalid` and the output's type in `outputs`. Before, the run
   closed `failed` with no end code, and Qory Apiary showed no reason.

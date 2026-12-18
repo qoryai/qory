@@ -737,7 +737,8 @@ in the stage, such as `entry 2 in the loop of entry 3`. A stage name and a `stac
 are not one line of text are stopped too: the message shows the line break, the control
 character, or the character, such as U+200B or the tag character U+E0041, as a code point. qory reads the file through the module's folder, as
 the compose reads a module's files: a link to a file inside the folder is followed, and
-a link to a place outside it is refused without reading the place it leads to.
+a link to a place outside it is refused without reading the place it leads to. A key
+written twice in one object, and a YAML merge key `<<`, are refused anywhere in the file.
 
 A character is a Unicode code point, and a word is a run of characters without white
 space. The compose does not read the file: in the composed tree it is one of the
