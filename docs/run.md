@@ -9015,12 +9015,12 @@ On Claude Code, qory changes the session's composed settings:
     ignores `/.qory`, the stash with `':!/.qory'` exits 1 and leaves the changes in place.
     The `*` of the stash rule matches any text, so the stash also runs with other text
     there, such as `':!/[.]qory/x'`, which leaves only `.qory/x` out of the stash. Deny
-    rules refuse the diff and the reset with a word that starts with `-` or with a second
-    word after the form, the stash with a space after `[.]qory/`, such as a further
-    pathspec, or with nothing after `[.]qory/`, and the reset with a word that has a
-    character no commit id has, such as the `~` of `HEAD~1` or the `m` of `main`. The rules
-    match the command as it is typed: a word in quotes, or one that the shell builds, can
-    pass them, and so can a short id or a name of hex digits and `-`;
+    rules refuse the stash with a space after `[.]qory/`, such as a further pathspec, and
+    with nothing after `[.]qory/`. Deny rules refuse the diff and the reset with a word that
+    starts with `-` or with a second word after the form, and the reset with a word that
+    has a character no commit id has, such as the `~` of `HEAD~1` or the `m` of `main`. The
+    rules match the command as it is typed: a word in quotes, or one that the shell builds,
+    can pass them, and so can a short id or a name of hex digits and `-`;
   - for each change request folder other than `.`, the same git commands in the folder:
     `git -C .qory/change-requests/<name> status --porcelain --untracked-files=all`, `git -C
     .qory/change-requests/<name> diff --name-only --no-renames <commit>`, `git -C

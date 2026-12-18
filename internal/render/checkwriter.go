@@ -23,11 +23,12 @@ type CheckForm struct {
 const SecretFilesFolder = "modules/core/skills/run-artifacts"
 
 // The git commands of the session: the status of the checkout, the diff of the start commit,
-// whose last argument is the commit, the stash of every change outside .qory up to the *' of
-// ':!/[.]qory/*', and the reset to a commit that the checks script prints. With git 2.55,
-// only ':!/[.]qory/*' keeps every file of .qory out of the stash, tracked or not, with git
-// ignoring /.qory or not: where git ignores /.qory, the stash with ':!/.qory' exits 1 and
-// leaves the changes in place, and ':!/[.]qory/' stashes the tracked files of .qory.
+// whose last argument is the commit, the stash of every change outside .qory, which ends
+// before the *' of ':!/[.]qory/*', and the reset to a commit that the checks script prints.
+// With git 2.55, only ':!/[.]qory/*' keeps every file of .qory out of the stash, tracked or
+// not, with git ignoring /.qory or not. Where git ignores /.qory, the stash with ':!/.qory'
+// exits 1 and leaves the changes in place. ':!/[.]qory/' stashes the files of .qory where
+// the checkout tracks files under .qory.
 //
 // shortcut: oldStashArgs is the stash that the harness writes up to its change to
 // ':!/[.]qory/*'; remove it when no harness writes ':!/.qory'.
@@ -154,12 +155,12 @@ var checkWriterForms = []CheckForm{
 // find action that runs a command, deletes or writes a file, or reads the paths from a file;
 // git diff and git reset with an option or a second argument, such as --output=<file>; the
 // stash with a space after [.]qory/, such as a further pathspec ':!/src', and with nothing
-// after [.]qory/, which stashes the tracked files of .qory; and git reset to a commit with a
-// character of [notInACommitID], such as HEAD~1 or main. The diff, the stash and the reset
-// in the folder of a change request get the rules of the diff, the stash and the reset. Each
-// rule matches the command as typed, so a word in quotes or one that the shell builds can
-// pass it. A find rule also stops a word of a path that has the action's text, such as
-// tests-exec.
+// after [.]qory/; and git reset to a commit with a character of [notInACommitID], such as
+// HEAD~1 or main. ':!/[.]qory/' stashes the files of .qory where the checkout tracks files
+// under .qory. The diff, the stash and the reset in the folder of a change request get the
+// rules of the diff, the stash and the reset. Each rule matches the command as typed, so a
+// word in quotes or one that the shell builds can pass it. A find rule also stops a word of
+// a path that has the action's text, such as tests-exec.
 var checkWriterDenied = append([]string{
 	"{checks} probe *",
 	"{checks} run lint *",
