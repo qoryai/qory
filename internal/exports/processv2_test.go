@@ -27,7 +27,7 @@ process:
   schema: qory.process/v2
   machine: default
   chain_limit: 5
-  tracks: [{id: standard, name: Standard}]
+  tracks: [{id: standard, name: Standard, description: 'Draft and check each answer.'}]
   processes:
     - id: pr_0000000001
       name: Answer
@@ -107,7 +107,7 @@ func TestVerifyPassesAV2Process(t *testing.T) {
 	}
 	for _, body := range []string{
 		processV2,
-		v2With(t, "  machine: default\n  chain_limit: 5\n  tracks: [{id: standard, name: Standard}]\n", ""),
+		v2With(t, "  machine: default\n  chain_limit: 5\n  tracks: [{id: standard, name: Standard, description: 'Draft and check each answer.'}]\n", ""),
 		v2With(t, "        picked_by: pr_0000000002\n", ""),
 		v2With(t, "  chain_limit: 5\n", "  chain_limit: 20\n"),
 		v2With(t, "      round_limit: 3\n", "      round_limit: 10.0\n"),
@@ -143,7 +143,7 @@ func TestVerifyChecksAV2Process(t *testing.T) {
 		{v2With(t, "  chain_limit: 5\n", "  chain_limit: 0\n"), "Set process.chain_limit to a whole number of 1 or more.\n  process.chain_limit is 0."},
 		{v2With(t, "  chain_limit: 5\n", "  chain_limit: 2.5\n"), "Set process.chain_limit to a whole number of 1 or more.\n  process.chain_limit is 2.5."},
 		{v2With(t, "  chain_limit: 5\n", "  chain_limit: \"5\"\n"), "Set process.chain_limit to a whole number of 1 or more.\n  process.chain_limit is a string."},
-		{v2With(t, "  tracks: [{id: standard, name: Standard}]\n", "  tracks: {}\n"), "Set process.tracks to a list of tracks, or remove it.\n  process.tracks is an object."},
+		{v2With(t, "  tracks: [{id: standard, name: Standard, description: 'Draft and check each answer.'}]\n", "  tracks: {}\n"), "Set process.tracks to a list of tracks, or remove it.\n  process.tracks is an object."},
 		{processV2[:strings.Index(processV2, "  processes:")], "Add processes under process, a list of 1 or more processes.\n  process has no processes."},
 		{processV2[:strings.Index(processV2, "  processes:")] + "  processes: {}\n", "Set process.processes to a list of processes.\n  process.processes is an object."},
 		{processV2[:strings.Index(processV2, "  processes:")] + "  processes: []\n", "Add a process to process.processes.\n  process.processes is empty."},

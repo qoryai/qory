@@ -82,8 +82,8 @@ func checkDocumentV1(shown string, process *yaml.Node) ([]stageList, error) {
 }
 
 // checkDocumentV2 checks process, a qory.process/v2 document, as process.schema.json has
-// it, and that each process id is one that no other process has. It returns the stages of
-// each process. One event kind may start several processes. [checkPlaces] checks each
+// it, apart from the items of tracks, which qory does not read, and that each process id is
+// one that no other process has. It returns the stages of each process. One event kind may start several processes. [checkPlaces] checks each
 // process and stage in start.when, start_stage and then, once the stage ids are read.
 func checkDocumentV2(shown string, process *yaml.Node) ([]stageList, error) {
 	if err := checkKeys(shown, "process", process, documentKeys, "a "+ProcessSchema+" document"); err != nil {

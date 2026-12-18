@@ -3127,6 +3127,9 @@ release may change what an existing document does, and states it under Upgrading
   `Check the artifact index of this run.`. The first line of a walled run from a run code
   whose qory and wall user are not one ordinary user stays its cause and ends `so the run
   stopped; the code is used`.
+- `process.schema.json` requires a `description` in each track of `process.tracks` of a
+  `process.yaml`: one line of at most 80 characters. A track may have a `hint`, one line of
+  at most 300 characters, and takes no other keys.
 
 ### Fixed
 
