@@ -63,8 +63,8 @@ const notInACommitID = "ghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ~^@/._{}"
 // checkWriterForms are the commands of the session that writes the locked checks: the forms
 // of the checks script, the qory commands of the workflow, each in the one form that its
 // skills write, with the lock types pulled by name; the versions script's compare of
-// questions and its time, of a lock type's version and with no argument; the four git commands of the skills, as they write them, with the
-// stash in two forms; the two find lines
+// questions and its time, of a lock type's version and with no argument; the four git
+// commands of the skills, as they write them, with the stash in two forms; the two find lines
 // that list the links of a folder, one level of it or all of it, which every agent with a
 // shell types; and the three lines with which the agent that writes the checks lists and
 // searches files, as it has no Glob or Grep tool: ls -a of a folder, find of a name in a

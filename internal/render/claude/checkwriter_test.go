@@ -884,8 +884,7 @@ func TestEachChangeRequestFolderGetsTheStepEndTheStashAndTheReset(t *testing.T) 
 			wantAllow = append(wantAllow, "Bash(git -C .qory/change-requests/"+name+rule+")")
 		}
 	}
-	for _, rule := range []string{" diff --name-only --no-renames -*", " diff --name-only --no-renames * *",
-		" reset --keep -*", " reset --keep * *"} {
+	for _, rule := range []string{" diff --name-only --no-renames -*", " diff --name-only --no-renames * *", " reset --keep -*", " reset --keep * *"} {
 		for _, name := range requestPlaces.ChangeRequests {
 			wantDeny = append(wantDeny, "Bash(git -C .qory/change-requests/"+name+rule+")")
 		}
