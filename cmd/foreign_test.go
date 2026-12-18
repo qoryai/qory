@@ -321,3 +321,67 @@ func TestRefusalUnderExtendsNamesTheMachinesFile(t *testing.T) {
 		t.Errorf("harness/own.txt = %q, %v", got, err)
 	}
 }
+
+// fakeClaude sets Claude Code's program on the machine to a script that exits 0, with
+// the harness lines given.
+func fakeClaude(t *testing.T, harness string) {
+	t.Helper()
+	script := filepath.Join(t.TempDir(), "fake-runtime")
+	writeFile(t, script, "#!/bin/sh\nexit 0\n")
+	if err := os.Chmod(script, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	machineConfig(t, "harness:\n"+harness+"  launch:\n    claude:\n      command: "+script+"\n")
+}
+
+// runRefused runs a plain qory run that has to stop at a path qory did not write, and
+// returns the command on the first line of its refusal.
+func runRefused(t *testing.T) []string {
+	t.Helper()
+	out, err := run(t, "run", "claude", "--", "-p", "hi")
+	if code := cmd.ExitCode(err); code != cmd.ExitForeign {
+		t.Fatalf("exit %d, want %d: %v\n%s", code, cmd.ExitForeign, err, out)
+	}
+	first, _, _ := strings.Cut(err.Error(), "\n")
+	_, line, found := strings.Cut(first, ": qory ")
+	if !found {
+		t.Fatalf("no command on the first line: %q", first)
+	}
+	return strings.Fields(line)
+}
+
+// TestARunGoesThroughAfterThePrintedCompose is a plain qory run that stops at the tracked
+// harness directory: after the compose its refusal prints, the next plain run starts
+// with no link and keeps the directory, and so does the run after it, until a plain
+// compose writes the links again.
+func TestARunGoesThroughAfterThePrintedCompose(t *testing.T) {
+	root := linkedCheckout(t)
+	fakeClaude(t, "")
+	if out, err := run(t, runRefused(t)...); err != nil {
+		t.Fatalf("printed compose: %v\n%s", err, out)
+	}
+	for range 2 {
+		if out, err := run(t, "run", "claude", "--", "-p", "hi"); err != nil {
+			t.Fatalf("run after the printed compose: %v\n%s", err, out)
+		}
+		if info, err := os.Lstat(filepath.Join(root, "harness")); err != nil || !info.IsDir() {
+			t.Fatalf("harness is no longer a directory: %v", err)
+		}
+		noLinkIntoQory(t, root)
+	}
+	if rep, err := report.Read(filepath.Join(root, ".qory", "harness-report.json")); err != nil || rep.Links != report.NoLinks {
+		t.Errorf("report links %q, %v; want %q", rep.Links, err, report.NoLinks)
+	}
+	refusal(t)
+}
+
+// TestARunFollowsHarnessLinksOverTheReport is the printed compose under harness.links:
+// checkout: the setting, not the report, decides, so the next plain run stops again.
+func TestARunFollowsHarnessLinksOverTheReport(t *testing.T) {
+	linkedCheckout(t)
+	fakeClaude(t, "  links: checkout\n")
+	if out, err := run(t, runRefused(t)...); err != nil {
+		t.Fatalf("printed compose: %v\n%s", err, out)
+	}
+	runRefused(t)
+}
