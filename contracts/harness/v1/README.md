@@ -1188,9 +1188,10 @@ stores it as a version of the artifact type `verdict`. This is version 1 of the 
 | `verdict` | `passed`: the work meets the bar; `changes-requested`: the work needs another round; `escalate`: a person must act. A later version of the format may add a kind in the same form: a lower-case letter, then lower-case letters, digits and hyphens, at most 64 characters. A reader passes a kind it does not know on unchanged |
 | `points` | what is wrong or missing, 1 to 20 points: required with `escalate`, optional with `changes-requested`, where each point has the action `run_again` or `go_back`, absent with `passed`, and optional with another kind |
 | `text` | what is wrong or missing, in one plain sentence for a person on one line, 1 to 500 characters, with no action and no question id, because Qory Apiary adds the action from `action`: it has no control character, so no tab, line feed or carriage return, and the schema's `$defs` `line`, the `line` of the primitives, stops the other characters a line cannot have |
-| `action` | `answer`: a person answers the question in `question`, only with `escalate`; `run_again`: another round runs, and with `escalate` a person runs it; `go_back`: the work goes back to the start of its stage where the process allows it, and elsewhere the point counts as `run_again`; never with `escalate`. A later version of the format may add an action in the same form: a lower-case letter, then lower-case letters, digits and underscores, at most 64 characters. A reader passes an action it does not know on unchanged, and the format sets no rule for `question` and `fix` with it |
+| `action` | `answer`: a person answers the question in `question`, only with `escalate`; `run_again`: another round runs, and with `escalate` a person runs it; `go_back`: the work goes back to the start of its stage where the process allows it, and elsewhere the point counts as `run_again`; never with `escalate`. A later version of the format may add an action in the same form: a lower-case letter, then lower-case letters, digits and underscores, at most 64 characters. A reader passes an action it does not know on unchanged, and the format sets no rule for `question`, `fix` and `variables` with it |
 | `question` | the id of an open question in the work item's newest `questions` version, in the id form of the questions format: required with `answer`, and absent with `run_again` and `go_back` |
 | `fix` | what a person does to fix the point, in one plain sentence on one line, with the rules of `text`: optional with `run_again` and `go_back`, and absent with `answer`. Qory Apiary shows it after the point's text |
+| `variables` | the names of the run variables that a check needed and the run did not have, so Qory Apiary can ask a person to set them: optional with `run_again`, and absent with `answer` and `go_back`. 1 to 32 names, each once, each in the form of a variable's name in Qory Apiary: a letter or an underscore, then letters, digits and underscores, at most 128 characters, such as `API_TOKEN` |
 | `track` | the track the agent proposes for the work item: optional with a verdict of any kind, an object with the members `id` and `reason` and no other. A verdict with no track proposes none. Qory Apiary returns 422 for a track that the gate of the run's stage does not offer |
 | `id` | the id of a track that the gate of the run's stage offers: one lower-case word, or lower-case words joined by hyphens, such as `small-change`, at most 40 characters. Required in a track |
 | `reason` | why the agent proposes the track, in one plain sentence on one line, 1 to 300 characters, with the rules of `text`. Required in a track |
@@ -1239,8 +1240,8 @@ A verdict `passed` may pick the stage where the work item starts:
 rules of the track flags. It exits 2 for a stage with another kind.
 
 A document has no member other than `verdict`, `points`, `track` and `stage`, a point has
-no member other than `text`, `action`, `question` and `fix`, and a track and a stage have
-no member other than `id` and `reason`. A JSON Schema cannot check that the
+no member other than `text`, `action`, `question`, `fix` and `variables`, and a track and
+a stage have no member other than `id` and `reason`. A JSON Schema cannot check that the
 question is open, so the run pushes its questions before its verdict. Each of these
 documents fails the schema:
 

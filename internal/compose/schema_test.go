@@ -1201,8 +1201,8 @@ func TestVerdictSchema(t *testing.T) {
 		{replace(`"text": "The checks script failed on the spec's links.", `, ``), false},
 		// an action is answer, run_again, go_back, or one in their form that a later version
 		// adds: a lower-case letter, then lower-case letters, digits and underscores, at most
-		// 64 characters. The rules for question and fix are for the actions of this version
-		// alone.
+		// 64 characters. The rules for question, fix and variables are for the actions of this
+		// version alone.
 		{replace(`"action": "run_again"`, `"action": "ask"`), true},
 		{replace(`"action": "run_again"`, `"action": "ask", "question": "q4", "fix": "Ask Sam."`), true},
 		{replace(`"action": "run_again"`, `"action": "`+strings.Repeat("a", 64)+`"`), true},
@@ -1247,6 +1247,15 @@ func TestVerdictSchema(t *testing.T) {
 		{fix(`One\tsentence.`), false},
 		{fix(`One ` + rlo + `sentence.`), false},
 		{replace(`"action": "run_again"`, `"action": "run_again", "fix": 1`), false},
+		// variables: optional with run_again and absent with answer and go_back, 1 to 32
+		// names, each once, in the form of a variable's name in Qory Apiary
+		{replace(`"action": "run_again"`, `"action": "run_again", "variables": ["API_TOKEN"]`), true},
+		{replace(`"action": "run_again"`, `"action": "ask", "variables": ["API_TOKEN"]`), true},
+		{`{"verdict": "changes-requested", "points": [{"text": "The plan has no criterion for the screen.", "action": "go_back", "variables": ["API_TOKEN"]}]}`, false},
+		{replace(`"question": "q4"`, `"question": "q4", "variables": ["API_TOKEN"]`), false},
+		{replace(`"action": "run_again"`, `"action": "run_again", "variables": []`), false},
+		{replace(`"action": "run_again"`, `"action": "run_again", "variables": ["API_TOKEN", "API_TOKEN"]`), false},
+		{replace(`"action": "run_again"`, `"action": "run_again", "variables": ["API-TOKEN"]`), false},
 		// a member this schema does not define, at each level, and the old text gaps
 		{replace(`"verdict": "escalate", `, `"verdict": "escalate", "gaps": "Add the empty cart.", `), false},
 		{`{"verdict": "passed", "gaps": "Add the empty cart."}`, false},

@@ -211,12 +211,15 @@ type GivenVerdict struct {
 // missing, and its action. Question is the id of a question for the action
 // answer, and empty for run_again and go_back. Fix is what a person does to fix the
 // point, for run_again and go_back only: Qory Apiary shows it after the point's text. Fix
-// is empty for none. The contract is contracts/harness/v1/verdict.schema.json.
+// is empty for none. Variables is the names of the run variables that a check needed and
+// the run did not have, for run_again only, and nil for none. The contract is
+// contracts/harness/v1/verdict.schema.json.
 type Point struct {
-	Text     string `json:"text,case:strict"`
-	Action   string `json:"action,case:strict"`
-	Question string `json:"question,omitempty,case:strict"`
-	Fix      string `json:"fix,omitempty,case:strict"`
+	Text      string   `json:"text,case:strict"`
+	Action    string   `json:"action,case:strict"`
+	Question  string   `json:"question,omitempty,case:strict"`
+	Fix       string   `json:"fix,omitempty,case:strict"`
+	Variables []string `json:"variables,omitempty,case:strict"`
 }
 
 // Track is the track that a verdict proposes for the work item, with the reason. ID is

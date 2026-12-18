@@ -561,6 +561,8 @@ func TestASuiteThatCannotStartPostsAnEscalate(t *testing.T) {
 			`{"verdict":"escalate","points":[{"text":"Pick one.","action":"answer","question":"q1"},{"text":"The full suite did not start: git could not clone HEAD of the workspace.","action":"run_again"}]}`},
 		{"over a changes-requested", `{"verdict":"changes-requested","points":[` + point(1) + `],"track":{"id":"small","reason":"One file."}}`, session.AfterResult{State: event.StateFailed, ExitCode: 71},
 			`{"verdict":"escalate","points":[` + point(1) + `,{"text":"The full suite did not start: git could not clone HEAD of the workspace.","action":"run_again"}],"track":{"id":"small","reason":"One file."}}`},
+		{"over a changes-requested with variables", `{"verdict":"changes-requested","points":[{"text":"The tests need a token.","action":"run_again","variables":["API_TOKEN"]}]}`, session.AfterResult{State: event.StateFailed, ExitCode: 71},
+			`{"verdict":"escalate","points":[{"text":"The tests need a token.","action":"run_again","variables":["API_TOKEN"]},{"text":"The full suite did not start: git could not clone HEAD of the workspace.","action":"run_again"}]}`},
 		{"over a changes-requested with 20 points", `{"verdict":"changes-requested","points":[` + strings.Join(twenty, ",") + `]}`, session.AfterResult{State: event.StateFailed, ExitCode: 71}, ""},
 		// escalate has no go_back point: the agent's go_back point is posted as run_again.
 		{"over a changes-requested with a go_back point", `{"verdict":"changes-requested","points":[{"text":"The plan lacks a criterion.","action":"go_back","fix":"Add it."},` + point(1) + `]}`, session.AfterResult{State: event.StateFailed, ExitCode: 71},
@@ -663,7 +665,7 @@ func TestAPointThatBecomesRunAgainLosesItsQuestion(t *testing.T) {
 		{Text: "b", Action: "approve_spend", Question: "q1", Fix: "g"},
 		{Text: "c", Action: runapi.ActionAnswer, Question: "q2"},
 	}
-	if !slices.Equal(got, want) {
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the points are %+v, want %+v", got, want)
 	}
 }

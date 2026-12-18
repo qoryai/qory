@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
-	"slices"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -67,7 +67,7 @@ func TestPointsReadsTheFile(t *testing.T) {
 		{Text: "The checks script failed on the spec's links.", Action: runapi.ActionRunAgain},
 		{Text: "The checks script failed on the spec's links.", Action: runapi.ActionRunAgain, Fix: "Fix the link to /docs/start in the spec."},
 	}
-	if !slices.Equal(points, want) {
+	if !reflect.DeepEqual(points, want) {
 		t.Errorf("points = %+v", points)
 	}
 }
@@ -84,6 +84,16 @@ func TestPointsStopsAtTheFirstBrokenRule(t *testing.T) {
 	}
 	text := func(s string) string { return two(`{"text": "` + s + `", "action": "run_again"}`) }
 	fix := func(s string) string { return two(`{"text": "a", "action": "run_again", "fix": "` + s + `"}`) }
+	variables := func(list string) string {
+		return two(`{"text": "a", "action": "run_again", "variables": ` + list + `}`)
+	}
+	names := func(n int) string {
+		list := make([]string, n)
+		for i := range list {
+			list[i] = strconv.Quote("NAME_" + strconv.Itoa(i))
+		}
+		return "[" + strings.Join(list, ", ") + "]"
+	}
 	for _, c := range []struct {
 		file, want string
 		// schemaTakes is whether the schema takes the verdict escalate with the file's points.
@@ -108,7 +118,7 @@ func TestPointsStopsAtTheFirstBrokenRule(t *testing.T) {
 		{two(`"The spec's links are broken."`), "Write each point as {text, action}: point 2 is a JSON string.", false},
 		{two(`{"text": "The checks script failed."}`), "Write each point as {text, action}: point 2 has no action.", false},
 		{two(`{"action": "run_again"}`), "Write each point as {text, action}: point 2 has no text.", false},
-		{two(`{"text": "a", "action": "run_again", "gaps": "Add the empty cart."}`), `Remove "gaps" from point 2: a point has only text, action, question and fix.`, false},
+		{two(`{"text": "a", "action": "run_again", "gaps": "Add the empty cart."}`), `Remove "gaps" from point 2: a point has only text, action, question, fix and variables.`, false},
 		{two(`{"text": 1, "action": "run_again"}`), "Write the text of point 2 as a JSON string. The text is a JSON number.", false},
 		{text(""), "Write the text of point 2: one sentence on one line, 1 to 500 characters. The text is empty.", false},
 		{text(strings.Repeat("a", 501)), "Shorten the text of point 2 to at most 500 characters. The text has 501.", false},
@@ -132,6 +142,20 @@ func TestPointsStopsAtTheFirstBrokenRule(t *testing.T) {
 		{fix(`One\nsentence.`), "Write the fix of point 2 on one line. It has a line break (U+000A).", false},
 		{fix(`One\tsentence.`), "Write the fix of point 2 on one line. It has a tab (U+0009).", false},
 		{fix("One \u202esentence."), "Remove the character U+202E from the fix of point 2: the contract's $defs line excludes it.", false},
+		{variables(`["API_TOKEN", "_db_url2"]`), "", true},
+		{variables(names(32)), "", true},
+		{variables(`["` + strings.Repeat("A", 128) + `"]`), "", true},
+		{two(`{"text": "a", "action": "run_again", "fix": "Set API_TOKEN.", "variables": ["API_TOKEN"]}`), "", true},
+		{two(`{"text": "a", "action": "answer", "question": "q4", "variables": ["API_TOKEN"]}`), "Remove variables from point 2: a point with the action answer has none.", false},
+		{variables(`"API_TOKEN"`), "Write the variables of point 2 as a JSON array of names. The variables are a JSON string.", false},
+		{variables(`[]`), "List 1 to 32 names in the variables of point 2. The list has 0.", false},
+		{variables(names(33)), "List 1 to 32 names in the variables of point 2. The list has 33.", false},
+		{variables(`["API_TOKEN", "API_TOKEN"]`), `List each variable of point 2 once. "API_TOKEN" is there twice.`, false},
+		{variables(`["API-TOKEN"]`), `Set each variable of point 2 to a variable's name, such as API_TOKEN: a letter or _, then letters, digits and _, at most 128 characters. The name is "API-TOKEN".`, false},
+		{variables(`["1TOKEN"]`), `Set each variable of point 2 to a variable's name, such as API_TOKEN: a letter or _, then letters, digits and _, at most 128 characters. The name is "1TOKEN".`, false},
+		{variables(`[""]`), `Set each variable of point 2 to a variable's name, such as API_TOKEN: a letter or _, then letters, digits and _, at most 128 characters. The name is "".`, false},
+		{variables(`[1]`), `Set each variable of point 2 to a variable's name, such as API_TOKEN: a letter or _, then letters, digits and _, at most 128 characters. The name is 1.`, false},
+		{variables(`["` + strings.Repeat("A", 129) + `"]`), `Set each variable of point 2 to a variable's name, such as API_TOKEN: a letter or _, then letters, digits and _, at most 128 characters. The name is "` + strings.Repeat("A", 62) + `….`, false},
 	} {
 		_, err := verdictformat.Points(runapi.VerdictEscalate, []byte(c.file))
 		switch {
@@ -175,6 +199,8 @@ func TestPointsTakesGoBackWithChangesRequestedAlone(t *testing.T) {
 			"Set the action of each point of --points to answer or run_again: escalate takes no other.\n  Point 2 has the action \"go_back\"."},
 		{"escalate", "[" + goBackFix + "]",
 			"Set the action of each point of --points to answer or run_again: escalate takes no other.\n  Point 1 has the action \"go_back\"."},
+		{"changes-requested", `[{"text": "The tests need a token.", "action": "run_again", "variables": ["API_TOKEN"]}, ` + goBack + "]", ""},
+		{"changes-requested", `[{"text": "a", "action": "go_back", "variables": ["API_TOKEN"]}]`, "Remove variables from point 1: a point with the action go_back has none."},
 		{"changes-requested", "[" + goBack + ", " + answerPoint + "]",
 			"Set the action of each point of --points to run_again or go_back: changes-requested takes no other.\n  Point 2 has the action \"answer\"."},
 	} {
@@ -190,7 +216,7 @@ func TestPointsTakesGoBackWithChangesRequestedAlone(t *testing.T) {
 			if err := json.Unmarshal([]byte(c.file), &wrote); err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(points, wrote) {
+			if !reflect.DeepEqual(points, wrote) {
 				t.Errorf("%s: points = %+v, want them as the file has them", c.file, points)
 			}
 		}
@@ -270,6 +296,14 @@ func TestCheck(t *testing.T) {
 		{`{"verdict": "escalate", "points": [{"text": "Approve the spend.", "action": "approve_spend"}]}`, true},
 		{`{"verdict": "changes-requested", "points": [{"text": "Approve the spend.", "action": "approve_spend"}]}`, false},
 		{`{"verdict": "escalate", "points": [{"text": "a", "action": "run_again", "question": "q1"}]}`, false},
+		{`{"verdict": "changes-requested", "points": [{"text": "a", "action": "run_again", "variables": ["API_TOKEN", "DATABASE_URL"]}]}`, true},
+		{`{"verdict": "escalate", "points": [{"text": "a", "action": "run_again", "variables": ["API_TOKEN"]}]}`, true},
+		{`{"verdict": "changes-requested", "points": [{"text": "a", "action": "go_back", "variables": ["API_TOKEN"]}]}`, false},
+		{`{"verdict": "escalate", "points": [{"text": "a", "action": "answer", "question": "q4", "variables": ["API_TOKEN"]}]}`, false},
+		{`{"verdict": "escalate", "points": [{"text": "a", "action": "approve_spend", "variables": ["API_TOKEN"]}]}`, true},
+		{`{"verdict": "escalate", "points": [{"text": "a", "action": "run_again", "variables": []}]}`, false},
+		{`{"verdict": "escalate", "points": [{"text": "a", "action": "run_again", "variables": ["API_TOKEN", "API_TOKEN"]}]}`, false},
+		{`{"verdict": "escalate", "points": [{"text": "a", "action": "run_again", "variables": ["API-TOKEN"]}]}`, false},
 		{`{"verdict": "Passed"}`, false},
 		{`{"verdict": "1st"}`, false},
 		{`{"verdict": "approve_spend"}`, false},
