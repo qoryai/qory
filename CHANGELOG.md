@@ -751,14 +751,13 @@ release may change what an existing document does, and states it under Upgrading
   The line qory prints has the cause alone. When the next-session request gets a refusal
   or a status below 500 other than 429 with no coded refusal, from Qory Apiary or the
   gateway, or no answer, the run closes `failed` with `next_session_failed`. An output
-  check before the push, or before any version is stored in a run with no repository,
-  that finds an output that fails
-  its read, fill, schema or size check, closes the run `failed` with `outputs_invalid`; the
-  same failure after the push has no end code. A call
-  from qory to the run API that fails closes the run `failed` with `run_api_failed`: the read
-  of the work item or of its versions, the store of an output, the fetch of a push check,
-  and the post of the suite's verdict. Any other end code of the failure comes first, and a
-  call that a stop or a time limit cuts closes the run as before.
+  that fails its read, fill, schema, size or push check, before or after the push, or
+  before any version is stored in a run with no repository, closes the run `failed` with
+  `outputs_invalid`. A call from qory to the run API that fails closes the run `failed`
+  with `run_api_failed`: the read of the work item or of its versions, the store of an
+  output, the fetch of a push check, and the post of the suite's verdict. Any other end
+  code of the failure comes first, and a call that a stop or a time limit cuts closes the
+  run as before.
 - `qory destination clone <id>...` clones destinations of a run inside its session: each
   id from `destinations` in `$QORY_HARNESS_HOME/inputs.json`, at depth 1, through the
   wall's proxy, into `/tmp/qory-destinations/<system>/<path>`. It prints one line per id,
@@ -2610,7 +2609,10 @@ release may change what an existing document does, and states it under Upgrading
   model gets, and `dev.qory.runtime.tool_denied` for each tool call
   denied without a prompt. Each event from Claude Code's output has
   `line`, its line number in Claude Code's standard output. A text or a
-  tool result over 64 KiB is cut and has `truncated: true`. In every run
+  tool result over 64 KiB is cut and has `truncated: true`. Every other
+  string of an event is cut at 64 KiB too, but `result` of
+  `dev.qory.runtime.result`, and an event that fails its schema is left
+  out, so neither ends the run. In every run
   of Claude Code, `dev.qory.runtime.tool_started`, `tool_finished` and
   `tool_failed` have `summary` for a built-in tool that Forager's
   descriptor lists, such as a Bash call's command.
@@ -3128,6 +3130,21 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- An output that fails its push check, or its schema after the push, now closes the run
+  with the end code `outputs_invalid` and the output's type in `outputs`. Before, the run
+  closed `failed` with no end code, and Qory Apiary showed no reason.
+- The lines that give a run's or a step's time limit show it in minutes, as the setup's
+  limit line does: `15 minutes`, not `15m0s`. These are the lines of a run at its time
+  limit, of steps that used the whole limit, of a cut push step, of the return of a walled
+  run's work, and of a submit program past its limit. A limit of one minute reads
+  `1 minute`, not `1 minutes`.
+- A read run on Claude Code sets `disableAutoMode` and
+  `permissions.disableBypassPermissionsMode` to `disable`, as a review session does, so no
+  mode of the session runs a tool that no rule allows. Before, the auto and
+  `bypassPermissions` modes stayed open to the session.
+- The read-only parts of a walled Codex run's home get modes 0755 for folders, and 0644
+  or 0755 for files, whatever qory's umask. Before, under umask 077, most of them were
+  0700 or 0600.
 - A session that made no commit no longer ends the after step failed when the full suite is
   red on qory's merge of the base. qory prints `The checks ran on the merge of <base>, because
   the session made no commit: some failed.` and still counts the suite red for the verdict,

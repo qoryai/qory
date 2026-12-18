@@ -102,9 +102,13 @@ func setupPassedAs(step prepStep, limited, runtime string, limit time.Duration, 
 	return err
 }
 
-// limitText is d as a line says a limit: "30 minutes" for whole minutes, else d itself.
+// limitText is d as a line says a limit: "30 minutes" for whole minutes, "1 minute" for
+// one, else d itself.
 func limitText(d time.Duration) string {
-	if d >= time.Minute && d%time.Minute == 0 {
+	if d == time.Minute {
+		return "1 minute"
+	}
+	if d > time.Minute && d%time.Minute == 0 {
 		return fmt.Sprintf("%d minutes", d/time.Minute)
 	}
 	return d.String()

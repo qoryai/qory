@@ -12,6 +12,7 @@ import (
 
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/hostgit"
+	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/render/codex"
 	"github.com/qoryai/qory/internal/runcopy"
 	"github.com/qoryai/qory/internal/stack"
@@ -47,7 +48,8 @@ func withCodexHome(fixed, defaults []string) ([]string, []string) {
 // [codex.HomeInWall]: Codex writes its sessions, its temporary files and its state
 // database there. [codex.WriteWalledHome] writes the rest into the new folder codex-fixed,
 // from the runtime's directory of the composed home under harnessHome, and each part is
-// bound read-only at its target, one name below [codex.HomeInWall]. checkout is the folder
+// bound read-only at its target, one name below [codex.HomeInWall]. codex-fixed gets the
+// modes of [render.SetModes], whatever the umask was. checkout is the folder
 // the run binds as its checkout, the copy or the person's checkout, at its path; the
 // trust entries and the disabled skills of the checkout are written for that path and for
 // /workspace, where a run whose policy names its image by its reference sees it. workDir
@@ -92,7 +94,8 @@ func walledCodexHome(root, harnessHome, checkout, workDir string, args []string,
 	}
 	// The working folder gets the entries of -C . beside those of the arguments.
 	workDirs := startDirsInWall(checkout, workDir, append([]string{"."}, codex.StartDirs(args)...))
-	binds, err := writeWalledHome(filepath.Join(harnessHome, codex.Runtime), filepath.Join(root, codexFixedName), codex.WalledRun{
+	fixed := filepath.Join(root, codexFixedName)
+	binds, err := writeWalledHome(filepath.Join(harnessHome, codex.Runtime), fixed, codex.WalledRun{
 		Projects:    projects,
 		Checkouts:   []string{checkout},
 		WorkDirs:    workDirs,
@@ -103,6 +106,10 @@ func walledCodexHome(root, harnessHome, checkout, workDir string, args []string,
 		HarnessHome: harnessHome,
 	})
 	if err != nil {
+		return nil, err
+	}
+	// As in a compose, the error hides any access key secret in its paths.
+	if err := exports.HideError(render.SetModes(fixed)); err != nil {
 		return nil, err
 	}
 	mounts := []wall.Mount{{Path: home, Target: codex.HomeInWall}}

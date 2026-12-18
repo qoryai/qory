@@ -158,7 +158,7 @@ func (p *submitProgram) applyTo(ctx context.Context, w io.Writer, document *draf
 	}
 	switch {
 	case rec.Failed.Reason == contracts.SubmitProgramTimeout:
-		fmt.Fprintf(w, textProgramTimeout+"\n", noun, p.limitOrDefault())
+		fmt.Fprintf(w, textProgramTimeout+"\n", noun, limitText(p.limitOrDefault()))
 	case rec.Failed.Reason == contracts.SubmitLoginNeeded:
 		// The program printed the login command as the first line of its standard error, which
 		// the step has printed above. The branch stays pushed.

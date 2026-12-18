@@ -30,6 +30,16 @@ func hooksOffOf(t *testing.T, data string) any {
 	return s["disableAllHooks"]
 }
 
+// autoModeOf is the disableAutoMode of the settings JSON data, nil when it has none.
+func autoModeOf(t *testing.T, data string) any {
+	t.Helper()
+	var s map[string]any
+	if err := json.Unmarshal([]byte(data), &s); err != nil {
+		t.Fatalf("%v\n%s", err, data)
+	}
+	return s["disableAutoMode"]
+}
+
 // The rules of a read run for the store's folder.
 const (
 	readStoreRule = "Read(//tmp/qory-artifacts/**)"
@@ -145,10 +155,12 @@ func TestReadAllowOpensOnlyTheCommandsOfAWorkItem(t *testing.T) {
 // /workspace in deny, and a Bash rule for each command of a work item and for qory
 // destination, a Read and an Edit rule for the store, and a Read rule for the folder of
 // the clones in allow, each once, after the rules the file has, both folders in additionalDirectories,
-// and defaultMode dontAsk in place of the file's; every other key stays, < > & as they are. Settings the launch passes as
+// defaultMode dontAsk in place of the file's, and disableBypassPermissionsMode disable,
+// with disableAutoMode disable in place of the file's allow; every other key stays, < > &
+// as they are. Settings the launch passes as
 // JSON get the same, and a launch with no settings gets --settings with the rules alone.
 func TestInlineSettingsAddsTheReadRules(t *testing.T) {
-	content := `{"model": "a-model", "hooks": {"Stop": "a && b <c>"}, "permissions": {"allow": ["WebSearch", "Bash(/qory/qory artifact *)"], "deny": ["Bash", "Write"], "defaultMode": "acceptEdits"}}`
+	content := `{"model": "a-model", "disableAutoMode": "allow", "hooks": {"Stop": "a && b <c>"}, "permissions": {"allow": ["WebSearch", "Bash(/qory/qory artifact *)"], "deny": ["Bash", "Write"], "defaultMode": "acceptEdits"}}`
 	home, file := settingsHome(t, content)
 	got, err := inlineSettings("--settings", []string{"--settings", file}, []string{"-p", "hi"}, home, "/co", nil, false)
 	if err != nil || len(got) != 4 || got[0] != "--settings" || !slices.Equal(got[2:], []string{"-p", "hi"}) {
@@ -160,13 +172,17 @@ func TestInlineSettingsAddsTheReadRules(t *testing.T) {
 		"deny":        []any{"Bash", "Write", "NotebookEdit", "Edit(//co/**)", "Edit(//workspace/**)"},
 		"defaultMode": "dontAsk",
 
-		"additionalDirectories": []any{"/tmp/qory-artifacts", "/tmp/qory-destinations"},
+		"disableBypassPermissionsMode": "disable",
+		"additionalDirectories":        []any{"/tmp/qory-artifacts", "/tmp/qory-destinations"},
 	}
 	if !reflect.DeepEqual(p, want) {
 		t.Errorf("permissions %v, want %v", p, want)
 	}
 	if !strings.Contains(got[1], `"model": "a-model"`) || !strings.Contains(got[1], `"Stop": "a && b <c>"`) {
 		t.Errorf("the other keys changed:\n%s", got[1])
+	}
+	if autoMode := autoModeOf(t, got[1]); autoMode != "disable" {
+		t.Errorf("disableAutoMode %v, want disable", autoMode)
 	}
 
 	got, err = inlineSettings("--settings", []string{"--settings=" + `{"model":"x"}`}, nil, home, "/co", nil, false)
@@ -178,10 +194,14 @@ func TestInlineSettingsAddsTheReadRules(t *testing.T) {
 		"deny":        []any{"NotebookEdit", "Edit(//co/**)", "Edit(//workspace/**)"},
 		"defaultMode": "dontAsk",
 
-		"additionalDirectories": []any{"/tmp/qory-artifacts", "/tmp/qory-destinations"},
+		"disableBypassPermissionsMode": "disable",
+		"additionalDirectories":        []any{"/tmp/qory-artifacts", "/tmp/qory-destinations"},
 	}
 	if p := permissionsOf(t, strings.TrimPrefix(got[0], "--settings=")); !reflect.DeepEqual(p, want) {
 		t.Errorf("JSON already: permissions %v, want %v", p, want)
+	}
+	if autoMode := autoModeOf(t, strings.TrimPrefix(got[0], "--settings=")); autoMode != "disable" {
+		t.Errorf("JSON already: disableAutoMode %v, want disable", autoMode)
 	}
 
 	got, err = inlineSettings("--settings", []string{"--verbose"}, []string{"-p", "hi"}, home, "/co", nil, false)
@@ -190,6 +210,9 @@ func TestInlineSettingsAddsTheReadRules(t *testing.T) {
 	}
 	if p := permissionsOf(t, got[2]); !reflect.DeepEqual(p, want) {
 		t.Errorf("no settings: permissions %v, want %v", p, want)
+	}
+	if autoMode := autoModeOf(t, got[2]); autoMode != "disable" {
+		t.Errorf("no settings: disableAutoMode %v, want disable", autoMode)
 	}
 }
 
@@ -265,19 +288,18 @@ func TestInlineSettingsOfAWalledWriteSession(t *testing.T) {
 
 // TestInlineSettingsOfWalledLimitedSessionsKeepTheirRules is the settings of a walled read
 // run, review session and check-writer session: the same as without the wall, with
-// defaultMode dontAsk, and for the review and the check-writer session
-// disableBypassPermissionsMode disable, from settings that ask for bypassPermissions.
+// defaultMode dontAsk, disableBypassPermissionsMode disable and disableAutoMode disable,
+// from settings that ask for bypassPermissions and allow auto mode.
 func TestInlineSettingsOfWalledLimitedSessionsKeepTheirRules(t *testing.T) {
-	content := `{"permissions": {"defaultMode": "bypassPermissions", "disableBypassPermissionsMode": "allow"}}`
+	content := `{"disableAutoMode": "allow", "permissions": {"defaultMode": "bypassPermissions", "disableBypassPermissionsMode": "allow"}}`
 	home, file := settingsHome(t, content)
 	for name, c := range map[string]struct {
 		readRoot string
 		review   *reviewFolders
-		disable  bool
 	}{
 		"read run":             {readRoot: "/co"},
-		"review session":       {readRoot: "/work", review: &reviewDirs, disable: true},
-		"check-writer session": {review: checkWriterFolders(t), disable: true},
+		"review session":       {readRoot: "/work", review: &reviewDirs},
+		"check-writer session": {review: checkWriterFolders(t)},
 	} {
 		for _, launch := range [][]string{{"--settings", file}, {"--settings", content}, {"--verbose"}} {
 			walled, err := inlineSettings("--settings", launch, nil, home, c.readRoot, c.review, true)
@@ -289,8 +311,11 @@ func TestInlineSettingsOfWalledLimitedSessionsKeepTheirRules(t *testing.T) {
 				t.Errorf("%s, %q: walled %q, unwalled %q, %v", name, launch, walled, unwalled, err)
 			}
 			p := permissionsOf(t, walled[len(walled)-1])
-			if p["defaultMode"] != "dontAsk" || c.disable != (p["disableBypassPermissionsMode"] == "disable") {
+			if p["defaultMode"] != "dontAsk" || p["disableBypassPermissionsMode"] != "disable" {
 				t.Errorf("%s, %q: permissions %v", name, launch, p)
+			}
+			if autoMode := autoModeOf(t, walled[len(walled)-1]); autoMode != "disable" {
+				t.Errorf("%s, %q: disableAutoMode %v, want disable", name, launch, autoMode)
 			}
 		}
 	}

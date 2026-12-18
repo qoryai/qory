@@ -29,7 +29,7 @@ func TestAFetchPastItsLimitHasItsLine(t *testing.T) {
 	cancel()
 	failed := errors.New("the fetch failed")
 	err := limitErr(context.Background(), limited, textCopyFetchLimit, copyStepLimit, failed)
-	want := "the fetch of the run's commits ran past its limit of " + copyStepLimit.String()
+	want := "the fetch of the run's commits ran past its limit of " + limitText(copyStepLimit)
 	if err == nil || !strings.HasPrefix(err.Error(), want) {
 		t.Errorf("the line is %v", err)
 	}

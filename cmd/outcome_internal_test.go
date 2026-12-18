@@ -81,7 +81,7 @@ func TestRunEndedSaysTheOutcome(t *testing.T) {
 		{"the starter's cancel, no reason", starter("cancelled", ""), "",
 			"the run was cancelled, and claude was stopped\n", 1},
 		{"the time limit", &session.Result{TimedOut: true, State: "cancelled", Reason: event.ReasonTimeout, ExitCode: -1, Signal: "SIGTERM"}, "",
-			"the run was cancelled: it reached the time limit of 5m0s, and claude was stopped\n", exitTimeout},
+			"the run was cancelled: it reached the time limit of 5 minutes, and claude was stopped\n", exitTimeout},
 		{"qory run got SIGTERM", &session.Result{Cancelled: true, State: "cancelled", Reason: event.ReasonInterrupted, ExitCode: -1, Signal: "SIGTERM"}, "SIGTERM",
 			"the run was cancelled: qory run got SIGTERM, and claude was stopped\n", 1},
 		{"qory run got SIGINT, the runtime exited 0", &session.Result{Cancelled: true, State: "cancelled", Reason: event.ReasonInterrupted}, "SIGINT",
@@ -603,7 +603,7 @@ func TestACutLineAndTheCloseReadOneStop(t *testing.T) {
 	e := pushEnding{session: succeeded, limit: time.Hour, cut: true}
 	line := e.cutLine(stopRead{}, 0)
 	e.settle(signal)
-	if want := "the run reached its time limit of 1h0m0s"; line != want || e.cutBy() != want {
+	if want := "the run reached its time limit of 60 minutes"; line != want || e.cutBy() != want {
 		t.Errorf("the line is %q and then %q, want %q", line, e.cutBy(), want)
 	}
 	if got := e.copyOutcome(-1); got.Reason != event.ReasonTimeout || got.ExitCode != exitTimeout {
@@ -632,9 +632,9 @@ func TestPushEndingLines(t *testing.T) {
 	}{
 		{"second signal", pushEnding{session: succeeded, cut: true, stopped: true, again: true, got: "SIGTERM"}, "qory run got a second signal", 1},
 		{"first signal", pushEnding{session: succeeded, cut: true, stopped: true, got: "SIGTERM"}, "qory run got SIGTERM, and the step reached its limit of 15s", 1},
-		{"run's limit", pushEnding{session: succeeded, cut: true, limit: time.Hour}, "the run reached its time limit of 1h0m0s", exitTimeout},
-		{"a failed session at the run's limit", pushEnding{session: failed, cut: true, limit: time.Hour}, "the run reached its time limit of 1h0m0s", 3},
-		{"after a timeout", pushEnding{session: timedOut, cut: true, limit: time.Hour}, "the step reached its limit of 2m0s", 3},
+		{"run's limit", pushEnding{session: succeeded, cut: true, limit: time.Hour}, "the run reached its time limit of 60 minutes", exitTimeout},
+		{"a failed session at the run's limit", pushEnding{session: failed, cut: true, limit: time.Hour}, "the run reached its time limit of 60 minutes", 3},
+		{"after a timeout", pushEnding{session: timedOut, cut: true, limit: time.Hour}, "the step reached its limit of 2 minutes", 3},
 	} {
 		var out strings.Builder
 		err := c.ending.ended(ui.New(&out), func(string) {}, errors.New("cut"), &preparation.WorkBranch{}, sessionEnd)
@@ -659,7 +659,7 @@ func TestPushEndingPrintsTheRefusalOfAMovedBranchAfterACut(t *testing.T) {
 	refusal := "Set the branch to the expected commit or delete it; its head is not that commit.\n" +
 		"  Branch qory/w1. Repository git.example.com/acme/shop. Head: " + strings.Repeat("a", 40) + ". Expected: " + strings.Repeat("b", 40) + ", the start commit. qory did not push.\n" +
 		"  Setting the branch to that commit or deleting it loses the commits on it that no version has."
-	cutLine := "✗ take the work item in again in Qory Apiary: the run reached its time limit of 1h0m0s during the push step, and the run's commits may not have reached the branch; the code is used\n"
+	cutLine := "✗ take the work item in again in Qory Apiary: the run reached its time limit of 60 minutes during the push step, and the run's commits may not have reached the branch; the code is used\n"
 	for _, c := range []struct {
 		name    string
 		ending  pushEnding

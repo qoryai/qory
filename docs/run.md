@@ -4579,13 +4579,18 @@ landed. An output that fails before the push stops the step before any push: the
 in the working folder, the forge gets none of them, and the run closes `failed` with the end
 code `outputs_invalid`. An output that fails after the push adds the line `Before the round,
 delete branch <write_place.ref> of <path> on <system>.`, indented by two spaces, and the run
-closes `failed` with no end code. A run with no repository checks its outputs once, before it
-stores any version: an output that fails closes the run `failed` with the end code
-`outputs_invalid`. A run that closes `outputs_invalid` has `outputs` in its
-`dev.qory.run.exited`: the type of the output that failed. A store that fails at the run API closes the run `failed` with
-the end code `run_api_failed`. A version over the limit of a request, which qory does not
-send, and any other failure after a version was stored close it with no end code. An output
-that fails one of these stops the step before any version is stored:
+closes `failed` with the end code `outputs_invalid` too. A run with no repository checks its
+outputs once, before it stores any version: an output that fails closes the run `failed` with
+the end code `outputs_invalid`. A run that closes `outputs_invalid` has `outputs` in its
+`dev.qory.run.exited`: the type of the output that failed. A store that fails at the run API
+closes the run `failed` with the end code `run_api_failed`. A version over the run API's
+limits for a version gets the line `Fix the <type> output so that qory can read it.` below,
+and the run closes `outputs_invalid`. Two failures of an output close the run with no end
+code: a version that passes that check but whose request is over the limit once encoded,
+which qory does not send, and a stored version whose files qory could not remove from the
+outbox. A push check that cannot run, for another cause than its fetch, has no end code
+either. An output that fails one of these checks stops the step before any version is
+stored:
 
 1. qory reads the files, at most the type's `size_limit` in all, or 10 MiB for a type with
    none. A type's folder of more than 100 entries stops the read before any file is read,
@@ -4632,11 +4637,12 @@ A run with no repository pushes nothing, and prints `qory run: stored the <type>
 run has no repository to push.` for each output that it stores, such as `qory run: stored the
 reply output; the run has no repository to push.`
 
-Each of these lines fails the step, and the run closes `failed`, exit 1. Before the push of a
-run with a branch, and before any version is stored in a run with no repository, the run
-closes with the end code `outputs_invalid`; after the push, with no end code. After the push,
-a call to the run API that fails, such as the store of a version or the fetch of a push check,
-closes the run with the end code `run_api_failed`. `<type>` is the output's type:
+Each of these lines fails the step, and the run closes `failed`, exit 1. Each line but the
+last closes the run with the end code `outputs_invalid`, before and after the push. The last
+line comes after qory stored the version, and the run closes with no end code. After the
+push, a call to the run API that fails, such as the store of a version or the fetch of a
+push check, closes the run with the end code `run_api_failed`. `<type>` is the output's
+type:
 
 - `Remove <member> from the <type> output: qory fills it at the push.`, where `<member>` is
   `target` or a marked member
@@ -5036,7 +5042,7 @@ nothing, and the run ends as a failed step ends it, with this line:
 
 A step that the time limit or a signal stopped prints one of these, where `<cause>` is `qory
 run got a second signal`, `qory run got <signal>, and the step reached its limit of 15s`,
-`the step reached its limit of 2m0s`, or `the run reached its time limit of <limit>`:
+`the step reached its limit of 2 minutes`, or `the run reached its time limit of <limit>`:
 
 - `take the work item in again in Qory Apiary: <cause> during the push step, and the run's
   commits may not have reached the branch; the code is used`
@@ -5731,7 +5737,8 @@ store. The push step of a write run runs the check of each output's type before 
 the output's version. A check that does not pass fails the step as when the version is not
 stored: the step's line, which ends `the version did not pass the check for <type>; the code
 is used`, comes first, then `The check for <type> failed:` and the findings, each a line of
-qory run.
+qory run. The run closes `failed` with the end code `outputs_invalid` and the type in
+`outputs`.
 `qory run verdict` exits 4 for a request over its limit and for 422 `invalid_artifact` too.
 `qory work-item show` exits 3 with no work item. These numbers mean a collision and a foreign path on `qory harness`.
 
@@ -7377,7 +7384,9 @@ run's copy, or, for a run with no copy, a new folder at that path:
   `environments.toml`, an empty `AGENTS.override.md`, the harness's `AGENTS.md`,
   `qory-harness-home`, and copies of the harness's `rules/`, `skills/` and `agents/`. qory
   binds each one read-only at its path under `/var/lib/qory-codex-home`, so a write into
-  it fails, and so does a move or a removal of one of them.
+  it fails, and so does a move or a removal of one of them. Whatever qory's umask, each
+  folder in `codex-fixed` has mode 0755, and each file 0644, or 0755 when its owner may run
+  it.
 
 The skills in `/var/lib/qory-codex-home/skills` are a copy outside the harness home, so a
 script of a skill finds no harness home in the folders above it. Such a script reads the
@@ -7827,14 +7836,14 @@ counting at 60 minutes. A sparse file counts only the blocks it takes on disk. A
 the signal, and a second signal ends it. qory prints how long the return of the work may take:
 
 ```text
-qory run: got SIGTERM: bringing the run's work back, for at most 30m0s. Send a second signal to stop that.
+qory run: got SIGTERM: bringing the run's work back, for at most 30 minutes. Send a second signal to stop that.
 ```
 
 Past the session's time, or if the session
 exits with another status than 0, the run's commits do not come back, and qory keeps the copy:
 
 ```text
-qory run: read the run's files in <folder>, and run no git there: the git session ran past its limit of 5m0s, so the run's commits did not come back
+qory run: read the run's files in <folder>, and run no git there: the git session ran past its limit of 5 minutes, so the run's commits did not come back
 ```
 
 Once the run's containers are gone, qory checks the bundle, fetches it into a new repository
@@ -8062,10 +8071,12 @@ declared `read` with `access: write`. A read run sees the checkout read-only:
   `Bash(/qory/qory work-item *)`, `Bash(/qory/qory destination *)`,
   `Read(//tmp/qory-artifacts/**)`, `Edit(//tmp/qory-artifacts/**)` and
   `Read(//tmp/qory-destinations/**)`, add `/tmp/qory-artifacts` and
-  `/tmp/qory-destinations` to `permissions.additionalDirectories`, and set
-  `permissions.defaultMode` to `dontAsk`, beside what the composed settings contain.
-  Inside the wall, `qory` is at `/qory/qory` and not on `PATH`. On the other runtimes, the
-  read-only mount is the only change.
+  `/tmp/qory-destinations` to `permissions.additionalDirectories`, set
+  `permissions.defaultMode` to `dontAsk`, and set `disableAutoMode` and
+  `permissions.disableBypassPermissionsMode` to `disable`, so no mode of the session runs
+  a tool that no rule allows, beside what the composed settings contain. Inside the wall,
+  `qory` is at `/qory/qory` and not on `PATH`. On the other runtimes, the read-only mount
+  is the only change.
 
   `permissions.additionalDirectories` keeps the store and the clones readable when the
   composed settings set `permissions.blockReadsOutsideWorkingDirectories`. A folder on that

@@ -683,7 +683,7 @@ func TestStepsThatUseTheLimitEndTheRun(t *testing.T) {
 	if s.session != nil {
 		t.Error("the session joined")
 	}
-	wants(t, r.out, "Give the run a longer time limit: its checks before the agent used all of 15m0s.\n")
+	wants(t, r.out, "Give the run a longer time limit: its checks before the agent used all of 15 minutes.\n")
 	if len(r.closes) != 1 || r.closes[0].State != event.StateCancelled || r.closes[0].Reason != event.ReasonTimeout {
 		t.Errorf("the run closed with %+v\n%s", r.closes, r.out)
 	}

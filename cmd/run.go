@@ -2181,7 +2181,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			stepsTimedOut := func() error {
 				closeRun(session.Outcome{State: event.StateCancelled, Reason: event.ReasonTimeout, ExitCode: exitTimeout})
 				lines.done(nil)
-				u.Fail(fmt.Errorf(textStepsUsedTheLimit, timeout))
+				u.Fail(fmt.Errorf(textStepsUsedTheLimit, limitText(timeout)))
 				said("the record is in " + record)
 				return reported(&exitError{code: exitTimeout})
 			}
@@ -2856,7 +2856,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				}
 				backCtx, cancelBack = returnContext(ctx, again, func(wait time.Duration) {
 					if returns && again.Err() == nil {
-						said(fmt.Sprintf(textCopyWaiting, got(), wait))
+						said(fmt.Sprintf(textCopyWaiting, got(), limitText(wait)))
 					}
 				})
 				// afterClose is whether the git session runs after the close.
@@ -3666,7 +3666,8 @@ func runEnded(u *ui.UI, res *session.Result, e runEnd) error {
 		}
 		return reported(&exitError{code: code})
 	case res.TimedOut:
-		u.Fail(fmt.Errorf("the run was cancelled: it reached the time limit of %s, and %s was stopped", e.timeout, accesskey.ShownName(e.runtime, false)))
+		u.Fail(fmt.Errorf("the run was cancelled: it reached the time limit of %s, and %s was stopped",
+			limitText(e.timeout), accesskey.ShownName(e.runtime, false)))
 		return reported(&exitError{code: exitTimeout})
 	case e.cancelled(res):
 		u.Fail(fmt.Errorf("the run was cancelled: qory run got %s, and %s was stopped", e.got, accesskey.ShownName(e.runtime, false)))

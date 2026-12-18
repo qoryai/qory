@@ -1608,17 +1608,17 @@ func TestAnOutputWithAMemberThatQoryFillsStoresNothing(t *testing.T) {
 // TestAPushedHeadThatDiffersFailsTheStoreWithTheWayOut is an output whose schema allows one
 // commit, a session that leaves two, and a check before the push that takes the head one
 // commit back, as when the head that lands differs from the local head: the push lands, the
-// check after the push fails, its line says to delete the branch, and the run closes with no
-// end code, since outputs_invalid is for a check that stops the run before the push.
+// check after the push fails, its line says to delete the branch, and the run closes with the
+// end code outputs_invalid, with the type as the close's outputs.
 func TestAPushedHeadThatDiffersFailsTheStoreWithTheWayOut(t *testing.T) {
 	process := strings.Replace(pullRequestProcess, "commits: {type: array, x-qory-fill: pushed-commits}", "commits: {type: array, maxItems: 1, x-qory-fill: pushed-commits}", 1)
 	p := newPushRepoWith(t, "write", map[string]string{"modules/hello/process.yaml": process})
 	t.Cleanup(cmd.SetCheckedHeadOneBack())
 	r := p.run(t, writesAndCommits(t), nil)
 	r.wantsClose(t, event.StateFailed, 1)
-	r.wantsReason(t, "")
-	if len(r.outputs) != 1 || r.outputs[0] != nil {
-		t.Errorf("the run closed with the outputs %q, want none", r.outputs)
+	r.wantsReason(t, string(contracts.EndCodeOutputsInvalid))
+	if len(r.outputs) != 1 || !slices.Equal(r.outputs[0], []string{"pull-request"}) {
+		t.Errorf("the run closed with the outputs %q, want [pull-request]", r.outputs)
 	}
 	if p.branchHead(t) == "" {
 		t.Fatalf("the forge has no branch\n%s", r.out)

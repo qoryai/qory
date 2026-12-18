@@ -235,8 +235,10 @@ const readDefaultMode = "dontAsk"
 
 // readRules is object, Claude Code's settings, as JSON with [readDeny] of root added to
 // permissions.deny, [readAllow] to permissions.allow, [tempStoreDir] and
-// [destinationsDir] to permissions.additionalDirectories, each once, and
-// permissions.defaultMode set to [readDefaultMode]; every other key stays as it is, and
+// [destinationsDir] to permissions.additionalDirectories, each once,
+// permissions.defaultMode set to [readDefaultMode], and disableAutoMode and
+// permissions.disableBypassPermissionsMode set to disable, as a review session has them, so
+// the agent cannot switch to auto or bypassPermissions; every other key stays as it is, and
 // < > & stay unescaped. The directories open the folders under
 // permissions.blockReadsOutsideWorkingDirectories, which a composed module can set and
 // which stops a Read rule there. shown is the settings file
@@ -250,6 +252,8 @@ func readRules(object map[string]any, shown, root string) ([]byte, error) {
 		return nil, err
 	}
 	permissions["defaultMode"] = readDefaultMode
+	permissions["disableBypassPermissionsMode"] = "disable"
+	object["disableAutoMode"] = "disable"
 	return encodeSettings(object)
 }
 

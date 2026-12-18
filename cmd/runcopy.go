@@ -101,7 +101,7 @@ func stepErr(ctx, limited context.Context, limit time.Duration, err error) error
 // limitErr is [stepErr] with text, the line of the limit.
 func limitErr(ctx, limited context.Context, text string, limit time.Duration, err error) error {
 	if err != nil && ctx.Err() == nil && limited.Err() != nil {
-		return fmt.Errorf(text, limit)
+		return fmt.Errorf(text, limitText(limit))
 	}
 	return err
 }
@@ -599,7 +599,7 @@ func (c *runCopy) inContainer(ctx context.Context, run openedRun, spec *runSpec,
 	case ctx.Err() != nil && (err != nil || timedOut) && c.cutBy != nil:
 		return -1, c.cutStop()
 	case timedOut:
-		return -1, c.stopped(fmt.Sprintf(textCopyLimit, limit))
+		return -1, c.stopped(fmt.Sprintf(textCopyLimit, limitText(limit)))
 	case err != nil:
 		return -1, c.noSession(ctx, err)
 	case code != 0:
@@ -781,7 +781,7 @@ func (c *runCopy) copyBack(ctx context.Context, report func(string)) bool {
 	res, err := c.dir.CopyBack(limited, c.root)
 	if err != nil {
 		if ctx.Err() == nil && limited.Err() != nil {
-			report(fmt.Sprintf(textCopyBackLimit, copyStepLimit))
+			report(fmt.Sprintf(textCopyBackLimit, limitText(copyStepLimit)))
 		} else {
 			report(shownError(err))
 		}

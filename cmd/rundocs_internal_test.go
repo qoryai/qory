@@ -67,6 +67,22 @@ func TestASetupPastItsLimitNamesItsStep(t *testing.T) {
 	}
 }
 
+// TestALimitIsShownInMinutes is [limitText]: whole minutes in words, one minute singular,
+// and any other limit as Go writes it.
+func TestALimitIsShownInMinutes(t *testing.T) {
+	for d, want := range map[time.Duration]string{
+		time.Minute:      "1 minute",
+		15 * time.Minute: "15 minutes",
+		time.Hour:        "60 minutes",
+		90 * time.Second: "1m30s",
+		time.Second:      "1s",
+	} {
+		if got := limitText(d); got != want {
+			t.Errorf("limitText(%s) is %q, want %q", d, got, want)
+		}
+	}
+}
+
 // TestAWalledRunFromARunCodeWithAMountOfQorysCacheFolderStops is a walled run from a
 // run code, its harness hidden or shown, with a mount from wall.mounts or --mount: a
 // mount that is qory's folder in the cache directory, contains it, lies inside it, or
