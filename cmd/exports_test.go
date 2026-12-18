@@ -196,9 +196,9 @@ func TestAnExportNotListedIsRefused(t *testing.T) {
 // folder.
 func TestConfigPrintsAModuleExportedWithAPath(t *testing.T) {
 	root := newCheckout(t)
-	writeFile(t, filepath.Join(root, "qory.yaml"), "apiVersion: qory.dev/v1alpha1\nexports:\n  modules:\n    - core\n    - {name: nextjs, path: software-factory/technologies/nextjs}\n")
+	writeFile(t, filepath.Join(root, "qory.yaml"), "apiVersion: qory.dev/v1alpha1\nexports:\n  modules:\n    - core\n    - {name: nextjs, path: software-factory/plugins/nextjs}\n")
 	writeManifest(t, filepath.Join(root, "modules", "core"), "core")
-	writeManifest(t, filepath.Join(root, "modules", "software-factory", "technologies", "nextjs"), "nextjs")
+	writeManifest(t, filepath.Join(root, "modules", "software-factory", "plugins", "nextjs"), "nextjs")
 	out, err := run(t, "config")
 	if err != nil {
 		t.Fatal(err)
@@ -209,14 +209,14 @@ func TestConfigPrintsAModuleExportedWithAPath(t *testing.T) {
 			rows[f[0]] = f[1] + " | " + f[2]
 		}
 	}
-	if want := "core, {name: nextjs, path: software-factory/technologies/nextjs} | qory.yaml"; rows["exports.modules"] != want {
+	if want := "core, {name: nextjs, path: software-factory/plugins/nextjs} | qory.yaml"; rows["exports.modules"] != want {
 		t.Errorf("exports.modules = %q, want %q:\n%s", rows["exports.modules"], want, out)
 	}
 	if err := os.RemoveAll(filepath.Join(root, "modules", "software-factory")); err != nil {
 		t.Fatal(err)
 	}
 	_, err = run(t, "config")
-	if want := "exports.modules lists nextjs, and modules/software-factory/technologies/nextjs contains no qory-module.yaml."; err == nil || !strings.Contains(err.Error(), want) || cmd.ExitCode(err) != cmd.ExitInput {
+	if want := "exports.modules lists nextjs, and modules/software-factory/plugins/nextjs contains no qory-module.yaml."; err == nil || !strings.Contains(err.Error(), want) || cmd.ExitCode(err) != cmd.ExitInput {
 		t.Fatalf("a missing module: err = %v, exit %d; want %q", err, cmd.ExitCode(err), want)
 	}
 }
@@ -229,12 +229,12 @@ func TestConfigPrintsAModuleExportedWithAPath(t *testing.T) {
 func TestANestedModuleIsComposedByItsName(t *testing.T) {
 	root := newCheckout(t)
 	writeFile(t, filepath.Join(root, "qory.yaml"), ownStack("target:\n  runtime: claude\nmodules:\n  - name: software-factory\n  - name: nextjs\n")+
-		"exports:\n  modules:\n    - software-factory\n    - {name: nextjs, path: software-factory/technologies/nextjs}\n")
+		"exports:\n  modules:\n    - software-factory\n    - {name: nextjs, path: software-factory/plugins/nextjs}\n")
 	factory := filepath.Join(root, "modules", "software-factory")
 	writeManifest(t, factory, "software-factory")
 	writeFile(t, filepath.Join(factory, "skills", "plan", "SKILL.md"), "---\nname: plan\ndescription: Plans the work.\n---\n\nSteps.\n")
-	writeFile(t, filepath.Join(factory, "technologies", "README.md"), "# technologies\n")
-	nextjs := filepath.Join(factory, "technologies", "nextjs")
+	writeFile(t, filepath.Join(factory, "plugins", "README.md"), "# plugins\n")
+	nextjs := filepath.Join(factory, "plugins", "nextjs")
 	writeManifest(t, nextjs, "nextjs")
 	writeFile(t, filepath.Join(nextjs, "skills", "build", "SKILL.md"), "---\nname: build\ndescription: Builds the app.\n---\n\nSteps.\n")
 	runGit(t, root, "add", "-A")
@@ -245,11 +245,11 @@ func TestANestedModuleIsComposedByItsName(t *testing.T) {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	home := filepath.Join(homes, checkout.Key(root))
-	if _, err := os.Lstat(filepath.Join(home, "modules", "software-factory", "technologies", "nextjs")); !os.IsNotExist(err) {
-		t.Errorf("the copy of software-factory holds technologies/nextjs: %v", err)
+	if _, err := os.Lstat(filepath.Join(home, "modules", "software-factory", "plugins", "nextjs")); !os.IsNotExist(err) {
+		t.Errorf("the copy of software-factory holds plugins/nextjs: %v", err)
 	}
 	for _, kept := range []string{
-		filepath.Join("software-factory", "technologies", "README.md"),
+		filepath.Join("software-factory", "plugins", "README.md"),
 		filepath.Join("software-factory", "skills", "plan", "SKILL.md"),
 		filepath.Join("nextjs", "qory-module.yaml"),
 		filepath.Join("nextjs", "skills", "build", "SKILL.md"),

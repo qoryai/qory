@@ -681,6 +681,82 @@
           "pattern": "^/"
         }
       }
+    },
+    "mask": {
+      "description": "What a masker replaces with *** in qory's lines, the session's record and the gateway's, besides the values the run knows.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "shapes": {
+          "description": "The key shapes this machine adds to Forager's default ones, in the form of an entry of Forager's key-shapes.json: each key of such a shape is replaced with ***, whether or not the run knows its value. A name of a default shape, a name twice and more than 64 shapes in all, with the default ones, are refused. Default none: the default shapes alone.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "prefix",
+              "any_case",
+              "blank",
+              "word_start",
+              "alphabet",
+              "min",
+              "max"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "description": "The shape's id: lower-case letters and digits in parts that single hyphens join, such as github-token.",
+                "type": "string",
+                "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+              },
+              "prefix": {
+                "description": "The text every key of the shape starts with: printable ASCII without a space, such as ghp_.",
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^[!-~]+$"
+              },
+              "any_case": {
+                "description": "True compares the prefix regardless of the case of its ASCII letters.",
+                "type": "boolean"
+              },
+              "blank": {
+                "description": "True requires 1 to 16 spaces or tabs between the prefix and the token.",
+                "type": "boolean"
+              },
+              "word_start": {
+                "description": "True counts a find only when the prefix starts the text, or the byte before it is not an ASCII letter, digit or `_`, or the prefix follows an escape: `\\` and one letter, `\\` and one to four octal digits, `\\u` and four hex digits, `\\x` and two hex digits, or `%` and two hex digits. False counts a find wherever the prefix is.",
+                "type": "boolean"
+              },
+              "alphabet": {
+                "description": "The characters of the token: printable ASCII without a space, as ranges and single characters, such as A-Za-z0-9_-.",
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^[!-~]+$"
+              },
+              "min": {
+                "description": "How many characters of the alphabet the token has at least.",
+                "type": "integer",
+                "minimum": 8,
+                "maximum": 4096
+              },
+              "max": {
+                "description": "How many characters of the token a find covers at most; the characters after them are scanned again as text.",
+                "type": "integer",
+                "minimum": 8,
+                "maximum": 4096
+              }
+            }
+          }
+        }
+      }
+    },
+    "credential_variables": {
+      "description": "The variables that the harness counts as credentials besides the runtime's, each a name or a prefix that ends in *, such as CLOUD_*. qory adds them to the runtime's names in each session's inputs.json. Default none.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z_][A-Za-z0-9_]*\\*?$"
+      }
     }
   },
   "$defs": {

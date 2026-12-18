@@ -21,7 +21,7 @@ func (s *Set) Ranges(text []byte) (known, query []Range) {
 	if s != nil {
 		s.mu.RLock()
 		out = []byte(s.m.Replace(string(text)))
-		known = knownRanges(s.m, text, out)
+		known = knownRanges(s.m, s.shapes, text, out)
 		s.mu.RUnlock()
 	}
 	for _, r := range queryRanges(out) {
@@ -30,14 +30,14 @@ func (s *Set) Ranges(text []byte) (known, query []Range) {
 	return known, query
 }
 
-// knownRanges is the ranges that m replaces in text, from its scan done again, with the puts of
-// out, m's Replace of text. If the two differ, as when m changed between the scans, one range
-// covers text from the first byte that out changes.
-func knownRanges(m *mask.Masker, text, out []byte) []Range {
+// knownRanges is the ranges that m, whose key shapes are shapes, replaces in text, from its scan
+// done again, with the puts of out, m's Replace of text. If the two differ, as when m changed
+// between the scans, one range covers text from the first byte that out changes.
+func knownRanges(m *mask.Masker, shapes []shapeFind, text, out []byte) []Range {
 	if bytes.Equal(text, out) {
 		return nil
 	}
-	if rs, ok := withPuts(text, out, scanRanges(m.Finds(), text)); ok {
+	if rs, ok := withPuts(text, out, scanRanges(m.Finds(), shapes, text)); ok {
 		return rs
 	}
 	n := 0
@@ -87,17 +87,21 @@ type shapeFind struct {
 }
 
 // shapeFinds is [mask.Shapes], the shapes of each masker that [mask.New] makes.
-var shapeFinds = func() []shapeFind {
+var shapeFinds = findsOf(mask.Shapes())
+
+// findsOf is shapes as scanRanges looks for them.
+func findsOf(shapes []mask.Shape) []shapeFind {
 	var out []shapeFind
-	for _, s := range mask.Shapes() {
+	for _, s := range shapes {
 		out = append(out, shapeFind{Shape: s, alpha: alphabet(s.Alphabet)})
 	}
 	return out
-}()
+}
 
 // alphabet is the characters of a shape's Alphabet, as Forager's masker reads it: a - between
 // two characters is the range from the first up to the second, and any other character is
-// itself. Forager checked the shapes of [mask.Shapes], so a is never malformed.
+// itself. Forager checked the shapes of [mask.Shapes], and mask.Merge the shapes that
+// [Set.UseShapes] adds, so a is never malformed.
 func alphabet(a string) (set [256]bool) {
 	for i := 0; i < len(a); {
 		if i+2 < len(a) && a[i+1] == '-' {
@@ -245,18 +249,18 @@ func indexFrom(b []byte, from int, f []byte) int {
 	return -1
 }
 
-// scanRanges is the ranges that a masker with the finds and [shapeFinds] replaces in in, as its
-// scan with final set finds them: the first find, the longest of those at one place, widened
-// over every find that starts inside it.
-func scanRanges(finds [][]byte, in []byte) [][2]int {
+// scanRanges is the ranges that a masker with the finds and the key shapes shapes replaces in
+// in, as its scan with final set finds them: the first find, the longest of those at one place,
+// widened over every find that starts inside it.
+func scanRanges(finds [][]byte, shapes []shapeFind, in []byte) [][2]int {
 	var out [][2]int
 	at := make([]int, len(finds))
 	for k := range finds {
 		at[k] = indexFrom(in, 0, finds[k])
 	}
-	sat, slen := make([]int, len(shapeFinds)), make([]int, len(shapeFinds))
-	for k := range shapeFinds {
-		sat[k], slen[k] = shapeFinds[k].next(in, 0)
+	sat, slen := make([]int, len(shapes)), make([]int, len(shapes))
+	for k := range shapes {
+		sat[k], slen[k] = shapes[k].next(in, 0)
 	}
 	for i := 0; ; {
 		start, n := -1, 0
@@ -268,9 +272,9 @@ func scanRanges(finds [][]byte, in []byte) [][2]int {
 				start, n = at[k], len(finds[k])
 			}
 		}
-		for k := range shapeFinds {
+		for k := range shapes {
 			if sat[k] >= 0 && sat[k] < i {
-				sat[k], slen[k] = shapeFinds[k].next(in, i)
+				sat[k], slen[k] = shapes[k].next(in, i)
 			}
 			if sat[k] >= 0 && (start < 0 || sat[k] < start || sat[k] == start && slen[k] > n) {
 				start, n = sat[k], slen[k]
@@ -279,16 +283,16 @@ func scanRanges(finds [][]byte, in []byte) [][2]int {
 		if start < 0 {
 			return out
 		}
-		i = widen(finds, in, start, start+n)
+		i = widen(finds, shapes, in, start, start+n)
 		out = append(out, [2]int{start, i})
 	}
 }
 
 // widen is the end of the range from start to end once every find that starts inside it, at
 // start or after it, extends it to its end, until none does.
-func widen(finds [][]byte, in []byte, start, end int) int {
+func widen(finds [][]byte, shapes []shapeFind, in []byte, start, end int) int {
 	next := make([]int, len(finds))
-	snext := make([]int, len(shapeFinds))
+	snext := make([]int, len(shapes))
 	for k := range next {
 		next[k] = start
 	}
@@ -316,8 +320,8 @@ func widen(finds [][]byte, in []byte, start, end int) int {
 				}
 			}
 		}
-		for k := range shapeFinds {
-			sh := &shapeFinds[k]
+		for k := range shapes {
+			sh := &shapes[k]
 			n := len(sh.Prefix)
 			for {
 				limit := min(len(in), end+n-1)

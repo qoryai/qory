@@ -600,8 +600,8 @@ exports:
   modules:
     - core                       # harness/modules/core/qory-module.yaml
     - marketing
-    - {name: nextjs, path: software-factory/technologies/nextjs}
-                                 # harness/modules/software-factory/technologies/nextjs/qory-module.yaml
+    - {name: nextjs, path: software-factory/plugins/nextjs}
+                                 # harness/modules/software-factory/plugins/nextjs/qory-module.yaml
 ```
 
 The section lists what a consumer selects by name: `module: <name>` in a module's source
@@ -1913,8 +1913,16 @@ folder of the session's launch snapshot, read-only, and `qory.outbox` the sessio
 (§Outputs). `qory.agent_variables` is the variables, sorted, that any runtime qory ships a
 descriptor for sets to mark a process as run by an agent, such as `CLAUDECODE`, or `[]`
 when none sets any. `qory.session_env` is the path, as the session sees it, of Forager's file
-of the session's environment, the same in every copy of the file. A session whose workflow
-declares `before_session` also has `qory.step_results`,
+of the session's environment, the same in every copy of the file.
+`qory.credential_variables` is always present: a sorted list of the variables that hold a
+credential, each once, `[]` for none, from the descriptor of the session's runtime and from
+`credential_variables` of `forager.yaml`; an entry is a variable's name, or a prefix that
+ends in `*`. `qory.key_shapes` is `key-shapes.json`, a file name: the file of that name is
+beside `inputs.json` in the composed home, read-only, mode 0444, and contains the key shapes
+that `mask.shapes` of `forager.yaml` adds, as `{"shapes": [...]}` in the form of Forager's
+`key-shapes.schema.json`, without the default shapes. The member and the file are absent
+when `forager.yaml` adds no shape (docs/run.md, §Key shapes and credential names). A session
+whose workflow declares `before_session` also has `qory.step_results`,
 the folder of the results of the steps before the session, read-only, unless the run has no
 steps (docs/run.md, §The steps before the session). The review session after such a session, in a run at
 `write-no-push`, has the same `qory.step_results`, with `second/put-back.json` when the
@@ -2966,7 +2974,8 @@ program's flags differ from its template, set `harness.launch` to replace the te
 
 `.qory/harness-report.json`, or `<home>-report.json` beside a home outside the
 checkout, `version` 1: the stack name and file, the target, the checkout, the home,
-`links: none` when the compose wrote nothing into the checkout, the modules, the entries with their module, the excludes, the checkout
+`links: none` when the compose wrote nothing into the checkout, the modules, the entries with their module, the excludes,
+`exclude_lines` (see below), the checkout
 paths a `--force` compose replaced, the `env` the harness exports with
 `$QORY_HARNESS_HOME` in place of the home, `launch_env`, per runtime with a launch, every
 variable the harness sets in it, `{name, value, from, fixed}`, `from` being `module
@@ -2998,6 +3007,12 @@ hosts, the model endpoint for `claude`, join under the runtime's name, so a stac
 declares what its modules reach and not what the program needs. A harness whose modules
 declare and list no host writes `egress: []`. `qory run` passes the hosts to Forager
 (§Launching).
+`exclude_lines` are the lines the compose keeps in the checkout's `.git/info/exclude`,
+each as written there, sorted: `/.qory` and one line for each link that stands in the
+checkout, such as `/.claude/agents`. The field is `[]` when the compose keeps no line, as
+for a home outside the checkout. The repository's worktrees share one exclude file, and
+the field lists only the lines of this checkout's compose. A tool that checks
+`.git/info/exclude` accepts these lines.
 `worktree.base` is the repository's base branch, the configuration's `worktree.base`
 resolved against the refs already fetched when the compose ran, so a program beside
 qory reads the answer and derives nothing: `branch`, the branch's name with no remote
@@ -3188,6 +3203,8 @@ wall:                            # the container the runtime starts in; absent: 
 | `session.run.stop_grace` | the runtime's descriptor's, else `10s` | how long a runtime gets between the stop signal and SIGKILL; `--stop-grace` sets another |
 | `session.run.inactivity` | none | how long an agent's session may run with no progress, a duration such as `90m`: no transcript of the session grows, the runtime and the setup commands write nothing, and no hook's event reaches the run. At the limit Forager stops the runtime, and the run closes `failed`, or the next-session request says `failed`. It applies to every session on the machine, a run from a run code included; no flag sets it |
 | `wall.ca_env` | `SSL_CERT_FILE`, `GIT_SSL_CAINFO`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `AWS_CA_BUNDLE` | the variables that point a program at the authorities it trusts, the image's or this machine's and the run's, when a run has a credential or path rules: in the container, or on this machine for a run without a wall |
+| `mask.shapes` | none: the default key shapes of Forager's mask package alone | the key shapes that qory, Forager and the harness's checks mask beside the default ones, such as one entry `{name: acme-key, prefix: ck_, any_case: false, blank: false, word_start: true, alphabet: A-Za-z0-9, min: 20, max: 64}`. Each entry has these eight members and no other, in the form of Forager's `key-shapes.schema.json`; a name of a default shape, a name twice, or more than 64 shapes with the default ones stops every command that reads the file. Each session gets the added shapes in `key-shapes.json` in the composed home, and `qory.key_shapes` of `inputs.json` is set to that file name. `qory config` lists the names, as [docs/run.md](../../../docs/run.md#key-shapes-and-credential-names) describes |
+| `credential_variables` | none: the runtime's variables alone | the variables of a session that hold a credential, beside those that the descriptor of the session's runtime lists: each entry a variable's name, or a prefix that ends in `*`, such as `CLOUD_*`. The list adds names and never removes one. Each session's `inputs.json` has the names in `qory.credential_variables`. `qory config` lists them |
 | `wall.step_file_env` | none; `GITHUB_ENV`, `GITHUB_PATH`, `GITHUB_OUTPUT`, `GITHUB_STATE` and `GITHUB_STEP_SUMMARY` always count | the variables of a CI job, such as `CI_STEP_ENV_FILE`, that point at its step files, which a CI step writes to pass values to the job's next steps or to its summary. The list adds to GitHub Actions' five and never removes one. `qory run` stops a walled run before the agent starts when a mount is or contains the file such a variable points at: the mount contains one of Forager's files (`mount_contains_forager_files`), as [docs/run.md](../../../docs/run.md#the-wall) describes |
 | `gateway.credentials.<name>` | none | a credential this machine has for its runs. Exactly one of `env`, a variable of `qory run`'s environment, `file`, an absolute path read whenever the token is used, and `adapter`, a program by its absolute path with its arguments, defines where the token comes from. An adapter prints the token with the hosts, the scheme and the paths it is for, the Forager contract's `credential.schema.json`, and takes the policy's argument as `${argument}` when `argument`, a regular expression, matches it whole; its `hosts` and `paths` here are the most it may claim. With `env` and `file`, `hosts`, `auth` (`scheme: bearer`, `basic` with `username`, or `header` with `header`) and `paths` define how the token is used. `placeholders` lists variables the container gets with a value that is no credential |
 | `gateway.tools` | none | The tools this machine has for its runs, by name. A run's policy selects among them, with an argument, and defines none. Behind a wall the gateway starts each for the run, outside the container, and the proxy hands it the requests it allows to the hosts the tool serves. |
@@ -3246,6 +3263,6 @@ not read does. The schema is [forager.schema.json](forager.schema.json). The sch
 | 1 | anything not listed below: a file that could not be written, a git source that could not be fetched |
 | 2 | a mistake in the input: the command line, the stack, a module, a fragment |
 | 3 | a collision, printed with the excludes that resolve it |
-| 4 | a path qory did not write standing where a link goes, which `--force` may replace, or a folder at the home's `inputs.json` or `outputs.json` that stops `remove --runtime` |
+| 4 | a path qory did not write standing where a link goes, which `--force` may replace, or a folder at the home's `inputs.json`, `outputs.json` or `key-shapes.json` that stops `remove --runtime` |
 | 5 | the running qory is outside the range a document's `qory` key declares |
 | 6 | `--check`: the home does not match what the stack and modules define, or nothing is composed |

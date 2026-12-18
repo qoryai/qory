@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/qoryai/forager/accesskey"
+	"github.com/qoryai/forager/mask"
 	"github.com/qoryai/forager/policy"
 	"github.com/qoryai/forager/session"
 	"gopkg.in/yaml.v3"
@@ -107,6 +108,14 @@ type Forager struct {
 	// empty when the file sets none. qory run passes it to Forager, which reports it in
 	// dev.qory.run.started.
 	Machine string
+	// MaskShapes is mask.shapes, the key shapes this machine adds to Forager's default
+	// ones, in the file's order: a masker replaces each key of such a shape with ***.
+	// Nil when the file adds none.
+	MaskShapes []mask.Shape
+	// CredentialVariables is credential_variables, in the file's order: the variables
+	// that the harness counts as credentials besides the runtime's, each a name or a
+	// prefix that ends in *, such as CLOUD_*. Nil or empty when the file sets none.
+	CredentialVariables []string
 	// Pool is the pool section, nil when the file has none: what qory run pool runs by.
 	// No other command reads it.
 	Pool     *ForagerPool
@@ -470,6 +479,10 @@ type ForagerServer struct {
 // machineShape is the form of machine, as Forager checks OpenSpec.Machine.
 var machineShape = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
 
+// credentialEntry is the form of an entry of credential_variables, as the harness reads
+// a list of variables: a name, or a prefix with * at its end.
+var credentialEntry = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*\*?$`)
+
 // EnvOrigin starts the origin of a value read from a variable: "$" and its name.
 const EnvOrigin = "$"
 
@@ -517,6 +530,14 @@ type foragerFile struct {
 		ImagesAllow yaml.Node `yaml:"images_allow,omitempty"`
 	} `yaml:"wall,omitempty"`
 	Pool *poolSection `yaml:"pool,omitempty"`
+	// Mask is the mask section. Shapes is read as a node, so each key shape is read
+	// member by member and an entry is refused by its index.
+	Mask *struct {
+		Shapes yaml.Node `yaml:"shapes,omitempty"`
+	} `yaml:"mask,omitempty"`
+	// CredentialVariables is read as a node, so an entry that is not a string is refused
+	// by its index.
+	CredentialVariables yaml.Node `yaml:"credential_variables,omitempty"`
 }
 
 // gatewaySection is the gateway section as written: the egress policy, the server, the
@@ -644,6 +665,37 @@ func LoadForagerIn(dir string) (*Forager, error) {
 		}
 		r.Machine = *f.Machine
 	}
+	if f.Mask != nil {
+		if r.MaskShapes, err = readMaskShapes(path, &f.Mask.Shapes); err != nil {
+			return nil, err
+		}
+	}
+	credentialVariables, err := stringList(path, "credential_variables", &f.CredentialVariables, notAString(path, "credential_variables"))
+	if err != nil {
+		return nil, err
+	}
+	// keys masks an entry that a refusal prints, with the default key shapes and those of
+	// mask.shapes, which the file's read took before: the process masks its last error
+	// line with the default shapes alone.
+	var keys *mask.Masker
+	if len(credentialVariables) > 0 {
+		shapes, err := mask.Merge(r.MaskShapes)
+		if err != nil {
+			return nil, err
+		}
+		keys = mask.NewWith(shapes)
+	}
+	for i, name := range credentialVariables {
+		if !credentialEntry.MatchString(name) {
+			return nil, exports.Refuse(fmt.Sprintf("Set credential_variables[%d] to a variable's name, or a prefix that ends in *, such as CLOUD_*.", i), keys.Replace(accesskey.ShownName(name, true))+" is neither.", "credential_variables is in "+exports.HidePath(path)+".")
+		}
+		// A key of letters, digits and _ alone has the form of a name, which inputs.json
+		// and qory config would show.
+		if keys.Replace(name) != name {
+			return nil, exports.Refuse(fmt.Sprintf("Remove credential_variables[%d]: it looks like a key, and the list takes variable names only.", i), "A key shape matches the entry.", "credential_variables is in "+exports.HidePath(path)+".")
+		}
+	}
+	r.CredentialVariables = credentialVariables
 	g, ses := f.Gateway, f.Session
 	if g == nil {
 		g = &gatewaySection{}
@@ -1980,6 +2032,16 @@ func (r *Forager) Rows() []Row {
 	}
 	if r != nil && r.Machine != "" {
 		rows = append(rows, Row{"machine", r.Machine, origin})
+	}
+	if r != nil && len(r.CredentialVariables) > 0 {
+		rows = append(rows, Row{"credential_variables", strings.Join(shownNames(r.CredentialVariables), ", "), origin})
+	}
+	if r != nil && len(r.MaskShapes) > 0 {
+		var names []string
+		for _, s := range r.MaskShapes {
+			names = append(names, s.Name)
+		}
+		rows = append(rows, Row{"mask.shapes", strings.Join(names, ", "), origin})
 	}
 	if r != nil && r.Wall != nil {
 		rows = append(rows,

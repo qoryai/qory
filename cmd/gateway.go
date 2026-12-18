@@ -88,6 +88,10 @@ More: ` + gatewayDocs,
 			if err != nil {
 				return input(err)
 			}
+			// The key shapes that forager.yaml adds join the mask list of the gateway's lines.
+			if err := maskAddedShapes(r); err != nil {
+				return err
+			}
 			if r == nil || !r.Gateway {
 				return input(exports.Refuse("Add a gateway section to forager.yaml.",
 					"There is no gateway to run without one; see "+gatewayDocs+".", "The file is "+exports.HidePath(foragerFileShown())+"."))
@@ -159,6 +163,8 @@ More: ` + gatewayDocs,
 				LockMemory:   r.LockMemory,
 				RunLimits:    gatewayRunLimits(r),
 				StackHosts:   r.StackHosts,
+				// Forager adds the default key shapes to these.
+				MaskShapes: r.MaskShapes,
 			}
 			gw.Server.AccessKey, gw.Server.InstanceID, gw.Server.InstanceName = id.key.key, id.instanceID, id.instanceName
 			if r.TLS != nil {

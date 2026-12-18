@@ -55,6 +55,11 @@ type Linked struct {
 	// Replaced are the checkout paths whose tracked, unmodified file or directory was
 	// removed for a link under force. git checkout -- restores each of them.
 	Replaced []string
+	// Excluded are the lines the link step put into the clone-local exclude file, or found
+	// there, each as written: the qory directory's line and one line per link, such as
+	// "/.qory" and "/.claude/agents". A checkout outside git has the lines here and none in
+	// a file, so a reader checks them with [InExclude].
+	Excluded []string
 }
 
 // ForeignPathError is the refusal to remove or replace a path qory did not write. The
@@ -1712,6 +1717,7 @@ func LinkInto(p Runtime, res *compose.Result, root, home string, force bool) (Li
 	if err := exclude(root, "/"+checkout.Dir); err != nil {
 		return out, err
 	}
+	out.Excluded = append(out.Excluded, "/"+checkout.Dir)
 	current := p.Links(res)
 	for _, l := range current {
 		src := filepath.Join(home, l.Home)
@@ -1922,7 +1928,12 @@ func link(root, path, src string, l Link, force bool, out *Linked) error {
 	if err := os.Symlink(target, path); err != nil {
 		return err
 	}
-	return exclude(root, excludePattern(l.Checkout))
+	line := excludePattern(l.Checkout)
+	if err := exclude(root, line); err != nil {
+		return err
+	}
+	out.Excluded = append(out.Excluded, line)
+	return nil
 }
 
 // clearForDir makes room for a real directory at path. A directory already there, the
@@ -2503,6 +2514,116 @@ func writeExclude(file, text string) error {
 		os.Remove(tmp)
 	}
 	return err
+}
+
+// InExclude returns the lines of lines that the checkout's clone-local exclude file
+// contains exactly as qory writes them, sorted, each once, and an empty slice, never nil,
+// when it contains none. A checkout outside git has no such file and gets none. For a
+// checkout of [WithNoGit] the file is read the way [ExcludeWithNoGit] reads it, with no
+// git. With no lines, InExclude reads no file, so a checkout that a home outside it leaves
+// untouched is not read either.
+func InExclude(root string, lines []string) ([]string, error) {
+	out := []string{}
+	if len(lines) == 0 {
+		return out, nil
+	}
+	data, err := readExcludeOf(root)
+	if err != nil {
+		return out, err
+	}
+	// exclude compares each line with its spaces trimmed, so it also counts " /.qory" as
+	// the line /.qory. InExclude counts only the line as qory writes it, which is the line
+	// a reader of the field finds in the file.
+	present := map[string]bool{}
+	for _, l := range strings.Split(string(data), "\n") {
+		present[l] = true
+	}
+	for _, l := range lines {
+		if present[l] && !slices.Contains(out, l) {
+			out = append(out, l)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// LinkLines returns the lines of lines whose path has a link qory wrote into the checkout
+// at root, see [ownLink], in the order given. A line that [excludePattern] does not write
+// for a path inside the checkout, such as one with a wildcard, is left out, and so is a
+// line whose path has a symlinked directory above it.
+func LinkLines(root string, lines []string) ([]string, error) {
+	var out []string
+	for _, line := range lines {
+		rel, ok := excludedPath(line)
+		if !ok || !filepath.IsLocal(filepath.FromSlash(rel)) {
+			continue
+		}
+		path := filepath.Join(root, filepath.FromSlash(rel))
+		if inside(root, path) != nil {
+			continue
+		}
+		own, err := ownLink(root, path)
+		if err != nil {
+			return out, err
+		}
+		if own {
+			out = append(out, line)
+		}
+	}
+	return out, nil
+}
+
+// excludedPath is the checkout path, with forward slashes, that line excludes when
+// [excludePattern] wrote line for it, and false for any other line.
+func excludedPath(line string) (string, bool) {
+	rest, ok := strings.CutPrefix(line, "/")
+	if !ok {
+		return "", false
+	}
+	var b strings.Builder
+	escaped := false
+	for _, r := range rest {
+		if r == '\\' && !escaped {
+			escaped = true
+			continue
+		}
+		escaped = false
+		b.WriteRune(r)
+	}
+	rel := b.String()
+	return rel, rel != "" && excludePattern(rel) == line
+}
+
+// readExcludeOf reads the checkout's clone-local exclude file, nil when there is none: with
+// git, through [readExclude], or for a checkout of [WithNoGit] at .git/info/exclude
+// through an [os.Root] of root, under the rules of [ExcludeWithNoGit].
+func readExcludeOf(root string) ([]byte, error) {
+	if !gitless(root) {
+		file, err := checkout.ExcludeFile(root)
+		if file == "" || err != nil {
+			return nil, err
+		}
+		data, err := readExclude(file)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return data, err
+	}
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	if err := plainFolder(r, ".git", false); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	data, err := readInRoot(r, ".git/info/exclude")
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	return data, err
 }
 
 // RemoveExclude takes one line out of the checkout's clone-local exclude file, the way

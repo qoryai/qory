@@ -7,7 +7,7 @@
 //	  stacks: [nextjs]          # each at <dir>/stacks/<name>/qory-stack.yaml
 //	  modules:
 //	    - core                  # at <dir>/modules/core/qory-module.yaml
-//	    - {name: nextjs, path: technologies/nextjs}   # at <dir>/modules/technologies/nextjs
+//	    - {name: nextjs, path: plugins/nextjs}   # at <dir>/modules/plugins/nextjs
 //
 // A consumer selects an export by name instead of a directory, {git: <url>, ref: <ref>,
 // stack: nextjs}, so the publisher may move its directories and only the section
@@ -198,7 +198,7 @@ type Section struct {
 
 // ModuleEntry is one item of exports.modules: a name, which is read from the folder of
 // that name under the modules directory, or a map {name: nextjs, path:
-// technologies/nextjs}, which is read from the folder at path under the modules
+// plugins/nextjs}, which is read from the folder at path under the modules
 // directory. A consumer selects either one by the name.
 type ModuleEntry struct {
 	// Name is the module's export name, one path segment.

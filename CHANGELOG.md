@@ -15,6 +15,8 @@ release may change what an existing document does, and states it under Upgrading
 - qory needs git 2.38 or later.
 - Compose again each home outside the checkout that has a module in the checkout. Until
   then, `--check` exits 6 with a `kind` row for each of the module's entries.
+- Compose each checkout again to write `exclude_lines` into its report. A report from an
+  earlier release has no `exclude_lines`.
 - Add `download.docker.com`, `github.com` and `release-assets.githubusercontent.com` to the
   egress of a prebuild's run. Its target step now downloads Docker and the Compose plugin
   from them.
@@ -279,12 +281,12 @@ release may change what an existing document does, and states it under Upgrading
     `QORY_STATUS_FD`. In the step's log, docker's lines do not end with a carriage return
     or a blank line, and a failed docker command adds no line `Exit code <n>`.
 - An entry of `exports.modules` may be a map, `{name: nextjs, path:
-  software-factory/technologies/nextjs}`, so a repository can keep a module in a folder
+  software-factory/plugins/nextjs}`, so a repository can keep a module in a folder
   inside another module. The module is read from the folder at `path` under the modules
   directory, and a consumer selects the module by name, `module: nextjs`. A stack of
   that repository that lists `nextjs` without a source reads the same folder. `qory
   config` prints the entry as `{name: nextjs, path:
-  software-factory/technologies/nextjs}`. See "Publish stacks and modules" in
+  software-factory/plugins/nextjs}`. See "Publish stacks and modules" in
   docs/harness.md.
 - A session that writes locked checks, of a workflow that another workflow's
   `before_session.pushed_by` names, runs only on Claude Code. On another runtime the run
@@ -491,6 +493,31 @@ release may change what an existing document does, and states it under Upgrading
   escalate has points`.
 - `contracts/harness/v1/path-cases.json`: 50 cases of a `paths` glob against a changed
   file, that every matcher of `paths` must pass.
+- `mask.shapes` in `forager.yaml` adds key shapes to the default ones of Forager's mask
+  package, such as a vendor's key that starts with `ck_`: qory prints `***` in place of
+  each key of such a shape. `qory run`, `qory run resend`, `qory run register`, `qory
+  run end`, `qory gateway` and `qory run pool` mask them from the moment
+  they have read `forager.yaml`; a line printed before is masked with the default shapes
+  only. Every other command that reads `forager.yaml`, such as `qory config`, masks them
+  in its last error line. Each entry has the eight members of Forager's `key-shapes.schema.json`. Every
+  command that reads `forager.yaml` stops at an unknown or missing member, at a name of a
+  default shape or a name twice, and at more shapes than 64 with the default ones; the
+  error names the entry, such as `mask.shapes[1].prefix`, and prints no name, prefix or
+  alphabet from the file. `qory run` keeps the shapes of its first read of `forager.yaml`
+  until it ends. `qory config` lists the names of the added shapes.
+- A session's `inputs.json` has `qory.key_shapes`, `key-shapes.json`, when `mask.shapes`
+  adds a shape: qory writes the added shapes to `key-shapes.json`, mode 0444, beside
+  `inputs.json` in the composed home, so the harness's checks match keys of those shapes
+  too. A `key-shapes.json` already in a home from `--home` or `harness.home` stops the run
+  before the session, as an `inputs.json` there does. `qory harness remove --runtime`
+  removes the file with `inputs.json`.
+- `credential_variables` in `forager.yaml` lists the variables of a session that hold a
+  credential: each entry a variable's name, or a prefix that ends in `*`, such as
+  `CLOUD_*`. Every command that reads `forager.yaml` stops at an entry of another form,
+  printed with `***` in place of a key, and at an entry that a key shape matches. A
+  session's `inputs.json` has `qory.credential_variables`, always: the entries and the
+  variables that the descriptor of the session's runtime lists for its credentials, each
+  once, sorted, and `[]` for none. `qory config` lists the entries.
 - `wall.step_file_env` in `forager.yaml` lists the variables of a CI job, such as
   `CI_STEP_ENV_FILE`, that point at its step files. `qory run` stops a walled run before
   the agent starts when a mount is or contains the file such a variable points at: the
@@ -1575,6 +1602,13 @@ release may change what an existing document does, and states it under Upgrading
   a case-sensitive disk image, `~/Library/Caches/qory/step-volume.sparsebundle`, so the steps
   run instead of stopping. If qory cannot make the image, each step stops as before, and the
   last line of the stop has the cause.
+- The compose report has `exclude_lines`: the lines that the compose keeps in the
+  checkout's `.git/info/exclude`, each as written there and sorted: `/.qory` and one line
+  for each link that stands in the checkout, such as `/.claude/agents`. The list is `[]`
+  when the compose keeps no line there, as for a home outside the checkout. The worktrees
+  of a repository share one exclude file, and the list has only the lines of this
+  checkout's compose. A tool that checks `.git/info/exclude` can accept these lines. After
+  `qory harness remove --runtime`, the list keeps only the lines whose link still stands.
 - `dev.qory.run.started` and `dev.qory.run.registered` have `qory_version`, the version
   that `qory version` shows.
 - The line of the setup step `prepare` says how many files the image's copy added, their

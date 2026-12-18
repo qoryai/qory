@@ -113,6 +113,14 @@ var foragerKeys = []struct{ body, key string }{
 	{"wall: {adapter: docker, setup: %s}\n", "wall.setup"},
 	{"wall: {adapter: docker, engine_proxy_file: %s}\n", "wall.engine_proxy_file"},
 	{"machine: %s\n", "machine"},
+	{"mask: %s\n", "mask"},
+	{"mask: {shapes: %s}\n", "mask.shapes"},
+	{"mask: {shapes: [%s]}\n", "mask.shapes[0]"},
+	{"mask: {shapes: [{name: %s, prefix: ck_, any_case: false, blank: false, word_start: true, alphabet: A-Z, min: 20, max: 64}]}\n", "mask.shapes[0].name"},
+	{"mask: {shapes: [{name: cloud-token, prefix: %s, any_case: false, blank: false, word_start: true, alphabet: A-Z, min: 20, max: 64}]}\n", "mask.shapes[0].prefix"},
+	{"mask: {shapes: [{name: cloud-token, prefix: ck_, any_case: false, blank: false, word_start: true, alphabet: A-Z, min: %s, max: 64}]}\n", "mask.shapes[0].min"},
+	{"credential_variables: %s\n", "credential_variables"},
+	{"credential_variables: [X, %s]\n", "credential_variables[1]"},
 	{"webhook: %s\n", "webhook"},
 }
 

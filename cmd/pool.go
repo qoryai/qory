@@ -120,6 +120,12 @@ claim. SIGINT or SIGTERM stops it: it claims no new run, stops the runs it start
 			if err != nil {
 				return err
 			}
+			// The key shapes that the pool's forager.yaml adds join the mask list of the
+			// runs' output in the pool's log. Each run masks with those of the runs'
+			// forager.yaml, which qory run reads.
+			if err := maskAddedShapes(s.Forager); err != nil {
+				return err
+			}
 			lock, err := lockPool(s)
 			if err != nil {
 				return err

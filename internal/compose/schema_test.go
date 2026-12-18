@@ -1799,7 +1799,7 @@ func TestConfigSchemaTakesAModuleWithAPath(t *testing.T) {
 	doc := func(entry any) any {
 		return map[string]any{"apiVersion": "qory.dev/v1alpha1", "exports": map[string]any{"modules": []any{"core", entry}}}
 	}
-	if err := schema.Validate(doc(map[string]any{"name": "nextjs", "path": "software-factory/technologies/nextjs"})); err != nil {
+	if err := schema.Validate(doc(map[string]any{"name": "nextjs", "path": "software-factory/plugins/nextjs"})); err != nil {
 		t.Errorf("a module with a path: %v", err)
 	}
 	for _, bad := range []map[string]any{

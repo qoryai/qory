@@ -26,6 +26,13 @@ func maskVariables(env []string) {
 	}
 }
 
+// maskAddedShapes makes the process's mask list replace the key shapes that r, the
+// machine's forager.yaml as read, adds, so the command's lines after the read, and its
+// last error line, mask them. Every command calls it after each read of forager.yaml.
+func maskAddedShapes(r *config.Forager) error {
+	return secretmask.Default().UseShapes(addedKeyShapes(r))
+}
+
 // maskServerSecrets adds to the run's mask list the secrets of the server's variables,
 // which qory read when it started, whether or not the run uses them: the access key's
 // secret, the workspace's secret and the run key.

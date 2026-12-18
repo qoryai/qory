@@ -379,6 +379,9 @@ func enrol(ctx context.Context, out, errOut io.Writer, rawServer, rawCode string
 	if err != nil {
 		return input(err)
 	}
+	if err := maskAddedShapes(r); err != nil {
+		return err
+	}
 	if !print && r != nil && r.Server != nil && r.Server.URL != server {
 		return input(fmt.Errorf("%s names the server %s, and this command %s: enrol with the server %s names, or change its gateway.server.url first", r.File, r.Server.URL, server, config.ForagerFileName))
 	}
