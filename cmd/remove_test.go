@@ -109,7 +109,7 @@ func TestComposeForceReplacesTrackedFiles(t *testing.T) {
 	if err == nil {
 		t.Fatalf("composed over a tracked settings.json:\n%s", out)
 	}
-	wants(t, err.Error(), "To keep .claude/settings.json as it is, compose with no links in the checkout: qory harness compose --no-links\n"+
+	wants(t, err.Error(), "To keep .claude/settings.json as it is, compose with no links in the checkout: qory harness compose --runtime claude,any --no-links\n"+
 		".claude/settings.json is a tracked file, not a link qory wrote.\n"+
 		"It has no local changes, so --force would delete it and write a link in its place.\n"+
 		"Until git checkout -- .claude/settings.json restores it, git status lists it as changed.\n"+
@@ -166,7 +166,7 @@ func TestComposeForceReplacesTrackedFiles(t *testing.T) {
 	if err == nil {
 		t.Fatalf("composed over a modified AGENTS.md:\n%s", out)
 	}
-	wants(t, err.Error(), "To keep AGENTS.md as it is, compose with no links in the checkout: qory harness compose --no-links\n"+
+	wants(t, err.Error(), "To keep AGENTS.md as it is, compose with no links in the checkout: qory harness compose --runtime any --no-links\n"+
 		"AGENTS.md is a tracked file, not a link qory wrote.\n"+
 		"--force does not replace it: it has uncommitted changes, which git checkout -- would not bring back.\n"+
 		"To keep it on every compose, set harness.links: none in qory.yaml.")
