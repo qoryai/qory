@@ -465,17 +465,17 @@ When the run ends, qory says how, and its exit status goes with it:
   session at the limit of a model key of the run, exit 1. qory closes the run `paused`
   with the reason `model_key_limit` and the runtime's exit status, and Qory Apiary can
   continue the run. When no model key is usable and one key is at its limit, qory
-  prints this line, also while another key waits for its renewal. A walled Codex run from
-  a run code can start a new session instead, see [A Codex session that stops for its
-  model key](#a-codex-session-that-stops-for-its-model-key).
+  prints this line, also while another key waits for its renewal. A walled Codex run that
+  gets its run configuration from Qory Apiary can start a new session instead, see [A
+  Codex session that stops for its model key](#a-codex-session-that-stops-for-its-model-key).
 - `✗ the run stopped: access refused`, after the runtime's line: the gateway stopped the
   session because the model provider rejected a model key of the run, and either a model
   key of the run is usable, or no model key is usable, none is at its limit and a
   rejected key waits for its renewal, exit 1. qory closes the run `paused` with the
   reason `model_key_switch` and the runtime's exit status, and Qory Apiary can continue
-  the run on a usable key, or once the key is renewed. A walled Codex run from a run code
-  can start a new session instead, see [A Codex session that stops for its model
-  key](#a-codex-session-that-stops-for-its-model-key).
+  the run on a usable key, or once the key is renewed. A walled Codex run that gets its run
+  configuration from Qory Apiary can start a new session instead, see [A Codex session that
+  stops for its model key](#a-codex-session-that-stops-for-its-model-key).
 - `✗ the run failed: the model provider rejected every model key`, after the runtime's
   line: the gateway stopped the session because the model provider rejected every model
   key of the run, exit 1. qory closes the run `failed` with the reason
@@ -3925,11 +3925,12 @@ pushed stay on the branch.
 
 When the gateway stops a session of Codex for its model key, at the key's limit
 (`model_key_limit`) or after the model provider rejected the key (`model_key_switch`), a
-walled Codex run from a run code goes on in a new session, whether its documents set
-`shared_run` or not. qory prints `qory run: session <n> stopped: usage limit, so session <m>
-starts`, or `access refused` in place of `usage limit`. The gateway picks the new session's
-key as it joins, a usable key of the run. When no key is usable, the new session stops at
-once.
+walled Codex run that gets its run configuration from Qory Apiary goes on in a new session:
+a run from a run code, whether its documents set `shared_run` or not, a run given a run key,
+a run through `gateway.server.via`, and a run on a machine with an access key. qory prints
+`qory run: session <n> stopped: usage limit, so session <m> starts`, or `access refused` in
+place of `usage limit`. The gateway picks the new session's key as it joins, a usable key of
+the run. When no key is usable, the new session stops at once.
 
 The new session runs the same workflow, with the same inputs and `previous_session`, and
 gets a new Codex home, so the conversation starts again: Codex encrypts its reasoning for the
@@ -3937,9 +3938,21 @@ account of one key. The new session keeps the checkout, the commits pushed and w
 of the paused session's time limit. qory sends no next-session request between the two
 sessions.
 
+A run with no run code keeps the harness that session 1 composed, with no new compose, and
+the new session works in the folder that session 1 worked in. qory writes the session's
+`inputs.json` again and loads the push checks of the harness again. With a submit program,
+the new session starts with an empty outbox, so only the fault file of the last session
+counts. The git session runs once, after the last session, and the work of every session
+comes back to your checkout then: see [A run that may write works in a
+copy](#a-run-that-may-write-works-in-a-copy). When the run ends before the new session
+starts, as when a stop comes between the two sessions, nothing comes back: the copy stays,
+and qory prints where it is. A setup container that qory cannot remove before the new session
+closes the run `failed`, and qory prints the removal's error.
+
 The run closes `paused` when a session stops on a key that stopped a session of the run
-before, or when the run's record has no model key for the session. A run without a wall, and
-a run started without a run code, close `paused` after the first such session. A run of
+before, or when the run's record has no model key for the session, or when the run's time
+limit has passed. A run without a wall, and a run that gets no run configuration from Qory
+Apiary, such as one with `--local`, close `paused` after the first such session. A run of
 Claude Code starts no new session: the gateway sends a refused request again with another key
 within the session.
 
@@ -7798,7 +7811,10 @@ Three cases stop the run with their fix first:
   it, so `qory run` and `qory harness compose` also stop there. Run qory in your checkout.
 
 When the agent has ended, however it ended, qory runs the git session, unless a container of the
-run may still run. The session runs in a container that qory starts on the run's engine itself: `docker run` with the run's image, the wall's user, the wall's
+run may still run. In a run whose Codex session goes on in a new session on another model key,
+the git session runs once, after the last session: see [A Codex session that stops for its
+model key](#a-codex-session-that-stops-for-its-model-key). The session runs in a container
+that qory starts on the run's engine itself: `docker run` with the run's image, the wall's user, the wall's
 container runtime when one is set, at most 4096 processes, the agent's limits of memory and
 processors when the wall sets them, no network and no capability. The container joins no gateway and runs no agent, and gets no model key and no run
 code. It binds two folders,

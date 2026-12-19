@@ -23,9 +23,12 @@ import (
 	"github.com/qoryai/forager/accesskey"
 	"github.com/qoryai/forager/event"
 	"github.com/qoryai/forager/link"
+	"github.com/qoryai/forager/receiver"
 	"github.com/qoryai/forager/session"
 
 	"github.com/qoryai/qory/cmd"
+	"github.com/qoryai/qory/internal/config"
+	"github.com/qoryai/qory/internal/foragerdir"
 	"github.com/qoryai/qory/internal/report"
 	rt "github.com/qoryai/qory/internal/runtimeinstall/runtimeinstalltest"
 )
@@ -1326,4 +1329,288 @@ func TestACodexSessionThatPausesForItsKeyGoesOnWithAnotherKey(t *testing.T) {
 			}
 		})
 	}
+}
+
+// keyedRun is a walled write run of Codex with no run code, see [keyedCodexRun]. kind is
+// one of:
+//   - "a run key": a run given a run key, through the gateway that the key points to;
+//   - "via": a person's run on a machine whose forager.yaml sets gateway.server.via, which
+//     registers the run through via;
+//   - "an access key": a person's run on a machine with an access key and the run's gateway;
+//   - "no access key": a person's run with neither, which has no run configuration.
+//
+// The run opens as [cmd.OpenNowhereWith] opens it with values, and closes gets the outcomes
+// it closes with when it is not nil. program adds a module with a submit program to the
+// harness, and forager adds its lines to forager.yaml. Session n joins on the model key
+// keys[n-1], or on the last key, runs agent, and, unless agent returns an error, writes n.txt
+// in its folder. It ends as agent returns, nil and nil for a session that succeeds.
+type keyedRun struct {
+	kind    string
+	values  cmd.Nowhere
+	program bool
+	forager string
+	closes  *[]session.Outcome
+	keys    []string
+	agent   func(n int, spec session.SessionSpec) (*session.Result, error)
+}
+
+// keyedCodexRun runs r in a git checkout whose committed qory.yaml composes the module core
+// for codex. It returns the run's output and error, the checkout, the specs of the joins, the
+// inputs.json of each join, and the number of git sessions.
+func keyedCodexRun(t *testing.T, r keyedRun) (string, error, string, []session.SessionSpec, []string, int) {
+	t.Helper()
+	root, _ := exportingCheckout(t, fakeRuntime(t))
+	if r.program {
+		for name, content := range programModule() {
+			writeFile(t, filepath.Join(root, name), content)
+		}
+		stack := filepath.Join(root, "qory.yaml")
+		writeFile(t, stack, strings.Replace(readText(t, stack), "    - name: core\n", "    - name: forge\n      source: {path: modules/forge}\n    - name: core\n", 1))
+	}
+	runGit(t, root, "add", "qory.yaml", "modules")
+	runGit(t, root, "commit", "--quiet", "-m", "harness")
+	t.Setenv("QORY_RUN_KEY", "")
+	docker, _ := fakeDocker(t)
+	wallFile := "wall:\n  adapter: docker\n  image: example.com/agent:1\n  command: " + docker + "\n  helper: " + staticELF(t) + "\n  user: \"1000:1000\"\n" + r.forager
+	args := []string{"run", "codex", "--", "hi"}
+	switch r.kind {
+	case "a run key":
+		writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml"), wallFile)
+		t.Setenv("QORY_RUN_KEY", mintRunKey(t, keyRunID, newKeyedGateway(t).url()))
+		args = []string{"run", "--home", filepath.Join(tempDir(t), "home")}
+	case "via":
+		const id = "0192f0c1-7d4e-7a2b-8c3d-888888888888"
+		t.Cleanup(func() { config.SetServerVariables(config.ServerVariables{}) })
+		kept := filepath.Join(string(configDir()), foragerdir.RunKeysDir, id)
+		g := newKeptKeyGateway(t, func() string { return kept })
+		srv := newFakeServer(t, "")
+		srv.choose(receiver.Default, g.url(), newKey(t))
+		serverFile(t, srv, newViaGateway(t, srv.URL).via()+wallFile)
+		args = []string{"run", "codex", "--run-id", id, "--", "hi"}
+	case "an access key":
+		serverFile(t, newFakeServer(t, `{"version":1,"egress":{"mode":"observe"}}`), wallFile)
+	default:
+		writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml"), wallFile)
+	}
+	var open session.OpenSpec
+	values := r.values
+	values.Proxy, values.OnOpen = "http://qory:nowhere@127.0.0.1:9", func(o session.OpenSpec) { open = o }
+	outcomes, _, restore := cmd.OpenNowhereWith(values)
+	defer restore()
+	var specs []session.SessionSpec
+	var inputs []string
+	t.Cleanup(cmd.SetJoinResult(func(spec session.SessionSpec) (*session.Result, error) {
+		n := len(specs) + 1
+		specs = append(specs, spec)
+		data, _ := os.ReadFile(filepath.Join(spec.HarnessHome, "inputs.json"))
+		inputs = append(inputs, string(data))
+		res, err := r.agent(n, spec)
+		if err != nil {
+			return nil, err
+		}
+		if spec.OnVariables != nil {
+			spec.OnVariables(session.Applied{})
+		}
+		writeSessionKey(t, open, n, r.keys[min(n, len(r.keys))-1], "OPENAI_API_KEY")
+		writeFile(t, filepath.Join(spec.Dir, strconv.Itoa(n)+".txt"), "session\n")
+		if res != nil {
+			return res, nil
+		}
+		return &session.Result{State: event.StateSucceeded, Session: n}, nil
+	}))
+	gits := 0
+	t.Cleanup(cmd.SetGitSession(func(ctx context.Context, s session.SessionSpec) (*session.Result, error) {
+		gits++
+		return cmd.GitSessionOnHost(ctx, s)
+	}))
+	out, err := run(t, args...)
+	if r.closes != nil {
+		*r.closes = outcomes()
+	}
+	return out, err, root, specs, inputs, gits
+}
+
+// pausedAt is the result of session n that the gateway stopped at its model key's limit.
+func pausedAt(n int) *session.Result {
+	return &session.Result{State: event.StatePaused, Reason: event.ReasonModelKeyLimit, Session: n}
+}
+
+// TestAKeyedCodexRunWithNoRunCodeGoesOnWithTheNextKey is a walled Codex run with no run code
+// of each kind of [keyedRun] that has Qory Apiary's run configuration: session 1 pauses at
+// the limit of example-key-a, and session 2 joins on example-key-b in the same copy, with a
+// new Codex home, the same inputs.json and the home session 1 composed, and succeeds. The
+// run has one compose step, the git session runs once, after session 2, and the files of
+// both sessions come back on the run's branch: exit 0. The machine of the run with an access
+// key adds a key shape in forager.yaml, so the home of each session has key-shapes.json,
+// which qory writes again before session 2.
+func TestAKeyedCodexRunWithNoRunCodeGoesOnWithTheNextKey(t *testing.T) {
+	for _, kind := range []string{"a run key", "via", "an access key"} {
+		t.Run(kind, func(t *testing.T) {
+			left := true
+			composes := 0
+			shapes := 0
+			r := keyedRun{kind: kind, keys: []string{"example-key-a", "example-key-b"}}
+			r.values.OnStep = func(e cmd.StepEvent) {
+				if e.Type == "step_started" && e.Kind == event.StepCompose {
+					composes++
+				}
+			}
+			if kind == "an access key" {
+				r.forager = maskShapes
+			}
+			r.agent = func(n int, spec session.SessionSpec) (*session.Result, error) {
+				if r.forager != "" {
+					if _, err := os.Stat(filepath.Join(spec.HarnessHome, "key-shapes.json")); err == nil {
+						shapes++
+					}
+				}
+				rollout := filepath.Join(homeMounts(spec)[0].Path, "sessions", "rollout.jsonl")
+				if n == 1 {
+					writeFile(t, rollout, "{}\n")
+					return pausedAt(1), nil
+				}
+				_, err := os.Stat(rollout)
+				left = err == nil
+				return nil, nil
+			}
+			out, err, root, specs, inputs, gits := keyedCodexRun(t, r)
+			if err != nil || len(specs) != 2 {
+				t.Fatalf("%v (exit %d), %d joins, want 2\n%s", err, cmd.ExitCode(err), len(specs), out)
+			}
+			wants(t, out, "qory run: session 1 stopped: usage limit, so session 2 starts\n")
+			if composes != 1 {
+				t.Errorf("%d compose steps, want 1", composes)
+			}
+			if r.forager != "" && shapes != 2 {
+				t.Errorf("%d of 2 sessions' homes have key-shapes.json", shapes)
+			}
+			if gits != 1 {
+				t.Errorf("%d git sessions, want 1", gits)
+			}
+			branch := runBranchOf(t, out)
+			for _, name := range []string{"1.txt", "2.txt"} {
+				gitOutput(t, root, "cat-file", "-e", branch+":"+name)
+			}
+			if specs[1].Dir != specs[0].Dir || specs[1].HarnessHome != specs[0].HarnessHome {
+				t.Errorf("session 2 runs in %s on %s, session 1 in %s on %s", specs[1].Dir, specs[1].HarnessHome, specs[0].Dir, specs[0].HarnessHome)
+			}
+			if inputs[0] == "" || inputs[1] != inputs[0] {
+				t.Errorf("session 2's inputs.json is %q, want session 1's %q", inputs[1], inputs[0])
+			}
+			for _, spec := range specs {
+				checkHomeMounts(t, spec)
+			}
+			if left {
+				t.Error("session 2's Codex home has the file of session 1")
+			}
+		})
+	}
+}
+
+// TestAKeyedCodexRunEndsOnAKeyItTried is a walled Codex run with no run code whose sessions
+// pause at the limit of their model key, and that ends paused, exit 1, with one git session
+// after its last session, which brings the files of each session back on the run's branch:
+//   - "the same key": a person's run with an access key, whose sessions 1 and 2 join on
+//     example-key-a: session 2 follows session 1, and the run ends after session 2;
+//   - "no run configuration": a person's run with no access key, as before: no session follows
+//     session 1.
+func TestAKeyedCodexRunEndsOnAKeyItTried(t *testing.T) {
+	for name, c := range map[string]struct {
+		kind  string
+		keys  []string
+		joins int
+	}{
+		"the same key":         {"an access key", []string{"example-key-a"}, 2},
+		"no run configuration": {"no access key", []string{"example-key-a", "example-key-b"}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, err, root, specs, _, gits := keyedCodexRun(t, keyedRun{kind: c.kind, keys: c.keys,
+				agent: func(n int, _ session.SessionSpec) (*session.Result, error) { return pausedAt(n), nil }})
+			if cmd.ExitCode(err) != 1 || len(specs) != c.joins {
+				t.Fatalf("%v (exit %d), %d joins, want exit 1 and %d\n%s", err, cmd.ExitCode(err), len(specs), c.joins, out)
+			}
+			wants(t, out, "✗ the run stopped: usage limit\n")
+			if c.joins == 2 {
+				wants(t, out, "qory run: session 1 stopped: usage limit, so session 2 starts\n")
+			} else {
+				lacks(t, out, ", so session")
+			}
+			if gits != 1 {
+				t.Errorf("%d git sessions, want 1", gits)
+			}
+			branch := runBranchOf(t, out)
+			for n := range c.joins {
+				gitOutput(t, root, "cat-file", "-e", branch+":"+strconv.Itoa(n+1)+".txt")
+			}
+		})
+	}
+}
+
+// TestAKeyedCodexRunKeepsItsCopyWhenTheNextSessionCannotStart is a walled Codex run given a
+// run key whose session 1 pauses at the limit of example-key-a, and whose setup container's
+// removal before session 2 fails: qory prints the removal's error, closes the run failed, exit
+// 1, no session follows, no git session runs, and the copy stays with session 1's file, at
+// the path of the line that says so.
+func TestAKeyedCodexRunKeepsItsCopyWhenTheNextSessionCannotStart(t *testing.T) {
+	var closes []session.Outcome
+	out, err, _, specs, _, gits := keyedCodexRun(t, keyedRun{
+		kind: "a run key", keys: []string{"example-key-a", "example-key-b"}, closes: &closes,
+		values: cmd.Nowhere{RemoveSetup: func(context.Context) error { return errors.New("the engine is gone") }},
+		agent:  func(int, session.SessionSpec) (*session.Result, error) { return pausedAt(1), nil },
+	})
+	if cmd.ExitCode(err) != 1 || len(specs) != 1 || gits != 0 {
+		t.Fatalf("%v (exit %d), %d joins and %d git sessions, want exit 1, 1 join and none\n%s", err, cmd.ExitCode(err), len(specs), gits, out)
+	}
+	wants(t, out, "qory run: the engine is gone\n", "qory run: read the run's files in "+specs[0].Dir+", run no git there")
+	lacks(t, out, "Take the work item in again", "could not start")
+	if len(closes) != 1 || closes[0].State != event.StateFailed {
+		t.Errorf("the run closed with %+v, want failed", closes)
+	}
+	if _, err := os.Stat(filepath.Join(specs[0].Dir, "1.txt")); err != nil {
+		t.Errorf("the copy has no file of session 1: %v", err)
+	}
+}
+
+// TestAKeyedCodexRunBringsBackTheWorkOfASessionBeforeAFailedJoin is a walled Codex run given a
+// run key whose session 1 pauses at the limit of example-key-a, and whose join of session 2
+// returns an error before its agent starts: the run fails, and the git session after the close
+// brings session 1's file back on the run's branch.
+func TestAKeyedCodexRunBringsBackTheWorkOfASessionBeforeAFailedJoin(t *testing.T) {
+	out, err, root, specs, _, gits := keyedCodexRun(t, keyedRun{kind: "a run key", keys: []string{"example-key-a", "example-key-b"},
+		agent: func(n int, _ session.SessionSpec) (*session.Result, error) {
+			if n == 2 {
+				return nil, errors.New("the link to the gateway was lost")
+			}
+			return pausedAt(1), nil
+		}})
+	if err == nil || len(specs) != 2 || gits != 1 {
+		t.Fatalf("%v (exit %d), %d joins and %d git sessions, want an error, 2 joins and 1\n%s", err, cmd.ExitCode(err), len(specs), gits, out)
+	}
+	gitOutput(t, root, "cat-file", "-e", runBranchOf(t, out)+":1.txt")
+}
+
+// TestAKeyedCodexRunCountsTheFaultFileOfItsLastSession is a person's walled Codex run with an
+// access key and a harness with a submit program: session 1 leaves a fault file in the copy's
+// outbox and pauses at the limit of example-key-a, and session 2 starts with no fault file
+// there and succeeds. The run ends as session 2 ended, exit 0, with no line of a fault.
+func TestAKeyedCodexRunCountsTheFaultFileOfItsLastSession(t *testing.T) {
+	left := true
+	out, err, _, specs, _, _ := keyedCodexRun(t, keyedRun{kind: "an access key", program: true, keys: []string{"example-key-a", "example-key-b"},
+		agent: func(n int, spec session.SessionSpec) (*session.Result, error) {
+			fault := filepath.Join(spec.Dir, ".qory", "outbox", "fault.json")
+			if n == 1 {
+				writeFile(t, fault, faultFile(faultReason))
+				return pausedAt(1), nil
+			}
+			_, err := os.Stat(fault)
+			left = err == nil
+			return nil, nil
+		}})
+	if err != nil || len(specs) != 2 {
+		t.Fatalf("%v (exit %d), %d joins, want exit 0 and 2\n%s", err, cmd.ExitCode(err), len(specs), out)
+	}
+	if left {
+		t.Error("session 2 started with the fault file of session 1")
+	}
+	lacks(t, out, faultReason)
 }

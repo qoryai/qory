@@ -1660,6 +1660,13 @@ release may change what an existing document does, and states it under Upgrading
 - When Qory Apiary does not accept a diagnostics key, or `qory apiary enrol` finds one
   stored or cannot finish its enrolment, the fix names the diagnostics key's files in the
   server's directory, in place of the whole directory, so a member key there stays.
+- A walled Codex run with no run code that gets its run configuration from Qory Apiary, as a
+  run given a run key, a run through `gateway.server.via` and a run on a machine with an
+  access key do, goes on in a new session on another model key, as a run from a run code
+  does. The new session keeps the harness that session 1 composed and works in the same
+  folder. The git session of a run that works in a copy runs once, after the last session,
+  and the work of every session comes back then. A run that ends between two such sessions
+  keeps its copy.
 - A walled Codex run from a run code, with or without `shared_run`, goes on in a new session
   when the gateway stops a session at a model key's limit or after the model provider
   rejected the key. The gateway picks the new session's key as it joins. The new session runs
