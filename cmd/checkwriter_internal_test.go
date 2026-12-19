@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,8 +10,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/qoryai/forager/session"
+
+	"github.com/qoryai/qory/internal/compose"
 	"github.com/qoryai/qory/internal/preparation"
+	"github.com/qoryai/qory/internal/pushcheck"
 	"github.com/qoryai/qory/internal/render"
+	"github.com/qoryai/qory/internal/runapi"
 	"github.com/qoryai/qory/internal/stack"
 )
 
@@ -347,7 +353,7 @@ func TestTheLockCloneStopsOnALinkOnTheWayToAFolder(t *testing.T) {
 			p := &runPushChecks{}
 			p.setLocks([]string{"check-lock"}, &preparation.WorkBranch{Repositories: []preparation.WorkRepository{{Path: "org/repo", Dir: ".", Commit: start}, further}}, repo)
 			_, err := p.lockClone(context.Background(), "check-lock", filepath.Join(t.TempDir(), "clone"))
-			if want := "it has the link " + link + ", and git would read and write through that link"; err == nil || err.Error() != want {
+			if want := "The check of repository " + further.Path + " failed: it has the link " + link + ", and git would read and write through that link."; err == nil || err.Error() != want {
 				t.Errorf("got %v, want %q", err, want)
 			}
 		})
@@ -381,11 +387,67 @@ func TestTheLockCloneKeepsFurtherRepositoriesInTheClone(t *testing.T) {
 	}
 	t.Cleanup(func() { startClone = preparation.StartClone })
 	_, err := p.lockClone(context.Background(), "check-lock", filepath.Join(t.TempDir(), "clone"))
-	if want := "the commit has .qory as a link or a file, where qory places repository org/lib"; err == nil || err.Error() != want {
+	if want := "The check of repository org/repo failed: the commit has .qory as a link or a file, where qory places repository org/lib."; err == nil || err.Error() != want {
 		t.Errorf("got %v, want %q", err, want)
 	}
 	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
 		t.Errorf("the clone wrote %v outside it", entries)
+	}
+}
+
+// lockPush is the check of a push of check-lock by the session of a repository at repo,
+// org/repo, with a push check of that type whose clone is [runPushChecks.lockClone].
+func lockPush(t *testing.T, repo, start string) (*session.RunAPIRefusal, error) {
+	t.Helper()
+	p := &runPushChecks{checker: &pushcheck.Checker{
+		Checks: []compose.PushCheck{{Type: "check-lock", Command: []string{"/home/checks/lock"}}},
+		Fetch:  func(context.Context, string, []string) error { return nil },
+		Dir:    t.TempDir(),
+	}}
+	p.checker.Clone = p.lockClone
+	p.setLocks([]string{"check-lock"}, &preparation.WorkBranch{Repositories: []preparation.WorkRepository{{Path: "org/repo", Dir: ".", Commit: start}}}, repo)
+	body := `{"type":"check-lock","name":"main","files":[{"filename":"check-lock.json","content_type":"application/json","content_base64":"e30="}]}`
+	return p.runAPICheck(context.Background(), session.RunAPIRequest{Path: "/artifacts", Body: []byte(body)})
+}
+
+// TestALockCloneThatTheCheckRefusesIsAFinalRefusal: a hard link under .qory in the
+// session's working folder refuses the push of a lock with 422 push_check_failed and the
+// check's line, not with the 503 of a check that did not finish, so the agent does not
+// push again unchanged.
+func TestALockCloneThatTheCheckRefusesIsAFinalRefusal(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	repo := filepath.Join(t.TempDir(), "repo")
+	start := newRepo(t, repo, "README", "x\n")
+	other := filepath.Join(t.TempDir(), "tool")
+	writeTestFile(t, other, "tool\n")
+	if err := os.MkdirAll(filepath.Join(repo, ".qory", "builds"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(other, filepath.Join(repo, ".qory", "builds", "tool")); err != nil {
+		t.Fatal(err)
+	}
+	refusal, err := lockPush(t, repo, start)
+	want := "Fix the cause below, and push again.\n  The check of repository org/repo failed: it has the hard link .qory/builds/tool, and a write to it would change another file."
+	if err != nil || refusal == nil || refusal.Status != http.StatusUnprocessableEntity || refusal.Code != runapi.CodePushCheckFailed || refusal.Message != want {
+		t.Errorf("got %+v, %v, want 422 %s with %q", refusal, err, runapi.CodePushCheckFailed, want)
+	}
+}
+
+// TestALockCloneThatCannotBeCheckedStaysAnError: a check of the working folder that git
+// cannot run, here on a configuration that git cannot read, is an error, which the run API
+// answers with 503 push_check_unavailable, and no refusal.
+func TestALockCloneThatCannotBeCheckedStaysAnError(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	repo := filepath.Join(t.TempDir(), "repo")
+	start := newRepo(t, repo, "README", "x\n")
+	writeTestFile(t, filepath.Join(repo, ".git", "config"), "[core\n")
+	refusal, err := lockPush(t, repo, start)
+	if refusal != nil || err == nil || !strings.Contains(err.Error(), "the clone of the session's commit for the check of check-lock failed: git failed: ") {
+		t.Errorf("got %+v, %v, want an error of git", refusal, err)
 	}
 }
 

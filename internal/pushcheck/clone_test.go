@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/qoryai/qory/internal/compose"
 	"github.com/qoryai/qory/internal/pushcheck"
+	"github.com/qoryai/qory/internal/runapi"
 )
 
 // The clone tests' working folder, as qory.start_commits has it, and the test file of the
@@ -181,6 +183,26 @@ func TestAFailedCloneStopsTheCheck(t *testing.T) {
 	want := "the clone of the session's commit for the check of acceptance-lock failed: commit 1234567 does not descend from commit 89abcde, where the session started"
 	if err == nil || err.Error() != want {
 		t.Errorf("got %v, want %q", err, want)
+	}
+	for _, c := range f.e.commands {
+		if c[1] == "create" {
+			t.Errorf("a container was created: %v", c)
+		}
+	}
+}
+
+// TestARefusedCloneIsAFailure: a clone that Clone refuses is a 422 push_check_failed with
+// the cause, masked, and starts no container.
+func TestARefusedCloneIsAFailure(t *testing.T) {
+	f, _ := lockFixture(t)
+	f.c.Clone = func(context.Context, string, string) (string, error) {
+		return "", fmt.Errorf("the clone: %w", &pushcheck.Refused{Cause: "The check of repository org/secret-repo failed: it has the hard link .qory/x."})
+	}
+	f.c.Mask = func(s string) string { return strings.ReplaceAll(s, "secret", "***") }
+	refusal, err := f.post(t, "/artifacts", pushBody(t, "acceptance-lock", [2]string{"acceptance-lock.json", lockOf(committed)}))
+	want := "Fix the cause below, and push again.\n  The check of repository org/***-repo failed: it has the hard link .qory/x."
+	if err != nil || refusal == nil || refusal.Status != http.StatusUnprocessableEntity || refusal.Code != runapi.CodePushCheckFailed || refusal.Message != want {
+		t.Errorf("got %+v, %v, want 422 %s with %q", refusal, err, runapi.CodePushCheckFailed, want)
 	}
 	for _, c := range f.e.commands {
 		if c[1] == "create" {

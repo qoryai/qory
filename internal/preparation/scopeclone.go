@@ -30,7 +30,7 @@ var localFetch = []string{"-c", "protocol.file.allow=always"}
 // [WorkBranch.MergeStart], the fetch takes it too, by the id that qory recorded, and the clone
 // has it at [MergeStartRef]. It stops when head does not descend from r's
 // [WorkRepository.Commit]. base is the environment git starts from, as [Push] takes it.
-// An error is the cause alone.
+// An error is the cause alone, a [Refusal] for what the commits have.
 func ScopeClone(ctx context.Context, base []string, folder, clone string, r WorkRepository, head string) error {
 	ctx = hostgit.WithBase(ctx, proxygit.Env(base, nil))
 	git := stepGit(noRemote, "")
@@ -61,7 +61,7 @@ func ScopeClone(ctx context.Context, base []string, folder, clone string, r Work
 		return cloneFailed("the checkout of commit "+shortCommit(head), err)
 	}
 	// The fetch brings head's history alone, so a start that is not in it is no commit here.
-	notAfter := fmt.Errorf("commit %s does not descend from commit %s, where the session started", shortCommit(head), shortCommit(r.Commit))
+	notAfter := &Refusal{cause: fmt.Sprintf("commit %s does not descend from commit %s, where the session started", shortCommit(head), shortCommit(r.Commit))}
 	if _, err := git(ctx, clone, "cat-file", "-e", r.Commit+"^{commit}"); err != nil {
 		return notAfter
 	}
@@ -78,7 +78,7 @@ func ScopeClone(ctx context.Context, base []string, folder, clone string, r Work
 // SessionClone is [ScopeClone] of the head of r, the repository in folder, while its session
 // runs: the check of folder's .git that [Push] runs comes first, as before every fetch from
 // the folder, then git reads the head. base is the environment git starts from. An error is
-// the cause alone.
+// the cause alone, a [Refusal] for what the folder or the commits have.
 //
 // shortcut: the session can still write folder, so the check holds at the moment of the
 // check alone; the agent's file tools cannot write a git folder, and the code that its
@@ -86,7 +86,7 @@ func ScopeClone(ctx context.Context, base []string, folder, clone string, r Work
 func SessionClone(ctx context.Context, base []string, folder, clone string, r WorkRepository) error {
 	ctx = hostgit.WithBase(ctx, proxygit.Env(base, nil))
 	if err := safeAfterRun(ctx, folder); err != nil {
-		return err
+		return cloneStop(err)
 	}
 	head, err := stepGit(noRemote, "")(ctx, folder, "rev-parse", "--verify", "HEAD")
 	if err != nil {
@@ -103,7 +103,8 @@ func SessionClone(ctx context.Context, base []string, folder, clone string, r Wo
 // working folder. Then comes the check of folder's .git that [Push] runs, as before every
 // fetch from the folder. It makes the folders of rel that top does not have; one that top
 // has as a link or a file, such as one that the clone's commit has, is an error, so the
-// clone stays in top. base is the environment git starts from. An error is the cause alone.
+// clone stays in top. base is the environment git starts from. An error is the cause alone,
+// a [Refusal] for what the folders or the commits have.
 //
 // shortcut: the session can still write root when the push check of a lock type calls this,
 // so both checks hold at their moment alone, as in [SessionClone]. Replace it when those
@@ -126,12 +127,12 @@ func HeadCloneIn(ctx context.Context, base []string, root, folder, top, rel stri
 func cloneIn(ctx context.Context, base []string, root, folder, top, rel string, r WorkRepository, head bool) error {
 	ctx = hostgit.WithBase(ctx, proxygit.Env(base, nil))
 	if folder != root {
-		if err := NoLinkTo(root, folder); err != nil {
-			return err
+		if err := noLinkTo(root, folder); err != nil {
+			return cloneStop(err)
 		}
 	}
 	if err := safeAfterRun(ctx, folder); err != nil {
-		return err
+		return cloneStop(err)
 	}
 	commit := r.Commit
 	if head {
@@ -159,11 +160,39 @@ func cloneIn(ctx context.Context, base []string, root, folder, top, rel string, 
 			return fmt.Errorf("reading the folder of the clone failed: %w", exports.HideError(err))
 		}
 		if !info.IsDir() {
-			return fmt.Errorf("the commit has %s as a link or a file, where qory places repository %s",
-				exports.Value(path.Join(names[:i+1]...), false), ShownPath(r.Path))
+			return &Refusal{cause: fmt.Sprintf("the commit has %s as a link or a file, where qory places repository %s",
+				exports.Value(path.Join(names[:i+1]...), false), ShownPath(r.Path)), inTop: true}
 		}
 	}
 	return ScopeClone(ctx, base, folder, filepath.Join(top, filepath.FromSlash(path.Clean(rel))), r, commit)
+}
+
+// Refusal is an error of [ScopeClone], [SessionClone], [StartClone] and [HeadCloneIn] for
+// what the folder or the commits have, which a new try does not change: a stop of the check
+// of the folder, see [safeAfterRun], a link on the way to the folder, a head that does not
+// descend from the start, or a commit that has a link or a file where qory places a
+// repository. Its text is the cause alone. Any other error of theirs is a failure to read or
+// write, such as git that could not run.
+type Refusal struct {
+	cause string
+	inTop bool
+}
+
+func (r *Refusal) Error() string { return r.cause }
+
+// InTop reports whether the cause is in the clone that [StartClone] and [HeadCloneIn] place
+// the repository in, top, not in the repository: a commit that has a link or a file where
+// qory places it.
+func (r *Refusal) InTop() bool { return r.inTop }
+
+// cloneStop is err, a stop of [safeAfterRun] or [noLinkTo], with the cause alone: a
+// [Refusal] for what the folder has, and a plain error when git or a read failed.
+func cloneStop(err error) error {
+	var unsafe *unsafeError
+	if errors.As(err, &unsafe) && unsafe.line.text != textLocal && unsafe.line.text != textGitFailed {
+		return &Refusal{cause: unsafe.cause}
+	}
+	return errors.New(unsafeCause(err))
 }
 
 // cloneFailed is the cause of a step of [ScopeClone] that failed with err.
