@@ -5,8 +5,8 @@ Print a run's diagnostics document from Qory Apiary
 ### Synopsis
 
 Print a run's diagnostics document: the run, its queue entry, each dispatch, the
-preparation of its machine, its last events and the end of its log, as one JSON
-document.
+preparation of its machine, its last events, the end of its log, and each output it
+stored with its delivery, as one JSON document.
 
 Copy Run id from Details on the run's page, and pass it. The id is rn_ and 16
 characters, and the Qory Apiary API also returns it. A run number is per workspace, so it
