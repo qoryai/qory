@@ -1,7 +1,10 @@
 package cmd
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,7 +15,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/qoryai/forager/event"
 	"github.com/qoryai/forager/session"
+	"github.com/qoryai/forager/session/runtimes"
+	"github.com/qoryai/forager/sink"
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/proxygit"
@@ -24,6 +30,9 @@ import (
 const (
 	textLaterStarts = "session %d starts the workflow %s on %s"
 	textLaterEnd    = "Qory Apiary starts no session after session %d, so the run ends"
+	// textNextKey is the line of a Codex session that paused for its model key, and how,
+	// and the session that goes on after it, on the key the gateway picks at its join.
+	textNextKey = "session %d stopped: %s, so session %d starts"
 	// textWorkflowAccess has the workflow of a session whose access is not the run's, that
 	// access, the run's and [codeUsed]: of the answer before the first session, or of a later
 	// session that is no review join. Only a dispatched run reaches it, so it is the cause
@@ -105,8 +114,9 @@ type laterRead struct {
 
 // capture makes l the private git source of the target's repository at the documents'
 // target_version, in run's directory, from the working folder dir, through read, the host
-// proxy: for a run from the run code r whose documents set shared_run, contain no harness
-// document and set a target_version that the fetch took, see [preparation.RunAt]. Call
+// proxy: for a run from the run code r in which later sessions can follow, later, whose
+// documents contain no harness document and set a target_version that the fetch took, see
+// [preparation.RunAt]. Call
 // it in the fetch step, right after the fetch, before any process of the run can write
 // the checkout. Each read target that the fetch cloned gets a private git source of the
 // commit at its clone's HEAD the same way, each one, since only the compose of session 1,
@@ -115,8 +125,8 @@ type laterRead struct {
 // composed cannot lie in it. A failure is kept for a later session, see
 // [laterTarget.ready]: session 1 composes the checkout, and a run may have no later
 // session. Its cause goes to w, the fetch step's lines, as [textLaterCopyCause].
-func (l *laterTarget) capture(ctx context.Context, r *codeRun, run openedRun, dir string, read proxygit.Proxy, w io.Writer) {
-	if r == nil || !r.shared || r.harness != nil || r.target.Version == "" || run.System() == "" || r.target.System != run.System() {
+func (l *laterTarget) capture(ctx context.Context, r *codeRun, later bool, run openedRun, dir string, read proxygit.Proxy, w io.Writer) {
+	if r == nil || !later || r.harness != nil || r.target.Version == "" || run.System() == "" || r.target.System != run.System() {
 		return
 	}
 	l.commit, l.path, l.source = strings.ToLower(r.target.Version), r.target.Path, filepath.Join(run.Dir(), laterSourceDir)
@@ -307,4 +317,50 @@ func previousSessionOf(res *session.Result, workflow string) *previousSession {
 		p.TimedOut, p.Limit = true, &limit
 	}
 	return p
+}
+
+// sessionModelKey is the name of the model key that session n joined with, as the run's
+// record at record has it, "" when it has none: in credential_variables of the first
+// dev.qory.run.policy_applied after that session's dev.qory.session.started, the entry
+// whose variable is a model key variable of rt. Forager writes the key's name there,
+// never its value, and a Codex session keeps the one key it joined with.
+func sessionModelKey(record string, n int, rt runtimes.Runtime) string {
+	f, err := os.Open(filepath.Join(record, sink.SessionFile))
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	variables := modelKeyVariables(rt)
+	started := false
+	r := bufio.NewReader(f)
+	for {
+		line, err := r.ReadBytes('\n')
+		if bytes.Contains(line, []byte(event.SessionStarted)) || started && bytes.Contains(line, []byte(event.PolicyApplied)) {
+			var e struct {
+				Type string `json:"type"`
+				Data struct {
+					Session     int `json:"session"`
+					Credentials []struct {
+						Credential string `json:"credential"`
+						Name       string `json:"name"`
+					} `json:"credential_variables"`
+				} `json:"data"`
+			}
+			switch {
+			case json.Unmarshal(line, &e) != nil:
+			case e.Type == event.SessionStarted:
+				started = e.Data.Session == n
+			case started && e.Type == event.PolicyApplied:
+				for _, c := range e.Data.Credentials {
+					if slices.Contains(variables, c.Name) {
+						return c.Credential
+					}
+				}
+				return ""
+			}
+		}
+		if err != nil {
+			return ""
+		}
+	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -1153,4 +1154,176 @@ func TestSession1TakesTheAnswerBeforeItWithTheSameWorkflow(t *testing.T) {
 		t.Errorf("the report's sessions are %+v, want session 1 on codex", j.report.Sessions)
 	}
 	wants(t, r.out, "qory run: session 1 starts the workflow hello on codex\n")
+}
+
+// writeSessionKey appends to the record of the run that open opened what Forager writes as
+// session n joins with the model key key: its dev.qory.session.started, and its
+// dev.qory.run.policy_applied whose credential_variables has a forge token's entry before
+// the model key's entry of variable.
+func writeSessionKey(t *testing.T, open session.OpenSpec, n int, key, variable string) {
+	t.Helper()
+	record := filepath.Join(open.RunsDir, open.RunID)
+	if err := os.MkdirAll(record, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var lines []byte
+	for _, e := range []map[string]any{
+		{"type": event.SessionStarted, "data": map[string]any{"session": n}},
+		{"type": event.PolicyApplied, "data": map[string]any{"credential_variables": []map[string]string{
+			{"credential": "example-forge", "name": "GH_TOKEN"}, {"credential": key, "name": variable},
+		}}},
+	} {
+		b, _ := json.Marshal(e)
+		lines = append(append(lines, b...), '\n')
+	}
+	f, err := os.OpenFile(filepath.Join(record, "session.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.Write(lines); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestACodexSessionThatPausesForItsKeyGoesOnWithAnotherKey is a walled run on codex whose
+// sessions join on the model keys of keys, and pause as paused has it:
+//   - "session 1": session 1 pauses on example-key-a at its limit, and session 2 joins on
+//     example-key-b with no next-session request before it, the inputs of session 1 and no
+//     previous_session, a new Codex home, and what is left of session 1's time limit. The
+//     run ends as session 2 ended: the request after it ends the run, succeeded, exit 0;
+//   - "after an answer": session 1 succeeds, its answer starts session 2, which pauses on
+//     example-key-a after the model provider rejected it, and session 3 joins on
+//     example-key-b with the inputs and the previous_session of session 2, and no request
+//     before it;
+//   - "one key": sessions 1 and 2 join on example-key-a and pause at its limit: session 2
+//     follows session 1, and the run closes paused, exit 1, with no request;
+//   - "the same key": session 2 pauses on example-key-a, and session 3 pauses on it again:
+//     the run closes paused, exit 1, with no request after session 2;
+//   - "claude": the same run on claude, whose session 2 pauses on example-key-b: no session
+//     follows, and the run closes paused, exit 1;
+//   - "without shared_run": documents with shared_run false: session 1 pauses on
+//     example-key-a, session 2 joins on example-key-b, the report lists both sessions, and
+//     the run closes succeeded, exit 0, with no next-session request.
+//
+// Each session that follows a pause has the report of both sessions.
+func TestACodexSessionThatPausesForItsKeyGoesOnWithAnotherKey(t *testing.T) {
+	for name, c := range map[string]struct {
+		runtime, variable string
+		keys              []string
+		paused            map[int]string
+		// after is the session that paused and that a session follows, 0 for none.
+		after    int
+		joins    int
+		requests []int
+		state    string
+		exit     int
+		// notShared sets shared_run to false.
+		notShared bool
+	}{
+		"session 1": {runtime: "codex", variable: "OPENAI_API_KEY", keys: []string{"example-key-a", "example-key-b"}, paused: map[int]string{1: event.ReasonModelKeyLimit},
+			after: 1, joins: 2, requests: []int{2}, state: event.StateSucceeded},
+		"after an answer": {runtime: "codex", variable: "OPENAI_API_KEY", keys: []string{"example-key-a", "example-key-a", "example-key-b"}, paused: map[int]string{2: event.ReasonModelKeySwitch},
+			after: 2, joins: 3, requests: []int{1, 3}, state: event.StateSucceeded},
+		"one key": {runtime: "codex", variable: "OPENAI_API_KEY", keys: []string{"example-key-a", "example-key-a"}, paused: map[int]string{1: event.ReasonModelKeyLimit, 2: event.ReasonModelKeyLimit},
+			after: 1, joins: 2, state: event.StatePaused, exit: 1},
+		"the same key": {runtime: "codex", variable: "OPENAI_API_KEY", keys: []string{"example-key-b", "example-key-a", "example-key-a"}, paused: map[int]string{2: event.ReasonModelKeyLimit, 3: event.ReasonModelKeySwitch},
+			after: 2, joins: 3, requests: []int{1}, state: event.StatePaused, exit: 1},
+		"claude": {runtime: "claude", variable: "ANTHROPIC_API_KEY", keys: []string{"example-key-a", "example-key-b"}, paused: map[int]string{2: event.ReasonModelKeyLimit},
+			joins: 2, requests: []int{1}, state: event.StatePaused, exit: 1},
+		"without shared_run": {runtime: "codex", variable: "OPENAI_API_KEY", keys: []string{"example-key-a", "example-key-b"}, paused: map[int]string{1: event.ReasonModelKeyLimit},
+			after: 1, joins: 2, state: event.StateSucceeded, notShared: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var open session.OpenSpec
+			var homes []string
+			left := true
+			var answers []string
+			if c.paused[1] == "" {
+				answers = []string{laterAnswer(2, c.runtime, "example-provider", 30)}
+			}
+			r := runLoop(t, loopSetup{
+				answers: answers,
+				change: func(d map[string]any) {
+					d["run_settings"] = map[string]any{"runtime": c.runtime}
+					if c.notShared {
+						d["shared_run"] = false
+					}
+				},
+				nowhere: func(n *cmd.Nowhere) {
+					before := n.OnOpen
+					n.OnOpen = func(o session.OpenSpec) {
+						open = o
+						before(o)
+					}
+				},
+				joined: func(n int, spec session.SessionSpec) {
+					writeSessionKey(t, open, n, c.keys[n-1], c.variable)
+					for _, m := range spec.Mounts {
+						if m.Target == "/var/lib/qory-codex-home" {
+							homes = append(homes, m.Path)
+						}
+					}
+					switch {
+					case c.after == 0 || len(homes) != n:
+					case n == c.after:
+						writeFile(t, filepath.Join(homes[n-1], "sessions", "rollout.jsonl"), "{}\n")
+					case n == c.after+1:
+						_, err := os.Stat(filepath.Join(homes[c.after-1], "sessions", "rollout.jsonl"))
+						left = err == nil
+					}
+				},
+				result: func(n int) (*session.Result, error) {
+					if reason, ok := c.paused[n]; ok {
+						return &session.Result{State: event.StatePaused, Reason: reason, Session: n}, nil
+					}
+					return nil, nil
+				},
+			})
+			if len(r.joins) != c.joins {
+				t.Fatalf("%d joins, %v (exit %d)\n%s", len(r.joins), r.err, cmd.ExitCode(r.err), r.out)
+			}
+			if got := cmd.ExitCode(r.err); got != c.exit {
+				t.Errorf("exit %d (%v), want %d\n%s", got, r.err, c.exit, r.out)
+			}
+			if len(r.closes) != 1 || r.closes[0].State != c.state {
+				t.Errorf("the run closed with %+v, want %s", r.closes, c.state)
+			}
+			var want []string
+			for _, n := range c.requests {
+				want = append(want, `{"session":`+strconv.Itoa(n)+`,"state":"succeeded","reason":null}`)
+			}
+			if !slices.Equal(r.bodies, want) {
+				t.Errorf("the next-session requests are %q, want %q", r.bodies, want)
+			}
+			if c.after == 0 {
+				if strings.Contains(r.out, ", so session") {
+					t.Errorf("a session follows on %s:\n%s", c.runtime, r.out)
+				}
+				return
+			}
+			shown := "usage limit"
+			if c.paused[c.after] == event.ReasonModelKeySwitch {
+				shown = "access refused"
+			}
+			wants(t, r.out, fmt.Sprintf("qory run: session %d stopped: %s, so session %d starts\n", c.after, shown, c.after+1))
+			paused, next := r.joins[c.after-1], r.joins[c.after]
+			if paused.inputs == "" || next.inputs != paused.inputs {
+				t.Errorf("session %d's inputs.json is %q, want session %d's %q", c.after+1, next.inputs, c.after, paused.inputs)
+			}
+			got, ok := qoryMembers(t, next.inputs)["previous_session"]
+			if c.after == 1 && ok || c.after == 2 && !strings.HasPrefix(string(got), `{"number":1,`) {
+				t.Errorf("session %d: qory.previous_session is %s", c.after+1, got)
+			}
+			if next.spec.Timeout <= 0 || next.spec.Timeout >= paused.spec.Timeout {
+				t.Errorf("session %d has the time limit %v, want less than session %d's %v", c.after+1, next.spec.Timeout, c.after, paused.spec.Timeout)
+			}
+			if sessions := next.report.Sessions; len(sessions) != c.after+1 || sessions[c.after].Session != c.after+1 || sessions[c.after].Runtime != "codex" {
+				t.Errorf("session %d's report has the sessions %+v", c.after+1, sessions)
+			}
+			if len(homes) != c.joins || left {
+				t.Errorf("session %d joined with the Codex homes %q, and the file of session %d left: %v", c.after+1, homes, c.after, left)
+			}
+		})
+	}
 }

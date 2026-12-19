@@ -463,15 +463,19 @@ When the run ends, qory says how, and its exit status goes with it:
 - `✗ <runtime> ended on the signal <signal>`, such as `SIGKILL` from elsewhere: exit 1.
 - `✗ the run stopped: usage limit`, after the runtime's line: the gateway stopped the
   session at the limit of a model key of the run, exit 1. qory closes the run `paused`
-  with the reason `model_key_limit` and the runtime's exit status, and a control plane
-  can continue the run. When no model key is usable and one key is at its limit, qory
-  prints this line, also while another key waits for its renewal.
+  with the reason `model_key_limit` and the runtime's exit status, and Qory Apiary can
+  continue the run. When no model key is usable and one key is at its limit, qory
+  prints this line, also while another key waits for its renewal. A walled Codex run from
+  a run code can start a new session instead, see [A Codex session that stops for its
+  model key](#a-codex-session-that-stops-for-its-model-key).
 - `✗ the run stopped: access refused`, after the runtime's line: the gateway stopped the
   session because the model provider rejected a model key of the run, and either a model
   key of the run is usable, or no model key is usable, none is at its limit and a
   rejected key waits for its renewal, exit 1. qory closes the run `paused` with the
-  reason `model_key_switch` and the runtime's exit status, and a control plane can
-  continue the run on a usable key, or once the key is renewed.
+  reason `model_key_switch` and the runtime's exit status, and Qory Apiary can continue
+  the run on a usable key, or once the key is renewed. A walled Codex run from a run code
+  can start a new session instead, see [A Codex session that stops for its model
+  key](#a-codex-session-that-stops-for-its-model-key).
 - `✗ the run failed: the model provider rejected every model key`, after the runtime's
   line: the gateway stopped the session because the model provider rejected every model
   key of the run, exit 1. qory closes the run `failed` with the reason
@@ -2860,16 +2864,16 @@ of the work item. The commit reaches a run's harness after you merge the branch 
 target's default branch, the branch that its `HEAD` points to. Qory Apiary reads
 `target_version` there, so the next run's `target_version` contains the commit.
 
-A later session of a run whose documents set `shared_run` reads the same commit, never the
-checkout, which the sessions before could change, `.git` included. When the documents contain
-no harness document, qory copies `target_version` from the checkout into the run directory
-in the fetch step, before any process of the run starts: a git folder with that commit, its
-tree and its files alone, each object hashed again. Before session 2, qory checks the commit
-out from that copy into a folder of the run directory, which no mount of a walled run
-reaches, and every later session composes the checkout's `qory.yaml` or `harness.yaml` and
-its path modules from that folder. It does not check the hooks' programs again: session 1
-composed the same file and checked them in `target_version`, the commit that every session's
-hooks read them from. qory
+A later session of a run whose documents set `shared_run`, or of a walled Codex run from a
+run code, reads the same commit, never the checkout, which the sessions before could change,
+`.git` included. When the documents of such a run contain no harness document, qory copies
+`target_version` from the checkout into the run directory in the fetch step, before any
+process of the run starts: a git folder with that commit, its tree and its files alone, each
+object hashed again. Before session 2, qory checks the commit out from that copy into a
+folder of the run directory, which no mount of a walled run reaches, and every later session
+composes the checkout's `qory.yaml` or `harness.yaml` and its path modules from that folder.
+It does not check the hooks' programs again: session 1 composed the same file and checked
+them in `target_version`, the commit that every session's hooks read them from. qory
 copies each read target that the fetch cloned under `.qory/repositories` the same way, at
 the commit that the fetch cloned, and checks it out at the same place in that folder. A path
 module in a read target's folder, such as `.qory/repositories/acme/lib/modules/lib`, is then
@@ -3757,7 +3761,9 @@ checkout and its branch, until Qory Apiary ends it. After each session, once the
 result is posted and the push step passed, qory sends the next-session request over the
 gateway's link: the session's number, the state the session ended in, and its reason. qory
 sends no request after a session that ended `paused`, that a stop ended, that did not join,
-or whose push step failed or found the run ended; the run closes as that session ended.
+or whose push step failed or found the run ended; the run closes as that session ended. A
+new session can follow a Codex session that ended `paused`, see [A Codex session that stops
+for its model key](#a-codex-session-that-stops-for-its-model-key).
 
 An agent hook at a session's end runs as a session too, and takes the next number (see
 [Agent hooks](#agent-hooks)). qory sends no next-session request for it. So with one agent
@@ -3806,7 +3812,8 @@ run ends` and closes the run as the last session ended. For a session, qory prin
 The steps before a later session have the setup's limit of 30 minutes from their start. A
 later session's steps past that limit close the run `cancelled` with the reason `timeout`,
 exit 124, as session 1's setup does. The report beside the home, `<home>-report.json`,
-lists each session's number, runtime and tier map in `sessions`.
+lists each session's number, runtime and tier map in `sessions`, also in a walled Codex run
+from a run code, even with one session.
 
 qory composes, installs and runs git for the next session only with proof that the session's
 processes stopped: the run has a wall, and no container of the run is kept. A walled run
@@ -3876,7 +3883,8 @@ that long, and doubles a wait only when a refusal has none. Then:
     need a copy of <repository> as this run fetched it.` and `qory could not make the copy;
     the code is used`. A repository path too long for its line is shortened there, and the
     line after it has the full name. The step in which the copy failed, the fetch or the
-    compose, has the cause as one more line: `qory run: the copy of <repository> for later
+    compose, has the cause as one more line, in a run whose documents set `shared_run` and in
+    a walled Codex run from a run code: `qory run: the copy of <repository> for later
     sessions failed: <cause>`;
   - when an absolute link or path of the commit points into the checkout, which session 1
     read and a later session does not: `qory run: Change an absolute link or path of the
@@ -3902,6 +3910,28 @@ again. The members that `pushed-commits` marks list every commit of the run exce
 base's commits that a merge of the base brought in, since the run's start commit is set once,
 at session 1. The commits that earlier sessions pushed stay
 on the branch.
+
+##### A Codex session that stops for its model key
+
+When the gateway stops a session of Codex for its model key, at the key's limit
+(`model_key_limit`) or after the model provider rejected the key (`model_key_switch`), a
+walled Codex run from a run code goes on in a new session, whether its documents set
+`shared_run` or not. qory prints `qory run: session <n> stopped: usage limit, so session <m>
+starts`, or `access refused` in place of `usage limit`. The gateway picks the new session's
+key as it joins, a usable key of the run. When no key is usable, the new session stops at
+once.
+
+The new session runs the same workflow, with the same inputs and `previous_session`, and
+gets a new Codex home, so the conversation starts again: Codex encrypts its reasoning for the
+account of one key. The new session keeps the checkout, the commits pushed and what is left
+of the paused session's time limit. qory sends no next-session request between the two
+sessions.
+
+The run closes `paused` when a session stops on a key that stopped a session of the run
+before, or when the run's record has no model key for the session. A run without a wall, and
+a run started without a run code, close `paused` after the first such session. A run of
+Claude Code starts no new session: the gateway sends a refused request again with another key
+within the session.
 
 #### The merge of the base
 
@@ -4404,6 +4434,10 @@ The run closes as its last session ended, whatever the step did:
   reason `model_key_limit` and the runtime's exit status. With no usable key, the reason
   is `model_key_limit` when a key is at its limit, also while another key waits for its
   renewal.
+- A Codex session that stopped for its model key does not close the run when a new
+  session follows it (see [A Codex session that stops for its model
+  key](#a-codex-session-that-stops-for-its-model-key)). The run closes as the last session
+  ended.
 - A session that failed because the model provider rejected every model key of the run
   closes `failed` with the reason `model_key_unauthorized` and the runtime's exit status.
 - Any other session that failed closes `failed`.

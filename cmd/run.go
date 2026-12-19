@@ -588,6 +588,10 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				}
 			}
 			walled := spec.Wall != nil
+			// laterSessions is whether a session can follow session 1 in the run: a run whose
+			// documents set shared_run, or a walled Codex run, whose session that pauses for
+			// its model key goes on in a new session, see nextKey.
+			laterSessions := fromCode != nil && (fromCode.shared || walled && fromCode.runtime == codex.Runtime)
 			runLock, err := startRun(machine, spec.RunID, walled, id)
 			if err != nil {
 				return err
@@ -1094,7 +1098,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				// The report of a run of several sessions has each session's runtime and tier
 				// map, which the compose writes with the rest of its report.
 				composing.sessions = nil
-				if fromCode != nil && fromCode.shared {
+				if laterSessions {
 					composing.sessions = func(rep *report.Report) {
 						rep.Sessions = append(slices.Clone(composedSessions), report.Session{Session: n, Runtime: runtime, Tiers: rep.Tiers})
 						composedSessions = rep.Sessions
@@ -1799,7 +1803,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 								return &runLineError{err}
 							}
 							// A failed capture stops a later session alone, see [laterTarget.ready].
-							laterAt.capture(setupCtx, fromCode, run, cwd, h.proxy, w)
+							laterAt.capture(setupCtx, fromCode, laterSessions, run, cwd, h.proxy, w)
 						}
 						if building == nil {
 							return nil
@@ -2263,13 +2267,13 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// the run's image, which their containers start from, and before the setup commands,
 			// so no process of the setup runs beside them.
 			var firstHooks *sessionHooks
-			// A run whose documents set shared_run shares the memo of session 1's compose with the
-			// composes of its later sessions, sealed once session 1's is done.
-			if fromCode != nil && fromCode.shared {
+			// A run in which later sessions can follow shares the memo of session 1's compose with
+			// the composes of its later sessions, sealed once session 1's is done.
+			if laterSessions {
 				composing.memo = source.NewMemo()
 			}
-			// prepareLater makes the spec of session n, a later session of a run whose documents
-			// set shared_run, once fromCode has the session's next-session answer: it takes out
+			// prepareLater makes the spec of session n, a later session, once fromCode has the
+			// session's next-session answer, or after a pause, see nextKey: it takes out
 			// the mounts and the wrap of the session before, composes the harness for the
 			// session's runtime and model settings, in a compose step, installs the runtime when
 			// the run has not installed it yet, follows the push checks of the new home, and
@@ -2725,6 +2729,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// and laterTimedOut whether the steps before the next session passed setupDeadline.
 			var laterErr error
 			var laterTimedOut bool
+			// pausedKeys is the names of the model keys whose Codex sessions paused in this run,
+			// see nextKey.
+			pausedKeys := map[string]bool{}
 		sessions:
 			for {
 				// A pass that ends before its return context leaves nothing for the deferred call to
@@ -2803,10 +2810,10 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				// [hookAgents], or the next session of the run.
 				joinedAs := number
 				number++
-				// number is the prediction that the route served during the join; in a shared run, a
-				// session the gateway numbered otherwise ends the run failed before an agent hook
-				// joins with the next prediction.
-				if fromCode != nil && fromCode.shared && res != nil && res.Session != joinedAs {
+				// number is the prediction that the route served during the join; in a run in which
+				// later sessions can follow, a session the gateway numbered otherwise ends the run
+				// failed before an agent hook joins with the next prediction.
+				if laterSessions && res != nil && res.Session != joinedAs {
 					laterErr = &runLineError{fmt.Errorf(textSessionNumber, res.Session, joinedAs, codeUsed)}
 					break
 				}
@@ -2956,11 +2963,27 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						break
 					}
 				}
+				// nextKey is whether a walled Codex session that paused for its model key goes on
+				// in a new session, on the key the gateway picks at the join: Codex's reasoning
+				// is encrypted for one account, so the gateway cannot send it on with another key.
+				// qory sends no next-session request for it: the new session gets the same inputs
+				// and previous_session, and what is left of the time limit. A session that paused
+				// on a key that paused a session of the run before, or whose key the record does
+				// not have, ends the run. rest is the time left of the paused session's limit, as
+				// the steps before the new session do not count in it.
+				nextKey, rest := false, time.Until(deadline)
+				if asked.State == event.StatePaused && laterSessions && walled && name == codex.Runtime &&
+					res != nil && hooks.endedBy() == nil && !run.ContainerKept() && (timeout <= 0 || rest > 0) {
+					if key := sessionModelKey(record, res.Session, spec.Runtime); key != "" && !pausedKeys[key] {
+						pausedKeys[key], nextKey = true, true
+					}
+				}
 				// A run whose documents set shared_run sends the next-session request after a
 				// session that joined, was not stopped and did not pause, once the session's
-				// suite result is posted and its push step passed. Any other run has one session.
-				if fromCode == nil || !fromCode.shared || err != nil || res == nil || res.RunClosed || returns ||
-					ctx.Err() != nil || asked.State == event.StatePaused || suiteErr != nil || pushErr != nil ||
+				// suite result is posted and its push step passed. Any other run has one session,
+				// unless a session goes on with the next key.
+				if fromCode == nil || !fromCode.shared && !nextKey || err != nil || res == nil || res.RunClosed || returns ||
+					ctx.Err() != nil || asked.State == event.StatePaused && !nextKey || suiteErr != nil || pushErr != nil ||
 					push != nil && push.ended != "" {
 					break
 				}
@@ -3032,39 +3055,43 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						}
 					}
 				}
-				a, endLine, nextErr := askNextSession(ctx, run.NextSession, res.Session, asked, facts)
-				switch {
-				case nextErr != nil:
-					laterErr = &runLineError{nextErr}
-					break sessions
-				case endLine != "":
-					fmt.Fprintln(streams.errOut, endLine)
-					break sessions
-				case a.Next == contracts.NextSessionKindEnd:
-					said(fmt.Sprintf(textLaterEnd, res.Session))
-					break sessions
+				if nextKey {
+					said(fmt.Sprintf(textNextKey, res.Session, outcomeOf(asked.State, asked.Reason).reason, number))
+				} else {
+					a, endLine, nextErr := askNextSession(ctx, run.NextSession, res.Session, asked, facts)
+					switch {
+					case nextErr != nil:
+						laterErr = &runLineError{nextErr}
+						break sessions
+					case endLine != "":
+						fmt.Fprintln(streams.errOut, endLine)
+						break sessions
+					case a.Next == contracts.NextSessionKindEnd:
+						said(fmt.Sprintf(textLaterEnd, res.Session))
+						break sessions
+					}
+					// The answer that starts a session decides the merge after it.
+					if merges != nil {
+						merges.held = a.BaseHeld
+					}
+					// A run with no wall has no proof that the session stopped, so no next session
+					// starts; a walled run proved the stop before the request.
+					if !walled {
+						laterErr = agentStopProof(false, false, fmt.Sprintf("session %d does not start", number))
+						break
+					}
+					previous = previousSessionOf(res, fromCode.workflow)
+					if err := fromCode.next(a); err != nil {
+						laterErr = &runLineError{err}
+						break
+					}
+					// A session stopped at the inactivity limit is said here when a session follows
+					// it, and in the run's last line otherwise, see [runEnded].
+					if res.Inactive {
+						said(inactiveLine(inactivity).Error())
+					}
+					said(fmt.Sprintf(textLaterStarts, number, fromCode.workflow, fromCode.runtime) + fromCode.processText())
 				}
-				// The answer that starts a session decides the merge after it.
-				if merges != nil {
-					merges.held = a.BaseHeld
-				}
-				// A run with no wall has no proof that the session stopped, so no next session
-				// starts; a walled run proved the stop before the request.
-				if !walled {
-					laterErr = agentStopProof(false, false, fmt.Sprintf("session %d does not start", number))
-					break
-				}
-				previous = previousSessionOf(res, fromCode.workflow)
-				if err := fromCode.next(a); err != nil {
-					laterErr = &runLineError{err}
-					break
-				}
-				// A session stopped at the inactivity limit is said here when a session follows
-				// it, and in the run's last line otherwise, see [runEnded].
-				if res.Inactive {
-					said(inactiveLine(inactivity).Error())
-				}
-				said(fmt.Sprintf(textLaterStarts, number, fromCode.workflow, fromCode.runtime) + fromCode.processText())
 				laterErr = prepareLater(number)
 				if laterErr == nil && beforeJoin != nil {
 					beforeJoin()
@@ -3080,7 +3107,16 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if laterErr != nil {
 					break
 				}
-				timeout = fromCode.sessionLimit()
+				// The session after one that paused has rest, at least a second: stepsTook is the
+				// time the paused session used, so timeout stays the limit that the run's end line
+				// shows.
+				if nextKey {
+					if timeout > 0 {
+						stepsTook = timeout - max(rest, time.Second)
+					}
+				} else {
+					timeout = fromCode.sessionLimit()
+				}
 				markJoined()
 			}
 			switch {
