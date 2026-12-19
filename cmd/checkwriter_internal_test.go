@@ -442,7 +442,6 @@ func TestACheckWriterSessionEndsAndResetsInEachChangeRequestFolder(t *testing.T)
 			"Bash(git -C " + preparation.ChangeRequests + "/" + name + " status --porcelain --untracked-files=all)",
 			"Bash(git -C " + preparation.ChangeRequests + "/" + name + " diff --name-only --no-renames *)",
 			"Bash(git -C " + preparation.ChangeRequests + "/" + name + " stash push --include-untracked -- ':/' ':!/[.]qory/*')",
-			"Bash(git -C " + preparation.ChangeRequests + "/" + name + " stash push --include-untracked -- ':/' ':!/.qory')",
 			"Bash(git -C " + preparation.ChangeRequests + "/" + name + " reset --keep *)",
 		} {
 			if !slices.Contains(allow, any(rule)) {
@@ -461,7 +460,7 @@ func TestACheckWriterSessionEndsAndResetsInEachChangeRequestFolder(t *testing.T)
 			}
 		}
 	}
-	for _, other := range []string{"--folder .", "-C . ", "-C " + preparation.ChangeRequests + "/. ", "acme"} {
+	for _, other := range []string{"--folder .", "-C . ", "-C " + preparation.ChangeRequests + "/. ", "acme", "':!/.qory'"} {
 		if strings.Contains(got[2], other) {
 			t.Errorf("a rule has %q: %s", other, got[2])
 		}
