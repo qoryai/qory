@@ -53,14 +53,13 @@ func TestASessionThatWritesTheLockedChecksGetsTheWallsSettings(t *testing.T) {
 		`"Bash(git stash push --include-untracked -- ':/' ':!/[.]qory/*')"`,
 		`"Bash(git stash push --include-untracked -- ':/' ':!/[.]qory/* *)"`,
 		`"Bash(git stash push --include-untracked -- ':/' ':!/[.]qory/')"`,
-		`"Bash(git stash push --include-untracked -- ':/' ':!/.qory')"`,
 		`"Edit(/`+r.spec.Dir+`/**/.git/**)"`, `"Edit(//workspace/**/.git/**)"`, `"Edit(/`+r.spec.Dir+`/**)"`,
 		`/claude/plugin/skills/running-a-workflow/checks.cjs lock `+r.spec.Dir+`/.qory/artifacts/check-lock.json --inputs `,
 		`/claude/plugin/skills/running-a-workflow/checks.cjs lock /workspace/.qory/artifacts/check-lock.json --inputs `,
 		`"Bash(grep -r -n -I --exclude-from=`+m[1]+`/modules/core/skills/run-artifacts/secret-files.txt -- *)"`,
 		`/modules/core/skills/run-artifacts"`)
 	lacks(t, settings, `"Bash(/qory/qory artifact *)"`, `"Bash(/qory/qory artifact push *)"`, `checks.cjs *)"`,
-		`--exclude-from=$QORY_HARNESS_HOME`)
+		`--exclude-from=$QORY_HARNESS_HOME`, `':!/.qory'`)
 }
 
 // TestASessionThatWritesTheLockedChecksGetsTheRulesOfEachChangeRequestFolder is the run of

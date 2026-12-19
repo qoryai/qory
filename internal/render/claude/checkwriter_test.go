@@ -111,7 +111,6 @@ var theAllowList = []string{
 	"Bash(" + git + " status --porcelain --untracked-files=all)",
 	"Bash(" + git + " diff --name-only --no-renames *)",
 	"Bash(" + git + " stash push --include-untracked -- ':/' ':!/[.]qory/*')",
-	"Bash(" + git + " stash push --include-untracked -- ':/' ':!/.qory')",
 	"Bash(" + git + " reset --keep *)",
 	"Bash(find * -name .git -prune -o -type l -print)",
 	"Bash(find * -maxdepth 1 -name .git -prune -o -type l -print)",
@@ -379,6 +378,7 @@ var deniedForms = []string{
 	git + " stash push --include-untracked -- ':/' ':!/[.]qory'",
 	git + " stash push --include-untracked -- ':/' ':!/[.]qory/'",
 	git + " stash push -- ':/' ':!/.qory'",
+	git + " stash push --include-untracked -- ':/' ':!/.qory'",
 	git + " stash push -- ':/' ':!/[.]qory/*'",
 	git + " stash pop",
 	git + " stash drop",
@@ -439,7 +439,6 @@ var allowedForms = []string{
 	git + " diff --name-only --no-renames " + sha1,
 	git + " diff --name-only --no-renames " + sha256,
 	git + " stash push --include-untracked -- ':/' ':!/[.]qory/*'",
-	git + " stash push --include-untracked -- ':/' ':!/.qory'",
 	git + " reset --keep " + sha1,
 	git + " reset --keep " + sha256,
 }
@@ -472,8 +471,8 @@ func TestCheckWriterRulesDenyEachFormPastTheWall(t *testing.T) {
 
 // TestTheSessionStashesAndResetsOnlyAsStepBeginPrints checks the two commands that step
 // begin prints after a failed step: the stash of every change outside .qory, with
-// ':!/[.]qory/*' or with the earlier ':!/.qory', and the reset to a full commit id of 40 or
-// 64 hex digits. Another or a further pathspec, an option such as --hard, a name of a
+// ':!/[.]qory/*', and the reset to a full commit id of 40 or 64 hex digits. Another or a
+// further pathspec, the earlier ':!/.qory', an option such as --hard, a name of a
 // revision and another stash command are denied. A short id passes: a rule has no form for
 // a count of characters. Any text with no space in place of the * of ':!/[.]qory/*' passes:
 // a rule has no form for a literal *.
@@ -481,7 +480,6 @@ func TestTheSessionStashesAndResetsOnlyAsStepBeginPrints(t *testing.T) {
 	m := modelOf(checkWriterSettings(t, map[string]any{}))
 	for _, c := range []string{
 		"git stash push --include-untracked -- ':/' ':!/[.]qory/*'",
-		"git stash push --include-untracked -- ':/' ':!/.qory'",
 		"git reset --keep " + sha1,
 		"git reset --keep " + sha256,
 	} {
@@ -493,6 +491,7 @@ func TestTheSessionStashesAndResetsOnlyAsStepBeginPrints(t *testing.T) {
 		"git stash push --include-untracked -- ':/' ':!/src'",
 		"git stash push --include-untracked -- ':/'",
 		"git stash push --include-untracked",
+		"git stash push --include-untracked -- ':/' ':!/.qory'",
 		"git stash push --keep-index --include-untracked -- ':/' ':!/.qory'",
 		"git stash push --include-untracked -- ':/' ':!/[.]qory/*' ':!/src'",
 		"git stash push --include-untracked -- ':/' ':!/[.]qory/*' -- ':!/src'",
@@ -885,7 +884,6 @@ func TestEachChangeRequestFolderGetsTheStepEndTheStashAndTheReset(t *testing.T) 
 		" status --porcelain --untracked-files=all",
 		" diff --name-only --no-renames *",
 		" stash push --include-untracked -- ':/' ':!/[.]qory/*'",
-		" stash push --include-untracked -- ':/' ':!/.qory'",
 		" reset --keep *",
 	} {
 		for _, name := range requestPlaces.ChangeRequests {
@@ -936,7 +934,6 @@ func TestEachChangeRequestFolderGetsTheStepEndTheStashAndTheReset(t *testing.T) 
 		"git -C " + libDir + " diff --name-only --no-renames " + sha1,
 		"git -C .qory/change-requests/" + docs + " diff --name-only --no-renames " + sha256,
 		"git -C " + libDir + " stash push --include-untracked -- ':/' ':!/[.]qory/*'",
-		"git -C " + libDir + " stash push --include-untracked -- ':/' ':!/.qory'",
 		"git -C " + libDir + " reset --keep " + sha1,
 		"git -C .qory/change-requests/" + docs + " reset --keep " + sha256,
 	} {
@@ -993,6 +990,7 @@ func TestEachChangeRequestFolderGetsTheStepEndTheStashAndTheReset(t *testing.T) 
 		"git -C " + libDir + " reset --hard " + sha1,
 		"git -C " + libDir + " stash pop",
 		"git -C " + libDir + " stash push --include-untracked -- ':/'",
+		"git -C " + libDir + " stash push --include-untracked -- ':/' ':!/.qory'",
 		"git -C " + libDir + " stash push --include-untracked -- ':/' ':!/.qory' ':!/src'",
 		"git -C " + libDir + " stash push --include-untracked -- ':/' ':!/[.]qory/*' ':!/src'",
 		"git -C " + libDir + " stash push --include-untracked -- ':/' ':!/[.]qory'",
@@ -1032,10 +1030,8 @@ func TestTheStashTakesInNoSecondCommand(t *testing.T) {
 	m := modelOf(settings)
 	for _, git := range []string{"git", "git -C " + libDir} {
 		stash := git + " stash push --include-untracked -- ':/' ':!/[.]qory/"
-		for _, c := range []string{stash + "*'", git + " stash push --include-untracked -- ':/' ':!/.qory'"} {
-			if !m.bash(c) {
-				t.Errorf("the rules deny %q", c)
-			}
+		if c := stash + "*'"; !m.bash(c) {
+			t.Errorf("the rules deny %q", c)
 		}
 		for _, text := range []string{"'$(id)", "'`id`", "'&&id", "';id", "'|id", "'<x", "'>x", "'(id)"} {
 			for _, c := range []string{stash + text + "''", stash + text} {
