@@ -3173,6 +3173,11 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- The session that writes the locked checks may run `git stash push --include-untracked
+  -- ':/' ':!/[.]qory/*'`, in the checkout and in each change request folder, and still
+  the stash with `':!/.qory'`. This stash keeps every file of `.qory` out, tracked or not,
+  whether git ignores `/.qory` or not. Before, only the stash with `':!/.qory'` was
+  allowed, and where git ignores `/.qory` it exits 1 and leaves the changes in place.
 - After the compose that `qory run` prints when it stops at a path in the way (exit 4),
   the next `qory run` goes through. A run with no wall, no run key and no `--home` writes no
   links when `harness.links` is unset and the last compose at `.qory/harness` wrote none,

@@ -23,23 +23,35 @@ type CheckForm struct {
 const SecretFilesFolder = "modules/core/skills/run-artifacts"
 
 // The git commands of the session: the status of the checkout, the diff of the start commit,
-// whose last argument is the commit, and the reset to a commit that the checks script prints.
+// whose last argument is the commit, the stash of every change outside .qory, which ends
+// before the *' of ':!/[.]qory/*', and the reset to a commit that the checks script prints.
+// With git 2.55, only ':!/[.]qory/*' keeps every file of .qory out of the stash, tracked or
+// not, with git ignoring /.qory or not. Where git ignores /.qory, the stash with ':!/.qory'
+// exits 1 and leaves the changes in place. ':!/[.]qory/' stashes the files of .qory where
+// the checkout tracks files under .qory.
+//
+// shortcut: oldStashArgs is the stash that the harness writes up to its change to
+// ':!/[.]qory/*'; remove it when no harness writes ':!/.qory'.
 const (
-	statusArgs = " status --porcelain --untracked-files=all"
-	diffArgs   = " diff --name-only --no-renames"
-	gitStatus  = "git" + statusArgs
-	gitDiff    = "git" + diffArgs
-	gitReset   = "git reset --keep"
+	statusArgs   = " status --porcelain --untracked-files=all"
+	diffArgs     = " diff --name-only --no-renames"
+	stashArgs    = " stash push --include-untracked -- ':/' ':!/[.]qory/"
+	oldStashArgs = " stash push --include-untracked -- ':/' ':!/.qory'"
+	gitStatus    = "git" + statusArgs
+	gitDiff      = "git" + diffArgs
+	gitStash     = "git" + stashArgs
+	gitReset     = "git reset --keep"
 )
 
 // The git commands of the session in the folder of a change request other than ".": the
-// status and the diff with the arguments of [gitStatus] and [gitDiff], and the stash and the
-// reset as step begin prints them for that folder. {request} is the folder's name.
+// status, the diff and the stashes with the arguments of [gitStatus], [gitDiff] and
+// [gitStash], and the reset as step begin prints it for that folder. {request} is the
+// folder's name.
 const (
 	inRequest        = "git -C .qory/change-requests/{request}"
 	gitStatusRequest = inRequest + statusArgs
 	gitDiffRequest   = inRequest + diffArgs
-	gitStashRequest  = inRequest + " stash push --include-untracked -- ':/' ':!/.qory'"
+	gitStashRequest  = inRequest + stashArgs
 	gitResetRequest  = inRequest + " reset --keep"
 )
 
@@ -50,10 +62,16 @@ const (
 // Code; a revision of hex digits and : names no commit, so a reset to it fails.
 const notInACommitID = "ghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ~^@/._{}"
 
+// notInTheStash are the characters with which the * of the stash rule could take in a second
+// command or a redirect with no space before it, such as ':!/[.]qory/';id” or
+// ':!/[.]qory/'$(id)”. The stash as the skills write it has none of them.
+const notInTheStash = "$`&;|<>("
+
 // checkWriterForms are the commands of the session that writes the locked checks: the forms
 // of the checks script, the qory commands of the workflow, each in the one form that its
 // skills write, with the lock types pulled by name; the versions script's compare of
-// questions and its time, of a lock type's version and with no argument; the four git commands of the skills, as they write them; the two find lines
+// questions and its time, of a lock type's version and with no argument; the four git
+// commands of the skills, as they write them, with the stash in two forms; the two find lines
 // that list the links of a folder, one level of it or all of it, which every agent with a
 // shell types; and the three lines with which the agent that writes the checks lists and
 // searches files, as it has no Glob or Grep tool: ls -a of a folder, find of a name in a
@@ -62,7 +80,7 @@ const notInACommitID = "ghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ~^@/._{}"
 // $QORY_HARNESS_HOME: in don't-ask mode, Claude Code 2.1.346 denies a command with
 // $QORY_HARNESS_HOME, also when a rule contains it as typed. For each folder of a change
 // request other than ".", scope, freeze, run targeted and the end of the checks step with
-// --folder and its name, and the status, the diff, the stash and the reset in the folder. No
+// --folder and its name, and the status, the diff, the two stashes and the reset in the folder. No
 // form runs a command of the build plan other than the targeted and the locked checks;
 // [checkWriterDenied] are the forms that the session does not type.
 var checkWriterForms = []CheckForm{
@@ -111,11 +129,17 @@ var checkWriterForms = []CheckForm{
 	{"{versions} time", ""},
 	{gitStatus, ""},
 	{gitDiff + " *", "any one word typed with no leading -, such as HEAD~1, and a word in quotes"},
-	{"git stash push --include-untracked -- ':/' ':!/.qory'", ""},
+	{gitStash + "*'",
+		"any text with no space after [.]qory/, such as x, which leaves only .qory/x out of the stash; " +
+			"a space, and so a further pathspec, is denied"},
+	{"git" + oldStashArgs, ""},
 	{gitReset + " *", "a short commit id, such as 0123abc, a name of hex digits and -, and a word in quotes"},
 	{gitStatusRequest, ""},
 	{gitDiffRequest + " *", "any one word typed with no leading -, such as HEAD~1, and a word in quotes"},
-	{gitStashRequest, ""},
+	{gitStashRequest + "*'",
+		"any text with no space after [.]qory/, such as x, which leaves only .qory/x out of the stash; " +
+			"a space, and so a further pathspec, is denied"},
+	{inRequest + oldStashArgs, ""},
 	{gitResetRequest + " *", "a short commit id, such as 0123abc, a name of hex digits and -, and a word in quotes"},
 	{"find * -name .git -prune -o -type l -print",
 		"any text for the folder; a find action that runs, deletes or writes is denied"},
@@ -134,9 +158,12 @@ var checkWriterForms = []CheckForm{
 // check of a lock type, notes --tree, and run targeted with --commands or --artifacts, which
 // can run a table or a build plan that the session wrote, in "." and in each folder; each
 // find action that runs a command, deletes or writes a file, or reads the paths from a file;
-// git diff and git reset with an option or a second argument, such as --output=<file>; and
-// git reset to a commit with a character of [notInACommitID], such as HEAD~1 or main. The
-// diff and the reset in the folder of a change request get the rules of the diff and the
+// git diff and git reset with an option or a second argument, such as --output=<file>; the
+// stash with a space after [.]qory/, such as a further pathspec ':!/src', with nothing after
+// [.]qory/, or with a character of [notInTheStash] after [.]qory/; and git reset to a commit
+// with a character of [notInACommitID], such as HEAD~1 or main. ':!/[.]qory/' stashes the
+// files of .qory where the checkout tracks files under .qory. The diff, the stash and the
+// reset in the folder of a change request get the rules of the diff, the stash and the
 // reset. Each rule matches the command as typed, so a word in quotes or one that the shell
 // builds can pass it. A find rule also stops a word of a path that has the action's text,
 // such as tests-exec.
@@ -158,20 +185,25 @@ var checkWriterDenied = append([]string{
 	"find *-files0-from*",
 	gitDiff + " -*",
 	gitDiff + " * *",
+	gitStash + "* *",
+	gitStash + "'",
 	gitReset + " -*",
 	gitReset + " * *",
 	gitDiffRequest + " -*",
 	gitDiffRequest + " * *",
+	gitStashRequest + "* *",
+	gitStashRequest + "'",
 	gitResetRequest + " -*",
 	gitResetRequest + " * *",
-}, append(notACommit(gitReset), notACommit(gitResetRequest)...)...)
+}, slices.Concat(withACharOf(gitReset+" ", notInACommitID), withACharOf(gitResetRequest+" ", notInACommitID),
+	withACharOf(gitStash, notInTheStash), withACharOf(gitStashRequest, notInTheStash))...)
 
-// notACommit are the forms of prefix followed by a word with a character of
-// [notInACommitID], one form for each character.
-func notACommit(prefix string) []string {
+// withACharOf are the forms of prefix followed by text with a character of chars, one form
+// for each character.
+func withACharOf(prefix, chars string) []string {
 	var forms []string
-	for _, c := range notInACommitID {
-		forms = append(forms, prefix+" *"+string(c)+"*")
+	for _, c := range chars {
+		forms = append(forms, prefix+"*"+string(c)+"*")
 	}
 	return forms
 }
