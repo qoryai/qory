@@ -3182,6 +3182,9 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- The gateway now reports a run that it refuses as it starts to Qory Apiary, with the
+  refusal's code, such as `credential_conflict` when two credentials claim the same host
+  and path.
 - The session that writes the locked checks may run `git stash push --include-untracked
   -- ':/' ':!/[.]qory/*'`, in the checkout and in each change request folder. This stash
   keeps every file of `.qory` out, tracked or not, whether git ignores `/.qory` or not.

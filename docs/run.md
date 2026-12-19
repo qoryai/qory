@@ -7149,7 +7149,7 @@ Each of these stops the run before the agent starts:
 | `qory` | the integration plays no role `qory` expands |
 | Forager | the policy selects a credential the machine does not define |
 | Forager | the policy's argument does not match the credential's `argument` whole |
-| Forager | two credentials claim the same host |
+| Forager | two credentials claim the same host and path, `credential_conflict` |
 | Forager | under `enforce`, a host of a credential that the allow list does not cover |
 | Forager | the adapter does not answer within a minute, fails, or prints a document the Forager contract refuses |
 | Forager | the adapter's answer claims a host or a path above the entry's `hosts` and `paths` |
