@@ -11,6 +11,7 @@ import (
 
 	"github.com/qoryai/forager/event"
 	"github.com/qoryai/forager/session"
+	"github.com/qoryai/integrations/contracts"
 
 	"github.com/qoryai/qory/cmd"
 	"github.com/qoryai/qory/internal/proxygit/proxygittest"
@@ -168,10 +169,11 @@ func TestARunThatStartsAtAnEarlierRunsCommitRunsNoSuiteWhenHeadDoesNotMove(t *te
 	wants(t, r.out, "the full suite did not run: HEAD has no new commit\n")
 }
 
-// TestASuiteThatDidNotStartStillStopsTheReviewOfAnUnchangedCommit is a write run whose
-// session 1 makes no commit and whose after step does not start: the review join stops
-// with the text of a suite that did not start.
-func TestASuiteThatDidNotStartStillStopsTheReviewOfAnUnchangedCommit(t *testing.T) {
+// TestASuiteThatDidNotStartEndsTheRunBeforeTheReview is a write run whose session 1 makes no
+// commit and whose after step does not start: the run ends harness_invalid with the suite's
+// line, as after a fault file, and the review does not join.
+func TestASuiteThatDidNotStartEndsTheRunBeforeTheReview(t *testing.T) {
+	t.Cleanup(cmd.SetGOOS("linux"))
 	r, joins, _ := reviewRunWith(t, reviewCfg{writes: []int{}, result: func(func() string) func() (*session.Result, error) {
 		n := numbered()
 		return func() (*session.Result, error) {
@@ -186,8 +188,9 @@ func TestASuiteThatDidNotStartStillStopsTheReviewOfAnUnchangedCommit(t *testing.
 		t.Fatalf("%d joins, want 1\n%s", len(joins), r.out)
 	}
 	r.wantsClose(t, event.StateFailed, 1)
-	if r.err == nil || !strings.Contains(strings.ReplaceAll(r.err.Error(), "\n  ", " "), "The full suite of the pushed commit did not start, so the review did not start") {
-		t.Errorf("the error is %v, want the text of a suite that did not start\n%s", r.err, r.out)
+	r.wantsReason(t, string(contracts.EndCodeHarnessInvalid))
+	if r.err == nil || !strings.Contains(r.err.Error(), "The full suite's container did not start.") {
+		t.Errorf("the error is %v, want the line of a suite that did not start\n%s", r.err, r.out)
 	}
 }
 

@@ -12,7 +12,8 @@ import (
 type suiteKind int
 
 const (
-	// kindRed is a suite whose command ran and failed: the agent fixes the code.
+	// kindRed is a suite whose command ran and failed, whose command wrote the script's status
+	// file, or whose step reached its limit before the command: the agent fixes the code.
 	kindRed suiteKind = iota
 	// kindFixable is a suite that did not start for a cause the agent can fix, as a red hook.
 	kindFixable
@@ -20,8 +21,9 @@ const (
 	kindUnfixable
 )
 
-// suiteFault is why no suite runs after a session that qory set one for: the point of the
-// verdict. Its cause is outside the agent's reach, so it is a suite of [kindUnfixable].
+// suiteFault is why no suite runs after a session that qory set one for: its point's text is
+// the line of the fault that ends the run. Its cause is outside the agent's reach, so it is a
+// suite of [kindUnfixable].
 type suiteFault struct {
 	point runapi.Point
 }

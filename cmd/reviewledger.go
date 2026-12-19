@@ -1035,10 +1035,9 @@ type followed struct {
 
 // followVerdict sends the verdict of the stage after qory posted the findings of a check of
 // the session, p, as [roundVerdict] does for a review round. red is whether the check did
-// not pass, and unfixable whether its cause is one that the agent cannot fix. The verdict
-// that the session recorded, see [findingsRun.sessionVerdict], decides:
-//   - escalate, a kind that this qory does not know, or a red check that the agent cannot
-//     fix: nothing is sent, and escalates is true;
+// not pass. The verdict that the session recorded, see [findingsRun.sessionVerdict], decides:
+//   - escalate or a kind that this qory does not know, under a red check: nothing is sent,
+//     and escalates is true;
 //   - another verdict than passed: it stands;
 //   - passed or none: changes-requested with no points while the stage has an open blocking
 //     finding. With none left, passed when the session ended clean, as clean is true, with
@@ -1047,12 +1046,12 @@ type followed struct {
 //     open. A session that failed, timed out or was stopped gets no passed. A passed that
 //     the run API refuses for an open blocking finding is sent again as changes-requested.
 //
-// After qory posted escalate for the session, a red check escalates too, and any other
-// check sends nothing.
+// After an escalate of the session, a red check escalates too, and any other check sends
+// nothing.
 // qory does not send the verdict that it sent after the session already. A session that
 // does not judge the work, see [workflowJudges], gets no verdict: a later workflow of the
 // stage judges it. Nor does a review join, whose round sends its verdict.
-func (f *findingsRun) followVerdict(ctx context.Context, p *checkPost, red, unfixable, judges, clean bool, tries int) (followed, error) {
+func (f *findingsRun) followVerdict(ctx context.Context, p *checkPost, red, judges, clean bool, tries int) (followed, error) {
 	if f.sent == runapi.VerdictEscalate {
 		return followed{escalates: red}, nil
 	}
@@ -1065,7 +1064,7 @@ func (f *findingsRun) followVerdict(ctx context.Context, p *checkPost, red, unfi
 		return followed{}, err
 	}
 	switch {
-	case red && (unfixable || agent != nil && (agent.verdict == runapi.VerdictEscalate || !verdictformat.Known(agent.verdict))):
+	case red && agent != nil && (agent.verdict == runapi.VerdictEscalate || !verdictformat.Known(agent.verdict)):
 		f.sent = runapi.VerdictEscalate
 		return followed{escalates: true}, nil
 	case agent != nil && agent.verdict != runapi.VerdictPassed:

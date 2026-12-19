@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/qoryai/forager/event"
@@ -38,19 +37,14 @@ func launchFaultRun(t *testing.T, h helperRun, test string, noGit bool) {
 	*h.suiteRun = *r
 }
 
-// TestACauseOutsideTheAgentsReachPostsEscalate: a session folder with no .git folder, a start
-// commit that cannot be read and an after step that qory cannot make post escalate with the
-// point.
-func TestACauseOutsideTheAgentsReachPostsEscalate(t *testing.T) {
+// TestACauseOutsideTheAgentsReachIsAFault: a session folder with no .git folder, a start
+// commit that cannot be read and an after step that qory cannot make post nothing and end the
+// run as a fault of the harness with the point's line.
+func TestACauseOutsideTheAgentsReachIsAFault(t *testing.T) {
 	h := newHelper(t)
 	launchFaultRun(t, h, "make test", true)
-	if _, err := h.after(nil, succeeded); err != nil {
-		t.Fatal(err)
-	}
-	want := `{"verdict":"escalate","points":[{"text":"` + textFaultNoGit + `","action":"run_again"}]}`
-	if posted := h.api.verdicts(); len(posted) != 1 || posted[0] != want {
-		t.Errorf("no .git: posted %q, want %s", posted, want)
-	}
+	got, err := h.after(nil, succeeded)
+	wantsSuiteFault(t, h, got, err, textFaultNoGit)
 	for name, c := range map[string]struct {
 		err  error
 		text string
@@ -61,13 +55,8 @@ func TestACauseOutsideTheAgentsReachPostsEscalate(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := newHelper(t)
 			h.fault = faultOf(c.err)
-			if _, err := h.after(nil, succeeded); err != nil {
-				t.Fatal(err)
-			}
-			want := `{"verdict":"escalate","points":[{"text":"` + c.text + `","action":"run_again"}]}`
-			if posted := h.api.verdicts(); len(posted) != 1 || posted[0] != want {
-				t.Errorf("posted %q, want %s", posted, want)
-			}
+			got, err := h.after(nil, succeeded)
+			wantsSuiteFault(t, h, got, err, shownLine(c.text))
 		})
 	}
 }
@@ -83,69 +72,38 @@ func TestASessionThatDidNotSucceedPostsNothingForALaunchCause(t *testing.T) {
 	}
 }
 
-// TestACauseOverAChangesRequestedOfTheAgent: a cause posts escalate with the agent's points,
-// the point and the agent's track; 20 points post nothing.
-func TestACauseOverAChangesRequestedOfTheAgent(t *testing.T) {
-	const track = `,"track":{"id":"small","reason":"One file."}`
-	point := func(i int) string { return `{"text":"Point ` + string(rune('0'+i)) + `.","action":"run_again"}` }
-	agent := `{"verdict":"changes-requested","points":[` + point(1) + `]` + track + `}`
-	twenty := make([]string, 20)
-	for i := range twenty {
-		twenty[i] = `{"text":"P","action":"run_again"}`
-	}
-	unfixable := `{"text":"` + textFaultNoGit + `","action":"run_again"}`
-	for _, c := range []struct {
-		name, agent, want string
-	}{
-		{"a cause", agent, `{"verdict":"escalate","points":[` + point(1) + `,` + unfixable + `]` + track + `}`},
-		{"a cause with 20 points", `{"verdict":"changes-requested","points":[` + strings.Join(twenty, ",") + `]}`, ""},
+// TestACauseUnderAnyVerdictIsAFault: under each verdict of the agent, a cause outside its
+// reach posts nothing and ends the run as a fault of the harness.
+func TestACauseUnderAnyVerdictIsAFault(t *testing.T) {
+	for name, agent := range map[string]string{
+		"passed":            `{"verdict":"passed"}`,
+		"changes-requested": `{"verdict":"changes-requested","points":[{"text":"Point 1.","action":"run_again"}],"track":{"id":"small","reason":"One file."}}`,
+		"escalate":          `{"verdict":"escalate","points":[{"text":"Pick one.","action":"answer","question":"q1"}]}`,
+		"an unknown kind":   `{"verdict":"approve-spend","points":[{"text":"Point 1.","action":"run_again"}]}`,
 	} {
-		t.Run(c.name, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			h := newHelper(t)
-			h.api.add(fakeVersion{artifact: "verdict", name: "main", number: 1, runID: "r1", file: "verdict.json", content: c.agent})
+			h.api.add(fakeVersion{artifact: "verdict", name: "main", number: 1, runID: "r1", file: "verdict.json", content: agent})
 			h.fault = noGitFault()
-			if got, err := h.after(nil, succeeded); err != nil || got != succeeded {
-				t.Errorf("outcome %+v, error %v", got, err)
-			}
-			posted := h.api.verdicts()
-			switch {
-			case c.want == "" && len(posted) != 0:
-				t.Errorf("posted %q, want nothing", posted)
-			case c.want != "" && (len(posted) != 1 || posted[0] != c.want):
-				t.Errorf("posted %q, want %s", posted, c.want)
-			}
+			got, err := h.after(nil, succeeded)
+			wantsSuiteFault(t, h, got, err, textFaultNoGit)
 		})
 	}
 }
 
-// TestASessionWhoseAfterStepDidNotRunPostsEscalate: the session succeeded and Result.After is
-// nil: qory posts escalate with "The full suite did not run: ...", also over an escalate of the
-// agent, where it adds the point.
-func TestASessionWhoseAfterStepDidNotRunPostsEscalate(t *testing.T) {
-	for _, c := range []struct{ name, agent, want string }{
-		{"no verdict", "", `{"verdict":"escalate","points":[{"text":"The full suite did not run: the run closed before the after step.","action":"run_again"}]}`},
-		{"a passed verdict", `{"verdict":"passed"}`, `{"verdict":"escalate","points":[{"text":"The full suite did not run: the run closed before the after step.","action":"run_again"}]}`},
-		{"an escalate", `{"verdict":"escalate","points":[{"text":"Pick.","action":"answer","question":"q1"}]}`, `{"verdict":"escalate","points":[{"text":"Pick.","action":"answer","question":"q1"},{"text":"The full suite did not run: the run closed before the after step.","action":"run_again"}]}`},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			h := newHelper(t)
-			if c.agent != "" {
-				h.api.add(fakeVersion{artifact: "verdict", name: "main", number: 1, runID: "r1", file: "verdict.json", content: c.agent})
-			}
-			if got, err := h.after(nil, succeeded); err != nil || got != succeeded {
-				t.Errorf("outcome %+v, error %v", got, err)
-			}
-			if posted := h.api.verdicts(); len(posted) != 1 || posted[0] != c.want {
-				t.Errorf("posted %q, want %s", posted, c.want)
-			}
-		})
-	}
+// TestASessionWhoseAfterStepDidNotRunIsAFault: the session succeeded and Result.After is
+// nil: qory posts nothing and ends the run as a fault of the harness with "The full suite did
+// not run: ...".
+func TestASessionWhoseAfterStepDidNotRunIsAFault(t *testing.T) {
+	h := newHelper(t)
+	got, err := h.after(nil, succeeded)
+	wantsSuiteFault(t, h, got, err, textPointNoAfter)
 }
 
 // TestTheCapBeforeTheCommandIsNotStartedAndTheCapAfterItIsRed: a step cut at the cap with no `ran` status
-// file never reached the command: qory posts escalate with "The full suite did not start: ..." and, over
-// a changes-requested of the agent, escalate with the agent's points. A step cut at the cap after the
-// command started posts changes-requested with "did not finish".
+// file never reached the command: qory posts changes-requested with "The full suite did not start: ...",
+// and nothing over a changes-requested of the agent, as for a red suite. A step cut at the cap after
+// the command started posts changes-requested with "did not finish".
 func TestTheCapBeforeTheCommandIsNotStartedAndTheCapAfterItIsRed(t *testing.T) {
 	cut := session.AfterResult{Step: 2, State: event.StateCancelled, Reason: event.ReasonTimeout, ExitCode: 143}
 	const notStarted = `{"text":"The full suite did not start: the after step used its 7 minutes before the command.","action":"run_again"}`
@@ -154,9 +112,8 @@ func TestTheCapBeforeTheCommandIsNotStartedAndTheCapAfterItIsRed(t *testing.T) {
 		name, agent, want string
 		ran               bool
 	}{
-		{"before the command", "", `{"verdict":"escalate","points":[` + notStarted + `]}`, false},
-		{"before the command, over a changes-requested", `{"verdict":"changes-requested","points":[{"text":"x","action":"run_again"}]}`,
-			`{"verdict":"escalate","points":[{"text":"x","action":"run_again"},` + notStarted + `]}`, false},
+		{"before the command", "", `{"verdict":"changes-requested","points":[` + notStarted + `]}`, false},
+		{"before the command, over a changes-requested", `{"verdict":"changes-requested","points":[{"text":"x","action":"run_again"}]}`, "", false},
 		{"after the command started", "", `{"verdict":"changes-requested","points":[` + red + `]}`, true},
 		{"after the command started, over a changes-requested", `{"verdict":"changes-requested","points":[{"text":"x","action":"run_again"}]}`, "", true},
 	} {
@@ -184,9 +141,35 @@ func TestTheCapBeforeTheCommandIsNotStartedAndTheCapAfterItIsRed(t *testing.T) {
 	}
 }
 
+// TestTheCapBeforeTheCommandLeavesAnEscalate: over the agent's escalate, a step cut at the cap
+// before the command posts nothing, as a red suite does, and the run keeps its outcome.
+func TestTheCapBeforeTheCommandLeavesAnEscalate(t *testing.T) {
+	h := newHelper(t)
+	h.api.add(fakeVersion{artifact: "verdict", name: "main", number: 1, runID: "r1", file: "verdict.json",
+		content: `{"verdict":"escalate","points":[{"text":"Pick one.","action":"answer","question":"q1"}]}`})
+	writeEvents(t, h.runDir, afterStarted(3, 2), afterExited(4, 2))
+	cut := session.AfterResult{Step: 2, State: event.StateCancelled, Reason: event.ReasonTimeout, ExitCode: 143}
+	if got, err := h.after(&cut, succeeded); err != nil || got != succeeded {
+		t.Errorf("outcome %+v, error %v", got, err)
+	}
+	if posted := h.api.verdicts(); len(posted) != 0 {
+		t.Errorf("posted %q, want nothing", posted)
+	}
+}
+
+// TestTwoCausesBeforeTheCommandAreRed: a status that the suite's command wrote and the cap
+// before the command are causes that the agent can fix; another suite that did not start is
+// not.
+func TestTwoCausesBeforeTheCommandAreRed(t *testing.T) {
+	notStarted := suite.Outcome{State: suite.Failed}
+	if !unfixable(notStarted, false) || unfixable(notStarted, true) || unfixable(suite.Outcome{State: suite.Timeout}, false) {
+		t.Error("want only a suite that did not start, with no status of its command and before the cap, unfixable")
+	}
+}
+
 // TestAnUnreadableStatusFileUnderTheCapIsNotStarted: a status file that qory cannot read, here a
 // folder in its place, is no `ran` record, so a step cut at the cap fails closed as a suite that
-// did not start, with escalate.
+// did not start, as a red suite.
 func TestAnUnreadableStatusFileUnderTheCapIsNotStarted(t *testing.T) {
 	h := newHelper(t)
 	if err := os.MkdirAll(filepath.Join(h.workspace, ".git/qory-suite/status"), 0o755); err != nil {
@@ -196,7 +179,7 @@ func TestAnUnreadableStatusFileUnderTheCapIsNotStarted(t *testing.T) {
 	if got, err := h.after(&cut, succeeded); err != nil || got != succeeded {
 		t.Fatalf("outcome %+v, error %v", got, err)
 	}
-	want := `{"verdict":"escalate","points":[{"text":"The full suite did not start: the after step used its 7 minutes before the command.","action":"run_again"}]}`
+	want := `{"verdict":"changes-requested","points":[{"text":"The full suite did not start: the after step used its 7 minutes before the command.","action":"run_again"}]}`
 	if posted := h.api.verdicts(); len(posted) != 1 || posted[0] != want {
 		t.Errorf("posted %q, want %s", posted, want)
 	}

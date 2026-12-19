@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -192,10 +193,9 @@ func TestAFaultFileStartsNoLaterSession(t *testing.T) {
 }
 
 // TestAFaultFileSkipsTheFullSuite is a run with the full suite whose session leaves a fault
-// file: qory posts no verdict for the suite, removes the suite's folder in .git, and the run
-// closes harness_invalid. The same run
-// with no fault file posts a verdict for its suite, which did not start here: no gate
-// approved the plan.
+// file: qory posts no verdict for the suite, prints no suite line, removes the suite's folder
+// in .git, and the run closes harness_invalid. The same run with no fault file judges its
+// suite, which did not run here, and closes harness_invalid with the suite's line.
 func TestAFaultFileSkipsTheFullSuite(t *testing.T) {
 	for name, fault := range map[string]bool{"fault file": true, "no fault file": false} {
 		t.Run(name, func(t *testing.T) {
@@ -224,18 +224,41 @@ func TestAFaultFileSkipsTheFullSuite(t *testing.T) {
 			if _, err := os.Lstat(suiteFolder); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("the suite folder %s is still there: %v", suiteFolder, err)
 			}
+			r.wantsReason(t, string(contracts.EndCodeHarnessInvalid))
+			if posted != 0 {
+				t.Errorf("posted %q, want no verdict\n%s", *verdicts, r.out)
+			}
+			// Without the fault file, the suite is judged: its after step did not run.
+			const suiteLine = "The full suite did not run: the run closed before the after step."
 			if fault {
-				r.wantsReason(t, string(contracts.EndCodeHarnessInvalid))
-				if posted != 0 {
-					t.Errorf("posted %q, want no verdict\n%s", *verdicts, r.out)
-				}
+				lacks(t, r.out, suiteLine)
 				return
 			}
-			if posted == 0 {
-				t.Errorf("posted no verdict for the suite, want one\n%s", r.out)
-			}
+			wants(t, r.out, suiteLine)
 		})
 	}
+}
+
+// TestASuiteThatCannotRunUnderTheAgentsEscalateEndsTheRunHarnessInvalid is a session that
+// commits and escalates, whose after step did not run: qory posts no verdict for the suite,
+// pushes nothing, stores no version, and the run closes failed with harness_invalid, exit 1,
+// as after a fault file, with the suite's line in the push step's log and in qory run's
+// output.
+func TestASuiteThatCannotRunUnderTheAgentsEscalateEndsTheRunHarnessInvalid(t *testing.T) {
+	p := newPushRepo(t, "write")
+	t.Cleanup(cmd.SetFullSuite(true))
+	verdicts := verdictAPI(p)
+	p.api.addRunVersion("verdict", "verdict.json", []byte(`{"verdict":"escalate","points":[{"text":"Pick one.","action":"answer","question":"q1"}]}`))
+	r := p.run(t, writesAndCommits(t), nil)
+	r.wantsClose(t, event.StateFailed, 1)
+	r.wantsReason(t, string(contracts.EndCodeHarnessInvalid))
+	p.api.mu.Lock()
+	posted := slices.Clone(*verdicts)
+	p.api.mu.Unlock()
+	if len(posted) != 0 {
+		t.Errorf("posted %q, want no verdict\n%s", posted, r.out)
+	}
+	wantsNothingKept(t, p, r, "The full suite did not run: the run closed before the after step.")
 }
 
 // TestAFaultFileRunsNoHookAtTheSessionsEnd is a run with a hook at the end of its workflow
@@ -316,8 +339,8 @@ func TestTheSuiteScriptSkipsAFaultFileThatQoryReads(t *testing.T) {
 
 // TestASkippedStatusThatTheSuitesCommandWroteIsNoPassedSuite is a session that moved HEAD,
 // whose after step exited 0 with the status file "skipped", as the suite's command can write
-// it: HEAD is not the tested commit, so qory counts no skip and posts an escalate that names
-// the cause.
+// it: HEAD is not the tested commit, so qory counts no skip and posts the changes-requested of
+// a red suite that names the cause.
 func TestASkippedStatusThatTheSuitesCommandWroteIsNoPassedSuite(t *testing.T) {
 	api := newSuiteAPI(t, http.StatusCreated)
 	t.Cleanup(cmd.SetGOOS("linux"))
@@ -326,7 +349,7 @@ func TestASkippedStatusThatTheSuitesCommandWroteIsNoPassedSuite(t *testing.T) {
 	if err != nil || closed.State != event.StateSucceeded {
 		t.Fatalf("%v, closed %+v\n%s", err, closed, out)
 	}
-	want := `{"verdict":"escalate","points":[{"text":"The agents' tests changed the full suite's result, so Qory can't trust it.","action":"run_again","fix":"Run another round to have them fix it."}]}`
+	want := `{"verdict":"changes-requested","points":[{"text":"The agents' tests changed the full suite's result, so Qory can't trust it.","action":"run_again","fix":"Run another round to have them fix it."}]}`
 	if posted := api.posted(); len(posted) != 1 || posted[0] != want {
 		t.Errorf("posted %q, want %s\n%s", posted, want, out)
 	}

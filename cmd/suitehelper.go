@@ -694,7 +694,9 @@ func (r *suiteRun) judgeFolders(end suite.End, step int) suite.Outcome {
 // after judges the suite, writes its result, and posts the verdict of a suite that did not pass
 // when no result file is named, before the push step. A red suite leaves the run's outcome. A
 // post that fails closes the run failed, with the end code of its error, see [endCodeOf], and
-// with no end code when a stop or a limit cut it.
+// with no end code when a stop or a limit cut it. A suite whose cause is outside the agent's
+// reach posts no verdict: after the suite's finding, it returns out and a [*harnessFault] with
+// the suite's line, and qory run then ends the run as after a fault file of the harness.
 func (r *suiteRun) after(ctx, again context.Context, limit time.Time, res *session.Result, out session.Outcome) (session.Outcome, error) {
 	if r == nil {
 		return out, nil
@@ -759,9 +761,15 @@ func (r *suiteRun) after(ctx, again context.Context, limit time.Time, res *sessi
 			p := suitePointIn(got, hosts, r.minutes, suiteText{folders: len(r.running()) > 0, at: r.at})
 			point = &p
 		}
-		if got.NotStarted() {
+		if unfixable(got, ownStatus) {
 			kind = kindUnfixable
 		}
+	}
+	// cause is the point of the first suite whose cause is outside the agent's reach, nil
+	// for none: the line of the fault that closes the run.
+	var cause *runapi.Point
+	if kind == kindUnfixable {
+		cause = point
 	}
 	// points are the points of the verdict: the working folder's, then each folder's that
 	// does not repeat the cause of the working folder's, and kind the kind of the worst.
@@ -781,6 +789,9 @@ func (r *suiteRun) after(ctx, again context.Context, limit time.Time, res *sessi
 			continue
 		}
 		f.shown = true
+		if k == kindUnfixable && cause == nil {
+			cause = p
+		}
 		if len(points) == 0 || k > kind {
 			kind = k
 		}
@@ -841,8 +852,11 @@ func (r *suiteRun) after(ctx, again context.Context, limit time.Time, res *sessi
 	if err != nil {
 		return fail(err.Error(), err)
 	}
+	if kind == kindUnfixable {
+		return out, &harnessFault{shownLine(cause.Text)}
+	}
 	if ledger != nil {
-		line, escalates, err := r.followLedger(postCtx, ledger, len(points) > 0, kind == kindUnfixable, true, maxSubmissionTries)
+		line, escalates, err := r.followLedger(postCtx, ledger, len(points) > 0, true, maxSubmissionTries)
 		if err != nil {
 			return fail(fmt.Sprintf(textSuiteNoPost, shownError(err)), err)
 		}
@@ -905,8 +919,8 @@ func (r *suiteRun) endedLine(got suite.Outcome) string {
 // [findingsRun.followVerdict], for a session that ended clean when clean is true, and
 // returns the line for what it did, "" for nothing. escalates is true when the caller posts
 // the suite's verdict with [suiteRun.post].
-func (r *suiteRun) followLedger(ctx context.Context, ledger *checkPost, red, unfixable, clean bool, tries int) (line string, escalates bool, err error) {
-	fw, err := r.findings.followVerdict(ctx, ledger, red, unfixable, r.judges, clean, tries)
+func (r *suiteRun) followLedger(ctx context.Context, ledger *checkPost, red, clean bool, tries int) (line string, escalates bool, err error) {
+	fw, err := r.findings.followVerdict(ctx, ledger, red, r.judges, clean, tries)
 	switch {
 	case err != nil:
 		return "", false, err
@@ -943,10 +957,17 @@ func (r *suiteRun) folderPoint(f *folderRun, refused func() suite.Refused) (*run
 	default:
 		return nil, kind
 	}
-	if f.got.NotStarted() {
+	if unfixable(f.got, f.got.Owned) {
 		kind = kindUnfixable
 	}
 	return &p, kind
+}
+
+// unfixable reports whether a suite that ended as got did not start for a cause outside the
+// agent's reach. A status that the suite's command wrote, owned, and the time limit reached
+// before the command are causes that the agent can fix.
+func unfixable(got suite.Outcome, owned bool) bool {
+	return got.NotStarted() && !owned && got.State != suite.Timeout
 }
 
 // saidFolder prints the line of qory run for the suite of folder f, as [suiteRun.after] does
@@ -1086,7 +1107,7 @@ func (r *suiteRun) cut(ctx, again context.Context, limit time.Time, points []run
 	posted, escalates := "", true
 	var err error
 	if ledger != nil {
-		posted, escalates, err = r.followLedger(verdictCtx, ledger, true, false, false, 1)
+		posted, escalates, err = r.followLedger(verdictCtx, ledger, true, false, 1)
 	}
 	if err == nil && escalates {
 		r.extra = points[1:]
@@ -1118,6 +1139,8 @@ func endedLineIn(got suite.Outcome, name string) string {
 
 // post posts the verdict for a suite that did not pass, with at most tries requests, and returns
 // the line for what it posted, "" for nothing. The rules by prior verdict are in docs/run.md.
+// Over the agent's escalate it posts nothing: the next run's after step runs the suite again.
+// A suite of [kindUnfixable] posts no verdict, see [suiteRun.after].
 // more are points after point, which the red hooks of a session add, see [sessionHooks.post].
 func (r *suiteRun) post(ctx context.Context, point runapi.Point, kind suiteKind, tries int, more ...runapi.Point) (string, error) {
 	httpClient, base, err := r.run.RunAPI()
@@ -1136,19 +1159,13 @@ func (r *suiteRun) post(ctx context.Context, point runapi.Point, kind suiteKind,
 	verdict, points := runapi.VerdictChangesRequested, []runapi.Point{point}
 	switch {
 	case agent == nil || agent.verdict == runapi.VerdictPassed:
-		if kind == kindUnfixable {
-			verdict = runapi.VerdictEscalate
-		}
-	case agent.verdict == runapi.VerdictEscalate || !verdictformat.Known(agent.verdict):
+	case agent.verdict == runapi.VerdictEscalate || kind == kindRed && verdictformat.Known(agent.verdict):
+		return fmt.Sprintf(textSuiteStands, agent.verdict), nil
+	case !verdictformat.Known(agent.verdict):
 		// A kind that this qory does not know stops at a person, as escalate does.
 		verdict, points = runapi.VerdictEscalate, append(agent.points, point)
-	case kind == kindRed:
-		return fmt.Sprintf(textSuiteStands, agent.verdict), nil
 	default:
 		verdict, points = runapi.VerdictChangesRequested, append(agent.points, point)
-		if kind == kindUnfixable {
-			verdict = runapi.VerdictEscalate
-		}
 	}
 	points = append(points, more...)
 	if len(points) > maxVerdictPoints {
@@ -1211,12 +1228,11 @@ func suitePointIn(got suite.Outcome, refused suite.Refused, minutes int, w suite
 }
 
 // buildPoint is the point of [suitePointIn]. Its fix points to refused connections when the
-// step had one, or when the run's events are not here, as in a run from Qory Apiary, whose
-// gateway keeps the proxy's refusals, and the exit status is not 126 or 127, a command that
-// could not run or was not found.
+// step had one in the run's events here. A run from Qory Apiary has none here: its gateway
+// keeps the proxy's refusals.
 func buildPoint(got suite.Outcome, refused suite.Refused, minutes int, w suiteText) runapi.Point {
 	p := runapi.Point{Text: pointLine(got, refused, minutes, w), Action: "run_again"}
-	if !got.NotStarted() && (refused.Denied > 0 || (!refused.Local && got.ExitCode != 126 && got.ExitCode != 127)) {
+	if !got.NotStarted() && refused.Denied > 0 {
 		p.Fix = textPointDenied
 	}
 	return p

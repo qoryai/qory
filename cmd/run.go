@@ -2907,6 +2907,10 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					out, suiteErr = suites.after(ctx, again, suiteLimit, res, out)
 					lastSuite = suites.kept(ctx, lastSuite)
 					lastStarts = suites.started(lastStarts)
+					// A suite that could not run ends the run as a fault file does.
+					if errors.As(suiteErr, new(*harnessFault)) {
+						sessionFault, suiteErr = suiteErr, nil
+					}
 				} else {
 					suites.clearAfterFault()
 				}

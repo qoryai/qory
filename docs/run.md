@@ -4887,6 +4887,12 @@ line, or has a control character`, `the file is a link, or not a regular file` a
 has more than 10485760 bytes`. A `.qory` or an outbox that is not a folder or that is a link
 has no fault file. A review session has no outbox, so qory reads no fault file after it.
 
+A full suite that did not start or did not run, with a cause the agent cannot fix, ends the
+run the same way, whatever the agent's verdict: qory posts no verdict for the suite, and the
+suite's line, such as `The full suite did not run: the run closed before the
+after step.`, takes the place of both lines above. A run with findings has posted the suite's
+finding by then.
+
 A run with neither a run code nor a run key that has a submit program reads the file in its
 copy once the session ends. With the file there, the run's commits come
 back to your repository, and qory runs no push check, pushes nothing and starts no program.
@@ -6202,9 +6208,9 @@ of qory:
    tested commit or the start commit, or has no commit. Any other `skipped` was
    written by the suite's own command, which the script cannot stop: qory takes the suite
    as one that did not start, prints `The full suite's command wrote its status to
-   .git/qory-suite, so qory could not trust the suite's result.` and posts `escalate` with
-   the point `The agents' tests changed the full suite's result, so Qory can't trust it.`
-   and the fix `Run another round to have them fix it.`
+   .git/qory-suite, so qory could not trust the suite's result.` and posts the verdict of a
+   red suite with the point `The agents' tests changed the full suite's result, so Qory
+   can't trust it.` and the fix `Run another round to have them fix it.`
 4. Otherwise it runs `git clone --no-local --no-hardlinks --no-checkout` of the workspace
    into a new folder of the container, then checks out HEAD there. The clone does not copy
    the workspace's `.git/config`. The script runs each of its git commands, the read of
@@ -6286,37 +6292,30 @@ stands. A suite that did not pass makes qory post a verdict through the run API.
 verdict never has the agent's `stage`, which comes only with `passed`.
 
 This section is for a run with no findings. A run with findings posts the finding `suite`,
-then the verdict from the findings; the tables below hold for it only over `escalate`, and
-for a cause the agent cannot fix.
+then the verdict from the findings; the table below holds for it only over `escalate`, and
+a cause the agent cannot fix ends it as below.
 
-A red suite, whose command ran (`failed` or `timeout`):
+A red suite, whose command ran (`failed` or `timeout`), whose command wrote the status file,
+or whose step reached its limit before the script wrote `ran <commit>`:
 
 | The agent's newest verdict in this run | What qory posts |
 |---|---|
 | none, or `passed` | `changes-requested` with one point |
-| `changes-requested` | nothing: the verdict stands |
-| `escalate` with up to 19 points | the same `escalate` and `track`, with that point added |
-| `escalate` with 20 points | nothing: the verdict stands, and qory prints `the verdict of the agent has 20 points already, so qory adds none for the full suite` |
+| `changes-requested` or `escalate` | nothing: the verdict stands, since the next run's after step runs the suite again |
 | another kind, which only a later version of the verdict format has, with up to 19 points | `escalate` with the agent's points and `track`, and that point added |
 | another kind with 20 points | nothing: the verdict stands, and qory prints `the verdict of the agent has 20 points already, so qory adds none for the full suite` |
 
 A suite that did not start or did not run, with a cause the agent cannot fix: the after step
-could not run or the script ended before the command (exit 70, 71, 72 or another status, or -1), or the step
-reached its limit before the script wrote `ran <commit>`,
+could not run or the script ended before the command (exit 70, 71, 72 or another status, or -1),
 the session's folder has no `.git` folder, qory could not read the start commit, or the session succeeded and its after step did not run
-because the run closed.
+because the run closed. Whatever the agent's verdict, qory posts nothing for it, and the run
+ends as after a fault file of the harness, with the suite's line as the reason (see [A fault
+file of the harness](#a-fault-file-of-the-harness)). So does a run in which any suite of a
+change request folder has such a cause.
 
 A session that left a fault file in the outbox gets no suite verdict: qory reads no result of
 the suite, prints no suite line and posts nothing for it, also when the after step ran the
 command (see [A fault file of the harness](#a-fault-file-of-the-harness)).
-
-| The agent's newest verdict in this run | What qory posts |
-|---|---|
-| none, or `passed` | `escalate` with one point, and the agent's `track` |
-| `escalate` | the same `escalate` and `track`, with that point added |
-| `changes-requested` | `escalate` with the agent's points and `track`, and that point added |
-| another kind, which only a later version of the verdict format has | `escalate` with the agent's points and `track`, and that point added |
-| 20 points already | nothing: the verdict stands, and qory prints `the verdict of the agent has 20 points already, so qory adds none for the full suite` |
 
 An `escalate` has no `go_back` point: in each `escalate` that qory posts with the agent's
 points, a `go_back` point has the action `run_again`, with its `text` and `fix`. A point
@@ -6374,10 +6373,9 @@ order of preference:
   after the command started.
 - `The full suite failed: its command exited with status <n>.`
 
-The fix is `Refused connections: the run's Connections tab, Denied.` for a red suite, when the run's
-events are not in the run's folder, as with a separate gateway, or when the after step had a
-refused connection. With the events not in the run's folder, a suite whose command exited with 126
-or 127, a command that could not run or was not found, gets no fix.
+The fix is `Refused connections: the run's Connections tab, Denied.` for a red suite whose after
+step had a refused connection in `events.jsonl` of the run's folder. A run from Qory Apiary has
+none there, since its gateway keeps the refusals, so its point has no fix.
 
 **Suite result file.** For each session whose after step ran, apart from a `skipped` one,
 qory writes a suite result file in the run's folder, in
@@ -6600,12 +6598,12 @@ or red by its report, see [Agent hooks](#agent-hooks). Also:
   wall.`; no hook runs on this machine.
 
 In a run with findings, a red required hook raises its finding, and qory sends the verdict
-from the findings, as for the suite. In a run with no findings, or over the agent's
-`escalate`: when a required hook is red, qory posts `changes-requested` with one `run_again` point per red
+from the findings, as for the suite. In a run with no findings: when a required hook is red,
+qory posts `changes-requested` with one `run_again` point per red
 hook, such as `The hook check-licences.sh failed: it exited with status 1.`, by the rules of the
 full suite for a cause that the agent can fix: over no verdict or `passed`, the hooks' points; over
-the agent's `changes-requested`, the agent's points and the hooks'; an `escalate` stays
-`escalate`, with the hooks' points added. A verdict has at most 20 points: past 20 red hooks the
+the agent's `changes-requested`, the agent's points and the hooks'; over the agent's
+`escalate`, nothing. A verdict has at most 20 points: past 20 red hooks the
 first 20 count. When the agent's points and the hooks' pass 20, qory posts nothing: `qory posted no
 verdict for the red hooks: with the agent's points, it would pass 20 points`. A hook with
 `required: false` changes no verdict. When the post of the hooks' verdict fails, the run closes
@@ -8678,11 +8676,12 @@ qory sends no verdict after a post that failed.
   stage's open blocking findings, by the verdict that the session recorded:
   `changes-requested` with no points over `passed` or none while one is open; `passed`
   when none is left, the session recorded none, and the post closed a blocking finding;
-  nothing over `changes-requested`. Over `escalate`, or for a suite whose cause the agent
-  cannot fix, qory posts the suite's or the hooks' verdict as in a run with no findings.
-  qory sends each verdict once per session. For a session whose workflow has `judges:
-  false`, qory posts the findings of the suite and the hooks and sends no verdict, except
-  over `escalate`. For the hooks of a review join, qory posts their findings, and the round
+  nothing over `changes-requested` or `escalate`. Over a kind that only a later version of
+  the verdict format has, qory posts the suite's or the hooks' verdict as in a run with no
+  findings. A suite whose cause the agent cannot fix ends the run as in a run with no
+  findings. qory sends each verdict once per session. For a session whose workflow has
+  `judges: false`, qory posts the findings of the suite and the hooks and sends no verdict,
+  except over such a kind. For the hooks of a review join, qory posts their findings, and the round
   sends the verdict; when an agent hook of the join could not join, qory sends it.
 - `open-findings.json` and `previous_findings` are each at most 64 MiB. A larger file is
   not written, and the run stops before the session. For `open-findings.json`, line 1 is

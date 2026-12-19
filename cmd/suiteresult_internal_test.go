@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -140,8 +141,8 @@ func TestOutputWithNoTextLineInTheCapHasTheLineInTheFileAndTheFinding(t *testing
 func TestASuiteThatDidNotStartHasNoHead(t *testing.T) {
 	h := newHelper(t)
 	writeEvents(t, h.runDir, afterStarted(3, 2), outputLine(4, "qory: could not clone the commit.\n"), afterExited(5, 2))
-	if _, err := h.after(&session.AfterResult{Step: 2, State: event.StateFailed, ExitCode: 71}, succeeded); err != nil {
-		t.Fatal(err)
+	if _, err := h.after(&session.AfterResult{Step: 2, State: event.StateFailed, ExitCode: 71}, succeeded); !errors.As(err, new(*harnessFault)) {
+		t.Fatalf("error %v, want a fault of the harness", err)
 	}
 	if got, want := readSuiteResult(t, h), (suite.Result{Exit: 71, OutputTail: "qory: could not clone the commit."}); got != want {
 		t.Errorf("result %+v, want %+v", got, want)
@@ -186,8 +187,8 @@ func TestAFaultLeavesARecordWithNoFile(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := newHelper(t)
 			h.fault = fault
-			if _, err := h.after(nil, succeeded); err != nil {
-				t.Fatal(err)
+			if _, err := h.after(nil, succeeded); !errors.As(err, new(*harnessFault)) {
+				t.Fatalf("error %v, want a fault of the harness", err)
 			}
 			if h.record == nil || h.record.path != "" || h.record.head != "" || h.record.outcome.State != suite.Failed {
 				t.Errorf("record %+v, want a failed suite with no path and no head", h.record)
@@ -221,8 +222,8 @@ func TestAFaultWhereHeadDidNotMoveKeepsTheSuiteBefore(t *testing.T) {
 	first := run("rev-parse", "HEAD")
 	h.suiteRun.dir = h.workspace
 	h.fault = noGitFault()
-	if _, err := h.after(nil, succeeded); err != nil {
-		t.Fatal(err)
+	if _, err := h.after(nil, succeeded); !errors.As(err, new(*harnessFault)) {
+		t.Fatalf("error %v, want a fault of the harness", err)
 	}
 	valid := &suiteRecord{path: "/x/suite-1.json", head: first, outcome: suite.Outcome{State: suite.Passed, Commit: first, Started: true}}
 	if got := h.kept(context.Background(), valid); got != valid {

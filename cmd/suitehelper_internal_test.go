@@ -251,6 +251,22 @@ func (h helperRun) after(end *session.AfterResult, out session.Outcome) (session
 // succeeded is the outcome of a session that succeeded.
 var succeeded = session.Outcome{State: event.StateSucceeded}
 
+// wantsSuiteFault fails the test unless the after step returned the session's outcome, got,
+// and a fault of the harness, err, with the line, and posted no verdict.
+func wantsSuiteFault(t *testing.T, h helperRun, got session.Outcome, err error, line string) {
+	t.Helper()
+	if got != succeeded {
+		t.Errorf("outcome %+v, want the session's", got)
+	}
+	var fault *harnessFault
+	if !errors.As(err, &fault) || fault.Error() != line {
+		t.Errorf("error %v, want the fault %q", err, line)
+	}
+	if posted := h.api.verdicts(); len(posted) != 0 {
+		t.Errorf("posted %q, want nothing", posted)
+	}
+}
+
 // ranRed is the end of a suite whose command ran and exited 1.
 func ranRed(t *testing.T, h helperRun) *session.AfterResult {
 	h.state(t, "ran "+suiteSHA)
@@ -438,7 +454,7 @@ func TestARefusedHostIsNamedInThePoint(t *testing.T) {
 		{"a denial of a host with no valid name", []string{afterStarted(3, 2), refusedEvent(4, "bad host", "denied"), afterExited(5, 2)},
 			"The full suite failed: its command exited with status 1.", textPointDenied},
 		{"events that are not local", nil,
-			"The full suite failed: its command exited with status 1.", textPointDenied},
+			"The full suite failed: its command exited with status 1.", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHelper(t)
@@ -465,11 +481,10 @@ func TestARefusedHostIsNamedInThePoint(t *testing.T) {
 	}
 }
 
-// TestACommandThatCouldNotRunGetsNoConnectionsFix: in a run whose events are not here, a
-// suite whose command exited with 126 or 127 gets no fix that points to refused
-// connections, and one that exited with 1 gets it; with a refusal in the run's events, a
-// suite that exited with 127 gets it too.
-func TestACommandThatCouldNotRunGetsNoConnectionsFix(t *testing.T) {
+// TestOnlyARefusalGetsTheConnectionsFix: in a run whose events are not here, as a run from
+// Qory Apiary, no suite gets the fix that points to refused connections; with a refusal in
+// the run's events, a suite gets it whatever its exit status.
+func TestOnlyARefusalGetsTheConnectionsFix(t *testing.T) {
 	for _, c := range []struct {
 		exit    int
 		refused suite.Refused
@@ -478,7 +493,8 @@ func TestACommandThatCouldNotRunGetsNoConnectionsFix(t *testing.T) {
 		{127, suite.Refused{}, ""},
 		{126, suite.Refused{}, ""},
 		{127, suite.Refused{Local: true, Denied: 1}, textPointDenied},
-		{1, suite.Refused{}, textPointDenied},
+		{1, suite.Refused{}, ""},
+		{1, suite.Refused{Local: true}, ""},
 	} {
 		got := suite.Outcome{State: suite.Failed, Started: true, ExitCode: c.exit}
 		if p := suitePoint(got, c.refused, 60); p.Fix != c.fix {
@@ -532,62 +548,36 @@ func TestTheHostLineHasAtMost100CharactersAndAValidVerdict(t *testing.T) {
 	}
 }
 
-// TestASuiteThatCannotStartPostsAnEscalate: a suite whose command never ran is a setup fault that
-// no change to the code mends. Over no verdict and over passed, qory posts escalate with the one
-// point; over an escalate of the agent it adds the point; over a changes-requested of the agent
-// it posts escalate with the agent's points and track and the point; over 20 points it posts
-// nothing. The run closes as its session did.
-func TestASuiteThatCannotStartPostsAnEscalate(t *testing.T) {
+// TestASuiteThatCannotStartIsAFault: a suite whose command never ran is a setup fault that no
+// change to the code mends. Under any verdict of the agent, qory posts nothing and ends the run
+// as a fault of the harness with the suite's line.
+func TestASuiteThatCannotStartIsAFault(t *testing.T) {
 	defer func(was string) { goos = was }(goos)
 	goos = "linux"
-	point := func(i int) string { return fmt.Sprintf(`{"text":"Point %d.","action":"run_again"}`, i) }
-	twenty := make([]string, 20)
-	for i := range twenty {
-		twenty[i] = point(i + 1)
-	}
+	const noClone = "The full suite did not start: git could not clone HEAD of the workspace."
 	for _, c := range []struct {
 		name  string
 		agent string
-		end   session.AfterResult
-		want  string
+		exit  int
+		text  string
 	}{
-		{"the after step could not run", "", session.AfterResult{State: event.StateFailed, ExitCode: -1}, `{"verdict":"escalate","points":[{"text":"The full suite did not start, because its container did not start.","action":"run_again"}]}`},
-		{"no folder", "", session.AfterResult{State: event.StateFailed, ExitCode: 70}, `{"verdict":"escalate","points":[{"text":"The full suite did not start: the script could not make a folder it needs.","action":"run_again"}]}`},
-		{"no clone", "", session.AfterResult{State: event.StateFailed, ExitCode: 71}, `{"verdict":"escalate","points":[{"text":"The full suite did not start: git could not clone HEAD of the workspace.","action":"run_again"}]}`},
-		{"no HEAD", "", session.AfterResult{State: event.StateFailed, ExitCode: 72}, `{"verdict":"escalate","points":[{"text":"The full suite did not start: git could not read HEAD of the workspace.","action":"run_again"}]}`},
-		{"no shell", "", session.AfterResult{State: event.StateFailed, ExitCode: 127}, `{"verdict":"escalate","points":[{"text":"The full suite did not start: the image may lack sh or git (exit 127).","action":"run_again"}]}`},
-		{"over passed", `{"verdict":"passed"}`, session.AfterResult{State: event.StateFailed, ExitCode: 71}, `{"verdict":"escalate","points":[{"text":"The full suite did not start: git could not clone HEAD of the workspace.","action":"run_again"}]}`},
-		{"over an escalate", `{"verdict":"escalate","points":[{"text":"Pick one.","action":"answer","question":"q1"}]}`, session.AfterResult{State: event.StateFailed, ExitCode: 71},
-			`{"verdict":"escalate","points":[{"text":"Pick one.","action":"answer","question":"q1"},{"text":"The full suite did not start: git could not clone HEAD of the workspace.","action":"run_again"}]}`},
-		{"over a changes-requested", `{"verdict":"changes-requested","points":[` + point(1) + `],"track":{"id":"small","reason":"One file."}}`, session.AfterResult{State: event.StateFailed, ExitCode: 71},
-			`{"verdict":"escalate","points":[` + point(1) + `,{"text":"The full suite did not start: git could not clone HEAD of the workspace.","action":"run_again"}],"track":{"id":"small","reason":"One file."}}`},
-		{"over a changes-requested with variables", `{"verdict":"changes-requested","points":[{"text":"The tests need a token.","action":"run_again","variables":["API_TOKEN"]}]}`, session.AfterResult{State: event.StateFailed, ExitCode: 71},
-			`{"verdict":"escalate","points":[{"text":"The tests need a token.","action":"run_again","variables":["API_TOKEN"]},{"text":"The full suite did not start: git could not clone HEAD of the workspace.","action":"run_again"}]}`},
-		{"over a changes-requested with 20 points", `{"verdict":"changes-requested","points":[` + strings.Join(twenty, ",") + `]}`, session.AfterResult{State: event.StateFailed, ExitCode: 71}, ""},
-		// escalate has no go_back point: the agent's go_back point is posted as run_again.
-		{"over a changes-requested with a go_back point", `{"verdict":"changes-requested","points":[{"text":"The plan lacks a criterion.","action":"go_back","fix":"Add it."},` + point(1) + `]}`, session.AfterResult{State: event.StateFailed, ExitCode: 71},
-			`{"verdict":"escalate","points":[{"text":"The plan lacks a criterion.","action":"run_again","fix":"Add it."},` + point(1) + `,{"text":"The full suite did not start: git could not clone HEAD of the workspace.","action":"run_again"}]}`},
-		{"over an unknown kind", `{"verdict":"approve-spend","points":[` + point(1) + `]}`, session.AfterResult{State: event.StateFailed, ExitCode: 71},
-			`{"verdict":"escalate","points":[` + point(1) + `,{"text":"The full suite did not start: git could not clone HEAD of the workspace.","action":"run_again"}]}`},
+		{"the after step could not run", "", -1, "The full suite did not start, because its container did not start."},
+		{"no folder", "", 70, "The full suite did not start: the script could not make a folder it needs."},
+		{"no clone", "", 71, noClone},
+		{"no HEAD", "", 72, "The full suite did not start: git could not read HEAD of the workspace."},
+		{"no shell", "", 127, "The full suite did not start: the image may lack sh or git (exit 127)."},
+		{"over passed", `{"verdict":"passed"}`, 71, noClone},
+		{"over a changes-requested", `{"verdict":"changes-requested","points":[{"text":"Point 1.","action":"run_again"}],"track":{"id":"small","reason":"One file."}}`, 71, noClone},
+		{"over an escalate", `{"verdict":"escalate","points":[{"text":"Pick one.","action":"answer","question":"q1"}]}`, 71, noClone},
+		{"over an unknown kind", `{"verdict":"approve-spend","points":[{"text":"Point 1.","action":"run_again"}]}`, 71, noClone},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHelper(t)
 			if c.agent != "" {
 				h.api.add(fakeVersion{artifact: "verdict", name: "main", number: 1, runID: "r1", file: "verdict.json", content: c.agent})
 			}
-			end := c.end
-			end.Step = 2
-			got, err := h.after(&end, succeeded)
-			if err != nil || got != succeeded {
-				t.Errorf("outcome %+v, error %v, want the session's outcome", got, err)
-			}
-			posted := h.api.verdicts()
-			switch {
-			case c.want == "" && len(posted) != 0:
-				t.Errorf("posted %q, want nothing", posted)
-			case c.want != "" && (len(posted) != 1 || posted[0] != c.want):
-				t.Errorf("posted %q, want %s", posted, c.want)
-			}
+			got, err := h.after(&session.AfterResult{Step: 2, State: event.StateFailed, ExitCode: c.exit}, succeeded)
+			wantsSuiteFault(t, h, got, err, shownLine(c.text))
 		})
 	}
 }
@@ -671,7 +661,7 @@ func TestAPointThatBecomesRunAgainLosesItsQuestion(t *testing.T) {
 }
 
 // TestAPassedVerdictKeepsItsTrackUnderARedSuite: the verdict that qory posts over a passed verdict
-// of the agent has the agent's track, for a red suite and for one that did not start.
+// of the agent has the agent's track.
 func TestAPassedVerdictKeepsItsTrackUnderARedSuite(t *testing.T) {
 	const track = `"track":{"id":"small","reason":"One file."}`
 	for _, c := range []struct {
@@ -680,7 +670,6 @@ func TestAPassedVerdictKeepsItsTrackUnderARedSuite(t *testing.T) {
 		want string
 	}{
 		{"red", session.AfterResult{Step: 2, State: event.StateFailed, ExitCode: 1}, `{"verdict":"changes-requested","points":[{"text":"The full suite failed: its command exited with status 1.","action":"run_again"}],` + track + `}`},
-		{"not started", session.AfterResult{Step: 2, State: event.StateFailed, ExitCode: 71}, `{"verdict":"escalate","points":[{"text":"The full suite did not start: git could not clone HEAD of the workspace.","action":"run_again"}],` + track + `}`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHelper(t)
@@ -748,10 +737,10 @@ func TestAHostTextThatTheVerdictFormatRefusesIsLeftOut(t *testing.T) {
 	}
 }
 
-// TestAnAgentsVerdictStandsOverARedSuite: a changes-requested stands as it is; an escalate stands
-// with the red suite as one more point, with its points and its track kept in order; an escalate
-// with 20 points stands unchanged. A kind that this qory does not know becomes escalate, as an
-// escalate does, and its point with an action that escalate does not take becomes run_again.
+// TestAnAgentsVerdictStandsOverARedSuite: a changes-requested and an escalate stand as they
+// are, since the next run's after step runs the suite again. A kind that this qory does not
+// know becomes escalate with the red suite as one more point, and its point with an action
+// that escalate does not take becomes run_again.
 func TestAnAgentsVerdictStandsOverARedSuite(t *testing.T) {
 	point := func(i int) string { return fmt.Sprintf(`{"text":"Point %d.","action":"run_again"}`, i) }
 	points := func(n int) string {
@@ -766,12 +755,8 @@ func TestAnAgentsVerdictStandsOverARedSuite(t *testing.T) {
 		name, agent, want string
 	}{
 		{"changes-requested", `{"verdict":"changes-requested","points":[` + point(1) + `]}`, ""},
-		{"escalate", `{"verdict":"escalate","points":[{"text":"Pick one.","action":"answer","question":"q1"}]}`,
-			`{"verdict":"escalate","points":[{"text":"Pick one.","action":"answer","question":"q1"},` + suitePointText + `]}`},
-		{"escalate with a track", `{"verdict":"escalate","points":[` + point(1) + `],"track":{"id":"small","reason":"One file."}}`,
-			`{"verdict":"escalate","points":[` + point(1) + `,` + suitePointText + `],"track":{"id":"small","reason":"One file."}}`},
-		{"escalate with 19 points", `{"verdict":"escalate","points":[` + points(19) + `]}`, `{"verdict":"escalate","points":[` + points(19) + `,` + suitePointText + `]}`},
-		{"escalate with 20 points", `{"verdict":"escalate","points":[` + points(20) + `]}`, ""},
+		{"escalate", `{"verdict":"escalate","points":[{"text":"Pick one.","action":"answer","question":"q1"}]}`, ""},
+		{"escalate with a track", `{"verdict":"escalate","points":[` + point(1) + `],"track":{"id":"small","reason":"One file."}}`, ""},
 		{"an unknown kind", `{"verdict":"approve-spend","points":[{"text":"Approve the spend.","action":"approve_spend"}],"track":{"id":"small","reason":"One file."}}`,
 			`{"verdict":"escalate","points":[{"text":"Approve the spend.","action":"approve_spend"},` + suitePointText + `],"track":{"id":"small","reason":"One file."}}`},
 		{"an unknown kind with 20 points", `{"verdict":"approve-spend","points":[` + points(20) + `]}`, ""},
@@ -790,14 +775,17 @@ func TestAnAgentsVerdictStandsOverARedSuite(t *testing.T) {
 			case c.want != "" && (len(posted) != 1 || posted[0] != c.want):
 				t.Errorf("posted %q, want %s", posted, c.want)
 			}
+			if c.name == "escalate" && !slices.Contains(*h.said, "the verdict escalate of the agent stands over the red full suite") {
+				t.Errorf("said %q, want the line that the escalate stands", *h.said)
+			}
 		})
 	}
 }
 
 // TestASuiteWithFindingsSendsTheVerdictOfTheFindings: with findings, a red suite raises the
 // finding suite, and qory sends the verdict from the stage's open blocking findings:
-// changes-requested with no points over none or passed; nothing over changes-requested;
-// escalate with the suite's point over escalate; nothing in a session that does not judge.
+// changes-requested with no points over none or passed; nothing over changes-requested or
+// escalate; nothing in a session that does not judge.
 // A green suite that closes the last open blocking finding sends passed when the session
 // recorded none, since the run API refused its passed while the finding was open.
 func TestASuiteWithFindingsSendsTheVerdictOfTheFindings(t *testing.T) {
@@ -811,8 +799,7 @@ func TestASuiteWithFindingsSendsTheVerdictOfTheFindings(t *testing.T) {
 		{"red, no verdict", "", false, false, false, eventRaise, `{"verdict":"changes-requested"}`},
 		{"red over passed", `{"verdict":"passed"}`, false, false, false, eventRaise, `{"verdict":"changes-requested"}`},
 		{"red over changes-requested", `{"verdict":"changes-requested"}`, false, false, false, eventRaise, ""},
-		{"red over escalate", `{"verdict":"escalate","points":[{"text":"Pick one.","action":"answer","question":"q1"}]}`, false, false, false, eventRaise,
-			`{"verdict":"escalate","points":[{"text":"Pick one.","action":"answer","question":"q1"},` + suitePointText + `]}`},
+		{"red over escalate", `{"verdict":"escalate","points":[{"text":"Pick one.","action":"answer","question":"q1"}]}`, false, false, false, eventRaise, ""},
 		{"red in a session that does not judge", "", false, false, true, eventRaise, ""},
 		{"green after a refused passed", "", true, true, false, eventCloseFixed, `{"verdict":"passed"}`},
 		{"green after a refused passed, in a session that does not judge", "", true, true, true, eventCloseFixed, ""},
@@ -931,7 +918,7 @@ func TestAFailedPostDoesNotEndTheRunPassed(t *testing.T) {
 		{"the run API answers 503", func(h helperRun) { h.api.verdictStatus = http.StatusServiceUnavailable }, maxSubmissionTries, called},
 		{"the run API answers 409", func(h helperRun) { h.api.verdictStatus = http.StatusConflict }, 1, called},
 		{"the agent's verdict is no valid verdict", func(h helperRun) {
-			h.api.add(fakeVersion{artifact: "verdict", name: "main", number: 1, runID: "r1", file: "verdict.json", content: `{"verdict":"escalate","points":[{"text":"` + strings.Repeat("a", 600) + `","action":"run_again"}]}`})
+			h.api.add(fakeVersion{artifact: "verdict", name: "main", number: 1, runID: "r1", file: "verdict.json", content: `{"verdict":"approve-spend","points":[{"text":"` + strings.Repeat("a", 600) + `","action":"run_again"}]}`})
 		}, 0, ""},
 		{"the verdict file is no JSON", func(h helperRun) {
 			h.api.add(fakeVersion{artifact: "verdict", name: "main", number: 1, runID: "r1", file: "verdict.json", content: "passed"})

@@ -434,17 +434,17 @@ func TestARedSuiteThatFollowsARefusedHostNamesTheHost(t *testing.T) {
 	}
 }
 
-// TestTheCapBeforeTheCommandPostsAnEscalate: a step cut at the cap before the script wrote `ran`
-// never started the command: qory posts escalate with the point "did not start", and the run
-// closes as its session did.
-func TestTheCapBeforeTheCommandPostsAnEscalate(t *testing.T) {
+// TestTheCapBeforeTheCommandIsARedSuite: a step cut at the cap before the script wrote `ran`
+// never started the command: qory posts changes-requested with the point "did not start", as
+// for a red suite, and the run closes as its session did.
+func TestTheCapBeforeTheCommandIsARedSuite(t *testing.T) {
 	api := newSuiteAPI(t, http.StatusCreated)
 	cut := &session.AfterResult{Step: 2, State: event.StateCancelled, Reason: event.ReasonTimeout, ExitCode: 143}
 	out, err, closed := suiteRun(t, api, suiteEnd{after: cut})
 	if err != nil || closed.State != event.StateSucceeded {
 		t.Fatalf("%v, closed %+v\n%s", err, closed, out)
 	}
-	want := `{"verdict":"escalate","points":[{"text":"The full suite did not start: the after step used its 60 minutes before the command.","action":"run_again"}]}`
+	want := `{"verdict":"changes-requested","points":[{"text":"The full suite did not start: the after step used its 60 minutes before the command.","action":"run_again"}]}`
 	if posted := api.posted(); len(posted) != 1 || posted[0] != want {
 		t.Errorf("posted %q, want %s", posted, want)
 	}
@@ -464,7 +464,7 @@ func TestTheCapBeforeTheCommandNamesTheRepositorysLimit(t *testing.T) {
 	if seen.AfterTimeout != 7*time.Minute {
 		t.Errorf("AfterTimeout = %v, want 7 minutes", seen.AfterTimeout)
 	}
-	want := `{"verdict":"escalate","points":[{"text":"The full suite did not start: the after step used its 7 minutes before the command.","action":"run_again"}]}`
+	want := `{"verdict":"changes-requested","points":[{"text":"The full suite did not start: the after step used its 7 minutes before the command.","action":"run_again"}]}`
 	if posted := api.posted(); len(posted) != 1 || posted[0] != want {
 		t.Errorf("posted %q, want %s", posted, want)
 	}
@@ -488,20 +488,18 @@ func TestAStopDuringTheAfterStepDoesNotLeaveTheRunSucceeded(t *testing.T) {
 	}
 }
 
-// TestAFullSuiteThatCannotStartPostsAnEscalate: a script that ends before the command ran gives
-// the verdict escalate with the point, and the run still closes as its session did.
-func TestAFullSuiteThatCannotStartPostsAnEscalate(t *testing.T) {
+// TestAFullSuiteThatCannotStartPostsNoVerdict: a script that ends before the command ran
+// posts no verdict, and qory run prints the suite's line. A run with a push step ends as after
+// a fault file, see TestASuiteThatCannotRunUnderTheAgentsEscalateEndsTheRunHarnessInvalid.
+func TestAFullSuiteThatCannotStartPostsNoVerdict(t *testing.T) {
 	api := newSuiteAPI(t, http.StatusCreated)
 	t.Cleanup(cmd.SetGOOS("linux"))
 	failed := &session.AfterResult{Step: 2, State: event.StateFailed, ExitCode: -1}
-	out, err, closed := suiteRun(t, api, suiteEnd{after: failed})
-	if err != nil || closed.State != event.StateSucceeded {
-		t.Fatalf("%v, closed %+v\n%s", err, closed, out)
+	out, _, _ := suiteRun(t, api, suiteEnd{after: failed})
+	if posted := api.posted(); len(posted) != 0 {
+		t.Errorf("posted %q, want nothing\n%s", posted, out)
 	}
-	want := `{"verdict":"escalate","points":[{"text":"The full suite did not start, because its container did not start.","action":"run_again"}]}`
-	if posted := api.posted(); len(posted) != 1 || posted[0] != want {
-		t.Errorf("posted %q, want %s", posted, want)
-	}
+	wants(t, out, "The full suite's container did not start.")
 }
 
 // TestAWorkflowWithNoPlanTypeRunsTheSuite: the suite's command comes from qory.yaml, so a

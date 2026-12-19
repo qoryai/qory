@@ -354,21 +354,17 @@ func TestOpenSuitesRunsTheSuiteOfEachFolderWithATest(t *testing.T) {
 	}
 }
 
-// TestAFolderFaultIsARedFolderSuite: the fault of a folder with no .git folder is a point of the
-// verdict and a record that did not start, while the working folder's suite runs alone.
-func TestAFolderFaultIsARedFolderSuite(t *testing.T) {
+// TestAFolderFaultIsAFault: the fault of a folder with no .git folder ends the run as a
+// fault of the harness with its line, and is a record that did not start, while the working
+// folder's suite runs alone.
+func TestAFolderFaultIsAFault(t *testing.T) {
 	h := newHelper(t)
 	f := withWeb(h)
 	f.fault = noGitFolderFault(webEntry)
 	writeEvents(t, h.runDir, afterStarted(1, 2), headLine(2, suiteSHA))
 	h.state(t, "ran "+suiteSHA)
-	if _, err := h.after(&session.AfterResult{Step: 2, State: event.StateSucceeded}, succeeded); err != nil {
-		t.Fatal(err)
-	}
-	want := `{"verdict":"escalate","points":[{"text":"The full suite of ` + webEntry + ` did not start: its folder has no .git folder.","action":"run_again"}]}`
-	if got := h.api.verdicts(); len(got) != 1 || got[0] != want {
-		t.Errorf("posted %q, want %s", got, want)
-	}
+	got, err := h.after(&session.AfterResult{Step: 2, State: event.StateSucceeded}, succeeded)
+	wantsSuiteFault(t, h, got, err, "The full suite of "+webEntry+" did not start: its folder has no .git folder.")
 	if f.record == nil || !f.faulted || f.record.outcome.State != suite.Failed {
 		t.Errorf("the folder's record %+v", f.record)
 	}
@@ -426,7 +422,7 @@ func TestTheFoldersPointsTakeTheRoomThatIsLeft(t *testing.T) {
 	}
 	h := newHelper(t)
 	h.api.add(fakeVersion{artifact: "verdict", name: "main", number: 1, runID: "r1", file: "verdict.json",
-		content: `{"verdict":"escalate","points":[` + strings.Join(agent, ",") + `]}`})
+		content: `{"verdict":"approve-spend","points":[` + strings.Join(agent, ",") + `]}`})
 	h.extra = []runapi.Point{{Text: "Web one.", Action: "run_again"}, {Text: "Web two.", Action: "run_again"}}
 	if _, err := h.post(context.Background(), runapi.Point{Text: "Dot.", Action: "run_again"}, kindRed, 1); err != nil {
 		t.Fatal(err)
@@ -730,16 +726,11 @@ func TestEachSuitesPointNamesTheHostsRefusedWhileItRan(t *testing.T) {
 }
 
 // TestAStepThatStoppedInAFolderNamesIt: the script read the working folder's HEAD and stopped
-// at the folder's: the point names the folder, not the workspace.
+// at the folder's: the fault's line names the folder, not the workspace.
 func TestAStepThatStoppedInAFolderNamesIt(t *testing.T) {
 	h := newHelper(t)
 	withWeb(h)
 	writeEvents(t, h.runDir, afterStarted(1, 2), headLine(2, suiteSHA), afterExited(3, 2))
-	if _, err := h.after(&session.AfterResult{Step: 2, State: event.StateFailed, ExitCode: suite.ExitNoHead}, succeeded); err != nil {
-		t.Fatal(err)
-	}
-	want := `{"verdict":"escalate","points":[{"text":"The full suite did not start: git could not read HEAD of ` + webEntry + `.","action":"run_again"}]}`
-	if got := h.api.verdicts(); len(got) != 1 || got[0] != want {
-		t.Errorf("posted %q, want %s", got, want)
-	}
+	got, err := h.after(&session.AfterResult{Step: 2, State: event.StateFailed, ExitCode: suite.ExitNoHead}, succeeded)
+	wantsSuiteFault(t, h, got, err, "The full suite did not start: git could not read HEAD of "+webEntry+".")
 }
