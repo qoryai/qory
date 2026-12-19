@@ -212,6 +212,12 @@ queue entry, each dispatch, the preparation of the machine with the step that st
 the last events and the end of the run's log. The document contains the run's `rn_` id
 and not its number.
 
+`outputs` lists the outputs that the run stored, oldest first. Each entry contains the
+output's `id` and `type`, and, once Qory Apiary tried to send it, its `delivery`:
+`sent`, `delivered` or `failed`. A failed entry contains the failure's code in `reason`,
+and may contain what failed in `detail`. `run.target.change_kinds` lists the target's
+kinds of change request, such as `pull-request`, and is `[]` when the target has none.
+
 ## Variables and secrets
 
 `qory apiary variable` works at one scope, given by one of these flags:

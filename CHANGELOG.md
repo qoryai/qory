@@ -30,6 +30,10 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Added
 
+- The diagnostics document from `qory apiary run diagnose` may contain `outputs`, each
+  output the run stored with its delivery, and `run.target.change_kinds`, the target's
+  kinds of change request. See `docs/apiary.md`. The Qory Apiary skill's steps to find
+  why a run failed include both.
 - A module's `qory-module.yaml` may list `fetch`: shell lines that fetch a tool's binaries
   for the version the project installed, such as `pnpm exec playwright install chromium`.
   `inputs.json` lists them in `qory.fetch`, and the harness runs them at the start of the

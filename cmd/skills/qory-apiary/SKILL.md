@@ -38,7 +38,9 @@ qory apiary variable unset <NAME> --target <org>/<workspace>/<target>
 
 Run `qory apiary run list --state failed --since 24h`, then
 `qory apiary run diagnose <run id>` for the run. Read `run.reason`, `preparation.stopped`,
-`events` and `log`.
+`events` and `log`. In `outputs`, read each output's `delivery` and, when it is `failed`,
+its `reason`; an output without `delivery` was not sent. An output whose `type` is not in
+`run.target.change_kinds` is not sent.
 
 ## Set the variables that a run waits for
 
