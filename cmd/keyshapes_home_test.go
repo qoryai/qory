@@ -168,6 +168,45 @@ func TestEachSessionGetsTheKeyShapesAndItsRuntimesCredentials(t *testing.T) {
 	}
 }
 
+// TestEachSessionListsTheRunsSessionSecretsAsCredentials is a run from a run code of two
+// sessions, claude then codex, on a machine whose forager.yaml adds two credential names.
+// With session secrets in the run configuration, each session's qory.credential_variables
+// has their names beside the runtime's and the machine's, sorted, each once; with none, it
+// has the runtime's and the machine's alone.
+func TestEachSessionListsTheRunsSessionSecretsAsCredentials(t *testing.T) {
+	machine := []string{"CLOUD_*", "SHOP_TOKEN"}
+	for name, secrets := range map[string][]string{"session secrets": {"ANTHROPIC_API_KEY", "SIGNING_KEY"}, "none": nil} {
+		t.Run(name, func(t *testing.T) {
+			sessions := map[int]homeShapes{}
+			r := runLoop(t, loopSetup{
+				forager: addedShapesYAML,
+				answers: []string{laterAnswer(2, "codex", "example-provider-2", 30)},
+				nowhere: func(n *cmd.Nowhere) { n.SessionSecrets = secrets },
+				joined:  func(n int, spec session.SessionSpec) { sessions[n] = shapesAt(t, spec.HarnessHome) },
+			})
+			if r.err != nil || len(r.joins) != 2 {
+				t.Fatalf("%d joins, %v (exit %d)\n%s", len(r.joins), r.err, cmd.ExitCode(r.err), r.out)
+			}
+			want := slices.Compact(slices.Sorted(slices.Values(slices.Concat(claudeCredentials, machine, secrets))))
+			if got := sessions[1].credentials; !slices.Equal(got, want) {
+				t.Errorf("session 1: qory.credential_variables is %v, want %v", got, want)
+			}
+			got := sessions[2].credentials
+			for _, n := range slices.Concat(machine, secrets) {
+				if !slices.Contains(got, n) {
+					t.Errorf("session 2: qory.credential_variables %v lacks %s", got, n)
+				}
+			}
+			if secrets == nil && slices.Contains(got, "SIGNING_KEY") {
+				t.Errorf("session 2 of a run with no session secrets: qory.credential_variables is %v", got)
+			}
+			if !slices.IsSorted(got) || len(slices.Compact(slices.Clone(got))) != len(got) {
+				t.Errorf("session 2: qory.credential_variables %v is not sorted with each once", got)
+			}
+		})
+	}
+}
+
 // TestARunFromARunCodeGetsTheKeyShapesInItsHome is a run from a run code with no --home, on a
 // machine that adds a key shape: the home that qory makes for the run has key-shapes.json at
 // the join, mode 0444, inputs.json names it, and the home is gone after the run.

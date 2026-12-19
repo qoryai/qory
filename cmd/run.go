@@ -1202,7 +1202,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if err != nil {
 					return false, input(err)
 				}
-				credentials = sessionCredentialVariables(rt, conf.Forager)
+				credentials = sessionCredentialVariables(rt, conf.Forager, run.SessionSecrets())
 				// A dispatched run has no person who could start it with --wall none.
 				if parts := c.checkoutOnly[name]; walled && !dispatched && len(parts) > 0 {
 					first := ""
@@ -3438,6 +3438,10 @@ type openedRun interface {
 	// reads them.
 	System() string
 	Repositories() string
+	// SessionSecrets are the names of the run configuration's session secrets, sorted,
+	// nil for none; see [session.Run.SessionSecrets]. Each session's inputs.json lists
+	// them as credentials.
+	SessionSecrets() []string
 	// RunAPI is the client and base URL of the run's run API on this machine, until the
 	// close.
 	RunAPI() (*http.Client, string, error)
@@ -4349,7 +4353,7 @@ func whyUnused(name, shown, from, why, host string, controlPlane bool) string {
 		return "the harness sets it"
 	case session.WhyOverridden:
 		switch from {
-		case session.FromApiary:
+		case session.FromApiary, session.FromSecret:
 			return host + " sets it"
 		case session.FromFixed:
 			return "the harness sets it"
@@ -5441,7 +5445,8 @@ func newRelay() *cobra.Command {
 // parses no flag of its own. They are the last of the command line, as [wall.Nest] needs
 // to start the filter by running the same binary with --filter in their place. It returns
 // only on an error. Forager's app container runs it in the other modes of [wall.Nest],
-// such as --copy for the app's files.
+// such as --copy for the app's files, and the wall starts a launch whose values have a
+// line break through its --env-lines form.
 func newNest() *cobra.Command {
 	return &cobra.Command{
 		Use:                "nest (--dir folder | --no-daemon) --user uid:gid -- command [argument...]",

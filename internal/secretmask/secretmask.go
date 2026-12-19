@@ -40,9 +40,11 @@ const Placeholder = "***"
 // MinLength is the length, in bytes, under which a value is not masked.
 const MinLength = 8
 
-// Limits of the list, which are the limits of Forager's masker of the run's events. A
-// value past them is not added: a value longer than MaxValueLength, and every value once
-// the list has MaxValues.
+// Limits of the list: the most values, and the longest value, that qory adds with
+// [Set.Add]. Such a value past them is not added and not masked: a value longer than
+// MaxValueLength, and every value once the list has MaxValues. The values Forager adds
+// to the same masker, the server's variables and session secrets, are masked up to 16384
+// bytes.
 const (
 	// MaxValues is the most values the list contains.
 	MaxValues = 1024
@@ -107,8 +109,8 @@ func (s *Set) Add(value string) {
 }
 
 // add adds value in each form, unless it is shorter than [MinLength], longer than
-// [MaxValueLength], in the list already, or the list has [MaxValues] values: Forager's
-// masker of the run's events takes no more. The caller has taken the write lock.
+// [MaxValueLength], in the list already, or the list has [MaxValues] values. The caller
+// has taken the write lock.
 func (s *Set) add(value string) {
 	if len(value) < MinLength || len(value) > MaxValueLength || len(s.values) == MaxValues {
 		return

@@ -61,14 +61,15 @@ func TestNoRuntimeIsNamedAfterAVerbTheWallRuns(t *testing.T) {
 }
 
 // TestUnusedEnvSaysWhy is a line for each --env value Forager left out, and none for
-// a value of another source that lost: the server's host when the server's value won,
-// Forager's deny list, the runtime's list for AGENT_CLAUDE_CONFIG_DIR, the harness's fixed
-// value, the endpoint rule's two reasons for an AGENT_ name, and no reason for a reason
-// qory does not know.
+// a value of another source that lost: the server's host when the server's value or a
+// session secret won, Forager's deny list, the runtime's list for AGENT_CLAUDE_CONFIG_DIR,
+// the harness's fixed value, the endpoint rule's two reasons for an AGENT_ name, and no
+// reason for a reason qory does not know.
 func TestUnusedEnvSaysWhy(t *testing.T) {
 	var out strings.Builder
 	unusedEnv(&out, "https://apiary.example.com/base", runWallEnv{})(session.Applied{
 		{Name: "LOG_LEVEL", From: session.FromApiary, Lost: []session.Loss{{From: session.FromRun, Why: session.WhyOverridden}}},
+		{Name: "SIGNING_KEY", From: session.FromSecret, Lost: []session.Loss{{From: session.FromRun, Why: session.WhyOverridden}}},
 		{Name: "PATH", From: session.FromShell, Lost: []session.Loss{{From: session.FromRun, Why: session.WhyDenied}}},
 		{Name: "CODEX_HOME", From: session.FromFixed, Lost: []session.Loss{{From: session.FromRun, Why: session.WhyFixed}}},
 		{Name: "PROFILE", From: session.FromRun, Lost: []session.Loss{{From: session.FromHarness, Why: session.WhyOverridden}}},
@@ -78,6 +79,7 @@ func TestUnusedEnvSaysWhy(t *testing.T) {
 		{Name: "ODD", Lost: []session.Loss{{From: session.FromRun, Why: "other"}}},
 	})
 	want := "qory run: LOG_LEVEL from --env is not used: apiary.example.com sets it\n" +
+		"qory run: SIGNING_KEY from --env is not used: apiary.example.com sets it\n" +
 		"qory run: PATH from --env is not used: no source may set it\n" +
 		"qory run: CODEX_HOME from --env is not used: the harness sets it\n" +
 		"qory run: AGENT_CLAUDE_CONFIG_DIR from --env is not used: the agent's runtime sets it, so a run never takes it from --env\n" +

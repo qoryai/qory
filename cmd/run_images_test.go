@@ -220,9 +220,9 @@ func TestConfigListsTheImages(t *testing.T) {
 
 // TestNestIsHiddenAndTakesItsArgumentsAsTheyAre pins the helper's nest mode, what the
 // wall starts in a container with a Docker daemon and in every container under
-// sysbox-runc: it is not in the help, and its
-// arguments, --dir, --user and -- among them, reach Forager's nest unparsed. Each call
-// is refused wherever it runs, so nothing is started.
+// sysbox-runc: it is not in the help, and its arguments, --dir, --user, --env-lines and
+// -- among them, reach Forager's nest unparsed. Each call is refused wherever it runs, so
+// nothing is started.
 func TestNestIsHiddenAndTakesItsArgumentsAsTheyAre(t *testing.T) {
 	emptyDir(t)
 	root := cmd.Root()
@@ -235,8 +235,8 @@ func TestNestIsHiddenAndTakesItsArgumentsAsTheyAre(t *testing.T) {
 	}
 	lacks(t, out, "nest")
 	const unread = "nest: want --dir folder or --no-daemon, then --user uid:gid -- command [args]; " +
-		"--user uid:gid --hold file --own dir [--pull image]... -- command [args]; --wait file; --dial host:port; " +
-		"--copy folder; or --pull image [--pull image]..."
+		"--user uid:gid --hold file --own dir [--pull image]... -- command [args]; --env-lines file -- command [args]; " +
+		"--wait file; --dial host:port; --copy folder; or --pull image [--pull image]..."
 	for _, args := range [][]string{
 		{"--no-daemon", "--user", "1000:1000", "claude"},
 		{"--user", "1000:1000", "--", "claude"},
@@ -250,6 +250,13 @@ func TestNestIsHiddenAndTakesItsArgumentsAsTheyAre(t *testing.T) {
 		if err == nil || !strings.HasPrefix(err.Error(), "nest: ") || err.Error() == unread {
 			t.Errorf("%v with its arguments: %v", mode, err)
 		}
+	}
+	// The wall starts a launch with values that have a line break as nest --env-lines, the
+	// file it binds, -- and the launch; nest reads the file before it starts anything.
+	missing := filepath.Join(t.TempDir(), "env-lines")
+	_, err = run(t, "run", "nest", "--env-lines", missing, "--", "claude")
+	if err == nil || !strings.HasPrefix(err.Error(), "nest: reading the values with a line break: ") {
+		t.Errorf("--env-lines with no file: %v", err)
 	}
 }
 

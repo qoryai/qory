@@ -124,7 +124,8 @@ func TestTheKeyShapesStopsAreTheInputsStops(t *testing.T) {
 }
 
 // TestTheCredentialVariablesAreTheRuntimesAndTheMachines is qory.credential_variables: the
-// variables of the runtime's credentials and those that forager.yaml adds, sorted, each once.
+// variables of the runtime's credentials, those that forager.yaml adds and the run's session
+// secrets, sorted, each once.
 // A runtime that describes none with no forager.yaml, or none in it, has [] and never null,
 // which the harness would read as a bad entry.
 func TestTheCredentialVariablesAreTheRuntimesAndTheMachines(t *testing.T) {
@@ -133,7 +134,7 @@ func TestTheCredentialVariablesAreTheRuntimesAndTheMachines(t *testing.T) {
 		t.Fatal(err)
 	}
 	machine := &config.Forager{CredentialVariables: []string{"CLOUD_*", "ANTHROPIC_API_KEY", "SHOP_TOKEN", "CLOUD_*"}}
-	got := sessionCredentialVariables(claude, machine)
+	got := sessionCredentialVariables(claude, machine, nil)
 	for _, want := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLOUD_*", "SHOP_TOKEN"} {
 		if !slices.Contains(got, want) {
 			t.Errorf("the names %v lack %s", got, want)
@@ -142,16 +143,19 @@ func TestTheCredentialVariablesAreTheRuntimesAndTheMachines(t *testing.T) {
 	if !slices.IsSorted(got) || len(slices.Compact(slices.Clone(got))) != len(got) {
 		t.Errorf("the names %v are not sorted with each once", got)
 	}
-	runtimeAlone := sessionCredentialVariables(claude, nil)
+	runtimeAlone := sessionCredentialVariables(claude, nil, nil)
 	if slices.Contains(runtimeAlone, "SHOP_TOKEN") || !slices.Contains(runtimeAlone, "ANTHROPIC_API_KEY") {
 		t.Errorf("with no forager.yaml the names are %v, want the runtime's alone", runtimeAlone)
 	}
 	bare := runtimes.Bare("other")
-	if got := sessionCredentialVariables(bare, machine); !reflect.DeepEqual(got, []string{"ANTHROPIC_API_KEY", "CLOUD_*", "SHOP_TOKEN"}) {
+	if got := sessionCredentialVariables(bare, machine, nil); !reflect.DeepEqual(got, []string{"ANTHROPIC_API_KEY", "CLOUD_*", "SHOP_TOKEN"}) {
 		t.Errorf("a runtime that describes none: %v, want the machine's names alone", got)
 	}
+	if got := sessionCredentialVariables(bare, machine, []string{"SIGNING_KEY", "SHOP_TOKEN"}); !reflect.DeepEqual(got, []string{"ANTHROPIC_API_KEY", "CLOUD_*", "SHOP_TOKEN", "SIGNING_KEY"}) {
+		t.Errorf("with session secrets: %v, want the machine's names and the secrets', each once", got)
+	}
 	for _, f := range []*config.Forager{nil, {}} {
-		got := sessionCredentialVariables(bare, f)
+		got := sessionCredentialVariables(bare, f, nil)
 		data, err := withQoryMember([]byte(`{}`), qoryInputs{CredentialVariables: got})
 		if err != nil || !strings.Contains(string(data), `"credential_variables":[]`) {
 			t.Errorf("no name: %q (%v), want credential_variables []", data, err)

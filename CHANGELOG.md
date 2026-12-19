@@ -30,6 +30,8 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Added
 
+- Each session's `inputs.json` lists the names of the run's session secrets in
+  `qory.credential_variables`, so the harness treats those variables as credentials.
 - A `run_again` point of a verdict may have `variables`, the names of 1 to 32 run variables
   that a check needed and the run did not have, so Qory Apiary can ask a person to set
   them. `qory run verdict --points` takes it; an `answer` or `go_back` point has none.
