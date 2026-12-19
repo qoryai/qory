@@ -1653,6 +1653,14 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
+- Over the agent's `escalate`, qory adds no point for a red full suite or a red hook: the
+  escalate stands, since the next run runs them again. A suite that did not start or run,
+  with a cause the agent cannot fix, gets no verdict under any verdict of the agent: it ends
+  the run `harness_invalid` as a fault file of the harness does, with the suite's line as the
+  reason. A suite whose command wrote its status file, or that reached its limit before its
+  command, counts as a red suite.
+- The point of a red full suite in a run from Qory Apiary has no fix
+  `Refused connections: the run's Connections tab, Denied.`: qory sees no refusals there.
 - The gateway's 502 refusal code, which qory prints when a call to Qory Apiary gets no
   valid answer, is `apiary_unavailable`.
 - In the error for a git source that is not https, the cause line starts with

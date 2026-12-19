@@ -308,16 +308,26 @@ func TestARedHookAfterAReviewRoundEndsTheSessionChangesRequested(t *testing.T) {
 	}
 }
 
-// TestARedHookLeavesEscalateEscalate: over the agent's escalate, a red hook adds its point and
-// the verdict stays escalate.
+// TestARedHookLeavesEscalateEscalate: over the agent's escalate, a red hook posts nothing and
+// the escalate stands as the agent wrote it.
 func TestARedHookLeavesEscalateEscalate(t *testing.T) {
 	hc := newHookCase(t, map[string]string{"scripts/check.sh": redScript}, checkHook(0, "check.sh", "scripts/check.sh"))
 	question := `{"text":"Pick one.","action":"answer","question":"q1"}`
 	hc.api.add(verdictOf(`{"verdict":"escalate","points":[` + question + `]}`))
 	hc.end(t, hc.open(t))
-	want := `{"verdict":"escalate","points":[` + question + `,` + hookPointRed + `]}`
-	if posted := hc.api.verdicts(); len(posted) != 1 || posted[0] != want {
-		t.Errorf("posted %q, want %s", posted, want)
+	if posted := hc.api.verdicts(); len(posted) != 0 {
+		t.Errorf("posted %q, want nothing", posted)
+	}
+	wantsNoPostedLine(t, hc.said)
+}
+
+// wantsNoPostedLine fails the test when a line of said says that qory posted a verdict.
+func wantsNoPostedLine(t *testing.T, said []string) {
+	t.Helper()
+	for _, l := range said {
+		if strings.Contains(l, "posted the verdict") {
+			t.Errorf("the line %q says that a verdict was posted", l)
+		}
 	}
 }
 
@@ -1269,13 +1279,13 @@ func TestAStopDuringAHookAtTheEndPostsNothing(t *testing.T) {
 // qory did not find, as for a run with no process, a hook at before-matrix is red at openHooks
 // with the line that its workflow is not in the stage, and its program does not run. Once the
 // session ended, the red hook changes the verdict as any red hook does: changes-requested over
-// passed, and escalate stays escalate.
+// passed, and nothing over escalate.
 func TestAHookAtALaterSessionsStartIsRedAndDoesNotRun(t *testing.T) {
 	point := `{"text":"The hook matrix.sh did not run: ` + causeLater + `.","action":"run_again"}`
 	question := `{"text":"Pick one.","action":"answer","question":"q1"}`
 	for _, c := range []struct{ name, agent, want string }{
 		{"passed", `{"verdict":"passed"}`, `{"verdict":"changes-requested","points":[` + point + `]}`},
-		{"escalate", `{"verdict":"escalate","points":[` + question + `]}`, `{"verdict":"escalate","points":[` + question + `,` + point + `]}`},
+		{"escalate", `{"verdict":"escalate","points":[` + question + `]}`, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			hook := compose.Hook{
@@ -1300,7 +1310,7 @@ func TestAHookAtALaterSessionsStartIsRedAndDoesNotRun(t *testing.T) {
 			if r := hc.records(t); len(r) != 1 || r[0].Verdict != hookrun.Red || r[0].Cause != causeLater {
 				t.Errorf("records %+v", r)
 			}
-			if posted := hc.api.verdicts(); len(posted) != 1 || posted[0] != c.want {
+			if posted := hc.api.verdicts(); c.want == "" && len(posted) != 0 || c.want != "" && (len(posted) != 1 || posted[0] != c.want) {
 				t.Errorf("posted %q, want %s", posted, c.want)
 			}
 		})
@@ -1956,7 +1966,7 @@ func TestTheNewestVerdictOfASessionIsTheOneThatCounts(t *testing.T) {
 			if err != nil || posted == nil {
 				t.Fatalf("the suite's post is %+v, %v", posted, err)
 			}
-			if _, err := f.followVerdict(context.Background(), posted, !c.green, false, true, true, 1); err != nil {
+			if _, err := f.followVerdict(context.Background(), posted, !c.green, true, true, 1); err != nil {
 				t.Fatal(err)
 			}
 			h.records = []hookrun.Record{record}
@@ -1970,32 +1980,32 @@ func TestTheNewestVerdictOfASessionIsTheOneThatCounts(t *testing.T) {
 	}
 }
 
-// TestARedHookKeepsTheSuitesEscalate: after the suite of a session escalates for a cause
-// that the agent cannot fix, a red hook adds its point to that escalate and does not turn it
-// into changes-requested.
-func TestARedHookKeepsTheSuitesEscalate(t *testing.T) {
+// TestARedHookLeavesTheSessionsEscalate: after a red suite under the session's escalate, a
+// red hook posts nothing: the escalate stands as the agent wrote it.
+func TestARedHookLeavesTheSessionsEscalate(t *testing.T) {
 	hc := newHookCase(t, nil)
 	fake := newFakeApiary()
 	f := hookFindings(t, hc, fake)
 	hc.setup.findings, hc.setup.judges = f, true
 	f.noteSession(context.Background())
+	// The session records its escalate.
+	hc.api.add(verdictOf(`{"verdict":"escalate","points":[{"text":"Pick one.","action":"answer","question":"q1"}]}`))
 	posted, err := f.postSuite(context.Background(), endingOf(nil, suite.Outcome{State: suite.Failed}, nil))
 	if err != nil || posted == nil {
 		t.Fatalf("the suite's post is %+v, %v", posted, err)
 	}
-	if fw, err := f.followVerdict(context.Background(), posted, true, true, true, true, 1); err != nil || !fw.escalates {
+	if fw, err := f.followVerdict(context.Background(), posted, true, true, true, 1); err != nil || !fw.escalates {
 		t.Fatalf("the suite's verdict is %+v, %v, want escalates", fw, err)
 	}
-	// The suite posts its escalate as before, and the run stores it.
-	hc.api.add(verdictOf(`{"verdict":"escalate","points":[{"text":"The full suite did not start.","action":"run_again"}]}`))
 	h := &sessionHooks{s: hc.setup}
 	h.records = []hookrun.Record{h.red(checkHook(2, "check.sh", "scripts/check.sh"), 1, "it exited with status 1", "")}
 	if err := h.post(context.Background(), 1, true); err != nil {
 		t.Fatal(err)
 	}
-	if got := hc.api.verdicts(); len(got) != 1 || !strings.HasPrefix(got[0], `{"verdict":"escalate","points":[{"text":"The full suite did not start."`) {
-		t.Errorf("posted %q, want escalate with the suite's point and the hook's", got)
+	if got := hc.api.verdicts(); len(got) != 0 {
+		t.Errorf("posted %q, want nothing", got)
 	}
+	wantsNoPostedLine(t, hc.said)
 }
 
 // TestAGreenHookSendsPassedOnlyAfterASessionThatEndedClean: a green hook that closes the

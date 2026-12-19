@@ -552,7 +552,7 @@ func (h *sessionHooks) post(ctx context.Context, tries int, clean bool) error {
 	}
 	if ledger != nil {
 		judges := h.s.judges || h.s.reviewJoin && h.joinErr != nil
-		fw, err := h.s.findings.followVerdict(ctx, ledger, len(points) > 0, false, judges, clean, tries)
+		fw, err := h.s.findings.followVerdict(ctx, ledger, len(points) > 0, judges, clean, tries)
 		switch {
 		case err != nil:
 			return err
@@ -576,10 +576,12 @@ func (h *sessionHooks) post(ctx context.Context, tries int, clean bool) error {
 		return err
 	case line == textSuiteNoRoom:
 		h.s.said(textHooksNoRoom)
-	case line != "":
+	default:
+		// Over the agent's escalate, post posted nothing, and its line says the verdict stands.
 		var verdict string
-		_, _ = fmt.Sscanf(line, textSuitePosted, &verdict)
-		h.s.said(fmt.Sprintf(textHooksPosted, verdict))
+		if n, _ := fmt.Sscanf(line, textSuitePosted, &verdict); n == 1 {
+			h.s.said(fmt.Sprintf(textHooksPosted, verdict))
+		}
 	}
 	return nil
 }
