@@ -274,14 +274,14 @@ func TestCheckFilesRefusesReservedPaths(t *testing.T) {
 		{"codex/.env", "Remove `files/codex/.env` from module nextjs.\n  qory writes it for every walled Codex run."},
 		{"codex/environments.toml", "Remove `files/codex/environments.toml` from module nextjs.\n  qory writes it for every walled Codex run."},
 		{"codex/AGENTS.override.md", "Remove `files/codex/AGENTS.override.md` from module nextjs.\n  qory writes it for every walled Codex run."},
-		{"codex/rules/read-access.rules", "Remove `files/codex/rules/read-access.rules` from module nextjs.\n  qory writes it for a walled Codex run that only reads, from the harness's `settings/codex/read-access.rules`."},
+		{"codex/rules/read-access.rules", "Remove `files/codex/rules/read-access.rules` from module nextjs.\n  qory writes it for a walled Codex run that only reads."},
 		{"copilot/mcp.json", "Remove `files/copilot/mcp.json` from module nextjs.\n  qory starts Copilot with a file of that name that has the MCP servers of the modules; ship a server as `mcp/<name>.json`."},
 		{"copilot/Workspace/.github/skills/x/SKILL.md", "Remove `files/copilot/Workspace` from module nextjs.\n  qory puts the skills and agents of the modules there for Copilot; ship a skill as `skills/<name>` and an agent as `agents/<name>.md`."},
 		{"claude/Settings.local.json", "module nextjs ships files/claude/Settings.local.json, and Claude Code reads it as settings; a module sets those through settings/claude/settings.json"},
 		{"claude/SKILLS/review/SKILL.md", "module nextjs ships files/claude/SKILLS/review/SKILL.md, and skills are linked there; ship it as skills/<name>"},
 		{"codex/Hooks.JSON", "Remove `files/codex/Hooks.JSON` from module nextjs.\n  qory writes it for every walled Codex run."},
 		{"codex/Auth.json", "Remove `files/codex/Auth.json` from module nextjs.\n  A Codex run takes its model key from the run, not from a file."},
-		{"codex/Rules/Read-Access.rules", "Remove `files/codex/Rules/Read-Access.rules` from module nextjs.\n  qory writes it for a walled Codex run that only reads, from the harness's `settings/codex/read-access.rules`."},
+		{"codex/Rules/Read-Access.rules", "Remove `files/codex/Rules/Read-Access.rules` from module nextjs.\n  qory writes it for a walled Codex run that only reads."},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			res, _, _ := composeFixture(t, "claude")

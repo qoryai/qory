@@ -12,6 +12,7 @@ import (
 
 	"github.com/qoryai/qory/internal/config"
 	"github.com/qoryai/qory/internal/exports"
+	"github.com/qoryai/qory/internal/forge"
 	"github.com/qoryai/qory/internal/image"
 	"github.com/qoryai/qory/internal/ui"
 )
@@ -58,9 +59,11 @@ network, and qory's Linux build checks from inside:
   - HOME is a directory that user writes in
   - the system's authorities are where the wall reads them
   - /bin/sh is there, for the runtime's hooks and the session's API-key approval
-  - git and gh run, and git 2.32 or later, cat, chmod, comm, cp, find, grep, mkdir, mv,
-    readlink, sleep, sort, stat and tr are in /usr/local/bin, /usr/bin or /bin, for the git
-    session of a walled run that may write
+  - git runs
+  - each forge's command line, such as gh: a note when missing
+  - git 2.32 or later, cat, chmod, comm, cp, find, grep, mkdir, mv, readlink, sleep, sort,
+    stat and tr are in /usr/local/bin, /usr/bin or /bin, for the git session of a walled
+    run that may write
   - dockerd, for nested Docker, and what it runs
 
 It checks no runtime, such as Claude Code: no image contains one. The machine installs
@@ -139,7 +142,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md#qorys-images`,
 				} else {
 					u.Heading(shownImage(names[i], ref) + " (" + exports.Value(ref, false) + ")")
 				}
-				checks := engine.Check(cmd.Context(), platform, image.Target{Ref: ref, Helper: helper})
+				checks := engine.Check(cmd.Context(), platform, image.Target{Ref: ref, Helper: helper, Programs: forge.CLIs()})
 				var facts [][2]string
 				for _, c := range checks {
 					switch c.Result {
@@ -202,16 +205,20 @@ func imageRef(section config.ForagerWall, name string) string {
 // container runs as, and prints an [image.Report] as JSON on its standard output. It
 // fails only when it cannot print.
 func newImageProbe() *cobra.Command {
-	return &cobra.Command{
+	var programs []string
+	c := &cobra.Command{
 		Use:    "probe",
 		Short:  "Check the image this runs in, from inside, and print the report as JSON",
 		Hidden: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			p := image.Probe{
-				Root: "/",
-				User: fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
+				Root:     "/",
+				User:     fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
+				Programs: programs,
 			}
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(p.Report(cmd.Context()))
 		},
 	}
+	c.Flags().StringArrayVar(&programs, "program", nil, "a program to check on the image's PATH, besides git; repeat it for each")
+	return c
 }

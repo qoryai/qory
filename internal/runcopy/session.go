@@ -132,11 +132,11 @@ type GitSession struct {
 // stays out, and stays behind when what repo_state reads there differs from its [SetupPath.State],
 // which [Dir.RecordSession] read after the setup. A path that the setup's rules ignore, also those
 // of a repository the setup made, and whose change time is past [LeftOut.SetupEnd], stays behind
-// too, and n.ignored lists it, unless it is in a folder of [generatedFolders] or is the .git/index
-// of a repository that has what HEAD there has. A folder the session cannot enter is one such
-// path, with a final /, and a name with a line break writes n.left alone, as does a path with a
-// line break in a list that git writes whose pieces other paths could cover, such as the ignored
-// paths.
+// too, and n.ignored lists it, unless it is in a generated folder, as [Dir.CopyBack] names them
+// with generated, or is the .git/index of a repository that has what HEAD there has. A folder the
+// session cannot enter is one such path, with a final /, and a name with a line break writes n.left
+// alone, as does a path with a line break in a list that git writes whose pieces other paths could
+// cover, such as the ignored paths.
 //
 // The add leaves out each regular file of more than [MaxFile] bytes that it would add, in the
 // repository and in each submodule, and lists its path, relative to the copy, in n.large, which
@@ -145,7 +145,7 @@ type GitSession struct {
 // The script runs no filter: a file a filter changed at the checkout, such as a Git LFS
 // file, stays out while the copy has what the checkout wrote, and one the agent changed
 // goes into the commit as its content in the copy.
-func (d Dir) GitSession(ctx context.Context, branch, message string, repos []Repository, out map[string]LeftOut) (GitSession, error) {
+func (d Dir) GitSession(ctx context.Context, branch, message string, repos []Repository, out map[string]LeftOut, generated []string) (GitSession, error) {
 	if err := checkBranch(ctx, branch); err != nil {
 		return GitSession{}, err
 	}
@@ -160,8 +160,9 @@ func (d Dir) GitSession(ctx context.Context, branch, message string, repos []Rep
 	args := []string{script, sessionPath, d.Work(), d.Bundle(), branch, message, strconv.Itoa(len(repos)), prefix,
 		hostgit.NoProtocolName()}
 	lists := make([]string, len(repos))
+	names := generatedNames(generatedSet(generated))
 	for n, r := range repos {
-		list, err := sessionList(r, out[r.Path])
+		list, err := sessionList(r, out[r.Path], names)
 		if err != nil {
 			return GitSession{}, err
 		}
@@ -242,9 +243,10 @@ func clonedList(subs []submodule) string {
 
 // sessionList is the file the script sources for the repository r: shell assignments of its
 // folder, its base commit and the counts, then set -- with the links and each setup path
-// followed by its state. A file keeps 10,000 paths out of the arguments of sh, which the
-// system limits, and a shell builtin takes any number. Each value is in single quotes.
-func sessionList(r Repository, o LeftOut) (string, error) {
+// followed by its state. generated is the names of the generated folders, from [generatedNames].
+// A file keeps 10,000 paths out of the arguments of sh, which the system limits, and a shell
+// builtin takes any number. Each value is in single quotes.
+func sessionList(r Repository, o LeftOut, generated string) (string, error) {
 	rel, err := repositoryRel(r)
 	if err != nil {
 		return "", err
@@ -255,7 +257,7 @@ func sessionList(r Repository, o LeftOut) (string, error) {
 	setup := slices.Concat(o.Setup, r.filtered)
 	var b strings.Builder
 	fmt.Fprintf(&b, "rel=%s base=%s icase=%t links=%d setup=%d since=%d generated=%s\nset --",
-		shellQuote(rel), r.Base, r.ignorecase, len(o.Links), len(setup), max(o.SetupEnd, -1), shellQuote(generatedNames()))
+		shellQuote(rel), r.Base, r.ignorecase, len(o.Links), len(setup), max(o.SetupEnd, -1), shellQuote(generated))
 	for _, p := range o.Links {
 		if !cleanRel(p) {
 			return "", fmt.Errorf(textLeftOut, shown(p))

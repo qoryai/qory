@@ -306,19 +306,27 @@ func runPool(ctx context.Context, s *poolSettings, key *accesskey.Key, pin acces
 		stderr = os.Stderr
 	}
 	log := slog.New(pool.SafeHandler(slog.NewTextHandler(stderr, nil)))
-	return exports.HideError(poolLoop(s, key, pin, log).Run(ctx))
+	p, err := poolLoop(s, key, pin, log)
+	if err != nil {
+		return err
+	}
+	return exports.HideError(p.Run(ctx))
 }
 
 // poolLoop is the loop [runPool] runs with s, key and pin, logging to log: it reaches the
 // server directly for every call, each claim with [prebuildRef] of the runs' wall, and
-// checks the cloud metadata service with the runs' wall first, [poolProbe]. Each qory
-// run it starts is this binary. A qory run left from before the pool started has its
-// wall removed as [poolReap] has it.
-func poolLoop(s *poolSettings, key *accesskey.Key, pin accesskey.Pin, log *slog.Logger) *pool.Pool {
+// checks the cloud metadata service with the runs' wall first, [poolProbe], whose error
+// it returns. Each qory run it starts is this binary. A qory run left from before the
+// pool started has its wall removed as [poolReap] has it.
+func poolLoop(s *poolSettings, key *accesskey.Key, pin accesskey.Pin, log *slog.Logger) (*pool.Pool, error) {
+	probe, err := poolProbe(s.Runs)
+	if err != nil {
+		return nil, err
+	}
 	return &pool.Pool{
 		Settings: pool.Settings{
 			Runs: s.Pool.Runs, State: s.State, RunConfig: s.Pool.RunConfig, Registry: runtimeinstall.RegistryHost(s.Pool.Registry), Instance: strings.TrimSuffix(s.Forager.Server.URL, "/"),
-			Probe: poolProbe(s.Runs),
+			Probe: probe,
 		},
 		Client: &provisioner.Client{
 			URL: strings.TrimSuffix(s.Forager.Server.URL, "/"), KeyID: s.Forager.Server.AccessKeyID, Key: key, Pin: pin,
@@ -327,7 +335,7 @@ func poolLoop(s *poolSettings, key *accesskey.Key, pin accesskey.Pin, log *slog.
 		},
 		Log:  log,
 		Reap: poolReap(s.Runs),
-	}
+	}, nil
 }
 
 // prebuildRef is the reference of the entry of w's images that wall.prebuild_image
@@ -356,13 +364,22 @@ func poolReap(r *config.Forager) func(ctx context.Context, runID string) error {
 
 // poolProbe is the check of the cloud metadata service with the wall of the runs'
 // forager.yaml r: its command, its image, which [loadPool] requires pinned by its
-// digest, and its user. [loadPool] returns no settings whose r is nil or has no wall;
-// for such an r, the check has no image, and docker run fails.
-func poolProbe(r *config.Forager) pool.Probe {
+// digest, its user, and its helper, as [wallHelper] has it for each run, whose error it
+// returns. [loadPool] returns no settings whose r is nil or has no wall; for such an r,
+// the check has no image, and docker run fails.
+func poolProbe(r *config.Forager) (pool.Probe, error) {
 	if r == nil || r.Wall == nil {
-		return pool.Probe{}
+		return pool.Probe{}, nil
 	}
-	return pool.Probe{Docker: r.Wall.Command, Image: r.Wall.Image, User: r.Wall.User}
+	exe, err := os.Executable()
+	if err != nil {
+		return pool.Probe{}, err
+	}
+	helper, err := wallHelper(*r.Wall, exe)
+	if err != nil {
+		return pool.Probe{}, err
+	}
+	return pool.Probe{Docker: r.Wall.Command, Image: r.Wall.Image, User: r.Wall.User, Helper: helper}, nil
 }
 
 // noCoreDumps turns core dumps off for qory run pool, first: [pool.NoCoreDumps]; a test

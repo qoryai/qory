@@ -160,7 +160,7 @@ func TestAHooksInputsHaveTheNotesBesideThem(t *testing.T) {
 	var r *codeRun
 	home := t.TempDir()
 	taken := []hookNote{{Point: "after-hello", Hook: "notes.sh", File: "hook-notes/1-0.md", text: "Use the cache.\n"}}
-	if err := r.writeHookInputs(home, qoryInputs{RunID: "run_1"}, "/in/review-reports-2/a.json", "/in/review-reports-2/notes.md", "", taken, nil); err != nil {
+	if err := r.writeHookInputs(hookHome{dir: home}, qoryInputs{RunID: "run_1"}, "/in/review-reports-2/a.json", "/in/review-reports-2/notes.md", "", taken, nil); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(home, inputsFile))

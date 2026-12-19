@@ -10,7 +10,6 @@ import (
 
 	"github.com/qoryai/qory/internal/compose"
 	"github.com/qoryai/qory/internal/config"
-	"github.com/qoryai/qory/internal/module"
 	"github.com/qoryai/qory/internal/render"
 )
 
@@ -59,10 +58,21 @@ func fullFixture(t *testing.T) string {
 // Not covered: the files a walled run writes at run time, outside the home, and a file
 // Render writes from a settings fragment of another name, whose path the modules choose.
 // For that file the build is the backstop: it refuses a files entry at a path Render
-// wrote, see TestBuildRefusesAFileAtAFragmentsPath.
+// wrote, see TestBuildRefusesAFileAtAFragmentsPath. Each folder of the render package is
+// a runtime's package, and the test stops unless the runtimes registered are those folders.
 func TestEveryWrittenPathIsReserved(t *testing.T) {
-	if names := render.Names(); !slices.Equal(names, module.RuntimeFolders()) {
-		t.Fatalf("the runtimes registered in this test are %v, want %v: import the package of each runtime", names, module.RuntimeFolders())
+	dirs, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var packages []string
+	for _, d := range dirs {
+		if d.IsDir() {
+			packages = append(packages, d.Name())
+		}
+	}
+	if names := render.Names(); !slices.Equal(names, packages) {
+		t.Fatalf("the runtimes registered in this test are %v, want %v: import the package of each runtime", names, packages)
 	}
 	builds := [][]string{render.Names()}
 	for _, n := range render.Names() {

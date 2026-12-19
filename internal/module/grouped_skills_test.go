@@ -104,11 +104,14 @@ func TestAFolderThatIsNeitherASkillNorAGroupStops(t *testing.T) {
 	}
 }
 
-// TestAFolderNamedAfterARuntimeIsNoGroup is every runtime's name as a folder with a skill
-// below it, under skills and in a group: the stop, so a skill meant for one runtime does
-// not compose on the others, at the runtime's folder and not at the folder above it. A
-// skill with a runtime's name is still a skill.
+// TestAFolderNamedAfterARuntimeIsNoGroup is every registered runtime's name as a folder
+// with a skill below it, under skills and in a group: the stop, so a skill meant for one
+// runtime does not compose on the others, at the runtime's folder and not at the folder
+// above it. A skill with a runtime's name is still a skill. No renderer registers in this
+// package, so the test registers two names.
 func TestAFolderNamedAfterARuntimeIsNoGroup(t *testing.T) {
+	RegisterRuntime("claude")
+	RegisterRuntime("codex")
 	for _, runtime := range RuntimeFolders() {
 		for _, under := range []string{"skills", "skills/group"} {
 			dir := tree(t, map[string]string{under + "/" + runtime + "/ship/SKILL.md": "# ship\n"})
@@ -129,6 +132,7 @@ func TestAFolderNamedAfterARuntimeIsNoGroup(t *testing.T) {
 // TestRuntimeFoldersGivesACopy changes what RuntimeFolders returned: the next call lists
 // the runtimes as before, so no caller can change the list.
 func TestRuntimeFoldersGivesACopy(t *testing.T) {
+	RegisterRuntime("claude")
 	got := RuntimeFolders()
 	got[0] = "changed"
 	if RuntimeFolders()[0] == "changed" {

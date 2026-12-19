@@ -118,7 +118,7 @@ func TestInlineSettingsOfACheckWriterSession(t *testing.T) {
 			t.Errorf("%s: settings %s", name, settings)
 		}
 	}
-	got, err := inlineSettings("--settings", []string{"--settings", file}, []string{"-p", "hi"}, home, "", checkWriterFolders(t), false)
+	got, err := inlineSettings(claudeSettings, []string{"--settings", file}, []string{"-p", "hi"}, home, "", checkWriterFolders(t), false)
 	if err != nil || len(got) != 4 || !slices.Equal(got[2:], []string{"-p", "hi"}) {
 		t.Fatalf("got %q, %v", got, err)
 	}
@@ -126,17 +126,17 @@ func TestInlineSettingsOfACheckWriterSession(t *testing.T) {
 	if !slices.Contains(permissionsOf(t, got[1])["allow"].([]any), any("Skill(a)")) {
 		t.Errorf("the file's other rule is gone: %s", got[1])
 	}
-	got, err = inlineSettings("--settings", []string{"--settings=" + content}, nil, home, "", checkWriterFolders(t), false)
+	got, err = inlineSettings(claudeSettings, []string{"--settings=" + content}, nil, home, "", checkWriterFolders(t), false)
 	if err != nil || len(got) != 1 {
 		t.Fatalf("JSON of the launch: %q, %v", got, err)
 	}
 	check("JSON of the launch", strings.TrimPrefix(got[0], "--settings="))
-	got, err = inlineSettings("--settings", []string{"--verbose"}, nil, home, "", checkWriterFolders(t), false)
+	got, err = inlineSettings(claudeSettings, []string{"--verbose"}, nil, home, "", checkWriterFolders(t), false)
 	if err != nil || len(got) != 3 || got[1] != "--settings" {
 		t.Fatalf("no settings: %q, %v", got, err)
 	}
 	check("no settings", got[2])
-	_, err = inlineSettings("--settings", []string{"--settings", `{"permissions": []}`}, nil, home, "", checkWriterFolders(t), false)
+	_, err = inlineSettings(claudeSettings, []string{"--settings", `{"permissions": []}`}, nil, home, "", checkWriterFolders(t), false)
 	if want := "set permissions in the Claude Code settings of the launch to a JSON object: the session that writes the locked checks adds rules to it, so the run does not start"; err == nil || err.Error() != want || ExitCode(err) != ExitInput {
 		t.Errorf("permissions that is no object: %v (exit %d), want %q", err, ExitCode(err), want)
 	}
@@ -187,7 +187,7 @@ func TestACheckWriterSessionGetsTheArtifactFolderItUses(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		got, err := inlineSettings("--settings", []string{"--verbose"}, nil, home, "", folders, true)
+		got, err := inlineSettings(claudeSettings, []string{"--verbose"}, nil, home, "", folders, true)
 		if err != nil || len(got) != 3 {
 			t.Fatalf("%s: %q, %v", name, got, err)
 		}
@@ -488,7 +488,7 @@ func TestACheckWriterSessionEndsAndResetsInEachChangeRequestFolder(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := inlineSettings("--settings", []string{"--verbose"}, nil, home, "", folders, true)
+	got, err := inlineSettings(claudeSettings, []string{"--verbose"}, nil, home, "", folders, true)
 	if err != nil || len(got) != 3 {
 		t.Fatalf("%q, %v", got, err)
 	}

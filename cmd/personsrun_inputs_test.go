@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -79,7 +80,7 @@ func TestAPersonsUnwalledRunGetsInputsWithTheRunsID(t *testing.T) {
 			if readErr != nil {
 				t.Fatalf("the home has no inputs.json while the agent runs: %v", readErr)
 			}
-			if want := regexp.MustCompile(`^` + regexp.QuoteMeta(`{"qory":{"run_id":"`+id+`","harness_extensions":{},"commands":{},"fetch":[],"start_commits":[],"start_artifacts":"",`+agentVariablesJSON+`,`) + unwalledSessionEnv + regexp.QuoteMeta(claudeCredentialsMember) + `\}\}\n$`); !want.Match(data) {
+			if want := regexp.MustCompile(`^` + regexp.QuoteMeta(`{"qory":{"run_id":"`+id+`","harness_extensions":{},"commands":{},"fetch":[],"install":"","start_commits":[],"start_artifacts":"",`+agentVariablesJSON+`,`) + unwalledSessionEnv + regexp.QuoteMeta(claudeCredentialsMember+sessionMembers("claude", "opus")) + `\}\}\n$`); !want.Match(data) {
 				t.Errorf("inputs.json is\n%s\nwant\n%s", data, want)
 			}
 			personsInputs(t, data, id)
@@ -245,7 +246,7 @@ func TestAPersonsUnwalledRunWithASubmitProgramGetsInputsWithNoOutbox(t *testing.
 	if readErr != nil {
 		t.Fatalf("the home has no inputs.json while the agent runs: %v", readErr)
 	}
-	want := regexp.MustCompile(`^\{"qory":\{"run_id":"[0-9a-f-]{36}","harness_extensions":\{\},"commands":\{\},"fetch":\[\],"start_commits":\[\],"start_artifacts":"",` + regexp.QuoteMeta(agentVariablesJSON) + `,` + unwalledSessionEnv + regexp.QuoteMeta(claudeCredentialsMember) + `\}\}\n$`)
+	want := regexp.MustCompile(`^\{"qory":\{"run_id":"[0-9a-f-]{36}","harness_extensions":\{\},"commands":\{\},"fetch":\[\],"install":"","start_commits":\[\],"start_artifacts":"",` + regexp.QuoteMeta(agentVariablesJSON) + `,` + unwalledSessionEnv + regexp.QuoteMeta(claudeCredentialsMember+sessionMembers("claude", "opus")) + `\}\}\n$`)
 	if !want.Match(data) {
 		t.Errorf("inputs.json is\n%s\nwant\n%s", data, want)
 	}
@@ -533,7 +534,7 @@ func checksCheckout(t *testing.T, extra string) string {
 // with the command of write-acceptance-checks in the checkout of [workflowCheckout], whose
 // member session_env sessionEnv matches.
 func workflowInputsWant(sessionEnv string) *regexp.Regexp {
-	return regexp.MustCompile(`^\{"qory":\{"run_id":"[0-9a-f-]{36}","harness_extensions":\{"software-factory":\{"command_limits_minutes":\{"test":10\}\}\},"commands":\{\},"fetch":\[\],"start_commits":\[\],"start_artifacts":"",` + regexp.QuoteMeta(agentVariablesJSON) + `,` + sessionEnv + `,"credential_variables":\["[A-Z_]+"(,"[A-Z_]+")*\],"workflow":\{"judges":false,"name":"write-acceptance-checks"\}\}\}\n$`)
+	return regexp.MustCompile(`^\{"qory":\{"run_id":"[0-9a-f-]{36}","harness_extensions":\{"software-factory":\{"command_limits_minutes":\{"test":10\}\}\},"commands":\{\},"fetch":\[\],"install":"","start_commits":\[\],"start_artifacts":"",` + regexp.QuoteMeta(agentVariablesJSON) + `,` + sessionEnv + `,"credential_variables":\["[A-Z_]+"(,"[A-Z_]+")*\],"runtime":"[a-z]+","model":"opus","agent_models":\{\},"parsers_path":"/opt/qory/parsers/node_modules","workflow":\{"judges":false,"name":"write-acceptance-checks"\}\}\}\n$`)
 }
 
 // workflowCheckout adds to root, a checkout of the two-modules fixture, the skill
@@ -631,4 +632,49 @@ func TestARunKeysPromptThatStartsAWorkflowGetsItsInputs(t *testing.T) {
 	if !strings.HasPrefix(string(data), `{"qory":{"run_id":"`+keyRunID+`","harness_extensions":{"software-factory":`) || !strings.HasSuffix(string(data), want) {
 		t.Errorf("inputs.json is\n%s\nwant it to end with\n%s", data, want)
 	}
+}
+
+// TestAPersonsRunGetsTheInstallLine is a person's run whose qory.yaml sets
+// commands.install: qory.install is the line.
+func TestAPersonsRunGetsTheInstallLine(t *testing.T) {
+	const line = "pip install -r requirements.txt"
+	root, _ := committedFixture(t)
+	conf, err := os.ReadFile(filepath.Join(root, "qory.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(root, "qory.yaml"), string(conf)+"commands:\n  install: "+line+"\n")
+	runGit(t, root, "commit", "--quiet", "-am", "install")
+	var data []byte
+	t.Cleanup(cmd.SetJoinResult(func(s session.SessionSpec) (*session.Result, error) {
+		if s.OnVariables != nil {
+			s.OnVariables(session.Applied{})
+		}
+		data, _ = os.ReadFile(filepath.Join(s.HarnessHome, "inputs.json"))
+		return &session.Result{}, nil
+	}))
+	if out, err := run(t, "run", "claude", "--wall", "none", "--", "-p", "hi"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if got := installOf(t, data); got != strconv.Quote(line) {
+		t.Errorf("qory.install is %s, want %q\n%s", got, line, data)
+	}
+}
+
+// installOf is qory.install of inputs.json, the bytes data, quoted, or absent when the
+// file has none.
+func installOf(t *testing.T, data []byte) string {
+	t.Helper()
+	var file struct {
+		Qory struct {
+			Install *string `json:"install"`
+		} `json:"qory"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatalf("inputs.json does not read: %v\n%s", err, data)
+	}
+	if file.Qory.Install == nil {
+		return "absent"
+	}
+	return strconv.Quote(*file.Qory.Install)
 }

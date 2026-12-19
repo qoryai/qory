@@ -4,23 +4,10 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 
 	"github.com/qoryai/qory/cmd"
-	"github.com/qoryai/qory/internal/module"
-	"github.com/qoryai/qory/internal/render"
 )
-
-// TestRuntimeFoldersAreTheRegisteredRuntimes keeps the module package's list of runtime
-// names equal to the runtimes this qory renders. It is here because the cmd package
-// imports every runtime that the program registers, so a runtime added there and not to
-// the list fails.
-func TestRuntimeFoldersAreTheRegisteredRuntimes(t *testing.T) {
-	if !slices.Equal(module.RuntimeFolders(), render.Names()) {
-		t.Errorf("module.RuntimeFolders() is %v, and the registered runtimes are %v", module.RuntimeFolders(), render.Names())
-	}
-}
 
 // writeGroupedCheckout is a checkout whose module app has the files, for claude.
 func writeGroupedCheckout(t *testing.T, files map[string]string) string {

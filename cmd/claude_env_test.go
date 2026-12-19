@@ -10,13 +10,14 @@ import (
 	"github.com/qoryai/qory/cmd"
 )
 
-// modelVariables are the variables a compose for claude refuses: Claude Code ranks them
-// above the model and effort qory writes, except that an agent file's effort ranks above
-// CLAUDE_CODE_SUBAGENT_EFFORT.
+// modelVariables are the variables a compose for claude refuses, the model.overrides of
+// Claude Code's Forager descriptor: Claude Code ranks them above the model and effort qory
+// writes, except that an agent file's effort ranks above CLAUDE_CODE_SUBAGENT_EFFORT.
 var modelVariables = []string{
-	"ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
-	"ANTHROPIC_DEFAULT_FABLE_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL_FORCE", "CLAUDE_CODE_EFFORT_LEVEL",
-	"CLAUDE_CODE_SUBAGENT_EFFORT", "CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL",
+	"ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
+	"ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL", "ANTHROPIC_SMALL_FAST_MODEL",
+	"CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL_FORCE", "CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL",
+	"CLAUDE_CODE_AUTO_MODE_MODEL", "CLAUDE_CODE_EFFORT_LEVEL", "CLAUDE_CODE_SUBAGENT_EFFORT", "CLAUDE_CODE_EXTRA_BODY",
 }
 
 // envModule writes the module core with the settings fragment and the manifest lines

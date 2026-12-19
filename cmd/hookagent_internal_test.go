@@ -54,8 +54,8 @@ func (c *hookCase) withAgents(t *testing.T, join func(agentJoin) (*session.Resul
 	c.setup.agents = &hookAgents{
 		homes: homes, next: &next, route: newQoryRoute(), checks: &runPushChecks{}, under: t.TempDir(),
 		gitHooks: takeGitHooks(c.checkout, c.setup.run.Dir()),
-		inputs: func(home, report, path, _ string) error {
-			reports[home], notes[home] = report, path
+		inputs: func(home hookHome, report, path, _ string) error {
+			reports[home.dir], notes[home.dir] = report, path
 			return nil
 		},
 		spec: func(home hookHome, dir string, number int, limit time.Duration) (session.SessionSpec, func(), error) {

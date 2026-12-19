@@ -50,7 +50,7 @@ func reviewChecksScript(home string) string {
 // no rule allows.
 //
 // shortcut: Claude Code runs its built-in read-only commands, such as cat, ls and grep,
-// with no rule in every mode, so dontAsk does not deny those, see readRules in cmd.
+// with no rule in every mode, so dontAsk does not deny those, see [ReadSettings].
 // shortcut: no rule for end beyond the checks script: the only end command of the
 // skills is checks.cjs end, and qory end is a starter's verb, not a session's.
 func reviewCommands(home string) []string {

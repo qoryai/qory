@@ -16,7 +16,7 @@ import (
 	"github.com/qoryai/qory/internal/compose"
 	"github.com/qoryai/qory/internal/config"
 	"github.com/qoryai/qory/internal/render"
-	"github.com/qoryai/qory/internal/render/codex"
+	_ "github.com/qoryai/qory/internal/render/codex"
 	"github.com/qoryai/qory/internal/stack"
 )
 
@@ -308,7 +308,7 @@ func TestConfigTrustsEachCommandHook(t *testing.T) {
 			t.Errorf("%s: hooks.state %v\nwant %v", c.home, got, w)
 		}
 	}
-	if got, want := codex.UntrustedHooks(res, home), []codex.UntrustedHook{{Hook: "hooks.PreToolUse[0].hooks[0] in config.toml", Reason: "qory writes no trusted hash for an mcp_tool hook"}}; !reflect.DeepEqual(got, want) {
+	if got, want := rt.(render.HookTruster).UntrustedHooks(res, home), []render.UntrustedHook{{Hook: "hooks.PreToolUse[0].hooks[0] in config.toml", Reason: "qory writes no trusted hash for an mcp_tool hook"}}; !reflect.DeepEqual(got, want) {
 		t.Errorf("UntrustedHooks %q, want %q", got, want)
 	}
 }

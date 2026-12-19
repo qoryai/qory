@@ -56,10 +56,10 @@ func SetCurrentUID(uid int) (restore func()) {
 }
 
 // NoteForTest makes the registry of host tell its progress once, as a retry of the
-// version with the last answer does, to report.
-func NoteForTest(host, runtime, version, answer string, report func(string)) {
+// version with the last answer does, to report, with title as [Options.Title].
+func NoteForTest(host, runtime, title, version, answer string, report func(string)) {
 	r := &registry{host: host, runtime: runtime}
-	r.note(context.WithValue(context.Background(), progressKey{}, report), version, answer)
+	r.note(context.WithValue(context.Background(), progressKey{}, progress{report: report, title: title}), version, answer)
 }
 
 // Verify is verify, the signature check of Install.

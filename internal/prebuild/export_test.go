@@ -28,23 +28,25 @@ func SetShimProgram(t *testing.T, path string) {
 }
 
 // ToolsDockerfile is the Dockerfile of the tools step for the wall user user, uid:gid,
-// which adds node from the context when copyNode is set.
-func ToolsDockerfile(base, kind, user string, copyNode bool) string {
+// which adds node, as the entry of bases.json named kind has it, when addNode is set:
+// when the base has no node.
+func ToolsDockerfile(base, kind, user string, addNode bool) string {
 	u, err := parseUser(user)
 	if err != nil {
 		panic(err)
 	}
-	return toolsDockerfile(base, toolsBase(kind), u, copyNode)
+	return toolsDockerfile(base, toolsBase(kind), u, addNode)
 }
 
 // WriteToolsContext writes the tools step's build context for the wall user user, uid:gid,
-// to the new folder dir, as the build does.
-func WriteToolsContext(dir, base, kind, user, parsers, node string, copyNode bool) error {
+// to the new folder dir, as the build does, with node added when addNode is set: when
+// the base has no node.
+func WriteToolsContext(dir, base, kind, user, parsers, node string, addNode bool) error {
 	u, err := parseUser(user)
 	if err != nil {
 		return err
 	}
-	return writeToolsContext(dir, base, toolsBase(kind), u, parsers, node, copyNode)
+	return writeToolsContext(dir, base, toolsBase(kind), u, parsers, node, addNode)
 }
 
 // NodeLink is [nodeLink].

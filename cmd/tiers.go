@@ -12,7 +12,6 @@ import (
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/module"
 	"github.com/qoryai/qory/internal/render"
-	"github.com/qoryai/qory/internal/render/codex"
 	"github.com/qoryai/qory/internal/stack"
 	"github.com/qoryai/qory/internal/ui"
 )
@@ -115,6 +114,38 @@ func tierAgents(res *compose.Result) map[string][]string {
 		}
 	}
 	return out
+}
+
+// agentModels is qory.agent_models of a session on rt, composed as res into a home for the
+// runtimes named home: each agent with a tier that has a map, and the tier's model, when rt
+// writes that model into the agent's file, see [render.TierWriter]; {} when rt writes none.
+//
+// shortcut: an agent whose file sets a model id is not listed, though a runtime that keeps
+// the id, as Claude Code does, starts it on that id; list it once a harness agent sets one,
+// with a renderer method that says whether the runtime keeps it.
+func agentModels(res *compose.Result, rt render.Runtime, home []string) (map[string]string, error) {
+	out := map[string]string{}
+	runtimes := make([]render.Runtime, 0, len(home))
+	for _, name := range home {
+		r, err := render.Lookup(name)
+		if err != nil {
+			return nil, err
+		}
+		runtimes = append(runtimes, r)
+	}
+	if _, ok := render.TierWriter(rt, runtimes); !ok || !writesAgents(rt) {
+		return out, nil
+	}
+	for tier, agents := range tierAgents(res) {
+		t, mapped := res.Tiers[tier]
+		if !mapped {
+			continue
+		}
+		for _, name := range agents {
+			out[name] = t.Model
+		}
+	}
+	return out, nil
 }
 
 // writesAgents reports whether the runtime places agents at all; a runtime that skips the
@@ -226,16 +257,18 @@ func tierRows(res *compose.Result, runtimes []render.Runtime, root string) [][2]
 	return rows
 }
 
-// untrustedHookRows are the rows of a compose for each Codex hook that the home's
-// config.toml has no trusted hash for, see [codex.UntrustedHooks], when runtimes has
-// codex. A walled run binds every hook at /etc/codex, where Codex runs it.
+// untrustedHookRows are the rows of a compose for each hook of a [render.HookTruster] in
+// runtimes that the home does not trust, see [render.HookTruster.UntrustedHooks].
 func untrustedHookRows(res *compose.Result, runtimes []render.Runtime, home string) [][2]string {
-	if !slices.ContainsFunc(runtimes, func(rt render.Runtime) bool { return rt.Name() == codex.Runtime }) {
-		return nil
-	}
 	var rows [][2]string
-	for _, u := range codex.UntrustedHooks(res, home) {
-		rows = append(rows, [2]string{"skipped", u.Hook + " for codex  (" + u.Reason + "; Codex skips it in a run without a wall)"})
+	for _, rt := range runtimes {
+		ht, ok := rt.(render.HookTruster)
+		if !ok {
+			continue
+		}
+		for _, u := range ht.UntrustedHooks(res, home) {
+			rows = append(rows, [2]string{"skipped", u.Hook + " for " + rt.Name() + "  (" + u.Reason + "; " + render.TitleOf(rt) + " skips it in a run without a wall)"})
+		}
 	}
 	return rows
 }

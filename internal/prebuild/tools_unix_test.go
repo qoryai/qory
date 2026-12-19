@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -87,7 +88,7 @@ func TestBuildCopiesTheParsersAsTheyAre(t *testing.T) {
 // before the parsers.
 func TestBuildCopiesNodeIntoAnImageWithoutIt(t *testing.T) {
 	f := newFakes(t)
-	f.set(t, "probe", "id=debian\napt=yes\nnode=no\n")
+	f.set(t, "probe", "id=debian\nhas apt-get=yes\nnode=no\n")
 	o := options(t, repository(t, shopConfig), io.Discard, io.Discard)
 	if _, err := prebuild.Build(t.Context(), o); err != nil {
 		t.Fatalf("Build: %v", err)
@@ -140,11 +141,12 @@ func TestBuildLinksTheImagesNode(t *testing.T) {
 	}
 }
 
-// TestBuildRefusesABaseItCannotAddTheToolsTo is a base that is not Debian, or has no
-// apt-get, or whose system the probe cannot read, a folder of parsers that is none, or a
-// base with no node while the build has none to copy: each refused with its fix first,
-// in a line of at most 100 characters before the first newline, and the tools step
-// builds nothing.
+// TestBuildRefusesABaseItCannotAddTheToolsTo is a base that no entry of bases.json
+// serves, or that has not its entry's package manager, or whose system the probe cannot
+// read, a folder of parsers that is none, or a base with no node while the build has
+// none to copy: each refused with its fix first, in a line of at most 100 characters
+// before the first newline, which names the entries for an unknown base, and the tools
+// step builds nothing.
 func TestBuildRefusesABaseItCannotAddTheToolsTo(t *testing.T) {
 	deep := func(t *testing.T) string {
 		p := filepath.Join(t.TempDir(), strings.Repeat("deep-folder-", 12))
@@ -155,8 +157,8 @@ func TestBuildRefusesABaseItCannotAddTheToolsTo(t *testing.T) {
 	}
 	longValue := strings.Repeat("x", 80)
 	const (
-		notServed = "use a Debian or Ubuntu image: the build adds Chromium only to these"
-		noApt     = "use a Debian or Ubuntu image that has apt-get: the build installs ffmpeg and fonts with it"
+		notServed = "use Debian, Ubuntu 22.04, Ubuntu 24.04 or Alpine: the build adds Chromium only to these"
+		noApt     = "use Debian with apt-get: the build installs ffmpeg and fonts with it"
 	)
 	for name, tc := range map[string]struct {
 		probe, first, second string
@@ -164,21 +166,22 @@ func TestBuildRefusesABaseItCannotAddTheToolsTo(t *testing.T) {
 		early                bool
 		prepare              func(o *prebuild.Options)
 	}{
-		"ubuntu 20.04":     {probe: "id=ubuntu\nversion=20.04\narch=amd64\napt=yes\nnode=yes\n", first: "use Ubuntu 22.04 or 24.04, or Debian: the build adds Chromium only to these", second: `this image is Ubuntu "20.04"`},
-		"ubuntu long":      {probe: "id=ubuntu\nversion=" + longValue + "\narch=amd64\napt=yes\nnode=yes\n", first: "use Ubuntu 22.04 or 24.04, or Debian: the build adds Chromium only to these", second: `this image is Ubuntu "` + longValue[:32] + `"`},
-		"ubuntu arch":      {probe: "id=ubuntu\nversion=24.04\narch=s390x\napt=yes\nnode=yes\n", first: "use an amd64 or arm64 Ubuntu image: the build adds Chromium only for these", second: `this image's architecture is "s390x"`},
-		"ubuntu long arch": {probe: "id=ubuntu\nversion=24.04\narch=" + longValue + "\napt=yes\nnode=yes\n", first: "use an amd64 or arm64 Ubuntu image: the build adds Chromium only for these", second: `this image's architecture is "` + longValue[:32] + `"`},
-		"ubuntu no apt":    {probe: "id=ubuntu\nversion=24.04\narch=amd64\napt=no\nnode=yes\n", first: noApt},
-		"alpine":           {probe: "id=alpine\napt=no\nnode=no\n", first: notServed, second: `this image's ID is "alpine"`},
-		"long id":          {probe: "id=" + longValue + "\napt=yes\nnode=yes\n", first: notServed, second: `this image's ID is "` + longValue[:32] + `"`},
-		"no id":            {probe: "id=\napt=yes\nnode=yes\n", first: notServed, second: "this image's ID is empty"},
-		"no apt":           {probe: "id=debian\napt=no\nnode=yes\n", first: noApt},
-		"odd id":           {probe: "id=\x1b[31mred\napt=yes\nnode=yes\n", first: notServed, second: `this image's ID is "`},
+		"ubuntu 20.04":     {probe: "id=ubuntu\nversion=20.04\narch dpkg --print-architecture=amd64\nhas apt-get=yes\nnode=yes\n", first: notServed, second: `this image's VERSION_ID is "20.04"`},
+		"ubuntu long":      {probe: "id=ubuntu\nversion=" + longValue + "\narch dpkg --print-architecture=amd64\nhas apt-get=yes\nnode=yes\n", first: notServed, second: `this image's VERSION_ID is "` + longValue[:32] + `"`},
+		"ubuntu arch":      {probe: "id=ubuntu\nversion=24.04\narch dpkg --print-architecture=s390x\nhas apt-get=yes\nnode=yes\n", first: "use Ubuntu 24.04 for amd64 or arm64: the build adds Chromium only for these", second: `this image's architecture is "s390x"`},
+		"ubuntu long arch": {probe: "id=ubuntu\nversion=24.04\narch dpkg --print-architecture=" + longValue + "\nhas apt-get=yes\nnode=yes\n", first: "use Ubuntu 24.04 for amd64 or arm64: the build adds Chromium only for these", second: `this image's architecture is "` + longValue[:32] + `"`},
+		"ubuntu no apt":    {probe: "id=ubuntu\nversion=24.04\narch dpkg --print-architecture=amd64\nhas apt-get=no\nnode=yes\n", first: "use Ubuntu 24.04 with apt-get: the build installs ffmpeg and fonts with it"},
+		"alpine no apk":    {probe: "id=alpine\nversion=3.22.1\narch apk --print-arch=x86_64\nhas apk=no\nnode=no\n", first: "use Alpine with apk: the build installs ffmpeg and fonts with it"},
+		"fedora":           {probe: "id=fedora\nhas apt-get=no\nnode=no\n", first: notServed, second: `this image's ID is "fedora"`},
+		"long id":          {probe: "id=" + longValue + "\nhas apt-get=yes\nnode=yes\n", first: notServed, second: `this image's ID is "` + longValue[:32] + `"`},
+		"no id":            {probe: "id=\nhas apt-get=yes\nnode=yes\n", first: notServed, second: "this image's ID is empty"},
+		"no apt":           {probe: "id=debian\nhas apt-get=no\nnode=yes\n", first: noApt},
+		"odd id":           {probe: "id=\x1b[31mred\nhas apt-get=yes\nnode=yes\n", first: notServed, second: `this image's ID is "`},
 		"no shell":         {noShell: true, first: "use a base image with sh and /etc/os-release: the build could not read its system", second: "exec: sh: not found"},
 		"no parsers": {early: true, first: "build the image of wall.prebuild_image FROM Qory's agent image, which has the parsers", second: "the folder ", prepare: func(o *prebuild.Options) {
 			o.Parsers = deep(t)
 		}},
-		"no node": {probe: "id=debian\napt=yes\nnode=no\n", first: "use a base image with node, or build the image of wall.prebuild_image FROM Qory's agent image", second: "there is no node program at ", prepare: func(o *prebuild.Options) {
+		"no node": {probe: "id=debian\nhas apt-get=yes\nnode=no\n", first: "use a base image with node, or build the image of wall.prebuild_image FROM Qory's agent image", second: "there is no node program at ", prepare: func(o *prebuild.Options) {
 			o.Node = filepath.Join(deep(t), "node")
 		}},
 	} {
@@ -231,12 +234,12 @@ func TestBuildRefusesABaseItCannotAddTheToolsTo(t *testing.T) {
 }
 
 // TestBuildRefusesAnEnvironmentImageItCannotAddTheToolsTo is an environment image that
-// the tools step refuses, an Alpine one, or that docker cannot start sh in: the image
+// the tools step refuses, a Fedora one, or that docker cannot start sh in: the image
 // comes from Qory Apiary's documents, so the cause is platform_failed. docker run's
 // status 125, the engine's, is platform_failed for any base.
 func TestBuildRefusesAnEnvironmentImageItCannotAddTheToolsTo(t *testing.T) {
 	env := testRegistry + "/acme/environments/0123456789abcdef@" + pinnedDigest
-	for _, probe := range []string{"id=alpine\napt=no\nnode=no\n", ""} {
+	for _, probe := range []string{"id=fedora\nhas apt-get=no\nnode=no\n", ""} {
 		f := newFakes(t)
 		if probe != "" {
 			f.set(t, "probe", probe)
@@ -267,7 +270,7 @@ func TestBuildAddsChromiumToUbuntuFromTheDownload(t *testing.T) {
 	for release, lib := range map[string]string{"22.04": " libasound2 ", "24.04": " libasound2t64 "} {
 		t.Run(release, func(t *testing.T) {
 			f := newFakes(t)
-			f.set(t, "probe", "id=ubuntu\nversion="+release+"\narch=arm64\napt=yes\nnode=yes\n")
+			f.set(t, "probe", "id=ubuntu\nversion="+release+"\narch dpkg --print-architecture=arm64\nhas apt-get=yes\nnode=yes\n")
 			if _, err := prebuild.Build(t.Context(), options(t, repository(t, shopConfig), io.Discard, io.Discard)); err != nil {
 				t.Fatalf("Build: %v", err)
 			}
@@ -305,6 +308,57 @@ func TestBuildAddsChromiumToUbuntuFromTheDownload(t *testing.T) {
 				t.Errorf("the Dockerfile installs a chromium package:\n%s", got)
 			}
 		})
+	}
+}
+
+// TestBuildAddsTheToolsToAnAlpineBase is an Alpine base with no node, while the build
+// has no node to copy: the step installs Alpine's nodejs package with the tools, checks
+// that it is node 20.19 or later, links it at /usr/local/bin/node, and gives the
+// Dockerfile of testdata/tools-alpine.dockerfile, with no node in its context. The
+// check stops the build with its fix for node 20.15 and passes node 20.19 and 22.
+func TestBuildAddsTheToolsToAnAlpineBase(t *testing.T) {
+	f := newFakes(t)
+	f.set(t, "probe", "id=alpine\nversion=3.22.1\narch apk --print-arch=aarch64\nhas apk=yes\nnode=no\n")
+	o := options(t, repository(t, shopConfig), io.Discard, io.Discard)
+	o.Node = filepath.Join(t.TempDir(), "node")
+	if _, err := prebuild.Build(t.Context(), o); err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	want, err := os.ReadFile(filepath.Join("testdata", "tools-alpine.dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := f.read("dockerfiles")
+	if !strings.HasPrefix(got, string(want)) || string(want) != prebuild.ToolsDockerfile(testName+":base", "alpine", "1234:2345", true) {
+		t.Fatalf("the Dockerfiles are\n%s", got)
+	}
+	if ctx := contextOf(f, toolsTag); slices.Contains(ctx, "./node") {
+		t.Errorf("the context has node: %v", ctx)
+	}
+	start := strings.Index(got, "RUN set -eu \\\n && v=\"$(node --version)\"")
+	if start < 0 {
+		t.Fatalf("the Dockerfile has no node check:\n%s", got)
+	}
+	end := strings.Index(got[start:], "\nRUN ")
+	if end < 0 {
+		t.Fatalf("the Dockerfile has no step after the node check:\n%s", got)
+	}
+	check := strings.TrimPrefix(got[start:start+end], "RUN ")
+	for version, fails := range map[string]bool{"v20.15.1": true, "v20.19.0": false, "v22.16.0": false} {
+		dir := t.TempDir()
+		writeFake(t, filepath.Join(dir, "node"), "echo "+version+"\n")
+		c := exec.Command("sh", "-c", check)
+		c.Env = []string{"PATH=" + dir + ":/usr/bin:/bin"}
+		var stderr bytes.Buffer
+		c.Stderr = &stderr
+		err := c.Run()
+		if fails != (err != nil) {
+			t.Errorf("%s: the check returned %v", version, err)
+		}
+		want := "use a base image whose nodejs package is node 20.19 or later: it installs node " + version + "\n"
+		if fails && stderr.String() != want {
+			t.Errorf("%s: stderr is %q, want %q", version, stderr.String(), want)
+		}
 	}
 }
 

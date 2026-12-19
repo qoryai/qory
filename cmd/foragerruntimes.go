@@ -10,14 +10,17 @@ import (
 
 	"github.com/qoryai/forager/contracts"
 	integrations "github.com/qoryai/integrations/contracts"
+	"github.com/qoryai/qory/internal/render"
 )
 
-// foragerRuntime is one runtime of Forager's runtime list: its name, its fixed
-// variables, the values Forager sets in every launch of it, by name, and its agent
-// variables, the names it sets in the processes it starts to mark them as run by an
-// agent. Only these three members are read, by exact case.
+// foragerRuntime is one runtime of Forager's runtime list: its name, its title, the
+// program's name as a person reads it, its fixed variables, the values Forager sets in
+// every launch of it, by name, and its agent variables, the names it sets in the
+// processes it starts to mark them as run by an agent. Only these four members are read,
+// by exact case.
 type foragerRuntime struct {
 	Name           string            `json:"name,case:strict"`
+	Title          string            `json:"title,case:strict"`
 	Fixed          map[string]string `json:"fixed,case:strict"`
 	AgentVariables []string          `json:"agent_variables,case:strict"`
 }
@@ -94,6 +97,24 @@ func agentVariablesOf(list []foragerRuntime) []string {
 	}
 	slices.Sort(out)
 	return slices.Compact(out)
+}
+
+// runtimeTitle is the name of rt's program as a person reads it: the title in Forager's
+// runtime list, see [foragerList], when the list has one for rt, or else rt's
+// [render.TitleOf], also when the list does not read.
+func runtimeTitle(rt render.Runtime) string {
+	return runtimeTitleIn(foragerList, rt)
+}
+
+// runtimeTitleIn is [runtimeTitle] with the runtime list that list returns.
+func runtimeTitleIn(list func() ([]foragerRuntime, error), rt render.Runtime) string {
+	l, _ := list()
+	for _, d := range l {
+		if d.Name == rt.Name() && d.Title != "" {
+			return d.Title
+		}
+	}
+	return render.TitleOf(rt)
 }
 
 // foragerFixed is the fixed variables of the runtime name in Forager's runtime list,

@@ -64,6 +64,8 @@ type Target struct {
 	// Helper is the path on this machine of qory's static Linux build for the engine's
 	// architecture, the probe.
 	Helper string
+	// Programs are the programs besides git the probe checks, see [Probe].
+	Programs []string
 }
 
 // stream runs one docker command within its limit, its standard output to stdout.
@@ -203,24 +205,44 @@ func (e Engine) files(ctx context.Context, ref string) Check {
 	return got.s.check()
 }
 
+// HelperArgs are the arguments of docker run that mount qory's Linux build at helper,
+// read-only, at [wall.HelperPath] and make it the container's entry point, as the wall
+// mounts its helper: what the probe and the pool's check of the cloud metadata service
+// run in an image. Its error is a path with a comma, a quote or a line break, which a
+// mount option cannot contain; it starts with the path, as [exports.Value] prints it.
+func HelperArgs(helper string) ([]string, error) {
+	if strings.ContainsAny(helper, ",\"\n") {
+		return nil, errors.New(exports.Value(helper, false) + " holds a comma or a quote and cannot be mounted")
+	}
+	return []string{"--mount", "type=bind,src=" + helper + ",dst=" + wall.HelperPath + ",readonly",
+		"--entrypoint", wall.HelperPath}, nil
+}
+
 // probe runs the probe in a container of the image, started as the wall starts an
 // agent, and returns its lines, or the one line that says why it did not run. A report
-// that lacks one of [ProbeChecks], or has a line of no known result, fails.
+// that lacks one of [ProbeChecks] of the target's programs, or has a line of no known
+// result, fails.
 func (e Engine) probe(ctx context.Context, t Target) []Check {
-	if strings.ContainsAny(t.Helper, ",\"\n") {
-		return []Check{{"probe", Fail, "the probe's path " + exports.Value(t.Helper, false) + " holds a comma or a quote and cannot be mounted"}}
+	helper, err := HelperArgs(t.Helper)
+	if err != nil {
+		return []Check{{"probe", Fail, "the probe's path " + err.Error()}}
 	}
-	args := []string{"run", "--rm", "--pull", "never", "--network", "none",
-		"--user", ProbeUser, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--init",
-		"--mount", "type=bind,src=" + t.Helper + ",dst=" + wall.HelperPath + ",readonly",
-		"--entrypoint", wall.HelperPath, t.Ref}
+	args := append([]string{"run", "--rm", "--pull", "never", "--network", "none",
+		"--user", ProbeUser, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--init"},
+		helper...)
+	args = append(args, t.Ref)
 	args = append(args, ProbeArgs...)
+	for _, name := range t.Programs {
+		args = append(args, "--program", name)
+	}
 	out, errOut, err := e.run(ctx, ProbeWait, args...)
 	var rep Report
 	if jerr := json.Unmarshal(bytes.TrimSpace(out), &rep); jerr != nil || rep.Version != ReportVersion {
 		why := lastLine(errOut, err)
 		if strings.Contains(string(errOut), "unknown command") {
 			why = exports.Value(t.Helper, false) + " has no image probe; set wall.helper to the Linux build of this qory"
+		} else if strings.Contains(string(errOut), "unknown flag: --program") {
+			why = exports.Value(t.Helper, false) + " is an earlier release of qory; set wall.helper to the Linux build of this qory"
 		} else if err == nil && jerr != nil {
 			why = "it printed what does not read: " + jerr.Error()
 		} else if err == nil {
@@ -230,7 +252,7 @@ func (e Engine) probe(ctx context.Context, t Target) []Check {
 	}
 	checks := rep.Checks
 	var lacks []string
-	for _, name := range ProbeChecks() {
+	for _, name := range ProbeChecks(t.Programs) {
 		if !slices.ContainsFunc(checks, func(c Check) bool { return c.Name == name }) {
 			lacks = append(lacks, name)
 		}

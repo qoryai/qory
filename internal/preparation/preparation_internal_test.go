@@ -192,7 +192,7 @@ func TestRefusesTheListInWords(t *testing.T) {
 		{"git.example.com", "acme/shop,acme/lib,acme/shop", "qory run: list acme/shop once in QORY_RUN_REPOSITORIES, which lists it twice"},
 		{"github.com", "acme/shop,Acme/Shop", "qory run: list Acme/Shop once in QORY_RUN_REPOSITORIES, which lists it twice"},
 		{"github.com", "acme/shop,other/lib", "qory run: list in QORY_RUN_REPOSITORIES only repositories of owner acme: entry 2 is of owner other, and on github.com the repositories of a run are of one owner"},
-		{"github.com", "acme/shop/x", "qory run: write entry 1 of QORY_RUN_REPOSITORIES as owner/name, the form of a repository on github.com"},
+		{"github.com", "acme/shop/x", "qory run: fix entry 1 of QORY_RUN_REPOSITORIES: acme/shop/x is not a repository path on github.com."},
 		{"git.example.com", "acme/.git", "qory run: make entry 1 of QORY_RUN_REPOSITORIES a repository path: segments of A-Z, a-z, 0-9, dot, underscore and dash, with no ., .. or .git segment, 1 to 200 characters"},
 		{"git.example.com", "acme/shop,acme/lib/.GIT", "qory run: make entry 2 of QORY_RUN_REPOSITORIES a repository path: segments of A-Z, a-z, 0-9, dot, underscore and dash, with no ., .. or .git segment, 1 to 200 characters"},
 		{"git.example.com", ".Git/shop", "qory run: make entry 1 of QORY_RUN_REPOSITORIES a repository path: segments of A-Z, a-z, 0-9, dot, underscore and dash, with no ., .. or .git segment, 1 to 200 characters"},
@@ -203,7 +203,7 @@ func TestRefusesTheListInWords(t *testing.T) {
 		{"git.example.com", "group/a,group/b,group/b/c/d,group", "qory run: remove entry 3, group/b/c/d, or entry 2, group/b, from QORY_RUN_REPOSITORIES: the first is inside the second, and a repository is not cloned inside another"},
 		{"git.example.com", "group/lib,group,group/lib/x", "qory run: remove entry 3, group/lib/x, or entry 2, group, from QORY_RUN_REPOSITORIES: the first is inside the second, and a repository is not cloned inside another"},
 		{"git.example.com", "acme/shop,Group/app,group/app/sub,Group/app/x", "qory run: remove entry 4, Group/app/x, or entry 2, Group/app, from QORY_RUN_REPOSITORIES: the first is inside the second, and a repository is not cloned inside another"},
-		{"github.com", "acme/shop,lib", "qory run: write entry 2 of QORY_RUN_REPOSITORIES as owner/name, the form of a repository on github.com"},
+		{"github.com", "acme/shop,lib", "qory run: fix entry 2 of QORY_RUN_REPOSITORIES: lib is not a repository path on github.com."},
 	} {
 		line, err := prepare(context.Background(), t.TempDir(), env(c.system, c.list))
 		if err == nil || err.Error() != c.want {

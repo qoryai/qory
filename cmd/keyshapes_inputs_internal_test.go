@@ -67,7 +67,7 @@ func TestAHookHomeGetsTheKeyShapesItsInputsName(t *testing.T) {
 	shapes := []mask.Shape{addedShape}
 	for _, named := range []string{keyShapesFile, ""} {
 		home := t.TempDir()
-		if err := r.writeHookInputs(home, qoryInputs{RunID: "run_1", KeyShapes: named}, "/report.json", "", "", nil, shapes); err != nil {
+		if err := r.writeHookInputs(hookHome{dir: home}, qoryInputs{RunID: "run_1", KeyShapes: named}, "/report.json", "", "", nil, shapes); err != nil {
 			t.Fatal(err)
 		}
 		path := filepath.Join(home, keyShapesFile)

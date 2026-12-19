@@ -14,9 +14,9 @@ const secret = "qak_AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA"
 const valuePhrase = "(a value that contains an access key secret)"
 
 // TestARepositoryWithASecretIsNotPrinted refuses a list of repositories that names one
-// with a secret twice, and one of another owner, and fails a fetch of one with git's
-// line quoting its URL: each message prints Forager's phrase in place of the path and
-// (hidden) in place of a URL's password.
+// with a secret twice, one of another owner, and one that is not a repository path on
+// github.com, and fails a fetch of one with git's line quoting its URL: each message
+// prints Forager's phrase in place of the path and (hidden) in place of a URL's password.
 func TestARepositoryWithASecretIsNotPrinted(t *testing.T) {
 	_, err := Check("git.example", "o/"+secret+",o/"+secret)
 	if want := "qory run: list " + valuePhrase + " once in " + EnvRepositories + ", which lists it twice"; err == nil || err.Error() != want {
@@ -25,6 +25,10 @@ func TestARepositoryWithASecretIsNotPrinted(t *testing.T) {
 	_, err = Check("github.com", "o/a,"+secret+"/b")
 	if err == nil || strings.Contains(err.Error(), secret) || !strings.Contains(err.Error(), "only repositories of owner o: entry 2 is of owner "+valuePhrase+",") {
 		t.Errorf("other owner: %v", err)
+	}
+	_, err = Check("github.com", "o/a,"+secret)
+	if want := "qory run: fix entry 2 of " + EnvRepositories + ": " + valuePhrase + " is not a repository path on github.com."; err == nil || err.Error() != want {
+		t.Errorf("not a repository path: %v, want %q", err, want)
 	}
 	err = notFetched("o/"+secret, "git.example", &gitError{line: "fatal: repository 'https://u:token-123@git.example/o/" + secret + "/' not found", exit: 128})
 	want := "qory run: add a credential for git.example that reads " + valuePhrase + " to the run configuration, then run again. The fetch of " + valuePhrase + " through the run's gateway failed: fatal: repository " + valuePhrase + " not found"

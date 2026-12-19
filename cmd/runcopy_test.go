@@ -926,6 +926,31 @@ func TestAPlainFolderLeavesOutGeneratedFoldersPastTheirLimit(t *testing.T) {
 	}
 }
 
+// TestAPlainFolderLeavesOutAFolderOfAModulePastTheLimit is a run in a plain folder whose module
+// lists obj in generated_folders, and that writes more files into obj than the limit of the folders
+// of builds allows: the line lists obj, so the copy back read the composed module's folder.
+func TestAPlainFolderLeavesOutAFolderOfAModulePastTheLimit(t *testing.T) {
+	t.Cleanup(cmd.SetGeneratedLimits(1, 1<<20))
+	root := emptyDir(t)
+	copyFixture(t, "two-modules", root)
+	writeFile(t, filepath.Join(root, "modules", "nextjs", "qory-module.yaml"), "apiVersion: qory.dev/v1alpha1\nname: nextjs\ngenerated_folders: [obj]\n")
+	docker, _ := fakeDocker(t)
+	walledBy(t, docker)
+	t.Setenv("QORY_RUN_KEY", "")
+	agentInCopy(t, func(spec session.SessionSpec) {
+		writeFile(t, filepath.Join(spec.Dir, "obj", "a.dll"), "a\n")
+		writeFile(t, filepath.Join(spec.Dir, "obj", "b.dll"), "b\n")
+	})
+	out, err := run(t, "run", "claude", "--home", filepath.Join(tempDir(t), "home"), "--", "-p", "hi")
+	if got := cmd.ExitCode(err); got != 1 {
+		t.Fatalf("exit %d (%v), want 1\n%s", got, err, out)
+	}
+	wants(t, out, "qory run: left out of the copy back, as the folders that builds and package managers write have more than 1 files and folders or 1 MiB in all: obj. They stay in the run's copy.")
+	if _, err := os.Lstat(filepath.Join(root, "obj")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("obj came back: %v", err)
+	}
+}
+
 // TestARunInARunsCopyStops is qory run and a compose in a folder of a run's copy, which a run
 // could have written: each stops with the fix first.
 func TestARunInARunsCopyStops(t *testing.T) {

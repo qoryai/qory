@@ -3957,3 +3957,27 @@ func TestAWriteRunWithReadTargetsAndNoTargetPushesNothing(t *testing.T) {
 		t.Errorf("the read target has the branch: %s\n%s", refs, r.out)
 	}
 }
+
+// TestADispatchedRunsInstallLine is a run from a run code whose qory.yaml sets
+// commands.install, and whose commit has a devcontainer.json with a start command, which
+// the setup runs: qory.install is the line.
+func TestADispatchedRunsInstallLine(t *testing.T) {
+	p := newPushRepoWith(t, "write", map[string]string{"qory.yaml": installConf(), ".devcontainer.json": `{"postCreateCommand": "true"}` + "\n"})
+	var in homeInputs
+	p.mountsOf = func(s session.SessionSpec) { in = inputsAtJoin(t, s) }
+	r := p.run(t, nil, nil)
+	if r.err != nil {
+		t.Fatalf("%v\n%s", r.err, r.out)
+	}
+	if got := installOf(t, in.copied); got != `"true"` {
+		t.Errorf("qory.install is %s, want \"true\"\n%s", got, in.copied)
+	}
+}
+
+// installConf is the qory.yaml of [newPushRepoWith] at access write, with the install
+// command true beside the test command [suiteTest].
+func installConf() string {
+	stack := "apiVersion: qory.dev/v1alpha1\ntarget:\n  runtime: claude\nmodules:\n  - name: hello\n    source: {path: modules/hello}\n"
+	workflow := "workflows:\n  hello:\n    name: Hello\n    access: write\n" + helloPlan
+	return "commands:\n  install: \"true\"\n  test: \"" + suiteTest + "\"\n" + ownStack(stack+workflow)
+}

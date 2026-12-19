@@ -57,7 +57,8 @@ func withCodexHome(fixed, defaults []string) ([]string, []string) {
 // argument in args, the run's Codex arguments, names: each gets untrusted entries at its
 // path and under /workspace, as given and with its links resolved, see
 // [startDirsInWall] and [codex.WalledRun.WorkDirs]. A run whose
-// access is read, readOnly, gets parts.readRules in rules/read-access.rules.
+// access is read, readOnly, gets the rules of [readPlaces] of checkout and
+// parts.readDenied in rules/read-access.rules.
 //
 // The path in qory-harness-home, see [codex.WalledRun.HarnessHome], is harnessHome as it
 // is: the session sees the home at that path and gets it as QORY_HARNESS_HOME. A walled
@@ -101,7 +102,7 @@ func walledCodexHome(root, harnessHome, checkout, workDir string, args []string,
 		WorkDirs:    workDirs,
 		Skills:      parts.skills,
 		Access:      access,
-		ReadRules:   parts.readRules,
+		Read:        readPlaces(checkout, parts.readDenied),
 		LinkRoots:   parts.sourceDirs,
 		HarnessHome: harnessHome,
 	})

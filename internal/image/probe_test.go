@@ -127,7 +127,7 @@ func want(t *testing.T, checks map[string]image.Check, name, result string, carr
 func TestProbePassesAnImageWithWhatTheWallNeeds(t *testing.T) {
 	root := imageRoot(t, agentFiles())
 	v := goodVersions()
-	p := image.Probe{Root: root, Env: env(map[string]string{"HOME": "/home/agent", "PATH": "relative:/usr/local/bin:/usr/bin:/bin"}), Exec: v.exec, User: "65532:65532"}
+	p := image.Probe{Root: root, Env: env(map[string]string{"HOME": "/home/agent", "PATH": "relative:/usr/local/bin:/usr/bin:/bin"}), Exec: v.exec, User: "65532:65532", Programs: []string{"gh"}}
 	r := p.Report(context.Background())
 	if r.Version != image.ReportVersion {
 		t.Errorf("report version %d", r.Version)
@@ -155,16 +155,16 @@ func TestProbePassesAnImageWithWhatTheWallNeeds(t *testing.T) {
 }
 
 // TestProbeNamesWhatAnImageLacks probes a root with none of it: every line fails and
-// says what to add.
+// says what to add, but the gh line, a note that names gh.
 func TestProbeNamesWhatAnImageLacks(t *testing.T) {
 	root := imageRoot(t, sessionFiles("etc/ssl/cert.pem", "no certificate here\n"))
-	p := image.Probe{Root: root, Env: env(map[string]string{"PATH": "/usr/bin"}), Exec: (&versions{}).exec, User: "65532:65532"}
+	p := image.Probe{Root: root, Env: env(map[string]string{"PATH": "/usr/bin"}), Exec: (&versions{}).exec, User: "65532:65532", Programs: []string{"gh"}}
 	checks := byName(p.Report(context.Background()))
 	want(t, checks, "home", image.Fail, "HOME is not set", "ENV HOME=")
 	want(t, checks, "authorities", image.Fail, "no bundle of authorities", "ca-certificates")
 	want(t, checks, "shell", image.Fail, "no /bin/sh; the runtime's hooks and the session's API-key approval run under sh")
 	want(t, checks, "git", image.Fail, "/usr/bin/git --version failed: exit status 139: segmentation fault")
-	want(t, checks, "gh", image.Fail, "no gh on the image's PATH")
+	want(t, checks, "gh", image.Info, "no gh on the image's PATH")
 
 	for _, c := range []struct {
 		home, want string
@@ -207,16 +207,47 @@ func TestProbeSaysWhetherTheImageCarriesADocker(t *testing.T) {
 }
 
 // TestProbeReportsEveryCheck has the report hold one line for each of the checks the
-// outside counts on, in their order.
+// outside counts on, in their order, a line for each program after git's.
 func TestProbeReportsEveryCheck(t *testing.T) {
-	p := image.Probe{Root: imageRoot(t, agentFiles()), Env: env(nil), Exec: goodVersions().exec}
+	programs := []string{"gh", "glab"}
+	p := image.Probe{Root: imageRoot(t, agentFiles()), Env: env(nil), Exec: goodVersions().exec, Programs: programs}
 	var names []string
 	for _, c := range p.Report(context.Background()).Checks {
 		names = append(names, c.Name)
 	}
-	if want := "home authorities shell git gh docker"; strings.Join(names, " ") != want || strings.Join(image.ProbeChecks(), " ") != want {
+	if want := "home authorities shell git gh glab docker"; strings.Join(names, " ") != want || strings.Join(image.ProbeChecks(programs), " ") != want {
 		t.Errorf("lines %v, want %s", names, want)
 	}
+}
+
+// TestProbeChecksTheProgramsItIsGiven probes an image with no gh: with no program
+// given, every line passes and no line is about gh; given glab, which the image lacks,
+// the glab line is a note that names it; a glab whose --version fails fails; with no
+// git, the git line fails.
+func TestProbeChecksTheProgramsItIsGiven(t *testing.T) {
+	files := agentFiles()
+	delete(files, "usr/local/bin/gh")
+	v := goodVersions()
+	p := image.Probe{Root: imageRoot(t, files), Env: env(map[string]string{"HOME": "/home/agent", "PATH": "/usr/local/bin:/usr/bin"}), Exec: v.exec}
+	r := p.Report(context.Background())
+	if image.Failed(r.Checks) {
+		t.Errorf("a line failed: %+v", r.Checks)
+	}
+	if c, ok := byName(r)["gh"]; ok {
+		t.Errorf("a gh line with no program given: %+v", c)
+	}
+	p.Programs = []string{"glab"}
+	r = p.Report(context.Background())
+	want(t, byName(r), "glab", image.Info, "no glab on the image's PATH, /usr/local/bin:/usr/bin")
+	if image.Failed(r.Checks) {
+		t.Errorf("a missing glab failed: %+v", r.Checks)
+	}
+	files["usr/bin/glab"] = ""
+	p.Root = imageRoot(t, files)
+	want(t, byName(p.Report(context.Background())), "glab", image.Fail, "/usr/bin/glab --version failed: exit status 139: segmentation fault")
+	delete(files, "usr/bin/git")
+	p.Root = imageRoot(t, files)
+	want(t, byName(p.Report(context.Background())), "git", image.Fail, "no git on the image's PATH, /usr/local/bin:/usr/bin")
 }
 
 // TestTheGitLineChecksWhatTheGitSessionNeeds is an image whose git is too old, or is in no

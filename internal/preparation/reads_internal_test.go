@@ -72,7 +72,7 @@ func TestTheDocumentsListTheTargetThenTheReadTargets(t *testing.T) {
 		{"not a path", "git.example.com", withReads(shop, readOn("acme/../api")),
 			"qory run: A read target is not a repository path, so the run did not start; the code is used\n  The path is acme/../api. A repository path is segments of A-Z, a-z, 0-9, dot, underscore and dash, 1 to 200 characters, with no ., .. or .git segment."},
 		{"a target that is not owner/name", ForgeGitHub, Target{System: ForgeGitHub, Path: "acme"},
-			"qory run: A target is not owner/name, so the run did not start; the code is used\n  The path is acme, and a repository on github.com has a path of the form owner/name."},
+			"qory run: A target is not a repository path, so the run did not start; the code is used\n  acme is not a repository path on github.com."},
 	} {
 		if _, _, err := c.at.Repositories(c.system); err == nil || err.Error() != c.want {
 			t.Errorf("%s: %v\nwant %s", c.name, err, c.want)

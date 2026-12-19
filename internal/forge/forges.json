@@ -1,0 +1,29 @@
+{"forges": {
+  "github.com": {
+    "kind": "github",
+    "name": "GitHub",
+    "cli": "gh",
+    "case_fold": true,
+    "same_owner_reads": true,
+    "path_rule": "^[^/]+/[^/]+$",
+    "download_url": "https://{host}/{path}/releases/download/v{version}/{file}"
+  },
+  "gitlab.com": {
+    "kind": "gitlab",
+    "name": "GitLab",
+    "cli": "",
+    "case_fold": false,
+    "same_owner_reads": false,
+    "path_rule": "^[^/]+(/[^/]+)+$",
+    "download_url": "https://{host}/api/v4/projects/{path_escaped}/releases/v{version}/downloads/{file}"
+  },
+  "codeberg.org": {
+    "kind": "forgejo",
+    "name": "Codeberg",
+    "cli": "",
+    "case_fold": false,
+    "same_owner_reads": false,
+    "path_rule": "^[^/]+/[^/]+$",
+    "download_url": "https://{host}/{path}/releases/download/v{version}/{file}"
+  }
+}}

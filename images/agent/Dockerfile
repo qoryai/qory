@@ -9,10 +9,10 @@
 # cssselect, Pillow, openpyxl and python-docx, jq, yq, curl, ripgrep, SQLite, zip,
 # unzip, xz, file, tree, less, bc, envsubst, rsync, patch, the Node packages typescript,
 # libpg-query, parse5, postcss and postcss-scss, which parse code without running it,
-# and the system's authorities where the wall reads them. It runs as any user the machine
-# gives it, with HOME a directory every user may write, and contains no setuid or setgid
-# program. It sets no entry point: the wall starts the launch command, or qory's helper,
-# itself.
+# the Node package yaml, and the system's authorities where the wall reads them. It runs
+# as any user the machine gives it, with HOME a directory every user may write, and
+# contains no setuid or setgid program. It sets no entry point: the wall starts the
+# launch command, or qory's helper, itself.
 #
 # Every version and every sum is a build argument, with its default below, except those of
 # the Node packages, which are in parsers/package.json and parsers/package-lock.json. Build
@@ -212,7 +212,7 @@ RUN gh --version \
  && envsubst --version \
  && rsync --version \
  && patch --version \
- && for pkg in libpg-query parse5 postcss postcss-scss typescript; do \
+ && for pkg in libpg-query parse5 postcss postcss-scss typescript yaml; do \
       dir="/opt/qory/parsers/node_modules/$pkg"; \
       node -e "require('$dir')" \
         || { echo "Fix parsers/: require of $pkg from /opt/qory/parsers fails" >&2; exit 1; }; \

@@ -882,6 +882,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// test.
 			var commands config.Commands
 			var fetch []string
+			// generatedFolders are the folder names the composed modules add to the generated
+			// folders, which the copy of the run reads, see [runCopy.generatedFolders].
+			var generatedFolders []string
 			// planWorkflow is the run's workflow, and planType the plan type set in
 			// workflows.<name>.plan for it, "" for none.
 			var planWorkflow, planType string
@@ -991,6 +994,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				q.RunID = spec.RunID
 				q.SessionEnv = run.SessionEnvPath()
 				q.StartCommits = startCommits(branch, cwd)
+				q.Install = q.Commands.Install
 				q.BranchBase = branchBase(branch)
 				q.MergeStart, q.UnfinishedMergeCommits = mergeInputs(branch)
 				q.RuntimeLimits = runtimeLimitsOf(inactivity)
@@ -1160,6 +1164,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					return false, err
 				}
 				extensions, commands, fetch, pins, pinFile = rep.Extensions, c.conf.Commands, c.res.Fetch, c.runtimes, c.pinFile
+				generatedFolders = c.res.GeneratedFolders
 				planWorkflow, planType = planOf(fromCode, workflows)
 				// A session gets a Docker daemon only when its workflow sets docker: true and
 				// the session writes. Forager reads it from here on, the session's inputs too.
@@ -1298,6 +1303,11 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				// as a run with a run key does: a hook of the harness reads the run's id there.
 				if !dispatched {
 					inputsPending = qoryInputs{HarnessExtensions: rep.Extensions, Commands: c.conf.Commands, Fetch: c.res.Fetch}
+				}
+				// Every session's inputs.json has its runtime, its models and the parsers' folder.
+				inputsPending.Runtime, inputsPending.Model, inputsPending.ParsersPath = name, rep.Target.Model, parsersPath
+				if inputsPending.AgentModels, err = agentModels(c.res, renderer, rep.Target.Runtimes); err != nil {
+					return false, input(err)
 				}
 				// A run with no run code gets qory.workflow when its prompt starts with the
 				// command of a workflow in the composed table, read from extra, before a wall
@@ -1476,7 +1486,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					if review != nil {
 						readRoot = review.copy.Commit()
 					}
-					if launchArgs, err = inlineSettings(s.SettingsFlag(), launch.Args, extra, at.home, readRoot, folders, walled); err != nil {
+					if launchArgs, err = inlineSettings(s, launch.Args, extra, at.home, readRoot, folders, walled, c.res.ReadDeniedCommands...); err != nil {
 						return false, err
 					}
 				}
@@ -1528,7 +1538,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					}
 					starter, ok := renderer.(render.HookStarter)
 					if !ok {
-						return render.Launch{}, nil, fmt.Errorf(causeNoHookStart, render.TitleOf(renderer))
+						return render.Launch{}, nil, fmt.Errorf(causeNoHookStart, runtimeTitle(renderer))
 					}
 					if dispatched {
 						launch.Args = dispatchedArgs(renderer, launch.Args)
@@ -1541,7 +1551,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 							return render.Launch{}, nil, noReviewGuard(name)
 						}
 						folders := &reviewFolders{inputs: in, reports: reports, guard: guard}
-						if args, err = inlineSettings(s.SettingsFlag(), launch.Args, extra, home, at.root, folders, walled); err != nil {
+						if args, err = inlineSettings(s, launch.Args, extra, home, at.root, folders, walled); err != nil {
 							return render.Launch{}, nil, err
 						}
 					}
@@ -1672,6 +1682,8 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if copied, err = startCopy(setupCtx, at.root, spec.RunID, ref, remote && !(fetches && listed.working()), state, spec.RunsDir); err != nil {
 					return &runLineError{codeLine(err)}
 				}
+				// The run composed its harness before it makes the copy.
+				copied.generatedFolders = generatedFolders
 				cleanups = append(cleanups, func() { copied.done(said) })
 				// .qory/artifacts is the store only outside a run from Qory Apiary.
 				if !fromApiary {
@@ -2268,7 +2280,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					reviewJoin: reviewJoin, stage: stage, ran: &startsRan,
 					agents: &hookAgents{
 						homes: hookHomes, next: &number, route: route, checks: checks, under: filepath.Dir(in), gitHooks: gitHooks,
-						inputs: func(home, report, notes, previous string) error {
+						inputs: func(home hookHome, report, notes, previous string) error {
 							return fromCode.writeHookInputs(home, sessionAgent, report, notes, previous, enrichNotes.entries(), addedKeyShapes(conf.Forager))
 						},
 						spec: hookSpecOf,

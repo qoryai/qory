@@ -4,13 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/qoryai/qory/internal/exports"
+	"github.com/qoryai/qory/internal/image"
 	"github.com/qoryai/qory/internal/pool/child"
 )
 
@@ -18,36 +21,46 @@ import (
 // port 80 the check of [Probe] tries.
 var metadataAddresses = []string{"169.254.169.254", "fd00:ec2::254"}
 
-// probeReached is the status the check's script exits with when a connection to an
-// address of [metadataAddresses] succeeded; it prints each such address on its line.
-const probeReached = 10
+// ProbeArgs are the arguments that make qory's Linux build, mounted into the agent's
+// image, run the check of [Probe]: [Reached], whose addresses it prints, a line each. It
+// exits 0 whether an address connected or not; a printed address is one that did.
+var ProbeArgs = []string{"pool", "metadata-check"}
 
-// probeScript is the check that runs in the agent's image under node, which the image
-// has for Claude Code: a TCP connection to port 80 of each address of
-// [metadataAddresses], at once, each given up after 2 seconds. It exits 0 when none
-// connected, and [probeReached] when one did.
-const probeScript = `const net = require("net");
-const hosts = ["169.254.169.254", "fd00:ec2::254"];
-const reached = [];
-let left = hosts.length;
-for (const host of hosts) {
-  let over = false;
-  const s = net.connect({ host, port: 80 });
-  const end = (ok) => {
-    if (over) return;
-    over = true;
-    clearTimeout(t);
-    s.destroy();
-    if (ok) reached.push(host);
-    if (--left > 0) return;
-    for (const h of reached) console.log(h);
-    process.exit(reached.length > 0 ? 10 : 0);
-  };
-  const t = setTimeout(() => end(false), 2000);
-  s.on("connect", () => end(true));
-  s.on("error", () => end(false));
+// probeConnect is how long the check tries to connect to one address.
+const probeConnect = 2 * time.Second
+
+// Reached tries a TCP connection to port 80 of each address of [metadataAddresses], at
+// once, each given up after 2 seconds, and returns the addresses that connected, in the
+// order they did. It sends nothing and reads nothing: each connection is closed once it
+// is made. dial nil is a [net.Dialer]'s.
+func Reached(ctx context.Context, dial func(ctx context.Context, network, address string) (net.Conn, error)) []string {
+	if dial == nil {
+		dial = (&net.Dialer{}).DialContext
+	}
+	connected := make(chan string, len(metadataAddresses))
+	var wg sync.WaitGroup
+	for _, host := range metadataAddresses {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(ctx, probeConnect)
+			defer cancel()
+			c, err := dial(ctx, "tcp", net.JoinHostPort(host, "80"))
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+			connected <- host
+		}()
+	}
+	wg.Wait()
+	close(connected)
+	var reached []string
+	for host := range connected {
+		reached = append(reached, host)
+	}
+	return reached
 }
-`
 
 // probeHomeFolder is the folder of the pool's folder that is the check's HOME while it
 // runs.
@@ -61,6 +74,7 @@ const probeWait = 2 * time.Minute
 // [metadataAddresses]. Its result covers that network alone, and the IPv6 address only
 // when the daemon enables IPv6 there. The container runs the agent's image under the
 // wall's user, with every capability dropped and no new privileges, and is never pulled.
+// It runs qory's Linux build, mounted read-only, so the image needs no program for it.
 type Probe struct {
 	// Docker is the engine's program, the runs' wall.command; empty is docker. A name
 	// with no path separator is found on the PATH every command gets, as
@@ -71,19 +85,29 @@ type Probe struct {
 	// User is the uid:gid the container runs as, the runs' wall.user; empty is the
 	// uid:gid of this process, as the wall has it.
 	User string
+	// Helper is the path on this machine of qory's static Linux build, the runs'
+	// wall.helper, or this qory on Linux when that is not set, which the container runs
+	// from [wall.HelperPath] with [ProbeArgs].
+	Helper string
 }
 
-// args are the arguments of docker run for the check.
-func (pr Probe) args() []string {
+// args are the arguments of docker run for the check: [ProbeArgs] of Helper, mounted as
+// [image.HelperArgs] mounts it. Its error is a Helper with a comma, a quote or a line
+// break.
+func (pr Probe) args() ([]string, error) {
 	user := pr.User
 	if user == "" {
 		user = fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid())
 	}
-	return []string{
+	helper, err := image.HelperArgs(pr.Helper)
+	if err != nil {
+		return nil, err
+	}
+	args := append([]string{
 		"run", "--rm", "--pull", "never", "--network", "bridge",
 		"--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", user,
-		"--entrypoint", "node", pr.Image, "-e", probeScript,
-	}
+	}, helper...)
+	return append(append(args, pr.Image), ProbeArgs...), nil
 }
 
 // probe runs the check of s.Probe, in the pool's folder, with the environment every
@@ -94,6 +118,10 @@ func probe(ctx context.Context, s Settings) (stopped bool, err error) {
 	docker := s.Probe.Docker
 	if docker == "" {
 		docker = "docker"
+	}
+	args, err := s.Probe.args()
+	if err != nil {
+		return false, fmt.Errorf("set wall.helper in the runs' forager.yaml to a path with no comma or quote: qory's Linux build %w", err)
 	}
 	wait, cancel := context.WithTimeout(ctx, probeWait)
 	defer cancel()
@@ -116,7 +144,7 @@ func probe(ctx context.Context, s Settings) (stopped bool, err error) {
 	}
 	defer os.RemoveAll(home)
 	res, runErr := child.Run(wait, child.Command{
-		Path: docker, Args: s.Probe.args(), Dir: s.State, ConfigHome: s.RunConfig, Home: home,
+		Path: docker, Args: args, Dir: s.State, ConfigHome: s.RunConfig, Home: home,
 		Runs: filepath.Join(s.State, runsFolder), Output: out, Grace: 5 * time.Second,
 	})
 	switch {
@@ -127,8 +155,6 @@ func probe(ctx context.Context, s Settings) (stopped bool, err error) {
 	case runErr != nil:
 		return false, fmt.Errorf("install %[1]s, or set wall.command in the runs' forager.yaml: the start of %[1]s for the check of the cloud metadata service failed: %[2]w", exports.Value(docker, false), exports.HideError(runErr))
 	case res.ExitCode == 0:
-		return false, nil
-	case res.ExitCode == probeReached:
 		var reached []string
 		for _, l := range lines {
 			a := strings.TrimSpace(l)
@@ -137,9 +163,13 @@ func probe(ctx context.Context, s Settings) (stopped bool, err error) {
 			}
 		}
 		if len(reached) == 0 {
-			reached = []string{"an address of it"}
+			return false, nil
 		}
 		return false, errors.New("drop 169.254.169.254 and fd00:ec2::254 in the raw table before Docker starts: a container on the default bridge network connected to " + strings.Join(reached, " and ") + ", the cloud metadata service, so the pool claims no run")
+	}
+	// A qory from before the check has no pool noun, and cobra prints so.
+	if slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, `unknown command "pool"`) }) {
+		return false, errors.New(exports.Value(s.Probe.Helper, false) + " is an earlier release of qory; set wall.helper to the Linux build of this qory")
 	}
 	end := fmt.Sprintf("exited %d", res.ExitCode)
 	if res.Signal != 0 {

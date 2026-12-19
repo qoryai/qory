@@ -62,8 +62,8 @@ func TestARunCodesInputsFolderIsNoneOfForagersFolders(t *testing.T) {
 // TestTheInputsGetTheMemberQory is inputs.json as qory writes it: the inputs as they came,
 // then the member qory with the run's id, harness_extensions, the report's extensions, or {}
 // for none, commands, the commands that are set, or {} for none, fetch, the modules' fetch
-// commands in their order, or [] for none, start_commits [] for none, and agent_variables []
-// for none;
+// commands in their order, or [] for none, install, the install line, or "" for none,
+// start_commits [] for none, and agent_variables [] for none;
 // inputs that are no JSON object are an error.
 func TestTheInputsGetTheMemberQory(t *testing.T) {
 	const runID = "0192f0c1-7d4e-7a2b-8c3d-4e5f6a7b8c9d"
@@ -73,15 +73,17 @@ func TestTheInputsGetTheMemberQory(t *testing.T) {
 		ext          map[string]any
 		commands     config.Commands
 		fetch        []string
+		install      string
 		want         string
 	}{
-		{"members and extensions", "{\"version\": 1,\n \"b\": [2]}\n", ext, config.Commands{}, nil, "{\"version\": 1,\n \"b\": [2]," + `"qory":{"run_id":"` + runID + `","harness_extensions":{"software-factory":{"command_limits_minutes":{"test":10}}},"commands":{},"fetch":[],"start_commits":[],"start_artifacts":"","agent_variables":[],"session_env":"","credential_variables":[]}}` + "\n"},
-		{"no extensions", `{"version":1}`, nil, config.Commands{}, nil, `{"version":1,"qory":{"run_id":"` + runID + `","harness_extensions":{},"commands":{},"fetch":[],"start_commits":[],"start_artifacts":"","agent_variables":[],"session_env":"","credential_variables":[]}}` + "\n"},
-		{"no member", " { } ", map[string]any{}, config.Commands{}, nil, `{ "qory":{"run_id":"` + runID + `","harness_extensions":{},"commands":{},"fetch":[],"start_commits":[],"start_artifacts":"","agent_variables":[],"session_env":"","credential_variables":[]}}` + "\n"},
-		{"commands", `{}`, nil, config.Commands{Install: "npm ci", Test: "npm test"}, nil, `{"qory":{"run_id":"` + runID + `","harness_extensions":{},"commands":{"install":"npm ci","test":"npm test"},"fetch":[],"start_commits":[],"start_artifacts":"","agent_variables":[],"session_env":"","credential_variables":[]}}` + "\n"},
-		{"fetch", `{}`, nil, config.Commands{}, []string{"pnpm exec playwright install chromium", "make tools"}, `{"qory":{"run_id":"` + runID + `","harness_extensions":{},"commands":{},"fetch":["pnpm exec playwright install chromium","make tools"],"start_commits":[],"start_artifacts":"","agent_variables":[],"session_env":"","credential_variables":[]}}` + "\n"},
+		{"members and extensions", "{\"version\": 1,\n \"b\": [2]}\n", ext, config.Commands{}, nil, "", "{\"version\": 1,\n \"b\": [2]," + `"qory":{"run_id":"` + runID + `","harness_extensions":{"software-factory":{"command_limits_minutes":{"test":10}}},"commands":{},"fetch":[],"install":"","start_commits":[],"start_artifacts":"","agent_variables":[],"session_env":"","credential_variables":[],"runtime":"","agent_models":{},"parsers_path":""}}` + "\n"},
+		{"no extensions", `{"version":1}`, nil, config.Commands{}, nil, "", `{"version":1,"qory":{"run_id":"` + runID + `","harness_extensions":{},"commands":{},"fetch":[],"install":"","start_commits":[],"start_artifacts":"","agent_variables":[],"session_env":"","credential_variables":[],"runtime":"","agent_models":{},"parsers_path":""}}` + "\n"},
+		{"no member", " { } ", map[string]any{}, config.Commands{}, nil, "", `{ "qory":{"run_id":"` + runID + `","harness_extensions":{},"commands":{},"fetch":[],"install":"","start_commits":[],"start_artifacts":"","agent_variables":[],"session_env":"","credential_variables":[],"runtime":"","agent_models":{},"parsers_path":""}}` + "\n"},
+		{"commands", `{}`, nil, config.Commands{Install: "npm ci", Test: "npm test"}, nil, "", `{"qory":{"run_id":"` + runID + `","harness_extensions":{},"commands":{"install":"npm ci","test":"npm test"},"fetch":[],"install":"","start_commits":[],"start_artifacts":"","agent_variables":[],"session_env":"","credential_variables":[],"runtime":"","agent_models":{},"parsers_path":""}}` + "\n"},
+		{"fetch", `{}`, nil, config.Commands{}, []string{"pnpm exec playwright install chromium", "make tools"}, "", `{"qory":{"run_id":"` + runID + `","harness_extensions":{},"commands":{},"fetch":["pnpm exec playwright install chromium","make tools"],"install":"","start_commits":[],"start_artifacts":"","agent_variables":[],"session_env":"","credential_variables":[],"runtime":"","agent_models":{},"parsers_path":""}}` + "\n"},
+		{"install", `{}`, nil, config.Commands{Install: "pip install -r requirements.txt"}, nil, "pip install -r requirements.txt", `{"qory":{"run_id":"` + runID + `","harness_extensions":{},"commands":{"install":"pip install -r requirements.txt"},"fetch":[],"install":"pip install -r requirements.txt","start_commits":[],"start_artifacts":"","agent_variables":[],"session_env":"","credential_variables":[],"runtime":"","agent_models":{},"parsers_path":""}}` + "\n"},
 	} {
-		got, err := withQoryMember([]byte(c.inputs), qoryInputs{RunID: runID, HarnessExtensions: c.ext, Commands: c.commands, Fetch: c.fetch})
+		got, err := withQoryMember([]byte(c.inputs), qoryInputs{RunID: runID, HarnessExtensions: c.ext, Commands: c.commands, Fetch: c.fetch, Install: c.install})
 		if err != nil || string(got) != c.want {
 			t.Errorf("%s: %q, %v, want %q", c.name, got, err, c.want)
 		}
@@ -100,7 +102,7 @@ func TestTheInputsGetTheMemberQory(t *testing.T) {
 func TestTheAgentsInputsShowEachHiddenCharacter(t *testing.T) {
 	inputs := "{\"ticket\": {\"title\": \"Fix ‮the cart\"},\n \"comments\": [{\"body\": \"ok\\udb40\\udc41\", \"n\": 1.50}]}"
 	q := qoryInputs{RunID: "run_1", HarnessExtensions: map[string]any{"x": "a‮b"}}
-	qory := `"qory":{"run_id":"run_1","harness_extensions":{"x":"a` + "‮" + `b"},"commands":{},"fetch":[],"start_commits":[],"start_artifacts":"","agent_variables":[],"session_env":"","credential_variables":[]}}` + "\n"
+	qory := `"qory":{"run_id":"run_1","harness_extensions":{"x":"a` + "‮" + `b"},"commands":{},"fetch":[],"install":"","start_commits":[],"start_artifacts":"","agent_variables":[],"session_env":"","credential_variables":[],"runtime":"","agent_models":{},"parsers_path":""}}` + "\n"
 	path, data, outputs, raw, err := (&codeRun{inputs: []byte(inputs)}).writeInputs(t.TempDir(), q, q)
 	if err != nil {
 		t.Fatal(err)
@@ -137,10 +139,10 @@ func TestTheSessionsInputsHaveItsPaths(t *testing.T) {
 	}}
 	q := qoryInputs{RunID: "run_1", Outbox: outboxPath("/srv/work"), StartCommits: startCommits(branch, "/srv/work"), StartArtifacts: "/tmp/in/start-artifacts", SessionEnv: "/srv/work/session-env.json"}
 	qory := func(work string) string {
-		return `"qory":{"run_id":"run_1","harness_extensions":{},"commands":{},"fetch":[],"outbox":"` + work + `/.qory/outbox",` +
+		return `"qory":{"run_id":"run_1","harness_extensions":{},"commands":{},"fetch":[],"install":"","outbox":"` + work + `/.qory/outbox",` +
 			`"start_commits":[{"path":"` + work + `","commit":"1111111111111111111111111111111111111111"},` +
 			`{"path":"` + work + `/.qory/repositories/acme/docs","commit":"2222222222222222222222222222222222222222","read_only":true}],` +
-			`"start_artifacts":"/tmp/in/start-artifacts","agent_variables":[],"session_env":"/srv/work/session-env.json","credential_variables":[]}}` + "\n"
+			`"start_artifacts":"/tmp/in/start-artifacts","agent_variables":[],"session_env":"/srv/work/session-env.json","credential_variables":[],"runtime":"","agent_models":{},"parsers_path":""}}` + "\n"
 	}
 	atWorkspace := func(p string) string {
 		if p == "/srv/work" || strings.HasPrefix(p, "/srv/work/") {
@@ -214,7 +216,7 @@ func TestInputsHaveNoBranchBaseForARunWithNoBranch(t *testing.T) {
 		{"a base", &preparation.WorkBranch{Base: &preparation.BranchBase{Commit: "c1", Tree: "t1"}}, `,"branch_base":{"commit":"c1","tree":"t1"}`},
 	} {
 		got, err := withQoryMember([]byte(`{}`), qoryInputs{StartArtifacts: "a", BranchBase: branchBase(c.branch)})
-		if err != nil || !strings.HasSuffix(string(got), `"start_artifacts":"a","agent_variables":[],"session_env":"","credential_variables":[]`+c.want+"}}\n") {
+		if err != nil || !strings.HasSuffix(string(got), `"start_artifacts":"a","agent_variables":[],"session_env":"","credential_variables":[],"runtime":"","agent_models":{},"parsers_path":""`+c.want+"}}\n") {
 			t.Errorf("%s: %q, %v", c.name, got, err)
 		}
 	}
@@ -240,7 +242,7 @@ func TestInputsHaveTheMergeStartOnlyWithOne(t *testing.T) {
 		{"a start and its commits", "s1", []string{"c1", "c2"}, `,"merge_start":"s1","unfinished_merge_commits":["c1","c2"]`},
 	} {
 		got, err := withQoryMember([]byte(`{}`), qoryInputs{StartArtifacts: "a", MergeStart: c.start, UnfinishedMergeCommits: c.unfinished})
-		if err != nil || !strings.HasSuffix(string(got), `"start_artifacts":"a","agent_variables":[],"session_env":"","credential_variables":[]`+c.want+"}}\n") {
+		if err != nil || !strings.HasSuffix(string(got), `"start_artifacts":"a","agent_variables":[],"session_env":"","credential_variables":[],"runtime":"","agent_models":{},"parsers_path":""`+c.want+"}}\n") {
 			t.Errorf("%s: %q, %v", c.name, got, err)
 		}
 	}

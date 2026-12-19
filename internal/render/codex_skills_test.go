@@ -456,39 +456,33 @@ func walledSkills(t *testing.T, fixed string) (disabled, paths []string, bundled
 	return disabled, paths, config.Skills.Bundled.Enabled, config.Cloud.Skills.Enabled
 }
 
-// TestWalledCodexReadRulesOnlyInAReadRun composes a module that ships
-// settings/codex/read-access.rules: Build places it nowhere in the home and merges it into
-// no config.toml. A walled read run's rules folder contains it, and a write run's does
-// not.
+// TestWalledCodexReadRulesOnlyInAReadRun is the rules folder of a walled Codex run: a
+// read run's has the rules of its read places, an allow rule for each command and a
+// forbidden rule for each denied command, and a write run's has none.
 func TestWalledCodexReadRulesOnlyInAReadRun(t *testing.T) {
-	const rules = "prefix_rule(pattern=[\"rm\"], decision=\"forbidden\", justification=\"read run: rm deletes or moves files\")\n"
-	files := withFile("modules/core/settings/codex/read-access.rules", rules)
-	res, home := composeEnv(t, files, nil, "codex")
+	res, home := composeEnv(t, withFile("modules/core/settings/codex/config.toml", "model = \"o3\"\n"), nil, "codex")
 	if err := render.Build(res, home, lookup(t, "codex")); err != nil {
 		t.Fatal(err)
 	}
-	if string(res.CodexReadRules) != rules {
-		t.Fatalf("read rules %q, want %q", res.CodexReadRules, rules)
+	places := render.ReadPlaces{
+		NoEdit:   []string{"/co", "/workspace"},
+		Commands: [][]string{{"/qory/qory", "artifact"}, {"/qory/qory", "run", "verdict"}},
+		Denied:   [][]string{{"rm"}, {"git", "push"}},
+		Read:     []string{"/tmp/qory-artifacts", "/tmp/qory-destinations"},
+		Edit:     []string{"/tmp/qory-artifacts"},
 	}
-	err := filepath.WalkDir(home, func(p string, d os.DirEntry, err error) error {
-		if err == nil && d.Name() == codex.ReadRulesName {
-			t.Errorf("the home has %s", p)
-		}
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if config := read(t, filepath.Join(home, "codex", "config.toml")); strings.Contains(config, "prefix_rule") {
-		t.Errorf("config.toml contains the rules:\n%s", config)
-	}
+	const rules = `prefix_rule(pattern=["/qory/qory", "artifact"], decision="allow")
+prefix_rule(pattern=["/qory/qory", "run", "verdict"], decision="allow")
+prefix_rule(pattern=["rm"], decision="forbidden", justification="read run: rm is denied")
+prefix_rule(pattern=["git", "push"], decision="forbidden", justification="read run: git push is denied")
+`
 	for _, c := range []struct {
 		access string
 		want   bool
 	}{{stack.AccessRead, true}, {stack.AccessWrite, false}} {
 		t.Run(c.access, func(t *testing.T) {
 			fixed := filepath.Join(t.TempDir(), "fixed")
-			run := codex.WalledRun{Projects: []string{"/workspace"}, Access: c.access, ReadRules: res.CodexReadRules, LinkRoots: res.SourceDirs(), HarnessHome: home}
+			run := codex.WalledRun{Projects: []string{"/workspace"}, Access: c.access, Read: places, LinkRoots: res.SourceDirs(), HarnessHome: home}
 			if _, err := codex.WriteWalledHome(filepath.Join(home, "codex"), fixed, run); err != nil {
 				t.Fatal(err)
 			}

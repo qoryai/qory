@@ -17,14 +17,14 @@
 // keeps the environment image apart, for other targets with the same definition, only
 // when it depends on the definition's bytes alone, as [build.chooseSource] has it. The
 // target step first adds the Docker engine and its Compose plugin, Chromium, ffmpeg and
-// the Node parsers to the image, [build.addTools]: apt installs some of the programs, so
-// the base image must be Debian or Ubuntu 22.04 or 24.04. It then makes the wall user
-// the image's user, copies the target's files to [Workspace], runs onCreateCommand and
-// updateContentCommand there in a container of the image as the wall user, moves the
-// tree to [SeedPath] and commits the container as the target image. The programs it
-// runs see only [AllowedEnv] of this process's environment, and the commands only the
-// image's environment and the configuration's, with, behind a wall, the run's proxy and
-// [Options.ModuleEnv].
+// the Node parsers to the image, [build.addTools]: the base's package manager installs
+// some of the programs, so the base image must be one that bases.json serves. It then
+// makes the wall user the image's user, copies the target's files to [Workspace], runs
+// onCreateCommand and updateContentCommand there in a container of the image as the
+// wall user, moves the tree to [SeedPath] and commits the container as the target
+// image. The programs it runs see only [AllowedEnv] of this process's environment, and
+// the commands only the image's environment and the configuration's, with, behind a
+// wall, the run's proxy and [Options.ModuleEnv].
 //
 // At run time Forager starts the image as the wall user, mounts the run's working
 // folder at [Workspace], the hook socket's folder at [HooksPath] and the qory helper at

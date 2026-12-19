@@ -234,6 +234,11 @@ func TestBrokenDocumentsAreRefused(t *testing.T) {
 			s := settings(d)
 			s["provider_models"] = append(s["provider_models"].([]any), map[string]any{"id": "example-small"})
 		}), broken},
+		{"a forge's path rule that is not a regular expression", documentsOf(t, "explore-run-settings-forges.json", func(d map[string]any) {
+			for _, f := range settings(d)["forges"].(map[string]any) {
+				f.(map[string]any)["path_rule"] = "^[^/]+/[^/+$"
+			}
+		}), broken},
 	} {
 		_, err := provisioner.ReadDocuments(c.raw)
 		if err == nil {

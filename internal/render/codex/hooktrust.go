@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/qoryai/qory/internal/compose"
+	"github.com/qoryai/qory/internal/render"
 )
 
 // hookFiles are the files of a Codex home that Codex 0.170.0 reads hooks from, in the
@@ -63,31 +64,26 @@ func forEachHook(hooks map[string]any, fn func(event string, g, h int, group, ha
 	}
 }
 
-// UntrustedHook is a hook that Render writes no trusted hash for: Hook is
-// "hooks.<event>[<group>].hooks[<hook>] in <file>", and Reason is why.
-type UntrustedHook struct {
-	Hook, Reason string
-}
-
 // UntrustedHooks lists each hook of the Codex settings of res, for a home at home, that
-// Render writes no trusted hash for: an mcp_tool hook, and a command hook whose hash
-// would contain U+2028 or U+2029, see [separatorIn]. Codex skips such a hook in a run
-// without a wall, with no error; a walled run binds it at [SystemInWall], where Codex
-// runs it.
+// Render writes no trusted hash for, with Hook as
+// "hooks.<event>[<group>].hooks[<hook>] in <file>": an mcp_tool hook, and a command
+// hook whose hash would contain U+2028 or U+2029, see [separatorIn]. Codex skips such a
+// hook in a run without a wall, with no error; a walled run binds it at [SystemInWall],
+// where Codex runs it.
 //
 // shortcut: qory hashes command hooks only, as Codex 0.170.0 does for them; hash an
 // mcp_tool hook, with its server, tool and input, when a harness ships one.
-func UntrustedHooks(res *compose.Result, home string) []UntrustedHook {
-	var out []UntrustedHook
+func (codex) UntrustedHooks(res *compose.Result, home string) []render.UntrustedHook {
+	var out []render.UntrustedHook
 	for _, file := range hookFiles {
 		hooks, _ := res.SettingsFor(Runtime, file, home)["hooks"].(map[string]any)
 		forEachHook(hooks, func(event string, g, h int, group, handler map[string]any) {
 			hook := fmt.Sprintf("hooks.%s[%d].hooks[%d] in %s", event, g, h, file)
 			switch {
 			case handler["type"] == "mcp_tool":
-				out = append(out, UntrustedHook{hook, "qory writes no trusted hash for an mcp_tool hook"})
+				out = append(out, render.UntrustedHook{Hook: hook, Reason: "qory writes no trusted hash for an mcp_tool hook"})
 			case handler["type"] == "command" && separatorIn(event, group, handler):
-				out = append(out, UntrustedHook{hook, "qory writes no trusted hash for a hook with U+2028 or U+2029"})
+				out = append(out, render.UntrustedHook{Hook: hook, Reason: "qory writes no trusted hash for a hook with U+2028 or U+2029"})
 			}
 		})
 	}

@@ -171,7 +171,11 @@ func fromSeed(ctx context.Context, dir, seed, system, path string, n *copied) (b
 // with git and the [hardened] options and without following an include, and refuses a
 // copy whose remote origin has no url, more than one, or one that is not the run's
 // repository: https://<system>/<path>, with .git at the end or without, the path in any
-// case on github.com. No error quotes the copy's url.
+// case on a host whose forge entry has case_fold. No error quotes the copy's url.
+//
+// shortcut: qory run prepare reads no run documents, so it knows the forge file's hosts
+// alone, and compares the path of a host that a run's documents added in exact case;
+// replace when a copy's origin of such a host differs from the run's path in case.
 func checkOrigin(ctx context.Context, dir, seed, system, path string) error {
 	file := filepath.Join(seed, ".git", "config")
 	out, err := git(ctx, dir, "config", "--file", file, "--no-includes", "--null", "--list")
@@ -186,7 +190,7 @@ func checkOrigin(ctx context.Context, dir, seed, system, path string) error {
 			urls = append(urls, value)
 		}
 	}
-	if len(urls) != 1 || !sameOrigin(system == ForgeGitHub, urls[0], system, path) {
+	if len(urls) != 1 || !sameOrigin(rulesOf(system).CaseFold, urls[0], system, path) {
 		want := strings.TrimSuffix(repoURL(system, path), ".git")
 		return fmt.Errorf(textSeedOrigin, seed, integration.Printable(exports.Value(path, false)), exports.URL(want))
 	}
@@ -194,15 +198,15 @@ func checkOrigin(ctx context.Context, dir, seed, system, path string) error {
 }
 
 // sameOrigin reports whether url is the URL of the repository at path on system, as
-// [repoURL] makes it, with .git at the end or without; on github.com, where names are
-// not case-sensitive, the path compares in any case.
-func sameOrigin(github bool, url, system, path string) bool {
+// [repoURL] makes it, with .git at the end or without; with fold, the case_fold of the
+// host's forge entry, the path compares in any case.
+func sameOrigin(fold bool, url, system, path string) bool {
 	prefix := strings.TrimSuffix(repoURL(system, path), path+".git")
 	rest, ok := strings.CutPrefix(url, prefix)
 	if !ok {
 		return false
 	}
-	return sameRepository(github, strings.TrimSuffix(rest, ".git"), path)
+	return sameRepository(fold, strings.TrimSuffix(rest, ".git"), path)
 }
 
 // copySeed adds the entries at the top of seed but [notCopied] to dir, as

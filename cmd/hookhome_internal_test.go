@@ -152,7 +152,7 @@ func TestOnlyAHookHomesInputsHaveTheHookSession(t *testing.T) {
 	}
 	home := t.TempDir()
 	report := "/tmp/qory-inputs-1/review-reports-4/reviewer.json"
-	if err := r.writeHookInputs(home, q, report, "", "", nil, nil); err != nil {
+	if err := r.writeHookInputs(hookHome{dir: home}, q, report, "", "", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	copied, err := os.ReadFile(filepath.Join(home, inputsFile))
@@ -169,7 +169,7 @@ func TestOnlyAHookHomesInputsHaveTheHookSession(t *testing.T) {
 	// A hook with findings from before gets the path of its previous_findings.
 	home = t.TempDir()
 	previous := filepath.Join(home, hookPreviousFile)
-	if err := r.writeHookInputs(home, q, report, "", previous, nil, nil); err != nil {
+	if err := r.writeHookInputs(hookHome{dir: home}, q, report, "", previous, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if copied, err = os.ReadFile(filepath.Join(home, inputsFile)); err != nil {

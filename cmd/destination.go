@@ -225,6 +225,8 @@ func cloneOf(arg string, list []contracts.Destination, root string) (clone, erro
 	}
 	system, path := d.Target.Address.System, d.Target.Address.Path
 	// Check splits a list at commas, so one path back, the same, is one repository path.
+	// shortcut: this command reads no run documents, so a host that a run's documents add
+	// has no rule here beyond a repository path; replace when such a clone needs its rules.
 	paths, err := preparation.Check(system, path)
 	if err != nil || len(paths) != 1 || paths[0] != path {
 		return clone{}, input(fmt.Errorf(textNotRepository, d.ID))

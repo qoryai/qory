@@ -13,11 +13,11 @@
 // agent: as a user with no name in the image, with no capability, no way to gain one and
 // no network, and qory's Linux build mounted where the wall mounts its helper, as the
 // entry point. From inside, [Probe] is what that build runs, as the hidden verb qory image
-// probe: it checks what the agent's user finds, HOME, the authorities, the shell and the
-// programs, and prints a [Report], one JSON document, which the outside reads back and
-// fails when it lacks one of [ProbeChecks]. It checks no runtime: qory checks the runtime
-// Forager mounts when a run starts. The two are the same release of qory, so the
-// report's format is not a contract.
+// probe: it checks what the agent's user finds, HOME, the authorities, the shell, git and
+// the programs the outside names, and prints a [Report], one JSON document, which the
+// outside reads back and fails when it lacks one of [ProbeChecks]. It checks no runtime:
+// qory checks the runtime Forager mounts when a run starts. The two are the same release
+// of qory, so the report's format is not a contract.
 //
 // Every result is a [Check], one line: what passed, what failed and how to mend it, or a
 // fact that neither passes nor fails. A caller prints them in order and fails when

@@ -14,8 +14,10 @@
 //	skills       qory copies them there for a launch; ship it as skills/<name>
 //	AGENTS.md    qory writes it for a launch
 //	auth.json    Codex's login file, which no home of qory's has
-//	hooks.json, .env, environments.toml, AGENTS.override.md, rules/read-access.rules
+//	hooks.json, .env, environments.toml, AGENTS.override.md
 //	             qory writes them for every walled run
+//	rules/read-access.rules
+//	             qory writes it for every walled run that only reads
 //
 // Codex also takes its whole home from CODEX_HOME, and the runtime's directory is one:
 // config.toml, the agents, the skills copied under skills/ and the instructions as
@@ -44,7 +46,6 @@ import (
 	"github.com/qoryai/qory/internal/modelplace"
 	"github.com/qoryai/qory/internal/module"
 	"github.com/qoryai/qory/internal/render"
-	"github.com/qoryai/qory/internal/runtimeinstall"
 )
 
 // Runtime is the target.runtime value for Codex CLI, and the name of its directory in the
@@ -54,13 +55,19 @@ const Runtime = "codex"
 // codex implements [render.Runtime] for Codex CLI.
 type codex struct{}
 
-func init() { render.Register(codex{}) }
+func init() {
+	render.Register(codex{})
+	compose.RegisterRaw(Runtime, "hooks.json")
+	for _, file := range hookFiles {
+		compose.RegisterHooks(Runtime, file)
+	}
+}
 
 // Name is the target.runtime value.
 func (codex) Name() string { return Runtime }
 
 // Title is the program's name as a person reads it.
-func (codex) Title() string { return runtimeinstall.DisplayName(Runtime) }
+func (codex) Title() string { return "Codex" }
 
 // Links are the hard links .codex, for config.toml and the agents, and .agents/skills,
 // plus a soft AGENTS.override.md for the instructions. Codex reads the override file
@@ -91,9 +98,9 @@ const textWalledFile = "Remove `%s` from module %s.\n  qory writes it for every 
 
 // textReadRulesFile is the refusal of a module that ships files/codex/rules/
 // read-access.rules, with the path the module ships and the module's name, see
-// [render.Reserved]: qory writes that file only for a walled run that only reads, from
-// the harness's read rules, see [WriteWalledHome].
-const textReadRulesFile = "Remove `%s` from module %s.\n  qory writes it for a walled Codex run that only reads, from the harness's `settings/codex/" + ReadRulesName + "`."
+// [render.Reserved]: qory writes that file only for a walled run that only reads, see
+// [WriteWalledHome].
+const textReadRulesFile = "Remove `%s` from module %s.\n  qory writes it for a walled Codex run that only reads."
 
 // walledFiles are the paths under .codex that qory writes in the home of every walled
 // Codex run, see [WriteWalledHome]: the hooks file, the variables Codex sets, the
@@ -156,14 +163,14 @@ func (codex) Render(res *compose.Result, dir, home string) error {
 			return err
 		}
 	}
-	for _, data := range res.CodexHooksJSON {
+	for _, data := range res.RawFragments[Runtime]["hooks.json"] {
 		if err := checkHookNumbers("hooks.json", exactJSON(data)); err != nil {
 			return err
 		}
 	}
 	// Each module's hooks before the merged ones, so a fault is found at its place in the
 	// module's file.
-	for _, f := range res.CodexHooks {
+	for _, f := range res.HooksFragments[Runtime] {
 		hooks, _ := f.Hooks.(map[string]any)
 		if err := checkHookShapes(f.File, f.Module, hooks); err != nil {
 			return err
