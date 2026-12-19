@@ -122,6 +122,7 @@ const (
 	textTwiceFix      = "Give each file a different name"
 	textOneFile       = "Give each file a different name, also when you ignore case and accents"
 	textOneFileCause  = "%s and %s are one file on this machine."
+	textRefusedFix    = "Fix the cause below"
 )
 
 const (
@@ -213,8 +214,8 @@ type Checker struct {
 	// that does not exist yet, for the check of artifactType, and returns the working folder
 	// that it cloned, as an entry of qory.start_commits has its path; "" when the type gets
 	// no clone. [Checker.Check] mounts the clone read-only at [CloneDir], and the program
-	// gets --clone <CloneDir> after --inputs, before the pushed files' paths. An error stops
-	// the check.
+	// gets --clone <CloneDir> after --inputs, before the pushed files' paths. A [*Refused]
+	// is a [Failure] with its cause; any other error stops the check.
 	Clone func(ctx context.Context, artifactType, at string) (string, error)
 	// Limit, when set, replaces [Limit]. Tests set it.
 	Limit time.Duration
@@ -223,6 +224,13 @@ type Checker struct {
 	// no workflow, and the container then has no such variable.
 	Workflow string
 }
+
+// Refused is an error of [Checker.Clone] for a session's commit that the check refuses, so a
+// new try does not pass: Cause is the line that says why, one sentence that the person or the
+// agent who pushed can act on.
+type Refused struct{ Cause string }
+
+func (r *Refused) Error() string { return r.Cause }
 
 // Failure is a check that did not pass, or a push that the check cannot read.
 type Failure struct {
@@ -340,7 +348,8 @@ func (c *Checker) RunAPICheck(ctx context.Context, req session.RunAPIRequest) (*
 // name that is [runapi.LocalFilename], within [Budget]: nil, nil when artifactType has no
 // check or the check exits 0. A check that exits otherwise, cannot start or runs past
 // [Limit] is a [Failure], and so are two files that are one file on this machine's file
-// system, which ignores case or the form of an accent. A failure of the fetch, of a
+// system, which ignores case or the form of an accent, and a clone that [Checker.Clone]
+// refuses, see [Refused]. A failure of the fetch, of a
 // temporary folder or of the engine is an error. Both temporary folders and the
 // container are removed in every case.
 func (c *Checker) Check(ctx context.Context, artifactType string, files []File) (*Failure, error) {
@@ -388,6 +397,9 @@ func (c *Checker) Check(ctx context.Context, artifactType string, files []File) 
 		defer os.RemoveAll(dir)
 		at := filepath.Join(dir, "clone")
 		folder, err := c.Clone(ctx, artifactType, at)
+		if refused := (*Refused)(nil); errors.As(err, &refused) {
+			return failure(textRefusedFix, c.mask(refused.Cause)), nil
+		}
 		if err != nil {
 			return nil, fmt.Errorf("the clone of the session's commit for the check of %s failed: %w", artifactType, err)
 		}

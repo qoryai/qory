@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/qoryai/qory/internal/checkout"
 	"github.com/qoryai/qory/internal/preparation"
+	"github.com/qoryai/qory/internal/pushcheck"
 	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/stack"
 )
@@ -17,6 +19,10 @@ import (
 // textNoCheckWriterGuard is the stop of the session that writes the locked checks on a
 // runtime with no [render.CheckWriterGuard], with the runtime's name.
 const textNoCheckWriterGuard = "Use Claude Code for this workflow. Only on Claude Code can qory limit the commands of the session that writes the locked checks; %s has no such limit."
+
+// textCloneRefused is the cause of a push of a lock type whose clone the check refuses, see
+// [runPushChecks.lockClone], with the repository and the clone's cause.
+const textCloneRefused = "The check of repository %s failed: %s."
 
 // lockTypes is the before_session.artifact of each workflow of workflows whose
 // before_session.pushed_by is name, sorted, each once; nil when no workflow names name. A
@@ -132,7 +138,9 @@ var (
 // first stop on a link on the way to the folder. The push check then reads the session's
 // commits from a clone that the agent cannot write, so it refuses a lock that the checks
 // script's lock verb would refuse, whoever pushes it. Any other type, a run with no target
-// and a read target get no clone: "", nil.
+// and a read target get no clone: "", nil. A [preparation.Refusal] of a clone is a
+// [pushcheck.Refused] with [textCloneRefused], so the push gets the check's line; any other
+// error means the check could not run.
 func (p *runPushChecks) lockClone(ctx context.Context, artifactType, at string) (string, error) {
 	p.mu.Lock()
 	l := p.locks
@@ -146,7 +154,7 @@ func (p *runPushChecks) lockClone(ctx context.Context, artifactType, at string) 
 	}
 	folder := filepath.Join(l.dir, filepath.FromSlash(r.Dir))
 	if err := sessionClone(ctx, os.Environ(), folder, at, r); err != nil {
-		return "", err
+		return "", cloneRefused(r, r, err)
 	}
 	// A folder before those in it.
 	further := slices.SortedFunc(slices.Values(l.branch.Repositories[1:]), func(a, b preparation.WorkRepository) int {
@@ -158,8 +166,22 @@ func (p *runPushChecks) lockClone(ctx context.Context, artifactType, at string) 
 			clone = headClone
 		}
 		if err := clone(ctx, os.Environ(), l.dir, filepath.Join(l.dir, filepath.FromSlash(f.Dir)), at, f.Dir, f); err != nil {
-			return "", err
+			return "", cloneRefused(r, f, err)
 		}
 	}
 	return folder, nil
+}
+
+// cloneRefused is err, an error of the clone of r in the clone of target, as a
+// [pushcheck.Refused] with [textCloneRefused] when it is a [preparation.Refusal], and err
+// otherwise. The line names target when the cause is in its commit, see
+// [preparation.Refusal.InTop], and r otherwise.
+func cloneRefused(target, r preparation.WorkRepository, err error) error {
+	if refusal := (*preparation.Refusal)(nil); errors.As(err, &refusal) {
+		if refusal.InTop() {
+			r = target
+		}
+		return &pushcheck.Refused{Cause: fmt.Sprintf(textCloneRefused, preparation.ShownPath(r.Path), refusal.Error())}
+	}
+	return err
 }

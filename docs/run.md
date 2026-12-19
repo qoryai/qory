@@ -9134,9 +9134,13 @@ pushes only to the target and those folders, so a file that a lock lists in a re
 must be in its start commit. In the copy of the inputs that the
 check reads, the entry of `qory.start_commits` for the checkout has the clone's path. The
 check can then compare the lock with the files of the commits, which the session cannot
-change. A head that does not descend from the commit where the session started stops the
-check, and so does a commit that has `.qory`, `.qory/repositories` or
-`.qory/change-requests` as a link or a file.
+change. Before the clone, qory checks each folder as the push step does. When the folder
+or the commits are not allowed, the push gets 422 `push_check_failed`, and `qory artifact
+push` exits 4 with `Fix the cause below, and push again.` and then `The check of repository
+<path> failed: <cause>.` Examples are a hard link under `.qory`, a head that does not descend
+from the commit where the session started, and a commit that has `.qory`,
+`.qory/repositories` or `.qory/change-requests` as a link or a file. When git or a read of
+the folder fails, the push gets 503 `push_check_unavailable`.
 
 ### The plan of a write workflow
 

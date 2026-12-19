@@ -3212,6 +3212,9 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- A push of a lock whose folder the check refuses, such as one with a hard link under
+  `.qory`, now gets 422 `push_check_failed` with the check's line. Before, it got 503
+  `push_check_unavailable` and the agent pushed again unchanged.
 - A run that changes nothing on a branch an earlier run pushed now stores the outputs qory
   fills from the push.
 - The gateway now reports a run that it refuses as it starts to Qory Apiary, with the
