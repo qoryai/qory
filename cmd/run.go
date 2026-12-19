@@ -588,9 +588,10 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				}
 			}
 			walled := spec.Wall != nil
-			// laterSessions is whether a session can follow session 1 in the run: a run whose
-			// documents set shared_run, or a walled Codex run, whose session that pauses for
-			// its model key goes on in a new session, see nextKey.
+			// laterSessions is whether a session can follow session 1 in a run from a run code: a
+			// run whose documents set shared_run, or a walled Codex run, whose session that pauses
+			// for its model key goes on in a new session, see nextKey. A run with no run code has
+			// keyedLater.
 			laterSessions := fromCode != nil && (fromCode.shared || walled && fromCode.runtime == codex.Runtime)
 			runLock, err := startRun(machine, spec.RunID, walled, id)
 			if err != nil {
@@ -1653,6 +1654,12 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				return err
 			}
 			fromApiary := remote || server != nil && !local
+			// keyedLater is whether a session can follow session 1 in a walled run with Qory
+			// Apiary's run configuration and no run code: a run given a run key, a run through
+			// via, and a person's run on a machine with an access key. A Codex session of such a
+			// run that pauses for its model key goes on in a new session, see nextKey, on the
+			// home that session 1 composed, see prepareLater.
+			keyedLater := fromCode == nil && walled && fromApiary
 			// makeCopy makes the copy of a walled run that may write, see [startCopy], within the
 			// run's setup: the working folder's state is that of its commit at HEAD.
 			makeCopy := func() error {
@@ -2011,6 +2018,8 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// Each Codex session of the run gets a new home there: prepareLater removes the
 			// home of the session before.
 			codexRoot := ""
+			// codexMounts are the mounts of the Codex home that codexHomeWork made last.
+			var codexMounts []wall.Mount
 			codexHomeWork := func() error {
 				enter(stepCodexHome)
 				checkout := at.root
@@ -2041,6 +2050,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				}
 				spec.Mounts = append(spec.Mounts, mounts...)
 				sessionMounts = append(sessionMounts, mounts...)
+				codexMounts = mounts
 				spec.Written = writtenPlaces(checkout, spec.Mounts)
 				return nil
 			}
@@ -2279,7 +2289,8 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				composing.memo = source.NewMemo()
 			}
 			// prepareLater makes the spec of session n, a later session, once fromCode has the
-			// session's next-session answer, or after a pause, see nextKey: it takes out
+			// session's next-session answer, or after a pause, see nextKey, also in a run with
+			// no run code, which keeps the composed harness, see keyedLater: it takes out
 			// the mounts and the wrap of the session before, composes the harness for the
 			// session's runtime and model settings, in a compose step, installs the runtime when
 			// the run has not installed it yet, follows the push checks of the new home, and
@@ -2302,6 +2313,51 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					setupCtx, cancelSetup = context.WithDeadline(ctx, setupDeadline)
 				}
 				laterCtx := setupCtx
+				// A later session of a run with no run code, see keyedLater, composes no harness:
+				// the harness does not change within a run, and the stack proxy closed at the first
+				// join. It keeps session 1's home, install and wrap, and gets a new Codex home, its
+				// inputs.json again, the push checks of the home and, with a submit program, an
+				// empty outbox, so only the last session's fault file counts.
+				if fromCode == nil {
+					fromSession := func(m wall.Mount) bool { return slices.Contains(codexMounts, m) }
+					spec.Mounts = slices.DeleteFunc(spec.Mounts, fromSession)
+					sessionMounts = slices.DeleteFunc(sessionMounts, fromSession)
+					if codexRoot != "" {
+						if stayed, err := removeCodexHome(codexRoot, func(string) {}); err != nil {
+							return &runLineError{errors.New(removalLine(stayed, err))}
+						}
+					}
+					for _, f := range []string{filepath.Join(in, inputsFile), filepath.Join(at.home, inputsFile), filepath.Join(in, outputsFile), filepath.Join(at.home, outputsFile), filepath.Join(at.home, keyShapesFile)} {
+						if err := os.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
+							return &runLineError{keyedError(fromCode, inputsNotWritten(err))}
+						}
+					}
+					if copied != nil && copied.submits {
+						if err := clearOutbox(copied.dir.Work(), false); err != nil {
+							return &runLineError{err}
+						}
+					}
+					if walled && name == codex.Runtime {
+						if err := codexHomeWork(); err != nil {
+							return err
+						}
+					}
+					if err := writeSessionInputs(spec.SessionSpec); err != nil {
+						return err
+					}
+					enter(stepPushChecks)
+					done, err := checks.next(laterCtx, run, at.home, spec.RunID, &spec, fromApiary)
+					cleanups = append(cleanups, done)
+					if err != nil {
+						return &runLineError{input(err)}
+					}
+					done, err = checks.loadScope(laterCtx, run, at.home, spec.RunID, &spec, canPush(fromCode, level, branch))
+					cleanups = append(cleanups, done)
+					if err != nil {
+						return &runLineError{input(err)}
+					}
+					return nil
+				}
 				if fromCode.harness == nil {
 					if err := laterAt.ready(n); err != nil {
 						return err
@@ -2697,8 +2753,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// Forager's session masks the runtime's output with the run's masker, on a
 			// terminal and on pipes.
 			spec.Stdout, spec.Stderr = streams.session()
-			// joined is whether the join of the last session passed its checks. Past them the
-			// agent may have run, and a join that returned an error has no result to show it.
+			// joined is whether the join of a session of the run passed its checks. Past them the
+			// agent may have run, and a join that returned an error has no result to show it. It
+			// stays true for the later sessions: the copy has the work of each session before.
 			joined := false
 			markJoined := func() {
 				onVariables := spec.OnVariables
@@ -2738,13 +2795,16 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// pausedKeys is the names of the model keys whose Codex sessions paused in this run,
 			// see nextKey.
 			pausedKeys := map[string]bool{}
+			// wentOn is whether the last session that ended went on with the next key in a run
+			// whose work comes back from a copy, so no git session took that work yet, see
+			// keyedLater.
+			var wentOn bool
 		sessions:
 			for {
 				// A pass that ends before its return context leaves nothing for the deferred call to
 				// end: cancelBack ends each context once.
 				cancelBack()
 				cancelBack = func() {}
-				joined = false
 				if merges != nil {
 					merges.result, merges.results, merges.err = preparation.MergeResult{}, nil, nil
 				}
@@ -2887,8 +2947,10 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				//
 				// A walled write run with no run code works in a copy, and the git session commits
 				// and bundles the agent's work there, in a container qory starts, see
-				// [runCopy.inContainer]. While the run is open, the session runs here, in the copy
-				// step, once [openedRun.RemoveSetup] removed the setup container and
+				// [runCopy.inContainer], once, after the run's last session: a session that goes on
+				// with the next key leaves its work in the copy for the next, see nextKey. While the
+				// run is open, the session runs here, in the copy step, once
+				// [openedRun.RemoveSetup] removed the setup container and
 				// [openedRun.ContainerKept] shows no container of the run left: a git session that
 				// fails then changes the close of a session that succeeded, see
 				// [pushEnding.copyOutcome]. After a join that returned an error once the agent may
@@ -2901,6 +2963,31 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				// with 1. The work comes back after the close, under [returnContext]. A return that
 				// fails after the close changes only qory run's exit status: only the close proves
 				// that no container is left.
+				//
+				// nextKey is whether a walled Codex session that paused for its model key goes on
+				// in a new session, on the key the gateway picks at the join: Codex's reasoning
+				// is encrypted for one account, so the gateway cannot send it on with another key.
+				// qory sends no next-session request for it: the new session gets the same inputs
+				// and previous_session, and what is left of the time limit. A session that paused
+				// on a key that paused a session of the run before, or whose key the record does
+				// not have, ends the run. rest is the time left of the paused session's limit, as
+				// the steps before the new session do not count in it. A run from a run code
+				// decides after its push step; a run with no run code, see keyedLater, decides
+				// here, since its git session runs once, after the last session.
+				var nextKey bool
+				var rest time.Duration
+				goesOn := func() {
+					rest = time.Until(deadline)
+					if asked.State == event.StatePaused && walled && name == codex.Runtime &&
+						res != nil && hooks.endedBy() == nil && !run.ContainerKept() && (timeout <= 0 || rest > 0) {
+						if key := sessionModelKey(record, res.Session, spec.Runtime); key != "" && !pausedKeys[key] {
+							pausedKeys[key], nextKey = true, true
+						}
+					}
+				}
+				if keyedLater && err == nil && res != nil && !res.RunClosed && suiteErr == nil && ctx.Err() == nil {
+					goesOn()
+				}
 				ending = pushEnding{session: out, limit: timeout}
 				pushes := !reviewJoin && keepsWork(fromCode, level, branch, outputs, res, err) && hooks.restored() && hooks.endedBy() == nil
 				returns = copied != nil && !copied.readOnly && (err == nil && res != nil || joined)
@@ -2917,7 +3004,8 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				// returnFailed is whether a part of the return failed before the close: qory run then
 				// exits with 1 even when the work comes back.
 				returnFailed = false
-				if returns && !copied.plain && !afterClose {
+				wentOn = returns && !afterClose && nextKey
+				if returns && !copied.plain && !afterClose && !nextKey {
 					removeCtx, cancelRemove := context.WithTimeout(backCtx, removeSetupLimit)
 					removeErr := run.RemoveSetup(removeCtx)
 					cancelRemove()
@@ -2969,26 +3057,14 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						break
 					}
 				}
-				// nextKey is whether a walled Codex session that paused for its model key goes on
-				// in a new session, on the key the gateway picks at the join: Codex's reasoning
-				// is encrypted for one account, so the gateway cannot send it on with another key.
-				// qory sends no next-session request for it: the new session gets the same inputs
-				// and previous_session, and what is left of the time limit. A session that paused
-				// on a key that paused a session of the run before, or whose key the record does
-				// not have, ends the run. rest is the time left of the paused session's limit, as
-				// the steps before the new session do not count in it.
-				nextKey, rest := false, time.Until(deadline)
-				if asked.State == event.StatePaused && laterSessions && walled && name == codex.Runtime &&
-					res != nil && hooks.endedBy() == nil && !run.ContainerKept() && (timeout <= 0 || rest > 0) {
-					if key := sessionModelKey(record, res.Session, spec.Runtime); key != "" && !pausedKeys[key] {
-						pausedKeys[key], nextKey = true, true
-					}
+				if laterSessions {
+					goesOn()
 				}
 				// A run whose documents set shared_run sends the next-session request after a
 				// session that joined, was not stopped and did not pause, once the session's
 				// suite result is posted and its push step passed. Any other run has one session,
 				// unless a session goes on with the next key.
-				if fromCode == nil || !fromCode.shared && !nextKey || err != nil || res == nil || res.RunClosed || returns ||
+				if (fromCode == nil || !fromCode.shared) && !nextKey || err != nil || res == nil || res.RunClosed || returns && !nextKey ||
 					ctx.Err() != nil || asked.State == event.StatePaused && !nextKey || suiteErr != nil || pushErr != nil ||
 					push != nil && push.ended != "" {
 					break
@@ -3055,9 +3131,15 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						removeCtx, cancelRemove := context.WithTimeout(ctx, removeSetupLimit)
 						removeErr := run.RemoveSetup(removeCtx)
 						cancelRemove()
-						if removeErr != nil {
+						switch {
+						case removeErr != nil && fromCode == nil:
+							// A run with no run code has no work item to take in again: its line is
+							// the removal's error, as the copy step prints it.
+							laterErr = &runLineError{errors.New(shownError(removeErr))}
+							break sessions
+						case removeErr != nil:
 							laterErr = &runLineError{fmt.Errorf(textSetupBeforeNext, number, strings.TrimSuffix(shownError(removeErr), "."))}
-							break
+							break sessions
 						}
 					}
 				}
@@ -3124,6 +3206,12 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					timeout = fromCode.sessionLimit()
 				}
 				markJoined()
+			}
+			// A run that ends after a session went on with the next key, before the next session
+			// ended, keeps its copy: no git session took the work there.
+			if wentOn && (laterErr != nil || laterTimedOut || !copied.plain) {
+				copied.kept(said)
+				returns = false
 			}
 			switch {
 			case laterErr != nil && ctx.Err() != nil:
