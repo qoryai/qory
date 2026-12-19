@@ -71,7 +71,7 @@ func TestARealWalledWriteSessionCannotChangeItsHarnessHome(t *testing.T) {
 	}
 	helper, image := realWallImage(t, "claude", homeWriter)
 	atGateway(t)
-	// A write run turns its push checks on at the gateway's control plane.
+	// A write run turns its push checks on at the gateway's fake Qory Apiary.
 	codeGatewayServer = buildControl(t)
 	t.Cleanup(func() { codeGatewayServer = nil })
 	codeReal = true

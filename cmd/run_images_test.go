@@ -318,7 +318,7 @@ func TestARunsPolicyNamesAnImageByReference(t *testing.T) {
 }
 
 // TestAWriteRunSeesItsPathsAsItsImageShowsThem is a write run from a run code at a
-// gateway in this process with a control plane, whose policy selects the wall's default image by its name or
+// gateway in this process with a fake Qory Apiary, whose policy selects the wall's default image by its name or
 // an image by a reference pinned by digest: as the session joins, the inputs.json it reads,
 // in its inputs folder and in its home, has qory.outbox and qory.start_commits at the
 // checkout's paths on this machine for the image by name, and below /workspace, where

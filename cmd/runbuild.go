@@ -290,8 +290,8 @@ func (b *runBuild) checkShare(ctx context.Context, work, state string) error {
 // to log; then reads its result, writes dev.qory.run.built, and switches the run's image
 // to the built image: image_destination, pinned by the digest of the checked result,
 // see [switchImage]. A build that failed is the run's failure, with the build's end code,
-// see [prebuild.ReadBuild]; a build past its limit is a [*buildPastLimit], and a run the
-// control plane closed during the build, or ended before the build join or the switch,
+// see [prebuild.ReadBuild]; a build past its limit is a [*buildPastLimit], and a run that
+// Qory Apiary closed during the build, or ended before the build join or the switch,
 // a [*buildRunClosed]. A stop at ctx's end returns ctx's error. record is the run's
 // record, which [buildCause] reads.
 func (b *runBuild) join(ctx context.Context, run openedRun, log func(string), record string) error {
@@ -368,15 +368,15 @@ func moduleEnv(res *compose.Result, home string) []string {
 // machine's wall.images_allow.
 const codeImageNotAllowed = "image_not_allowed"
 
-// buildRunClosed is the error of a build during which the control plane closed the run,
-// with the build session's result: the run ends as a session's run the control plane
+// buildRunClosed is the error of a build during which Qory Apiary closed the run,
+// with the build session's result: the run ends as a session's run Qory Apiary
 // closed does.
 type buildRunClosed struct{ res *session.Result }
 
 func (e *buildRunClosed) Error() string { return "the run was closed during the build" }
 
-// closedBuild is res, the result of a build session the control plane closed, with the
-// reason of the run's end: Forager's build session has the control plane's code in
+// closedBuild is res, the result of a build session Qory Apiary closed, with the
+// reason of the run's end: Forager's build session has Qory Apiary's code in
 // ClosedReason alone, and run_closed stands for a code qory has no outcome for, as
 // [gatewayEndedResend] reads it.
 func closedBuild(res *session.Result) *session.Result {
@@ -391,7 +391,7 @@ func closedBuild(res *session.Result) *session.Result {
 }
 
 // endedAtGateway is the [*buildRunClosed] of err, the error of the build join or of the
-// switch, when it is the gateway's 410: the run ended at the control plane, with the
+// switch, when it is the gateway's 410: the run ended at Qory Apiary, with the
 // 410's code. It is nil for any other error.
 func endedAtGateway(err error) *buildRunClosed {
 	var refusal *accesskey.Refusal

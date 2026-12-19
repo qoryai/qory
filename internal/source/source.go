@@ -173,13 +173,13 @@ type SchemeError struct {
 // the cause on line 2.
 func (e *SchemeError) Error() string {
 	if e.Name != "" {
-		return "use an https URL for " + e.Name + ".\n  A run from a control plane fetches git sources only over https."
+		return "use an https URL for " + e.Name + ".\n  A run from Qory Apiary fetches git sources only over https."
 	}
 	return HTTPSFix(e.URL, e.File)
 }
 
 // HTTPSFix is "" for a git source git fetches over https, an https URL with a host, and
-// otherwise the lines a run from a control plane stops with for it: line 1 is the fix,
+// otherwise the lines a run from Qory Apiary stops with for it: line 1 is the fix,
 // use an https URL for it, in file when file is set; then the https URL of the same
 // repository as an example when one follows from it, and why. The source is printed
 // with a URL's password hidden. A local
@@ -232,7 +232,7 @@ func HTTPSFix(src, file string) string {
 	if https != "" {
 		line += "\n  For example: " + https + "."
 	}
-	return line + "\n  A run from a control plane fetches git sources only over https, through the run's gateway; " + why
+	return line + "\n  A run from Qory Apiary fetches git sources only over https, through the run's gateway; " + why
 }
 
 // httpsOf is the https URL of the repository at rest, [user@]host[:port]<sep>path, with
@@ -258,7 +258,7 @@ func httpsOf(rest, sep string) string {
 	return exports.URL("https://" + hostPart + "/" + path)
 }
 
-// Git is how a compose of a run from a control plane fetches its git sources: on this
+// Git is how a compose of a run from Qory Apiary fetches its git sources: on this
 // machine through the run's stack proxy, over https alone, with the git [proxygit] sets
 // up, which reads no configuration of the person's or the system's and no credential of
 // this machine. A source that is not an https URL is a [*SchemeError], before git runs.

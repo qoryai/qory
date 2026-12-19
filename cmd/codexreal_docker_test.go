@@ -276,7 +276,7 @@ func (u upstream) log(t *testing.T) []upstreamEntry {
 	return out
 }
 
-// startModelControl starts a control plane in this process whose run configuration of
+// startModelControl starts a fake Qory Apiary in this process whose run configuration of
 // every run allows egress to host alone, with Codex's model key model: the Responses
 // format on https://<host>:8443/v1, set on /v1/responses alone, a subscription login's
 // token with its account header when login is set, else an API key, whose value is
@@ -475,7 +475,7 @@ func runRealCodexChild(t *testing.T, version string, sums map[string]string, chi
 // TestARealWalledCodexRunReachesTheModelThroughTheGateway is a walled Codex run from a run
 // code that only reads, behind a real wall on this machine's engine, with Codex itself in
 // the image, at [realCodexVersion], at a gateway of Forager's
-// in this process whose control plane has a fake model key for a stub of the Responses
+// in this process whose fake Qory Apiary has a fake model key for a stub of the Responses
 // API in a container: an API key, and a subscription login's token. Codex starts on the
 // run's fresh home at /var/lib/qory-codex-home, with config.toml bound read-only, and
 // OPENAI_API_KEY set; no variable of its environment contains the key. The stub gets

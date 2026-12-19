@@ -94,11 +94,11 @@ func TestUnusedEnvSaysWhy(t *testing.T) {
 	if got := out.String(); got != "qory run: LOG_LEVEL from --env is not used: the server sets it\n" {
 		t.Errorf("no server: %q", got)
 	}
-	// A run from a control plane adds the model key in Qory Apiary.
+	// A run from Qory Apiary adds the model key in Qory Apiary.
 	out.Reset()
-	unusedEnv(&out, "https://apiary.example.com", runWallEnv{controlPlane: true})(session.Applied{{Name: "ANTHROPIC_BASE_URL", Lost: []session.Loss{{From: session.FromRun, Why: session.WhyEndpointUncovered, Given: "AGENT_ANTHROPIC_BASE_URL"}}}})
+	unusedEnv(&out, "https://apiary.example.com", runWallEnv{fromApiary: true})(session.Applied{{Name: "ANTHROPIC_BASE_URL", Lost: []session.Loss{{From: session.FromRun, Why: session.WhyEndpointUncovered, Given: "AGENT_ANTHROPIC_BASE_URL"}}}})
 	if got := out.String(); got != "qory run: AGENT_ANTHROPIC_BASE_URL from --env is not used: the run has no model key for its host. Add a model key for that host in Qory Apiary, or leave AGENT_ANTHROPIC_BASE_URL out\n" {
-		t.Errorf("a run from a control plane: %q", got)
+		t.Errorf("a run from Qory Apiary: %q", got)
 	}
 	// The server's AGENT_MAPS_KEY wins over --env's: the line has the name --env gives.
 	out.Reset()
@@ -165,11 +165,11 @@ func TestUnusedEnvSaysWhatTheAgentDoesNotGet(t *testing.T) {
 	if out.String() != want {
 		t.Errorf("lines\n%s\nwant\n%s", out.String(), want)
 	}
-	// A run from a control plane adds the model key in Qory Apiary.
+	// A run from Qory Apiary adds the model key in Qory Apiary.
 	out.Reset()
-	unusedEnv(&out, "https://apiary.example.com", runWallEnv{controlPlane: true})(applied[1:2])
+	unusedEnv(&out, "https://apiary.example.com", runWallEnv{fromApiary: true})(applied[1:2])
 	if got, want := out.String(), "qory run: ANTHROPIC_BASE_URL from --env is not used: the run has no model key for its host. Add a model key for that host in Qory Apiary, or leave ANTHROPIC_BASE_URL out\n"; got != want {
-		t.Errorf("a run from a control plane: %q, want %q", got, want)
+		t.Errorf("a run from Qory Apiary: %q, want %q", got, want)
 	}
 }
 

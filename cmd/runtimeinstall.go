@@ -95,9 +95,9 @@ func instanceAddress(r *config.Forager) string {
 // realm must be the token route of the instance at machine's address, or else at r's,
 // [instanceAddress]. The versions go to
 // machine's folder, the runtimes folder that a pool's runs share, or else to
-// <state>/runtimes. A walled run, and a run with a control plane, reads through the
-// run's host proxy, proxied set; a run on a person's machine with neither sends its
-// requests directly. The host proxy closes once the install ends.
+// <state>/runtimes. A walled run, and a run from Qory Apiary, reads through the
+// run's host proxy, proxied set; a run on a person's machine, with no wall and not from
+// Qory Apiary, sends its requests directly. The host proxy closes once the install ends.
 func installRuntime(ctx context.Context, run openedRun, r *config.Forager, machine runtimeinstall.Machine, proxied bool, runtime string, pin stack.RuntimePin, pinFile, state string, report func(string)) (*runtimeinstall.Installed, error) {
 	if !installRuntimes || !slices.Contains(runtimeinstall.Runtimes(), runtime) {
 		return nil, nil

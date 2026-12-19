@@ -31,7 +31,7 @@ const (
 	pausedTranscript = `{"type":"session_meta","payload":{"id":"` + pausedSessionID + `"}}` + "\n"
 )
 
-// resumeControl is a control plane in this process whose run configuration of every run
+// resumeControl is a fake Qory Apiary in this process whose run configuration of every run
 // continues the paused run [pausedRunID], with no policy, and which serves that run's
 // transcript, [pausedTranscript], at <run.url>/<run_id>/resume/transcript. asked are the
 // run ids of the transcript requests it got.
@@ -93,7 +93,7 @@ func startResumeControl(t *testing.T) *resumeControl {
 	return c
 }
 
-// transcriptAsked fails the test unless the control plane got one transcript request,
+// transcriptAsked fails the test unless the fake Qory Apiary got one transcript request,
 // for the run keyRunID.
 func (c *resumeControl) transcriptAsked(t *testing.T) {
 	t.Helper()

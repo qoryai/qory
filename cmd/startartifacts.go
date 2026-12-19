@@ -43,8 +43,8 @@ const (
 // [startArtifactsFailed], and a folder that fails [textStartArtifactsCopy], see
 // [startArtifactsCopyFailed]. A run with no run API, client nil, and a server with the
 // feature workflow_model off get a snapshot with no artifact.
-// shortcut: a run with no run API gets an empty snapshot; replace it when a run with no
-// control plane checks its scope.
+// shortcut: a run with no run API gets an empty snapshot; replace it when a run not from Qory
+// Apiary checks its scope.
 func startArtifacts(ctx context.Context, client *runapi.Client, runDir, in string, plans, written []string) (string, error) {
 	snapshot := filepath.Join(runDir, startArtifactsDir)
 	copied := filepath.Join(in, startArtifactsDir)

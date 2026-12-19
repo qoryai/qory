@@ -199,7 +199,7 @@ func TestARealWriteRunRemovesTheSetupContainerBeforeThePush(t *testing.T) {
 		".gitignore":                      "ticks.log\n",
 	})
 	p.real = true
-	// A write run turns its push checks on at the gateway's control plane.
+	// A write run turns its push checks on at the gateway's fake Qory Apiary.
 	p.gatewayServer = buildControl(t)
 	p.flags = []string{"--home", filepath.Join(tempDir(t), "home")}
 	executableScope(t, p)

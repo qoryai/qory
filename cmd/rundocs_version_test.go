@@ -15,7 +15,7 @@ import (
 	"github.com/qoryai/qory/internal/proxygit/proxygittest"
 )
 
-// versionRepository is a run from a control plane, as [newHostFetch] makes it, whose
+// versionRepository is a run from Qory Apiary, as [newHostFetch] makes it, whose
 // server serves acme/site as well, on its default branch main: a first commit whose
 // qory.yaml lists the module hello, with the command hello, and declares the workflow
 // hello write, then a head commit that removes the command and the workflow. A run from a

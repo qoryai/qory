@@ -264,7 +264,7 @@ var codeAtGateway bool
 // codeRunAPI, when set, is the base URL of the run API of each run that [runFromCodeGiven] opens.
 var codeRunAPI string
 
-// codeGatewayServer is the control plane of the gateway of [codeAtGateway], as
+// codeGatewayServer is the fake Qory Apiary of the gateway of [codeAtGateway], as
 // [cmd.Nowhere] GatewayServer is; nil starts that gateway with none. A test sets it.
 var codeGatewayServer *gateway.Server
 

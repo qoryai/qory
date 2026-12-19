@@ -92,7 +92,7 @@ func TestAWalledRunCopiesTheSelectedModuleFiles(t *testing.T) {
 	wants(t, string(data), "--mount type=bind,src="+home+",dst="+home+",readonly")
 }
 
-// TestAWalledRunCopiesTheModulesItFetched is a walled run from a control plane whose
+// TestAWalledRunCopiesTheModulesItFetched is a walled run from Qory Apiary whose
 // stack lists a module from a git source, which qory run fetches into the run directory:
 // the home outside the checkout contains a copy of the module's skill, as a regular file
 // in each place Claude Code reads skills from, and no link.

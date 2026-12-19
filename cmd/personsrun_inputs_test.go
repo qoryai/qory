@@ -258,8 +258,8 @@ func TestAPersonsUnwalledRunWithASubmitProgramGetsInputsWithNoOutbox(t *testing.
 }
 
 // TestAPersonsLocalRunWithASubmitProgramGetsTheRunsID is a person's walled run with a submit
-// program on a machine whose forager.yaml names a server, run with --local: the run has no
-// control plane, and the member qory of its inputs.json still has run_id, the id the run
+// program on a machine whose forager.yaml names a server, run with --local: the run is not from
+// Qory Apiary, and the member qory of its inputs.json still has run_id, the id the run
 // opened with, which the session gets as QORY_RUN_ID.
 func TestAPersonsLocalRunWithASubmitProgramGetsTheRunsID(t *testing.T) {
 	localProgramCheckout(t)
@@ -356,7 +356,8 @@ func TestAPersonsWalledRunThatCannotWriteItsInputsStops(t *testing.T) {
 }
 
 // TestAPersonsWalledRunsPushChecksGetTheInputs is a walled run against a server with no run
-// key and no run code, which has a control plane, whose harness declares a push check for spec: it composes into a home for that run
+// key and no run code, which is from Qory Apiary, whose harness declares a push check for
+// spec: it composes into a home for that run
 // under qory/homes in the cache, and its check's container starts with --inputs and the
 // pushed files, and mounts the inputs.json. The home has inputs.json with the member qory alone,
 // whose run_id is the id the run opened with and whose start_artifacts is "", with a submit

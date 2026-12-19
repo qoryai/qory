@@ -1032,8 +1032,8 @@ func TestTheFetchOfTwoFilesThatAreOneFileHereFails(t *testing.T) {
 	}
 }
 
-// TestARunAPIThatFailsStopsARunWithPushChecks is a walled run from a run code, which has
-// a control plane, whose push checks cannot reach the run API: the run stops before the
+// TestARunAPIThatFailsStopsARunWithPushChecks is a walled run from a run code, which is
+// from Qory Apiary, whose push checks cannot reach the run API: the run stops before the
 // setup and the agent, with exit 2 and the fix line, and sets no check.
 func TestARunAPIThatFailsStopsARunWithPushChecks(t *testing.T) {
 	docker, _ := checkDocker(t, 0, "")

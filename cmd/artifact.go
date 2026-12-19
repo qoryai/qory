@@ -36,7 +36,7 @@ import (
 // the checkout's .qory directory, so a skill runs the same commands on a laptop. Their
 // files are in the store, [artifactStore].
 
-// envRunAPI is the variable that a run with a control plane sets to the run's address on
+// envRunAPI is the variable that a run from Qory Apiary sets to the run's address on
 // its gateway. Its absence means that the command runs outside such a run.
 const envRunAPI = "QORY_RUN_API"
 

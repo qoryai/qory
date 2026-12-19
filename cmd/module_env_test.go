@@ -13,7 +13,7 @@ import (
 	"github.com/qoryai/qory/internal/proxygit/proxygittest"
 )
 
-// TestAModuleEnvOutsideTheModuleReachesTheSetup is a walled run from a control plane that
+// TestAModuleEnvOutsideTheModuleReachesTheSetup is a walled run from Qory Apiary that
 // lists acme/shop, set up outside, whose environment Forager resolves at a gateway in
 // this process. acme/shop composes module core of acme/tools, which exports PNPM_STORE
 // as /tmp/pnpm-store, a folder outside the module: the session's launch defaults and the

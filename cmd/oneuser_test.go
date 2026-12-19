@@ -49,7 +49,7 @@ func wallUserIs(t *testing.T, docker, user string) {
 	writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml"), "wall:\n  adapter: docker\n  image: example.com/agent:1\n  command: "+docker+"\n  helper: "+staticELF(t)+"\n"+line)
 }
 
-// TestALocalWalledRunNeedsOneOrdinaryUser is a walled run with no control plane: qory as
+// TestALocalWalledRunNeedsOneOrdinaryUser is a walled run not from Qory Apiary: qory as
 // root, or as another uid than wall.user's, stops before the engine's program runs, and the
 // run closes failed machine_setup_invalid. A wall.user that is not <uid> or <uid>:<gid> in
 // digits stops it too, with the value as it prints and at most 200 characters of it. qory as wall.user's uid, whatever the gid, and

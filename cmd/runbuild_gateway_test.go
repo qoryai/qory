@@ -21,9 +21,9 @@ import (
 	"github.com/qoryai/qory/cmd"
 )
 
-// buildControl starts a control plane in this process whose run configuration of every
+// buildControl starts a fake Qory Apiary in this process whose run configuration of every
 // run has a security policy, so the run's policy is the server's, and the variables
-// SERVER_VALUE and AGENT_SERVER_VALUE, and returns it as the control plane of a gateway.
+// SERVER_VALUE and AGENT_SERVER_VALUE, and returns it for a gateway to use as Qory Apiary.
 func buildControl(t *testing.T) *gateway.Server {
 	t.Helper()
 	key, signer := newKey(t), newKey(t)
@@ -115,7 +115,7 @@ func builtRegistry(t *testing.T) string {
 }
 
 // TestARunBuildsItsImageAtARealGateway is a read run whose documents have a build, at a
-// gateway of Forager's in this process whose control plane's run configuration has a
+// gateway of Forager's in this process whose fake Qory Apiary's run configuration has a
 // security policy and the variables SERVER_VALUE and AGENT_SERVER_VALUE; --env passes
 // ENV_VALUE and AGENT_ENV_VALUE. The build pushes to a registry on loopback, named
 // localhost, which the machine's policy and the server's policy allow, so the run's

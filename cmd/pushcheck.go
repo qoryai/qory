@@ -436,9 +436,9 @@ func (p *runPushChecks) check(ctx context.Context, artifactType string, files []
 // image, or the container runtime that the checks run under, see [checkRuntime], stops
 // here, before the setup and the agent. Their temporary folders are in a
 // folder of the run directory, which done removes. A home with no push check, and a run
-// with no control plane, controlPlane false, load nothing. An error starts with its fix.
-func (p *runPushChecks) load(ctx context.Context, run openedRun, home, runID string, spec *runSpec, controlPlane bool) (done func(), err error) {
-	checker, err := pushChecker(ctx, run, home, runID, spec, controlPlane, p.fromCode)
+// not from Qory Apiary, fromApiary false, load nothing. An error starts with its fix.
+func (p *runPushChecks) load(ctx context.Context, run openedRun, home, runID string, spec *runSpec, fromApiary bool) (done func(), err error) {
+	checker, err := pushChecker(ctx, run, home, runID, spec, fromApiary, p.fromCode)
 	if err != nil || checker == nil {
 		return func() {}, err
 	}
@@ -457,10 +457,10 @@ func (p *runPushChecks) load(ctx context.Context, run openedRun, home, runID str
 // between, so no check reads the checker while it changes. A run whose session 1 loaded no
 // checker loads one here: set turned on the check before session 1, see
 // [runPushChecks.set], and the check reads the checker of the latest session.
-func (p *runPushChecks) next(ctx context.Context, run openedRun, home, runID string, spec *runSpec, controlPlane bool) (done func(), err error) {
+func (p *runPushChecks) next(ctx context.Context, run openedRun, home, runID string, spec *runSpec, fromApiary bool) (done func(), err error) {
 	c := p.current()
 	if c == nil {
-		return p.load(ctx, run, home, runID, spec, controlPlane)
+		return p.load(ctx, run, home, runID, spec, fromApiary)
 	}
 	checks, err := loadPushChecks(home)
 	var unread *pushcheck.UnreadError
@@ -477,15 +477,15 @@ func (p *runPushChecks) next(ctx context.Context, run openedRun, home, runID str
 }
 
 // pushChecker is the checker of [runPushChecks.load], nil for a home with no push check
-// and for a run with no control plane, which has no run API and takes no push. fromCode
+// and for a run not from Qory Apiary, which has no run API and takes no push. fromCode
 // is a run from a run code, see [checksStop].
-func pushChecker(ctx context.Context, run openedRun, home, runID string, spec *runSpec, controlPlane, fromCode bool) (*pushcheck.Checker, error) {
+func pushChecker(ctx context.Context, run openedRun, home, runID string, spec *runSpec, fromApiary, fromCode bool) (*pushcheck.Checker, error) {
 	checks, err := loadPushChecks(home)
 	var unread *pushcheck.UnreadError
 	if fromCode && errors.As(err, &unread) {
 		return nil, fmt.Errorf(textChecksUnreadFromCode, unread.File, unread.Cause)
 	}
-	if err != nil || len(checks) == 0 || !controlPlane {
+	if err != nil || len(checks) == 0 || !fromApiary {
 		return nil, err
 	}
 	return newChecker(ctx, run, home, runID, spec, fromCode, checks,

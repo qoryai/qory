@@ -368,7 +368,7 @@ func TestFindingsPostAfterALostResponse(t *testing.T) {
 	}{
 		{"timeout", timeout},
 		{"no connection", errors.New("connection reset")},
-		{"gateway 502 control_plane_unavailable", gatewayRefusal(http.StatusBadGateway, "control_plane_unavailable")},
+		{"gateway 502 apiary_unavailable", gatewayRefusal(http.StatusBadGateway, "apiary_unavailable")},
 		{"gateway 503 with no code", &server.StatusError{What: "POST findings", Status: http.StatusServiceUnavailable}},
 		{"Qory Apiary 503", apiaryRefusal(http.StatusServiceUnavailable, "unavailable")},
 	} {
@@ -613,7 +613,7 @@ func TestFindingsAGetIsSentAgain(t *testing.T) {
 	}{
 		{"no response", errors.New("connection reset"), 3, false},
 		{"timeout", context.DeadlineExceeded, 3, false},
-		{"gateway 502", gatewayRefusal(http.StatusBadGateway, "control_plane_unavailable"), 3, false},
+		{"gateway 502", gatewayRefusal(http.StatusBadGateway, "apiary_unavailable"), 3, false},
 		{"gateway 503 with no code", &server.StatusError{What: "GET findings", Status: 503}, 3, false},
 		{"gateway 429", retryIn(gatewayRefusal(http.StatusTooManyRequests, "rate_limited"), 4*time.Second), 3, false},
 		{"no response for ever", errors.New("connection reset"), maxSubmissionTries, true},
@@ -872,20 +872,20 @@ func TestFindingsACancelledRunStopsAtTheWait(t *testing.T) {
 	wantCalls(t, "cancelled", fake, 1, 1)
 }
 
-// TestFindingsNoControlPlaneStopsAfterTheGETTries is the error of a run with no control
-// plane, which has no type: it is read as a call with no response, so the GET before the
+// TestFindingsNotFromApiaryStopsAfterTheGETTries is the error of a run not from Qory
+// Apiary, which has no type: it is read as a call with no response, so the GET before the
 // batch is sent 5 times, and nothing is posted.
-func TestFindingsNoControlPlaneStopsAfterTheGETTries(t *testing.T) {
+func TestFindingsNotFromApiaryStopsAfterTheGETTries(t *testing.T) {
 	noWaits(t, nil)
 	fake := newFakeApiary()
 	fake.getFate = func(int) error {
-		return errors.New("Open the run with a control plane to send the GET findings request: this run has none.")
+		return errors.New("Open the run with Qory Apiary to send the GET findings request: this run was opened without Qory Apiary.")
 	}
 	_, _, err := newFindingsPoster(fake).post(context.Background(), 1, testWhat, nil, raisesOf(1))
 	if err == nil {
 		t.Fatal("no error")
 	}
-	wantCalls(t, "no control plane", fake, maxSubmissionTries, 0)
+	wantCalls(t, "not from Qory Apiary", fake, maxSubmissionTries, 0)
 }
 
 // TestRetryAfterReadsARefusalOfTheLink is the wait of retryAfter for a run API error, a
@@ -1129,7 +1129,7 @@ func TestALostPostOfBasesAloneIsCheckedByTheBases(t *testing.T) {
 	fake := newFakeApiary()
 	fake.postFate = func(n int) postOutcome {
 		if n == 1 {
-			return postOutcome{err: gatewayRefusal(http.StatusBadGateway, "control_plane_unavailable"), store: true}
+			return postOutcome{err: gatewayRefusal(http.StatusBadGateway, "apiary_unavailable"), store: true}
 		}
 		return postOutcome{}
 	}

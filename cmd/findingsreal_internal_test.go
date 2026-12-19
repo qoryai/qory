@@ -77,7 +77,7 @@ func serveFindings(control *realControl, fake *fakeApiary) func() []apiaryCall {
 }
 
 // TestTheFindingsGoThroughForagersSession is a run that Forager opens at a gateway in this
-// process, with a fake Qory Apiary as its control plane that serves the findings of the
+// process, with a fake Qory Apiary that serves the findings of the
 // run API from [fakeApiary]. The run goes into [newFindingsPoster] as qory run gives it: a
 // [foragerRun], so the calls are [session.Run.Findings] and [session.Run.PostFindings].
 // The poster's read, its post of two raises and a second read reach the fake as a GET with

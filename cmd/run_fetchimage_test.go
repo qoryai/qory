@@ -40,7 +40,7 @@ func writeEngineProxy(t *testing.T, address string) string {
 	return path
 }
 
-// fetchRun is what a walled run from a control plane that lists acme/shop came to, with
+// fetchRun is what a walled run from Qory Apiary that lists acme/shop came to, with
 // more after its wall section in forager.yaml and fetch as its FetchImage: [setupRun],
 // and the specs of its opens.
 type fetchRun struct {

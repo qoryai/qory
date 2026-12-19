@@ -375,11 +375,11 @@ func TestAnUnwalledRunInstallsFromNpmThroughTheHostProxy(t *testing.T) {
 	}
 }
 
-// TestARunWithNoControlPlaneInstallsFromNpmDirectly runs claude in a checkout on a
+// TestARunNotFromApiaryInstallsFromNpmDirectly runs claude in a checkout on a
 // person's machine, with no wall and no run key, so with no host proxy: the install
 // sends its three requests to npm directly, prints its line, and the session starts the
 // installed program, not the launch's.
-func TestARunWithNoControlPlaneInstallsFromNpmDirectly(t *testing.T) {
+func TestARunNotFromApiaryInstallsFromNpmDirectly(t *testing.T) {
 	defer cmd.SetInstallRuntimes(true)()
 	defer cmd.SetRuntimeKeys(rt.Keys())()
 	npm := rt.StartNpm(t)

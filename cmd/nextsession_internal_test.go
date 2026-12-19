@@ -276,7 +276,7 @@ func TestEachRefusalCodeOfTheNextSessionRequest(t *testing.T) {
 	cases := map[string]refusalCase{
 		"500 internal":        {err: apiary(http.StatusInternalServerError, "internal"), retried: true},
 		"500 invalid_request": {err: apiary(http.StatusInternalServerError, "invalid_request"), retried: true},
-		"gateway refusal":     {err: &accesskey.Refusal{Status: http.StatusBadGateway, Code: "control_plane_unavailable", From: accesskey.FromGateway}, retried: true},
+		"gateway refusal":     {err: &accesskey.Refusal{Status: http.StatusBadGateway, Code: "apiary_unavailable", From: accesskey.FromGateway}, retried: true},
 		"gateway 413":         {err: &accesskey.Refusal{Status: http.StatusRequestEntityTooLarge, Code: "payload_too_large", From: accesskey.FromGateway}, retried: true},
 		"uncoded 503":         {err: GatewayBusyErr(), retried: true},
 		"uncoded 429":         {err: &server.StatusError{What: "the next-session request", Status: http.StatusTooManyRequests}, retried: true},

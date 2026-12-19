@@ -19,8 +19,8 @@ import (
 	"github.com/qoryai/qory/internal/stack"
 )
 
-// runSources is the folder of the run directory that the compose of a run from a
-// control plane fetches its git sources into: the run's cache, which starts empty, so
+// runSources is the folder of the run directory that the compose of a run from
+// Qory Apiary fetches its git sources into: the run's cache, which starts empty, so
 // every source is fetched through this run's stack proxy.
 const runSources = "sources"
 
@@ -104,7 +104,7 @@ func runValues(run openedRun) func(string) string {
 	}
 }
 
-// proxyGit is how the compose of a run from a control plane fetches its git sources:
+// proxyGit is how the compose of a run from Qory Apiary fetches its git sources:
 // through the run's stack proxy h, with a line on stderr for each URL and ref it
 // fetched, its commit and how long the fetch took. The query values of each source's
 // URL join the run's mask list before the fetch, so neither that line nor an error of
@@ -181,7 +181,7 @@ func namedComposeError(err error, n *source.Named) error {
 			}
 			scheme = &source.SchemeError{URL: scheme.URL, Name: name}
 		}
-		return &runLineError{input(errors.New(n.Hide(fmt.Sprintf("use an https URL for %s, then take the work item in again.\n  A run from a control plane fetches git sources only over https", scheme.Name)) + codeUsed))}
+		return &runLineError{input(errors.New(n.Hide(fmt.Sprintf("use an https URL for %s, then take the work item in again.\n  A run from Qory Apiary fetches git sources only over https", scheme.Name)) + codeUsed))}
 	case errors.As(err, &gone):
 		return &runLineError{input(fmt.Errorf("set the ref of %s to a branch, tag or commit its repository has, then take the work item in again in Qory Apiary: %w%s", gone.Name, n.HideError(gone), codeUsed))}
 	case errors.As(err, &fetch):
@@ -297,7 +297,7 @@ func (l *namedLines) flush() {
 	}
 }
 
-// proxyComposeError is err, a compose's error in a run from a control plane, as the line
+// proxyComposeError is err, a compose's error in a run from Qory Apiary, as the line
 // qory run prints: a git source that is not https, as [source.HTTPSFix] words it, and a
 // ref the remote does not have, each an input error; a git source that could not be
 // fetched, a failure of the fetch; anything else as it is. p is the run's stack proxy,

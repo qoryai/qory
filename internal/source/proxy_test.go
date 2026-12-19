@@ -80,13 +80,13 @@ func TestResolveGitThroughTheHostProxyFails(t *testing.T) {
 	}
 	before := s.Tunnels() + s.Denied()
 	for _, c := range []struct{ url, want string }{
-		{"git@github.com:example-org/harness.git", "use an https URL for git@github.com:example-org/harness.git.\n  For example: https://github.com/example-org/harness.\n  A run from a control plane fetches git sources only over https, through the run's gateway; ssh would sign in with your private keys in ~/.ssh, outside the gateway."},
-		{"ssh://git@github.com:22/example-org/harness.git", "use an https URL for ssh://git@github.com:22/example-org/harness.git.\n  For example: https://github.com/example-org/harness.\n  A run from a control plane fetches git sources only over https, through the run's gateway; ssh would sign in with your private keys in ~/.ssh, outside the gateway."},
-		{"git://example.com/acme/harness", "use an https URL for git://example.com/acme/harness.\n  For example: https://example.com/acme/harness.\n  A run from a control plane fetches git sources only over https, through the run's gateway; git:// would reach the host past the gateway."},
-		{"file:///srv/harness", "use an https URL for file:///srv/harness.\n  A run from a control plane fetches git sources only over https, through the run's gateway; file:///srv/harness is a folder of this machine."},
-		{"../harness", "use an https URL for ../harness.\n  A run from a control plane fetches git sources only over https, through the run's gateway; ../harness is a folder of this machine."},
-		{"fd::3", "use an https URL for fd::3.\n  A run from a control plane fetches git sources only over https, through the run's gateway; fd::3 is not an https URL."},
-		{"ext::sh", "use an https URL for ext::sh.\n  A run from a control plane fetches git sources only over https, through the run's gateway; ext::sh is not an https URL."},
+		{"git@github.com:example-org/harness.git", "use an https URL for git@github.com:example-org/harness.git.\n  For example: https://github.com/example-org/harness.\n  A run from Qory Apiary fetches git sources only over https, through the run's gateway; ssh would sign in with your private keys in ~/.ssh, outside the gateway."},
+		{"ssh://git@github.com:22/example-org/harness.git", "use an https URL for ssh://git@github.com:22/example-org/harness.git.\n  For example: https://github.com/example-org/harness.\n  A run from Qory Apiary fetches git sources only over https, through the run's gateway; ssh would sign in with your private keys in ~/.ssh, outside the gateway."},
+		{"git://example.com/acme/harness", "use an https URL for git://example.com/acme/harness.\n  For example: https://example.com/acme/harness.\n  A run from Qory Apiary fetches git sources only over https, through the run's gateway; git:// would reach the host past the gateway."},
+		{"file:///srv/harness", "use an https URL for file:///srv/harness.\n  A run from Qory Apiary fetches git sources only over https, through the run's gateway; file:///srv/harness is a folder of this machine."},
+		{"../harness", "use an https URL for ../harness.\n  A run from Qory Apiary fetches git sources only over https, through the run's gateway; ../harness is a folder of this machine."},
+		{"fd::3", "use an https URL for fd::3.\n  A run from Qory Apiary fetches git sources only over https, through the run's gateway; fd::3 is not an https URL."},
+		{"ext::sh", "use an https URL for ext::sh.\n  A run from Qory Apiary fetches git sources only over https, through the run's gateway; ext::sh is not an https URL."},
 	} {
 		_, err := source.Resolve(t.TempDir(), stack.Source{Git: c.url, Ref: "main"}, source.Options{Cache: t.TempDir(), Git: g})
 		var scheme *source.SchemeError

@@ -753,7 +753,7 @@ func TestABuildFromFilesOutsideItsRefSharesNoEnvironmentImage(t *testing.T) {
 // TestARunWhoseBuildFailsEndsBeforeItsSession is a run whose build join fails: the gateway
 // refuses it, it gets no answer, the session does not start, the build writes an error,
 // it writes no result or one that is a FIFO or a link, it runs past its limit, its
-// session runs past its outer bound, or the control plane closes the run during it.
+// session runs past its outer bound, or Qory Apiary closes the run during it.
 // Each ends the run before its session, with its line once, writes no
 // dev.qory.run.built and switches to no image. The build's last
 // line in the record joins the line only when the build wrote no error.
@@ -945,7 +945,7 @@ func TestARunStoppedDuringItsBuildEndsAsAStop(t *testing.T) {
 //     closes failed build_platform_failed, with a line for the person, having sent the same
 //     image each time;
 //   - image_not_allowed: the run sends it once and closes failed machine_setup_invalid;
-//   - a 410: the run ended at the control plane, and ends as a run it closed;
+//   - a 410: the run ended at Qory Apiary, and ends as a run it closed;
 //   - an error that may have left a container running, in Forager's words: qory's line
 //     says so, with none of Forager's words;
 //   - another error: the run sends it once and closes failed build_platform_failed.

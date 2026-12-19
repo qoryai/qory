@@ -1008,9 +1008,9 @@ func runKeyInCopy(t *testing.T, root string, agent func(spec session.SessionSpec
 	return run(t, "run", "--home", filepath.Join(tempDir(t), "home"))
 }
 
-// TestAControlPlaneRunHasNoArtifactsCopy is a walled run with a run key in a repository with a
+// TestAnApiaryRunHasNoArtifactsCopy is a walled run with a run key in a repository with a
 // .qory/artifacts folder: the copy gets none, and the run's stays out of the checkout.
-func TestAControlPlaneRunHasNoArtifactsCopy(t *testing.T) {
+func TestAnApiaryRunHasNoArtifactsCopy(t *testing.T) {
 	root := runKeyCheckout(t)
 	runGit(t, root, "add", ".")
 	runGit(t, root, "commit", "--quiet", "-m", "first")

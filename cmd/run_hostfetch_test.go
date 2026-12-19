@@ -14,7 +14,7 @@ import (
 	"github.com/qoryai/qory/internal/proxygit/proxygittest"
 )
 
-// hostFetch is a run from a control plane whose repositories qory run fetches on this
+// hostFetch is a run from Qory Apiary whose repositories qory run fetches on this
 // machine, through a stand-in for the run's host proxy: the server it leads to, the run
 // directory, the log of every git command line, and the working folder, an empty git
 // repository.
@@ -110,7 +110,7 @@ var gitFetches = regexp.MustCompile(` (fetch|ls-remote|clone) `)
 // fetchTimes are the times in the fetch lines of qory run.
 var fetchTimes = regexp.MustCompile(` in [0-9]+\.[0-9]s\n`)
 
-// TestARunFetchesThroughTheHostProxyAndTheStackProxy is a run from a control plane that
+// TestARunFetchesThroughTheHostProxyAndTheStackProxy is a run from Qory Apiary that
 // lists acme/shop, on a machine whose git configuration sends git.test elsewhere and
 // whose environment sets another proxy: qory run fetches acme/shop into the working
 // folder at depth one through the host proxy, and closes it. Then it fetches the module's
@@ -210,7 +210,7 @@ func TestARunFetchesAPrivateHarnessSourceThroughTheStackProxy(t *testing.T) {
 	}
 }
 
-// TestARunStopsOnAFailedHostFetch is a run from a control plane whose repository, git
+// TestARunStopsOnAFailedHostFetch is a run from Qory Apiary whose repository, git
 // source or ref the server lacks, or whose git source is not https: qory run prints the
 // fix as one line, closes the run as failed with no session, and exits 1, or 2 for a ref
 // the remote lacks and a source that is not https. A failed fetch of the repository
@@ -234,7 +234,7 @@ func TestARunStopsOnAFailedHostFetch(t *testing.T) {
 			return "qory run: check that " + h.server.URL("acme/harness") + " has the branch, tag or commit gone and that gateway.stack_hosts in the gateway's forager.yaml or the run configuration's stack_hosts lists git.test, and, for a private repository, that the run configuration has a harness credential whose hosts and paths include the repository. The fetch through the run's stack proxy failed: " + h.server.URL("acme/harness") + " has no branch or tag gone\n"
 		}, 2, nil, true},
 		{"scheme", "acme/shop", "git@github.com:example-org/harness.git", "main", func(*hostFetch) string {
-			return "qory run: use an https URL for git@github.com:example-org/harness.git in qory.yaml.\n  For example: https://github.com/example-org/harness.\n  A run from a control plane fetches git sources only over https, through the run's gateway; ssh would sign in with your private keys in ~/.ssh, outside the gateway.\n"
+			return "qory run: use an https URL for git@github.com:example-org/harness.git in qory.yaml.\n  For example: https://github.com/example-org/harness.\n  A run from Qory Apiary fetches git sources only over https, through the run's gateway; ssh would sign in with your private keys in ~/.ssh, outside the gateway.\n"
 		}, 2, nil, true},
 		{"proxy in the working folder", "acme/shop", "", "main", func(*hostFetch) string {
 			return "qory run: start the run in a new empty folder or a new empty git working tree: the working folder's repository has a remote already, and qory fetches the run's repository only into a repository with no remote\n"
@@ -267,7 +267,7 @@ func TestARunStopsOnAFailedHostFetch(t *testing.T) {
 	}
 }
 
-// TestARunStopsWhenItsHostProxyDoesNotOpen is a run from a control plane whose
+// TestARunStopsWhenItsHostProxyDoesNotOpen is a run from Qory Apiary whose
 // HostProxy fails: qory run prints the fix first and Forager's error after it, fetches
 // nothing, closes the run as failed with no session, and exits 1.
 func TestARunStopsWhenItsHostProxyDoesNotOpen(t *testing.T) {
@@ -313,10 +313,10 @@ func TestARunKeyStopsWhenItsStackProxyDoesNotOpen(t *testing.T) {
 	lacks(t, out, "qory run: fetched")
 }
 
-// TestARunWithNoControlPlaneComposesAsBefore is a person's run, with no run key, whose
+// TestARunNotFromApiaryComposesAsBefore is a person's run, with no run key, whose
 // qory.yaml lists a module from a git source of this machine: qory run composes it with
 // the person's git, opens neither proxy, prints no fetch line and goes on to the join.
-func TestARunWithNoControlPlaneComposesAsBefore(t *testing.T) {
+func TestARunNotFromApiaryComposesAsBefore(t *testing.T) {
 	root := newCheckout(t)
 	harness := tempDir(t)
 	runGit(t, harness, "init", "--quiet", "-b", "main")

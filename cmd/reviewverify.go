@@ -259,7 +259,7 @@ func pushedBaseOf(ctx context.Context, client *runapi.Client, snapshot *runapi.S
 // version of this run's documents, targetVersion.
 //
 // shortcut: with no writer.target_version, a target version that moves between Build and
-// Verify stops Verify; the fallback goes when every control plane serves the member.
+// Verify stops Verify; the fallback goes once Qory Apiary serves the member.
 // cancelled is read when the work item is read, not when the writer started, so a cancel
 // after the start moves earlier to an older commit; replace it when the run API lists
 // each run's start.
