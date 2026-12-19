@@ -138,6 +138,9 @@ type suiteSetup struct {
 	// change request folder's file, by the entry's name: the suite runs each test command.
 	commands       config.Commands
 	folderCommands map[string]config.Commands
+	// fetch is the composed modules' fetch commands, which the working folder's suite runs
+	// between its install and test commands; nil for none.
+	fetch []string
 	// extensions is the harness extensions of the report that the run composed.
 	extensions map[string]any
 	said       func(string)
@@ -318,7 +321,7 @@ func openSuites(ctx context.Context, s suiteSetup) *suiteRun {
 	}
 	r := &suiteRun{run: s.run, runID: s.runID, said: s.said, dir: s.spec.Dir, minutes: suite.LimitMinutes(s.extensions), session: s.session, findings: s.findings, judges: s.judges, last: s.last, noTest: noTest}
 	if !noTest {
-		r.full = suite.Full{Command: suiteCommand(s.commands)}
+		r.full = suite.Full{Command: suiteCommand(s.commands, s.fetch)}
 	}
 	if info, err := os.Lstat(filepath.Join(s.spec.Dir, ".git")); err != nil || !info.IsDir() {
 		r.fault = noGitFault()
@@ -354,13 +357,16 @@ func openSuites(ctx context.Context, s suiteSetup) *suiteRun {
 	return r
 }
 
-// suiteCommand is the command of the full suite of a repository with commands: its test
-// command, after its install command when it sets one, each as written.
-func suiteCommand(c config.Commands) string {
-	if c.Install == "" {
-		return c.Test
+// suiteCommand is the command of the full suite of a repository with commands: its install
+// command when it sets one, then each of fetch, then its test command, each as written and
+// each only when the one before exited 0.
+func suiteCommand(c config.Commands, fetch []string) string {
+	var parts []string
+	if c.Install != "" {
+		parts = append(parts, c.Install)
 	}
-	return c.Install + " && " + c.Test
+	parts = append(parts, fetch...)
+	return strings.Join(append(parts, c.Test), " && ")
 }
 
 // folderCommands is the commands of each change request entry of c by its name, as
@@ -392,7 +398,7 @@ func folderSuites(s suiteSetup) []*folderRun {
 		if commands.Test == "" {
 			continue
 		}
-		f := &folderRun{name: repo.Name, dir: repo.Dir, full: suite.Full{Command: suiteCommand(commands)}, tested: testedCommit(s.last.folder(repo.Name))}
+		f := &folderRun{name: repo.Name, dir: repo.Dir, full: suite.Full{Command: suiteCommand(commands, nil)}, tested: testedCommit(s.last.folder(repo.Name))}
 		if !gitFolder(filepath.Join(s.spec.Dir, filepath.FromSlash(repo.Dir))) {
 			f.fault = noGitFolderFault(repo.Name)
 		}

@@ -94,6 +94,10 @@ type Manifest struct {
 	// and its arguments. Nil when the manifest has none.
 	// Only a module of a run's base stack counts, see ScopeChecks of the compose result.
 	ScopeChecks map[string][]string
+	// Fetch are the commands that fetch a tool's binaries for the version the project's
+	// dependencies installed, such as a browser for a browser test tool, each a shell
+	// command line, in the order of the file; nil when the manifest has no fetch key.
+	Fetch []string
 	// Contracts are the role contracts the module declares, each the path of the
 	// contract file inside the module, cleaned, keyed <kind>/<role>: the path in the
 	// role's map form, roles: {agents: {developer: {fill: one, contract: <path>}}}. Nil
@@ -154,6 +158,8 @@ type rawManifest struct {
 	// SubmitProgram is the submit_program item as it is written; nil when absent.
 	SubmitProgram *rawSubmitProgram `yaml:"submit_program,omitempty"`
 	ScopeChecks   yaml.Node         `yaml:"scope_checks,omitempty"`
+	// Fetch stays nodes for the reason [rawPushCheck] gives.
+	Fetch []yaml.Node `yaml:"fetch,omitempty"`
 }
 
 // rawSubmitProgram is the submit_program item as it is written. The command's items stay
@@ -555,6 +561,12 @@ func parseManifest(dir string, data []byte, err error) (*Manifest, error) {
 	}
 	if m.ScopeChecks, err = readScopeChecks(path, &raw.ScopeChecks); err != nil {
 		return nil, err
+	}
+	for i, node := range raw.Fetch {
+		if node.Kind != yaml.ScalarNode || node.Tag != "!!str" || node.Value == "" {
+			return nil, refuse(fmt.Sprintf("Set fetch[%d] to a command line, quoted when it reads as a number or a boolean.", i), "The item is not a string, or it is empty.")
+		}
+		m.Fetch = append(m.Fetch, node.Value)
 	}
 	if m.Contracts, err = readContracts(path, &raw.Roles); err != nil {
 		return nil, err

@@ -876,8 +876,11 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// extensions is the composed harness report's extensions, which the suite's time limit
 			// reads.
 			var extensions map[string]any
-			// commands are the commands of the checkout's qory.yaml, which the full suite runs.
+			// commands are the commands of the checkout's qory.yaml, which the full suite runs,
+			// and fetch the composed modules' fetch commands, which it runs between install and
+			// test.
 			var commands config.Commands
+			var fetch []string
 			// planWorkflow is the run's workflow, and planType the plan type set in
 			// workflows.<name>.plan for it, "" for none.
 			var planWorkflow, planType string
@@ -1155,7 +1158,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if err := fromCode.checkOutputTypes(types); err != nil {
 					return false, err
 				}
-				extensions, commands, pins, pinFile = rep.Extensions, c.conf.Commands, c.runtimes, c.pinFile
+				extensions, commands, fetch, pins, pinFile = rep.Extensions, c.conf.Commands, c.res.Fetch, c.runtimes, c.pinFile
 				planWorkflow, planType = planOf(fromCode, workflows)
 				// A session gets a Docker daemon only when its workflow sets docker: true and
 				// the session writes. Forager reads it from here on, the session's inputs too.
@@ -1223,7 +1226,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					// report has. Session 1 writes it once the branch switch and the setup are
 					// done, so its start commits are final; a later session starts at the last
 					// pushed commits, so it writes it once its outbox is known.
-					inputsPending = qoryInputs{HarnessExtensions: rep.Extensions, Commands: c.conf.Commands, Outputs: fromCode.outputs(types)}
+					inputsPending = qoryInputs{HarnessExtensions: rep.Extensions, Commands: c.conf.Commands, Outputs: fromCode.outputs(types), Fetch: c.res.Fetch}
 					if fromCode != nil {
 						inputs := newWorkflowInputs(workflows, fromCode.workflow)
 						inputsPending.Workflow = &inputs
@@ -1293,7 +1296,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				// itself through gateway.server.via, gets inputs.json with the member qory alone,
 				// as a run with a run key does: a hook of the harness reads the run's id there.
 				if !dispatched {
-					inputsPending = qoryInputs{HarnessExtensions: rep.Extensions, Commands: c.conf.Commands}
+					inputsPending = qoryInputs{HarnessExtensions: rep.Extensions, Commands: c.conf.Commands, Fetch: c.res.Fetch}
 				}
 				// A run with no run code gets qory.workflow when its prompt starts with the
 				// command of a workflow in the composed table, read from extra, before a wall
@@ -2768,7 +2771,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						break
 					}
 				}
-				suites := openSuites(ctx, suiteSetup{findings: findings, judges: sessionJudges, branch: branch, run: run, spec: &spec, runID: spec.RunID, walled: walled, readOnly: readOnly || reviewJoin, fullSuite: fullSuiteOf(fromCode), commands: commands, folderCommands: fromCode.folderCommands(), extensions: extensions, said: said, last: lastSuite, heads: heads, merges: merges.mergeCommits(), session: number, readsFault: outputs != nil || copied != nil && copied.submits})
+				suites := openSuites(ctx, suiteSetup{findings: findings, judges: sessionJudges, branch: branch, run: run, spec: &spec, runID: spec.RunID, walled: walled, readOnly: readOnly || reviewJoin, fullSuite: fullSuiteOf(fromCode), commands: commands, fetch: fetch, folderCommands: fromCode.folderCommands(), extensions: extensions, said: said, last: lastSuite, heads: heads, merges: merges.mergeCommits(), session: number, readsFault: outputs != nil || copied != nil && copied.submits})
 				closeRoute := route.open(number)
 				// The session's time limit counts from the agent's start, here, see [sessionDeadline].
 				deadline := sessionDeadline(time.Now(), left)

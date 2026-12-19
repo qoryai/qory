@@ -1659,6 +1659,8 @@ submit_program:                  # optional: the program of the submit step, one
   command: [bin/open-draft]      # a program in the module, then its arguments
 scope_checks:                    # optional: the checks of the plan of one artifact type
   build-plan: [scripts/checks.js, scope, --plan]   # the type a workflow names in `plan`: one command, a program in the module, then its arguments
+fetch:                           # optional: fetch a tool's binaries for the installed version
+  - pnpm exec playwright install chromium
 ```
 
 `description`, optional, describes what the module is for; the report contains it and `qory harness
@@ -1842,6 +1844,16 @@ its module, or move it out of the left-out entry.` with `The program skills/tool
 of the scope check for build-plan is in skills/tools, and an exclude or only of module core
 leaves skills/tools out.` In the last three errors, line 1 has no module name, type or path,
 so a long value never pushes it past 98 characters; the values are on line 2.
+`fetch`, optional, lists the commands that fetch a tool's binaries for the version that the
+project's dependencies installed, such as the browser of a browser test tool. Each item is one
+shell line, run as written in the project's folder. `inputs.json` has the commands of every
+composed module, in compose order, in `qory.fetch`, and the harness runs them at the start of
+the session. qory runs them only in the after step, after the checkout's `commands.install`
+and before its `commands.test` (docs/run.md, §The full suite); one that exits otherwise than 0
+fails the suite. Name the host a command downloads from under `egress`, so it shows in
+`harness_hosts`. Each command goes through the run's proxy, so the run's policy must also
+allow that host. An item that is not a string or is empty fails the compose with `Set
+fetch[<n>] to a command line, quoted when it reads as a number or a boolean.`
 
 **Push checks.** A push check runs in a run behind a wall, before a push of its type
 reaches Qory Apiary: for every push to the run API from inside the wall, through `qory

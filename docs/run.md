@@ -2493,15 +2493,18 @@ kind. Then a run of the step `workflow`:
   read-only at the same path. The file has the inputs' members, with each hidden character
   in their text written as `<U+XXXX>` (see [Hidden characters](#hidden-characters)), then one
   member that qory adds once the harness is composed, `qory`:
-  `{"run_id": "…", "harness_extensions": {…}, "commands": {…}, "outbox": "…",
-  "start_commits": […], "start_artifacts": "…", "agent_variables": […], "session_env": "…",
-  "credential_variables": […], "key_shapes": "key-shapes.json", "branch_base": {…},
-  "workflow": {"judges": true, "name": "…"}}`. `run_id` is the id of the run, the same as `QORY_RUN_ID`, the
-  variable that Forager gives each session with the run's id. `harness_extensions` is the
+  `{"run_id": "…", "harness_extensions": {…}, "commands": {…}, "fetch": […],
+  "outbox": "…", "start_commits": […], "start_artifacts": "…", "agent_variables": […],
+  "session_env": "…", "credential_variables": […], "key_shapes": "key-shapes.json",
+  "branch_base": {…}, "workflow": {"judges": true, "name": "…"}}`. `run_id` is the id of the
+  run, the same as `QORY_RUN_ID`, the variable that Forager gives each session with the run's
+  id. `harness_extensions` is the
   harness report's `extensions`, or `{}` when the harness has none. `commands` is the
   `commands` section of the checkout's `qory.yaml` or `harness.yaml`, with only the keys it
   sets, such as `{"install": "pnpm install --frozen-lockfile", "test": "pnpm test"}`, or `{}`
-  when it sets none (see [The full suite](#the-full-suite)). `outbox` is the
+  when it sets none (see [The full suite](#the-full-suite)). `fetch` is the `fetch` commands
+  of the composed modules, in compose order, or `[]` when no module declares one; the
+  harness runs them at the start of the session, and qory in the full suite. `outbox` is the
   absolute path of the session's outbox as the session sees it, left out for a run with no
   outbox. Beside `inputs.json`, qory writes `outputs.json`, mode 0600: the outputs of the
   work item's stage, or `[]` for none and for a run with no run API (see [The outputs of a
@@ -6083,17 +6086,20 @@ commands:
 ```
 
 Each value is one shell line, which qory runs as written. The suite's command is `<install> &&
-<test>`, or `<test>` alone when `install` is not set. A checkout whose file sets no `test` runs
-no suite. Only the checkout root's file sets `commands`; the user's file and an ancestor's are
-not read for it. qory reads the file of the commit that the run starts at, once, before session
-1, so a change that a session commits counts from the next run. The suite writes no result file
-that qory reads: it passes when its command exits 0. A command that the shell cannot run fails
-with the shell's error in its output.
+<fetch> && <test>`, without `<install>` when `install` is not set. `<fetch>` is each `fetch`
+command of the composed modules, in compose order, joined by `&&`, and absent when no module
+declares one (contracts/harness/v1/README.md, §The module manifest). A checkout whose file sets
+no `test` runs no suite. Only the checkout root's file sets `commands`; the user's file and an
+ancestor's are not read for it. qory reads the file of the commit that the run starts at, once,
+before session 1, so a change that a session commits counts from the next run. The suite writes
+no result file that qory reads: it passes when its command exits 0. A command that the shell
+cannot run fails with the shell's error in its output.
 
 **The suites of change request folders.** A run whose documents list change requests in
 folders other than the working folder also runs the full suite of each such folder whose
 `qory.yaml` or `harness.yaml`, at the folder's start commit, sets `commands.test`, read as the
-working folder's file is. A folder with no `test` runs no suite. A folder with no `.git`
+working folder's file is. A folder's suite runs no `fetch` command: the composed harness is the
+working folder's. A folder with no `test` runs no suite. A folder with no `.git`
 folder is red for that folder: its suite does not run, and its point is `The full suite of
 <name> did not start: its folder has no .git folder.` The other suites still run. When the
 working folder's file sets no `test`, the working folder runs no suite, its marker line is

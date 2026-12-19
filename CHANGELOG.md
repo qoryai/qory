@@ -30,6 +30,11 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Added
 
+- A module's `qory-module.yaml` may list `fetch`: shell lines that fetch a tool's binaries
+  for the version the project installed, such as `pnpm exec playwright install chromium`.
+  `inputs.json` lists them in `qory.fetch`, and the harness runs them at the start of the
+  session. qory runs them in the full suite between `commands.install` and
+  `commands.test`; a failed one fails the suite.
 - List, set and unset the variables and secrets of an organisation, a workspace or a
   target on Qory Apiary with `qory apiary variable list`, `set <NAME>` and `unset <NAME>`,
   each with one of `--org <org>`, `--workspace <org>/<workspace>` and `--target
