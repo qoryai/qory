@@ -40,7 +40,7 @@ More: https://github.com/qoryai/qory
 ### SEE ALSO
 
 * [qory access-key](qory_access-key.md)	 - Make this machine's access key for its server
-* [qory apiary](qory_apiary.md)	 - Debug runs on a Qory Apiary server
+* [qory apiary](qory_apiary.md)	 - Debug runs and set variables on a Qory Apiary server
 * [qory artifact](qory_artifact.md)	 - Pull and push the artifacts of a work item
 * [qory config](qory_config.md)	 - Show every setting, its value, and the file it came from
 * [qory destination](qory_destination.md)	 - Clone the destinations of this run
@@ -48,7 +48,7 @@ More: https://github.com/qoryai/qory
 * [qory harness](qory_harness.md)	 - Build the agent's harness from modules
 * [qory image](qory_image.md)	 - Check an image the wall runs the agent in
 * [qory run](qory_run.md)	 - Run the agent on its harness, observed and recorded
-* [qory setup](qory_setup.md)	 - Set up a repository, this machine, or your shell
+* [qory setup](qory_setup.md)	 - Set up a repository, this machine, your shell, or your agents' skills
 * [qory update](qory_update.md)	 - Install the newest release of qory
 * [qory version](qory_version.md)	 - Print the version, the build and the harness format this qory reads
 * [qory work-item](qory_work-item.md)	 - Read the work item of this run

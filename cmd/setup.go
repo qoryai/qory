@@ -15,16 +15,17 @@ import (
 	"github.com/qoryai/qory/internal/ui"
 )
 
-// newSetup builds the setup group: the repository, the machine, and the running shell.
+// newSetup builds the setup group: the repository, the machine, the running shell, and
+// the agents' skills.
 func newSetup() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "setup",
-		Short: "Set up a repository, this machine, or your shell",
-		Long: `Set up a repository, this machine, or your shell.
+		Short: "Set up a repository, this machine, your shell, or your agents' skills",
+		Long: `Set up a repository, this machine, your shell, or your agents' skills.
 
 Start with qory setup repo in a repository, or qory setup example to try qory.`,
 	}
-	c.AddCommand(newSetupRepo(), newSetupExample(), newSetupMachine(), newSetupShell(), newSetupCompletion())
+	c.AddCommand(newSetupRepo(), newSetupExample(), newSetupMachine(), newSetupShell(), newSetupCompletion(), newSetupSkill())
 	return c
 }
 

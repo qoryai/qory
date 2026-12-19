@@ -30,6 +30,22 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Added
 
+- List, set and unset the variables and secrets of an organisation, a workspace or a
+  target on Qory Apiary with `qory apiary variable list`, `set <NAME>` and `unset <NAME>`,
+  each with one of `--org <org>`, `--workspace <org>/<workspace>` and `--target
+  <org>/<workspace>/<target>`, by the target's `tg_` id. `list` prints each name with its
+  scope, its value or `secret`, `locked`, and `set here` or `inherited`, and `--json` the
+  list as Qory Apiary sent it. `set` reads the value from standard input, never from an
+  argument, and `--secret` sets a secret. See Variables and secrets in `docs/apiary.md`.
+- `qory apiary enrol <server> <code>` also takes a member code, `qecm_`, which you make on
+  your account page in Qory Apiary. It enrols a member key in
+  `~/.config/qory/apiary/<host>/member`, beside the diagnostics key. `qory apiary
+  variable set` and `unset` sign with it, so Qory Apiary shows you as the person who
+  changed the value. `qory access-key enrol` stops at a member code.
+- `qory setup skill` writes the Qory Apiary skill, `qory-apiary/SKILL.md`, into each
+  runtime's skill folder in your home folder. With it, an agent reads runs on Qory Apiary
+  and sets the variables that a run waits for. For a secret, it gives you the command, and
+  you type the value at qory's prompt.
 - Each session's `inputs.json` lists the names of the run's session secrets in
   `qory.credential_variables`, so the harness treats those variables as credentials. The
   secrets also reach the app and the steps that name them; an agent hook's session gets
@@ -1628,6 +1644,9 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
+- When Qory Apiary does not accept a diagnostics key, or `qory apiary enrol` finds one
+  stored or cannot finish its enrolment, the fix names the diagnostics key's files in the
+  server's directory, in place of the whole directory, so a member key there stays.
 - A walled Codex run from a run code, with or without `shared_run`, goes on in a new session
   when the gateway stops a session at a model key's limit or after the model provider
   rejected the key. The gateway picks the new session's key as it joins. The new session runs

@@ -26,7 +26,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/apiary.md
 
 ### SEE ALSO
 
-* [qory apiary](qory_apiary.md)	 - Debug runs on a Qory Apiary server
+* [qory apiary](qory_apiary.md)	 - Debug runs and set variables on a Qory Apiary server
 * [qory apiary run diagnose](qory_apiary_run_diagnose.md)	 - Print a run's diagnostics document from Qory Apiary
 * [qory apiary run list](qory_apiary_run_list.md)	 - List the runs on a Qory Apiary server, the last created first
 

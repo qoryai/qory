@@ -75,7 +75,7 @@ func stored(t *testing.T, server string) (string, string, *accesskey.Key) {
 	t.Helper()
 	root := filepath.Join(t.TempDir(), "qory", apiarydir.DirName)
 	k := newKey(t)
-	if err := apiarydir.Write(root, apiarydir.Settings{Server: server, AccessKeyID: "ak_0123456789abcdef", ApiaryPublicKey: pin(t)}, k); err != nil {
+	if err := apiarydir.Write(root, apiarydir.KindDiagnostics, apiarydir.Settings{Server: server, AccessKeyID: "ak_0123456789abcdef", ApiaryPublicKey: pin(t)}, k); err != nil {
 		t.Fatal(err)
 	}
 	host, err := apiarydir.HostName(server)
@@ -119,22 +119,76 @@ func TestWriteStoresTheKeyPrivately(t *testing.T) {
 	if strings.Contains(string(b), k.Secret()) {
 		t.Errorf("apiary.json contains the secret")
 	}
-	got, err := apiarydir.Read(root, filepath.Base(dir))
+	got, err := apiarydir.Read(root, filepath.Base(dir), apiarydir.KindDiagnostics)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got.Secret.PublicKey() != k.PublicKey() || got.AccessKeyID != "ak_0123456789abcdef" || got.Server != "https://apiary.example:8443" || len(got.Pin) != 1 {
 		t.Errorf("Read returned %+v", got)
 	}
-	hosts, err := apiarydir.Hosts(root)
+	hosts, err := apiarydir.Hosts(root, apiarydir.KindDiagnostics)
 	if err != nil || len(hosts) != 1 || hosts[0] != "apiary.example_8443" {
 		t.Errorf("Hosts = %v, %v", hosts, err)
 	}
 }
 
+// TestAMemberKeyLivesBesideTheDiagnosticsKey stores a member key for the server of a
+// diagnostics key: it goes to the directory member of the server's directory, mode
+// 0700, and each key reads back as itself, by its kind.
+func TestAMemberKeyLivesBesideTheDiagnosticsKey(t *testing.T) {
+	root, dir, diagnostics := stored(t, "https://apiary.example")
+	member := newKey(t)
+	if err := apiarydir.Write(root, apiarydir.KindMember, apiarydir.Settings{Server: "https://apiary.example", AccessKeyID: "ak_1123456789abcdef", ApiaryPublicKey: pin(t)}, member); err != nil {
+		t.Fatal(err)
+	}
+	memberDir := filepath.Join(dir, apiarydir.MemberDirName)
+	if got := string(apiarydir.KeyDir(root, "apiary.example", apiarydir.KindMember)); got != memberDir {
+		t.Errorf("KeyDir = %s, want %s", got, memberDir)
+	}
+	for path, mode := range map[string]os.FileMode{
+		memberDir: 0o700 | os.ModeDir,
+		filepath.Join(memberDir, apiarydir.SecretFile):   0o600,
+		filepath.Join(memberDir, apiarydir.SettingsFile): 0o600,
+	} {
+		if info, err := os.Lstat(path); err != nil || info.Mode() != mode {
+			t.Errorf("%s: %v, want mode %v", path, err, mode)
+		}
+	}
+	for kind, want := range map[string]*accesskey.Key{apiarydir.KindDiagnostics: diagnostics, apiarydir.KindMember: member} {
+		got, err := apiarydir.Read(root, "apiary.example", kind)
+		if err != nil {
+			t.Fatalf("Read %s: %v", kind, err)
+		}
+		if got.Kind != kind || got.Secret.PublicKey() != want.PublicKey() {
+			t.Errorf("Read %s returned the key of kind %s, or another secret", kind, got.Kind)
+		}
+		if hosts, err := apiarydir.Hosts(root, kind); err != nil || len(hosts) != 1 || hosts[0] != "apiary.example" {
+			t.Errorf("Hosts %s = %v, %v", kind, hosts, err)
+		}
+	}
+}
+
+// TestHostsFindsAServerWithAMemberKeyAlone lists a server with a member key and no
+// diagnostics key for the member key alone.
+func TestHostsFindsAServerWithAMemberKeyAlone(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "qory", apiarydir.DirName)
+	if err := apiarydir.Write(root, apiarydir.KindMember, apiarydir.Settings{Server: "https://apiary.example", AccessKeyID: "ak_1123456789abcdef", ApiaryPublicKey: pin(t)}, newKey(t)); err != nil {
+		t.Fatal(err)
+	}
+	if hosts, err := apiarydir.Hosts(root, apiarydir.KindMember); err != nil || len(hosts) != 1 {
+		t.Errorf("Hosts member = %v, %v", hosts, err)
+	}
+	if hosts, err := apiarydir.Hosts(root, apiarydir.KindDiagnostics); err != nil || len(hosts) != 0 {
+		t.Errorf("Hosts diagnostics = %v, %v", hosts, err)
+	}
+	if _, err := apiarydir.Read(root, "apiary.example", apiarydir.KindDiagnostics); !errors.Is(err, apiarydir.ErrNoKey) {
+		t.Errorf("Read diagnostics: %v, want ErrNoKey", err)
+	}
+}
+
 func TestWriteNeverReplacesASecret(t *testing.T) {
 	root, _, _ := stored(t, "https://apiary.example")
-	err := apiarydir.Write(root, apiarydir.Settings{Server: "https://apiary.example", AccessKeyID: "ak_0123456789abcdef", ApiaryPublicKey: pin(t)}, newKey(t))
+	err := apiarydir.Write(root, apiarydir.KindDiagnostics, apiarydir.Settings{Server: "https://apiary.example", AccessKeyID: "ak_0123456789abcdef", ApiaryPublicKey: pin(t)}, newKey(t))
 	if !errors.Is(err, os.ErrExist) {
 		t.Errorf("a second Write: %v, want an error that the secret exists", err)
 	}
@@ -142,14 +196,14 @@ func TestWriteNeverReplacesASecret(t *testing.T) {
 
 func TestReadWithoutAKeyIsErrNoKey(t *testing.T) {
 	root := t.TempDir()
-	if _, err := apiarydir.Read(root, "apiary.example"); !errors.Is(err, apiarydir.ErrNoKey) {
+	if _, err := apiarydir.Read(root, "apiary.example", apiarydir.KindDiagnostics); !errors.Is(err, apiarydir.ErrNoKey) {
 		t.Errorf("Read of no directory: %v", err)
 	}
 	_, dir, _ := stored(t, "https://apiary.example")
 	if err := os.Remove(filepath.Join(dir, apiarydir.SettingsFile)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := apiarydir.Read(filepath.Dir(dir), "apiary.example"); !errors.Is(err, apiarydir.ErrNoKey) {
+	if _, err := apiarydir.Read(filepath.Dir(dir), "apiary.example", apiarydir.KindDiagnostics); !errors.Is(err, apiarydir.ErrNoKey) {
 		t.Errorf("Read without apiary.json: %v", err)
 	}
 }
@@ -184,13 +238,13 @@ func TestReadFailsForASecretFileThatIsNotPrivate(t *testing.T) {
 			if err := os.WriteFile(secret, []byte("qak_short\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-		}, "Remove <dir>, then run `qory apiary enrol https://apiary.example <code>` again: "},
+		}, "Remove access-key-secret and apiary.json from <dir>, then run `qory apiary enrol https://apiary.example <code>` again: "},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			root, dir, k := stored(t, "https://apiary.example")
 			secret := filepath.Join(dir, apiarydir.SecretFile)
 			c.setup(t, dir, secret)
-			_, err := apiarydir.Read(root, "apiary.example")
+			_, err := apiarydir.Read(root, "apiary.example", apiarydir.KindDiagnostics)
 			if err == nil {
 				t.Fatal("Read succeeded")
 			}
@@ -210,15 +264,15 @@ func TestReadFailsForSettingsOfAnotherServer(t *testing.T) {
 	if err := os.Rename(dir, other); err != nil {
 		t.Fatal(err)
 	}
-	_, err := apiarydir.Read(root, "other.example")
-	if want := "Remove " + other + ", then run `qory apiary enrol <server> <code>` again: the server in "; err == nil || !strings.HasPrefix(err.Error(), want) {
+	_, err := apiarydir.Read(root, "other.example", apiarydir.KindDiagnostics)
+	if want := "Remove access-key-secret and apiary.json from " + other + ", then run `qory apiary enrol <server> <code>` again: the server in "; err == nil || !strings.HasPrefix(err.Error(), want) {
 		t.Errorf("Read of a directory whose apiary.json is another server's: %v", err)
 	}
 }
 
 func TestReadFailsForANameOutsideTheDirectory(t *testing.T) {
 	for _, host := range []string{"..", "../x", "a/b", "", "a..b", "x_", "http_", "http_apiary.example", "http_localhost_", "http_..", "http_../x"} {
-		if _, err := apiarydir.Read(t.TempDir(), host); err == nil || errors.Is(err, apiarydir.ErrNoKey) {
+		if _, err := apiarydir.Read(t.TempDir(), host, apiarydir.KindDiagnostics); err == nil || errors.Is(err, apiarydir.ErrNoKey) {
 			t.Errorf("Read(%q): %v, want an error", host, err)
 		}
 	}
@@ -226,7 +280,7 @@ func TestReadFailsForANameOutsideTheDirectory(t *testing.T) {
 
 func TestHostsListsServerDirectoriesAlone(t *testing.T) {
 	root, _, _ := stored(t, "https://b.example")
-	if err := apiarydir.Write(root, apiarydir.Settings{Server: "https://a.example", AccessKeyID: "ak_0123456789abcdef", ApiaryPublicKey: pin(t)}, newKey(t)); err != nil {
+	if err := apiarydir.Write(root, apiarydir.KindDiagnostics, apiarydir.Settings{Server: "https://a.example", AccessKeyID: "ak_0123456789abcdef", ApiaryPublicKey: pin(t)}, newKey(t)); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(root, "notes.txt"), nil, 0o600); err != nil {
@@ -235,11 +289,11 @@ func TestHostsListsServerDirectoriesAlone(t *testing.T) {
 	if err := os.Symlink(filepath.Join(root, "a.example"), filepath.Join(root, "c.example")); err != nil {
 		t.Fatal(err)
 	}
-	hosts, err := apiarydir.Hosts(root)
+	hosts, err := apiarydir.Hosts(root, apiarydir.KindDiagnostics)
 	if err != nil || strings.Join(hosts, ",") != "a.example,b.example" {
 		t.Errorf("Hosts = %v, %v", hosts, err)
 	}
-	if hosts, err := apiarydir.Hosts(filepath.Join(root, "none")); err != nil || len(hosts) != 0 {
+	if hosts, err := apiarydir.Hosts(filepath.Join(root, "none"), apiarydir.KindDiagnostics); err != nil || len(hosts) != 0 {
 		t.Errorf("Hosts of no directory = %v, %v", hosts, err)
 	}
 }
@@ -268,15 +322,15 @@ func TestHostNameNeverPrintsACode(t *testing.T) {
 
 func TestHTTPAndHTTPSToLocalhostAreTwoDirectories(t *testing.T) {
 	root, httpsDir, _ := stored(t, "https://localhost:4000")
-	if err := apiarydir.Write(root, apiarydir.Settings{Server: "http://localhost:4000", AccessKeyID: "ak_0123456789abcdef", ApiaryPublicKey: pin(t)}, newKey(t)); err != nil {
+	if err := apiarydir.Write(root, apiarydir.KindDiagnostics, apiarydir.Settings{Server: "http://localhost:4000", AccessKeyID: "ak_0123456789abcdef", ApiaryPublicKey: pin(t)}, newKey(t)); err != nil {
 		t.Fatalf("Write for http beside a key for https: %v", err)
 	}
-	hosts, err := apiarydir.Hosts(root)
+	hosts, err := apiarydir.Hosts(root, apiarydir.KindDiagnostics)
 	if err != nil || strings.Join(hosts, ",") != "http_localhost_4000,localhost_4000" {
 		t.Errorf("Hosts = %v, %v", hosts, err)
 	}
 	for host, server := range map[string]string{filepath.Base(httpsDir): "https://localhost:4000", "http_localhost_4000": "http://localhost:4000"} {
-		key, err := apiarydir.Read(root, host)
+		key, err := apiarydir.Read(root, host, apiarydir.KindDiagnostics)
 		if err != nil || key.Server != server {
 			t.Errorf("Read(%q) = %+v, %v; want the key for %s", host, key, err, server)
 		}
@@ -295,7 +349,7 @@ func TestHostsCountsOnlyDirectoriesWithAKey(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(root, "c.example"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	hosts, err := apiarydir.Hosts(root)
+	hosts, err := apiarydir.Hosts(root, apiarydir.KindDiagnostics)
 	if err != nil || strings.Join(hosts, ",") != "a.example" {
 		t.Errorf("Hosts = %v, %v; want a.example alone", hosts, err)
 	}

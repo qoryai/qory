@@ -347,10 +347,10 @@ func enrol(ctx context.Context, out, errOut io.Writer, rawServer, rawCode string
 	if err != nil {
 		return input(err)
 	}
-	// The code's prefix shows the kind of key it enrols. At an integration's code or a
-	// diagnostics code, enrol stops with an input error before it makes a key, writes a
-	// file or sends a request: the server would enrol the key for the integration or as a
-	// diagnostics key, active until revoked.
+	// The code's prefix shows the kind of key it enrols. At an integration's code, a
+	// diagnostics code or a member code, enrol stops with an input error before it makes a
+	// key, writes a file or sends a request: the server would enrol the key for the
+	// integration, as a diagnostics key or as a member key, active until revoked.
 	kind, err := accesskey.CodeKind(code)
 	if err != nil {
 		return input(err)
@@ -360,6 +360,9 @@ func enrol(ctx context.Context, out, errOut io.Writer, rawServer, rawCode string
 	}
 	if kind == kindDiagnostics {
 		return input(errors.New("Run `qory apiary enrol <server> <code>` with this code: it is a diagnostics enrolment code (qecd_), for a diagnostics key, which qory apiary enrol makes and stores apart from this machine's access key."))
+	}
+	if kind == kindMember {
+		return input(errors.New("This is a member code: run `qory apiary enrol <server> <code>`."))
 	}
 	if err := flagVia.check(); err != nil {
 		return err

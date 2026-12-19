@@ -34,5 +34,5 @@ qory setup completion [bash|zsh|fish|powershell] [flags]
 
 ### SEE ALSO
 
-* [qory setup](qory_setup.md)	 - Set up a repository, this machine, or your shell
+* [qory setup](qory_setup.md)	 - Set up a repository, this machine, your shell, or your agents' skills
 

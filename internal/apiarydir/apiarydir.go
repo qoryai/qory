@@ -1,7 +1,10 @@
-// Package apiarydir is where qory keeps a diagnostics key on this computer: an access
-// key of kind diagnostics, which reads the diagnostics of runs from one Qory Apiary
-// server. Each server has one directory, <user dir>/apiary/<host>, where <user dir> is
-// [config.UserDir] and <host> is [HostName] of the server's URL:
+// Package apiarydir is where qory keeps its keys for one Qory Apiary server on this
+// computer: a diagnostics key, an access key of kind diagnostics, which lists runs and
+// reads their diagnostics, and a member key, an access key of kind member, which acts as
+// one person and sets and unsets variables and secrets. Each server has one directory,
+// <user dir>/apiary/<host>, where <user dir> is [config.UserDir] and <host> is
+// [HostName] of the server's URL. The diagnostics key is in that directory, and the
+// member key in its directory member, [KeyDir]; each key's directory has the same files:
 //
 //	access-key-secret  the key's secret, one line, mode 0600
 //	apiary.json        the server's URL, the key's id and the server's public keys, mode 0600
@@ -9,9 +12,9 @@
 //	locks/key.lock     the lock [Write] takes exclusively and [Read] takes shared
 //
 // Every directory is mode 0700. The files are written as [foragerdir.Dir] writes them:
-// created with O_CREAT|O_EXCL|O_NOFOLLOW and an exact mode, and synced. A diagnostics key
-// is never read from or written to forager.yaml or its directory, so a node's access key
-// and a diagnostics key never share a file.
+// created with O_CREAT|O_EXCL|O_NOFOLLOW and an exact mode, and synced. A key of this
+// package is never read from or written to forager.yaml or its directory, so a node's
+// access key and these keys never share a file.
 //
 // [Write] stores a key, and [Read] reads one back. qory apiary enrol stores a key in steps
 // instead: [Prepare], the secret in access-key-secret.new, then [WriteSettings] once
@@ -55,6 +58,26 @@ const (
 	SecretFile = foragerdir.SecretFile
 )
 
+// The kinds of key of a server's directory, each the node_kind Qory Apiary enrols the
+// key as.
+const (
+	KindDiagnostics = "diagnostics"
+	KindMember      = "member"
+)
+
+// MemberDirName is the directory in a server's directory that has the member key.
+const MemberDirName = "member"
+
+// KeyDir is the directory of the key of kind for the server directory host under root:
+// the server's directory for a diagnostics key, and its directory member for a member
+// key.
+func KeyDir(root, host, kind string) foragerdir.Dir {
+	if kind == KindMember {
+		return foragerdir.Dir(filepath.Join(root, host, MemberDirName))
+	}
+	return foragerdir.Dir(filepath.Join(root, host))
+}
+
 // SettingsVersion is the version of apiary.json this package writes and reads.
 const SettingsVersion = 1
 
@@ -77,9 +100,11 @@ type Settings struct {
 	ApiaryPublicKey json.RawMessage `json:"apiary_public_key"`
 }
 
-// Key is a diagnostics key read by [Read]: its directory, its settings and its secret.
+// Key is a key read by [Read]: its kind, its directory, its settings and its secret.
 type Key struct {
-	// Dir is the server's directory, <user dir>/apiary/<host>.
+	// Kind is [KindDiagnostics] or [KindMember].
+	Kind string
+	// Dir is the key's directory, [KeyDir].
 	Dir foragerdir.Dir
 	// Host is the directory's name, [HostName] of Server.
 	Host        string
@@ -97,7 +122,7 @@ func Root() (string, error) {
 		return "", err
 	}
 	if dir == "" {
-		return "", errors.New("Set HOME or XDG_CONFIG_HOME: qory keeps diagnostics keys under the user's configuration directory, and neither variable is set.")
+		return "", errors.New("Set HOME or XDG_CONFIG_HOME: qory keeps the keys for Qory Apiary under the user's configuration directory, and neither variable is set.")
 	}
 	return filepath.Join(dir, DirName), nil
 }
@@ -159,10 +184,10 @@ func loopback(host string) bool {
 	return strings.EqualFold(host, "localhost") || host == "127.0.0.1"
 }
 
-// Hosts returns the names of the server directories under root that contain a
-// diagnostics key or a part of one, as [HasKey] reports, sorted: each directory, not a
+// Hosts returns the names of the server directories under root that contain a key of
+// kind or a part of one in [KeyDir], as [HasKey] reports, sorted: each directory, not a
 // link, whose name [HostName] can return. A root that does not exist has none.
-func Hosts(root string) ([]string, error) {
+func Hosts(root, kind string) ([]string, error) {
 	entries, err := os.ReadDir(root)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -172,7 +197,7 @@ func Hosts(root string) ([]string, error) {
 	}
 	var out []string
 	for _, e := range entries {
-		if e.Type().IsDir() && validName(e.Name()) && HasKey(foragerdir.Dir(filepath.Join(root, e.Name()))) {
+		if e.Type().IsDir() && validName(e.Name()) && HasKey(KeyDir(root, e.Name(), kind)) {
 			out = append(out, e.Name())
 		}
 	}
@@ -202,15 +227,15 @@ func validHost(name string) bool {
 	return !found || (port != "" && strings.Trim(port, "0123456789") == "")
 }
 
-// Write stores the diagnostics key k for the server s.Server under root: [Prepare],
-// then access-key-secret, which must not exist, [WriteSettings] and the instance id.
-// It returns an error for settings whose server, key id or pin do not read, before it
+// Write stores the key k of kind for the server s.Server under root: [Prepare], then
+// access-key-secret, which must not exist, [WriteSettings] and the instance id. It
+// returns an error for settings whose server, key id or pin do not read, before it
 // writes anything.
-func Write(root string, s Settings, k *accesskey.Key) error {
+func Write(root, kind string, s Settings, k *accesskey.Key) error {
 	if _, err := settingsJSON(s); err != nil {
 		return err
 	}
-	dir, _, lock, err := Prepare(root, s.Server)
+	dir, host, lock, err := Prepare(root, s.Server, kind)
 	if err != nil {
 		return err
 	}
@@ -218,28 +243,28 @@ func Write(root string, s Settings, k *accesskey.Key) error {
 	if err := dir.WriteSecret(k); err != nil {
 		return err
 	}
-	if err := WriteSettings(dir, s); err != nil {
+	if err := WriteSettings(dir, host, s); err != nil {
 		return err
 	}
 	_, _, err = dir.InstanceID(foragerdir.MachineID())
 	return err
 }
 
-// Prepare makes root and the directory of the server at server mode 0700, and takes the
-// key lock of that directory exclusively. It returns the directory, its name, which is
-// [HostName] of server, and the lock, which the caller releases.
-func Prepare(root, server string) (foragerdir.Dir, string, *foragerdir.Lock, error) {
+// Prepare makes root, the directory of the server at server and [KeyDir] of kind mode
+// 0700, and takes the key lock of the key's directory exclusively. It returns the key's
+// directory, the name of the server's directory, which is [HostName] of server, and the
+// lock, which the caller releases.
+func Prepare(root, server, kind string) (foragerdir.Dir, string, *foragerdir.Lock, error) {
 	host, err := HostName(server)
 	if err != nil {
 		return "", "", nil, err
 	}
-	const whose = "the directory of diagnostics keys"
-	if err := foragerdir.MakePrivateDir(root, whose); err != nil {
-		return "", "", nil, err
-	}
-	dir := foragerdir.Dir(filepath.Join(root, host))
-	if err := foragerdir.MakePrivateDir(string(dir), whose); err != nil {
-		return "", "", nil, err
+	const whose = "the directory of the keys for Qory Apiary"
+	dir := KeyDir(root, host, kind)
+	for _, d := range []string{root, filepath.Join(root, host), string(dir)} {
+		if err := foragerdir.MakePrivateDir(d, whose); err != nil {
+			return "", "", nil, err
+		}
 	}
 	lock, err := dir.LockKey(true)
 	if err != nil {
@@ -248,7 +273,7 @@ func Prepare(root, server string) (foragerdir.Dir, string, *foragerdir.Lock, err
 	return dir, host, lock, nil
 }
 
-// HasKey reports whether dir contains a diagnostics key or a part of one:
+// HasKey reports whether dir, a key's directory, contains a key or a part of one:
 // access-key-secret or apiary.json, as a file or as anything else.
 func HasKey(dir foragerdir.Dir) bool {
 	for _, name := range []string{SecretFile, SettingsFile} {
@@ -259,16 +284,16 @@ func HasKey(dir foragerdir.Dir) bool {
 	return false
 }
 
-// WriteSettings replaces apiary.json of dir with s, version [SettingsVersion], in one
-// rename. It returns an error for settings whose server is not the server of dir, or
-// whose key id or pin do not read, before it writes anything. The caller holds the key
-// lock.
-func WriteSettings(dir foragerdir.Dir, s Settings) error {
+// WriteSettings replaces apiary.json of dir, a key's directory in the server directory
+// host, with s, version [SettingsVersion], in one rename. It returns an error for
+// settings whose server is not the server of host, or whose key id or pin do not read,
+// before it writes anything. The caller holds the key lock.
+func WriteSettings(dir foragerdir.Dir, host string, s Settings) error {
 	b, err := settingsJSON(s)
 	if err != nil {
 		return err
 	}
-	if host, _ := HostName(s.Server); host != filepath.Base(string(dir)) {
+	if got, _ := HostName(s.Server); got != host {
 		return fmt.Errorf("the server %s is not the server of the directory %s", exports.Value(s.Server, true), dir)
 	}
 	return dir.ReplaceFile(SettingsFile, b)
@@ -294,34 +319,36 @@ func settingsJSON(s Settings) ([]byte, error) {
 	return append(b, '\n'), nil
 }
 
-// ErrNoKey is the error of a server directory that contains no diagnostics key: no
-// directory, no access-key-secret or no apiary.json.
-var ErrNoKey = errors.New("no diagnostics key")
+// ErrNoKey is the error of a key's directory that contains no key: no directory, no
+// access-key-secret or no apiary.json.
+var ErrNoKey = errors.New("no key")
 
-// EnrolAgain is the fix of a diagnostics key in dir that does not read or that the
-// server does not accept, for the server at server, or for any server when server is
-// empty. dir is removed first, since enrol stops at a directory with a key.
+// EnrolAgain is the fix of a key in dir, a key's directory, that does not read or that
+// the server does not accept, for the server at server, or for any server when server is
+// empty. The key's two files are removed first, since enrol stops at a directory with a
+// key; the other key of the server stays.
 func EnrolAgain(dir foragerdir.Dir, server string) string {
 	if server == "" {
 		server = "<server>"
 	}
-	return "Remove " + string(dir) + ", then run `qory apiary enrol " + server + " <code>` again"
+	return "Remove " + SecretFile + " and " + SettingsFile + " from " + string(dir) + ", then run `qory apiary enrol " + server + " <code>` again"
 }
 
-// Read reads the diagnostics key of the server directory host under root, holding the key
-// lock shared when the directory can be written. A directory without the key's files is
-// [ErrNoKey]. Every other error starts with its fix, and none contains the secret.
-func Read(root, host string) (*Key, error) {
+// Read reads the key of kind of the server directory host under root, from [KeyDir],
+// holding the key lock shared when the directory can be written. A directory without
+// the key's files is [ErrNoKey]. Every other error starts with its fix, and none
+// contains the secret.
+func Read(root, host, kind string) (*Key, error) {
 	if !validName(host) {
 		return nil, fmt.Errorf("Pass --server <url>: %s is not the name of a server directory.", exports.Value(host, true))
 	}
-	dir := foragerdir.Dir(filepath.Join(root, host))
+	dir := KeyDir(root, host, kind)
 	for _, name := range []string{"", SecretFile, SettingsFile} {
 		if _, err := os.Lstat(dir.Path(name)); errors.Is(err, fs.ErrNotExist) {
 			return nil, ErrNoKey
 		}
 	}
-	if err := checkDir(string(dir)); err != nil {
+	if err := checkDir(string(dir), kind); err != nil {
 		return nil, err
 	}
 	lock, err := dir.LockKey(false)
@@ -329,59 +356,59 @@ func Read(root, host string) (*Key, error) {
 		return nil, fmt.Errorf("Check that %s can be written: the key lock: %w", dir, err)
 	}
 	defer lock.Release()
-	s, pin, err := readSettings(dir, host)
+	s, pin, err := readSettings(dir, host, kind)
 	if err != nil {
 		return nil, err
 	}
-	secret, err := readSecret(dir, s.Server)
+	secret, err := readSecret(dir, s.Server, kind)
 	if err != nil {
 		return nil, err
 	}
-	return &Key{Dir: dir, Host: host, Server: s.Server, AccessKeyID: s.AccessKeyID, Pin: pin, Secret: secret}, nil
+	return &Key{Kind: kind, Dir: dir, Host: host, Server: s.Server, AccessKeyID: s.AccessKeyID, Pin: pin, Secret: secret}, nil
 }
 
-// checkDir returns an error for a server directory that is a link, is not a directory, or grants
-// anything to the group or to others, with the fix first.
-func checkDir(dir string) error {
+// checkDir returns an error for the directory of a key of kind that is a link, is not a
+// directory, or grants anything to the group or to others, with the fix first.
+func checkDir(dir, kind string) error {
 	info, err := os.Lstat(dir)
 	if err != nil {
 		return err
 	}
 	switch {
 	case info.Mode()&fs.ModeSymlink != 0:
-		return fmt.Errorf("Replace the symbolic link %s with the directory itself, mode 0700: qory reads a diagnostics key only from a directory.", dir)
+		return fmt.Errorf("Replace the symbolic link %s with the directory itself, mode 0700: qory reads a %s key only from a directory.", dir, kind)
 	case !info.IsDir():
-		return fmt.Errorf("Remove %s, and enrol the diagnostics key again: it is not a directory.", dir)
+		return fmt.Errorf("Remove %s, and enrol the %s key again: it is not a directory.", dir, kind)
 	case info.Mode().Perm()&0o077 != 0:
-		return fmt.Errorf("Run `chmod 700 %s`: the directory is mode %04o, which grants access to the group or others, and it contains a diagnostics key.", dir, info.Mode().Perm())
+		return fmt.Errorf("Run `chmod 700 %s`: the directory is mode %04o, which grants access to the group or others, and it contains a %s key.", dir, info.Mode().Perm(), kind)
 	}
 	return nil
 }
 
-// checkFile returns an error for a file of a server directory that is a link, is not a regular file,
-// or grants anything to the group or to others, with the fix first. The read that
-// follows checks the file again on the descriptor it reads from.
-func checkFile(path string) error {
+// checkFile returns an error for a file of the directory of a key of kind that is a link,
+// is not a regular file, or grants anything to the group or to others, with the fix
+// first. The read that follows checks the file again on the descriptor it reads from.
+func checkFile(path, kind string) error {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return err
 	}
 	switch {
 	case info.Mode()&fs.ModeSymlink != 0:
-		return fmt.Errorf("Replace the symbolic link %s with the file itself, mode 0600: qory reads a diagnostics key only from a regular file.", path)
+		return fmt.Errorf("Replace the symbolic link %s with the file itself, mode 0600: qory reads a %s key only from a regular file.", path, kind)
 	case !info.Mode().IsRegular():
-		return fmt.Errorf("Remove %s, and enrol the diagnostics key again: it is not a regular file.", path)
+		return fmt.Errorf("Remove %s, and enrol the %s key again: it is not a regular file.", path, kind)
 	case info.Mode().Perm()&0o077 != 0:
-		return fmt.Errorf("Run `chmod 600 %s`, and enrol a new diagnostics key if anyone else could have read the file: it is mode %04o, which grants access to the group or others.", path, info.Mode().Perm())
+		return fmt.Errorf("Run `chmod 600 %s`, and enrol a new %s key if anyone else could have read the file: it is mode %04o, which grants access to the group or others.", path, kind, info.Mode().Perm())
 	}
 	return nil
 }
 
-// readSecret reads access-key-secret of dir, the directory of the server at server,
-// and returns an error for the published fixture key.
-func readSecret(dir foragerdir.Dir, server string) (*accesskey.Key, error) {
+// readSecret reads access-key-secret of dir, the directory of the key of kind of the
+// server at server, and returns an error for the published fixture key.
+func readSecret(dir foragerdir.Dir, server, kind string) (*accesskey.Key, error) {
 	path := dir.Path(SecretFile)
-	if err := checkFile(path); err != nil {
+	if err := checkFile(path, kind); err != nil {
 		return nil, err
 	}
 	b, err := dir.ReadFile(SecretFile, maxSecretFile, "an access key secret")
@@ -400,13 +427,14 @@ func readSecret(dir foragerdir.Dir, server string) (*accesskey.Key, error) {
 	return k, nil
 }
 
-// readSettings reads apiary.json of dir, the directory host, and returns an error for settings of
-// another version, a server whose directory is not host, a key id that does not read
-// and a pin that [accesskey.ParsePin] does not read.
-func readSettings(dir foragerdir.Dir, host string) (*Settings, accesskey.Pin, error) {
+// readSettings reads apiary.json of dir, the directory of the key of kind in the server
+// directory host, and returns an error for settings of another version, a server whose
+// directory is not host, a key id that does not read and a pin that
+// [accesskey.ParsePin] does not read.
+func readSettings(dir foragerdir.Dir, host, kind string) (*Settings, accesskey.Pin, error) {
 	path := dir.Path(SettingsFile)
 	again := EnrolAgain(dir, "")
-	if err := checkFile(path); err != nil {
+	if err := checkFile(path, kind); err != nil {
 		return nil, nil, err
 	}
 	b, err := dir.ReadFile(SettingsFile, maxSettingsFile, "64 KiB")
