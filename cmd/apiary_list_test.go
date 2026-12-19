@@ -410,7 +410,7 @@ func TestApiaryRunListUnauthorized(t *testing.T) {
 	if err == nil {
 		t.Fatal("list with a key the server does not accept succeeded")
 	}
-	want := "Remove " + dir + ", then run `qory apiary enrol " + s.URL + " <code>` again: " + hostOf(t) + " did not accept the diagnostics key " + diagnosticsKeyID + " (401)."
+	want := "Remove access-key-secret and apiary.json from " + dir + ", then run `qory apiary enrol " + s.URL + " <code>` again: " + hostOf(t) + " did not accept the diagnostics key " + diagnosticsKeyID + " (401)."
 	if firstLine(err.Error()) != want || out != "" {
 		t.Errorf("first line %q, want %q; stdout %q", firstLine(err.Error()), want, out)
 	}

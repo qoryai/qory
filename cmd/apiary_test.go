@@ -125,7 +125,7 @@ func storeDiagnosticsKey(t *testing.T, serverURL string, pin json.RawMessage, ke
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := apiarydir.Write(root, apiarydir.Settings{Server: serverURL, AccessKeyID: diagnosticsKeyID, ApiaryPublicKey: pin}, key); err != nil {
+	if err := apiarydir.Write(root, apiarydir.KindDiagnostics, apiarydir.Settings{Server: serverURL, AccessKeyID: diagnosticsKeyID, ApiaryPublicKey: pin}, key); err != nil {
 		t.Fatal(err)
 	}
 	host, err := apiarydir.HostName(serverURL)
@@ -225,7 +225,7 @@ func TestApiaryDiagnoseUnauthorized(t *testing.T) {
 	if err == nil {
 		t.Fatal("diagnose with a key the server does not accept succeeded")
 	}
-	want := "Remove " + dir + ", then run `qory apiary enrol " + s.URL + " <code>` again: " + hostOf(t) + " did not accept the diagnostics key " + diagnosticsKeyID + " (401)."
+	want := "Remove access-key-secret and apiary.json from " + dir + ", then run `qory apiary enrol " + s.URL + " <code>` again: " + hostOf(t) + " did not accept the diagnostics key " + diagnosticsKeyID + " (401)."
 	if firstLine(err.Error()) != want {
 		t.Errorf("first line %q, want %q", firstLine(err.Error()), want)
 	}
@@ -559,7 +559,7 @@ func hostOf(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hosts, err := apiarydir.Hosts(root)
+	hosts, err := apiarydir.Hosts(root, apiarydir.KindDiagnostics)
 	if err != nil || len(hosts) != 1 {
 		t.Fatalf("hosts %v, %v", hosts, err)
 	}

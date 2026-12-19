@@ -142,7 +142,7 @@ func listRuns(ctx context.Context, out, report io.Writer, cmd *cobra.Command, f 
 	if err != nil {
 		return err
 	}
-	key, instance, err := diagnosticsKey(report, runListCommand, f.server, f.serverGiven)
+	key, instance, err := apiaryKey(report, runListCommand, kindDiagnostics, f.server, f.serverGiven)
 	if err != nil {
 		return err
 	}
@@ -157,7 +157,7 @@ func listRuns(ctx context.Context, out, report io.Writer, cmd *cobra.Command, f 
 	if q.Get(contracts.RunListQueryLimit) == "" {
 		q.Set(contracts.RunListQueryLimit, strconv.Itoa(contracts.RunListDefaultLimit))
 	}
-	status, b, err := signedGet(ctx, key, instance, "/v1/runs?"+q.Encode())
+	status, b, err := signedRequest(ctx, key, instance, http.MethodGet, "/v1/runs?"+q.Encode(), nil)
 	if err != nil {
 		return err
 	}

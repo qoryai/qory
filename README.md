@@ -134,6 +134,7 @@ More: [docs/run.md](docs/run.md).
 | `qory setup example`   | Write the hello example into this folder                  |
 | `qory setup machine`   | Write your `qory.yaml`: how `qory` runs here              |
 | `qory setup shell`     | Completions, and a shell that follows worktrees           |
+| `qory setup skill`     | Give your agents the Qory Apiary skill                    |
 | `qory harness compose` | Build the harness (`qory hc`)                             |
 | `qory harness inspect` | Show where each entry came from (`qory hi`)               |
 | `qory harness remove`  | Remove the harness (`qory hr`)                            |

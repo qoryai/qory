@@ -1,10 +1,10 @@
 ## qory setup
 
-Set up a repository, this machine, or your shell
+Set up a repository, this machine, your shell, or your agents' skills
 
 ### Synopsis
 
-Set up a repository, this machine, or your shell.
+Set up a repository, this machine, your shell, or your agents' skills.
 
 Start with qory setup repo in a repository, or qory setup example to try qory.
 
@@ -28,4 +28,5 @@ Start with qory setup repo in a repository, or qory setup example to try qory.
 * [qory setup machine](qory_setup_machine.md)	 - Write your qory.yaml: how qory runs on this machine
 * [qory setup repo](qory_setup_repo.md)	 - Write the repository's qory.yaml and its module
 * [qory setup shell](qory_setup_shell.md)	 - Add completions, and make your shell follow worktree add and remove
+* [qory setup skill](qory_setup_skill.md)	 - Give your agents the skill to read runs on Qory Apiary and set variables
 

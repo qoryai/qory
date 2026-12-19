@@ -61,9 +61,11 @@ func enrolApiary(t *testing.T, s *enrolServer, code string) (string, string, err
 		secrets = append(secrets, r.Proof)
 	}
 	dir, _ := apiaryDirOf(t, s.URL)
-	for _, read := range []func() (*accesskey.Key, error){foragerdir.Dir(dir).ReadSecret, foragerdir.Dir(dir).ReadNewSecret} {
-		if k, err := read(); err == nil {
-			secrets = append(secrets, k.Secret())
+	for _, d := range []foragerdir.Dir{foragerdir.Dir(dir), foragerdir.Dir(filepath.Join(dir, apiarydir.MemberDirName))} {
+		for _, read := range []func() (*accesskey.Key, error){d.ReadSecret, d.ReadNewSecret} {
+			if k, err := read(); err == nil {
+				secrets = append(secrets, k.Secret())
+			}
 		}
 	}
 	for _, secret := range secrets {
@@ -110,7 +112,7 @@ func wantEnrolled(t *testing.T, s *enrolServer) {
 	}
 	wantNoFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml"))
 	root, _ := apiarydir.Root()
-	key, err := apiarydir.Read(root, host)
+	key, err := apiarydir.Read(root, host, apiarydir.KindDiagnostics)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +162,7 @@ func TestApiaryEnrolStoresTheKeyThatDiagnoseUses(t *testing.T) {
 	}
 
 	root, _ := apiarydir.Root()
-	key, err := apiarydir.Read(root, host)
+	key, err := apiarydir.Read(root, host, apiarydir.KindDiagnostics)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +190,7 @@ func TestApiaryEnrolStopsAtACodeOfAnotherKindBeforeAnyRequest(t *testing.T) {
 			if err == nil {
 				t.Fatal("enrol with a code of another kind succeeded")
 			}
-			if line := "Use a diagnostics enrolment code, qecd_..., from Instance settings > Diagnostics keys in Qory Apiary: this is " + want + ", for another kind of key."; firstLine(err.Error()) != line {
+			if line := "Use a diagnostics code, qecd_..., or a member code, qecm_..., from Qory Apiary: this is " + want + ", for another kind of key."; firstLine(err.Error()) != line {
 				t.Errorf("first line %q, want %q", firstLine(err.Error()), line)
 			}
 			if cmd.ExitCode(err) != cmd.ExitInput {
@@ -219,7 +221,7 @@ func TestApiaryEnrolUnauthorized(t *testing.T) {
 		t.Errorf("exit %d", cmd.ExitCode(err))
 	}
 	root, _ := apiarydir.Root()
-	if _, err := apiarydir.Read(root, host); !errors.Is(err, apiarydir.ErrNoKey) {
+	if _, err := apiarydir.Read(root, host, apiarydir.KindDiagnostics); !errors.Is(err, apiarydir.ErrNoKey) {
 		t.Errorf("read after a refusal: %v", err)
 	}
 	for _, name := range []string{foragerdir.NewSecretFile, foragerdir.PendingFile} {
@@ -266,7 +268,7 @@ func TestApiaryEnrolStopsAtAnUnsignedAnswerThenRetriesWithTheSameKey(t *testing.
 		t.Errorf("first line %q, want %q", firstLine(err.Error()), want)
 	}
 	root, _ := apiarydir.Root()
-	if _, err := apiarydir.Read(root, host); !errors.Is(err, apiarydir.ErrNoKey) {
+	if _, err := apiarydir.Read(root, host, apiarydir.KindDiagnostics); !errors.Is(err, apiarydir.ErrNoKey) {
 		t.Errorf("read after an unsigned answer: %v", err)
 	}
 	for _, name := range []string{apiarydir.SecretFile, apiarydir.SettingsFile, foragerdir.AnswerFile} {
@@ -302,7 +304,7 @@ func TestApiaryEnrolStopsWhenAKeyIsStored(t *testing.T) {
 		t.Fatal("enrol over a stored key succeeded")
 	}
 	_, host := apiaryDirOf(t, s.URL)
-	want := "Remove " + dir + " to enrol a new diagnostics key for " + host + ": the directory contains a diagnostics key already."
+	want := "Remove access-key-secret and apiary.json from " + dir + " to enrol a new diagnostics key for " + host + ": the directory contains a diagnostics key already."
 	if firstLine(err.Error()) != want {
 		t.Errorf("first line %q, want %q", firstLine(err.Error()), want)
 	}
@@ -366,7 +368,7 @@ func TestApiaryEnrolStopsAtAKeptAnswerForAnotherCode(t *testing.T) {
 		t.Fatal("enrol with another code beside a kept answer succeeded")
 	}
 	dir, _ := apiaryDirOf(t, s.URL)
-	want := "Run the earlier enrolment again with its code to finish it, or remove " + dir + ": " + filepath.Join(dir, foragerdir.AnswerFile) + " is the response to an enrolment with another code."
+	want := "Run the earlier enrolment again with its code to finish it, or remove enrolment-answer, access-key-secret and apiary.json from " + dir + ": " + filepath.Join(dir, foragerdir.AnswerFile) + " is the response to an enrolment with another code."
 	if firstLine(err.Error()) != want {
 		t.Errorf("first line %q, want %q", firstLine(err.Error()), want)
 	}
@@ -449,7 +451,7 @@ func TestApiaryEnrolStopsAtAKeptAnswerForAnotherServerURL(t *testing.T) {
 		t.Fatal("enrol with another server URL beside a kept response succeeded")
 	}
 	dir, _ := apiaryDirOf(t, s.URL)
-	want := "Run the earlier enrolment again with its server URL, " + first + ", to finish it, or remove " + dir + ": " + filepath.Join(dir, foragerdir.AnswerFile) + " is the response to an enrolment with that server URL."
+	want := "Run the earlier enrolment again with its server URL, " + first + ", to finish it, or remove enrolment-answer, access-key-secret and apiary.json from " + dir + ": " + filepath.Join(dir, foragerdir.AnswerFile) + " is the response to an enrolment with that server URL."
 	if firstLine(err.Error()) != want {
 		t.Errorf("first line %q, want %q", firstLine(err.Error()), want)
 	}
@@ -481,7 +483,7 @@ func TestApiaryEnrolKeepsHTTPAndHTTPSToLocalhostApart(t *testing.T) {
 		t.Errorf("the directory for %s is %s", https, dir)
 	}
 	root, _ := apiarydir.Root()
-	if key, err := apiarydir.Read(root, filepath.Base(dir)); err != nil || key.Server != https {
+	if key, err := apiarydir.Read(root, filepath.Base(dir), apiarydir.KindDiagnostics); err != nil || key.Server != https {
 		t.Errorf("the key for %s: %v", https, err)
 	}
 }

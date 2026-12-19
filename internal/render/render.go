@@ -884,6 +884,24 @@ func Names() []string {
 	return names
 }
 
+// SkillFolders are the folders, relative to a checkout, that rt's program reads skills
+// from, as rt's links place them: the checkout path of the link to the home's skills,
+// such as .agents/skills, or the skills folder under the link to the runtime's directory
+// when the runtime reserves it for the skills, such as .claude/skills.
+func SkillFolders(rt Runtime) []string {
+	ownSkills := slices.ContainsFunc(rt.Reserved(), func(r Reserved) bool { return r.Path == "skills" && !r.Exact })
+	var folders []string
+	for _, l := range rt.Links(nil) {
+		switch {
+		case l.Home == "skills":
+			folders = append(folders, l.Checkout)
+		case l.Home == rt.Name() && ownSkills && !slices.Contains(l.Except, "skills"):
+			folders = append(folders, l.Checkout+"/skills")
+		}
+	}
+	return folders
+}
+
 // Composed reports the runtimes the home already contains, by the directories in it that
 // are named after a registered runtime. It returns nothing when the home does not exist,
 // which is the first compose of a checkout. A directory of any other name is ignored, so

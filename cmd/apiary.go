@@ -1,13 +1,13 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -64,21 +64,30 @@ const codeUnsupportedContractVersion = "unsupported_contract_version"
 func newApiary() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "apiary",
-		Short: "Debug runs on a Qory Apiary server",
-		Long: `Work with a Qory Apiary server as a person who debugs its runs.
+		Short: "Debug runs and set variables on a Qory Apiary server",
+		Long: `Work with a Qory Apiary server as a person who debugs its runs and sets their
+variables and secrets.
 
-  enrol          make a diagnostics key and enrol it with a code from Qory Apiary
-  run list       list the runs, the last created first
-  run diagnose   print a run's diagnostics document
+  enrol              make a diagnostics or member key and enrol it with a code from
+                     Qory Apiary
+  run list           list the runs, the last created first
+  run diagnose       print a run's diagnostics document
+  variable list      list the variables and secrets of a scope
+  variable set       set a variable or a secret, with the value from standard input
+  variable unset     remove a variable or a secret that a scope sets
 
-The commands sign their requests with a diagnostics key: an access key of kind
-diagnostics, made on this computer. Its secret stays in ~/.config/qory/apiary/<host>,
-and Qory Apiary keeps its public half. With the key, qory lists runs and reads their
-diagnostics, and nothing else.
+The commands sign their requests with an access key made on this computer, whose secret
+stays in ~/.config/qory/apiary/<host>. Qory Apiary keeps its public half.
+
+  diagnostics key   lists runs, reads their diagnostics and lists variables and
+                    secrets; an instance admin makes its code
+  member key        sets and unsets variables and secrets as you, in
+                    ~/.config/qory/apiary/<host>/member; you make its code on your
+                    account page
 
 More: ` + apiaryDocs,
 	}
-	c.AddCommand(newApiaryEnrol(), newApiaryRun())
+	c.AddCommand(newApiaryEnrol(), newApiaryRun(), newApiaryVariable())
 	return c
 }
 
@@ -150,7 +159,7 @@ func diagnose(ctx context.Context, out, report io.Writer, runID, serverURL strin
 	if !runIDShape.MatchString(runID) {
 		return input(fmt.Errorf("Use the run's id, rn_ and 16 characters: this command takes only that id.\nYou passed %s.", exports.Value(runID, true)))
 	}
-	key, instance, err := diagnosticsKey(report, "qory apiary run diagnose", serverURL, serverGiven)
+	key, instance, err := apiaryKey(report, "qory apiary run diagnose", kindDiagnostics, serverURL, serverGiven)
 	if err != nil {
 		return err
 	}
@@ -170,22 +179,23 @@ func writeLine(out io.Writer, body []byte) error {
 	return err
 }
 
-// diagnosticsKey reads the diagnostics key of the server serverURL selects when
-// serverGiven, else of the one server with a key, and this computer's instance id in the
-// key's directory. When the instance id cannot be written, the instance id is one for
-// this process alone, and a line on report that starts with command states that.
-func diagnosticsKey(report io.Writer, command, serverURL string, serverGiven bool) (*apiarydir.Key, string, error) {
+// apiaryKey reads the key of kind, diagnostics or member, of the server serverURL
+// selects when serverGiven, else of the one server with a key of kind, and this
+// computer's instance id in the key's directory. When the instance id cannot be written,
+// the instance id is one for this process alone, and a line on report that starts with
+// command states that.
+func apiaryKey(report io.Writer, command, kind, serverURL string, serverGiven bool) (*apiarydir.Key, string, error) {
 	root, err := apiarydir.Root()
 	if err != nil {
 		return nil, "", input(err)
 	}
-	host, err := diagnosticsHost(root, serverURL, serverGiven)
+	host, err := apiaryHost(root, kind, serverURL, serverGiven)
 	if err != nil {
 		return nil, "", err
 	}
-	key, err := apiarydir.Read(root, host)
+	key, err := apiarydir.Read(root, host, kind)
 	if errors.Is(err, apiarydir.ErrNoKey) {
-		return nil, "", input(noDiagnosticsKey(serverURL, filepath.Join(root, host)))
+		return nil, "", input(noApiaryKey(kind, serverURL, string(apiarydir.KeyDir(root, host, kind))))
 	}
 	if err != nil {
 		return nil, "", input(err)
@@ -200,10 +210,10 @@ func diagnosticsKey(report io.Writer, command, serverURL string, serverGiven boo
 	return key, instance, nil
 }
 
-// diagnosticsHost returns the name of the server directory under root to read the key
-// from: the one serverURL selects when serverGiven, else the one directory there. No
-// directory, and several, are input errors whose first line is the fix.
-func diagnosticsHost(root, serverURL string, serverGiven bool) (string, error) {
+// apiaryHost returns the name of the server directory under root to read the key of kind
+// from: the one serverURL selects when serverGiven, else the one directory with a key of
+// kind. No directory, and several, are input errors whose first line is the fix.
+func apiaryHost(root, kind, serverURL string, serverGiven bool) (string, error) {
 	if serverGiven {
 		host, err := apiarydir.HostName(serverURL)
 		if err != nil {
@@ -211,22 +221,28 @@ func diagnosticsHost(root, serverURL string, serverGiven bool) (string, error) {
 		}
 		return host, nil
 	}
-	hosts, err := apiarydir.Hosts(root)
+	hosts, err := apiarydir.Hosts(root, kind)
 	if err != nil {
 		return "", fmt.Errorf("Check that %s can be read: %w", root, err)
 	}
 	switch len(hosts) {
 	case 0:
-		return "", input(noDiagnosticsKey("", root))
+		return "", input(noApiaryKey(kind, "", root))
 	case 1:
 		return hosts[0], nil
 	}
-	return "", input(fmt.Errorf("Pass --server <url>: diagnostics keys for several servers are in %s: %s.", root, strings.Join(hosts, ", ")))
+	return "", input(fmt.Errorf("Pass --server <url>: %s keys for several servers are in %s: %s.", kind, root, strings.Join(hosts, ", ")))
 }
 
-// noDiagnosticsKey is the error of a command that finds no diagnostics key in dir, for
-// the server at serverURL, or for any server when it is empty.
-func noDiagnosticsKey(serverURL, dir string) error {
+// noMemberKey is the error of qory apiary variable set and unset without a member key.
+const noMemberKey = "Enrol a member key first: make a code on your account page."
+
+// noApiaryKey is the error of a command that finds no key of kind in dir, for the server
+// at serverURL, or for any server when it is empty.
+func noApiaryKey(kind, serverURL, dir string) error {
+	if kind == kindMember {
+		return errors.New(noMemberKey)
+	}
 	if serverURL == "" {
 		serverURL = "<server>"
 	}
@@ -240,10 +256,10 @@ type diagnosticsResponse struct {
 }
 
 // fetchDiagnostics sends the GET for the diagnostics of runID as typed, signed with key
-// as the instance instance, see [signedGet]. It returns the body of a verified 200; every
+// as the instance instance, see [signedRequest]. It returns the body of a verified 200; every
 // other result is an error whose first line is the fix.
 func fetchDiagnostics(ctx context.Context, key *apiarydir.Key, instance, runID string) (*diagnosticsResponse, error) {
-	status, b, err := signedGet(ctx, key, instance, "/v1/runs/"+runID+"/diagnostics")
+	status, b, err := signedRequest(ctx, key, instance, http.MethodGet, "/v1/runs/"+runID+"/diagnostics", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -275,30 +291,41 @@ func notAccepted(host, what string, ref *accesskey.Refusal, status int) error {
 	return fmt.Errorf("Check %s with the instance admin of %s: the request was not accepted: %s (%d).", what, host, ref.Code, status)
 }
 
-// signedGet sends GET target, a path and query of the server's API as typed, signed with
-// key as the instance instance, as Forager's server client signs a GET: the timestamp in
+// signedRequest sends method, GET or POST, to target, a path and query of the server's
+// API as typed, signed with key as the instance instance, as Forager's server client
+// signs a request: for a GET the timestamp, and for a POST the body, a JSON document, in
 // place of a body. It follows no redirect and keeps no cookie, since Go copies a
-// request's headers to wherever a redirect points. It returns the status and the body of
-// a response whose signature verifies under the pinned key, bound to this request's
-// signature. A 401, a response that does not verify and a request that fails are errors
-// whose first line is the fix. No error contains the secret, the signature or a header of
-// the request.
-func signedGet(ctx context.Context, key *apiarydir.Key, instance, target string) (int, []byte, error) {
+// request's headers to wherever a redirect points, and it sends a POST once. It returns
+// the status and the body of a response whose signature verifies under the pinned key,
+// bound to this request's signature. A 401, a response that does not verify and a
+// request that fails are errors whose first line is the fix. No error contains the
+// secret, the signature, the body or a header of the request.
+func signedRequest(ctx context.Context, key *apiarydir.Key, instance, method, target string, body []byte) (int, []byte, error) {
 	serverURL := strings.TrimSuffix(key.Server, "/")
 	hc := &http.Client{
 		Timeout:       diagnosticsTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, serverURL+target, nil)
+	var reader io.Reader
+	if method == http.MethodPost {
+		reader = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, serverURL+target, reader)
 	if err != nil {
 		return 0, nil, accesskey.ShownError(err)
 	}
 	signed := accesskey.Request{
 		AccessKeyID: key.AccessKeyID,
 		InstanceID:  instance,
-		Method:      http.MethodGet,
+		Method:      method,
 		Target:      req.URL.RequestURI(),
-		Timestamp:   accesskey.Timestamp(diagnosticsClock()),
+	}
+	if method == http.MethodPost {
+		signed.Body = body
+		req.Header.Set("Content-Type", "application/json")
+	} else {
+		signed.Timestamp = accesskey.Timestamp(diagnosticsClock())
+		req.Header.Set(server.HeaderTimestamp, signed.Timestamp)
 	}
 	sig, err := key.Secret.SignRequest(signed)
 	if err != nil {
@@ -309,7 +336,6 @@ func signedGet(ctx context.Context, key *apiarydir.Key, instance, target string)
 	req.Header.Set(server.HeaderInstanceID, instance)
 	req.Header.Set(server.HeaderInstanceName, config.DefaultInstanceName())
 	req.Header.Set(server.HeaderContractVersion, diagnosticsContractVersion)
-	req.Header.Set(server.HeaderTimestamp, signed.Timestamp)
 	req.Header.Set(server.HeaderSignature, sig)
 	resp, err := hc.Do(req)
 	if err != nil {
@@ -322,10 +348,18 @@ func signedGet(ctx context.Context, key *apiarydir.Key, instance, target string)
 	}
 	status := resp.StatusCode
 	if status == http.StatusUnauthorized {
-		return 0, nil, fmt.Errorf("%s: %s did not accept the diagnostics key %s (401).", apiarydir.EnrolAgain(key.Dir, key.Server), key.Host, key.AccessKeyID)
+		msg := fmt.Sprintf("%s: %s did not accept the %s key %s (401).", apiarydir.EnrolAgain(key.Dir, key.Server), key.Host, key.Kind, key.AccessKeyID)
+		if key.Kind == kindMember {
+			msg += "\nIf the key is still on your account page, set this computer's clock: Qory Apiary refuses a request more than 300 seconds from its clock."
+		}
+		return 0, nil, errors.New(msg)
 	}
 	if len(b) > maxDiagnosticsRead || (status != http.StatusOK && len(b) > server.MaxRefusal) || !verified(key.Pin, resp.Header, status, sig, b) {
-		return 0, nil, fmt.Errorf("Check that %s is the server the diagnostics key in %s was enrolled with: its response (%d) is not signed with the pinned server key, so qory printed nothing.", serverURL, key.Dir, status)
+		result := "qory printed nothing"
+		if method == http.MethodPost {
+			result = "qory cannot tell whether Qory Apiary saved the change"
+		}
+		return 0, nil, fmt.Errorf("Check that %s is the server the %s key in %s was enrolled with: its response (%d) is not signed with the pinned server key, so %s.", serverURL, key.Kind, key.Dir, status, result)
 	}
 	return status, b, nil
 }
