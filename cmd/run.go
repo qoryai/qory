@@ -1773,6 +1773,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						if branch, err = fromCode.readBranch(ctx, run, setupDeadline); err != nil {
 							return &runLineError{err}
 						}
+						if branch != nil {
+							cleanups = append(cleanups, branch.RemoveStartHistory)
+						}
 					}
 					enter(stepFetch)
 					// A fetch for the build past its limit ends the step cancelled, as a step past

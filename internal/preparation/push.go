@@ -166,9 +166,11 @@ func ceiling(dir string) string { return "GIT_CEILING_DIRECTORIES=" + filepath.D
 // is kept, and Merge's error is Push's error, with the version that the push left.
 // The commits of the version leave out each base version that [MergeBase] merged or tried to
 // merge, with their history.
+//
+// A Push that pushes nothing reads the branch as it stands, see [WorkBranch.Standing].
 func Push(ctx context.Context, dir string, base []string, b *WorkBranch, message string, read, p proxygit.Proxy, agentStopped bool, check func(version []Repository) error, report io.Writer) ([]Repository, error) {
 	// A Push that stops before its first push leaves no repository of an earlier Push listed.
-	b.landed, b.recorded, b.pushed = nil, nil, nil
+	b.landed, b.recorded, b.pushed, b.standing = nil, nil, nil, nil
 	ctx = hostgit.WithBase(ctx, proxygit.Env(base, nil))
 	dir, err := filepath.Abs(dir)
 	if err != nil {
@@ -332,9 +334,62 @@ func Push(ctx context.Context, dir string, base []string, b *WorkBranch, message
 			return nil, mergeErr
 		}
 		fmt.Fprintln(report, textNoNewCommits)
+		b.standing = b.standingVersion(ctx)
 		return nil, nil
 	}
 	return b.withoutReads(b.Version), mergeErr
+}
+
+// Standing is the version of the branch as it stands when the last [Push] pushed nothing,
+// nil for none, see [WorkBranch.standingVersion]: the outputs of a session that changed
+// nothing on a branch that an earlier run pushed are filled from it.
+func (b *WorkBranch) Standing() []Repository { return slices.Clone(b.standing) }
+
+// standingVersion is the version of the run's branch in the working folder, not a listed
+// change request's, as it stands, for a run that has pushed nothing to it: the head,
+// [WorkRepository.Commit], on the run's target version, as for a run's first push, with the
+// commits past that version, oldest first. For a run that merged the base, the commits are
+// those past each base version that it merged, from the history repository of the merge;
+// for any other, those past the target version, from the history that
+// [WorkBranch.findBase] kept. The working folder is shallow, so neither comes from there,
+// and no git here reaches a remote. It is nil when the branch has no commit past them, when
+// the run has no such history, and when git fails to list the commits: the output then
+// gets no version, as before.
+func (b *WorkBranch) standingVersion(ctx context.Context) []Repository {
+	r := b.Repositories[0]
+	pushed := slices.ContainsFunc(b.Version, func(v Repository) bool {
+		return v.Base != nil && v.System == b.system && sameRepository(b.system == ForgeGitHub, v.Path, r.Path)
+	})
+	dir := cmp.Or(r.mergeHistory, b.startHistory)
+	if r.ReadOnly || r.Listed || pushed || dir == "" || b.targetVersion == "" || r.Commit == b.targetVersion {
+		return nil
+	}
+	git := stepGit(noRemote, "")
+	past := presentCommits(ctx, git, dir, append(r.baseVersions(), b.targetVersion))
+	if len(past) == 0 {
+		return nil
+	}
+	out, err := git(ctx, dir, slices.Concat([]string{"rev-list", "--reverse", r.Commit}, excluded(past), []string{"--"})...)
+	if err != nil {
+		return nil
+	}
+	var commits []Commit
+	for _, c := range strings.Fields(out) {
+		commits = append(commits, Commit{Commit: c})
+	}
+	if len(commits) == 0 {
+		return nil
+	}
+	return withCommit(nil, b.system, r.Path, r.Commit, b.targetVersion, baseBranch(r.DefaultBranch), commits)
+}
+
+// RemoveStartHistory removes the history that [WorkBranch.findBase] kept for
+// [WorkBranch.standingVersion], if there is one: at the run's end.
+func (b *WorkBranch) RemoveStartHistory() {
+	if b.startHistory != "" {
+		os.RemoveAll(b.startHistory)
+		b.startHistory = ""
+	}
 }
 
 // withFolder is version with the commit of r at head, see [withCommit], when r is the run's

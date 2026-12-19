@@ -2814,8 +2814,13 @@ that run that no version confirms, such as one that a later session of a shared 
 before it failed, counts as a cancelled run's commit: the run does not move to it, and the
 push replaces it with a lease, unless a commit of a run that nobody cancelled lies between the
 start commit and it, except the commits that count as a cancelled run's (see [The head
-check](#the-head-check)). A read target starts at the commit that the version lists for its
-repository, and at the head of its default branch when the version lists none.
+check](#the-head-check)). When no version of the run confirms a commit that the run pushed
+there, as for a run that changed nothing on a branch that an earlier run pushed, the start
+is the newest commit that another run, not cancelled, pushed there and that a version of
+the run confirms. The run's own commits there, and that other run's newer ones, then count
+as a cancelled run's. A read target starts at the commit that the
+version lists for its repository, and at the head of its default branch when the version
+lists none.
 
 Then the run moves to the newest commit that an earlier run pushed to the write place, when
 a person did not cancel that run and the commit descends from the start commit. qory reads
@@ -2904,9 +2909,9 @@ copy.
 
 A run stops before the agent starts when:
 
-- the run that wrote the version pushed no commit to the target, the version's file is
-  not one JSON object of at most 786432 bytes, or no version of that run has one top-level
-  reference to any commit that the run pushed to the target;
+- no run pushed a commit to the target, the version's file is not one JSON object of at
+  most 786432 bytes, or no version of that run has one top-level reference to any commit
+  that it or another run, not cancelled, pushed to the target;
 - the approved version is not in the artifact's index;
 - the work item's list of pushed commits has a value that is not a full commit id;
 - a commit is not on its repository;
@@ -3908,8 +3913,10 @@ outbox, and removes that output from the outbox (see [The outputs of a
 session](#the-outputs-of-a-session)). An output that no session wrote again is not stored
 again. The members that `pushed-commits` marks list every commit of the run except the
 base's commits that a merge of the base brought in, since the run's start commit is set once,
-at session 1. The commits that earlier sessions pushed stay
-on the branch.
+at session 1. When no session of the run pushed to the target, they list the branch's
+commits past the run's target version and past each base version that the run merged, see
+[The outputs of a session](#the-outputs-of-a-session). The commits that earlier sessions
+pushed stay on the branch.
 
 ##### A Codex session that stops for its model key
 
@@ -4744,7 +4751,11 @@ stored:
    the target's repository, across all its sessions: `pushed-commits` gets the commits from
    the start commit to the head, oldest first, `pushed-head` the head, `pushed-base` the
    start commit, `pushed-branch` the branch and `pushed-base-branch` the default branch. A
-   commit is a `reference` with the target's `collection` and the commit id as
+   run that pushed nothing to that repository, such as one that changes nothing on a branch
+   that an earlier run pushed, fills them from the branch as it stands: `pushed-head` is the
+   branch's head, `pushed-base` the run's target version, and `pushed-commits` the commits
+   from the target version to the head, without those of each base version that the run
+   merged. A commit is a `reference` with the target's `collection` and the commit id as
    `address.path`. The session writes neither `target`, for a type with `deliver`, nor a
    marked member. A `qory artifact push` of such a type that sets a marked member gets the
    same line, see [A push that sets a member that qory
@@ -4754,9 +4765,18 @@ stored:
    filled: the next run of the work item reads the file to find its start commit.
 
 A type that marks a member that qory fills, with any mark but `pushed-commits-left-out`,
-gets no version when the run pushed nothing to the target's repository, as a run with no
-repository does, and a type that marks `pushed-commits` gets none when the run pushed no
-commit to it. A type whose only mark is `pushed-commits-left-out`, which Qory Apiary sets,
+gets no version when the run pushed nothing to the target's repository and:
+
+- the run has no repository;
+- the target is a change request's branch;
+- the branch has no commit past the run's target version and the base versions that the
+  run merged;
+- qory could not read the branch's history in the fetch step, which then prints `qory run:
+  inputs.json has no qory.branch_base; the run goes on.`, or git fails to list the
+  branch's commits.
+
+A type that marks `pushed-commits` gets none when the push lists no commit. A type whose
+only mark is `pushed-commits-left-out`, which Qory Apiary sets,
 gets its version either way. qory then prints `qory run: stored no <type>
 output: the run pushed no commits to the target.`, then `Target: <system>/<path>` indented
 by two spaces, and the output stays in the outbox until the next session starts.

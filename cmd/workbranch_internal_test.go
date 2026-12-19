@@ -775,6 +775,62 @@ func TestStartCommitWalksTheRunsCommitsNewestFirst(t *testing.T) {
 	}
 }
 
+// TestStartCommitFallsBackToAnotherRunsCommit is a run run_2 that filled its version from
+// the branch at commit A, which run_1 pushed before its commit B, and then pushed C with no
+// new version: the start is A, and C and B count as cancelled. A run run_3 that pushed nothing
+// starts at A too, with B skipped. A version that confirms no pushed commit stops: with the
+// newest commit of its run, or with no pushed commit when its run has none.
+func TestStartCommitFallsBackToAnotherRunsCommit(t *testing.T) {
+	a, b, c := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	head := ""
+	file := func() string {
+		return `{"target":{"collection":"R_1001"},"head":{"collection":"R_1001","address":{"system":"git.example.com","path":"` + head + `"}}}`
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, file())
+	}))
+	t.Cleanup(server.Close)
+	client, err := runapi.New(server.URL+"/v1/runs/r", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := func(commit, run string) runapi.PushedEntry {
+		return runapi.PushedEntry{System: "git.example.com", Path: "acme/shop", Commit: commit, RunID: run}
+	}
+	pushed := []runapi.PushedEntry{entry(a, "run_1"), entry(b, "run_1"), entry(c, "run_2")}
+	version := func(run string) *runapi.Version {
+		sum := sha256.Sum256([]byte(file()))
+		return &runapi.Version{ID: "av_1", Number: 1, Writer: runapi.Writer{Kind: "run", RunID: run},
+			Files: []runapi.File{{Filename: "f.json", Size: int64(len(file())), SHA256: hex.EncodeToString(sum[:])}}}
+	}
+	for name, tc := range map[string]struct {
+		run, head, want string
+		skipped         []int
+		stop            string
+	}{
+		"a run whose own commit no version confirms": {run: "run_2", head: a, want: a, skipped: []int{2, 1}},
+		"a run that pushed nothing":                  {run: "run_3", head: a, want: a, skipped: []int{1}},
+		"no pushed commit confirmed, with own commits": {run: "run_2", head: strings.Repeat("d", 40),
+			stop: "has 0 top-level references to commit " + c[:12]},
+		"no pushed commit confirmed, with none of its own": {run: "run_3", head: strings.Repeat("d", 40),
+			stop: "has no pushed commit on git.example.com/acme/shop."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			head = tc.head
+			got, skipped, err := startCommit(t.Context(), client, version(tc.run), "pull-request", nil, pushed, startTarget)
+			if tc.stop != "" {
+				if !errors.As(err, new(noStart)) || !strings.Contains(err.Error(), tc.stop) {
+					t.Errorf("startCommit returned %q and %v, want the stop %q", got, err, tc.stop)
+				}
+				return
+			}
+			if err != nil || got != tc.want || !slices.Equal(skipped, tc.skipped) {
+				t.Errorf("start %q, skipped %v, %v; want %s and %v", got, skipped, err, tc.want, tc.skipped)
+			}
+		})
+	}
+}
+
 // TestStartCommitReturnsANoStartOnlyForAVersionThatConfirmsNothing: a version with no
 // pushed commit of its run, one whose file has no reference to the commit and one with no
 // one JSON file give a [noStart] with the text that a person reads; a version whose file
@@ -815,7 +871,8 @@ func TestStartCommitReturnsANoStartOnlyForAVersionThatConfirmsNothing(t *testing
 		noStart bool
 		text    string
 	}{
-		{"no commit of the run", version("av_none", "run_2", 10), true, "has no pushed commit on git.example.com/acme/shop."},
+		// The file is read for a commit of an earlier run, and has none.
+		{"no commit of the run", version("av_none", "run_2", int64(len(files["av_none"]))), true, "has no pushed commit on git.example.com/acme/shop."},
 		{"no reference to the commit", version("av_none", "run_1", int64(len(files["av_none"]))), true, "has 0 top-level references to commit "},
 		{"a file over the limit", version("av_none", "run_1", maxStartFile+1), true, "has no one JSON file of at most"},
 		{"a file that cannot be downloaded", version("av_down", "run_1", int64(len(files["av_down"]))), false, ""},

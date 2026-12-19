@@ -316,7 +316,7 @@ func TestARunStartsAtTheNewestPushedCommit(t *testing.T) {
 			if c.version {
 				b.Version = []Repository{{System: "git.example.com", Path: "acme/shop", Commit: target}}
 			}
-			if _, err := fetchListAt(dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: target, Branch: b}); err != nil {
+			if _, err := fetchListAt(t, dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: target, Branch: b}); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := switchTo(dir, b); err != nil {
@@ -346,7 +346,7 @@ func TestARunStartsAtAPushedCommitThatMainMovedPast(t *testing.T) {
 	tip, pushed := id(2), id(3)
 	dir := emptyFolder(t)
 	b := &WorkBranch{Ref: testRef, Pushed: []Landed{{System: "git.example.com", Path: "acme/shop", Commit: pushed}}}
-	if _, err := fetchListAt(dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: tip, Branch: b}); err != nil {
+	if _, err := fetchListAt(t, dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: tip, Branch: b}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := switchTo(dir, b); err != nil {
@@ -396,7 +396,7 @@ func TestAnApprovedStartMovesToNoPushedCommit(t *testing.T) {
 				Version:  []Repository{{System: "git.example.com", Path: "acme/shop", Commit: target}},
 				Pushed:   []Landed{{System: "git.example.com", Path: "acme/shop", Commit: pushed}},
 			}
-			if _, err := fetchListAt(dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: target, Branch: b}); err != nil {
+			if _, err := fetchListAt(t, dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: target, Branch: b}); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := switchTo(dir, b); err != nil {
@@ -511,7 +511,7 @@ func TestAnApprovedStartMovesToALaterStagesCommit(t *testing.T) {
 			if !c.noVersion {
 				b.Version = versionOf("acme/shop", s)
 			}
-			if _, err := fetchListAt(dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: s, Branch: b}); err != nil {
+			if _, err := fetchListAt(t, dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: s, Branch: b}); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := switchTo(dir, b); err != nil {
@@ -554,7 +554,7 @@ func TestAnApprovedStartThatCommitsAfterALaterPushFailsAtPush(t *testing.T) {
 				Version:  versionOf("acme/shop", target),
 				Pushed:   []Landed{{System: "git.example.com", Path: "acme/shop", Commit: later, Later: c.later}},
 			}
-			if _, err := fetchListAt(dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: target, Branch: b}); err != nil {
+			if _, err := fetchListAt(t, dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: target, Branch: b}); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := switchTo(dir, b); err != nil {
@@ -669,7 +669,7 @@ func TestALeaseNeverDropsACommitOfARunNobodyCancelled(t *testing.T) {
 				for _, cancelledCommit := range append(cancelled, c.cancelled(head)...) {
 					b.Cancelled = append(b.Cancelled, Landed{System: "git.example.com", Path: "acme/shop", Commit: cancelledCommit})
 				}
-				if _, err := fetchListAt(dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: s, Branch: b}); err != nil {
+				if _, err := fetchListAt(t, dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: s, Branch: b}); err != nil {
 					t.Fatal(err)
 				}
 				if _, err := switchTo(dir, b); err != nil {
@@ -1046,7 +1046,7 @@ func fetchLineOnBranch(t *testing.T, pushed, older, further bool) {
 		start = bareCommit(t, bare, "qory/wi_1", run(t, bare, "rev-parse", "main~1"), "an earlier run")
 		b.Version = []Repository{{System: "git.example.com", Path: "acme/shop", Commit: start}}
 	}
-	report, err := fetchListAt(dir, list, Target{System: "git.example.com", Path: "acme/shop", Version: target, Branch: b})
+	report, err := fetchListAt(t, dir, list, Target{System: "git.example.com", Path: "acme/shop", Version: target, Branch: b})
 	if err != nil {
 		t.Fatal(err)
 	}

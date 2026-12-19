@@ -253,7 +253,7 @@ func fetchListedFolders(ctx context.Context, git gitRunner, dir, system string, 
 		if tip := baseHead(ctx, git, dest, system, r); tip != "" {
 			// findBase returns no base and no error for a branch that shares no commit with its
 			// base, or several.
-			if cut, err := b.findBase(ctx, git, dest, system, l.Path, head, tip); err == nil && cut != nil {
+			if cut, err := b.findBase(ctx, git, dest, system, l.Path, head, tip, nil); err == nil && cut != nil {
 				r.base = *cut
 			}
 		}
@@ -277,7 +277,10 @@ func fetchTargetBranch(ctx context.Context, git gitRunner, dir, system, path, ta
 		if err := fetchBranchCommit(ctx, git, dir, system, path, b); err != nil {
 			return err
 		}
-		b.setBase(ctx, git, report, dir, system, path, b.CommitOf(system, path), target)
+		// The push step lists the commits of a branch that it did not move from the history
+		// of the start, see [WorkBranch.standingVersion].
+		b.targetVersion = target
+		b.setBase(ctx, git, report, dir, system, path, b.CommitOf(system, path), target, &b.startHistory)
 		return nil
 	}
 	l := listed[i]
@@ -298,7 +301,7 @@ func fetchTargetBranch(ctx context.Context, git gitRunner, dir, system, path, ta
 	if base := BaseOf(*r); base != "" && base != r.DefaultBranch {
 		target = cmp.Or(baseHead(ctx, git, dir, system, *r), target)
 	}
-	b.setBase(ctx, git, report, dir, system, path, head, target)
+	b.setBase(ctx, git, report, dir, system, path, head, target, nil)
 	return nil
 }
 

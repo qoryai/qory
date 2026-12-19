@@ -3732,6 +3732,201 @@ func TestARunWithNoSystemStoresNoOutputThatQoryFillsFromThePush(t *testing.T) {
 	}
 }
 
+// pushedByEarlierRun pushes a commit for each of names, on the target version p.first, to the
+// work item's branch, as a run run_old that the work item's list of pushed commits has with
+// the branch's head, and returns the commits, oldest first.
+func pushedByEarlierRun(t *testing.T, p *pushRepo, names ...string) []string {
+	t.Helper()
+	other := tempDir(t)
+	proxygittest.Git(t, other, "clone", "--quiet", p.bare, ".")
+	proxygittest.Git(t, other, "checkout", "--quiet", p.first)
+	var commits []string
+	for _, name := range names {
+		writeFile(t, filepath.Join(other, name), name+"\n")
+		commitAll(t, other, "Add "+name)
+		commits = append(commits, gitHead(t, other))
+	}
+	proxygittest.Git(t, other, "push", "--quiet", "origin", "HEAD:refs/heads/qory/"+workItem)
+	p.api.pushedCommits = "[" + pushedRow(commits[len(commits)-1], false) + "]"
+	return commits
+}
+
+// historyFolders is the scratch repositories of the history of a start in the temporary
+// folder now.
+func historyFolders(t *testing.T) []string {
+	t.Helper()
+	dirs, err := filepath.Glob(filepath.Join(os.TempDir(), "qory-history-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dirs
+}
+
+// wantsStanding fails t unless the run stored one version of pull-request, filled from the
+// branch as it stands at head, with base the target version p.first and commits, and left
+// the branch at head.
+func wantsStanding(t *testing.T, p *pushRepo, r pushed, head string, commits []string) {
+	t.Helper()
+	lacks(t, r.out, "qory run: pushed ", "stored no pull-request output")
+	if posts, _, stored := p.api.counts(); posts != 1 || stored != 1 {
+		t.Fatalf("%d POST and %d versions stored, want 1\n%s", posts, stored, r.out)
+	}
+	doc := p.api.document(t, 1)
+	if got := headOf(doc); got != head {
+		t.Errorf("the version's head is %s, want %s", got, head)
+	}
+	if got := pathOf(doc["base"]); got != p.first {
+		t.Errorf("the version's base is %s, want the target version %s", got, p.first)
+	}
+	if got := commitsOf(doc); !slices.Equal(got, commits) {
+		t.Errorf("the version's commits are %v, want %v", got, commits)
+	}
+	if doc["branch"] != "qory/"+workItem || doc["base_branch"] != "main" {
+		t.Errorf("the version's branch is %v on %v, want qory/%s on main", doc["branch"], doc["base_branch"], workItem)
+	}
+	if got := p.branchHead(t); got != head {
+		t.Errorf("the forge has the branch at %s, want %s", got, head)
+	}
+}
+
+// TestARunThatChangesNothingOnAPushedBranchStoresItsPullRequest is a run, which merges no
+// base, of a work item whose branch an earlier run pushed with two commits on the target
+// version: the run starts at the newest, its session changes nothing, and the push moves
+// nothing. The pull-request output is stored all the same, filled from the branch as it
+// stands: its head, the target version as base, and the two commits, and the history that
+// listed them is gone after the run. A next run then starts from that version, at the same
+// commit, though its run pushed nothing.
+func TestARunThatChangesNothingOnAPushedBranchStoresItsPullRequest(t *testing.T) {
+	p := newPushRepo(t, "write")
+	earlier := pushedByEarlierRun(t, p, "first.txt", "second.txt")
+	head := earlier[1]
+	before := historyFolders(t)
+	r := p.run(t, nil, nil)
+	r.wantsClose(t, event.StateSucceeded, 0)
+	wantsStanding(t, p, r, head, earlier)
+	for _, dir := range historyFolders(t) {
+		if !slices.Contains(before, dir) {
+			t.Errorf("the history %s is still there after the run", dir)
+		}
+	}
+
+	p.again(t)
+	p.api.kinds[0].writer = "run_rerun"
+	var startedAt string
+	next := p.run(t, func(dir string) {
+		startedAt = gitOut(t, dir, "rev-parse", "HEAD")
+		writeFile(t, filepath.Join(dir, "third.txt"), "third\n")
+	}, nil)
+	next.wantsClose(t, event.StateSucceeded, 0)
+	if startedAt != head {
+		t.Errorf("the next run started at %s, want %s\n%s", startedAt, head, next.out)
+	}
+	if got := proxygittest.Git(t, p.bare, "rev-parse", p.branchHead(t)+"~1"); got != head {
+		t.Errorf("the next run pushed on top of %s, want %s\n%s", got, head, next.out)
+	}
+}
+
+// TestARunThatMergesAndChangesNothingStoresThePullRequest is a shared run, which merges the
+// base, of a work item whose branch an earlier run pushed with two commits on the target
+// version and a merge of a newer main: its session changes nothing, and the push moves
+// nothing. The pull-request output has the target version as base, not main's head, and the
+// commits past main's head.
+func TestARunThatMergesAndChangesNothingStoresThePullRequest(t *testing.T) {
+	p, _ := sharedPushRepo(t)
+	pushedByEarlierRun(t, p, "first.txt", "second.txt")
+	mainHead := moveMain(t, p, map[string]string{"main.txt": "main\n"})
+	other := tempDir(t)
+	proxygittest.Git(t, other, "clone", "--quiet", p.bare, ".")
+	proxygittest.Git(t, other, "checkout", "--quiet", "qory/"+workItem)
+	proxygittest.Git(t, other, "-c", "user.name=Agent", "-c", "user.email=agent@example.com", "merge", "--quiet", "--no-ff", "-m", "Merge main", mainHead)
+	proxygittest.Git(t, other, "push", "--quiet", "origin", "HEAD:refs/heads/qory/"+workItem)
+	head := gitHead(t, other)
+	p.api.pushedCommits = "[" + pushedRow(head, false) + "]"
+
+	r := p.run(t, nil, numbered())
+	r.wantsClose(t, event.StateSucceeded, 0)
+	wantsStanding(t, p, r, head, strings.Fields(proxygittest.Git(t, p.bare, "rev-list", "--reverse", head, "^"+mainHead)))
+}
+
+// TestARunThatHoldsTheMergeAndChangesNothingStoresThePullRequest is a shared run whose
+// documents hold the merge before session 1, of a work item whose branch an earlier run
+// pushed with two commits on the target version: its session changes nothing, and the
+// pull-request output is stored, filled from the branch as it stands.
+func TestARunThatHoldsTheMergeAndChangesNothingStoresThePullRequest(t *testing.T) {
+	p, _ := sharedPushRepo(t)
+	shared := p.change
+	p.change = func(d map[string]any) {
+		shared(d)
+		d["base_held"] = true
+	}
+	earlier := pushedByEarlierRun(t, p, "first.txt", "second.txt")
+	r := p.run(t, nil, numbered())
+	r.wantsClose(t, event.StateSucceeded, 0)
+	wantsStanding(t, p, r, earlier[1], earlier)
+}
+
+// TestARunThatChangesNothingOnItsBaseStoresNoPullRequest is a shared run, which merges the
+// base, of a work item with no branch: its session changes nothing, so the branch has no
+// commit past the target version, and the pull-request output gets no version and its line.
+func TestARunThatChangesNothingOnItsBaseStoresNoPullRequest(t *testing.T) {
+	p, _ := sharedPushRepo(t)
+	r := p.run(t, nil, numbered())
+	r.wantsClose(t, event.StateSucceeded, 0)
+	wants(t, r.out, "qory run: stored no pull-request output: the run pushed no commits to the target.\n  Target: git.test/acme/site\n")
+	if posts, _, stored := p.api.counts(); posts != 0 || stored != 0 {
+		t.Errorf("%d POST and %d versions stored, want none\n%s", posts, stored, r.out)
+	}
+	if head := p.branchHead(t); head != "" {
+		t.Errorf("the forge has the branch at %s", head)
+	}
+}
+
+// TestARunThatChangesNothingOnAChangeRequestStoresNoPullRequest is a shared run, which
+// merges the base, on a person's change request #34 with a commit past main: its session
+// changes nothing, and the change request's branch gives the output nothing to fill, so the
+// pull-request output gets no version and its line.
+func TestARunThatChangesNothingOnAChangeRequestStoresNoPullRequest(t *testing.T) {
+	p, _ := sharedPushRepo(t)
+	start := personBranch(t, p, "main", "pr-34", "person.txt", "the person's work\n")
+	shared := p.change
+	p.change = func(d map[string]any) {
+		shared(d)
+		listing(map[string]any{"ref": "#34", "write_path": "pr-34", "why": "source"})(d)
+		d["shared_run"] = true
+	}
+	r := p.run(t, nil, numbered())
+	r.wantsClose(t, event.StateSucceeded, 0)
+	wants(t, r.out, "qory run: on branch pr-34 at "+start[:12],
+		"qory run: stored no pull-request output: the run pushed no commits to the target.\n  Target: git.test/acme/site\n")
+	if posts, _, stored := p.api.counts(); posts != 0 || stored != 0 {
+		t.Errorf("%d POST and %d versions stored, want none\n%s", posts, stored, r.out)
+	}
+	if head := forgeHead(t, p, "pr-34"); head != start {
+		t.Errorf("pr-34 is at %s, want %s", head, start)
+	}
+}
+
+// TestARunThatChangesNothingFailsOnAnOutputThatBreaksItsSchema is
+// [TestARunThatChangesNothingOnAPushedBranchStoresItsPullRequest] with a schema that allows
+// one commit: the output filled from the branch as it stands breaks it, so the run stores
+// nothing and closes with outputs_invalid, and its line has no branch to delete.
+func TestARunThatChangesNothingFailsOnAnOutputThatBreaksItsSchema(t *testing.T) {
+	process := strings.Replace(pullRequestProcess, "commits: {type: array, x-qory-fill: pushed-commits}", "commits: {type: array, maxItems: 1, x-qory-fill: pushed-commits}", 1)
+	p := newPushRepoWith(t, "write", map[string]string{"modules/hello/process.yaml": process})
+	earlier := pushedByEarlierRun(t, p, "first.txt", "second.txt")
+	r := p.run(t, nil, nil)
+	r.wantsClose(t, event.StateFailed, 1)
+	r.wantsReason(t, string(contracts.EndCodeOutputsInvalid))
+	wants(t, r.out, "Fix the pull-request output: it breaks its schema at ")
+	lacks(t, r.out, "delete branch")
+	if posts, _, stored := p.api.counts(); posts != 0 || stored != 0 {
+		t.Errorf("%d POST and %d versions stored, want none\n%s", posts, stored, r.out)
+	}
+	if got := p.branchHead(t); got != earlier[1] {
+		t.Errorf("the forge has the branch at %s, want %s", got, earlier[1])
+	}
+}
+
 // TestAWriteRunWithReadTargetsAndNoTargetPushesNothing is a write run whose documents set a
 // target with no address, the read target acme/site and a harness document, and whose agent
 // commits in acme/site's read-only checkout: the run has no work item's branch, so its step

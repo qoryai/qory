@@ -35,12 +35,17 @@ func movedRemote(t *testing.T, base, path string) (first, head string) {
 
 // fetchAt is [RunAt] of acme/shop on git.example.com, through [testProxy], with the
 // target acme/shop there at commit, which returns the line it printed, its time as Xs.
-func fetchAt(dir, commit string) (string, error) {
-	return fetchListAt(dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: commit})
+func fetchAt(t *testing.T, dir, commit string) (string, error) {
+	t.Helper()
+	return fetchListAt(t, dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: commit})
 }
 
 // fetchListAt is [fetchAt] of the repositories list, with the target at.
-func fetchListAt(dir, list string, at Target) (string, error) {
+func fetchListAt(t *testing.T, dir, list string, at Target) (string, error) {
+	t.Helper()
+	if at.Branch != nil {
+		t.Cleanup(at.Branch.RemoveStartHistory)
+	}
 	var report strings.Builder
 	_, err := RunAt(context.Background(), dir, os.Environ(), env("git.example.com", list), at, testProxy, &report)
 	return times.ReplaceAllString(strings.TrimSuffix(report.String(), "\n"), " in Xs"), err
@@ -56,7 +61,7 @@ func TestFetchesTheRunRepositoryAtItsCommit(t *testing.T) {
 	first, _ := movedRemote(t, t.TempDir(), "acme/shop")
 	for _, commit := range []string{first, strings.ToUpper(first)} {
 		dir := emptyFolder(t)
-		line, err := fetchAt(dir, commit)
+		line, err := fetchAt(t, dir, commit)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -93,7 +98,7 @@ func TestFetchesTheHeadWithNoCommit(t *testing.T) {
 	needGit(t)
 	_, head := movedRemote(t, t.TempDir(), "acme/shop")
 	dir := emptyFolder(t)
-	line, err := fetchAt(dir, "")
+	line, err := fetchAt(t, dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +117,7 @@ func TestStopsOnACommitTheRemoteLacks(t *testing.T) {
 	needGit(t)
 	movedRemote(t, t.TempDir(), "acme/shop")
 	dir := emptyFolder(t)
-	_, err := fetchAt(dir, "0123456789abcdef0123456789abcdef01234567")
+	_, err := fetchAt(t, dir, "0123456789abcdef0123456789abcdef01234567")
 	prefix := "qory run: take the work item in again in Qory Apiary: the commit 0123456789ab that the run's documents set is not on acme/shop on git.example.com. The fetch through the run's gateway failed: "
 	if err == nil || !strings.HasPrefix(err.Error(), prefix) || !strings.Contains(err.Error(), "not our ref") || !strings.HasSuffix(err.Error(), "; the code is used") || strings.Contains(err.Error(), "\n") {
 		t.Fatalf("%v\nwant one line starting %q", err, prefix)
@@ -131,14 +136,14 @@ func TestStopsWhereTheRemoteServesNoFetchByID(t *testing.T) {
 	base := t.TempDir()
 	first, _ := movedRemote(t, base, "acme/shop")
 	protocols = append(slices.Clone(protocols), "-c", "protocol.version=0")
-	_, err := fetchAt(emptyFolder(t), first)
+	_, err := fetchAt(t, emptyFolder(t), first)
 	prefix := "qory run: let git.example.com serve a fetch of a commit by its id, such as with git's uploadpack.allowReachableSHA1InWant, then take the work item in again in Qory Apiary: git.example.com does not serve the commit " + first[:12] + " of acme/shop by its id, or does not have it. The fetch through the run's gateway failed: "
 	if err == nil || !strings.HasPrefix(err.Error(), prefix) || !strings.Contains(err.Error(), "unadvertised object") || !strings.HasSuffix(err.Error(), "; the code is used") || strings.Contains(err.Error(), "\n") {
 		t.Fatalf("%v\nwant one line starting %q", err, prefix)
 	}
 	run(t, filepath.Join(base, "acme", "shop.git"), "config", "uploadpack.allowReachableSHA1InWant", "true")
 	dir := emptyFolder(t)
-	if _, err := fetchAt(dir, first); err != nil {
+	if _, err := fetchAt(t, dir, first); err != nil {
 		t.Fatal(err)
 	}
 	if got := run(t, dir, "rev-parse", "HEAD"); got != first {
@@ -154,7 +159,7 @@ func TestRefusesAVersionThatIsNoCommitID(t *testing.T) {
 	movedRemote(t, t.TempDir(), "acme/shop")
 	for _, v := range []string{"main", "0123456789ab", "release/2"} {
 		dir := emptyFolder(t)
-		_, err := fetchAt(dir, v)
+		_, err := fetchAt(t, dir, v)
 		if want := "qory run: ask Qory Apiary's instance admin to check the adapter of the target: the run's documents set the target version " + v + ", and qory fetches a target at a version only when the version is a commit id of 40 or 64 hex digits; the code is used"; err == nil || err.Error() != want {
 			t.Errorf("%s: %v, want %q", v, err, want)
 		}
@@ -211,7 +216,7 @@ func TestTheDocumentsTargetIsTheRunsRepository(t *testing.T) {
 	remote(t, base, "acme/extra", "main", nil)
 	dir := emptyFolder(t)
 	at := Target{System: "git.example.com", Path: "acme/shop", Version: first, Reads: []Read{{System: "git.example.com", Path: "acme/lib"}}, FromCode: true}
-	line, err := fetchListAt(dir, "acme/lib,acme/extra,acme/shop", at)
+	line, err := fetchListAt(t, dir, "acme/lib,acme/extra,acme/shop", at)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +246,7 @@ func TestUsesNoVersionOfATargetOnAnotherSystem(t *testing.T) {
 		{System: "git.example.com", Path: "acme/other"},
 	} {
 		dir := emptyFolder(t)
-		if _, err := fetchListAt(dir, "acme/shop", at); err != nil {
+		if _, err := fetchListAt(t, dir, "acme/shop", at); err != nil {
 			t.Fatalf("%+v: %v", at, err)
 		}
 		if got := run(t, dir, "rev-parse", "HEAD"); got != head {

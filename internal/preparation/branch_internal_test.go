@@ -41,7 +41,7 @@ func versionOf(pairs ...string) []Repository {
 func fetchBranchAt(t *testing.T, dir, list, version string, entries []Repository) *WorkBranch {
 	t.Helper()
 	b := &WorkBranch{Ref: testRef, Version: entries}
-	if _, err := fetchListAt(dir, list, Target{System: "git.example.com", Path: "acme/shop", Version: version, Branch: b}); err != nil {
+	if _, err := fetchListAt(t, dir, list, Target{System: "git.example.com", Path: "acme/shop", Version: version, Branch: b}); err != nil {
 		t.Fatal(err)
 	}
 	return b
@@ -244,7 +244,7 @@ func TestStopsOnABranchCommitTheRemoteLacks(t *testing.T) {
 	first, _ := movedRemote(t, base, "acme/shop")
 
 	b := &WorkBranch{Ref: testRef, Version: versionOf("acme/shop", strings.Repeat("a", 40))}
-	_, err := fetchListAt(dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: first, Branch: b})
+	_, err := fetchListAt(t, dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: first, Branch: b})
 	want := "qory run: The version that the run starts from has commit aaaaaaaaaaaa, which is not a commit on acme/shop on git.example.com, so the run did not start; the code is used\n  The fetch through the run's gateway failed: "
 	if err == nil || !strings.HasPrefix(err.Error(), want) {
 		t.Fatalf("err = %v, want it to start with %s", err, want)
@@ -273,7 +273,7 @@ func TestStopsOnAPushedCommitTheRemoteLacks(t *testing.T) {
 				dir := emptyFolder(t)
 				b := &WorkBranch{Ref: testRef, Approved: approved, Version: versionOf("acme/shop", version),
 					Pushed: []Landed{{System: "git.example.com", Path: "acme/shop", Commit: pushed, Later: approved}}}
-				_, err := fetchListAt(dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: start, Branch: b})
+				_, err := fetchListAt(t, dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: start, Branch: b})
 				return dir, b, err
 			}
 
@@ -316,7 +316,7 @@ func TestStopsOnABranchIDThatIsNoCommit(t *testing.T) {
 	tree := run(t, filepath.Join(base, "acme", "shop.git"), "rev-parse", first+"^{tree}")
 
 	b := &WorkBranch{Ref: testRef, Version: versionOf("acme/shop", tree)}
-	_, err := fetchListAt(dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: first, Branch: b})
+	_, err := fetchListAt(t, dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: first, Branch: b})
 	want := "qory run: The version that the run starts from has " + tree[:12] + " for acme/shop, which is not a commit, so the run did not start; the code is used"
 	if err == nil || err.Error() != want {
 		t.Fatalf("err = %v, want %s", err, want)
@@ -374,7 +374,7 @@ func TestABranchNeedsATargetVersion(t *testing.T) {
 	movedRemote(t, base, "acme/shop")
 
 	b := &WorkBranch{Ref: testRef}
-	if _, err := fetchListAt(dir, "acme/shop", Target{Branch: b}); err != nil {
+	if _, err := fetchListAt(t, dir, "acme/shop", Target{Branch: b}); err != nil {
 		t.Fatal(err)
 	}
 	if b.Repositories != nil {

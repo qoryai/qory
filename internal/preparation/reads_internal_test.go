@@ -86,7 +86,7 @@ func fetchReads(t *testing.T, at Target) (string, string) {
 	t.Helper()
 	at.FromCode = true
 	dir := emptyFolder(t)
-	line, err := fetchListAt(dir, "acme/extra,acme/shop", at)
+	line, err := fetchListAt(t, dir, "acme/extra,acme/shop", at)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +167,7 @@ func TestAReadTargetOnAnotherSystemStopsBeforeAnyFetch(t *testing.T) {
 	remote(t, t.TempDir(), "acme/shop", "main", nil)
 	dir := emptyFolder(t)
 	at := Target{System: "git.example.com", Path: "acme/shop", Reads: []Read{{System: "other.example.com", Path: "acme/api"}}, FromCode: true}
-	_, err := fetchListAt(dir, "acme/shop", at)
+	_, err := fetchListAt(t, dir, "acme/shop", at)
 	if err == nil || !strings.HasPrefix(err.Error(), "qory run: A read target is on another host, so the run did not start; the code is used\n") {
 		t.Errorf("%v", err)
 	}
@@ -220,7 +220,7 @@ func readsOnBranch(t *testing.T, entries func(base string) []Repository) (string
 	}
 	dir := emptyFolder(t)
 	at := Target{System: "git.example.com", Path: "acme/shop", Version: version, Branch: b, Reads: []Read{readOn("acme/api"), readOn("acme/docs")}, FromCode: true}
-	if _, err := fetchListAt(dir, "acme/extra", at); err != nil {
+	if _, err := fetchListAt(t, dir, "acme/extra", at); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := switchTo(dir, b); err != nil {
@@ -341,7 +341,7 @@ func TestAReadTargetHasNoPushedEntry(t *testing.T) {
 		next := &WorkBranch{Ref: testRef, Place: testRef, Approved: approved, Version: versionOf("acme/api", apiCommit), Pushed: landed}
 		at := Target{System: "git.example.com", Path: "acme/shop", Version: start, Branch: next, Reads: []Read{readOn("acme/api"), readOn("acme/docs")}, FromCode: true}
 		folder := emptyFolder(t)
-		if _, err := fetchListAt(folder, "acme/extra", at); err != nil {
+		if _, err := fetchListAt(t, folder, "acme/extra", at); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := switchTo(folder, next); err != nil {
@@ -401,7 +401,7 @@ func TestAFolderWithFilesStopsReadTargetsAlone(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := c.dir()
 			write(t, filepath.Join(dir, "notes.txt"), "notes\n")
-			_, err := fetchListAt(dir, "", at)
+			_, err := fetchListAt(t, dir, "", at)
 			if err == nil || err.Error() != c.want {
 				t.Fatalf("the error is %v, want %q", err, c.want)
 			}

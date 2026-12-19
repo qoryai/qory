@@ -223,8 +223,8 @@ func readRegular(dir *os.Root, name string, limit int64) ([]byte, error) {
 
 // pushRecord is what the push moved in the target's repository, which the marks of a
 // delivered type are filled from: the repository on its system, the branch and its head, the
-// commit the run started at and the default branch, and the commits from Base to Head, oldest
-// first.
+// commit the run started at, or its target version for a run that moved nothing, see
+// [recordOf], and the default branch, and the commits from Base to Head, oldest first.
 type pushRecord struct {
 	System, Path     string
 	Branch, Head     string
@@ -243,9 +243,9 @@ func (rec *pushRecord) commitReference(commit string) map[string]any {
 
 // fillOutput is content, an outbox file of the type t, with target set to target when t is
 // delivered and each member that t marks filled from rec. A file that has target or a marked
-// member is an error that starts with its fix. rec is nil for a run that pushed nothing to
-// the target; a member that qory fills from the push, see [pushFill], then is an error, as
-// there is nothing to fill it from. A member with another mark is left as it is.
+// member is an error that starts with its fix. rec is nil when [recordOf] has no record; a
+// member that qory fills from the push, see [pushFill], then is an error, as there is nothing
+// to fill it from. A member with another mark is left as it is.
 func fillOutput(content []byte, t exports.ProcessType, target *contracts.Target, rec *pushRecord) ([]byte, error) {
 	shown := provisioner.ShownType(t.Name)
 	var members map[string]json.RawMessage
@@ -426,9 +426,10 @@ func typeOf(types []exports.ProcessType, typ string) exports.ProcessType {
 }
 
 // recordOf is what this run pushed to the repository of target, from the branch's version
-// after the push: nil for a run with no branch, a target with no address, and a repository
-// that this run pushed nothing to. The commits are those from the run's start to the head of
-// the branch, across all sessions.
+// after the push: nil for a run with no branch and a target with no address. The commits are
+// those from the run's start to the head of the branch, across all sessions. A run that
+// pushed nothing to that repository gets the branch as it stands instead, see
+// [preparation.WorkBranch.Standing], and nil when that has no commit.
 // A record of a working folder on a change request's branch is listed: no output gets that
 // branch, see [runOutputs.ready].
 func recordOf(branch *preparation.WorkBranch, target *contracts.Target) *pushRecord {
@@ -436,6 +437,9 @@ func recordOf(branch *preparation.WorkBranch, target *contracts.Target) *pushRec
 		return nil
 	}
 	rec := recordIn(branch.Version, branch.Ref, target)
+	if rec == nil {
+		rec = recordIn(branch.Standing(), branch.Ref, target)
+	}
 	if rec != nil && len(branch.Repositories) > 0 && branch.Repositories[0].Listed {
 		rec.listed = true
 	}
@@ -465,12 +469,12 @@ func recordIn(version []preparation.Repository, ref string, target *contracts.Ta
 
 // ready reads, fills and checks each output of the stage that the outbox has, before any
 // version is stored, so an output that breaks its schema stores nothing. rec is what the
-// push moved in the target's repository, see [recordOf]. A type that marks pushed-commits,
-// or any member that qory fills from the push ([marksPushFill]), of a run that pushed nothing
-// to the target gets no version, and a line on w, and so does a type that marks pushed-branch
-// of a push to a change request's branch. An output that the outbox does not have is
-// no error: Qory Apiary checks that each required output exists when the stage's last session
-// succeeds. An output that fails is an [*outputFailed].
+// push moved in the target's repository, see [recordOf]. A type that marks a member that
+// qory fills from the push ([marksPushFill]) gets no version with no record, nor with a
+// record of no commits when it marks pushed-commits, and a line on w, and so does a type
+// that marks pushed-branch of a push to a change request's branch. An output that the
+// outbox does not have is no error: Qory Apiary checks that each required output exists when
+// the stage's last session succeeds. An output that fails is an [*outputFailed].
 func (o *runOutputs) ready(w io.Writer, rec *pushRecord, note string) (out []readyOutput, err error) {
 	for _, stage := range o.stage {
 		t := typeOf(o.types, stage.Type)

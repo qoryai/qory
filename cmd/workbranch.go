@@ -377,17 +377,31 @@ type noStart struct{ error }
 // confirms it. typ is the version's artifact type. With no confirmed commit the error
 // is a [noStart] about the newest one. A download that fails, of version's file or of a
 // file of others, is the error of [references], and no start.
+// When no version confirms an entry of the run, as for a run that changed nothing on a branch
+// that an earlier run pushed, filled its version from that branch and then pushed in a later
+// session with no new version, or for one that pushed nothing, the start is the newest entry
+// of another run that is not cancelled and that a version confirms: skipped then has each
+// entry of the run, and each later entry of that other run. With none confirmed, the error is
+// as for the run's own entries, or the [noStart] of no entry when the run has none.
 func startCommit(ctx context.Context, client *runapi.Client, version *runapi.Version, typ string, others []startVersionOf, pushed []runapi.PushedEntry, target *contracts.Target) (commit string, skipped []int, err error) {
 	shown := shownText(typ)
 	repository := shownText(target.Address.System + "/" + target.Address.Path)
-	var entries []int
+	onTarget := func(e runapi.PushedEntry) bool {
+		return e.System == target.Address.System && preparation.SameRepository(e.System, e.Path, target.Address.Path)
+	}
+	var own, earlier []int
 	for i, e := range pushed {
-		if e.RunID == version.Writer.RunID && e.System == target.Address.System && preparation.SameRepository(e.System, e.Path, target.Address.Path) {
-			entries = append(entries, i)
+		switch {
+		case !onTarget(e):
+		case e.RunID == version.Writer.RunID:
+			own = append(own, i)
+		case !e.Cancelled:
+			earlier = append(earlier, i)
 		}
 	}
-	if len(entries) == 0 || version.Writer.Kind != "run" {
-		return "", nil, noStart{fmt.Errorf(textNoStart, fmt.Sprintf(textNoStartEntry, version.Number, shown, shownText(version.Writer.RunID), repository))}
+	noEntry := noStart{fmt.Errorf(textNoStart, fmt.Sprintf(textNoStartEntry, version.Number, shown, shownText(version.Writer.RunID), repository))}
+	if len(own)+len(earlier) == 0 || version.Writer.Kind != "run" {
+		return "", nil, noEntry
 	}
 	counts, err := references(ctx, client, version, target)
 	if err != nil {
@@ -413,18 +427,38 @@ func startCommit(ctx context.Context, client *runapi.Client, version *runapi.Ver
 		}
 		return slices.ContainsFunc(read, func(refs referenceCount) bool { return refs.count(commit) == 1 }), nil
 	}
-	for k := len(entries) - 1; k >= 0; k-- {
-		commit = pushed[entries[k]].Commit
-		ok, err := confirmed(commit)
-		if err != nil {
-			return "", nil, err
+	// newestConfirmed is the newest of entries that a version confirms, "" for none, and each
+	// later entry of the run that pushed it.
+	newestConfirmed := func(entries []int) (string, []int, error) {
+		for k := len(entries) - 1; k >= 0; k-- {
+			commit := pushed[entries[k]].Commit
+			ok, err := confirmed(commit)
+			if err != nil {
+				return "", nil, err
+			}
+			if !ok {
+				continue
+			}
+			var later []int
+			for _, i := range entries[k+1:] {
+				if pushed[i].RunID == pushed[entries[k]].RunID {
+					later = append(later, i)
+				}
+			}
+			return commit, later, nil
 		}
-		if !ok {
-			continue
-		}
-		return commit, entries[k+1:], nil
+		return "", nil, nil
 	}
-	newest := pushed[entries[len(entries)-1]].Commit
+	if commit, skipped, err = newestConfirmed(own); err != nil || commit != "" {
+		return commit, skipped, err
+	}
+	if commit, skipped, err = newestConfirmed(earlier); err != nil || commit != "" {
+		return commit, slices.Concat(own, skipped), err
+	}
+	if len(own) == 0 {
+		return "", nil, noEntry
+	}
+	newest := pushed[own[len(own)-1]].Commit
 	if counts == nil {
 		return "", nil, noStart{fmt.Errorf(textNoStart, fmt.Sprintf(textNoStartFile, version.Number, shown, maxStartFile))}
 	}
