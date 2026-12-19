@@ -493,18 +493,21 @@ func OpenNowhere() (outcomes func() []session.Outcome, restore func()) {
 // other call is the fake's.
 type Nowhere struct {
 	System, Repositories string
-	Proxy, CABundle      string
-	StackProxy           string
-	StackCABundle        string
-	Dir                  string
-	ProxyErr             error
-	StackProxyErr        error
-	OnStep               func(StepEvent)
-	Setup                func(session.SetupSpec) error
-	SetupEnv             func(session.SessionSpec) ([]string, error)
-	OnOpen               func(session.OpenSpec)
-	FetchImage           func(context.Context) error
-	RemoveSetup          func(context.Context) error
+	// SessionSecrets are the names SessionSecrets returns, as the run configuration's
+	// session_secrets.
+	SessionSecrets  []string
+	Proxy, CABundle string
+	StackProxy      string
+	StackCABundle   string
+	Dir             string
+	ProxyErr        error
+	StackProxyErr   error
+	OnStep          func(StepEvent)
+	Setup           func(session.SetupSpec) error
+	SetupEnv        func(session.SessionSpec) ([]string, error)
+	OnOpen          func(session.OpenSpec)
+	FetchImage      func(context.Context) error
+	RemoveSetup     func(context.Context) error
 	// HostProxyErr, when not nil, is called by each HostProxy, which returns its error, as
 	// Forager's returns one once a wall could not be removed.
 	HostProxyErr func() error
@@ -1590,7 +1593,10 @@ func (n *nowhere) Image() session.Image {
 
 func (n *nowhere) System() string       { return n.values.System }
 func (n *nowhere) Repositories() string { return n.values.Repositories }
-func (n *nowhere) Dir() string          { return n.dir }
+func (n *nowhere) SessionSecrets() []string {
+	return slices.Clone(n.values.SessionSecrets)
+}
+func (n *nowhere) Dir() string { return n.dir }
 
 // SetSetupLimit makes d the limit of a run's setup in place of 30 minutes, and returns
 // what restores it.

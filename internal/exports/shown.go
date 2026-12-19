@@ -13,17 +13,17 @@ import (
 const runCodePhrase = "(a value that contains a run code)"
 
 // containsSecret reports whether v contains an access key secret, a run key, a run code
-// or an enrolment code: qak_, qrk_, qecr_, qecn_, qecp_, qecg_ or qeci_ in any letter
-// case, as [accesskey.ContainsSecret] checks.
+// or an enrolment code: qak_, qrk_, qecr_, qecn_, qecp_, qecg_, qeci_, qecd_ or qecm_ in
+// any letter case, as [accesskey.ContainsSecret] checks.
 func containsSecret(v string) bool {
 	return accesskey.ContainsSecret(v) || strings.Contains(strings.ToLower(v), accesskey.CodePrefixRun)
 }
 
 // Value is a value a person wrote, as a message prints it: quoted when quote is true,
 // bare when it is false, and, when it contains an access key secret, a run key, a run
-// code or an enrolment code, qak_, qrk_, qecr_, qecn_, qecp_, qecg_ or qeci_ in any
-// letter case, the phrase [accesskey.ShownValue] prints in its place, which is
-// [runCodePhrase] for a run code alone.
+// code or an enrolment code, qak_, qrk_, qecr_, qecn_, qecp_, qecg_, qeci_, qecd_ or
+// qecm_ in any letter case, the phrase [accesskey.ShownValue] prints in its place, which
+// is [runCodePhrase] for a run code alone.
 // A value is what a key is set to, such as an env value, a command, a path or a URL; a
 // name a person wrote prints as [accesskey.ShownName] prints it.
 func Value(v string, quote bool) string {
@@ -65,7 +65,7 @@ func secret(v string) bool {
 
 // shown is v, which [secret] reports contains a secret, as [Value] prints it bare. The
 // phrase is chosen from v with its escapes decoded, since v as written may contain
-// none of qak_, qrk_, qecr_, qecn_, qecp_, qecg_ and qeci_.
+// none of qak_, qrk_, qecr_, qecn_, qecp_, qecg_, qeci_, qecd_ and qecm_.
 func shown(v string) string { return Value(unescaped(v), false) }
 
 // unescaped is v with each %XX escape decoded, X a hex digit, and every other byte kept.

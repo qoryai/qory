@@ -288,7 +288,8 @@ type hookSpecParts struct {
 	args   []string
 	// onVariables is the spec's OnVariables before session n's agent-env wrap.
 	onVariables func(session.Applied)
-	// deny are the names of the server's variables, see [serverVariableNames].
+	// deny are the names of the server's variables and session secrets, see
+	// [serverVariableNames].
 	deny []string
 }
 
@@ -297,8 +298,9 @@ type hookSpecParts struct {
 // n's, and none of session n's own mounts. The checkout and the workspace are read-only:
 // on a runtime with a review guard, see [render.ReviewGuard], as [readOnlyJoin] makes them,
 // with the guard's tools; on any other, as [readOnlyCheckout] makes them. The session gets
-// the model key of session n, no variable of the run, the machine or the server, no After command,
-// and the time limit limit. The caller adds the writable mount of the reports folder.
+// the model key of session n, no variable of the run, the machine or the server, no session
+// secret, no After command, and the time limit limit. The caller adds the writable mount
+// of the reports folder.
 func hookJoinSpec(p hookSpecParts, home hookHome, limit time.Duration) (runSpec, error) {
 	s := p.spec
 	s.Mounts = slices.DeleteFunc(slices.Clone(s.Mounts), func(m wall.Mount) bool {
@@ -369,11 +371,12 @@ func (c *gitHooksCopy) restore(root string) error {
 
 // serverVariableNames are the names of the variables that the server set for a session,
 // from the session's variables as Forager resolved them: a name whose value is the
-// server's, or whose server's value lost.
+// server's variable or session secret, or whose server's value of either lost.
 func serverVariableNames(applied session.Applied) []string {
+	fromServer := func(from string) bool { return from == session.FromApiary || from == session.FromSecret }
 	var names []string
 	for _, v := range applied {
-		if v.From == session.FromApiary || slices.ContainsFunc(v.Lost, func(l session.Loss) bool { return l.From == session.FromApiary }) {
+		if fromServer(v.From) || slices.ContainsFunc(v.Lost, func(l session.Loss) bool { return fromServer(l.From) }) {
 			names = append(names, v.Name)
 		}
 	}

@@ -611,9 +611,9 @@ pipes and on a terminal, the output of the setup commands, the run's record,
 the agent's streams with a separate writer, so a value split across two writes of the
 agent is replaced whole, also when one of qory's lines comes between them. qory passes
 the session stdout and stderr as they are, so the agent's output is masked once. The
-session adds the server's variables and the passwords of the run's forwarders to the
-list, so qory masks those in its lines too; a forwarder's password prints as
-`qory-proxy-password`.
+session adds the server's variables, the run's session secrets and the passwords of the
+run's forwarders to the list, so qory masks those in its lines too; a forwarder's password
+prints as `qory-proxy-password`.
 
 A value of 8 bytes or more is masked wherever it appears, also where it is not secret:
 with `--env DEPLOY_TARGET` set to `production`, the agent's line `deploying to
@@ -628,7 +628,9 @@ These are not masked:
   the network and then prints;
 - a value printed in another encoding, such as base64;
 - a value shorter than 8 bytes, since `***` would also replace ordinary text that contains
-  it, a value longer than 4096 bytes, and every value past the first 1024;
+  it, a value longer than 4096 bytes that qory adds, and every value past the first 1024;
+  the server's variables and session secrets, which the session adds, are masked up to
+  16384 bytes;
 - the parts of the run's record that Forager writes as they were given: the run's labels,
   the policy applied, a build's images and commit, the reason of the runtime's exit, the
   names of a refusal, and the setup script in the session's folder.
@@ -1015,7 +1017,7 @@ credential_variables: [ACME_API_KEY, CLOUD_*]   # a variable's name, or a prefix
   Each session's
   `inputs.json` has the entries in `qory.credential_variables`, with the variables that the
   descriptor of the session's runtime lists for its credentials, such as
-  `ANTHROPIC_API_KEY` for Claude Code.
+  `ANTHROPIC_API_KEY` for Claude Code, and the names of the run's session secrets.
 - `qory config` lists both: `mask.shapes` with the names of the added shapes, and
   `credential_variables` with its entries.
 
@@ -1640,7 +1642,9 @@ setup's](#the-agents-variables-and-the-setups).
    other source overrides them, `env` in `qory.yaml`, a settings fragment's and a
    module's export included. The `env` of `harness.launch.<runtime>` replaces the
    template's variables, and its values are defaults.
-2. The server's run configuration. See [The server](#the-server).
+2. The server's run configuration. See [The server](#the-server). Its session secrets,
+   secrets with no hosts, reach a walled session's agent and setup under their names,
+   with no `AGENT_`.
 3. `--env`, the run's.
 4. `wall.env`, the machine's.
 5. The harness's defaults: `env` in `qory.yaml`, the `env` of
@@ -2527,8 +2531,9 @@ kind. Then a run of the step `workflow`:
   `/qory/session-env.json` behind a wall, `session-env.json` in the run's directory without
   one. Every copy of `inputs.json` has the same value. `credential_variables` is the list of
   the variables that hold a credential: those that the descriptor of the session's runtime
-  lists for its credentials, and the entries of `credential_variables` of `forager.yaml`,
-  each once, sorted, and `[]` for none; an entry may be a prefix that ends in `*`.
+  lists for its credentials, the entries of `credential_variables` of `forager.yaml`, and
+  the names in `session_secrets` of the run configuration from Qory Apiary, each once,
+  sorted, and `[]` for none; an entry may be a prefix that ends in `*`.
   `key_shapes` is `key-shapes.json`, the file in the composed home with the key shapes that
   `mask.shapes` of `forager.yaml` adds; it is absent when the file adds none (see [Key shapes
   and credential names](#key-shapes-and-credential-names)). `process`, `trigger` and
@@ -2998,9 +3003,9 @@ These stop it after the redemption, exit 1. The code is used, so qory needs a ne
   destinations list one entry twice`
 - `ask Qory Apiary's instance admin: the run's <member> …; the code is used`, for
   documents whose `build` has a place that `dev.qory.run.built` cannot take: one with
-  `qak_`, `qrk_`, `qecr_`, `qecn_`, `qecp_`, `qecg_` or `qeci_` in it. The schema
-  refuses every other wrong place first, one with upper-case letters among them, with
-  `it breaks documents.schema.json`
+  `qak_`, `qrk_`, `qecr_`, `qecn_`, `qecp_`, `qecg_`, `qeci_`, `qecd_` or `qecm_` in it.
+  The schema refuses every other wrong place first, one with upper-case letters among
+  them, with `it breaks documents.schema.json`
 - `set wall.image, wall.user and wall.prebuild_image in forager.yaml: qory needs them to
   build the target's image; the code is used`, for
   documents with `build`, before any container starts, which closes the run with the
@@ -6557,6 +6562,7 @@ push step. Its session:
 
 - takes the next session number, see [A run of several sessions](#a-run-of-several-sessions);
 - gets the session's model key, and the hook's limit as its time limit (see **Limit**);
+- gets none of the run's session secrets;
 - reads the checkout read-only, with the session's home where the only agent is the hook's
   agent and the only skills are those that agent reaches;
 - writes its report in the review form (`review-report.schema.json`) to the file at
@@ -9366,8 +9372,9 @@ Before the steps of each pass, qory starts the app:
 3. It starts the app container from the copy, a container of the run's image with a Docker
    daemon, which pulls the images of `images.json` first, then runs `start.command` with
    `sh -c` in `/workspace`. The app container gets the variables and secrets that the setup
-   container gets. qory waits until a connection to `start.port` opens, within what the
-   resolver left of `start.minutes`, and removes the copy.
+   container gets, the run's session secrets included, masked in its output. qory waits
+   until a connection to `start.port` opens, within what the resolver left of
+   `start.minutes`, and removes the copy.
 4. When the app started, each step's command of the pass gets `QORY_APP_ADDRESS`,
    `http://qory-app:<port>/`. The app container goes after the pass's last step.
 
@@ -9408,12 +9415,13 @@ command](../contracts/harness/v1/README.md#the-folders-of-a-steps-command).
 variable of the setup container whose name a JSON file of its inputs lists, in a top-level
 `variables` array: a file directly in `/run/qory/inputs/<type>/<name>/v<n>/`, at most 32
 names in all. A name that the setup container lacks is left out, and each value is masked
-in the step's log. The step's installs, and a step without `variables`, get none. When a
-`variables` member is not an array of variable names, or the names are more than 32, the
-step does not run and gets ``Fix `variables` in <type>/<name>/v<n>/<file>: list at most 32
-variable names.`` A value with a line break or of more than 4096 bytes ends the run with
-Forager's line, such as ``Leave <name> out of the step's variables: its value has a line
-break.``
+in the step's log; a session secret is one of those variables. The step's installs, and a
+step without `variables`, get none. When a `variables` member is not an array of variable
+names, or the names are more than 32, the step does not run and gets ``Fix `variables` in
+<type>/<name>/v<n>/<file>: list at most 32 variable names.`` A value with a line break
+reaches the agent, the setup and the app, but not a step: in a step's variables, it ends
+the run, as a value of more than 16384 bytes does, with Forager's line, such as ``Leave
+<name> out of the step's variables: its value has a line break.``
 
 **The results.** `step-results-1/source.json` names the version that the manifest came
 from, with the SHA-256 of its file. `first/<id>/` has each step's `result.json`, `log`,

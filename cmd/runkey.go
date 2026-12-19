@@ -267,13 +267,15 @@ func credentialVariables(rt runtimes.Runtime) []string {
 }
 
 // sessionCredentialVariables is qory.credential_variables of inputs.json for a session on
-// rt: [credentialVariables] of rt and credential_variables of f, forager.yaml, nil for
-// none, sorted, each name once, and [] for no name.
-func sessionCredentialVariables(rt runtimes.Runtime, f *config.Forager) []string {
+// rt: [credentialVariables] of rt, credential_variables of f, forager.yaml, nil for
+// none, and secrets, the names of the run configuration's session secrets, sorted, each
+// name once, and [] for no name.
+func sessionCredentialVariables(rt runtimes.Runtime, f *config.Forager, secrets []string) []string {
 	names := append([]string{}, credentialVariables(rt)...)
 	if f != nil {
 		names = append(names, f.CredentialVariables...)
 	}
+	names = append(names, secrets...)
 	slices.Sort(names)
 	return slices.Compact(names)
 }

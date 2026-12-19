@@ -1350,7 +1350,7 @@ lacks is left out. Each value is masked in the step's log. The step's installs, 
 step without `variables`, get none. When a `variables` member is not an array of variable
 names, or the names are more than 32, the step does not run: its `result.json` has `state`
 `stopped` and `stop` ``Fix `variables` in <type>/<name>/v<n>/<file>: list at most 32
-variable names.`` A value with a line break or of more than 4096 bytes ends the run with
+variable names.`` A value with a line break or of more than 16384 bytes ends the run with
 Forager's line, such as ``Leave <name> out of the step's variables: its value has a line
 break.``
 
@@ -1917,9 +1917,10 @@ descriptor for sets to mark a process as run by an agent, such as `CLAUDECODE`, 
 when none sets any. `qory.session_env` is the path, as the session sees it, of Forager's file
 of the session's environment, the same in every copy of the file.
 `qory.credential_variables` is always present: a sorted list of the variables that hold a
-credential, each once, `[]` for none, from the descriptor of the session's runtime and from
-`credential_variables` of `forager.yaml`; an entry is a variable's name, or a prefix that
-ends in `*`. `qory.key_shapes` is `key-shapes.json`, a file name: the file of that name is
+credential, each once, `[]` for none, from the descriptor of the session's runtime, from
+`credential_variables` of `forager.yaml` and from the names of the run's session secrets;
+an entry is a variable's name, or a prefix that ends in `*`. `qory.key_shapes` is
+`key-shapes.json`, a file name: the file of that name is
 beside `inputs.json` in the composed home, read-only, mode 0444, and contains the key shapes
 that `mask.shapes` of `forager.yaml` adds, as `{"shapes": [...]}` in the form of Forager's
 `key-shapes.schema.json`, without the default shapes. The member and the file are absent

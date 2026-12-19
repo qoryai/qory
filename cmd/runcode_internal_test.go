@@ -8,10 +8,10 @@ import (
 )
 
 // TestHiddenRunSecretsHidesAnEnrolmentCode is an error whose text contains an enrolment
-// code, qecn_, qecp_, qecg_ or qeci_ in mixed case: its text is the enrolment code's
-// phrase, and it unwraps to the error.
+// code, qecn_, qecp_, qecg_, qeci_, qecd_ or qecm_ in mixed case: its text is the
+// enrolment code's phrase, and it unwraps to the error.
 func TestHiddenRunSecretsHidesAnEnrolmentCode(t *testing.T) {
-	for _, prefix := range []string{"QeCn_", "qECP_", "QecG_", "qEcI_"} {
+	for _, prefix := range []string{"QeCn_", "qECP_", "QecG_", "qEcI_", "QeCd_", "qECM_"} {
 		inner := errors.New("dial tcp: lookup " + prefix + "x.example: no such host")
 		err := hiddenRunSecrets(inner)
 		if err == nil || err.Error() != "(a value that contains an enrolment code)" || !errors.Is(err, inner) {

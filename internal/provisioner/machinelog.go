@@ -51,8 +51,8 @@ func (c *Client) MachineEnd(ctx context.Context, dispatchID, state string) error
 
 // fitMachineLog is log as a machine log sends it: each U+0000 replaced by U+FFFD, each
 // run of bytes that is not UTF-8 replaced by one U+FFFD, and each line that contains
-// what looks like a secret, qak_, qrk_, qecr_, qecn_, qecp_, qecg_ or qeci_ in any
-// case, replaced by a fixed text.
+// what looks like a secret, qak_, qrk_, qecr_, qecn_, qecp_, qecg_, qeci_, qecd_ or
+// qecm_ in any case, replaced by a fixed text.
 // Of that, it keeps the last part such that the log is at most [MaxLog] bytes and the
 // request's body at most contracts.MaxRequest bytes, as json.Marshal writes it. It
 // steps back one whole character at a time, so the part starts at a character. When it

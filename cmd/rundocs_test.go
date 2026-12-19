@@ -140,7 +140,7 @@ func TestARunCodeWhoseAnswerQoryDoesNotRunStops(t *testing.T) {
 		{"a work item in place of a subject", codeDocuments(t, func(d map[string]any) { d["work_item"] = d["subject"]; delete(d, "subject") }), broken},
 		{"the step prebuild", codeDocuments(t, func(d map[string]any) { d["step"] = "prebuild" }), broken},
 		{"a build whose place has a secret", build(func(b map[string]any) { b["image_destination"] = "registry.example.com/qak_x" }),
-			"ask Qory Apiary's instance admin: the run's image_destination contains qak_, qrk_, qecr_, qecn_, qecp_, qecg_ or qeci_, which start a secret, and qory writes no image with them to dev.qory.run.built; the code is used"},
+			"ask Qory Apiary's instance admin: the run's image_destination contains qak_, qrk_, qecr_, qecn_, qecp_, qecg_, qeci_, qecd_ or qecm_, which start a secret, and qory writes no image with them to dev.qory.run.built; the code is used"},
 		// The schema refuses it first: CheckEnvironmentRef is a guard behind it.
 		{"a build whose environment_ref is too long", build(func(b map[string]any) { b["environment_ref"] = strings.Repeat("é", 201) }),
 			broken},

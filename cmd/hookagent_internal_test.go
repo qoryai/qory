@@ -69,7 +69,13 @@ func (c *hookCase) withAgents(t *testing.T, join func(agentJoin) (*session.Resul
 			s, err := hookJoinSpec(hookSpecParts{
 				spec: base, home: sessionHome, root: c.checkout, workflow: "review-changes", runtime: "claude",
 				launch: render.Launch{Command: "claude", HarnessHome: home.dir}, args: []string{"--agent", "harness:" + home.hook.Agent, "-p", hookPrompt},
-				deny: []string{"DEPLOY_TOKEN", "REGISTRY_TOKEN"},
+				deny: serverVariableNames(session.Applied{
+					{Name: "DEPLOY_TOKEN", From: session.FromApiary},
+					{Name: "LOG_LEVEL", From: session.FromRun},
+					{Name: "REGISTRY_TOKEN", From: session.FromRun, Lost: []session.Loss{{From: session.FromApiary, Why: session.WhyOverridden}}},
+					{Name: "SIGNING_KEY", From: session.FromSecret},
+					{Name: "TLS_KEY", From: session.FromFixed, Lost: []session.Loss{{From: session.FromSecret, Why: session.WhyFixed}}},
+				}),
 			}, home, limit)
 			if err != nil {
 				return session.SessionSpec{}, func() {}, err
@@ -88,9 +94,10 @@ func (c *hookCase) withAgents(t *testing.T, join func(agentJoin) (*session.Resul
 
 // TestAnAgentHookJoinsReadOnlyWithTheSessionsModelKey: an agent hook at the end of a session
 // joins as a session of its own, numbered 2, with its home and its prompt, the checkout and the
-// workspace read-only, the model key of session 1, no variable of the run and no After
-// command. Its reports folder is the one writable mount, outside the checkout, and the hook's
-// inputs have the path of its report there. The session's home is not bound.
+// workspace read-only, the model key of session 1, no variable of the run, no variable or
+// session secret of the server and no After command. Its reports folder is the one
+// writable mount, outside the checkout, and the hook's inputs have the path of its report
+// there. The session's home is not bound.
 func TestAnAgentHookJoinsReadOnlyWithTheSessionsModelKey(t *testing.T) {
 	hc := newHookCase(t, nil, agentHook(0))
 	joins := hc.withAgents(t, writesReport(t, `{"reviewer":"licence-reviewer","findings":[]}`), agentHook(0))
@@ -125,9 +132,10 @@ func TestAnAgentHookJoinsReadOnlyWithTheSessionsModelKey(t *testing.T) {
 	if s.ModelProviderCredentialName != "key-of-session-1" || len(s.Variables.Run) != 0 || s.After != nil || s.Timeout != 600*time.Second {
 		t.Errorf("the join's model key %q, variables %q, After %q and limit %v", s.ModelProviderCredentialName, s.Variables.Run, s.After, s.Timeout)
 	}
-	// Each of the server's variables is denied by its name, so the launch's defaults stay.
-	if !slices.Equal(s.Variables.Deny, []string{"DEPLOY_TOKEN", "REGISTRY_TOKEN"}) {
-		t.Errorf("the join denies %q, want the server's variables", s.Variables.Deny)
+	// Each of the server's variables and session secrets is denied by its name, so the
+	// launch's defaults stay.
+	if !slices.Equal(s.Variables.Deny, []string{"DEPLOY_TOKEN", "REGISTRY_TOKEN", "SIGNING_KEY", "TLS_KEY"}) {
+		t.Errorf("the join denies %q, want the server's variables and session secrets", s.Variables.Deny)
 	}
 	if next := *hc.setup.agents.next; next != 3 {
 		t.Errorf("the session that joins next is %d, want 3", next)

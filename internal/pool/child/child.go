@@ -51,8 +51,8 @@ const KeyFD = 3
 const HoldFD = KeyFD + 1
 
 // ContainsSecret reports whether v contains what starts an access key secret, a run
-// key, a run code or an enrolment code: qak_, qrk_, qecr_, qecn_, qecp_, qecg_ or
-// qeci_, in any case, as [accesskey.ContainsSecret] checks.
+// key, a run code or an enrolment code: qak_, qrk_, qecr_, qecn_, qecp_, qecg_, qeci_,
+// qecd_ or qecm_, in any case, as [accesskey.ContainsSecret] checks.
 func ContainsSecret(v string) bool {
 	return accesskey.ContainsSecret(v) || strings.Contains(strings.ToLower(v), accesskey.CodePrefixRun)
 }

@@ -296,8 +296,8 @@ func schema(name string) (*jsonschema.Schema, error) {
 var errSecretInRequest = errors.New("ask Qory Apiary's instance admin: the request contains what looks like an access key secret, a run key, a run code or an enrolment code, so it is not sent")
 
 // containsSecret reports whether s contains what looks like an access key secret, a run
-// key, a run code or an enrolment code, qak_, qrk_, qecr_, qecn_, qecp_, qecg_ or qeci_
-// in any case, as accesskey.ContainsSecret reports.
+// key, a run code or an enrolment code, qak_, qrk_, qecr_, qecn_, qecp_, qecg_, qeci_,
+// qecd_ or qecm_ in any case, as accesskey.ContainsSecret reports.
 func containsSecret(s string) bool {
 	return accesskey.ContainsSecret(s) || strings.Contains(strings.ToLower(s), accesskey.CodePrefixRun)
 }
