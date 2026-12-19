@@ -953,6 +953,9 @@ type qoryInputs struct {
 	// Commands are the commands of the checkout's qory.yaml or harness.yaml, only the keys it
 	// sets, {} for none.
 	Commands config.Commands `json:"commands"`
+	// Fetch are the fetch commands of the composed modules, in compose order, see
+	// [compose.Result.Fetch], [] for none.
+	Fetch []string `json:"fetch"`
 	// Outputs is the outputs of the run's stage, in the stage's order, as
 	// [codeRun.outputs] has them. They go to [outputsFile], see [outputsJSON], and not
 	// into inputs.json.
@@ -1581,11 +1584,14 @@ func fillWithMode(f *os.File, mode os.FileMode, data []byte) error {
 
 // withQoryMember is inputs, a JSON object, with the member [inputsMember] set to q added
 // after its last member. The bytes of inputs from its opening brace to its last member
-// stay as given, a nil map of q is written as {}, and a nil StartCommits, AgentVariables
-// or CredentialVariables as [].
+// stay as given, a nil map of q is written as {}, and a nil Fetch, StartCommits,
+// AgentVariables or CredentialVariables as [].
 func withQoryMember(inputs []byte, q qoryInputs) ([]byte, error) {
 	if q.HarnessExtensions == nil {
 		q.HarnessExtensions = map[string]any{}
+	}
+	if q.Fetch == nil {
+		q.Fetch = []string{}
 	}
 	if q.StartCommits == nil {
 		q.StartCommits = []inputCommit{}

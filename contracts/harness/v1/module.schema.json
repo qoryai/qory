@@ -122,6 +122,11 @@
         }
       }
     },
+    "fetch": {
+      "description": "The commands that fetch a tool's binaries for the version the project's dependencies installed, such as a browser for a browser test tool: each a shell command line, run in the project's folder. inputs.json lists every composed module's commands, in compose order, in qory.fetch, and the harness runs them at the start of the session; qory runs them only in the after step, after the project's install command and before its test command. Optional: a module without the key adds none.",
+      "type": "array",
+      "items": {"type": "string", "minLength": 1}
+    },
     "scope_checks": {
       "description": "The scope checks of the plans of an artifact type: for each type, one command, written to take --base <start commit> and --artifacts <folder> as its last arguments, and --inputs <inputs.json> before --base, and to exit 0 when the plan holds. The compose declares and checks them, and qory run's push step runs the check of the workflow's plan type on a fresh clone of the session's commits, before the first push. Optional: a module without the key adds none. Only a module of a run's base stack counts: a scope_checks in a module that a checkout adds has no effect. One module declares a type.",
       "type": "object",

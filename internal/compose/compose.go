@@ -241,6 +241,9 @@ type Result struct {
 	// SubmitProgram is the program of the submit step that a module declares; nil when no
 	// module declares one. [Result.SubmitProgramFor] renders it for a home.
 	SubmitProgram *SubmitProgram
+	// Fetch are the fetch commands of the modules, each module's in the order of its
+	// manifest, the modules in compose order; nil when no module declares one.
+	Fetch []string
 	// ScopeChecks are the scope checks the modules of the base stack declare, by the
 	// artifact type of a plan; nil when no module declares one. A module that a checkout
 	// adds to the base declares none that counts, since the repository under work must
@@ -514,6 +517,7 @@ func ComposeWith(p *stack.Stack, opts Options) (_ *Result, err error) {
 		if err := addSubmitProgram(res, l.Dir, root, name, m.SubmitProgram); err != nil {
 			return nil, err
 		}
+		res.Fetch = append(res.Fetch, m.Fetch...)
 		// A module that a checkout adds declares no scope check that counts.
 		if pl.Base || opts.Base == nil {
 			if err := addScopeChecks(res, l.Dir, root, name, m.ScopeChecks); err != nil {
