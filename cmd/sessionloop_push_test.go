@@ -834,3 +834,45 @@ func TestACodexInstallThatFailsInAWriteRunKeepsThePushOfSession1(t *testing.T) {
 		"qory run: the dist-tags of @openai/codex returned 403; the code is used\n")
 	lacks(t, r.out, "installed codex")
 }
+
+// TestACodexSessionThatPausesInARunWithoutSharedRunPushesBothSessions is a walled write run
+// on codex whose documents set shared_run to false: session 1 commits a file and pauses at
+// the limit of example-key-a, its push step pushes the commit, and session 2 joins on
+// example-key-b with no next-session request, commits a second file and succeeds. Both push
+// steps succeed, the branch has both commits, and the run closes succeeded, exit 0.
+func TestACodexSessionThatPausesInARunWithoutSharedRunPushesBothSessions(t *testing.T) {
+	p, requests := sharedPushRepo(t)
+	change := p.change
+	p.change = func(d map[string]any) {
+		change(d)
+		d["shared_run"] = false
+		d["run_settings"] = map[string]any{"runtime": "codex"}
+	}
+	var open session.OpenSpec
+	p.onOpen = func(o session.OpenSpec) { open = o }
+	joins := 0
+	r := p.run(t, func(d string) {
+		joins++
+		writeSessionKey(t, open, joins, []string{"example-key-a", "example-key-b"}[min(joins, 2)-1], "OPENAI_API_KEY")
+		name := []string{"first", "second"}[min(joins, 2)-1]
+		writeFile(t, filepath.Join(d, name+".txt"), name+"\n")
+		commitAll(t, d, "Add a "+name+" file")
+	}, func() (*session.Result, error) {
+		if joins == 1 {
+			return &session.Result{State: event.StatePaused, Reason: event.ReasonModelKeyLimit, Session: 1}, nil
+		}
+		return &session.Result{State: event.StateSucceeded, Session: joins}, nil
+	})
+	r.wantsClose(t, event.StateSucceeded, 0)
+	if joins != 2 || requests() != 0 {
+		t.Fatalf("%d joins and %d next-session requests, want 2 and none\n%s", joins, requests(), r.out)
+	}
+	head := p.branchHead(t)
+	if got := proxygittest.Git(t, p.bare, "log", "--format=%s", p.first+".."+head); got != "Add a second file\nAdd a first file" {
+		t.Errorf("the branch's new commits are:\n%s", got)
+	}
+	if got := r.pushSteps(); len(got) != 2 || got[0] != event.StateSucceeded || got[1] != event.StateSucceeded {
+		t.Errorf("the push steps exited %v, want two succeeded", got)
+	}
+	wants(t, r.out, "qory run: session 1 stopped: usage limit, so session 2 starts\n")
+}

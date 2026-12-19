@@ -1628,6 +1628,13 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
+- A walled Codex run from a run code, with or without `shared_run`, goes on in a new session
+  when the gateway stops a session at a model key's limit or after the model provider
+  rejected the key. The gateway picks the new session's key as it joins. The new session runs
+  the same workflow with the same inputs, a new Codex home and what is left of the time
+  limit; the conversation starts again. The run closes `paused` when a key that stopped a
+  session of the run stops one again, or when the run's record does not have the session's
+  model key name. A run without a wall closes `paused` as before.
 - The session that writes the locked checks may no longer run `git stash push
   --include-untracked -- ':/' ':!/.qory'`, in the checkout or in a change request folder.
   Run `git stash push --include-untracked -- ':/' ':!/[.]qory/*'`, which the harness

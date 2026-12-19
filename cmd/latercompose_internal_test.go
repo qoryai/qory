@@ -401,7 +401,7 @@ func copyCause(path string) string {
 // with the line that starts with its fix, and so does a capture that failed, with no
 // words of the error. Each line has at most 98 characters: a repository path that does
 // not fit is shortened, and the line after it has the full name. capture takes no commit
-// for a run with a harness document, with no shared_run, with no target_version, or whose
+// for a run with a harness document, with no later session, with no target_version, or whose
 // server sets no system or another one than the target's.
 func TestALaterTargetStopsWithNoCommit(t *testing.T) {
 	var none laterTarget
@@ -448,7 +448,7 @@ func TestALaterTargetStopsWithNoCommit(t *testing.T) {
 		{&codeRun{shared: true, target: preparation.Target{Path: "acme/site", Version: version}}, systemRun{}},
 	} {
 		var l laterTarget
-		l.capture(t.Context(), c.r, c.run, "", proxygit.Proxy{}, io.Discard)
+		l.capture(t.Context(), c.r, c.r != nil && c.r.shared, c.run, "", proxygit.Proxy{}, io.Discard)
 		if l.commit != "" || l.source != "" {
 			t.Errorf("the run %+v captured %+v", c.r, l)
 		}
@@ -565,7 +565,7 @@ func TestALaterTargetStopsOnAFailedReadCopy(t *testing.T) {
 		Reads: []preparation.Read{{System: "forge.example", Path: "acme/lib"}}}}
 	var l laterTarget
 	var fetch strings.Builder
-	l.capture(t.Context(), r, dirRun{systemRun{system: "forge.example"}, realPath(t.TempDir())}, checkout, proxygit.Proxy{}, &fetch)
+	l.capture(t.Context(), r, true, dirRun{systemRun{system: "forge.example"}, realPath(t.TempDir())}, checkout, proxygit.Proxy{}, &fetch)
 	if l.commit != version || l.failed != "acme/lib" || len(l.reads) != 0 {
 		t.Fatalf("the capture is %+v, want the target's commit and a failed acme/lib", l)
 	}
@@ -607,7 +607,7 @@ func TestALaterTargetCopiesEachReadTargetWithACommit(t *testing.T) {
 	}
 	r := &codeRun{shared: true, target: preparation.Target{System: "forge.example", Path: "acme/site", Version: version, Reads: reads}}
 	var l laterTarget
-	l.capture(t.Context(), r, dirRun{systemRun{system: "forge.example"}, runDir}, checkout, proxygit.Proxy{}, io.Discard)
+	l.capture(t.Context(), r, true, dirRun{systemRun{system: "forge.example"}, runDir}, checkout, proxygit.Proxy{}, io.Discard)
 	want := []laterRead{
 		{"acme/lib", libCommit, filepath.Join(runDir, "read-source-1")},
 		{"acme/tools", toolsCommit, filepath.Join(runDir, "read-source-3")},

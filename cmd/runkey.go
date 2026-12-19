@@ -256,6 +256,13 @@ func credentialVariables(rt runtimes.Runtime) []string {
 			names = append(names, d.Name)
 		}
 	}
+	return append(names, modelKeyVariables(rt)...)
+}
+
+// modelKeyVariables are the variables rt's model section lists a model key in, nil for a
+// runtime with none.
+func modelKeyVariables(rt runtimes.Runtime) []string {
+	var names []string
 	if m, ok := rt.(runtimes.Model); ok {
 		if model, ok := m.Model(); ok {
 			for _, k := range model.Keys {
