@@ -3003,9 +3003,9 @@ These stop it after the redemption, exit 1. The code is used, so qory needs a ne
   destinations list one entry twice`
 - `ask Qory Apiary's instance admin: the run's <member> …; the code is used`, for
   documents whose `build` has a place that `dev.qory.run.built` cannot take: one with
-  `qak_`, `qrk_`, `qecr_`, `qecn_`, `qecp_`, `qecg_` or `qeci_` in it. The schema
-  refuses every other wrong place first, one with upper-case letters among them, with
-  `it breaks documents.schema.json`
+  `qak_`, `qrk_`, `qecr_`, `qecn_`, `qecp_`, `qecg_`, `qeci_`, `qecd_` or `qecm_` in it.
+  The schema refuses every other wrong place first, one with upper-case letters among
+  them, with `it breaks documents.schema.json`
 - `set wall.image, wall.user and wall.prebuild_image in forager.yaml: qory needs them to
   build the target's image; the code is used`, for
   documents with `build`, before any container starts, which closes the run with the
@@ -9410,9 +9410,10 @@ names in all. A name that the setup container lacks is left out, and each value 
 in the step's log; a session secret is one of those variables. The step's installs, and a
 step without `variables`, get none. When a `variables` member is not an array of variable
 names, or the names are more than 32, the step does not run and gets ``Fix `variables` in
-<type>/<name>/v<n>/<file>: list at most 32 variable names.`` A value with a line break or
-of more than 16384 bytes ends the run with Forager's line, such as ``Leave <name> out of
-the step's variables: its value has a line break.``
+<type>/<name>/v<n>/<file>: list at most 32 variable names.`` A value with a line break
+reaches the agent, the setup and the app, but not a step: in a step's variables, it ends
+the run, as a value of more than 16384 bytes does, with Forager's line, such as ``Leave
+<name> out of the step's variables: its value has a line break.``
 
 **The results.** `step-results-1/source.json` names the version that the manifest came
 from, with the SHA-256 of its file. `first/<id>/` has each step's `result.json`, `log`,

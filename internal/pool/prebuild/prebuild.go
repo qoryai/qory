@@ -103,7 +103,7 @@ const (
 	textNoTarget    = buildPrefix + "The run's target is not a repository, so the build did not start\n  The target has no address on %s, the host of the run's repositories, and the build builds a repository."
 	textNoSystem    = buildPrefix + "The run's target is not a repository, so the build did not start\n  The run has no host for its repositories, and the build builds a repository."
 	textNotReported = "update qory: the build's result could not be written to the run: %v"
-	textPlaceSecret = "ask Qory Apiary's instance admin: the run's %s contains qak_, qrk_, qecr_, qecn_, qecp_, qecg_ or qeci_, which start a secret, and qory writes no image with them to dev.qory.run.built"
+	textPlaceSecret = "ask Qory Apiary's instance admin: the run's %s contains qak_, qrk_, qecr_, qecn_, qecp_, qecg_, qeci_, qecd_ or qecm_, which start a secret, and qory writes no image with them to dev.qory.run.built"
 	textPlaceCase   = "ask Qory Apiary's instance admin: the run's %s has upper-case letters, and qory writes images to dev.qory.run.built by lower-case references alone"
 	textNotServer   = buildPrefix + "set a run configuration for the run's workspace in Qory Apiary: the build runs under its policy alone, and the run's policy is %s"
 	textNotRegistry = "set pool.registry to the registry of Qory Apiary's QORY_REGISTRY, or ask its instance admin: the run's %s is not under %s"
@@ -551,8 +551,8 @@ func CheckPlaces(p Places) error {
 func checkPlaceValues(p Places) error {
 	// Each image the run reports goes into dev.qory.run.built, which takes a lower-case
 	// reference pinned by digest, of at most 255 characters before the digest, with no
-	// qak_, qrk_, qecr_, qecn_, qecp_, qecg_ or qeci_ in it: a value that the event
-	// cannot take stops the run here, before anything is built or pushed.
+	// qak_, qrk_, qecr_, qecn_, qecp_, qecg_, qeci_, qecd_ or qecm_ in it: a value that
+	// the event cannot take stops the run here, before anything is built or pushed.
 	for _, d := range p.members() {
 		image, place := d.value, d.member != "environment_image"
 		if place {

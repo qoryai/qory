@@ -83,13 +83,13 @@ metadata service, 169.254.169.254:80 or [fd00:ec2::254]:80, or the check cannot 
 While a run runs, the pool sends dispatched every 60 s. It stops the run when Qory
 Apiary ends the dispatch or the claim's max_lifetime_minutes pass. Once the run ends,
 the pool uploads the run's output as the dispatch's machine log: at most the last
-768 KiB, with each line that contains qak_, qrk_, qecr_, qecn_, qecp_, qecg_ or qeci_
-replaced. Then it reports the dispatch's machine as gone, and sends that report again
-after each failure until Qory Apiary returns a signed 204, 400, 403 or 404 to it; a
-report that has not got a signed 204, 400, 403 or 404 when the pool stops is sent
-again at its next start. It releases a claim that sets a machine type, and a claim it
-could not start. A release that fails is sent again after each failure while the pool
-runs, and at the pool's next start; no run starts for that claim. At its start, the
+768 KiB, with each line that contains qak_, qrk_, qecr_, qecn_, qecp_, qecg_, qeci_,
+qecd_ or qecm_ replaced. Then it reports the dispatch's machine as gone, and sends that
+report again after each failure until Qory Apiary returns a signed 204, 400, 403 or 404
+to it; a report that has not got a signed 204, 400, 403 or 404 when the pool stops is
+sent again at its next start. It releases a claim that sets a machine type, and a claim
+it could not start. A release that fails is sent again after each failure while the
+pool runs, and at the pool's next start; no run starts for that claim. At its start, the
 pool stops each run left from a crash of the pool. It sends SIGTERM to each process of
 the run's session, then SIGKILL to each one still there 30 s later while the run still
 holds its lock. It signals a session only when it can prove that the session belongs

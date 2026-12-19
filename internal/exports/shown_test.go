@@ -77,11 +77,11 @@ func TestARunCodePrintsAsAPhrase(t *testing.T) {
 }
 
 // TestAnEnrolmentCodePrintsAsAPhrase is a value, a git URL and a text that contain an
-// enrolment code, qecn_, qecp_, qecg_ or qeci_ in mixed case, as written or
+// enrolment code, qecn_, qecp_, qecg_, qeci_, qecd_ or qecm_ in mixed case, as written or
 // percent-encoded: each prints the enrolment code's phrase in its place.
 func TestAnEnrolmentCodePrintsAsAPhrase(t *testing.T) {
 	const phrase = "(a value that contains an enrolment code)"
-	for _, prefix := range []string{"QeCn_", "qECP_", "QecG_", "qEcI_"} {
+	for _, prefix := range []string{"QeCn_", "qECP_", "QecG_", "qEcI_", "QeCd_", "qECM_"} {
 		v := prefix + "0123456789ABCDEFGHJKMNPQRS.AAAAAAAAAAAAAAAAAAAAAA"
 		if got := exports.Value("code "+v, true); got != phrase {
 			t.Errorf("Value(%s) = %q, want %q", prefix, got, phrase)

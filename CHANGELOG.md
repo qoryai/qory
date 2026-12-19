@@ -31,7 +31,10 @@ release may change what an existing document does, and states it under Upgrading
 ### Added
 
 - Each session's `inputs.json` lists the names of the run's session secrets in
-  `qory.credential_variables`, so the harness treats those variables as credentials.
+  `qory.credential_variables`, so the harness treats those variables as credentials. The
+  secrets also reach the app and the steps that name them; an agent hook's session gets
+  none. When a session secret takes the place of an `--env` value, `qory run` says
+  `<host> sets it`.
 - A `run_again` point of a verdict may have `variables`, the names of 1 to 32 run variables
   that a check needed and the run did not have, so Qory Apiary can ask a person to set
   them. `qory run verdict --points` takes it; an `answer` or `go_back` point has none.
@@ -2721,12 +2724,12 @@ release may change what an existing document does, and states it under Upgrading
   it stops the run when Qory Apiary ends the dispatch or the claim's
   `max_lifetime_minutes` pass. Once the run ends, the pool uploads the run's output as
   the dispatch's machine log, once: at most the last 768 KiB, with each line that
-  contains `qak_`, `qrk_`, `qecr_`, `qecn_`, `qecp_`, `qecg_` or `qeci_` replaced. If the
-  upload fails, the pool logs a line, and the run's end does not change. After the
-  machine log, the pool reports the dispatch's machine as gone, the machine end `gone`,
-  so Qory Apiary frees the dispatch's slot of the node pool once the dispatch ended, not
-  `max_lifetime_minutes` and 60 minutes later. It also sends `gone`, with no run
-  started, for a dispatch whose first dispatched gets 410 `gone` or 409
+  contains `qak_`, `qrk_`, `qecr_`, `qecn_`, `qecp_`, `qecg_`, `qeci_`, `qecd_` or `qecm_`
+  replaced. If the upload fails, the pool logs a line, and the run's end does not change.
+  After the machine log, the pool reports the dispatch's machine as gone, the machine end
+  `gone`, so Qory Apiary frees the dispatch's slot of the node pool once the dispatch
+  ended, not `max_lifetime_minutes` and 60 minutes later. It also sends `gone`, with no
+  run started, for a dispatch whose first dispatched gets 410 `gone` or 409
   `lease_expired`, and for one whose release gets 409 `machine_exists`. A `gone` that
   fails is sent again after a wait that doubles from 1 s to 60 s, or after a 429's
   `Retry-After`, until Qory Apiary returns a signed 204, 400, 403 or 404, after which
@@ -2751,15 +2754,15 @@ release may change what an existing document does, and states it under Upgrading
   `run_config`. With `prebuilds`, `harness_ref` or `harness_path` in it, qory stops
   with `Remove the key, or rename it to one forager.yaml reads.`, then `Key "<key>" is not
   one forager.yaml reads.` and `It is at line <n> of <file>.`
-- qory treats an enrolment code, `qecn_`, `qecp_`, `qecg_` or `qeci_` in any letter case,
-  as a secret, as it treats `qak_`, `qrk_` and `qecr_`. Where qory prints a phrase in
-  place of a value or a name that contains one of those, it prints "(a value that
-  contains an enrolment code)" or "(a name that contains an enrolment code)" for one that
-  contains an enrolment code and none of the other three: in the rows of `qory config`,
-  the refusals and the compose output among them. The log of `qory run pool` writes
-  `[hidden]` in place of a message or value that contains one, the pool leaves out a
-  line of a run's output that contains one, and it sends Qory Apiary no request that
-  contains one.
+- qory treats an enrolment code, `qecn_`, `qecp_`, `qecg_`, `qeci_`, `qecd_` or `qecm_` in
+  any letter case, as a secret, as it treats `qak_`, `qrk_` and `qecr_`. Where qory prints
+  a phrase in place of a value or a name that contains one of those, it prints "(a value
+  that contains an enrolment code)" or "(a name that contains an enrolment code)" for one
+  that contains an enrolment code and none of the other three: in the rows of
+  `qory config`, the refusals and the compose output among them. The log of
+  `qory run pool` writes `[hidden]` in place of a message or value that contains one, the
+  pool leaves out a line of a run's output that contains one, and it sends Qory Apiary no
+  request that contains one.
 - `qory run` composes the harness before the agent starts, as `qory harness compose`
   does, into the same home, and takes its `-f`/`--file`, `--model` and `--tier`. It prints
   `qory run: composed <n> entries from <m> modules for <runtime>` on stderr. You no longer
@@ -3532,7 +3535,8 @@ release may change what an existing document does, and states it under Upgrading
   line, and a key of an `exclude` or `only` block as "the name at line N". A refusal of
   the YAML decoder that contains such a secret keeps the words qory writes in front of it,
   as for `target.runtime`, unless those words contain one too. A name that contains none
-  of `qak_`, `qrk_`, `qecr_`, `qecn_`, `qecp_`, `qecg_` and `qeci_` prints as before.
+  of `qak_`, `qrk_`, `qecr_`, `qecn_`, `qecp_`, `qecg_`, `qeci_`, `qecd_` and `qecm_`
+  prints as before.
 - qory prints "(a value that contains an access key secret)" or "(a value that contains
   a run key)" in place of a value that contains `qak_` or `qrk_`, in any letter case: an
   env value, a `harness.launch` command, a `worktree.run.add` or `worktree.run.remove`
