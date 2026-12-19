@@ -137,74 +137,74 @@ func TestTheLoadOfPushChecksStopsWithItsLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
-		name         string
-		run          runAPIOnly
-		unread       bool
-		noWall       bool
-		docker       *wall.Docker
-		image        string
-		controlPlane bool
-		want         string
-		fromCode     string
+		name       string
+		run        runAPIOnly
+		unread     bool
+		noWall     bool
+		docker     *wall.Docker
+		image      string
+		fromApiary bool
+		want       string
+		fromCode   string
 	}{
-		{name: "no control plane", run: runAPIOnly{err: closed}},
+		{name: "not from Qory Apiary", run: runAPIOnly{err: closed}},
 		{
-			name:         "a run API that fails",
-			run:          runAPIOnly{err: closed},
-			controlPlane: true,
-			want:         "Open the run through a gateway that sends the run API address, and run again.\n  The push checks read the artifacts through the run API, which failed: Open another run to reach the run API: this run is closed.",
-			fromCode:     "Take the work item in again in Qory Apiary, through a gateway that sends the run API address.\n  The push checks read the artifacts through the run API, which failed: Open another run to reach the run API: this run is closed; the code is used",
+			name:       "a run API that fails",
+			run:        runAPIOnly{err: closed},
+			fromApiary: true,
+			want:       "Open the run through a gateway that sends the run API address, and run again.\n  The push checks read the artifacts through the run API, which failed: Open another run to reach the run API: this run is closed.",
+			fromCode:   "Take the work item in again in Qory Apiary, through a gateway that sends the run API address.\n  The push checks read the artifacts through the run API, which failed: Open another run to reach the run API: this run is closed; the code is used",
 		},
 		{
-			name:         "a bad address",
-			run:          runAPIOnly{base: "ftp://run-api.qory.invalid/v1/runs/r1"},
-			controlPlane: true,
-			want:         "Update the run's gateway, and run again.\n  The run API address that the gateway sent is not one the push checks can use: Set the run API's base URL to http://run-api.qory.invalid/v1/runs/<run id>. It needs http or https and no user, query or fragment. The value without those is \"ftp://run-api.qory.invalid/v1/runs/r1\".",
+			name:       "a bad address",
+			run:        runAPIOnly{base: "ftp://run-api.qory.invalid/v1/runs/r1"},
+			fromApiary: true,
+			want:       "Update the run's gateway, and run again.\n  The run API address that the gateway sent is not one the push checks can use: Set the run API's base URL to http://run-api.qory.invalid/v1/runs/<run id>. It needs http or https and no user, query or fragment. The value without those is \"ftp://run-api.qory.invalid/v1/runs/r1\".",
 			fromCode: `Update the run's gateway, then take the work item in again in Qory Apiary.
   The run API address that the gateway sent is not one the push checks can use: Set the run API's base URL to http://run-api.qory.invalid/v1/runs/<run id>. It needs http or https and no user, query or fragment. The value without those is "ftp://run-api.qory.invalid/v1/runs/r1"; the code is used`,
 		},
 		{
-			name:         "a wall that is not docker",
-			noWall:       true,
-			controlPlane: true,
-			want:         "Set wall.adapter to docker, and run again.\n  The push checks of " + home + " run in containers of the docker wall alone.",
-			fromCode:     "Set wall.adapter to docker, then take the work item in again in Qory Apiary.\n  The push checks of " + home + " run in containers of the docker wall alone; the code is used",
+			name:       "a wall that is not docker",
+			noWall:     true,
+			fromApiary: true,
+			want:       "Set wall.adapter to docker, and run again.\n  The push checks of " + home + " run in containers of the docker wall alone.",
+			fromCode:   "Set wall.adapter to docker, then take the work item in again in Qory Apiary.\n  The push checks of " + home + " run in containers of the docker wall alone; the code is used",
 		},
 		{
-			name:         "no folder",
-			run:          runAPIOnly{base: goodAPI, dir: gone},
-			docker:       &wall.Docker{Command: present},
-			image:        "registry.example/agent:1",
-			controlPlane: true,
-			want:         "Check the folder of the push checks' files, and run again.\n  The folder is " + folder + ", and making it failed: " + folderCause + ".",
-			fromCode:     "Check the folder of the push checks' files, then take the work item in again in Qory Apiary.\n  The folder is " + folder + ", and making it failed: " + folderCause + "; the code is used",
+			name:       "no folder",
+			run:        runAPIOnly{base: goodAPI, dir: gone},
+			docker:     &wall.Docker{Command: present},
+			image:      "registry.example/agent:1",
+			fromApiary: true,
+			want:       "Check the folder of the push checks' files, and run again.\n  The folder is " + folder + ", and making it failed: " + folderCause + ".",
+			fromCode:   "Check the folder of the push checks' files, then take the work item in again in Qory Apiary.\n  The folder is " + folder + ", and making it failed: " + folderCause + "; the code is used",
 		},
 		{
-			name:         "another engine",
-			run:          runAPIOnly{base: goodAPI},
-			docker:       otherEngine,
-			controlPlane: true,
-			want:         "Switch the engine back to the one the run started on, and run again.\n  The push checks would run on the engine \"id-b\", and the run's containers are on the engine \"id-a\".",
+			name:       "another engine",
+			run:        runAPIOnly{base: goodAPI},
+			docker:     otherEngine,
+			fromApiary: true,
+			want:       "Switch the engine back to the one the run started on, and run again.\n  The push checks would run on the engine \"id-b\", and the run's containers are on the engine \"id-a\".",
 			fromCode: `Take the work item in again in Qory Apiary, and do not switch the engine while that run starts.
   The push checks would run on the engine "id-b", and the run's containers are on the engine "id-a"; the code is used`,
 		},
 		{
-			name:         "an engine whose id cannot be read",
-			run:          runAPIOnly{base: goodAPI},
-			docker:       noIDEngine,
-			controlPlane: true,
-			want:         "Switch the engine back to the one the run started on, and run again.\n  The push checks would run on the engine with no id, and the run's containers are on the engine \"id-a\".",
+			name:       "an engine whose id cannot be read",
+			run:        runAPIOnly{base: goodAPI},
+			docker:     noIDEngine,
+			fromApiary: true,
+			want:       "Switch the engine back to the one the run started on, and run again.\n  The push checks would run on the engine with no id, and the run's containers are on the engine \"id-a\".",
 			fromCode: `Take the work item in again in Qory Apiary, and do not switch the engine while that run starts.
   The push checks would run on the engine with no id, and the run's containers are on the engine "id-a"; the code is used`,
 		},
 		{
-			name:         "no default image",
-			run:          runAPIOnly{base: goodAPI},
-			docker:       &wall.Docker{Command: noImage},
-			image:        "registry.example/agent:1",
-			controlPlane: true,
-			want:         "Pull the wall's default image onto this machine, and run again.\n  Push checks run in it, and the engine does not have the image registry.example/agent:1.",
-			fromCode:     "Pull the wall's default image, then take the work item in again in Qory Apiary.\n  Push checks run in it, and the engine does not have the image registry.example/agent:1; the code is used",
+			name:       "no default image",
+			run:        runAPIOnly{base: goodAPI},
+			docker:     &wall.Docker{Command: noImage},
+			image:      "registry.example/agent:1",
+			fromApiary: true,
+			want:       "Pull the wall's default image onto this machine, and run again.\n  Push checks run in it, and the engine does not have the image registry.example/agent:1.",
+			fromCode:   "Pull the wall's default image, then take the work item in again in Qory Apiary.\n  Push checks run in it, and the engine does not have the image registry.example/agent:1; the code is used",
 		},
 		{
 			name:     "push checks that do not read",
@@ -228,7 +228,7 @@ func TestTheLoadOfPushChecksStopsWithItsLine(t *testing.T) {
 				spec.Wall = &wall.Docker{}
 			}
 			for fromCode, want := range map[bool]string{false: c.want, true: c.fromCode} {
-				checker, err := pushChecker(context.Background(), c.run, home, "r1", spec, c.controlPlane, fromCode)
+				checker, err := pushChecker(context.Background(), c.run, home, "r1", spec, c.fromApiary, fromCode)
 				if checker != nil {
 					t.Errorf("from a run code %v: checker %v, want none", fromCode, checker)
 				}

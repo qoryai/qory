@@ -1068,7 +1068,7 @@ raises the finding of such a criterion whatever the verification records.
 
 A questions document records every question of a work item and its answer or a run's
 decision, one document per work item and at most 1 MiB. The agent adds, decides, withdraws
-or reopens questions with `qory artifact push questions`, and the control plane writes the
+or reopens questions with `qory artifact push questions`, and Qory Apiary writes the
 answers. A question has 0 to
 4 options. The agent sets `recommended` to `true` on the option it recommends, on at most
 one option of a question. An answer has
@@ -1130,7 +1130,7 @@ answer keeps `decision` too. This is version 1 of the format ([questions.schema.
 
 A review comments document records the members' review comments on a work item's artifact
 versions, such as a proposal, or on the whole round of a run, and the replies to them, one
-document per work item and at most 1 MiB. The control plane writes the members' review
+document per work item and at most 1 MiB. Qory Apiary writes the members' review
 comments and replies. A version that a run pushes only adds the run's reply to any of the
 open review comments, at most one reply to each, and closes each review comment it adds a
 reply to: it changes no member's text, drops no id and adds no review comment. A closed
@@ -2033,8 +2033,8 @@ run writes the cause as a line on its stderr: the fetch of the artifacts fails, 
 of a fetched version are one file on this machine, the engine is not reachable or does
 not create the container, the engine does not have the image of the checks, or a
 temporary folder cannot be made. Node is needed only by a check whose program uses it: Qory's agent
-image, and every image built FROM it, has it. A run without a wall, or without a control
-plane, runs no check, and outside a run `qory artifact push` keeps the files in
+image, and every image built FROM it, has it. A run without a wall, or not from Qory
+Apiary, runs no check, and outside a run `qory artifact push` keeps the files in
 `.qory/artifacts` and runs no check.
 
 A module's tree contains these entry kinds:
@@ -3205,7 +3205,7 @@ wall:                            # the container the runtime starts in; absent: 
 | `wall.user` | `qory run`'s | the `uid:gid` the container runs as. qory must run as an ordinary user whose uid is the wall user's uid, so root is refused |
 | `wall.mounts` | none | what the container sees of the machine beside the checkout and the composed home, each at the same path as on the machine: an absolute path, with `:ro` after it for one the container cannot change; `--mount` adds to them. A socket, or a directory containing a container runtime's, is refused |
 | `wall.cpus`, `wall.memory`, `wall.pids_limit`, `wall.shm_size` | the engine's | what the container may use, as `docker run`'s flags of those names read them: `3.5`, `14g`, `4096`, `2g`. A flag of the same name sets another for one run |
-| `wall.setup` | `outside` | where the setup of a run from a control plane whose run configuration lists repositories runs, after qory fetched them and composed the harness, before the agent starts: `outside`, in a separate container of the run's image on the wall's network, which runs until the run closes, or until qory removes it: on a read run (docs/run.md, §Read workflows) before the agent starts, and on a run with a push step (docs/run.md, §The push step of a write run) before that step, or `inside`, in the agent's container. The setup is one `setup` step, `prepare`: it adds the files of a prebuilt image's copy of the repository and runs the repository's `postCreateCommand` and `postStartCommand`. Outside, the setup container gets the working folder, the agent's container's limits, the wall's proxy and authority variables, the run's placeholders, and the agent's variables from sources 2 to 5 of [a run's variables](../../../docs/run.md#a-runs-variables), with the same deny lists, `QORY_RUN_SYSTEM` and `QORY_RUN_REPOSITORIES` among them; a service that a setup command starts keeps running there, and the agent reaches it by the name `qory-setup`. A read run's agent cannot reach such a service. A setup command that exits otherwise than 0 fails the run before the agent starts |
+| `wall.setup` | `outside` | where the setup of a run from Qory Apiary whose run configuration lists repositories runs, after qory fetched them and composed the harness, before the agent starts: `outside`, in a separate container of the run's image on the wall's network, which runs until the run closes, or until qory removes it: on a read run (docs/run.md, §Read workflows) before the agent starts, and on a run with a push step (docs/run.md, §The push step of a write run) before that step, or `inside`, in the agent's container. The setup is one `setup` step, `prepare`: it adds the files of a prebuilt image's copy of the repository and runs the repository's `postCreateCommand` and `postStartCommand`. Outside, the setup container gets the working folder, the agent's container's limits, the wall's proxy and authority variables, the run's placeholders, and the agent's variables from sources 2 to 5 of [a run's variables](../../../docs/run.md#a-runs-variables), with the same deny lists, `QORY_RUN_SYSTEM` and `QORY_RUN_REPOSITORIES` among them; a service that a setup command starts keeps running there, and the agent reaches it by the name `qory-setup`. A read run's agent cannot reach such a service. A setup command that exits otherwise than 0 fails the run before the agent starts |
 | `session.run.timeout` | none | how long a runtime may run, a duration such as `5h30m`. At the limit Forager stops it, `dev.qory.run.exited` contains `reason: timeout`, and `qory run` exits 124. `--timeout` sets another for one run, and `--timeout 0` none |
 | `session.run.stop_signal` | the runtime's descriptor's, else `SIGTERM` | the signal that requests a runtime to stop when Forager stops it, at the limit or on a signal to `qory run`: `SIGTERM`, `SIGINT`, `SIGHUP`, `SIGQUIT`, `SIGUSR1` or `SIGUSR2`. Runtimes differ in what a signal means, one closes its session on SIGINT and drops it on SIGTERM, so the runtime's descriptor defines which and the machine may set another; `--stop-signal` sets another for one run |
 | `session.run.stop_grace` | the runtime's descriptor's, else `10s` | how long a runtime gets between the stop signal and SIGKILL; `--stop-grace` sets another |

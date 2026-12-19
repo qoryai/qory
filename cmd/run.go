@@ -628,7 +628,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			if server != nil {
 				apiary = server.URL
 			}
-			wallEnv := runWallEnv{setupContainer: func() bool { return spec.setupContainer }, controlPlane: remote || id != nil}
+			wallEnv := runWallEnv{setupContainer: func() bool { return spec.setupContainer }, fromApiary: remote || id != nil}
 			if conf.Forager != nil && conf.Forager.Wall != nil {
 				wallEnv.file, wallEnv.names = conf.Forager.File, conf.Forager.Wall.Env
 			}
@@ -1649,7 +1649,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				}
 				return err
 			}
-			controlPlane := remote || server != nil && !local
+			fromApiary := remote || server != nil && !local
 			// makeCopy makes the copy of a walled run that may write, see [startCopy], within the
 			// run's setup: the working folder's state is that of its commit at HEAD.
 			makeCopy := func() error {
@@ -1663,8 +1663,8 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					return &runLineError{codeLine(err)}
 				}
 				cleanups = append(cleanups, func() { copied.done(said) })
-				// .qory/artifacts is the store only outside a control plane.
-				if !controlPlane {
+				// .qory/artifacts is the store only outside a run from Qory Apiary.
+				if !fromApiary {
 					if err := copied.artifactsIn(setupCtx, said); err != nil {
 						return &runLineError{codeLine(err)}
 					}
@@ -1745,8 +1745,8 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// harness is hidden prints lines that show names in place of addresses. Once the
 			// stack proxy closes, the compose step installs the session's runtime, see
 			// [installWork], so the step's log has the install's lines and its error. Both
-			// proxies close before the session joins; Join closes them too. A run with no
-			// control plane opens neither, and composes with the person's git. A run from a
+			// proxies close before the session joins; Join closes them too. A run not from Qory
+			// Apiary opens neither, and composes with the person's git. A run from a
 			// run code fetches its documents' target and read targets, never the run
 			// configuration's list, and the target's repository at target_version when the
 			// documents set one. A run of a work item at that
@@ -2439,7 +2439,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				}
 				if walled {
 					enter(stepPushChecks)
-					done, err := checks.next(laterCtx, run, at.home, spec.RunID, &spec, controlPlane)
+					done, err := checks.next(laterCtx, run, at.home, spec.RunID, &spec, fromApiary)
 					cleanups = append(cleanups, done)
 					if err != nil {
 						return &runLineError{input(err)}
@@ -2618,7 +2618,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				}
 				// The steps before the session run beside the setup container, which goes after
 				// them, once, also in a read run; then the session's artifact folder is emptied.
-				// A run from a run code always has a control plane, so the emptied folder holds
+				// A run from a run code is always from Qory Apiary, so the emptied folder holds
 				// no person's artifacts to copy in again. With the manifest's start, the setup
 				// container goes before the first step instead: Forager starts no app beside
 				// it, since the app's pulls get the run's credentials.
@@ -2674,7 +2674,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			case errors.As(prepErr, &buildPast):
 				return buildTimedOut(buildPast)
 			case errors.As(prepErr, &buildClosed):
-				// The control plane closed the run during the build: the run ends as a
+				// Qory Apiary closed the run during the build: the run ends as a
 				// session's run that it closed does, with the build where the runtime would be.
 				closeRun(sessionOutcome(buildClosed.res, nil))
 				lines.done(func(kind int) bool { return kind == heldRunEnds })
@@ -3141,7 +3141,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// a container of the run could not be removed at some point of the run.
 			trusted := closed != nil && !closed.WallKept
 			artifactsBack := true
-			if copied != nil && !copied.readOnly && trusted && !controlPlane {
+			if copied != nil && !copied.readOnly && trusted && !fromApiary {
 				artifactsBack = copied.artifactsBack(backCtx, said)
 			}
 			if afterClose && trusted {
@@ -4214,7 +4214,7 @@ func enclose(spec *runSpec, r *config.Forager, o wallOptions, selected string, f
 	spec.Exec = append([]string{wall.HelperPath}, execArgs...)
 	// The setup commands of a run whose run configuration lists repositories run
 	// outside, in the setup container, unless wall.setup is inside: see [runSetup]. Only
-	// a run from a control plane gets repositories, so only its run.started has setup.
+	// a run from Qory Apiary gets repositories, so only its run.started has setup.
 	spec.setupWhere = section.Setup
 	if spec.setupWhere == "" {
 		spec.setupWhere = config.SetupOutside
@@ -4279,7 +4279,7 @@ func unusedEnv(report io.Writer, serverURL string, wallEnv runWallEnv) func(sess
 					given = v.Name
 				}
 				shown := accesskey.ShownName(given, false)
-				fmt.Fprintln(report, unusedLine(shown, whyUnused(v.Name, shown, v.From, l.Why, host, wallEnv.controlPlane)))
+				fmt.Fprintln(report, unusedLine(shown, whyUnused(v.Name, shown, v.From, l.Why, host, wallEnv.fromApiary)))
 			}
 		}
 	}
@@ -4289,13 +4289,13 @@ func unusedEnv(report io.Writer, serverURL string, wallEnv runWallEnv) func(sess
 // forager.yaml it is in, and names, its names in order. setupContainer reports whether
 // the run's setup container got the run's variables: Forager then prints the fix for a
 // forge token or a model key passed without AGENT_ itself. Nil reports false.
-// controlPlane reports whether the run is from a control plane, which keeps the run's
-// model keys; a run with no control plane has them in forager.yaml.
+// fromApiary reports whether the run is from Qory Apiary, which keeps the run's
+// model keys; a run not from Qory Apiary has them in forager.yaml.
 type runWallEnv struct {
 	file           string
 	names          []string
 	setupContainer func() bool
-	controlPlane   bool
+	fromApiary     bool
 }
 
 // notAgentLine is the text qory run prints for l, a value of v that Forager left out of
@@ -4359,7 +4359,7 @@ func notAgentLine(v session.AppliedVariable, l session.Loss, noticed map[string]
 	case session.WhyNotAgent:
 		why = session.WhyDenied
 	}
-	return unusedLine(shown, whyUnused(v.Name, shown, v.From, why, host, wallEnv.controlPlane))
+	return unusedLine(shown, whyUnused(v.Name, shown, v.From, why, host, wallEnv.fromApiary))
 }
 
 // unusedLine is the line for the value of --env passed by shown that is not used, with
@@ -4377,8 +4377,8 @@ func unusedLine(shown, why string) string {
 // name denied that Forager's deny list does not list, nor refuse after AGENT_, is on a
 // list of the runtime's: its deny list or its model overrides, as qory sets no other. A
 // model endpoint whose host no model key has names where to add one: Qory Apiary for a
-// run from a control plane, else forager.yaml.
-func whyUnused(name, shown, from, why, host string, controlPlane bool) string {
+// run from Qory Apiary, else forager.yaml.
+func whyUnused(name, shown, from, why, host string, fromApiary bool) string {
 	switch why {
 	case session.WhyDenied:
 		if _, fault, err := config.CheckAgentName(config.AgentPrefix + name); err == nil && fault == config.AgentNameFine {
@@ -4397,7 +4397,7 @@ func whyUnused(name, shown, from, why, host string, controlPlane bool) string {
 		return "the " + from + " value wins"
 	case session.WhyEndpointUncovered:
 		place := "under gateway.credentials in " + config.ForagerFileName
-		if controlPlane {
+		if fromApiary {
 			place = "in Qory Apiary"
 		}
 		return "the run has no model key for its host. Add a model key for that host " + place + ", or leave " + shown + " out"

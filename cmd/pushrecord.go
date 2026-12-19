@@ -158,10 +158,10 @@ func linkResponse(err error) (status int, text, from string, ok bool) {
 // with the code of the end. The gateway's 410 has From gateway for each code of
 // [server.EndCodes]: run_closed, stopped (the run's starter ended it), session_lost and
 // batch_refused. A 410 of Qory Apiary never arrives as a 410: the gateway returns it as 502
-// control_plane_unavailable. A 409 run_ended with From gateway ends no run. An error that
+// apiary_unavailable. A 409 run_ended with From gateway ends no run. An error that
 // wraps [session.ErrRunClosed] is the line with the code run_closed, checked last, so the
-// code of a 410 or the line of a 409 run_ended wins. An error of an open run with no control
-// plane does not wrap it, and is no end.
+// code of a 410 or the line of a 409 run_ended wins. An error of an open run not from Qory
+// Apiary does not wrap it, and is no end.
 func runEndedLine(err error) (line string, ended bool) {
 	if end, over := server.Ended(err); over {
 		if end.From == accesskey.FromApiary {

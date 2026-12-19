@@ -212,7 +212,7 @@ func TestARunKeyFetchesGitSourcesOverHTTPSOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const cause = ".\n  A run from a control plane fetches git sources only over https, through the run's gateway; "
+	const cause = ".\n  A run from Qory Apiary fetches git sources only over https, through the run's gateway; "
 	for _, c := range []struct{ name, url, why string }{
 		{"a local path", local, cause + local + " is a folder of this machine."},
 		{"a file URL", "file://" + local, cause + "file://" + local + " is a folder of this machine."},
@@ -261,7 +261,7 @@ func TestARunKeyExtendsAGitStackOverHTTPSOnly(t *testing.T) {
 	}
 
 	out, err, n := inCheckoutRun(t, "claude")
-	want := "use an https URL for " + url + " in qory.yaml.\n  A run from a control plane fetches git sources only over https, through the run's gateway; " + url + " is a folder of this machine."
+	want := "use an https URL for " + url + " in qory.yaml.\n  A run from Qory Apiary fetches git sources only over https, through the run's gateway; " + url + " is a folder of this machine."
 	if err == nil || err.Error() != want || cmd.ExitCode(err) != cmd.ExitInput {
 		t.Errorf("%v (exit %d), want %q\n%s", err, cmd.ExitCode(err), want, out)
 	}

@@ -233,7 +233,7 @@ cat /tmp/upstream.jsonl
 
 // walledGuard runs a walled Codex run from a run code that only reads, behind a real wall
 // on this machine's engine, with Codex at [realCodexVersion] and the packages given in
-// the image, at a gateway of Forager's in this process whose control plane has a fake API
+// the image, at a gateway of Forager's in this process whose fake Qory Apiary has a fake API
 // key for the stub upstream, scripted with script. The hello stack has the files extra,
 // and stackFile, when not nil, changes the stack's file. It runs t in a separate test
 // binary, as [TestARealWalledCodexRunReachesTheModelThroughTheGateway] does, and needs

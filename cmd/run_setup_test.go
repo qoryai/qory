@@ -16,7 +16,7 @@ import (
 	"github.com/qoryai/qory/internal/proxygit/proxygittest"
 )
 
-// setupRun is what a walled run from a control plane that lists repositories came to:
+// setupRun is what a walled run from Qory Apiary that lists repositories came to:
 // the specs its SetupEnv, its Setup and its session's join got, its output, its error,
 // the outcomes its close got and the calls the run got.
 type setupRun struct {
@@ -87,7 +87,7 @@ var prepareCommand = []session.SetupCommand{
 	{Name: "prepare", Args: []string{wall.HelperPath, "run", "prepare"}},
 }
 
-// TestAWalledRunSetsUpOutsideWithTheJoinsPlaces is a walled run from a control plane
+// TestAWalledRunSetsUpOutsideWithTheJoinsPlaces is a walled run from Qory Apiary
 // that lists acme/shop, with wall.setup absent and set to outside: once qory run fetched
 // the repository and composed the harness, SetupEnv gets the session's spec as the join
 // gets it, and the run's Setup gets one command, prepare, which runs qory run prepare
@@ -135,7 +135,7 @@ func TestAWalledRunSetsUpOutsideWithTheJoinsPlaces(t *testing.T) {
 	}
 }
 
-// TestAWalledRunSetsUpInsideTheWall is a walled run from a control plane that lists
+// TestAWalledRunSetsUpInsideTheWall is a walled run from Qory Apiary that lists
 // acme/shop, with wall.setup inside: the run's Setup is not called, and the session that
 // joins has the setup command prepare, run through qory run setup-command from the qory
 // inside.
@@ -157,7 +157,7 @@ func TestAWalledRunSetsUpInsideTheWall(t *testing.T) {
 	}
 }
 
-// TestAWalledRunWithNoRepositoriesHasNoSetup is a walled run from a control plane whose
+// TestAWalledRunWithNoRepositoriesHasNoSetup is a walled run from Qory Apiary whose
 // run configuration lists no repositories, outside and inside: nothing is fetched, the
 // run's Setup is not called, and the session that joins has no setup commands.
 func TestAWalledRunWithNoRepositoriesHasNoSetup(t *testing.T) {

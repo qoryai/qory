@@ -178,7 +178,7 @@ func TestARealWalledCodexRunStopsOnALinkAtEtcCodex(t *testing.T) {
 // TestARealWalledCodexContinuationResumesInItsFreshHome is the continuation of a paused
 // Codex run, from a run code that only reads, behind a real wall on this machine's
 // engine, with the stub [stubResumedCodex] as Codex in the image, at a gateway whose
-// control plane has the paused run's resume. Forager writes the paused run's transcript
+// fake Qory Apiary has the paused run's resume. Forager writes the paused run's transcript
 // into the run's fresh Codex home, the folder mounted writable at
 // /var/lib/qory-codex-home, at the paused run's path below sessions/, before Codex
 // starts, and starts codex exec with --sandbox danger-full-access after exec and resume

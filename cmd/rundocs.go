@@ -165,7 +165,7 @@ type codeRun struct {
 	// takes their folders from target.Listed.
 	changeRequests []changeRequestEntry
 	// refused is the refusal of documents that the run opens for and then closes failed with
-	// run_documents_invalid before its first session, so the control plane shows why: a change
+	// run_documents_invalid before its first session, so Qory Apiary shows why: a change
 	// request or a write place that the run cannot write to. nil for none.
 	refused error
 	// writePlace is the documents' write_place, nil for none: its ref is the branch of the

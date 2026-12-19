@@ -39,7 +39,7 @@ const (
 // without a repository: it sets r.snapshot and r.runNumber from the work item snapshot of
 // GET /work-item, and stops on an output type that is not a name, as such a type becomes a
 // path of the outbox. It reads nothing for a run that is not from a run code or has no work
-// item, for a run with no run API, which has no control plane to store an output in, and
+// item, for a run with no run API, which has no Qory Apiary to store an output in, and
 // for a server with the feature workflow_model off. Each error ends with
 // [codeUsed]. The read ends at deadline, the end of the run's setup, and has no such end
 // when deadline is zero.

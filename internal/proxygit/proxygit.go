@@ -2,7 +2,7 @@
 // machine through a run's host proxy or stack proxy: a loopback forwarder Forager starts
 // for the run, with a password. qory fetches a run's repositories through the host
 // proxy, which the gateway behind it adds each token to, and the git sources of its
-// harness through the stack proxy, in a run from a control plane, so no token is on
+// harness through the stack proxy, in a run from Qory Apiary, so no token is on
 // this machine.
 //
 // Such a git reads no configuration of the person's or the system's, no credential

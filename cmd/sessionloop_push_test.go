@@ -493,13 +493,13 @@ func TestASharedRunWithNoRunAPISetsNoCheck(t *testing.T) {
 		answers: []string{laterAnswer(2, "claude", "example-provider-2", 30)},
 		nowhere: func(n *cmd.Nowhere) {
 			n.RunAPIErr = func() error {
-				return errors.New("Open the run through a gateway with a control plane to reach the run API: this run has none, so it has no QORY_RUN_API.")
+				return errors.New("Open the run through a gateway linked to Qory Apiary to reach the run API: this run was opened without Qory Apiary, so it has no QORY_RUN_API.")
 			}
 			n.SetRunAPICheck = func(func(context.Context, session.RunAPIRequest) (*session.RunAPIRefusal, error)) error {
 				mu.Lock()
 				defer mu.Unlock()
 				sets++
-				return errors.New("Open the run at a gateway with a control plane to check its run API: the run has no run API.")
+				return errors.New("Open the run at a gateway linked to Qory Apiary to check its run API: the run has no run API.")
 			}
 		},
 	})

@@ -171,9 +171,9 @@ func TestAReportThatMayNotHaveArrivedIsSentAgain(t *testing.T) {
 			}
 			return false
 		}, waits: []time.Duration{time.Second}, atApiary: 2},
-		"gateway 502 control_plane_unavailable twice": {gateway: func(n int) error {
+		"gateway 502 apiary_unavailable twice": {gateway: func(n int) error {
 			if n <= 2 {
-				return cmd.GatewayRefusal(http.StatusBadGateway, "control_plane_unavailable")
+				return cmd.GatewayRefusal(http.StatusBadGateway, "apiary_unavailable")
 			}
 			return nil
 		}, waits: []time.Duration{time.Second, 2 * time.Second}, atApiary: 1},
@@ -339,7 +339,7 @@ func TestAReportThatGetsAnother4xxEndsTheRunAtOnce(t *testing.T) {
 }
 
 // TestWhatTheGatewayDoesNotPassOnIsA502AndIsSentAgain is Qory Apiary's 401 and 410: the gateway
-// returns each as 502 control_plane_unavailable, so the report is sent 4 times, after 1 s, 2 s and
+// returns each as 502 apiary_unavailable, so the report is sent 4 times, after 1 s, 2 s and
 // 4 s, and the run closes failed with the second line "The gateway returned 502".
 func TestWhatTheGatewayDoesNotPassOnIsA502AndIsSentAgain(t *testing.T) {
 	for name, status := range map[string]int{"401": http.StatusUnauthorized, "410": http.StatusGone} {
@@ -402,7 +402,7 @@ func TestAGatewayRefusalOfA4xxEndsTheRunAtOnce(t *testing.T) {
 // closes failed with the not-recorded line and 502, after 1 s, 2 s and 4 s.
 func TestAGatewayThatStaysDownEndsTheRunAfterFourSends(t *testing.T) {
 	for name, down := range map[string]error{
-		"502": cmd.GatewayRefusal(http.StatusBadGateway, "control_plane_unavailable"),
+		"502": cmd.GatewayRefusal(http.StatusBadGateway, "apiary_unavailable"),
 		"503": cmd.GatewayBusy(),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -412,7 +412,7 @@ func TestAGatewayThatStaysDownEndsTheRunAfterFourSends(t *testing.T) {
 			t.Cleanup(cmd.SetLaterSessions(func() { secondRan = true }))
 			r := p.run(t, commitFirst(t), nil)
 			r.wantsClose(t, event.StateFailed, 1)
-			status := map[string]string{"502": "502: control_plane_unavailable", "503": "503: Service Unavailable"}[name]
+			status := map[string]string{"502": "502: apiary_unavailable", "503": "503: Service Unavailable"}[name]
 			wants(t, r.out, "qory run: Qory Apiary did not record the last push.\n  qory pushed "+p.branchHead(t)+" to "+recordBranch+".\n  The gateway returned "+status+"\n")
 			if strings.Contains(r.out, "Send the") {
 				t.Errorf("the output has a step to send the call again\n%s", r.out)

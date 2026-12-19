@@ -66,7 +66,7 @@ func codexHookHash(t *testing.T, event, command string) string {
 
 // TestARealWalledCodexRunsAHookOfEtcCodexTurnedOff is a walled Codex run from a run code
 // that only reads, behind a real wall on this machine's engine, with Codex 0.170.0 in the
-// image, at a gateway of Forager's in this process whose control plane has a fake API key
+// image, at a gateway of Forager's in this process whose fake Qory Apiary has a fake API key
 // for a stub of the Responses API in a container. The harness's module has one Stop hook,
 // which writes a file in the writable home; qory writes it into hooks.json of the folder
 // it binds at /etc/codex. The home's config.toml, written through the run's seam for the

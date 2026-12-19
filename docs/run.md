@@ -380,7 +380,7 @@ works in a copy](#a-run-that-may-write-works-in-a-copy). A walled run whose home
 would run on another engine than the run's containers, `Switch the engine back to the
 one the run started on, and run again.`, and on the next line `The push checks would run
 on the engine <id>, and the run's containers are on the engine <id>.`, and when the run
-API of a run from a control plane fails, `Open the run through a gateway that sends the
+API of a run from Qory Apiary fails, `Open the run through a gateway that sends the
 run API address, and run again.`, and on the next line `The push checks read the
 artifacts through the run API, which failed: <cause>.`, or when the run API address is
 not an http or https URL: `Update the run's gateway, and run again.`, and on the next line
@@ -427,7 +427,7 @@ several sessions](#a-run-of-several-sessions)). A walled run through a gateway t
 the run API address also turns the check on before session 1 when a type of its composed
 `process.yaml` has a member with `x-qory-fill`, see [A push that sets a member that qory
 fills](#a-push-that-sets-a-member-that-qory-fills). Any other run whose home has no push
-checks, and a run with no control plane, start with no check turned on.
+checks, and a run not from Qory Apiary, start with no check turned on.
 
 A run from a run code stops at the same points of the push-check load and set with the same
 exit status. The code is used by then, so the fix in each line is to take the work item in
@@ -515,7 +515,7 @@ When the run ends, qory says how, and its exit status goes with it:
   The line contains `the agent` in place of `<runtime>` when the limit came during the
   read of the work item's branch or the fetch of the run's repositories, and when the
   compose failed after the limit. A run from
-  a control plane prints the cause alone, from `the run was cancelled`, and a run from a
+  Qory Apiary prints the cause alone, from `the run was cancelled`, and a run from a
   run code ends it with `; the code is used`.
 - `✗ the run failed: its events could not be recorded, and <runtime> was stopped`: the
   gateway could not take an event the session sent, exit 1.
@@ -1101,10 +1101,10 @@ one, and from npm otherwise:
 - Any other run installs from the host of `pool.registry` in the run's `forager.yaml`.
 - Without either, the run installs from npm, `registry.npmjs.org`.
 
-A walled run, and a run with a control plane, reads through the run's host proxy. A run on
-a person's machine with neither sends its requests directly over HTTPS. The platform is
-`linux/amd64` or `linux/arm64`, as the machine is. A request follows no redirect, except
-that a request to npm follows one to the same scheme and host.
+A walled run, and a run from Qory Apiary, reads through the run's host proxy. A run on
+a person's machine, with no wall and not from Qory Apiary, sends its requests directly
+over HTTPS. The platform is `linux/amd64` or `linux/arm64`, as the machine is. A request
+follows no redirect, except that a request to npm follows one to the same scheme and host.
 
 A request waits at most 30 seconds to connect and 30 seconds to finish the TLS handshake,
 60 seconds for the response's headers, and 60 seconds for the next byte of a response's
@@ -1402,7 +1402,7 @@ qory run: installed claude 2.1.320
 
 If the install fails, no session starts and `qory run` exits 1 with the error, whose first
 line is the fix. The compose step's log ends with the error, and the step ends `failed`
-with 1; a run with a control plane then closes `failed` with -1. A run from a run key
+with 1; a run from Qory Apiary then closes `failed` with -1. A run from a run key
 or a run code, which Qory Apiary started, prints the cause alone, with no fix line, its
 first letter in lower case. A long value in a cause, such as a URL, a checksum or a path
 in a tarball, is on a separate indented line:
@@ -1681,8 +1681,8 @@ The runtime's line is for a name on a list of the runtime's, such as `CLAUDE_CON
 and `ANTHROPIC_MODEL` for Claude Code. For the runtime's model endpoint variable, such as
 `AGENT_ANTHROPIC_BASE_URL`, the line says `the run has no model key for its host. Add a
 model key for that host in Qory Apiary, or leave AGENT_ANTHROPIC_BASE_URL out`, with
-`under gateway.credentials in forager.yaml` in place of `in Qory Apiary` for a run with no
-control plane, or `its value must be an https URL with a host, an optional port and no
+`under gateway.credentials in forager.yaml` in place of `in Qory Apiary` for a run not from Qory
+Apiary, or `its value must be an https URL with a host, an optional port and no
 user name`. A
 value left out for any other reason gets the line without a reason: `qory run:
 AGENT_LOG_LEVEL from --env is not used`.
@@ -1752,9 +1752,9 @@ qory run: use AGENT_DEPLOY_TARGET in wall.env: the agent gets only AGENT_ names
   - `the harness sets it`: the run fixes the name.
   - The last three lines are for the runtime's model endpoint variable, such as
     `ANTHROPIC_BASE_URL`: its value must be an `https` URL with no user name, a port from
-    1 to 65535 if any, and the endpoint host of the run's model key. A run from a control
-    plane takes its model keys from Qory Apiary; a run with no control plane takes them
-    from `gateway.credentials` in `forager.yaml`.
+    1 to 65535 if any, and the endpoint host of the run's model key. A run from Qory
+    Apiary takes its model keys from Qory Apiary; a run not from Qory Apiary
+    takes them from `gateway.credentials` in `forager.yaml`.
   - Another reason gets the line without a reason, such as `qory run: LOG_LEVEL from
     --env is not used`.
 - A forge token or a model key of Forager's deny list, such as `GH_TOKEN`, is the
@@ -3211,9 +3211,9 @@ item in again in Qory Apiary: the start of the build got no response from the ga
 so qory cannot tell whether the build ran`; one whose gateway did not prove the key
 that the run key names, with `build: ask Qory Apiary's instance admin to check the
 run's gateway: <cause>, so qory cannot tell whether the build ran`. A run stopped
-during the fetch or the build ends as any run stopped before its session. A run the
-control plane closes during the build, or ends before the build join or the switch,
-ends as one it closes during a session, with the control plane's reason and `and the
+during the fetch or the build ends as any run stopped before its session. A run that
+Qory Apiary closes during the build, or ends before the build join or the switch,
+ends as one it closes during a session, with Qory Apiary's reason and `and the
 build was stopped`. The build's lines go to stderr and the step's log as the build
 wrote them, with no `qory run: ` before them, and never to the status descriptor.
 
@@ -3666,7 +3666,7 @@ phrase:
   work item in again in Qory Apiary: the repository of <source> has no branch or tag by
   the ref it is set to; the code is used`, exit 2
 - `use an https URL for <source>, then take the work item in again.` on line 1, and
-  `A run from a control plane fetches git sources only over https; the code is used` on
+  `A run from Qory Apiary fetches git sources only over https; the code is used` on
   line 2, exit 2
 - `correct exports.dir in the qory.yaml of <source>, or set <source> to a ref whose
   repository has the folder of <export>, then take the work item in again in Qory Apiary:
@@ -5142,10 +5142,10 @@ Forager's session waits up to 4 minutes for one call, a reopen of the run includ
 that qory cuts at 65 s is still inside that wait. A cut send is sent again with the same body.
 A repeated report is safe: Qory Apiary records the same commit for the same run and place
 once, and returns 204 again. A send that got no response within its 65 s, or a response
-with a status of 500 or above (the gateway's 502 `control_plane_unavailable` and 503 among
+with a status of 500 or above (the gateway's 502 `apiary_unavailable` and 503 among
 them) or 429, is sent again with the same body, 3 times, after 1 s, 2 s and 4 s. Qory
 Apiary's 401 does not pass the gateway, and its 410 arrives as 502
-`control_plane_unavailable`: both are sent again. Then:
+`apiary_unavailable`: both are sent again. Then:
 
 - 409 `run_ended` from Qory Apiary, or 410 from the gateway (the run ended during the call):
   qory pushes and reports nothing more, starts no later session, and prints one line. For
@@ -5162,7 +5162,7 @@ Apiary's 401 does not pass the gateway, and its 410 arrives as 502
 - The run is already closed, so Forager sends nothing (`session.ErrRunClosed`: `Run.Close`
   began or the gateway closed the run): qory sends the call once, with no wait, and prints
   the same two lines as for a 410 with the code `run_closed`. qory sends no end code,
-  because the run is closed. An error of an open run that has no control plane is
+  because the run is closed. An error of an open run not from Qory Apiary is
   not this case, and fails the step as any other error with no status does.
 - Any other 4xx status, the gateway's 413 `payload_too_large` among them, or the retries used
   up: the step fails, the run closes `failed` before the next session, and qory prints
@@ -5832,7 +5832,7 @@ of the process.`
 
 `qory artifact push` exits 1 for `invalid_artifact`, as before.
 
-A run with a control plane sets `QORY_RUN_API` to
+A run from Qory Apiary sets `QORY_RUN_API` to
 `http://run-api.qory.invalid/v1/runs/<run id>`. The commands send their requests there
 through `HTTP_PROXY`. The gateway signs them, so the run has no key. With the variable
 absent, the commands work on the checkout's `.qory` directory.
@@ -7500,8 +7500,8 @@ the key. With any other key, or none, qory writes no file there.
 
 When Forager binds the run's transcript folder at `~/.claude/projects` in the container,
 qory then makes `/tmp/qory-agent-home/projects` a symbolic link to it: Claude Code writes
-its transcripts into that folder of the run directory, Forager sends them to the control
-plane, and a continuation of a run that ended `paused` resumes from them. Without the
+its transcripts into that folder of the run directory, Forager sends them to Qory
+Apiary, and a continuation of a run that ended `paused` resumes from them. Without the
 bind, qory makes no link, and the transcripts stay in the container.
 
 The empty folder holds no login, so keep the model key outside: see [The model
@@ -8109,7 +8109,7 @@ A commit of the run, on the branch or under the prefix, that adds `.git` or `.qo
 repository brings nothing back, and so does a bundle with a ref other than the run's branch and the
 refs under the prefix that the table lists.
 
-**Artifacts.** Outside a control plane, `qory artifact push` keeps versions in
+**Artifacts.** In a run not from Qory Apiary, `qory artifact push` keeps versions in
 `.qory/artifacts`, which the commits leave out. Once the run's containers are gone, with or
 without a commit and also past the limit of the git session, qory copies the regular files
 of that folder from the copy to your `.qory/artifacts`, by the same rules as a folder that
@@ -8778,8 +8778,8 @@ Any other base stops the run, `failed`, with
 on line 1 and, on line 2, the version, its run, the base, and the commits that the run
 could have started at. qory reads a cancel when it reads the work item, not when the
 writer started. The target version is the one that the run which wrote the version had,
-`writer.target_version` of the version in the run API. A control plane that does not send
-that member leaves the target version of this run: if the target then moves between Build
+`writer.target_version` of the version in the run API. When Qory Apiary does not send
+that member, the target version is this run's: if the target then moves between Build
 and Verify, the review stops, because the first Build run's base is neither this run's
 target version nor an earlier start. When neither has one
 base, the run stops, `failed`,
@@ -9216,7 +9216,7 @@ Each failure ends the run failed, with its end code:
 
 Line 2 has the repository: for exit 1 also the plan type and the commits, followed by at
 most 50 lines of the check; for a workflow with no `plan` the workflow, the commit and the
-file; for an error, `  Cause: ` and the cause. A run with no control plane has no run API
+file; for an error, `  Cause: ` and the cause. A run not from Qory Apiary has no run API
 and runs no scope check.
 
 #### The check for keys before the push

@@ -25,7 +25,7 @@ func branchStack(limit, modules string) string {
 // the harness, and that no file of the target version contains.
 const branchMarker = "This line is from the work item's branch."
 
-// branchRepository is a run from a control plane, as [newHostFetch] makes it, whose
+// branchRepository is a run from Qory Apiary, as [newHostFetch] makes it, whose
 // server serves acme/site: a first commit on main, the target version, whose qory.yaml
 // lists the module hello by its path modules/hello, sets the command limit 10 of the
 // extension software-factory and declares the workflow hello write, then a commit that

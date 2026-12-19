@@ -250,23 +250,23 @@ func TestTheResponsesToAReportAreSortedByWhoReturnedThem(t *testing.T) {
 		// the run.
 		failure string
 	}{
-		"apiary 409 run_ended":                  {apiary(409, "run_ended"), apiaryEnded, false, ""},
-		"apiary 410 with From apiary":           {&accesskey.Refusal{Code: "run_closed", Status: 410, From: accesskey.FromApiary}, apiaryEnded, false, ""},
-		"gateway 409 run_ended":                 {GatewayRefusal(409, "run_ended"), "", false, "The gateway returned 409: run_ended"},
-		"apiary 409 not_writable":               {apiary(409, "not_writable"), "", false, "Qory Apiary returned 409: not_writable"},
-		"apiary 400":                            {apiary(400, "invalid_request"), "", false, "Qory Apiary returned 400: invalid_request"},
-		"apiary 413":                            {apiary(413, "payload_too_large"), "", false, "Qory Apiary returned 413: payload_too_large"},
-		"apiary 429":                            {apiary(429, "rate_limited"), "", true, "Qory Apiary returned 429: rate_limited"},
-		"apiary 500":                            {apiary(500, "unavailable"), "", true, "Qory Apiary returned 500: unavailable"},
-		"gateway 410 run_closed":                {gateway410("run_closed"), ranAtGateway("run_closed"), false, ""},
-		"gateway 410 stopped":                   {gateway410("stopped"), ranAtGateway("stopped"), false, ""},
-		"gateway 410 session_lost":              {gateway410("session_lost"), ranAtGateway("session_lost"), false, ""},
-		"gateway 410 batch_refused":             {gateway410("batch_refused"), ranAtGateway("batch_refused"), false, ""},
-		"gateway 413":                           {GatewayRefusal(413, "payload_too_large"), "", false, "The gateway returned 413: payload_too_large"},
-		"gateway 502 control_plane_unavailable": {GatewayRefusal(502, "control_plane_unavailable"), "", true, "The gateway returned 502: control_plane_unavailable"},
-		"gateway 503 with no code":              {GatewayBusy(), "", true, "The gateway returned 503: Service Unavailable"},
-		"gateway 500 internal":                  {&server.StatusError{What: "the pushed-commits request", Status: 500, Code: "internal"}, "", true, "The gateway returned 500: internal"},
-		"no status":                             {errors.New("the link closed"), "", true, "Qory Apiary sent no response: the link closed"},
+		"apiary 409 run_ended":           {apiary(409, "run_ended"), apiaryEnded, false, ""},
+		"apiary 410 with From apiary":    {&accesskey.Refusal{Code: "run_closed", Status: 410, From: accesskey.FromApiary}, apiaryEnded, false, ""},
+		"gateway 409 run_ended":          {GatewayRefusal(409, "run_ended"), "", false, "The gateway returned 409: run_ended"},
+		"apiary 409 not_writable":        {apiary(409, "not_writable"), "", false, "Qory Apiary returned 409: not_writable"},
+		"apiary 400":                     {apiary(400, "invalid_request"), "", false, "Qory Apiary returned 400: invalid_request"},
+		"apiary 413":                     {apiary(413, "payload_too_large"), "", false, "Qory Apiary returned 413: payload_too_large"},
+		"apiary 429":                     {apiary(429, "rate_limited"), "", true, "Qory Apiary returned 429: rate_limited"},
+		"apiary 500":                     {apiary(500, "unavailable"), "", true, "Qory Apiary returned 500: unavailable"},
+		"gateway 410 run_closed":         {gateway410("run_closed"), ranAtGateway("run_closed"), false, ""},
+		"gateway 410 stopped":            {gateway410("stopped"), ranAtGateway("stopped"), false, ""},
+		"gateway 410 session_lost":       {gateway410("session_lost"), ranAtGateway("session_lost"), false, ""},
+		"gateway 410 batch_refused":      {gateway410("batch_refused"), ranAtGateway("batch_refused"), false, ""},
+		"gateway 413":                    {GatewayRefusal(413, "payload_too_large"), "", false, "The gateway returned 413: payload_too_large"},
+		"gateway 502 apiary_unavailable": {GatewayRefusal(502, "apiary_unavailable"), "", true, "The gateway returned 502: apiary_unavailable"},
+		"gateway 503 with no code":       {GatewayBusy(), "", true, "The gateway returned 503: Service Unavailable"},
+		"gateway 500 internal":           {&server.StatusError{What: "the pushed-commits request", Status: 500, Code: "internal"}, "", true, "The gateway returned 500: internal"},
+		"no status":                      {errors.New("the link closed"), "", true, "Qory Apiary sent no response: the link closed"},
 	} {
 		line, ended := runEndedLine(c.err)
 		if line != c.ended || ended != (c.ended != "") {
@@ -350,10 +350,10 @@ func TestAClosedRunInTheSecondCallOfThreeEndsTheReport(t *testing.T) {
 	}
 }
 
-// TestAnErrorOfARunWithNoControlPlaneIsSentAgainAndFails is the error of [session.Run] for an
-// open run with no control plane, which does not wrap [session.ErrRunClosed]: the call is sent
-// 4 times, after 1 s, 2 s and 4 s, and the report fails with the line that Qory Apiary did not record the last push.
-func TestAnErrorOfARunWithNoControlPlaneIsSentAgainAndFails(t *testing.T) {
+// TestAnErrorOfARunNotFromApiaryIsSentAgainAndFails is the error of [session.Run] for an
+// open run not from Qory Apiary, which does not wrap [session.ErrRunClosed]:
+// the call is sent 4 times, after 1 s, 2 s and 4 s, and the report fails with the line that Qory Apiary did not record the last push.
+func TestAnErrorOfARunNotFromApiaryIsSentAgainAndFails(t *testing.T) {
 	var waits []time.Duration
 	before := submissionWait
 	submissionWait = func(_ context.Context, d time.Duration) error { waits = append(waits, d); return nil }
@@ -361,7 +361,7 @@ func TestAnErrorOfARunWithNoControlPlaneIsSentAgainAndFails(t *testing.T) {
 	sent := 0
 	send := func(context.Context, []byte) ([]byte, error) {
 		sent++
-		return nil, errors.New("Open the run with a control plane to send the pushed-commits request: this run has none.")
+		return nil, errors.New("Open the run with Qory Apiary to send the pushed-commits request: this run was opened without Qory Apiary.")
 	}
 	ended, err := recordLanded(context.Background(), send, "qory/w-1", landedRepositories(1))
 	if ended != "" || err == nil || !strings.Contains(err.Error(), "qory run: Qory Apiary did not record the last push.") {

@@ -57,7 +57,7 @@ func TestAgentEnvStartsTheLaunchAsGiven(t *testing.T) {
 // file of kept names and the launch, and Forager still puts its settings, with the
 // hooks, in place of the launch's --settings; the file's folder is mounted read-only
 // and holds the names Forager sets and the run's --env, and goes once the run is over.
-// The run has no control plane, so the file does not keep QORY_RUN_API, and the image's
+// The run is not from Qory Apiary, so the file does not keep QORY_RUN_API, and the image's
 // value of it does not reach the agent.
 func TestAWalledRunThroughAgentEnv(t *testing.T) {
 	defer cmd.StartThroughAgentEnv()()

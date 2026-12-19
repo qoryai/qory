@@ -114,7 +114,7 @@ const (
 // fateOf is the fate of the call that failed with err. A run that is over, a 400, 404, 409
 // and 413, and any other status below 500, are [fateStop].
 //
-// shortcut: two errors of Forager's run have no type: a run with no control plane, and a
+// shortcut: two errors of Forager's run have no type: a run not from Qory Apiary, and a
 // POST body over 8 MiB. Neither has a status, so both are [fateMaybe]. The first stops the
 // GET before the first POST after 5 tries, with nothing posted. The second cannot occur,
 // since [postBatches] makes bodies of at most 8 MiB. Replace both when Forager's errors

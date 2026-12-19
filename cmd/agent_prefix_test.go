@@ -14,13 +14,13 @@ import (
 	"github.com/qoryai/qory/internal/proxygit/proxygittest"
 )
 
-// TestTheSetupAndTheAgentSplitTheVariables is a walled run from a control plane that
+// TestTheSetupAndTheAgentSplitTheVariables is a walled run from Qory Apiary that
 // lists acme/shop, set up outside, whose environment Forager resolves at a gateway in
 // this process. --env passes DEPLOY_TARGET, AGENT_MAPS_KEY, SHARED and AGENT_SHARED, and
 // wall.env LOG_DIR and DEPLOY_TARGET. The setup container gets each name without
 // AGENT_ under its name, AGENT_MAPS_KEY as MAPS_KEY, and SHARED's value over
 // AGENT_SHARED's; the agent gets only MAPS_KEY and AGENT_SHARED's value as SHARED. The
-// gateway in this process has no control plane, so Forager's SetupEnv here has no server
+// gateway in this process reaches no Qory Apiary, so Forager's SetupEnv here has no server
 // values: QORY_RUN_SYSTEM and QORY_RUN_REPOSITORIES are not checked in the setup.
 // TestAWalledRunSaysWhichValuesTheAgentDoesNotGet checks that the agent gets both.
 //

@@ -550,7 +550,7 @@ type pushRepo struct {
 	policySource string
 	// insideErr, when set, is the error of each Inside of the run, see [cmd.Nowhere].
 	insideErr error
-	// gatewayServer, when set, is the control plane of the gateway of a run with real,
+	// gatewayServer, when set, is the fake Qory Apiary of the gateway of a run with real,
 	// see [cmd.Nowhere] GatewayServer.
 	gatewayServer *gateway.Server
 	// gatewayAllow and gatewayObserve are the allow list of the machine's policy of the

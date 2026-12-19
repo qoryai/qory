@@ -512,7 +512,7 @@ type composeOptions struct {
 	// copies of every module's files, as for a walled run, so it contains no link.
 	hidden bool
 	// git, when set, fetches every git source through a run's stack proxy, into cache, the
-	// run's cache: the compose of a run from a control plane, see [source.Git]. With a
+	// run's cache: the compose of a run from Qory Apiary, see [source.Git]. With a
 	// [source.Named], no text shows the address of a git source.
 	git   *source.Git
 	cache string

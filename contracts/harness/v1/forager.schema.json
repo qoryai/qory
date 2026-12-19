@@ -645,7 +645,7 @@
           }
         },
         "setup": {
-          "description": "Where a run's setup commands run before the agent starts, for a run from a control plane whose repositories qory fetches: outside, in a separate container of the run's image on the wall's network, or inside, in the agent's container. Default outside.",
+          "description": "Where a run's setup commands run before the agent starts, for a run from Qory Apiary whose repositories qory fetches: outside, in a separate container of the run's image on the wall's network, or inside, in the agent's container. Default outside.",
           "type": "string",
           "enum": [
             "outside",

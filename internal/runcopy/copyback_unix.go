@@ -213,12 +213,12 @@ func boundedRead(ctx context.Context, in io.Reader, size int64) io.Reader {
 	return ctxReader{ctx, io.LimitReader(in, size)}
 }
 
-// artifactsFolder is the folder under .qory where qory artifact push keeps versions outside
-// a control plane.
+// artifactsFolder is the folder under .qory where qory artifact push keeps versions
+// outside a run from Qory Apiary.
 const artifactsFolder = "artifacts"
 
-// workItemFile is the file under .qory where qory work-item show reads the work item outside
-// a control plane.
+// workItemFile is the file under .qory where qory work-item show reads the work item
+// outside a run from Qory Apiary.
 const workItemFile = "work-item.json"
 
 // errBudget is a copy-back past [maxCopyBackFiles] or [maxCopyBackBytes].
@@ -295,10 +295,10 @@ func (d Dir) copyBackWith(ctx context.Context, dest string, maxFiles int, maxByt
 }
 
 // CopyArtifactsBack copies the regular files of .qory/artifacts in [Dir.Work], where qory
-// artifact push keeps versions outside a control plane, into .qory/artifacts of dest, the
-// person's checkout or folder. The git session leaves .qory out of its commits, so this
-// runs with or without a commit, once the run's containers are gone and before
-// [Dir.Remove]. The folder has no qory setting, so no acting key applies.
+// artifact push keeps versions outside a run from Qory Apiary, into
+// .qory/artifacts of dest, the person's checkout or folder. The git session leaves .qory
+// out of its commits, so this runs with or without a commit, once the run's containers are
+// gone and before [Dir.Remove]. The folder has no qory setting, so no acting key applies.
 //
 // The rules of [Dir.CopyBack] apply: it follows no link on any part of a path, in the copy
 // or in dest, leaves out each link, each .git and .qory at any depth, each file that is not

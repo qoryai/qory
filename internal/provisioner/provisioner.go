@@ -41,8 +41,8 @@ import (
 // run of the step workflow runs the workflow that the documents set, for their subject.
 const StepWorkflow = "workflow"
 
-// SubjectWorkItem is the kind of a run's subject that is a work item of the control
-// plane, run/v1 documents.schema.json. The inputs of a run whose subject has this kind
+// SubjectWorkItem is the kind of a run's subject that is a work item of Qory
+// Apiary, run/v1 documents.schema.json. The inputs of a run whose subject has this kind
 // contain the work item.
 const SubjectWorkItem = "work_item"
 

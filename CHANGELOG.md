@@ -288,9 +288,9 @@ release may change what an existing document does, and states it under Upgrading
     failed and may have left a container of the run running ends with `take the work
     item in again in Qory Apiary: the run built its image, and could not start in it; a
     container of the run may still run, so ask Qory Apiary's instance admin to remove it;
-    the code is used`. A run the control plane closes during the build, or ends
+    the code is used`. A run Qory Apiary closes during the build, or ends
     before the build join or the switch, ends as one it closes during a session does,
-    with the control plane's reason. A build that fails closes the run `failed` with
+    with Qory Apiary's reason. A build that fails closes the run `failed` with
     `environment_image_missing` when the documents' `environment_image` is not in its
     registry, `prebuilt_image_too_large` when the repository's image is over the limit,
     and otherwise with the reason of its side: `build_config_missing`,
@@ -940,7 +940,7 @@ release may change what an existing document does, and states it under Upgrading
   waits at most 65 s (the gateway waits 60 s for each call to Qory Apiary), not counting a
   reopen of the run. A repeated report is safe: Qory Apiary records the same commit for the
   same run, system and path once. qory sends a call again after a send with no response, a
-  status of 500 or above (the gateway's 502 `control_plane_unavailable` and 503 among them)
+  status of 500 or above (the gateway's 502 `apiary_unavailable` and 503 among them)
   or a 429, 3 times, after 1 s, 2 s and 4 s. On 409 `run_ended`, or when the gateway returns
   410 because the run ended during the call, qory pushes nothing more and starts no later
   session, and the run closes with the end that was recorded. qory prints `qory run: Qory
@@ -1187,7 +1187,7 @@ release may change what an existing document does, and states it under Upgrading
 - Version 1 of the questions format, `contracts/harness/v1/questions.schema.json`: every
   question of a work item and its answer or a run's decision, the file of the artifact
   type `questions`. The agent adds, decides, withdraws or reopens questions with `qory
-  artifact push`, and the control plane writes the answers. At most one option of a
+  artifact push`, and Qory Apiary writes the answers. At most one option of a
   question has `recommended` set to `true`. A decided question has `state: decided` and
   `decision` (`option`, `reason`, `run`, `at`), and at least one option and none with
   `recommended`; `decision` stays when the state changes. A question has `about`, what it
@@ -1201,7 +1201,7 @@ release may change what an existing document does, and states it under Upgrading
 - Version 1 of the review comments format,
   `contracts/harness/v1/review-comments.schema.json`: the members' review comments on a
   work item's artifact versions and the replies to them, the file of the artifact type
-  `review-comments`. The control plane writes the members' review comments and replies.
+  `review-comments`. Qory Apiary writes the members' review comments and replies.
   A version that a run pushes only adds the run's reply to any of the open review
   comments, at most one reply to each, and closes each review comment it adds a reply to.
   A review comment's `on` is an artifact version (`artifact` and `version`) or the whole
@@ -1307,7 +1307,7 @@ release may change what an existing document does, and states it under Upgrading
   `image_registry_unreachable`. `qory run` exits 1 with Forager's reason, which starts
   with the fix, and the code after it. For a run from a run code, the line ends with
   `; the code is used, so start the stage again from the work item in Qory Apiary`.
-- `wall.setup` in forager.yaml: where the setup of a walled run from a control plane
+- `wall.setup` in forager.yaml: where the setup of a walled run from Qory Apiary
   runs, `outside`, the default, in a separate container of the run's image on the wall's
   network, or `inside`, in the agent's container before the agent.
 - `gateway.run_limits` in forager.yaml: the most connections each run has open through
@@ -1447,8 +1447,8 @@ release may change what an existing document does, and states it under Upgrading
   `docs/run.md`.
 - A run whose model keys all reached their limit ends with `✗ the run stopped: usage
   limit` after the runtime's line, exit 1, as a cancelled run does. qory closes the run
-  `paused` with the reason `model_key_limit` and the runtime's exit status, and a control
-  plane can continue the run. `qory run resend` says the end of such a run as `stopped:
+  `paused` with the reason `model_key_limit` and the runtime's exit status, and Qory
+  Apiary can continue the run. `qory run resend` says the end of such a run as `stopped:
   usage limit`. `qory apiary run list --state stopped` lists the runs Qory Apiary has as
   `paused`, and the list shows their state as `stopped`. See `docs/run.md`.
 - A repository adds a step to a workflow of the stack it extends with a workflow hook
@@ -1536,8 +1536,8 @@ release may change what an existing document does, and states it under Upgrading
 - A run whose model key the model provider rejected, while a model key of the run is
   usable or waits for its renewal, ends with `✗ the run stopped: access refused` after
   the runtime's line, exit 1, or alone when the gateway closed the run. qory closes the
-  run `paused` with the reason `model_key_switch` and the runtime's exit status, and a
-  control plane can continue the run on a usable key, or once the key is renewed.
+  run `paused` with the reason `model_key_switch` and the runtime's exit status, and
+  Qory Apiary can continue the run on a usable key, or once the key is renewed.
   `qory run resend` says the end of such a run as `stopped: access refused`. A run whose
   model keys the model provider all rejected ends with `✗ the run failed: the model
   provider rejected every model key` after the runtime's line, exit 1, and qory closes it
@@ -1644,6 +1644,10 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
+- The gateway's 502 refusal code, which qory prints when a call to Qory Apiary gets no
+  valid answer, is `apiary_unavailable`.
+- In the error for a git source that is not https, the cause line starts with
+  `A run from Qory Apiary`.
 - When Qory Apiary does not accept a diagnostics key, or `qory apiary enrol` finds one
   stored or cannot finish its enrolment, the fix names the diagnostics key's files in the
   server's directory, in place of the whole directory, so a member key there stays.
@@ -1843,8 +1847,8 @@ release may change what an existing document does, and states it under Upgrading
   Codex's list denies it. A model endpoint variable, such as `ANTHROPIC_BASE_URL` or
   `AGENT_ANTHROPIC_BASE_URL`, gets `the run has no model key for its host. Add a model key
   for that host in Qory Apiary, or leave ANTHROPIC_BASE_URL out`, with `under
-  gateway.credentials in forager.yaml` in place of `in Qory Apiary` for a run with no
-  control plane, or `its value must be an https URL with a host, an optional port and no
+  gateway.credentials in forager.yaml` in place of `in Qory Apiary` for a run not from Qory
+  Apiary, or `its value must be an https URL with a host, an optional port and no
   user name`. A value left out
   for another reason gets the line without a reason, such as `qory run: AGENT_LOG_LEVEL
   from --env is not used`. A name `X` that the same source also passes as `AGENT_X` gets
@@ -2100,7 +2104,7 @@ release may change what an existing document does, and states it under Upgrading
   started, with no install of the runtime.
 - Three texts name what each key is. `qory run pool` with a key not enrolled for a pool
   stops with `Enrol an access key with a code made for the pool: this key was enrolled
-  without one.` A git source that is not https in a run from a control plane stops with
+  without one.` A git source that is not https in a run from Qory Apiary stops with
   the fix alone on line 1, `use an https URL for <source> in <file>.`; the example URL
   and the cause follow on lines 2 and 3, and for ssh the cause is `ssh would sign in
   with your private keys in ~/.ssh, outside the gateway.` With a hidden harness, line 1
@@ -2364,7 +2368,7 @@ release may change what an existing document does, and states it under Upgrading
 - qory builds with Forager 3a8876d8 and integrations effc22aa. The run documents have
   `deliver` in place of `submit`.
 - qory builds with Forager 57a8deb5 and integrations e4bf534a.
-  - In a run configuration from a control plane, the run's model key is
+  - In a run configuration from Qory Apiary, the run's model key is
     `default_model_provider_credential_name`, which was `model_credential`, and each API
     credential has a `group`. In the next-session answer, a session's model key is
     `model_provider_credential_name`.
@@ -2699,7 +2703,7 @@ release may change what an existing document does, and states it under Upgrading
   setup commands, may take 30 minutes together, and no setting changes that. A run past
   the limit closes `cancelled` with the reason `timeout`, exits 124, and prints a fix for
   the step that was running, then `the run was cancelled during <step>:` and `the steps
-  before <runtime> starts may take at most 30 minutes`. A run from a control plane prints
+  before <runtime> starts may take at most 30 minutes`. A run from Qory Apiary prints
   these two lines alone. See Time limits in `docs/run.md`.
 - A run with a run key or a run code fetches every git source of its harness through the
   run's stack proxy: the stack, its modules, and the modules of the checkout's file,
@@ -2846,7 +2850,7 @@ release may change what an existing document does, and states it under Upgrading
   report contains the harness's addresses. A run whose `harness_hidden` is false stops
   as well: through that folder, it would read the reports of the runs whose harness is
   hidden.
-- A run from a control plane fetches its repositories on this machine, through the run's
+- A run from Qory Apiary fetches its repositories on this machine, through the run's
   gateway, once the run is open and before the compose, and prints `qory run: fetched
   <owner>/<name> at <commit> in <seconds>s`. Before, `qory run prepare` cloned them inside
   the wall; it now adds the image's copy to the fetched working folder and runs the
@@ -2859,7 +2863,7 @@ release may change what an existing document does, and states it under Upgrading
   filter, `remote.origin.proxy` or `http.sslVerify`, or whose `.git` has a link or
   alternates. The lines of the fetch start with `qory run:`, where they started with
   `qory run prepare:`, and each error line starts with its fix.
-- The setup of a walled run from a control plane whose run configuration lists
+- The setup of a walled run from Qory Apiary whose run configuration lists
   repositories, which adds a prebuilt image's copy and runs the repository's
   `postCreateCommand` and `postStartCommand`, is one `setup` step of the run's record,
   `prepare`, with its lines and its exit status. It runs in a separate container of the
@@ -3511,7 +3515,7 @@ release may change what an existing document does, and states it under Upgrading
   there, and the session ran with no harness hooks.
 - In the `agent` image, Claude Code's Read of chosen pages of a PDF works: the image
   contains poppler's `pdftoppm`. Until now, it failed with `pdftoppm is not installed`.
-- In a dispatched walled run of Claude Code from a control plane, the agent's `qory
+- In a dispatched walled run of Claude Code from Qory Apiary, the agent's `qory
   work-item show`, `qory artifact pull`, `qory artifact push` and `qory run verdict`
   reach the run API at `QORY_RUN_API`. Until now, `qory run agent-env` removed the
   variable before the agent started, so `pull` printed `Nothing pulled: outside a Qory
@@ -3526,8 +3530,8 @@ release may change what an existing document does, and states it under Upgrading
   whose repository's `qory.yaml`, which lists the export the source selects, is such a
   link: `qory.yaml in <url> at <ref> links outside the repository`. Until now, qory read
   the file the link leads to, which could be any file on the machine.
-- A stack by reference and each git module that the compose of a run from a control
-  plane fetches go through the run's stack proxy, under its rules. Until now, the
+- A stack by reference and each git module that the compose of a run from Qory
+  Apiary fetches go through the run's stack proxy, under its rules. Until now, the
   configuration of a git repository in a source's folder of the run's cache, or in a
   folder above the run's folder, could send git's lookup of the ref to another proxy or
   URL.

@@ -527,7 +527,7 @@ type Nowhere struct {
 	// OnCloseOutputs, when not nil, gets the outputs of each close, nil for a Close.
 	OnCloseOutputs func([]string)
 	AtGateway      bool
-	// GatewayServer, when not nil, is the control plane the gateway of AtGateway reports
+	// GatewayServer, when not nil, is the fake Qory Apiary that the gateway of AtGateway reports
 	// each run to and takes each run's configuration from; nil starts it with none.
 	GatewayServer *gateway.Server
 	// GatewayAllow, when not empty, is the allow list of the policy of the machine the
@@ -576,7 +576,7 @@ type Nowhere struct {
 	PushedCommits func(ctx context.Context, body []byte) ([]byte, error)
 	// NextSession, when not nil, is each NextSession of the run, as Forager's
 	// [session.Run.NextSession] sends the request over the link; nil returns Forager's
-	// error of a run with no control plane.
+	// error of a run not from Qory Apiary.
 	NextSession func(ctx context.Context, body []byte) ([]byte, error)
 	// Findings and PostFindings, when not nil, are each Findings and PostFindings of the run,
 	// as Forager's methods of the same names send the requests over the link. nil returns a
@@ -818,7 +818,7 @@ func answeredImage(spec session.OpenSpec, selected string) session.Image {
 	return session.Image{Ref: selected}
 }
 
-// openAtGateway starts a gateway in this process with the control plane srv, nil for
+// openAtGateway starts a gateway in this process with the fake Qory Apiary srv, nil for
 // none, which keeps the record of each run in the folder of its id under spec.RunsDir
 // and runs each under a policy that selects image and, under enforce, allows the hosts
 // of allow; with neither, under no policy. It opens the run of spec there, over the
@@ -855,8 +855,8 @@ func openAtGateway(ctx context.Context, spec session.OpenSpec, image string, all
 }
 
 // RunAPI is the client and base URL of [Nowhere.RunAPI]. With Real it refuses when the
-// run at the gateway refuses, so a run whose gateway has no control plane has no run API.
-// It keeps the fake's client and base: the test control planes answer no run API path.
+// run at the gateway refuses, so a run whose gateway reaches no Qory Apiary has no run API.
+// It keeps the fake's client and base: the fake Qory Apiary servers answer no run API path.
 func (n *nowhere) RunAPI() (*http.Client, string, error) {
 	if n.ended {
 		return nil, "", errNowhereClosed
@@ -887,7 +887,7 @@ func (n *nowhere) PushedCommits(ctx context.Context, body []byte) ([]byte, error
 		return n.values.PushedCommits(ctx, body)
 	}
 	if n.values.RunAPI == "" {
-		return nil, errors.New("Open the run with a control plane to send the pushed-commits request: this run has none.")
+		return nil, errors.New("Open the run with Qory Apiary to send the pushed-commits request: this run was opened without Qory Apiary.")
 	}
 	return PushedThroughLink(ctx, n.values.RunAPI, body)
 }
@@ -936,7 +936,7 @@ func (n *nowhere) PostFindings(ctx context.Context, body []byte) ([]byte, error)
 }
 
 // NextSession is [session.Run.NextSession] of the run: Nowhere.NextSession, else Forager's
-// error of a run with no control plane. After Close it returns an error that wraps
+// error of a run not from Qory Apiary. After Close it returns an error that wraps
 // [session.ErrRunClosed], as Forager's does.
 func (n *nowhere) NextSession(ctx context.Context, body []byte) ([]byte, error) {
 	if n.ended {
@@ -945,7 +945,7 @@ func (n *nowhere) NextSession(ctx context.Context, body []byte) ([]byte, error) 
 	if n.values.NextSession != nil {
 		return n.values.NextSession(ctx, body)
 	}
-	return nil, errors.New("Open the run with a control plane to send the next-session request: this run has none.")
+	return nil, errors.New("Open the run with Qory Apiary to send the next-session request: this run was opened without Qory Apiary.")
 }
 
 // codeShape is the form of a code that the gateway passes on from Qory Apiary.
@@ -962,7 +962,7 @@ var codeShape = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 //   - a 4xx or 5xx with another code of Qory Apiary's, but 401 and 410, is a [*accesskey.Refusal]
 //     with the status, the code, From apiary and the message as Text;
 //   - any other response, Qory Apiary's 401 and 410 and a 5xx with no code among them, is the
-//     gateway's 502 control_plane_unavailable, From gateway.
+//     gateway's 502 apiary_unavailable, From gateway.
 //
 // A request that fails returns its error. No response has a Retry-After.
 func PushedThroughLink(ctx context.Context, runAPI string, body []byte) ([]byte, error) {
@@ -997,7 +997,7 @@ func PushedThroughLink(ctx context.Context, runAPI string, body []byte) ([]byte,
 		}
 		return nil, &accesskey.Refusal{Code: doc.Error, Status: response.StatusCode, From: accesskey.FromApiary, Text: doc.Message}
 	}
-	return nil, GatewayRefusal(http.StatusBadGateway, "control_plane_unavailable")
+	return nil, GatewayRefusal(http.StatusBadGateway, "apiary_unavailable")
 }
 
 // GatewayRefusal is a refusal that the gateway returns itself, with status and code, as the link
@@ -1006,9 +1006,9 @@ func PushedThroughLink(ctx context.Context, runAPI string, body []byte) ([]byte,
 // [server.Ended] reports.
 func GatewayRefusal(status int, code string) error {
 	text := map[string]string{
-		"control_plane_unavailable": "Send the pushed-commits request again: the gateway got no valid answer from the control plane.",
-		"payload_too_large":         "Send a pushed-commits body of at most 65536 bytes: this one is longer, so the gateway sent nothing.",
-		"not_found":                 "Open the run with a control plane to send the pushed-commits request: this run has none.",
+		"apiary_unavailable": "Send the pushed-commits request again: the gateway got no valid answer from Qory Apiary.",
+		"payload_too_large":  "Send a pushed-commits body of at most 65536 bytes: this one is longer, so the gateway sent nothing.",
+		"not_found":          "Open the run with Qory Apiary to send the pushed-commits request: this run was opened without Qory Apiary.",
 	}[code]
 	if text == "" {
 		text = fmt.Sprintf("the gateway returned %d: %s", status, code)

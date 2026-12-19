@@ -20,11 +20,11 @@ import (
 	"github.com/qoryai/qory/internal/preparation"
 )
 
-// TestRunStartedHasSetupForARunFromAControlPlane holds enclose to setting
+// TestRunStartedHasSetupForARunFromApiary holds enclose to setting
 // OpenSpec.Setup, run.started's setup, to wall.setup, outside when absent, for a walled
-// run from a control plane, whose run configuration may list repositories, and to
-// nothing for a run without one, which has no setup commands.
-func TestRunStartedHasSetupForARunFromAControlPlane(t *testing.T) {
+// run from Qory Apiary, whose run configuration may list repositories, and to
+// nothing for a run not from Qory Apiary, which has no setup commands.
+func TestRunStartedHasSetupForARunFromApiary(t *testing.T) {
 	for _, c := range []struct {
 		setup      string
 		fromServer bool
