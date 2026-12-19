@@ -3,10 +3,13 @@
 package runcopy
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	_ "embed" // generated-folders.json
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +21,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 
 	"golang.org/x/sys/unix"
 
@@ -32,35 +36,68 @@ const maxCopyBackFiles = 100_000
 // 8 GiB keeps a run from filling the person's disk with files nobody asked for.
 const maxCopyBackBytes = 8 << 30
 
-// generatedFolders are the names of folders that a build or a package manager writes. What a
-// run writes in such a folder, at any depth, counts nothing toward the budget of [Dir.CopyBack],
-// and counts toward [MaxGeneratedFiles] and [MaxGeneratedBytes] instead. A regular file with
-// such a name counts toward the budget.
-var generatedFolders = map[string]bool{
-	"node_modules": true, ".venv": true, "venv": true, "__pycache__": true, "target": true,
-	"build": true, "dist": true, ".gradle": true, ".next": true,
+// generatedFile is a copy of contracts/harness/v1/generated-folders.json, byte for byte, which a
+// test checks: go:embed does not reach a file above the package.
+//
+//go:embed generated-folders.json
+var generatedFile []byte
+
+// fileFolders are the folder names of [generatedFile], decoded once. A test decodes the file, so
+// an error here is a defect of the build.
+var fileFolders = sync.OnceValue(func() []string {
+	names, err := decodeGenerated(generatedFile)
+	if err != nil {
+		panic("internal/runcopy/generated-folders.json: " + err.Error())
+	}
+	return names
+})
+
+// decodeGenerated reads a generated-folders file, refusing a member it does not define.
+func decodeGenerated(raw []byte) ([]string, error) {
+	var doc struct {
+		Folders []string `json:"folders"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&doc); err != nil {
+		return nil, err
+	}
+	return doc.Folders, nil
 }
 
-// generatedNames is the names of [generatedFolders], sorted, with a space between them, for the
-// git session's find, which leaves such folders out of its check of the setup's ignore rules.
-func generatedNames() string {
-	return strings.Join(slices.Sorted(maps.Keys(generatedFolders)), " ")
+// generatedSet is the names of the folders that a build or a package manager writes: those of
+// [generatedFile] and each of extra, the names the composed modules add. What a run writes in
+// such a folder, at any depth, counts nothing toward the budget of [Dir.CopyBack], and counts
+// toward [MaxGeneratedFiles] and [MaxGeneratedBytes] instead. A regular file with such a name
+// counts toward the budget.
+func generatedSet(extra []string) map[string]bool {
+	set := map[string]bool{}
+	for _, name := range slices.Concat(fileFolders(), extra) {
+		set[name] = true
+	}
+	return set
 }
 
-// MaxGeneratedFiles and MaxGeneratedBytes are the most entries and bytes in all folders of
-// [generatedFolders] at any depth that [Dir.CopyBack] writes from one run. An entry is such a
-// folder, a folder in one or a regular file in one. Past either, it leaves out every such folder,
-// in [CopyBackResult.Generated]. A test sets smaller ones.
+// generatedNames is the names of set, sorted, with a space between them, for the git session's
+// find, which leaves such folders out of its check of the setup's ignore rules.
+func generatedNames(set map[string]bool) string {
+	return strings.Join(slices.Sorted(maps.Keys(set)), " ")
+}
+
+// MaxGeneratedFiles and MaxGeneratedBytes are the most entries and bytes in all generated folders,
+// as [generatedSet] names them, at any depth that [Dir.CopyBack] writes from one run. An entry is
+// such a folder, a folder in one or a regular file in one. Past either, it leaves out every such
+// folder, in [CopyBackResult.Generated]. A test sets smaller ones.
 var (
 	MaxGeneratedFiles       = 1_000_000
 	MaxGeneratedBytes int64 = 32 << 30
 )
 
-// generated reports whether the folder rel, with forward slashes, is a folder of
-// [generatedFolders] or lies in one. For a file, pass the folder it is in.
-func generated(rel string) bool {
+// generated reports whether the folder rel, with forward slashes, is a folder of set, from
+// [generatedSet], or lies in one. For a file, pass the folder it is in.
+func generated(set map[string]bool, rel string) bool {
 	for part := range strings.SplitSeq(rel, "/") {
-		if generatedFolders[part] {
+		if set[part] {
 			return true
 		}
 	}
@@ -70,12 +107,12 @@ func generated(rel string) bool {
 // errGeneratedOver stops the count of [generatedOver] past a limit.
 var errGeneratedOver = errors.New("past the limit of generated folders")
 
-// generatedOver reports whether the folders of [generatedFolders] of the folder work, at any depth,
-// have more entries than [MaxGeneratedFiles], as it defines them, or more bytes in their regular
-// files than [MaxGeneratedBytes]. It reads each entry with lstat and follows no link.
-// It leaves out .git and .qory, as the copy back does, and each entry it cannot read, which the copy
+// generatedOver reports whether the folders of set, from [generatedSet], of the folder work, at any
+// depth, have more entries than [MaxGeneratedFiles], as it defines them, or more bytes in their
+// regular files than [MaxGeneratedBytes]. It reads each entry with lstat and follows no link. It
+// leaves out .git and .qory, as the copy back does, and each entry it cannot read, which the copy
 // back lists as failed.
-func generatedOver(ctx context.Context, work string) (bool, error) {
+func generatedOver(ctx context.Context, work string, set map[string]bool) (bool, error) {
 	files, bytes := 0, int64(0)
 	err := filepath.WalkDir(work, func(p string, e fs.DirEntry, err error) error {
 		if ctx.Err() != nil {
@@ -93,7 +130,7 @@ func generatedOver(ctx context.Context, work string) (bool, error) {
 			if leftOutName(e.Name()) {
 				return fs.SkipDir
 			}
-			if rel, err := filepath.Rel(work, p); err == nil && generated(filepath.ToSlash(rel)) {
+			if rel, err := filepath.Rel(work, p); err == nil && generated(set, filepath.ToSlash(rel)) {
 				if files++; files > MaxGeneratedFiles {
 					return errGeneratedOver
 				}
@@ -103,7 +140,7 @@ func generatedOver(ctx context.Context, work string) (bool, error) {
 			return nil
 		}
 		rel, err := filepath.Rel(work, filepath.Dir(p))
-		if err != nil || !generated(filepath.ToSlash(rel)) {
+		if err != nil || !generated(set, filepath.ToSlash(rel)) {
 			return nil
 		}
 		info, err := e.Info()
@@ -138,7 +175,7 @@ type CopyBackResult struct {
 	// run's version is beside it, at the name with [disarmedSuffix], or with a number after
 	// that when the name is taken. [Dir.CopyArtifactsIn] writes no such file.
 	Conflicts []string
-	// Generated are the folders of [generatedFolders] it left out, each with all below it,
+	// Generated are the generated folders it left out, each with all below it,
 	// because their entries pass [MaxGeneratedFiles] or [MaxGeneratedBytes]. Nothing below such a
 	// folder is deleted.
 	Generated []string
@@ -167,11 +204,13 @@ type copyBack struct {
 	// in is true for [Dir.CopyArtifactsIn]: a failed read or write stops the walk, and a
 	// conflict writes no file beside the other.
 	in bool
-	// noGenerated is whether the walk leaves out each folder of [generatedFolders], as
+	// generated is the names of the generated folders, from [generatedSet].
+	generated map[string]bool
+	// noGenerated is whether the walk leaves out each folder of generated, as
 	// [generatedOver] found them past their limit.
 	noGenerated bool
 	// bytes, files and folders are what it wrote and made in the destination outside
-	// [generatedFolders], which the budget counts.
+	// the generated folders, which the budget counts.
 	bytes   int64
 	files   int
 	folders int
@@ -241,21 +280,22 @@ var errBudget = errors.New("past the budget")
 //     they extend by a path, between the folder and the copy, and leaves out each file
 //     whose acting keys changed.
 //
-// It follows no link on any part of a path, in the copy or in dest: it opens each
-// folder from the one above it with O_NOFOLLOW, and keeps at most [maxOpenFolders]
-// levels open. It stops past [maxCopyBackFiles] files or [maxCopyBackBytes] bytes, with
-// an error that lists what it copied; what it writes in a folder of [generatedFolders] counts
-// nothing toward them. When the entries in those folders pass [MaxGeneratedFiles] or
-// [MaxGeneratedBytes], it leaves each such folder out, in [CopyBackResult.Generated]. A read or a write of an entry that fails lists the entry as failed,
-// and the walk goes on. A changed file keeps the permission bits it has
-// in dest, with the run's change to the owner's execute bit, and a new one gets the
+// It follows no link on any part of a path, in the copy or in dest: it opens each folder from the
+// one above it with O_NOFOLLOW, and keeps at most [maxOpenFolders] levels open. It stops past
+// [maxCopyBackFiles] files or [maxCopyBackBytes] bytes, with an error that lists what it copied;
+// what it writes in a generated folder counts nothing toward them. The generated folders are those
+// of contracts/harness/v1/generated-folders.json and generated, the folder names the composed
+// modules add. When the entries in those folders pass [MaxGeneratedFiles] or [MaxGeneratedBytes],
+// it leaves each such folder out, in [CopyBackResult.Generated]. A read or a write of an entry that
+// fails lists the entry as failed, and the walk goes on. A changed file keeps the permission bits
+// it has in dest, with the run's change to the owner's execute bit, and a new one gets the
 // process's umask, with the execute bits when the copy has the owner's.
-func (d Dir) CopyBack(ctx context.Context, dest string) (CopyBackResult, error) {
-	return d.copyBackWith(ctx, dest, maxCopyBackFiles, maxCopyBackBytes)
+func (d Dir) CopyBack(ctx context.Context, dest string, generated []string) (CopyBackResult, error) {
+	return d.copyBackWith(ctx, dest, generated, maxCopyBackFiles, maxCopyBackBytes)
 }
 
 // copyBackWith is [Dir.CopyBack] with a budget of maxFiles files and maxBytes bytes.
-func (d Dir) copyBackWith(ctx context.Context, dest string, maxFiles int, maxBytes int64) (CopyBackResult, error) {
+func (d Dir) copyBackWith(ctx context.Context, dest string, generated []string, maxFiles int, maxBytes int64) (CopyBackResult, error) {
 	var result CopyBackResult
 	rec, err := d.readRecord()
 	if err != nil {
@@ -271,11 +311,11 @@ func (d Dir) copyBackWith(ctx context.Context, dest string, maxFiles int, maxByt
 		return result, fmt.Errorf(textCopyBackOpen, shown(dest), err)
 	}
 	defer unix.Close(dst)
-	c := &copyBack{ctx: ctx, maxFiles: maxFiles, maxBytes: maxBytes, rec: rec, result: &result, qory: map[string]bool{}, skipped: map[string]bool{}}
+	c := &copyBack{ctx: ctx, maxFiles: maxFiles, maxBytes: maxBytes, rec: rec, result: &result, qory: map[string]bool{}, skipped: map[string]bool{}, generated: generatedSet(generated)}
 	if err := c.compareQory(src, dst); err != nil {
 		return result, err
 	}
-	if c.noGenerated, err = generatedOver(ctx, d.Work()); err != nil {
+	if c.noGenerated, err = generatedOver(ctx, d.Work(), c.generated); err != nil {
 		return result, fmt.Errorf(textCopyBackCut, shown(d.Work()), "nothing")
 	}
 	err = c.dir(src, dst, "", 0)
@@ -331,7 +371,7 @@ func (d Dir) artifactsInWith(ctx context.Context, src string, maxFiles int, maxB
 		return result, fileErr(d.Work(), err)
 	}
 	defer unix.Close(work)
-	c := &copyBack{ctx: ctx, maxFiles: maxFiles, maxBytes: maxBytes, rec: folderRecord{}, result: &result, qory: map[string]bool{}, skipped: map[string]bool{}, in: true}
+	c := &copyBack{ctx: ctx, maxFiles: maxFiles, maxBytes: maxBytes, rec: folderRecord{}, result: &result, qory: map[string]bool{}, skipped: map[string]bool{}, in: true, generated: generatedSet(nil)}
 	err = c.artifactsIn(top, work)
 	if errors.Is(err, errBudget) {
 		return result, fmt.Errorf(textCopyInLimit, shown(filepath.Join(src, checkout.Dir, artifactsFolder)), maxFiles, maxBytes)
@@ -440,7 +480,7 @@ func (d Dir) artifactsBackWith(ctx context.Context, dest string, maxFiles int, m
 		return result, fmt.Errorf(textCopyBackOpen, shown(dest), err)
 	}
 	defer unix.Close(dst)
-	c := &copyBack{ctx: ctx, maxFiles: maxFiles, maxBytes: maxBytes, rec: rec, result: &result, qory: map[string]bool{}, skipped: map[string]bool{}}
+	c := &copyBack{ctx: ctx, maxFiles: maxFiles, maxBytes: maxBytes, rec: rec, result: &result, qory: map[string]bool{}, skipped: map[string]bool{}, generated: generatedSet(nil)}
 	if !hasArtifacts(src) {
 		return result, nil
 	}
@@ -622,11 +662,11 @@ func (c *copyBack) skip(rel string, folder bool) {
 }
 
 // sub copies back the folder name in src, at rel, into the folder of that name in dst,
-// which it makes when there is none. A folder of [generatedFolders], and each folder in one, counts
+// which it makes when there is none. A generated folder, and each folder in one, counts
 // nothing toward the budget: [generatedOver] counts it toward [MaxGeneratedFiles] before the walk.
-// A folder of [generatedFolders] stays out with [copyBack.noGenerated].
+// A generated folder stays out with [copyBack.noGenerated].
 func (c *copyBack) sub(src, dst int, name, rel string, depth int) error {
-	if c.noGenerated && generatedFolders[name] {
+	if c.noGenerated && c.generated[name] {
 		c.result.Generated = append(c.result.Generated, rel)
 		c.skipped[rel] = true
 		return nil
@@ -647,7 +687,7 @@ func (c *copyBack) sub(src, dst int, name, rel string, depth int) error {
 	}
 	switch err := unix.Mkdirat(dst, name, 0o777); {
 	case err == nil:
-		if !generated(rel) {
+		if !generated(c.generated, rel) {
 			c.folders++
 			if c.overBudget(0) {
 				return errBudget
@@ -670,8 +710,8 @@ func (c *copyBack) sub(src, dst int, name, rel string, depth int) error {
 }
 
 // file copies back the regular file name in src, at rel, whose owner may run it when
-// exec is true, into dst, by the rules of [Dir.CopyBack]. A file in a folder of
-// [generatedFolders] counts nothing toward the budget.
+// exec is true, into dst, by the rules of [Dir.CopyBack]. A file in a generated folder counts
+// nothing toward the budget.
 func (c *copyBack) file(src, dst int, name, rel string, exec bool) error {
 	in, err := openFileAt(src, name, rel)
 	if err != nil {
@@ -684,7 +724,7 @@ func (c *copyBack) file(src, dst int, name, rel string, exec bool) error {
 		return nil
 	}
 	was, recorded := c.rec.Files[rel]
-	counted := !generated(path.Dir(rel))
+	counted := !generated(c.generated, path.Dir(rel))
 	// A size past the budget stops the copy before any hash reads the file.
 	if counted && !(recorded && info.Size() == was.Size) && c.overBudget(info.Size()) {
 		return errBudget

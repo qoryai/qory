@@ -98,6 +98,14 @@ type Manifest struct {
 	// dependencies installed, such as a browser for a browser test tool, each a shell
 	// command line, in the order of the file; nil when the manifest has no fetch key.
 	Fetch []string
+	// ReadDeniedCommands are the commands that a run that only reads the checkout may not
+	// run, each the words that a command line starts with, in the order of the file; nil
+	// when the manifest has no read_denied_commands key.
+	ReadDeniedCommands [][]string
+	// GeneratedFolders are the folder names the module adds to the generated folders of
+	// contracts/harness/v1/generated-folders.json, in the order of the file; nil when the
+	// manifest has no generated_folders key.
+	GeneratedFolders []string
 	// Contracts are the role contracts the module declares, each the path of the
 	// contract file inside the module, cleaned, keyed <kind>/<role>: the path in the
 	// role's map form, roles: {agents: {developer: {fill: one, contract: <path>}}}. Nil
@@ -160,6 +168,10 @@ type rawManifest struct {
 	ScopeChecks   yaml.Node         `yaml:"scope_checks,omitempty"`
 	// Fetch stays nodes for the reason [rawPushCheck] gives.
 	Fetch []yaml.Node `yaml:"fetch,omitempty"`
+	// ReadDeniedCommands stays nodes for the reason [rawPushCheck] gives.
+	ReadDeniedCommands []yaml.Node `yaml:"read_denied_commands,omitempty"`
+	// GeneratedFolders stays nodes for the reason [rawPushCheck] gives.
+	GeneratedFolders []yaml.Node `yaml:"generated_folders,omitempty"`
 }
 
 // rawSubmitProgram is the submit_program item as it is written. The command's items stay
@@ -356,6 +368,11 @@ func sortedKeys(m map[string][]string) []string {
 // envName is the shape of a POSIX environment variable name, which every key of a
 // manifest's env has.
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// folderName is the form of an item of generated_folders: a folder name of letters, digits, .,
+// _ and -, not only dots. The git session's find takes each name as a pattern, after the shell
+// splits the list at spaces.
+var folderName = regexp.MustCompile(`^\.*[A-Za-z0-9_-][A-Za-z0-9._-]*$`)
 
 // ReadManifest reads and validates qory-module.yaml at dir. A directory without one is
 // not a module, and the error states that and contains the directory, because a source
@@ -567,6 +584,25 @@ func parseManifest(dir string, data []byte, err error) (*Manifest, error) {
 			return nil, refuse(fmt.Sprintf("Set fetch[%d] to a command line, quoted when it reads as a number or a boolean.", i), "The item is not a string, or it is empty.")
 		}
 		m.Fetch = append(m.Fetch, node.Value)
+	}
+	for i, node := range raw.ReadDeniedCommands {
+		var words []string
+		for _, w := range node.Content {
+			if w.Kind == yaml.ScalarNode && w.Tag == "!!str" && w.Value != "" {
+				words = append(words, w.Value)
+			}
+		}
+		if node.Kind != yaml.SequenceNode || len(words) == 0 || len(words) != len(node.Content) {
+			return nil, refuse(fmt.Sprintf("Set read_denied_commands[%d] to a list of words, such as [git, push].", i),
+				"Each word is a non-empty string, quoted when it reads as a number or a boolean.")
+		}
+		m.ReadDeniedCommands = append(m.ReadDeniedCommands, words)
+	}
+	for i, node := range raw.GeneratedFolders {
+		if node.Kind != yaml.ScalarNode || node.Tag != "!!str" || !folderName.MatchString(node.Value) {
+			return nil, refuse(fmt.Sprintf("Set generated_folders[%d] to a folder name of letters, digits, ., _ and -, quoted when it reads as a number or a boolean.", i), "The item is not a string, has another character, or has only dots.")
+		}
+		m.GeneratedFolders = append(m.GeneratedFolders, node.Value)
 	}
 	if m.Contracts, err = readContracts(path, &raw.Roles); err != nil {
 		return nil, err
@@ -1204,12 +1240,18 @@ func insideAll(root, dir string) error {
 	})
 }
 
-// RuntimeFolders lists the names of the runtimes qory renders. A folder with one of these
-// names under skills is not a group, see [readSkills], so a skill meant for one runtime
-// stops the compose for the others. A test in the cmd package checks this list against
-// the registered runtimes: this package cannot import render, which imports it.
+// runtimeNames holds the name of every runtime qory renders, see [RegisterRuntime].
+var runtimeNames = map[string]bool{}
+
+// RegisterRuntime adds the name of a runtime qory renders. render.Register calls it for
+// each runtime: this package cannot import render, which imports it.
+func RegisterRuntime(name string) { runtimeNames[name] = true }
+
+// RuntimeFolders lists the names of the runtimes qory renders, sorted. A folder with one
+// of these names under skills is not a group, see [readSkills], so a skill meant for one
+// runtime stops the compose for the others.
 func RuntimeFolders() []string {
-	return []string{"amp", "any", "claude", "codex", "copilot", "cursor", "gemini", "goose", "opencode"}
+	return slices.Sorted(maps.Keys(runtimeNames))
 }
 
 // variantSkillDirs lists the directories that the variants of m read skills from.

@@ -1323,6 +1323,41 @@ schema:
 {"reviewer": "code-reviewer", "findings": [], "closes": [{"id": "f1234567890", "state": "fixed", "reason": "r"}]}
 ```
 
+## The forges
+
+[forges.json](forges.json) lists the forges qory knows: under `forges`, one entry per
+host, keyed by the host. Each entry has seven members, all required:
+
+| Member | Value |
+|---|---|
+| `kind` | the forge's software, a lowercase id such as `github` |
+| `name` | the forge's name for a person, such as `GitHub` |
+| `cli` | the forge's command line program, such as `gh`; `""` for none |
+| `case_fold` | `true` when two repository paths that differ only in case are one repository |
+| `same_owner_reads` | `true` when each read target must have the owner of the run's first repository |
+| `path_rule` | a regular expression that a repository path matches: RE2, matched against the whole path |
+| `download_url` | the address of a release file, with `{host}`, `{path}`, `{path_escaped}` (the path with each `/` as `%2F`), `{version}` and `{file}` |
+
+The `case_fold` and `same_owner_reads` values of gitlab.com and codeberg.org are the
+rules qory applies to those hosts in this release: paths that differ in case are two
+repositories, and read targets of any owner. Their `cli` is `""`: qory uses no command
+line program of theirs.
+
+`qory run` checks and compares the paths of a run's repositories by `path_rule`,
+`case_fold` and `same_owner_reads` of their host's entry. A run's documents may add hosts
+in `run_settings.forges`, with entries of the same seven members. For a host that this
+file lists, the file's entry wins, and qory ignores the run's entry.
+
+## The generated folders
+
+[generated-folders.json](generated-folders.json) lists, under `folders`, the names of the
+folders that a build or a package manager writes, such as `node_modules`. qory uses them with
+the `generated_folders` of every composed module. What a run writes in such a folder, at any
+depth, comes back from a plain folder outside the copy back's limit of files and bytes, and
+counts toward the limit of generated folders instead. In a repository, a change there that
+the setup's ignore rules cover keeps no copy. See "A run that may write works in a copy" in
+docs/run.md.
+
 ## The step manifest
 
 A step manifest ([step-manifest.schema.json](step-manifest.schema.json)) lists the steps that
@@ -1661,6 +1696,7 @@ scope_checks:                    # optional: the checks of the plan of one artif
   build-plan: [scripts/checks.js, scope, --plan]   # the type a workflow names in `plan`: one command, a program in the module, then its arguments
 fetch:                           # optional: fetch a tool's binaries for the installed version
   - pnpm exec playwright install chromium
+generated_folders: [bin, obj]    # optional: folders a build writes, beside those of generated-folders.json
 ```
 
 `description`, optional, describes what the module is for; the report contains it and `qory harness
@@ -1854,6 +1890,24 @@ fails the suite. Name the host a command downloads from under `egress`, so it sh
 `harness_hosts`. Each command goes through the run's proxy, so the run's policy must also
 allow that host. An item that is not a string or is empty fails the compose with `Set
 fetch[<n>] to a command line, quoted when it reads as a number or a boolean.`
+`inputs.json` has the checkout's `commands.install` (§The configuration) in `qory.install`, and
+the harness runs it in the agent's container once per session, before its first check.
+`qory.install` is `""` when the checkout sets none.
+`generated_folders`, optional, lists the names of folders that a build or a package manager
+writes, such as `bin` and `obj`. qory adds them to those of
+[generated-folders.json](#the-generated-folders). Each name is letters, digits, `.`, `_` and
+`-`, and not only dots; any other item fails the compose with `Set generated_folders[<n>] to a
+folder name of letters, digits, ., _ and -, quoted when it reads as a number or a boolean.`
+
+`read_denied_commands`, optional, lists the commands that a run that only reads the
+checkout may not run. Each item is a list of words, the words a command line starts with,
+such as `[rm]`, `[git, push]` or `[git, -C]`. qory takes the commands of every composed
+module, each once, in compose order. A walled read run on Codex gets a forbidden rule for
+each in `rules/read-access.rules` (see the reserved paths of `codex` below), and a read run
+on Claude Code gets the deny rules `Bash(<words> *)` and `Bash(<words>)` for each. An item
+that is not a list of non-empty strings fails the compose with `Set
+read_denied_commands[<n>] to a list of words, such as [git, push].` and the next line
+`Each word is a non-empty string, quoted when it reads as a number or a boolean.`
 
 **Push checks.** A push check runs in a run behind a wall, before a push of its type
 reaches Qory Apiary: for every push to the run API from inside the wall, through `qory
@@ -1931,9 +1985,17 @@ of the session's environment, the same in every copy of the file.
 `qory.credential_variables` is always present: a sorted list of the variables that hold a
 credential, each once, `[]` for none, from the descriptor of the session's runtime, from
 `credential_variables` of `forager.yaml` and from the names of the run's session secrets;
-an entry is a variable's name, or a prefix that ends in `*`. `qory.key_shapes` is
-`key-shapes.json`, a file name: the file of that name is
-beside `inputs.json` in the composed home, read-only, mode 0444, and contains the key shapes
+an entry is a variable's name, or a prefix that ends in `*`. `qory.runtime` is the
+session's runtime, such as `claude`. `qory.model` is the model of the session, the one that
+the compose writes into the runtime's settings, and is absent when the harness sets none.
+In the session of an agent hook, it is the model that the hook's home gives the agent, when
+it gives one. `qory.agent_models` is always present: for each agent whose tier has a model
+that the session's runtime writes into the agent, the agent's name and that model, `{}` for
+none. An agent whose file sets a model id itself is not in it. `qory.parsers_path` is the
+folder that the harness requires the parser packages and `yaml` from,
+`/opt/qory/parsers/node_modules` in the agent image. `qory.key_shapes` is
+`key-shapes.json`, a file name: the file of that name is beside `inputs.json` in the
+composed home, read-only, mode 0444, and contains the key shapes
 that `mask.shapes` of `forager.yaml` adds, as `{"shapes": [...]}` in the form of Forager's
 `key-shapes.schema.json`, without the default shapes. The member and the file are absent
 when `forager.yaml` adds no shape (docs/run.md, §Key shapes and credential names). A session
@@ -1984,8 +2046,8 @@ run also contains `inputs.json` with the same bytes, mode 0644, which a hook rea
 of `outputs.json` in the inputs folder (§Outputs). A person's run, also one that
 registers itself through `gateway.server.via`, has `inputs.json` in its home too, with
 only the member `qory`: `qory.run_id` is the run's id, `qory.start_artifacts` is
-`""`, since the run has no launch snapshot, and `qory.agent_variables` is the same as in
-any run. A run with no
+`""`, since the run has no launch snapshot, and `qory.agent_variables`, `qory.runtime`,
+`qory.model`, `qory.agent_models` and `qory.parsers_path` are as in any run. A run with no
 run code whose prompt starts with the skill or command of a workflow in the composed
 stack's `workflows` table, such as
 `qory run -- /workflow-write-acceptance-checks 123`, also has `qory.workflow` set to that
@@ -2179,17 +2241,9 @@ harness reads nothing the report does not list. Settings are runtime-native: `se
 `settings/codex/config.toml`, `settings/gemini/settings.json`, `settings/cursor/hooks.json`,
 and so on, merged per file across modules.
 
-`settings/codex/read-access.rules` is the one file under `settings/` that is not merged
-into a target file. It contains Codex execpolicy rules in Starlark, such as
-`prefix_rule(pattern=["rm"], decision="forbidden")`, for a run whose access is `read`.
-The compose places it in no home. A walled read run on Codex writes it read-only to
-`read-access.rules` in the `rules/` folder of the Codex home, and a run with any other
-access gets none. When several modules ship the file, the run gets them joined in module
-order. The rules stop no command: a command gets
-past a prefix rule through `bash -c` or a path such as `/bin/rm`. The read-only mount of
-the checkout is what keeps a read run from changing it.
-Any other file under `settings/` that is neither `.json` nor `.toml`, another `.rules`
-name included, fails the compose with `settings fragments are .json or .toml`.
+A file under `settings/` that is neither `.json` nor `.toml`, a `.rules` file included,
+fails the compose with `settings fragments are .json or .toml`. A walled read run on
+Codex gets its rules from qory, see `rules/read-access.rules` below.
 
 `files/<runtime>/<path>` is for what a runtime reads from its directory beyond the kinds
 above: Claude Code's `.claude/rules/*.md`, Cursor's `.cursor/rules/*.mdc`, Copilot's
@@ -2751,11 +2805,17 @@ takes its model key from the run, not from a file.``
 `files/codex/`. qory writes `hooks.json`, `.env`, `environments.toml` and
 `AGENTS.override.md` in the Codex home of every walled Codex run, and the refusal is
 ``Remove `files/codex/<path>` from module <name>.`` and the next line ``qory writes it for
-every walled Codex run.`` qory writes `rules/read-access.rules` in the Codex home of a
-walled read run whose harness ships `settings/codex/read-access.rules`, and the refusal is
+every walled Codex run.`` qory writes `rules/read-access.rules` in the Codex home of every
+walled read run: a Codex execpolicy rule that allows each command the run may use, such
+as `prefix_rule(pattern=["/qory/qory", "artifact"], decision="allow")`, and one that
+forbids each command of the modules' `read_denied_commands`, such as
+`prefix_rule(pattern=["git", "push"], decision="forbidden", justification="read run: git
+push is denied")`. A prefix rule stops no command run another way, such as through `bash
+-c` or a path such as `/bin/rm`, and Codex runs with its sandbox off inside the wall: the
+read-only mount of the checkout keeps a read run from changing it. The refusal is
 ``Remove `files/codex/rules/read-access.rules` from module <name>.`` and the next line
-``qory writes it for a walled Codex run that only reads, from the harness's
-`settings/codex/read-access.rules`.`` Other files under `rules/` stay allowed. Each skill
+``qory writes it for a walled Codex run that only reads.`` Other files under `rules/`
+stay allowed. Each skill
 under `codex/skills/` is copied within the limits of a copy of one module entry and leaves
 out `.git`. A walled Codex run's copy of `rules/` and `agents/` takes at most 10,000
 files, directories and links, 1 GiB in all and 64 MiB a file.
@@ -2894,7 +2954,7 @@ Per runtime, the files written into its directory:
 - **goose**: `agents/<name>.md` with `name`, `description` and `model`.
 - **any**: nothing.
 
-An agent's tier is written as `model` and `effort` in a claude agent, and as `model` and `reasoning-effort` in a copilot agent. The effort is one of `low`, `medium`, `high`, `xhigh` and `max` for claude, and one of `minimal`, `low`, `medium`, `high`, `xhigh` and `max` for copilot; another value fails the compose with exit 2. Copilot CLI reports a level the agent's model does not offer and leaves it unapplied. Cursor and opencode take an agent's effort only inside `model`, as `<id>[effort=<level>]` and `<provider>/<model>#<variant>`, which qory does not write: a tier is written as `model` alone for cursor, opencode and goose, and the agent runs at the session's effort, with a `skipped` row that lists the agents. A tier is written as `model` and `model_reasoning_effort` for codex in a home composed for codex alone, the effort one of `none`, `low`, `medium`, `high`, `xhigh`, `max` and `ultra`, another value failing the compose with exit 2. In a home composed for codex and another runtime, a tier is not written for codex, since one tier map serves every runtime, with a row. A tier is not written at all for gemini, with a row. On every compose for claude, qory refuses `env` in a `settings/claude/settings.json` fragment that sets `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `ANTHROPIC_DEFAULT_FABLE_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`, `CLAUDE_CODE_EFFORT_LEVEL`, `CLAUDE_CODE_SUBAGENT_EFFORT` or `CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL`. It refuses them the same way in the configuration's `env`, in `harness.launch.claude.env` and in a module's `env` export. With the home inside the checkout, it also refuses them in the checkout's `.claude/settings.json` and `.claude/settings.local.json` and in the user's Claude Code settings file.
+An agent's tier is written as `model` and `effort` in a claude agent, and as `model` and `reasoning-effort` in a copilot agent. The effort is one of `low`, `medium`, `high`, `xhigh` and `max` for claude, and one of `minimal`, `low`, `medium`, `high`, `xhigh` and `max` for copilot; another value fails the compose with exit 2. Copilot CLI reports a level the agent's model does not offer and leaves it unapplied. Cursor and opencode take an agent's effort only inside `model`, as `<id>[effort=<level>]` and `<provider>/<model>#<variant>`, which qory does not write: a tier is written as `model` alone for cursor, opencode and goose, and the agent runs at the session's effort, with a `skipped` row that lists the agents. A tier is written as `model` and `model_reasoning_effort` for codex in a home composed for codex alone, the effort one of `none`, `low`, `medium`, `high`, `xhigh`, `max` and `ultra`, another value failing the compose with exit 2. In a home composed for codex and another runtime, a tier is not written for codex, since one tier map serves every runtime, with a row. A tier is not written at all for gemini, with a row. On every compose for claude, qory refuses `env` in a `settings/claude/settings.json` fragment that sets one of the variables in `model.overrides` of Forager's descriptor for claude: `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `ANTHROPIC_DEFAULT_FABLE_MODEL`, `ANTHROPIC_SMALL_FAST_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`, `CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL`, `CLAUDE_CODE_AUTO_MODE_MODEL`, `CLAUDE_CODE_EFFORT_LEVEL`, `CLAUDE_CODE_SUBAGENT_EFFORT` and `CLAUDE_CODE_EXTRA_BODY`. It refuses them the same way in the configuration's `env`, in `harness.launch.claude.env` and in a module's `env` export. With the home inside the checkout, it also refuses them in the checkout's `.claude/settings.json` and `.claude/settings.local.json` and in the user's Claude Code settings file.
 
 Programs that read `AGENTS.md` and `.agents/skills` and have no separate package include
 DeepSeek Harness, Kilo Code, Kimi CLI, Factory Droid, Mistral Vibe, JetBrains Junie, Augment
@@ -3129,7 +3189,7 @@ exports:                         # in a repository delivering stacks or modules 
 | `git.timeout` | `10m` | a git command running past it is stopped and the compose fails; the fetch a worktree add starts with is bounded by it too |
 | `git.cache` | the user's cache directory, `qory/sources` under `~/Library/Caches`, `$XDG_CACHE_HOME` or `~/.cache` | absolute, or relative to the file that sets it |
 | `env` | none | variables every launch sets, over what the modules export and what a settings fragment sets, each a default (§Launching), but a name the runtime's launch template sets; a name two modules export with different values needs one here |
-| `commands.install`, `commands.lint`, `commands.types`, `commands.build`, `commands.test` | none | the repository's commands, each one shell line that qory runs as written. Read in the checkout root's file alone; the user's and an ancestor's file set none. `qory run` runs `test` as the full suite after a session, with `install` before it, and passes the keys that are set to the harness as `qory.commands` in `inputs.json` |
+| `commands.install`, `commands.lint`, `commands.types`, `commands.build`, `commands.test` | none | the repository's commands, each one shell line that qory runs as written. Read in the checkout root's file alone; the user's and an ancestor's file set none. `qory run` runs `test` as the full suite after a session, with `install` before it, and passes the keys that are set to the harness as `qory.commands` in `inputs.json`, and `install` also as `qory.install` (§The module manifest) |
 | `exports.dir` | the repository root | where the exported stacks and modules are: one directory containing `stacks/` and `modules/`, or `{stacks: <dir>, modules: <dir>}` setting each; relative to the root, inside the repository. Read at the repository root alone |
 | `exports.stacks`, `exports.modules` | none | the names the repository publishes, each one directory under the stacks or modules directory containing its document, or for a module `{name: <name>, path: <path>}`, the folder at `path` under the modules directory; a consumer selects them by name with `stack` and `module` (§Exports) |
 

@@ -10,6 +10,7 @@ import (
 
 	"github.com/qoryai/qory/internal/compose"
 	"github.com/qoryai/qory/internal/config"
+	"github.com/qoryai/qory/internal/module"
 	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/stack"
 
@@ -23,6 +24,15 @@ import (
 	_ "github.com/qoryai/qory/internal/render/goose"
 	_ "github.com/qoryai/qory/internal/render/opencode"
 )
+
+// TestRuntimeFoldersAreTheRegisteredRuntimes checks that [render.Register] gives each
+// runtime's name to the module package, where a folder with one of these names under
+// skills is not a group.
+func TestRuntimeFoldersAreTheRegisteredRuntimes(t *testing.T) {
+	if !slices.Equal(module.RuntimeFolders(), render.Names()) {
+		t.Errorf("module.RuntimeFolders() is %v, and the registered runtimes are %v", module.RuntimeFolders(), render.Names())
+	}
+}
 
 // TestRuntimes renders the two-modules fixture for every runtime, links it into a fresh
 // git checkout, checks the files each CLI reads, and unlinks again.

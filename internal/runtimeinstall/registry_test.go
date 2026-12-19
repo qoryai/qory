@@ -434,7 +434,8 @@ func TestAConnectTheProxyRefusesIsNotRetried(t *testing.T) {
 // TestAWaitingFetchTellsItsProgress has the registry answer 503 to every request: on the
 // fake clock, the first retry gives one line, and nothing more until 5 minutes of waits
 // have passed, when it gives another, with the last status. A registry that answers at
-// the first try gives no line. No line has a path, a token or a header.
+// the first try gives no line. No line has a path, a token or a header. A line names the
+// runtime by its title.
 func TestAWaitingFetchTellsItsProgress(t *testing.T) {
 	t.Run("a registry that returns 503", func(t *testing.T) {
 		ctx, _ := clockEndingAfter(t, 11*time.Minute)
@@ -444,7 +445,7 @@ func TestAWaitingFetchTellsItsProgress(t *testing.T) {
 		var lines []string
 		_, err := runtimeinstall.Install(ctx, runtimeinstall.Options{Keys: rt.Keys(),
 			Fetch:   runtimeinstall.RegistryFetch(http.DefaultClient, f.reg.Host(), "amd64", f.reg.Instance()),
-			Runtime: "claude", Folder: f.folder,
+			Runtime: "claude", Title: "Claude Code", Folder: f.folder,
 			Progress: func(line string) { lines = append(lines, line) },
 		})
 		if !errors.Is(err, context.Canceled) {
@@ -463,7 +464,7 @@ func TestAWaitingFetchTellsItsProgress(t *testing.T) {
 		var lines []string
 		_, _ = runtimeinstall.Install(ctx, runtimeinstall.Options{Keys: rt.Keys(),
 			Fetch:   runtimeinstall.RegistryFetch(http.DefaultClient, host, "amd64", ""),
-			Runtime: "claude", Folder: t.TempDir(),
+			Runtime: "claude", Title: "Claude Code", Folder: t.TempDir(),
 			Progress: func(line string) { lines = append(lines, line) },
 		})
 		want := host + " has not returned Claude Code (no response); check pool.registry"
@@ -502,7 +503,7 @@ func TestTheWaitingLineIsAtMost100Characters(t *testing.T) {
 		{"newest", "no response", "qory run: apiary.example.com has not returned Claude Code (no response); check pool.registry"},
 	} {
 		var lines []string
-		runtimeinstall.NoteForTest("apiary.example.com", "claude", c.version, c.answer, func(line string) { lines = append(lines, line) })
+		runtimeinstall.NoteForTest("apiary.example.com", "claude", "Claude Code", c.version, c.answer, func(line string) { lines = append(lines, line) })
 		if len(lines) != 1 {
 			t.Fatalf("lines = %q", lines)
 		}

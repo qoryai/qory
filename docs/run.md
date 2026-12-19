@@ -259,6 +259,17 @@ run code takes them from its documents: the repository of `target`, then the rep
 each entry of `read_targets`, see [What the run takes from the
 response](#what-the-run-takes-from-the-response). Any other run takes them from
 `QORY_RUN_REPOSITORIES` of the run configuration.
+
+The repositories' host has the rules of its entry in [qory's forge
+list](../contracts/harness/v1/README.md#the-forges). In a run from a run code, a host that
+the list does not have takes its entry from `run_settings.forges` of the documents, the
+forges that the instance admin added in Qory Apiary. For a host that the list has, its
+entry wins. Each repository path matches the entry's `path_rule`, a regular expression
+(RE2) matched against the whole path. With `case_fold`, two paths that differ only in
+letter case are one repository. With `same_owner_reads`, each repository has the owner
+of the first. On github.com, a path is owner/name, in any letter case, and of the first
+repository's owner. A host with no entry has none of these rules.
+
 Each fetch is at depth one (a step manifest with a `put_back.base` adds history, see [The
 steps before the session](#the-steps-before-the-session)), over https only, through the run's host
 proxy on the run's gateway, which adds the credential the run configuration has for the
@@ -2494,8 +2505,9 @@ kind. Then a run of the step `workflow`:
   in their text written as `<U+XXXX>` (see [Hidden characters](#hidden-characters)), then one
   member that qory adds once the harness is composed, `qory`:
   `{"run_id": "…", "harness_extensions": {…}, "commands": {…}, "fetch": […],
-  "outbox": "…", "start_commits": […], "start_artifacts": "…", "agent_variables": […],
-  "session_env": "…", "credential_variables": […], "key_shapes": "key-shapes.json",
+  "install": "…", "outbox": "…", "start_commits": […], "start_artifacts": "…", "agent_variables": […],
+  "session_env": "…", "credential_variables": […], "runtime": "…", "model": "…",
+  "agent_models": {…}, "parsers_path": "…", "key_shapes": "key-shapes.json",
   "branch_base": {…}, "workflow": {"judges": true, "name": "…"}}`. `run_id` is the id of the
   run, the same as `QORY_RUN_ID`, the variable that Forager gives each session with the run's
   id. `harness_extensions` is the
@@ -2504,7 +2516,10 @@ kind. Then a run of the step `workflow`:
   sets, such as `{"install": "pnpm install --frozen-lockfile", "test": "pnpm test"}`, or `{}`
   when it sets none (see [The full suite](#the-full-suite)). `fetch` is the `fetch` commands
   of the composed modules, in compose order, or `[]` when no module declares one; the
-  harness runs them at the start of the session, and qory in the full suite. `outbox` is the
+  harness runs them at the start of the session, and qory in the full suite. `install` is the
+  `commands.install` line of the same file. The harness runs it in the agent's container once
+  per session, before its first check; any install line works, a plain `pip install -r
+  requirements.txt` included. `install` is `""` when the file sets none. `outbox` is the
   absolute path of the session's outbox as the session sees it, left out for a run with no
   outbox. Beside `inputs.json`, qory writes `outputs.json`, mode 0600: the outputs of the
   work item's stage, or `[]` for none and for a run with no run API (see [The outputs of a
@@ -2540,7 +2555,16 @@ kind. Then a run of the step `workflow`:
   the variables that hold a credential: those that the descriptor of the session's runtime
   lists for its credentials, the entries of `credential_variables` of `forager.yaml`, and
   the names in `session_secrets` of the run configuration from Qory Apiary, each once,
-  sorted, and `[]` for none; an entry may be a prefix that ends in `*`.
+  sorted, and `[]` for none; an entry may be a prefix that ends in `*`. `runtime` is the
+  session's runtime, such as `claude`. `model` is the model of the session, the one that
+  the compose writes into the runtime's settings; it is absent when the harness sets none.
+  `agent_models` has, for each agent whose tier has a model that the session's runtime
+  writes into the agent, the agent's name and that model, such as `{"planner":
+  "claude-opus-5-5"}`, or `{}` for none (see [Tiers](harness.md#tiers)). An agent whose
+  file sets a model id itself is not in it. In the session of an agent hook, `model` is the
+  model that the hook's home gives the agent, when it gives one. `parsers_path` is
+  `/opt/qory/parsers/node_modules`, the folder of the parser packages in the `agent` image
+  (see [Qory's images](#qorys-images)).
   `key_shapes` is `key-shapes.json`, the file in the composed home with the key shapes that
   `mask.shapes` of `forager.yaml` adds; it is absent when the file adds none (see [Key shapes
   and credential names](#key-shapes-and-credential-names)). `process`, `trigger` and
@@ -2627,8 +2651,8 @@ kind. Then a run of the step `workflow`:
   no run code gets the same
   `inputs.json`, with the member `qory` alone, since it has no inputs: `{"qory": {"run_id": "…",
   "harness_extensions": {…}, "commands": {…}, "start_commits": […], "start_artifacts": "…",
-  "agent_variables": […], "session_env": "…", "credential_variables": […], "key_shapes":
-  "key-shapes.json"}}`
+  "agent_variables": […], "session_env": "…", "credential_variables": […], "runtime": "…",
+  "model": "…", "agent_models": {…}, "parsers_path": "…", "key_shapes": "key-shapes.json"}}`
   in `in/` (read-only behind a wall), in the composed home, and after `--inputs` of its push
   checks, with `key_shapes` only when `forager.yaml` adds key shapes, and `outputs.json`
   with `[]` beside it in `in/` and in the composed home. A run
@@ -2636,12 +2660,12 @@ kind. Then a run of the step `workflow`:
   through `gateway.server.via`, gets the file with the member `qory` alone in the composed
   home only, the run's id as its `run_id`, `[]` as its `start_commits`, `""` as its
   `start_artifacts`, the same `agent_variables` and `session_env` as any run, its
-  `credential_variables`, `key_shapes` when `forager.yaml` adds key shapes, `qory.outbox`
-  when its harness has a submit program (see [The submit
-  program](#the-submit-program)) and the run has an outbox, and `qory.workflow` when its
-  prompt starts with the command of a workflow of the table; qory adds no path of the file
-  to its prompt, and its push checks get it after `--inputs`. Beside it, in the composed home,
-  qory writes `outputs.json` with `[]`.
+  `credential_variables`, `runtime`, `model`, `agent_models` and `parsers_path`,
+  `key_shapes` when `forager.yaml` adds key shapes, `qory.outbox` when its harness has a
+  submit program (see [The submit program](#the-submit-program)) and the run has an outbox,
+  and `qory.workflow` when its prompt starts with the command of a workflow of the table;
+  qory adds no path of the file to its prompt, and its push checks get it after `--inputs`.
+  Beside it, in the composed home, qory writes `outputs.json` with `[]`.
   The compose replaces the home, so it deletes an `inputs.json` or `outputs.json` that is
   already there. Inputs that have a member `qory` stop the
   run before it opens, with exit 1: `remove the input qory: qory adds that member to
@@ -2737,9 +2761,9 @@ run code. The read targets follow these rules:
 - A read target with no address is not fetched, and the run goes on.
 - A repository that the documents list twice, under two collections or as the target too,
   is fetched once.
-- A read target on another host than `QORY_RUN_SYSTEM`, or on github.com of another owner
-  than the first repository, stops the run before any fetch, and so does a read target
-  inside another.
+- A read target on another host than `QORY_RUN_SYSTEM`, or of another owner than the first
+  repository on a host with `same_owner_reads`, such as github.com, stops the run before
+  any fetch, and so does a read target inside another.
 - With read targets and no target on `QORY_RUN_SYSTEM`, the working folder gets no
   repository: each read target goes under `.qory/repositories`, the working folder stays an
   empty repository, and the run pushes nothing. A working folder with files stops the run
@@ -2965,15 +2989,16 @@ run as failed with no session. `<commit>` is the commit's first 12 characters:
 - `A read target is on another host, so the run did not start; the code is used`, before
   any fetch, with the read target and the two hosts on line 2
 - `A read target is of another owner, so the run did not start; the code is used`, before
-  any fetch, on github.com
+  any fetch, on a host with `same_owner_reads`, such as github.com
 - `A read target is inside another, so the run did not start; the code is used`, before
   any fetch
 - `The working folder has .qory/repositories, so the run did not start; the code is used`,
   and `The working folder's .qory is not a folder, so the run did not start; the code is
   used`, before the fetch of the read targets
 - `A target is not a repository path, so the run did not start; the code is used`, and the
-  same for a read target, before any fetch, with the path on line 2; on github.com, `A
-  target is not owner/name, so the run did not start; the code is used`
+  same for a read target, before any fetch, with the path on line 2, or with `<path> is
+  not a repository path on <host>.` on line 2 for a path that does not match the host's
+  `path_rule`
 - `ask Qory Apiary's instance admin to check the adapter of the target: the run's
   documents set the target version <version>, and qory fetches a target at a version
   only when the version is a commit id of 40 or 64 hex digits; the code is used`, before
@@ -3041,6 +3066,10 @@ These stop it after the redemption, exit 1. The code is used, so qory needs a ne
   workflow's settings when they set one; qory sets no default runtime
 - `qory runs a run code's workflow on one of claude and codex,` and the next line `and
   not on <runtime>; the code is used`, before anything is fetched
+- `Qory Apiary lists <host> as a <kind> forge, which this qory does not handle; the code
+  is used.` and the next line `Update qory.`, when `run_settings.forges` has a `kind`
+  that no entry of [qory's forge list](../contracts/harness/v1/README.md#the-forges)
+  has, before anything is fetched
 - `add a <kind> workflow-<workflow> to <harness>, or set another workflow in Qory
   Apiary: the composed harness has no skill or command workflow-<workflow> or <workflow>
   (workflow_not_in_harness); the code is used`, after the compose, which closes the run
@@ -3408,9 +3437,9 @@ the configuration builds that image or names a prebuilt one, such as
   plugin 5.8.0 from the `docker/compose` release on GitHub at
   `/usr/local/lib/docker/cli-plugins/docker-compose`. The step checks the sha256 sum of
   each download, which is in `internal/prebuild/tools.go` and equals the one in
-  `images/agent-docker/Dockerfile`, before it installs the file. `apt-get` installs
-  `iptables`, which brings `ip6tables`, with the base image's libraries. The step adds no
-  `docker` group and no `/etc/docker/daemon.json`.
+  `images/agent-docker/Dockerfile`, before it installs the file. The base image's package
+  manager installs `iptables`, which brings `ip6tables`, with the base image's libraries.
+  The step adds no `docker` group and no `/etc/docker/daemon.json`.
 - Chromium at `/usr/bin/chromium`, and `ffmpeg` with `ffprobe`, with Noto's fonts for
   Latin and other scripts, CJK, and color emoji. Where Chromium comes from depends on the
   base image:
@@ -3426,18 +3455,23 @@ the configuration builds that image or names a prebuilt one, such as
     `unzip` with `apt-get`. A base that has a file at `/usr/bin/chromium` stops the step,
     and the build's log has `Remove /usr/bin/chromium from the base image: the build links
     it to Chromium in /opt/qory/chromium`.
+  - **Alpine**, any release, `x86_64` and `aarch64`: `apk` installs the `chromium`
+    package.
 
   `apt-get` installs `ffmpeg`, the fonts and the libraries with no recommended packages
   from the apt sources that the base image has, and removes its archives and lists in the
-  same layer. Their versions are the ones the base image's suite serves on the day of the
+  same layer; `apk` installs them from the base image's apk repositories with no cache.
+  Their versions are the ones the base image's suite serves on the day of the
   build, so they differ between builds.
 - The Node parsers in `/opt/qory/parsers`, as in the `agent` image (see [Qory's
   images](#qorys-images)): a copy of the folder of the same path in the `prebuild` image.
   The folder belongs to root and is read-only for every other user.
-- `node`, when the base image has none on its `PATH`: a copy of the `prebuild` image's
-  `/usr/local/bin/node`, Node 24. An image that has `node` keeps it, and gets
+- `node`, when the base image has none on its `PATH`: on Debian and Ubuntu, a copy of the
+  `prebuild` image's `/usr/local/bin/node`, Node 24; on Alpine, the `nodejs` package,
+  linked at `/usr/local/bin/node`. An image that has `node` keeps it, and gets
   `/usr/local/bin/node` as a link to it when nothing is there. The parsers need Node 20.19
-  or later.
+  or later. When the `nodejs` package is older, the build's log has `use a base image
+  whose nodejs package is node 20.19 or later: it installs node <version>`.
 
 Then the step checks, as the wall user, that Chromium starts, `ffmpeg`, `ffprobe` and
 `node` run, `dockerd --version`, `docker --version` and `docker compose version` (with
@@ -3446,31 +3480,32 @@ wall user cannot write to `/opt/qory/parsers`. The build's log prints the versio
 Chromium, ffmpeg, ffprobe, dockerd, docker, Compose, node and each parser. A failed check
 prints its fix first in the build's log, and the run stops with `build: read the build log
 for the failed step, adding Docker, Chromium, ffmpeg and the parsers`, then the last line
-that `docker build` wrote to stderr. Behind the wall, `apt-get` reaches the base image's
-apt sources, and `curl` reaches `download.docker.com`, `github.com` and
+that `docker build` wrote to stderr. Behind the wall, `apt-get` or `apk` reaches the base
+image's package sources, and `curl` reaches `download.docker.com`, `github.com` and
 `release-assets.githubusercontent.com`, where the Compose release redirects, and, on
 Ubuntu, `storage.googleapis.com`, through the run's proxy, so the run's egress must include
 them.
 `storage.googleapis.com` is the one host of the Chromium download.
 
 Before it builds a layer, the step reads `ID` and `VERSION_ID` of `/etc/os-release`, the
-architecture, and whether `apt-get` and `node` are on the `PATH`, in a container of the
-base image with no network. It stops when the base is not Debian, or Ubuntu 22.04 or 24.04
-for `amd64` or `arm64`, with `apt-get`. The line after `build: ` is the fix, and the next
-line has the image's value in quotes, at most 32 characters of it, or `empty`:
+architecture, and whether `apt-get`, `apk` and `node` are on the `PATH`, in a container of
+the base image with no network. It stops when the base is not Debian, Ubuntu 22.04 or
+24.04 for `amd64` or `arm64`, or Alpine, or lacks its package manager, `apt-get` or `apk`.
+The line after `build: ` is the fix, and the next line has the image's value in quotes, at
+most 32 characters of it, or `empty`:
 
-- `use a Debian or Ubuntu image: the build adds Chromium only to these`, then `this
-  image's ID is "<ID>"`;
-- `use Ubuntu 22.04 or 24.04, or Debian: the build adds Chromium only to these`, then
-  `this image is Ubuntu "<VERSION_ID>"`;
-- `use an amd64 or arm64 Ubuntu image: the build adds Chromium only for these`, then
-  `this image's architecture is "<architecture>"`;
-- `use a Debian or Ubuntu image that has apt-get: the build installs ffmpeg and fonts
-  with it`, with no next line;
+- `use Debian, Ubuntu 22.04, Ubuntu 24.04 or Alpine: the build adds Chromium only to
+  these`, then `this image's ID is "<ID>"`, or `this image's VERSION_ID is
+  "<VERSION_ID>"` for an Ubuntu release that is not listed;
+- `use Ubuntu 24.04 for amd64 or arm64: the build adds Chromium only for these`, then
+  `this image's architecture is "<architecture>"`, and the same for Ubuntu 22.04;
+- `use Debian with apt-get: the build installs ffmpeg and fonts with it`, with no next
+  line, and the same for each base with its package manager, such as `use Alpine with
+  apk`;
 - `use a base image with sh and /etc/os-release: the build could not read its system`,
   then the last line that the container wrote to stderr, when the container fails.
 
-An Alpine base, or an Ubuntu base of another release, stops the build this way. A
+A Fedora base, or an Ubuntu base of another release, stops the build this way. A
 `prebuild` image that is not built FROM the `agent` image stops the build with `build the
 image of wall.prebuild_image FROM Qory's agent image, which has the parsers`, then `the
 folder /opt/qory/parsers has none`. When neither the base image nor the `prebuild` image
@@ -5361,7 +5396,9 @@ bridge network cannot reach `169.254.169.254` or `fd00:ec2::254`, the addresses 
 metadata service. It runs one container, removed when it ends, from `wall.image` of the
 runs' `forager.yaml`, on the default bridge network, as `wall.user`, with
 `--cap-drop ALL`, `--security-opt no-new-privileges` and `--pull never`, and its
-`docker` gets an empty `HOME`, as a run's does. The container
+`docker` gets an empty `HOME`, as a run's does. The container runs the check with qory's
+Linux build, mounted read-only: `wall.helper`, or this qory on Linux. `wall.image` needs no
+program for the check. The container
 tries a TCP connection to `169.254.169.254:80` and one to `[fd00:ec2::254]:80`, and gives
 up each after 2 seconds. The connection to `[fd00:ec2::254]:80` can succeed only when the
 Docker daemon enables IPv6 on the default bridge network; without IPv6, it fails whatever
@@ -5397,6 +5434,15 @@ If the check cannot run, the pool exits 1 and claims no run, with one of these e
   `<program>` is `wall.command`, or `docker` when that is not set.
 - `check that the container engine runs: the check of the cloud metadata service did not
   end within 2m0s`.
+- `set wall.helper in the runs' forager.yaml to a path with no comma or quote: qory's
+  Linux build <wall.helper> holds a comma or a quote and cannot be mounted`.
+- `<wall.helper> is an earlier release of qory; set wall.helper to the Linux build of this
+  qory`.
+
+If the pool runs on a system other than Linux and the runs' `forager.yaml` sets no
+`wall.helper`, the pool exits 2 before the check, with the error a run gets: `the container
+runs qory's Linux build as its relay, its hook forwarder and what starts nested Docker, and
+this is the <system> build; set wall.helper in forager.yaml to the Linux one`.
 
 #### What the runs of a pool share
 
@@ -7641,8 +7687,9 @@ finds no git root for that folder and trusts it otherwise. Codex starts in the f
 that `-C` or `--cd` names, so each such folder in the run's Codex arguments is untrusted
 too, resolved against the working folder, at both paths, with and without its links
 resolved. A
-walled read run whose harness ships `settings/codex/read-access.rules` gets those rules
-as `rules/read-access.rules`; a run with any other access gets none.
+walled read run gets `rules/read-access.rules`, which allows the `qory` commands a read
+run uses and forbids each command of the modules' `read_denied_commands`; a run with any
+other access gets none.
 
 `config.toml` also sets `features.unified_exec_tty = false`, as the composed home's
 `config.toml` does for a run without a wall. With a terminal, a shell that the agent starts
@@ -7919,33 +7966,33 @@ Part of the run's work can stay in the copy:
   later change time. A folder that the session cannot enter, such as one of mode `000`, is listed as
   one entry, such as `cache/`, when its change time is later. A folder that it can enter but not
   read, such as one of mode `0100` or `0300`, is listed whatever its change time, since a path below
-  it can be reached by name. A file that the agent deleted, a file in a folder named `node_modules`,
-  `.venv`, `venv`, `__pycache__`, `target`, `build`, `dist`, `.gradle` or `.next`, and the
-  `.git/index` of a repository that has what the repository's `HEAD` has, as after `git status`
-  rewrote it, keep nothing behind. A `.git/index` whose entries match `HEAD` is not checked further,
-  so data that the agent writes into the index file by hand, outside its entries, does not come
-  back. In such a folder the session checks only git folders: a commit, a new ref or object, or a
-  new repository there, such as a commit in `.venv/src/pkg` that `pip install -e` cloned from git,
-  keeps the copy, and the line lists its files in the git folder. So does such a change in a
-  repository in a folder that your rules ignore, such as `vendor/dep` with `vendor/` in your
-  `.gitignore`. A folder there that the session cannot enter and whose mode changed after the setup,
-  such as `vendor/dep` at mode `000`, or that it can enter but not read, such as `vendor/` at mode
-  `0100`, keeps the copy too, and the line lists it, such as `vendor/dep/`. A fetch or a reset to
-  `HEAD` that writes only `FETCH_HEAD`, `ORIG_HEAD` and the reflogs, as `pip install -e` does again
-  on an existing checkout, keeps nothing behind. A git folder that the agent builds by hand without
-  a `HEAD` file and `objects` and `refs` folders, such as one with a renamed `HEAD` or one that has
-  its objects and refs through a `commondir` file, is not checked in a folder that ignore rules
-  cover, and its commits do not come back, as other files there do not. After such a setup, a name
-  with a line break anywhere else in the copy keeps the copy, and the line lists none. A host clock
-  that was set back between the setup and the agent can give a change a time before the setup's end:
-  the session then misses the change, and the work is lost with no line. A `.gitignore` that ignores
-  itself, which the setup writes into a submodule with an old modification time, as `tar` or `cp -p`
-  do, is not in the record: every such run keeps the copy, and the line lists no file. A process of
-  the setup that still writes under these rules while the agent runs keeps the copy too. When the
-  record container failed or ran past its limit, any file under the setup's rules keeps the copy,
-  and the line lists none. With `wall.setup: inside`, the setup runs in the agent's container and no
-  record runs: what the setup wrote counts as the agent's, as the two items above describe, and the
-  line lists no file.
+  it can be reached by name. A file that the agent deleted, a file in a generated folder, such as
+  `node_modules` (`contracts/harness/v1/generated-folders.json` and the composed modules'
+  `generated_folders` name them), and the `.git/index` of a repository that has what the
+  repository's `HEAD` has, as after `git status` rewrote it, keep nothing behind. A `.git/index`
+  whose entries match `HEAD` is not checked further, so data that the agent writes into the index
+  file by hand, outside its entries, does not come back. In a generated folder the session checks
+  only git folders: a commit, a new ref or object, or a new repository there, such as a commit in
+  `.venv/src/pkg` that `pip install -e` cloned from git, keeps the copy, and the line lists its
+  files in the git folder. So does such a change in a repository in a folder that your rules ignore,
+  such as `vendor/dep` with `vendor/` in your `.gitignore`. A folder there that the session cannot
+  enter and whose mode changed after the setup, such as `vendor/dep` at mode `000`, or that it can
+  enter but not read, such as `vendor/` at mode `0100`, keeps the copy too, and the line lists it,
+  such as `vendor/dep/`. A fetch or a reset to `HEAD` that writes only `FETCH_HEAD`, `ORIG_HEAD` and
+  the reflogs, as `pip install -e` does again on an existing checkout, keeps nothing behind. A git
+  folder that the agent builds by hand without a `HEAD` file and `objects` and `refs` folders, such
+  as one with a renamed `HEAD` or one that has its objects and refs through a `commondir` file, is
+  not checked in a folder that ignore rules cover, and its commits do not come back, as other files
+  there do not. After such a setup, a name with a line break anywhere else in the copy keeps the
+  copy, and the line lists none. A host clock that was set back between the setup and the agent can
+  give a change a time before the setup's end: the session then misses the change, and the work is
+  lost with no line. A `.gitignore` that ignores itself, which the setup writes into a submodule
+  with an old modification time, as `tar` or `cp -p` do, is not in the record: every such run keeps
+  the copy, and the line lists no file. A process of the setup that still writes under these rules
+  while the agent runs keeps the copy too. When the record container failed or ran past its limit,
+  any file under the setup's rules keeps the copy, and the line lists none. With `wall.setup:
+  inside`, the setup runs in the agent's container and no record runs: what the setup wrote counts
+  as the agent's, as the two items above describe, and the line lists no file.
 - A file at the path of a link into `.qory`, such as `CLAUDE.md`, that is no longer a link and
   differs from the commit: it may have the run's text from `.qory`, so the commit keeps the path as
   your commit has it.
@@ -8180,9 +8227,11 @@ When the run changed a qory setting, the copy stays with the run's version of ea
 and qory prints its folder. Otherwise it deletes the copy.
 
 The copy back writes at most 100000 files and folders and 8589934592 bytes. What the run
-writes in a folder named `node_modules`, `.venv`, `venv`, `__pycache__`, `target`, `build`,
-`dist`, `.gradle` or `.next`, at any depth, comes back and counts nothing toward those limits. A
-regular file with such a name counts. Those folders have a separate limit of 1000000 files and
+writes in a generated folder, at any depth, comes back and counts nothing toward those limits.
+The generated folders are those named `node_modules`, `.venv`, `venv`, `__pycache__`, `target`,
+`build`, `dist`, `.gradle` or `.next`, from `contracts/harness/v1/generated-folders.json`, and
+those that a composed module lists in `generated_folders`, such as `bin` and `obj`. A regular
+file with such a name counts. Those folders have a separate limit of 1000000 files and
 folders, each such folder included, and 32 GiB in all. When the run writes more, qory leaves out
 every such folder, lists the first 50 and the count of the rest, and keeps the copy, and `qory
 run` exits 1:
@@ -8262,8 +8311,9 @@ declared `read` with `access: write`. A read run sees the checkout read-only:
   directory. See
   [Commands of a work item](#commands-of-a-work-item).
 - On Claude Code, the run's settings deny `NotebookEdit` and every edit under the
-  checkout, with `Edit(//<checkout>/**)` and `Edit(//workspace/**)`. They allow
-  `Bash(/qory/qory artifact *)`, `Bash(/qory/qory run verdict *)`,
+  checkout, with `Edit(//<checkout>/**)` and `Edit(//workspace/**)`, and each command
+  of the modules' `read_denied_commands`, with `Bash(<words> *)` and `Bash(<words>)`.
+  They allow `Bash(/qory/qory artifact *)`, `Bash(/qory/qory run verdict *)`,
   `Bash(/qory/qory work-item *)`, `Bash(/qory/qory destination *)`,
   `Read(//tmp/qory-artifacts/**)`, `Edit(//tmp/qory-artifacts/**)` and
   `Read(//tmp/qory-destinations/**)`, add `/tmp/qory-artifacts` and
@@ -8271,8 +8321,9 @@ declared `read` with `access: write`. A read run sees the checkout read-only:
   `permissions.defaultMode` to `dontAsk`, and set `disableAutoMode` and
   `permissions.disableBypassPermissionsMode` to `disable`, so no mode of the session runs
   a tool that no rule allows, beside what the composed settings contain. Inside the wall,
-  `qory` is at `/qory/qory` and not on `PATH`. On the other runtimes, the read-only mount
-  is the only change.
+  `qory` is at `/qory/qory` and not on `PATH`. On Codex, a walled run's
+  `rules/read-access.rules` allows the same `qory` commands and forbids each command of
+  `read_denied_commands`. On the other runtimes, the read-only mount is the only change.
 
   `permissions.additionalDirectories` keeps the store and the clones readable when the
   composed settings set `permissions.blockReadsOutsideWorkingDirectories`. A folder on that
@@ -9691,9 +9742,11 @@ What each of them does:
   Latvian, Lithuanian, Maltese, Norwegian, Polish, Portuguese, Romanian, Russian,
   Serbian, Slovak, Slovenian, Spanish, Swedish and Ukrainian.
 - **Parsers.** `agent` has the Node packages `typescript` 5.9.3, `libpg-query` 18.2.4,
-  `parse5` 8.1.1, `postcss` 8.5.33 and `postcss-scss` 4.0.9 in `/opt/qory/parsers`, so a
-  script can parse code without running it. Load a package from there by its path, for
-  example `require('/opt/qory/parsers/node_modules/parse5')`. The folder belongs to root
+  `parse5` 8.1.1, `postcss` 8.5.33, `postcss-scss` 4.0.9 and `yaml` 2.9.1 in
+  `/opt/qory/parsers`, so a script can parse code without running it. Load a package from
+  there by its path, for example `require('/opt/qory/parsers/node_modules/parse5')`; a
+  session's `inputs.json` has that `node_modules` folder as `qory.parsers_path`. The
+  folder belongs to root
   and is read-only for every other user, so a session cannot change a parser. The
   packages are installed from `images/agent/parsers/package-lock.json`, which has the
   version and the sha512 sum of each package, and none runs a script at install.
@@ -9729,9 +9782,12 @@ one fails.
   does not know, with no capability and no network. `qory`'s Linux build then checks
   that `HOME` takes a file from that user, the authorities are where the wall reads
   them, `/bin/sh` is there for the runtime's hooks and the session's API-key approval,
-  `git` and `gh` run, and `git` is 2.32 or later, the first git that reads
-  `GIT_CONFIG_GLOBAL`. It reports whether `dockerd` is in a system directory, and
-  checks that what the daemon runs is there too.
+  `git` runs, and so does the command line of each forge `qory` works with, such as `gh`
+  for GitHub. It checks that `git` is 2.32 or later, the first git that reads
+  `GIT_CONFIG_GLOBAL`. It reports whether `dockerd` is in a system directory, and checks
+  that what the daemon runs is there too.
+- A missing `git` fails the image. A missing command line of a forge, `gh` too, is a note:
+  `qory` runs none of them. The note reads `no gh on the image's PATH, /usr/bin:/bin`.
 
 `qory image check` checks no runtime, such as Claude Code, and prints no line for one:
 no image contains a runtime. The machine installs the runtime, and Forager mounts it at

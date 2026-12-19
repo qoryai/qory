@@ -7,12 +7,12 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/qoryai/forager/wall"
 
 	"github.com/qoryai/qory/internal/exports"
+	"github.com/qoryai/qory/internal/render"
 )
 
 // maxSettings is the largest Claude Code settings file qory passes inline: 64 KiB.
@@ -51,23 +51,25 @@ func setsSettings(flag string, args []string) bool {
 	return false
 }
 
-// inlineSettings is the arguments of a launch of a [render.SettingsInliner], Claude
-// Code's, launch then extra, with the settings file that flag, its settings flag, passes
+// inlineSettings is the arguments of a launch of s, a [render.SettingsInliner], such as
+// Claude Code, launch then extra, with the settings file that s's settings flag passes
 // from the harness's home in place as its JSON: qory reads the file itself,
 // under home and through no link, so what Forager is given is what the home holds. The
 // launch passes the flag once at most, with a value after it, and the agent's
 // arguments not at all, since Forager takes the first and adds its hooks to it alone. A
 // value that is JSON already, from harness.launch, stays as it is. The file is a regular
 // file of at most 64 KiB that contains one JSON object. With readRoot, the checkout of a
-// run that only reads it, the settings get [readRules], and a launch with no settings
+// run that only reads it, the settings get [readRules] of s, and a launch with no settings
 // flag gets the flag with those rules alone. With review, the folders of a review
 // session, the settings get [reviewRules] of home and review, which the runtime's review
 // guard writes, in place of [readRules], also with no readRoot, which the guard stops.
 // With review.writer, the folders of the session that writes the locked checks, the
 // settings, or the flag with these alone, get [checkWriterRules] of home, which the
 // runtime's check-writer guard writes. With walled, a session behind a wall that is none
-// of these, the settings, or the flag with these alone, get [writeRules].
-func inlineSettings(flag string, launch, extra []string, home, readRoot string, review *reviewFolders, walled bool) ([]string, error) {
+// of these, the settings, or the flag with these alone, get [writeRules]. denied are the
+// commands that a run that only reads may not run, see [readPlaces].
+func inlineSettings(s render.SettingsInliner, launch, extra []string, home, readRoot string, review *reviewFolders, walled bool, denied ...[]string) ([]string, error) {
+	flag := s.SettingsFlag()
 	// limited is whether the settings get rules: those of a read run, of a review session,
 	// of the session that writes the locked checks, or of a walled session that writes.
 	// who is the run and what it does to the settings, as a stop's text shows it.
@@ -87,7 +89,7 @@ func inlineSettings(flag string, launch, extra []string, home, readRoot string, 
 		case readRoot == "":
 			return writeRules(object, shown)
 		}
-		return readRules(object, shown, readRoot)
+		return readRules(s, object, shown, readRoot, denied)
 	}
 	refuse := func(format string, a ...any) error {
 		return input(fmt.Errorf(format+", so the run does not start", a...))
@@ -190,71 +192,44 @@ func oneObject(data []byte) (map[string]any, bool) {
 // checkout, in place of the checkout's path on the machine.
 const workspaceInWall = "/workspace"
 
-// readDeny and readAllow are the rules a run that only reads the checkout at root adds to
-// Claude Code's settings. Claude Code denies every edit under the checkout and
-// NotebookEdit, allows in Bash only the commands of a work item on the qory inside the
-// wall, which is mounted at [wall.HelperPath] and is not on PATH, because the hidden verbs
-// of that binary start any program, allows reads and edits in [tempStoreDir], where
-// the agent reads what it pulled and makes the files it pushes, allows reads in
-// [destinationsDir], where qory destination clone clones, and denies every other
-// tool that no rule allows, without a prompt. Edit rules cover the Write tool too, and a
-// bare Edit or Write would remove the tool from the agent, also in that folder. A deny
-// wins over any allow that the composed settings contain. The read-only mount stays the
-// boundary.
-func readDeny(root string) []string {
-	rules := []string{"NotebookEdit"}
-	for _, path := range []string{root, workspaceInWall} {
-		if rule := "Edit(/" + ruleGlob.Replace(path) + "/**)"; !slices.Contains(rules, rule) {
-			rules = append(rules, rule)
-		}
-	}
-	return rules
-}
-
-// readAllow is described at [readDeny].
-func readAllow() []string {
-	return []string{
-		"Bash(" + wall.HelperPath + " artifact *)",
-		"Bash(" + wall.HelperPath + " run verdict *)",
-		"Bash(" + wall.HelperPath + " work-item *)",
-		"Bash(" + wall.HelperPath + " destination *)",
-		"Read(/" + ruleGlob.Replace(tempStoreDir) + "/**)",
-		"Edit(/" + ruleGlob.Replace(tempStoreDir) + "/**)",
-		"Read(/" + ruleGlob.Replace(destinationsDir) + "/**)",
+// readPlaces are the places of a run that only reads the checkout at root, which the
+// runtime renders as its settings, see [readRules]. The session never edits root or
+// [workspaceInWall], and never runs a command of denied, the read_denied_commands of the
+// composed modules. It runs only the commands of a work item on the qory inside the
+// wall, which is mounted at [wall.HelperPath] and is not on PATH, because the hidden
+// verbs of that binary start any program. It reads and edits [tempStoreDir], where the
+// agent reads what it pulled and makes the files it pushes, and reads [destinationsDir],
+// where qory destination clone clones. The read-only mount stays the boundary.
+func readPlaces(root string, denied [][]string) render.ReadPlaces {
+	return render.ReadPlaces{
+		Denied: denied,
+		NoEdit: []string{root, workspaceInWall},
+		Commands: [][]string{
+			{wall.HelperPath, "artifact"},
+			{wall.HelperPath, "run", "verdict"},
+			{wall.HelperPath, "work-item"},
+			{wall.HelperPath, "destination"},
+		},
+		Read: []string{tempStoreDir, destinationsDir},
+		Edit: []string{tempStoreDir},
 	}
 }
 
-// ruleGlob escapes the characters of a path that a rule reads as a gitignore pattern. On
-// Claude Code 2.1.316 a rule matches a backslash only when it is written as four, and an
-// escaped ? matches nothing, so ? stays a pattern: a deny then also covers a path with
-// any other character there.
-var ruleGlob = strings.NewReplacer(`\`, `\\\\`, `*`, `\*`, `[`, `\[`, `]`, `\]`)
-
-// readDefaultMode is the permissions.defaultMode of a read workflow's run.
-const readDefaultMode = "dontAsk"
-
-// readRules is object, Claude Code's settings, as JSON with [readDeny] of root added to
-// permissions.deny, [readAllow] to permissions.allow, [tempStoreDir] and
-// [destinationsDir] to permissions.additionalDirectories, each once,
-// permissions.defaultMode set to [readDefaultMode], and disableAutoMode and
-// permissions.disableBypassPermissionsMode set to disable, as a review session has them, so
-// the agent cannot switch to auto or bypassPermissions; every other key stays as it is, and
-// < > & stay unescaped. The directories open the folders under
-// permissions.blockReadsOutsideWorkingDirectories, which a composed module can set and
-// which stops a Read rule there. shown is the settings file
-// as a text shows it, or "of the launch" for settings that the launch passes as JSON. A
-// permissions that is no object, and an allow, a deny or an additionalDirectories that is
-// no array, stop the run.
-func readRules(object map[string]any, shown, root string) ([]byte, error) {
-	permissions, err := addPermissions(object, shown, readWho,
-		[]ruleList{{"deny", readDeny(root)}, {"allow", readAllow()}, {"additionalDirectories", []string{tempStoreDir, destinationsDir}}})
+// readRules is the settings of a run that only reads the checkout at root, the JSON that
+// s, the runtime, makes of object, its settings, see [render.ReadGuard] and
+// [readPlaces] of root and denied. shown is the settings file as a text shows it, "of the launch" for
+// settings that the launch passes as JSON, or "" for none. A runtime with no ReadGuard
+// gets object as it is. The error of the runtime stops the run.
+func readRules(s render.SettingsInliner, object map[string]any, shown, root string, denied [][]string) ([]byte, error) {
+	guard, ok := s.(render.ReadGuard)
+	if !ok {
+		return encodeSettings(object)
+	}
+	data, err := guard.ReadSettings(object, shown, readPlaces(root, denied))
 	if err != nil {
-		return nil, err
+		return nil, input(err)
 	}
-	permissions["defaultMode"] = readDefaultMode
-	permissions["disableBypassPermissionsMode"] = "disable"
-	object["disableAutoMode"] = "disable"
-	return encodeSettings(object)
+	return data, nil
 }
 
 // readWho is a run of a read workflow and what it does to the settings, as the text of a
@@ -283,56 +258,22 @@ const writeWho = "a walled run that writes sets the permission mode in it"
 // win over the user settings, which the agent can write, so the agent cannot turn the
 // hooks off there.
 func writeRules(object map[string]any, shown string) ([]byte, error) {
-	permissions, err := addPermissions(object, shown, writeWho, nil)
-	if err != nil {
-		return nil, err
+	permissions := map[string]any{}
+	if p, ok := object["permissions"]; ok {
+		if permissions, ok = p.(map[string]any); !ok {
+			at := "the Claude Code settings " + shown
+			if shown == "" {
+				at = "the Claude Code settings"
+			}
+			return nil, input(fmt.Errorf("set permissions in %s to a JSON object: %s, so the run does not start", at, writeWho))
+		}
 	}
+	object["permissions"] = permissions
 	permissions["defaultMode"] = writeDefaultMode
 	permissions["blockReadsOutsideWorkingDirectories"] = false
 	delete(permissions, "disableBypassPermissionsMode")
 	object["disableAllHooks"] = false
 	return encodeSettings(object)
-}
-
-// ruleList is the rules that a run adds to the list permissions.<key> of the settings.
-type ruleList struct {
-	key   string
-	rules []string
-}
-
-// addPermissions adds each list of adds to the permissions of object, Claude Code's
-// settings, each rule once, creating the permissions or the list when it is missing, and
-// returns the permissions. Every other key stays as it is. who is the run and what it
-// does to the settings, as the text of a stop shows it, and shown is the settings file as that text
-// shows it, "" for settings that the launch passes as JSON. A permissions that is no
-// object, and a list that is no array, stop the run.
-func addPermissions(object map[string]any, shown, who string, adds []ruleList) (map[string]any, error) {
-	at := "the Claude Code settings " + shown
-	if shown == "" {
-		at = "the Claude Code settings"
-	}
-	permissions := map[string]any{}
-	if p, ok := object["permissions"]; ok {
-		if permissions, ok = p.(map[string]any); !ok {
-			return nil, input(fmt.Errorf("set permissions in %s to a JSON object: %s, so the run does not start", at, who))
-		}
-	}
-	for _, add := range adds {
-		var list []any
-		if v, ok := permissions[add.key]; ok {
-			if list, ok = v.([]any); !ok {
-				return nil, input(fmt.Errorf("set permissions.%s in %s to a JSON array: %s, so the run does not start", add.key, at, who))
-			}
-		}
-		for _, rule := range add.rules {
-			if !slices.Contains(list, any(rule)) {
-				list = append(list, rule)
-			}
-		}
-		permissions[add.key] = list
-	}
-	object["permissions"] = permissions
-	return permissions, nil
 }
 
 // encodeSettings is object as indented JSON, with < > & unescaped.

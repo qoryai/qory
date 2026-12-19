@@ -143,12 +143,12 @@ func TestReviewJoinSettingsDisableSkillShellLines(t *testing.T) {
 	if !strings.Contains(string(data), `"model": "m"`) {
 		t.Errorf("another key of the harness is gone:\n%s", data)
 	}
-	args, err := inlineSettings("--settings", []string{"--verbose"}, nil, "/h", "/work", &reviewDirs, false)
+	args, err := inlineSettings(claudeSettings, []string{"--verbose"}, nil, "/h", "/work", &reviewDirs, false)
 	if err != nil || len(args) != 3 || args[1] != "--settings" {
 		t.Fatalf("no settings flag: %q, %v", args, err)
 	}
 	disabled("no settings flag", []byte(args[2]))
-	read, err := readRules(map[string]any{}, "", "/co")
+	read, err := readRules(claudeSettings, map[string]any{}, "", "/co", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +219,7 @@ func TestAReviewSessionGetsItsRulesWithNoReadRoot(t *testing.T) {
 		"JSON":             {"--settings", `{"model": "m"}`},
 		"a file":           {"--settings", file},
 	} {
-		args, err := inlineSettings("--settings", launch, nil, home, "", &reviewDirs, false)
+		args, err := inlineSettings(claudeSettings, launch, nil, home, "", &reviewDirs, false)
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %q, %v, want an error with %q", name, args, err, want)
 		}
@@ -291,7 +291,7 @@ func TestReviewJoinSettingsHaveExactlyTheReviewAllowList(t *testing.T) {
 			}
 		}
 	}
-	if p.DefaultMode != "dontAsk" || !slices.Equal(p.Deny, readDeny("/runs/in-1/review-copy-2/commit")) {
+	if p.DefaultMode != "dontAsk" || !slices.Equal(p.Deny, []string{"NotebookEdit", "Edit(//runs/in-1/review-copy-2/commit/**)", "Edit(//workspace/**)"}) {
 		t.Errorf("defaultMode %q, deny %q", p.DefaultMode, p.Deny)
 	}
 	if slices.Contains(p.Dirs, destinationsDir) {
@@ -299,10 +299,10 @@ func TestReviewJoinSettingsHaveExactlyTheReviewAllowList(t *testing.T) {
 	}
 }
 
-// TestAReadRunThatIsNoReviewJoinKeepsReadAllow: [readRules] adds [readAllow] and both
+// TestAReadRunThatIsNoReviewJoinKeepsReadAllow: [readRules] adds the commands and both
 // folders of a read run.
 func TestAReadRunThatIsNoReviewJoinKeepsReadAllow(t *testing.T) {
-	data, err := readRules(map[string]any{}, "", "/co")
+	data, err := readRules(claudeSettings, map[string]any{}, "", "/co", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +315,9 @@ func TestAReadRunThatIsNoReviewJoinKeepsReadAllow(t *testing.T) {
 	if err := json.Unmarshal(data, &got); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(got.Permissions.Allow, readAllow()) || !slices.Equal(got.Permissions.Dirs, []string{tempStoreDir, destinationsDir}) {
-		t.Errorf("allow %q, dirs %q, want readAllow and both folders", got.Permissions.Allow, got.Permissions.Dirs)
+	readAllow := []string{"Bash(/qory/qory artifact *)", "Bash(/qory/qory run verdict *)", "Bash(/qory/qory work-item *)", "Bash(/qory/qory destination *)",
+		"Read(//tmp/qory-artifacts/**)", "Edit(//tmp/qory-artifacts/**)", "Read(//tmp/qory-destinations/**)"}
+	if !slices.Equal(got.Permissions.Allow, readAllow) || !slices.Equal(got.Permissions.Dirs, []string{tempStoreDir, destinationsDir}) {
+		t.Errorf("allow %q, dirs %q, want %q and both folders", got.Permissions.Allow, got.Permissions.Dirs, readAllow)
 	}
 }

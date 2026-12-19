@@ -55,6 +55,12 @@ const checks = {
     const root = scss.parse('a { b: c } // x\n');
     expect(root.nodes.length === 2 && root.nodes[1].type === 'comment', 'does not parse an SCSS comment');
   },
+  yaml() {
+    const YAML = load('yaml');
+    expect(YAML.parse('a: [1, b] # c\n').a[1] === 'b', 'does not parse a YAML mapping');
+    const bad = YAML.parseDocument('a: [1');
+    expect(bad.errors.length > 0, 'accepts invalid YAML');
+  },
 };
 
 (async () => {

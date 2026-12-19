@@ -24,6 +24,9 @@ type hookHome struct {
 	hook compose.Hook
 	// dir is the home, see [hookHomeDir].
 	dir string
+	// models is, by runtime, the model that the home writes for the hook's agent, see
+	// [agentModels], for each runtime the home is built for that writes one.
+	models map[string]string
 }
 
 // hookHomeDir is the home of the session of the agent hook with the index index at the end
@@ -37,10 +40,15 @@ func hookHomeDir(under string, number, index int) string {
 // buildHookHomes renders, for each agent hook at the end of the workflow of at, a home
 // from res, the result of the session's compose, for runtimes, the session's runtimes:
 // the hook's agent and the skills it reaches, see [compose.Result.ForAgent], and modules/
-// as the session's home has it. It runs before res is closed, since a module of a walled
-// run is a copy read through its root.
+// as the session's home has it, with the model each runtime starts the hook's agent on,
+// see [hookHome.models]. It runs before res is closed, since a module of a walled run is a
+// copy read through its root.
 func buildHookHomes(res *compose.Result, at hookHomesOf, runtimes []render.Runtime) ([]hookHome, error) {
 	var out []hookHome
+	names := make([]string, 0, len(runtimes))
+	for _, rt := range runtimes {
+		names = append(names, rt.Name())
+	}
 	for _, h := range hookrun.At(res.Hooks, at.workflow, hookrun.PointEnd) {
 		if h.Agent == "" {
 			continue
@@ -50,7 +58,17 @@ func buildHookHomes(res *compose.Result, at hookHomesOf, runtimes []render.Runti
 		if err := render.Build(agent, dir, runtimes...); err != nil {
 			return nil, err
 		}
-		out = append(out, hookHome{hook: h, dir: dir})
+		models := map[string]string{}
+		for _, rt := range runtimes {
+			m, err := agentModels(res, rt, names)
+			if err != nil {
+				return nil, err
+			}
+			if model, ok := m[h.Agent]; ok {
+				models[rt.Name()] = model
+			}
+		}
+		out = append(out, hookHome{hook: h, dir: dir, models: models})
 	}
 	return out, nil
 }

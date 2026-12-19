@@ -30,6 +30,32 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Added
 
+- A session's `inputs.json` has `qory.install`, the checkout's `commands.install`, which the
+  harness runs in the agent's container once per session, before its first check. It is
+  `""` when the checkout sets none.
+- A session's `inputs.json` has `qory.runtime`, the session's runtime; `qory.model`, the
+  model of the session, absent when the harness sets none; `qory.agent_models`, the model
+  of each agent whose tier's model the runtime writes into it; and `qory.parsers_path`,
+  the folder of the parser packages in the agent image.
+- The agent image has the Node package `yaml` 2.9.1 in `/opt/qory/parsers`.
+- `contracts/harness/v1/forges.json` lists the forges qory knows, github.com, gitlab.com
+  and codeberg.org, each with its kind, name, command line program, repository path rules
+  and release download address. See The forges in `contracts/harness/v1/README.md`.
+- `qory run` checks the paths of a run's repositories, and `qory destination clone` the
+  path of a destination, by the rules of their host's entry in `forges.json`:
+  `path_rule`, `case_fold` and `same_owner_reads`. `qory run` takes the entry of a host
+  that `forges.json` does not list from `run_settings.forges` of the run documents, and
+  stops a run whose `run_settings.forges` has a kind of forge that it does not handle.
+  github.com keeps its rules. A gitlab.com path has a group and a name at least, and a
+  codeberg.org path is owner/name. A path that does not match its host's `path_rule`
+  stops with `<path> is not a repository path on <host>.`, on github.com too, where the
+  line said owner/name.
+- A module's `qory-module.yaml` may list `generated_folders`: names of folders that a build
+  writes, such as `bin` and `obj`. qory treats them as it treats `node_modules`: a plain
+  folder's copy back counts nothing there toward its limit of 100000 files, and in a
+  repository a change there that the setup's ignore rules cover keeps no copy. Today's nine
+  names moved to `contracts/harness/v1/generated-folders.json`.
+- Prebuild also builds on Alpine bases.
 - The diagnostics document from `qory apiary run diagnose` may contain `outputs`, each
   output the run stored with its delivery, and `run.target.change_kinds`, the target's
   kinds of change request. See `docs/apiary.md`. The Qory Apiary skill's steps to find
@@ -1653,6 +1679,22 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
+- `qory run pool` checks the cloud metadata service with qory's Linux build, the runs'
+  helper, mounted into the container of `wall.image`, in place of node. A pool whose
+  `wall.image` has no node, such as `python:3.13-slim`, claims runs.
+- `qory image check` checks that the `cli` of each forge in
+  `contracts/harness/v1/forges.json` runs in the image, and notes a missing one, where it
+  failed an image without `gh`: `no gh on the image's PATH, <PATH>`.
+- A walled read run on Codex gets `rules/read-access.rules` from qory: a rule that allows
+  each `qory` command a read run uses, and one that forbids each command of the modules'
+  `read_denied_commands`. A read run on Claude Code gets Bash deny rules for those
+  commands. `read_denied_commands` is a new optional key of `qory-module.yaml`: a list of
+  commands, each a list of words, such as `[git, push]`. See
+  `contracts/harness/v1/README.md`.
+- A compose for claude also refuses `ANTHROPIC_DEFAULT_MODEL`,
+  `ANTHROPIC_SMALL_FAST_MODEL`, `CLAUDE_CODE_AUTO_MODE_MODEL` and `CLAUDE_CODE_EXTRA_BODY`,
+  in the same places as the other model variables. qory takes the list from
+  `model.overrides` of each runtime's Forager descriptor.
 - Over the agent's `escalate`, qory adds no point for a red full suite or a red hook: the
   escalate stands, since the next run runs them again. A suite that did not start or run,
   with a cause the agent cannot fix, gets no verdict under any verdict of the agent: it ends
@@ -3013,12 +3055,6 @@ release may change what an existing document does, and states it under Upgrading
   failed and qory run exits with 1. A file or a folder at `/etc/codex` passes.
 - The line for an image with no `sh` reads ``the setup of a walled run runs sh from these
   folders``, in place of ``the git session of a walled run``.
-- Compose accepts `settings/codex/read-access.rules`, Codex execpolicy rules for a run
-  whose access is `read`. It merges the file into no target file and places it in no
-  home. A walled read run on Codex writes it to `read-access.rules` in the `rules/`
-  folder of the Codex home; a run with any other access gets none. Several modules'
-  files are joined in module order. Any other file under `settings/` that is neither
-  `.json` nor `.toml` is still refused. See `contracts/harness/v1/README.md`.
 - The home of a walled Codex run disables, by name, every skill that no
   `Skill(harness:<name>)` rule in `permissions.allow` of the harness's
   `settings/claude/settings.json` allows: each skill in the home and in the checkout's
@@ -3051,8 +3087,7 @@ release may change what an existing document does, and states it under Upgrading
   `files/codex/<path>` from module <name>.`` and the next line ``qory writes it for every
   walled Codex run.`` It refuses a module that ships `files/codex/rules/read-access.rules`
   with ``Remove `files/codex/rules/read-access.rules` from module <name>.`` and the next
-  line ``qory writes it for a walled Codex run that only reads, from the harness's
-  `settings/codex/read-access.rules`.``
+  line ``qory writes it for a walled Codex run that only reads.``
 - A walled `qory run` given a run key does not start when `--env` or `wall.env` names a
   variable the runtime reads its model key from: `ANTHROPIC_API_KEY`,
   `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_AUTH_TOKEN` for Claude Code. An unwalled run,

@@ -65,7 +65,9 @@ func stageTools(t *testing.T, dir string) (parsers, node string) {
 
 // toolsBases are the prebuilt development container images the tools step is tried on,
 // by the digest of their index, as qory's probe of 2026-11-15 found them: none has a
-// browser or ffmpeg, and only typescript-node and universal have node. The test of the
+// browser or ffmpeg, and only typescript-node and universal have node. The two Alpine
+// images, alpine:3.21 (3.21.10) and alpine:latest (3.25.1) as pulled on 2026-12-19,
+// have none of them either, and get node from Alpine's nodejs package. The test of the
 // tools step alone builds each of them without the devcontainer command, the seed step,
 // the commit and the final build, which add time and disk for an image of 2.7 GiB
 // (typescript-node) or 14 GiB (universal, run emulated). The test of a full build uses
@@ -75,6 +77,8 @@ var toolsBases = map[string]toolsBaseImage{
 	"typescript-node": {"mcr.microsoft.com/devcontainers/typescript-node@sha256:e1fd824e03c68d8f406ef45b574023a2d683a5acc98906743f8d60aaf78b0174", "debian", ""},
 	"ubuntu-22.04":    {"mcr.microsoft.com/devcontainers/base@sha256:81380e4c9c14e8a629ff39029639e4b7893e67400246fa7782a0fe7dc193a02a", "ubuntu22.04", ""},
 	"ubuntu-24.04":    {"mcr.microsoft.com/devcontainers/base@sha256:d94c97dd9cacf183d0a6fd12a8e87b526e9e928307674ae9c94139139c0c6eae", "ubuntu24.04", ""},
+	"alpine-3.21":     {"docker.io/library/alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab", "alpine", ""},
+	"alpine-3.25":     {"docker.io/library/alpine@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e", "alpine", ""},
 	// universal is published for amd64 alone, so an arm64 engine runs it emulated.
 	"universal": {"mcr.microsoft.com/devcontainers/universal@sha256:d7b342e610144566fdbe459a8d22322e3fffc511bf22b1083beea8d8f46d7c67", "ubuntu24.04", "linux/amd64"},
 }
@@ -146,7 +150,7 @@ func runFilm(t *testing.T, tag string, platform []string) {
 		t.Fatalf("the film script: %v\n%s\n%s", err, stdout.String(), stderr.String())
 	}
 	t.Logf("in the image:\n%s", stdout.String())
-	for _, want := range []string{"film: h264,", "ids: 1234:2345 root=0 0 ", "parsers: 5 packages in /opt/qory/parsers load and parse"} {
+	for _, want := range []string{"film: h264,", "ids: 1234:2345 root=0 0 ", "parsers: 6 packages in /opt/qory/parsers load and parse"} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("the film script printed\n%s\nwant %q", stdout.String(), want)
 		}

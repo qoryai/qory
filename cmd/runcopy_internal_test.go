@@ -140,7 +140,7 @@ func TestAnErrorOfTheCopyKeepsNoPartOfItsPath(t *testing.T) {
 			if err := os.Mkdir(dir.Bundle(), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			_, err = dir.GitSession(context.Background(), "main", "message", nil, nil)
+			_, err = dir.GitSession(context.Background(), "main", "message", nil, nil, nil)
 			if err == nil {
 				t.Fatal("the session has a bundle folder that is there, and no error")
 			}

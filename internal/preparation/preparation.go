@@ -42,6 +42,7 @@ import (
 	"github.com/qoryai/integrations/contracts"
 	"github.com/qoryai/qory/internal/checkout"
 	"github.com/qoryai/qory/internal/exports"
+	"github.com/qoryai/qory/internal/forge"
 	"github.com/qoryai/qory/internal/hostgit"
 	"github.com/qoryai/qory/internal/integration"
 	"github.com/qoryai/qory/internal/proxygit"
@@ -57,7 +58,8 @@ const (
 	EnvRepositories = "QORY_RUN_REPOSITORIES"
 )
 
-// ForgeGitHub is the one forge whose repository form qory knows: github.com.
+// ForgeGitHub is github.com, the host of GitHub's entry in the forge file, see
+// [forge.Lookup].
 const ForgeGitHub = "github.com"
 
 // The lines of a run from a run code for the fetch's lines that contain "run again". The code
@@ -121,7 +123,7 @@ const (
 	textKept           = "qory run: remove .qory/repositories from the working folder of %s: qory clones the further repositories there, and nothing is cloned over it"
 	textQoryNotDir     = "qory run: remove .qory from the working folder of %s: it is a file or a link, where qory clones the further repositories into a folder, and nothing is cloned over it"
 	textOtherOwner     = "qory run: list in %[1]s only repositories of owner %[4]s: entry %[2]d is of owner %[3]s, and on %[5]s the repositories of a run are of one owner"
-	textNotGitHub      = "qory run: write entry %[2]d of %[1]s as owner/name, the form of a repository on %[3]s"
+	textNotHostPath    = "qory run: fix entry %[2]d of %[1]s: %[4]s is not a repository path on %[3]s."
 	textNotTree        = "qory run: start the run in an empty folder outside any git repository, or at the top of a git working tree without commits: the working folder is neither, and qory fetches the run's repository only into one of these"
 	textDirLink        = "qory run: start the run in the folder that the link leads to: the working folder is a link, and qory runs git init only in a folder"
 	textNoGitPart      = "qory run: start the run in a new empty folder or a new empty git working tree: the working folder's .git has no %s, so git does not take that folder for a repository"
@@ -163,9 +165,9 @@ const (
 	textNotCommitID     = "qory run: ask Qory Apiary's instance admin to check the adapter of the target: the run's documents set the target version %s, and qory fetches a target at a version only when the version is a commit id of 40 or 64 hex digits; the code is used"
 	// The lines of a list of a run from a run code that [Target.Repositories] stops on: the
 	// cause alone, since the run is a dispatched one. The first %s of textListNotPath and
-	// textListNotGitHub is "target" or "read target".
+	// textListNotHostPath is "target" or "read target".
 	textListNotPath     = "qory run: A %s is not a repository path, so the run did not start; the code is used\n  The path is %s. A repository path is segments of A-Z, a-z, 0-9, dot, underscore and dash, 1 to 200 characters, with no ., .. or .git segment."
-	textListNotGitHub   = "qory run: A %[1]s is not owner/name, so the run did not start; the code is used\n  The path is %[2]s, and a repository on %[3]s has a path of the form owner/name."
+	textListNotHostPath = "qory run: A %[1]s is not a repository path, so the run did not start; the code is used\n  %[2]s is not a repository path on %[3]s."
 	textReadOtherSystem = "qory run: A read target is on another host, so the run did not start; the code is used\n  The read target %[1]s is on %[2]s, and the run's repositories are on %[3]s."
 	textReadOtherOwner  = "qory run: A read target is of another owner, so the run did not start; the code is used\n  The read target %[1]s is of owner %[2]s, and on %[4]s the repositories of a run are of one owner, %[3]s."
 	textReadNested      = "qory run: A read target is inside another, so the run did not start; the code is used\n  The read target %[1]s is inside the read target %[2]s, and qory clones no repository inside another."
@@ -361,7 +363,7 @@ func fetchRepositories(ctx context.Context, dir string, base []string, getenv fu
 		return false, err
 	}
 	commit := ""
-	if at.Version != "" && target && at.System == system && sameRepository(system == ForgeGitHub, paths[0], at.Path) {
+	if at.Version != "" && target && at.System == system && SameRepository(system, paths[0], at.Path) {
 		if !CommitID(at.Version) {
 			return false, fmt.Errorf(textNotCommitID, integration.Printable(exports.Value(at.Version, false)))
 		}
@@ -504,12 +506,13 @@ func runList(getenv func(string) string, at Target) (paths []string, target bool
 // target, is listed once. A list with no target's repository has no working repository:
 // each entry is a read target. With system "" the list is empty: the read targets are
 // places in another system. A target on another system is not listed. A read target on
-// another system, or, on github.com, of another owner than the first entry, stops the
-// list, as do a path that is not a repository path, as [Check] has it, and a read target
-// inside another. Each of these stops is a line of a dispatched run: the cause alone. A
-// system that is not a host name stops a list with an entry, with the fix [textNotHost],
-// since the run configuration sets the system. The list has no bound on its bytes, which
-// [Check] sets for [EnvRepositories].
+// another system, or, on a host whose forge entry has same_owner_reads, of another owner
+// than the first entry, stops the list, as do a path that is not a repository path, as
+// [Check] has it, or that does not match the entry's path_rule, and a read target inside
+// another. Paths compare as [SameRepository] compares them. Each of these stops is a
+// line of a dispatched run: the cause alone. A system that is not a host name stops a
+// list with an entry, with the fix [textNotHost], since the run configuration sets the
+// system. The list has no bound on its bytes, which [Check] sets for [EnvRepositories].
 func (t Target) Repositories(system string) (paths []string, target bool, err error) {
 	if system == "" {
 		// A run with no host for its repositories, such as one of a workspace that is not
@@ -517,13 +520,13 @@ func (t Target) Repositories(system string) (paths []string, target bool, err er
 		// system, and nothing is fetched.
 		return nil, false, nil
 	}
-	github := system == ForgeGitHub
+	rules := rulesOf(system)
 	if t.System == system {
 		if t.Path == "" || !repositoryPath(t.Path) {
 			return nil, false, fmt.Errorf(textListNotPath, "target", shownPath(t.Path))
 		}
-		if github && strings.Count(t.Path, "/") != 1 {
-			return nil, false, fmt.Errorf(textListNotGitHub, "target", shownPath(t.Path), shownPath(system))
+		if !rules.Matches(t.Path) {
+			return nil, false, fmt.Errorf(textListNotHostPath, "target", shownPath(t.Path), shownPath(system))
 		}
 		paths, target = []string{t.Path}, true
 	}
@@ -533,14 +536,14 @@ func (t Target) Repositories(system string) (paths []string, target bool, err er
 			return nil, false, fmt.Errorf(textReadOtherSystem, shownPath(r.Path), shownPath(r.System), shownPath(system))
 		case !repositoryPath(r.Path):
 			return nil, false, fmt.Errorf(textListNotPath, "read target", shownPath(r.Path))
-		case github && strings.Count(r.Path, "/") != 1:
-			return nil, false, fmt.Errorf(textListNotGitHub, "read target", shownPath(r.Path), shownPath(system))
-		case slices.ContainsFunc(paths, func(p string) bool { return sameRepository(github, p, r.Path) }):
+		case !rules.Matches(r.Path):
+			return nil, false, fmt.Errorf(textListNotHostPath, "read target", shownPath(r.Path), shownPath(system))
+		case slices.ContainsFunc(paths, func(p string) bool { return sameRepository(rules.CaseFold, p, r.Path) }):
 			continue
 		}
-		if github && len(paths) > 0 {
+		if rules.SameOwnerReads && len(paths) > 0 {
 			owner, _, _ := strings.Cut(r.Path, "/")
-			if first, _, _ := strings.Cut(paths[0], "/"); !strings.EqualFold(owner, first) {
+			if first, _, _ := strings.Cut(paths[0], "/"); !sameRepository(rules.CaseFold, owner, first) {
 				return nil, false, fmt.Errorf(textReadOtherOwner, shownPath(r.Path), shownPath(owner), shownPath(first), shownPath(system))
 			}
 		}
@@ -552,9 +555,9 @@ func (t Target) Repositories(system string) (paths []string, target bool, err er
 		}
 		for _, q := range reads {
 			switch {
-			case inside(github, r.Path, q):
+			case inside(rules.CaseFold, r.Path, q):
 				return nil, false, fmt.Errorf(textReadNested, shownPath(r.Path), shownPath(q))
-			case inside(github, q, r.Path):
+			case inside(rules.CaseFold, q, r.Path):
 				return nil, false, fmt.Errorf(textReadNested, shownPath(q), shownPath(r.Path))
 			}
 		}
@@ -576,9 +579,10 @@ func seconds(d time.Duration) string {
 // paths, the run's repository first. It refuses a system that is not a host name, a
 // list of more than [maxList] bytes, an entry that is not a path of [segment]s joined by
 // slashes, of 1 to [maxPath] characters with no ., .. or .git segment, an entry given
-// twice, and an entry inside another, the first such pair in entry order. On github.com
-// every entry is owner/name, and of the first entry's owner. A list Check returns is
-// one the URLs and the folders are built from.
+// twice, and an entry inside another, the first such pair in entry order. Each entry
+// matches the path_rule of the system's forge entry, and with same_owner_reads, is of
+// the first entry's owner. A list Check returns is one the URLs and the folders are
+// built from.
 func Check(system, list string) ([]string, error) {
 	return checkList(system, list, maxList, fmt.Sprintf(textTooLong, EnvRepositories, maxList))
 }
@@ -596,20 +600,20 @@ func checkList(system, list string, limit int, tooLong string) ([]string, error)
 		return nil, errors.New(tooLong)
 	}
 	paths := strings.Split(list, ",")
-	github := system == ForgeGitHub
+	rules := rulesOf(system)
 	for i, p := range paths {
 		if !repositoryPath(p) {
 			return nil, fmt.Errorf(textNotPath, EnvRepositories, i+1)
 		}
-		if slices.ContainsFunc(paths[:i], func(q string) bool { return sameRepository(github, p, q) }) {
+		if slices.ContainsFunc(paths[:i], func(q string) bool { return sameRepository(rules.CaseFold, p, q) }) {
 			return nil, fmt.Errorf(textTwice, EnvRepositories, integration.Printable(exports.Value(p, false)))
 		}
-		if github {
-			owner, _, ok := strings.Cut(p, "/")
-			if !ok || strings.Count(p, "/") != 1 {
-				return nil, fmt.Errorf(textNotGitHub, EnvRepositories, i+1, integration.Printable(exports.Value(system, false)))
-			}
-			if first, _, _ := strings.Cut(paths[0], "/"); !strings.EqualFold(owner, first) {
+		if !rules.Matches(p) {
+			return nil, fmt.Errorf(textNotHostPath, EnvRepositories, i+1, integration.Printable(exports.Value(system, false)), integration.Printable(exports.Value(p, false)))
+		}
+		if rules.SameOwnerReads {
+			owner, _, _ := strings.Cut(p, "/")
+			if first, _, _ := strings.Cut(paths[0], "/"); !sameRepository(rules.CaseFold, owner, first) {
 				return nil, fmt.Errorf(textOtherOwner, EnvRepositories, i+1, integration.Printable(exports.Value(owner, false)), integration.Printable(exports.Value(first, false)), integration.Printable(exports.Value(system, false)))
 			}
 		}
@@ -618,9 +622,9 @@ func checkList(system, list string, limit int, tooLong string) ([]string, error)
 		for j := 1; j < i; j++ {
 			q := paths[j]
 			inner, outer := i, j
-			if inside(github, q, p) {
+			if inside(rules.CaseFold, q, p) {
 				inner, outer = j, i
-			} else if !inside(github, p, q) {
+			} else if !inside(rules.CaseFold, p, q) {
 				continue
 			}
 			return nil, fmt.Errorf(textNested, EnvRepositories, inner+1, integration.Printable(exports.Value(paths[inner], false)), outer+1, integration.Printable(exports.Value(paths[outer], false)))
@@ -630,14 +634,14 @@ func checkList(system, list string, limit int, tooLong string) ([]string, error)
 }
 
 // inside reports whether the path inner is below the path outer, compared segment by
-// segment: outer's segments start inner's, and inner has more. On github.com, where
-// names are not case-sensitive, the segments compare in any case.
-func inside(github bool, inner, outer string) bool {
+// segment: outer's segments start inner's, and inner has more. With fold, the case_fold
+// of the host's forge entry, the segments compare in any case.
+func inside(fold bool, inner, outer string) bool {
 	in, out := strings.Split(inner, "/"), strings.Split(outer, "/")
 	if len(in) <= len(out) {
 		return false
 	}
-	return sameRepository(github, strings.Join(in[:len(out)], "/"), outer)
+	return sameRepository(fold, strings.Join(in[:len(out)], "/"), outer)
 }
 
 // repositoryPath reports whether p is 1 to [maxPath] characters of [segment]s joined by
@@ -655,10 +659,10 @@ func repositoryPath(p string) bool {
 	return true
 }
 
-// sameRepository reports whether two paths name one repository: the same path, or on
-// github.com, where names are not case-sensitive, the same path in any case.
-func sameRepository(github bool, a, b string) bool {
-	if github {
+// sameRepository reports whether two paths, or two owners, are one: the same path, or
+// with fold, the case_fold of the host's forge entry, the same path in any case.
+func sameRepository(fold bool, a, b string) bool {
+	if fold {
 		return strings.EqualFold(a, b)
 	}
 	return a == b
@@ -1273,7 +1277,14 @@ func samePath(a, b string) bool {
 }
 
 // SameRepository reports whether the paths a and b on system are one repository, by the
-// rule of [sameRepository].
+// rule of [sameRepository] with the case_fold of system's forge entry.
 func SameRepository(system, a, b string) bool {
-	return sameRepository(system == ForgeGitHub, a, b)
+	return sameRepository(rulesOf(system).CaseFold, a, b)
+}
+
+// rulesOf is the forge entry of system, see [forge.Lookup]: the zero entry, which has no
+// rule, for a host with none.
+func rulesOf(system string) forge.Forge {
+	f, _ := forge.Lookup(system)
+	return f
 }

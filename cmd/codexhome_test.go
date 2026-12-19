@@ -24,10 +24,12 @@ var codexHomeParts = []string{"config.toml", "hooks.json", ".env", "environments
 // ran: the session's spec, the config.toml bound at the home, the names in rules/, and
 // the text of qory-harness-home.
 type seenHome struct {
-	spec     session.SessionSpec
-	config   string
-	rules    []string
-	homeFile string
+	spec   session.SessionSpec
+	config string
+	rules  []string
+	// readRules is the content of the bound rules/read-access.rules, "" for none.
+	readRules string
+	homeFile  string
 	// named are the paths named qory-harness-home that the session has: each one in the
 	// harness home, and the path on this machine of each mount with that name.
 	named []string
@@ -79,6 +81,9 @@ func sawHome(t *testing.T, spec session.SessionSpec) seenHome {
 			}
 			for _, e := range entries {
 				seen.rules = append(seen.rules, e.Name())
+			}
+			if data, err := os.ReadFile(filepath.Join(m.Path, codex.ReadRulesName)); err == nil {
+				seen.readRules = string(data)
 			}
 		}
 	}
@@ -241,7 +246,8 @@ func TestOnlyAWalledCodexRunMountsACodexHome(t *testing.T) {
 
 // TestAWalledCodexReadRunGetsTheReadRules is a walled Codex run from a run code that only
 // reads, with no copy: it mounts the Codex home from a new folder of the run under the
-// user's cache, its rules/ has read-access.rules with the module's rules, its prompt
+// user's cache, its rules/ has read-access.rules with an allow rule for each command of
+// the read run and a forbidden rule for the module's read_denied_commands, its prompt
 // mentions the workflow's skill, which the composed home has, by its path in the home,
 // and the folder is gone once the run ends.
 func TestAWalledCodexReadRunGetsTheReadRules(t *testing.T) {
@@ -255,15 +261,21 @@ func TestAWalledCodexReadRunGetsTheReadRules(t *testing.T) {
 	}, []string{"--home", filepath.Join(tempDir(t), "home")}, declares("read"), func(d map[string]any) {
 		d["run_settings"] = map[string]any{"runtime": "codex"}
 	}, map[string]string{
-		"examples/hello/modules/hello/skills/workflow-hello/SKILL.md":   "---\nname: workflow-hello\ndescription: Say hello.\n---\n\nSay hello.\n",
-		"examples/hello/modules/hello/settings/codex/read-access.rules": "prefix_rule(pattern=[\"rm\"], decision=\"forbidden\")\n",
+		"examples/hello/modules/hello/skills/workflow-hello/SKILL.md": "---\nname: workflow-hello\ndescription: Say hello.\n---\n\nSay hello.\n",
+		"examples/hello/modules/hello/qory-module.yaml":               helloFiles(t)["examples/hello/modules/hello/qory-module.yaml"] + "read_denied_commands: [[git, push]]\n",
 	}, nil)
 	if !r.joined || len(seen) != 1 {
 		t.Fatalf("%v (exit %d), want one join\n%s", r.err, cmd.ExitCode(r.err), r.out)
 	}
 	home := checkHomeMounts(t, seen[0].spec)
-	if !slices.Contains(seen[0].rules, codex.ReadRulesName) {
-		t.Errorf("a read run's rules: %q", seen[0].rules)
+	const readRules = `prefix_rule(pattern=["/qory/qory", "artifact"], decision="allow")
+prefix_rule(pattern=["/qory/qory", "run", "verdict"], decision="allow")
+prefix_rule(pattern=["/qory/qory", "work-item"], decision="allow")
+prefix_rule(pattern=["/qory/qory", "destination"], decision="allow")
+prefix_rule(pattern=["git", "push"], decision="forbidden", justification="read run: git push is denied")
+`
+	if !slices.Contains(seen[0].rules, codex.ReadRulesName) || seen[0].readRules != readRules {
+		t.Errorf("a read run's rules: %q, read-access.rules %q, want %q", seen[0].rules, seen[0].readRules, readRules)
 	}
 	if args := seen[0].spec.Args; len(args) == 0 || !strings.HasPrefix(args[len(args)-1], "[$workflow-hello](/var/lib/qory-codex-home/skills/workflow-hello/SKILL.md) ") {
 		t.Errorf("the arguments %q, want the prompt to mention workflow-hello by its path", args)
@@ -338,8 +350,7 @@ func codexWriteFromCode(t *testing.T, seen *[]seenHome, before func(root string)
 	}, []string{"--home", filepath.Join(tempDir(t), "home")}, declares("write"), func(d map[string]any) {
 		d["run_settings"] = map[string]any{"runtime": "codex"}
 	}, map[string]string{
-		"examples/hello/modules/hello/skills/workflow-hello/SKILL.md":   "---\nname: workflow-hello\ndescription: Say hello.\n---\n\nSay hello.\n",
-		"examples/hello/modules/hello/settings/codex/read-access.rules": "prefix_rule(pattern=[\"rm\"], decision=\"forbidden\")\n",
+		"examples/hello/modules/hello/skills/workflow-hello/SKILL.md": "---\nname: workflow-hello\ndescription: Say hello.\n---\n\nSay hello.\n",
 	}, nil)
 }
 
@@ -362,7 +373,7 @@ func TestAWalledCodexWriteRunFromACodeWithTheCacheInItsCheckoutStops(t *testing.
 // TestAWalledCodexWriteRunFromACodeWritesInTheCheckout is a walled Codex write run from a
 // run code: it gets no copy, binds the checkout writable, and mounts the Codex home from a
 // new folder of the run under the user's cache. config.toml marks the checkout untrusted,
-// rules/ has no read-access.rules although the harness has read rules, and the run's
+// rules/ has no read-access.rules, and the run's
 // folder is gone once the run ends.
 func TestAWalledCodexWriteRunFromACodeWritesInTheCheckout(t *testing.T) {
 	var seen []seenHome

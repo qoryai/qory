@@ -31,7 +31,7 @@ const (
 // Check is one line of a check's result.
 type Check struct {
 	// Name is what the line is about, one word: image, home, reference, files, probe, or
-	// one of [ProbeChecks].
+	// one of [ProbeChecks], a program's name among them.
 	Name string `json:"name"`
 	// Result is [Pass], [Fail] or [Info].
 	Result string `json:"result"`
@@ -51,22 +51,26 @@ func Failed(checks []Check) bool {
 }
 
 // ReportVersion is the version of the [Report] this build prints and reads.
-const ReportVersion = 1
+const ReportVersion = 2
 
 // Report is what the probe prints on its standard output, as one JSON document.
 type Report struct {
 	// Version is [ReportVersion].
 	Version int `json:"version"`
-	// Checks are the probe's lines, one of each of [ProbeChecks], in that order.
+	// Checks are the probe's lines, one of each of [ProbeChecks] of the programs it
+	// checked, in that order.
 	Checks []Check `json:"checks"`
 }
 
-// ProbeChecks are the names of the lines a [Report] contains, in the order they print. A
-// report that lacks one did not check it, and the outside counts that as a failure. No
-// line is about a runtime: no image contains one, and Forager mounts the machine's
-// install of the runtime at run time.
-func ProbeChecks() []string {
-	return []string{"home", "authorities", "shell", "git", "gh", "docker"}
+// ProbeChecks are the names of the lines a [Report] of a probe that checks programs
+// contains, in the order they print: a line for each program after git's. A report that
+// lacks one did not check it, and the outside counts that as a failure. No line is about
+// a runtime: no image contains one, and Forager mounts the machine's install of the
+// runtime at run time.
+func ProbeChecks(programs []string) []string {
+	names := []string{"home", "authorities", "shell", "git"}
+	names = append(names, programs...)
+	return append(names, "docker")
 }
 
 // Bundles are where the wall reads an image's authorities, the first that holds a
@@ -99,16 +103,22 @@ type Probe struct {
 	Exec func(ctx context.Context, program string, args ...string) ([]byte, error)
 	// User is the user the probe runs as, uid:gid, as the lines name it.
 	User string
+	// Programs are the programs besides git that the probe checks on the image's PATH,
+	// such as a forge's command line. A missing one is an [Info] line, since only some
+	// runs need it; one that fails is a [Fail] line.
+	Programs []string
 }
 
-// Report runs every check of the probe, one line for each of [ProbeChecks], in that
-// order.
+// Report runs every check of the probe, one line for each of [ProbeChecks] of its
+// Programs, in that order.
 func (p Probe) Report(ctx context.Context) Report {
 	if p.Env == nil {
 		p.Env = os.Getenv
 	}
-	checks := []Check{p.home(), p.authorities(), p.shell()}
-	checks = append(checks, p.git(ctx), p.program(ctx, "gh"))
+	checks := []Check{p.home(), p.authorities(), p.shell(), p.git(ctx)}
+	for _, name := range p.Programs {
+		checks = append(checks, p.program(ctx, name))
+	}
 	checks = append(checks, p.docker())
 	return Report{Version: ReportVersion, Checks: checks}
 }
@@ -176,9 +186,13 @@ func (p Probe) shell() Check {
 	return Check{"shell", Pass, "/bin/sh runs the runtime's hooks and the API-key approval"}
 }
 
-// program checks that a program is on the image's PATH and answers --version.
+// program checks that a program is on the image's PATH and answers --version. A
+// program that is not on the PATH is a note, [Info].
 func (p Probe) program(ctx context.Context, name string) Check {
-	out, _, err := p.run(ctx, name, "--version")
+	out, where, err := p.run(ctx, name, "--version")
+	if err != nil && where == "" {
+		return Check{name, Info, err.Error()}
+	}
 	if err != nil {
 		return Check{name, Fail, err.Error()}
 	}

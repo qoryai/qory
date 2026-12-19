@@ -65,7 +65,6 @@ import (
 	"github.com/qoryai/qory/internal/compose"
 	"github.com/qoryai/qory/internal/modelplace"
 	"github.com/qoryai/qory/internal/render"
-	"github.com/qoryai/qory/internal/runtimeinstall"
 )
 
 // Runtime is the target.runtime value for Claude Code, and the name of its directory in
@@ -98,7 +97,7 @@ func init() { render.Register(claude{}) }
 func (claude) Name() string { return Runtime }
 
 // Title is the program's name as a person reads it.
-func (claude) Title() string { return runtimeinstall.DisplayName(Runtime) }
+func (claude) Title() string { return "Claude Code" }
 
 // Links are the hard link .claude, a directory link so the checkout's files in it stay,
 // without the plugin and the launch directory, which a checkout has no use for and whose
@@ -262,16 +261,18 @@ func renderPlugin(res *compose.Result, dir string) error {
 	return nil
 }
 
-// ModelVariables are the environment variables Claude Code ranks above the model and
-// effort qory writes: the main model, the aliases' models, the agents' model, the
-// workflow agents' model, the agents' effort and the effort. The exception is
-// CLAUDE_CODE_SUBAGENT_EFFORT: it replaces only the effort an agent inherits, and an
-// agent file's effort ranks above it. A compose for claude refuses each place that sets
-// one for the session.
-var ModelVariables = []string{
-	"ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
-	"ANTHROPIC_DEFAULT_FABLE_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL_FORCE", "CLAUDE_CODE_EFFORT_LEVEL",
-	"CLAUDE_CODE_SUBAGENT_EFFORT", "CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL",
+// ModelCheck is Claude Code's own data for the check of its model variables: the user's
+// settings file under CLAUDE_CONFIG_DIR, else under ~/.claude, and the checkout's
+// .claude/settings.json and .claude/settings.local.json. Claude Code ranks the variables
+// above the model and effort qory writes, except CLAUDE_CODE_SUBAGENT_EFFORT: it replaces
+// only the effort an agent inherits, and an agent file's effort ranks above it.
+func (claude) ModelCheck() render.ModelCheck {
+	return render.ModelCheck{
+		Why:       "Claude Code ranks these variables above the model and effort that qory writes into settings.json and the agent files, except CLAUDE_CODE_SUBAGENT_EFFORT: an agent file's effort ranks above it.",
+		ConfigDir: "CLAUDE_CONFIG_DIR",
+		UserDir:   ".claude",
+		Checkout:  []string{".claude/settings.json", ".claude/settings.local.json"},
+	}
 }
 
 // AgentEfforts are the effort values a Claude Code agent file takes in its effort

@@ -502,50 +502,34 @@ func (r *registry) get(ctx context.Context, path, accept, what, version string) 
 }
 
 // note tells the fetch's progress, once the first retry starts and every [noteEvery]
-// after that: the registry's host, the version waited for, "newest" when it is not known
-// yet, and the status of the last response, "none" for no response. The line has no
-// path, token, header or query.
+// after that: the registry's host, the runtime's [Options.Title], the version waited for,
+// "newest" when it is not known yet, and the status of the last response, "none" for no
+// response. The line has no path, token, header or query.
 func (r *registry) note(ctx context.Context, version, answer string) {
-	report, _ := ctx.Value(progressKey{}).(func(string))
+	p, _ := ctx.Value(progressKey{}).(progress)
 	t := now()
-	if report == nil || r.noted && t.Sub(r.lastNote) < noteEvery {
+	if p.report == nil || r.noted && t.Sub(r.lastNote) < noteEvery {
 		return
 	}
 	r.noted, r.lastNote = true, t
-	subject := DisplayName(r.runtime)
+	subject := p.title
+	if subject == "" {
+		subject = r.runtime
+	}
 	if version != "newest" {
 		subject += " " + version
 	}
-	report(fmt.Sprintf("%s has not returned %s (%s); check pool.registry", r.host, subject, answer))
-}
-
-// DisplayName is the runtime's name as a person reads it, such as Claude Code for claude,
-// and the name itself for a runtime with no title. Each runtime of internal/render takes
-// its title from here.
-func DisplayName(runtime string) string {
-	switch runtime {
-	case "claude":
-		return "Claude Code"
-	case "codex":
-		return "Codex"
-	case "gemini":
-		return "Gemini CLI"
-	case "opencode":
-		return "OpenCode"
-	case "cursor":
-		return "Cursor"
-	case "copilot":
-		return "Copilot CLI"
-	case "amp":
-		return "Amp"
-	case "goose":
-		return "Goose"
-	}
-	return runtime
+	p.report(fmt.Sprintf("%s has not returned %s (%s); check pool.registry", r.host, subject, answer))
 }
 
 // progressKey is the key of the context value that [Options.Progress] sets.
 type progressKey struct{}
+
+// progress is the context value of [progressKey]: [Options.Progress] and [Options.Title].
+type progress struct {
+	report func(string)
+	title  string
+}
 
 // refused is the error of a response with the status status, other than 200, to the
 // request what; location is the response's Location header, which a redirect has.

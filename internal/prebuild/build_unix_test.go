@@ -132,7 +132,7 @@ build) if [ -f `+d+`/build-fails ] && [ "$3" = "$(cat `+d+`/build-fails)" ]; the
 	cat "$DOCKER_CONFIG/config.json" > `+d+`/build-config-$key ;;
 run) if [ -f `+d+`/run.sh ]; then . `+d+`/run.sh; fi
 	if [ -f `+d+`/probe-fail ]; then echo "exec: sh: not found" >&2; exit 126; fi
-	if [ -f `+d+`/probe ]; then cat `+d+`/probe; else printf 'id=debian\napt=yes\nnode=yes\n'; fi ;;
+	if [ -f `+d+`/probe ]; then cat `+d+`/probe; else printf 'id=debian\nhas apt-get=yes\nnode=yes\n'; fi ;;
 image)
 	case "$2" in
 	inspect)

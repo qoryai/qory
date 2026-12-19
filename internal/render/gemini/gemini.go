@@ -26,7 +26,6 @@ import (
 
 	"github.com/qoryai/qory/internal/compose"
 	"github.com/qoryai/qory/internal/render"
-	"github.com/qoryai/qory/internal/runtimeinstall"
 )
 
 // Runtime is the target.runtime value for Gemini CLI, and the name of its directory in
@@ -42,7 +41,7 @@ func init() { render.Register(gemini{}) }
 func (gemini) Name() string { return Runtime }
 
 // Title is the program's name as a person reads it.
-func (gemini) Title() string { return runtimeinstall.DisplayName(Runtime) }
+func (gemini) Title() string { return "Gemini CLI" }
 
 // Links are the hard link .gemini, for the settings, skills, hooks, agents and commands,
 // and a soft GEMINI.md pointing at the composed instructions, left out when the compose

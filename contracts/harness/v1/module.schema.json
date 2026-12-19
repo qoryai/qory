@@ -127,6 +127,20 @@
       "type": "array",
       "items": {"type": "string", "minLength": 1}
     },
+    "read_denied_commands": {
+      "description": "The commands that a run that only reads the checkout may not run, each the words that a command line starts with, such as [git, push]. A walled read run on Codex gets a forbidden rule for each in rules/read-access.rules, and a read run on Claude Code a Bash deny rule for each, with and without arguments. qory takes every composed module's commands, each once, in compose order. Optional: a module without the key adds none.",
+      "type": "array",
+      "items": {
+        "type": "array",
+        "minItems": 1,
+        "items": {"type": "string", "minLength": 1}
+      }
+    },
+    "generated_folders": {
+      "description": "The names of the folders that a build or a package manager writes, such as bin and obj, which the module adds to those of generated-folders.json. qory uses the names of every composed module with the file's: what a run writes in such a folder, at any depth, counts toward the limit of generated folders and not toward the copy back's, and a change there that the setup's ignore rules cover keeps no copy. Each name is letters, digits, ., _ and -, not only dots. Optional: a module without the key adds none.",
+      "type": "array",
+      "items": {"type": "string", "pattern": "^\\.*[A-Za-z0-9_-][A-Za-z0-9._-]*$"}
+    },
     "scope_checks": {
       "description": "The scope checks of the plans of an artifact type: for each type, one command, written to take --base <start commit> and --artifacts <folder> as its last arguments, and --inputs <inputs.json> before --base, and to exit 0 when the plan holds. The compose declares and checks them, and qory run's push step runs the check of the workflow's plan type on a fresh clone of the session's commits, before the first push. Optional: a module without the key adds none. Only a module of a run's base stack counts: a scope_checks in a module that a checkout adds has no effect. One module declares a type.",
       "type": "object",

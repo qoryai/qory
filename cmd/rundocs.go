@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -24,8 +25,10 @@ import (
 	"github.com/qoryai/qory/internal/compose"
 	"github.com/qoryai/qory/internal/config"
 	"github.com/qoryai/qory/internal/exports"
+	"github.com/qoryai/qory/internal/forge"
 	"github.com/qoryai/qory/internal/integration"
 	"github.com/qoryai/qory/internal/pool/prebuild"
+	devimage "github.com/qoryai/qory/internal/prebuild"
 	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/provisioner"
 	"github.com/qoryai/qory/internal/render"
@@ -251,6 +254,15 @@ func codeRunOf(doc contracts.Documents) (*codeRun, error) {
 	if err := checkInputs(doc.Inputs); err != nil {
 		return nil, err
 	}
+	forges := forgesOf(doc.RunSettings)
+	for _, host := range slices.Sorted(maps.Keys(forges)) {
+		if kind := forges[host].Kind; !forge.Handles(kind) {
+			return nil, fmt.Errorf(textForgeKind, integration.Printable(exports.Value(host, false)), integration.Printable(exports.Value(kind, false)))
+		}
+	}
+	// The run's forges apply to every session of the run, and the process runs one run,
+	// so nothing restores the forges before them.
+	forge.Use(forges)
 	hidden := doc.HarnessHidden != nil && *doc.HarnessHidden
 	runtime, settings := provisioner.Settings(doc.RunSettings)
 	// A workflow runs on the runtime of the workspace or of its workflow settings, which
@@ -944,7 +956,7 @@ const inputsMember = "qory"
 // for a person's run. Each field is one member, always written, except BranchBase,
 // MergeStart, UnfinishedMergeCommits, Workflow, ReviewSession, HookSession, HookNotes,
 // StepResults, StartHooks, Outbox, RuntimeLimits, PreviousSession, ChangeRequests, Process,
-// Trigger, StartedBy and KeyShapes, and Outputs, which is no member.
+// Trigger, StartedBy, KeyShapes and Model, and Outputs, which is no member.
 type qoryInputs struct {
 	// RunID is the id of the run, the same as the session's QORY_RUN_ID.
 	RunID string `json:"run_id"`
@@ -956,6 +968,9 @@ type qoryInputs struct {
 	// Fetch are the fetch commands of the composed modules, in compose order, see
 	// [compose.Result.Fetch], [] for none.
 	Fetch []string `json:"fetch"`
+	// Install is the checkout's commands.install, which the harness runs in the agent's
+	// container once per session, "" for none.
+	Install string `json:"install"`
 	// Outputs is the outputs of the run's stage, in the stage's order, as
 	// [codeRun.outputs] has them. They go to [outputsFile], see [outputsJSON], and not
 	// into inputs.json.
@@ -979,6 +994,17 @@ type qoryInputs struct {
 	// CredentialVariables is the names of the variables of the session's credentials, see
 	// [sessionCredentialVariables], [] for none.
 	CredentialVariables []string `json:"credential_variables"`
+	// Runtime is the session's runtime, such as claude.
+	Runtime string `json:"runtime"`
+	// Model is the model of the session, the model that the compose writes into the
+	// runtime's settings; "", and no member, when the harness sets none.
+	Model string `json:"model,omitempty"`
+	// AgentModels is, by the name of each composed agent whose tier's model the session's
+	// runtime writes into the agent, that model, see [agentModels]; {} for none.
+	AgentModels map[string]string `json:"agent_models"`
+	// ParsersPath is [parsersPath], the folder that the harness requires the parser
+	// packages of the agent image from.
+	ParsersPath string `json:"parsers_path"`
 	// KeyShapes is [keyShapesFile], the file in the home with the key shapes that
 	// forager.yaml adds, and "", and no member, when it adds none.
 	KeyShapes string `json:"key_shapes,omitempty"`
@@ -1105,6 +1131,10 @@ type hookSession struct {
 	Notes            string `json:"notes,omitempty"`
 	PreviousFindings string `json:"previous_findings,omitempty"`
 }
+
+// parsersPath is [qoryInputs.ParsersPath]: the node_modules folder of the parser packages
+// in the agent image.
+const parsersPath = devimage.ParsersPath + "/node_modules"
 
 // runtimeLimits is [qoryInputs.RuntimeLimits]: InactivityMS is session.run.inactivity of
 // forager.yaml in milliseconds, after which Forager stops a session with no progress.
@@ -1449,17 +1479,22 @@ func (r *codeRun) agentInputs(agent qoryInputs) (data, outputs []byte, err error
 	return data, outputs, nil
 }
 
-// writeHookInputs writes inputs.json and outputs.json into home, the home of an agent
-// hook's session, see [hookHomeDir], as [copyInputs] writes them into a session's home:
-// agent is the member qory of the session that the hook follows, as that session read it,
-// and the hook's copy adds qory.hook_session with report, the path of the hook's report
-// file, notes, the path of an enrich hook's notes file, "" for another hook, and previous,
-// the path of the hook's previous_findings, "" for none. The wall
-// shows those files at the same paths. The copy's qory.hook_notes is taken, the run's notes
-// so far. The files of its qory.hook_notes and qory.start_hooks go into home too, see
-// [writeBeside], and so does [keyShapesFile] with shapes, the key shapes that forager.yaml
-// adds, when the copy names it.
-func (r *codeRun) writeHookInputs(home string, agent qoryInputs, report, notes, previous string, taken []hookNote, shapes []mask.Shape) error {
+// writeHookInputs writes inputs.json and outputs.json into the folder of h, the home of an
+// agent hook's session, see [hookHomeDir], as [copyInputs] writes them into a session's
+// home: agent is the member qory of the session that the hook follows, as that session read
+// it. The hook's session runs as its agent, so the copy's qory.model is the model of h for
+// the session's runtime when h has one, see [hookHome.models]. The copy adds
+// qory.hook_session with report, the path of the hook's report file, notes, the path of an
+// enrich hook's notes file, "" for another hook, and previous, the path of the hook's
+// previous_findings, "" for none. The wall shows those files at the same paths. The copy's
+// qory.hook_notes is taken, the run's notes so far. The files of its qory.hook_notes and
+// qory.start_hooks go into the home too, see [writeBeside], and so does [keyShapesFile]
+// with shapes, the key shapes that forager.yaml adds, when the copy names it.
+func (r *codeRun) writeHookInputs(h hookHome, agent qoryInputs, report, notes, previous string, taken []hookNote, shapes []mask.Shape) error {
+	home := h.dir
+	if model, ok := h.models[agent.Runtime]; ok {
+		agent.Model = model
+	}
 	agent.HookSession = &hookSession{Report: report, Notes: notes, PreviousFindings: previous}
 	agent.HookNotes = taken
 	data, outputs, err := r.agentInputs(agent)
@@ -1590,6 +1625,9 @@ func withQoryMember(inputs []byte, q qoryInputs) ([]byte, error) {
 	if q.HarnessExtensions == nil {
 		q.HarnessExtensions = map[string]any{}
 	}
+	if q.AgentModels == nil {
+		q.AgentModels = map[string]string{}
+	}
 	if q.Fetch == nil {
 		q.Fetch = []string{}
 	}
@@ -1713,6 +1751,23 @@ func (r *codeRun) harnessAt(system string) string {
 // runtimes that a run from a run code runs on, see [runRuntimes]. Its first line ends
 // with [codeUsed] and a full stop.
 const textNoRuntime = "The run settings set no runtime, so the run did not start" + codeUsed + ".\n  qory runs one of %s."
+
+// textForgeKind is the stop of a run whose documents list a forge of a kind that this
+// qory does not handle, see [forge.Handles]: the host, then the kind.
+const textForgeKind = "Qory Apiary lists %s as a %s forge, which this qory does not handle" + codeUsed + ".\n  Update qory."
+
+// forgesOf is run_settings.forges of rs, the forges that the instance admin added, keyed
+// by host; nil when rs is nil or has none.
+func forgesOf(rs *contracts.RunSettings) map[string]forge.Forge {
+	if rs == nil || len(rs.Forges) == 0 {
+		return nil
+	}
+	forges := make(map[string]forge.Forge, len(rs.Forges))
+	for host, f := range rs.Forges {
+		forges[host] = forge.Forge(f)
+	}
+	return forges
+}
 
 // noRuntime is the error of workflow documents with no run settings, or with run
 // settings that set no runtime. It is exit 1.

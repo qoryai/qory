@@ -93,7 +93,7 @@ func (f *fakeEngine) run(_ context.Context, argv []string, stdout io.Writer) ([]
 const arm64Image = `{"Os":"linux","Architecture":"arm64","RepoDigests":["example.com/agent@sha256:1111111111111111111111111111111111111111111111111111111111111111"],"Config":{"Env":["PATH=/usr/bin","HOME=/home/agent"]}}`
 
 // passingReport is a probe's report with a line for each check, which pass, and a fact.
-const passingReport = `{"version":1,"checks":[` +
+const passingReport = `{"version":2,"checks":[` +
 	`{"name":"home","result":"pass","detail":"HOME is /home/agent"},` +
 	`{"name":"authorities","result":"pass","detail":"the authorities"},` +
 	`{"name":"shell","result":"pass","detail":"/bin/sh"},` +
@@ -123,7 +123,7 @@ func TestEngineChecksTheImageAsTheWallRunsAnAgent(t *testing.T) {
 	if err != nil || platform != "linux/arm64" {
 		t.Fatalf("platform %q, %v", platform, err)
 	}
-	checks := e.Check(context.Background(), platform, image.Target{Ref: "example.com/agent:1", Helper: "/opt/qory/qory-linux"})
+	checks := e.Check(context.Background(), platform, image.Target{Ref: "example.com/agent:1", Helper: "/opt/qory/qory-linux", Programs: []string{"gh"}})
 	if got := lineNames(checks); got != "image pass, home pass, reference info, files pass, home pass, authorities pass, shell pass, git pass, gh pass, docker info" {
 		t.Errorf("lines %s", got)
 	}
@@ -137,7 +137,7 @@ func TestEngineChecksTheImageAsTheWallRunsAnAgent(t *testing.T) {
 		"podman create --pull never --network none --entrypoint /qory/qory example.com/agent:1",
 		"podman export c0ffee",
 		"podman rm --force --volumes c0ffee",
-		"podman run --rm --pull never --network none --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges --init --mount type=bind,src=/opt/qory/qory-linux,dst=/qory/qory,readonly --entrypoint /qory/qory example.com/agent:1 image probe",
+		"podman run --rm --pull never --network none --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges --init --mount type=bind,src=/opt/qory/qory-linux,dst=/qory/qory,readonly --entrypoint /qory/qory example.com/agent:1 image probe --program gh",
 	} {
 		if !strings.Contains(strings.Join(f.lines, "\n")+"\n", want+"\n") {
 			t.Errorf("did not run %s; ran:\n%s", want, strings.Join(f.lines, "\n"))
@@ -228,8 +228,8 @@ func TestEngineNamesWhatIsWrongFromOutside(t *testing.T) {
 }
 
 // TestEngineSaysWhyTheProbeDidNotRun has the probe fail as an older qory does, with no
-// such verb, print what does not read, leave out checks, and print a result this qory
-// does not know.
+// such verb or no --program, print a report of version 1, print what does not read,
+// leave out checks, and print a result this qory does not know.
 func TestEngineSaysWhyTheProbeDidNotRun(t *testing.T) {
 	f := &fakeEngine{platform: "linux/arm64", held: map[string]string{"a:1": arm64Image}, files: exported(t), runErr: `Error: unknown command "probe" for "qory image"`}
 	e := image.Engine{Run: f.run}
@@ -237,13 +237,23 @@ func TestEngineSaysWhyTheProbeDidNotRun(t *testing.T) {
 	if last := checks[len(checks)-1]; last.Result != image.Fail || !strings.Contains(last.Detail, "/opt/old-qory has no image probe") {
 		t.Errorf("an older probe: %+v", last)
 	}
+	f.runErr = "✗ unknown flag: --program"
+	checks = e.Check(context.Background(), "linux/arm64", image.Target{Ref: "a:1", Helper: "/opt/old-qory", Programs: []string{"gh"}})
+	if last := checks[len(checks)-1]; last.Result != image.Fail || last.Detail != "the probe did not run in the image: /opt/old-qory is an earlier release of qory; set wall.helper to the Linux build of this qory" {
+		t.Errorf("a probe with no --program: %+v", last)
+	}
 	f.runErr, f.report = "", "exec /qory/qory: exec format error"
 	checks = e.Check(context.Background(), "linux/arm64", image.Target{Ref: "a:1", Helper: "/q"})
 	if last := checks[len(checks)-1]; last.Result != image.Fail || !strings.Contains(last.Detail, "printed what does not read") {
 		t.Errorf("a probe that printed nonsense: %+v", last)
 	}
-	f.report = `{"version":1,"checks":[{"name":"home","result":"pass","detail":"HOME"},{"name":"shell","result":"maybe","detail":"/bin/sh"}]}`
-	checks = e.Check(context.Background(), "linux/arm64", image.Target{Ref: "a:1", Helper: "/q"})
+	f.report = strings.Replace(passingReport, `"version":2`, `"version":1`, 1)
+	checks = e.Check(context.Background(), "linux/arm64", image.Target{Ref: "a:1", Helper: "/q", Programs: []string{"gh"}})
+	if last := checks[len(checks)-1]; last.Result != image.Fail || !strings.Contains(last.Detail, "it printed a report of version 1, and this qory reads 2") {
+		t.Errorf("a report of version 1: %+v", last)
+	}
+	f.report = `{"version":2,"checks":[{"name":"home","result":"pass","detail":"HOME"},{"name":"shell","result":"maybe","detail":"/bin/sh"}]}`
+	checks = e.Check(context.Background(), "linux/arm64", image.Target{Ref: "a:1", Helper: "/q", Programs: []string{"gh"}})
 	if !image.Failed(checks) {
 		t.Errorf("a report that lacks checks passed: %+v", checks)
 	}
@@ -258,6 +268,40 @@ func TestEngineSaysWhyTheProbeDidNotRun(t *testing.T) {
 	}}
 	if _, err := e.Platform(context.Background()); err == nil || !strings.Contains(err.Error(), "reaches no engine: Cannot connect") {
 		t.Errorf("no engine: %v", err)
+	}
+}
+
+// TestEngineReadsTheProgramLinesItAskedFor probes with gh and glab: the probe gets
+// --program for each, a report with no glab line fails, naming glab, and a note that
+// glab is missing fails nothing. With no program asked for, a report with no gh line
+// passes.
+func TestEngineReadsTheProgramLinesItAskedFor(t *testing.T) {
+	ghLine := `{"name":"gh","result":"pass","detail":"gh version 2.101.0"},`
+	f := &fakeEngine{platform: "linux/arm64", held: map[string]string{"a:1": arm64Image}, report: passingReport, files: exported(t)}
+	e := image.Engine{Run: f.run}
+	target := image.Target{Ref: "a:1", Helper: "/q", Programs: []string{"gh", "glab"}}
+	checks := e.Check(context.Background(), "linux/arm64", target)
+	if !strings.HasSuffix(f.lines[len(f.lines)-1], " a:1 image probe --program gh --program glab") {
+		t.Errorf("ran %s", f.lines[len(f.lines)-1])
+	}
+	if last := checks[len(checks)-1]; last.Result != image.Fail || !strings.Contains(last.Detail, "the probe's report has no line for glab, so the image was not checked for it") {
+		t.Errorf("a report with no glab line: %+v", last)
+	}
+	f.report = strings.Replace(passingReport, ghLine, ghLine+`{"name":"glab","result":"info","detail":"no glab on the image's PATH, /usr/bin"},`, 1)
+	checks = e.Check(context.Background(), "linux/arm64", target)
+	if image.Failed(checks) {
+		t.Errorf("a missing glab failed: %+v", checks)
+	}
+	if c := checks[len(checks)-2]; c.Name != "glab" || c.Result != image.Info || c.Detail != "no glab on the image's PATH, /usr/bin" {
+		t.Errorf("the glab note: %+v", c)
+	}
+	f.report = strings.Replace(passingReport, ghLine, "", 1)
+	checks = e.Check(context.Background(), "linux/arm64", image.Target{Ref: "a:1", Helper: "/q"})
+	if got := lineNames(checks[4:]); got != "home pass, authorities pass, shell pass, git pass, docker info" {
+		t.Errorf("lines %s", got)
+	}
+	if !strings.HasSuffix(f.lines[len(f.lines)-1], " a:1 image probe") {
+		t.Errorf("ran %s", f.lines[len(f.lines)-1])
 	}
 }
 

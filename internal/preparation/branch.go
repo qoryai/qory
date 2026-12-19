@@ -166,7 +166,7 @@ func (b *WorkBranch) Landed() []Landed { return slices.Clone(b.landed) }
 // onPlace reports whether l is an entry of the place writePath of collection in the
 // repository path on system.
 func onPlace(l Landed, system, path, collection, writePath string) bool {
-	return l.System == system && sameRepository(system == ForgeGitHub, l.Path, path) &&
+	return l.System == system && SameRepository(system, l.Path, path) &&
 		l.Collection == collection && l.WritePath == writePath
 }
 
@@ -297,10 +297,10 @@ func BaseOf(r WorkRepository) string {
 }
 
 // CommitOf is the commit of the repository path on system in the branch's version, ""
-// for none. The entry's system and path compare as [sameRepository] compares them.
+// for none. The entry's system and path compare as [SameRepository] compares them.
 func (b *WorkBranch) CommitOf(system, path string) string {
 	for _, r := range b.Version {
-		if r.System == system && sameRepository(system == ForgeGitHub, r.Path, path) {
+		if r.System == system && SameRepository(system, r.Path, path) {
 			return r.Commit
 		}
 	}
@@ -533,7 +533,7 @@ func (b *WorkBranch) setBase(ctx context.Context, git gitRunner, report io.Write
 // as a new entry when it has none: the commit a run starts at.
 func withStart(version []Repository, system, path, commit string) []Repository {
 	for i := range version {
-		if version[i].System == system && sameRepository(system == ForgeGitHub, version[i].Path, path) {
+		if version[i].System == system && SameRepository(system, version[i].Path, path) {
 			version[i] = Repository{System: system, Path: path, Commit: commit}
 			return version
 		}

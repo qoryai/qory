@@ -1,14 +1,19 @@
 package prebuild
 
 import (
+	"bytes"
 	"context"
+	_ "embed" // bases.json
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/qoryai/qory/internal/integration"
@@ -31,10 +36,10 @@ const (
 	textTools       = prefix + "added the Docker engine, Chromium, ffmpeg and the parsers in %s"
 	textNoParsers   = "build the image of wall.prebuild_image FROM Qory's agent image, which has the parsers\nthe folder %s has none"
 	textNoNode      = "use a base image with node, or build the image of wall.prebuild_image FROM Qory's agent image\nthere is no node program at %s"
-	textNotServed   = "use a Debian or Ubuntu image: the build adds Chromium only to these\nthis image's ID is %s"
-	textUbuntuRel   = "use Ubuntu 22.04 or 24.04, or Debian: the build adds Chromium only to these\nthis image is Ubuntu %s"
-	textUbuntuArch  = "use an amd64 or arm64 Ubuntu image: the build adds Chromium only for these\nthis image's architecture is %s"
-	textNoApt       = "use a Debian or Ubuntu image that has apt-get: the build installs ffmpeg and fonts with it"
+	textNotServed   = "use %s: the build adds Chromium only to these\nthis image's ID is %s"
+	textVersion     = "use %s: the build adds Chromium only to these\nthis image's VERSION_ID is %s"
+	textArch        = "use %s for %s: the build adds Chromium only for these\nthis image's architecture is %s"
+	textNoProgram   = "use %s with %s: the build installs ffmpeg and fonts with it"
 	textBaseUnread  = "use a base image with sh and /etc/os-release: the build could not read its system\n%s"
 	textToolsFailed = "read the build log for the failed step, adding Docker, Chromium, ffmpeg and the parsers\n%s"
 )
@@ -81,71 +86,214 @@ const (
 	composePluginPath = "/usr/local/lib/docker/cli-plugins/docker-compose"
 )
 
-// toolsBase is the kind of base the tools step serves.
+// toolsBase is the name of the entry of bases.json that serves a base, such as debian.
 type toolsBase string
 
-// The bases: Debian, with Chromium from apt, and the Ubuntu releases that have a
-// Playwright build of Chromium and its libraries here, with Chromium from the download.
+// baseEntry is one entry of bases.json: a kind of base the tools step serves, and how the
+// step adds the tools to it. The build runs the entry's commands as root; each is a
+// fixed string of the embedded file, and nothing the step reads of the base reaches
+// them.
+type baseEntry struct {
+	// Name is the entry's name, unique in the file.
+	Name toolsBase `json:"name"`
+	// Title is the entry's name in the refusals, such as Ubuntu 24.04.
+	Title string `json:"title"`
+	// Match is the facts of the bases the entry serves.
+	Match baseMatch `json:"match"`
+	// Arch is how the step reads the base's architecture.
+	Arch baseArch `json:"arch"`
+	// Install is the shell commands that install Packages, run in order; the one with
+	// {packages} gets them, separated by spaces.
+	Install []string `json:"install"`
+	// Packages are ffmpeg with ffprobe, the Noto fonts of the agent image for Latin and
+	// other scripts, CJK, and color emoji, what the downloads need (curl, the
+	// authorities, and unzip for Chrome for Testing), and iptables, which brings
+	// ip6tables, for the Docker daemon's networks. With Chromium from a package, they
+	// have that package; with Chrome for Testing, the libraries of Chromium that
+	// Playwright's install-deps list names for the release, with fontconfig and freetype.
+	Packages []string `json:"packages"`
+	// Chromium is where Chromium comes from.
+	Chromium baseChromium `json:"chromium"`
+	// Node is where node comes from when the base has none.
+	Node baseNode `json:"node"`
+}
+
+// baseMatch is the facts of the bases an entry of bases.json serves, as
+// [build.readBase] reads them.
+type baseMatch struct {
+	// ID is the ID of the base's /etc/os-release.
+	ID string `json:"id"`
+	// Versions are the VERSION_IDs the entry serves; none for any.
+	Versions []string `json:"versions"`
+	// Program is the package manager the base needs on its PATH, such as apt-get.
+	Program string `json:"program"`
+	// Archs are the architectures the entry serves, as Arch's command prints them; none
+	// for any.
+	Archs []string `json:"archs"`
+}
+
+// baseArch is the command that prints a base's architecture, and what it prints for
+// amd64 and for arm64, the two architectures the step adds Docker and Chrome for Testing
+// for.
+type baseArch struct {
+	Command string `json:"command"`
+	AMD64   string `json:"amd64"`
+	ARM64   string `json:"arm64"`
+}
+
+// baseChromium is where an entry's Chromium comes from: From is [chromiumPackage], with
+// Path the folder the package installs it in, or [chromiumDownload].
+type baseChromium struct {
+	From string `json:"from"`
+	Path string `json:"path"`
+}
+
+// baseNode is where an entry's node comes from when the base has none: From is
+// [nodeCopy], or [nodePackage] with Package the package that installs it.
+type baseNode struct {
+	From    string `json:"from"`
+	Package string `json:"package"`
+}
+
+// The sources of Chromium an entry of bases.json names.
 const (
-	baseDebian     toolsBase = "debian"
-	baseUbuntu2204 toolsBase = "ubuntu22.04"
-	baseUbuntu2404 toolsBase = "ubuntu24.04"
+	// chromiumPackage is the chromium package of the entry's Packages, which the step
+	// makes set no user or group ID. Ubuntu's is a snap, which does not run in a
+	// container.
+	chromiumPackage = "package"
+	// chromiumDownload is Chrome for Testing, the build Playwright installs, downloaded
+	// to [ChromiumPath], for the Ubuntu releases that have a Playwright build of
+	// Chromium and its libraries.
+	chromiumDownload = "chrome-for-testing"
 )
 
-// debianPackages are the packages the step installs on Debian: Chromium, ffmpeg with
-// ffprobe, and the Noto fonts of the agent image for Latin and other scripts, CJK, and
-// color emoji. They add what the Docker download needs (curl and the authorities) and
-// iptables, which brings ip6tables, for the Docker daemon's networks.
-var debianPackages = []string{"chromium", "ffmpeg", "fonts-noto-cjk", "fonts-noto-color-emoji", "fonts-noto-core",
-	"ca-certificates", "curl", "iptables"}
+// The sources of node an entry of bases.json names.
+const (
+	// nodeCopy is the prebuild image's node at [NodePath], which runs on glibc.
+	nodeCopy = "copy"
+	// nodePackage is the base's own package of node, which the step checks is node
+	// 20.19 or later, as the parsers need, see [nodeCheck].
+	nodePackage = "package"
+)
 
-// ubuntuPackages are the packages the step installs on Ubuntu release rel: ffmpeg and the
-// same fonts, what the download needs (curl, unzip, and the authorities), and the libraries
-// of Chromium that Playwright's install-deps list names for the release, with
-// fontconfig and freetype, and iptables with its ip6tables for the Docker daemon's
-// networks.
-var ubuntuPackages = map[toolsBase][]string{
-	baseUbuntu2204: {"ffmpeg", "fonts-noto-cjk", "fonts-noto-color-emoji", "fonts-noto-core",
-		"ca-certificates", "curl", "unzip", "libfontconfig1", "libfreetype6",
-		"libasound2", "libatk-bridge2.0-0", "libatk1.0-0", "libatspi2.0-0", "libcairo2", "libcups2", "libdbus-1-3",
-		"libdrm2", "libgbm1", "libglib2.0-0", "libnspr4", "libnss3", "libpango-1.0-0", "libwayland-client0",
-		"libx11-6", "libxcb1", "libxcomposite1", "libxdamage1", "libxext6", "libxfixes3", "libxkbcommon0", "libxrandr2", "iptables"},
-	baseUbuntu2404: {"ffmpeg", "fonts-noto-cjk", "fonts-noto-color-emoji", "fonts-noto-core",
-		"ca-certificates", "curl", "unzip", "libfontconfig1", "libfreetype6",
-		"libasound2t64", "libatk-bridge2.0-0t64", "libatk1.0-0t64", "libatspi2.0-0t64", "libcairo2", "libcups2t64", "libdbus-1-3",
-		"libdrm2", "libgbm1", "libglib2.0-0t64", "libnspr4", "libnss3", "libpango-1.0-0",
-		"libx11-6", "libxcb1", "libxcomposite1", "libxdamage1", "libxext6", "libxfixes3", "libxkbcommon0", "libxrandr2", "iptables"},
+// basesFile is the entries of the bases the tools step serves.
+//
+//go:embed bases.json
+var basesFile []byte
+
+// bases is the entries of [basesFile], decoded once. A test decodes the file, so an
+// error here is a defect of the build.
+var bases = sync.OnceValue(func() []baseEntry {
+	entries, err := decodeBases(basesFile)
+	if err != nil {
+		panic("internal/prebuild/bases.json: " + err.Error())
+	}
+	return entries
+})
+
+// decodeBases reads a bases file, refusing a member it does not define.
+func decodeBases(raw []byte) ([]baseEntry, error) {
+	var doc struct {
+		Bases []baseEntry `json:"bases"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&doc); err != nil {
+		return nil, err
+	}
+	return doc.Bases, nil
 }
 
 // baseFacts is what the build reads of the image the target step starts from.
 type baseFacts struct {
-	// id is ID of its /etc/os-release, "" for none.
-	id string
-	// version is VERSION_ID, "" for none, and arch the output of dpkg --print-architecture.
-	version, arch string
-	// apt is whether it has apt-get on its PATH, and node whether it has node.
-	apt, node bool
+	// id is ID of its /etc/os-release, "" for none, and version VERSION_ID, "" for none.
+	id, version string
+	// arch is what each arch command of bases.json printed, by command.
+	arch map[string]string
+	// has is whether each package manager of bases.json is on its PATH, by program.
+	has map[string]bool
+	// node is whether it has node.
+	node bool
 }
 
-// kind is the kind of base the facts describe, or "" for one the step does not serve:
-// Debian of any version, and Ubuntu 22.04 and 24.04.
-func (f baseFacts) kind() toolsBase {
-	switch {
-	case f.id == "debian":
-		return baseDebian
-	case f.id == "ubuntu" && f.version == "22.04":
-		return baseUbuntu2204
-	case f.id == "ubuntu" && f.version == "24.04":
-		return baseUbuntu2404
+// matchBase is the name of the entry of bases.json that serves the base of facts f, or
+// the refusal of a base that no entry serves: one whose ID no entry has, or whose
+// VERSION_ID no entry of its ID has, then one without its entry's package manager or of
+// an architecture that its entry does not serve.
+func matchBase(f baseFacts) (toolsBase, error) {
+	knownID := false
+	for _, e := range bases() {
+		if e.Match.ID != f.id {
+			continue
+		}
+		knownID = true
+		if len(e.Match.Versions) > 0 && !slices.Contains(e.Match.Versions, f.version) {
+			continue
+		}
+		arch := f.arch[e.Arch.Command]
+		switch {
+		case !f.has[e.Match.Program]:
+			return "", configRefused(fmt.Errorf(textNoProgram, e.Title, e.Match.Program))
+		case len(e.Match.Archs) > 0 && !slices.Contains(e.Match.Archs, arch):
+			return "", configRefused(fmt.Errorf(textArch, e.Title, orList(e.Match.Archs), shownID(arch)))
+		}
+		return e.Name, nil
 	}
-	return ""
+	if knownID {
+		return "", configRefused(fmt.Errorf(textVersion, baseTitles(), shownID(f.version)))
+	}
+	return "", configRefused(fmt.Errorf(textNotServed, baseTitles(), shownID(f.id)))
 }
 
-// probeScript prints the facts [readBase] reads, one name=value per line, as one line of
-// shell.
-const probeScript = `if [ -r /etc/os-release ]; then . /etc/os-release; fi; echo "id=${ID:-}"; echo "version=${VERSION_ID:-}"; echo "arch=$(dpkg --print-architecture 2>/dev/null)"; ` +
-	`if command -v apt-get >/dev/null 2>&1; then echo apt=yes; else echo apt=no; fi; ` +
-	`if command -v node >/dev/null 2>&1; then echo node=yes; else echo node=no; fi`
+// baseTitles is the titles of the entries of bases.json, as a list that ends with "or".
+func baseTitles() string {
+	titles := make([]string, 0, len(bases()))
+	for _, e := range bases() {
+		titles = append(titles, e.Title)
+	}
+	return orList(titles)
+}
+
+// orList is names as "a, b or c".
+func orList(names []string) string {
+	if len(names) < 2 {
+		return strings.Join(names, "")
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " or " + names[len(names)-1]
+}
+
+// baseNamed is the entry of bases.json named name, the zero entry for none.
+func baseNamed(name toolsBase) baseEntry {
+	for _, e := range bases() {
+		if e.Name == name {
+			return e
+		}
+	}
+	return baseEntry{}
+}
+
+// probeScript prints the facts [build.readBase] reads, one name=value per line, as one
+// line of shell: id and version, "arch <command>" for each arch command of bases.json,
+// "has <program>" for each package manager, and node.
+func probeScript() string {
+	var commands, programs []string
+	for _, e := range bases() {
+		if !slices.Contains(commands, e.Arch.Command) {
+			commands = append(commands, e.Arch.Command)
+		}
+		if !slices.Contains(programs, e.Match.Program) {
+			programs = append(programs, e.Match.Program)
+		}
+	}
+	s := `if [ -r /etc/os-release ]; then . /etc/os-release; fi; echo "id=${ID:-}"; echo "version=${VERSION_ID:-}"; `
+	for _, c := range commands {
+		s += `echo "arch ` + c + `=$(` + c + ` 2>/dev/null)"; `
+	}
+	for _, p := range programs {
+		s += `if command -v ` + p + ` >/dev/null 2>&1; then echo "has ` + p + `=yes"; else echo "has ` + p + `=no"; fi; `
+	}
+	return s + `if command -v node >/dev/null 2>&1; then echo node=yes; else echo node=no; fi`
+}
 
 // readBase reads the facts of image ref with a container that has no network and no
 // capability, and is removed when it ends.
@@ -154,7 +302,7 @@ func (b *build) readBase(ctx context.Context, ref string) (baseFacts, error) {
 	b.probed = true
 	out, err := b.e.output(ctx, "docker", "run", "--rm", "--name", b.probeName(), "--pull", "never",
 		"--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-		"--entrypoint", "sh", ref, "-c", probeScript)
+		"--entrypoint", "sh", ref, "-c", probeScript())
 	if err != nil {
 		var fl *failed
 		if errors.As(err, &fl) {
@@ -167,22 +315,30 @@ func (b *build) readBase(ctx context.Context, ref string) (baseFacts, error) {
 		}
 		return f, err
 	}
-	for _, line := range strings.Split(string(out), "\n") {
+	return readFacts(string(out)), nil
+}
+
+// readFacts is the facts that the output out of [probeScript] has.
+func readFacts(out string) baseFacts {
+	f := baseFacts{arch: map[string]string{}, has: map[string]bool{}}
+	for _, line := range strings.Split(out, "\n") {
 		name, value, _ := strings.Cut(strings.TrimSpace(line), "=")
 		switch name {
 		case "id":
 			f.id = value
 		case "version":
 			f.version = value
-		case "arch":
-			f.arch = value
-		case "apt":
-			f.apt = value == "yes"
 		case "node":
 			f.node = value == "yes"
 		}
+		switch kind, rest, _ := strings.Cut(name, " "); kind {
+		case "arch":
+			f.arch[rest] = value
+		case "has":
+			f.has[rest] = value == "yes"
+		}
 	}
-	return f, nil
+	return f
 }
 
 // probeName is the name of the container [build.readBase] starts.
@@ -200,32 +356,26 @@ func shownID(id string) string {
 	return `"` + integration.Printable(id) + `"`
 }
 
-// addTools builds tools from base, an image of Debian with apt, as the root user: it
-// adds the Docker engine and its Compose plugin, Chromium, ffmpeg and ffprobe, the Node
-// parsers from [Options.Parsers], and node from [Options.Node] when the image has none,
-// or else a link to its node at [NodePath]. It then runs, as the wall user, a check that
-// each program starts, each parser loads at the version of package.json, and the wall
-// user cannot write the parsers. It leaves the wall user as the image's user. A base that
-// is not Debian or Ubuntu 22.04 or 24.04, or has no apt-get, is refused before it builds.
+// addTools builds tools from base, an image that an entry of bases.json serves, as the
+// root user: it adds the Docker engine and its Compose plugin, Chromium, ffmpeg and
+// ffprobe, the Node parsers from [Options.Parsers], and node from [Options.Node] when the
+// image has none, or else a link to its node at [NodePath]. It then runs, as the wall
+// user, a check that each program starts, each parser loads at the version of
+// package.json, and the wall user cannot write the parsers. It leaves the wall user as
+// the image's user. A base that no entry serves is refused before it builds, see
+// [matchBase].
 func (b *build) addTools(ctx context.Context, base, tools string) error {
 	start := time.Now()
 	facts, err := b.readBase(ctx, base)
 	if err != nil {
 		return err
 	}
-	kind := facts.kind()
-	switch {
-	case facts.id == "ubuntu" && kind == "":
-		return configRefused(fmt.Errorf(textUbuntuRel, shownID(facts.version)))
-	case kind == "":
-		return configRefused(fmt.Errorf(textNotServed, shownID(facts.id)))
-	case !facts.apt:
-		return configRefused(errors.New(textNoApt))
-	case kind != baseDebian && facts.arch != "amd64" && facts.arch != "arm64":
-		return configRefused(fmt.Errorf(textUbuntuArch, shownID(facts.arch)))
+	kind, err := matchBase(facts)
+	if err != nil {
+		return err
 	}
 	node := b.nodePath()
-	if !facts.node {
+	if !facts.node && baseNamed(kind).Node.From == nodeCopy {
 		if fi, err := os.Stat(node); err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0o111 == 0 {
 			return refused(fmt.Errorf(textNoNode, integration.Printable(node)))
 		}
@@ -244,7 +394,8 @@ func (b *build) addTools(ctx context.Context, base, tools string) error {
 	}
 	b.images = append(b.images, tools)
 	// The environment of the step that builds the base: its docker configuration has the
-	// proxies of a build behind a wall, which apt reaches the base's sources through.
+	// proxies of a build behind a wall, which the package manager reaches the base's
+	// sources through.
 	err = engine{env: b.buildEnv, log: b.e.log}.run(ctx, nil, io.Discard, "docker", append(args, dir)...)
 	var f *failed
 	if errors.As(err, &f) {
@@ -274,21 +425,21 @@ func (b *build) mountTools(dockerfile string) error {
 }
 
 // writeToolsContext writes the build context of the tools step to the new folder dir:
-// the Dockerfile, a copy of the folder parsers and, when copyNode is set, a copy of the
-// node program node.
-func writeToolsContext(dir, base string, kind toolsBase, u user, parsers, node string, copyNode bool) error {
+// the Dockerfile, a copy of the folder parsers and, when addNode is set and the entry of
+// bases.json named kind copies node, a copy of the node program node.
+func writeToolsContext(dir, base string, kind toolsBase, u user, parsers, node string, addNode bool) error {
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		return err
 	}
 	if err := copyToolsTree(parsers, filepath.Join(dir, "parsers")); err != nil {
 		return err
 	}
-	if copyNode {
+	if addNode && baseNamed(kind).Node.From == nodeCopy {
 		if err := copyToolsFile(node, filepath.Join(dir, "node"), 0o755); err != nil {
 			return err
 		}
 	}
-	return os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte(toolsDockerfile(base, kind, u, copyNode)), 0o600)
+	return os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte(toolsDockerfile(base, kind, u, addNode)), 0o600)
 }
 
 // parsersPath is the folder of the parsers the build copies.
@@ -320,44 +471,63 @@ func (b *build) checkParsers() error {
 }
 
 // toolsDockerfile is the Dockerfile of the tools step, which builds from the context
-// [build.addTools] writes: Dockerfile, parsers and, when copyNode is set, node, which it
-// copies to [NodePath]; with no copyNode, it links [NodePath] to the image's node, see
-// [nodeLink]. Debian's
-// apt installs [toolsPackages] from the sources the base has, so their versions are the
-// ones its suite serves on the day of the build; the last step prints them. The folder
-// of the parsers belongs to root, mode 0755 for folders and 0644 for files, as the context
-// has them, so the wall user reads it and cannot change it.
-func toolsDockerfile(base string, kind toolsBase, u user, copyNode bool) string {
+// [build.addTools] writes: Dockerfile, parsers and, when addNode is set and the entry of
+// bases.json named kind copies node, node, which it copies to [NodePath]. When addNode
+// is set and the entry installs node with a package, it installs that package with
+// Packages, checks its version, see [nodeCheck], and links [NodePath] to it. With no
+// addNode, it links [NodePath] to the image's node, see [nodeLink]. The entry's Install
+// installs Packages from the sources the base has, so their versions are the ones its
+// suite serves on the day of the build; the last step prints them. Its Chromium step
+// follows, see [chromiumStep]. The folder of the parsers belongs to root, mode 0755 for
+// folders and 0644 for files, as the context has them, so the wall user reads it and
+// cannot change it.
+func toolsDockerfile(base string, kind toolsBase, u user, addNode bool) string {
+	e := baseNamed(kind)
+	nodeFromPackage := addNode && e.Node.From == nodePackage
 	var d strings.Builder
 	d.WriteString("FROM " + base + "\nUSER 0:0\n")
-	if copyNode {
-		d.WriteString("COPY --chown=0:0 --chmod=0755 node " + NodePath + "\n")
-	} else {
+	switch {
+	case !addNode:
 		d.WriteString("RUN " + nodeLink(NodePath) + "\n")
+	case !nodeFromPackage:
+		d.WriteString("COPY --chown=0:0 --chmod=0755 node " + NodePath + "\n")
 	}
 	d.WriteString("COPY --chown=0:0 parsers " + ParsersPath + "\n")
-	if kind == baseDebian {
-		d.WriteString(`RUN set -eu \
- && export DEBIAN_FRONTEND=noninteractive \
- && apt-get update \
- && apt-get install -y --no-install-recommends ` + strings.Join(debianPackages, " ") + ` \
- && apt-get clean \
- && rm -rf /var/lib/apt/lists/* /var/cache/apt \
- && find /usr/lib/chromium -xdev -type f \( -perm -4000 -o -perm -2000 \) -exec chmod ug-s {} +
-`)
-	} else {
-		d.WriteString(`RUN set -eu \
- && export DEBIAN_FRONTEND=noninteractive \
- && apt-get update \
- && apt-get install -y --no-install-recommends ` + strings.Join(ubuntuPackages[kind], " ") + ` \
- && apt-get clean \
- && rm -rf /var/lib/apt/lists/* /var/cache/apt \
- && { test ! -e /usr/bin/chromium \
+	packages := e.Packages
+	if nodeFromPackage {
+		packages = append(slices.Clip(packages), e.Node.Package)
+	}
+	d.WriteString("RUN set -eu")
+	for _, c := range e.Install {
+		d.WriteString(" \\\n && " + strings.ReplaceAll(c, "{packages}", strings.Join(packages, " ")))
+	}
+	d.WriteString(" \\\n && " + chromiumStep(e))
+	if nodeFromPackage {
+		d.WriteString(nodeCheck(e.Node.Package))
+		d.WriteString("RUN " + nodeLink(NodePath) + "\n")
+	}
+	d.WriteString(dockerInstall(e.Arch))
+	d.WriteString("USER " + u.String() + "\n")
+	d.WriteString(toolsCheck)
+	return d.String()
+}
+
+// chromiumStep is the last command of the install step of entry e, by its source of
+// Chromium. From a package, Chromium keeps no file that sets a user or group ID. Chrome
+// for Testing is checked against its sum before it is extracted, and linked at
+// /usr/bin/chromium.
+func chromiumStep(e baseEntry) string {
+	if e.Chromium.From == chromiumPackage {
+		return `find ` + e.Chromium.Path + ` -xdev -type f \( -perm -4000 -o -perm -2000 \) -exec chmod ug-s {} +
+`
+	}
+	a := e.Arch
+	return `{ test ! -e /usr/bin/chromium \
       || { echo "Remove /usr/bin/chromium from the base image: the build links it to Chromium in ` + ChromiumPath + `" >&2; exit 1; }; } \
- && case "$(dpkg --print-architecture)" in \
-      amd64) archive=` + chromiumAMD64 + `; sum=` + chromiumAMD64Sum + ` ;; \
-      arm64) archive=` + chromiumARM64 + `; sum=` + chromiumARM64Sum + ` ;; \
-      *) echo "Use an amd64 or arm64 Ubuntu image: dpkg --print-architecture prints $(dpkg --print-architecture)" >&2; exit 1 ;; \
+ && case "$(` + a.Command + `)" in \
+      ` + a.AMD64 + `) archive=` + chromiumAMD64 + `; sum=` + chromiumAMD64Sum + ` ;; \
+      ` + a.ARM64 + `) archive=` + chromiumARM64 + `; sum=` + chromiumARM64Sum + ` ;; \
+      *) echo "Use an amd64 or arm64 Ubuntu image: ` + a.Command + ` prints $(` + a.Command + `)" >&2; exit 1 ;; \
     esac \
  && status="$(curl --silent --show-error --proto '=https' --proto-redir '=https' --max-redirs 0 --retry 3 --output /tmp/chromium.zip --write-out '%{http_code}' "` + chromiumSiteURL + `$archive" || true)" \
  && { test "$status" = 200 \
@@ -370,12 +540,19 @@ func toolsDockerfile(base string, kind toolsBase, u user, copyNode bool) string 
  && chown -R 0:0 ` + ChromiumPath + ` \
  && chmod -R go-w,ug-s ` + ChromiumPath + ` \
  && ln -s ` + ChromiumPath + `/chrome /usr/bin/chromium
-`)
-	}
-	d.WriteString(dockerInstall)
-	d.WriteString("USER " + u.String() + "\n")
-	d.WriteString(toolsCheck)
-	return d.String()
+`
+}
+
+// nodeCheck is the step that stops the build when the node that package pkg installed
+// is older than 20.19, the release the parsers need, with the fix first.
+func nodeCheck(pkg string) string {
+	return `RUN set -eu \
+ && v="$(node --version)" \
+ && major="${v#v}" && major="${major%%.*}" \
+ && minor="${v#v*.}" && minor="${minor%%.*}" \
+ && { [ "$major" -gt 20 ] || { [ "$major" -eq 20 ] && [ "$minor" -ge 19 ]; } \
+      || { echo "use a base image whose ` + pkg + ` package is node 20.19 or later: it installs node $v" >&2; exit 1; }; }
+`
 }
 
 // nodeLink is the shell line that links at to the node on the PATH, such as
@@ -388,12 +565,14 @@ func nodeLink(at string) string {
 // nested daemon's PATH has, and the Compose plugin to the system's cli-plugins folder,
 // which the docker command reads whatever DOCKER_CONFIG is. Each download is checked
 // against its sum before it is used. The Docker site does not redirect, so that download
-// follows none; the Compose release is served from a redirect, which stays on https.
-const dockerInstall = `RUN set -eu \
- && case "$(dpkg --print-architecture)" in \
-      amd64) docker_dir=x86_64; docker_sum=` + dockerAMD64Sum + `; compose_arch=x86_64; compose_sum=` + composeAMD64Sum + ` ;; \
-      arm64) docker_dir=aarch64; docker_sum=` + dockerARM64Sum + `; compose_arch=aarch64; compose_sum=` + composeARM64Sum + ` ;; \
-      *) echo "Use an amd64 or arm64 image: dpkg --print-architecture prints $(dpkg --print-architecture)" >&2; exit 1 ;; \
+// follows none; the Compose release is served from a redirect, which stays on https. The
+// base's architecture is what a's command prints.
+func dockerInstall(a baseArch) string {
+	return `RUN set -eu \
+ && case "$(` + a.Command + `)" in \
+      ` + a.AMD64 + `) docker_dir=x86_64; docker_sum=` + dockerAMD64Sum + `; compose_arch=x86_64; compose_sum=` + composeAMD64Sum + ` ;; \
+      ` + a.ARM64 + `) docker_dir=aarch64; docker_sum=` + dockerARM64Sum + `; compose_arch=aarch64; compose_sum=` + composeARM64Sum + ` ;; \
+      *) echo "Use an amd64 or arm64 image: ` + a.Command + ` prints $(` + a.Command + `)" >&2; exit 1 ;; \
     esac \
  && status="$(curl --silent --show-error --proto '=https' --proto-redir '=https' --max-redirs 0 --retry 3 --output /tmp/docker.tgz --write-out '%{http_code}' "` + dockerSiteURL + `$docker_dir/docker-` + dockerVersion + `.tgz" || true)" \
  && { test "$status" = 200 \
@@ -411,6 +590,7 @@ const dockerInstall = `RUN set -eu \
  && install -D -m 0755 -o 0 -g 0 /tmp/docker-compose ` + composePluginPath + ` \
  && rm -f /tmp/docker.tgz /tmp/docker-compose
 `
+}
 
 // toolsCheck runs as the wall user. Each failure prints its fix first.
 const toolsCheck = `RUN set -eu \

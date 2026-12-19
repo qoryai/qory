@@ -55,7 +55,7 @@ const (
 )
 
 // causeNoHookStart is the cause of an agent hook on a runtime with no start of a hook's
-// session, see [render.HookStarter]; %s is the runtime's title, see [render.TitleOf].
+// session, see [render.HookStarter]; %s is the runtime's title, see [runtimeTitle].
 const causeNoHookStart = "%s runs no agent hook"
 
 // causeNoHookHome is the cause of an agent hook that has no home: the session's compose
@@ -82,7 +82,7 @@ type hookAgents struct {
 	// inputs writes inputs.json and outputs.json of the hook's session into its home, with
 	// the path of its report, of its notes, "" for a hook that is no enrich hook, and of its
 	// previous_findings, "" for none, see [codeRun.writeHookInputs].
-	inputs func(home, report, notes, previous string) error
+	inputs func(home hookHome, report, notes, previous string) error
 	// spec is the spec of the join of the hook whose home is home, whose reports folder is
 	// reports, and whose session gets the number number and the time limit limit, see
 	// [hookJoinSpec]. done removes what it made, also after an error.
@@ -148,7 +148,7 @@ func (h *sessionHooks) runAgent(ctx context.Context, p hookProgram) hookrun.Reco
 	if err == nil {
 		var previous string
 		if previous, owned, err = h.previousFile(ctx, home); err == nil {
-			err = a.inputs(home.dir, report, notes, previous)
+			err = a.inputs(home, report, notes, previous)
 		}
 	}
 	if err != nil {

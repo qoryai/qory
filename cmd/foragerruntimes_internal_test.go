@@ -1,9 +1,12 @@
 package cmd
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/qoryai/qory/internal/render"
 )
 
 // TestForagerRuntimesAreReadByTheRuleOfTheContract reads runtime lists: a runtime object
@@ -31,6 +34,46 @@ func TestForagerRuntimesAreReadByTheRuleOfTheContract(t *testing.T) {
 			t.Errorf("%s: %v", c.name, err)
 		case c.want == "" && (len(list) != 2 || list[1].Name != "claude" || !slices.Equal(fixedOf(list[1]), []string{"A=1"})):
 			t.Errorf("%s: %+v", c.name, list)
+		}
+	}
+}
+
+// TestARuntimesTitleIsItsDescriptorsOrItsRenderers names each runtime as a person reads
+// it: by the title in Forager's runtime list when the list has one for the runtime, or
+// else by the renderer's title, also when the list does not read. With Forager's list,
+// every runtime keeps the title it had.
+func TestARuntimesTitleIsItsDescriptorsOrItsRenderers(t *testing.T) {
+	lookup := func(name string) render.Runtime {
+		rt, err := render.Lookup(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rt
+	}
+	for name, want := range map[string]string{
+		"claude": "Claude Code", "codex": "Codex", "gemini": "Gemini CLI", "opencode": "OpenCode",
+		"cursor": "Cursor", "copilot": "Copilot CLI", "amp": "Amp", "goose": "Goose",
+	} {
+		if got := runtimeTitle(lookup(name)); got != want {
+			t.Errorf("%s: title %q, want %q", name, got, want)
+		}
+	}
+	list := func() ([]foragerRuntime, error) {
+		return readForagerList([]byte(`{"version":1,"runtimes":[{"name":"claude","title":"Claude"}]}`))
+	}
+	unread := func() ([]foragerRuntime, error) { return nil, errors.New("unread") }
+	for _, c := range []struct {
+		name string
+		list func() ([]foragerRuntime, error)
+		rt   string
+		want string
+	}{
+		{"a descriptor's title", list, "claude", "Claude"},
+		{"a runtime with no descriptor", list, "gemini", "Gemini CLI"},
+		{"a list that does not read", unread, "claude", "Claude Code"},
+	} {
+		if got := runtimeTitleIn(c.list, lookup(c.rt)); got != c.want {
+			t.Errorf("%s: title %q, want %q", c.name, got, c.want)
 		}
 	}
 }

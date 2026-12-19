@@ -798,13 +798,13 @@ type composed struct {
 }
 
 // codexParts are the parts of a compose that [codex.WriteWalledHome] reads besides the
-// composed home: the skills the run may load, [codex.AllowedSkills], the harness's
-// execpolicy rules for a read run, compose.Result.CodexReadRules, and the folders the
-// compose read its modules from, compose.Result.SourceDirs.
+// composed home: the skills the run may load, [codex.AllowedSkills], the folders the
+// compose read its modules from, compose.Result.SourceDirs, and the commands that a read
+// run may not run, compose.Result.ReadDeniedCommands.
 type codexParts struct {
 	skills     []string
-	readRules  []byte
 	sourceDirs []string
+	readDenied [][]string
 }
 
 // composeHome is [runCompose] returning what it composed; nil after a check or a dry
@@ -892,7 +892,7 @@ func composeHome(out, errOut io.Writer, o composeOptions) (*composed, error) {
 	for _, rt := range targets {
 		checkoutOnly[rt.Name()] = render.CheckoutOnly(rt, res)
 	}
-	parts := codexParts{skills: codex.AllowedSkills(res), readRules: res.CodexReadRules, sourceDirs: res.SourceDirs()}
+	parts := codexParts{skills: codex.AllowedSkills(res), sourceDirs: res.SourceDirs(), readDenied: res.ReadDeniedCommands}
 	return &composed{rep: rep, targets: targets, warnings: pr.warnings, harness: harnessSources(res, o.named()), workflows: workflows, runtimes: runtimes, pinFile: pinFile, checkoutOnly: checkoutOnly, submitProgram: res.SubmitProgramFor(at.home), codex: parts, res: res, conf: pr.conf, hookHomes: hookHomes}, nil
 }
 

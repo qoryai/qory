@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"sync"
 
@@ -99,8 +100,9 @@ func ReadDocuments(documents json.RawMessage) (contracts.Documents, error) {
 
 // checkRunSettings checks rs, the model settings of a document of the schema name already
 // checked, for the rules the schema states and cannot check: the ids in provider_models
-// are unique, effort is listed for model, each tier's model is
-// listed, and each tier's effort is listed for that tier's model. The schema checks each
+// are unique, effort is listed for model, each tier's model is listed, and each tier's
+// effort is listed for that tier's model. Each path_rule of forges is a regular
+// expression of Go's regexp, which qory matches the paths with. The schema checks each
 // value with Go's regexp, whose $ matches only at the end of the text, so a value with a
 // trailing line feed is refused there.
 func checkRunSettings(name string, rs *contracts.RunSettings) error {
@@ -127,6 +129,11 @@ func checkRunSettings(name string, rs *contracts.RunSettings) error {
 			if t != nil && !listed(t.Model, t.Effort) {
 				return broken
 			}
+		}
+	}
+	for _, f := range rs.Forges {
+		if _, err := regexp.Compile(f.PathRule); err != nil {
+			return broken
 		}
 	}
 	return nil

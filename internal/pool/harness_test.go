@@ -135,6 +135,9 @@ func fakeProbe() int {
 	return s.Exit
 }
 
+// probeHelper is the path of qory's Linux build the harness's check mounts.
+const probeHelper = "/opt/qory/qory-linux"
+
 // probeImage is the agent's image the harness's check runs, pinned by its digest.
 // harnessRegistry is the instance's registry the harness's pool passes each run.
 const harnessRegistry = "registry.example.com"
@@ -433,7 +436,7 @@ func newHarness(t *testing.T, runs int) *harness {
 	c.Log = log
 	h.pool = &pool.Pool{
 		Settings: pool.Settings{Runs: runs, State: h.state, RunConfig: h.runConfig, Registry: harnessRegistry, Instance: harnessInstance, Qory: os.Args[0], Grace: 2 * time.Second,
-			Probe: pool.Probe{Docker: os.Args[0], Image: probeImage, User: "1000:1000"}},
+			Probe: pool.Probe{Docker: os.Args[0], Image: probeImage, User: "1000:1000", Helper: probeHelper}},
 		Client: c,
 		Log:    log,
 		Now:    h.clk.Now,

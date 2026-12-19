@@ -100,9 +100,9 @@ type WalledRun struct {
 	// Access is what the run may do on its target, stack.AccessRead or
 	// stack.AccessWrite.
 	Access string
-	// ReadRules are the harness's Codex execpolicy rules for a read run,
-	// compose.Result.CodexReadRules; nil when it has none.
-	ReadRules []byte
+	// Read are the places of a run whose access is read, which [WriteWalledHome] writes
+	// as Codex rules in [ReadRulesName].
+	Read render.ReadPlaces
 	// LinkRoots are the folders, besides the composed home, that a link in the composed
 	// home may lead into for the copy of its skills, rules and agents: every folder the
 	// compose read a module from and qory's module cache, compose.Result.SourceDirs. A
@@ -115,7 +115,7 @@ type WalledRun struct {
 }
 
 // ReadRulesName is the file in the rules folder of a walled read run's home that
-// contains [WalledRun.ReadRules].
+// contains the rules of [WalledRun.Read].
 const ReadRulesName = "read-access.rules"
 
 // WriteWalledHome makes the folder files, which must not exist, on this machine apart
@@ -128,9 +128,9 @@ const ReadRulesName = "read-access.rules"
 // environments.toml and AGENTS.override.md, dir's AGENTS.md, or an empty one, and a copy
 // of each folder of [boundDirs] that dir has, with each link replaced by what it leads
 // to, see [copyTree], or an empty folder. The copy of rules and agents keeps to
-// [walledLimit]. For a run whose access is read, rules/ also contains run.ReadRules as
-// [ReadRulesName], in place of any file of that name in dir's rules; for any other
-// access, rules/ is the copy alone. It also writes the folder [SystemDir], mode 0755,
+// [walledLimit]. For a run whose access is read, rules/ also contains the rules of
+// run.Read as [ReadRulesName], in place of any file of that name in dir's rules; for any
+// other access, rules/ is the copy alone. It also writes the folder [SystemDir], mode 0755,
 // with the hooks of dir's hooks.json and config.toml in its hooks.json, mode 0644, see
 // [WalledHooks]. A mount with a target may share no path on this machine with another
 // mount, so nothing is bound from dir itself, which the run mounts as the harness home.
@@ -171,13 +171,17 @@ func WriteWalledHome(dir, files string, run WalledRun) ([]Bound, error) {
 		}
 		dirs = append(dirs, Bound{Path: name, Source: dst, Target: path.Join(HomeInWall, name), Dir: true})
 	}
-	if run.Access == stack.AccessRead && len(run.ReadRules) > 0 {
+	if run.Access == stack.AccessRead {
+		rules, err := codex{}.ReadSettings(nil, "", run.Read)
+		if err != nil {
+			return nil, err
+		}
 		p := filepath.Join(files, "rules", ReadRulesName)
 		// The copy may have a file of this name from dir's rules.
 		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
 		}
-		if err := writeNew(p, run.ReadRules, 0o644); err != nil {
+		if err := writeNew(p, rules, 0o644); err != nil {
 			return nil, err
 		}
 	}

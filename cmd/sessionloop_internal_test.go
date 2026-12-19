@@ -10,6 +10,8 @@ import (
 
 	"github.com/qoryai/integrations/contracts"
 
+	"github.com/qoryai/qory/internal/forge"
+	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/provisioner"
 )
 
@@ -44,6 +46,55 @@ func sharedCodeRun(t *testing.T) *codeRun {
 		t.Fatal(err)
 	}
 	return r
+}
+
+// TestTheRunsForgesApplyToEveryLaterSession is a run whose documents add
+// forge.example.com with case_fold: session 1 and a later session on another runtime
+// compare its paths in any case. A run whose documents add no forge compares them in
+// exact case.
+func TestTheRunsForgesApplyToEveryLaterSession(t *testing.T) {
+	t.Cleanup(forge.Use(nil))
+	same := func() bool { return preparation.SameRepository("forge.example.com", "Acme/Shop", "acme/shop") }
+	forges := map[string]contracts.Forge{"forge.example.com": {
+		Kind: "github", Name: "Example Forge", CaseFold: true, PathRule: "^[^/]+/[^/]+$", DownloadURL: "https://{host}/{path}/{file}",
+	}}
+	r, err := codeRunOf(contracts.Documents{Inputs: json.RawMessage(`{"version":1}`), Workflow: "example", SharedRun: true, RunSettings: &contracts.RunSettings{Runtime: "claude", Forges: forges}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !same() {
+		t.Error("session 1 compares the paths of forge.example.com in exact case")
+	}
+	if err := r.next(nextAnswerFixture(t, "session-runtime-with-model.json")); err != nil {
+		t.Fatal(err)
+	}
+	if r.runtime != "codex" || !same() {
+		t.Errorf("session 2 on %s compares the paths of forge.example.com in exact case", r.runtime)
+	}
+	if _, err := codeRunOf(contracts.Documents{Inputs: json.RawMessage(`{"version":1}`), Workflow: "example", RunSettings: &contracts.RunSettings{Runtime: "claude"}}); err != nil {
+		t.Fatal(err)
+	}
+	if same() {
+		t.Error("a run with no forges compares the paths of forge.example.com in any case")
+	}
+}
+
+// TestAForgeOfAKindQoryDoesNotHandleStopsTheRun is documents that add forge.example.com
+// as a pagure forge, a kind that no entry of the forge file has: the run stops with the
+// host and the kind, and sets no forge.
+func TestAForgeOfAKindQoryDoesNotHandleStopsTheRun(t *testing.T) {
+	t.Cleanup(forge.Use(nil))
+	forges := map[string]contracts.Forge{"forge.example.com": {
+		Kind: "pagure", Name: "Example Forge", CaseFold: true, PathRule: "^[^/]+$", DownloadURL: "https://{host}/{path}/{file}",
+	}}
+	_, err := codeRunOf(contracts.Documents{Inputs: json.RawMessage(`{"version":1}`), Workflow: "example", RunSettings: &contracts.RunSettings{Runtime: "claude", Forges: forges}})
+	want := "Qory Apiary lists forge.example.com as a pagure forge, which this qory does not handle; the code is used.\n  Update qory."
+	if err == nil || err.Error() != want {
+		t.Errorf("%v\nwant %s", err, want)
+	}
+	if _, ok := forge.Lookup("forge.example.com"); ok {
+		t.Error("forge.example.com is set")
+	}
 }
 
 // TestALaterSessionTakesItsAnswersRuntimeWorkflowAndKey is a run of claude whose

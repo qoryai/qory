@@ -340,6 +340,33 @@ type EnvSetter interface {
 	EnvAt() (file string, path []string)
 }
 
+// ModelChecker is an [EnvSetter] whose model variables, the model.overrides of its Forager
+// descriptor, the compose also checks in places of the runtime's own, see [ModelCheck].
+// Every runtime with model.overrides is checked in the places all share: a fragment's
+// variables at [EnvSetter.EnvAt], the modules' exports, and the configuration's env and
+// harness.launch.<runtime>.env.
+type ModelChecker interface {
+	EnvSetter
+	// ModelCheck is the runtime's own data for the check.
+	ModelCheck() ModelCheck
+}
+
+// ModelCheck is a runtime's own data for the check of its model variables. Each
+// settings file is JSON, with the variables at [EnvSetter.EnvAt]'s key path; the user's
+// file is named as EnvAt's file.
+type ModelCheck struct {
+	// Why is the refusal's last line.
+	Why string
+	// ConfigDir is the variable that sets the folder of the user's settings file; the
+	// check refuses a value it cannot check.
+	ConfigDir string
+	// UserDir is that folder, from the user's home folder, when ConfigDir is unset.
+	UserDir string
+	// Checkout are the settings files the program reads in the checkout, from its root,
+	// with / between the parts.
+	Checkout []string
+}
+
 // Headless is a [Launcher] whose program runs one prompt with no terminal, writes the
 // session's output to stdout and exits: how a run from a run code starts its workflow.
 // A runtime that does not implement it has no headless start, and such a run of it
@@ -364,6 +391,21 @@ func TitleOf(rt Runtime) string {
 		return t.Title()
 	}
 	return rt.Name()
+}
+
+// HookTruster is a runtime whose program runs a home's hook in a run without a wall only
+// when the home trusts it. A walled run binds every hook where the program runs it.
+type HookTruster interface {
+	// UntrustedHooks are the hooks of res, for a home at home, that the home does not
+	// trust, so the program skips them in a run without a wall.
+	UntrustedHooks(res *compose.Result, home string) []UntrustedHook
+}
+
+// UntrustedHook is a hook of [HookTruster.UntrustedHooks]: Hook is where the hook is in
+// its settings file, as a person finds it there, and Reason is why the home does not
+// trust it.
+type UntrustedHook struct {
+	Hook, Reason string
 }
 
 // HookStarter is a [Headless] runtime that starts the session of an agent hook, whose main
@@ -539,6 +581,40 @@ type ArgsChecker interface {
 type SettingsInliner interface {
 	// SettingsFlag is the launch's flag for the settings, such as --settings.
 	SettingsFlag() string
+}
+
+// ReadGuard is a runtime that limits a run that only reads the checkout to
+// [ReadPlaces]. A runtime with no ReadGuard gets no read rules from qory; the read-only
+// mount of the checkout is the boundary. A [SettingsInliner] adds its guard by
+// implementing the method in its package, with no change to shared code. A runtime that
+// reads the rules from a file of its home writes that file in its walled home, as Codex
+// does, which qory's code for that home calls.
+type ReadGuard interface {
+	// ReadSettings returns the runtime's rules for a run limited to p, which never edits
+	// p.NoEdit, runs p.Commands and never p.Denied, reads p.Read and edits only p.Edit,
+	// in as much of that as the runtime can state. For a [SettingsInliner], settings is the settings of the
+	// harness as one JSON object, and the result is their JSON with the rules added and
+	// every other key as it is; shown is the settings file as an error shows it, "" for
+	// none. For a runtime that reads the rules from a file of its home, settings is nil
+	// and the result is the file. The error starts with the fix.
+	ReadSettings(settings map[string]any, shown string, p ReadPlaces) ([]byte, error)
+}
+
+// ReadPlaces are the places and commands of a run that only reads the checkout, which
+// [ReadGuard.ReadSettings] limits its session to.
+type ReadPlaces struct {
+	// NoEdit are the folders that the session never edits, such as the checkout.
+	NoEdit []string
+	// Commands are the commands that the session may run, each the words that a command
+	// line starts with, which the session may run with any arguments after them.
+	Commands [][]string
+	// Denied are the commands that the session may not run, each the words that a
+	// command line starts with, from the read_denied_commands of the composed modules.
+	Denied [][]string
+	// Read are the folders that the session reads beside the checkout, in this order.
+	Read []string
+	// Edit are the folders of Read that the session edits too.
+	Edit []string
 }
 
 // AgentHomer is a [Launcher] whose program reads its configuration directory from a
@@ -861,8 +937,11 @@ func PluginDescription(res *compose.Result) string {
 var runtimes = map[string]Runtime{}
 
 // Register adds a runtime, and the runtime package's init is the only caller. A second
-// runtime of the same name replaces the first.
-func Register(p Runtime) { runtimes[p.Name()] = p }
+// runtime of the same name replaces the first. The name joins [module.RuntimeFolders].
+func Register(p Runtime) {
+	runtimes[p.Name()] = p
+	module.RegisterRuntime(p.Name())
+}
 
 // Lookup returns the runtime registered for a target.runtime value. The error for a name
 // nothing registered lists the names that are.

@@ -156,6 +156,9 @@ type Options struct {
 	// Progress, when set, gets a line, with no prefix, when a registry fetch waits for
 	// the registry: at the first retry, and every five minutes after that.
 	Progress func(line string)
+	// Title is the runtime's name as a person reads it in those lines, such as Claude
+	// Code for claude; empty stands for Runtime.
+	Title string
 	// Keys are the keys that npm signs with; nil stands for [NpmKeys], the keys built
 	// into qory.
 	Keys []SigningKey
@@ -210,7 +213,7 @@ func Install(ctx context.Context, o Options) (Installed, error) {
 			"The pinned version is %q, and an exact version starts with a digit, followed by up to 31 letters, digits, . or -.", o.Runtime, o.Version)
 	}
 	if o.Progress != nil {
-		ctx = context.WithValue(ctx, progressKey{}, o.Progress)
+		ctx = context.WithValue(ctx, progressKey{}, progress{report: o.Progress, title: o.Title})
 	}
 	rel, err := o.Fetch(ctx, o.Runtime, o.Version)
 	if err != nil {

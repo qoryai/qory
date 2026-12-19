@@ -18,6 +18,7 @@ import (
 	"github.com/qoryai/qory/internal/config"
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/integration"
+	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/runtimeinstall"
 	"github.com/qoryai/qory/internal/secretmask"
 	"github.com/qoryai/qory/internal/stack"
@@ -139,6 +140,9 @@ func installRuntime(ctx context.Context, run openedRun, r *config.Forager, machi
 		command = r.Wall.Command
 	}
 	opts := runtimeinstall.Options{Fetch: fetch, Runtime: runtime, Version: pin.Version, Folder: folder, Mounted: engineMounts(command), Progress: report, Keys: runtimeKeys}
+	if rt, err := render.Lookup(runtime); err == nil {
+		opts.Title = runtimeTitle(rt)
+	}
 	in, err := runtimeinstall.Install(ctx, opts)
 	var missing *runtimeinstall.NotPublishedError
 	if errors.As(err, &missing) {

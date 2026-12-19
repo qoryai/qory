@@ -111,9 +111,12 @@ func TestRunPoolRunsTheLoop(t *testing.T) {
 			Command: docker}},
 		State: filepath.Join(root, "qory", "pool"), InstanceID: provisionertest.InstanceID, InstanceName: "pool-test", Stderr: &stderr,
 	}
-	p := poolLoop(s, srv.Pool, srv.Pin(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	p, err := poolLoop(s, srv.Pool, srv.Pin(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := pool.Settings{Runs: 2, State: s.State, RunConfig: s.Pool.RunConfig, Registry: "localhost:5001", Instance: srv.URL,
-		Probe: pool.Probe{Docker: docker, Image: agentImageOf, User: "1000:1000"}}
+		Probe: pool.Probe{Docker: docker, Image: agentImageOf, User: "1000:1000", Helper: filepath.Join(root, "qory-linux")}}
 	if p.Settings != want {
 		t.Errorf("the loop's settings are %+v, want %+v", p.Settings, want)
 	}
@@ -166,7 +169,7 @@ func TestRunPoolRunsTheLoop(t *testing.T) {
 func TestPoolLoopClaimsWithThePrebuildImage(t *testing.T) {
 	const ref = "registry.example.com/prebuild@sha256:2222222222222222222222222222222222222222222222222222222222222222"
 	srv := provisionertest.New(t)
-	wall := &config.ForagerWall{Image: agentImageOf, Images: []config.ForagerImage{
+	wall := &config.ForagerWall{Image: agentImageOf, Helper: "/opt/qory/qory-linux", Images: []config.ForagerImage{
 		{Name: "agent", Ref: agentImageOf},
 		{Name: "prebuild", Ref: ref, Runtime: "sysbox-runc", Docker: true},
 	}}
@@ -176,11 +179,19 @@ func TestPoolLoopClaimsWithThePrebuildImage(t *testing.T) {
 		Runs:    &config.Forager{Wall: wall},
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if got := poolLoop(s, srv.Pool, srv.Pin(), log).Client.PrebuildImage; got != "" {
+	claims := func() string {
+		t.Helper()
+		p, err := poolLoop(s, srv.Pool, srv.Pin(), log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.Client.PrebuildImage
+	}
+	if got := claims(); got != "" {
 		t.Errorf("with no wall.prebuild_image, the claims send %q", got)
 	}
 	wall.PrebuildImage = "prebuild"
-	if got := poolLoop(s, srv.Pool, srv.Pin(), log).Client.PrebuildImage; got != ref {
+	if got := claims(); got != ref {
 		t.Errorf("the claims send %q, want %q", got, ref)
 	}
 }

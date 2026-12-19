@@ -358,7 +358,7 @@ func (b *WorkBranch) Standing() []Repository { return slices.Clone(b.standing) }
 func (b *WorkBranch) standingVersion(ctx context.Context) []Repository {
 	r := b.Repositories[0]
 	pushed := slices.ContainsFunc(b.Version, func(v Repository) bool {
-		return v.Base != nil && v.System == b.system && sameRepository(b.system == ForgeGitHub, v.Path, r.Path)
+		return v.Base != nil && v.System == b.system && SameRepository(b.system, v.Path, r.Path)
 	})
 	dir := cmp.Or(r.mergeHistory, b.startHistory)
 	if r.ReadOnly || r.Listed || pushed || dir == "" || b.targetVersion == "" || r.Commit == b.targetVersion {
@@ -408,7 +408,7 @@ func (b *WorkBranch) withFolder(version []Repository, r WorkRepository, head str
 func (b *WorkBranch) withoutReads(version []Repository) []Repository {
 	return slices.DeleteFunc(slices.Clone(version), func(v Repository) bool {
 		return v.System == b.system && slices.ContainsFunc(b.Repositories, func(r WorkRepository) bool {
-			return r.ReadOnly && sameRepository(b.system == ForgeGitHub, r.Path, v.Path)
+			return r.ReadOnly && SameRepository(b.system, r.Path, v.Path)
 		})
 	})
 }
@@ -1299,7 +1299,7 @@ func baseBranch(name string) string {
 func withCommit(version []Repository, system, path, head, base, branch string, commits []Commit) []Repository {
 	entry := Repository{System: system, Path: path, Commit: head, Base: &Base{Commit: base, Branch: branch}, Commits: commits}
 	for i := range version {
-		if version[i].System == system && sameRepository(system == ForgeGitHub, version[i].Path, path) {
+		if version[i].System == system && SameRepository(system, version[i].Path, path) {
 			entry.Path = version[i].Path
 			version[i] = entry
 			return version

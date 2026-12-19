@@ -249,7 +249,7 @@ func sessionGit(t *testing.T) {
 // runGit makes the git session for repos with out, and runs it.
 func runGit(t *testing.T, d Dir, repos []Repository, out map[string]LeftOut) {
 	t.Helper()
-	s, err := d.GitSession(context.Background(), branch, "", repos, out)
+	s, err := d.GitSession(context.Background(), branch, "", repos, out, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -882,7 +882,7 @@ func TestGitSessionWithNoChangeWritesNoBundle(t *testing.T) {
 	if errors.Is(err, ErrNoBundle) {
 		t.Error("a session that wrote nothing counts as one with no change")
 	}
-	_, err = d.GitSession(ctx, branch, "", repos, nil)
+	_, err = d.GitSession(ctx, branch, "", repos, nil, nil)
 	hasPrefix(t, "second GitSession", err, "remove ")
 }
 
@@ -909,16 +909,16 @@ func TestGitSessionChecksItsArguments(t *testing.T) {
 		{"main", main, LeftOut{Setup: []SetupPath{{Path: "a", State: "file:xyz"}}}, "give each setup path's state"},
 		{"main", main, LeftOut{Setup: []SetupPath{{Path: "a", State: ""}}}, "give each setup path's state"},
 	} {
-		_, err := d.GitSession(ctx, c.branch, "", c.repos, map[string]LeftOut{c.repos[0].Path: c.out})
+		_, err := d.GitSession(ctx, c.branch, "", c.repos, map[string]LeftOut{c.repos[0].Path: c.out}, nil)
 		hasPrefix(t, c.branch+" "+c.prefix, err, c.prefix)
 	}
 	// A path named -- is a path like any other: the script takes counts, not a
 	// separator. A trailing / is dropped.
-	_, err := d.GitSession(ctx, "main", "", main, map[string]LeftOut{"": {Links: []string{"--", "x"}, Setup: []SetupPath{{Path: "dir/", State: "other"}}}})
+	_, err := d.GitSession(ctx, "main", "", main, map[string]LeftOut{"": {Links: []string{"--", "x"}, Setup: []SetupPath{{Path: "dir/", State: "other"}}}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "rel='.' base=" + base + " icase=false links=2 setup=1 since=0 generated='" + generatedNames() + "'\nset -- '--' 'x' 'dir' other\n"
+	want := "rel='.' base=" + base + " icase=false links=2 setup=1 since=0 generated='" + generatedNames(generatedSet(nil)) + "'\nset -- '--' 'x' 'dir' other\n"
 	if got := read(t, d.Bundle(), "list-0"); got != want {
 		t.Errorf("the list is %q, want %q", got, want)
 	}
@@ -1675,7 +1675,7 @@ func TestCopyBackLeavesOutLinksGitAndQory(t *testing.T) {
 	}
 	link(t, dest, "linked", moved)
 
-	r, err := d.CopyBack(context.Background(), dest)
+	r, err := d.CopyBack(context.Background(), dest, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1733,7 +1733,7 @@ func TestCopyBackStopsPastItsBudget(t *testing.T) {
 		dest, d := copyBackFixture(t)
 		write(t, d.Work(), "b.txt", "new\n")
 		write(t, d.Work(), "c.txt", "new\n")
-		r, err := d.copyBackWith(context.Background(), dest, c.files, c.bytes)
+		r, err := d.copyBackWith(context.Background(), dest, nil, c.files, c.bytes)
 		hasPrefix(t, "past the budget", err, "copy the rest from ")
 		if len(r.Copied) >= 2 {
 			t.Errorf("copied %v past a budget of %d files and %d bytes", r.Copied, c.files, c.bytes)
@@ -1872,7 +1872,7 @@ func TestTheGitSessionFetchesNoMissingObject(t *testing.T) {
 		testGit(t, d.Work(), "config", kv[0], kv[1])
 	}
 	write(t, d.Work(), ".git/refs/heads/"+branch, strings.Repeat("a", 40)+"\n")
-	s, err := d.GitSession(context.Background(), branch, "", repos, nil)
+	s, err := d.GitSession(context.Background(), branch, "", repos, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2407,7 +2407,7 @@ func TestCopyBackChecksTheSizeBeforeTheHash(t *testing.T) {
 	}
 	f.Close()
 	start := time.Now()
-	_, err = d.copyBackWith(context.Background(), src, 10, 1<<20)
+	_, err = d.copyBackWith(context.Background(), src, nil, 10, 1<<20)
 	if err == nil || !strings.HasPrefix(err.Error(), "copy the rest from ") {
 		t.Errorf("err = %v", err)
 	}
@@ -2432,7 +2432,7 @@ func TestCopyBackCountsFolders(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := d.copyBackWith(context.Background(), src, 3, 1<<20); err == nil {
+	if _, err := d.copyBackWith(context.Background(), src, nil, 3, 1<<20); err == nil {
 		t.Error("five folders passed a budget of three")
 	}
 }
@@ -2449,7 +2449,7 @@ func TestCopyBackStopsWithItsContext(t *testing.T) {
 	write(t, d.Work(), "new.txt", "the run\n")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := d.CopyBack(ctx, src)
+	_, err := d.CopyBack(ctx, src, nil)
 	if err == nil || !strings.Contains(err.Error(), "cut short") {
 		t.Errorf("err = %v", err)
 	}
@@ -2485,7 +2485,7 @@ func TestCopyBackListsWhatItCannotReadOrWrite(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() { _ = os.Chmod(filepath.Join(dest, "closed"), 0o755) })
-	r, err := d.CopyBack(context.Background(), dest)
+	r, err := d.CopyBack(context.Background(), dest, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2527,7 +2527,7 @@ func TestCopyBackListsADeletionThatFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(filepath.Join(dest, "closed"), 0o755) })
-	r, err := d.CopyBack(context.Background(), dest)
+	r, err := d.CopyBack(context.Background(), dest, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2553,14 +2553,14 @@ func TestCopyBackCountsNoGeneratedFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	var want []string
-	for name := range generatedFolders {
+	for name := range generatedSet(nil) {
 		for i := range 3 {
 			rel := name + "/sub/f" + strconv.Itoa(i)
 			write(t, d.Work(), rel, "generated\n")
 			want = append(want, rel)
 		}
 	}
-	r, err := d.copyBackWith(context.Background(), src, 2, 1<<20)
+	r, err := d.copyBackWith(context.Background(), src, nil, 2, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2571,7 +2571,7 @@ func TestCopyBackCountsNoGeneratedFolder(t *testing.T) {
 	write(t, d.Work(), "a.txt", "counted\n")
 	write(t, d.Work(), "b.txt", "counted\n")
 	write(t, d.Work(), "c.txt", "counted\n")
-	if _, err := d.copyBackWith(context.Background(), src, 2, 1<<20); err == nil {
+	if _, err := d.copyBackWith(context.Background(), src, nil, 2, 1<<20); err == nil {
 		t.Error("three files passed a budget of two")
 	}
 }
@@ -2588,7 +2588,7 @@ func TestCopyBackCountsAFileNamedAsAGeneratedFolder(t *testing.T) {
 	write(t, d.Work(), "dist", "counted\n")
 	write(t, d.Work(), "sub/build", "counted\n")
 	write(t, d.Work(), "x.txt", "counted\n")
-	if _, err := d.copyBackWith(context.Background(), src, 2, 1<<20); err == nil {
+	if _, err := d.copyBackWith(context.Background(), src, nil, 2, 1<<20); err == nil {
 		t.Error("three files passed a budget of two")
 	}
 }
@@ -2620,7 +2620,7 @@ func TestCopyBackLeavesOutGeneratedFoldersPastTheirLimit(t *testing.T) {
 			write(t, d.Work(), "pkg/dist/c.js", "generated\n")
 			write(t, d.Work(), "pkg/dist/build/d.js", "generated\n")
 			write(t, d.Work(), "dist", "a file\n")
-			r, err := d.CopyBack(context.Background(), src)
+			r, err := d.CopyBack(context.Background(), src, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2664,7 +2664,7 @@ func TestCopyBackCountsGeneratedFolders(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			r, err := d.CopyBack(context.Background(), src)
+			r, err := d.CopyBack(context.Background(), src, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2709,7 +2709,7 @@ func TestCopyBackTakesALargeNodeModules(t *testing.T) {
 			}
 		}
 	}
-	r, err := d.CopyBack(context.Background(), src)
+	r, err := d.CopyBack(context.Background(), src, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2747,7 +2747,7 @@ func TestCopyBackWritesTheRunsVersionBeside(t *testing.T) {
 	}
 	write(t, dest, "again.txt-from-run", "an earlier run\n")
 	write(t, work, "taken.txt-from-run", "the run's other file\n")
-	r, err := d.CopyBack(context.Background(), dest)
+	r, err := d.CopyBack(context.Background(), dest, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2793,7 +2793,7 @@ func TestCopyBackListsADeletionOfAChangedFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, dest, "kept.txt", "the person\n")
-	r, err := d.CopyBack(context.Background(), dest)
+	r, err := d.CopyBack(context.Background(), dest, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2853,7 +2853,7 @@ func TestALinkOfTheFolderIsNotListedAgain(t *testing.T) {
 	}
 	link(t, d.Work(), "changed", "/etc/passwd")
 	link(t, d.Work(), "new", "target.txt")
-	res, err := d.CopyBack(context.Background(), src)
+	res, err := d.CopyBack(context.Background(), src, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3026,7 +3026,7 @@ func TestCopyFolderWithoutGitLeavesOutTheTopGit(t *testing.T) {
 	}
 	write(t, d.Work(), "file.txt", "the run\n")
 	head := read(t, src, ".git/HEAD")
-	if _, err := d.CopyBack(context.Background(), src); err != nil {
+	if _, err := d.CopyBack(context.Background(), src, nil); err != nil {
 		t.Fatal(err)
 	}
 	if read(t, src, "file.txt") != "the run\n" || read(t, src, ".git/HEAD") != head {
@@ -3320,7 +3320,7 @@ func TestTheGitSessionUsesTheMessageItIsGiven(t *testing.T) {
 	src, _ := person(t)
 	d, repos := cloneRun(t, src)
 	write(t, d.Work(), "left.txt", "left\n")
-	s, err := d.GitSession(context.Background(), branch, "Changes left by run 7\n\nThe run ended failed.", repos, nil)
+	s, err := d.GitSession(context.Background(), branch, "Changes left by run 7\n\nThe run ended failed.", repos, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3665,7 +3665,7 @@ func TestAPipeAtTheExcludeFileLeavesTheCloneToEnd(t *testing.T) {
 // sessionOutput makes the git session for repos with out, runs it, and returns what it printed.
 func sessionOutput(t *testing.T, d Dir, repos []Repository, out map[string]LeftOut) string {
 	t.Helper()
-	s, err := d.GitSession(context.Background(), branch, "", repos, out)
+	s, err := d.GitSession(context.Background(), branch, "", repos, out, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -4630,7 +4630,7 @@ func TestAHeadBeforeTheBaseCommitWithNoBranchStops(t *testing.T) {
 	d, repos := cloneRun(t, src)
 	testGit(t, d.Work(), "checkout", "--quiet", "--detach", older)
 	testGit(t, d.Work(), "branch", "-q", "-D", branch)
-	s, err := d.GitSession(context.Background(), branch, "", repos, nil)
+	s, err := d.GitSession(context.Background(), branch, "", repos, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -6852,7 +6852,7 @@ func TestARecordThatDidNotRunKeepsTheCopy(t *testing.T) {
 		t.Fatalf("the setup's paths are %v", states)
 	}
 	out[""] = LeftOut{Setup: states}
-	if _, err := d.GitSession(t.Context(), branch, "", repos, out); err == nil {
+	if _, err := d.GitSession(t.Context(), branch, "", repos, out, nil); err == nil {
 		t.Error("a git session took a repository with no record")
 	}
 	if _, needed, err := d.RecordSession(t.Context(), repos, out); err != nil || !needed {
@@ -7842,7 +7842,7 @@ func TestTheGitSessionRunsItsScriptFromAFile(t *testing.T) {
 			src, _ := person(t)
 			d, repos := cloneRun(t, src)
 			write(t, d.Work(), "left.txt", "left\n")
-			s, err := d.GitSession(context.Background(), branch, "", repos, nil)
+			s, err := d.GitSession(context.Background(), branch, "", repos, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -8202,7 +8202,7 @@ func TestEachGitOfTheSessionRunsNoRemoteHelper(t *testing.T) {
 	if err := os.RemoveAll(d.Bundle()); err != nil {
 		t.Fatal(err)
 	}
-	if s, err := d.GitSession(context.Background(), branch, "", repos, out); err != nil || slices.Contains(s.Args, lines[0]) {
+	if s, err := d.GitSession(context.Background(), branch, "", repos, out, nil); err != nil || slices.Contains(s.Args, lines[0]) {
 		t.Errorf("another session has the name %s too: %q, %v", lines[0], s.Args, err)
 	}
 }
@@ -8231,7 +8231,7 @@ func TestAPromisorRemoteOfTheCopyRunsNoAlias(t *testing.T) {
 				testGit(t, d.Work(), "config", kv[0], kv[1])
 			}
 			write(t, d.Work(), ".git/refs/heads/"+branch, strings.Repeat("a", 40)+"\n")
-			s, err := d.GitSession(context.Background(), branch, "", repos, nil)
+			s, err := d.GitSession(context.Background(), branch, "", repos, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

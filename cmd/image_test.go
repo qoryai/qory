@@ -46,8 +46,9 @@ export) tar -cf - -C `+files+` usr ;;
 rm) ;;
 run)
 	case "$*" in
-	*example.com/broken:1*) echo '{"version":1,"checks":[`+probeBefore+`{"name":"git","result":"fail","detail":"install git 2.32 or later in /usr/local/bin, /usr/bin, /bin: the git session of a walled run needs it, and /usr/bin/git prints git version 2.31.8"}`+probeAfter+`]}' ;;
-	*) echo '{"version":1,"checks":[`+probeBefore+`{"name":"git","result":"pass","detail":"git version 2.47.3"}`+probeAfter+`]}' ;;
+	*example.com/gitlab:1*) echo '{"version":2,"checks":[`+probeBefore+`{"name":"git","result":"pass","detail":"git version 2.47.3"},{"name":"gh","result":"info","detail":"no gh on the image'"'"'s PATH, /usr/bin"},{"name":"docker","result":"info","detail":"no dockerd: the image carries no nested Docker"}]}' ;;
+	*example.com/broken:1*) echo '{"version":2,"checks":[`+probeBefore+`{"name":"git","result":"fail","detail":"install git 2.32 or later in /usr/local/bin, /usr/bin, /bin: the git session of a walled run needs it, and /usr/bin/git prints git version 2.31.8"}`+probeAfter+`]}' ;;
+	*) echo '{"version":2,"checks":[`+probeBefore+`{"name":"git","result":"pass","detail":"git version 2.47.3"}`+probeAfter+`]}' ;;
 	esac ;;
 *) exit 64 ;;
 esac
@@ -89,6 +90,7 @@ func TestImageCheckChecksTheMachinesImage(t *testing.T) {
 		"example.com/agent:1\n✓ the engine holds it, for linux/amd64",
 		"✓ the image sets HOME=/home/agent",
 		"✓ HOME is /home/agent, and the user 65532:65532 writes in it",
+		"✓ gh version 2.101.0\n",
 		"✓ none of the image's 3 files is setuid or setgid or has file capabilities",
 		"  reference  not pinned by digest, and the engine holds no digest of it: a local build",
 		"  docker     no dockerd",
@@ -99,7 +101,20 @@ func TestImageCheckChecksTheMachinesImage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wants(t, string(data), "create --pull never --network none --entrypoint /qory/qory example.com/agent:1\nexport c0ffee\nrm --force --volumes c0ffee\n", "run --rm --pull never --network none --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges --init --mount type=bind,src="+helper+",dst=/qory/qory,readonly --entrypoint /qory/qory example.com/agent:1 image probe\n")
+	wants(t, string(data), "create --pull never --network none --entrypoint /qory/qory example.com/agent:1\nexport c0ffee\nrm --force --volumes c0ffee\n", "run --rm --pull never --network none --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges --init --mount type=bind,src="+helper+",dst=/qory/qory,readonly --entrypoint /qory/qory example.com/agent:1 image probe --program gh\n")
+}
+
+// TestImageCheckNotesAMissingForgeCommandLine checks an image for GitLab with no gh:
+// the gh line prints as a note, and the image passes.
+func TestImageCheckNotesAMissingForgeCommandLine(t *testing.T) {
+	emptyDir(t)
+	fakeImageDocker(t)
+	imageForager(t, staticELF(t), "")
+	out, err := run(t, "image", "check", "example.com/gitlab:1")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	wants(t, out, "  gh         no gh on the image's PATH, /usr/bin\n", "✓ example.com/gitlab:1 has what the wall needs")
 }
 
 // TestImageCheckFailsWhenOneImageFails checks three images, one the engine does not hold
@@ -205,6 +220,6 @@ wall:
 	if err != nil {
 		t.Fatal(err)
 	}
-	wants(t, string(data), "--entrypoint /qory/qory example.com/agent-go:1 image probe", "--entrypoint /qory/qory example.com/broken:1 image probe")
+	wants(t, string(data), "--entrypoint /qory/qory example.com/agent-go:1 image probe --program gh", "--entrypoint /qory/qory example.com/broken:1 image probe --program gh")
 	lacks(t, string(data), " go\n", " broken\n")
 }

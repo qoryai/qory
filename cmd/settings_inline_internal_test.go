@@ -8,7 +8,19 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/qoryai/qory/internal/render"
+	"github.com/qoryai/qory/internal/render/claude"
 )
+
+// claudeSettings is Claude Code, whose settings a run inlines.
+var claudeSettings = func() render.SettingsInliner {
+	rt, err := render.Lookup(claude.Runtime)
+	if err != nil {
+		panic(err)
+	}
+	return rt.(render.SettingsInliner)
+}()
 
 // settingsHome makes a home whose claude/settings.json holds content, and returns the
 // home and the file.
@@ -34,20 +46,20 @@ func settingsHome(t *testing.T, content string) (string, string) {
 func TestInlineSettingsPassesTheFileAsItIs(t *testing.T) {
 	content := "{\n  \"model\": \"a-model\",\n  \"hooks\": {}\n}\n"
 	home, file := settingsHome(t, content)
-	got, err := inlineSettings("--settings", []string{"--plugin-dir", "/p", "--settings", file, "--setting-sources", "user"}, []string{"-p", "hi"}, home, "", nil, false)
+	got, err := inlineSettings(claudeSettings, []string{"--plugin-dir", "/p", "--settings", file, "--setting-sources", "user"}, []string{"-p", "hi"}, home, "", nil, false)
 	want := []string{"--plugin-dir", "/p", "--settings", content, "--setting-sources", "user", "-p", "hi"}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("got %q, %v\nwant %q", got, err, want)
 	}
-	got, err = inlineSettings("--settings", []string{"--settings=" + file}, nil, home, "", nil, false)
+	got, err = inlineSettings(claudeSettings, []string{"--settings=" + file}, nil, home, "", nil, false)
 	if err != nil || !reflect.DeepEqual(got, []string{"--settings=" + content}) {
 		t.Errorf("--settings=: got %q, %v", got, err)
 	}
-	got, err = inlineSettings("--settings", []string{"--settings", `{"model":"x"}`}, nil, home, "", nil, false)
+	got, err = inlineSettings(claudeSettings, []string{"--settings", `{"model":"x"}`}, nil, home, "", nil, false)
 	if err != nil || !reflect.DeepEqual(got, []string{"--settings", `{"model":"x"}`}) {
 		t.Errorf("JSON already: got %q, %v", got, err)
 	}
-	got, err = inlineSettings("--settings", []string{"--verbose"}, []string{"-p", "hi"}, home, "", nil, false)
+	got, err = inlineSettings(claudeSettings, []string{"--verbose"}, []string{"-p", "hi"}, home, "", nil, false)
 	if err != nil || !reflect.DeepEqual(got, []string{"--verbose", "-p", "hi"}) {
 		t.Errorf("no settings: got %q, %v", got, err)
 	}
@@ -58,7 +70,7 @@ func TestInlineSettingsPassesTheFileAsItIs(t *testing.T) {
 func TestInlineSettingsRefuses(t *testing.T) {
 	refused := func(name string, launch, extra []string, home, want string) {
 		t.Helper()
-		_, err := inlineSettings("--settings", launch, extra, home, "", nil, false)
+		_, err := inlineSettings(claudeSettings, launch, extra, home, "", nil, false)
 		if err == nil || err.Error() != want || ExitCode(err) != ExitInput {
 			t.Errorf("%s: %v, want %q", name, err, want)
 		}
@@ -112,7 +124,7 @@ func TestInlineSettingsRefuses(t *testing.T) {
 
 	home, file = settingsHome(t, `{"model":"`+strings.Repeat("x", maxSettings)+`"}`)
 	refused("too large", []string{"--settings", file}, nil, home, "the Claude Code settings "+file+" are larger than 64 KiB"+tail)
-	if _, err := inlineSettings("--settings", []string{"--settings", file}, nil, home, "", nil, false); err == nil {
+	if _, err := inlineSettings(claudeSettings, []string{"--settings", file}, nil, home, "", nil, false); err == nil {
 		t.Error("too large passed")
 	}
 	_, file2 := settingsHome(t, "")
@@ -157,13 +169,13 @@ func TestInlineSettingsRefusesABareSettingsInTheAgentsArguments(t *testing.T) {
 			{"--", "--settings"},
 			{"--append-system-prompt", "--settings"},
 		} {
-			got, err := inlineSettings("--settings", launch, extra, home, "", nil, false)
+			got, err := inlineSettings(claudeSettings, launch, extra, home, "", nil, false)
 			if err == nil || err.Error() != want || ExitCode(err) != ExitInput {
 				t.Errorf("launch %q, agent's arguments %q: got %q, %v, want %q", launch, extra, got, err, want)
 			}
 		}
 	}
-	got, err := inlineSettings("--settings", nil, []string{"-p", "--settingsx", "--setting-sources", "user"}, home, "", nil, false)
+	got, err := inlineSettings(claudeSettings, nil, []string{"-p", "--settingsx", "--setting-sources", "user"}, home, "", nil, false)
 	if err != nil || !reflect.DeepEqual(got, []string{"-p", "--settingsx", "--setting-sources", "user"}) {
 		t.Errorf("no --settings: got %q, %v", got, err)
 	}

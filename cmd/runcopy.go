@@ -154,6 +154,9 @@ type runCopy struct {
 	// [runcopy.Repository.Path]: [runCopy.back], or the next free name when a branch there had or
 	// blocked it by then. A repository with no commit of the run has no entry.
 	landed map[string]string
+	// generatedFolders are the folder names the composed modules add to the generated folders
+	// of [runcopy.Dir.CopyBack] and [runcopy.Dir.GitSession].
+	generatedFolders []string
 	// plain is whether the checkout is not a git working tree: [runcopy.Dir.CopyBack] brings the
 	// files back.
 	plain bool
@@ -584,7 +587,7 @@ func (c *runCopy) gitSessionAfterClose(ctx context.Context, run openedRun, spec 
 // session that succeeded. A cut, which is a stop or the run's time limit that ended ctx, sets
 // [runCopy.cut].
 func (c *runCopy) inContainer(ctx context.Context, run openedRun, spec *runSpec, out io.Writer) (int, *copyStop) {
-	gs, err := c.dir.GitSession(ctx, c.branch, "", c.repos, c.out)
+	gs, err := c.dir.GitSession(ctx, c.branch, "", c.repos, c.out, c.generatedFolders)
 	if err != nil {
 		return -1, c.noSession(ctx, err)
 	}
@@ -778,7 +781,7 @@ func joinedErrors(err error) []error {
 func (c *runCopy) copyBack(ctx context.Context, report func(string)) bool {
 	limited, cancel := context.WithTimeout(ctx, copyStepLimit)
 	defer cancel()
-	res, err := c.dir.CopyBack(limited, c.root)
+	res, err := c.dir.CopyBack(limited, c.root, c.generatedFolders)
 	if err != nil {
 		if ctx.Err() == nil && limited.Err() != nil {
 			report(fmt.Sprintf(textCopyBackLimit, limitText(copyStepLimit)))
