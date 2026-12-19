@@ -1623,6 +1623,10 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
+- The session that writes the locked checks may no longer run `git stash push
+  --include-untracked -- ':/' ':!/.qory'`, in the checkout or in a change request folder.
+  Run `git stash push --include-untracked -- ':/' ':!/[.]qory/*'`, which the harness
+  writes. Before, the session could run the stash with `':!/.qory'`.
 - A red full suite and a red required hook raise findings of the work item, and qory sends
   the verdict from its open blocking findings, with no points. In a session whose workflow
   has `judges: false`, they raise their findings, and qory sends no verdict, except over
@@ -3174,10 +3178,10 @@ release may change what an existing document does, and states it under Upgrading
 ### Fixed
 
 - The session that writes the locked checks may run `git stash push --include-untracked
-  -- ':/' ':!/[.]qory/*'`, in the checkout and in each change request folder, and still
-  the stash with `':!/.qory'`. This stash keeps every file of `.qory` out, tracked or not,
-  whether git ignores `/.qory` or not. Before, only the stash with `':!/.qory'` was
-  allowed, and where git ignores `/.qory` it exits 1 and leaves the changes in place.
+  -- ':/' ':!/[.]qory/*'`, in the checkout and in each change request folder. This stash
+  keeps every file of `.qory` out, tracked or not, whether git ignores `/.qory` or not.
+  Before, only the stash with `':!/.qory'` was allowed, and where git ignores `/.qory` it
+  exits 1 and leaves the changes in place.
 - After the compose that `qory run` prints when it stops at a path in the way (exit 4),
   the next `qory run` goes through. A run with no wall, no run key and no `--home` writes no
   links when `harness.links` is unset and the last compose at `.qory/harness` wrote none,
