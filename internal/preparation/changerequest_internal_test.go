@@ -70,7 +70,7 @@ func onListed(t *testing.T, main string, listed ...Listed) (string, *WorkBranch,
 			b.Ref = l.WritePath
 		}
 	}
-	line, err := fetchListAt(dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: main, Branch: b, Listed: listed})
+	line, err := fetchListAt(t, dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: main, Branch: b, Listed: listed})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func TestAPersonsBranchThatIsGoneStopsTheFetch(t *testing.T) {
 	base, main := crRemote(t)
 	dir := emptyFolder(t)
 	b := &WorkBranch{Ref: "pr-34", Fallback: fallbackRef}
-	_, err := fetchListAt(dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: main, Branch: b,
+	_, err := fetchListAt(t, dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: main, Branch: b,
 		Listed: []Listed{listedAt("r-34", ".", "pr-34", "")}})
 	want := fmt.Sprintf(textNoListedBranch, "pr-34", "acme/shop", "#r-34")
 	if err == nil || err.Error() != want {
@@ -158,7 +158,7 @@ func TestABranchNameGitDoesNotTakeStopsBeforeAnyFetch(t *testing.T) {
 	} {
 		dir := emptyFolder(t)
 		b := &WorkBranch{Ref: c.writePath, Fallback: fallbackRef}
-		_, err := fetchListAt(dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: main, Branch: b,
+		_, err := fetchListAt(t, dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: main, Branch: b,
 			Listed: []Listed{listedAt("r-34", ".", c.writePath, c.baseRef)}})
 		bad := c.writePath
 		if c.member == "base_ref" {
@@ -193,7 +193,7 @@ func TestAWritePlaceQoryDoesNotWriteStopsBeforeTheBranchFetch(t *testing.T) {
 	} {
 		dir := emptyFolder(t)
 		b := &WorkBranch{Ref: c.place, Place: c.place}
-		_, err := fetchListAt(dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: main, Branch: b, Listed: c.listed})
+		_, err := fetchListAt(t, dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: main, Branch: b, Listed: c.listed})
 		if err == nil || err.Error() != c.want {
 			t.Errorf("place %q: %v\nwant %s", c.place, err, c.want)
 		}
@@ -213,7 +213,7 @@ func TestAWritePlaceThatIsTheDefaultBranchStops(t *testing.T) {
 	main := run(t, filepath.Join(base, "acme", "shop.git"), "rev-parse", "qory/main")
 	dir := emptyFolder(t)
 	b := &WorkBranch{Ref: "qory/main", Place: "qory/main"}
-	_, err := fetchListAt(dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: main, Branch: b})
+	_, err := fetchListAt(t, dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: main, Branch: b})
 	if want := fmt.Sprintf(textPlaceIsBase, placeWhat, "qory/main"); err == nil || err.Error() != want {
 		t.Errorf("the fetch: %v\nwant %s", err, want)
 	}
@@ -538,7 +538,7 @@ func TestAGroupedBranchStartsAtItsRecordedHead(t *testing.T) {
 		{System: "git.example.com", Path: "acme/shop", Commit: recorded, Collection: testCollection, WritePath: "qory/wi_2"},
 		{System: "git.example.com", Path: "acme/shop", Commit: person, Collection: testCollection, WritePath: "pr-34"},
 	}}
-	if _, err := fetchListAt(dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: main, Branch: b, Listed: []Listed{other}}); err != nil {
+	if _, err := fetchListAt(t, dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: main, Branch: b, Listed: []Listed{other}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := switchTo(dir, b); err != nil {
@@ -578,7 +578,7 @@ func TestAGroupedBranchQoryDoesNotWriteStopsTheFetch(t *testing.T) {
 	} {
 		dir := emptyFolder(t)
 		b := &WorkBranch{Ref: fallbackRef, Place: fallbackRef, Fallback: fallbackRef}
-		_, err := fetchListAt(dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: main, Branch: b, Listed: c.listed})
+		_, err := fetchListAt(t, dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: main, Branch: b, Listed: c.listed})
 		if err == nil || err.Error() != c.want {
 			t.Errorf("%+v: %v\nwant %s", c.listed, err, c.want)
 		}
@@ -759,7 +759,7 @@ func TestAChangeRequestsFolderIsRecordedForItsPlace(t *testing.T) {
 	later := &WorkBranch{Ref: fallbackRef, Place: fallbackRef, Collection: testCollection, Pushed: b.Landed(),
 		Version: []Repository{{System: "git.example.com", Path: "acme/shop", Commit: main}}}
 	again := emptyFolder(t)
-	if _, err := fetchListAt(again, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: main, Branch: later}); err != nil {
+	if _, err := fetchListAt(t, again, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: main, Branch: later}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := switchTo(again, later); err != nil {
@@ -875,7 +875,7 @@ func behindQory(t *testing.T, baseRef string, mergesFirst bool, change func(base
 	dir = emptyFolder(t)
 	b = &WorkBranch{Ref: "pr-34", Fallback: fallbackRef, MergesFirst: mergesFirst}
 	listed := []Listed{listedAt("r-34", ".", "pr-34", baseRef)}
-	if _, err := fetchListAt(dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: main, Branch: b, Listed: listed}); err != nil {
+	if _, err := fetchListAt(t, dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: main, Branch: b, Listed: listed}); err != nil {
 		t.Fatal(err)
 	}
 	_, err = switchTo(dir, b)

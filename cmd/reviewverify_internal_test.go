@@ -402,6 +402,23 @@ func TestPushedBaseOfStopsWhenTheTargetMovedAfterTheBuild(t *testing.T) {
 	}
 }
 
+// TestPushedBaseOfAcceptsTheTargetVersionOfARunThatPushedNothing: a run that changed nothing
+// on a branch that an earlier run pushed has no pushed commit, and its version has that
+// branch's head and the run's target version as base: the base is accepted.
+func TestPushedBaseOfAcceptsTheTargetVersionOfARunThatPushedNothing(t *testing.T) {
+	head, version := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	types := []exports.ProcessType{pullRequestSchemaType(t)}
+	target := &contracts.Target{Collection: "R_1001", Address: &contracts.TargetAddress{System: "forge", Path: "acme/shop"}}
+	snapshot := &runapi.Snapshot{
+		PushedCommits: []runapi.PushedEntry{pushedBy("run_1", head)},
+		Inputs:        []runapi.Input{{Type: "pull-request", Version: &runapi.VersionRef{ID: "av_1"}}},
+	}
+	client := pullRequestClient(t, prVersion{id: "av_1", writer: "run", run: "run_w", content: prFile(head, version)})
+	if got, err := pushedBaseOf(t.Context(), client, snapshot, types, target, reviewPlace, version, head); err != nil || got != version {
+		t.Errorf("pushedBaseOf returned %q and %v, want the target version %s", got, err, version)
+	}
+}
+
 // TestPushedBaseOfStopsWhenTheFileOfAVersionBeforeIsUnreadable: a start is a version that
 // confirms a commit, so a version file that cannot be read stops the run with the cause
 // of the failed read, and the run does not treat it as a version that confirms nothing.

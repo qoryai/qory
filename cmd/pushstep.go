@@ -535,7 +535,8 @@ func (o *runOutputs) store(ctx context.Context, w io.Writer, client *runapi.Clie
 		return nil
 	}
 	// The check before the push passed on the version the push leaves, so an error here is
-	// of a pushed head that differs from the local head: the branch has no version. An
+	// of a pushed head that differs from the local head, or of an output filled from a branch
+	// that the push did not move, which is checked here first: the branch has no version. An
 	// output that fails here closes the run outputs_invalid, as before a push.
 	ready, err := o.ready(w, recordOf(branch, o.target), note)
 	if err != nil {

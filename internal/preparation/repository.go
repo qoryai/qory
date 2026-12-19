@@ -13,7 +13,8 @@ type Repository struct {
 	System, Path string
 	// Commit is the head of the branch: a full commit id, as [CommitID] has it, in lower case.
 	Commit string
-	// Base is the commit the run started at, nil when the run pushed nothing.
+	// Base is the commit the run started at, nil when the run pushed nothing. In
+	// [WorkBranch.Standing] it is the run's target version.
 	Base *Base
 	// Commits are the commits from Base to Commit, oldest first.
 	Commits []Commit

@@ -123,6 +123,13 @@ type WorkBranch struct {
 	// [WorkBranch.Landed]. recorded is the pushes to Ref alone, without the folders of listed
 	// change requests and without a push to a fallback, see [WorkBranch.RecordedPaths].
 	landed, recorded []Landed
+	// standing is what [WorkBranch.Standing] returns.
+	standing []Repository
+	// targetVersion is the target version of the run in the working folder, and startHistory
+	// the scratch repository that [WorkBranch.findBase] fetched the history of the start and
+	// the target version into, "" for none: [WorkBranch.standingVersion] reads them, and
+	// [WorkBranch.RemoveStartHistory] removes the repository at the run's end.
+	targetVersion, startHistory string
 	// qoryBehind is set by [Switch] for a working folder whose .qory is not the target
 	// version's yet, to the stop of a run that merges no base first: [CheckQory] compares
 	// them after the merge of the base, and sets it to nil when they are the same.
@@ -429,7 +436,9 @@ func (b *WorkBranch) startOf(ctx context.Context, git gitRunner, dest, system, p
 // replace it when a run can keep an old target version.
 // shortcut: findBase opens a second history even when [WorkBranch.startOf] opened one;
 // replace it when the second fetch shows in the run's time.
-func (b *WorkBranch) findBase(ctx context.Context, git gitRunner, dest, system, path, start, target string) (*BranchBase, error) {
+// keep, when not nil, gets the folder of that history, which the caller then removes, in
+// place of findBase removing it.
+func (b *WorkBranch) findBase(ctx context.Context, git gitRunner, dest, system, path, start, target string, keep *string) (*BranchBase, error) {
 	commit := target
 	if start != "" && start != target {
 		// Only the reads of the history get [historyLimit]: a git that the limit cut in
@@ -437,9 +446,14 @@ func (b *WorkBranch) findBase(ctx context.Context, git gitRunner, dest, system, 
 		reads, cancel := context.WithTimeoutCause(ctx, historyLimit, errBaseLimit)
 		defer cancel()
 		h, remove, err := openHistory(reads, git, system, path, start, target)
-		defer remove()
+		if err != nil || keep == nil {
+			defer remove()
+		}
 		if err != nil {
 			return nil, limited(ctx, reads, err)
+		}
+		if keep != nil {
+			*keep = h.dir
 		}
 		bases, err := h.mergeBases(reads, start, target)
 		if err != nil || len(bases) != 1 {
@@ -499,11 +513,11 @@ func NewerBase(ctx context.Context, base []string, system, path, stored, cut, he
 	return cut, nil
 }
 
-// setBase sets [WorkBranch.Base] by [WorkBranch.findBase]. A git error, or a read of the
-// history that ends at [historyLimit], leaves it nil and prints [textNoBase] on
+// setBase sets [WorkBranch.Base] by [WorkBranch.findBase], which gets keep. A git error, or
+// a read of the history that ends at [historyLimit], leaves it nil and prints [textNoBase] on
 // report; the run goes on.
-func (b *WorkBranch) setBase(ctx context.Context, git gitRunner, report io.Writer, dest, system, path, start, target string) {
-	base, err := b.findBase(ctx, git, dest, system, path, start, target)
+func (b *WorkBranch) setBase(ctx context.Context, git gitRunner, report io.Writer, dest, system, path, start, target string, keep *string) {
+	base, err := b.findBase(ctx, git, dest, system, path, start, target, keep)
 	if err != nil {
 		cause := err.Error()
 		if !errors.As(err, &limitError{}) {

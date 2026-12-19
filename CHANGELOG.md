@@ -3212,6 +3212,8 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- A run that changes nothing on a branch an earlier run pushed now stores the outputs qory
+  fills from the push.
 - The gateway now reports a run that it refuses as it starts to Qory Apiary, with the
   refusal's code, such as `credential_conflict` when two credentials claim the same host
   and path.

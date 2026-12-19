@@ -107,7 +107,7 @@ func TestAFetchFromARunCodeStopsWithTheLineOfAUsedCode(t *testing.T) {
 		fetchEnd     = ": the fetch of acme/gone through the run's gateway failed: "
 	)
 	fetch := func(at Target, list string, dir string) error {
-		_, err := fetchListAt(dir, list, at)
+		_, err := fetchListAt(t, dir, list, at)
 		return err
 	}
 	shop := Target{System: "git.example.com", Path: "acme/shop"}
