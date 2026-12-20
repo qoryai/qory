@@ -11,6 +11,7 @@ import (
 
 	"github.com/qoryai/qory/cmd"
 	devimage "github.com/qoryai/qory/internal/prebuild"
+	"github.com/qoryai/qory/internal/runtimelist"
 	"github.com/qoryai/qory/internal/secretmask"
 )
 
@@ -49,11 +50,18 @@ func TestRunSeedExitsWithItsCause(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			root := t.TempDir()
 			p := devimage.SeedPaths{Workspace: filepath.Join(root, "workspace"), Seed: filepath.Join(root, "seed"), Hooks: filepath.Join(root, "hooks"),
-				ManagedSettings: filepath.Join(root, "managed"), Proxy: filepath.Join(root, "proxy")}
-			for _, dir := range []string{filepath.Join(p.Workspace, ".devcontainer"), p.Seed} {
+				Proxy: filepath.Join(root, "proxy")}
+			for _, dir := range []string{filepath.Join(p.Workspace, ".devcontainer"), p.Seed, p.Proxy} {
 				if err := os.MkdirAll(dir, 0o755); err != nil {
 					t.Fatal(err)
 				}
+			}
+			list, err := runtimelist.Encode([]runtimelist.Runtime{{Name: "claude", Title: "Claude Code", SystemConfig: []string{filepath.Join(root, "managed")}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(p.Proxy, devimage.RuntimesFile), list, 0o644); err != nil {
+				t.Fatal(err)
 			}
 			if c.config != "" {
 				if err := os.WriteFile(filepath.Join(p.Workspace, ".devcontainer", "devcontainer.json"), []byte(c.config), 0o644); err != nil {
@@ -129,6 +137,9 @@ func TestRunPrebuildStepHidesTheProxysPassword(t *testing.T) {
 	t.Chdir(t.TempDir())
 	t.Setenv("HTTPS_PROXY", "http://qory:"+password+"@proxy.example.com:3128")
 	out := t.TempDir()
+	if err := os.WriteFile(filepath.Join(out, devimage.RuntimesFile), []byte(`{"runtimes": []}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	printed, err := run(t, "run", "prebuild-step", "--out", out, "--run-id", "0191f2a4-3c5e-7b8d-9e0f-1a2b3c4d5e6f",
 		"--image-destination", "registry.example/targets/0123456789abcdef", "--environment-destination", "registry.example/environments/0123456789abcdef",
 		"--user", "1000:1000")

@@ -20,6 +20,9 @@ const Name = "fault.json"
 // MaxReason is the most characters of the reason.
 const MaxReason = 500
 
+// MaxModule is the most characters of the module.
+const MaxModule = 64
+
 // schemaURL is the schema's $id, which it is compiled under.
 const schemaURL = "https://qory.dev/contracts/harness/v1/fault.schema.json"
 
@@ -43,21 +46,30 @@ var contract = sync.OnceValues(func() (*jsonschema.Schema, error) {
 	return c.Compile(schemaURL)
 })
 
-// Reason is the reason of data, a fault file that the schema accepts. The error of a file
-// that the schema refuses is the cause, in words, with no full stop at its end.
-func Reason(data []byte) (string, error) {
+// Fault is a fault file that the schema accepts.
+type Fault struct {
+	// Reason is the line for the person who reads the run's log.
+	Reason string
+	// Module is the name of the module whose code wrote the file.
+	Module string
+}
+
+// Read is the fault of data, a fault file that the schema accepts. The error of a file that
+// the schema refuses is the cause, in words, with no full stop at its end.
+func Read(data []byte) (Fault, error) {
 	schema, err := contract()
 	if err != nil {
-		return "", err
+		return Fault{}, err
 	}
 	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
 	if err != nil {
-		return "", errors.New("the file is not JSON")
+		return Fault{}, errors.New("the file is not JSON")
 	}
 	if schema.Validate(doc) == nil {
-		return doc.(map[string]any)["reason"].(string), nil
+		members := doc.(map[string]any)
+		return Fault{Reason: members["reason"].(string), Module: members["module"].(string)}, nil
 	}
-	return "", brokenBy(doc)
+	return Fault{}, brokenBy(doc)
 }
 
 // brokenBy is the cause of doc, a document that the schema refuses.
@@ -67,8 +79,8 @@ func brokenBy(doc any) error {
 		return errors.New("the file is not one JSON object")
 	}
 	for name := range members {
-		if name != "reason" {
-			return errors.New("the file has a member other than reason")
+		if name != "reason" && name != "module" {
+			return errors.New("the file has a member other than reason and module")
 		}
 	}
 	value, ok := members["reason"]
@@ -83,6 +95,19 @@ func brokenBy(doc any) error {
 		return errors.New("the reason is empty")
 	case utf8.RuneCountInString(reason) > MaxReason:
 		return fmt.Errorf("the reason has more than %d characters", MaxReason)
+	}
+	value, ok = members["module"]
+	if !ok {
+		return errors.New("the file has no module")
+	}
+	module, ok := value.(string)
+	switch {
+	case !ok:
+		return errors.New("the module is not a string")
+	case module == "":
+		return errors.New("the module is empty")
+	case utf8.RuneCountInString(module) > MaxModule:
+		return fmt.Errorf("the module has more than %d characters", MaxModule)
 	}
 	return errors.New("the reason is more than one line, or has a control character")
 }

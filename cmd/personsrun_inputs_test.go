@@ -80,7 +80,7 @@ func TestAPersonsUnwalledRunGetsInputsWithTheRunsID(t *testing.T) {
 			if readErr != nil {
 				t.Fatalf("the home has no inputs.json while the agent runs: %v", readErr)
 			}
-			if want := regexp.MustCompile(`^` + regexp.QuoteMeta(`{"qory":{"run_id":"`+id+`","harness_extensions":{},"commands":{},"fetch":[],"install":"","start_commits":[],"start_artifacts":"",`+agentVariablesJSON+`,`) + unwalledSessionEnv + regexp.QuoteMeta(claudeCredentialsMember+sessionMembers("claude", "opus")) + `\}\}\n$`); !want.Match(data) {
+			if want := regexp.MustCompile(`^` + regexp.QuoteMeta(`{"qory":{"run_id":"`+id+`","harness_extensions":{},"commands":{},"fetch":[],"install":"","start_commits":[],"start_artifacts":"",`+agentVariablesJSON+`,`) + unwalledSessionEnv + regexp.QuoteMeta(claudeCredentialsMember+sessionMembers("claude", "opus")+claudeLimits) + `\}\}\n$`); !want.Match(data) {
 				t.Errorf("inputs.json is\n%s\nwant\n%s", data, want)
 			}
 			personsInputs(t, data, id)
@@ -246,7 +246,7 @@ func TestAPersonsUnwalledRunWithASubmitProgramGetsInputsWithNoOutbox(t *testing.
 	if readErr != nil {
 		t.Fatalf("the home has no inputs.json while the agent runs: %v", readErr)
 	}
-	want := regexp.MustCompile(`^\{"qory":\{"run_id":"[0-9a-f-]{36}","harness_extensions":\{\},"commands":\{\},"fetch":\[\],"install":"","start_commits":\[\],"start_artifacts":"",` + regexp.QuoteMeta(agentVariablesJSON) + `,` + unwalledSessionEnv + regexp.QuoteMeta(claudeCredentialsMember+sessionMembers("claude", "opus")) + `\}\}\n$`)
+	want := regexp.MustCompile(`^\{"qory":\{"run_id":"[0-9a-f-]{36}","harness_extensions":\{\},"commands":\{\},"fetch":\[\],"install":"","start_commits":\[\],"start_artifacts":"",` + regexp.QuoteMeta(agentVariablesJSON) + `,` + unwalledSessionEnv + regexp.QuoteMeta(claudeCredentialsMember+sessionMembers("claude", "opus")+claudeLimits) + `\}\}\n$`)
 	if !want.Match(data) {
 		t.Errorf("inputs.json is\n%s\nwant\n%s", data, want)
 	}
@@ -534,7 +534,7 @@ func checksCheckout(t *testing.T, extra string) string {
 // with the command of write-acceptance-checks in the checkout of [workflowCheckout], whose
 // member session_env sessionEnv matches.
 func workflowInputsWant(sessionEnv string) *regexp.Regexp {
-	return regexp.MustCompile(`^\{"qory":\{"run_id":"[0-9a-f-]{36}","harness_extensions":\{"software-factory":\{"command_limits_minutes":\{"test":10\}\}\},"commands":\{\},"fetch":\[\],"install":"","start_commits":\[\],"start_artifacts":"",` + regexp.QuoteMeta(agentVariablesJSON) + `,` + sessionEnv + `,"credential_variables":\["[A-Z_]+"(,"[A-Z_]+")*\],"runtime":"[a-z]+","model":"opus","agent_models":\{\},"parsers_path":"/opt/qory/parsers/node_modules","workflow":\{"judges":false,"name":"write-acceptance-checks"\}\}\}\n$`)
+	return regexp.MustCompile(`^\{"qory":\{"run_id":"[0-9a-f-]{36}","harness_extensions":\{"software-factory":\{"command_limits_minutes":\{"test":10\}\}\},"commands":\{\},"fetch":\[\],"install":"","start_commits":\[\],"start_artifacts":"",` + regexp.QuoteMeta(agentVariablesJSON) + `,` + sessionEnv + `,"credential_variables":\["[A-Z_]+"(,"[A-Z_]+")*\],"runtime":"[a-z]+","model":"opus","agent_models":\{\},"parsers_path":"/opt/qory/parsers/node_modules","code_grammars":"/opt/qory/parsers/grammars","workflow":\{"judges":false,"name":"write-acceptance-checks","module":"core"\},"runtime_limits":\{("shell_call_max_ms":3600000,)?"background_calls":true\}\}\}\n$`)
 }
 
 // workflowCheckout adds to root, a checkout of the two-modules fixture, the skill
@@ -628,7 +628,7 @@ func TestARunKeysPromptThatStartsAWorkflowGetsItsInputs(t *testing.T) {
 	if readErr != nil {
 		t.Fatalf("the home has no inputs.json at the join: %v", readErr)
 	}
-	want := `,"workflow":{"judges":false,"name":"write-acceptance-checks"}}}` + "\n"
+	want := `,"workflow":{"judges":false,"name":"write-acceptance-checks","module":"core"}` + claudeLimits + `}}` + "\n"
 	if !strings.HasPrefix(string(data), `{"qory":{"run_id":"`+keyRunID+`","harness_extensions":{"software-factory":`) || !strings.HasSuffix(string(data), want) {
 		t.Errorf("inputs.json is\n%s\nwant it to end with\n%s", data, want)
 	}

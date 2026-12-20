@@ -18,10 +18,11 @@ import (
 const inactiveLine = "Find what the agent waited for in output.log of the run's record, or raise session.run.inactivity in forager.yaml. qory stopped the session because no agent made progress for 90 minutes.\n"
 
 // TestARunGetsTheInactivityLimitOfForagerYAML is a person's run with no wall. With no
-// session.run.inactivity, the session joins with no inactivity limit and inputs.json has no
-// qory.runtime_limits. With 90m, the session joins with that limit and inputs.json has it
-// in milliseconds; when the limit stops the session, qory run's last line says so, and it
-// exits 1 for the signal that stopped the runtime.
+// session.run.inactivity, the session joins with no inactivity limit and inputs.json's
+// qory.runtime_limits has Claude Code's limits alone. With 90m, the session joins with
+// that limit and inputs.json has it in milliseconds beside them; when the limit stops
+// the session, qory run's last line says so, and it exits 1 for the signal that stopped
+// the runtime.
 func TestARunGetsTheInactivityLimitOfForagerYAML(t *testing.T) {
 	const id = "0192f0c1-7d4e-7a2b-8c3d-777777777777"
 	before := regexp.QuoteMeta(`{"qory":{"run_id":"`+id+`","harness_extensions":{},"commands":{},"fetch":[],"install":"","start_commits":[],"start_artifacts":"",`+agentVariablesJSON+`,`) + unwalledSessionEnv + regexp.QuoteMeta(claudeCredentialsMember+sessionMembers("claude", "opus"))
@@ -33,9 +34,9 @@ func TestARunGetsTheInactivityLimitOfForagerYAML(t *testing.T) {
 		exit    int
 		line    string
 	}{
-		"no limit": {"", &session.Result{}, 0, before + `\}\}\n`, 0, "claude exited 0\n"},
+		"no limit": {"", &session.Result{}, 0, before + regexp.QuoteMeta(`,"runtime_limits":{"shell_call_max_ms":3600000,"background_calls":true}}}`+"\n"), 0, "claude exited 0\n"},
 		"stopped by the limit": {"session:\n  run:\n    inactivity: 90m\n", &session.Result{Inactive: true, State: event.StateFailed, ExitCode: -1, Signal: "SIGTERM"},
-			90 * time.Minute, before + regexp.QuoteMeta(`,"runtime_limits":{"inactivity_ms":5400000}}}`+"\n"), 1, inactiveLine},
+			90 * time.Minute, before + regexp.QuoteMeta(`,"runtime_limits":{"inactivity_ms":5400000,"shell_call_max_ms":3600000,"background_calls":true}}}`+"\n"), 1, inactiveLine},
 	} {
 		t.Run(name, func(t *testing.T) {
 			committedFixture(t)

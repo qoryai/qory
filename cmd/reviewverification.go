@@ -74,8 +74,9 @@ type verificationFailure struct {
 	text       checkText
 }
 
-// criteriaVersion is the version of the acceptance criteria that the run reads, the one
-// the lock is pinned to, see [readStepManifest]: its number; why, the cause when qory
+// criteriaVersion is the version of the acceptance criteria that the run reads, the
+// approved one in the launch snapshot of the session that the steps run before, see
+// [beforeSessionVersion], to which the lock is pinned: its number; why, the cause when qory
 // cannot read its file, "" otherwise; and ids, the ids of its criteria that are not
 // removed, see [liveCriterionIDs], nil when qory did not read its file. A newer version in
 // the work item's artifacts that no gate approved does not count. none is whether the work
@@ -87,29 +88,45 @@ type criteriaVersion struct {
 	ids    []string
 }
 
+// untestedForm is the checks of a criterion that a person or a demo verifies: the pattern
+// of check in contracts/harness/v1/acceptance-criteria.schema.json,
+// ^(Tests|Person|Demo: [^\r\n]+)$, less Tests, which a locked check verifies. The title
+// has the same class as in the schema: no carriage return and no line feed.
+var untestedForm = regexp.MustCompile(`^(?:Person|Demo: [^\r\n]+)$`)
+
+// untestedCheck reports whether check, the check of a criterion, is one that a person or a
+// demo verifies: exactly "Person", or "Demo: " and a title, see [untestedForm].
+func untestedCheck(check any) bool {
+	text, _ := check.(string)
+	return untestedForm.MatchString(text)
+}
+
 // liveCriterionIDs is the ids of the criteria of data, a document of the acceptance
 // criteria format, that are not removed, in the order of the document: of an id that the
 // document has twice, its last entry counts. A removed that is null counts as none, as
-// the harness reads it. ok is false for a document that is no JSON
-// object with a list criteria.
-func liveCriterionIDs(data []byte) (ids []string, ok bool) {
+// the harness reads it. untested is whether the check of each of them passes
+// [untestedCheck]. ok is false for a document that is no JSON object with a list criteria.
+func liveCriterionIDs(data []byte) (ids []string, untested, ok bool) {
 	var doc struct {
 		Criteria *[]struct {
 			ID      string          `json:"id"`
+			Check   any             `json:"check"`
 			Removed json.RawMessage `json:"removed"`
 		} `json:"criteria"`
 	}
 	if json.Unmarshal(data, &doc) != nil || doc.Criteria == nil {
-		return nil, false
+		return nil, false, false
 	}
-	removed := map[string]bool{}
+	removed, checks := map[string]bool{}, map[string]any{}
 	for _, c := range *doc.Criteria {
 		if _, seen := removed[c.ID]; !seen {
 			ids = append(ids, c.ID)
 		}
 		removed[c.ID] = c.Removed != nil && string(c.Removed) != "null"
+		checks[c.ID] = c.Check
 	}
-	return slices.DeleteFunc(ids, func(id string) bool { return removed[id] }), true
+	ids = slices.DeleteFunc(ids, func(id string) bool { return removed[id] })
+	return ids, !slices.ContainsFunc(ids, func(id string) bool { return !untestedCheck(checks[id]) }), true
 }
 
 // readVerification is the failures that data, the bytes of a verification, records for
@@ -199,18 +216,11 @@ func readVerification(data []byte, commit string, criteria criteriaVersion) (fai
 
 // sourceFailed is the events for the source kind and name whose check failed: a raise of a
 // blocking finding by by when none is open for the stage, and a repeat of each open one
-// otherwise. The texts are masked and cut to the limits of a finding; an empty problem or
-// proof is the point.
+// otherwise. The texts are masked and cut to the limits of a finding; an empty problem is
+// the point, and an empty proof the problem. An open finding of a criterion whose proof is
+// not the new one closes as dismissed with [textCauseChanged], since Build reads the cause
+// in the proof; when no open one is left, the new finding is raised.
 func (w where) sourceFailed(r *refs, found contracts.Findings, by, kind, name string, t checkText) []contracts.FindingsPostEvent {
-	var events []contracts.FindingsPostEvent
-	for _, f := range found.Findings {
-		if f.Stage == w.stage && f.State == stateOpen && f.Source.Kind == kind && f.Source.Name == name {
-			events = append(events, contracts.FindingsPostEvent{Kind: eventRepeat, By: by, ID: f.ID})
-		}
-	}
-	if len(events) > 0 {
-		return events
-	}
 	point := oneLine(maskText(t.point), maxPoint)
 	problem := cut(maskText(t.problem), maxProof)
 	if strings.TrimSpace(problem) == "" {
@@ -220,9 +230,29 @@ func (w where) sourceFailed(r *refs, found contracts.Findings, by, kind, name st
 	if strings.TrimSpace(proof) == "" {
 		proof = problem
 	}
-	return []contracts.FindingsPostEvent{w.raiseOf(r, by, kind, name, reviewround.Blocking,
-		contracts.FindingPlace{Quote: point}, point, problem, t.fix, proof)}
+	var events []contracts.FindingsPostEvent
+	repeated := false
+	for _, f := range found.Findings {
+		if f.Stage != w.stage || f.State != stateOpen || f.Source.Kind != kind || f.Source.Name != name {
+			continue
+		}
+		if kind == sourceCriterion && f.Proof != proof {
+			events = append(events, contracts.FindingsPostEvent{Kind: eventCloseDismiss, By: by, ID: f.ID, Reason: textCauseChanged})
+			continue
+		}
+		events = append(events, contracts.FindingsPostEvent{Kind: eventRepeat, By: by, ID: f.ID})
+		repeated = true
+	}
+	if repeated {
+		return events
+	}
+	return append(events, w.raiseOf(r, by, kind, name, reviewround.Blocking,
+		contracts.FindingPlace{Quote: point}, point, problem, t.fix, proof))
 }
+
+// textCauseChanged is the reason of the close of an open finding of a criterion whose cause
+// changed, see [where.sourceFailed].
+const textCauseChanged = "The cause changed."
 
 // bySource is the by of the events of a finding of the source kind from the verification:
 // [byLockedChecks] for a criterion, [byDemoEvidence] for a scenario.
@@ -273,12 +303,19 @@ const (
 // as failed. Each criterion of notMet, the run's judgement of the criteria from its step
 // results, see [notMetCriteria], raises or repeats its blocking finding, whatever the
 // verification records, also one that qory cannot read: a verification of an earlier run
-// may have it as met.
-func (w where) verificationEvents(r *refs, found contracts.Findings, data []byte, commit string, criteria criteriaVersion, notMet map[string]string) []contracts.FindingsPostEvent {
+// may have it as met. The raise of a criterion with a cause in causes, see
+// [criterionCauses], has that cause as its proof; its problem stays the row's evidence.
+func (w where) verificationEvents(r *refs, found contracts.Findings, data []byte, commit string, criteria criteriaVersion, notMet, causes map[string]string) []contracts.FindingsPostEvent {
 	failures, judged, point, cause := readVerification(data, commit, criteria)
+	for i, f := range failures {
+		if f.kind == sourceCriterion {
+			failures[i].text.proof = causes[f.name]
+		}
+	}
 	// Each criterion of notMet is a failure. With a verification that qory can read, it
 	// follows the verification's failures, so a criterion that the verification has as
-	// not_met or does not list keeps that finding; otherwise fromSteps has its events.
+	// not_met or does not list keeps that finding, with the cause; otherwise fromSteps has
+	// its events.
 	var fromSteps []contracts.FindingsPostEvent
 	for _, id := range slices.Sorted(maps.Keys(notMet)) {
 		if slices.ContainsFunc(failures, func(f verificationFailure) bool { return f.kind == sourceCriterion && f.name == id }) {
@@ -288,6 +325,7 @@ func (w where) verificationEvents(r *refs, found contracts.Findings, data []byte
 			point:   fmt.Sprintf("Acceptance criterion %s is not met.", id),
 			problem: notMet[id],
 			fix:     fmt.Sprintf("Make the locked checks of %s pass.", id),
+			proof:   causes[id],
 		}}
 		if cause == "" {
 			failures = append(failures, f)
@@ -362,6 +400,14 @@ func firstPassSteps(p *stepsPlan) []string {
 var signalNames = map[int]string{1: "HUP", 2: "INT", 3: "QUIT", 4: "ILL", 6: "ABRT", 7: "BUS", 8: "FPE", 9: "KILL",
 	11: "SEGV", 13: "PIPE", 14: "ALRM", 15: "TERM"}
 
+// stepSignal is the name of signal n in [signalNames], else its number.
+func stepSignal(n int) string {
+	if name, known := signalNames[n]; known {
+		return name
+	}
+	return strconv.Itoa(n)
+}
+
 // maxStepRecord is the most bytes of a step's result.json that qory reads.
 const maxStepRecord = 1 << 20
 
@@ -420,11 +466,7 @@ func lockedCheckFailure(results, pass, id string) (t checkText, ok bool) {
 	case rec.OOMKilled:
 		return checkText{point: fmt.Sprintf("Locked check %s was stopped because it used more memory than the run allows.", id), fix: fix}, true
 	case rec.Signal != nil:
-		name, known := signalNames[*rec.Signal]
-		if !known {
-			name = strconv.Itoa(*rec.Signal)
-		}
-		return checkText{point: fmt.Sprintf("Locked check %s was stopped by signal %s.", id, name), fix: fix}, true
+		return checkText{point: fmt.Sprintf("Locked check %s was stopped by signal %s.", id, stepSignal(*rec.Signal)), fix: fix}, true
 	case rec.Exit == nil || *rec.Exit != 0:
 		status := "no exit status"
 		if rec.Exit != nil {
@@ -440,8 +482,9 @@ func lockedCheckFailure(results, pass, id string) (t checkText, ok bool) {
 // that [lockedCheckFailure] finds, raised or repeated, and a close of each open finding of a
 // locked check that has none now, and, with another reason, one of a step that the
 // manifest no longer has. The
-// second pass runs the checks again in the put-back copy, where a failure is what the
-// reviewers judge, so it raises no finding here.
+// second pass runs the checks again in the put-back copy and raises no finding here: the
+// reviewers judge its results, and the finding of the step's criterion has its cause, see
+// [criterionCauses].
 func (w where) stepEvents(r *refs, found contracts.Findings, results string, ids []string) []contracts.FindingsPostEvent {
 	var events []contracts.FindingsPostEvent
 	failed := map[string]bool{}

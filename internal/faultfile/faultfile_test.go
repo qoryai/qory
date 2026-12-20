@@ -30,32 +30,37 @@ func TestEmbeddedSchemaIsTheContract(t *testing.T) {
 	}
 }
 
-// valid are fault files that the contract accepts, with their reasons.
-var valid = map[string]string{
-	`{"reason": "The checks script exited 2: install the test runner in the stack's image."}`: "The checks script exited 2: install the test runner in the stack's image.",
-	`{"reason": "x"}`: "x",
-	`{"reason": "` + strings.Repeat("é", faultfile.MaxReason) + `"}`: strings.Repeat("é", faultfile.MaxReason),
+// valid are fault files that the contract accepts, with their faults.
+var valid = map[string]faultfile.Fault{
+	`{"reason": "The checks script exited 2: install the test runner in the stack's image.", "module": "core"}`: {Reason: "The checks script exited 2: install the test runner in the stack's image.", Module: "core"},
+	`{"module": "m", "reason": "x"}`: {Reason: "x", Module: "m"},
+	`{"reason": "` + strings.Repeat("é", faultfile.MaxReason) + `", "module": "` + strings.Repeat("é", faultfile.MaxModule) + `"}`: {Reason: strings.Repeat("é", faultfile.MaxReason), Module: strings.Repeat("é", faultfile.MaxModule)},
 }
 
-// invalid are fault files that the contract refuses, each with the cause that [faultfile.Reason]
+// invalid are fault files that the contract refuses, each with the cause that [faultfile.Read]
 // gives.
 var invalid = map[string]string{
-	`{}`:                      "the file has no reason",
-	`{"reason": ""}`:          "the reason is empty",
-	`{"reason": 7}`:           "the reason is not a string",
-	`{"reason": "a", "b": 1}`: "the file has a member other than reason",
-	`{"reason": "` + strings.Repeat("a", faultfile.MaxReason+1) + `"}`: "the reason has more than 500 characters",
-	`{"reason": "line one\nline two"}`:                                 "the reason is more than one line, or has a control character",
-	`{"reason": "line one\r"}`:                                         "the reason is more than one line, or has a control character",
-	`{"reason": "line one\u2028line two"}`:                             "the reason is more than one line, or has a control character",
-	`{"reason": "red \u001b[31mtext"}`:                                 "the reason is more than one line, or has a control character",
-	`{"reason": "a\u0085b"}`:                                           "the reason is more than one line, or has a control character",
-	`["reason"]`:                                                       "the file is not one JSON object",
-	`"reason"`:                                                         "the file is not one JSON object",
+	`{}`:                                     "the file has no reason",
+	`{"module": "core"}`:                     "the file has no reason",
+	`{"reason": "", "module": "core"}`:       "the reason is empty",
+	`{"reason": 7, "module": "core"}`:        "the reason is not a string",
+	`{"reason": "a", "module": "c", "b": 1}`: "the file has a member other than reason and module",
+	`{"reason": "a"}`:                        "the file has no module",
+	`{"reason": "a", "module": 7}`:           "the module is not a string",
+	`{"reason": "a", "module": ""}`:          "the module is empty",
+	`{"reason": "a", "module": "` + strings.Repeat("a", faultfile.MaxModule+1) + `"}`:    "the module has more than 64 characters",
+	`{"reason": "` + strings.Repeat("a", faultfile.MaxReason+1) + `", "module": "core"}`: "the reason has more than 500 characters",
+	`{"reason": "line one\nline two", "module": "core"}`:                                 "the reason is more than one line, or has a control character",
+	`{"reason": "line one\r", "module": "core"}`:                                         "the reason is more than one line, or has a control character",
+	`{"reason": "line one\u2028line two", "module": "core"}`:                             "the reason is more than one line, or has a control character",
+	`{"reason": "red \u001b[31mtext", "module": "core"}`:                                 "the reason is more than one line, or has a control character",
+	`{"reason": "a\u0085b", "module": "core"}`:                                           "the reason is more than one line, or has a control character",
+	`["reason"]`: "the file is not one JSON object",
+	`"reason"`:   "the file is not one JSON object",
 }
 
 // notJSON are fault files that are not one JSON value.
-var notJSON = []string{``, `reason: x`, `{"reason": "a"} {}`, `{"reason": "a"`}
+var notJSON = []string{``, `reason: x`, `{"reason": "a", "module": "core"} {}`, `{"reason": "a"`}
 
 // TestTheContractChecksTheExamples checks each example against the contract's file itself.
 func TestTheContractChecksTheExamples(t *testing.T) {
@@ -82,21 +87,21 @@ func TestTheContractChecksTheExamples(t *testing.T) {
 	}
 }
 
-// TestReasonReadsTheFile gives the reason of each valid file, and the cause of each invalid
-// one.
-func TestReasonReadsTheFile(t *testing.T) {
+// TestReadReadsTheFile gives the reason and the module of each valid file, and the cause of
+// each invalid one.
+func TestReadReadsTheFile(t *testing.T) {
 	for text, want := range valid {
-		if got, err := faultfile.Reason([]byte(text)); err != nil || got != want {
-			t.Errorf("%q: the reason is %q, %v, want %q", text, got, err, want)
+		if got, err := faultfile.Read([]byte(text)); err != nil || got != want {
+			t.Errorf("%q: the fault is %+v, %v, want %+v", text, got, err, want)
 		}
 	}
 	for text, want := range invalid {
-		if _, err := faultfile.Reason([]byte(text)); err == nil || err.Error() != want {
+		if _, err := faultfile.Read([]byte(text)); err == nil || err.Error() != want {
 			t.Errorf("%q: the error is %v, want %q", text, err, want)
 		}
 	}
 	for _, text := range notJSON {
-		if _, err := faultfile.Reason([]byte(text)); err == nil || err.Error() != "the file is not JSON" {
+		if _, err := faultfile.Read([]byte(text)); err == nil || err.Error() != "the file is not JSON" {
 			t.Errorf("%q: the error is %v, want the file is not JSON", text, err)
 		}
 	}

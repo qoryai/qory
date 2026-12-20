@@ -217,8 +217,9 @@ func (s *stepsRepo) artifacts() []any {
 	return []any{criteria, lock}
 }
 
-// criteriaDoc is the document of check-criteria with the one criterion ac-1.
-const criteriaDoc = `{"summary":"The price page shows the new price.","criteria":[{"id":"ac-1","text":"The page shows 12.50.","check":"Open the page."}]}`
+// criteriaDoc is the document of check-criteria with the one criterion ac-1, which tests
+// check.
+const criteriaDoc = `{"summary":"The price page shows the new price.","criteria":[{"id":"ac-1","text":"The page shows 12.50.","check":"Tests"}]}`
 
 // criteriaOf is the document of version n of check-criteria.
 func (s *stepsRepo) criteriaOf(n int) string {

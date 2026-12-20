@@ -139,7 +139,7 @@ func TestFreshHomeIsOnlyForTheAgentHome(t *testing.T) {
 			}
 			return ""
 		}
-		if err := FreshHome(getenv, true); err != nil {
+		if err := FreshHome(getenv, true, Runtime{}); err != nil {
 			t.Errorf("CLAUDE_CONFIG_DIR=%q: %v", v, err)
 		}
 	}
@@ -219,14 +219,12 @@ func TestReadFoldersMakesTheStoreAndTheClones(t *testing.T) {
 // files and the folder of the clones are each new, empty and of mode 0700; without it,
 // only the home is made.
 func TestFreshHomeMakesTheReadFoldersWithStore(t *testing.T) {
-	before := managedSettings
-	managedSettings = filepath.Join(realTemp(t), "claude-code")
-	t.Cleanup(func() { managedSettings = before })
+	rt := Runtime{Title: "Claude Code", SystemConfig: []string{filepath.Join(realTemp(t), "claude-code")}}
 	for _, store := range []bool{true, false} {
 		t.Run(fmt.Sprint("store ", store), func(t *testing.T) {
 			dir := realTemp(t)
 			home, artifacts, clones := filepath.Join(dir, "home"), filepath.Join(dir, "qory-artifacts"), filepath.Join(dir, "qory-destinations")
-			if err := freshHomeAt(home, store, artifacts, clones); err != nil {
+			if err := freshHomeAt(home, store, artifacts, clones, rt); err != nil {
 				t.Fatal(err)
 			}
 			wantFreshHome(t, home)
@@ -241,10 +239,21 @@ func TestFreshHomeMakesTheReadFoldersWithStore(t *testing.T) {
 	}
 }
 
-// TestAgentHomeRefusesManagedSettings is Claude Code's managed settings in the image, as
-// a folder, a file or a link: refused in one line naming the path, and no home is made.
-// With nothing there, the home is made.
+// TestAgentHomeRefusesManagedSettings is a system_config folder of the session's runtime
+// in the image, as a folder, a file or a link: Claude Code's, and either folder of a
+// runtime that only a descriptor describes. Each is refused in one line naming the path
+// and the runtime, and no home is made. With nothing there, the home is made.
 func TestAgentHomeRefusesManagedSettings(t *testing.T) {
+	runtimes := []Runtime{{Title: "Claude Code", SystemConfig: []string{"claude-code"}}, {Title: "gemini", SystemConfig: []string{"gemini-cli", "gemini"}}}
+	// in is rt with its folders under dir.
+	in := func(rt Runtime, dir string) Runtime {
+		var folders []string
+		for _, f := range rt.SystemConfig {
+			folders = append(folders, filepath.Join(dir, f))
+		}
+		rt.SystemConfig = folders
+		return rt
+	}
 	for _, c := range []struct {
 		name  string
 		setUp func(t *testing.T, path string)
@@ -265,30 +274,29 @@ func TestAgentHomeRefusesManagedSettings(t *testing.T) {
 			}
 		}},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			dir := realTemp(t)
-			managed := filepath.Join(dir, "claude-code")
-			c.setUp(t, managed)
-			before := managedSettings
-			managedSettings = managed
-			t.Cleanup(func() { managedSettings = before })
-			home := filepath.Join(dir, "qory-agent-home")
-			err := agentHome(home)
-			if want := "use an image without " + managed + "\n  Claude Code reads managed settings there above every other source, so the run does not start"; err == nil || err.Error() != want {
-				t.Errorf("%v, want %q", err, want)
+		for _, rt := range runtimes {
+			for i := range rt.SystemConfig {
+				t.Run(fmt.Sprintf("%s %s %d", rt.Title, c.name, i), func(t *testing.T) {
+					dir := realTemp(t)
+					placed := in(rt, dir)
+					managed := placed.SystemConfig[i]
+					c.setUp(t, managed)
+					home := filepath.Join(dir, "qory-agent-home")
+					err := agentHome(home, placed)
+					if want := "use an image without " + managed + "\n  " + rt.Title + " reads settings there that apply over yours, so the run does not start"; err == nil || err.Error() != want {
+						t.Errorf("%v, want %q", err, want)
+					}
+					if _, err := os.Lstat(home); !os.IsNotExist(err) {
+						t.Errorf("the home was made: %v", err)
+					}
+				})
 			}
-			if _, err := os.Lstat(home); !os.IsNotExist(err) {
-				t.Errorf("the home was made: %v", err)
-			}
-		})
+		}
 	}
 
 	dir := realTemp(t)
-	before := managedSettings
-	managedSettings = filepath.Join(dir, "claude-code")
-	t.Cleanup(func() { managedSettings = before })
 	home := filepath.Join(dir, "qory-agent-home")
-	if err := agentHome(home); err != nil {
+	if err := agentHome(home, in(runtimes[1], dir)); err != nil {
 		t.Fatal(err)
 	}
 	wantFreshHome(t, home)

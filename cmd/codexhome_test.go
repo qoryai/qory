@@ -299,7 +299,7 @@ func TestForagerBindsQorysFolderOverEtcCodex(t *testing.T) {
 	var names []string
 	t.Cleanup(cmd.SetJoinSession(func(s session.SessionSpec) {
 		for _, m := range s.Mounts {
-			if m.Target != codex.SystemInWall {
+			if m.Target != "/etc/codex" {
 				continue
 			}
 			modes = map[string]os.FileMode{}

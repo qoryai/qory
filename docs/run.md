@@ -1065,10 +1065,15 @@ recorded. The session's events are not.
 
 ### The runtime's program
 
-Every run of Claude Code, the runtime `claude`, and of Codex, the runtime `codex`,
-walled or not, installs the runtime's program on the machine before its session starts:
-in the compose step, after the compose, and before the image step. A run of another
-runtime installs nothing.
+Every run of a runtime whose Forager descriptor has an `install` block, Claude Code, the
+runtime `claude`, and Codex, the runtime `codex`, walled or not, installs the runtime's
+program on the machine before its session starts: in the compose step, after the
+compose, and before the image step. A run of another runtime installs nothing.
+qory reads the block in Forager's `runtimes.json`: `install.source`, the npm package and
+the dist-tag of its newest version; `install.platforms`, the package and the version
+suffix of each platform's build, in the order written; and `install.layout`, the
+program's path, and for Codex the folder that qory extracts whole and the files that
+folder must contain. A descriptor in `~/.config/qory/runtimes` does not change the block.
 The agent image contains no runtime. A run of several sessions installs each runtime once,
 before the first session that runs it (see [A run of several
 sessions](#a-run-of-several-sessions)).
@@ -1229,7 +1234,8 @@ The registry has never held claude and could not fetch it:
 
 From npm, `qory run` reads, in this order, for Claude Code:
 
-1. `/-/package/@anthropic-ai/claude-code/dist-tags`, whose `latest` is the version;
+1. `/-/package/@anthropic-ai/claude-code/dist-tags`, whose `latest`, the block's
+   `install.source.dist_tag`, is the version;
 2. `/@anthropic-ai/claude-code-linux-x64/<version>`, or `-arm64`, whose `dist.integrity`
    is the sha512 checksum and whose `dist.tarball` is the tarball, which must be on
    `registry.npmjs.org`;
@@ -2514,10 +2520,11 @@ kind. Then a run of the step `workflow`:
   `{"run_id": "…", "harness_extensions": {…}, "commands": {…}, "fetch": […],
   "install": "…", "outbox": "…", "start_commits": […], "start_artifacts": "…", "agent_variables": […],
   "session_env": "…", "credential_variables": […], "runtime": "…", "model": "…",
-  "agent_models": {…}, "parsers_path": "…", "key_shapes": "key-shapes.json",
-  "branch_base": {…}, "workflow": {"judges": true, "name": "…"}}`. `run_id` is the id of the
-  run, the same as `QORY_RUN_ID`, the variable that Forager gives each session with the run's
-  id. `harness_extensions` is the
+  "agent_models": {…}, "parsers_path": "…", "code_grammars": "…",
+  "key_shapes": "key-shapes.json", "branch_base": {…},
+  "workflow": {"judges": true, "name": "…", "module": "…"}}`. `run_id` is the id of the run,
+  the same as `QORY_RUN_ID`, the variable that Forager gives each session with the run's id.
+  `harness_extensions` is the
   harness report's `extensions`, or `{}` when the harness has none. `commands` is the
   `commands` section of the checkout's `qory.yaml` or `harness.yaml`, with only the keys it
   sets, such as `{"install": "pnpm install --frozen-lockfile", "test": "pnpm test"}`, or `{}`
@@ -2570,8 +2577,9 @@ kind. Then a run of the step `workflow`:
   "claude-opus-5-5"}`, or `{}` for none (see [Tiers](harness.md#tiers)). An agent whose
   file sets a model id itself is not in it. In the session of an agent hook, `model` is the
   model that the hook's home gives the agent, when it gives one. `parsers_path` is
-  `/opt/qory/parsers/node_modules`, the folder of the parser packages in the `agent` image
-  (see [Qory's images](#qorys-images)).
+  `/opt/qory/parsers/node_modules`, the folder of the parser packages in the `agent` image,
+  and `code_grammars` is `/opt/qory/parsers/grammars`, the folder of its grammars (see
+  [Qory's images](#qorys-images)).
   `key_shapes` is `key-shapes.json`, the file in the composed home with the key shapes that
   `mask.shapes` of `forager.yaml` adds; it is absent when the file adds none (see [Key shapes
   and credential names](#key-shapes-and-credential-names)). `process`, `trigger` and
@@ -2596,13 +2604,16 @@ kind. Then a run of the step `workflow`:
   session's workflow and the
   values of its entry in the composed stack's `workflows` table that the harness reads:
   `name` is the workflow of the session, and `judges` is `false` when the entry has `judges:
-  false`, and `true` when the entry has `judges: true`, has no `judges`, or is missing. A
+  false`, and `true` when the entry has `judges: true`, has no `judges`, or is missing.
+  `module` is the module of the workflow's skill or command in the session's compose: of
+  `workflow-<name>` before `<name>`, and of a skill before a command. A session writes it
+  into a fault file (see [A fault file of the harness](#a-fault-file-of-the-harness)). A
   run with no run code has a `workflow` member only when its prompt, the arguments after
   `--`, starts with the skill or command `workflow-<name>` or `<name>` of a workflow
   `<name>` in the composed stack's `workflows` table, in the form of the runtime's headless
   start or as a person types it, with or without Claude Code's plugin prefix. For example,
   `qory run -- /workflow-write-acceptance-checks 123` gets `{"judges": …, "name":
-  "write-acceptance-checks"}`. Only the first command of the prompt counts. qory also reads
+  "write-acceptance-checks", "module": …}`. Only the first command of the prompt counts. qory also reads
   the command after the runtime's flags, such as `qory run -- --model opus /workflow-x 123`.
   Still, put the command first after `--` (after `exec` for Codex; for
   OpenCode, pass `--command <name>`) and the runtime's flags after it, such as
@@ -2614,9 +2625,12 @@ kind. Then a run of the step `workflow`:
   flag with no value, so the flag's value counts as the prompt. A run on a runtime
   with no headless start, or whose prompt starts with no command or with a command
   of no workflow in the table, has no `workflow` member, and goes on.
-  `runtime_limits` is `{"inactivity_ms": <n>}`, `session.run.inactivity` of `forager.yaml` in
-  milliseconds (see [The inactivity limit](#the-inactivity-limit)); it is absent when that
-  key is not set. A later session of a run of several sessions has `previous_session`, how
+  `runtime_limits` has `inactivity_ms`, `session.run.inactivity` of `forager.yaml` in
+  milliseconds (see [The inactivity limit](#the-inactivity-limit)), and
+  `shell_call_max_ms` and `background_calls`, the `limits` of the session's runtime in its
+  Forager descriptor, such as `{"shell_call_max_ms": 3600000, "background_calls": true}`
+  for Claude Code. Each member is absent when it is not set, and `runtime_limits` is
+  absent when none is. A later session of a run of several sessions has `previous_session`, how
   the session before it ended, such as `{"number": 1,
   "workflow": "verify-implementation", "state": "ran", "stop": null, "exit": null, "signal": 15,
   "timed_out": true, "limit": "inactivity", "ms": 1834000}`. `exit` is the runtime's exit
@@ -2659,7 +2673,8 @@ kind. Then a run of the step `workflow`:
   `inputs.json`, with the member `qory` alone, since it has no inputs: `{"qory": {"run_id": "…",
   "harness_extensions": {…}, "commands": {…}, "start_commits": […], "start_artifacts": "…",
   "agent_variables": […], "session_env": "…", "credential_variables": […], "runtime": "…",
-  "model": "…", "agent_models": {…}, "parsers_path": "…", "key_shapes": "key-shapes.json"}}`
+  "model": "…", "agent_models": {…}, "parsers_path": "…", "code_grammars": "…",
+  "key_shapes": "key-shapes.json"}}`
   in `in/` (read-only behind a wall), in the composed home, and after `--inputs` of its push
   checks, with `key_shapes` only when `forager.yaml` adds key shapes, and `outputs.json`
   with `[]` beside it in `in/` and in the composed home. A run
@@ -2667,7 +2682,8 @@ kind. Then a run of the step `workflow`:
   through `gateway.server.via`, gets the file with the member `qory` alone in the composed
   home only, the run's id as its `run_id`, `[]` as its `start_commits`, `""` as its
   `start_artifacts`, the same `agent_variables` and `session_env` as any run, its
-  `credential_variables`, `runtime`, `model`, `agent_models` and `parsers_path`,
+  `credential_variables`, `runtime`, `model`, `agent_models`, `parsers_path` and
+  `code_grammars`,
   `key_shapes` when `forager.yaml` adds key shapes, `qory.outbox` when its harness has a
   submit program (see [The submit program](#the-submit-program)) and the run has an outbox,
   and `qory.workflow` when its prompt starts with the command of a workflow of the table;
@@ -3470,8 +3486,9 @@ the configuration builds that image or names a prebuilt one, such as
   same layer; `apk` installs them from the base image's apk repositories with no cache.
   Their versions are the ones the base image's suite serves on the day of the
   build, so they differ between builds.
-- The Node parsers in `/opt/qory/parsers`, as in the `agent` image (see [Qory's
-  images](#qorys-images)): a copy of the folder of the same path in the `prebuild` image.
+- The Node parsers and the grammars in `/opt/qory/parsers`, as in the `agent` image (see
+  [Qory's images](#qorys-images)): a copy of the folder of the same path in the `prebuild`
+  image.
   The folder belongs to root and is read-only for every other user.
 - `node`, when the base image has none on its `PATH`: on Debian and Ubuntu, a copy of the
   `prebuild` image's `/usr/local/bin/node`, Node 24; on Alpine, the `nodejs` package,
@@ -3482,16 +3499,17 @@ the configuration builds that image or names a prebuilt one, such as
 
 Then the step checks, as the wall user, that Chromium starts, `ffmpeg`, `ffprobe` and
 `node` run, `dockerd --version`, `docker --version` and `docker compose version` (with
-`DOCKER_CONFIG` unset) run, each parser loads at the version of `package.json`, and the
-wall user cannot write to `/opt/qory/parsers`. The build's log prints the versions of
-Chromium, ffmpeg, ffprobe, dockerd, docker, Compose, node and each parser. A failed check
-prints its fix first in the build's log, and the run stops with `build: read the build log
-for the failed step, adding Docker, Chromium, ffmpeg and the parsers`, then the last line
-that `docker build` wrote to stderr. Behind the wall, `apt-get` or `apk` reaches the base
-image's package sources, and `curl` reaches `download.docker.com`, `github.com` and
-`release-assets.githubusercontent.com`, where the Compose release redirects, and, on
-Ubuntu, `storage.googleapis.com`, through the run's proxy, so the run's egress must include
-them.
+`DOCKER_CONFIG` unset) run, each parser loads at the version of `package.json`, each
+grammar loads and parses a comment, and the wall user cannot write to
+`/opt/qory/parsers`. The build's log prints the versions of Chromium, ffmpeg, ffprobe,
+dockerd, docker, Compose, node and each parser, and the names of the grammars. A failed
+check prints its fix first in the build's log, and the run stops with `build: read the
+build log for the failed step, adding Docker, Chromium, ffmpeg and the parsers`, then the
+last line that `docker build` wrote to stderr. Behind the wall, `apt-get` or `apk`
+reaches the base image's package sources, and `curl` reaches `download.docker.com`,
+`github.com` and `release-assets.githubusercontent.com`, where the Compose release
+redirects, and, on Ubuntu, `storage.googleapis.com`, through the run's proxy, so the
+run's egress must include them.
 `storage.googleapis.com` is the one host of the Chromium download.
 
 Before it builds a layer, the step reads `ID` and `VERSION_ID` of `/etc/os-release`, the
@@ -4889,9 +4907,10 @@ runs no program.
 #### A fault file of the harness
 
 A session that stopped on a fault of the harness's setup, such as a checks script that cannot
-run, writes `fault.json` to the outbox in place of a verdict: one JSON object with one member,
-`reason`, one line of 1 to 500 characters, such as `{"reason": "The checks script exited 2:
-install the test runner in the stack's image."}`. The schema is
+run, writes `fault.json` to the outbox in place of a verdict: one JSON object with two
+members. `reason` is one line of 1 to 500 characters. `module` is the name of the module
+whose code wrote the file, 1 to 64 characters. An example is `{"reason": "The checks script
+exited 2: install the test runner in the stack's image.", "module": "core"}`. The schema is
 `contracts/harness/v1/fault.schema.json`. The outbox is out of every commit, and the next
 session starts with an empty outbox.
 
@@ -4900,10 +4919,10 @@ session's end. With the file there, qory reads no result of the full suite and p
 verdict for it, runs no hook at the session's end, and the push step fails first, before any
 check, commit, push or output: qory commits nothing, pushes nothing, stores no output and
 starts no later session of the run. What the agent left stays in the working folder. The step fails, and its log and
-qory's output get the reason:
+qory's output get the module and the reason:
 
 ```text
-qory run: Fix the fault that the harness reports: <reason>
+qory run: Fix the fault that the harness's <module> module reports: <reason>
   The harness left .qory/outbox/fault.json, so qory pushed nothing and stored no output.
 ```
 
@@ -4914,6 +4933,13 @@ its close. A signal that cuts the step keeps the close that the step would have 
 the fault file: `cancelled` with `interrupted` after a session that succeeded, and the
 session's close after one that did not.
 
+A run that closes `harness_invalid` on a fault file that qory read has `fault` in its
+`dev.qory.run.exited`: `module`, the file's module, and `from`. `from` is `qory` when the
+module's git source is the Qory harness, `github.com/qoryai/harness`, at any ref, and
+`workspace` for any other module, a path module included. `core` and the modules of the
+stack that `qory.yaml` extends count by the source of that stack. A module that the
+session's compose did not list is `qory`. Any other close has no `fault`.
+
 qory reads at most 10485760 bytes of the file, as for an output. A file that breaks the
 schema, a link, a file that is not a regular file and a larger file close the run the same
 way, with this line 1 in place of the reason's:
@@ -4923,11 +4949,13 @@ qory run: Fix the fault file of the harness to match contracts/harness/v1/fault.
 ```
 
 `<cause>` is one of `the file is not JSON`, `the file is not one JSON object`, `the file has
-no reason`, `the file has a member other than reason`, `the reason is not a string`, `the
-reason is empty`, `the reason has more than 500 characters`, `the reason is more than one
-line, or has a control character`, `the file is a link, or not a regular file` and `the file
-has more than 10485760 bytes`. A `.qory` or an outbox that is not a folder or that is a link
-has no fault file. A review session has no outbox, so qory reads no fault file after it.
+no reason`, `the file has a member other than reason and module`, `the reason is not a
+string`, `the reason is empty`, `the reason has more than 500 characters`, `the file has no
+module`, `the module is not a string`, `the module is empty`, `the module has more than 64
+characters`, `the reason is more than one line, or has a control character`, `the file is a
+link, or not a regular file` and `the file has more than 10485760 bytes`. A `.qory` or an
+outbox that is not a folder or that is a link has no fault file. A review session has no
+outbox, so qory reads no fault file after it.
 
 A full suite that did not start or did not run, with a cause the agent cannot fix, ends the
 run the same way, whatever the agent's verdict: qory posts no verdict for the suite, and the
@@ -7607,13 +7635,26 @@ bind, qory makes no link, and the transcripts stay in the container.
 The empty folder holds no login, so keep the model key outside: see [The model
 key](#the-model-key). `HOME` stays the image's, and Claude Code reads nothing from
 `~/.claude` or `~/.claude.json` there. Claude Code starts through qory, which removes the
-image's values of the variables named `ANTHROPIC_*`, `CLAUDE_*`, `QORY_*`, `MCP_*` and
-`OTEL_*`, of `NODE_OPTIONS`, `NODE_PATH`, `LD_PRELOAD`, `LD_AUDIT`, `BASH_ENV` and `ENV`, of
-`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` and `ALL_PROXY` in either case, and of
-`SSL_CERT_FILE`, `SSL_CERT_DIR` and `NODE_EXTRA_CA_CERTS`; the values Forager, the wall and
-the server set for the run stay, and so does a value of a variable named `ANTHROPIC_*`,
-`CLAUDE_*`, `QORY_*`, `MCP_*` or `OTEL_*` that is the gateway's placeholder. The run also
-stops when the image has `/etc/claude-code`, where Claude Code reads managed settings.
+image's values of the variables named `QORY_*`, `MCP_*` and `OTEL_*`, and those named with a
+prefix of the descriptor of the session's runtime, its `env_prefixes`: `ANTHROPIC_*` and
+`CLAUDE_*` for Claude Code. It also removes the values of the variables that descriptor
+denies, its `secrets.denies`, such as `BUN_OPTIONS`, of `NODE_OPTIONS`, `NODE_PATH`,
+`LD_PRELOAD`, `LD_AUDIT`, `BASH_ENV` and `ENV`, of `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`
+and `ALL_PROXY` in either case, and of `SSL_CERT_FILE`, `SSL_CERT_DIR` and
+`NODE_EXTRA_CA_CERTS`. The values Forager, the wall and the server set for the run stay, and
+so does a value of a variable with one of those prefixes that is the gateway's placeholder.
+A machine's descriptor of the runtime, `~/.config/qory/runtimes/<runtime>.yaml`, counts in
+place of Forager's. The run also stops when the image has a folder of that descriptor's
+`system_config`, `/etc/claude-code` for Claude Code, where Claude Code reads settings that
+apply over a user's.
+
+[The build of the target's image](#the-build-of-the-targets-image) checks the image for the
+runtime of the run's first session, by the same descriptor. It stops on an image or a
+development container configuration that sets a variable with one of those prefixes or
+names, except the proxy and certificate variables, and on an image with a folder of that
+descriptor's `system_config`. An environment image that a later run starts from is checked
+again for that run's runtime: an image a run of Claude Code built is refused for a run of
+Codex when it sets a `CODEX_*` variable.
 
 These checks guard against what the image and the repository's files leave in place, not
 against a repository that acts against them: see [The run key](#the-run-key).
@@ -7670,20 +7711,26 @@ name, and the next line ``The harness takes the path of its home from a file of 
 name, so a module cannot ship one.``
 
 The harness's Codex hooks are in neither folder's `config.toml` or `hooks.json`. qory writes
-them, the hooks of `settings/codex/hooks.json` and then those of `settings/codex/config.toml`,
-into `hooks.json` in a third folder, `codex-fixed/etc-codex`, and binds that folder read-only at
-`/etc/codex`. Codex 0.170.0 runs a hook from `/etc/codex` as a managed hook: it needs no stored
-hash, and a `hooks.state` setting with `enabled = false` does not turn it off. Codex reads no hook
-of a `hooks.json` with one hook it cannot decode. The compose checks each group and hook of
-each module's file and stops with ``Fix `hooks.<event>[<group>].hooks[<hook>]` in
-`settings/codex/<file>` of module <name>.`` for such a hook, numbered in that module's file.
-qory checks the composed files again before it writes the hooks, and stops the run with the same
-line for such a hook, without the module and numbered in the composed file. The bind hides a
-file or a folder that the image has at `/etc/codex`, such as one with a `config.toml` or a
-`requirements.toml`, so the image may have that folder. The folder has mode 0755 and
-`hooks.json` mode 0644. qory writes both as your user, so the container can show them with an
-owner other than root. The bind is read-only, so a write, a rename or a replacement of
-`hooks.json` fails, and so does a new file in the folder.
+them, the hooks of `settings/codex/hooks.json` and then those of
+`settings/codex/config.toml`, into `hooks.json` in a third folder, `codex-fixed/etc-codex`,
+and binds it read-only at the folder of Codex's descriptor's `system_config`, `/etc/codex`.
+A descriptor with more folders there gets one more such folder for each, `etc-codex-2` and
+so on; a walled run whose descriptor lists none stops with ``Add a system_config folder,
+such as /etc/codex, to ~/.config/qory/runtimes/codex.yaml.``, since only a machine's
+descriptor of Codex can leave it out. Codex 0.170.0 runs a hook from `/etc/codex` as a
+managed hook: it needs no stored hash, and a `hooks.state` setting with `enabled = false`
+does not turn it off. Codex reads no hook of a `hooks.json` with one hook it cannot decode.
+The compose checks each group and hook of each module's file and stops with ``Fix
+`hooks.<event>[<group>].hooks[<hook>]` in `settings/codex/<file>` of module <name>.`` for
+such a hook, numbered in that module's file. qory checks the composed files again before it
+writes the hooks, and stops the run with the same line for such a hook, without the module
+and numbered in the composed file. The bind hides a file or a folder that the image has at
+`/etc/codex`, such as one with a `config.toml` or a `requirements.toml`, so an image that
+the [build of the target's image](#the-build-of-the-targets-image) did not make may have
+that folder. The folder has mode 0755 and `hooks.json` mode 0644. qory writes both as your
+user, so the container can show them with an owner other than root. The bind is read-only,
+so a write, a rename or a replacement of `hooks.json` fails, and so does a new file in the
+folder.
 
 A bind does not hide a link: Docker binds the folder at the link's target, so a link from
 `/etc/codex` to `/var/lib/qory-codex-home` would show the writable home there in place of qory's
@@ -8833,9 +8880,8 @@ The review after Verify differs from the review of a write run in what it reads:
   session 1 ran no steps stops before the review: `Declare before_session on the workflow
   of session 1 in the harness, then start the stage again.` on line 1 and `The review
   after Verify reads the results of the steps before session 1, and this run ran none, so
-  the review did not start` on line 2. With [no acceptance
-  criteria](#a-change-request-with-no-acceptance-criteria), the review starts without step
-  results.
+  the review did not start` on line 2. For a [work item that needs no locked
+  check](#a-work-item-that-needs-no-locked-check), the review starts without step results.
 - **The changed check files.** When the step manifest has a `put_back`, qory writes
   `second/put-back.json` into the step results before the review session starts, see
   [The list of changed check files](#the-list-of-changed-check-files). The review session
@@ -8896,11 +8942,12 @@ with `The run has no base commit for the diff, so the review did not start` on l
 The start commit of the run is never the base, and nothing that the session writes is
 read as a base.
 
-For a [change request with no acceptance
-criteria](#a-change-request-with-no-acceptance-criteria), the base is the one that Qory
-Apiary stores, else `qory.branch_base`: where the change request's branch meets its
-`base_ref`, or the target version with no `base_ref` or one that qory could not read. With
-neither, the run stops with the same line 1.
+For a work item that came from a change request and has no acceptance criteria, see [A
+work item that needs no locked check](#a-work-item-that-needs-no-locked-check), the base
+is the one that Qory Apiary stores, else `qory.branch_base`: where the change request's
+branch meets its `base_ref`, or the target version with no `base_ref` or one that qory
+could not read. With neither, the run stops with the same line 1. Any other work item with
+no locked check gets the base of the pull-request version, as above.
 
 When the base is the one that Qory Apiary stores, qory then takes the newer of that base
 and `qory.branch_base` of the Verify run: the merge base of the reviewed commit and the
@@ -8946,9 +8993,10 @@ qory cannot read a verification, and the problem of the finding has the cause, w
 - `matrix` is empty, so no criterion was checked;
 - an id or a state has a form that `verification.schema.json` does not have.
 
-The version of the acceptance criteria that the run reads is the one that the lock is
-pinned to: the approved version of `before_session.pinned_by.artifact` in the launch
-snapshot of Verify's session, see [The steps before the session](#the-steps-before-the-session).
+The version of the acceptance criteria that the run reads is the approved version of
+`before_session.pinned_by.artifact` in the launch snapshot of Verify's session, the one
+that the lock is pinned to, see [The steps before the session](#the-steps-before-the-session).
+A run with no lock, as its criteria need no locked check, reads the same version.
 A newer version that no gate approved does not count. A verification of another version,
 such as one of an earlier round on the same commit, counts as none. qory reads the
 version's one file, `<type>.json`, for the ids of the criteria that are not removed. A
@@ -8957,8 +9005,8 @@ document of acceptance criteria makes every verification count as none, and a fa
 download stops the run with `Fetching the acceptance criteria failed, so the review did not start`
 on line 1.
 
-For a [change request with no acceptance
-criteria](#a-change-request-with-no-acceptance-criteria), `matrix` may be empty, and qory
+For a [work item with no acceptance
+criteria](#a-work-item-that-needs-no-locked-check), `matrix` may be empty, and qory
 ignores `criteria_version`. The open finding of a criterion closes unless the verification
 lists the criterion as `not_met`.
 
@@ -8966,9 +9014,13 @@ A finding of the check `verification` closes as fixed when the stage has a verif
 the commit and of that version of the criteria. A finding of a criterion closes when
 `matrix` has the criterion as `met` or `person`, or when that version no longer has the
 criterion or has it removed. A criterion that this run's steps have as not met gets
-`Acceptance criterion <id> is not met.`, with the step's cause, whatever the verification
-records, also one of an earlier run (see **The judgement of the criteria** in [The steps
-before the session](#the-steps-before-the-session)). While a later verification leaves
+`Acceptance criterion <id> is not met.` whatever the verification records, also one of an
+earlier run (see **The judgement of the criteria** in [The steps before the
+session](#the-steps-before-the-session)). Its problem is the row's evidence when `matrix`
+lists it as `not_met`, and the point of the first step that did not succeed when `matrix`
+lists it otherwise. A criterion that `matrix` leaves out gets `Acceptance criterion <id>
+was not verified.` instead. Either finding's proof has the step's cause, for Build, see
+[The cause of a criterion that is not met](#the-cause-of-a-criterion-that-is-not-met). While a later verification leaves
 another criterion out, qory repeats its finding. A finding of a scenario closes when
 `failed_scenarios` no longer has the scenario.
 
@@ -8988,7 +9040,8 @@ A locked check of the first pass gets one finding, for the first cause in this o
 
 Such a finding closes as fixed when the check succeeds on a later commit, and with `The
 lock no longer has this check.` when the step manifest no longer has the step. The second
-pass raises no finding here: the reviewers judge its results. A push of a verification
+pass raises no finding of a locked check: the reviewers judge its results, and the finding
+of the step's criterion has the cause. A push of a verification
 that has as `met` a criterion whose step failed in either pass is refused, see **The
 judgement of the criteria** in [The steps before the
 session](#the-steps-before-the-session).
@@ -8998,6 +9051,36 @@ the stage is open, `changes-requested` otherwise, and none when the review sessi
 recorded `changes-requested` or `escalate`. A review session that recorded a verdict and
 left no report still gets the findings above, raised and closed, with no finding of a
 report.
+
+#### The cause of a criterion that is not met
+
+The proof of the finding of a criterion that this run's steps have as not met has the
+cause, one line each, for Build to act on:
+
+1. For each of the criterion's steps that did not succeed, first pass first, the point of
+   its locked check from the list after the table, with ` in the put-back copy` for the
+   second pass. A stopped step has its stop line after the point; a step with no result
+   has `qory found no result.json for this step.`.
+2. When the app of that pass did not start, the line of `<pass>/start.json`: `The app did
+   not start.`, with ` for the put-back copy` and ` within its time limit` when they apply,
+   its exit status or signal, and its stop line. A step whose stop line is the app's does
+   not repeat it.
+3. When a step passed in the first pass and failed in the second, the files of
+   `second/put-back.json`: the files put back to their base, the binary files, and the
+   `.gitattributes` and `.gitmodules` files, one line each. A path of a further repository
+   has `in "<repository>"` after it. Each line has at most 50 paths and 1000 characters of
+   paths, then `and <n> more`.
+
+The proof has at most 4000 characters, so with many lines the file lists are cut first.
+Test counts are not in it: only the harness's run record has them. When the criterion's
+finding is open, qory repeats it if its proof is the new one. Otherwise qory closes it as
+dismissed with `The cause changed.` and raises a new finding with the new proof.
+
+```
+Locked check ac-2-1 failed with exit status 1 in the put-back copy.
+Files put back to their base for the put-back copy: "tests/price.test", "spec/total.test" in "example/billing".
+Changed binary files: "tests/logo.png".
+```
 
 #### The list of changed check files
 
@@ -9407,8 +9490,8 @@ A workflow whose entry declares `before_session` (contracts/harness/v1/README.md
 steps of a step manifest before its session, each in a step container, and the session reads
 their results, read-only. Only a run from a run code has a workflow, and the steps run before
 session 1 alone, see [A later session](#a-later-session-of-a-workflow-with-steps) for a
-workflow that starts later. A [change request with no acceptance
-criteria](#a-change-request-with-no-acceptance-criteria) has no steps. qory needs the
+workflow that starts later. A [work item that needs no locked
+check](#a-work-item-that-needs-no-locked-check) has no steps. qory needs the
 docker wall with the setup outside: a run with no wall, or with `wall.setup: inside`, stops
 before the setup and closes `failed` with `machine_setup_invalid`.
 
@@ -9680,13 +9763,18 @@ the launch snapshot with `machine_setup_invalid`, and the others with `no_sessio
   with `The steps before the session run in that folder, outside every folder of the
   session, and the run binds <path>, which is, contains or lies inside it` on line 2.
 
-#### A change request with no acceptance criteria
+#### A work item that needs no locked check
 
-A run has no steps and no `qory.step_results` when both of these hold:
+A run has no steps and no `qory.step_results` when one of these holds:
 
-- Its documents list a change request with `why` `source`: the work item came from it.
 - The work item has no version of `pinned_by.artifact`, approved or not, withdrawn or
-  not. A version of a cancelled run counts only when a gate approved it.
+  not. A version of a cancelled run counts only when a gate approved it. A work item on
+  the fast track has none, and so may one that came from a person's change request.
+- The approved version of `pinned_by.artifact` in the launch snapshot of session 1 has
+  one file, `<type>.json`, a document of acceptance criteria, and a person or a demo
+  checks each criterion that is not removed: its `check` is `Person` or `Demo: <title>`.
+  A criterion whose `check` is `Tests` needs the locked checks, and so does a file that
+  qory cannot read: the steps then run.
 
 qory reads both once, before session 1. It still needs the docker wall, removes the setup
 container and empties `.qory/artifacts` before the session.
@@ -9700,8 +9788,8 @@ process starts another workflow first, such as one that runs only for some work 
 declares the same `before_session` on that workflow too. The later session starts only
 when all of this holds, and the run stops before the session otherwise:
 
-- Steps ran before session 1, or the run is of a [change request with no acceptance
-  criteria](#a-change-request-with-no-acceptance-criteria). Otherwise the run closes
+- Steps ran before session 1, or the run is of a [work item that needs no locked
+  check](#a-work-item-that-needs-no-locked-check). Otherwise the run closes
   `failed` with `harness_invalid`: `Declare this workflow's before_session on the workflow
   of session 1 too.` on line 1, and line 2 names the workflow and the session.
 - The workflow's `before_session` has the same `artifact`, `member`, `pinned_by` and
@@ -9781,10 +9869,19 @@ What each of them does:
   Latvian, Lithuanian, Maltese, Norwegian, Polish, Portuguese, Romanian, Russian,
   Serbian, Slovak, Slovenian, Spanish, Swedish and Ukrainian.
 - **Parsers.** `agent` has the Node packages `typescript` 5.9.3, `libpg-query` 18.2.4,
-  `parse5` 8.1.1, `postcss` 8.5.33, `postcss-scss` 4.0.9 and `yaml` 2.9.1 in
-  `/opt/qory/parsers`, so a script can parse code without running it. Load a package from
-  there by its path, for example `require('/opt/qory/parsers/node_modules/parse5')`; a
+  `parse5` 8.1.1, `postcss` 8.5.33, `postcss-scss` 4.0.9, `web-tree-sitter` 0.27.3 and
+  `yaml` 2.9.1 in `/opt/qory/parsers`, so a script can parse code without running it. Load
+  a package from there by its path, for example
+  `require('/opt/qory/parsers/node_modules/parse5')`, and `web-tree-sitter` by its file,
+  `require('/opt/qory/parsers/node_modules/web-tree-sitter/web-tree-sitter.cjs')`; a
   session's `inputs.json` has that `node_modules` folder as `qory.parsers_path`. The
+  folder `/opt/qory/parsers/grammars` has the tree-sitter grammars of Go, Rust, Java, C#,
+  Ruby, PHP, Kotlin and Swift, one `<language>.wasm` file each, which `web-tree-sitter`
+  loads, `grammars.json`, which lists each grammar's file, file name extensions and
+  comment node types, and `licenses/`, the licence of each grammar and of
+  `web-tree-sitter`; a session's `inputs.json` has the folder as `qory.code_grammars`.
+  Swift's grammar is the `.wasm` file of the tree-sitter-swift 0.7.3 release, checked
+  against its sha256 sum; the others come from their npm packages. The
   folder belongs to root
   and is read-only for every other user, so a session cannot change a parser. The
   packages are installed from `images/agent/parsers/package-lock.json`, which has the

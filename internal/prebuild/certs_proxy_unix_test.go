@@ -339,8 +339,15 @@ func TestBuildTrustsTheRunsCertificatesBehindAnInterceptingProxy(t *testing.T) {
 	dir := t.TempDir()
 	name := "qory-prebuild-proxy-" + id
 	helper := buildPrograms(t, dir)
+	// The parsers: none, and no grammar, with a web-tree-sitter whose Parser the tools
+	// step's grammar check starts.
 	parsers := filepath.Join(dir, "parsers")
-	writeRepo(t, parsers, map[string]string{"package.json": `{"dependencies":{}}`, "node_modules/.keep": ""})
+	writeRepo(t, parsers, map[string]string{
+		"package.json":                              `{"dependencies":{}}`,
+		"grammars/grammars.json":                    `{}`,
+		"node_modules/web-tree-sitter/package.json": `{"name":"web-tree-sitter","main":"index.js"}`,
+		"node_modules/web-tree-sitter/index.js":     "exports.Parser = class { static async init() {} };\nexports.Language = class {};\n",
+	})
 
 	run := newSigner(t, "qory test authority of the run")
 	only := newSigner(t, "qory test authority of the base")

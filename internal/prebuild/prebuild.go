@@ -57,6 +57,7 @@ import (
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/image"
 	"github.com/qoryai/qory/internal/integration"
+	"github.com/qoryai/qory/internal/runtimelist"
 )
 
 // CLIVersion is the version of the reference devcontainer command, @devcontainers/cli,
@@ -76,13 +77,18 @@ const (
 	// HooksPath is where a run mounts its hook socket's folder; the image has nothing
 	// there.
 	HooksPath = "/qory/hooks"
-	// ProxyPath is where the seed step's container of a build behind a wall has the
-	// run's proxy, bound read-only: [ProxyFile], and ca.pem when the run has a bundle.
+	// ProxyPath is where the seed step's container has the run's files, bound
+	// read-only: [RuntimesFile], and, in a build behind a wall, the run's proxy:
+	// [ProxyFile], and ca.pem when the run has a bundle.
 	ProxyPath = "/qory/proxy"
 	// ProxyFile is the file in [ProxyPath] whose lines, NAME=value, the seed step's
 	// commands get in their environment: [Options.ModuleEnv], then the proxy's
 	// variables and the bundle's.
 	ProxyFile = "env"
+	// RuntimesFile is the file of the run's runtimes, [Options.Runtimes], in the form of
+	// Forager's runtimes.json, see [runtimelist.Encode]: in [ProxyPath], where the seed
+	// step reads it, and in the out folder of the build's step, where the host writes it.
+	RuntimesFile = "runtimes.json"
 )
 
 // proxyBundle is the run's bundle of authorities in [ProxyPath].
@@ -294,6 +300,11 @@ type Options struct {
 	// environment, which docker commit keeps; a proxy's or the bundle's variable of the
 	// same name wins.
 	ModuleEnv []string
+	// Runtimes are the run's runtimes. The build refuses their variables, see
+	// [agentenv.Widening], in the image's environment and in the configuration's
+	// containerEnv and remoteEnv, and the seed step refuses an image with anything at one
+	// of their system_config folders.
+	Runtimes []runtimelist.Runtime
 }
 
 // Result is what [Build] made.
@@ -663,7 +674,7 @@ func (b *build) checkConfig() error {
 		member string
 		values map[string]string
 	}{{"containerEnv", c.ContainerEnv}, {"remoteEnv", c.RemoteEnv}} {
-		if names := agentenv.Widening(slices.Sorted(mapKeys(m.values))); len(names) > 0 {
+		if names := agentenv.Widening(slices.Sorted(mapKeys(m.values)), agentRuntimes(b.o.Runtimes)...); len(names) > 0 {
 			return configRefused(fmt.Errorf(textEnvConfig, c.Path, printables(names), m.member))
 		}
 	}
@@ -999,7 +1010,7 @@ func (b *build) labelAsks(c imageConfig) (asked []string, ok bool) {
 // names, and, in a build that gives its steps the run's bundle, one that
 // [certsLeftInEnv] returns, naming each, never its value.
 func (b *build) checkEnv(c imageConfig) error {
-	if names := envWidening(c); len(names) > 0 {
+	if names := envWidening(c, b.o.Runtimes); len(names) > 0 {
 		return configRefused(fmt.Errorf(textEnvImage, printables(names)))
 	}
 	if b.certs == "" {
@@ -1011,14 +1022,24 @@ func (b *build) checkEnv(c imageConfig) error {
 	return nil
 }
 
-// envWidening are the variables of c's environment that [agentenv.Widening] returns.
-func envWidening(c imageConfig) []string {
+// envWidening are the variables of c's environment that [agentenv.Widening] returns for
+// runtimes.
+func envWidening(c imageConfig, runtimes []runtimelist.Runtime) []string {
 	var names []string
 	for _, kv := range c.Env {
 		name, _, _ := strings.Cut(kv, "=")
 		names = append(names, name)
 	}
-	return agentenv.Widening(names)
+	return agentenv.Widening(names, agentRuntimes(runtimes)...)
+}
+
+// agentRuntimes are the env_prefixes and secrets.denies of each runtime of list.
+func agentRuntimes(list []runtimelist.Runtime) []agentenv.Runtime {
+	var out []agentenv.Runtime
+	for _, rt := range list {
+		out = append(out, agentenv.Runtime{Prefixes: rt.EnvPrefixes, Denies: rt.Denies})
+	}
+	return out
 }
 
 // homeSet reports whether an environment sets HOME to a value that is not empty.
@@ -1099,10 +1120,8 @@ func (b *build) runCommands(ctx context.Context, top string) error {
 	args := []string{"create", "--name", b.name, "--pull", "never",
 		"--user", b.u.String(), "--workdir", Workspace,
 		"--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-		"--mount", bindArg(filepath.Join(b.runFiles, runHelper), wall.HelperPath)}
-	if b.proxyEnv != nil {
-		args = append(args, "--mount", bindArg(filepath.Join(b.runFiles, runProxy), ProxyPath))
-	}
+		"--mount", bindArg(filepath.Join(b.runFiles, runHelper), wall.HelperPath),
+		"--mount", bindArg(filepath.Join(b.runFiles, runProxy), ProxyPath)}
 	args = append(args, "--entrypoint", wall.HelperPath, top)
 	b.created = true
 	if err := b.e.run(ctx, nil, io.Discard, "docker", append(args, b.o.SeedArgs...)...); err != nil {
@@ -1214,8 +1233,9 @@ const (
 
 // writeRunFiles makes [build.runFiles] in the working folder and writes into it copies
 // of the helper, mode 0755, and of the proxy's folder, mode 0755 with files of mode
-// 0644. The seed step's container binds them read-only from there: the nested Docker's
-// filter binds no path outside the working folder.
+// 0644: [RuntimesFile], and the proxy's files in a build behind a wall. The seed step's
+// container binds them read-only from there: the nested Docker's filter binds no path
+// outside the working folder.
 func (b *build) writeRunFiles() error {
 	dir, err := os.MkdirTemp(b.repo, runFilesPrefix)
 	if err != nil {
@@ -1228,15 +1248,22 @@ func (b *build) writeRunFiles() error {
 	if err := copyNew(filepath.Join(dir, runHelper), b.o.Helper, 0o755); err != nil {
 		return err
 	}
-	if b.proxyEnv == nil {
-		return nil
-	}
 	proxy := filepath.Join(dir, runProxy)
 	if err := os.Mkdir(proxy, 0o755); err != nil {
 		return err
 	}
 	if err := os.Chmod(proxy, 0o755); err != nil {
 		return err
+	}
+	list, err := runtimelist.Encode(b.o.Runtimes)
+	if err != nil {
+		return err
+	}
+	if err := writePublic(filepath.Join(proxy, RuntimesFile), list); err != nil {
+		return err
+	}
+	if b.proxyEnv == nil {
+		return nil
 	}
 	if b.proxyCA != nil {
 		if err := writePublic(filepath.Join(proxy, proxyBundle), b.proxyCA); err != nil {

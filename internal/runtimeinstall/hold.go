@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -259,14 +260,21 @@ func mountedIn(mounts []string, dir string) bool {
 }
 
 // installed reports whether the entry at dir has the shape that [folder.install] makes:
-// a folder with bin, a folder, with bin/<runtime>, a regular file, and checksumFile, a
-// regular file. It follows no link, at dir or below it, so a folder that something else
-// put there is not one.
+// a folder, with each folder on the way to the program, such as bin, a folder, the
+// program, such as bin/<runtime>, a regular file, and checksumFile, a regular file. It
+// follows no link, at dir or below it, so a folder that something else put there is not
+// one.
 func (f folder) installed(dir string) bool {
-	for _, c := range []struct {
+	type entry struct {
 		path string
 		kind fs.FileMode
-	}{{"", fs.ModeDir}, {"bin", fs.ModeDir}, {filepath.Join("bin", f.runtime), 0}, {checksumFile, 0}} {
+	}
+	entries := []entry{{"", fs.ModeDir}}
+	for p := path.Dir(f.program); p != "."; p = path.Dir(p) {
+		entries = append(entries, entry{filepath.FromSlash(p), fs.ModeDir})
+	}
+	entries = append(entries, entry{filepath.FromSlash(f.program), 0}, entry{checksumFile, 0})
+	for _, c := range entries {
 		info, err := os.Lstat(filepath.Join(dir, c.path))
 		if err != nil || info.Mode().Type() != c.kind {
 			return false

@@ -10,6 +10,16 @@
     "postcss": "8.5.33",
     "postcss-scss": "4.0.9",
     "typescript": "5.9.3",
+    "web-tree-sitter": "0.27.3",
     "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@tree-sitter-grammars/tree-sitter-kotlin": "1.1.0",
+    "tree-sitter-c-sharp": "0.25.0",
+    "tree-sitter-go": "0.25.0",
+    "tree-sitter-java": "0.23.5",
+    "tree-sitter-php": "0.24.2",
+    "tree-sitter-ruby": "0.23.1",
+    "tree-sitter-rust": "0.24.0"
   }
 }

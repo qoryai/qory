@@ -55,7 +55,7 @@ func TestWalledCodexDisablesSkillsTheHarnessDoesNotAllow(t *testing.T) {
 		}
 	}
 	fixed := filepath.Join(t.TempDir(), "fixed")
-	if _, err := codex.WriteWalledHome(filepath.Join(home, "codex"), fixed, codex.WalledRun{Projects: []string{"/workspace"}, Checkouts: []string{checkout}, Skills: allowed, LinkRoots: res.SourceDirs(), HarnessHome: home}); err != nil {
+	if _, err := codex.WriteWalledHome(filepath.Join(home, "codex"), fixed, codex.WalledRun{Projects: []string{"/workspace"}, Checkouts: []string{checkout}, Skills: allowed, LinkRoots: res.SourceDirs(), HarnessHome: home, System: []string{"/etc/codex"}}); err != nil {
 		t.Fatal(err)
 	}
 	disabled, paths, bundled, cloud := walledSkills(t, fixed)
@@ -113,7 +113,7 @@ func TestWalledCodexSkillsUnderAPatternOrNoRule(t *testing.T) {
 				t.Fatal(err)
 			}
 			fixed := filepath.Join(t.TempDir(), "fixed")
-			run := codex.WalledRun{Projects: []string{"/workspace"}, Checkouts: []string{checkout}, Skills: allowed, LinkRoots: res.SourceDirs(), HarnessHome: home}
+			run := codex.WalledRun{Projects: []string{"/workspace"}, Checkouts: []string{checkout}, Skills: allowed, LinkRoots: res.SourceDirs(), HarnessHome: home, System: []string{"/etc/codex"}}
 			if _, err := codex.WriteWalledHome(filepath.Join(home, "codex"), fixed, run); err != nil {
 				t.Fatal(err)
 			}
@@ -150,7 +150,7 @@ func TestWalledCodexCopiesLinkedSkillsAsFiles(t *testing.T) {
 		t.Fatalf("the Codex home's skills/review: %v, want a folder", err)
 	}
 	fixed := filepath.Join(t.TempDir(), "fixed")
-	if _, err := codex.WriteWalledHome(filepath.Join(home, "codex"), fixed, codex.WalledRun{LinkRoots: res.SourceDirs(), HarnessHome: home}); err != nil {
+	if _, err := codex.WriteWalledHome(filepath.Join(home, "codex"), fixed, codex.WalledRun{LinkRoots: res.SourceDirs(), HarnessHome: home, System: []string{"/etc/codex"}}); err != nil {
 		t.Fatal(err)
 	}
 	for _, p := range []string{filepath.Join(home, "codex", "skills", "review", "SKILL.md"), filepath.Join(fixed, "skills", "review", "SKILL.md")} {
@@ -162,7 +162,7 @@ func TestWalledCodexCopiesLinkedSkillsAsFiles(t *testing.T) {
 			t.Errorf("%s %q, want %q", p, got, skill)
 		}
 	}
-	if _, err := codex.WriteWalledHome(filepath.Join(home, "codex"), filepath.Join(t.TempDir(), "fixed"), codex.WalledRun{HarnessHome: home}); err != nil {
+	if _, err := codex.WriteWalledHome(filepath.Join(home, "codex"), filepath.Join(t.TempDir(), "fixed"), codex.WalledRun{HarnessHome: home, System: []string{"/etc/codex"}}); err != nil {
 		t.Errorf("WriteWalledHome with no module folder: %v, want no error", err)
 	}
 }
@@ -482,7 +482,7 @@ prefix_rule(pattern=["git", "push"], decision="forbidden", justification="read r
 	}{{stack.AccessRead, true}, {stack.AccessWrite, false}} {
 		t.Run(c.access, func(t *testing.T) {
 			fixed := filepath.Join(t.TempDir(), "fixed")
-			run := codex.WalledRun{Projects: []string{"/workspace"}, Access: c.access, Read: places, LinkRoots: res.SourceDirs(), HarnessHome: home}
+			run := codex.WalledRun{Projects: []string{"/workspace"}, Access: c.access, Read: places, LinkRoots: res.SourceDirs(), HarnessHome: home, System: []string{"/etc/codex"}}
 			if _, err := codex.WriteWalledHome(filepath.Join(home, "codex"), fixed, run); err != nil {
 				t.Fatal(err)
 			}

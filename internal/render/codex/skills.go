@@ -16,24 +16,45 @@ import (
 	"github.com/qoryai/qory/internal/compose"
 	"github.com/qoryai/qory/internal/module"
 	"github.com/qoryai/qory/internal/render"
+	"github.com/qoryai/qory/internal/stack"
 )
 
 // AllSkills in [AllowedSkills] allows every skill of the harness, as Skill(harness:*)
 // does in Claude Code.
-const AllSkills = "*"
+const AllSkills = stack.AllSkills
 
-// AllowedSkills are the skills a walled Codex run may load: the <name> of each
-// Skill(harness:<name>) rule in permissions.allow of the harness's
-// settings/claude/settings.json, and [AllSkills] for Skill(harness:*), sorted, with no
-// name twice. The harness has no separate list for Codex, so the harness's Claude Code
-// list is the Codex list too. Any other rule with a pattern, such as
-// Skill(harness:review-*), allows no skill here. A harness with no such rule allows none.
+// AllowedSkills are the skills a walled Codex run may load, sorted, with no name twice.
+// When the stack lists allowed_skills, [stack.Stack.AllowedSkills], they are that list
+// and the skills of the Skill(harness:<name>) rules of the checkout's modules,
+// [render.CheckoutSkillRules]. Otherwise they are the skills of the Skill(harness:<name>)
+// rules in permissions.allow of the harness's settings/claude/settings.json: the
+// harness's Claude Code list is the Codex list too. [AllSkills] stands for
+// Skill(harness:*). Any other rule with a pattern, such as Skill(harness:review-*),
+// allows no skill here. A harness with no list and no such rule allows none.
 func AllowedSkills(res *compose.Result) []string {
-	perms, _ := res.Settings["claude"]["settings.json"]["permissions"].(map[string]any)
-	allow, _ := perms["allow"].([]any)
 	var out []string
-	for _, rule := range allow {
-		s, _ := rule.(string)
+	if res.Stack.AllowedSkills != nil {
+		out = append(slices.Clone(res.Stack.AllowedSkills), ruleSkills(render.CheckoutSkillRules(res))...)
+	} else {
+		perms, _ := res.Settings["claude"]["settings.json"]["permissions"].(map[string]any)
+		allow, _ := perms["allow"].([]any)
+		var rules []string
+		for _, rule := range allow {
+			if s, ok := rule.(string); ok {
+				rules = append(rules, s)
+			}
+		}
+		out = ruleSkills(rules)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// ruleSkills are the <name> of each Skill(harness:<name>) rule of rules, and [AllSkills]
+// for Skill(harness:*); a rule with any other pattern gives none.
+func ruleSkills(rules []string) []string {
+	var out []string
+	for _, s := range rules {
 		name, ok := strings.CutPrefix(s, "Skill("+render.PluginName+":")
 		if !ok {
 			continue
@@ -44,8 +65,7 @@ func AllowedSkills(res *compose.Result) []string {
 		}
 		out = append(out, name)
 	}
-	slices.Sort(out)
-	return slices.Compact(out)
+	return out
 }
 
 // placeSkills writes every composed skill into dir/skills, the skills folder of the Codex

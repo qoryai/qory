@@ -99,15 +99,19 @@ var claudeCredentials = []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "C
 
 const claudeCredentialsMember = `,"credential_variables":["ANTHROPIC_API_KEY","ANTHROPIC_AUTH_TOKEN","CLAUDE_CODE_OAUTH_TOKEN"]`
 
-// sessionMembers is the members runtime, model, agent_models and parsers_path of qory,
-// after a comma, of a session on runtime with model, "" for none, whose harness has no
-// agent with a mapped tier.
+// sessionMembers is the members runtime, model, agent_models, parsers_path and
+// code_grammars of qory, after a comma, of a session on runtime with model, "" for none,
+// whose harness has no agent with a mapped tier.
+// claudeLimits is the member qory.runtime_limits of a session of Claude Code with no
+// inactivity limit: the limits of Claude Code's descriptor.
+const claudeLimits = `,"runtime_limits":{"shell_call_max_ms":3600000,"background_calls":true}`
+
 func sessionMembers(runtime, model string) string {
 	members := `,"runtime":"` + runtime + `"`
 	if model != "" {
 		members += `,"model":"` + model + `"`
 	}
-	return members + `,"agent_models":{},"parsers_path":"/opt/qory/parsers/node_modules"`
+	return members + `,"agent_models":{},"parsers_path":"/opt/qory/parsers/node_modules","code_grammars":"/opt/qory/parsers/grammars"`
 }
 
 // TestAPersonsRunGetsTheKeyShapesThatTheMachineAdds is a person's unwalled run. With mask.shapes

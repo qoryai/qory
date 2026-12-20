@@ -49,7 +49,7 @@ func TestCodexFixedHasModesUnderAnyUmask(t *testing.T) {
 	}
 	old := syscall.Umask(0o077)
 	t.Cleanup(func() { syscall.Umask(old) })
-	if _, err := walledCodexHome(root, filepath.Join(base, "home"), checkout, checkout, nil, false, codexParts{}); err != nil {
+	if _, err := walledCodexHome(root, filepath.Join(base, "home"), checkout, checkout, nil, false, codexParts{}, []string{"/etc/codex"}); err != nil {
 		t.Fatal(err)
 	}
 	fixed := filepath.Join(root, codexFixedName)

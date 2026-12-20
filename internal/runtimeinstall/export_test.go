@@ -4,6 +4,8 @@ import (
 	"context"
 	"sync"
 	"time"
+
+	"github.com/qoryai/qory/internal/runtimelist"
 )
 
 // SetLimits sets the most bytes of a tarball, of its program and of all it unpacks to,
@@ -67,3 +69,32 @@ var Verify = verify
 
 // SignedName is signedName.
 var SignedName = signedName
+
+// SetInstalls makes the install blocks those of doc, a runtimes.json, in place of
+// Forager's, until the returned restore runs.
+func SetInstalls(doc []byte) (restore func(), err error) {
+	list, err := runtimelist.Read(doc)
+	if err != nil {
+		return nil, err
+	}
+	old := installs
+	installs = func() (map[string]installBlock, error) { return installsOf(list), nil }
+	return func() { installs = old }, nil
+}
+
+// PlatformsOf is the platforms of runtime's install block, <os>/<arch> in the order
+// written.
+func PlatformsOf(runtime string) []string {
+	in, _, _ := blockOf(runtime)
+	var out []string
+	for _, p := range in.Platforms {
+		out = append(out, p.OS+"/"+p.Arch)
+	}
+	return out
+}
+
+// LayoutOf is layout of runtime's install block for linux/arch.
+func LayoutOf(runtime, arch string) (program, folder string, files []string) {
+	in, _, _ := blockOf(runtime)
+	return layout(in, arch)
+}

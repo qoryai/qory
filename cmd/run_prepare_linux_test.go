@@ -85,7 +85,7 @@ func agentEnv(t *testing.T) (string, string, error) {
 func agentEnvLinking(t *testing.T, link []string, env ...string) (string, string, error) {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "kept")
-	if err := os.WriteFile(file, preparation.KeptNames([]string{preparation.EnvAgentHome}, nil), 0o644); err != nil {
+	if err := os.WriteFile(file, preparation.Kept{Always: []string{preparation.EnvAgentHome}}.File(), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer

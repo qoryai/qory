@@ -921,6 +921,24 @@ func WritePlugin(rt Runtime, res *compose.Result, dir, manifestDir string, extra
 // for the plugin's path.
 const PluginName = "harness"
 
+// CheckoutSkillRules are the Skill(harness:...) rules in permissions.allow of the
+// settings/claude/settings.json fragments of the modules that a checkout adds to the
+// stack it extends, [compose.Result.CheckoutFragments], as written, in module order, with
+// no rule twice. A runtime keeps them beside the stack's allowed_skills.
+func CheckoutSkillRules(res *compose.Result) []string {
+	var out []string
+	for _, fragment := range res.CheckoutFragments["claude"]["settings.json"] {
+		perms, _ := fragment["permissions"].(map[string]any)
+		allow, _ := perms["allow"].([]any)
+		for _, rule := range allow {
+			if s, ok := rule.(string); ok && strings.HasPrefix(s, "Skill("+PluginName+":") && !slices.Contains(out, s) {
+				out = append(out, s)
+			}
+		}
+	}
+	return out
+}
+
 // PluginAddress is the address of a plugin named [PluginName]: every kind registers as
 // harness:<name>.
 var PluginAddress = Prefixed(PluginName)

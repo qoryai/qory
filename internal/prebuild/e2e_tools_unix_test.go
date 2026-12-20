@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -17,44 +16,16 @@ import (
 )
 
 // stageTools makes what the tools step copies, in the folder dir: the node program of
-// images/agent's Node image and its parsers folder, npm ci of the committed lock, for
-// the engine's platform. Neither is in a checkout.
+// images/agent's Node image and its parsers folder with the grammars, as the parsers
+// stage of images/agent/Dockerfile builds them for the engine's platform. Neither is in
+// a checkout.
 func stageTools(t *testing.T, dir string) (parsers, node string) {
 	t.Helper()
-	agent := filepath.Join("..", "..", "images", "agent")
-	text, err := os.ReadFile(filepath.Join(agent, "Dockerfile"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := regexp.MustCompile(`(?m)^ARG NODE_IMAGE=(\S+)$`).FindSubmatch(text)
-	if m == nil {
-		t.Fatal("images/agent/Dockerfile has no ARG NODE_IMAGE")
-	}
-	nodeImage := string(m[1])
 	var r [4]byte
 	_, _ = rand.Read(r[:])
-	id := hex.EncodeToString(r[:])
-	ctx := filepath.Join(dir, "stage")
-	if err := os.MkdirAll(ctx, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"package.json", "package-lock.json"} {
-		data, err := os.ReadFile(filepath.Join(agent, "parsers", name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(ctx, name), data, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	dockerfile := "FROM " + nodeImage + "\nCOPY package.json package-lock.json /opt/qory/parsers/\n" +
-		"RUN cd /opt/qory/parsers && npm ci --ignore-scripts --no-audit --no-fund --cache /tmp/npm-cache\n"
-	if err := os.WriteFile(filepath.Join(ctx, "Dockerfile"), []byte(dockerfile), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	tag := "qory-test-stage:" + id
+	tag := "qory-test-stage:" + hex.EncodeToString(r[:])
 	t.Cleanup(func() { _ = exec.Command("docker", "image", "rm", "--force", tag).Run() })
-	docker(t, "build", "--tag", tag, ctx)
+	docker(t, "build", "--target", "parsers", "--tag", tag, filepath.Join("..", "..", "images", "agent"))
 	c := docker(t, "create", tag)
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "--force", c).Run() })
 	parsers, node = filepath.Join(dir, "parsers"), filepath.Join(dir, "node")
@@ -150,7 +121,7 @@ func runFilm(t *testing.T, tag string, platform []string) {
 		t.Fatalf("the film script: %v\n%s\n%s", err, stdout.String(), stderr.String())
 	}
 	t.Logf("in the image:\n%s", stdout.String())
-	for _, want := range []string{"film: h264,", "ids: 1234:2345 root=0 0 ", "parsers: 6 packages in /opt/qory/parsers load and parse"} {
+	for _, want := range []string{"film: h264,", "ids: 1234:2345 root=0 0 ", "parsers: 7 packages in /opt/qory/parsers load and parse"} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("the film script printed\n%s\nwant %q", stdout.String(), want)
 		}

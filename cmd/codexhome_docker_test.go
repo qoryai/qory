@@ -141,7 +141,7 @@ func TestARealWalledCodexRunStopsOnALinkAtEtcCodex(t *testing.T) {
 			name = "a repository"
 		}
 		t.Run(name, func(t *testing.T) {
-			helper, image := realWallImageWith(t, "codex", "#!/bin/sh\necho 'stub: Codex started'\n", "RUN ln -s "+codex.HomeInWall+" "+codex.SystemInWall+"\n")
+			helper, image := realWallImageWith(t, "codex", "#!/bin/sh\necho 'stub: Codex started'\n", "RUN ln -s "+codex.HomeInWall+" "+"/etc/codex"+"\n")
 			atGateway(t)
 			if repositories {
 				listsRepositories(t)

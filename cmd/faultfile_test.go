@@ -21,7 +21,7 @@ import (
 const faultReason = "The checks script exited 2: install the test runner in the image of the stack."
 
 // faultLine is line 1 of the push step's error for a fault file with faultReason.
-const faultLine = "Fix the fault that the harness reports: " + faultReason
+const faultLine = "Fix the fault that the harness's core module reports: " + faultReason
 
 // faultDid is line 2 of the push step's error for a fault file.
 const faultDid = "\n  The harness left .qory/outbox/fault.json, so qory pushed nothing and stored no output."
@@ -42,8 +42,8 @@ func leavesFault(t *testing.T, content string) func(string) {
 	}
 }
 
-// faultFile is a fault file with reason.
-func faultFile(reason string) string { return `{"reason": "` + reason + `"}` }
+// faultFile is a fault file of the module core with reason.
+func faultFile(reason string) string { return `{"reason": "` + reason + `", "module": "core"}` }
 
 // wantsNothingKept fails the test unless the run pushed nothing, stored no version, and its
 // push step failed with the line want in its log and in qory run's output.
@@ -60,6 +60,32 @@ func wantsNothingKept(t *testing.T, p *pushRepo, r pushed, want string) {
 	wants(t, r.out, "qory run: "+want+"\n")
 }
 
+// wantsFault fails the test unless the run closed once, with want as the close's fault: nil
+// for a Close or a CloseWithOutputs.
+func wantsFault(t *testing.T, r pushed, want *session.Fault) {
+	t.Helper()
+	switch {
+	case len(r.faults) != 1:
+		t.Errorf("%d closes, want 1", len(r.faults))
+	case want == nil && r.faults[0] != nil:
+		t.Errorf("the close has the fault %+v, want none", *r.faults[0])
+	case want != nil && (r.faults[0] == nil || *r.faults[0] != *want):
+		t.Errorf("the close has the fault %+v, want %+v", r.faults[0], *want)
+	}
+}
+
+// TestARunWithNoFaultFileClosesWithNoFault is a session that commits and leaves no fault
+// file: the run closes with no fault.
+func TestARunWithNoFaultFileClosesWithNoFault(t *testing.T) {
+	p := newPushRepo(t, "write")
+	r := p.run(t, func(dir string) {
+		writeFile(t, filepath.Join(dir, "committed.txt"), "committed\n")
+		commitAll(t, dir, "Add a file")
+	}, nil)
+	r.wantsClose(t, event.StateSucceeded, 0)
+	wantsFault(t, r, nil)
+}
+
 // TestAFaultFileAfterASessionThatSucceededEndsTheRunHarnessInvalid is a session that commits,
 // writes its output and leaves a fault file: qory pushes nothing, stores no version, and the
 // run closes failed with harness_invalid, exit 1, with the harness's reason in the push step's
@@ -70,6 +96,7 @@ func TestAFaultFileAfterASessionThatSucceededEndsTheRunHarnessInvalid(t *testing
 	r := p.run(t, leavesFault(t, faultFile(faultReason)), nil)
 	r.wantsClose(t, event.StateFailed, 1)
 	r.wantsReason(t, string(contracts.EndCodeHarnessInvalid))
+	wantsFault(t, r, &session.Fault{Module: "core", From: "qory"})
 	wantsNothingKept(t, p, r, faultLine+faultDid)
 }
 
@@ -106,6 +133,7 @@ func TestAFaultFileKeepsTheEndOfASessionThatTimedOutOrWasCancelled(t *testing.T)
 			r := p.run(t, leavesFault(t, faultFile(faultReason)), func() (*session.Result, error) { return c.result, nil })
 			r.wantsClose(t, event.StateCancelled, c.code)
 			r.wantsReason(t, c.reason)
+			wantsFault(t, r, nil)
 			wantsNothingKept(t, p, r, faultLine+faultDid)
 		})
 	}
@@ -124,7 +152,8 @@ func TestAFaultFileThatQoryCannotReadEndsTheRunHarnessInvalid(t *testing.T) {
 		"not JSON":     {content("reason: x"), "the file is not JSON"},
 		"no object":    {content(`["x"]`), "the file is not one JSON object"},
 		"no reason":    {content(`{}`), "the file has no reason"},
-		"other member": {content(`{"reason": "x", "fix": "y"}`), "the file has a member other than reason"},
+		"other member": {content(`{"reason": "x", "module": "core", "fix": "y"}`), "the file has a member other than reason and module"},
+		"no module":    {content(`{"reason": "x"}`), "the file has no module"},
 		"empty":        {content(faultFile("")), "the reason is empty"},
 		"too long":     {content(faultFile(strings.Repeat("a", 501))), "the reason has more than 500 characters"},
 		"two lines":    {content(faultFile(`one\ntwo`)), "the reason is more than one line, or has a control character"},
@@ -149,6 +178,7 @@ func TestAFaultFileThatQoryCannotReadEndsTheRunHarnessInvalid(t *testing.T) {
 			}, nil)
 			r.wantsClose(t, event.StateFailed, 1)
 			r.wantsReason(t, string(contracts.EndCodeHarnessInvalid))
+			wantsFault(t, r, nil)
 			wantsNothingKept(t, p, r, unreadLine(c.cause)+faultDid)
 			lacks(t, r.out, "From the host")
 		})
@@ -160,13 +190,13 @@ func content(text string) func(t *testing.T, path string) {
 	return func(t *testing.T, path string) { writeFile(t, path, text) }
 }
 
-// TestTheReasonOfAFaultFileIsPrintable is a fault file whose reason has a right-to-left
-// override, which the contract allows: the line shows it as a question mark.
+// TestTheReasonOfAFaultFileIsPrintable is a fault file whose module and reason have a
+// right-to-left override, which the contract allows: the line shows each as a question mark.
 func TestTheReasonOfAFaultFileIsPrintable(t *testing.T) {
 	p := newPushRepo(t, "write")
-	r := p.run(t, leavesFault(t, faultFile(`Install the runner ‮ now.`)), nil)
+	r := p.run(t, leavesFault(t, `{"reason": "Install the runner ‮ now.", "module": "co‮re"}`), nil)
 	r.wantsReason(t, string(contracts.EndCodeHarnessInvalid))
-	wants(t, r.out, "Fix the fault that the harness reports: Install the runner ? now.\n")
+	wants(t, r.out, "Fix the fault that the harness's co?re module reports: Install the runner ? now.\n")
 	lacks(t, r.out, "‮")
 }
 

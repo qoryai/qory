@@ -18,6 +18,7 @@ import (
 	"github.com/qoryai/forager/event"
 	"github.com/qoryai/forager/server"
 	"github.com/qoryai/forager/session"
+	"github.com/qoryai/forager/session/runtimes"
 	"github.com/qoryai/forager/sink"
 	"github.com/qoryai/forager/wall"
 	"github.com/qoryai/integrations/contracts"
@@ -31,6 +32,7 @@ import (
 	devimage "github.com/qoryai/qory/internal/prebuild"
 	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/proxygit"
+	"github.com/qoryai/qory/internal/runtimelist"
 )
 
 // A run whose documents have build builds the environment image of its target inside the
@@ -127,6 +129,8 @@ type runBuild struct {
 	// moduleEnv is what the harness's modules export, as [moduleEnv] has it: the seed
 	// step's commands get it, see [prebuild.Run.ModuleEnv].
 	moduleEnv []string
+	// runtimes are the run's runtimes, see [prebuild.Run.Runtimes].
+	runtimes []runtimelist.Runtime
 }
 
 // buildFetchLimit is the time limit of the build's fetch, [prebuild.FetchLimit], and
@@ -160,7 +164,7 @@ func newRunBuild(r *codeRun, runID, state, user string, w *config.ForagerWall, l
 // is never pushed to the environment image's place, and the build never starts from an
 // image of another definition.
 func (b *runBuild) part() prebuild.Run {
-	r := prebuild.Run{RunID: b.runID, Target: b.target, ImageDestination: b.build.ImageDestination, ModuleEnv: b.moduleEnv}
+	r := prebuild.Run{RunID: b.runID, Target: b.target, ImageDestination: b.build.ImageDestination, ModuleEnv: b.moduleEnv, Runtimes: b.runtimes}
 	if !b.noShare {
 		r.EnvironmentDestination, r.EnvironmentImage = b.build.EnvironmentDestination, b.build.EnvironmentImage
 	}
@@ -516,4 +520,12 @@ func buildPastLimitLine(e *buildPastLimit, runtime string, dispatched bool) erro
 		limited = setupSteps[e.step].limited
 	}
 	return setupPassedAs(e.step, limited, runtime, e.limit, dispatched)
+}
+
+// buildRuntime is rt as the build checks an image for it, from its descriptor: its name,
+// its title, its system_config, its env_prefixes and its secrets.denies, as
+// [agentEnvRuntime] reads them.
+func buildRuntime(rt runtimes.Runtime) runtimelist.Runtime {
+	a := agentEnvRuntime(rt)
+	return runtimelist.Runtime{Name: rt.Name(), Title: a.Title, SystemConfig: a.SystemConfig, EnvPrefixes: a.Env.Prefixes, Denies: a.Env.Denies}
 }

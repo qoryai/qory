@@ -935,8 +935,8 @@ func TestAResultRefusalIsOneShortLine(t *testing.T) {
 
 func TestTheInputsGetTheStepResults(t *testing.T) {
 	for _, c := range []struct{ results, want string }{
-		{"", `"start_artifacts":"","agent_variables":[],"session_env":"","credential_variables":[],"runtime":"","agent_models":{},"parsers_path":""}}`},
-		{"/tmp/step-results-1", `"start_artifacts":"","agent_variables":[],"session_env":"","credential_variables":[],"runtime":"","agent_models":{},"parsers_path":"","step_results":"/tmp/step-results-1"}}`},
+		{"", `"start_artifacts":"","agent_variables":[],"session_env":"","credential_variables":[],"runtime":"","agent_models":{},"parsers_path":"","code_grammars":""}}`},
+		{"/tmp/step-results-1", `"start_artifacts":"","agent_variables":[],"session_env":"","credential_variables":[],"runtime":"","agent_models":{},"parsers_path":"","code_grammars":"","step_results":"/tmp/step-results-1"}}`},
 	} {
 		got, err := withQoryMember([]byte(`{}`), qoryInputs{StepResults: c.results})
 		if err != nil || !bytes.HasSuffix(bytes.TrimSpace(got), []byte(c.want)) {

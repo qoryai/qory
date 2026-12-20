@@ -41,6 +41,11 @@
         "properties": {"version": {"description": "An exact version: a digit, then up to 31 letters, digits, . or -, 32 characters at most. latest is not one.", "type": "string", "pattern": "^[0-9][0-9A-Za-z.-]{0,31}$"}}
       }
     },
+    "allowed_skills": {
+      "description": "The skills of the harness that a run may load, on every runtime: skill names without *, or \"*\" alone for every skill. Left out, a run takes the Skill(harness:<name>) rules in permissions.allow of the Claude Code settings.",
+      "type": "array",
+      "anyOf": [{"const": ["*"]}, {"items": {"type": "string", "pattern": "^[^*]*$"}}]
+    },
     "workflows": {
       "description": "The settings of each workflow the stack starts, by the workflow's id: a run that Qory Apiary dispatches starts the skill or command workflow-<id>, or else the one named <id>.",
       "type": "object",

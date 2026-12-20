@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/qoryai/qory/internal/preparation"
+	"github.com/qoryai/qory/internal/render"
 )
 
 // agentEnvArgs are the arguments that select the hidden verb a walled run of Claude Code
@@ -80,7 +81,8 @@ func wrapAgentEnv(spec *runSpec, runAPI bool, link transcriptLink, report func(s
 		done()
 		return nil, err
 	}
-	if err := writeKept(file, always, ca); err != nil {
+	rt := agentEnvRuntime(spec.Runtime)
+	if err := writeKept(file, preparation.Kept{Always: always, CA: ca, Runtime: rt}); err != nil {
 		done()
 		return nil, err
 	}
@@ -99,7 +101,7 @@ func wrapAgentEnv(spec *runSpec, runAPI bool, link transcriptLink, report func(s
 				resolved = append(resolved, v.Name)
 			}
 		}
-		if err := writeKept(file, resolved, ca); err != nil {
+		if err := writeKept(file, preparation.Kept{Always: resolved, CA: ca, Runtime: rt}); err != nil {
 			report("the names of the run's variables could not be written, so the agent starts without the values of those among the names qory removes from the image's: " + err.Error())
 		}
 	}
@@ -180,11 +182,28 @@ func hasRunAPI(run openedRun) bool {
 	return err == nil && base != ""
 }
 
+// agentEnvRuntime is what the agent-env verb reads of rt, the session's runtime, from
+// its descriptor: its title, its env_prefixes and secrets.denies, whose image values the
+// verb drops, and its system_config, where the image may have nothing.
+func agentEnvRuntime(rt runtimes.Runtime) preparation.Runtime {
+	out := preparation.Runtime{Title: rt.Name(), SystemConfig: systemConfig(rt)}
+	if r, err := render.Lookup(rt.Name()); err == nil {
+		out.Title = runtimeTitle(r)
+	}
+	if p, ok := rt.(runtimes.EnvPrefixes); ok {
+		out.Env.Prefixes = p.EnvPrefixes()
+	}
+	if s, ok := rt.(runtimes.Secrets); ok {
+		out.Env.Denies = s.Secrets().Denies
+	}
+	return out
+}
+
 // writeKept writes the file of kept names through a file beside it, renamed over it, so
 // the container never reads half of one.
-func writeKept(file string, always, ca []string) error {
+func writeKept(file string, k preparation.Kept) error {
 	next := file + ".next"
-	if err := os.WriteFile(next, preparation.KeptNames(always, ca), 0o644); err != nil {
+	if err := os.WriteFile(next, k.File(), 0o644); err != nil {
 		return err
 	}
 	if err := os.Chmod(next, 0o644); err != nil {
@@ -217,7 +236,10 @@ func newAgentEnv() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// Last before the agent: its home, made fresh, then the link of its
 			// transcripts, made after the check that the home is empty.
-			err := preparation.FreshHome(os.Getenv, !checkoutWritable("."))
+			kept, err := agentEnvKept(args)
+			if err == nil {
+				err = preparation.FreshHome(os.Getenv, !checkoutWritable("."), kept.Runtime)
+			}
 			var path string
 			var argv, env []string
 			if err == nil {
@@ -227,7 +249,7 @@ func newAgentEnv() *cobra.Command {
 				err = preparation.ApproveStandIn(os.Getenv)
 			}
 			if err == nil {
-				path, argv, env, err = agentEnvLaunch(args, os.Environ())
+				path, argv, env, err = agentEnvLaunch(args, kept, os.Environ())
 			}
 			if err == nil {
 				err = syscall.Exec(path, argv, env)
@@ -263,25 +285,39 @@ func agentEnvLink(args []string) error {
 	return preparation.LinkTranscripts(os.Getenv, link.folder, link.under)
 }
 
-// agentEnvLaunch is what the agent-env verb executes for its arguments, the kept names'
-// file, the link's words when there are any, -- and the launch: the program's path,
-// found as the shell finds it, the launch as given, and env without the names it drops.
-func agentEnvLaunch(args, env []string) (string, []string, []string, error) {
-	file, _, argv, err := agentEnvParts(args)
+// agentEnvKept reads the file of the agent-env verb's arguments, see [preparation.Kept].
+func agentEnvKept(args []string) (preparation.Kept, error) {
+	file, _, _, err := agentEnvParts(args)
 	if err != nil {
-		return "", nil, nil, err
+		return preparation.Kept{}, err
 	}
 	data, err := os.ReadFile(file)
 	if err != nil {
+		return preparation.Kept{}, err
+	}
+	kept, err := preparation.ReadKept(data)
+	if err != nil {
+		return preparation.Kept{}, fmt.Errorf("%s: %w", file, err)
+	}
+	return kept, nil
+}
+
+// agentEnvLaunch is what the agent-env verb executes for its arguments, the kept names'
+// file, the link's words when there are any, -- and the launch, with kept, that file as
+// read: the program's path, found as the shell finds it, the launch as given, and env
+// without the names it drops.
+func agentEnvLaunch(args []string, kept preparation.Kept, env []string) (string, []string, []string, error) {
+	_, _, argv, err := agentEnvParts(args)
+	if err != nil {
 		return "", nil, nil, err
 	}
-	keep, err := preparation.KeepFor(data, wall.BundlePath)
+	keep, err := preparation.KeepFor(kept, wall.BundlePath)
 	if err != nil {
-		return "", nil, nil, fmt.Errorf("%s: %w", file, err)
+		return "", nil, nil, err
 	}
 	path, err := exec.LookPath(argv[0])
 	if err != nil {
 		return "", nil, nil, err
 	}
-	return path, argv, preparation.AgentEnv(env, keep), nil
+	return path, argv, preparation.AgentEnv(env, keep, kept.Runtime.Env), nil
 }

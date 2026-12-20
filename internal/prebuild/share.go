@@ -495,7 +495,7 @@ func (b *build) checkPulled(ctx context.Context, ref string) error {
 	if err != nil {
 		return err
 	}
-	if widening := envWidening(c); len(widening) > 0 {
+	if widening := envWidening(c, b.o.Runtimes); len(widening) > 0 {
 		return refused(fmt.Errorf(textPulledEnv, printables(widening), shown))
 	}
 	b.homeSet = homeSet(c.Env)

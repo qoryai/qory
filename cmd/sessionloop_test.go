@@ -1070,8 +1070,8 @@ func TestASessionStoppedForNoProgressIsInTheNextSessionsInputs(t *testing.T) {
 		if j.spec.Inactivity != 90*time.Minute {
 			t.Errorf("session %d joins with the inactivity limit %v, want 1h30m", i+1, j.spec.Inactivity)
 		}
-		if got := string(qoryMembers(t, j.inputs)["runtime_limits"]); got != `{"inactivity_ms":5400000}` {
-			t.Errorf("session %d: qory.runtime_limits is %s, want 5400000 ms", i+1, got)
+		if got := string(qoryMembers(t, j.inputs)["runtime_limits"]); got != `{"inactivity_ms":5400000,"shell_call_max_ms":3600000,"background_calls":true}` {
+			t.Errorf("session %d: qory.runtime_limits is %s, want 5400000 ms and Claude Code's limits", i+1, got)
 		}
 	}
 	if got, ok := qoryMembers(t, r.joins[0].inputs)["previous_session"]; ok {

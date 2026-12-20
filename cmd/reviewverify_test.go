@@ -55,7 +55,7 @@ const verifyStack = "workflows:\n  hello:\n    name: Hello\n    access: write-no
 	"\n  review-changes:\n    name: Review changes\n    access: read\n    review_group: reviewers\n"
 
 // liveLedger keeps the findings of a work item as Qory Apiary does: a raise adds an open
-// finding, a close closes it, and the answer of a post counts the open blocking findings
+// finding, a close_fixed or close_dismissed closes it, and the answer of a post counts the open blocking findings
 // of each stage.
 type liveLedger struct {
 	mu    sync.Mutex
@@ -89,11 +89,12 @@ func (l *liveLedger) post(_ context.Context, body []byte) ([]byte, error) {
 				Severity: e.Severity, Place: *e.Place, Point: e.Point, Problem: e.Problem, Fix: e.Fix, Proof: e.Proof, State: "open",
 				Events: []contracts.FindingEvent{{Kind: "raised", Round: 1, Stage: e.Stage, Actor: actor}}})
 			answer.Created = append(answer.Created, contracts.FindingCreated{Ref: e.Ref, ID: id})
-		case "close_fixed":
+		case "close_fixed", "close_dismissed":
+			state := map[string]string{"close_fixed": "fixed", "close_dismissed": "dismissed"}[e.Kind]
 			for i := range l.got.Findings {
 				if f := &l.got.Findings[i]; f.ID == e.ID {
-					f.State = "fixed"
-					f.Events = append(f.Events, contracts.FindingEvent{Kind: "closed_fixed", Round: 1, Stage: f.Stage, Actor: actor, Reason: e.Reason})
+					f.State = state
+					f.Events = append(f.Events, contracts.FindingEvent{Kind: "closed_" + state, Round: 1, Stage: f.Stage, Actor: actor, Reason: e.Reason})
 				}
 			}
 		}
@@ -133,9 +134,9 @@ func verificationFor(commit, rows, failed string) []byte {
 }
 
 // twoCriteria is a document of check-criteria with the criteria ac-1 and ac-2, and ac-3,
-// removed.
-const twoCriteria = `{"summary":"The price page shows the new price.","criteria":[{"id":"ac-1","text":"The page shows 12.50.","check":"Open the page."},` +
-	`{"id":"ac-2","text":"The footer shows 12.50.","check":"Open the page."},{"id":"ac-3","text":"Old.","check":"None.","removed":{"reason":"Dropped."}}]}`
+// removed, each checked by tests.
+const twoCriteria = `{"summary":"The price page shows the new price.","criteria":[{"id":"ac-1","text":"The page shows 12.50.","check":"Tests"},` +
+	`{"id":"ac-2","text":"The footer shows 12.50.","check":"Tests"},{"id":"ac-3","text":"Old.","check":"Tests","removed":{"reason":"Dropped."}}]}`
 
 // verificationOn is [verificationFor] on version criteria of the acceptance criteria.
 func verificationOn(commit string, criteria int, rows, failed string) []byte {
@@ -154,8 +155,10 @@ type verifyReview struct {
 	// verification is the file of the verification that the stage stored, from the commit
 	// under review; nil stores none.
 	verification func(head string) []byte
-	// exit is the exit status of the locked check.
-	exit int
+	// exit is the exit status of the locked check, and stepExit, when set, that of the
+	// step of each name, such as "step second/ac-1-1".
+	exit     int
+	stepExit func(name string) int
 	// report is the report of code-reviewer, "" for [cleanReport].
 	report string
 	// joined gets the spec of each session as it joins.
@@ -227,7 +230,11 @@ func verifyReviewRun(t *testing.T, l *liveLedger, v verifyReview) (r pushed, joi
 				s.mu.Lock()
 				s.specs = append(s.specs, spec)
 				s.mu.Unlock()
-				return &session.StepResult{Step: 1, ExitCode: v.exit, Output: []byte("checked\n")}, nil
+				exit := v.exit
+				if v.stepExit != nil {
+					exit = v.stepExit(spec.Name)
+				}
+				return &session.StepResult{Step: 1, ExitCode: exit, Output: []byte("checked\n")}, nil
 			}
 		},
 		review: func(p *pushRepo, seen *reviewSeen) {
@@ -752,6 +759,138 @@ func TestTheReviewAfterVerifyReadsTheListOfChangedCheckFiles(t *testing.T) {
 	}
 }
 
+// TestTheFindingOfACriterionHasTheCauseOfItsChecks is a Verify run whose lock has the
+// locked check ac-1-1 and a put_back of the whole repository from the start commit. The
+// check passes on the commit and fails in the put-back copy, and the verification has ac-1
+// as not_met. Verify's session works in the checkout, and the review in another folder,
+// with the step results read-only and no mount of the checkout. The stored finding of ac-1
+// has the row's evidence as its problem, and as its proof the check's line in the put-back
+// copy and the file that the copy put back.
+func TestTheFindingOfACriterionHasTheCauseOfItsChecks(t *testing.T) {
+	l := &liveLedger{}
+	const evidence = "The footer shows 10.00 with the earlier tests."
+	r, joins, p, _, _ := verifyReviewRun(t, l, verifyReview{
+		verification: func(head string) []byte {
+			return verificationFor(head, `{"criterion":"ac-1","state":"not_met","evidence":"`+evidence+`"}`, "")
+		},
+		lock: func(p *pushRepo) string {
+			return fmt.Sprintf(`{"criteria": {"version": 3}, "step_manifest": {"steps": [{"id": "ac-1-1", "command": "sh run.sh", `+
+				`"result_file": "out/ac-1-1.json", "minutes": 5, "read_only": []}], "put_back": {"base": [{"commit": %q}], `+
+				`"folders": [{"path": "."}], "keep": [], "steps": ["ac-1-1"]}}}`, p.first)
+		},
+		stepExit: func(name string) int {
+			if strings.Contains(name, "second/") {
+				return 1
+			}
+			return 0
+		},
+	})
+	r.wantsClose(t, event.StateSucceeded, 0)
+	if len(joins) != 2 || joins[1].seen == nil {
+		t.Fatalf("%d joins, want Verify's session and the review\n%s", len(joins), r.out)
+	}
+	checkout := joins[0].spec.Dir
+	results, _ := joins[0].qory["step_results"].(string)
+	review := joins[1].spec
+	if results == "" || review.Dir == checkout || !slices.Contains(review.Mounts, wall.Mount{Path: results, ReadOnly: true}) ||
+		slices.ContainsFunc(review.Mounts, func(m wall.Mount) bool { return m.Path == checkout || m.Path == results && !m.ReadOnly }) {
+		t.Errorf("the review works in %s with the mounts %+v, want another folder than the checkout %s, and the step results %q read-only",
+			review.Dir, review.Mounts, checkout, results)
+	}
+	var found []contracts.Finding
+	for _, f := range l.got.Findings {
+		if f.Source.Kind == "criterion" && f.Source.Name == "ac-1" {
+			found = append(found, f)
+		}
+	}
+	want := "Locked check ac-1-1 failed with exit status 1 in the put-back copy.\n" +
+		`Files put back to their base for the put-back copy: "earlier.txt".`
+	if len(found) != 1 || found[0].Problem != evidence || found[0].Proof != want {
+		t.Fatalf("the findings of ac-1 are %+v, want one with the problem %q and the proof %q", found, evidence, want)
+	}
+	if len(p.api.verdicts) != 1 || verdictOf(t, p.api.verdicts[0]) != "changes-requested" {
+		t.Errorf("the verdicts are %v, want one changes-requested", p.api.verdicts)
+	}
+}
+
+// TestAChangedCauseReplacesTheFindingInTheNextRound is three Verify runs on one work item
+// whose lock has the locked check ac-1-1 and a put_back, and whose verification has ac-1 as
+// not_met. In rounds 1 and 2 the check passes on the commit and fails in the put-back copy:
+// round 1 raises the finding of ac-1, and round 2, with the same cause, repeats it. In
+// round 3 the check fails on the commit too: the old finding closes as dismissed with "The
+// cause changed.", and a new one has the new cause as its proof.
+func TestAChangedCauseReplacesTheFindingInTheNextRound(t *testing.T) {
+	l := &liveLedger{}
+	notMet := func(head string) []byte {
+		return verificationFor(head, `{"criterion":"ac-1","state":"not_met","evidence":"The footer shows 10.00."}`, "")
+	}
+	lock := func(p *pushRepo) string {
+		return fmt.Sprintf(`{"criteria": {"version": 3}, "step_manifest": {"steps": [{"id": "ac-1-1", "command": "sh run.sh", `+
+			`"result_file": "out/ac-1-1.json", "minutes": 5, "read_only": []}], "put_back": {"base": [{"commit": %q}], `+
+			`"folders": [{"path": "."}], "keep": [], "steps": ["ac-1-1"]}}}`, p.first)
+	}
+	onlySecond := func(name string) int {
+		if strings.Contains(name, "second/") {
+			return 1
+		}
+		return 0
+	}
+	const putBack = "Locked check ac-1-1 failed with exit status 1 in the put-back copy.\n" +
+		`Files put back to their base for the put-back copy: "earlier.txt".`
+	// lastEvents is each event of the newest post as "<kind> <by> <reason>", with the
+	// source of a raise in place of the reason.
+	lastEvents := func() []string {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		var out []string
+		for _, e := range l.posts[len(l.posts)-1].Events {
+			what := e.Reason
+			if e.Source != nil {
+				what = e.Source.Kind + "/" + e.Source.Name
+			}
+			out = append(out, strings.TrimSpace(e.Kind+" "+e.By+" "+what))
+		}
+		return out
+	}
+	// open is the proof of each open finding of ac-1.
+	open := func() []string {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		var out []string
+		for _, f := range l.got.Findings {
+			if f.State == "open" && f.Source.Kind == "criterion" && f.Source.Name == "ac-1" {
+				out = append(out, f.Proof)
+			}
+		}
+		return out
+	}
+	// Each round is a subtest, so each run starts from the test's working folder.
+	for _, round := range []struct {
+		name     string
+		stepExit func(string) int
+		events   []string
+		proof    string
+	}{
+		{"round 1", onlySecond, []string{"raise locked-checks criterion/ac-1"}, putBack},
+		{"round 2, the same cause", onlySecond, []string{"repeat locked-checks"}, putBack},
+		// The check's failure on the commit also raises its finding of the locked check.
+		{"round 3, another cause", func(string) int { return 1 },
+			[]string{"close_dismissed locked-checks The cause changed.", "raise locked-checks criterion/ac-1", "raise locked-checks check/locked-check-ac-1-1"},
+			"Locked check ac-1-1 failed with exit status 1.\nLocked check ac-1-1 failed with exit status 1 in the put-back copy."},
+	} {
+		t.Run(round.name, func(t *testing.T) {
+			r, _, _, _, _ := verifyReviewRun(t, l, verifyReview{verification: notMet, lock: lock, stepExit: round.stepExit})
+			r.wantsClose(t, event.StateSucceeded, 0)
+			if got := lastEvents(); !slices.Equal(got, round.events) {
+				t.Errorf("the events are %q, want %q", got, round.events)
+			}
+			if got := open(); !slices.Equal(got, []string{round.proof}) {
+				t.Errorf("the open findings of ac-1 have the proofs %q, want one with %q", got, round.proof)
+			}
+		})
+	}
+}
+
 // dirMode is the permission bits of the folder dir.
 func dirMode(t *testing.T, dir string) fs.FileMode {
 	t.Helper()
@@ -1021,25 +1160,78 @@ func TestVerifyRunsOnAChangeRequestWithNoAcceptanceCriteria(t *testing.T) {
 }
 
 // TestAVerifyRunWithNoApprovedCriteriaStops is a Verify run that stops before session 1, as
-// its work item has no approved acceptance criteria: one from a ticket with none, one whose
-// change request is named in the ticket, and one that came from a change request and whose
-// criteria wait for approval.
+// its work item came from a change request and its acceptance criteria wait for approval.
 func TestAVerifyRunWithNoApprovedCriteriaStops(t *testing.T) {
-	source := func(why string) func(*pushRepo) string {
-		return func(p *pushRepo) string { _, head := changeRequestWork(t, p, why); return head }
+	v := verifyReview{draft: true, verification: nothingToCheck, work: func(p *pushRepo) string {
+		_, head := changeRequestWork(t, p, "source")
+		return head
+	}}
+	r, joins, _, _, _ := verifyReviewRun(t, &liveLedger{}, v)
+	r.wantsClose(t, event.StateFailed, 1)
+	wants(t, r.out, "Approve a version of the artifact this workflow needs, then take the work item in again.")
+	if len(joins) != 0 || slices.Contains(r.calls, "setup") {
+		t.Errorf("%d sessions joined and the calls are %q, want none and no setup", len(joins), r.calls)
 	}
-	for name, v := range map[string]verifyReview{
-		"a ticket":                             {noCriteria: true},
-		"a ticket that names a change request": {noCriteria: true, work: source("named")},
-		"a change request with a draft":        {draft: true, work: source("source")},
+}
+
+// demoCriteria is a document of check-criteria whose criteria a demo or a person checks:
+// ac-1 by a demo, ac-2 by a person, and ac-3, checked by tests, removed.
+const demoCriteria = `{"summary":"The price page shows the new price.","criteria":[{"id":"ac-1","text":"The page shows 12.50.","check":"Demo: Open the page"},` +
+	`{"id":"ac-2","text":"The price reads well.","check":"Person"},{"id":"ac-3","text":"Old.","check":"Tests","removed":{"reason":"Dropped."}}]}`
+
+// TestVerifyRunsNoStepsWhenNoCriterionNeedsATest is a Verify run of a ticket: with no
+// acceptance criteria, as on the fast track, also when the ticket names a change request,
+// and with criteria that a demo or a person checks, no step runs and neither session has
+// qory.step_results; with a criterion that tests check, the locked check runs as before.
+// The review reads the base of the pull-request version. With criteria, the verification
+// must list each live criterion of the approved version 3 in the launch snapshot, the
+// version the steps would pin.
+func TestVerifyRunsNoStepsWhenNoCriterionNeedsATest(t *testing.T) {
+	both := `{"criterion":"ac-1","state":"met","evidence":"The demo shows it."},{"criterion":"ac-2","state":"person","evidence":"A person reads it."}`
+	for name, c := range map[string]struct {
+		v      verifyReview
+		steps  int
+		points []string
+	}{
+		"no criteria": {v: verifyReview{noCriteria: true, verification: nothingToCheck}},
+		"no criteria, a change request named": {v: verifyReview{noCriteria: true, verification: nothingToCheck, work: func(p *pushRepo) string {
+			changeRequestWork(t, p, "named")
+			return verifyWork(t, p, true)
+		}}},
+		"a demo and a person": {v: verifyReview{criteriaDoc: demoCriteria, verification: func(head string) []byte { return verificationFor(head, both, "") }}},
+		"a criterion left out": {v: verifyReview{criteriaDoc: demoCriteria, verification: allMet},
+			points: []string{"locked-checks: Acceptance criterion ac-2 was not verified."}},
+		"another version": {v: verifyReview{criteriaDoc: demoCriteria, verification: func(head string) []byte { return verificationOn(head, 2, both, "") }},
+			points: []string{"verification: " + "Verify stored no verification of the newest acceptance criteria."}},
+		"a criterion for tests": {v: verifyReview{verification: allMet}, steps: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
-			v.verification = nothingToCheck
-			r, joins, _, _, _ := verifyReviewRun(t, &liveLedger{}, v)
-			r.wantsClose(t, event.StateFailed, 1)
-			wants(t, r.out, "Approve a version of the artifact this workflow needs, then take the work item in again.")
-			if len(joins) != 0 || slices.Contains(r.calls, "setup") {
-				t.Errorf("%d sessions joined and the calls are %q, want none and no setup", len(joins), r.calls)
+			l := &liveLedger{}
+			r, joins, p, head, s := verifyReviewRun(t, l, c.v)
+			r.wantsClose(t, event.StateSucceeded, 0)
+			if len(joins) != 2 || joins[1].seen == nil {
+				t.Fatalf("%d joins, want Verify's session and the review\n%s", len(joins), r.out)
+			}
+			ran := 0
+			if s != nil {
+				ran = len(s.specs)
+			}
+			_, hasResults := joins[0].qory["step_results"]
+			if ran != c.steps || hasResults != (c.steps > 0) {
+				t.Errorf("%d steps ran and session 1 has qory.step_results %v, want %d", ran, hasResults, c.steps)
+			}
+			if seen := joins[1].seen; seen.commit != head || !strings.Contains(seen.diff, "+++ b/earlier.txt") {
+				t.Errorf("the review reads %s with the diff %q, want %s from the version's base", seen.commit, seen.diff, head)
+			}
+			if got := l.points(); !slices.Equal(got, c.points) {
+				t.Errorf("the raises are %q, want %q", got, c.points)
+			}
+			verdict := "passed"
+			if len(c.points) > 0 {
+				verdict = "changes-requested"
+			}
+			if len(p.api.verdicts) != 1 || verdictOf(t, p.api.verdicts[0]) != verdict {
+				t.Errorf("the verdicts are %v, want one %s", p.api.verdicts, verdict)
 			}
 		})
 	}

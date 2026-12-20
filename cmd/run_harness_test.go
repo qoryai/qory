@@ -2,18 +2,20 @@ package cmd_test
 
 import (
 	"encoding/json"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/qoryai/forager/contracts"
 	"github.com/qoryai/forager/event"
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/forager/wall"
 
 	"github.com/qoryai/qory/cmd"
 	"github.com/qoryai/qory/internal/checkout"
-	"github.com/qoryai/qory/internal/render/codex"
 	"github.com/qoryai/qory/internal/report"
 )
 
@@ -437,7 +439,7 @@ func joinsNoting(t *testing.T, specs *[]session.SessionSpec) {
 func etcCodexMounts(spec session.SessionSpec) []wall.Mount {
 	var out []wall.Mount
 	for _, m := range spec.Mounts {
-		if m.Target == codex.SystemInWall || strings.HasPrefix(m.Target, codex.SystemInWall+"/") {
+		if m.Target == "/etc/codex" || strings.HasPrefix(m.Target, "/etc/codex/") {
 			out = append(out, m)
 		}
 	}
@@ -502,5 +504,41 @@ func TestAWalledCodexRunBindsEtcCodex(t *testing.T) {
 		if len(specs[i].Setup) != 0 || len(specs[i].SetupRunner) != 0 {
 			t.Errorf("%s has a setup: %q through %q", name, specs[i].Setup, specs[i].SetupRunner)
 		}
+	}
+}
+
+// TestAWalledCodexRunBindsAtTheDescriptorsSystemFolders is a walled Codex run on a machine
+// whose descriptor of Codex lists a second system_config folder: the session mounts
+// etc-codex read-only at the first and etc-codex-2 at the second, two folders, since
+// Forager refuses two mounts with a target that share a path.
+func TestAWalledCodexRunBindsAtTheDescriptorsSystemFolders(t *testing.T) {
+	exportingCheckout(t, fakeRuntime(t))
+	t.Setenv("QORY_RUN_KEY", "")
+	shipped, err := fs.ReadFile(contracts.FS, "runtimes/codex/descriptor.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	descriptor := strings.Replace(string(shipped), "\nsystem_config: [/etc/codex]\n", "\nsystem_config: [/etc/codex, /opt/codex-system]\n", 1)
+	if descriptor == string(shipped) {
+		t.Fatal("the shipped descriptor of Codex has no line system_config: [/etc/codex]")
+	}
+	writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", cmd.DescriptorsDir, "codex.yaml"), descriptor)
+	walledForager(t)
+	var specs []session.SessionSpec
+	joinsNoting(t, &specs)
+	if out, err := run(t, "run", "codex", "--", "hi"); err != nil || len(specs) != 1 {
+		t.Fatalf("a walled Codex run: %v (exit %d)\n%s", err, cmd.ExitCode(err), out)
+	}
+	var bound []string
+	for _, m := range specs[0].Mounts {
+		if strings.HasPrefix(filepath.Base(m.Path), "etc-codex") {
+			if !m.ReadOnly {
+				t.Errorf("%s at %s is writable", m.Path, m.Target)
+			}
+			bound = append(bound, filepath.Base(m.Path)+" "+m.Target)
+		}
+	}
+	if want := []string{"etc-codex /etc/codex", "etc-codex-2 /opt/codex-system"}; !slices.Equal(bound, want) {
+		t.Errorf("the folders of system settings are bound as %q, want %q", bound, want)
 	}
 }

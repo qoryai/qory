@@ -1,6 +1,8 @@
 package cmd_test
 
 import (
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -53,6 +55,10 @@ func TestALocalRunWithAFaultFilePushesNothingAndEndsHarnessInvalid(t *testing.T)
 			if state, reason, _ := exitedOf(t, root); state != "failed" || reason != "harness_invalid" {
 				t.Errorf("the record's run.exited is %s, %q, want failed, harness_invalid", state, reason)
 			}
+			// core is a path module of the checkout here, so it is the workspace's.
+			if got := exitedFaultOf(t, root); got != `{"from":"workspace","module":"core"}` {
+				t.Errorf("the record's run.exited has the fault %s, want core from workspace", got)
+			}
 		})
 	}
 }
@@ -82,4 +88,34 @@ func TestALocalRunWithAFaultFileKeepsTheEndOfASessionThatTimedOut(t *testing.T) 
 	if state, reason, _ := exitedOf(t, root); state != "cancelled" || reason != "timeout" {
 		t.Errorf("the record's run.exited is %s, %q, want cancelled, timeout", state, reason)
 	}
+	if got := exitedFaultOf(t, root); got != "" {
+		t.Errorf("the record's run.exited has the fault %s, want none", got)
+	}
+}
+
+// exitedFaultOf is the fault of the run.exited in the record of the one run of the checkout
+// at root, as JSON, and "" for none.
+func exitedFaultOf(t *testing.T, root string) string {
+	t.Helper()
+	runs, err := os.ReadDir(runsDir(t, root))
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("the runs: %v, %v", runs, err)
+	}
+	b, err := os.ReadFile(filepath.Join(runsDir(t, root), runs[0].Name(), "session.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		var ev struct {
+			Type string `json:"type"`
+			Data struct {
+				Fault json.RawMessage `json:"fault"`
+			} `json:"data"`
+		}
+		if json.Unmarshal([]byte(line), &ev) == nil && ev.Type == "dev.qory.run.exited" {
+			return string(ev.Data.Fault)
+		}
+	}
+	t.Fatalf("no run.exited in the record:\n%s", b)
+	return ""
 }

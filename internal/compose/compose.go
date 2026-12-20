@@ -202,6 +202,12 @@ type Result struct {
 	// order. The runtime's renderer checks each one, so a hook that its program cannot
 	// read is found by its module and its place in that module's file.
 	HooksFragments map[string][]HooksFragment
+	// CheckoutFragments are, per runtime and per target file, the settings fragments of
+	// the modules that a checkout's qory.yaml adds to the stack it extends, as decoded,
+	// before the merge, in module order; nil when the compose extends no stack or no such
+	// module ships a fragment. They are also merged into Settings. A renderer reads them
+	// to keep what the checkout allows beside the stack's [stack.Stack.AllowedSkills].
+	CheckoutFragments map[string]map[string][]map[string]any
 	// MCP contains the composed MCP servers by name, each the object its module's
 	// mcp/<name>.json contains, with every $QORY_HARNESS_HOME as written, before
 	// substitution. [Result.MCPFor] renders it for a home.
@@ -583,7 +589,7 @@ func ComposeWith(p *stack.Stack, opts Options) (_ *Result, err error) {
 				if beforeMerge != nil {
 					beforeMerge(path)
 				}
-				if err := mergeFile(res, runtime, file, path, name, opts.Env, readFile); err != nil {
+				if err := mergeFile(res, runtime, file, path, name, opts.Env, readFile, !pl.Base && opts.Base != nil); err != nil {
 					return nil, module.Prefixed("module "+shown(name), err)
 				}
 			}
@@ -1921,7 +1927,7 @@ func collisions(owners map[string][]string, modules []Module, base *Base, checko
 // A key path another module set to a different value is an error, unless it is env.<NAME>
 // and decided lists NAME: the configuration's value is written then, whatever the
 // fragments set.
-func mergeFile(res *Result, runtime, file, path, modName string, decided map[string]string, readFile func(string) ([]byte, error)) error {
+func mergeFile(res *Result, runtime, file, path, modName string, decided map[string]string, readFile func(string) ([]byte, error), checkout bool) error {
 	data, err := readFile(path)
 	if err != nil {
 		return exports.ReadErrorOf("the settings fragment of module "+shown(modName), path, err)
@@ -1944,6 +1950,15 @@ func mergeFile(res *Result, runtime, file, path, modName string, decided map[str
 	default:
 		return exports.Refuse(fmt.Sprintf("Rename the settings fragment of module %s to end in .json or .toml.", shown(modName)),
 			"The file is "+exports.HidePath(path)+".")
+	}
+	if checkout {
+		if res.CheckoutFragments == nil {
+			res.CheckoutFragments = map[string]map[string][]map[string]any{}
+		}
+		if res.CheckoutFragments[runtime] == nil {
+			res.CheckoutFragments[runtime] = map[string][]map[string]any{}
+		}
+		res.CheckoutFragments[runtime][file] = append(res.CheckoutFragments[runtime][file], src)
 	}
 	if hooks, ok := src["hooks"]; ok && hookFiles[runtime+"/"+file] {
 		if res.HooksFragments == nil {

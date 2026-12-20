@@ -526,7 +526,10 @@ type Nowhere struct {
 	OnClose func(session.Outcome)
 	// OnCloseOutputs, when not nil, gets the outputs of each close, nil for a Close.
 	OnCloseOutputs func([]string)
-	AtGateway      bool
+	// OnCloseFault, when not nil, gets the fault of each close, nil for a Close or a
+	// CloseWithOutputs.
+	OnCloseFault func(*session.Fault)
+	AtGateway    bool
 	// GatewayServer, when not nil, is the fake Qory Apiary that the gateway of AtGateway reports
 	// each run to and takes each run's configuration from; nil starts it with none.
 	GatewayServer *gateway.Server
@@ -1399,8 +1402,20 @@ func (n *nowhere) Close(ctx context.Context, out session.Outcome) (*session.Clos
 }
 
 func (n *nowhere) CloseWithOutputs(ctx context.Context, out session.Outcome, outputs []string) (*session.Closed, error) {
+	return n.closeWith(ctx, out, outputs, nil)
+}
+
+func (n *nowhere) CloseWithFault(ctx context.Context, out session.Outcome, fault session.Fault) (*session.Closed, error) {
+	return n.closeWith(ctx, out, nil, &fault)
+}
+
+// closeWith is CloseWithOutputs and CloseWithFault: a nil fault is none.
+func (n *nowhere) closeWith(ctx context.Context, out session.Outcome, outputs []string, fault *session.Fault) (*session.Closed, error) {
 	if n.values.OnCloseOutputs != nil {
 		n.values.OnCloseOutputs(outputs)
+	}
+	if n.values.OnCloseFault != nil {
+		n.values.OnCloseFault(fault)
 	}
 	if n.open != nil {
 		n.open.Exit("cancelled", -1)
@@ -1411,7 +1426,13 @@ func (n *nowhere) CloseWithOutputs(ctx context.Context, out session.Outcome, out
 		return nil, n.values.CloseErr
 	}
 	if n.at != nil {
-		closed, err := n.at.run.CloseWithOutputs(ctx, out, outputs)
+		var closed *session.Closed
+		var err error
+		if fault != nil {
+			closed, err = n.at.run.CloseWithFault(ctx, out, *fault)
+		} else {
+			closed, err = n.at.run.CloseWithOutputs(ctx, out, outputs)
+		}
 		_, endErr := n.at.g.Close(ctx)
 		return closed, errors.Join(err, endErr)
 	}

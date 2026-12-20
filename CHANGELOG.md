@@ -36,6 +36,9 @@ release may change what an existing document does, and states it under Upgrading
   may have `sensitive_areas`, each an `area` and the changed `files` in it. A criterion
   that could not be checked is `not_met`. The review after Verify raises no finding for a
   `person` row, and closes the open finding of its criterion.
+- A `qory-stack.yaml` may list `allowed_skills`, the harness skills a run may load on every
+  runtime: skill names, or `["*"]` for all. Without it, the `Skill(harness:<name>)` rules
+  of the Claude Code settings decide, as before.
 - A session's `inputs.json` has `qory.install`, the checkout's `commands.install`, which the
   harness runs in the agent's container once per session, before its first check. It is
   `""` when the checkout sets none.
@@ -43,7 +46,17 @@ release may change what an existing document does, and states it under Upgrading
   model of the session, absent when the harness sets none; `qory.agent_models`, the model
   of each agent whose tier's model the runtime writes into it; and `qory.parsers_path`,
   the folder of the parser packages in the agent image.
+- A session's `inputs.json` has `qory.runtime_limits.shell_call_max_ms` and
+  `qory.runtime_limits.background_calls`, the `limits` of the session's runtime in its
+  Forager descriptor, beside `inactivity_ms`. Claude Code has 3600000 and `true`, Codex
+  `background_calls` `true` alone.
+- The launch of a runtime whose Forager descriptor has a shell-call cap sets the cap's
+  variable: Claude Code's `BASH_MAX_TIMEOUT_MS` is 3600000, in place of a value that a
+  module's settings set.
 - The agent image has the Node package `yaml` 2.9.1 in `/opt/qory/parsers`.
+- The agent image has `web-tree-sitter` 0.27.3 in `/opt/qory/parsers` and the grammars of
+  Go, Rust, Java, C#, Ruby, PHP, Kotlin and Swift in `/opt/qory/parsers/grammars`, which a
+  session's `inputs.json` has as `qory.code_grammars`.
 - `contracts/harness/v1/forges.json` lists the forges qory knows, github.com, gitlab.com
   and codeberg.org, each with its kind, name, command line program, repository path rules
   and release download address. See The forges in `contracts/harness/v1/README.md`.
@@ -182,10 +195,15 @@ release may change what an existing document does, and states it under Upgrading
   reads it; the image of the after step needs `setsid` for them. See [The full
   suite](docs/run.md#the-full-suite). A locked check whose `repository` is a folder's
   `name` runs in that folder.
-- Verify and its review run on a change request that a person made and that has no
-  acceptance criteria. Such a run has no steps before the session, and its verification
-  needs no criterion and no `criteria_version`. See [A change request with no acceptance
-  criteria](docs/run.md#a-change-request-with-no-acceptance-criteria).
+- Verify runs no steps before its session for a work item with no acceptance criteria,
+  such as one on the fast track or a person's change request, and for one whose criteria
+  a person or a demo checks: each criterion that is not removed has the `check` `Person`
+  or `Demo: <title>`. With no criteria, the verification needs no criterion and no
+  `criteria_version`; otherwise it lists each criterion of the approved version. See [A
+  work item that needs no locked check](docs/run.md#a-work-item-that-needs-no-locked-check).
+  The `check` of a criterion in the [acceptance criteria
+  format](contracts/harness/v1/README.md#the-acceptance-criteria-format) is exactly
+  `Tests`, `Person` or `Demo: <title>`, and other text fails the schema.
 - A point of a `changes-requested` verdict may have the action `go_back`, a new action of the
   [verdict format](contracts/harness/v1/README.md#the-verdict-format): the work goes back
   to the start of its stage where the process allows it; elsewhere the point counts as
@@ -247,6 +265,12 @@ release may change what an existing document does, and states it under Upgrading
   qory then pushes nothing, stores no output and ends the run `failed` with
   `harness_invalid`, with the harness's reason in the run's log. See [A fault file of the
   harness](docs/run.md#a-fault-file-of-the-harness).
+- `fault.json` requires `module`, the name of the module whose code wrote the file, and
+  the fault's line in the run's log shows that module before the reason. A session's
+  `inputs.json` has `qory.workflow.module`, the module of the workflow's skill or command,
+  for the session's agent to write there. A run that ends on the file has `fault` in its
+  `dev.qory.run.exited`: the module, and whether it comes from the Qory harness or the
+  workspace.
 - A push check gets the work item's `stage` in `stage.json`, beside `notes.json`, byte
   for byte as the run API returned it. qory writes no `stage.json` when the response has
   no `stage`, or a `stage` that is `null`. See [Commands of a work
@@ -512,6 +536,8 @@ release may change what an existing document does, and states it under Upgrading
   only when `matrix` has the criterion as `met` or `person`; the others close as fixed in
   a later round that no longer has their cause. A review session that recorded a verdict
   and left no report gets no round and none of these findings.
+- A finding of a criterion that is not met has [its
+  cause](docs/run.md#the-cause-of-a-criterion-that-is-not-met) in its proof.
 - In a run with steps before the session, qory judges each acceptance criterion from the
   results of both passes, on the commit and in the put-back copy, and keeps the judgement
   where no session can write. A step is of the criterion that its id names, such as
@@ -1684,6 +1710,20 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
+- `qory run` installs a runtime from the `install` block of its Forager descriptor: the npm
+  package and dist-tag, each platform's package and version suffix, and where the program
+  is in the tarball. qory names no runtime in its code, so a runtime with the block
+  installs with no change to qory. Claude Code and Codex install from the same packages
+  as before.
+- qory reads each runtime's folders and variables from Forager's runtime descriptors, not
+  from names fixed in qory's code. A walled run of Claude Code removes the image's values
+  of the variables with its descriptor's `env_prefixes` and of the ones its
+  `secrets.denies` lists, and stops on an image with a folder of its `system_config`. A
+  run's build checks the image for the run's runtime the same way, also an environment
+  image it starts from that an earlier run built. A walled Codex run binds its hooks'
+  folder at each folder of Codex's `system_config`, and stops when the descriptor lists
+  none. A review's reports folder may have no part that is one of the review runtime's
+  `protected_folders`, `.codex` on Codex.
 - `qory run pool` checks the cloud metadata service with qory's Linux build, the runs'
   helper, mounted into the container of `wall.image`, in place of node. A pool whose
   `wall.image` has no node, such as `python:3.13-slim`, claims runs.

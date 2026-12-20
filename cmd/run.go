@@ -56,6 +56,7 @@ import (
 	"github.com/qoryai/qory/internal/runcopy"
 	"github.com/qoryai/qory/internal/runtemp"
 	"github.com/qoryai/qory/internal/runtimeinstall"
+	"github.com/qoryai/qory/internal/runtimelist"
 	"github.com/qoryai/qory/internal/secretmask"
 	"github.com/qoryai/qory/internal/source"
 	"github.com/qoryai/qory/internal/stack"
@@ -811,19 +812,24 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// the run closes with: the abort of a merge of the base that is still in progress,
 			// see [baseMerge.atClose], which can change it.
 			var beforeClose func(*session.Outcome)
-			// closeRun closes the run with out, and returns what the close came to, nil when
+			// closeRunWith closes the run with out, and returns what the close came to, nil when
 			// it failed, which Forager's line says, and the outcome it closed with: out, or
-			// failed after an abort at the close that failed. outputs, the names of the outputs
-			// that failed qory's check, go with the close when it is outputs_invalid.
-			closeRun := func(out session.Outcome, outputs ...string) (*session.Closed, session.Outcome) {
+			// failed after an abort at the close that failed. fault, the module that wrote a
+			// fault file that qory read, goes with the close when it is harness_invalid, and
+			// outputs, the names of the outputs that failed qory's check, when it is
+			// outputs_invalid. One close has one reason, so it never has both.
+			closeRunWith := func(out session.Outcome, fault *contracts.RunFault, outputs []string) (*session.Closed, session.Outcome) {
 				if beforeClose != nil {
 					beforeClose(&out)
 				}
 				var closed *session.Closed
 				var err error
-				if len(outputs) > 0 && out.Reason == string(contracts.EndCodeOutputsInvalid) {
+				switch {
+				case fault != nil && out.Reason == string(contracts.EndCodeHarnessInvalid):
+					closed, err = run.CloseWithFault(ctx, out, session.Fault{Module: fault.Module, From: fault.From})
+				case len(outputs) > 0 && out.Reason == string(contracts.EndCodeOutputsInvalid):
 					closed, err = run.CloseWithOutputs(ctx, out, outputs)
-				} else {
+				default:
 					closed, err = run.Close(ctx, out)
 				}
 				if err != nil {
@@ -834,6 +840,10 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					dropKeptRunKey(spec.RunID, said)
 				}
 				return closed, out
+			}
+			// closeRun is closeRunWith with no fault and with outputs.
+			closeRun := func(out session.Outcome, outputs ...string) (*session.Closed, session.Outcome) {
+				return closeRunWith(out, nil, outputs)
 			}
 			name := ""
 			// copied is the copy that a walled run with no run code, or a read run with a setup,
@@ -944,9 +954,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// snapshot. steps is the plan of the steps before session 1, see
 			// [planSteps], nil before hostWork made it, stepResults the folder of the steps'
 			// results, "" before stepsWork filled it, and stepsTook the time the steps took,
-			// which session 1's time limit leaves out. noCriteria is whether stepsBefore has no
-			// steps to run, as the work item came from a change request and has no acceptance
-			// criteria, see [planSteps].
+			// which session 1's time limit leaves out. unlocked is the acceptance criteria that
+			// the run reads when stepsBefore has no steps to run, as the work item needs no
+			// locked check, nil otherwise, see [planSteps].
 			var stepsBefore *stack.BeforeSession
 			var snapshotPlans []string
 			var steps *stepsPlan
@@ -955,7 +965,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// stepsWork made it, see [notMetCriteria].
 			var notMet map[string]string
 			var stepsTook time.Duration
-			var noCriteria bool
+			var unlocked *criteriaVersion
 			// laterSteps is whether the session that starts is a later session whose
 			// workflow declares before_session and reads the results of the steps before
 			// session 1, see [beforeSessionLater]. A review join gets them from its plan.
@@ -972,6 +982,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// credentials is qory.credential_variables of the session that prepareLaunch
 			// prepares, see [sessionCredentialVariables].
 			var credentials []string
+			// sessionReport is the report of the compose of the session that prepareLaunch
+			// prepared last, which [readFault] maps the module of a fault file by.
+			var sessionReport report.Report
 			// promptStarted is the workflow the prompt of a run with no run code starts,
 			// empty when it starts none.
 			var promptStarted string
@@ -1000,7 +1013,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				q.Install = q.Commands.Install
 				q.BranchBase = branchBase(branch)
 				q.MergeStart, q.UnfinishedMergeCommits = mergeInputs(branch)
-				q.RuntimeLimits = runtimeLimitsOf(inactivity)
+				q.RuntimeLimits = runtimeLimitsOf(inactivity, q.Runtime)
 				q.PreviousSession = previous
 				q.CredentialVariables = credentials
 				if len(shapes) > 0 {
@@ -1139,6 +1152,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				hookHomes = c.hookHomes
 				// The report on disk can be another run's by now, so the run reads what it composed.
 				rep, harness, workflows := c.rep, c.harness, c.workflows
+				sessionReport = rep
 				if !later {
 					composing.launched, composing.launchedConf = &rep, &c.conf
 					// The build's seed step gets the variables the modules export, as the
@@ -1176,10 +1190,10 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					// The steps before a session run before session 1 alone, behind the docker
 					// wall with the setup outside: anything else stops here, before the setup. A
 					// later session whose workflow declares them reads the results of session 1's.
-					if err := beforeSessionLater(workflows, fromCode.workflow, n, stepsRan{stepsBefore, stepResults, commitsOf(steps), noCriteria}, branch); err != nil {
+					if err := beforeSessionLater(workflows, fromCode.workflow, n, stepsRan{stepsBefore, stepResults, commitsOf(steps), unlocked != nil}, branch); err != nil {
 						return false, err
 					}
-					laterSteps = later && !noCriteria && workflows[fromCode.workflow].BeforeSession != nil &&
+					laterSteps = later && unlocked == nil && workflows[fromCode.workflow].BeforeSession != nil &&
 						!joinsAsReview(workflows, fromCode.workflow, accessOf(fromCode, workflows), level)
 					if !later {
 						if err := beforeSessionWall(&spec, workflows, fromCode.workflow, true); err != nil {
@@ -1237,7 +1251,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					// pushed commits, so it writes it once its outbox is known.
 					inputsPending = qoryInputs{HarnessExtensions: rep.Extensions, Commands: c.conf.Commands, Outputs: fromCode.outputs(types), Fetch: c.res.Fetch}
 					if fromCode != nil {
-						inputs := newWorkflowInputs(workflows, fromCode.workflow)
+						inputs := newWorkflowInputs(workflows, rep, fromCode.workflow)
 						inputsPending.Workflow = &inputs
 					}
 					// A later session of a workflow with steps before it reads the results at
@@ -1307,8 +1321,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if !dispatched {
 					inputsPending = qoryInputs{HarnessExtensions: rep.Extensions, Commands: c.conf.Commands, Fetch: c.res.Fetch}
 				}
-				// Every session's inputs.json has its runtime, its models and the parsers' folder.
-				inputsPending.Runtime, inputsPending.Model, inputsPending.ParsersPath = name, rep.Target.Model, parsersPath
+				// Every session's inputs.json has its runtime, its models and the folders of the
+				// parsers and the grammars.
+				inputsPending.Runtime, inputsPending.Model, inputsPending.ParsersPath, inputsPending.CodeGrammars = name, rep.Target.Model, parsersPath, codeGrammars
 				if inputsPending.AgentModels, err = agentModels(c.res, renderer, rep.Target.Runtimes); err != nil {
 					return false, input(err)
 				}
@@ -1319,7 +1334,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				// machine's Docker.
 				if fromCode == nil {
 					if workflow, ok := promptWorkflow(renderer, rep, workflows, extra); ok {
-						inputs := newWorkflowInputs(workflows, workflow)
+						inputs := newWorkflowInputs(workflows, rep, workflow)
 						inputsPending.Workflow = &inputs
 						promptStarted = workflow
 						spec.Docker = walled && !workflowReadsOnly(workflows, workflow) && (&stack.Stack{Workflows: workflows}).DockerOf(workflow)
@@ -1392,7 +1407,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					setup := reviewJoinSetup{
 						run: run, spec: &spec, workflow: fromCode.workflow, root: at.root, cwd: cwd, home: at.home,
 						branch: branch, in: in, suite: lastSuite, starts: lastStarts, folderCommands: fromCode.folderCommands(), noTest: commands.Test == "", copied: copied != nil,
-						number: n, runtime: name, findings: findings, res: c.res,
+						number: n, runtime: name, descriptor: rt, findings: findings, res: c.res,
 					}
 					plan, err := (*reviewJoinPlan)(nil), error(nil)
 					// The types have the send of the run documents, not of the harness's
@@ -1403,7 +1418,8 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					setup.target = fromCode.targetRef
 					if level == stack.AccessWriteNoPush {
 						setup.snapshot, setup.targetVersion = fromCode.snapshot, fromCode.target.Version
-						setup.steps, setup.stepResults, setup.noCriteria, setup.notMet = steps, stepResults, noCriteria, notMet
+						setup.steps, setup.stepResults, setup.unlocked, setup.notMet = steps, stepResults, unlocked, notMet
+						setup.fromChangeRequest = fromCode.fromChangeRequest()
 						plan, err = planVerifyReview(stepCtx, setup)
 					} else {
 						plan, err = planReviewJoin(stepCtx, setup)
@@ -1519,6 +1535,10 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					}
 				}
 				spec.Runtime, spec.Command, spec.Args, spec.Declared, spec.Harness = rt, launch.Command, launchArgs, rep.Hosts(), harness
+				// The build checks the image for the first session's runtime.
+				if !later && building != nil {
+					building.runtimes = []runtimelist.Runtime{buildRuntime(rt)}
+				}
 				spec.LaunchFixed, spec.LaunchDefaults, spec.HarnessHome = launch.Fixed, launch.Defaults, launch.HarnessHome
 				// A later session on a runtime with no agent home has no transcript link.
 				link = transcriptLink{}
@@ -1644,7 +1664,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 							_ = os.Remove(root)
 						}
 					})
-					mounts, err := walledCodexHome(root, home.dir, at.root, s.Dir, s.Args, true, codexFrom)
+					mounts, err := walledCodexHome(root, home.dir, at.root, s.Dir, s.Args, true, codexFrom, systemConfig(s.Runtime))
 					if err != nil {
 						return session.SessionSpec{}, done, err
 					}
@@ -1974,15 +1994,15 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				// now, before the setup or a session can write a checkout's .git.
 				if stepsBefore != nil {
 					enter(stepStepSources)
-					p, err := planSteps(setupCtx, stepsSetup{
+					p, criteria, err := planSteps(setupCtx, stepsSetup{
 						run: run, branch: branch, cwd: cwd, in: in, snapshot: startSnapshot,
 						plans: snapshotPlans, written: fromCode.writtenTypes(), workflow: fromCode.workflow,
-						before: *stepsBefore, fromChangeRequest: fromCode.fromChangeRequest(), runLimit: timeout,
+						before: *stepsBefore, runLimit: timeout,
 					})
 					if err != nil {
 						return &runLineError{err}
 					}
-					steps, noCriteria = p, p == nil
+					steps, unlocked = p, criteria
 					if p != nil {
 						cleanups = append(cleanups, p.removeClones)
 					}
@@ -2059,7 +2079,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					})
 					codexRoot = d.Root()
 				}
-				mounts, err := walledCodexHome(codexRoot, at.home, checkout, spec.Dir, spec.Args, readOnly, codexFrom)
+				mounts, err := walledCodexHome(codexRoot, at.home, checkout, spec.Dir, spec.Args, readOnly, codexFrom, systemConfig(spec.Runtime))
 				if err != nil {
 					return &runLineError{codeLine(err)}
 				}
@@ -2930,9 +2950,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if !reviewJoin && err == nil && res != nil && !res.RunClosed {
 					switch {
 					case outputs != nil:
-						sessionFault = readFault(outputs.root, textFaultPushed)
+						sessionFault = readFault(outputs.root, textFaultPushed, sessionReport)
 					case copied != nil && copied.submits:
-						sessionFault = readFault(copied.dir.Work(), textFaultLocal)
+						sessionFault = readFault(copied.dir.Work(), textFaultLocal, sessionReport)
 					}
 				}
 				if sessionFault == nil {
@@ -3267,7 +3287,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					out = faultOutcome(out)
 				}
 			}
-			closed, closedAs := closeRun(out, failedOutputs(pushErr)...)
+			// The close gets the module of a fault file that the push step or the local run
+			// ended on, see [runFaultOf].
+			closed, closedAs := closeRunWith(out, runFaultOf(pushErr, fault), failedOutputs(pushErr))
 			// Nothing of the copy comes back when a process of the run could have written it past
 			// its session's end: a close that failed may leave a container, and with WallKept
 			// a container of the run could not be removed at some point of the run.
@@ -3571,6 +3593,9 @@ type openedRun interface {
 	// CloseWithOutputs is Close that also writes outputs, the names of the outputs that failed
 	// qory's check, for a run that closes outputs_invalid; see [session.Run.CloseWithOutputs].
 	CloseWithOutputs(ctx context.Context, out session.Outcome, outputs []string) (*session.Closed, error)
+	// CloseWithFault is Close that also writes fault, the module that wrote a fault file that
+	// qory read, for a run that closes harness_invalid; see [session.Run.CloseWithFault].
+	CloseWithFault(ctx context.Context, out session.Outcome, fault session.Fault) (*session.Closed, error)
 	// StartStep starts a step of the run's host work, of kind fetch, compose, push, machine
 	// or copy.
 	StartStep(kind, name string) (hostStep, error)
@@ -6075,6 +6100,7 @@ func resolveLaunch(rep report.Report, conf config.Config, runtime, home string) 
 	if err != nil {
 		return "", render.Launch{}, input(err)
 	}
+	launch = withShellCallCap(launch, limitsIn(foragerList, name))
 	return name, withRunEffort(launch, name, rep.Target.Effort), nil
 }
 

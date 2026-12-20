@@ -107,9 +107,6 @@ type stepsSetup struct {
 	plans, written []string
 	workflow       string
 	before         stack.BeforeSession
-	// fromChangeRequest is whether the work item came from a change request of the run's
-	// documents, see [codeRun.fromChangeRequest].
-	fromChangeRequest bool
 	// runLimit is the run's time limit, 0 for none.
 	runLimit time.Duration
 }
@@ -123,9 +120,12 @@ type stepsSetup struct {
 // source, the checkout gets the history down to its put_back.base and, in the run's
 // repository, the lock's commit, see [fetchBaseHistory].
 //
-// The plan is nil, with no error, for a work item that came from a change request and has
-// no acceptance criteria, see [noCriteria]: it has no lock, so the run has no steps.
-func planSteps(ctx context.Context, s stepsSetup) (*stepsPlan, error) {
+// The plan is nil, and unlocked is the acceptance criteria that the run reads, for a work
+// item that needs no locked check: one with no acceptance criteria, see [noCriteria], such
+// as one on the fast track or from a person's change request, and one whose criteria a
+// person or a demo checks, with no check Tests, see [untestedCriteria]. It has no lock, so
+// the run has no steps.
+func planSteps(ctx context.Context, s stepsSetup) (*stepsPlan, *criteriaVersion, error) {
 	var client *runapi.Client
 	if hasRunAPI(s.run) {
 		httpClient, base, err := s.run.RunAPI()
@@ -133,56 +133,61 @@ func planSteps(ctx context.Context, s stepsSetup) (*stepsPlan, error) {
 			client, err = runapi.New(base, httpClient)
 		}
 		if err != nil {
-			return nil, lockReadFailed(s.before, s.workflow, err)
+			return nil, nil, lockReadFailed(s.before, s.workflow, err)
 		}
 	}
-	if s.fromChangeRequest {
-		if none, err := noCriteria(ctx, client, s.before, s.workflow); none || err != nil {
-			return nil, err
-		}
+	none, err := noCriteria(ctx, client, s.before, s.workflow)
+	if err != nil {
+		return nil, nil, err
+	}
+	if none {
+		return nil, &criteriaVersion{none: true, ids: []string{}}, nil
+	}
+	if unlocked := untestedCriteria(s.snapshot, s.plans, s.written, s.workflow, s.before); unlocked != nil {
+		return nil, unlocked, nil
 	}
 	m, src, criteria, err := readStepManifest(ctx, client, s.snapshot, s.plans, s.written, s.workflow, s.before, s.runLimit)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if s.branch == nil || len(s.branch.Repositories) == 0 {
-		return nil, fmt.Errorf(textStepsNoRepository, s.workflow)
+		return nil, nil, fmt.Errorf(textStepsNoRepository, s.workflow)
 	}
 	under := filepath.Dir(s.in)
 	sources := filepath.Join(under, stepSourcesDir)
 	if err := os.Mkdir(sources, 0o700); err != nil {
-		return nil, fmt.Errorf(textStepDisk+"qory could not make the folder of the git sources.\n%w", err)
+		return nil, nil, fmt.Errorf(textStepDisk+"qory could not make the folder of the git sources.\n%w", err)
 	}
 	h, err := s.run.HostProxy()
 	if err != nil {
-		return nil, noHostProxy(err, true)
+		return nil, nil, noHostProxy(err, true)
 	}
 	secretmask.Default().AddURLPassword(h.proxy.URL)
 	defer h.close()
 	var repos []stepclone.Repository
 	for i, r := range s.branch.Repositories {
 		if err := fetchBaseHistory(ctx, s, m, src, r, h.proxy); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		source := filepath.Join(sources, strconv.Itoa(i))
 		if err := preparation.GitSource(ctx, s.cwd, os.Environ(), s.branch, r, h.proxy, source, putBackBases(m, r)...); err != nil {
-			return nil, fmt.Errorf("%w%s", err, codeUsed)
+			return nil, nil, fmt.Errorf("%w%s", err, codeUsed)
 		}
 		repos = append(repos, stepCloneRepository(r, source))
 	}
 	clones, err := newStepClones(m, repos)
 	if err != nil {
-		return nil, fmt.Errorf("%w%s", err, codeUsed)
+		return nil, nil, fmt.Errorf("%w%s", err, codeUsed)
 	}
 	clonesDir := stepClonesFolder(under)
 	if err := os.Mkdir(clonesDir, 0o700); err != nil {
-		return nil, fmt.Errorf(textStepDisk+"qory could not make the folder of the step copies.\n%w", err)
+		return nil, nil, fmt.Errorf(textStepDisk+"qory could not make the folder of the step copies.\n%w", err)
 	}
 	// The one call, before the first clone: it may set the cause of each clone's stop. ctx
 	// has the setup's deadline, the only limit on hdiutil.
 	folder, done := stepClonesDirOf(ctx, clonesDir, clones)
 	return &stepsPlan{workflow: s.workflow, criteria: criteria, criteriaType: s.before.PinnedBy.Artifact, snapshot: s.snapshot, manifest: m, source: src, repos: repos, clones: clones,
-		under: under, clonesDir: folder, done: done}, nil
+		under: under, clonesDir: folder, done: done}, nil, nil
 }
 
 // stepClonesDirOf is the folder for the clones in dir that c makes, and what removes it,

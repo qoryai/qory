@@ -687,9 +687,11 @@ type pushed struct {
 	closes []session.Outcome
 	// outputs are the outputs of each close, nil for one with none.
 	outputs [][]string
-	steps   []cmd.StepEvent
-	calls   []string
-	runID   string
+	// faults are the fault of each close, nil for one with none.
+	faults []*session.Fault
+	steps  []cmd.StepEvent
+	calls  []string
+	runID  string
 }
 
 // succeeded is the result of a session that ended with exit 0.
@@ -761,6 +763,7 @@ func (p *pushRepo) run(t *testing.T, agent func(dir string), result func() (*ses
 		},
 		OnClose: p.onClose, ContainerKept: p.kept,
 		OnCloseOutputs: func(outputs []string) { got.outputs = append(got.outputs, outputs) },
+		OnCloseFault:   func(fault *session.Fault) { got.faults = append(got.faults, fault) },
 		OnStep: func(e cmd.StepEvent) {
 			got.steps = append(got.steps, e)
 			if e.Type == "step_started" && e.Kind == event.StepPush && p.pushStarted != nil {

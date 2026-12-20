@@ -22,7 +22,6 @@ import (
 	"github.com/qoryai/qory/cmd"
 	"github.com/qoryai/qory/internal/compose"
 	"github.com/qoryai/qory/internal/hookrun"
-	"github.com/qoryai/qory/internal/render/codex"
 )
 
 // agentHookFiles are the files of a repository whose qory.yaml extends the stack in stack,
@@ -195,7 +194,7 @@ func TestAnAgentHookRunsOnCodex(t *testing.T) {
 				config, _ = os.ReadFile(m.Path)
 			}
 			// The harness's hooks are in hooks.json of the folder bound at /etc/codex.
-			if m.Target == codex.SystemInWall {
+			if m.Target == "/etc/codex" {
 				data, _ := os.ReadFile(filepath.Join(m.Path, "hooks.json"))
 				found = string(data)
 			}

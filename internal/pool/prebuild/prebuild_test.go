@@ -33,6 +33,7 @@ import (
 	devimage "github.com/qoryai/qory/internal/prebuild"
 	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/proxygit"
+	"github.com/qoryai/qory/internal/runtimelist"
 	"github.com/qoryai/qory/internal/testenv"
 )
 
@@ -559,6 +560,8 @@ type env struct {
 	largest int64
 	// moduleEnv is the run's ModuleEnv, nil for none.
 	moduleEnv []string
+	// runtimes are the run's Runtimes, nil for none.
+	runtimes []runtimelist.Runtime
 	// docker is the step's StepSettings.Docker; "" is this test program, the fake docker.
 	docker string
 	// changed takes the run's environment places away after the commit's read, as qory
@@ -655,7 +658,7 @@ func (e *env) launchIn(t *testing.T, parent context.Context, stop bool) (buildEn
 		}()
 	}
 	run := testRun(e.script.EnvironmentImage)
-	run.LargestImageBytes, run.ModuleEnv = e.largest, e.moduleEnv
+	run.LargestImageBytes, run.ModuleEnv, run.Runtimes = e.largest, e.moduleEnv, e.runtimes
 	return e.buildParts(ctx, run)
 }
 

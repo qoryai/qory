@@ -49,7 +49,7 @@ RUN set -eu \
  && echo "node: $(node --version)" \
  && for pkg in $(node -p "Object.keys(require('/opt/qory/parsers/package.json').dependencies).join(' ')"); do \
       dir="/opt/qory/parsers/node_modules/$pkg"; \
-      node -e "require('$dir')" \
+      node -e "require('module').createRequire('/opt/qory/parsers/')('$pkg')" \
         || { echo "Use a base image with node 20.19 or later: require of $pkg from /opt/qory/parsers fails" >&2; exit 1; }; \
       want="$(node -p "require('/opt/qory/parsers/package.json').dependencies['$pkg']")"; \
       have="$(node -p "require('$dir/package.json').version")"; \
@@ -57,6 +57,21 @@ RUN set -eu \
         || { echo "Run npm ci in parsers/: $pkg is $have, not $want" >&2; exit 1; }; \
       echo "$pkg: $have"; \
     done \
+ && node -e 'const fs = require("fs"), g = "/opt/qory/parsers/grammars/"; \
+      const { Parser, Language } = require("module").createRequire("/opt/qory/parsers/")("web-tree-sitter"); \
+      (async () => { \
+        await Parser.init(); \
+        const p = new Parser(), names = []; \
+        for (const [name, e] of Object.entries(JSON.parse(fs.readFileSync(g + "grammars.json")))) { \
+          try { \
+            p.setLanguage(await Language.load(fs.readFileSync(g + e.file))); \
+            if (!["// c\n", "# c\n", "<?php // c\n"].some((s) => p.parse(s).rootNode.descendantsOfType(e.comment_types).length === 1)) \
+              throw new Error("it parses no comment of " + e.comment_types.join(", ")); \
+          } catch (err) { console.error("Use a base image with node 20.19 or later: the grammar of " + name + " in " + g + " fails: " + err.message); process.exit(1); } \
+          names.push(name); \
+        } \
+        console.log("grammars: " + names.join(" ")); \
+      })();' \
  && bad="$(find /opt/qory/parsers ! -type l \( -perm /022 -o ! -user root \) -print -quit)" \
  && { test -z "$bad" || { echo "Set root and mode 0755 or 0644 in /opt/qory/parsers: $bad is not" >&2; exit 1; }; } \
  && { ! sh -c ': >> /opt/qory/parsers/package.json' 2>/dev/null \
