@@ -1,12 +1,15 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"math/rand"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/qoryai/forager/event"
 
 	"github.com/qoryai/qory/internal/secretmask"
 )
@@ -243,5 +246,27 @@ func TestALongLinesLogDependsOnlyOnTheMaskedLine(t *testing.T) {
 	t.Logf("%d lines compared", compared)
 	if compared < 1000 {
 		t.Errorf("%d lines compared, want 1000 or more", compared)
+	}
+}
+
+// TestAStopBeforeALaterSessionRecordsEachFixLine: a stop before session 3 on a line of qory's
+// own is one failed step of kind build, "start session 3", with each fix line; a stop whose
+// error ended a step records none.
+func TestAStopBeforeALaterSessionRecordsEachFixLine(t *testing.T) {
+	var steps []*hookStep
+	run := hookFakeRun{steps: &steps}
+	err := &runLineError{errors.New("fix one")}
+	stopStep(run, 3, err, []string{"fix one", "fix two\n  the cause"})
+	if len(steps) != 1 {
+		t.Fatalf("%d steps, want 1", len(steps))
+	}
+	s := steps[0]
+	want := []string{"qory run: fix one\n", "qory run: fix two\n  the cause\n"}
+	if s.kind != event.StepBuild || s.name != "start session 3" || strings.Join(s.lines, "|") != strings.Join(want, "|") || s.state != event.StateFailed || s.code != ExitCode(err) {
+		t.Errorf("the step is %+v, want build, start session 3, %q, failed %d", s, want, ExitCode(err))
+	}
+	stopStep(run, 3, steppedError{err}, []string{"fix one"})
+	if len(steps) != 1 {
+		t.Errorf("a stop in a step recorded a further step: %d steps", len(steps))
 	}
 }

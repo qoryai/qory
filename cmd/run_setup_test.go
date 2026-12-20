@@ -27,6 +27,7 @@ type setupRun struct {
 	err    error
 	closes []session.Outcome
 	calls  []string
+	steps  []cmd.StepEvent
 }
 
 // runSetUp runs qory run claude with a run key behind the fake wall, with limits and
@@ -61,6 +62,7 @@ func runSetUpWith(t *testing.T, h *hostFetch, where, repositories string, setupE
 			r.setups = append(r.setups, s)
 			return setupErr
 		},
+		OnStep: func(e cmd.StepEvent) { r.steps = append(r.steps, e) },
 		SetupEnv: func(s session.SessionSpec) ([]string, error) {
 			r.agents = append(r.agents, s)
 			if agentEnv != nil {
@@ -180,7 +182,8 @@ func TestAWalledRunWithNoRepositoriesHasNoSetup(t *testing.T) {
 
 // TestAFailedSetupCommandFailsTheRun is a setup command that exits 7 in the setup
 // container: qory run prints Forager's line, the fix first, once, closes the run as
-// failed with no session, and exits 1. No session joins.
+// failed with no session, and exits 1. No session joins, and Forager's setup step holds
+// the failure, so no further step records it.
 func TestAFailedSetupCommandFailsTheRun(t *testing.T) {
 	h := newHostFetch(t, "", "main")
 	r := runSetUp(t, h, "", "acme/shop", &session.SetupError{Name: "prepare", Step: 3, ExitCode: 7})
@@ -194,6 +197,9 @@ func TestAFailedSetupCommandFailsTheRun(t *testing.T) {
 	wants(t, r.out, "\nqory run: Fix prepare: setup step 3 exited with 7.\n")
 	if strings.Count(r.out, "Fix prepare") != 1 {
 		t.Errorf("the line is printed more than once:\n%s", r.out)
+	}
+	if slices.ContainsFunc(r.steps, func(e cmd.StepEvent) bool { return e.Name == "start session 1" }) {
+		t.Errorf("a step records the stop: %+v", r.steps)
 	}
 }
 
