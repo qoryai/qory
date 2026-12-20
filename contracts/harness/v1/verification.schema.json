@@ -2,22 +2,17 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://qory.dev/contracts/harness/v1/verification.schema.json",
   "title": "The verification format, version 1",
-  "description": "The result of checking a work item's acceptance criteria against one version of its work: the file of a version of a structured artifact type. matrix has one row for each criterion that was checked, and not_verified lists each criterion that was not, with the reason. failed_scenarios lists each demo scenario that failed, with the cause: empty when none failed. A criterion is in matrix or in not_verified, never in both, which a JSON Schema cannot check. The ids are the criterion ids of acceptance-criteria.schema.json, and each is one of the ids in the version criteria_version of the acceptance criteria, which a JSON Schema cannot check either. The file's size limit is the artifact type's, which a JSON Schema cannot check. No object has a member this schema does not define.",
+  "description": "The result of checking a work item's acceptance criteria against one version of its work: the file of a version of a structured artifact type. matrix has one row for each criterion. A criterion that could not be checked is not_met, with what failed. failed_scenarios lists each demo scenario that failed, with the cause: empty when none failed. sensitive_areas lists each sensitive area that the work changes, with the changed files in it. The ids are the criterion ids of acceptance-criteria.schema.json, and each is one of the ids in the version criteria_version of the acceptance criteria, which a JSON Schema cannot check. The file's size limit is the artifact type's, which a JSON Schema cannot check either. No object has a member this schema does not define.",
   "type": "object",
-  "required": ["target_version", "matrix", "not_verified", "failed_scenarios", "model_families"],
+  "required": ["target_version", "matrix", "failed_scenarios", "model_families"],
   "additionalProperties": false,
   "properties": {
     "target_version": {"description": "The exact version of the target that the verification checked, never a name that can later point to another version. For a repository, a commit. The grammar is generic, because a target in another system has another kind of version: 1 to 255 letters, digits and the characters ._/-.", "type": "string", "pattern": "^[A-Za-z0-9._/-]{1,255}$"},
     "criteria_version": {"description": "The number of the version of the work item's acceptance criteria that the verification checked: absent for a work item with no acceptance criteria.", "type": "integer", "minimum": 1},
     "matrix": {
-      "description": "One row for each criterion that was checked, in the order of the criteria: empty when no criterion was checked.",
+      "description": "One row for each criterion, in the order of the criteria: empty for a work item with no acceptance criteria.",
       "type": "array",
       "items": {"$ref": "#/$defs/row"}
-    },
-    "not_verified": {
-      "description": "Each criterion that was not checked, with the reason: empty when every criterion was checked.",
-      "type": "array",
-      "items": {"$ref": "#/$defs/not_verified"}
     },
     "failed_scenarios": {
       "description": "Each demo scenario that failed, with the cause: empty when none failed.",
@@ -30,28 +25,55 @@
       "minItems": 1,
       "uniqueItems": true,
       "items": {"$ref": "#/$defs/line", "minLength": 1, "maxLength": 64}
+    },
+    "sensitive_areas": {
+      "description": "Each sensitive area that the work changes, with the changed files in it: absent or empty when the work changes none.",
+      "type": "array",
+      "items": {"$ref": "#/$defs/sensitive_area"}
     }
   },
   "$defs": {
     "row": {
-      "description": "The result for one criterion that was checked.",
+      "description": "The result for one criterion.",
       "type": "object",
-      "required": ["criterion", "state", "evidence"],
+      "required": ["criterion", "state"],
+      "anyOf": [{"required": ["proof"]}, {"required": ["evidence"]}],
       "additionalProperties": false,
       "properties": {
         "criterion": {"description": "The id of the criterion: ac- and a number from 1 to 9999 with no leading zero, such as ac-3.", "$ref": "#/$defs/criterion_id"},
-        "state": {"description": "met when the check shows that the criterion is met, not_met when the check shows that it is not.", "enum": ["met", "not_met"]},
-        "evidence": {"description": "What the check found, in plain text: what was looked at or run, and the result.", "$ref": "#/$defs/short_text"}
+        "state": {"description": "met when the check shows that the criterion is met, not_met when the check shows that it is not, person when only a person can judge it.", "enum": ["met", "not_met", "person"]},
+        "evidence": {"description": "What was observed, in plain text. A row has proof, evidence, or both.", "$ref": "#/$defs/short_text"},
+        "proof": {
+          "description": "The files that show the result, such as a screenshot or a film: at least one.",
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#/$defs/proof"}
+        }
       }
     },
-    "not_verified": {
-      "description": "A criterion that was not checked, and why.",
+    "proof": {
+      "description": "One file that shows the result: a file of a version of type, made on target_version, which a JSON Schema cannot check.",
       "type": "object",
-      "required": ["criterion", "reason"],
+      "required": ["type", "file"],
       "additionalProperties": false,
       "properties": {
-        "criterion": {"description": "The id of the criterion: ac- and a number from 1 to 9999 with no leading zero, such as ac-3.", "$ref": "#/$defs/criterion_id"},
-        "reason": {"description": "Why the criterion was not checked, in plain text.", "$ref": "#/$defs/short_text"}
+        "type": {"description": "The artifact type's name, such as screenshot: lowercase letters and digits in groups joined by single hyphens, starting with a letter, 1 to 64 bytes.", "type": "string", "maxLength": 64, "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"},
+        "file": {"description": "The name of the file in the version, such as scenario-2.mp4: 1 to 255 characters on one line. The name has at most 255 bytes, which a JSON Schema cannot check.", "$ref": "#/$defs/line", "minLength": 1, "maxLength": 255}
+      }
+    },
+    "sensitive_area": {
+      "description": "A sensitive area that the work changes, and the changed files in it.",
+      "type": "object",
+      "required": ["area", "files"],
+      "additionalProperties": false,
+      "properties": {
+        "area": {"description": "The area's name: 1 to 100 characters on one line.", "$ref": "#/$defs/line", "minLength": 1, "maxLength": 100},
+        "files": {
+          "description": "The changed files in the area, by their paths, both paths of a renamed file: at least one, each 1 to 1024 characters on one line.",
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#/$defs/line", "minLength": 1, "maxLength": 1024}
+        }
       }
     },
     "failed_scenario": {

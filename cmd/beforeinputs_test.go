@@ -188,7 +188,7 @@ func TestTheRunRefusesAMetAboveAFailedStep(t *testing.T) {
 		return res, err
 	}
 	const met = `{"target_version":"c0ffee","criteria_version":3,"matrix":[{"criterion":"ac-1","state":"met","evidence":"e"}],` +
-		`"not_verified":[],"failed_scenarios":[],"model_families":["x"]}`
+		`"failed_scenarios":[],"model_families":["x"]}`
 	body := []byte(`{"type":"verification","name":"main","files":[{"filename":"verification.json","content_base64":"` +
 		base64.StdEncoding.EncodeToString([]byte(met)) + `"}]}`)
 	var refusal *session.RunAPIRefusal

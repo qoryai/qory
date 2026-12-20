@@ -112,7 +112,7 @@ func TestInlineSettingsOfACheckWriterSession(t *testing.T) {
 		p := permissionsOf(t, settings)
 		allow := p["allow"].([]any)
 		if p["defaultMode"] != "dontAsk" || !slices.Contains(allow, any(checks)) ||
-			!slices.Contains(allow, any("Bash(/qory/qory artifact pull check-lock)")) ||
+			!slices.Contains(allow, any("Bash(/qory/qory artifact pull *)")) ||
 			!slices.Contains(p["deny"].([]any), any("Edit(//work/**/.git/**)")) ||
 			strings.Contains(settings, "$QORY_HARNESS_HOME") || !slices.Contains(allow, any(grep)) {
 			t.Errorf("%s: settings %s", name, settings)

@@ -12,10 +12,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/qoryai/qory/internal/runapi"
 )
@@ -107,6 +109,11 @@ func serve(t *testing.T, handler http.HandlerFunc) *runapi.Client {
 	}
 
 	return client
+}
+
+func TestMain(m *testing.M) {
+	runapi.RetryInterval, runapi.RetryBound = 0, 0
+	os.Exit(m.Run())
 }
 
 // respond returns a handler that writes status and body as JSON.
@@ -447,11 +454,14 @@ func TestDownloadReportsAFailedWriteApartFromTheResponse(t *testing.T) {
 	}
 }
 
-// The gateway ends the connection when a file fails its check against Core's digest.
+// TestDownloadFailsOnAConnectionThatEndsEarly is a file whose connection ends after part of
+// it: the download fails, and is not sent again, since part of the file is written.
 func TestDownloadFailsOnAConnectionThatEndsEarly(t *testing.T) {
+	retrying(t, 0, time.Minute)
+
 	content := []byte("the bytes")
 
-	client := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+	client, counts := answers(t, func(_ int, w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(content[:4])
 		w.(http.Flusher).Flush()
 		panic(http.ErrAbortHandler)
@@ -460,6 +470,10 @@ func TestDownloadFailsOnAConnectionThatEndsEarly(t *testing.T) {
 	err := client.Download(context.Background(), "av_1", file("a", content), io.Discard)
 	if err == nil || !strings.HasPrefix(err.Error(), "Pull a again.") || !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Errorf("err = %v", err)
+	}
+
+	if requests := counts(); requests != 1 {
+		t.Errorf("requests = %d, want 1", requests)
 	}
 }
 
