@@ -3271,6 +3271,9 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- Each `RUN` step of the target's image build now trusts the run's authority when the
+  build's container already trusts it. Before, the step's bundle left it out, and its
+  fetches through the run's proxy failed TLS.
 - A run that stops on one of qory run's own lines before a session joins, such as a run of a
   work item with no version for its steps, now records the stop as a failed step of kind
   `host`, `start session <n>`, whose log has those lines. Before, the lines went to
