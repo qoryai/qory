@@ -3271,6 +3271,10 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- A run that stops on one of qory run's own lines before a session joins, such as a run of a
+  work item with no version for its steps, now records the stop as a failed step of kind
+  `host`, `start session <n>`, whose log has those lines. Before, the lines went to
+  stderr alone, and the run's record showed `no_session` with no cause.
 - A push of a lock whose folder the check refuses, such as one with a hard link under
   `.qory`, now gets 422 `push_check_failed` with the check's line. Before, it got 503
   `push_check_unavailable` and the agent pushed again unchanged.

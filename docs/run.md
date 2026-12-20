@@ -35,6 +35,12 @@ the setup and closes with `read_needs_setup_removed`. In a folder that is not a 
 working tree, `qory run` starts only with the home outside the folder, as `qory harness
 compose` composes only then.
 
+A run that stops on one of qory run's own lines before a session joins also records the
+stop as a failed step of kind `host`, `start session <n>`, before the close. The step's log
+has the lines qory prints on stderr, so the run's record holds the cause that `no_session`
+cannot. A stop inside a step, such as the fetch, the compose, the image fetch or a setup
+command, has its line or its output in that step's log and gets no further step.
+
 A walled run, and any run with a run key, writes no harness into the folder it runs in. The harness goes into
 a home under `qory/homes` in your cache directory: `~/.cache/qory/homes/<name>-<hash>` on
 Linux, or `$XDG_CACHE_HOME/qory/homes/<name>-<hash>` when that is set, and
@@ -6562,7 +6568,7 @@ snapshot and the restore cover the target alone. qory makes `.qory` before each 
 checkout has none, so a hook writes nothing to the outbox, `.qory/outbox`; with `.qory` a link or
 a file, the hooks do not run and are red.
 The program runs in the checkout's root with the hook's arguments and `HOME=/tmp`. Its output
-goes into the run's log as a step of kind `build`, `hook <name> at <point>`, and to stderr, but
+goes into the run's log as a step of kind `host`, `hook <name> at <point>`, and to stderr, but
 never to the status descriptor, so a line of the hook that starts with `qory run: ` stays in the
 log. The log keeps the first 64 KiB of a line of the hook's output, masked, and ends a longer
 line with `[qory cut the rest of this line]`. qory masks the line with the 24 KiB after the cut

@@ -596,7 +596,7 @@ func stopCause(ctx context.Context, atEnd bool) string {
 }
 
 // runAll runs the hooks of programs one after another, in their order, and returns their
-// records: a program hook in a build step, an agent hook as a session, see
+// records: a program hook in a host step, an agent hook as a session, see
 // [sessionHooks.runAgent]. Before the first, it takes the snapshot of the checkout, and
 // after each it restores the checkout from it. Hooks at the end of a session, atEnd, run once
 // the setup container is removed, which can write the checkout; hooks at session 1's start run
@@ -738,12 +738,12 @@ func (h *sessionHooks) restore(ctx context.Context, snap *hookrun.Snapshot) erro
 	return errors.New(causeLine(err))
 }
 
-// runOne runs the program hook p in a container of the run's image, in a build step, and
+// runOne runs the program hook p in a container of the run's image, in a host step, and
 // returns its record. A hook whose program was not read does not run: it is red, with its line
 // in the step.
 func (h *sessionHooks) runOne(ctx context.Context, p hookProgram, atEnd bool) hookrun.Record {
 	name := shownHookName(p.hook.Name)
-	step, stepErr := h.s.run.StartStep(event.StepBuild, fmt.Sprintf(textHookStep, name, p.hook.At))
+	step, stepErr := h.s.run.StartStep(event.StepHost, fmt.Sprintf(textHookStep, name, p.hook.At))
 	// The program's output goes to out, which writes no line to the status descriptor, and qory's
 	// lines to w.
 	var w, out io.Writer = h.s.stderr, h.s.stderr
@@ -902,7 +902,7 @@ func removalError(err error) error {
 
 // red is the record of the hook red for cause, with exit the program's exit status, -1 for
 // none, and its one finding, which qory writes: blocking for a required hook. A line that is
-// not "" goes into a build step of the hook, for a hook that did not reach [sessionHooks.runOne].
+// not "" goes into a host step of the hook, for a hook that did not reach [sessionHooks.runOne].
 func (h *sessionHooks) red(hook compose.Hook, exit int, cause, line string) hookrun.Record {
 	name := shownHookName(hook.Name)
 	if line != "" {
@@ -941,10 +941,10 @@ func (h *sessionHooks) red(hook compose.Hook, exit int, cause, line string) hook
 	}
 }
 
-// lineStep writes line, a line of qory run about hook, into a build step of the hook that
+// lineStep writes line, a line of qory run about hook, into a host step of the hook that
 // ends with state, or to stderr when the step does not start.
 func (h *sessionHooks) lineStep(hook compose.Hook, line, state string) {
-	step, err := h.s.run.StartStep(event.StepBuild, fmt.Sprintf(textHookStep, shownHookName(hook.Name), hook.At))
+	step, err := h.s.run.StartStep(event.StepHost, fmt.Sprintf(textHookStep, shownHookName(hook.Name), hook.At))
 	if err != nil {
 		fmt.Fprintln(h.s.stderr, "qory run: "+line)
 		return
