@@ -80,7 +80,7 @@ func TestTheRunRefusesAVerificationAboveTheSteps(t *testing.T) {
 	p.setNotMet(notMetCriteria(results, m))
 	file := func(state string) string {
 		return `{"target_version":"c0ffee","criteria_version":1,"matrix":[{"criterion":"ac-2","state":"` + state +
-			`","evidence":"e"}],"not_verified":[],"failed_scenarios":[],"model_families":["x"]}`
+			`","evidence":"e"}],"failed_scenarios":[],"model_families":["x"]}`
 	}
 	const cause = "Locked check ac-2-1 failed with exit status 1 in the put-back copy."
 	for state, refused := range map[string]bool{"met": true, "not_met": false} {

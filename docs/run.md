@@ -6009,6 +6009,16 @@ With a home in the checkout, `qory harness remove` deletes the directory with th
 The client sends a POST once. If the response is lost, the version may be stored: read the
 artifact index with `qory artifact pull` before you push again.
 
+A read, such as `qory artifact pull` or `qory work-item show`, is sent again in two cases:
+
+- The connection to the gateway is refused, reset or lost before an answer: qory sends
+  the read again every 10 seconds, for at most 60 seconds from its start.
+- The gateway answers 503 `unavailable`, after it waited up to 60 seconds for Qory
+  Apiary: qory sends the read once more after 10 seconds.
+
+For any other answer, qory sends the read once. While the gateway or Qory Apiary is
+unavailable, a read fails after at most 150 seconds.
+
 ### Hidden characters
 
 qory writes each hidden character in the text it hands to the agent as `<U+XXXX>`: the code
@@ -8920,19 +8930,20 @@ them open:
 | The newest verification of the stage is one that qory cannot read as a verification of the commit, see the list after this table | check `verification` | `verification` | `The stage has no verification of this commit that qory can read.` |
 | The newest verification of the stage has a `criteria_version` other than the version of the acceptance criteria that the run reads, see the paragraph after the list | check `verification` | `verification` | `Verify stored no verification of the newest acceptance criteria.` |
 | A row of `matrix` has the state `not_met` | criterion `<id>` | `locked-checks` | `Acceptance criterion <id> is not met.` |
-| A criterion is in `not_verified` | criterion `<id>` | `locked-checks` | `Acceptance criterion <id> was not verified.` |
 | qory cannot read the file of the acceptance criteria that the run reads, see the paragraph after the list | check `verification` | `verification` | `The acceptance criteria could not be read.` |
-| A criterion of the acceptance criteria that the run reads, not removed, is in neither `matrix` nor `not_verified` | criterion `<id>` | `locked-checks` | `Acceptance criterion <id> was not verified.` |
+| A criterion of the acceptance criteria that the run reads, not removed, is not in `matrix` | criterion `<id>` | `locked-checks` | `Acceptance criterion <id> was not verified.` |
 | A scenario is in `failed_scenarios` | scenario `<id>` | `demo-evidence` | `Demo <id> failed.` |
 | A locked check of the first pass did not succeed, see the second list | check `locked-check-<step id>` | `locked-checks` | see the list |
+
+A row of `matrix` with the state `person` raises no finding, as a person judges it.
 
 qory cannot read a verification, and the problem of the finding has the cause, when:
 
 - qory could not fetch its file;
 - it is no JSON object, or a member that qory reads has another JSON type;
-- it has no `criteria_version`, `matrix`, `not_verified` or `failed_scenarios`;
+- it has no `criteria_version`, `matrix` or `failed_scenarios`;
 - its `target_version` is another commit than the one under review;
-- `matrix` and `not_verified` are both empty, so no criterion was checked;
+- `matrix` is empty, so no criterion was checked;
 - an id or a state has a form that `verification.schema.json` does not have.
 
 The version of the acceptance criteria that the run reads is the one that the lock is
@@ -8947,19 +8958,19 @@ download stops the run with `Fetching the acceptance criteria failed, so the rev
 on line 1.
 
 For a [change request with no acceptance
-criteria](#a-change-request-with-no-acceptance-criteria), `matrix` and `not_verified` may
-both be empty, and qory ignores `criteria_version`. The open finding of a criterion closes
-unless the verification lists the criterion in `not_verified` or as `not_met`.
+criteria](#a-change-request-with-no-acceptance-criteria), `matrix` may be empty, and qory
+ignores `criteria_version`. The open finding of a criterion closes unless the verification
+lists the criterion as `not_met`.
 
-A finding of the check `verification` closes as fixed when the stage has a verification
-of the commit and of that version of the criteria. A finding of a criterion closes when
-`matrix` has the criterion as `met`, or when that version no longer has the criterion or
-has it removed. A criterion that this run's steps have as not met gets `Acceptance
-criterion <id> is not met.`, with the step's cause, whatever the verification records,
-also one of an earlier run (see **The judgement of the criteria** in [The steps before the
-session](#the-steps-before-the-session)). While a later verification leaves another criterion out, qory repeats its
-finding. A finding of a scenario closes when `failed_scenarios` no longer has the
-scenario.
+A finding of the check `verification` closes as fixed when the stage has a verification of
+the commit and of that version of the criteria. A finding of a criterion closes when
+`matrix` has the criterion as `met` or `person`, or when that version no longer has the
+criterion or has it removed. A criterion that this run's steps have as not met gets
+`Acceptance criterion <id> is not met.`, with the step's cause, whatever the verification
+records, also one of an earlier run (see **The judgement of the criteria** in [The steps
+before the session](#the-steps-before-the-session)). While a later verification leaves
+another criterion out, qory repeats its finding. A finding of a scenario closes when
+`failed_scenarios` no longer has the scenario.
 
 A locked check of the first pass gets one finding, for the first cause in this order:
 
@@ -9170,8 +9181,8 @@ On Claude Code, qory changes the session's composed settings:
     -name …` that runs, deletes or writes, such as one with `-exec` or `-delete`, is
     refused. qory adds `<home>/modules/core/skills/run-artifacts` to
     `permissions.additionalDirectories`;
-  - `/qory/qory work-item show`, `/qory/qory artifact pull`, and
-    `/qory/qory artifact pull <type>` for each locked type;
+  - `/qory/qory work-item show`, `/qory/qory artifact pull`, `/qory/qory artifact pull
+    <type>`, and `/qory/qory artifact pull <type> --version <N>`;
   - `/qory/qory run verdict passed`,
     `/qory/qory run verdict escalate --points <folder>/points.json`, and
     `/qory/qory run verdict changes-requested --points <folder>/points.json`;
@@ -9614,11 +9625,10 @@ Change the state of ac-2 in the verification from met to not_met, and push again
   Locked check ac-2-1 failed with exit status 1 in the put-back copy.
 ```
 
-A `verification` that has the criterion as `not_met`, or in `not_verified`, is stored. The
-review after Verify also reads the judgement, see [A review after
-Verify](#a-review-after-verify). A
-file, or a row of `matrix`, that has a member twice or a member name in another case is
-refused as a push that cannot be read: `Send each member of the push once, in lower case`.
+A `verification` that has the criterion as `not_met` is stored. The review after Verify
+also reads the judgement, see [A review after Verify](#a-review-after-verify). A file, or
+a row of `matrix`, that has a member twice or a member name in another case is refused as
+a push that cannot be read: `Send each member of the push once, in lower case`.
 
 **A step that stops.** A step that qory did not run, or stopped, gets its stop line in its
 `result.json`; the run goes on, and qory prints:

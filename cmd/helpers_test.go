@@ -19,6 +19,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/qoryai/qory/cmd"
+	"github.com/qoryai/qory/internal/runapi"
 	"github.com/qoryai/qory/internal/runtemp"
 	"github.com/qoryai/qory/internal/testenv"
 )
@@ -33,6 +34,9 @@ func TestMain(m *testing.M) {
 	// CI runs the tests as root, which a walled run stops for. The uid of the check is the
 	// uid of wall.user in the tests' forager.yaml, 1000:1000.
 	cmd.SetQoryUID(1000)
+	// A read of the run API is sent again at once, and not again while the gateway cannot
+	// be reached.
+	runapi.RetryInterval, runapi.RetryBound = 0, 0
 	// A test that needs qory run prepare as a separate process starts this binary
 	// with QORY_TEST_PREPARE set, and the binary is that verb, which looks for the
 	// image's copy where QORY_TEST_PREPARE_SEED says when it is set.

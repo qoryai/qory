@@ -65,7 +65,8 @@ const notInTheStash = "$`&;|<>("
 
 // checkWriterForms are the commands of the session that writes the locked checks: the forms
 // of the checks script, the qory commands of the workflow, each in the one form that its
-// skills write, with the lock types pulled by name; the versions script's compare of
+// skills write, with the pull of any type and version, as the checks script prints when the
+// store lacks a version; the versions script's compare of
 // questions and its time, of a lock type's version and with no argument; the four git
 // commands of the skills, as they write them; the two find lines
 // that list the links of a folder, one level of it or all of it, which every agent with a
@@ -114,8 +115,7 @@ var checkWriterForms = []CheckForm{
 	{"{checks} run targeted * --inputs {inputs} --folder {request}",
 		"any words before --inputs, paths outside the checkout, options and a second --inputs too"},
 	{"{qory} work-item show", ""},
-	{"{qory} artifact pull", ""},
-	{"{qory} artifact pull {lock}", ""},
+	{"{qory} artifact pull *", "any type and version; qory takes one type and a version number"},
 	{"{qory} run verdict passed", ""},
 	{"{qory} run verdict escalate --points {folder}/points.json", ""},
 	{"{qory} run verdict changes-requested --points {folder}/points.json", ""},
