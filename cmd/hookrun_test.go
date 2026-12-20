@@ -45,7 +45,7 @@ func TestARunRunsTheSessionsHooksBeforeItsVerdictCounts(t *testing.T) {
 		t.Fatalf("%v (exit %d), want the join\n%s", r.err, cmd.ExitCode(r.err), r.out)
 	}
 	if !slices.ContainsFunc(r.events, func(e cmd.StepEvent) bool {
-		return e.Kind == event.StepBuild && e.Name == "hook check.sh at after-hello"
+		return e.Kind == event.StepHost && e.Name == "hook check.sh at after-hello"
 	}) {
 		t.Errorf("no build step of the hook in the events %+v\n%s", r.events, r.out)
 	}

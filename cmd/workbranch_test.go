@@ -523,7 +523,7 @@ func TestARunStopsOnAVersionWithNoStart(t *testing.T) {
 			line := "Report the run to the instance admin of Qory Apiary: no start found; the code is used\n  " + c.want
 			wants(t, out+err.Error(), line)
 			want := []cmd.StepEvent{
-				{Type: "step_started", Step: 1, Kind: "build", Name: "start session 1"},
+				{Type: "step_started", Step: 1, Kind: "host", Name: "start session 1"},
 				{Type: "log", Step: 1, Line: "qory run: " + line + "\n"},
 				{Type: "step_exited", Step: 1, State: "failed", ExitCode: 1},
 				{Type: "closed"},

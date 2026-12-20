@@ -298,7 +298,7 @@ func TestARedHookAfterAReviewRoundEndsTheSessionChangesRequested(t *testing.T) {
 				t.Errorf("the setup container was removed %d times before the hooks, want 1", hc.removed)
 			}
 			step := hc.steps[len(hc.steps)-1]
-			if step.kind != event.StepBuild || step.name != "hook check.sh at after-review-round" || step.state != event.StateFailed || step.code != 1 {
+			if step.kind != event.StepHost || step.name != "hook check.sh at after-review-round" || step.state != event.StateFailed || step.code != 1 {
 				t.Errorf("the step %+v", step)
 			}
 			if !strings.Contains(strings.Join(step.lines, ""), "checking\n") {

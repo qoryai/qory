@@ -285,7 +285,7 @@ func TestAFaultFileRunsNoHookAtTheSessionsEnd(t *testing.T) {
 				return
 			}
 			r.wantsReason(t, string(contracts.EndCodeHarnessInvalid))
-			if ran != 0 || posted != 0 || stepIndex(r.steps, event.StepBuild) >= 0 {
+			if ran != 0 || posted != 0 || stepIndex(r.steps, event.StepHost) >= 0 {
 				t.Errorf("the hook ran %d times and %d verdicts were posted, want none\n%s", ran, posted, r.out)
 			}
 			wantsNothingKept(t, p, r, faultLine+faultDid)

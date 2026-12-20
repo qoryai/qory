@@ -250,7 +250,7 @@ func TestALongLinesLogDependsOnlyOnTheMaskedLine(t *testing.T) {
 }
 
 // TestAStopBeforeALaterSessionRecordsEachFixLine: a stop before session 3 on a line of qory's
-// own is one failed step of kind build, "start session 3", with each fix line; a stop whose
+// own is one failed step of kind host, "start session 3", with each fix line; a stop whose
 // error ended a step records none.
 func TestAStopBeforeALaterSessionRecordsEachFixLine(t *testing.T) {
 	var steps []*hookStep
@@ -262,8 +262,8 @@ func TestAStopBeforeALaterSessionRecordsEachFixLine(t *testing.T) {
 	}
 	s := steps[0]
 	want := []string{"qory run: fix one\n", "qory run: fix two\n  the cause\n"}
-	if s.kind != event.StepBuild || s.name != "start session 3" || strings.Join(s.lines, "|") != strings.Join(want, "|") || s.state != event.StateFailed || s.code != ExitCode(err) {
-		t.Errorf("the step is %+v, want build, start session 3, %q, failed %d", s, want, ExitCode(err))
+	if s.kind != event.StepHost || s.name != "start session 3" || strings.Join(s.lines, "|") != strings.Join(want, "|") || s.state != event.StateFailed || s.code != ExitCode(err) {
+		t.Errorf("the step is %+v, want host, start session 3, %q, failed %d", s, want, ExitCode(err))
 	}
 	stopStep(run, 3, steppedError{err}, []string{"fix one"})
 	if len(steps) != 1 {

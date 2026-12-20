@@ -185,7 +185,7 @@ func (e steppedError) Unwrap() error { return e.error }
 const textStopStep = "start session %d"
 
 // stopStep records a stop before session n joins, whose error err did not end a step,
-// as one failed host step of kind build, named [textStopStep]: its log has each of lines as
+// as one failed host step of kind host, named [textStopStep]: its log has each of lines as
 // [stepFailure] has it, and it ends with err's exit status. The run page then shows the
 // stop's cause, which the run's close cannot carry. A step that does not start or end
 // changes nothing else: the run closes as it would without it.
@@ -193,7 +193,7 @@ func stopStep(run openedRun, n int, err error, lines []string) {
 	if errors.As(err, new(steppedError)) {
 		return
 	}
-	step, startErr := run.StartStep(event.StepBuild, fmt.Sprintf(textStopStep, n))
+	step, startErr := run.StartStep(event.StepHost, fmt.Sprintf(textStopStep, n))
 	if startErr != nil {
 		return
 	}

@@ -68,7 +68,7 @@ func TestARedHookRunsBeforeThePushAndTheNextSession(t *testing.T) {
 		commitAll(t, d, "Add a first file")
 	}, nil)
 	r.wantsClose(t, event.StateSucceeded, 0)
-	hook, push := stepIndex(r.steps, event.StepBuild), stepIndex(r.steps, event.StepPush)
+	hook, push := stepIndex(r.steps, event.StepHost), stepIndex(r.steps, event.StepPush)
 	if hook < 0 || push < 0 || hook > push {
 		t.Errorf("the hook's step is event %d and the push step's %d, want the hook's first", hook, push)
 	}
@@ -118,7 +118,7 @@ func TestSession1sStartHookRunsBeforeTheSetupCommands(t *testing.T) {
 	if want := []string{"hook", "setup"}; !slices.Equal(order, want) {
 		t.Errorf("the order %q, want %q", order, want)
 	}
-	hook, push := stepIndex(r.steps, event.StepBuild), stepIndex(r.steps, event.StepPush)
+	hook, push := stepIndex(r.steps, event.StepHost), stepIndex(r.steps, event.StepPush)
 	if hook < 0 || push < 0 || hook > push || r.steps[hook].Name != "hook check.sh at before-hello" {
 		t.Errorf("the hook's step is event %d and the push step's %d, want the hook's first", hook, push)
 	}
