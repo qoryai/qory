@@ -23,6 +23,7 @@ import (
 	"github.com/qoryai/qory/internal/integration"
 	"github.com/qoryai/qory/internal/proxygit"
 	"github.com/qoryai/qory/internal/render"
+	"github.com/qoryai/qory/internal/runtemp"
 )
 
 // The words of the merge of a repository's base branch into the work branch, as
@@ -705,7 +706,7 @@ func (b *WorkBranch) openMergeHistory(ctx context.Context, r *WorkRepository, fo
 	if err != nil {
 		return nil, err
 	}
-	if h.dir, err = os.MkdirTemp("", "qory-merge-"); err != nil {
+	if h.dir, err = runtemp.MkdirTemp("qory-merge-"); err != nil {
 		return nil, err
 	}
 	// A history whose first fetch failed is not kept: the next call starts again.

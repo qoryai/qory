@@ -19,6 +19,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/qoryai/qory/cmd"
+	"github.com/qoryai/qory/internal/runtemp"
 	"github.com/qoryai/qory/internal/testenv"
 )
 
@@ -174,6 +175,21 @@ var twoModuleEntries = map[string]string{
 // shellQuote is s as one word of a shell script.
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// runTempFolders is the folders in [runtemp.Dir] whose names match pattern now, where a
+// run makes its inputs folder and its git scratch repositories.
+func runTempFolders(t *testing.T, pattern string) []string {
+	t.Helper()
+	dir, err := runtemp.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := filepath.Glob(filepath.Join(dir, pattern))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return found
 }
 
 // emptyDir makes an empty directory the working directory, in an environment that reads

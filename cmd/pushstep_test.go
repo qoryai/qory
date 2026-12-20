@@ -3751,15 +3751,11 @@ func pushedByEarlierRun(t *testing.T, p *pushRepo, names ...string) []string {
 	return commits
 }
 
-// historyFolders is the scratch repositories of the history of a start in the temporary
-// folder now.
+// historyFolders is the scratch repositories of the history of a start in [runtemp.Dir]
+// now.
 func historyFolders(t *testing.T) []string {
 	t.Helper()
-	dirs, err := filepath.Glob(filepath.Join(os.TempDir(), "qory-history-*"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return dirs
+	return runTempFolders(t, "qory-history-*")
 }
 
 // wantsStanding fails t unless the run stored one version of pull-request, filled from the

@@ -54,6 +54,7 @@ import (
 	"github.com/qoryai/qory/internal/render/codex"
 	"github.com/qoryai/qory/internal/report"
 	"github.com/qoryai/qory/internal/runcopy"
+	"github.com/qoryai/qory/internal/runtemp"
 	"github.com/qoryai/qory/internal/runtimeinstall"
 	"github.com/qoryai/qory/internal/secretmask"
 	"github.com/qoryai/qory/internal/source"
@@ -493,6 +494,8 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			if err := makeRunsDir(state, spec.RunsDir); err != nil {
 				return err
 			}
+			// The folders that killed runs left in qory's temporary folder go.
+			runtemp.Sweep(time.Now())
 			// A home that is not for this run alone, a person's .qory/harness or one that --home
 			// or harness.home sets, is held for the run's life: a second run's compose would
 			// replace it, and its end would delete this run's copy of inputs.json. The lock is
@@ -4142,10 +4145,14 @@ func withOrigin(labels map[string]string, origin foragerdir.Labels) map[string]s
 }
 
 // inputsNotWritten is the error of a run whose inputs.json, or its folder, could not be
-// written in the system's temporary folder. It ends with [codeUsed], which [keyedError]
-// takes off for a run with no run code.
+// written in [runtemp.Dir]. It ends with [codeUsed], which [keyedError] takes off for a
+// run with no run code.
 func inputsNotWritten(err error) error {
-	return fmt.Errorf("check the temporary folder %s: qory run could not write the run's inputs there: %w%s", exports.Value(os.TempDir(), false), exports.HideError(err), codeUsed)
+	dir, dirErr := runtemp.Dir()
+	if dirErr != nil {
+		return fmt.Errorf("%w%s", dirErr, codeUsed)
+	}
+	return fmt.Errorf("check the folder %s: qory run could not write the run's inputs there: %w%s", exports.Value(dir, false), exports.HideError(err), codeUsed)
 }
 
 // keyedError is err for a run with no run code, fromCode nil, which is a run with a run key

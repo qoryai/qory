@@ -3271,6 +3271,9 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- A run keeps its inputs, step clones and review copies in `<cache>/qory/tmp`, not in the
+  system's temporary folder, which is in memory on some systems, such as Ubuntu 26.04: a
+  step's install could fill it, and the step stopped.
 - A run that stops on one of qory run's own lines before a session joins, such as a run of a
   work item with no version for its steps, now records the stop as a failed step of kind
   `host`, `start session <n>`, whose log has those lines. Before, the lines went to

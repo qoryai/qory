@@ -26,6 +26,7 @@ import (
 	"github.com/qoryai/qory/internal/integration"
 	"github.com/qoryai/qory/internal/proxygit"
 	"github.com/qoryai/qory/internal/render"
+	"github.com/qoryai/qory/internal/runtemp"
 )
 
 // The words of the push step of a write run. Each is one format string.
@@ -1006,12 +1007,12 @@ func recordWith(ctx context.Context, dir string, base []string, b *WorkBranch, s
 
 // setupPaths is each path [changedPaths] lists for the repository r at folder in the
 // working folder root, read through a [privateGitDir] that exists for this call alone.
-// That folder is in this machine's temporary folder, which a run's container does not
+// That folder is in [runtemp.Dir], which a run's container does not
 // mount unless a mount of the run lists it. While the merge that [MergeBase] left in progress
 // is open, git status reads from the merge-start commit, not from r.Commit, so the base's
 // changes are not the setup's, and a path with a conflict is not one: the session resolves it.
 func setupPaths(ctx context.Context, root, folder string, r WorkRepository, status func(env ...string) gitRunner) ([]string, error) {
-	private, err := os.MkdirTemp("", "qory-record-")
+	private, err := runtemp.MkdirTemp("qory-record-")
 	if err != nil {
 		return nil, checkFailed(textSetupNotSafe, r, local(err))
 	}

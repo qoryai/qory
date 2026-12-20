@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/qoryai/qory/internal/render"
+	"github.com/qoryai/qory/internal/runtemp"
 )
 
 // aside is a path of the working folder that a commit leaves out, see [leftOut], such as a
@@ -297,7 +298,7 @@ func startFiles(ctx context.Context, h *mergeHistory, folder, start string, conf
 // mergeFile is git merge-file of ours and theirs from base, run in the history repository h on
 // copies in a folder of its own: the result, and whether it has no conflict.
 func mergeFile(ctx context.Context, h *mergeHistory, ours, base, theirs []byte) ([]byte, bool, error) {
-	folder, err := os.MkdirTemp("", "qory-merge-file-")
+	folder, err := runtemp.MkdirTemp("qory-merge-file-")
 	if err != nil {
 		return nil, false, err
 	}
