@@ -8533,8 +8533,10 @@ reads a fresh copy of the commit that the run pushed, not the checkout:
   `commands.test`, there is no `suite_result` either, and for a commit after the base qory
   prints `<name> has no test command in qory.yaml.`, with the name of the working folder's
   change request, or the path of its repository when it has none. qory takes the round
-  from `stage.round` and `stage.rounds` of the run API's work item, which it reads again
-  before each review join.
+  from `stage.round` of the run API's work item, which it reads again before each review
+  join, and checks the round against `stage.rounds` when that is set. `stage.rounds` is
+  the round limit of the loop the work item is in, or of the stage's last loop after the
+  work item passes it; otherwise it is null, as in a stage with no loop.
 - `qory.review_session.outputs` has, keyed by type, each output that the stage declares
   whose type has a `json_schema`: the document of the newest version that the stage wrote
   for the run's target, neither cancelled nor withdrawn, inline. A type with no
@@ -8626,7 +8628,7 @@ reads a fresh copy of the commit that the run pushed, not the checkout:
 
 #### The findings of a run
 
-A run whose work item has a stage with `round` and `rounds`, and a target, reads and posts
+A run whose work item has a stage with a `round`, and a target, reads and posts
 the findings of the work item through the findings calls of the run. The posts of one run
 go one at a time. A call that fails stops the run with the cause on the first line, and
 qory sends no verdict after a post that failed.

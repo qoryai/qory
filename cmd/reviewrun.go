@@ -67,14 +67,14 @@ func newFindingsRun(run openedRun, code *codeRun, runID string, said func(string
 }
 
 // active reports whether the run reads and posts findings: the work item that the run read
-// at its start has a stage with a round, as a review join needs it. A run of a work item
-// with no stage has no findings.
+// at its start has a stage with a round, as a review join needs it, with or without a
+// number of rounds. A run of a work item with no stage has no findings.
 func (f *findingsRun) active() bool {
 	if f == nil || f.code.snapshot == nil {
 		return false
 	}
 	s := f.code.snapshot.Stage
-	return s.ID != nil && s.Round != nil && s.Rounds != nil
+	return s.ID != nil && s.Round != nil
 }
 
 // begin records the base of branch, the commit where the branch was cut from the target's
@@ -132,11 +132,11 @@ type stageNow struct {
 	outputs []runapi.Output
 }
 
-// stageOf is the stage of snapshot, false when it has no id, round or number of rounds, or
-// a round outside 1 to rounds.
+// stageOf is the stage of snapshot, false when it has no id or round, a round below 1, or
+// a round above its number of rounds when it has one.
 func stageOf(snapshot *runapi.Snapshot) (stageNow, bool) {
 	s := snapshot.Stage
-	if s.ID == nil || s.Round == nil || s.Rounds == nil || *s.Round < 1 || *s.Round > *s.Rounds {
+	if s.ID == nil || s.Round == nil || *s.Round < 1 || (s.Rounds != nil && *s.Round > *s.Rounds) {
 		return stageNow{}, false
 	}
 	return stageNow{id: *s.ID, round: *s.Round, outputs: snapshot.Outputs}, true
@@ -155,7 +155,7 @@ func readStage(ctx context.Context, client *runapi.Client, what string) (stageNo
 	}
 	now, ok := stageOf(snapshot)
 	if !ok {
-		return stageNow{}, reviewStop(textNoStage+what, "The work item needs stage.id, and stage.round from 1 to stage.rounds")
+		return stageNow{}, reviewStop(textNoStage+what, "The work item needs stage.id, and stage.round of 1 or more, at most stage.rounds when that is set")
 	}
 	return now, nil
 }

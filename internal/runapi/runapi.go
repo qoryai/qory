@@ -160,6 +160,8 @@ type Snapshot struct {
 		Round    *int    `json:"round,case:strict"`
 	} `json:"run,case:strict"`
 	// Name, Slug, Round, Rounds and State are nil for a work item that is in no stage.
+	// Rounds is the round limit of the loop the work item is in, or of the stage's last
+	// loop after the work item passes it. Otherwise it is nil, as in a stage with no loop.
 	Stage struct {
 		ID     *string `json:"id,case:strict"`
 		Name   *string `json:"name,case:strict"`

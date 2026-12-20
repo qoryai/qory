@@ -32,14 +32,15 @@ func stagedRun(t *testing.T, calls findingsCalls) *findingsRun {
 }
 
 // TestTheStageInAFindingIsTheStageID: a red suite raises its finding on the id of the stage
-// that GET work-item gives, whatever the stage's name and slug, as the findings contract
-// has the stage.
+// that GET work-item gives, whatever the stage's name and slug, with or without rounds, as
+// the findings contract has the stage.
 func TestTheStageInAFindingIsTheStageID(t *testing.T) {
 	for _, c := range []struct {
 		name, stage, want string
 	}{
 		{"a slug", `{"id":"st_8w3k0q9t2v","name":"Code review","slug":"code-review","round":1,"rounds":2}`, "st_8w3k0q9t2v"},
 		{"no slug", `{"id":"st_3x7n1p5r9z","name":"Code review","round":1,"rounds":2}`, "st_3x7n1p5r9z"},
+		{"no loop", `{"id":"st_8w3k0q9t2v","name":"Build","slug":"build","round":1,"rounds":null}`, "st_8w3k0q9t2v"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var snapshot runapi.Snapshot
@@ -429,7 +430,7 @@ func TestAStageWithNoIDStopsTheStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = readStage(t.Context(), client, "the review did not start")
-	want := "Report the run to the instance admin of Qory Apiary: the review did not start\n  The work item needs stage.id, and stage.round from 1 to stage.rounds"
+	want := "Report the run to the instance admin of Qory Apiary: the review did not start\n  The work item needs stage.id, and stage.round of 1 or more, at most stage.rounds when that is set"
 	if err == nil || !strings.HasPrefix(err.Error(), want) {
 		t.Errorf("the stop is %v, want %q", err, want)
 	}
