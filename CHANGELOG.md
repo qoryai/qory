@@ -3276,6 +3276,9 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- Each `RUN` step of the target's image build now trusts the run's authority when the
+  build's container already trusts it. Before, the step's bundle left it out, and its
+  fetches through the run's proxy failed TLS.
 - A read of the run API, such as `qory artifact pull` or `qory work-item show`, that
   cannot reach the gateway is sent again every 10 seconds for at most 60 seconds. A read
   that gets 503 `unavailable` is sent once more after 10 seconds. While the gateway or

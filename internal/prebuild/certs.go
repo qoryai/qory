@@ -436,7 +436,8 @@ func localBundle() []byte {
 
 // trustedBundle is base, a base image's authorities, followed by the run's authorities:
 // the certificates of given, the run's bundle, that local, the authorities of the
-// system the build runs on, does not hold. It is given unchanged when base holds no
+// system the build runs on, does not hold, and always its last block, the run's
+// authority, which local may also hold. It is given unchanged when base holds no
 // authority.
 func trustedBundle(given, local, base []byte) []byte {
 	if !bytes.Contains(base, []byte(pemCertificate)) {
@@ -450,7 +451,11 @@ func trustedBundle(given, local, base []byte) []byte {
 	if !bytes.HasSuffix(out, []byte("\n")) {
 		out = append(out, '\n')
 	}
-	for _, c := range certificates(given) {
+	run := certificates(given)
+	if len(run) > 0 {
+		delete(held, string(run[len(run)-1].Bytes))
+	}
+	for _, c := range run {
 		if !held[string(c.Bytes)] {
 			out = append(out, pem.EncodeToMemory(c)...)
 		}

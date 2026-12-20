@@ -413,7 +413,8 @@ func TestCertsArgsMatchTheMounts(t *testing.T) {
 
 // TestTrustedBundle is the bundle a step trusts: the base image's authorities, a line
 // break added when they end without one, then those of the run's bundle that the system
-// the build runs on does not hold; the run's bundle alone when the base has none.
+// the build runs on does not hold, and always the run bundle's last block, the run's
+// authority; the run's bundle alone when the base has none.
 func TestTrustedBundle(t *testing.T) {
 	block := func(s string) string {
 		return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte(s)}))
@@ -424,6 +425,7 @@ func TestTrustedBundle(t *testing.T) {
 		{"base and run", local + run, local, base, base + "\n" + run},
 		{"no local", run, "", base, base + "\n" + run},
 		{"two of the run's", local + run + other, local, base + "\n", base + "\n" + run + other},
+		{"local ends with the run's authority", local + run, local + run, base, base + "\n" + run},
 		{"no base", local + run, local, "", local + run},
 		{"a base without an authority", local + run, local, "# empty\n", local + run},
 	} {
