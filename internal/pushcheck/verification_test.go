@@ -13,7 +13,7 @@ var stepsNotMet = map[string]string{"ac-2": "Locked check ac-2-1 failed with exi
 
 // verificationWith is a verification of one commit whose matrix has rows.
 func verificationWith(rows string) string {
-	return `{"target_version":"c0ffee","criteria_version":1,"matrix":[` + rows + `],"not_verified":[],"failed_scenarios":[],"model_families":["x"]}`
+	return `{"target_version":"c0ffee","criteria_version":1,"matrix":[` + rows + `],"failed_scenarios":[],"model_families":["x"]}`
 }
 
 // TestVerificationAboveStepsRefusesARaisedState is a verification that has as met a
@@ -52,8 +52,6 @@ func TestVerificationAboveStepsStoresWhatTheStepsAllow(t *testing.T) {
 		req    session.RunAPIRequest
 	}{
 		{"the state of the steps", stepsNotMet, push("verification", verificationWith(`{"criterion":"ac-2","state":"not_met","evidence":"e"}`))},
-		{"not verified", stepsNotMet, push("verification",
-			`{"target_version":"c0ffee","criteria_version":1,"matrix":[],"not_verified":[{"criterion":"ac-2","reason":"r"}],"failed_scenarios":[]}`)},
 		{"a met criterion whose checks passed", stepsNotMet, push("verification", verificationWith(`{"criterion":"ac-1","state":"met","evidence":"e"}`))},
 		{"a demo criterion", stepsNotMet, push("verification", verificationWith(`{"criterion":"ac-3","state":"met","evidence":"Demo video: scenario 1"}`))},
 		{"a run with no steps", nil, push("verification", verificationWith(`{"criterion":"ac-2","state":"met","evidence":"e"}`))},

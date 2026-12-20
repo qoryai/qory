@@ -8,8 +8,14 @@
 // a client that uses HTTP_PROXY, on the host the one that Forager's run returns. This
 // package reads no environment variable.
 //
-// The client never retries. A POST whose response was lost may have stored its version, so
-// a caller reads [Client.Artifacts] before it sends the POST again.
+// A GET that cannot reach the gateway, as while it restarts, is sent again every
+// [RetryInterval] for at most [RetryBound]: a refused, reset or lost connection before an
+// answer. A GET that gets 503 `unavailable`, which the gateway sends after it held the
+// request while Qory Apiary did not answer, is sent once more after [RetryInterval]. No
+// other answer is retried. A GET has [ReadDeadline] from its start to the head of an
+// answer, across every send; the body of a file is read past it. The client sends a POST
+// once. A POST whose response was lost may have stored its version, so a caller reads
+// [Client.Artifacts] before it sends the POST again.
 package runapi
 
 import (
@@ -24,6 +30,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"syscall"
+	"time"
 	"unicode"
 
 	"github.com/qoryai/qory/internal/sourcetext"
@@ -64,6 +72,16 @@ const (
 	ActionGoBack   = "go_back"
 )
 
+// RetryInterval is the wait before a GET is sent again, RetryBound the most time from the
+// start of a GET to the last send while the gateway cannot be reached, and ReadDeadline
+// the most time from the start of a GET to the head of an answer, across every send. A
+// test sets them, so that it does not wait.
+var (
+	RetryInterval = 10 * time.Second
+	RetryBound    = time.Minute
+	ReadDeadline  = 150 * time.Second
+)
+
 // Client sends a run's requests to the run API.
 type Client struct {
 	base string
@@ -95,6 +113,19 @@ func New(baseURL string, client *http.Client) (*Client, error) {
 	}
 
 	return &Client{base: strings.TrimRight(baseURL, "/"), http: client}, nil
+}
+
+// waitToRetry waits [RetryInterval], and returns false when ctx ends first.
+func waitToRetry(ctx context.Context) bool {
+	timer := time.NewTimer(RetryInterval)
+	defer timer.Stop()
+
+	select {
+	case <-timer.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // ProcessTypes are the four artifact types that Qory Apiary reads itself to drive the
@@ -709,10 +740,125 @@ func (c *Client) exchange(
 	return raw, nil
 }
 
-// send sends a request, with a JSON body when body is not nil. Only the caller's
-// context stops it; the *http.Client sets any other time limit. A request with no response
-// is a [*CallError]; a request that could not be made is not.
+// send sends a request, with a JSON body when body is not nil. It sends a GET again as the
+// package comment says, and returns the last response or error; when ctx ends during a
+// wait, or [ReadDeadline] ends, the one before. A GET whose first send has no answer by
+// [ReadDeadline] fails as a gateway that cannot be reached. Only the caller's context
+// stops a POST; the *http.Client sets any other time limit. A request with no response is
+// a [*CallError]; a request that could not be made is not.
 func (c *Client) send(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
+	if method != http.MethodGet {
+		return c.sendOnce(ctx, method, path, body)
+	}
+
+	start := time.Now()
+	deadline := start.Add(ReadDeadline)
+
+	var (
+		response *http.Response
+		err      error
+		resent   bool
+	)
+
+	for first := true; ; first = false {
+		next, late, nextErr := c.sendBy(ctx, deadline, path)
+		if late && first {
+			return nil, &CallError{fmt.Errorf("Check that the run's gateway is reachable at %s. %s %s failed: %w",
+				c.base, method, path, context.DeadlineExceeded)}
+		}
+
+		if late {
+			return response, err
+		}
+
+		response, err = next, nextErr
+
+		switch {
+		case err != nil:
+			if !unreachable(err) || time.Since(start)+RetryInterval > RetryBound {
+				return response, err
+			}
+		case !resent && unavailable(response):
+			resent = true
+		default:
+			return response, err
+		}
+
+		if time.Until(deadline) <= RetryInterval || !waitToRetry(ctx) {
+			return response, err
+		}
+	}
+}
+
+// sendBy sends a GET once, and stops waiting for the head of its answer at deadline: late
+// is true then, with no response and no error. The body of the answer is read past
+// deadline; closing it ends the request.
+func (c *Client) sendBy(ctx context.Context, deadline time.Time, path string) (*http.Response, bool, error) {
+	try, cancel := context.WithCancel(ctx)
+	timer := time.AfterFunc(time.Until(deadline), cancel)
+
+	response, err := c.sendOnce(try, http.MethodGet, path, nil)
+	if !timer.Stop() && ctx.Err() == nil {
+		if response != nil {
+			response.Body.Close()
+		}
+
+		cancel()
+
+		return nil, true, nil
+	}
+
+	if err != nil {
+		cancel()
+
+		return nil, false, err
+	}
+
+	response.Body = cancelOnClose{ReadCloser: response.Body, cancel: cancel}
+
+	return response, false, nil
+}
+
+// cancelOnClose is the body of an answer whose Close also ends the request's context.
+type cancelOnClose struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+// Close closes the body and ends the request's context.
+func (b cancelOnClose) Close() error {
+	err := b.ReadCloser.Close()
+	b.cancel()
+
+	return err
+}
+
+// unreachable reports whether err is a connection to the gateway that was refused, reset
+// or closed before an answer.
+func unreachable(err error) bool {
+	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
+// unavailable reports whether response is 503 with the code [CodeUnavailable]. It reads the
+// body of a 503 and leaves a copy in response, so that the response stays whole when ctx
+// ends during the wait.
+func unavailable(response *http.Response) bool {
+	if response.StatusCode != http.StatusServiceUnavailable {
+		return false
+	}
+
+	raw, _ := io.ReadAll(io.LimitReader(response.Body, maxErrorResponse))
+	response.Body.Close()
+	response.Body = io.NopCloser(bytes.NewReader(raw))
+
+	var answer errorBody
+
+	return json.Unmarshal(raw, &answer) == nil && answer.Error == CodeUnavailable
+}
+
+// sendOnce sends a request once, as [Client.send] describes.
+func (c *Client) sendOnce(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
 	var reader io.Reader
 	if body != nil {
 		reader = bytes.NewReader(body)

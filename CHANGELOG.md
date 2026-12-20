@@ -30,6 +30,12 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Added
 
+- `contracts/harness/v1/verification.schema.json`: a matrix row may have the state
+  `person`, for a criterion only a person can judge, and `proof`, the files that show the
+  result, each a `type` and a `file`. A row has `proof`, `evidence`, or both. The document
+  may have `sensitive_areas`, each an `area` and the changed `files` in it. A criterion
+  that could not be checked is `not_met`. The review after Verify raises no finding for a
+  `person` row, and closes the open finding of its criterion.
 - A session's `inputs.json` has `qory.install`, the checkout's `commands.install`, which the
   harness runs in the agent's container once per session, before its first check. It is
   `""` when the checkout sets none.
@@ -502,10 +508,10 @@ release may change what an existing document does, and states it under Upgrading
   criterion <id> was not verified.`, `Demo <id> failed.`, and one for each locked check of
   the first pass that did not succeed, such as `Locked check <id> failed with exit status
   <n>.` or `Locked check <id> was stopped by signal <name>.`. A verification whose
-  `matrix` and `not_verified` are both empty counts as one that qory cannot read. A
-  finding of a criterion closes only when `matrix` has the criterion as `met`; the others
-  close as fixed in a later round that no longer has their cause. A review session that
-  recorded a verdict and left no report gets no round and none of these findings.
+  `matrix` is empty counts as one that qory cannot read. A finding of a criterion closes
+  only when `matrix` has the criterion as `met` or `person`; the others close as fixed in
+  a later round that no longer has their cause. A review session that recorded a verdict
+  and left no report gets no round and none of these findings.
 - In a run with steps before the session, qory judges each acceptance criterion from the
   results of both passes, on the commit and in the put-back copy, and keeps the judgement
   where no session can write. A step is of the criterion that its id names, such as
@@ -1216,8 +1222,7 @@ release may change what an existing document does, and states it under Upgrading
   leading zero. See The acceptance criteria format in `contracts/harness/v1/README.md`.
 - Version 1 of the verification format, `contracts/harness/v1/verification.schema.json`:
   the `target_version` that was checked, the `matrix` of rows (`criterion`, `state` of `met`
-  or `not_met`, `evidence`), `not_verified` with the criteria that were not checked and the
-  `reason` for each, and `model_families`. See The verification format in
+  or `not_met`, `evidence`), and `model_families`. See The verification format in
   `contracts/harness/v1/README.md`.
 - Version 1 of the questions format, `contracts/harness/v1/questions.schema.json`: every
   question of a work item and its answer or a run's decision, the file of the artifact
@@ -3271,6 +3276,12 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- A read of the run API, such as `qory artifact pull` or `qory work-item show`, that
+  cannot reach the gateway is sent again every 10 seconds for at most 60 seconds. A read
+  that gets 503 `unavailable` is sent once more after 10 seconds. While the gateway or
+  Qory Apiary is unavailable, a read fails after at most 150 seconds. Before, a restart of
+  Qory Apiary or the gateway failed the read at once. A push or a verdict is still sent
+  once.
 - A push of a lock whose folder the check refuses, such as one with a hard link under
   `.qory`, now gets 422 `push_check_failed` with the check's line. Before, it got 503
   `push_check_unavailable` and the agent pushed again unchanged.
@@ -3284,6 +3295,9 @@ release may change what an existing document does, and states it under Upgrading
   keeps every file of `.qory` out, tracked or not, whether git ignores `/.qory` or not.
   Before, only the stash with `':!/.qory'` was allowed, and where git ignores `/.qory` it
   exits 1 and leaves the changes in place.
+- The session that writes the locked checks may run `qory artifact pull <type> --version
+  <N>`, as the checks script asks when the store lacks a version.
+  Before, Claude Code denied it, and the run stopped.
 - After the compose that `qory run` prints when it stops at a path in the way (exit 4),
   the next `qory run` goes through. A run with no wall, no run key and no `--home` writes no
   links when `harness.links` is unset and the last compose at `.qory/harness` wrote none,

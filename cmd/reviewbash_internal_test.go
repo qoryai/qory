@@ -72,6 +72,7 @@ func TestReviewRulesAllowTheReviewCommandsAndDenyTheRest(t *testing.T) {
 		wall.HelperPath + " run verdict changes-requested --points /tmp/qory-artifacts/points.json",
 		wall.HelperPath + " work-item show",
 		wall.HelperPath + " artifact pull build-report",
+		wall.HelperPath + " artifact pull build-report --version 2",
 		checks + " end /tmp/qory-artifacts",
 		checks + " findings round /tmp/r --reviewers a,b --suite /tmp/s",
 	} {
@@ -300,7 +301,8 @@ func TestReviewJoinSettingsHaveExactlyTheReviewAllowList(t *testing.T) {
 }
 
 // TestAReadRunThatIsNoReviewJoinKeepsReadAllow: [readRules] adds the commands and both
-// folders of a read run.
+// folders of a read run. A pull of one version is allowed, and a command of qory that is
+// no command of a work item is not.
 func TestAReadRunThatIsNoReviewJoinKeepsReadAllow(t *testing.T) {
 	data, err := readRules(claudeSettings, map[string]any{}, "", "/co", nil)
 	if err != nil {
@@ -319,5 +321,16 @@ func TestAReadRunThatIsNoReviewJoinKeepsReadAllow(t *testing.T) {
 		"Read(//tmp/qory-artifacts/**)", "Edit(//tmp/qory-artifacts/**)", "Read(//tmp/qory-destinations/**)"}
 	if !slices.Equal(got.Permissions.Allow, readAllow) || !slices.Equal(got.Permissions.Dirs, []string{tempStoreDir, destinationsDir}) {
 		t.Errorf("allow %q, dirs %q, want %q and both folders", got.Permissions.Allow, got.Permissions.Dirs, readAllow)
+	}
+	allowed := func(command string) bool {
+		return slices.ContainsFunc(got.Permissions.Allow, func(rule string) bool { return ruleAllows(rule, command) })
+	}
+	if c := wall.HelperPath + " artifact pull build-report --version 2"; !allowed(c) {
+		t.Errorf("%q is not allowed", c)
+	}
+	for _, c := range []string{wall.HelperPath + " run exec -- sh", wall.HelperPath + " artifactx pull"} {
+		if allowed(c) {
+			t.Errorf("%q is allowed", c)
+		}
 	}
 }
