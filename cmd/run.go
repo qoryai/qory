@@ -2079,7 +2079,8 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				case err == nil:
 					return nil
 				case errors.As(err, &exited):
-					return &runLineError{err}
+					// Forager's setup step has the command's output.
+					return steppedError{&runLineError{err}}
 				}
 				// The checkout's mount is the copy's by now.
 				bound := at.root
@@ -2129,6 +2130,8 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				folder, err := runPlannedSteps(stepsCtx, steps, run, &spec, 1, said)
 				leaveOut(started)
 				if err != nil {
+					// shortcut: a wall failure in a step container that Forager wrote also gets the
+					// stop step, a second failed step; mark it as in the step if a run shows one.
 					return &runLineError{err}
 				}
 				// The folder and its files are read-only: the removal makes them writable first.
@@ -2162,7 +2165,13 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			imageWork := func() error {
 				enter(stepImage)
 				return withEngineLock(setupCtx, spec.engineProxyFile, code != nil, func() error {
-					return fetchImage(setupCtx, run, spec.EngineProxy, code != nil)
+					// Forager's image step has the fetch's failure.
+					// shortcut: the few errors of FetchImage before its step starts count as in
+					// the step and get no stop step; mark them apart if a run shows one.
+					if err := fetchImage(setupCtx, run, spec.EngineProxy, code != nil); err != nil {
+						return steppedError{err}
+					}
+					return nil
 				})
 			}
 			// recordSetupWork records what the setup left changed, within the run's setup:
@@ -2182,12 +2191,16 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				}
 				return nil
 			}
-			// noJoin closes a run whose next session does not join because of prepErr, an error of
+			// noJoin closes a run whose session n does not join because of prepErr, an error of
 			// the steps before the join, and returns qory run's error: failed with no_session, or
 			// with the reason a [*reasonError] sets, or the end code of prepErr, see [endCodeOf].
 			// A later session's steps, and the next-session request before them, end the run this
-			// way too.
-			noJoin := func(prepErr error) error {
+			// way too. The fix lines of a [*runLineError] that ended no step go into a failed step
+			// before the close, see [stopStep], as well as to stderr.
+			// shortcut: a stop after a session, such as postBases or a session number that does
+			// not match, is named for session n, the next one, also in a run of one session; name
+			// it for the session that ended if a run shows the name misleads.
+			noJoin := func(prepErr error, n int) error {
 				out := session.Outcome{State: event.StateFailed, ExitCode: -1}
 				var ended *reasonError
 				if errors.As(prepErr, &ended) {
@@ -2195,14 +2208,18 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				} else {
 					out.Reason = string(endCodeOf(prepErr))
 				}
-				closeRun(out)
-				lines.done(nil)
 				var line *runLineError
+				var fixes []string
 				if errors.As(prepErr, &line) {
-					fixes := toolFixes(record, prepErr)
+					fixes = toolFixes(record, prepErr)
 					if fixes == nil {
 						fixes = []string{line.Error()}
 					}
+					stopStep(run, n, prepErr, fixes)
+				}
+				closeRun(out)
+				lines.done(nil)
+				if line != nil {
 					for _, fix := range fixes {
 						said(fix)
 					}
@@ -2760,7 +2777,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			case !time.Now().Before(setupDeadline):
 				return setupTimedOut()
 			case prepErr != nil:
-				return noJoin(prepErr)
+				return noJoin(prepErr, 1)
 			}
 			// Forager's session masks the runtime's output with the run's masker, on a
 			// terminal and on pipes.
@@ -3147,6 +3164,8 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						removeCtx, cancelRemove := context.WithTimeout(ctx, removeSetupLimit)
 						removeErr := run.RemoveSetup(removeCtx)
 						cancelRemove()
+						// shortcut: a removal that failed in a step Forager wrote also gets the stop
+						// step, a second failed step; mark it as in the step if a run shows one.
 						switch {
 						case removeErr != nil && fromCode == nil:
 							// A run with no run code has no work item to take in again: its line is
@@ -3235,7 +3254,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			case laterTimedOut:
 				return setupTimedOut()
 			case laterErr != nil:
-				return noJoin(laterErr)
+				return noJoin(laterErr, number)
 			}
 			// A local run whose harness left a fault file in the copy's outbox closes as
 			// [faultOutcome] has it, and pushes and submits nothing.
