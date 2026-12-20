@@ -2182,12 +2182,13 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				}
 				return nil
 			}
-			// noJoin closes a run whose next session does not join because of prepErr, an error of
+			// noJoin closes a run whose session n does not join because of prepErr, an error of
 			// the steps before the join, and returns qory run's error: failed with no_session, or
 			// with the reason a [*reasonError] sets, or the end code of prepErr, see [endCodeOf].
 			// A later session's steps, and the next-session request before them, end the run this
-			// way too.
-			noJoin := func(prepErr error) error {
+			// way too. The fix lines of a [*runLineError] that ended no host step go into a failed
+			// step before the close, see [stopStep], as well as to stderr.
+			noJoin := func(prepErr error, n int) error {
 				out := session.Outcome{State: event.StateFailed, ExitCode: -1}
 				var ended *reasonError
 				if errors.As(prepErr, &ended) {
@@ -2195,14 +2196,18 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				} else {
 					out.Reason = string(endCodeOf(prepErr))
 				}
-				closeRun(out)
-				lines.done(nil)
 				var line *runLineError
+				var fixes []string
 				if errors.As(prepErr, &line) {
-					fixes := toolFixes(record, prepErr)
+					fixes = toolFixes(record, prepErr)
 					if fixes == nil {
 						fixes = []string{line.Error()}
 					}
+					stopStep(run, n, prepErr, fixes)
+				}
+				closeRun(out)
+				lines.done(nil)
+				if line != nil {
 					for _, fix := range fixes {
 						said(fix)
 					}
@@ -2760,7 +2765,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			case !time.Now().Before(setupDeadline):
 				return setupTimedOut()
 			case prepErr != nil:
-				return noJoin(prepErr)
+				return noJoin(prepErr, 1)
 			}
 			// Forager's session masks the runtime's output with the run's masker, on a
 			// terminal and on pipes.
@@ -3235,7 +3240,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			case laterTimedOut:
 				return setupTimedOut()
 			case laterErr != nil:
-				return noJoin(laterErr)
+				return noJoin(laterErr, number)
 			}
 			// A local run whose harness left a fault file in the copy's outbox closes as
 			// [faultOutcome] has it, and pushes and submits nothing.

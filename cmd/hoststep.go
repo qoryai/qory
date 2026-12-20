@@ -94,7 +94,7 @@ func composeStepName(runtime string) string {
 // when work returns nil; cancelled with -1 when work fails once stopped reports true,
 // which is when qory run was stopped or ran out of time; and otherwise failed with the
 // status qory run exits with, after the error's line, as [stepFailure] has it, goes into
-// the step's log. The error is work's, or the step's when work succeeded. When work moved the
+// the step's log. The error is work's, as a [steppedError], or the step's when work succeeded. When work moved the
 // writer to a further step, see [stepLines.switchTo], that step is the one that ends here.
 func inStep(run openedRun, stderr io.Writer, kind, name string, stopped func() bool, work func(io.Writer) error) error {
 	step, err := run.StartStep(kind, name)
@@ -109,7 +109,7 @@ func inStep(run openedRun, stderr io.Writer, kind, name string, stopped func() b
 	w.mu.Unlock()
 	switch {
 	case workErr != nil:
-		return workErr
+		return steppedError{workErr}
 	case logErr != nil:
 		return logErr
 	}
@@ -169,6 +169,39 @@ func stepFailure(err error) []byte {
 	}
 	text := strings.TrimPrefix(accesskey.ShownError(err).Error(), "qory run: ")
 	return []byte("qory run: " + strings.TrimSuffix(text, "\n") + "\n")
+}
+
+// steppedError is the error of work that ran as a host step, see [inStep]: the step has its
+// line, so a stop before a join records no further step for it, see [stopStep].
+type steppedError struct{ error }
+
+// Unwrap returns the work's error.
+func (e steppedError) Unwrap() error { return e.error }
+
+// textStopStep is the name of the step that holds the lines of a stop before session %d
+// joins, see [stopStep].
+const textStopStep = "start session %d"
+
+// stopStep records a stop before session n joins, whose error err did not end a host step,
+// as one failed host step of kind build, named [textStopStep]: its log has each of lines as
+// [stepFailure] has it, and it ends with err's exit status. The run page then shows the
+// stop's cause, which the run's close cannot carry. A step that does not start or end
+// changes nothing else: the run closes as it would without it.
+func stopStep(run openedRun, n int, err error, lines []string) {
+	if errors.As(err, new(steppedError)) {
+		return
+	}
+	step, startErr := run.StartStep(event.StepBuild, fmt.Sprintf(textStopStep, n))
+	if startErr != nil {
+		return
+	}
+	w := &stepLines{step: step}
+	w.mu.Lock()
+	for _, line := range lines {
+		w.log(stepFailure(errors.New(line)))
+	}
+	w.mu.Unlock()
+	_ = step.Exit(event.StateFailed, ExitCode(err))
 }
 
 // stepLines is the writer of a step's lines: it writes each byte to stderr at once, and

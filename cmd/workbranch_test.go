@@ -123,7 +123,8 @@ func (a startAPI) serve(t *testing.T) string {
 	return server.URL + "/v1/runs/r"
 }
 
-// runOnBranch is [runAtVersion] with the run API at api, and the steps of the run.
+// runOnBranch is [runAtVersion] with the run API at api, and the steps of the run, with each
+// close of the run among them as an event of type "closed".
 func runOnBranch(t *testing.T, h *hostFetch, version, api string, flags ...string) (string, error, keyRun, []cmd.StepEvent) {
 	t.Helper()
 	return runOnBranchWith(t, h, version, api, nil, flags...)
@@ -149,7 +150,8 @@ func runOnBranchWith(t *testing.T, h *hostFetch, version, api string, change fun
 	closes, _, restore := cmd.OpenNowhereWith(cmd.Nowhere{
 		System: proxygittest.Host, Repositories: decoyRepositories, RunAPI: api,
 		Proxy: h.server.Proxy.URL, CABundle: h.server.Proxy.CABundle, Dir: h.runDir,
-		OnStep: func(e cmd.StepEvent) { steps = append(steps, e) },
+		OnStep:  func(e cmd.StepEvent) { steps = append(steps, e) },
+		OnClose: func(session.Outcome) { steps = append(steps, cmd.StepEvent{Type: "closed"}) },
 	})
 	defer restore()
 	out, err := run(t, append([]string{"run", "--run-code-file", codeFile(t, g.code()), "--gateway", g.URL}, flags...)...)
@@ -465,7 +467,8 @@ func TestAPushToAnotherPlaceMovesNoRun(t *testing.T) {
 }
 
 // TestARunStopsOnAVersionWithNoStart is each version that no fetch may start from: the run
-// stops before the fetch with the fix line and the cause, and closes failed.
+// stops before the fetch with the fix line and the cause, which a failed step holds as well,
+// and then closes failed.
 func TestARunStopsOnAVersionWithNoStart(t *testing.T) {
 	commit := strings.Repeat("a", 40)
 	twice := func(t *testing.T) string {
@@ -517,9 +520,16 @@ func TestARunStopsOnAVersionWithNoStart(t *testing.T) {
 			if cmd.ExitCode(err) != 1 || n.joined {
 				t.Fatalf("%v (exit %d), want exit 1 before the join\n%s", err, cmd.ExitCode(err), out)
 			}
-			wants(t, out+err.Error(), "Report the run to the instance admin of Qory Apiary: no start found; the code is used\n  "+c.want)
-			if len(steps) != 0 {
-				t.Errorf("steps = %+v", steps)
+			line := "Report the run to the instance admin of Qory Apiary: no start found; the code is used\n  " + c.want
+			wants(t, out+err.Error(), line)
+			want := []cmd.StepEvent{
+				{Type: "step_started", Step: 1, Kind: "build", Name: "start session 1"},
+				{Type: "log", Step: 1, Line: "qory run: " + line + "\n"},
+				{Type: "step_exited", Step: 1, State: "failed", ExitCode: 1},
+				{Type: "closed"},
+			}
+			if !slices.Equal(steps, want) {
+				t.Errorf("steps = %+v, want %+v", steps, want)
 			}
 			if _, err := os.Stat(filepath.Join(h.dir, "qory.yaml")); !os.IsNotExist(err) {
 				t.Errorf("qory.yaml is fetched: %v", err)

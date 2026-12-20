@@ -35,6 +35,12 @@ the setup and closes with `read_needs_setup_removed`. In a folder that is not a 
 working tree, `qory run` starts only with the home outside the folder, as `qory harness
 compose` composes only then.
 
+A run that stops before a session joins, outside the steps of its record, also records the
+stop as a failed step of kind `build`, `start session <n>`, before the close. The step's log
+has the lines qory prints on stderr, so the run's record holds the cause that `no_session`
+cannot. A stop inside a step, such as the fetch or the compose, has its line in that step's
+log and gets no further step.
+
 A walled run, and any run with a run key, writes no harness into the folder it runs in. The harness goes into
 a home under `qory/homes` in your cache directory: `~/.cache/qory/homes/<name>-<hash>` on
 Linux, or `$XDG_CACHE_HOME/qory/homes/<name>-<hash>` when that is set, and
