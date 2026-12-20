@@ -1616,15 +1616,14 @@ func TestAcceptanceCriteriaSchema(t *testing.T) {
 }
 
 // verificationDocument is a document of verification.schema.json that passes: version 3
-// of the criteria, a row that is met, a row that is not met, a criterion that was not verified, a scenario that
-// failed and two model families.
+// of the criteria, a row that is met, a row that is not met, a scenario that failed and two
+// model families.
 const verificationDocument = `{"target_version": "5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e",
  "criteria_version": 3,
  "matrix": [
   {"criterion": "ac-1", "state": "met", "evidence": "The price page shows 12.50."},
   {"criterion": "ac-2", "state": "not_met", "evidence": "The page still shows 10.00 in the footer."}
  ],
- "not_verified": [{"criterion": "ac-3", "reason": "The payment sandbox was down."}],
  "failed_scenarios": [{"scenario": "scenario-2", "cause": "The checkout page showed an error."}],
  "model_families": ["anthropic", "openai"]}`
 
@@ -1647,8 +1646,9 @@ func TestVerificationSchema(t *testing.T) {
   {"criterion": "ac-2", "state": "not_met", "evidence": "The page still shows 10.00 in the footer."}
  ]`
 		row      = `{"criterion": "ac-1", "state": "met", "evidence": "The price page shows 12.50."}`
-		notVer   = `"not_verified": [{"criterion": "ac-3", "reason": "The payment sandbox was down."}]`
 		families = `"model_families": ["anthropic", "openai"]`
+		proof    = `{"type": "screenshot", "file": "scenario-1-step-2.png"}`
+		area     = `{"area": "Payments", "files": ["src/pay.go", "src/pay_old.go"]}`
 	)
 	for _, c := range []struct {
 		doc   string
@@ -1657,8 +1657,8 @@ func TestVerificationSchema(t *testing.T) {
 		{verificationDocument, true},
 		{`{}`, false},
 		{`[]`, false},
-		{`{"target_version": ` + version + `, "criteria_version": 1, "matrix": [], "not_verified": [], "failed_scenarios": [], "model_families": ["anthropic"]}`, true},
-		{`{"target_version": ` + version + `, "criteria_version": 1, "matrix": [], "not_verified": [], "model_families": ["anthropic"]}`, false},
+		{`{"target_version": ` + version + `, "criteria_version": 1, "matrix": [], "failed_scenarios": [], "model_families": ["anthropic"]}`, true},
+		{`{"target_version": ` + version + `, "criteria_version": 1, "matrix": [], "model_families": ["anthropic"]}`, false},
 		// criteria_version: a whole number from 1, which a document may leave out
 		{replace(`"criteria_version": 3,`, ``), true},
 		{replace(`"criteria_version": 3`, `"criteria_version": 9999`), true},
@@ -1679,7 +1679,7 @@ func TestVerificationSchema(t *testing.T) {
 		{replace(`"failed_scenarios": [{"scenario": "scenario-2", "cause": "The checkout page showed an error."}]`, `"failed_scenarios": {}`), false},
 		{replace(`"target_version": `+version+`,`, ``), false},
 		{replace(matrix+`,`, ``), false},
-		{replace(notVer+`,`, ``), false},
+		{replace(families, families+`, "not_verified": []`), false},
 		{replace(",\n "+families, ``), false},
 		{replace(`{"target_version"`, `{"title": "Check", "target_version"`), false},
 		{replace(`"target_version": `+version+`,`, `"commit": `+version+`,`), false},
@@ -1722,24 +1722,37 @@ func TestVerificationSchema(t *testing.T) {
 		{replace(`"anthropic"`, `"anthro\udb40\udc41pic"`), false},
 		{replace(`"state": "met"`, `"state": "met", "by": "model"`), false},
 		{replace(matrix, `"matrix": {}`), false},
-		// a criterion id in a row, in not_verified: ac- and a number from 1 to 9999
+		// the state person, and a row's proof: proof, evidence or both
+		{replace(`"state": "met"`, `"state": "person"`), true},
+		{replace(`"evidence": "The price page shows 12.50."`, `"proof": [`+proof+`]`), true},
+		{replace(`"evidence": "The price page shows 12.50."`, `"evidence": "Seen.", "proof": [`+proof+`, {"type": "demo-video", "file": "scenario-2.mp4"}]`), true},
+		{replace(`"state": "met", "evidence": "The price page shows 12.50."`, `"state": "person", "proof": [`+proof+`]`), true},
+		{replace(`"state": "met", "evidence": "The price page shows 12.50."`, `"state": "person"`), false},
+		{replace(`"evidence": "The price page shows 12.50."`, `"proof": []`), false},
+		{replace(`"evidence": "The price page shows 12.50."`, `"proof": `+proof), false},
+		{replace(`"evidence": "The price page shows 12.50."`, `"proof": [{"type": "slide-deck2", "file": "deck.pdf"}]`), true},
+		{replace(`"evidence": "The price page shows 12.50."`, `"proof": [{"type": "x", "file": "x"}]`), true},
+		{replace(`"evidence": "The price page shows 12.50."`, `"proof": [{"type": "`+strings.Repeat("a", 64)+`", "file": "a.png"}]`), true},
+		{replace(`"evidence": "The price page shows 12.50."`, `"proof": [{"type": "`+strings.Repeat("a", 65)+`", "file": "a.png"}]`), false},
+		{replace(`"evidence": "The price page shows 12.50."`, `"proof": [{"type": "Screenshot", "file": "a.png"}]`), false},
+		{replace(`"evidence": "The price page shows 12.50."`, `"proof": [{"type": "demo_video", "file": "a.mp4"}]`), false},
+		{replace(`"evidence": "The price page shows 12.50."`, `"proof": [{"type": "demo--video", "file": "a.mp4"}]`), false},
+		{replace(`"evidence": "The price page shows 12.50."`, `"proof": [{"type": "2d-video", "file": "a.mp4"}]`), false},
+		{replace(`"evidence": "The price page shows 12.50."`, `"proof": [{"type": "video-", "file": "a.mp4"}]`), false},
+		{replace(`"evidence": "The price page shows 12.50."`, `"proof": [{"type": "", "file": "a.mp4"}]`), false},
+		{replace(`"evidence": "The price page shows 12.50."`, `"proof": [{"type": "screenshot", "file": ""}]`), false},
+		{replace(`"evidence": "The price page shows 12.50."`, `"proof": [{"type": "screenshot", "file": "`+strings.Repeat("a", 255)+`"}]`), true},
+		{replace(`"evidence": "The price page shows 12.50."`, `"proof": [{"type": "screenshot", "file": "`+strings.Repeat("a", 256)+`"}]`), false},
+		{replace(`"evidence": "The price page shows 12.50."`, `"proof": [{"type": "screenshot", "file": "a\nb.png"}]`), false},
+		{replace(`"evidence": "The price page shows 12.50."`, `"proof": [{"type": "screenshot"}]`), false},
+		{replace(`"evidence": "The price page shows 12.50."`, `"proof": [{"file": "a.png"}]`), false},
+		{replace(`"evidence": "The price page shows 12.50."`, `"proof": [{"type": "screenshot", "file": "a.png", "at": 3}]`), false},
+		// a criterion id in a row: ac- and a number from 1 to 9999
 		{replace(`"ac-1"`, `"ac-0"`), false},
 		{replace(`"ac-1"`, `"ac-01"`), false},
 		{replace(`"ac-1"`, `"ac-10000"`), false},
 		{replace(`"ac-1"`, `"AC-1"`), false},
 		{replace(`"ac-1"`, `1`), false},
-		{replace(`"ac-3"`, `"ac-9999"`), true},
-		{replace(`"ac-3"`, `"ac-0"`), false},
-		{replace(`"ac-3"`, `"ac-01"`), false},
-		{replace(`"ac-3"`, `"ac-10000"`), false},
-		{replace(`"ac-3"`, `"q3"`), false},
-		// the criteria that were not verified, with their reason
-		{replace(`"reason": "The payment sandbox was down."`, `"reason": ""`), false},
-		{replace(`, "reason": "The payment sandbox was down."`, ``), false},
-		{replace(`"reason": "The payment sandbox was down."`, `"reason": "`+strings.Repeat("a", 2001)+`"`), false},
-		{replace(`"reason": "The payment sandbox was down."`, `"reason": "Down.", "state": "not_verified"`), false},
-		{replace(`"criterion": "ac-3", `, ``), false},
-		{replace(`"not_verified": [{"criterion": "ac-3", "reason": "The payment sandbox was down."}]`, `"not_verified": ["ac-3"]`), false},
 		// the model families
 		{replace(families, `"model_families": []`), false},
 		{replace(families, `"model_families": ["anthropic"]`), true},
@@ -1751,6 +1764,21 @@ func TestVerificationSchema(t *testing.T) {
 		{replace(families, `"model_families": ["a\nb"]`), false},
 		{replace(families, `"model_families": [1]`), false},
 		{replace(families, `"model_families": [{"name": "anthropic"}]`), false},
+		// the sensitive areas: optional, each an area and at least one file
+		{replace(families, families+`, "sensitive_areas": []`), true},
+		{replace(families, families+`, "sensitive_areas": [`+area+`]`), true},
+		{replace(families, families+`, "sensitive_areas": [`+area+`, {"area": "`+strings.Repeat("a", 100)+`", "files": ["`+strings.Repeat("a", 1024)+`"]}]`), true},
+		{replace(families, families+`, "sensitive_areas": [{"area": "Payments", "files": []}]`), false},
+		{replace(families, families+`, "sensitive_areas": [{"area": "Payments"}]`), false},
+		{replace(families, families+`, "sensitive_areas": [{"files": ["src/pay.go"]}]`), false},
+		{replace(families, families+`, "sensitive_areas": [{"area": "Payments", "files": ["src/pay.go"], "count": 1}]`), false},
+		{replace(families, families+`, "sensitive_areas": [{"area": "", "files": ["src/pay.go"]}]`), false},
+		{replace(families, families+`, "sensitive_areas": [{"area": "`+strings.Repeat("a", 101)+`", "files": ["src/pay.go"]}]`), false},
+		{replace(families, families+`, "sensitive_areas": [{"area": "Pay\nments", "files": ["src/pay.go"]}]`), false},
+		{replace(families, families+`, "sensitive_areas": [{"area": "Payments", "files": [""]}]`), false},
+		{replace(families, families+`, "sensitive_areas": [{"area": "Payments", "files": ["`+strings.Repeat("a", 1025)+`"]}]`), false},
+		{replace(families, families+`, "sensitive_areas": [{"area": "Payments", "files": ["src/a\nb.go"]}]`), false},
+		{replace(families, families+`, "sensitive_areas": {}`), false},
 	} {
 		var doc any
 		if err := json.Unmarshal([]byte(c.doc), &doc); err != nil {

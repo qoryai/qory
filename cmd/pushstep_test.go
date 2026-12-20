@@ -2243,8 +2243,8 @@ func TestNoResponseThatTheIndexDoesNotSettleFails(t *testing.T) {
 	}
 	r := p.run(t, writesAndCommits(t), nil)
 	r.wantsClose(t, event.StateFailed, 1)
-	if posts, reads, _ := p.api.counts(); posts != 1 || reads != 7 {
-		t.Errorf("%d POST, %d reads, want 1, and the reads of the fetch, the launch snapshot and 5", posts, reads)
+	if posts, reads, _ := p.api.counts(); posts != 1 || reads != 12 {
+		t.Errorf("%d POST, %d reads, want 1, and the reads of the fetch, the launch snapshot and 5 sent twice", posts, reads)
 	}
 	wants(t, r.out, "qory run: check the artifact pull-request of the work item in Qory Apiary;\n  with no version of this run, "+deleteBranch+"; then take the work item in again: qory pushed qory/"+workItem+
 		", and the request that stores its version ended with no response, so the version may or may not be stored: ")

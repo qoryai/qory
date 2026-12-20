@@ -1012,44 +1012,44 @@ format ([verification.schema.json](verification.schema.json)):
 {"target_version": "5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e",
  "criteria_version": 3,
  "matrix": [{"criterion": "ac-1", "state": "met", "evidence": "The price page shows 12.50."},
-            {"criterion": "ac-2", "state": "not_met", "evidence": "The page still shows 10.00 in the footer."}],
- "not_verified": [{"criterion": "ac-3", "reason": "The payment sandbox was down."}],
+            {"criterion": "ac-2", "state": "not_met", "evidence": "The page still shows 10.00 in the footer."},
+            {"criterion": "ac-3", "state": "not_met", "evidence": "The payment sandbox was down, so the payment could not be checked."},
+            {"criterion": "ac-4", "state": "person", "proof": [{"type": "screenshot", "file": "scenario-1-step-3.png"}]}],
  "failed_scenarios": [{"scenario": "scenario-2", "cause": "The checkout page showed an error."}],
- "model_families": ["anthropic", "openai"]}
+ "model_families": ["anthropic", "openai"],
+ "sensitive_areas": [{"area": "Payments", "files": ["src/pay.go"]}]}
 ```
 
 | Member | Meaning |
 |---|---|
 | `target_version` | the exact version of the target that the verification checked, never a name that can later point to another version; for a repository, a commit. 1 to 255 letters, digits and the characters `._/-`, such as `5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e` or `2026-11-18.3` |
 | `criteria_version` | the number of the version of the work item's acceptance criteria that the verification checked, from 1; absent for a work item with no acceptance criteria |
-| `matrix` | one row for each criterion that was checked, empty when none was |
+| `matrix` | one row for each criterion, empty for a work item with no acceptance criteria. A criterion that could not be checked is `not_met`, with what failed |
 | `criterion` | the id of the criterion, in the form of `id` in the acceptance criteria format |
-| `state` | `met`: the check shows that the criterion is met; `not_met`: the check shows that it is not |
-| `evidence` | what the check found: what was looked at or run, and the result, plain text, 1 to 2000 characters |
-| `not_verified` | each criterion that was not checked, empty when every criterion was checked; each has `criterion` and `reason`, why it was not checked, 1 to 2000 characters |
+| `state` | `met`: the check shows that the criterion is met; `not_met`: the check shows that it is not; `person`: only a person can judge it |
+| `evidence` | what was observed, plain text, 1 to 2000 characters. A row has `evidence`, `proof`, or both |
+| `proof` | the files that show the result, at least one: each has `type`, the name of an artifact type, such as `screenshot` or `demo-video`: lowercase letters and digits in groups joined by single hyphens, starting with a letter, 1 to 64 bytes; and `file`, the name of a file of a version of that type made on `target_version`, 1 to 255 characters on one line |
 | `failed_scenarios` | each demo scenario that failed, empty when none failed; each has `scenario`, the id of the scenario, `scenario-` and a number from 1 to 99 with no leading zero, and `cause`, why it failed, 1 to 2000 characters |
 | `model_families` | the families of the models that checked the criteria, at least one, each 1 to 64 characters on one line, none twice |
+| `sensitive_areas` | each sensitive area that the work changes, absent or empty when it changes none: each has `area`, the area's name, 1 to 100 characters on one line, and `files`, the paths of the changed files in it, both paths of a renamed file, at least one, each 1 to 1024 characters on one line |
 
-A criterion is in `matrix` or in `not_verified`, never in both, so `state` has no value for
-a criterion that was not checked. A document has no member other than those in the table. A
-JSON Schema cannot check that each id is a criterion of version `criteria_version` of the
-acceptance criteria, or that a criterion is in only one of the two lists.
+A document has no member other than those in the table. A JSON Schema cannot check that
+each id is a criterion of version `criteria_version` of the acceptance criteria.
 
 After the review after Verify (docs/run.md, §A review after Verify), qory reads the newest
 verification of the stage and raises one blocking finding for each row with the state
-`not_met`, each entry of `not_verified` and each entry of `failed_scenarios`. It raises one
-when the stage has no verification of the commit under review that it can read; a
-verification whose `matrix` and `not_verified` are both empty is one of those. It raises one
-when the `criteria_version` of the newest verification is not the version of the
-acceptance criteria that the run reads, the one the lock is pinned to. When qory cannot
-read that version of the criteria, that finding has the point `The acceptance criteria could
-not be read.` It raises one for each criterion of that
-version, not removed, that neither `matrix` nor `not_verified` lists. A finding of a
-criterion closes when `matrix` has the criterion as `met`, or when that
-version no longer has the criterion or has it removed. These events have
-`by` set to `verification`. Name no agent and no report `verification` in a harness.
-For a [change request with no acceptance
-criteria](../../../docs/run.md#a-change-request-with-no-acceptance-criteria), both lists may
+`not_met` and each entry of `failed_scenarios`; a row with the state `person` raises none,
+as a person judges it. It raises one when the stage has no verification of the commit
+under review that it can read; a verification whose `matrix` is empty is one of those. It
+raises one when the `criteria_version` of the newest verification is not the version of
+the acceptance criteria that the run reads, the one the lock is pinned to. When qory
+cannot read that version of the criteria, that finding has the point `The acceptance
+criteria could not be read.` It raises one for each criterion of that version, not
+removed, that `matrix` does not list. A finding of a criterion closes when `matrix` has
+the criterion as `met` or `person`, or when that version no longer has the criterion or
+has it removed. These events have `by` set to `verification`. Name no agent and no report
+`verification` in a harness. For a [change request with no acceptance
+criteria](../../../docs/run.md#a-change-request-with-no-acceptance-criteria), `matrix` may
 be empty and qory ignores `criteria_version`.
 
 qory also raises one blocking finding for each locked check of the first pass that did

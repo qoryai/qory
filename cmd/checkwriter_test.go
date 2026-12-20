@@ -48,7 +48,7 @@ func TestASessionThatWritesTheLockedChecksGetsTheWallsSettings(t *testing.T) {
 	wants(t, settings, `"defaultMode": "dontAsk"`, `"disableBypassPermissionsMode": "disable"`,
 		`/claude/plugin/skills/running-a-workflow/checks.cjs step begin checks hello --inputs `,
 		`/claude/plugin/skills/running-a-workflow/checks.cjs lock /tmp/qory-artifacts/check-lock.json --inputs `,
-		`/claude/plugin/skills/running-a-workflow/checks.cjs probe *)"`, `"Bash(/qory/qory artifact pull check-lock)"`,
+		`/claude/plugin/skills/running-a-workflow/checks.cjs probe *)"`, `"Bash(/qory/qory artifact pull *)"`,
 		`"Bash(git reset --keep *)"`, `"Bash(git reset --keep *~*)"`,
 		`"Bash(git stash push --include-untracked -- ':/' ':!/[.]qory/*')"`,
 		`"Bash(git stash push --include-untracked -- ':/' ':!/[.]qory/* *)"`,
