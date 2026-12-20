@@ -40,13 +40,11 @@ func newMountedInputs(t *testing.T) *mountedInputs {
 	return m
 }
 
-// inputsFolders lists each qory-inputs-*/in in the temporary directory, links resolved.
+// inputsFolders lists each qory-inputs-*/in in [runtemp.Dir], links resolved.
 func inputsFolders(t *testing.T) []string {
 	t.Helper()
-	found, err := filepath.Glob(filepath.Join(os.TempDir(), "qory-inputs-*", "in"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	found := runTempFolders(t, filepath.Join("qory-inputs-*", "in"))
+	var err error
 	for i, in := range found {
 		if found[i], err = filepath.EvalSymlinks(in); err != nil {
 			t.Fatal(err)
@@ -90,10 +88,10 @@ func TestARunCodesMountAtOrInsideTheInputsEndsMachineSetupInvalid(t *testing.T) 
 		{"inside in", filepath.Join("in", "start-artifacts")},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			m := newMountedInputs(t)
-			mount := filepath.Join(m.link, c.below)
 			docker, _ := fakeDocker(t)
 			p := scopedRepo(t, docker)
+			m := newMountedInputs(t)
+			mount := filepath.Join(m.link, c.below)
 			p.flags = append(p.flags, "--mount", mount)
 			p.onOpen = m.retarget(t)
 			joined := false

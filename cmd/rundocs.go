@@ -34,6 +34,7 @@ import (
 	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/report"
 	"github.com/qoryai/qory/internal/runapi"
+	"github.com/qoryai/qory/internal/runtemp"
 	"github.com/qoryai/qory/internal/runtimeinstall"
 	"github.com/qoryai/qory/internal/source"
 	"github.com/qoryai/qory/internal/sourcetext"
@@ -923,16 +924,15 @@ func (r *codeRun) processText() string {
 	return b.String()
 }
 
-// inputsDir makes a new folder in/, mode 0700, in a new temporary folder, for r's
-// inputs.json, which [codeRun.writeInputs] writes once the harness is composed, and
-// returns in/, links resolved, and what removes the temporary folder. in/ is outside the
+// inputsDir makes a new folder in/, mode 0700, in a new folder qory-inputs-<n> of
+// [runtemp.Dir], for r's inputs.json, which [codeRun.writeInputs] writes once the harness
+// is composed, and returns in/, links resolved, and what removes qory-inputs-<n>. The step
+// clones and the review copies go beside in/, so they are on the disk of the cache folder
+// and not in the system's temporary folder, which may be in memory. in/ is outside the
 // state directory, which holds the run records that no mount may reach. A nil r, a run
-// with no run code, gets the same folder. The temporary
-// folder begins with qory-inputs-: Forager reserves the qory-run-, qory-tool-, qory-wall-
-// and qory-link- folders of the system's temporary directory, and the wall stops a run
-// that mounts one.
+// with no run code, gets the same folder.
 func (r *codeRun) inputsDir() (string, func(), error) {
-	top, err := os.MkdirTemp("", "qory-inputs-")
+	top, err := runtemp.MkdirTemp("qory-inputs-")
 	if err != nil {
 		return "", func() {}, err
 	}

@@ -378,7 +378,7 @@ func (p *reviewJoinPlan) folders(s reviewJoinSetup, work bool) error {
 	}
 	var err error
 	// The copy, the working folder and the reports folder lie beside the inputs folder in
-	// its temporary folder, each named by the session's number: no mount reaches that
+	// its folder qory-inputs-<n>, each named by the session's number: no mount reaches that
 	// folder, and Forager stops a run that mounts a folder of the run's folder, which the
 	// suite result file is in.
 	under := filepath.Dir(s.in)

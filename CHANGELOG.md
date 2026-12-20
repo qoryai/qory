@@ -3276,6 +3276,9 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- A run keeps its inputs, step clones and review copies in `<cache>/qory/tmp`, not in the
+  system's temporary folder, which is in memory on some systems, such as Ubuntu 26.04: a
+  step's install could fill it, and the step stopped.
 - Each `RUN` step of the target's image build now trusts the run's authority when the
   build's container already trusts it. Before, the step's bundle left it out, and its
   fetches through the run's proxy failed TLS.

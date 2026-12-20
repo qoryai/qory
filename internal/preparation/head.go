@@ -12,6 +12,7 @@ import (
 
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/integration"
+	"github.com/qoryai/qory/internal/runtemp"
 )
 
 // The words of the head check before a push. The text is the one of the submit step's
@@ -101,7 +102,7 @@ type history struct {
 // openHistory makes the scratch repository and fetches commits into it by their ids.
 // The caller removes the folder with the returned function.
 func openHistory(ctx context.Context, read gitRunner, system, path string, commits ...string) (*history, func(), error) {
-	dir, err := os.MkdirTemp("", "qory-history-")
+	dir, err := runtemp.MkdirTemp("qory-history-")
 	if err != nil {
 		return nil, func() {}, local(err)
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/qoryai/qory/internal/config"
 	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/pushcheck"
+	"github.com/qoryai/qory/internal/runtemp"
 )
 
 // recordSocketDirs is the pattern of the folders of Forager's record sockets, which no
@@ -21,11 +22,14 @@ import (
 // session/internal/socket/socket.go of the Forager module.
 var recordSocketDirs = filepath.Join(os.TempDir(), "qory-run-*")
 
-// TestARunCodesInputsFolderIsNoneOfForagersFolders checks the temporary folder that the
-// inputs of a run from a run code are written to: its path, as made and with links
+// TestARunCodesInputsFolderIsNoneOfForagersFolders checks the folder that the inputs of a
+// run from a run code are written to: its path, as made and with links
 // resolved, matches none of the patterns of the temporary folders Forager reserves,
 // regardless of case, as Forager compares them, so the wall mounts the inputs.
 func TestARunCodesInputsFolderIsNoneOfForagersFolders(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
 	in, remove, err := (&codeRun{}).inputsDir()
 	t.Cleanup(remove)
 	if err != nil {
@@ -56,6 +60,42 @@ func TestARunCodesInputsFolderIsNoneOfForagersFolders(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestTheInputsFolderIsInTheCacheFolder makes the inputs folder with TMPDIR set to a new
+// folder: in/ is in a qory-inputs- folder of [runtemp.Dir], with the step clones' folder
+// beside it, TMPDIR stays empty, and the removal removes the qory-inputs- folder.
+func TestTheInputsFolderIsInTheCacheFolder(t *testing.T) {
+	home, tmp := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
+	t.Setenv("TMPDIR", tmp)
+	in, remove, err := (&codeRun{}).inputsDir()
+	if err != nil {
+		remove()
+		t.Fatal(err)
+	}
+	dir, err := runtemp.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dir, err = filepath.EvalSymlinks(dir); err != nil {
+		t.Fatal(err)
+	}
+	top := filepath.Dir(in)
+	if filepath.Dir(top) != dir || !strings.HasPrefix(filepath.Base(top), "qory-inputs-") {
+		t.Errorf("in/ is %s, want it in a qory-inputs- folder of %s", in, dir)
+	}
+	if clones := stepClonesFolder(top); filepath.Dir(clones) != top {
+		t.Errorf("the step clones' folder is %s, want it in %s", clones, top)
+	}
+	if entries, err := os.ReadDir(tmp); err != nil || len(entries) != 0 {
+		t.Errorf("TMPDIR has %v, %v, want nothing", entries, err)
+	}
+	remove()
+	if _, err := os.Lstat(top); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("%s is still there after the removal: %v", top, err)
 	}
 }
 

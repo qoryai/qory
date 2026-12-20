@@ -25,6 +25,7 @@ import (
 	"github.com/qoryai/qory/cmd"
 	"github.com/qoryai/qory/internal/compose"
 	"github.com/qoryai/qory/internal/hookrun"
+	"github.com/qoryai/qory/internal/runtemp"
 	"github.com/qoryai/qory/internal/stepclone"
 )
 
@@ -492,6 +493,72 @@ func TestTheStepClonesGoInTheFolderForTheirVolume(t *testing.T) {
 	}
 	if removed != 1 || stepsThen != 1 {
 		t.Errorf("the folder was removed %d times, after %d steps, want once after 1", removed, stepsThen)
+	}
+}
+
+// TestTheStepClonesGoOnTheDiskOfTheCacheFolder is a run with a step whose TMPDIR is a new
+// folder, as on a system whose temporary folder is in memory: the step runs in its clone
+// in a qory-inputs- folder of [runtemp.Dir], not in TMPDIR, and the run removes the
+// qory-inputs- folder as it ends.
+func TestTheStepClonesGoOnTheDiskOfTheCacheFolder(t *testing.T) {
+	s := newStepsRepo(t, nil, lockOf{stepsLock(3, "check"), "write-checks"})
+	t.Setenv("TMPDIR", t.TempDir())
+	r := s.run(t, nil, nil)
+	if r.err != nil || s.session == nil {
+		t.Fatalf("%v, the session joined: %v\n%s", r.err, s.session != nil, r.out)
+	}
+	dir, err := runtemp.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dir, err = filepath.EvalSymlinks(dir); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.specs) != 1 {
+		t.Fatalf("%d steps ran, want 1\n%s", len(s.specs), r.out)
+	}
+	clones := filepath.Dir(s.specs[0].Dir)
+	if top := filepath.Dir(clones); filepath.Base(clones) != "step-clones" || filepath.Dir(top) != dir ||
+		!strings.HasPrefix(filepath.Base(top), "qory-inputs-") {
+		t.Errorf("the step ran in %s, want a clone in %s/qory-inputs-*/step-clones", s.specs[0].Dir, dir)
+	}
+	if left := runTempFolders(t, "qory-inputs-*"); len(left) != 0 {
+		t.Errorf("the run left %q", left)
+	}
+}
+
+// TestARunRemovesTheOldFoldersOfKilledRuns is a run that starts with three folders in
+// [runtemp.Dir]: a qory-inputs- folder older than [runtemp.MaxAge], which a killed run left,
+// goes; a fresh qory-merge- folder and an old folder of another name stay.
+func TestARunRemovesTheOldFoldersOfKilledRuns(t *testing.T) {
+	p := newPushRepo(t, "write")
+	dir, err := runtemp.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-runtemp.MaxAge - time.Hour)
+	folders := map[string]bool{"qory-inputs-1": false, "qory-merge-2": true, "other-3": true}
+	for name := range folders {
+		path := filepath.Join(dir, name, "in")
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if name != "qory-merge-2" {
+			for _, p := range []string{path, filepath.Dir(path)} {
+				if err := os.Chtimes(p, old, old); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	r := p.run(t, nil, nil)
+	if r.err != nil {
+		t.Fatalf("%v\n%s", r.err, r.out)
+	}
+	for name, want := range folders {
+		if _, err := os.Stat(filepath.Join(dir, name)); (err == nil) != want {
+			t.Errorf("%s is there: %v, want %v", name, err == nil, want)
+		}
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 	"github.com/qoryai/qory/internal/integration"
 	"github.com/qoryai/qory/internal/proxygit"
 	"github.com/qoryai/qory/internal/reviewcopy"
+	"github.com/qoryai/qory/internal/runtemp"
 )
 
 // GitSource makes source, an absolute path that does not exist yet, the private git source
@@ -65,7 +66,7 @@ func GitSource(ctx context.Context, dir string, base []string, b *WorkBranch, r 
 				integration.Printable(exports.Value(p, false)))
 		}
 	}
-	scratch, err := os.MkdirTemp("", "qory-source-")
+	scratch, err := runtemp.MkdirTemp("qory-source-")
 	if err != nil {
 		return local(err)
 	}

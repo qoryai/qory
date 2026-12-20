@@ -80,18 +80,15 @@ func mergeHistories(t *testing.T) histories {
 	return h
 }
 
-// historyDirs is the folders in the temporary folder that a merge's history repository has.
+// historyDirs is the folders in [runtemp.Dir] that a merge's history repository has.
 func historyDirs(t *testing.T) []string {
 	t.Helper()
-	dirs, err := filepath.Glob(filepath.Join(os.TempDir(), "qory-merge-*"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	dirs := runTempFolders(t, "qory-merge-*")
 	return slices.DeleteFunc(dirs, func(d string) bool { return strings.HasPrefix(filepath.Base(d), "qory-merge-file-") })
 }
 
 // gone fails t when a history repository of a merge that was not there before the run is
-// still in the temporary folder.
+// still in [runtemp.Dir].
 func (h histories) gone(t *testing.T) {
 	t.Helper()
 	for _, dir := range historyDirs(t) {

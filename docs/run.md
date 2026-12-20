@@ -2506,7 +2506,8 @@ kind. Then a run of the step `workflow`:
   tiers the run settings set, as
   `--model`, `--effort`, `--tier` and `--tier-effort` set them;
 - writes the inputs to `inputs.json`, mode 0600, in a folder `in/`, mode 0700, of a new
-  temporary folder, which qory removes when the run ends. Behind a wall, `in/` is mounted
+  folder `qory-inputs-<n>` in qory's temporary folder (see [qory's temporary
+  folder](#qorys-temporary-folder)), which qory removes when the run ends. Behind a wall, `in/` is mounted
   read-only at the same path. The file has the inputs' members, with each hidden character
   in their text written as `<U+XXXX>` (see [Hidden characters](#hidden-characters)), then one
   member that qory adds once the harness is composed, `qory`:
@@ -8484,8 +8485,8 @@ container of this run was not removed, so the session did not start`, and on the
 line `A process in the container could write the checkout: <error>`. The review session
 reads a fresh copy of the commit that the run pushed, not the checkout:
 
-- qory makes three folders for the join, beside the inputs folder in its temporary folder,
-  which no mount reaches, each named by the session's number: `review-copy-<n>`,
+- qory makes three folders for the join, beside the inputs folder in its folder
+  `qory-inputs-<n>`, which no mount reaches, each named by the session's number: `review-copy-<n>`,
   `review-work-<n>` and `review-reports-<n>`. A repeated round, or a stage that starts
   again at round 1 in the same run, gets new folders. A step `copy the pushed commit for
   the reviewers` runs a session in a container of the run's image, with no network, that
@@ -9050,6 +9051,27 @@ copy of a further repository that fails stops the review as the copy of the run'
 repository does, for example with `The session that copies the commit exited with <n>, so
 the review did not start`.
 
+#### qory's temporary folder
+
+qory keeps the files of a run that grow with its repositories and installs in qory's
+temporary folder, `<cache>/qory/tmp`: `~/Library/Caches/qory/tmp` on macOS, and
+`$XDG_CACHE_HOME/qory/tmp` or `~/.cache/qory/tmp` on Linux. These are the inputs folder, the
+step clones, the review copies, and the git folders that qory fetches commits into. Each run
+makes new folders there and removes them when it ends. As it starts, a run removes the
+folders that a killed run left there more than 24 hours ago. On a machine of a pool, the
+cache folder is in `home-user/` of the run's folder, which the pool removes after the run.
+
+qory does not use the system's temporary folder for these files: on some systems, such as
+Ubuntu 26.04, `/tmp` is in memory and often holds only a few GiB, which an install in a step
+can fill. Keep free space on the disk of your cache folder: a step stops when less than
+1 GiB is left there.
+
+If qory's temporary folder cannot be written, the run stops before the session with `check
+the folder <folder>: qory run could not write the run's inputs there: <cause>`. If the cache
+folder has no path, because `HOME` is not set, it stops with `set HOME: qory keeps the
+temporary files of a run in the cache folder, and the lookup of that folder failed:
+<cause>`.
+
 #### Step copies on a Mac
 
 qory runs each step before a session (see [The steps before the
@@ -9456,8 +9478,9 @@ is the step manifest ([step-manifest.schema.json](../contracts/harness/v1/step-m
    files of the commits that qory copied. A file that the setup writes in the checkout
    never reaches a step, even in a folder that git ignores. The setup commands do not run
    in a clone, so a submodule there is an empty folder until an install or the step's
-   command fills it. On a Mac whose disk ignores letter case, the clones are on a
-   case-sensitive disk image, so the steps run there too (see
+   command fills it. The clones are in `step-clones/`, beside the inputs folder in qory's
+   temporary folder (see [qory's temporary folder](#qorys-temporary-folder)). On a Mac whose disk ignores letter
+   case, the clones are on a case-sensitive disk image, so the steps run there too (see
    [Step copies on a Mac](#step-copies-on-a-mac)). Before each step's
    command, qory runs the manifest's installs in the step's clone (see **Installs** in
    this section).
