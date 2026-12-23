@@ -194,6 +194,23 @@ func TestFetchHistoryStopsOnAFailedFetch(t *testing.T) {
 	}
 }
 
+// TestAFailedFetchOfTheBranchHistoryStopsTheRun is the fetch of a branch's history down to its
+// base from a repository that is gone: the stop has FetchHistory's text and the code is used.
+func TestAFailedFetchOfTheBranchHistoryStopsTheRun(t *testing.T) {
+	dir, b, base, added := historyCheckout(t, "acme/shop", 4)
+	shop := added["acme/shop"]
+	b.Version, b.Base = versionOf("acme/shop", shop[3]), &BranchBase{Commit: shop[0]}
+	if err := os.Rename(filepath.Join(base, "acme", "shop.git"), filepath.Join(base, "acme", "gone.git")); err != nil {
+		t.Fatal(err)
+	}
+	err := fetchBranchHistory(context.Background(), dir, os.Environ(), b, testProxy)
+	want := "Take the work item in again: the fetch of the history of repository acme/shop failed.\n" +
+		"  git fetch below commit " + shop[3][:12] + " from git.example.com failed: "
+	if err == nil || !strings.HasPrefix(err.Error(), want) || !strings.HasSuffix(err.Error(), "; the code is used") {
+		t.Errorf("got %v\nwant the prefix %s and the end ; the code is used", err, want)
+	}
+}
+
 // TestFetchHistoryFromABranchCommitAboveTheTargetVersion is Verify's checkout: the run
 // starts at a commit of the work item's branch, one above the target version, which is the
 // fifth of ten commits on main. A base and a lock's commit below the target version become

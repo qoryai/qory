@@ -276,8 +276,9 @@ letter case are one repository. With `same_owner_reads`, each repository has the
 of the first. On github.com, a path is owner/name, in any letter case, and of the first
 repository's owner. A host with no entry has none of these rules.
 
-Each fetch is at depth one (a step manifest with a `put_back.base` adds history, see [The
-steps before the session](#the-steps-before-the-session)), over https only, through the run's host
+Each fetch is at depth one (a work branch's history back to its base, and a step manifest
+with a `put_back.base`, add history, see [The steps before the
+session](#the-steps-before-the-session)), over https only, through the run's host
 proxy on the run's gateway, which adds the credential the run configuration has for the
 host, with git's hooks off and no credential helper, so no token is on this machine. qory
 closes the host proxy once the repositories are fetched. The compose then fetches the harness's git
@@ -2967,6 +2968,7 @@ A run stops before the agent starts when:
 - the approved version is not in the artifact's index;
 - the work item's list of pushed commits has a value that is not a full commit id;
 - a commit is not on its repository;
+- the fetch of the work branch's history fails;
 - the target's commit has another `.qory` than `target_version`;
 - git does not check out a commit.
 
@@ -3001,6 +3003,9 @@ Each of these lines stops the run, exit 1. `<c>` is a commit's first 12 characte
 - `git cannot check out commit <c> of <ref>, where the run starts, so the run did not
   start; the code is used`, then a line indented by two spaces: `The
   checkout in <path> failed: <git line>`
+- `Take the work item in again: the fetch of the history of repository <path> failed.`,
+  then a line indented by two spaces: `git fetch below commit <c> from <system> failed:
+  <git line>; the code is used`
 
 An instance without the feature `workflow_model` returns 404 with no error code to the run
 API. The run then works on `target_version` with no branch.
@@ -9537,7 +9542,8 @@ is the step manifest ([step-manifest.schema.json](../contracts/harness/v1/step-m
    it writes no ref. Each fetch asks the forge for the checkout's head by its id. The
    checkout stays shallow: it has at most 100 generations below the deepest commit that
    git needed, on each shallow line. A further repository's checkout is the head of its
-   default branch. A run with no `put_back.base` fetches no history, and each checkout has
+   default branch. A run with no `put_back.base` fetches no history here: the run's
+   repository has its work branch's history back to its base, and each other checkout has
    its head commit alone.
 
    A commit that is not among the 2000 commits below the head stops the run before the

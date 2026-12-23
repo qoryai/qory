@@ -9,7 +9,8 @@
 // empty git working tree, at the head of its default branch, or at a commit with [RunAt],
 // and each further one under .qory/repositories, every request through the run's host
 // proxy, which adds what a host needs, so no token is on the machine or in git's
-// configuration. Every fetch is at depth one, over https alone, with no credential helper
+// configuration. Every fetch is at depth one, but the work branch's history back to its
+// base, see [fetchBranchHistory], over https alone, with no credential helper
 // and no prompt, as package [proxygit] sets git up.
 //
 // In a container of the run's image, the setup container or the agent's, qory run prepare
@@ -362,8 +363,10 @@ func fetchBranchHistory(ctx context.Context, dir string, base []string, b *WorkB
 	if b.Base == nil || r.Commit == "" || r.Commit == b.Base.Commit {
 		return nil
 	}
-	_, err := FetchHistory(ctx, dir, base, b, r, p, branchHistoryStep, branchHistoryLimit, b.Base.Commit)
-	return err
+	if _, err := FetchHistory(ctx, dir, base, b, r, p, branchHistoryStep, branchHistoryLimit, b.Base.Commit); err != nil {
+		return fmt.Errorf("%w; the code is used", err)
+	}
+	return nil
 }
 
 // RunPrebuild is [RunAt] for the build of the image of a run's target from a run code, of
