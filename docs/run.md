@@ -2950,7 +2950,9 @@ files that the fetch checked out with this machine's git configuration, so a fil
 `core.autocrlf` set there can make a harness file of session 1 differ from the later
 sessions'.
 
-The fetch step also fetches each repository's commit by id, at depth 1. After the compose,
+The fetch step also fetches each repository's commit by id, at depth 1. In the run's
+repository, it then fetches the branch's history down to its base, 100 commits at a time
+and at most 2000, so each commit of the branch is in the working folder. After the compose,
 qory checks out the branch with no request to a remote: at the commit in the version, or
 where the fetch left a repository with no entry in the version. The working folder then
 has the commit's files. qory leaves the ref `refs/qory/target-version` at the target
