@@ -867,3 +867,42 @@ func TestComposeClassifiesAnUnreadableModuleAsTheMachines(t *testing.T) {
 		t.Errorf("exit %d for %v, want 1", got, err)
 	}
 }
+
+// TestAModuleThatSetsTheShellCallCapFailsCompose: Claude Code's descriptor sets
+// BASH_MAX_TIMEOUT_MS, so a module that sets it too, in its settings or in its env, fails
+// the compose with a refusal that names the module and the descriptor. The
+// configuration's env is not refused, and a compose for Codex alone, which has no cap,
+// passes with a module that sets it.
+func TestAModuleThatSetsTheShellCallCapFailsCompose(t *testing.T) {
+	const cause = "\n  Claude Code's runtime descriptor sets it to 3600000."
+	for _, c := range []struct {
+		name, file, content, want string
+	}{
+		{"settings", "modules/core/settings/claude/settings.json", `{"env": {"A": "core", "BASH_MAX_TIMEOUT_MS": "60000"}}`,
+			"Remove BASH_MAX_TIMEOUT_MS from settings/claude/settings.json of module core." + cause},
+		{"env", "modules/nextjs/qory-module.yaml", "apiVersion: qory.dev/v1alpha1\nname: nextjs\nenv:\n  BASH_MAX_TIMEOUT_MS: \"60000\"\n",
+			"Remove BASH_MAX_TIMEOUT_MS from env of module nextjs." + cause},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root := newCheckout(t)
+			copyFixture(t, "two-modules", root)
+			writeFile(t, filepath.Join(root, c.file), c.content)
+			out, err := run(t, "harness", "compose")
+			if err == nil || err.Error() != c.want {
+				t.Fatalf("compose: %v\nwant %s\n%s", err, c.want, out)
+			}
+		})
+	}
+	root := newCheckout(t)
+	copyFixture(t, "two-modules", root)
+	writeFile(t, filepath.Join(root, "qory.yaml"), readText(t, filepath.Join(root, "qory.yaml"))+"env:\n  BASH_MAX_TIMEOUT_MS: \"60000\"\n")
+	if out, err := run(t, "harness", "compose"); err != nil {
+		t.Fatalf("compose with the cap in the configuration's env: %v\n%s", err, out)
+	}
+	root = newCheckout(t)
+	copyFixture(t, "two-modules", root)
+	writeFile(t, filepath.Join(root, "modules/nextjs/qory-module.yaml"), "apiVersion: qory.dev/v1alpha1\nname: nextjs\nenv:\n  BASH_MAX_TIMEOUT_MS: \"60000\"\n")
+	if out, err := run(t, "harness", "compose", "--runtime", "codex"); err != nil {
+		t.Fatalf("compose for Codex alone, which has no cap: %v\n%s", err, out)
+	}
+}

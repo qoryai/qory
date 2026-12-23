@@ -3042,8 +3042,9 @@ configuration's over both. Every one of them is a default, a module's export inc
 When the runtime's Forager descriptor has `limits.shell_call_setting` and
 `limits.shell_call_max_ms`, such as Claude Code's `BASH_MAX_TIMEOUT_MS`, 3600000, the
 launch sets that variable to the cap as a fixed variable, in place of a value of the
-harness, and the report leaves it out. A value in the configuration's `env` has no
-effect: the cap replaces it.
+harness, and the report leaves it out. A module that sets that variable, in its settings
+or its `env`, fails the compose with `Remove <NAME> from <place> of module <name>.` A
+value in the configuration's `env` has no effect: the cap replaces it.
 `qory run` passes the same environment to Forager. The report keeps these variables
 under `launch_env` (§The report), and `qory harness compose --check` compares them with
 what the compose sets, so a changed export, a changed `env` in the configuration or a

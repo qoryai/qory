@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/qoryai/qory/internal/compose"
 	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/runtimelist"
 )
@@ -75,5 +76,29 @@ func TestTheShellCallCapIsTheDescriptors(t *testing.T) {
 	got = withShellCallCap(render.Launch{}, limitsIn(foragerList, "claude"))
 	if !slices.Equal(got.Fixed, []string{"BASH_MAX_TIMEOUT_MS=3600000"}) || got.Defaults != nil {
 		t.Errorf("claude: %+v", got)
+	}
+}
+
+// TestAModuleThatSetsTheCapsVariableIsRefused: for otter, a module that sets
+// OTTER_SHELL_MS, in its settings or its env, is refused with the module, the place and
+// the descriptor's cap; the configuration's env is not. plain has no cap, so a module may
+// set any name.
+func TestAModuleThatSetsTheCapsVariableIsRefused(t *testing.T) {
+	for _, c := range []struct {
+		runtime, from, want string
+	}{
+		{"otter", "module base, settings/otter/settings.json", "Remove OTTER_SHELL_MS from settings/otter/settings.json of module base.\n  Otter's runtime descriptor sets it to 120000."},
+		{"otter", "module base", "Remove OTTER_SHELL_MS from env of module base.\n  Otter's runtime descriptor sets it to 120000."},
+		{"otter", "configuration", ""},
+		{"plain", "module base", ""},
+	} {
+		vars := []compose.Var{{Name: "A", Value: "1", From: "module base"}, {Name: "OTTER_SHELL_MS", Value: "5", From: c.from}}
+		err := capSetByModule(vars, "Otter", limitsIn(otterList(t), c.runtime))
+		switch {
+		case c.want == "" && err != nil:
+			t.Errorf("%s, %s: %v", c.runtime, c.from, err)
+		case c.want != "" && (err == nil || err.Error() != c.want):
+			t.Errorf("%s, %s: %v\nwant %s", c.runtime, c.from, err, c.want)
+		}
 	}
 }
