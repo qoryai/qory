@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -185,6 +186,72 @@ func TestAWorkItemWithNoVersionOfItsCriteriaHasNone(t *testing.T) {
 	}
 	if none, err := noCriteria(t.Context(), nil, lockBefore, "verify"); none || err != nil {
 		t.Errorf("no run API: %v, %v, want neither", none, err)
+	}
+}
+
+// TestCriteriaThatNoTestChecksNeedNoSteps reads the approved version 3 of check-criteria
+// in the launch snapshot: when a demo or a person checks each live criterion, the session
+// runs no steps and reads that version and its live ids. Person and Demo count only in the
+// schema's form: the exact word, or "Demo: " and a title on one line. A criterion whose
+// check is Tests, or another text, and a file that the snapshot lacks or that is no
+// document of acceptance criteria leave the steps to [readStepManifest].
+func TestCriteriaThatNoTestChecksNeedNoSteps(t *testing.T) {
+	criterion := func(id, check, more string) string {
+		return fmt.Sprintf(`{"id":%q,"text":"t","check":%q%s}`, id, check, more)
+	}
+	doc := func(criteria ...string) string {
+		return `{"summary":"s","criteria":[` + strings.Join(criteria, ",") + `]}`
+	}
+	removed := `,"removed":{"reason":"r"}`
+	for name, c := range map[string]struct {
+		doc  string
+		file string
+		want []string
+	}{
+		"a demo and a person":   {doc: doc(criterion("ac-1", "Demo: Open the page", ""), criterion("ac-2", "Person", "")), want: []string{"ac-1", "ac-2"}},
+		"a removed Tests":       {doc: doc(criterion("ac-1", "Person", ""), criterion("ac-2", "Tests", removed)), want: []string{"ac-1"}},
+		"one Tests":             {doc: doc(criterion("ac-1", "Demo: Open the page", ""), criterion("ac-2", "Tests", ""))},
+		"Person and a space":    {doc: doc(criterion("ac-1", "Person ", ""))},
+		"person":                {doc: doc(criterion("ac-1", "person", ""))},
+		"Demo with no title":    {doc: doc(criterion("ac-1", "Demo: ", ""))},
+		"Demo with no space":    {doc: doc(criterion("ac-1", "Demo:Open the page", ""))},
+		"Demo on two lines":     {doc: doc(criterion("ac-1", "Demo: Open\nthe page", ""))},
+		"Demo with a return":    {doc: doc(criterion("ac-1", "Demo: Open\rthe page", ""))},
+		"another check":         {doc: doc(criterion("ac-1", "Open the page.", ""))},
+		"no document":           {doc: `{"summary":"s"}`},
+		"no file in the folder": {doc: doc(criterion("ac-1", "Person", "")), file: "other.json"},
+	} {
+		dir := lockSnapshot(t, 3)
+		data, err := os.ReadFile(filepath.Join(dir, indexFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		index := strings.Replace(string(data), `"files":[]`,
+			`"files":[{"filename":"check-criteria.json","content_type":"application/json","size":1,"sha256":"00"}]`, 1)
+		if err := os.WriteFile(filepath.Join(dir, indexFile), []byte(index), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		file := c.file
+		if file == "" {
+			file = "check-criteria.json"
+		}
+		version := filepath.Join(dir, "check-criteria", "main", "v3")
+		if err := os.MkdirAll(version, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(version, file), []byte(c.doc), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got := untestedCriteria(dir, nil, nil, "verify", lockBefore)
+		switch {
+		case c.want == nil && got != nil:
+			t.Errorf("%s: %+v, want the steps to run", name, *got)
+		case c.want != nil && (got == nil || got.none || got.number != 3 || !slices.Equal(got.ids, c.want)):
+			t.Errorf("%s: %+v, want version 3 with %q", name, got, c.want)
+		}
+	}
+	if got := untestedCriteria("", nil, nil, "verify", lockBefore); got != nil {
+		t.Errorf("with no snapshot: %+v, want nil", *got)
 	}
 }
 

@@ -24,6 +24,7 @@ import (
 	"github.com/qoryai/forager/wall"
 
 	"github.com/qoryai/qory/internal/prebuild"
+	"github.com/qoryai/qory/internal/runtimelist"
 )
 
 // digestTag is an image by digest, which is not a name to make an image as.
@@ -226,7 +227,7 @@ const shopConfig = `{
 }`
 
 // options are the options of a build of repo, its lines and the programs' output
-// going to out and log.
+// going to out and log, for Claude Code.
 func options(t *testing.T, repo string, out, log io.Writer) prebuild.Options {
 	return prebuild.Options{
 		Repository: repo,
@@ -240,6 +241,7 @@ func options(t *testing.T, repo string, out, log io.Writer) prebuild.Options {
 		Name:       testName,
 		Parsers:    parsersFolder(t),
 		Node:       nodeProgram(t),
+		Runtimes:   []runtimelist.Runtime{{Name: "claude", Title: "Claude Code", SystemConfig: []string{"/etc/claude-code"}, EnvPrefixes: []string{"CLAUDE_", "ANTHROPIC_"}}},
 	}
 }
 
@@ -354,11 +356,13 @@ cat "$src" > `+f.dir+`/helper
 	if got := f.calls("devcontainer"); !slices.Equal(got, wantDev) {
 		t.Errorf("devcontainer ran\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(wantDev, "\n"))
 	}
-	// The seed step's container binds the helper read-only from a copy in the working
-	// folder, the only place the nested Docker's filter binds from.
+	// The seed step's container binds the helper and the folder with the run's runtimes
+	// read-only from a copy in the working folder, the only place the nested Docker's
+	// filter binds from.
 	runFiles, _ := filepath.Glob(filepath.Join(repo, ".qory-run-files-*"))
 	create := "create --name " + testName + " --pull never --user 1234:2345 --workdir /workspace --cap-drop ALL --security-opt no-new-privileges --mount type=bind,source=" + repo + "/.qory-run-files-"
-	wantCreate := regexp.MustCompile("^" + regexp.QuoteMeta(create) + "[0-9]+/qory," + regexp.QuoteMeta("target="+wall.HelperPath+",readonly --entrypoint /qory/qory "+testName+":top run seed") + "$")
+	wantCreate := regexp.MustCompile("^" + regexp.QuoteMeta(create) + "([0-9]+)/qory," + regexp.QuoteMeta("target="+wall.HelperPath+",readonly --mount type=bind,source="+repo+"/.qory-run-files-") +
+		"[0-9]+/proxy," + regexp.QuoteMeta("target="+prebuild.ProxyPath+",readonly --entrypoint /qory/qory "+testName+":top run seed") + "$")
 	if helper, _ := os.ReadFile(o.Helper); f.read("helper") != string(helper) || len(runFiles) != 0 {
 		t.Errorf("the container got another helper, or the working folder keeps %v", runFiles)
 	}
@@ -1339,7 +1343,9 @@ func TestBuildPassesTheProxies(t *testing.T) {
 			}
 		}
 		for _, l := range f.calls("docker") {
-			if strings.HasPrefix(l, "create") && strings.Contains(strings.ToLower(l), "proxy") {
+			// The folder bound at /qory/proxy is a mount, never a variable.
+			bound := regexp.MustCompile(`--mount type=bind,source=\S+/proxy,target=/qory/proxy,readonly`)
+			if strings.HasPrefix(l, "create") && strings.Contains(strings.ToLower(bound.ReplaceAllString(l, "")), "proxy") {
 				t.Errorf("walled %v: docker %s", walled, l)
 			}
 		}
@@ -1671,7 +1677,8 @@ cat "$src/env" > `+f.dir+`/proxy-env
 // folder, as the helper is, and from nowhere else. A proxy with a
 // user comes without it, in the folder and in the build's docker configuration, of
 // every host; a proxy that has an @ but is not such a URL is left out of both, with one
-// line for its variable. A build that is not walled binds no such folder.
+// line for its variable. A build that is not walled binds the folder with the run's
+// runtimes alone.
 func TestBuildBehindAWallPassesTheWallsProxies(t *testing.T) {
 	f := newFakes(t)
 	original := originalDockerConfig(t, `{"proxies":{"default":{"httpProxy":"http:/agent:`+secret+`@172.30.0.1:3128","httpsProxy":"http://agent:`+secret+`@172.30.0.1:3128","noProxy":"localhost","allProxy":"socks5://agent-`+secret+`@172.30.0.1:1080","ftpProxy":"ftp:/agent:`+secret+`@172.30.0.1:21"},`+
@@ -1753,13 +1760,16 @@ ls "$TMPDIR"/*/docker-build/config.json "$src/env" > `+f.dir+`/written
 			}
 		}
 	}
-	// Not walled: no folder is bound.
+	// Not walled: the folder holds the run's runtimes alone.
 	f = newFakes(t)
 	t.Setenv("DOCKER_CONFIG", original)
+	f.set(t, "start.sh", `src=$(grep '^create' `+f.dir+`/docker.log | sed -n 's/.*source=\([^,]*\),target=\/qory\/proxy,readonly.*/\1/p')
+ls "$src" > `+f.dir+`/proxy-files
+`)
 	if _, err := prebuild.Build(t.Context(), options(t, repository(t, shopConfig), io.Discard, io.Discard)); err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	if f.called("docker", "create") && strings.Contains(strings.Join(f.calls("docker"), "\n"), "/qory/proxy") {
-		t.Error("a build that is not walled bound the proxy's folder")
+	if got := f.read("proxy-files"); got != prebuild.RuntimesFile+"\n" {
+		t.Errorf("a build that is not walled binds a folder with %q", got)
 	}
 }

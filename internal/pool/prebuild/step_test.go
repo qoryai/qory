@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/qoryai/qory/internal/pool/prebuild"
 	devimage "github.com/qoryai/qory/internal/prebuild"
+	"github.com/qoryai/qory/internal/runtimelist"
 )
 
 // testStep is a step of the test's run, its out folder out.
@@ -91,7 +93,7 @@ func TestRunStepWritesAnImageOverTheLimit(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(e.settings.RunConfig, scriptFile), b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out := t.TempDir()
+	out := stepOut(t)
 	st := prebuild.Step{Out: out, RunID: testRunID, ImageDestination: testDestination, EnvironmentDestination: testEnvironmentDestination, User: "1000:1000", LargestImageBytes: "5000000000"}
 	settings := prebuild.StepSettings{Dir: t.TempDir(), Env: e.stepEnv(), Docker: os.Args[0], Build: e.build}
 	err := prebuild.RunStep(context.Background(), st, settings)
@@ -125,7 +127,7 @@ func TestRunStepWritesItsCause(t *testing.T) {
 		{"no cause", errors.New("docker tag exited with status 1"), "platform_failed"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			out := t.TempDir()
+			out := stepOut(t)
 			st := prebuild.Step{Out: out, RunID: testRunID, ImageDestination: testDestination, EnvironmentDestination: testEnvironmentDestination, User: "1000:1000"}
 			settings := prebuild.StepSettings{Dir: t.TempDir(), Build: func(context.Context, devimage.Options) (devimage.Result, error) {
 				return devimage.Result{}, c.err
@@ -148,7 +150,7 @@ func TestRunStepWritesItsCause(t *testing.T) {
 // TestRunStepWritesABuildPastItsLimit writes a build that ran past its limit to the result
 // with timed_out, which the run reads as a time-out, not as a failed build.
 func TestRunStepWritesABuildPastItsLimit(t *testing.T) {
-	out := t.TempDir()
+	out := stepOut(t)
 	st := prebuild.Step{Out: out, RunID: testRunID, ImageDestination: testDestination, EnvironmentDestination: testEnvironmentDestination, User: "1000:1000"}
 	settings := prebuild.StepSettings{Dir: t.TempDir(), Build: func(context.Context, devimage.Options) (devimage.Result, error) {
 		return devimage.Result{}, devimage.ErrLimit
@@ -176,7 +178,7 @@ func TestRunStepWritesItsError(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(e.settings.RunConfig, scriptFile), b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out := t.TempDir()
+	out := stepOut(t)
 	st := prebuild.Step{Out: out, RunID: testRunID, ImageDestination: testDestination, EnvironmentImage: testEnvImage, User: "1000:1000"}
 	settings := prebuild.StepSettings{Dir: t.TempDir(), Env: e.stepEnv(), Docker: os.Args[0], Build: e.build}
 	err := prebuild.RunStep(context.Background(), st, settings)
@@ -315,6 +317,38 @@ func TestBuildPassesTheModulesVariablesToTheBuild(t *testing.T) {
 			t.Errorf("%q: the join was %+v", vars, e.joins)
 		}
 	}
+}
+
+// TestBuildPassesTheRunsRuntimesToTheBuild is a run with Runtimes: the join hands them
+// to the step in a file of its out folder, never in its arguments or its environment,
+// and the step's build is given them.
+func TestBuildPassesTheRunsRuntimesToTheBuild(t *testing.T) {
+	list := []runtimelist.Runtime{{Name: "codex", Title: "Codex", SystemConfig: []string{"/etc/codex"}, EnvPrefixes: []string{"CODEX_"}, Denies: []string{"OPENAI_BASE_URL"}}}
+	e := newEnv(t)
+	e.runtimes = list
+	if _, err := e.launch(t, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.built) != 1 || !reflect.DeepEqual(e.built[0].Runtimes, list) {
+		t.Errorf("the build was given %+v", e.built)
+	}
+	if len(e.joins) != 1 || len(e.joins[0].Env) != 0 || slices.ContainsFunc(e.joins[0].Args, func(a string) bool { return strings.Contains(a, "CODEX_") }) {
+		t.Errorf("the join was %+v", e.joins)
+	}
+}
+
+// stepOut is a step's out folder, with the run's runtimes, none, as the join writes them.
+func stepOut(t *testing.T) string {
+	t.Helper()
+	out := t.TempDir()
+	list, err := runtimelist.Encode(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(out, devimage.RuntimesFile), list, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 // TestBuildStopsAtAnImageOverTheLargestSize is a build that refuses its image as over the

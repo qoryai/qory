@@ -9,7 +9,8 @@
 # cssselect, Pillow, openpyxl and python-docx, jq, yq, curl, ripgrep, SQLite, zip,
 # unzip, xz, file, tree, less, bc, envsubst, rsync, patch, the Node packages typescript,
 # libpg-query, parse5, postcss and postcss-scss, which parse code without running it,
-# the Node package yaml, and the system's authorities where the wall reads them. It runs
+# the Node package yaml, web-tree-sitter with the grammars of Go, Rust, Java, C#, Ruby,
+# PHP, Kotlin and Swift, and the system's authorities where the wall reads them. It runs
 # as any user the machine gives it, with HOME a directory every user may write, and
 # contains no setuid or setgid program. It sets no entry point: the wall starts the
 # launch command, or qory's helper, itself.
@@ -44,6 +45,12 @@ ARG GIT_VERSION=1:2.47.3-0+deb13u1
 ARG GH_VERSION=2.101.0
 ARG GH_SHA256_AMD64=9bca2d1c16825f109907a23307628a2f0698fbf99662b73a5cf0b020293072b8
 ARG GH_SHA256_ARM64=b57e8063f18862647c9d22727c32e9da1b963f8bf9db648fe123a6975695640f
+# The Swift grammar: tree-sitter-swift.wasm of the upstream project's release, which npm
+# does not have. The sum is the one GitHub lists for the release's file, and that of the
+# file as downloaded on 2026-12-20. parsers/licenses/tree-sitter-swift.txt is the
+# LICENSE of the release's tag.
+ARG SWIFT_GRAMMAR_VERSION=0.7.3
+ARG SWIFT_GRAMMAR_SHA256=0258a7ef17303a8079ffe0748b3583d59656b5c3e8653fca7b6451b3e6689eb2
 
 FROM --platform=$BUILDPLATFORM ${FETCH_IMAGE} AS gh
 ARG TARGETARCH
@@ -60,6 +67,15 @@ RUN case "${TARGETARCH}" in \
  && mkdir /out \
  && tar -xzf /tmp/gh.tar.gz -C /out --strip-components=1 --no-same-owner
 
+# The sum is checked before the stage gives the file to another.
+FROM --platform=$BUILDPLATFORM ${FETCH_IMAGE} AS swift
+ARG SWIFT_GRAMMAR_VERSION
+ARG SWIFT_GRAMMAR_SHA256
+ADD https://github.com/alex-pinkus/tree-sitter-swift/releases/download/${SWIFT_GRAMMAR_VERSION}/tree-sitter-swift.wasm /tmp/tree-sitter-swift.wasm
+RUN echo "${SWIFT_GRAMMAR_SHA256}  /tmp/tree-sitter-swift.wasm" | sha256sum -c - \
+ && mkdir -p /out/tree-sitter-swift \
+ && mv /tmp/tree-sitter-swift.wasm /out/tree-sitter-swift/
+
 # The Node parsers, installed from parsers/package-lock.json, which has an exact version and
 # a sha512 sum for each package and each package it needs. No package runs a script at
 # install, and libpg-query is WebAssembly with no native code, so one install serves both
@@ -68,10 +84,37 @@ RUN case "${TARGETARCH}" in \
 # it and cannot change it. This stage holds the npm cache; the image gets only the folder.
 # To change a version, edit parsers/package.json, then run npm install --package-lock-only
 # --ignore-scripts in parsers/ and check the diff of the lock.
+#
+# The grammar packages are devDependencies: the stage copies the .wasm file of each to
+# grammars/<language>.wasm, the name parsers/grammars.json gives it, and its LICENSE to
+# grammars/licenses/<package>.txt, then removes the packages, which also hold native code
+# that nothing loads. web-tree-sitter loads the .wasm files on any system. Swift's comes
+# from the swift stage. To add a language, add its package to devDependencies, the lines
+# that copy its .wasm and its LICENSE below, and its entry to parsers/grammars.json.
 FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS parsers
 COPY parsers/package.json parsers/package-lock.json /opt/qory/parsers/
+COPY parsers/grammars.json /opt/qory/parsers/grammars/
+COPY --from=swift /out/tree-sitter-swift/tree-sitter-swift.wasm /opt/qory/parsers/grammars/swift.wasm
+COPY parsers/licenses/tree-sitter-swift.txt /opt/qory/parsers/grammars/licenses/tree-sitter-swift.txt
 RUN cd /opt/qory/parsers \
  && npm ci --ignore-scripts --no-audit --no-fund --cache /tmp/npm-cache \
+ && cp node_modules/tree-sitter-c-sharp/tree-sitter-c_sharp.wasm grammars/csharp.wasm \
+ && cp node_modules/tree-sitter-go/tree-sitter-go.wasm grammars/go.wasm \
+ && cp node_modules/tree-sitter-java/tree-sitter-java.wasm grammars/java.wasm \
+ && cp node_modules/@tree-sitter-grammars/tree-sitter-kotlin/tree-sitter-kotlin.wasm grammars/kotlin.wasm \
+ && cp node_modules/tree-sitter-php/tree-sitter-php.wasm grammars/php.wasm \
+ && cp node_modules/tree-sitter-ruby/tree-sitter-ruby.wasm grammars/ruby.wasm \
+ && cp node_modules/tree-sitter-rust/tree-sitter-rust.wasm grammars/rust.wasm \
+ && cp node_modules/tree-sitter-c-sharp/LICENSE grammars/licenses/tree-sitter-c-sharp.txt \
+ && cp node_modules/tree-sitter-go/LICENSE grammars/licenses/tree-sitter-go.txt \
+ && cp node_modules/tree-sitter-java/LICENSE grammars/licenses/tree-sitter-java.txt \
+ && cp node_modules/@tree-sitter-grammars/tree-sitter-kotlin/LICENSE grammars/licenses/tree-sitter-kotlin.txt \
+ && cp node_modules/tree-sitter-php/LICENSE grammars/licenses/tree-sitter-php.txt \
+ && cp node_modules/tree-sitter-ruby/LICENSE grammars/licenses/tree-sitter-ruby.txt \
+ && cp node_modules/tree-sitter-rust/LICENSE grammars/licenses/tree-sitter-rust.txt \
+ && cp node_modules/web-tree-sitter/LICENSE grammars/licenses/web-tree-sitter.txt \
+ && npm prune --omit=dev --ignore-scripts --no-audit --no-fund --offline --cache /tmp/npm-cache \
+ && find node_modules -mindepth 1 -maxdepth 1 -type d -empty -delete \
  && chown -R root:root /opt/qory \
  && find /opt/qory -type d -exec chmod 0755 {} + \
  && find /opt/qory -type f -exec chmod 0644 {} +
@@ -174,6 +217,7 @@ COPY --from=parsers --chown=0:0 /opt/qory/parsers /opt/qory/parsers
 # Each tool runs, Chromium from /usr/bin, Tesseract lists each language installed, and
 # fontconfig lists a font of each Noto package; a check that fails prints its fix. Each
 # Node parser loads from /opt/qory/parsers and has the version of parsers/package.json,
+# each grammar of parsers/grammars.json loads with web-tree-sitter and parses one comment,
 # and the image's non-root user cannot write there. HOME is one directory every user may
 # write, with the sticky bit, because the wall runs the agent as the machine's user id,
 # which has no entry in this image.
@@ -212,15 +256,28 @@ RUN gh --version \
  && envsubst --version \
  && rsync --version \
  && patch --version \
- && for pkg in libpg-query parse5 postcss postcss-scss typescript yaml; do \
+ && for pkg in libpg-query parse5 postcss postcss-scss typescript web-tree-sitter yaml; do \
       dir="/opt/qory/parsers/node_modules/$pkg"; \
-      node -e "require('$dir')" \
+      node -e "require('module').createRequire('/opt/qory/parsers/')('$pkg')" \
         || { echo "Fix parsers/: require of $pkg from /opt/qory/parsers fails" >&2; exit 1; }; \
       want="$(node -p "require('/opt/qory/parsers/package.json').dependencies['$pkg']")"; \
       have="$(node -p "require('$dir/package.json').version")"; \
       [ "$have" = "$want" ] \
         || { echo "Run npm ci in parsers/: $pkg is $have, not $want" >&2; exit 1; }; \
     done \
+ && node -e 'const fs = require("fs"), g = "/opt/qory/parsers/grammars/"; \
+      const { Parser, Language } = require("module").createRequire("/opt/qory/parsers/")("web-tree-sitter"); \
+      (async () => { \
+        await Parser.init(); \
+        const p = new Parser(); \
+        for (const [name, e] of Object.entries(JSON.parse(fs.readFileSync(g + "grammars.json")))) { \
+          try { \
+            p.setLanguage(await Language.load(fs.readFileSync(g + e.file))); \
+            if (!["// c\n", "# c\n", "<?php // c\n"].some((s) => p.parse(s).rootNode.descendantsOfType(e.comment_types).length === 1)) \
+              throw new Error("it parses no comment of " + e.comment_types.join(", ")); \
+          } catch (err) { console.error("Fix the grammar of " + name + " in parsers/: " + err.message); process.exit(1); } \
+        } \
+      })();' \
  && bad="$(find /opt/qory/parsers ! -type l \( -perm /022 -o ! -user root \) -print -quit)" \
  && { test -z "$bad" || { echo "Set root and mode 0755 or 0644 in /opt/qory/parsers: $bad is not" >&2; exit 1; }; } \
  && { ! runuser -u node -- sh -c ': > /opt/qory/parsers/node_modules/typescript/lib/b749-write' 2>/dev/null \

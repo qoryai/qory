@@ -13,6 +13,7 @@ import (
 	"github.com/qoryai/forager/wall"
 
 	"github.com/qoryai/qory/cmd"
+	"github.com/qoryai/qory/internal/agentenv"
 	"github.com/qoryai/qory/internal/preparation"
 )
 
@@ -26,7 +27,8 @@ func TestAgentEnvStartsTheLaunchAsGiven(t *testing.T) {
 		t.Skip("no sh")
 	}
 	file := filepath.Join(t.TempDir(), "kept")
-	if err := os.WriteFile(file, preparation.KeptNames([]string{"HTTP_PROXY", "CLAUDE_CONFIG_DIR", "QORY_RUN_SYSTEM", "ANTHROPIC_API_KEY"}, nil), 0o644); err != nil {
+	if err := os.WriteFile(file, preparation.Kept{Always: []string{"HTTP_PROXY", "CLAUDE_CONFIG_DIR", "QORY_RUN_SYSTEM", "ANTHROPIC_API_KEY"},
+		Runtime: preparation.Runtime{Env: agentenv.Runtime{Prefixes: []string{"CLAUDE_", "ANTHROPIC_"}}}}.File(), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer

@@ -35,17 +35,11 @@ const TempStore = "/tmp/qory-artifacts"
 // Code rules of a read run are written before the container starts.
 const Destinations = "/tmp/qory-destinations"
 
-// managedSettings is where Claude Code on Linux reads managed settings, above every
-// other source and whatever CLAUDE_CONFIG_DIR is: managed-settings.json,
-// managed-settings.d/, CLAUDE.md and managed-mcp.json, see
-// https://code.claude.com/docs/en/settings. A test points it elsewhere.
-var managedSettings = "/etc/claude-code"
-
 // The words of the agent's home, which qory run agent-env prints after its name. Each
 // is one format string, with the fix first.
 const (
-	textManaged        = "use an image without %s\n  Claude Code reads managed settings there above every other source, so the run does not start"
-	textManagedUnread  = "make %s readable for the agent's user in the image: Claude Code reads managed settings there, and the check for them failed: %s"
+	textManaged        = "use an image without %s\n  %s reads settings there that apply over yours, so the run does not start"
+	textManagedUnread  = "make %s readable for the agent's user in the image: %s reads settings there that apply over yours, and the check for them failed: %s"
 	textHomeExists     = "remove %s from the image and from the setup commands\n  qory makes the agent's home only where nothing is, so the run does not start"
 	textHomeNotEmpty   = "leave no program running that writes into %s\n  The agent's home held something once qory made it, so the run does not start; a program that the image or the setup commands started can write there"
 	textHomeParentLink = "replace the symbolic link %s with a folder in the image: the agent's home %s is made only where no link leads"
@@ -84,8 +78,9 @@ var (
 // [EnvAgentHome] to it, as qory run does for a walled run of Claude Code, and
 // does nothing otherwise. qory run agent-env calls it last before the agent starts, after
 // the setup commands, and it refuses anything at the home when it runs, such as a home
-// the image holds or the setup commands made. It refuses first an image with Claude Code's managed settings, which no
-// configuration directory replaces. These checks guard against what the image and the
+// the image holds or the setup commands made. It refuses first an image with anything at a
+// system_config folder of rt, the session's runtime, whose settings there no configuration
+// directory replaces. These checks guard against what the image and the
 // repository's files leave in place, not against a repository that acts against them:
 // the image's programs and the repository's commands run as the agent's user in the
 // agent's container, so a program they leave running can write in the home after
@@ -94,17 +89,17 @@ var (
 // makes [TempStore] and then [Destinations] new and empty with mode 0700, under the same
 // rules: Claude Code reads permissions.additionalDirectories when it starts, and leaves
 // out a folder that does not exist then.
-func FreshHome(getenv func(string) string, store bool) error {
+func FreshHome(getenv func(string) string, store bool, rt Runtime) error {
 	if getenv(EnvAgentHome) != AgentHome {
 		return nil
 	}
-	return freshHomeAt(AgentHome, store, TempStore, Destinations)
+	return freshHomeAt(AgentHome, store, TempStore, Destinations, rt)
 }
 
 // freshHomeAt is [FreshHome] with the agent's home at home, and with store, the folders of
 // a read run at storeDir and clones.
-func freshHomeAt(home string, store bool, storeDir, clones string) error {
-	if err := agentHome(home); err != nil {
+func freshHomeAt(home string, store bool, storeDir, clones string, rt Runtime) error {
+	if err := agentHome(home, rt); err != nil {
 		return err
 	}
 	if store {
@@ -122,13 +117,15 @@ func readFolders(store, clones string) error {
 	return freshFolder(clones, clonesWords)
 }
 
-// agentHome refuses anything at [managedSettings], a link or a file too, and then makes
-// path fresh, see [freshHome].
-func agentHome(path string) error {
-	if _, err := os.Lstat(managedSettings); err == nil {
-		return fmt.Errorf(textManaged, integration.Printable(managedSettings))
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf(textManagedUnread, integration.Printable(managedSettings), integration.Printable(err.Error()))
+// agentHome refuses anything at a system_config folder of rt, the session's runtime, a
+// link or a file too, and then makes path fresh, see [freshHome].
+func agentHome(path string, rt Runtime) error {
+	for _, dir := range rt.SystemConfig {
+		if _, err := os.Lstat(dir); err == nil {
+			return fmt.Errorf(textManaged, integration.Printable(dir), rt.Title)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf(textManagedUnread, integration.Printable(dir), rt.Title, integration.Printable(err.Error()))
+		}
 	}
 	return freshHome(path)
 }

@@ -107,7 +107,7 @@ func TestComposeOutsideTheCheckoutLeavesItUntouched(t *testing.T) {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	claude := filepath.Join(home, "claude")
-	want := strings.Join([]string{"env", "QORY_HARNESS_HOME=" + home, "A=core", "B=1", "claude", "--plugin-dir", filepath.Join(claude, "plugin"), "--settings", filepath.Join(claude, "settings.json"), "--mcp-config", filepath.Join(claude, "mcp.json"), "--append-system-prompt-file", filepath.Join(claude, "launch", "AGENTS.md"), "--setting-sources", "user"}, " ")
+	want := strings.Join([]string{"env", "QORY_HARNESS_HOME=" + home, "BASH_MAX_TIMEOUT_MS=3600000", "A=core", "B=1", "claude", "--plugin-dir", filepath.Join(claude, "plugin"), "--settings", filepath.Join(claude, "settings.json"), "--mcp-config", filepath.Join(claude, "mcp.json"), "--append-system-prompt-file", filepath.Join(claude, "launch", "AGENTS.md"), "--setting-sources", "user"}, " ")
 	if strings.TrimSpace(out) != want {
 		t.Errorf("launch printed\n%s\nwant\n%s", out, want)
 	}
@@ -394,7 +394,7 @@ func TestLaunchPerRuntime(t *testing.T) {
 	// Every line starts with the home; claude's carries its fragments' A and B.
 	at := "env QORY_HARNESS_HOME=" + home + " "
 	lines := map[string]string{
-		"claude":   at + "A=core B=1 claude --plugin-dir " + dir("claude") + "/plugin --settings " + dir("claude") + "/settings.json --mcp-config " + dir("claude") + "/mcp.json --append-system-prompt-file " + dir("claude") + "/launch/AGENTS.md --setting-sources user",
+		"claude":   at + "BASH_MAX_TIMEOUT_MS=3600000 A=core B=1 claude --plugin-dir " + dir("claude") + "/plugin --settings " + dir("claude") + "/settings.json --mcp-config " + dir("claude") + "/mcp.json --append-system-prompt-file " + dir("claude") + "/launch/AGENTS.md --setting-sources user",
 		"codex":    at + "CODEX_HOME=" + dir("codex") + " codex",
 		"opencode": at + "OPENCODE_CONFIG_DIR=" + dir("opencode") + " opencode",
 		"amp":      at + "amp --settings-file " + dir("amp") + "/settings.json",
@@ -476,7 +476,7 @@ harness:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := strings.TrimSpace(out), "env QORY_HARNESS_HOME="+home+" A=core B=1 /opt/claude/bin/claude --plugin-dir "+home+"/claude/plugin --verbose"; got != want {
+	if got, want := strings.TrimSpace(out), "env QORY_HARNESS_HOME="+home+" BASH_MAX_TIMEOUT_MS=3600000 A=core B=1 /opt/claude/bin/claude --plugin-dir "+home+"/claude/plugin --verbose"; got != want {
 		t.Errorf("launch printed\n%s\nwant\n%s", got, want)
 	}
 	out, err = run(t, "harness", "launch", "--runtime", "codex")

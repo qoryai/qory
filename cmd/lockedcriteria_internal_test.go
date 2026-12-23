@@ -96,3 +96,77 @@ func TestTheRunRefusesAVerificationAboveTheSteps(t *testing.T) {
 		}
 	}
 }
+
+// TestCriterionCausesHaveTheChecksAndThePutBackFiles: a criterion whose check passes on the
+// commit and fails in the put-back copy has the check's line and the files of
+// put-back.json that were put back, that are binary or that set up the tree; one whose
+// check fails in both passes has both lines and no files. A step whose id names no
+// criterion has no cause.
+func TestCriterionCausesHaveTheChecksAndThePutBackFiles(t *testing.T) {
+	results, m := putBackRun(t)
+	writePassRecord(t, results, passFirst, "ac-1-2", 2)
+	writePassRecord(t, results, passSecond, "ac-1-2", 2)
+	commit := strings.Repeat("1", 40)
+	file := `{"repositories":[{"base":"` + commit + `","commit":"` + commit + `","check_folders":["tests"],"folders_above":["."],"files":[` +
+		`{"path":"tests/price.test","status":"M","where":"check","binary":false,"put_back":true},` +
+		`{"path":"tests/logo.png","status":"A","where":"check","binary":true,"put_back":true},` +
+		`{"path":".gitattributes","status":"M","where":"above","binary":false,"put_back":false,"tree_config":true}]},` +
+		`{"repository":"example/billing","base":"` + commit + `","commit":"` + commit + `","review_copy":"/copy","check_folders":["."],` +
+		`"folders_above":[],"files":[{"path":"spec/total.test","status":"M","where":"check","binary":false,"put_back":true}]}]}`
+	if err := os.WriteFile(filepath.Join(results, passSecond, putBackName), []byte(file), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	files := `Files put back to their base for the put-back copy: "tests/price.test", "tests/logo.png", "spec/total.test" in "example/billing".` + "\n" +
+		`Changed binary files: "tests/logo.png".` + "\n" +
+		`Changed .gitattributes and .gitmodules files: ".gitattributes".`
+	want := map[string]string{
+		"ac-1": "Locked check ac-1-2 failed with exit status 2.\nLocked check ac-1-2 failed with exit status 2 in the put-back copy.",
+		"ac-2": "Locked check ac-2-1 failed with exit status 1 in the put-back copy.\n" + files,
+		"ac-3": "Locked check ac-3-1 has no result in the put-back copy. qory found no result.json for this step.\n" + files,
+	}
+	if got := criterionCauses(results, m); !maps.Equal(got, want) {
+		t.Errorf("the causes are %q, want %q", got, want)
+	}
+}
+
+// TestCriterionCausesHaveTheCauseOfTheApp: a check stopped because the app did not start
+// has the line of start.json, its result, signal and stop line, once, and not the stop line
+// again in the check's line.
+func TestCriterionCausesHaveTheCauseOfTheApp(t *testing.T) {
+	results := t.TempDir()
+	const stop = "Give the app more time to start, then run the stage again: its port did not open in 2 minutes."
+	m := &stepmanifest.Manifest{}
+	for _, id := range []string{"ac-1-1", "ac-1-2"} {
+		m.Steps = append(m.Steps, stepmanifest.Step{ID: id})
+		writeStepRecord(t, results, id, `{"id":"`+id+`","pass":"first","state":"stopped","stop":"`+stop+`","install":[]}`)
+	}
+	start := `{"pass":"first","result":"timed_out","seconds":120,"cause":"` + stop + `","exit":null,"signal":9,"skipped":[],"pulled":[]}`
+	if err := os.WriteFile(filepath.Join(results, passFirst, "start.json"), []byte(start), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"ac-1": "Locked check ac-1-1 did not run to its end.\n" +
+		"The app did not start within its time limit. Its command was stopped by signal KILL. Its stop line: " + stop + "\n" +
+		"Locked check ac-1-2 did not run to its end."}
+	if got := criterionCauses(results, m); !maps.Equal(got, want) {
+		t.Errorf("the causes are %q, want %q", got, want)
+	}
+}
+
+// TestBoundedListCountsTheRest: a list shows at most 50 paths, fewer when they pass 1000
+// characters, and counts the rest.
+func TestBoundedListCountsTheRest(t *testing.T) {
+	var short []string
+	for i := range 60 {
+		short = append(short, fmt.Sprintf("%q", fmt.Sprintf("t/%d", i)))
+	}
+	if got := boundedList(short); !strings.HasSuffix(got, `"t/49", and 10 more`) || strings.Count(got, ", ") != 50 {
+		t.Errorf("60 short paths are %q, want the first 50 and 10 more", got)
+	}
+	long := []string{strings.Repeat("a", 600), strings.Repeat("b", 600), strings.Repeat("c", 600)}
+	if got, want := boundedList(long), long[0]+", and 2 more"; got != want {
+		t.Errorf("3 long paths are %q, want %q", got, want)
+	}
+	if got := boundedList(short[:2]); got != `"t/0", "t/1"` {
+		t.Errorf("2 paths are %q", got)
+	}
+}

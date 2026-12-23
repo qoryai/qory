@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/qoryai/forager/session/runtimes"
 )
 
 // maxReviewPath is the most characters of a path that the harness's tool guard accepts as
@@ -108,16 +111,17 @@ var commitForm = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 // read-only copy of that commit, diff, the path of its diff, and reports, the folder
 // where the reviewer agents write their reports. suiteResult, previous and buildReport are
 // the paths of the suite result file, of the open findings of the round before and of the
-// build report, "" for none. It returns a [reviewStop] for a reports folder
+// build report, "" for none, and protected the review session's runtime's protected
+// folders. It returns a [reviewStop] for a reports folder
 // that the harness's tool guard does not accept as a place to write, for a path of a file
 // or folder to read that is not absolute and clean, and for a commit that is not a full
 // commit id.
-func newReviewSessionInputs(commit, commitFolder, diff, reports, suiteResult, previous, buildReport string) (reviewSessionInputs, error) {
+func newReviewSessionInputs(commit, commitFolder, diff, reports, suiteResult, previous, buildReport string, protected []string) (reviewSessionInputs, error) {
 	if !commitForm.MatchString(commit) {
 		return reviewSessionInputs{}, reviewStop("qory.review_session.commit is not a full commit id, so the review did not start",
 			fmt.Sprintf("The value is %s", strconv.Quote(commit)))
 	}
-	if why := reviewPathProblem(reports); why != "" {
+	if why := reviewPathProblem(reports, protected); why != "" {
 		return reviewSessionInputs{}, reviewStop("qory.review_session.reports is a path the harness does not accept, so the review did not start",
 			fmt.Sprintf("The path %s %s", strconv.Quote(reports), why))
 	}
@@ -142,12 +146,23 @@ func cleanAbs(path string) bool {
 	return filepath.IsAbs(path) && filepath.Clean(path) == path && !strings.ContainsAny(path, "\n\r\x00")
 }
 
+// protectedFolders is the protected_folders of rt's descriptor: the folders of a project
+// that hold the runtime's settings for it, such as .claude, where the harness's tool
+// guard denies a write. It is none for a runtime with no descriptor.
+func protectedFolders(rt runtimes.Runtime) []string {
+	if p, ok := rt.(runtimes.ProtectedFolders); ok {
+		return p.ProtectedFolders()
+	}
+	return nil
+}
+
 // reviewPathProblem is why the harness's tool guard does not accept path as a place to
 // write, such as qory.review_session.reports, as the end of a sentence about the path
 // ("is not absolute"), and "" for a path it accepts: an absolute path with no . or ..
-// part, no double or trailing slash, no NUL, of at most 4096 characters, and no .git or
-// .claude part. Whether links lie on the path is for the folder's maker.
-func reviewPathProblem(path string) string {
+// part, no double or trailing slash, no NUL, of at most 4096 characters, and no part
+// that is .git or one of protected, the review session's runtime's protected folders,
+// see [protectedFolders]. Whether links lie on the path is for the folder's maker.
+func reviewPathProblem(path string, protected []string) string {
 	switch {
 	case !strings.HasPrefix(path, "/"):
 		return "is not absolute"
@@ -159,10 +174,10 @@ func reviewPathProblem(path string) string {
 		return "has a double or trailing slash"
 	}
 	for _, part := range strings.Split(path[1:], "/") {
-		switch part {
-		case ".", "..":
+		switch {
+		case part == "." || part == "..":
 			return "has a " + part + " part"
-		case ".git", ".claude":
+		case part == ".git" || slices.Contains(protected, part):
 			return "has a " + part + " part, where the harness's tool guard denies a write"
 		}
 	}

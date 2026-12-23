@@ -10,22 +10,30 @@ import (
 	"testing"
 
 	"github.com/qoryai/qory/internal/prebuild"
+	"github.com/qoryai/qory/internal/runtimelist"
 )
 
 // seedPaths makes a workspace holding the configuration config and a file, an empty
-// seed folder, and no hooks' folder.
+// seed folder, no hooks' folder, and a proxy folder with the run's runtimes alone:
+// Claude Code and a runtime that only a runtime list describes, each with a
+// system_config folder under the test's folder.
 func seedPaths(t *testing.T, config string) prebuild.SeedPaths {
 	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := prebuild.SeedPaths{Workspace: filepath.Join(root, "workspace"), Seed: filepath.Join(root, "seed"), Hooks: filepath.Join(root, "hooks"),
-		ManagedSettings: filepath.Join(root, "etc", "claude-code")}
-	for _, dir := range []string{filepath.Join(p.Workspace, ".devcontainer"), p.Seed} {
+	p := prebuild.SeedPaths{Workspace: filepath.Join(root, "workspace"), Seed: filepath.Join(root, "seed"), Hooks: filepath.Join(root, "hooks"), Proxy: filepath.Join(root, "proxy")}
+	for _, dir := range []string{filepath.Join(p.Workspace, ".devcontainer"), p.Seed, p.Proxy} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
+	}
+	runtimes := `{"runtimes": [
+		{"name": "claude", "title": "Claude Code", "system_config": ["` + filepath.Join(root, "etc", "claude-code") + `"]},
+		{"name": "gemini", "title": "Gemini CLI", "system_config": ["` + filepath.Join(root, "etc", "gemini-cli") + `", "` + filepath.Join(root, "opt", "gemini") + `"]}]}`
+	if err := os.WriteFile(filepath.Join(p.Proxy, prebuild.RuntimesFile), []byte(runtimes), 0o644); err != nil {
+		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(p.Workspace, ".devcontainer", "devcontainer.json"), []byte(config), 0o644); err != nil {
 		t.Fatal(err)
@@ -157,7 +165,6 @@ func TestSeedRefusesWhatIsInTheWay(t *testing.T) {
 				config = `{"image": "alpine", "onCreateCommand": "touch ran"}`
 			}
 			p := seedPaths(t, config)
-			p.Proxy = t.TempDir()
 			if c.setup != nil {
 				c.setup(t, p)
 			}
@@ -179,11 +186,11 @@ func TestSeedRefusesWhatIsInTheWay(t *testing.T) {
 	}
 }
 
-// TestSeedRefusesManagedSettings is anything at /etc/claude-code, which Claude Code
-// reads above every other source: in the image, before the commands run, or made by a
-// command, after.
-func TestSeedRefusesManagedSettings(t *testing.T) {
-	want := "the image has something at /etc/claude-code, where Claude Code reads managed settings above every other source; no image is made with anything there"
+// TestSeedRefusesSystemSettings is anything at a system_config folder of any runtime of
+// the list, each runtime's settings there applying over a user's: in the image, before
+// the commands run, or made by a command, after. The line names the folder and the
+// runtime.
+func TestSeedRefusesSystemSettings(t *testing.T) {
 	kinds := map[string]func(t *testing.T, path string){
 		"a folder": func(t *testing.T, path string) {
 			if err := os.MkdirAll(path, 0o755); err != nil {
@@ -207,30 +214,58 @@ func TestSeedRefusesManagedSettings(t *testing.T) {
 			}
 		},
 	}
-	for name, mk := range kinds {
-		t.Run(name, func(t *testing.T) {
-			p := seedPaths(t, `{"image": "alpine", "onCreateCommand": "touch ran"}`)
-			mk(t, p.ManagedSettings)
-			err := prebuild.Seed(t.Context(), p, []string{"PATH=" + os.Getenv("PATH")}, &bytes.Buffer{}, &bytes.Buffer{})
-			if err == nil || err.Error() != want || prebuild.CauseOf(err) != prebuild.CauseConfigRefused {
-				t.Fatalf("Seed: %v, cause %q", err, prebuild.CauseOf(err))
-			}
-			if _, err := os.Stat(filepath.Join(p.Workspace, "ran")); err == nil {
-				t.Error("the command ran")
-			}
-		})
+	for _, at := range []struct{ runtime, title string }{{"claude", "Claude Code"}, {"gemini", "Gemini CLI"}} {
+		for name, mk := range kinds {
+			t.Run(at.runtime+" "+name, func(t *testing.T) {
+				p := seedPaths(t, `{"image": "alpine", "onCreateCommand": "touch ran"}`)
+				folders := systemConfigOf(t, p, at.runtime)
+				dir := folders[len(folders)-1]
+				mk(t, dir)
+				err := prebuild.Seed(t.Context(), p, []string{"PATH=" + os.Getenv("PATH")}, &bytes.Buffer{}, &bytes.Buffer{})
+				want := "the image has something at " + dir + ", where " + at.title + " reads settings that apply over yours; no image is made with anything there"
+				if err == nil || err.Error() != want || prebuild.CauseOf(err) != prebuild.CauseConfigRefused {
+					t.Fatalf("Seed: %v, cause %q", err, prebuild.CauseOf(err))
+				}
+				if _, err := os.Stat(filepath.Join(p.Workspace, "ran")); err == nil {
+					t.Error("the command ran")
+				}
+			})
+		}
 	}
 	t.Run("made by a command", func(t *testing.T) {
 		p := seedPaths(t, `{"image": "alpine"}`)
+		dir := systemConfigOf(t, p, "claude")[0]
 		if err := os.WriteFile(filepath.Join(p.Workspace, ".devcontainer", "devcontainer.json"),
-			[]byte(`{"image": "alpine", "updateContentCommand": ["mkdir", "-p", "`+p.ManagedSettings+`"]}`), 0o644); err != nil {
+			[]byte(`{"image": "alpine", "updateContentCommand": ["mkdir", "-p", "`+dir+`"]}`), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		err := prebuild.Seed(t.Context(), p, []string{"PATH=" + os.Getenv("PATH")}, &bytes.Buffer{}, &bytes.Buffer{})
+		want := "the image has something at " + dir + ", where Claude Code reads settings that apply over yours; no image is made with anything there"
 		if err == nil || err.Error() != want || prebuild.CauseOf(err) != prebuild.CauseConfigRefused {
 			t.Fatalf("Seed: %v, cause %q", err, prebuild.CauseOf(err))
 		}
 	})
+}
+
+// systemConfigOf is the system_config folders of the runtime named name among the
+// run's runtimes in p.
+func systemConfigOf(t *testing.T, p prebuild.SeedPaths, name string) []string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(p.Proxy, prebuild.RuntimesFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := runtimelist.Read(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rt := range list {
+		if rt.Name == name {
+			return rt.SystemConfig
+		}
+	}
+	t.Fatalf("no runtime %s", name)
+	return nil
 }
 
 // TestSeedRunsWithTheImagesHome is the commands with HOME as the container has it: a

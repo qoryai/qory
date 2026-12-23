@@ -19,6 +19,7 @@ import (
 	"github.com/qoryai/qory/internal/devcontainer"
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/integration"
+	"github.com/qoryai/qory/internal/runtimelist"
 )
 
 // The words of the seed step, inside the container. textRan and textNoCommand name a
@@ -27,7 +28,7 @@ const (
 	textRan          = prefix + "ran %s in %s"
 	textNoCommand    = prefix + "%s is not set; nothing to run"
 	textStored       = prefix + "moved " + Workspace + " to " + SeedPath + " in %s"
-	textManaged      = "the image has something at " + ManagedSettingsPath + ", where Claude Code reads managed settings above every other source; no image is made with anything there"
+	textManaged      = "the image has something at %s, where %s reads settings that apply over yours; no image is made with anything there"
 	textHomeShared   = prefix + "HOME, %s, is not a folder the wall user writes in; the commands run with it all the same"
 	textHomeRelative = "HOME, %s, is not an absolute path; the commands do not run with it"
 	textHomeInTree   = "HOME, %s, is in " + Workspace + " or " + SeedPath + ", whose files the image keeps as the repository's tree; the commands do not run with it"
@@ -40,18 +41,14 @@ const (
 	remoteEnvKey     = "remoteEnv"
 )
 
-// ManagedSettingsPath is where Claude Code reads managed settings on Linux, above every
-// other source of its settings. The image has nothing there, in any form.
-const ManagedSettingsPath = "/etc/claude-code"
-
-// SeedPaths are where the seed step works: [Workspace], [SeedPath], [HooksPath],
-// [ManagedSettingsPath] and [ProxyPath] in the container. A test sets others.
+// SeedPaths are where the seed step works: [Workspace], [SeedPath], [HooksPath] and
+// [ProxyPath] in the container. A test sets others.
 type SeedPaths struct {
-	Workspace, Seed, Hooks, ManagedSettings, Proxy string
+	Workspace, Seed, Hooks, Proxy string
 }
 
 // ContainerPaths are the seed step's paths in the image's container.
-var ContainerPaths = SeedPaths{Workspace: Workspace, Seed: SeedPath, Hooks: HooksPath, ManagedSettings: ManagedSettingsPath, Proxy: ProxyPath}
+var ContainerPaths = SeedPaths{Workspace: Workspace, Seed: SeedPath, Hooks: HooksPath, Proxy: ProxyPath}
 
 // maxProxyFile is the most bytes the seed step reads of [ProxyFile].
 const maxProxyFile = 64 << 10
@@ -96,12 +93,13 @@ func proxyEnv(p SeedPaths) ([]string, error) {
 }
 
 // Seed is the step the build runs inside a container of the image, as the wall
-// user: it checks nothing is at the hooks' path or at the managed settings' path,
-// before the commands and again after them, as [checkFree] has it, reads the configuration the repository
-// copied to the workspace holds, runs its onCreateCommand, then its
-// updateContentCommand, in the workspace, and moves every entry of the workspace into
-// the seed folder, which leaves the workspace empty. It prints a line on out for each
-// command and for the move, and the commands' output goes to log.
+// user: it checks nothing is at the hooks' path or at a system_config folder of the
+// run's runtimes, [RuntimesFile] in p.Proxy, before the commands and again after them,
+// as [checkFree] has it, reads the configuration the repository copied to the workspace
+// holds, runs its onCreateCommand, then its updateContentCommand, in the workspace, and
+// moves every entry of the workspace into the seed folder, which leaves the workspace
+// empty. It prints a line on out for each command and for the move, and the commands'
+// output goes to log.
 //
 // The commands' environment is env, the container's, with containerEnv, then
 // remoteEnv, added, each value's variables replaced as [devcontainer.Vars] has them:
@@ -121,7 +119,15 @@ func proxyEnv(p SeedPaths) ([]string, error) {
 // folder a command wrote in is [CauseConfigRefused]. A command that a stop of ctx ended
 // is [CauseCommandsFailed].
 func Seed(ctx context.Context, p SeedPaths, env []string, out, log io.Writer) error {
-	if err := checkFree(p); err != nil {
+	b, err := os.ReadFile(filepath.Join(p.Proxy, RuntimesFile))
+	if err != nil {
+		return fmt.Errorf("read the run's runtimes: %w", err)
+	}
+	runtimes, err := runtimelist.Read(b)
+	if err != nil {
+		return err
+	}
+	if err := checkFree(p, runtimes); err != nil {
 		return withCause(CauseConfigRefused, err)
 	}
 	if entries, err := os.ReadDir(p.Seed); err != nil || len(entries) > 0 {
@@ -187,23 +193,28 @@ func Seed(ctx context.Context, p SeedPaths, env []string, out, log io.Writer) er
 	if err := moveEntries(p.Workspace, p.Seed); err != nil {
 		return err
 	}
-	if err := checkFree(p); err != nil {
+	if err := checkFree(p, runtimes); err != nil {
 		return withCause(CauseConfigRefused, err)
 	}
 	fmt.Fprintf(out, textStored+"\n", seconds(time.Since(start)))
 	return nil
 }
 
-// checkFree refuses a container with anything at the hooks' path or at the managed
-// settings' path: a folder, a file or a link, even one that leads nowhere, and a path
-// the wall user cannot look at. The container is what is committed as the image, so
+// checkFree refuses a container with anything at the hooks' path or at a system_config
+// folder of runtimes, the run's, since each reads settings there that apply over a
+// user's: a folder, a file or a link, even one that leads nowhere, and a
+// path the wall user cannot look at. The container is what is committed as the image, so
 // the step checks before the commands and again after them, as the image will be.
-func checkFree(p SeedPaths) error {
+func checkFree(p SeedPaths, runtimes []runtimelist.Runtime) error {
 	if _, err := os.Lstat(p.Hooks); !errors.Is(err, fs.ErrNotExist) {
 		return errors.New(textHooksTaken)
 	}
-	if _, err := os.Lstat(p.ManagedSettings); !errors.Is(err, fs.ErrNotExist) {
-		return errors.New(textManaged)
+	for _, rt := range runtimes {
+		for _, dir := range rt.SystemConfig {
+			if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf(textManaged, dir, rt.Title)
+			}
+		}
 	}
 	return nil
 }

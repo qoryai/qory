@@ -143,9 +143,6 @@ scan:
 	return render.PromptCommand(args[words[n]:words[n]+1], "$", sessionFlags)
 }
 
-// Install is Codex's npm package at version.
-func (codex) Install(version string) string { return "@openai/codex@" + version }
-
 // WalledArgs are args with --sandbox danger-full-access after exec, so Codex runs
 // commands outside a Codex sandbox: inside the wall, every other sandbox mode fails
 // before it runs a command, since bubblewrap cannot create a namespace there, and the

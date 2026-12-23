@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +10,8 @@ import (
 	"github.com/qoryai/forager/event"
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/integrations/contracts"
+
+	"github.com/qoryai/qory/internal/report"
 )
 
 // TestAFaultFileClosesHarnessInvalidAfterASessionThatSucceededOrFailed is [pushEnding.outcome]
@@ -16,7 +19,7 @@ import (
 // with exit 1, and after one that failed with no end code, with its exit code. Any other end
 // of the session, and a stop during the step, keep their close.
 func TestAFaultFileClosesHarnessInvalidAfterASessionThatSucceededOrFailed(t *testing.T) {
-	fault := &runLineError{&harnessFault{"Fix the fault that the harness reports: x"}}
+	fault := &runLineError{&harnessFault{text: "Fix the fault that the harness's core module reports: x"}}
 	invalid := string(contracts.EndCodeHarnessInvalid)
 	timedOut := session.Outcome{State: event.StateCancelled, Reason: event.ReasonTimeout, ExitCode: exitTimeout}
 	interrupted := session.Outcome{State: event.StateCancelled, Reason: event.ReasonInterrupted, ExitCode: 130}
@@ -42,6 +45,78 @@ func TestAFaultFileClosesHarnessInvalidAfterASessionThatSucceededOrFailed(t *tes
 	}
 }
 
+// TestFaultFromTellsQoryFromTheWorkspace is [faultFrom]: core and the modules of a base
+// that is the Qory harness, in https and ssh forms, at any ref and in any case, are
+// qory's; core and the modules of a base that is the workspace's repository are the
+// workspace's, and so are a path module and a module of another repository; a git
+// module of the Qory harness with no base is qory's, and so is a name that the report
+// does not list.
+func TestFaultFromTellsQoryFromTheWorkspace(t *testing.T) {
+	extending := func(base string) report.Report {
+		return report.Report{
+			Base: &report.Base{Name: "factory", Source: base + "#main stack factory"},
+			Modules: []report.Module{
+				{Name: "core", Source: base + "#main:modules/core", Base: true},
+				{Name: "software-factory", Source: base + "#main:modules/software-factory", Base: true},
+				{Name: "harness", Source: "./harness", Pin: "working-tree"},
+				{Name: "team-rules", Source: "https://git.example/acme/team-rules.git#main"},
+			},
+		}
+	}
+	for base, from := range map[string]string{
+		"https://github.com/qoryai/harness":       faultFromQory,
+		"https://github.com/QoryAI/Harness.git":   faultFromQory,
+		"git@github.com:qoryai/harness.git":       faultFromQory,
+		"ssh://git@github.com/qoryai/harness.git": faultFromQory,
+		"https://github.com/acme/harness.git":     faultFromWorkspace,
+		"git@git.example:acme/harness.git":        faultFromWorkspace,
+	} {
+		rep := extending(base)
+		for module, want := range map[string]string{
+			"core":             from,
+			"software-factory": from,
+			"harness":          faultFromWorkspace,
+			"team-rules":       faultFromWorkspace,
+			"unknown":          faultFromQory,
+		} {
+			if got := faultFrom(module, rep); got != want {
+				t.Errorf("base %s, module %s: from is %q, want %q", base, module, got, want)
+			}
+		}
+	}
+	noBase := report.Report{Modules: []report.Module{
+		{Name: "core", Source: "https://github.com/qoryai/harness.git#v1:modules/core"},
+		{Name: "extra-checks", Source: "git@github.com:qoryai/harness.git#main:modules/extra-checks"},
+		{Name: "harness", Source: "./harness", Pin: "working-tree"},
+	}}
+	for module, want := range map[string]string{"core": faultFromQory, "extra-checks": faultFromQory, "harness": faultFromWorkspace, "unknown": faultFromQory} {
+		if got := faultFrom(module, noBase); got != want {
+			t.Errorf("no base, module %s: from is %q, want %q", module, got, want)
+		}
+	}
+}
+
+// TestReadFaultNamesTheModule is the line of a fault file that qory reads, with the module
+// that wrote it and its reason, and the module and its from that the close gets.
+func TestReadFaultNamesTheModule(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".qory", "outbox"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".qory", "outbox", "fault.json"), []byte(`{"reason": "The checks script exited 2.", "module": "harness"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rep := report.Report{Modules: []report.Module{{Name: "harness", Source: "./harness"}}}
+	var fault *harnessFault
+	if err := readFault(root, textFaultPushed, rep); !errors.As(err, &fault) {
+		t.Fatalf("readFault returned %v, want a fault", err)
+	}
+	want := "Fix the fault that the harness's harness module reports: The checks script exited 2." + textFaultPushed
+	if fault.text != want || fault.fault == nil || *fault.fault != (contracts.RunFault{Module: "harness", From: faultFromWorkspace}) {
+		t.Errorf("the fault is %q, %+v, want %q, harness, workspace", fault.text, fault.fault, want)
+	}
+}
+
 // TestReadFaultFindsNoFileUnderAFileOrALink is a .qory, or an outbox, that is a file or a
 // link to a folder with a fault file: readFault finds no fault file.
 func TestReadFaultFindsNoFileUnderAFileOrALink(t *testing.T) {
@@ -50,7 +125,7 @@ func TestReadFaultFindsNoFileUnderAFileOrALink(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, p := range []string{filepath.Join(elsewhere, "fault.json"), filepath.Join(elsewhere, "outbox", "fault.json")} {
-		if err := os.WriteFile(p, []byte(`{"reason": "x"}`), 0o644); err != nil {
+		if err := os.WriteFile(p, []byte(`{"reason": "x", "module": "core"}`), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -74,7 +149,7 @@ func TestReadFaultFindsNoFileUnderAFileOrALink(t *testing.T) {
 		if err := build(root); err != nil {
 			t.Fatal(err)
 		}
-		if err := readFault(root, textFaultPushed); err != nil {
+		if err := readFault(root, textFaultPushed, report.Report{}); err != nil {
 			t.Errorf("%s: readFault returned %v, want no fault file", name, err)
 		}
 	}

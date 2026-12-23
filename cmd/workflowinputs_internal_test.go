@@ -21,12 +21,12 @@ func TestNewWorkflowInputsJudges(t *testing.T) {
 		"plan-the-build":    {},
 	}
 	for name, want := range map[string]string{
-		"implement-changes": `{"judges":false,"name":"implement-changes"}`,
-		"review-changes":    `{"judges":true,"name":"review-changes"}`,
-		"plan-the-build":    `{"judges":true,"name":"plan-the-build"}`,
-		"not-in-the-table":  `{"judges":true,"name":"not-in-the-table"}`,
+		"implement-changes": `{"judges":false,"name":"implement-changes","module":""}`,
+		"review-changes":    `{"judges":true,"name":"review-changes","module":""}`,
+		"plan-the-build":    `{"judges":true,"name":"plan-the-build","module":""}`,
+		"not-in-the-table":  `{"judges":true,"name":"not-in-the-table","module":""}`,
 	} {
-		data, err := json.Marshal(newWorkflowInputs(workflows, name))
+		data, err := json.Marshal(newWorkflowInputs(workflows, report.Report{}, name))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -37,17 +37,22 @@ func TestNewWorkflowInputsJudges(t *testing.T) {
 }
 
 // TestQoryInputsHaveTheWorkflowOfARunCode is the qory.workflow member as the session of a
-// run code gets it, with the session's workflow as its name, also for a workflow that the
-// stack's table has no entry for, and as a run with no run code gets it, which has none.
+// run code gets it, with the session's workflow as its name and the module of its entry,
+// also for a workflow that the stack's table has no entry for, and as a run with no run
+// code gets it, which has none.
 func TestQoryInputsHaveTheWorkflowOfARunCode(t *testing.T) {
 	no := false
 	workflows := map[string]stack.Workflow{"implement-changes": {Judges: &no}, "plan-the-build": {}}
+	rep := report.Report{Entries: []report.Entry{
+		{Kind: "skills", Name: "workflow-implement-changes", Module: "core"},
+		{Kind: "commands", Name: "plan-the-build", Module: "harness"},
+	}}
 	for name, want := range map[string]string{
-		"implement-changes": `"workflow":{"judges":false,"name":"implement-changes"}`,
-		"plan-the-build":    `"workflow":{"judges":true,"name":"plan-the-build"}`,
-		"not-in-the-table":  `"workflow":{"judges":true,"name":"not-in-the-table"}`,
+		"implement-changes": `"workflow":{"judges":false,"name":"implement-changes","module":"core"}`,
+		"plan-the-build":    `"workflow":{"judges":true,"name":"plan-the-build","module":"harness"}`,
+		"not-in-the-table":  `"workflow":{"judges":true,"name":"not-in-the-table","module":""}`,
 	} {
-		inputs := newWorkflowInputs(workflows, name)
+		inputs := newWorkflowInputs(workflows, rep, name)
 		data, err := json.Marshal(qoryInputs{Workflow: &inputs})
 		if err != nil {
 			t.Fatal(err)
@@ -62,6 +67,23 @@ func TestQoryInputsHaveTheWorkflowOfARunCode(t *testing.T) {
 	}
 	if strings.Contains(string(data), `"workflow"`) {
 		t.Errorf("a run with no run code: qory = %s, want no workflow member", data)
+	}
+}
+
+// TestWorkflowModuleIsTheModuleOfTheEntryThatRuns is [workflowModule]: the module of
+// workflow-<name> before the one of <name>, and of a skill before the one of a command.
+func TestWorkflowModuleIsTheModuleOfTheEntryThatRuns(t *testing.T) {
+	rep := report.Report{Entries: []report.Entry{
+		{Kind: "commands", Name: "workflow-build", Module: "command-prefixed"},
+		{Kind: "skills", Name: "build", Module: "skill-plain"},
+		{Kind: "skills", Name: "workflow-build", Module: "skill-prefixed"},
+		{Kind: "commands", Name: "review", Module: "command-plain"},
+		{Kind: "skills", Name: "review", Module: "skill-plain"},
+	}}
+	for name, want := range map[string]string{"build": "skill-prefixed", "review": "skill-plain", "other": ""} {
+		if got := workflowModule(rep, name); got != want {
+			t.Errorf("%s: the module is %q, want %q", name, got, want)
+		}
 	}
 }
 

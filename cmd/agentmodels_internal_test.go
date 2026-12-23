@@ -56,18 +56,19 @@ func TestAgentModelsAreTheModelsTheRuntimeWrites(t *testing.T) {
 }
 
 // TestTheInputsHaveTheSessionsRuntimeAndModels is the member qory with a session's runtime
-// and models: runtime, model, agent_models and parsers_path after credential_variables,
-// with no model member when the harness sets none, and agent_models {} for none.
+// and models: runtime, model, agent_models, parsers_path and code_grammars after
+// credential_variables, with no model member when the harness sets none, and
+// agent_models {} for none.
 func TestTheInputsHaveTheSessionsRuntimeAndModels(t *testing.T) {
 	const before = `{"qory":{"run_id":"run_1","harness_extensions":{},"commands":{},"fetch":[],"install":"","start_commits":[],"start_artifacts":"","agent_variables":[],"session_env":"","credential_variables":[],`
 	for _, c := range []struct {
 		q    qoryInputs
 		want string
 	}{
-		{qoryInputs{RunID: "run_1", Runtime: "claude", Model: "example-model", AgentModels: map[string]string{"planner": "example-big-model"}, ParsersPath: parsersPath},
-			`"runtime":"claude","model":"example-model","agent_models":{"planner":"example-big-model"},"parsers_path":"/opt/qory/parsers/node_modules"}}`},
-		{qoryInputs{RunID: "run_1", Runtime: "codex", ParsersPath: parsersPath},
-			`"runtime":"codex","agent_models":{},"parsers_path":"/opt/qory/parsers/node_modules"}}`},
+		{qoryInputs{RunID: "run_1", Runtime: "claude", Model: "example-model", AgentModels: map[string]string{"planner": "example-big-model"}, ParsersPath: parsersPath, CodeGrammars: codeGrammars},
+			`"runtime":"claude","model":"example-model","agent_models":{"planner":"example-big-model"},"parsers_path":"/opt/qory/parsers/node_modules","code_grammars":"/opt/qory/parsers/grammars"}}`},
+		{qoryInputs{RunID: "run_1", Runtime: "codex", ParsersPath: parsersPath, CodeGrammars: codeGrammars},
+			`"runtime":"codex","agent_models":{},"parsers_path":"/opt/qory/parsers/node_modules","code_grammars":"/opt/qory/parsers/grammars"}}`},
 	} {
 		got, err := withQoryMember([]byte(`{}`), c.q)
 		if want := before + c.want + "\n"; err != nil || string(got) != want {

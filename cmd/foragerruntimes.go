@@ -1,75 +1,38 @@
 package cmd
 
 import (
-	"encoding/json"
-	"fmt"
-	"io/fs"
 	"maps"
 	"slices"
-	"sync"
+	"strconv"
+	"strings"
 
-	"github.com/qoryai/forager/contracts"
-	integrations "github.com/qoryai/integrations/contracts"
 	"github.com/qoryai/qory/internal/render"
+	"github.com/qoryai/qory/internal/runtimelist"
 )
 
-// foragerRuntime is one runtime of Forager's runtime list: its name, its title, the
-// program's name as a person reads it, its fixed variables, the values Forager sets in
-// every launch of it, by name, and its agent variables, the names it sets in the
-// processes it starts to mark them as run by an agent. Only these four members are read,
-// by exact case.
-type foragerRuntime struct {
-	Name           string            `json:"name,case:strict"`
-	Title          string            `json:"title,case:strict"`
-	Fixed          map[string]string `json:"fixed,case:strict"`
-	AgentVariables []string          `json:"agent_variables,case:strict"`
+// foragerRuntime is one runtime of Forager's runtime list, as [runtimelist.Runtime] reads
+// it.
+type foragerRuntime = runtimelist.Runtime
+
+// limitsIn is the limits of the runtime name in the runtime list that list returns; nil
+// when the list has none for it, also when the list does not read: it is compiled into
+// qory, and TestForagerAndQoryListTheSameRuntimes reads it.
+func limitsIn(list func() ([]foragerRuntime, error), name string) *runtimelist.Limits {
+	l, _ := list()
+	for _, rt := range l {
+		if rt.Name == name {
+			return rt.Limits
+		}
+	}
+	return nil
 }
 
-// foragerList is Forager's runtime list, the contract's runtimes.json, in its order:
-// the runtimes Forager ships a descriptor for.
-var foragerList = sync.OnceValues(func() ([]foragerRuntime, error) {
-	return readRuntimeList(func() ([]byte, error) { return fs.ReadFile(contracts.FS, "runtimes.json") })
-})
+// foragerList is Forager's runtime list, [runtimelist.Forager].
+var foragerList = runtimelist.Forager
 
-// textRuntimeListUnread is the error of a runtime list that does not read, with its cause.
-const textRuntimeListUnread = "Install qory again: its list of runtimes can't be read.\n%w"
-
-// readRuntimeList reads the runtime list that read returns, as [readForagerList] does. An
-// error of either is wrapped once in [textRuntimeListUnread].
+// readRuntimeList reads the runtime list that read returns, see [runtimelist.From].
 func readRuntimeList(read func() ([]byte, error)) ([]foragerRuntime, error) {
-	b, err := read()
-	if err == nil {
-		var list []foragerRuntime
-		if list, err = readForagerList(b); err == nil {
-			return list, nil
-		}
-	}
-	return nil, fmt.Errorf(textRuntimeListUnread, err)
-}
-
-// readForagerList reads b, a runtimes.json, as [foragerList] has it. A member of a
-// runtime object that [foragerRuntime] does not define is not read. A runtime object
-// whose must_understand lists such a member, or is not a list of JSON Pointers, is an
-// error, which contains the runtime's place in the list.
-func readForagerList(b []byte) ([]foragerRuntime, error) {
-	var list struct {
-		Runtimes []json.RawMessage `json:"runtimes,case:strict"`
-	}
-	if err := json.Unmarshal(b, &list); err != nil {
-		return nil, fmt.Errorf("runtimes.json: %w", err)
-	}
-	out := make([]foragerRuntime, 0, len(list.Runtimes))
-	for i, raw := range list.Runtimes {
-		if err := integrations.CheckMustUnderstand(raw, foragerRuntime{}); err != nil {
-			return nil, fmt.Errorf("runtimes.json: runtime %d: %w", i+1, err)
-		}
-		var rt foragerRuntime
-		if err := json.Unmarshal(raw, &rt); err != nil {
-			return nil, fmt.Errorf("runtimes.json: runtime %d: %w", i+1, err)
-		}
-		out = append(out, rt)
-	}
-	return out, nil
+	return runtimelist.From(read)
 }
 
 // agentVariables is the session's [qoryInputs.AgentVariables]: the agent variables of
@@ -115,6 +78,22 @@ func runtimeTitleIn(list func() ([]foragerRuntime, error), rt render.Runtime) st
 		}
 	}
 	return render.TitleOf(rt)
+}
+
+// withShellCallCap is l with the shell-call cap of limits, the runtime's limits in
+// Forager's runtime list: the variable limits.shell_call_setting set to
+// limits.shell_call_max_ms, a fixed variable, in place of a variable of that name in l.
+// The descriptor is the one source of the cap. l is returned as it is when the runtime
+// has no cap or no variable that sets it.
+func withShellCallCap(l render.Launch, limits *runtimelist.Limits) render.Launch {
+	if limits == nil || limits.ShellCallSetting == "" || limits.ShellCallMaxMS == nil {
+		return l
+	}
+	same := func(kv string) bool { n, _, _ := strings.Cut(kv, "="); return n == limits.ShellCallSetting }
+	l.Fixed = append(slices.DeleteFunc(slices.Clone(l.Fixed), same), limits.ShellCallSetting+"="+strconv.FormatInt(*limits.ShellCallMaxMS, 10))
+	slices.Sort(l.Fixed)
+	l.Defaults = slices.DeleteFunc(slices.Clone(l.Defaults), same)
+	return l
 }
 
 // foragerFixed is the fixed variables of the runtime name in Forager's runtime list,

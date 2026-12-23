@@ -30,7 +30,7 @@ var hookFiles = []string{"hooks.json", "config.toml"}
 // Codex resolves CODEX_HOME (codex-rs/utils/home-dir/src/lib.rs); <event> is the event's
 // label, see [eventLabels]; <group> and <hook> count from 0. byFile has the hooks table
 // of each of [hookFiles], as Render writes it. A walled run takes no state from this
-// table: it binds the hooks at [SystemInWall], see [WalledConfig].
+// table: it binds the hooks at /etc/codex, see [WalledConfig].
 func trustedHooks(dir string, byFile map[string]map[string]any) map[string]any {
 	home := resolvedPath(dir)
 	state := map[string]any{}
@@ -68,7 +68,7 @@ func forEachHook(hooks map[string]any, fn func(event string, g, h int, group, ha
 // Render writes no trusted hash for, with Hook as
 // "hooks.<event>[<group>].hooks[<hook>] in <file>": an mcp_tool hook, and a command
 // hook whose hash would contain U+2028 or U+2029, see [separatorIn]. Codex skips such a
-// hook in a run without a wall, with no error; a walled run binds it at [SystemInWall],
+// hook in a run without a wall, with no error; a walled run binds it at /etc/codex,
 // where Codex runs it.
 //
 // shortcut: qory hashes command hooks only, as Codex 0.170.0 does for them; hash an

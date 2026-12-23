@@ -1,8 +1,10 @@
 // Loads each parser from the folder in argv[2] with require() and parses one small input
-// with it. Run it in the agent image, as any user and with no network:
+// with it, and with web-tree-sitter one comment with each grammar of grammars/. Run it in
+// the agent image, as any user and with no network:
 //   docker run --rm --network none --user 12345:12345 -v "$PWD/images/agent/parsers:/t:ro" \
 //     qory-agent node /t/smoke.js /opt/qory/parsers
 'use strict';
+const fs = require('fs');
 const path = require('path');
 
 const dir = path.resolve(process.argv[2] || '');
@@ -54,6 +56,20 @@ const checks = {
     const scss = load('postcss-scss');
     const root = scss.parse('a { b: c } // x\n');
     expect(root.nodes.length === 2 && root.nodes[1].type === 'comment', 'does not parse an SCSS comment');
+  },
+  async 'web-tree-sitter'() {
+    const { Parser, Language } = load('web-tree-sitter/web-tree-sitter.cjs');
+    const g = path.join(dir, 'grammars');
+    const grammars = JSON.parse(fs.readFileSync(path.join(g, 'grammars.json'), 'utf8'));
+    await Parser.init();
+    const p = new Parser();
+    for (const [name, e] of Object.entries(grammars)) {
+      p.setLanguage(await Language.load(fs.readFileSync(path.join(g, e.file))));
+      const ok = ['// c\n', '# c\n', '<?php // c\n'].some(
+        (s) => p.parse(s).rootNode.descendantsOfType(e.comment_types).length === 1,
+      );
+      expect(ok, `does not parse a comment with the grammar of ${name}`);
+    }
   },
   yaml() {
     const YAML = load('yaml');

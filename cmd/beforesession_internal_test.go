@@ -139,15 +139,15 @@ func TestALaterBeforeSessionWorkflowReadsTheStepsOfSession1(t *testing.T) {
 				t.Errorf("session %d, %s: the stop is %#v, want %q with the end code %q", n, c.name, err, c.want, c.code)
 			}
 		}
-		// A run whose work item has no acceptance criteria ran no steps, and the same
+		// A run whose work item needs no locked check ran no steps, and the same
 		// before_session starts with no results.
-		noCriteria := stepsRan{before: &same, noCriteria: true}
-		if err := beforeSessionLater(beforeSessionWorkflows, "verify", n, noCriteria, branch); err != nil {
-			t.Errorf("session %d with no criteria stops: %v", n, err)
+		noChecks := stepsRan{before: &same, noChecks: true}
+		if err := beforeSessionLater(beforeSessionWorkflows, "verify", n, noChecks, branch); err != nil {
+			t.Errorf("session %d with no locked check stops: %v", n, err)
 		}
-		noCriteria.before = &other
-		if err := beforeSessionLater(beforeSessionWorkflows, "verify", n, noCriteria, branch); err == nil || !strings.HasPrefix(err.Error(), "Declare the same before_session") {
-			t.Errorf("session %d with no criteria and another before_session: %v", n, err)
+		noChecks.before = &other
+		if err := beforeSessionLater(beforeSessionWorkflows, "verify", n, noChecks, branch); err == nil || !strings.HasPrefix(err.Error(), "Declare the same before_session") {
+			t.Errorf("session %d with no locked check and another before_session: %v", n, err)
 		}
 		for _, name := range []string{"fix", "undeclared"} {
 			if err := beforeSessionLater(beforeSessionWorkflows, name, n, stepsRan{}, nil); err != nil {

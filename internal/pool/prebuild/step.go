@@ -23,6 +23,7 @@ import (
 	"github.com/qoryai/qory/internal/integration"
 	"github.com/qoryai/qory/internal/pool/child"
 	devimage "github.com/qoryai/qory/internal/prebuild"
+	"github.com/qoryai/qory/internal/runtimelist"
 	"github.com/qoryai/qory/internal/secretmask"
 )
 
@@ -258,7 +259,8 @@ type stepResult struct {
 }
 
 // RunStep is the prebuild's step behind the wall, in the working folder s.Dir: the build
-// of internal/prebuild, on the wall's nested Docker, as [devimage.Options.Walled] has it;
+// of internal/prebuild, on the wall's nested Docker, as [devimage.Options.Walled] has it,
+// for the run's runtimes in [devimage.RuntimesFile] in st.Out;
 // then the push of the environment image the build kept apart, when the run has
 // environment_destination, then of the target image, by docker from the PATH of s.Env,
 // with a docker configuration that has no login, through the run's proxy. Each image is
@@ -320,6 +322,14 @@ func (s StepSettings) run(ctx context.Context, st Step, res *stepResult) (string
 	if err != nil {
 		return stoppedBuild, err
 	}
+	list, err := os.ReadFile(filepath.Join(st.Out, devimage.RuntimesFile))
+	if err != nil {
+		return stoppedBuild, fmt.Errorf("read the run's runtimes: %w", err)
+	}
+	runtimes, err := runtimelist.Read(list)
+	if err != nil {
+		return stoppedBuild, err
+	}
 	tag := st.ImageDestination + ":" + st.RunID
 	envTag := ""
 	if st.EnvironmentDestination != "" {
@@ -330,6 +340,7 @@ func (s StepSettings) run(ctx context.Context, st Step, res *stepResult) (string
 		EnvironmentImage: st.EnvironmentImage, EnvironmentTag: envTag, LargestImageBytes: largest,
 		NoEnvironment: st.EnvironmentDestination == "" && st.EnvironmentImage == "",
 		Env:           s.Env, Out: s.Out, Log: s.Log, Walled: true, CABundle: bundle, ModuleEnv: modules,
+		Runtimes: runtimes,
 	})
 	switch {
 	case ctx.Err() != nil:

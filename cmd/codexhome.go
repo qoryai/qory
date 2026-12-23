@@ -8,7 +8,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/qoryai/forager/session/runtimes"
 	"github.com/qoryai/forager/wall"
+	"github.com/qoryai/qory/internal/config"
 
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/hostgit"
@@ -16,6 +18,7 @@ import (
 	"github.com/qoryai/qory/internal/render/codex"
 	"github.com/qoryai/qory/internal/runcopy"
 	"github.com/qoryai/qory/internal/stack"
+	"github.com/qoryai/qory/internal/ui"
 )
 
 // The folders of a walled Codex run in the run's folder, <user cache>/qory/runs/<run id>:
@@ -30,6 +33,27 @@ const (
 // writeWalledHome writes the read-only parts of a walled Codex run's home; a test
 // replaces it to fail partway.
 var writeWalledHome = codex.WriteWalledHome
+
+// systemConfig is the system_config of rt's descriptor: the folders in the wall where
+// the runtime reads its system settings, such as /etc/codex. It is none for a runtime
+// with no descriptor.
+func systemConfig(rt runtimes.Runtime) []string {
+	if s, ok := rt.(runtimes.SystemConfigPaths); ok {
+		return s.SystemConfigPaths()
+	}
+	return nil
+}
+
+// codexDescriptorShown is the path of this machine's descriptor of Codex, which qory
+// reads in place of Forager's, as a person reads it, with the home directory as ~.
+func codexDescriptorShown() string {
+	name := codex.Runtime + ".yaml"
+	dir, err := config.UserDir()
+	if err != nil || dir == "" {
+		return "~/.config/qory/" + DescriptorsDir + "/" + name
+	}
+	return ui.Short(filepath.Join(dir, DescriptorsDir, name), "")
+}
 
 // withCodexHome is the fixed variables and the defaults of a walled Codex run, with
 // CODEX_HOME at [codex.HomeInWall] among the fixed ones and in neither set otherwise. A
@@ -48,7 +72,9 @@ func withCodexHome(fixed, defaults []string) ([]string, []string) {
 // [codex.HomeInWall]: Codex writes its sessions, its temporary files and its state
 // database there. [codex.WriteWalledHome] writes the rest into the new folder codex-fixed,
 // from the runtime's directory of the composed home under harnessHome, and each part is
-// bound read-only at its target, one name below [codex.HomeInWall]. codex-fixed gets the
+// bound read-only at its target, one name below [codex.HomeInWall], and its folder of
+// system settings at each folder of system, the runtime's system_config, see
+// [systemConfig]. codex-fixed gets the
 // modes of [render.SetModes], whatever the umask was. checkout is the folder
 // the run binds as its checkout, the copy or the person's checkout, at its path; the
 // trust entries and the disabled skills of the checkout are written for that path and for
@@ -80,7 +106,7 @@ func withCodexHome(fixed, defaults []string) ([]string, []string) {
 // The second is the folder of the installed runtime, see [useInstalledRuntime]. The
 // home is one of the run's mounts, and Forager refuses a mount that is, contains or
 // lies inside that folder.
-func walledCodexHome(root, harnessHome, checkout, workDir string, args []string, readOnly bool, parts codexParts) ([]wall.Mount, error) {
+func walledCodexHome(root, harnessHome, checkout, workDir string, args []string, readOnly bool, parts codexParts, system []string) ([]wall.Mount, error) {
 	home := filepath.Join(root, codexHomeName)
 	if err := os.Mkdir(home, 0o700); err != nil {
 		return nil, err
@@ -105,6 +131,8 @@ func walledCodexHome(root, harnessHome, checkout, workDir string, args []string,
 		Read:        readPlaces(checkout, parts.readDenied),
 		LinkRoots:   parts.sourceDirs,
 		HarnessHome: harnessHome,
+		System:      system,
+		Descriptor:  codexDescriptorShown(),
 	})
 	if err != nil {
 		return nil, err

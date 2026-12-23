@@ -1005,6 +1005,9 @@ type qoryInputs struct {
 	// ParsersPath is [parsersPath], the folder that the harness requires the parser
 	// packages of the agent image from.
 	ParsersPath string `json:"parsers_path"`
+	// CodeGrammars is [codeGrammars], the folder of the grammars that the harness loads
+	// with web-tree-sitter from ParsersPath, with grammars.json, which lists them.
+	CodeGrammars string `json:"code_grammars"`
 	// KeyShapes is [keyShapesFile], the file in the home with the key shapes that
 	// forager.yaml adds, and "", and no member, when it adds none.
 	KeyShapes string `json:"key_shapes,omitempty"`
@@ -1039,8 +1042,8 @@ type qoryInputs struct {
 	// StartHooks is the records of the start hooks of a later session's workflow that ran
 	// at session 1, see [stageStarts.inputs]; nil, and no member, for none.
 	StartHooks []startHookEntry `json:"start_hooks,omitempty"`
-	// RuntimeLimits is the limits of the session's runtime that the harness reads, see
-	// [runtimeLimits]; nil, and no member, when no limit is set.
+	// RuntimeLimits is the limits of the session and its runtime that the harness reads,
+	// see [runtimeLimits]; nil, and no member, when no limit is set.
 	RuntimeLimits *runtimeLimits `json:"runtime_limits,omitempty"`
 	// PreviousSession is how the session before this one ended, see [previousSession];
 	// nil, and no member, for session 1.
@@ -1136,19 +1139,40 @@ type hookSession struct {
 // in the agent image.
 const parsersPath = devimage.ParsersPath + "/node_modules"
 
+// codeGrammars is [qoryInputs.CodeGrammars]: the folder of the grammars in the agent image.
+const codeGrammars = devimage.ParsersPath + "/grammars"
+
 // runtimeLimits is [qoryInputs.RuntimeLimits]: InactivityMS is session.run.inactivity of
-// forager.yaml in milliseconds, after which Forager stops a session with no progress.
+// forager.yaml in milliseconds, after which Forager stops a session with no progress, and
+// ShellCallMaxMS and BackgroundCalls are limits.shell_call_max_ms and
+// limits.background_calls of the session's runtime in Forager's runtime list. Each is
+// absent when it is not set.
 type runtimeLimits struct {
-	InactivityMS int64 `json:"inactivity_ms"`
+	InactivityMS    int64  `json:"inactivity_ms,omitempty"`
+	ShellCallMaxMS  *int64 `json:"shell_call_max_ms,omitempty"`
+	BackgroundCalls *bool  `json:"background_calls,omitempty"`
 }
 
-// runtimeLimitsOf is the [qoryInputs.RuntimeLimits] of the inactivity limit d; nil for no
-// limit.
-func runtimeLimitsOf(d time.Duration) *runtimeLimits {
-	if d <= 0 {
+// runtimeLimitsOf is the [qoryInputs.RuntimeLimits] of the inactivity limit d and of the
+// runtime, see [runtimeLimitsIn].
+func runtimeLimitsOf(d time.Duration, runtime string) *runtimeLimits {
+	return runtimeLimitsIn(foragerList, d, runtime)
+}
+
+// runtimeLimitsIn is the [qoryInputs.RuntimeLimits] of the inactivity limit d and of the
+// limits of runtime in the runtime list that list returns; nil when none is set.
+func runtimeLimitsIn(list func() ([]foragerRuntime, error), d time.Duration, runtime string) *runtimeLimits {
+	var out runtimeLimits
+	if d > 0 {
+		out.InactivityMS = d.Milliseconds()
+	}
+	if l := limitsIn(list, runtime); l != nil {
+		out.ShellCallMaxMS, out.BackgroundCalls = l.ShellCallMaxMS, l.BackgroundCalls
+	}
+	if out == (runtimeLimits{}) {
 		return nil
 	}
-	return &runtimeLimits{InactivityMS: d.Milliseconds()}
+	return &out
 }
 
 // inputCommit is one entry of [qoryInputs.StartCommits]: the repository's folder, as an

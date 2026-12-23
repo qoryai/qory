@@ -165,7 +165,8 @@ func (claude) Reserved() []render.Reserved {
 }
 
 // Render places every atomic kind for the checkout's bare names, writes settings.json
-// with the model and without env, whose variables are the launch's, see [EnvAt],
+// with the model, the stack's allowed skills when it lists them, see [allowSkills], and
+// without env, whose variables are the launch's, see [EnvAt],
 // mcp.json with the MCP servers under mcpServers on top of any settings/claude/mcp.json
 // fragment, and the rule [HarnessRule], a relative link to the home's AGENTS.md, whose
 // references [render.BuildAt] resolved to the bare names, see [writeRule]. The rule is a
@@ -192,6 +193,9 @@ func (claude) Render(res *compose.Result, dir, home string) error {
 		if res.Stack.Target.Model != "" {
 			m["model"] = res.Stack.Target.Model
 		}
+		if res.Stack.AllowedSkills != nil {
+			allowSkills(m, res.Stack.AllowedSkills, render.CheckoutSkillRules(res))
+		}
 	})
 	if err != nil {
 		return err
@@ -205,6 +209,37 @@ func (claude) Render(res *compose.Result, dir, home string) error {
 		}
 	}
 	return renderPlugin(res, filepath.Join(dir, Plugin))
+}
+
+// allowSkills sets the rules for the harness's skills in permissions.allow of the
+// settings m to names, the stack's allowed_skills, and the rules of the checkout's
+// modules, [render.CheckoutSkillRules]: it removes each Skill(harness:...) rule of the
+// stack's modules, adds Skill(harness:<name>) for each name, and then the checkout's
+// rules as written. Skill(harness:*), for the name "*", allows every skill of the
+// harness. The other rules stay.
+func allowSkills(m map[string]any, names, checkout []string) {
+	perms, ok := m["permissions"].(map[string]any)
+	if !ok {
+		perms = map[string]any{}
+		m["permissions"] = perms
+	}
+	old, _ := perms["allow"].([]any)
+	allow := []any{}
+	for _, rule := range old {
+		if s, ok := rule.(string); ok && strings.HasPrefix(s, "Skill("+render.PluginName+":") {
+			continue
+		}
+		allow = append(allow, rule)
+	}
+	for _, name := range names {
+		allow = append(allow, "Skill("+render.PluginName+":"+name+")")
+	}
+	for _, rule := range checkout {
+		if !slices.Contains(allow, any(rule)) {
+			allow = append(allow, rule)
+		}
+	}
+	perms["allow"] = allow
 }
 
 // writeRule writes [HarnessRule] when the compose produced instructions: a relative link

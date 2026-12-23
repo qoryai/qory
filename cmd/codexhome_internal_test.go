@@ -66,7 +66,7 @@ func TestWalledCodexHomeLeavesTheWorkingFolderUntrusted(t *testing.T) {
 		t.Fatal(err)
 	}
 	work := filepath.Join(checkout, "sub")
-	if _, err := walledCodexHome(root, filepath.Join(base, "home"), checkout, work, nil, false, codexParts{}); err != nil {
+	if _, err := walledCodexHome(root, filepath.Join(base, "home"), checkout, work, nil, false, codexParts{}, []string{"/etc/codex"}); err != nil {
 		t.Fatal(err)
 	}
 	var config struct {
@@ -155,7 +155,7 @@ func TestWalledCodexHomeLeavesStartDirsUntrusted(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := []string{"exec", "-C", "a", "--cd=../other", "--", "-C", "never", "$explore x"}
-	if _, err := walledCodexHome(root, filepath.Join(base, "home"), checkout, checkout, args, false, codexParts{}); err != nil {
+	if _, err := walledCodexHome(root, filepath.Join(base, "home"), checkout, checkout, args, false, codexParts{}, []string{"/etc/codex"}); err != nil {
 		t.Fatal(err)
 	}
 	var config struct {
@@ -196,7 +196,7 @@ func TestWalledCodexHomeLeavesALinkedWorkingFolderUntrusted(t *testing.T) {
 		t.Fatal(err)
 	}
 	work := filepath.Join(checkout, "ln", "inner")
-	if _, err := walledCodexHome(root, filepath.Join(base, "home"), checkout, work, nil, false, codexParts{}); err != nil {
+	if _, err := walledCodexHome(root, filepath.Join(base, "home"), checkout, work, nil, false, codexParts{}, []string{"/etc/codex"}); err != nil {
 		t.Fatal(err)
 	}
 	var config struct {

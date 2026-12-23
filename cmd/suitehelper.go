@@ -853,7 +853,7 @@ func (r *suiteRun) after(ctx, again context.Context, limit time.Time, res *sessi
 		return fail(err.Error(), err)
 	}
 	if kind == kindUnfixable {
-		return out, &harnessFault{shownLine(cause.Text)}
+		return out, &harnessFault{text: shownLine(cause.Text)}
 	}
 	if ledger != nil {
 		line, escalates, err := r.followLedger(postCtx, ledger, len(points) > 0, true, maxSubmissionTries)

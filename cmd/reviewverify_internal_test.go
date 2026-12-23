@@ -464,8 +464,9 @@ func TestPushedBaseOfStopsWhenTheFileOfThePullRequestVersionIsUnreadable(t *test
 // TestThePlanOfTheReviewAfterVerifyStopsOnAVersionItCannotUse is the plan of the review
 // after Verify with no stored base: it stops for a version file that is not read and for a
 // base that is no start, and both stops say "change request". With no acceptance criteria
-// and no branch base, it stops too, with the version of a run whose base and head it would
-// accept.
+// and no branch base, the plan of a change request stops too, with the version of a run
+// whose base and head it would accept. A ticket with no acceptance criteria reads the version's base,
+// so it stops on a version file that is not read.
 func TestThePlanOfTheReviewAfterVerifyStopsOnAVersionItCannotUse(t *testing.T) {
 	head, t1, t2 := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
 	cwd := t.TempDir()
@@ -477,11 +478,13 @@ func TestThePlanOfTheReviewAfterVerifyStopsOnAVersionItCannotUse(t *testing.T) {
 		version prVersion
 		want    string
 		// noCriteria makes the plan of a work item with no acceptance criteria, whose branch
-		// has no base.
-		noCriteria bool
+		// has no base, and changeRequest one that came from a change request.
+		noCriteria, changeRequest bool
 	}{
-		{name: "no base of a change request", version: prVersion{id: "av_1", writer: "run", run: "run_w", content: prFile(head, t2)}, noCriteria: true,
-			want: "The run has no base commit for the diff, so the review did not start"},
+		{name: "no base of a change request", version: prVersion{id: "av_1", writer: "run", run: "run_w", content: prFile(head, t2)},
+			noCriteria: true, changeRequest: true, want: "The run has no base commit for the diff, so the review did not start"},
+		{name: "a ticket with no criteria", version: prVersion{id: "av_1", writer: "run", run: "run_w", content: prFile(head, t1), unreadable: true},
+			noCriteria: true, want: "Fetching the change request version failed, so the review did not start"},
 		{name: "a file that is not read", version: prVersion{id: "av_1", writer: "run", run: "run_w", content: prFile(head, t1), unreadable: true},
 			want: "Fetching the change request version failed, so the review did not start"},
 		{name: "a base that is no start", version: prVersion{id: "av_1", writer: "run", run: "run_w", content: prFile(head, t1)},
@@ -491,9 +494,9 @@ func TestThePlanOfTheReviewAfterVerifyStopsOnAVersionItCannotUse(t *testing.T) {
 			spec := &runSpec{}
 			spec.Wall = &wall.Docker{}
 			spec.Dir, spec.Mounts = cwd, []wall.Mount{{Path: cwd}}
-			steps, results := &stepsPlan{}, t.TempDir()
+			steps, results, unlocked := &stepsPlan{}, t.TempDir(), (*criteriaVersion)(nil)
 			if c.noCriteria {
-				steps, results = nil, ""
+				steps, results, unlocked = nil, "", &criteriaVersion{none: true, ids: []string{}}
 			}
 			_, err := planVerifyReview(t.Context(), reviewJoinSetup{
 				run: serverRun{server: pullRequestServer(t, c.version)}, spec: spec, workflow: "review-changes", root: cwd, cwd: cwd,
@@ -505,7 +508,7 @@ func TestThePlanOfTheReviewAfterVerifyStopsOnAVersionItCannotUse(t *testing.T) {
 					Inputs:        []runapi.Input{{Type: "pull-request", Version: &runapi.VersionRef{ID: "av_1"}}},
 				},
 				types: []exports.ProcessType{pullRequestSchemaType(t)}, targetVersion: t2,
-				steps: steps, stepResults: results, noCriteria: c.noCriteria,
+				steps: steps, stepResults: results, unlocked: unlocked, fromChangeRequest: c.changeRequest,
 			})
 			if !hasStop(err, c.want) {
 				t.Errorf("the plan returned %v, want the stop %q", err, c.want)

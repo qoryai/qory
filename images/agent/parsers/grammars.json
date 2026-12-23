@@ -1,0 +1,10 @@
+{
+  "csharp": {"file": "csharp.wasm", "extensions": [".cs"], "comment_types": ["comment", "documentation_comment"]},
+  "go": {"file": "go.wasm", "extensions": [".go"], "comment_types": ["comment"]},
+  "java": {"file": "java.wasm", "extensions": [".java"], "comment_types": ["line_comment", "block_comment"]},
+  "kotlin": {"file": "kotlin.wasm", "extensions": [".kt", ".kts"], "comment_types": ["line_comment", "block_comment"]},
+  "php": {"file": "php.wasm", "extensions": [".php"], "comment_types": ["comment"]},
+  "ruby": {"file": "ruby.wasm", "extensions": [".rb"], "comment_types": ["comment"]},
+  "rust": {"file": "rust.wasm", "extensions": [".rs"], "comment_types": ["line_comment", "block_comment"]},
+  "swift": {"file": "swift.wasm", "extensions": [".swift"], "comment_types": ["comment", "multiline_comment"]}
+}

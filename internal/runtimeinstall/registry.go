@@ -27,7 +27,7 @@ import (
 // artifactType application/vnd.qory.runtime.v1, the empty config, and one layer: npm's
 // tarball of the platform's build as it was published, with npm's checksum in its
 // annotation dev.qory.runtime.integrity. For Codex that is the tarball of
-// @openai/codex@<version>-linux-x64 or -linux-arm64, see [npmPackages].
+// @openai/codex@<version>-linux-x64 or -linux-arm64, see [buildOf].
 
 // The media types and annotations of the registry's runtime cache.
 const (
@@ -83,15 +83,19 @@ var ErrNotCached = errors.New("the registry has no copy of the runtime")
 // With no instance, "", no realm is taken.
 func RegistryFetch(client *http.Client, host, arch, instance string) Fetch {
 	return func(ctx context.Context, runtime, pinned string) (Release, error) {
-		if arch != "amd64" && arch != "arm64" {
-			return Release{}, fmt.Errorf("Run on an amd64 or arm64 machine\nThe registry has %s for linux/amd64 and linux/arm64, and this machine is %s", runtime, arch)
+		in, ok, err := blockOf(runtime)
+		if err != nil {
+			return Release{}, err
 		}
-		if _, ok := npmPackages[runtime]; !ok {
+		if !ok {
 			return Release{}, fmt.Errorf("Install %s some other way\nqory installs only %s", runtime, strings.Join(Runtimes(), " and "))
+		}
+		build, ok := buildOf(in, arch)
+		if !ok {
+			return Release{}, platformRefusal(in, runtime, arch, "The registry")
 		}
 		r := &registry{client: client, host: host, instance: instance, runtime: runtime, repository: "shared/runtimes/" + runtime}
 		var rel Release
-		var err error
 		if pinned == "" {
 			rel, err = r.resolve(ctx, arch)
 		} else {
@@ -100,10 +104,8 @@ func RegistryFetch(client *http.Client, host, arch, instance string) Fetch {
 		if err != nil {
 			return Release{}, err
 		}
-		// RegistryFetch returned at its start for a runtime or an architecture with no package.
-		signed, _ := signedName(runtime, rel.Version, arch)
-		rel.Signed = signed
-		rel.Program, rel.Folder = layout(runtime, arch)
+		rel.Signed = signed(build, rel.Version)
+		rel.Program, rel.Folder, rel.Files = layout(in, arch)
 		return rel, nil
 	}
 }

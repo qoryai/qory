@@ -98,7 +98,8 @@ type Release struct {
 	// only when the version's folder is not complete.
 	Open func(ctx context.Context) (io.ReadCloser, error)
 	// Program is the entry of the program in the tarball, see [layout]; "" stands for
-	// package/<runtime>. Install extracts only this entry, to bin/<runtime>.
+	// package/<runtime>. Install extracts only this entry, to bin/<runtime>. When Folder
+	// is set, Program is the program's path in that folder.
 	Program string
 	// Signed is the package and version that npm signs, <package>@<version>, such as
 	// @openai/codex@0.170.0-linux-x64, and Signatures are npm's signatures of
@@ -106,31 +107,12 @@ type Release struct {
 	Signed     string
 	Signatures []Signature
 	// Folder, when it is set, is a folder of the tarball, ending in /, see [layout].
-	// Install extracts it whole, in its layout, as the version's folder, in place of
-	// Program: the folder's bin/<runtime> is the program.
+	// Install extracts it whole, in its layout, as the version's folder, and Program in
+	// it is the program.
 	Folder string
-}
-
-// folderFiles are the files beside bin/<runtime> that a runtime's folder, see [layout],
-// must contain, by their paths in the folder: the program runs them, so an install
-// without one would fail later, in the session.
-var folderFiles = map[string][]string{
-	"codex": {"codex-resources/bwrap", "codex-path/rg", "bin/codex-code-mode-host"},
-}
-
-// layout is where runtime's program is in the npm tarball of its build for linux/arch,
-// as a [Release] has it. Codex's build is the folder package/vendor/<x86_64 or
-// aarch64>-unknown-linux-musl/: its codex-package.json sets bin/codex as the entry point
-// and codex-resources and codex-path as the folders of its helpers, such as
-// codex-resources/bwrap and codex-path/rg, and bin/codex-code-mode-host is beside
-// bin/codex. Install extracts that folder whole. Any other runtime's program is the one
-// entry package/<runtime>, such as package/claude for Claude Code.
-func layout(runtime, arch string) (program, folder string) {
-	if runtime == "codex" {
-		triple := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[arch]
-		return "", "package/vendor/" + triple + "-unknown-linux-musl/"
-	}
-	return "package/" + runtime, ""
+	// Files are the files beside Program that Folder must contain, by their paths in it:
+	// the program runs them, so an install without one would fail later, in the session.
+	Files []string
 }
 
 // Fetch returns the release of the runtime at version, or the newest release when
@@ -173,6 +155,9 @@ type Installed struct {
 	// Downloaded is whether Install read the tarball, false for a folder an earlier
 	// install made.
 	Downloaded bool
+	// program is the program's path in Dir, [Release.Program] of a release with a
+	// Folder; "" stands for bin/<Runtime>.
+	program string
 	// hold is the open hold file of the version, see [Installed.Release].
 	hold *os.File
 }
@@ -188,8 +173,14 @@ func (i *Installed) Release() {
 	}
 }
 
-// Program is the path of the runtime's program: <Dir>/bin/<Runtime>.
-func (i Installed) Program() string { return filepath.Join(i.Dir, "bin", i.Runtime) }
+// Program is the path of the runtime's program: <Dir>/bin/<Runtime>, or the
+// [Release.Program] in Dir of a release with a Folder.
+func (i Installed) Program() string {
+	if i.program != "" {
+		return filepath.Join(i.Dir, filepath.FromSlash(i.program))
+	}
+	return filepath.Join(i.Dir, "bin", i.Runtime)
+}
 
 // textRelease is the first line of each refusal of what the fetch of runtime returned:
 // the fix. The cause follows on lines indented two spaces, each sentence with a full stop.
@@ -244,7 +235,10 @@ func Install(ctx context.Context, o Options) (Installed, error) {
 	if err := verify(rel, keys, time.Now(), o.Runtime, o.Version != ""); err != nil {
 		return Installed{}, err
 	}
-	f := folder{base: filepath.Join(o.Folder, o.Runtime), runtime: o.Runtime}
+	f := folder{base: filepath.Join(o.Folder, o.Runtime), runtime: o.Runtime, program: "bin/" + o.Runtime}
+	if rel.Folder != "" {
+		f.program, f.files = rel.Program, rel.Files
+	}
 	if o.Mounted != nil {
 		f.mounted = func() ([]string, error) { return o.Mounted(ctx) }
 	}
@@ -253,6 +247,9 @@ func Install(ctx context.Context, o Options) (Installed, error) {
 		return Installed{}, err
 	}
 	in := Installed{Runtime: o.Runtime, Version: rel.Version, Dir: filepath.Join(f.base, rel.Version), hold: hold}
+	if rel.Folder != "" {
+		in.program = rel.Program
+	}
 	done, err := f.complete(rel.Version, rel.Integrity)
 	switch {
 	case err != nil:

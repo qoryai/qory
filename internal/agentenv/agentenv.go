@@ -9,50 +9,60 @@
 // wall. This is the one list of them; whatever else reads them reads it here.
 package agentenv
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
-// Prefixes start the names of the variables of the agent's runtime, Anthropic's and
-// Claude Code's, qory's, the tool servers' and OpenTelemetry's.
-var Prefixes = []string{"ANTHROPIC_", "CLAUDE_", "QORY_", "MCP_", "OTEL_"}
+// fixedPrefixes start the names of qory's, the tool servers' and OpenTelemetry's
+// variables.
+var fixedPrefixes = []string{"QORY_", "MCP_", "OTEL_"}
 
 // Names are the variables that load code into a program or a shell before it starts:
 // node's options and module path, the dynamic linker's preload and audit libraries,
 // and the files bash and sh read first.
 var Names = []string{"NODE_OPTIONS", "NODE_PATH", "LD_PRELOAD", "LD_AUDIT", "BASH_ENV", "ENV"}
 
-// Widens reports whether name is one of [Names] or starts with one of [Prefixes],
-// compared exactly, case included, as the environment compares names.
-func Widens(name string) bool {
-	for _, p := range Prefixes {
-		if strings.HasPrefix(name, p) {
-			return true
-		}
-	}
-	for _, n := range Names {
-		if name == n {
-			return true
-		}
-	}
-	return false
+// Runtime is what one runtime adds to the variables that change what the agent does,
+// from its descriptor: Prefixes, its env_prefixes, such as CLAUDE_, and Denies, its
+// secrets.denies, such as OPENAI_BASE_URL.
+type Runtime struct {
+	Prefixes, Denies []string
 }
 
-// Widening is the names among names that [Widens] reports, in their order, each once.
-func Widening(names []string) []string {
-	var out []string
-	for _, n := range names {
-		if Widens(n) && !contains(out, n) {
-			out = append(out, n)
-		}
+// Prefixes start the names of qory's, the tool servers' and OpenTelemetry's variables,
+// and those of the variables each of runtimes reads its settings from.
+func Prefixes(runtimes ...Runtime) []string {
+	out := slices.Clone(fixedPrefixes)
+	for _, rt := range runtimes {
+		out = append(out, rt.Prefixes...)
 	}
 	return out
 }
 
-// contains reports whether names holds name.
-func contains(names []string, name string) bool {
-	for _, n := range names {
-		if n == name {
+// Widens reports whether name is one of [Names], starts with one of [Prefixes] of
+// runtimes, or is one that one of runtimes denies. Names are compared exactly, case
+// included, as the environment compares them.
+func Widens(name string, runtimes ...Runtime) bool {
+	for _, p := range Prefixes(runtimes...) {
+		if strings.HasPrefix(name, p) {
 			return true
 		}
 	}
-	return false
+	if slices.Contains(Names, name) {
+		return true
+	}
+	return slices.ContainsFunc(runtimes, func(rt Runtime) bool { return slices.Contains(rt.Denies, name) })
+}
+
+// Widening is the names among names that [Widens] reports for runtimes, in their order,
+// each once.
+func Widening(names []string, runtimes ...Runtime) []string {
+	var out []string
+	for _, n := range names {
+		if Widens(n, runtimes...) && !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	return out
 }

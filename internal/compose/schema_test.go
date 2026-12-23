@@ -1519,11 +1519,11 @@ func TestProposalSourcesSchema(t *testing.T) {
 }
 
 // acceptanceCriteriaDocument is a document of acceptance-criteria.schema.json that
-// passes: a summary, a criterion and a criterion that is removed.
+// passes: a summary, a criterion that a demo checks and one that tests check, removed.
 const acceptanceCriteriaDocument = `{"summary": "A customer sees the new price before they pay.",
  "criteria": [
-  {"id": "ac-1", "text": "The price page shows the new price.", "check": "Open the price page as a customer.\nThe price is 12.50."},
-  {"id": "ac-2", "text": "The old price is gone.", "check": "Search the price page for 10.00.",
+  {"id": "ac-1", "text": "The price page shows the new price.", "check": "Demo: Open the price page"},
+  {"id": "ac-2", "text": "The old price is gone.", "check": "Tests",
    "removed": {"reason": "The old price stays for existing customers."}}
 ]}`
 
@@ -1543,7 +1543,7 @@ func TestAcceptanceCriteriaSchema(t *testing.T) {
 	const (
 		summary = `"summary": "A customer sees the new price before they pay."`
 		text    = `"text": "The price page shows the new price."`
-		check   = `"check": "Search the price page for 10.00."`
+		check   = `"check": "Tests"`
 		removed = `"removed": {"reason": "The old price stays for existing customers."}`
 	)
 	for _, c := range []struct {
@@ -1554,7 +1554,7 @@ func TestAcceptanceCriteriaSchema(t *testing.T) {
 		{`{}`, false},
 		{`[]`, false},
 		{`{"summary": "One.", "criteria": []}`, false},
-		{`{"criteria": [{"id": "ac-1", "text": "One.", "check": "Look."}]}`, false},
+		{`{"criteria": [{"id": "ac-1", "text": "One.", "check": "Tests"}]}`, false},
 		{`{"summary": "One."}`, false},
 		{`{"summary": "One.", "criteria": {}}`, false},
 		{replace(`{"summary"`, `{"title": "Price", "summary"`), false},
@@ -1569,7 +1569,7 @@ func TestAcceptanceCriteriaSchema(t *testing.T) {
 		{replace(summary, `"summary": "One.\u0600Two."`), false},
 		{replace(text, `"text": "Tab\there, line\nbreak, carriage\rreturn."`), true},
 		{replace(text, `"text": "One\u200btwo."`), false},
-		{replace(check, `"check": "Look\udb40\udc41here."`), false},
+		{replace(check, `"check": "Demo: Look\udb40\udc41here"`), false},
 		{replace(summary, `"summary": null`), false},
 		// the criterion's id: ac- and a number from 1 to 9999 with no leading zero
 		{replace(`"ac-1"`, `"ac-9999"`), true},
@@ -1589,9 +1589,22 @@ func TestAcceptanceCriteriaSchema(t *testing.T) {
 		{replace(text, `"text": 1`), false},
 		{replace(text+`, `, ``), false},
 		{replace(check, `"check": ""`), false},
-		{replace(check, `"check": "`+strings.Repeat("a", 2001)+`"`), false},
-		{replace(check, `"check": "Search‮the page."`), false},
-		{replace(`, "check": "Open the price page as a customer.\nThe price is 12.50."`, ``), false},
+		{replace(check, `"check": "Demo: `+strings.Repeat("a", 1994)+`"`), true},
+		{replace(check, `"check": "Demo: `+strings.Repeat("a", 1995)+`"`), false},
+		{replace(check, `"check": "Demo: Search‮the page"`), false},
+		{replace(`, "check": "Demo: Open the price page"`, ``), false},
+		// check: exactly Tests, Person, or Demo: and a title on one line
+		{replace(check, `"check": "Person"`), true},
+		{replace(check, `"check": "Demo: Read the new hours"`), true},
+		{replace(check, `"check": "Search the price page for 10.00."`), false},
+		{replace(check, `"check": "tests"`), false},
+		{replace(check, `"check": "Tests "`), false},
+		{replace(check, `"check": "Person: a member"`), false},
+		{replace(check, `"check": "Demo: "`), false},
+		{replace(check, `"check": "Demo:Read"`), false},
+		{replace(check, `"check": "Demo: Read\nthe hours"`), false},
+		{replace(check, `"check": "Demo: Read\rthe hours"`), false},
+		{replace(check, `"check": "Demo: Read\u2028the hours"`), false},
 		// removed, with its reason
 		{replace(removed, `"removed": {"reason": "Not needed."}`), true},
 		{replace(removed, `"removed": {}`), false},
@@ -1600,7 +1613,7 @@ func TestAcceptanceCriteriaSchema(t *testing.T) {
 		{replace(removed, `"removed": true`), false},
 		{replace(removed, `"removed": "Not needed."`), false},
 		{replace(removed, `"removed": {"reason": "Not needed.", "by": "Sam"}`), false},
-		{replace(`"check": "Open the price page as a customer.\nThe price is 12.50."`, `"check": "Open the price page as a customer.", `+removed), true},
+		{replace(`"check": "Demo: Open the price page"`, `"check": "Person", `+removed), true},
 		// a member this schema does not define
 		{replace(`"id": "ac-1"`, `"id": "ac-1", "state": "open"`), false},
 		{replace(`"id": "ac-1"`, `"id": "ac-1", "criterion": "ac-1"`), false},

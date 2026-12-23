@@ -23,6 +23,11 @@ const maxEntries = 10000
 // folder is the folder of a runtime's versions, <Folder>/<runtime>.
 type folder struct {
 	base, runtime string
+	// program is the program's path in a version's folder, bin/<runtime> or
+	// [Release.Program] of a release with a Folder, and files are the [Release.Files]
+	// beside it.
+	program string
+	files   []string
 	// mounted returns the host folders that running containers mount, see
 	// [Options.Mounted]; nil for none.
 	mounted func() ([]string, error)
@@ -30,11 +35,11 @@ type folder struct {
 
 // complete reports whether the folder of version is a complete install of the tarball
 // with npm's checksum integrity. A folder at that path is complete when it exists,
-// since [folder.install] renames only a finished folder there; it must contain
-// bin/<runtime> and each file of [folderFiles] for the runtime, each a regular file of at
-// least 1 byte that everyone can read and run, see [runnable], and checksumFile with
-// integrity. A folder of another tarball, or a path that is not a folder, is an error:
-// the version's folder is never replaced, since a run may still use it.
+// since [folder.install] renames only a finished folder there; it must contain the
+// program and each of the files beside it, each a regular file of at least 1 byte that
+// everyone can read and run, see [runnable], and checksumFile with integrity. A folder
+// of another tarball, or a path that is not a folder, is an error: the version's folder
+// is never replaced, since a run may still use it.
 func (f folder) complete(version, integrity string) (bool, error) {
 	dir := filepath.Join(f.base, version)
 	info, err := os.Lstat(dir)
@@ -48,11 +53,11 @@ func (f folder) complete(version, integrity string) (bool, error) {
 		return false, fmt.Errorf("Remove the version's entry in the runtimes folder, then run again\n"+
 			"%s is where %s %s is installed, and it is not a folder.", dir, f.runtime, version)
 	}
-	if !runnable(filepath.Join(dir, "bin", f.runtime)) {
+	if !runnable(filepath.Join(dir, filepath.FromSlash(f.program))) {
 		return false, fmt.Errorf("Remove the version's folder once no run uses it, then run again\n"+
-			"%s has no program bin/%s that everyone can read and run.", dir, f.runtime)
+			"%s has no program %s that everyone can read and run.", dir, f.program)
 	}
-	for _, name := range folderFiles[f.runtime] {
+	for _, name := range f.files {
 		if !runnable(filepath.Join(dir, filepath.FromSlash(name))) {
 			return false, fmt.Errorf("Remove the version's folder once no run uses it, then run again\n"+
 				"%s has no %s that everyone can read and run.", dir, name)
@@ -115,7 +120,7 @@ func (f folder) install(ctx context.Context, rel Release, sum []byte) error {
 		return fmt.Errorf(textState+"%w", err)
 	}
 	if rel.Folder != "" {
-		err = extractFolder(tarball, tmp, f.runtime, rel.Folder, what)
+		err = extractFolder(tarball, tmp, f.runtime, rel.Folder, f.program, f.files, what)
 	} else {
 		entry := rel.Program
 		if entry == "" {
@@ -284,11 +289,11 @@ func writeEntry(r io.Reader, size int64, path string, perm fs.FileMode, runtime 
 // entry is a folder, mode 0755, or a regular file of at most [maxProgram] bytes, mode
 // 0755 when its mode in the archive lets anyone run it and 0644 otherwise; its path is a
 // plain relative path, with no . or .. segment. The folder must have at most
-// [maxEntries] entries, no file named [checksumFile] at its top, and bin/<runtime> and
-// each file of [folderFiles] for runtime, each a file of at least 1 byte, which is made
+// [maxEntries] entries, no file named [checksumFile] at its top, and program and each of
+// files, by their paths in the folder, each a file of at least 1 byte, which is made
 // 0755. The archive must unpack to at most [maxUnpacked] bytes. what is the release as
 // an error shows it.
-func extractFolder(r io.Reader, dir, runtime, prefix, what string) error {
+func extractFolder(r io.Reader, dir, runtime, prefix, program string, files []string, what string) error {
 	zr, err := gzip.NewReader(r)
 	if err != nil {
 		return fmt.Errorf(textRelease(runtime)+"\n  The tarball of %s is not gzip.", what)
@@ -297,7 +302,6 @@ func extractFolder(r io.Reader, dir, runtime, prefix, what string) error {
 	unpacked := &countingReader{r: io.LimitReader(zr, maxUnpacked+1)}
 	tr := tar.NewReader(unpacked)
 	tooBig := fmt.Errorf(textRelease(runtime)+"\n  The tarball of %s unpacks to more than %d bytes.", what, maxUnpacked)
-	program := "bin/" + runtime
 	made := map[string]bool{".": true}
 	entries := 0
 	for {
@@ -339,7 +343,7 @@ func extractFolder(r io.Reader, dir, runtime, prefix, what string) error {
 				return fmt.Errorf(textRelease(runtime)+"\n  The tarball of %s has\n  %s\n  of %d bytes, and a file has at most %d.", what, h.Name, h.Size, maxProgram)
 			}
 			perm := fs.FileMode(0o644)
-			if h.Mode&0o111 == 0o111 || name == program || slices.Contains(folderFiles[runtime], name) {
+			if h.Mode&0o111 == 0o111 || name == program || slices.Contains(files, name) {
 				perm = 0o755
 			}
 			if err = makeDirs(dir, path.Dir(name), made); err == nil {
@@ -363,12 +367,12 @@ func extractFolder(r io.Reader, dir, runtime, prefix, what string) error {
 	if unpacked.n > maxUnpacked {
 		return tooBig
 	}
-	if p, err := os.Lstat(filepath.Join(dir, "bin", runtime)); err != nil || !p.Mode().IsRegular() || p.Size() < 1 {
+	if p, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(program))); err != nil || !p.Mode().IsRegular() || p.Size() < 1 {
 		return fmt.Errorf(textRelease(runtime)+"\n  The tarball of %s has no\n  %s.", what, prefix+program)
 	}
-	// A file of folderFiles missing means the publisher moved the runtime's files, so
-	// this qory's [folderFiles] is out of date.
-	for _, name := range folderFiles[runtime] {
+	// A file of files missing means the publisher moved the runtime's files, so the
+	// runtime's install block in this qory is out of date.
+	for _, name := range files {
 		if !runnable(filepath.Join(dir, filepath.FromSlash(name))) {
 			return fmt.Errorf("Update qory.\nThe tarball of %s has no\n  %s.", what, prefix+name)
 		}

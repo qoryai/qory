@@ -19,12 +19,32 @@ type workflowInputs struct {
 	Judges bool `json:"judges"`
 	// Name is the workflow of the session, whether or not the table has an entry for it.
 	Name string `json:"name"`
+	// Module is the module of the workflow's skill or command, see [workflowModule], which
+	// the harness writes into a fault file of the workflow's session.
+	Module string `json:"module"`
 }
 
 // newWorkflowInputs is qory.workflow for a session of the workflow name, with
-// workflows the composed stack's table (compose.Result.Stack.Workflows).
-func newWorkflowInputs(workflows map[string]stack.Workflow, name string) workflowInputs {
-	return workflowInputs{Judges: workflowJudges(workflows, name), Name: name}
+// workflows the composed stack's table (compose.Result.Stack.Workflows) and rep the
+// report of the session's compose.
+func newWorkflowInputs(workflows map[string]stack.Workflow, rep report.Report, name string) workflowInputs {
+	return workflowInputs{Judges: workflowJudges(workflows, name), Name: name, Module: workflowModule(rep, name)}
+}
+
+// workflowModule is the module of the first composed entry of the workflow name in rep, in
+// the order a run looks them up: [stack.WorkflowEntries], each as a skill, then as a
+// command. "" when rep has none.
+func workflowModule(rep report.Report, name string) string {
+	for _, entry := range stack.WorkflowEntries(name) {
+		for _, kind := range []string{"skills", "commands"} {
+			for _, e := range rep.Entries {
+				if e.Kind == kind && e.Name == entry {
+					return e.Module
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // promptWorkflow is the workflow of workflows, the composed stack's table, whose skill or

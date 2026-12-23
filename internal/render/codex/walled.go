@@ -28,32 +28,30 @@ import (
 // (codex-rs/arg0/src/lib.rs).
 const HomeInWall = "/var/lib/qory-codex-home"
 
-// SystemInWall is the folder in the wall where Codex 0.170.0 on Linux reads its system
-// settings, config.toml and hooks.json (codex-rs/config/src/loader/mod.rs,
-// SYSTEM_CONFIG_TOML_FILE_UNIX; codex-rs/config/src/state.rs, config_folder). Codex
-// runs a hook of that folder as managed: with no stored hash, and also when a
-// hooks.state entry sets enabled = false (codex-rs/hooks/src/engine/discovery.rs,
-// hook_trust_status and hook_enabled). A walled run binds [SystemDir] there, read-only,
-// in place of a file or a folder the image has at that path. The bind goes to a link's
-// target, so Forager stops a run whose image has a link there before the agent's
-// container starts.
-const SystemInWall = "/etc/codex"
-
-// SystemDir is the folder of [WriteWalledHome] that a walled run binds at
-// [SystemInWall]. It contains hooks.json alone, see [WalledHooks].
+// SystemDir is the folder of [WriteWalledHome] that a walled run binds read-only at the
+// first folder of [WalledRun.System], in place of a file or a folder the image has at
+// that path; SystemDir-2 is bound at the second, and so on. Each contains hooks.json
+// alone, see [WalledHooks]. Codex 0.170.0 on Linux reads its
+// system settings, config.toml and hooks.json, in /etc/codex
+// (codex-rs/config/src/loader/mod.rs, SYSTEM_CONFIG_TOML_FILE_UNIX;
+// codex-rs/config/src/state.rs, config_folder), and runs a hook of that folder as
+// managed: with no stored hash, and also when a hooks.state entry sets enabled = false
+// (codex-rs/hooks/src/engine/discovery.rs, hook_trust_status and hook_enabled). The bind
+// goes to a link's target, so Forager stops a run whose image has a link there before
+// the agent's container starts.
 const SystemDir = "etc-codex"
 
 // Bound is one file or folder that a walled Codex run binds read-only at Target: a part
 // of the run's Codex home, or the folder of Codex's system settings.
 type Bound struct {
 	// Path is the path under the home, such as config.toml, [render.HarnessHomeFile] or
-	// rules, or [SystemDir].
+	// rules, or [SystemDir] or another folder of system settings.
 	Path string
 	// Source is the file or folder on this machine, in the folder [WriteWalledHome]
 	// writes, which shares no path with any other mount of the run.
 	Source string
-	// Target is the path in the wall: Path under [HomeInWall], or [SystemInWall] for
-	// [SystemDir].
+	// Target is the path in the wall: Path under [HomeInWall], or a folder of
+	// [WalledRun.System] for [SystemDir].
 	Target string
 	// Dir marks a folder.
 	Dir bool
@@ -112,6 +110,22 @@ type WalledRun struct {
 	// session gets as QORY_HARNESS_HOME, for [render.HarnessHomeFile]. With none,
 	// [WriteWalledHome] fails.
 	HarnessHome string
+	// System are the folders in the wall where the runtime reads its system settings,
+	// the system_config of its descriptor, /etc/codex for Codex. The run binds a folder
+	// with the hooks at each, see [SystemDir]. With none, [WriteWalledHome] fails, and
+	// writes nothing.
+	System []string
+	// Descriptor is the path of this machine's descriptor of Codex as a person reads
+	// it, which the refusal of a run with no System names: only such a descriptor can
+	// leave system_config out.
+	Descriptor string
+}
+
+// textNoSystem is the refusal of a walled run with no folder in [WalledRun.System]: its
+// fix, with [WalledRun.Descriptor], then its cause.
+var textNoSystem = [2]string{
+	"Add a system_config folder, such as /etc/codex, to %s.",
+	"A walled Codex run puts the harness's hooks there, and the descriptor lists none.",
 }
 
 // ReadRulesName is the file in the rules folder of a walled read run's home that
@@ -130,16 +144,17 @@ const ReadRulesName = "read-access.rules"
 // to, see [copyTree], or an empty folder. The copy of rules and agents keeps to
 // [walledLimit]. For a run whose access is read, rules/ also contains the rules of
 // run.Read as [ReadRulesName], in place of any file of that name in dir's rules; for any
-// other access, rules/ is the copy alone. It also writes the folder [SystemDir], mode 0755,
-// with the hooks of dir's hooks.json and config.toml in its hooks.json, mode 0644, see
-// [WalledHooks]. A mount with a target may share no path on this machine with another
-// mount, so nothing is bound from dir itself, which the run mounts as the harness home.
-// The skills are a copy outside the harness home, so the harness finds no home in the
-// folders above them: WriteWalledHome also writes [render.HarnessHomeFile] with
-// run.HarnessHome, see [render.WriteHarnessHomeFile], and fails when that fails.
-// It writes no auth.json. It returns the binds, files first, [render.HarnessHomeFile]
-// the last of them, then the folders of the home, then [SystemDir] at [SystemInWall], in
-// a fixed order.
+// other access, rules/ is the copy alone. It also writes the folder [SystemDir], and one
+// more for each further folder of run.System, mode 0755, with the hooks of dir's
+// hooks.json and config.toml in its hooks.json, mode 0644, see [WalledHooks]. It fails,
+// and writes nothing, when run.System is empty. A mount with a target may share no path
+// on this machine with another mount, so nothing is bound from dir itself, which the run
+// mounts as the harness home. The skills are a copy outside the harness home, so the
+// harness finds no home in the folders above them: WriteWalledHome also writes
+// [render.HarnessHomeFile] with run.HarnessHome, see [render.WriteHarnessHomeFile], and
+// fails when that fails. It writes no auth.json. It returns the binds, files first, [render.HarnessHomeFile]
+// the last of them, then the folders of the home, then a folder of system settings at
+// each folder of run.System, in its order.
 //
 // The skills disabled are every name, other than run.Skills, of a skill in the copy of
 // dir's skills and in run.Checkouts, by [skillNames], and every skill of run.Checkouts
@@ -148,8 +163,12 @@ const ReadRulesName = "read-access.rules"
 // [AllSkills], every name of a skill in the copy of dir's skills counts as in run.Skills.
 // A skill that is not there when WriteWalledHome runs keeps its name enabled: one the
 // agent writes during the run, and one in ~/.agents/skills of the image. The bind at
-// [SystemInWall] hides any /etc/codex/skills of the image.
+// /etc/codex hides any /etc/codex/skills of the image.
 func WriteWalledHome(dir, files string, run WalledRun) ([]Bound, error) {
+	// Codex reads the harness's hooks only from a folder of run.System.
+	if len(run.System) == 0 {
+		return nil, exports.Refuse(fmt.Sprintf(textNoSystem[0], run.Descriptor), textNoSystem[1])
+	}
 	// A folder that exists may have links planted in it; a new one has none.
 	if err := os.Mkdir(files, 0o755); err != nil {
 		return nil, err
@@ -257,22 +276,30 @@ func WriteWalledHome(dir, files string, run WalledRun) ([]Bound, error) {
 		return nil, err
 	}
 	out = append(out, Bound{Path: render.HarnessHomeFile, Source: homeFile, Target: path.Join(HomeInWall, render.HarnessHomeFile)})
-	system := filepath.Join(files, SystemDir)
-	if err := os.Mkdir(system, 0o755); err != nil {
-		return nil, err
+	// Forager refuses two mounts with a target that share a path on this machine, so each
+	// folder of run.System gets a separate folder: etc-codex, etc-codex-2 and so on.
+	for i, dir := range run.System {
+		name := SystemDir
+		if i > 0 {
+			name = fmt.Sprintf("%s-%d", SystemDir, i+1)
+		}
+		system := filepath.Join(files, name)
+		if err := os.Mkdir(system, 0o755); err != nil {
+			return nil, err
+		}
+		// Mkdir and writeNew take the umask off the mode.
+		if err := os.Chmod(system, 0o755); err != nil {
+			return nil, err
+		}
+		p := filepath.Join(system, "hooks.json")
+		if err := writeNew(p, hooks, 0o644); err != nil {
+			return nil, err
+		}
+		if err := os.Chmod(p, 0o644); err != nil {
+			return nil, err
+		}
+		dirs = append(dirs, Bound{Path: name, Source: system, Target: dir, Dir: true})
 	}
-	// Mkdir and writeNew take the umask off the mode.
-	if err := os.Chmod(system, 0o755); err != nil {
-		return nil, err
-	}
-	p := filepath.Join(system, "hooks.json")
-	if err := writeNew(p, hooks, 0o644); err != nil {
-		return nil, err
-	}
-	if err := os.Chmod(p, 0o644); err != nil {
-		return nil, err
-	}
-	dirs = append(dirs, Bound{Path: SystemDir, Source: system, Target: SystemInWall, Dir: true})
 	return append(out, dirs...), nil
 }
 
@@ -768,7 +795,7 @@ func writeCopy(in io.Reader, dst string, perm os.FileMode, limit int64) (int64, 
 // projects."<path>".trust_level = "untrusted" for each of projects, the paths where the
 // run's checkout is in the wall, so Codex reads no hook, rule or setting of the
 // repository's .codex and writes no trust setting itself. It leaves out config's hooks
-// table: the run binds those hooks in [SystemInWall], see [WalledHooks], where Codex runs
+// table: the run binds those hooks in /etc/codex, see [WalledHooks], where Codex runs
 // them with no hash, so the run needs neither a trusted_hash nor
 // --dangerously-bypass-hook-trust, which would trust an agent's hooks too.
 //
@@ -797,7 +824,7 @@ func writeCopy(in io.Reader, dst string, perm os.FileMode, limit int64) (int64, 
 // command through write_stdin, which runs no PreToolUse hook, and web_search =
 // "disabled", as Render does, whatever value config has for the key. A --config flag
 // and a trusted project's .codex can set them again; projects are untrusted here, and
-// the bind at [SystemInWall] has no config.toml or requirements.toml.
+// the bind at /etc/codex has no config.toml or requirements.toml.
 func WalledConfig(config []byte, projects, disabled, disabledPaths []string) ([]byte, error) {
 	m := map[string]any{}
 	if _, err := toml.NewDecoder(bytes.NewReader(config)).Decode(&m); err != nil {

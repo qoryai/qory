@@ -74,6 +74,7 @@ import (
 	devimage "github.com/qoryai/qory/internal/prebuild"
 	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/proxygit"
+	"github.com/qoryai/qory/internal/runtimelist"
 	"github.com/qoryai/qory/internal/secretmask"
 )
 
@@ -193,6 +194,8 @@ type Run struct {
 	// ModuleEnv are the variables the harness's modules export, NAME=value, as
 	// [devimage.Options.ModuleEnv]: the seed step's commands get them. nil is none.
 	ModuleEnv []string
+	// Runtimes are the run's runtimes, as [devimage.Options.Runtimes] has them.
+	Runtimes []runtimelist.Runtime
 }
 
 // Joiner runs a session behind the wall of an open run, as [session.Run.Join].
@@ -202,14 +205,15 @@ type Joiner interface {
 
 // JoinBuild runs the build of r behind the wall of the run j joins, in one session: the
 // qory helper's [StepArgs] and [Step.Args], in dir/work, with dir/out, which it makes
-// empty, mounted writable, as places a walled run writes. dir is the build folder, as
-// [Settings.MakeDir] makes it, with the build's code fetched into work. The session gets
-// no variable of this machine's, none of the run's and no model key: the wall gives it
-// the run's proxy and bundle, and nothing else. It may take [JoinLimit]: past it, the
-// result has TimedOut. Its output goes to the log. It reads r's RunID, places,
-// LargestImageBytes and ModuleEnv alone, and of s, RunConfig, User, Exec, Limits and Log;
-// the caller checks that User is set. It returns the session's result, and the error of a
-// session that did not start or that ctx's end stopped, a failure of
+// with r's Runtimes in [devimage.RuntimesFile] alone, mounted writable, as places a
+// walled run writes. dir is the build folder, as [Settings.MakeDir] makes it, with the
+// build's code fetched into work. The session gets no variable of this machine's, none
+// of the run's and no model key: the wall gives it the run's proxy and bundle, and
+// nothing else. It may take [JoinLimit]: past it, the result has TimedOut. Its output
+// goes to the log. It reads r's RunID, places, LargestImageBytes, ModuleEnv and
+// Runtimes alone, and of s, RunConfig, User, Exec, Limits and Log; the caller checks
+// that User is set. It returns the session's result, and the error of a session that
+// did not start or that ctx's end stopped, a failure of
 // [contracts.EndCodeBuildPlatformFailed], see [joinError]: [textRefused] for a join the
 // gateway returned an error for, [textNoAnswer] for one that got no response, which the
 // gateway may have taken, [textGatewayKey] for one whose gateway did not prove the key
@@ -218,6 +222,13 @@ type Joiner interface {
 func (s Settings) JoinBuild(ctx context.Context, j Joiner, r Run, dir string) (*session.Result, error) {
 	work, out := filepath.Join(dir, "work"), filepath.Join(dir, "out")
 	if err := os.Mkdir(out, 0o700); err != nil {
+		return nil, err
+	}
+	list, err := runtimelist.Encode(r.Runtimes)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(out, devimage.RuntimesFile), list, 0o600); err != nil {
 		return nil, err
 	}
 	st := Step{

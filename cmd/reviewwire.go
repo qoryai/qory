@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/qoryai/forager/session"
+	"github.com/qoryai/forager/session/runtimes"
 	"github.com/qoryai/forager/wall"
 	"github.com/qoryai/integrations/contracts"
 
@@ -81,9 +82,11 @@ type reviewJoinSetup struct {
 	// copied is whether the run works in a copy of the checkout, see [runCopy].
 	copied bool
 	// number is the number of the review session, from 1, which is in the names of the
-	// folders of the join. runtime is the runtime's name.
-	number  int
-	runtime string
+	// folders of the join. runtime is the runtime's name, and descriptor the runtime as
+	// Forager looks it up, a machine's descriptor first.
+	number     int
+	runtime    string
+	descriptor runtimes.Runtime
 	// findings is the run's findings, nil for a run that reads none: the diff then starts at
 	// the run's start and the session has no previous_findings. res is the composed harness
 	// of the session, which lists the reviewers of its group.
@@ -99,11 +102,14 @@ type reviewJoinSetup struct {
 	// targetVersion is the target version of the run's documents, a commit of the target.
 	targetVersion string
 	// steps is the plan of the steps before a session of the run, nil for none, and
-	// stepResults the folder of their results, "" for none. noCriteria is whether it has
-	// none because the work item has no acceptance criteria, see [planSteps].
-	steps       *stepsPlan
-	stepResults string
-	noCriteria  bool
+	// stepResults the folder of their results, "" for none. unlocked is the acceptance
+	// criteria that the run reads when it has none because the work item needs no locked
+	// check, see [planSteps], nil otherwise. fromChangeRequest is whether the work item
+	// came from a change request, see [codeRun.fromChangeRequest].
+	steps             *stepsPlan
+	stepResults       string
+	unlocked          *criteriaVersion
+	fromChangeRequest bool
 	// notMet is qory's judgement of the criteria from the step results, which qory run
 	// keeps, see [notMetCriteria]; nil for none.
 	notMet map[string]string
@@ -132,6 +138,9 @@ type reviewJoinPlan struct {
 	outputs []runapi.Output
 	types   []exports.ProcessType
 	target  *contracts.Target
+	// protected are the folders of the review session's runtime where the harness's tool
+	// guard denies a write, see [protectedFolders].
+	protected []string
 	// suiteFile is the suite result file of the commit, in the run's folder, "" when the
 	// checkout's commands set no test or the session made no commit, see [suiteFileOf].
 	// noTest is whether they set none, and name the name of the working folder in the line
@@ -170,10 +179,11 @@ type reviewJoinPlan struct {
 	// verdictBefore is the id of the newest verdict of the run before the session joins.
 	verdictBefore string
 	// verify is true for the plan of the review join after Verify, see [planVerifyReview],
-	// and pushedBase whether its base is the base of a pull-request version or, with
-	// noCriteria, the commit of the run's [preparation.WorkBranch.Base]. cut is the
-	// commit of the run's [preparation.WorkBranch.Base] when base is the one that Qory
-	// Apiary stores, "" otherwise: the merge base of the run's start and its target version.
+	// and pushedBase whether its base is the base of a pull-request version or, for a change
+	// request with no acceptance criteria, the commit of the run's
+	// [preparation.WorkBranch.Base]. cut is the commit of the run's
+	// [preparation.WorkBranch.Base] when base is the one that Qory Apiary stores, ""
+	// otherwise: the merge base of the run's start and its target version.
 	// [reviewJoinPlan.fetchBase] makes base the newer of base and cut, see
 	// [preparation.NewerBase].
 	verify     bool
@@ -183,9 +193,10 @@ type reviewJoinPlan struct {
 	// which the join reads read-only, and stepIDs the ids of the steps of its first pass,
 	// in the manifest's order. verification is the bytes of the newest verification of
 	// the stage, nil when the stage stored none that qory could read, and criteria the
-	// acceptance criteria that the run reads, see [reviewJoinPlan.inputs]. noCriteria is
-	// whether the work item has none, and then the run has no steps and no step results.
-	noCriteria   bool
+	// acceptance criteria that the run reads, see [reviewJoinPlan.inputs]. unlocked is
+	// those criteria when the work item needs no locked check, and then the run has no steps
+	// and no step results; nil otherwise.
+	unlocked     *criteriaVersion
 	stepResults  string
 	stepIDs      []string
 	verification []byte
@@ -331,7 +342,8 @@ func planReviewJoin(ctx context.Context, s reviewJoinSetup) (*reviewJoinPlan, er
 	if s.copied {
 		return nil, reviewStop("The run works in a copy of the checkout, so the review did not start", "The review reads the pushed commit from the checkout's git folder")
 	}
-	p := &reviewJoinPlan{home: s.home, artifacts: filepath.Join(checkout.QoryDir(s.root), artifactsDir), res: s.res, workflow: s.workflow, types: s.types, target: s.target}
+	p := &reviewJoinPlan{home: s.home, artifacts: filepath.Join(checkout.QoryDir(s.root), artifactsDir), res: s.res, workflow: s.workflow, types: s.types, target: s.target,
+		protected: protectedFolders(s.descriptor)}
 	var err error
 	if p.commit, p.base, p.source, err = reviewTarget(s.branch, s.cwd); err != nil {
 		return nil, err
@@ -875,8 +887,8 @@ func (p *reviewJoinPlan) inputs(ctx context.Context, in string) (reviewSessionIn
 			return reviewSessionInputs{}, err
 		}
 		switch {
-		case p.noCriteria:
-			p.criteria = criteriaVersion{none: true, ids: []string{}}
+		case p.unlocked != nil:
+			p.criteria = *p.unlocked
 		case index != nil:
 			p.criteria = criteriaVersion{number: p.steps.criteria.Number}
 			if p.criteria.ids, p.criteria.why, err = p.criteriaIDs(ctx, p.steps.criteria); err != nil {
@@ -898,7 +910,7 @@ func (p *reviewJoinPlan) inputs(ctx context.Context, in string) (reviewSessionIn
 		if err != nil {
 			return reviewSessionInputs{}, err
 		}
-		r, err := newReviewSessionInputs(p.commit, p.copy.Commit(), diff, p.reports, "", previous, "")
+		r, err := newReviewSessionInputs(p.commit, p.copy.Commit(), diff, p.reports, "", previous, "", p.protected)
 		if err == nil {
 			r.ReviewSession.Outputs = outputs
 			if verification != "" {
@@ -919,7 +931,7 @@ func (p *reviewJoinPlan) inputs(ctx context.Context, in string) (reviewSessionIn
 	if err != nil {
 		return reviewSessionInputs{}, err
 	}
-	r, err := newReviewSessionInputs(p.commit, p.copy.Commit(), diff, p.reports, suite, previous, report)
+	r, err := newReviewSessionInputs(p.commit, p.copy.Commit(), diff, p.reports, suite, previous, report, p.protected)
 	if err == nil {
 		r.ReviewSession.Outputs = outputs
 	}
@@ -1024,7 +1036,7 @@ func (p *reviewJoinPlan) criteriaIDs(ctx context.Context, v runapi.Version) (ids
 	if err := p.client.Download(ctx, v.ID, v.Files[0], &buf); err != nil {
 		return nil, "", withCause(reviewStop("Fetching the acceptance criteria failed, so the review did not start", shownError(err)), err)
 	}
-	ids, ok := liveCriterionIDs(buf.Bytes())
+	ids, _, ok := liveCriterionIDs(buf.Bytes())
 	if !ok {
 		return nil, fmt.Sprintf("Version %d of the acceptance criteria is no document of acceptance criteria.", v.Number), nil
 	}

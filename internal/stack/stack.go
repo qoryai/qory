@@ -36,6 +36,9 @@ const APIVersion = exports.APIVersion
 // [NewCompose].
 const FileName = exports.StackFileName
 
+// AllSkills in [Stack.AllowedSkills] allows every skill of the harness.
+const AllSkills = "*"
+
 // Kinds are the atomic entry kinds an exclude may list. An exclude that lists anything
 // else is refused.
 var Kinds = []string{"skills", "agents", "commands", "output-styles", "hooks", "mcp", "files"}
@@ -436,6 +439,11 @@ type Stack struct {
 	// file sets them, and so does the harness section of a checkout's qory.yaml. After
 	// [Extend], the checkout's pin of a runtime replaces the base's.
 	RuntimePins map[string]RuntimePin `yaml:"runtimes,omitempty"`
+	// AllowedSkills are the skills of the harness that a run may load, by name, or
+	// [AllSkills] alone for every skill, from allowed_skills of a stack file; nil when
+	// the file leaves it out, and then each runtime takes the Skill(harness:<name>) rules
+	// of the Claude Code settings, as before the key. After [Extend], they are the base's.
+	AllowedSkills []string `yaml:"allowed_skills,omitempty"`
 	// Hooks are the workflow hooks of a checkout's qory.yaml, from harness.hooks, read
 	// only in a document that extends a stack; a stack file has none. After [Extend],
 	// they are the checkout's.
@@ -1212,6 +1220,11 @@ func (p *Stack) validate(compose, runDocument bool) error {
 		pin.From = p.File
 		p.RuntimePins[name] = pin
 	}
+	for _, name := range p.AllowedSkills {
+		if strings.Contains(name, AllSkills) && (name != AllSkills || len(p.AllowedSkills) > 1) {
+			return exports.Refuse(`Set allowed_skills to skill names without *, or to "*" alone.`, "allowed_skills is in "+exports.FilePlace+".")
+		}
+	}
 	// A stack that a checkout's qory.yaml defines cannot be extended, so no hook can
 	// reach a point it declares.
 	if compose && p.hasHookPoints() {
@@ -1579,13 +1592,14 @@ func FileAllowed(name string, prefixes []string) bool {
 // Extend returns the stack the checkout's qory.yaml p composes on base: the base's
 // modules first, marked [Module.Base], each with its source rewritten to resolve from p,
 // then p's modules; p's target, since a base has none; both files' extensions; the
-// base's bind in [Stack.BaseBind] and p's in [Stack.Bind], kept apart. The
-// result's Qory is p's; the base's range is the caller's to keep and check, as
-// [Base.Qory] does. It refuses a base that extends another and a base without an
-// extending block. An entry of p that lists a base module by its name is no module of
-// the result: its exclude becomes that base module's [Module.CheckoutExclude], under the
-// rules of [checkoutExclude]. An extension key both files set is p's, and so is a
-// runtime's pin, [Stack.RuntimePins]. The result's File and Root are p's.
+// base's bind in [Stack.BaseBind] and p's in [Stack.Bind], kept apart; the base's
+// workflows and allowed skills. The result's Qory is p's; the base's range is the
+// caller's to keep and check, as [Base.Qory] does. It refuses a base that extends
+// another and a base without an extending block. An entry of p that lists a base module
+// by its name is no module of the result: its exclude becomes that base module's
+// [Module.CheckoutExclude], under the rules of [checkoutExclude]. An extension key both
+// files set is p's, and so is a runtime's pin, [Stack.RuntimePins]. The result's File
+// and Root are p's.
 func Extend(base, p *Stack) (*Stack, error) {
 	if base.Extends.Path != "" || base.Extends.Git != "" {
 		return nil, &BaseExtendsError{File: base.File, Extends: base.Extends}
@@ -1643,6 +1657,7 @@ func Extend(base, p *Stack) (*Stack, error) {
 	}
 	out.BaseBind = base.Bind
 	out.Workflows = base.Workflows
+	out.AllowedSkills = base.AllowedSkills
 	out.Extensions = map[string]any{}
 	for key, v := range base.Extensions {
 		out.Extensions[key] = v

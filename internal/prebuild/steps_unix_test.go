@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/qoryai/qory/internal/prebuild"
+	"github.com/qoryai/qory/internal/runtimelist"
 )
 
 // testRegistry is the instance's registry of the tests.
@@ -508,6 +509,40 @@ func TestBuildRefusesAPulledImage(t *testing.T) {
 				t.Fatalf("Build: %v, cause %q\nwant %s", err, prebuild.CauseOf(err), want)
 			}
 			if f.called("docker", "build") || f.called("docker", "create") {
+				t.Errorf("docker ran\n%s", f.read("docker.log"))
+			}
+		})
+	}
+}
+
+// TestAReusedEnvironmentImageIsCheckedForTheRunsRuntimes is an environment image that
+// sets CODEX_HOME, which a later run reuses: a run of Claude Code alone starts from it,
+// and a run of Codex is refused, before the target step.
+func TestAReusedEnvironmentImageIsCheckedForTheRunsRuntimes(t *testing.T) {
+	env := testRegistry + "/acme/environments/0123456789abcdef@" + pinnedDigest
+	claude := runtimelist.Runtime{Name: "claude", Title: "Claude Code", SystemConfig: []string{"/etc/claude-code"}, EnvPrefixes: []string{"CLAUDE_", "ANTHROPIC_"}, Denies: []string{"BUN_OPTIONS"}}
+	codex := runtimelist.Runtime{Name: "codex", Title: "Codex", SystemConfig: []string{"/etc/codex"}, EnvPrefixes: []string{"CODEX_"}, Denies: []string{"OPENAI_BASE_URL"}}
+	for _, c := range []struct {
+		name string
+		with []runtimelist.Runtime
+		want string
+	}{
+		{"claude", []runtimelist.Runtime{claude}, ""},
+		{"codex", []runtimelist.Runtime{codex}, "build from an image whose environment does not set CODEX_HOME, since these variables change what the agent does: " + env + " sets them"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFakes(t)
+			f.set(t, "config-"+strings.NewReplacer(":", "_", "/", "_").Replace(env), `{"Env":["CODEX_HOME=/x"]}`)
+			o := options(t, repository(t, shopConfig), io.Discard, io.Discard)
+			o.EnvironmentImage = env
+			o.Runtimes = c.with
+			_, err := prebuild.Build(t.Context(), o)
+			switch {
+			case c.want == "" && err != nil:
+				t.Fatalf("Build: %v", err)
+			case c.want != "" && (err == nil || err.Error() != c.want):
+				t.Fatalf("Build: %v\nwant %s", err, c.want)
+			case c.want != "" && f.called("docker", "build"):
 				t.Errorf("docker ran\n%s", f.read("docker.log"))
 			}
 		})

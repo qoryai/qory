@@ -24,7 +24,7 @@
       "properties": {
         "id": {"description": "The criterion's id, unique in the document: ac- and a number from 1 to 9999 with no leading zero, such as ac-3.", "$ref": "#/$defs/criterion_id"},
         "text": {"description": "The condition that the finished work item meets, in plain text.", "$ref": "#/$defs/short_text"},
-        "check": {"description": "How to check that the condition is met, as free text: what to look at, run or ask, and what result counts as met.", "$ref": "#/$defs/short_text"},
+        "check": {"description": "Who checks that the condition is met, exactly one of three values: Tests, tests that a locked check runs; Person, a person; or Demo: and the title of a demo scenario on one line, such as Demo: Read the new hours.", "$ref": "#/$defs/short_text", "pattern": "^(Tests|Person|Demo: [^\\r\\n]+)$"},
         "removed": {"description": "Present when the criterion is dropped from the work item: the reason. The criterion keeps its id and its text.", "$ref": "#/$defs/removed"}
       }
     },

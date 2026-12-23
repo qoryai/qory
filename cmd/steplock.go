@@ -116,6 +116,37 @@ func noCriteria(ctx context.Context, client *runapi.Client, before stack.BeforeS
 	}), nil
 }
 
+// untestedCriteria is the version of before.PinnedBy.Artifact that the launch snapshot in
+// the folder snapshot has, see [beforeSessionVersion], when a person or a demo checks each
+// of its criteria that are not removed, see [untestedCheck]: none has the check Tests, so
+// the session runs no steps. plans and written are as [startArtifacts] took them, and name
+// is the workflow of the session. It is nil when a criterion has another check, and when
+// qory cannot read the snapshot or the version's one file <type>.json in it:
+// [readStepManifest] then reads the lock as for any other work item.
+func untestedCriteria(snapshot string, plans, written []string, name string, before stack.BeforeSession) *criteriaVersion {
+	if snapshot == "" {
+		return nil
+	}
+	launched, err := snapshotIndexOf(snapshot)
+	if err != nil {
+		return nil
+	}
+	artifact, v, err := beforeSessionVersion(launched.Artifacts, plans, written, name, before, true)
+	file := before.PinnedBy.Artifact + ".json"
+	if err != nil || len(v.Files) != 1 || v.Files[0].Filename != file {
+		return nil
+	}
+	data, err := os.ReadFile(filepath.Join(snapshot, artifact.Type, artifact.Name, "v"+strconv.Itoa(v.Number), file))
+	if err != nil {
+		return nil
+	}
+	ids, untested, ok := liveCriterionIDs(data)
+	if !ok || !untested {
+		return nil
+	}
+	return &criteriaVersion{number: v.Number, ids: ids}
+}
+
 // snapshotIndexOf reads index.json of the launch snapshot in the folder snapshot.
 func snapshotIndexOf(snapshot string) (*runapi.Index, error) {
 	data, err := os.ReadFile(filepath.Join(snapshot, indexFile))

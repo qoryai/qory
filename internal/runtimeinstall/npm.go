@@ -13,51 +13,44 @@ import (
 	"strings"
 )
 
-// NpmRegistry is the npm registry that publishes Claude Code and Codex.
+// NpmRegistry is the npm registry that publishes the runtimes that qory installs.
 const NpmRegistry = "https://registry.npmjs.org"
 
-// npmPackage is where npm publishes a runtime: tags is the package whose dist-tag latest
-// is the newest version, and platform returns the package and the version of the
-// document of a version's build for cpu, x64 or arm64.
-type npmPackage struct {
-	tags     string
-	platform func(version, cpu string) (pkg, docVersion string)
-}
-
-// npmPackages are the npm packages of each runtime that [NpmFetch] installs. Claude Code
-// publishes each platform's build as a separate package,
-// @anthropic-ai/claude-code-linux-x64 and -arm64, at the same version. Codex publishes
-// it as a version of @openai/codex itself, <version>-linux-x64 and -linux-arm64.
-var npmPackages = map[string]npmPackage{
-	"claude": {tags: "@anthropic-ai/claude-code", platform: func(version, cpu string) (string, string) {
-		return "@anthropic-ai/claude-code-linux-" + cpu, version
-	}},
-	"codex": {tags: "@openai/codex", platform: func(version, cpu string) (string, string) {
-		return "@openai/codex", version + "-linux-" + cpu
-	}},
-}
-
 // Runtimes are the runtimes that [Install] installs, by Forager's descriptor names, in
-// alphabetical order: those of [npmPackages]. The runtime cache of a registry holds npm's
-// tarballs of the same runtimes.
+// alphabetical order: those with an install block in Forager's runtimes.json, see
+// [installs]. The runtime cache of a registry holds npm's tarballs of the same runtimes.
+// The runtime list is compiled into qory, and a test reads it, so an error reading it
+// gives none here; a fetch returns the error.
 func Runtimes() []string {
-	return slices.Sorted(maps.Keys(npmPackages))
+	all, _ := installs()
+	return slices.Sorted(maps.Keys(all))
 }
-
-// npmCPU is npm's name of each architecture qory installs for.
-var npmCPU = map[string]string{"amd64": "x64", "arm64": "arm64"}
 
 // signedName is what npm signs for version of runtime's build for linux/arch,
-// <package>@<version>, see [npmPackages]; false for a runtime or an architecture that
-// qory does not install.
+// <package>@<version><suffix>, see [buildOf]; false for a runtime or an architecture
+// that qory does not install.
 func signedName(runtime, version, arch string) (string, bool) {
-	pkg, ok := npmPackages[runtime]
-	cpu, known := npmCPU[arch]
-	if !ok || !known {
+	in, ok, err := blockOf(runtime)
+	if err != nil || !ok {
 		return "", false
 	}
-	platform, docVersion := pkg.platform(version, cpu)
-	return platform + "@" + docVersion, true
+	p, ok := buildOf(in, arch)
+	if !ok {
+		return "", false
+	}
+	return signed(p, version), true
+}
+
+// platformRefusal is the error of a fetch of runtime for linux/arch, a platform that
+// in, the runtime's install block, lists no build for: from names the source, such as
+// npm.
+func platformRefusal(in installBlock, runtime, arch, from string) error {
+	var archs, platforms []string
+	for _, p := range in.Platforms {
+		archs = append(archs, p.Arch)
+		platforms = append(platforms, p.OS+"/"+p.Arch)
+	}
+	return fmt.Errorf("Run on an %s machine\n%s has %s for %s, and this machine is %s", strings.Join(archs, " or "), from, runtime, strings.Join(platforms, " and "), arch)
 }
 
 // The most bytes of npm's documents that NpmFetch reads.
@@ -68,8 +61,9 @@ const (
 
 // NpmFetch is a [Fetch] from the npm registry at base, such as [NpmRegistry], through
 // client, for the platform linux/arch. It reads, in this order, the dist-tags of the
-// runtime's package, whose latest is the version, unless a version is pinned; the
-// document of that version's build for the platform, see [npmPackages], whose
+// runtime's package, install.source.package of its install block, whose tag
+// install.source.dist_tag is the version, unless a version is pinned; the document of
+// that version's build for the platform, see [buildOf], whose
 // dist.integrity is npm's sha512 checksum and whose dist.tarball is the tarball; and the
 // tarball, when Install opens it. A 404 of a pinned version's document is a
 // [*NotPublishedError]. The tarball must be on base's host, and no request follows a
@@ -77,31 +71,34 @@ const (
 // extracts anything.
 func NpmFetch(client *http.Client, base, arch string) Fetch {
 	return func(ctx context.Context, runtime, pinned string) (Release, error) {
-		pkg, ok := npmPackages[runtime]
+		in, ok, err := blockOf(runtime)
+		if err != nil {
+			return Release{}, err
+		}
 		if !ok {
 			return Release{}, fmt.Errorf("Install %s some other way\nqory installs only %s from npm", runtime, strings.Join(Runtimes(), " and "))
 		}
-		cpu, ok := npmCPU[arch]
+		build, ok := buildOf(in, arch)
 		if !ok {
-			return Release{}, fmt.Errorf("Run on an amd64 or arm64 machine\nnpm has %s for linux/amd64 and linux/arm64, and this machine is %s", runtime, arch)
+			return Release{}, platformRefusal(in, runtime, arch, "npm")
 		}
 		root, err := url.Parse(strings.TrimSuffix(base, "/"))
 		if err != nil || root.Host == "" || root.Scheme != "https" && !(root.Scheme == "http" && loopback(root.Hostname())) {
 			return Release{}, fmt.Errorf("Set the npm registry to an https URL\nThe npm registry's address is not an https URL:\n  %q", base)
 		}
 		n := &npm{client: sameHost(client, root), root: root, runtime: runtime}
-		version := pinned
+		version, tags := pinned, in.Source.Package
 		if version == "" {
-			var tags map[string]string
-			if err := n.document(ctx, "/-/package/"+pkg.tags+"/dist-tags", maxDistTags, "the dist-tags of "+pkg.tags, &tags); err != nil {
+			var dist map[string]string
+			if err := n.document(ctx, "/-/package/"+tags+"/dist-tags", maxDistTags, "the dist-tags of "+tags, &dist); err != nil {
 				return Release{}, err
 			}
-			version = tags["latest"]
+			version = dist[in.Source.DistTag]
 			if !versionShape.MatchString(version) {
-				return Release{}, fmt.Errorf(textRelease(runtime)+"\n  The dist-tag latest of %s is %q, and a version is 1 to 64 letters, digits, ., + or -, the first a letter or a digit.", pkg.tags, version)
+				return Release{}, fmt.Errorf(textRelease(runtime)+"\n  The dist-tag %s of %s is %q, and a version is 1 to 64 letters, digits, ., + or -, the first a letter or a digit.", in.Source.DistTag, tags, version)
 			}
 		}
-		platform, docVersion := pkg.platform(version, cpu)
+		platform, docVersion := build.Package, version+build.Suffix
 		var doc struct {
 			Version string `json:"version"`
 			Dist    struct {
@@ -133,12 +130,10 @@ func NpmFetch(client *http.Client, base, arch string) Fetch {
 				return Release{}, fmt.Errorf(textRelease(runtime)+"\n  The dist.signatures of %s\n  are not npm's signatures: %v.", what, err)
 			}
 		}
-		// NpmFetch returned at its start for a runtime or an architecture with no package.
-		signed, _ := signedName(runtime, version, arch)
 		rel := Release{
 			Version:    version,
 			Integrity:  doc.Dist.Integrity,
-			Signed:     signed,
+			Signed:     signed(build, version),
 			Signatures: sigs,
 			Open: func(ctx context.Context) (io.ReadCloser, error) {
 				resp, err := n.get(ctx, tarball.String(), "", "the tarball of "+what)
@@ -148,7 +143,7 @@ func NpmFetch(client *http.Client, base, arch string) Fetch {
 				return resp.Body, nil
 			},
 		}
-		rel.Program, rel.Folder = layout(runtime, arch)
+		rel.Program, rel.Folder, rel.Files = layout(in, arch)
 		return rel, nil
 	}
 }
