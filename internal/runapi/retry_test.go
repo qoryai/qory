@@ -320,7 +320,6 @@ func TestAReadWithAnyOtherAnswerIsSentOnce(t *testing.T) {
 		{http.StatusBadGateway, `{"error":"answer_unverified"}`},
 		{http.StatusGatewayTimeout, `{"error":"unavailable"}`},
 		{http.StatusNotFound, `{"error":"not_found"}`},
-		{http.StatusTooManyRequests, `{"error":"rate_limited"}`},
 	} {
 		client, counts := answers(t, answerOnce(c.status, c.body, snapshotExample))
 
@@ -331,6 +330,105 @@ func TestAReadWithAnyOtherAnswerIsSentOnce(t *testing.T) {
 		if requests := counts(); requests != 1 {
 			t.Errorf("%d %s: requests = %d, want 1", c.status, c.body, requests)
 		}
+	}
+}
+
+const rateLimitedBody = `{"error":"rate_limited","message":"Try again: over the rate limit."}`
+
+// rateLimited answers with a 429 whose Retry-After is header, none for "".
+func rateLimited(w http.ResponseWriter, r *http.Request, header string) {
+	if header != "" {
+		w.Header().Set("Retry-After", header)
+	}
+
+	respond(http.StatusTooManyRequests, rateLimitedBody)(w, r)
+}
+
+// TestAReadThatGets429WaitsAndIsSentAgain is a 429 with a Retry-After of 2 seconds, and two
+// with none: the read waits the 2 seconds, or 1 second for each of the two, and succeeds.
+// The test's [runapi.RetryBound] of 0 does not limit it.
+func TestAReadThatGets429WaitsAndIsSentAgain(t *testing.T) {
+	for _, c := range []struct {
+		name, header string
+		limited      int
+	}{
+		{"with Retry-After", "2", 1},
+		{"with no Retry-After", "", 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			client, counts := answers(t, func(n int, w http.ResponseWriter, r *http.Request) {
+				if n < c.limited {
+					rateLimited(w, r, c.header)
+
+					return
+				}
+
+				respond(http.StatusOK, snapshotExample)(w, r)
+			})
+
+			began := time.Now()
+			if _, err := client.WorkItem(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+
+			if took := time.Since(began); took < 2*time.Second {
+				t.Errorf("the read took %v, want at least 2s", took)
+			}
+
+			if requests := counts(); requests != c.limited+1 {
+				t.Errorf("requests = %d, want %d", requests, c.limited+1)
+			}
+		})
+	}
+}
+
+// TestAReadThatStaysRateLimitedGivesThe429 is a 429 that no wait inside the deadline ends:
+// a Retry-After longer than the deadline fails the read at once, a 429 to every send fails
+// it before the deadline, and a send that the gateway holds after a 429 ends at the
+// deadline. Each error is the 429, with its body.
+func TestAReadThatStaysRateLimitedGivesThe429(t *testing.T) {
+	always := func(header string) func(int, http.ResponseWriter, *http.Request) {
+		return func(_ int, w http.ResponseWriter, r *http.Request) { rateLimited(w, r, header) }
+	}
+
+	for _, c := range []struct {
+		name     string
+		deadline time.Duration
+		answer   func(int, http.ResponseWriter, *http.Request)
+		requests int
+		within   time.Duration
+	}{
+		{"a wait past the deadline", time.Minute, always("61"), 1, 10 * time.Second},
+		{"a 429 to every send", 1900 * time.Millisecond, always(""), 2, 1900 * time.Millisecond},
+		{"a send held after a 429", 1900 * time.Millisecond, func(n int, w http.ResponseWriter, r *http.Request) {
+			if n == 0 {
+				rateLimited(w, r, "1")
+
+				return
+			}
+
+			holding(n, w, r)
+		}, 2, 10 * time.Second},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			readDeadline(t, c.deadline)
+			client, counts := answers(t, c.answer)
+
+			began := time.Now()
+			_, err := client.WorkItem(context.Background())
+
+			if took := time.Since(began); took > c.within {
+				t.Errorf("the read took %v, want at most %v", took, c.within)
+			}
+
+			if want := "Try again: over the rate limit."; err == nil || err.Error() != want {
+				t.Errorf("err = %v\nwant  %s", err, want)
+			}
+
+			if requests := counts(); requests != c.requests {
+				t.Errorf("requests = %d, want %d", requests, c.requests)
+			}
+		})
 	}
 }
 

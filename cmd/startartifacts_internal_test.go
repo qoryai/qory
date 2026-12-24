@@ -13,7 +13,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/qoryai/integrations/contracts"
 
@@ -128,6 +130,72 @@ func TestALaunchSnapshotHoldsThePlanAndTheApprovedVersions(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(in, startArtifactsDir, "build-plan", "main", "v2")); !os.IsNotExist(err) {
 		t.Errorf("a session with no plan type has the newest build plan: %v", err)
+	}
+}
+
+// TestALaunchSnapshotOfManyFilesWaitsForTheRateLimit is an approved mockup of 25 files on a
+// gateway that takes 10 requests a second and returns 429 past them: the snapshot has
+// every file.
+func TestALaunchSnapshotOfManyFilesWaitsForTheRateLimit(t *testing.T) {
+	const count = 25
+	name := func(i int) string { return fmt.Sprintf("screen-%02d.html", i) }
+	files := make([]string, count)
+	for i := range files {
+		sum := sha256.Sum256([]byte(name(i)))
+		files[i] = fmt.Sprintf(`{"filename":"%s","content_type":"text/html","size":%d,"sha256":"%s"}`, name(i), len(name(i)), hex.EncodeToString(sum[:]))
+	}
+	index := `{"version":1,"artifacts":[{"type":"mockup","name":"main","stage_id":null,"approved_version":"m1","newest_version":1,"changed_after_approval":false,"versions":[` +
+		`{"id":"m1","number":1,"writer":{"kind":"run","run_id":"r"},"cancelled":false,"withdrawn":false,"stage_id":null,"note":null,"at":"2026-11-22T10:00:00Z","files":[` + strings.Join(files, ",") + `],"approvals":[]}]}]}`
+
+	// The client sends one request at a time, but each comes on a goroutine of the server.
+	var mu sync.Mutex
+	var second time.Time
+	taken, limited := 0, 0
+	allow := func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if now := time.Now(); now.Sub(second) >= time.Second {
+			second, taken = now, 0
+		}
+		if taken == 10 {
+			limited++
+			return false
+		}
+		taken++
+		return true
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !allow() {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			io.WriteString(w, `{"error":"rate_limited"}`)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/artifacts") {
+			io.WriteString(w, index)
+			return
+		}
+		io.WriteString(w, filepath.Base(r.URL.Path))
+	}))
+	t.Cleanup(server.Close)
+	client, err := runapi.New(server.URL+"/v1/runs/r", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	if err := fetchStartArtifacts(t.Context(), client, dir, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	for i := range count {
+		if got, err := os.ReadFile(filepath.Join(dir, "mockup/main/v1", name(i))); err != nil || string(got) != name(i) {
+			t.Errorf("%s: %q, %v", name(i), got, err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if limited == 0 {
+		t.Error("the server limited no request")
 	}
 }
 

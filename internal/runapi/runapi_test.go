@@ -871,6 +871,9 @@ func TestErrorsStartWithTheFix(t *testing.T) {
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			// A 429 waits at least 1 second, so none is sent again.
+			readDeadline(t, time.Second)
+
 			client := serve(t, func(w http.ResponseWriter, r *http.Request) {
 				if c.header != "" {
 					w.Header().Set("Retry-After", c.header)
