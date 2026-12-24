@@ -173,7 +173,7 @@ release may change what an existing document does, and states it under Upgrading
 - Before the push of a write run, qory checks the session's commits for keys: each added or
   changed path, added line, message and header, for the key shapes of Forager's masker, a PEM
   private key and the run's secrets. A key, more than 500 commits or a file over 16 MiB stops
-  the push of every repository, and the run ends `push_key_found`; the line has the kind of
+  the push, and the run ends `push_key_found`; the line has the kind of
   key, the file, the line and the commit, never the key. See [The check for keys before the
   push](docs/run.md#the-check-for-keys-before-the-push).
 - `process.yaml` takes a `qory.process/v2` document: every process of a workspace, each
@@ -3316,6 +3316,8 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- When the check for keys refuses a commit, qory now pushes the commits before it. Before, it
+  pushed none, and the session's finished work stayed on the machine.
 - A run on a work branch now has every commit of the branch since its base. Before, it had
   only the newest one, and a check read an approved commit of the branch as off the branch.
 - A run whose stage has no round limit, such as a stage with no loop, now starts its

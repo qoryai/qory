@@ -160,7 +160,12 @@ func ceiling(dir string) string { return "GIT_CEILING_DIRECTORIES=" + filepath.D
 //
 // After the commit and before the head check, check, when not nil, gets the version that
 // the push leaves when the target lands, [WorkBranch.Version] when it has no new commits.
-// An error of check stops the push and is Push's error: the commits stay local. Then
+// An error of check stops the push and is Push's error: the commits stay local. When it is a
+// [*RefusedCommit], the head of its folder becomes the commit before the refused one, see
+// [WorkBranch.beforeRefused], and check runs again, until it passes. The heads that passed are
+// then pushed, with no merge, and nothing is pushed when that needs a lease or when a folder has
+// no new commit before its refused one. Push's error is still the first error of check, and an
+// error of that push goes to report. After a check that passed at once,
 // [WorkBranch.Merge], when not nil, runs, and the heads, the commits and the version are read
 // again, so a merge commit that it made is pushed, also after a session that left no commit.
 // When Merge fails, the commits from before it are pushed all the same, so the session's work
@@ -169,11 +174,11 @@ func ceiling(dir string) string { return "GIT_CEILING_DIRECTORIES=" + filepath.D
 // merge, with their history.
 //
 // A Push that pushes nothing reads the branch as it stands, see [WorkBranch.Standing].
-func Push(ctx context.Context, dir string, base []string, b *WorkBranch, message string, read, p proxygit.Proxy, agentStopped bool, check func(version []Repository) error, report io.Writer) ([]Repository, error) {
+func Push(ctx context.Context, dir string, base []string, b *WorkBranch, message string, read, p proxygit.Proxy, agentStopped bool, check func(version []Repository) error, report io.Writer) (pushed []Repository, err error) {
 	// A Push that stops before its first push leaves no repository of an earlier Push listed.
 	b.landed, b.recorded, b.pushed, b.standing = nil, nil, nil, nil
 	ctx = hostgit.WithBase(ctx, proxygit.Env(base, nil))
-	dir, err := filepath.Abs(dir)
+	dir, err = filepath.Abs(dir)
 	if err != nil {
 		return nil, local(err)
 	}
@@ -248,15 +253,36 @@ func Push(ctx context.Context, dir string, base []string, b *WorkBranch, message
 		}
 		version = b.withFolder(version, r, heads[i], commits[i])
 	}
+	// refusal is the first error of check, nil for none. Past the loop, the shorter heads passed.
+	var refusal error
 	if check != nil {
-		if err := check(slices.Clone(version)); err != nil {
-			return nil, err
+		refusal = check(slices.Clone(version))
+		for err := refusal; err != nil; err = check(slices.Clone(version)) {
+			i, head := b.beforeRefused(ctx, folders, err)
+			if head == "" {
+				return nil, refusal
+			}
+			r := b.Repositories[i]
+			heads[i], b.Repositories[i].Head = head, head
+			if commits[i], err = runCommits(ctx, stepGit(noRemote, ""), folders[i], r, head); err != nil {
+				return nil, refusal
+			}
+			version = b.withFolder(version, r, head, commits[i])
 		}
 	}
+	if refusal != nil {
+		defer func() {
+			if err != refusal {
+				fmt.Fprintln(report, "qory run: "+strings.TrimPrefix(err.Error(), "qory run: "))
+			}
+			pushed, err = nil, refusal
+		}()
+	}
 	// A merge that fails changes no commit to push: the session's commits are pushed as they
-	// are, by the heads read before it, and the merge's error ends the push after them.
-	var mergeErr error
-	if b.Merge != nil {
+	// are, by the heads read before it, and the merge's error ends the push after them. After a
+	// refusal, no merge runs, since HEAD has the refused commit.
+	mergeErr := refusal
+	if b.Merge != nil && refusal == nil {
 		mergeErr = b.Merge(ctx, dir, base, read)
 	}
 	if b.Merge != nil && mergeErr == nil {
@@ -293,6 +319,10 @@ func Push(ctx context.Context, dir string, base []string, b *WorkBranch, message
 		if err != nil {
 			return nil, err
 		}
+		// The commits before a refused one replace no commit on the branch.
+		if refusal != nil && check.lease != "" {
+			return nil, refusal
+		}
 		leases[i] = check.lease
 	}
 	// movedErr is the end of a listed change request whose push went to its fallback: the
@@ -307,7 +337,7 @@ func Push(ctx context.Context, dir string, base []string, b *WorkBranch, message
 			err = pushTo(ctx, stepGit(&p, ""), readGit, folders[i], b, r, heads[i], leases[i], report)
 		}
 		if r.Listed && !r.Grouped && (moved[i] != nil || errors.As(err, &moved[i])) {
-			heads[i], commits[i], err = b.catchUp(ctx, dir, base, i, folders[i], heads[i], moved[i], read, p, report)
+			heads[i], commits[i], err = b.catchUp(ctx, dir, base, i, folders[i], heads[i], moved[i], refusal != nil, read, p, report)
 			if errors.As(err, new(*movedError)) {
 				movedErr = errors.Join(movedErr, err)
 				continue
@@ -1143,11 +1173,15 @@ func headPast(ctx context.Context, git gitRunner, dir string, r WorkRepository) 
 	if err != nil {
 		return "", fmt.Errorf(textNoCommitLeft, shownPath(r.Path), integration.Printable(exports.HideURLError(err).Error()))
 	}
-	head := strings.TrimSpace(out)
+	return past(ctx, git, dir, r, strings.TrimSpace(out))
+}
+
+// past is [headPast] for the commit head in place of HEAD.
+func past(ctx context.Context, git gitRunner, dir string, r WorkRepository, head string) (string, error) {
 	if head == r.Commit {
 		return "", nil
 	}
-	_, err = git(ctx, dir, "merge-base", "--is-ancestor", r.Commit, head)
+	_, err := git(ctx, dir, "merge-base", "--is-ancestor", r.Commit, head)
 	if ge := (*gitError)(nil); errors.As(err, &ge) && ge.exit == 1 {
 		return "", fmt.Errorf(textNotFastForward, shownPath(r.Path), shortCommit(head), shortCommit(r.Commit))
 	}
@@ -1155,6 +1189,45 @@ func headPast(ctx context.Context, git gitRunner, dir string, r WorkRepository) 
 		return "", fmt.Errorf(textNoHistory, shownPath(r.Path), shortCommit(r.Commit), integration.Printable(exports.HideURLError(err).Error()))
 	}
 	return head, nil
+}
+
+// RefusedCommit is the error of a check of [Push] that refuses one commit of a folder.
+type RefusedCommit struct {
+	// Dir is the folder's [WorkRepository.Dir], and Commit the full id of the commit.
+	Dir, Commit string
+	// Err is the refusal.
+	Err error
+}
+
+// Error is the text of the refusal.
+func (e *RefusedCommit) Error() string { return e.Err.Error() }
+
+// Unwrap is the refusal.
+func (e *RefusedCommit) Unwrap() error { return e.Err }
+
+// beforeRefused is the folder i of the commit that err, a [*RefusedCommit], refuses, and its
+// new head, the first parent of that commit. head is "" for any other error, when that parent is
+// not past the folder's [WorkRepository.Commit], and when git fails.
+// shortcut: commits on another side of a merge than the refused one stay local; walk the
+// history from HEAD when sessions merge branches of their own.
+func (b *WorkBranch) beforeRefused(ctx context.Context, folders []string, err error) (i int, head string) {
+	var refused *RefusedCommit
+	if !errors.As(err, &refused) {
+		return 0, ""
+	}
+	i = slices.IndexFunc(b.Repositories, func(r WorkRepository) bool { return r.Dir == refused.Dir })
+	if i < 0 {
+		return 0, ""
+	}
+	git := stepGit(noRemote, "")
+	out, err := git(ctx, folders[i], "rev-parse", "--verify", refused.Commit+"^1")
+	if err != nil {
+		return 0, ""
+	}
+	if head, err = past(ctx, git, folders[i], b.Repositories[i], strings.TrimSpace(out)); err != nil {
+		return 0, ""
+	}
+	return i, head
 }
 
 // pushTo pushes head of the repository r at dir to the branch of b, as a fast-forward, or,

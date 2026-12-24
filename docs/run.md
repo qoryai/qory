@@ -4322,6 +4322,9 @@ are on <branch>.`:
 - `qory run: Merge <branch> by hand: its new commits conflict with this run's.`: the merge
   has conflicts, and qory aborts it.
 - `qory run: Merge <branch> by hand: it moved again during the push.`
+- `qory run: Merge <branch> by hand: it has new commits.`, then `  The run's commits before the
+  refused one are on <branch>.`: the check for keys refused a commit, so qory merges nothing.
+  This line is in the step's log, and the run ends `push_key_found`.
 - `qory run: Undo the changes to .qory on branch <branch>, then take the work item in again;
   the code is used`, then `  The branch changed .qory after commit <c>. qory keeps the files
   of the run in .qory.`: the new commits on the working folder's branch change `.qory`, and
@@ -4466,8 +4469,9 @@ each read target's checkout as the agent left it: no check, commit or push.
    session's start, qory then checks the commits for keys, see [The check for keys before
    the push](#the-check-for-keys-before-the-push), and their scope, see [The scope check
    before the push](#the-scope-check-before-the-push), on a fresh clone: a failure stops the
-   step before the push. After a session that succeeded, qory then reads, fills and checks the
-   session's outputs with the heads that the push would leave, see [The outputs of a
+   step before the push, except that the commits before one with a key are pushed. After a
+   session that succeeded, qory then reads, fills and checks the session's outputs with the
+   heads that the push would leave, see [The outputs of a
    session](#the-outputs-of-a-session): an output that fails stops the step before any push,
    and the run closes `failed` with the end code `outputs_invalid`.
 5. When `HEAD` is past the commit the run expected, qory checks the head of the branch on the
@@ -9453,8 +9457,18 @@ and runs no scope check.
 
 After qory commits what the agent left, and before the scope check, qory checks the commits
 of each repository that the scope check checks for keys, on the same fresh clone, whatever
-the plan type. A key stops the push of every repository, also when a file is outside the
-plan, and the run ends failed with the end code `push_key_found`. The commits stay local.
+the plan type. The run ends failed with the end code `push_key_found` when a commit has a key,
+also when a file is outside the plan.
+
+qory still pushes the commits before the first one that it refuses, for a key or for a file
+over 16 MiB. The shorter history passes this check and the scope check first, as a whole one
+does. qory then merges no base, and a run that would merge it pushes in its step of kind
+`commit`. The refused commit and those after it stay local. qory pushes nothing in any
+repository when:
+
+- the refused commit is the first new one of its repository;
+- the shorter history fails a check;
+- the push would replace commits of a cancelled run, see [The head check](#the-head-check).
 
 qory checks each commit from the session's start, not included, to the head, except the
 commits of a base version that qory merged, see [The merge of the

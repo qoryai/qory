@@ -208,8 +208,9 @@ func (s *runScope) clone(ctx context.Context, checker *pushcheck.Checker, folder
 
 // keyCheck checks the commits of c for keys, see [preparation.FindKey], with the shapes and
 // the values of [secretmask.Default]: a find, or a limit that the commits pass, stops the push
-// with push_key_found, and a check that fails with repository_check_failed. The line has the
-// kind of the key, never its value, and goes through [secretmask.Default], since a path can
+// with push_key_found, and a check that fails with repository_check_failed. The stop of one
+// commit is a [*preparation.RefusedCommit], so the commits before it are pushed. The line has
+// the kind of the key, never its value, and goes through [secretmask.Default], since a path can
 // have the key.
 func keyCheck(ctx context.Context, c freshClone) error {
 	find, err := preparation.FindKey(ctx, os.Environ(), c.clone, c.r, c.head, secretmask.Default().KeyKind)
@@ -231,7 +232,11 @@ func keyCheck(ctx context.Context, c freshClone) error {
 	default:
 		text = fmt.Sprintf(textKeyInFile, find.Kind, preparation.ShownPath(secretmask.Default().Replace(find.Path)), find.Line, shortCommit(find.Commit))
 	}
-	return &scopeStop{code: contracts.EndCodePushKeyFound, text: secretmask.Default().Replace(text)}
+	stop := &scopeStop{code: contracts.EndCodePushKeyFound, text: secretmask.Default().Replace(text)}
+	if find.Commit == "" {
+		return stop
+	}
+	return &preparation.RefusedCommit{Dir: c.r.Dir, Commit: find.Commit, Err: stop}
 }
 
 // check is the scope check of c, with checker, a copy of the run's checker, nil for none.

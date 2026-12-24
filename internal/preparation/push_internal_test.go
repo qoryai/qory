@@ -1436,3 +1436,38 @@ func TestARefStorageOfAnotherValueStopsThePushStep(t *testing.T) {
 		})
 	}
 }
+
+// TestThePushBeforeARefusedCommitMergesAndReplacesNothing is a check that refuses the second of
+// two commits: the first is pushed, and the merge of the base does not run. On a branch with a
+// cancelled run's commit, which that push would replace with a lease, nothing is pushed.
+func TestThePushBeforeARefusedCommitMergesAndReplacesNothing(t *testing.T) {
+	for name, cancelled := range map[string]bool{"a plain push": false, "a lease": true} {
+		t.Run(name, func(t *testing.T) {
+			dir, b, base := onBranchIn(t, "acme/shop")
+			bare := filepath.Join(base, "acme", "shop.git")
+			want := commitIn(t, dir, "one.txt", "one\n")
+			if cancelled {
+				want = bareCommit(t, bare, b.Ref, b.Repositories[0].Commit, "cancelled")
+				b.Cancelled = []Landed{{System: "git.example.com", Path: "acme/shop", Commit: want}}
+			}
+			second := commitIn(t, dir, "two.txt", "two\n")
+			b.Merge = func(context.Context, string, []string, proxygit.Proxy) error {
+				t.Error("the merge ran")
+				return nil
+			}
+			refusal := &RefusedCommit{Dir: ".", Commit: second, Err: errors.New("refused")}
+			_, report, err := pushChecked(dir, b, true, func([]Repository) error {
+				if b.Repositories[0].Head == second {
+					return refusal
+				}
+				return nil
+			})
+			if err != refusal {
+				t.Errorf("the push: %v, want the refusal", err)
+			}
+			if got := run(t, bare, "rev-parse", b.Ref); got != want {
+				t.Errorf("the branch is at %s, want %s\n%s", got, want, report)
+			}
+		})
+	}
+}
