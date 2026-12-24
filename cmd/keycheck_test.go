@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/qoryai/forager/event"
+	"github.com/qoryai/forager/session"
 	"github.com/qoryai/integrations/contracts"
 )
 
@@ -182,25 +183,57 @@ func commitsKeyThird(t *testing.T, clean *string, refused *[2]string) func(strin
 }
 
 // TestTheCommitsBeforeAKeyArePushed is a session whose third commit has a key: the branch and
-// the report of the push are at the second commit, the forge has no object of the third, and the
-// run ends push_key_found.
+// the report of the push are at the second commit, and the forge has no object of the third. The
+// run ends push_key_found, or timeout after a session that hit the run's time limit.
 func TestTheCommitsBeforeAKeyArePushed(t *testing.T) {
+	timedOut := func() (*session.Result, error) {
+		return &session.Result{State: event.StateCancelled, TimedOut: true, ExitCode: 124}, nil
+	}
+	for name, c := range map[string]struct {
+		result     func() (*session.Result, error)
+		state, why string
+		code       int
+	}{
+		"succeeded": {nil, event.StateFailed, string(contracts.EndCodePushKeyFound), 1},
+		"timed out": {timedOut, event.StateCancelled, event.ReasonTimeout, 124},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPushRepo(t, "write")
+			var clean string
+			var refused [2]string
+			r := p.run(t, commitsKeyThird(t, &clean, &refused), c.result)
+			r.wantsClose(t, c.state, c.code)
+			r.wantsReason(t, c.why)
+			wants(t, r.out, "qory run: Remove the Anthropic key from key.txt, line 1, in commit "+refused[0][:12]+". qory pushes no commit that contains a key.\n")
+			if got := p.branchHead(t); got != clean {
+				t.Errorf("the branch is at %q, want %s\n%s", got, clean, r.log())
+			}
+			if len(p.api.recorded) != 1 || !strings.Contains(p.api.recorded[0], clean) {
+				t.Errorf("the reports of the push are %q, want one with %s", p.api.recorded, clean)
+			}
+			lacksObject(t, p, refused[0])
+			lacksObject(t, p, refused[1])
+			lacksValue(t, r, anthropicKey)
+		})
+	}
+}
+
+// TestACommitThatChangesQoryBeforeAKeyPushesNothing is a session whose first commit adds a file
+// under .qory/ and whose second has a key: nothing is pushed, since the first commit on the
+// branch would stop each later run of the work item.
+func TestACommitThatChangesQoryBeforeAKeyPushesNothing(t *testing.T) {
 	p := newPushRepo(t, "write")
-	var clean string
-	var refused [2]string
-	r := p.run(t, commitsKeyThird(t, &clean, &refused), nil)
-	r.wantsClose(t, event.StateFailed, 1)
-	r.wantsReason(t, string(contracts.EndCodePushKeyFound))
-	wants(t, r.out, "qory run: Remove the Anthropic key from key.txt, line 1, in commit "+refused[0][:12]+". qory pushes no commit that contains a key.\n")
-	if got := p.branchHead(t); got != clean {
-		t.Errorf("the branch is at %q, want %s\n%s", got, clean, r.log())
-	}
-	if len(p.api.recorded) != 1 || !strings.Contains(p.api.recorded[0], clean) {
-		t.Errorf("the reports of the push are %q, want one with %s", p.api.recorded, clean)
-	}
-	lacksObject(t, p, refused[0])
-	lacksObject(t, p, refused[1])
-	lacksValue(t, r, anthropicKey)
+	r := p.run(t, func(dir string) {
+		writeFile(t, filepath.Join(dir, ".qory", "note.md"), "note\n")
+		gitOut(t, dir, "add", "-f", ".qory/note.md")
+		commitAll(t, dir, "Add a note")
+		if gitOut(t, dir, "ls-tree", "HEAD", "--", ".qory") == "" {
+			t.Error("the first commit has no .qory")
+		}
+		writeFile(t, filepath.Join(dir, "key.txt"), anthropicKey+"\n")
+		commitAll(t, dir, "Add a key")
+	}, nil)
+	p.wantsNoPush(t, r, contracts.EndCodePushKeyFound, "qory run: Remove the Anthropic key from key.txt, line 1, in commit ")
 }
 
 // TestAKeyInTheFirstCommitPushesNothing is a session whose first commit has a key and whose
@@ -217,8 +250,8 @@ func TestAKeyInTheFirstCommitPushesNothing(t *testing.T) {
 }
 
 // TestTheCommitsBeforeAKeyPassTheScopeCheck is a session whose third commit has a key, under a
-// scope check that fails the commits before it: the check runs once, at the second commit, and
-// nothing is pushed.
+// scope check that fails the commits before it: the check runs once, at the second commit,
+// nothing is pushed, and the step's log has why.
 func TestTheCommitsBeforeAKeyPassTheScopeCheck(t *testing.T) {
 	docker, log := scopeDocker(t, "exit 1", "one.txt: outside the plan\n")
 	p := scopedRepo(t, docker)
@@ -229,6 +262,8 @@ func TestTheCommitsBeforeAKeyPassTheScopeCheck(t *testing.T) {
 	if got := strings.Count(checkLog(t, log), " --base "+p.first+" "); got != 1 {
 		t.Errorf("%d scope checks ran, want 1", got)
 	}
+	wants(t, r.log(), "qory run: The commits do not pass the scope check of the session's plan, so qory pushed nothing.")
+	wants(t, r.log(), " to "+clean[:12]+".")
 }
 
 // TestTheCommitsBeforeAKeyArePushedInEveryRepository is a run with the folder of a listed change

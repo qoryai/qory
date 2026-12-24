@@ -4469,7 +4469,7 @@ each read target's checkout as the agent left it: no check, commit or push.
    session's start, qory then checks the commits for keys, see [The check for keys before
    the push](#the-check-for-keys-before-the-push), and their scope, see [The scope check
    before the push](#the-scope-check-before-the-push), on a fresh clone: a failure stops the
-   step before the push, except that the commits before one with a key are pushed. After a
+   step before the push, except that the commits before a refused one are pushed. After a
    session that succeeded, qory then reads, fills and checks the session's outputs with the
    heads that the push would leave, see [The outputs of a
    session](#the-outputs-of-a-session): an output that fails stops the step before any push,
@@ -9467,8 +9467,9 @@ does. qory then merges no base, and a run that would merge it pushes in its step
 repository when:
 
 - the refused commit is the first new one of its repository;
-- the shorter history fails a check;
-- the push would replace commits of a cancelled run, see [The head check](#the-head-check).
+- the shorter history fails a check: the reason is in the step's log;
+- the last commit before the refused one has another `.qory` than the one that qory keeps on the
+  branch, which would stop each later run of the work item.
 
 qory checks each commit from the session's start, not included, to the head, except the
 commits of a base version that qory merged, see [The merge of the

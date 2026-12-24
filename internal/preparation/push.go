@@ -163,9 +163,9 @@ func ceiling(dir string) string { return "GIT_CEILING_DIRECTORIES=" + filepath.D
 // An error of check stops the push and is Push's error: the commits stay local. When it is a
 // [*RefusedCommit], the head of its folder becomes the commit before the refused one, see
 // [WorkBranch.beforeRefused], and check runs again, until it passes. The heads that passed are
-// then pushed, with no merge, and nothing is pushed when that needs a lease or when a folder has
-// no new commit before its refused one. Push's error is still the first error of check, and an
-// error of that push goes to report. After a check that passed at once,
+// then pushed, with no merge. Nothing is pushed when a folder has no such commit, or when check
+// stops with any other error. Push's error is still the first error of check, and a later error
+// goes to report, with the first one when ctx ended. After a check that passed at once,
 // [WorkBranch.Merge], when not nil, runs, and the heads, the commits and the version are read
 // again, so a merge commit that it made is pushed, also after a session that left no commit.
 // When Merge fails, the commits from before it are pushed all the same, so the session's work
@@ -255,28 +255,34 @@ func Push(ctx context.Context, dir string, base []string, b *WorkBranch, message
 	}
 	// refusal is the first error of check, nil for none. Past the loop, the shorter heads passed.
 	var refusal error
+	defer func() {
+		if refusal == nil {
+			return
+		}
+		later := err
+		pushed, err = nil, refusal
+		// A run whose context ended prints what ended it in place of Push's error.
+		if ctx.Err() != nil {
+			fmt.Fprintln(report, "qory run: "+strings.TrimPrefix(refusal.Error(), "qory run: "))
+		}
+		if later != refusal {
+			fmt.Fprintln(report, "qory run: "+strings.TrimPrefix(later.Error(), "qory run: "))
+		}
+	}()
 	if check != nil {
 		refusal = check(slices.Clone(version))
 		for err := refusal; err != nil; err = check(slices.Clone(version)) {
 			i, head := b.beforeRefused(ctx, folders, err)
 			if head == "" {
-				return nil, refusal
+				return nil, err
 			}
 			r := b.Repositories[i]
 			heads[i], b.Repositories[i].Head = head, head
 			if commits[i], err = runCommits(ctx, stepGit(noRemote, ""), folders[i], r, head); err != nil {
-				return nil, refusal
+				return nil, listFailed(true, r, r.Start, head, err)
 			}
 			version = b.withFolder(version, r, head, commits[i])
 		}
-	}
-	if refusal != nil {
-		defer func() {
-			if err != refusal {
-				fmt.Fprintln(report, "qory run: "+strings.TrimPrefix(err.Error(), "qory run: "))
-			}
-			pushed, err = nil, refusal
-		}()
 	}
 	// A merge that fails changes no commit to push: the session's commits are pushed as they
 	// are, by the heads read before it, and the merge's error ends the push after them. After a
@@ -318,10 +324,6 @@ func Push(ctx context.Context, dir string, base []string, b *WorkBranch, message
 		}
 		if err != nil {
 			return nil, err
-		}
-		// The commits before a refused one replace no commit on the branch.
-		if refusal != nil && check.lease != "" {
-			return nil, refusal
 		}
 		leases[i] = check.lease
 	}
@@ -1207,7 +1209,8 @@ func (e *RefusedCommit) Unwrap() error { return e.Err }
 
 // beforeRefused is the folder i of the commit that err, a [*RefusedCommit], refuses, and its
 // new head, the first parent of that commit. head is "" for any other error, when that parent is
-// not past the folder's [WorkRepository.Commit], and when git fails.
+// not past the folder's [WorkRepository.Commit], when its .qory is another than [commitLeft]
+// keeps, which would stop each later run of the work item, and when git fails.
 // shortcut: commits on another side of a merge than the refused one stay local; walk the
 // history from HEAD when sessions merge branches of their own.
 func (b *WorkBranch) beforeRefused(ctx context.Context, folders []string, err error) (i int, head string) {
@@ -1224,7 +1227,11 @@ func (b *WorkBranch) beforeRefused(ctx context.Context, folders []string, err er
 	if err != nil {
 		return 0, ""
 	}
-	if head, err = past(ctx, git, folders[i], b.Repositories[i], strings.TrimSpace(out)); err != nil {
+	r := b.Repositories[i]
+	if head, err = past(ctx, git, folders[i], r, strings.TrimSpace(out)); err != nil || head == "" {
+		return 0, ""
+	}
+	if same, err := sameQory(ctx, git, folders[i], cmp.Or(r.qoryAt, r.Commit), head); err != nil || !same {
 		return 0, ""
 	}
 	return i, head
