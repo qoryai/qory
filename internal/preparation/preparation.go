@@ -9,7 +9,8 @@
 // empty git working tree, at the head of its default branch, or at a commit with [RunAt],
 // and each further one under .qory/repositories, every request through the run's host
 // proxy, which adds what a host needs, so no token is on the machine or in git's
-// configuration. Every fetch is at depth one, over https alone, with no credential helper
+// configuration. Every fetch is at depth one, but the work branch's history back to its
+// base, see [fetchBranchHistory], over https alone, with no credential helper
 // and no prompt, as package [proxygit] sets git up.
 //
 // In a container of the run's image, the setup container or the agent's, qory run prepare
@@ -26,6 +27,7 @@ package preparation
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -342,6 +344,31 @@ func FetchCommit(ctx context.Context, dir string, base []string, system, path, c
 	return nil
 }
 
+// branchHistoryStep and branchHistoryLimit are the commits that each fetch of
+// [fetchBranchHistory] adds below the branch's start commit, and the most that it fetches
+// below it in all. Variables for the tests.
+var branchHistoryStep, branchHistoryLimit = 100, 2000
+
+// fetchBranchHistory fetches into dir, the working folder that [fetchTargetBranch] fetched
+// at depth one, the history of the branch b from its start commit down to [WorkBranch.Base],
+// see [FetchHistory]: the harness reads a commit of the branch that is not there as a commit
+// of another branch. A branch with no base, no start commit or no commits of its own fetches
+// nothing, and a base that is not found within branchHistoryLimit commits stops nothing.
+// shortcut: it stops once the base is in the history, so a branch that merged its base
+// before can miss its commits below that merge that are more than branchHistoryStep commits
+// down; replace it when a run misses one.
+func fetchBranchHistory(ctx context.Context, dir string, base []string, b *WorkBranch, p proxygit.Proxy) error {
+	r := b.Repositories[0]
+	r.Commit = strings.ToLower(cmp.Or(r.listedHead, b.CommitOf(b.system, r.Path)))
+	if b.Base == nil || r.Commit == "" || r.Commit == b.Base.Commit {
+		return nil
+	}
+	if _, err := FetchHistory(ctx, dir, base, b, r, p, branchHistoryStep, branchHistoryLimit, b.Base.Commit); err != nil {
+		return fmt.Errorf("%w; the code is used", err)
+	}
+	return nil
+}
+
 // RunPrebuild is [RunAt] for the build of the image of a run's target from a run code, of
 // the target at, at the head of its default branch: it fetches the target's repository
 // alone, and a stop has the line of [Target.stop] for a run from a run code.
@@ -416,6 +443,9 @@ func fetchRepositories(ctx context.Context, dir string, base []string, getenv fu
 			branch.system = system
 			branch.Repositories = []WorkRepository{{Path: paths[0], Dir: ".", Commit: strings.TrimSpace(head), DefaultBranch: defaultName}}
 			if err := fetchTargetBranch(ctx, g, dir, system, paths[0], strings.TrimSpace(head), at.Listed, branch, report); err != nil {
+				return false, err
+			}
+			if err := fetchBranchHistory(ctx, dir, base, branch, p); err != nil {
 				return false, err
 			}
 		}

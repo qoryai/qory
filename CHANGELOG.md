@@ -3316,6 +3316,8 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- A run on a work branch now has every commit of the branch since its base. Before, it had
+  only the newest one, and a check read an approved commit of the branch as off the branch.
 - A run whose stage has no round limit, such as a stage with no loop, now starts its
   reviews and records its findings. Before, the review stopped.
 - A run keeps its inputs, step clones and review copies in `<cache>/qory/tmp`, not in the

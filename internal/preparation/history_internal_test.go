@@ -194,6 +194,23 @@ func TestFetchHistoryStopsOnAFailedFetch(t *testing.T) {
 	}
 }
 
+// TestAFailedFetchOfTheBranchHistoryStopsTheRun is the fetch of a branch's history down to its
+// base from a repository that is gone: the stop has FetchHistory's text and the code is used.
+func TestAFailedFetchOfTheBranchHistoryStopsTheRun(t *testing.T) {
+	dir, b, base, added := historyCheckout(t, "acme/shop", 4)
+	shop := added["acme/shop"]
+	b.Version, b.Base = versionOf("acme/shop", shop[3]), &BranchBase{Commit: shop[0]}
+	if err := os.Rename(filepath.Join(base, "acme", "shop.git"), filepath.Join(base, "acme", "gone.git")); err != nil {
+		t.Fatal(err)
+	}
+	err := fetchBranchHistory(context.Background(), dir, os.Environ(), b, testProxy)
+	want := "Take the work item in again: the fetch of the history of repository acme/shop failed.\n" +
+		"  git fetch below commit " + shop[3][:12] + " from git.example.com failed: "
+	if err == nil || !strings.HasPrefix(err.Error(), want) || !strings.HasSuffix(err.Error(), "; the code is used") {
+		t.Errorf("got %v\nwant the prefix %s and the end ; the code is used", err, want)
+	}
+}
+
 // TestFetchHistoryFromABranchCommitAboveTheTargetVersion is Verify's checkout: the run
 // starts at a commit of the work item's branch, one above the target version, which is the
 // fifth of ten commits on main. A base and a lock's commit below the target version become
@@ -202,6 +219,10 @@ func TestFetchHistoryFromABranchCommitAboveTheTargetVersion(t *testing.T) {
 	needGit(t)
 	base, added := longRemotes(t, "acme/shop", 10)
 	shop := added["acme/shop"]
+	// The fetch of the branch's history takes one commit, its base, and leaves the rest.
+	old := branchHistoryStep
+	branchHistoryStep = 1
+	t.Cleanup(func() { branchHistoryStep = old })
 	head := branchCommit(t, base, "acme/shop", shop[4], func(work string) {
 		write(t, filepath.Join(work, "branch.txt"), "branch\n")
 	})
@@ -288,5 +309,79 @@ func TestFetchHistoryStopsWhenAFurtherHeadMovedOnProtocolZero(t *testing.T) {
 		"  git fetch below commit " + lib.Commit[:12] + " from git.example.com failed: "
 	if missing != "" || err == nil || !strings.HasPrefix(err.Error(), want) || !strings.Contains(err.Error(), "unadvertised object") {
 		t.Errorf("got %q, %v\nwant the prefix %s and git's line on an unadvertised object", missing, err, want)
+	}
+}
+
+// branchPast is acme/shop with qory/wi_1 five commits above the first commit of main, and,
+// when moved is true, a second commit on main. It sets [branchHistoryStep] to 2, so the fetch
+// of the branch's history takes several steps, and returns the first commit of main, the
+// oldest and the newest commit of the branch, and main's head.
+func branchPast(t *testing.T, moved bool) (root, oldest, draft, tip string) {
+	t.Helper()
+	old := branchHistoryStep
+	branchHistoryStep = 2
+	t.Cleanup(func() { branchHistoryStep = old })
+	_, id := mergeRemote(t, func(g *graph) {
+		first := g.commit("main", map[string]string{"a.txt": "0\n"})
+		g.chain("qory/wi_1", first, 5, "b.txt")
+		if moved {
+			g.commit("main", map[string]string{"a.txt": "1\n"}, first)
+		}
+	})
+	tip = id(1)
+	if moved {
+		tip = id(7)
+	}
+	return id(1), id(2), id(6), tip
+}
+
+// TestTheWorkingFolderHasTheBranchDownToItsBase is a branch five commits above its base: after
+// the fetch, its oldest commit is in the history of HEAD of the working folder, whether main
+// moved or not.
+func TestTheWorkingFolderHasTheBranchDownToItsBase(t *testing.T) {
+	for name, moved := range map[string]bool{"main moved": true, "main at the base": false} {
+		t.Run(name, func(t *testing.T) {
+			root, oldest, draft, tip := branchPast(t, moved)
+			dir, b := mergeCheckout(t, tip, draft)
+			if b.Base == nil || b.Base.Commit != root {
+				t.Fatalf("the base is %+v, want %s", b.Base, root)
+			}
+			if !isAncestor(t, dir, oldest) {
+				t.Errorf("the oldest commit %s of the branch is not in the history of HEAD", oldest)
+			}
+		})
+	}
+}
+
+// TestTheWorkingFolderKeepsTheBranchAfterTheBaseStep is the branch of
+// [TestTheWorkingFolderHasTheBranchDownToItsBase] after [MergeBase]: a merge of main's new
+// head, a branch that is current, and a base branch that is gone at the forge. Each leaves the
+// oldest commit of the branch in the history of HEAD.
+func TestTheWorkingFolderKeepsTheBranchAfterTheBaseStep(t *testing.T) {
+	for name, c := range map[string]struct {
+		moved, gone bool
+		want        MergeState
+	}{
+		"merged":  {moved: true, want: MergeMerged},
+		"current": {want: MergeCurrent},
+		"no base": {gone: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, oldest, draft, tip := branchPast(t, c.moved)
+			dir, b := mergeCheckout(t, root, draft)
+			if c.gone {
+				run(t, filepath.Join(filepath.FromSlash(strings.TrimPrefix(baseURL, "file://")), "acme", "shop.git"), "update-ref", "-d", "refs/heads/main")
+			}
+			got, err := mergeBase(dir, b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.State != c.want {
+				t.Fatalf("the state is %v, want %v; main's head is %s", got.State, c.want, tip)
+			}
+			if !isAncestor(t, dir, oldest) {
+				t.Errorf("the oldest commit %s of the branch is not in the history of HEAD", oldest)
+			}
+		})
 	}
 }
