@@ -366,10 +366,10 @@ func TestQorySendsTheVerdictOfTheReviewAfterVerify(t *testing.T) {
 			return verificationFor(head, metRow+`,{"criterion":"ac-2","state":"person","proof":[{"type":"screenshot","file":"scenario-1-step-2.png"}]}`, "")
 		}, 5, 0, "", "passed", nil},
 		{"a criterion of the criteria that the verification leaves out", allMet, 5, 0, "", "changes-requested",
-			[]string{"locked-checks: Acceptance criterion ac-2 was not verified."}},
+			[]string{"locked-checks: AC-2 was not verified."}},
 		{"a row that is not met", func(head string) []byte {
 			return verificationFor(head, metRow+`,{"criterion":"ac-2","state":"not_met","evidence":"The locked check failed: exit 1."}`, "")
-		}, 0, 0, "", "changes-requested", []string{"locked-checks: Acceptance criterion ac-2 is not met."}},
+		}, 0, 0, "", "changes-requested", []string{"locked-checks: AC-2 is not met."}},
 		{"a failed scenario", func(head string) []byte {
 			return verificationFor(head, metRow, `{"scenario":"scenario-2","cause":"The page showed an error."}`)
 		}, 0, 0, "", "changes-requested", []string{"demo-evidence: Demo scenario-2 failed."}},
@@ -421,7 +421,7 @@ func TestTheFindingsOfAVerifyRoundCloseInTheNextRound(t *testing.T) {
 	t.Run("round 1", func(t *testing.T) {
 		r, _, p, _, _ := verifyReviewRun(t, l, verifyReview{verification: failing})
 		r.wantsClose(t, event.StateSucceeded, 0)
-		want := []string{"locked-checks: Acceptance criterion ac-1 is not met.", "demo-evidence: Demo scenario-1 failed."}
+		want := []string{"locked-checks: AC-1 is not met.", "demo-evidence: Demo scenario-1 failed."}
 		if got := l.points(); !slices.Equal(got, want) {
 			t.Fatalf("the raises are %q, want %q", got, want)
 		}
@@ -1200,7 +1200,7 @@ func TestVerifyRunsNoStepsWhenNoCriterionNeedsATest(t *testing.T) {
 		}}},
 		"a demo and a person": {v: verifyReview{criteriaDoc: demoCriteria, verification: func(head string) []byte { return verificationFor(head, both, "") }}},
 		"a criterion left out": {v: verifyReview{criteriaDoc: demoCriteria, verification: allMet},
-			points: []string{"locked-checks: Acceptance criterion ac-2 was not verified."}},
+			points: []string{"locked-checks: AC-2 was not verified."}},
 		"another version": {v: verifyReview{criteriaDoc: demoCriteria, verification: func(head string) []byte { return verificationOn(head, 2, both, "") }},
 			points: []string{"verification: " + "Verify stored no verification of the newest acceptance criteria."}},
 		"a criterion for tests": {v: verifyReview{verification: allMet}, steps: 1},
