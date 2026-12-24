@@ -1436,3 +1436,64 @@ func TestARefStorageOfAnotherValueStopsThePushStep(t *testing.T) {
 		})
 	}
 }
+
+// TestThePushBeforeARefusedCommitMergesNothing is a check that refuses the second of two
+// commits: the first is pushed, also in place of a cancelled run's commit, with a lease, as in
+// any push, and the merge of the base does not run.
+func TestThePushBeforeARefusedCommitMergesNothing(t *testing.T) {
+	for name, cancelled := range map[string]bool{"a plain push": false, "a lease": true} {
+		t.Run(name, func(t *testing.T) {
+			dir, b, base := onBranchIn(t, "acme/shop")
+			bare := filepath.Join(base, "acme", "shop.git")
+			want := commitIn(t, dir, "one.txt", "one\n")
+			if cancelled {
+				old := bareCommit(t, bare, b.Ref, b.Repositories[0].Commit, "cancelled")
+				b.Cancelled = []Landed{{System: "git.example.com", Path: "acme/shop", Commit: old}}
+			}
+			second := commitIn(t, dir, "two.txt", "two\n")
+			b.Merge = func(context.Context, string, []string, proxygit.Proxy) error {
+				t.Error("the merge ran")
+				return nil
+			}
+			refusal := &RefusedCommit{Dir: ".", Commit: second, Err: errors.New("refused")}
+			_, report, err := pushChecked(dir, b, true, func([]Repository) error {
+				if b.Repositories[0].Head == second {
+					return refusal
+				}
+				return nil
+			})
+			if err != refusal {
+				t.Errorf("the push: %v, want the refusal", err)
+			}
+			if got := run(t, bare, "rev-parse", b.Ref); got != want {
+				t.Errorf("the branch is at %s, want %s\n%s", got, want, report)
+			}
+		})
+	}
+}
+
+// TestAStopDuringTheSecondCheckKeepsTheRefusal is a context that ends while the check runs on
+// the commits before a refused one: nothing is pushed, the report has the refusal and what
+// stopped the check, and the error is the refusal.
+func TestAStopDuringTheSecondCheckKeepsTheRefusal(t *testing.T) {
+	dir, b, base := onBranchIn(t, "acme/shop")
+	commitIn(t, dir, "one.txt", "one\n")
+	second := commitIn(t, dir, "two.txt", "two\n")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	refusal := &RefusedCommit{Dir: ".", Commit: second, Err: errors.New("refused")}
+	var report strings.Builder
+	_, err := Push(ctx, dir, os.Environ(), b, "Changes left", testProxy, testProxy, true, func([]Repository) error {
+		if b.Repositories[0].Head == second {
+			return refusal
+		}
+		cancel()
+		return errors.New("the check stopped")
+	}, &report)
+	if want := "qory run: refused\nqory run: the check stopped\n"; err != refusal || report.String() != want {
+		t.Errorf("the push: %v, want the refusal; it printed %q, want %q", err, report.String(), want)
+	}
+	if got := run(t, filepath.Join(base, "acme", "shop.git"), "for-each-ref", "refs/heads/"+b.Ref); got != "" {
+		t.Errorf("the forge has the branch: %s", got)
+	}
+}

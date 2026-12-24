@@ -310,8 +310,10 @@ const (
 	textMovedMerged   = "qory run: merged the new commits on %s and pushed again."
 	textMovedConflict = "qory run: Merge %s by hand: its new commits conflict with this run's."
 	textMovedAgain    = "qory run: Merge %s by hand: it moved again during the push."
+	textMovedRefused  = "qory run: Merge %s by hand: it has new commits."
 	textListedGone    = "qory run: Push branch %s again, then merge this run's commits into it: the branch is gone."
 	textOnFallback    = "\n  The run's commits are on %s."
+	textCleanFallback = "\n  The run's commits before the refused one are on %s."
 )
 
 // caughtUp runs after [WorkBranch.catchUp] merged a moved branch, before it pushes again: a
@@ -336,12 +338,13 @@ func (e *movedError) Unwrap() error { return e.changed }
 // head into the folder, as [MergeBase] merges a base, and pushes once more, plainly. It
 // returns the commit it pushed and the run's commits up to it, which leave out the person's.
 // A branch that is gone, a merge with conflicts, a merge of the base left open, new commits
-// that change .qory of the working folder ([textQoryChanged]), or a second refusal pushes
+// that change .qory of the working folder ([textQoryChanged]), a second refusal, or refused, a
+// check of [Push] that refused a commit past head, which a merge into HEAD would push, pushes
 // head to the folder's fallback branch instead, [WorkBranch.FallbackOf], and is a
 // [*movedError]; a merge with conflicts is aborted first. A folder with a shallow
 // history fetches all of it first, so the forge takes the new branch even when the person's
 // commits are on no branch there anymore. [safeFolder] checks the folder first.
-func (b *WorkBranch) catchUp(ctx context.Context, dir string, base []string, i int, folder, head string, changed *HeadChanged, read, p proxygit.Proxy, report io.Writer) (string, []Commit, error) {
+func (b *WorkBranch) catchUp(ctx context.Context, dir string, base []string, i int, folder, head string, changed *HeadChanged, refused bool, read, p proxygit.Proxy, report io.Writer) (string, []Commit, error) {
 	r := b.Repositories[i]
 	ref := b.RefOf(r)
 	// The push to the fallback branch runs git in the folder with no merge before it.
@@ -367,11 +370,18 @@ func (b *WorkBranch) catchUp(ctx context.Context, dir string, base []string, i i
 			collection = b.Collection
 		}
 		b.landed = append(b.landed, Landed{System: b.system, Path: r.Path, Commit: head, Collection: collection, WritePath: to})
-		moved.text += fmt.Sprintf(textOnFallback, shownPath(to))
+		on := textOnFallback
+		if refused {
+			on = textCleanFallback
+		}
+		moved.text += fmt.Sprintf(on, shownPath(to))
 		return "", nil, moved
 	}
 	if changed.Head == "" {
 		return fallback(textListedGone)
+	}
+	if refused {
+		return fallback(textMovedRefused)
 	}
 	if r.conflict.open {
 		return fallback(textMovedConflict)

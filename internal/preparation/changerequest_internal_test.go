@@ -845,7 +845,7 @@ func TestALinkOnTheWayToAChangeRequestsFolderStopsEveryGit(t *testing.T) {
 			stops("the push", err)
 			_, err = MergeFolder(ctx, dir, os.Environ(), b, 1, testProxy)
 			stops("the merge of the base", err)
-			_, _, err = b.catchUp(ctx, dir, os.Environ(), 1, folder, start, &HeadChanged{}, testProxy, testProxy, new(strings.Builder))
+			_, _, err = b.catchUp(ctx, dir, os.Environ(), 1, folder, start, &HeadChanged{}, false, testProxy, testProxy, new(strings.Builder))
 			stops("the merge of a branch that moved", err)
 			b.Repositories[1].conflict.open = true
 			stops("the abort", abortIn(ctx, dir, os.Environ(), b, 1))
