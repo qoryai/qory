@@ -528,14 +528,15 @@ release may change what an existing document does, and states it under Upgrading
   when no blocking finding of the stage is open, `changes-requested` otherwise. The round
   has one blocking finding for each cause in Verify's result: `Verify stored no
   verification for this commit.`, or `The stage has no verification of this commit that
-  qory can read.` with the cause, `Acceptance criterion <id> is not met.`, `Acceptance
-  criterion <id> was not verified.`, `Demo <id> failed.`, and one for each locked check of
-  the first pass that did not succeed, such as `Locked check <id> failed with exit status
-  <n>.` or `Locked check <id> was stopped by signal <name>.`. A verification whose
-  `matrix` is empty counts as one that qory cannot read. A finding of a criterion closes
-  only when `matrix` has the criterion as `met` or `person`; the others close as fixed in
-  a later round that no longer has their cause. A review session that recorded a verdict
-  and left no report gets no round and none of these findings.
+  qory can read.` with the cause, `<ID> is not met.` or `<ID> was not verified.`
+  (`<ID>` is the criterion's id in upper case, such as `AC-1`), `Demo <id> failed.`, and
+  one for each locked check of the first pass that did not succeed, such as `Locked check
+  <id> failed with exit status <n>.` or `Locked check <id> was stopped by signal
+  <name>.`. A verification whose `matrix` is empty counts as one that qory cannot read. A
+  finding of a criterion closes only when `matrix` has the criterion as `met` or `person`;
+  the others close as fixed in a later round that no longer has their cause. A review
+  session that recorded a verdict and left no report gets no round and none of these
+  findings.
 - A finding of a criterion that is not met has [its
   cause](docs/run.md#the-cause-of-a-criterion-that-is-not-met) in its proof.
 - In a run with steps before the session, qory judges each acceptance criterion from the
@@ -544,9 +545,9 @@ release may change what an existing document does, and states it under Upgrading
   `ac-3-1`. A push of a `verification` that has as `met` a criterion with a step that did
   not succeed is refused: `Change the state of <id> in the verification from met to
   not_met, and push again.`, with the step's cause on the next line. The review after
-  Verify raises `Acceptance criterion <id> is not met.` for such a criterion, also when
-  the stage's verification is an earlier run's. A criterion with no
-  step, such as one that a demo checks, is not checked. See [The steps before the
+  Verify raises `<ID> is not met.` for such a criterion, also when the stage's
+  verification is an earlier run's. A criterion with no step, such as one that a demo
+  checks, is not checked. See [The steps before the
   session](docs/run.md#the-steps-before-the-session).
 - `contracts/harness/v1/verification.schema.json` requires `failed_scenarios`: each demo
   scenario that failed, with the cause, and an empty array when none failed.
@@ -3448,9 +3449,9 @@ release may change what an existing document does, and states it under Upgrading
   blocking finding `The acceptance criteria could not be read.` See
   [A review after Verify](docs/run.md#a-review-after-verify).
 - A criterion of those acceptance criteria that a verification leaves out raises the
-  blocking finding `Acceptance criterion <id> was not verified.` A verification that left
-  a criterion out could pass. The finding of a criterion that the criteria no longer have,
-  or have removed, closes; it stayed open.
+  blocking finding `<ID> was not verified.`, such as `AC-1 was not verified.` A
+  verification that left a criterion out could pass. The finding of a criterion that the
+  criteria no longer have, or have removed, closes; it stayed open.
 - A review session that records a verdict and leaves no report gets its round: its
   findings, such as those of the verification and the locked checks, are raised and
   closed. qory posted nothing for it, so findings that no longer held stayed open.

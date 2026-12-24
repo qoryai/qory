@@ -64,8 +64,8 @@ func TestReadVerificationCountsOnlyAVerificationOfTheCommit(t *testing.T) {
 		t.Fatalf("got %d failures, the judged criteria %v and the cause %q, want 2, ac-1 met and none", len(failures), judged, cause)
 	}
 	want := []verificationFailure{
-		{sourceCriterion, "ac-2", checkText{point: "Acceptance criterion ac-2 is not met.", problem: "The check failed: exit 1.",
-			fix: "Change the work so that the check of ac-2 passes, then push the change."}},
+		{sourceCriterion, "ac-2", checkText{point: "AC-2 is not met.", problem: "The check failed: exit 1.",
+			fix: "Change the work so that the check of AC-2 passes, then push the change."}},
 		{sourceScenario, "scenario-2", checkText{point: "Demo scenario-2 failed.", problem: "The page showed an error.",
 			fix: "Fix the cause, then push the change so that scenario-2 runs on the new commit."}},
 	}
@@ -178,10 +178,10 @@ func TestACriterionThatTheVerificationLeavesOutIsNotVerified(t *testing.T) {
 	data := verificationOf(verifiedCommit, `{"criterion":"ac-1","state":"met","evidence":"ok"},{"criterion":"ac-3","state":"not_met","evidence":"no service"}`, "")
 	failures, judged, _, cause := readVerification(data, verifiedCommit, criteria)
 	want := []verificationFailure{
-		{sourceCriterion, "ac-3", checkText{point: "Acceptance criterion ac-3 is not met.", problem: "no service",
-			fix: "Change the work so that the check of ac-3 passes, then push the change."}},
-		{sourceCriterion, "ac-2", checkText{point: "Acceptance criterion ac-2 was not verified.", problem: "The verification does not list it.",
-			fix: "Start the stage again from the work item so that Verify checks ac-2."}},
+		{sourceCriterion, "ac-3", checkText{point: "AC-3 is not met.", problem: "no service",
+			fix: "Change the work so that the check of AC-3 passes, then push the change."}},
+		{sourceCriterion, "ac-2", checkText{point: "AC-2 was not verified.", problem: "The verification does not list it.",
+			fix: "Start the stage again from the work item so that Verify checks AC-2."}},
 	}
 	if cause != "" || judged["ac-1"] != "met" || !slices.Equal(failures, want) {
 		t.Errorf("got %+v, %v and the cause %q, want %+v", failures, judged, cause, want)
@@ -464,7 +464,7 @@ func TestTheStepsOfTheRunOutrankAnOlderMet(t *testing.T) {
 	if got, want := shownEvents(events), []string{"raise locked-checks criterion/ac-1"}; !slices.Equal(got, want) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
-	if e := events[0]; e.Severity != "blocking" || e.Point != "Acceptance criterion ac-1 is not met." || e.Problem != notMet["ac-1"] || e.Proof != causes["ac-1"] {
+	if e := events[0]; e.Severity != "blocking" || e.Point != "AC-1 is not met." || e.Problem != notMet["ac-1"] || e.Proof != causes["ac-1"] {
 		t.Errorf("the raise is %+v", e)
 	}
 	f1 := openFinding("f1", sourceCriterion, "ac-1")

@@ -8988,11 +8988,13 @@ them open:
 | The stage stored no verification | check `verification` | `verification` | `Verify stored no verification for this commit.` |
 | The newest verification of the stage is one that qory cannot read as a verification of the commit, see the list after this table | check `verification` | `verification` | `The stage has no verification of this commit that qory can read.` |
 | The newest verification of the stage has a `criteria_version` other than the version of the acceptance criteria that the run reads, see the paragraph after the list | check `verification` | `verification` | `Verify stored no verification of the newest acceptance criteria.` |
-| A row of `matrix` has the state `not_met` | criterion `<id>` | `locked-checks` | `Acceptance criterion <id> is not met.` |
+| A row of `matrix` has the state `not_met` | criterion `<id>` | `locked-checks` | `<ID> is not met.` |
 | qory cannot read the file of the acceptance criteria that the run reads, see the paragraph after the list | check `verification` | `verification` | `The acceptance criteria could not be read.` |
-| A criterion of the acceptance criteria that the run reads, not removed, is not in `matrix` | criterion `<id>` | `locked-checks` | `Acceptance criterion <id> was not verified.` |
+| A criterion of the acceptance criteria that the run reads, not removed, is not in `matrix` | criterion `<id>` | `locked-checks` | `<ID> was not verified.` |
 | A scenario is in `failed_scenarios` | scenario `<id>` | `demo-evidence` | `Demo <id> failed.` |
 | A locked check of the first pass did not succeed, see the second list | check `locked-check-<step id>` | `locked-checks` | see the list |
+
+`<ID>` is the criterion's id in upper case, such as `AC-1`.
 
 A row of `matrix` with the state `person` raises no finding, as a person judges it.
 
@@ -9026,12 +9028,12 @@ A finding of the check `verification` closes as fixed when the stage has a verif
 the commit and of that version of the criteria. A finding of a criterion closes when
 `matrix` has the criterion as `met` or `person`, or when that version no longer has the
 criterion or has it removed. A criterion that this run's steps have as not met gets
-`Acceptance criterion <id> is not met.` whatever the verification records, also one of an
-earlier run (see **The judgement of the criteria** in [The steps before the
+`<ID> is not met.` whatever the verification records, also one of an earlier run
+(see **The judgement of the criteria** in [The steps before the
 session](#the-steps-before-the-session)). Its problem is the row's evidence when `matrix`
 lists it as `not_met`, and the point of the first step that did not succeed when `matrix`
-lists it otherwise. A criterion that `matrix` leaves out gets `Acceptance criterion <id>
-was not verified.` instead. Either finding's proof has the step's cause, for Build, see
+lists it otherwise. A criterion that `matrix` leaves out gets `<ID> was not verified.`
+instead. Either finding's proof has the step's cause, for Build, see
 [The cause of a criterion that is not met](#the-cause-of-a-criterion-that-is-not-met). While a later verification leaves
 another criterion out, qory repeats its finding. A finding of a scenario closes when
 `failed_scenarios` no longer has the scenario.

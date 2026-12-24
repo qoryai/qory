@@ -179,10 +179,11 @@ func readVerification(data []byte, commit string, criteria criteriaVersion) (fai
 		case row.State == "met", row.State == "person":
 			judged[row.Criterion] = row.State
 		case row.State == "not_met":
+			shown := strings.ToUpper(row.Criterion)
 			failures = append(failures, verificationFailure{sourceCriterion, row.Criterion, checkText{
-				point:   fmt.Sprintf("Acceptance criterion %s is not met.", row.Criterion),
+				point:   fmt.Sprintf("%s is not met.", shown),
 				problem: row.Evidence,
-				fix:     fmt.Sprintf("Change the work so that the check of %s passes, then push the change.", row.Criterion),
+				fix:     fmt.Sprintf("Change the work so that the check of %s passes, then push the change.", shown),
 			}})
 		default:
 			return unread(fmt.Sprintf("The newest verification has the state %s for %s, and a state is met, not_met or person.", strconv.Quote(row.State), row.Criterion))
@@ -194,10 +195,11 @@ func readVerification(data []byte, commit string, criteria criteriaVersion) (fai
 	}
 	for _, id := range criteria.ids {
 		if !listed[id] {
+			shown := strings.ToUpper(id)
 			failures = append(failures, verificationFailure{sourceCriterion, id, checkText{
-				point:   fmt.Sprintf("Acceptance criterion %s was not verified.", id),
+				point:   fmt.Sprintf("%s was not verified.", shown),
 				problem: "The verification does not list it.",
-				fix:     fmt.Sprintf("Start the stage again from the work item so that Verify checks %s.", id),
+				fix:     fmt.Sprintf("Start the stage again from the work item so that Verify checks %s.", shown),
 			}})
 		}
 	}
@@ -321,10 +323,11 @@ func (w where) verificationEvents(r *refs, found contracts.Findings, data []byte
 		if slices.ContainsFunc(failures, func(f verificationFailure) bool { return f.kind == sourceCriterion && f.name == id }) {
 			continue
 		}
+		shown := strings.ToUpper(id)
 		f := verificationFailure{sourceCriterion, id, checkText{
-			point:   fmt.Sprintf("Acceptance criterion %s is not met.", id),
+			point:   fmt.Sprintf("%s is not met.", shown),
 			problem: notMet[id],
-			fix:     fmt.Sprintf("Make the locked checks of %s pass.", id),
+			fix:     fmt.Sprintf("Make the locked checks of %s pass.", shown),
 			proof:   causes[id],
 		}}
 		if cause == "" {
