@@ -6044,15 +6044,18 @@ With a home in the checkout, `qory harness remove` deletes the directory with th
 The client sends a POST once. If the response is lost, the version may be stored: read the
 artifact index with `qory artifact pull` before you push again.
 
-A read, such as `qory artifact pull` or `qory work-item show`, is sent again in two cases:
+A read, such as `qory artifact pull` or `qory work-item show`, is sent again in three cases:
 
 - The connection to the gateway is refused, reset or lost before an answer: qory sends
   the read again every 10 seconds, for at most 60 seconds from its start.
 - The gateway answers 503 `unavailable`, after it waited up to 60 seconds for Qory
   Apiary: qory sends the read once more after 10 seconds.
+- The answer is 429: qory sends the read again after the answer's `Retry-After`, or after
+  1 second with none. When that wait is longer than what is left of the read's 150 seconds,
+  the read fails at once.
 
 For any other answer, qory sends the read once. While the gateway or Qory Apiary is
-unavailable, a read fails after at most 150 seconds.
+unavailable, or still answers 429, a read fails after at most 150 seconds.
 
 ### Hidden characters
 

@@ -179,7 +179,7 @@ type errorBody struct {
 // `<U+XXXX>` ([sourcetext.Escape]), since an agent reads them; the code stays as sent, and
 // [Error.Error] escapes it where it prints it.
 func readError(response *http.Response, request string) *Error {
-	apiError := &Error{Status: response.StatusCode, Request: request}
+	apiError := &Error{Status: response.StatusCode, Request: request, RetryAfter: retryAfter(response)}
 
 	var body errorBody
 
@@ -193,11 +193,17 @@ func readError(response *http.Response, request string) *Error {
 		apiError.Findings = escapeAll(body.Findings)
 	}
 
-	if seconds, err := strconv.Atoi(response.Header.Get("Retry-After")); err == nil && seconds > 0 {
-		apiError.RetryAfter = seconds
+	return apiError
+}
+
+// retryAfter returns the `Retry-After` header of response in seconds, 0 for none.
+func retryAfter(response *http.Response) int {
+	seconds, err := strconv.Atoi(response.Header.Get("Retry-After"))
+	if err != nil || seconds < 0 {
+		return 0
 	}
 
-	return apiError
+	return seconds
 }
 
 // escapeAll returns texts with [sourcetext.Escape] applied to each, nil for nil.

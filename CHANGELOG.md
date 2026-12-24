@@ -3332,6 +3332,10 @@ release may change what an existing document does, and states it under Upgrading
   Qory Apiary is unavailable, a read fails after at most 150 seconds. Before, a restart of
   Qory Apiary or the gateway failed the read at once. A push or a verdict is still sent
   once.
+- A read of the run API that gets 429 waits for the answer's `Retry-After`, or 1 second
+  with none, and is sent again, for at most 150 seconds. Before, the read failed at once,
+  and a run with more than ten files in its start artifacts could stop with
+  `run_api_failed` before the agent started.
 - A run that stops on one of qory run's own lines before a session joins, such as a run of a
   work item with no version for its steps, now records the stop as a failed step of kind
   `host`, `start session <n>`, whose log has those lines. Before, the lines went to
