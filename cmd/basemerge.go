@@ -23,9 +23,8 @@ import (
 )
 
 // commitStepKind is the kind of the first of the steps of a push that a merge of the base
-// follows, see [baseMerge.inPush]: the step of the fault file, the commit of what the agent
-// left and the checks before the push. It ends before the merge step, and a step of kind push
-// pushes.
+// follows, see [baseMerge.inPush]: the step of the commit of what the agent left and the checks
+// before the push. It ends before the merge step, and a step of kind push pushes.
 const commitStepKind = event.StepCommit
 
 // textMergeStep is the name of the step of a merge of the base into the work branch, with

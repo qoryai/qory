@@ -14,6 +14,7 @@ import (
 	"github.com/qoryai/integrations/contracts"
 
 	"github.com/qoryai/qory/cmd"
+	"github.com/qoryai/qory/internal/proxygit/proxygittest"
 	"github.com/qoryai/qory/internal/suite"
 )
 
@@ -24,7 +25,7 @@ const faultReason = "The checks script exited 2: install the test runner in the 
 const faultLine = "Fix the fault that the harness's core module reports: " + faultReason
 
 // faultDid is line 2 of the push step's error for a fault file.
-const faultDid = "\n  The harness left .qory/outbox/fault.json, so qory pushed nothing and stored no output."
+const faultDid = "\n  The harness left .qory/outbox/fault.json, so qory stored no output."
 
 // unreadLine is line 1 of the push step's error for a fault file that qory cannot read, with
 // cause.
@@ -32,12 +33,14 @@ func unreadLine(cause string) string {
 	return "Fix the fault file of the harness to match contracts/harness/v1/fault.schema.json. The harness left a fault file that qory cannot read: " + cause + "."
 }
 
-// leavesFault is an agent that commits a file, writes its pull-request output and leaves a
-// fault file with content.
+// endedInvalid is the line of qory's commit that shows the end of a run whose session succeeded
+// and left a fault.
+const endedInvalid = "The run ended failed: harness_invalid."
+
+// leavesFault is [writesAndCommits] with a fault file with content.
 func leavesFault(t *testing.T, content string) func(string) {
 	return func(dir string) {
-		writeFile(t, filepath.Join(dir, "committed.txt"), "committed\n")
-		commitAll(t, dir, "Add a file")
+		writesAndCommits(t)(dir)
 		writeFile(t, filepath.Join(dir, ".qory", "outbox", "fault.json"), content)
 	}
 }
@@ -45,11 +48,32 @@ func leavesFault(t *testing.T, content string) func(string) {
 // faultFile is a fault file of the module core with reason.
 func faultFile(reason string) string { return `{"reason": "` + reason + `", "module": "core"}` }
 
-// wantsNothingKept fails the test unless the run pushed nothing, stored no version, and its
-// push step failed with the line want in its log and in qory run's output.
-func wantsNothingKept(t *testing.T, p *pushRepo, r pushed, want string) {
+// wantsPushedNoOutput fails the test unless the run pushed the work of [writesAndCommits], with
+// end in the message of qory's commit, reported the push once, stored no version, and its push
+// step failed with the line want in its log, after the push, and in qory run's output.
+func wantsPushedNoOutput(t *testing.T, p *pushRepo, r pushed, end, want string) {
 	t.Helper()
-	notPushed(t, p, r)
+	head := p.branchHead(t)
+	if head == "" {
+		t.Fatalf("the forge has no branch\n%s", r.out)
+	}
+	if got := proxygittest.Git(t, p.bare, "show", head+":committed.txt", head+":left.txt"); got != "committed\nleft" {
+		t.Errorf("the branch has %q, want the committed and the uncommitted file", got)
+	}
+	if got, want := proxygittest.Git(t, p.bare, "log", "-1", "--format=%B", head), changesLeft+"\n\n"+end; got != want {
+		t.Errorf("the commit's message is %q, want %q", got, want)
+	}
+	if len(p.api.recorded) != 1 || !strings.Contains(p.api.recorded[0], head) {
+		t.Errorf("the reports of the push are %q, want one with %s", p.api.recorded, head)
+	}
+	wants(t, r.log(), "qory run: pushed qory/"+workItem+" to acme/site at "+head[:12]+"\nqory run: "+want+"\n")
+	wantsFaultLine(t, p, r, want)
+}
+
+// wantsFaultLine fails the test unless the run stored no version, and its push step failed with
+// the line want in its log and in qory run's output.
+func wantsFaultLine(t *testing.T, p *pushRepo, r pushed, want string) {
+	t.Helper()
 	if posts, _, _ := p.api.counts(); posts != 0 {
 		t.Errorf("%d POST, want 0", posts)
 	}
@@ -87,8 +111,8 @@ func TestARunWithNoFaultFileClosesWithNoFault(t *testing.T) {
 }
 
 // TestAFaultFileAfterASessionThatSucceededEndsTheRunHarnessInvalid is a session that commits,
-// writes its output and leaves a fault file: qory pushes nothing, stores no version, and the
-// run closes failed with harness_invalid, exit 1, with the harness's reason in the push step's
+// leaves uncommitted files, writes its output and leaves a fault file: qory pushes the work,
+// stores no version, and the run closes failed with harness_invalid, exit 1, with the harness's reason in the push step's
 // log and in qory run's output. TestAWriteRunPushesWhatTheAgentLeft is the same run with no
 // fault file.
 func TestAFaultFileAfterASessionThatSucceededEndsTheRunHarnessInvalid(t *testing.T) {
@@ -97,12 +121,127 @@ func TestAFaultFileAfterASessionThatSucceededEndsTheRunHarnessInvalid(t *testing
 	r.wantsClose(t, event.StateFailed, 1)
 	r.wantsReason(t, string(contracts.EndCodeHarnessInvalid))
 	wantsFault(t, r, &session.Fault{Module: "core", From: "qory"})
-	wantsNothingKept(t, p, r, faultLine+faultDid)
+	wantsPushedNoOutput(t, p, r, endedInvalid, faultLine+faultDid)
+}
+
+// TestAFaultStaysTheEndOfTheRunWhateverThePushDid is a session that leaves a fault file and
+// whose push does not land, or lands with no record: the run closes as after a push that
+// passed, and the push's error comes after the fault's lines.
+func TestAFaultStaysTheEndOfTheRunWhateverThePushDid(t *testing.T) {
+	leaves := func(work func(string)) func(string) {
+		return func(dir string) {
+			work(dir)
+			writeFile(t, filepath.Join(dir, ".qory", "outbox", "fault.json"), faultFile(faultReason))
+		}
+	}
+	timedOut := func() (*session.Result, error) {
+		return &session.Result{State: event.StateCancelled, TimedOut: true, ExitCode: 124}, nil
+	}
+	leavesKey := func(dir string) { writeFile(t, filepath.Join(dir, "key.txt"), anthropicKey+"\n") }
+	scoped := func(start string) func(t *testing.T) *pushRepo {
+		return func(t *testing.T) *pushRepo {
+			docker, _ := scopeDocker(t, start, "src/app.go: outside the plan\n")
+			return scopedRepo(t, docker)
+		}
+	}
+	for name, c := range map[string]struct {
+		repo   func(t *testing.T) *pushRepo
+		work   func(string)
+		result func() (*session.Result, error)
+		// after is the start of the push's error, "" for a push with none, and lands whether
+		// the push lands.
+		after string
+		lands bool
+	}{
+		"a key":                       {work: leavesKey, after: "Remove the Anthropic key from key.txt, line 1, in commit "},
+		"a key, after a timeout":      {work: leavesKey, result: timedOut, after: "Remove the Anthropic key from key.txt, line 1, in commit "},
+		"outside the plan":            {repo: scoped("exit 1"), work: leavesApp(t), after: "The commits do not pass the scope check of the session's plan, so qory pushed nothing.\n"},
+		"a scope check with no start": {repo: scoped("engine"), work: leavesApp(t), after: "qory could not run the scope check of the session's plan, so it pushed nothing.\n"},
+		"nothing to push":             {work: func(string) {}},
+		"no push credential": {repo: func(t *testing.T) *pushRepo {
+			p := newPushRepo(t, "write")
+			p.noPush = true
+			return p
+		}, work: writesAndCommits(t), after: "This run has no push credential, so qory pushed nothing.\n"},
+		"a branch that moved, after a timeout": {repo: func(t *testing.T) *pushRepo {
+			p := newPushRepo(t, "write")
+			p.earlierPush(t)
+			p.api.pushedCommits = `[]`
+			return p
+		}, work: writesAndCommits(t), result: timedOut, after: "Set the branch to the expected commit or delete it; its head is not that commit.\n", lands: true},
+		"a push with no record": {repo: func(t *testing.T) *pushRepo {
+			p := newPushRepo(t, "write")
+			failsRecord(p, 1, http.StatusServiceUnavailable, "unavailable", "")
+			return p
+		}, work: writesAndCommits(t), after: "Qory Apiary did not record the last push.\n", lands: true},
+		"a run that ended": {repo: func(t *testing.T) *pushRepo {
+			p := newPushRepo(t, "write")
+			p.gateway = func(int) error { return cmd.GatewayRefusal(http.StatusGone, "run_closed") }
+			return p
+		}, work: writesAndCommits(t), lands: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if c.repo == nil {
+				c.repo = func(t *testing.T) *pushRepo { return newPushRepo(t, "write") }
+			}
+			p := c.repo(t)
+			r := p.run(t, leaves(c.work), c.result)
+			if c.result == nil {
+				r.wantsClose(t, event.StateFailed, 1)
+				r.wantsReason(t, string(contracts.EndCodeHarnessInvalid))
+				wantsFault(t, r, &session.Fault{Module: "core", From: "qory"})
+			} else {
+				r.wantsClose(t, event.StateCancelled, 124)
+				r.wantsReason(t, event.ReasonTimeout)
+				wantsFault(t, r, nil)
+			}
+			want := faultLine + faultDid
+			if c.after != "" {
+				want += "\nqory run: " + c.after
+			}
+			if posts, _, _ := p.api.counts(); posts != 0 {
+				t.Errorf("%d POST, want 0", posts)
+			}
+			if _, state := r.step(); state != event.StateFailed {
+				t.Errorf("the push step ended %q, want failed\n%s", state, r.out)
+			}
+			wants(t, r.log(), "qory run: "+want)
+			wants(t, r.out, "qory run: "+want)
+			lacksValue(t, r, anthropicKey)
+			if head := p.branchHead(t); head != "" != c.lands {
+				t.Errorf("the forge has the branch at %q, want one: %v\n%s", head, c.lands, r.out)
+			}
+		})
+	}
+}
+
+// TestAStopOfThePushAfterAFaultShowsTheFaultFirst is a session that leaves a fault file, and a
+// second signal that cuts the step after the push: the run closes interrupted, and the fault's
+// lines come before the line of the cut step, which says what qory pushed and does not say to
+// delete it.
+func TestAStopOfThePushAfterAFaultShowsTheFaultFirst(t *testing.T) {
+	p := newPushRepo(t, "write")
+	p.gateway = func(int) error {
+		term(t)
+		term(t)
+		return cmd.GatewayRefusal(http.StatusServiceUnavailable, "apiary_unavailable")
+	}
+	r := p.run(t, leavesFault(t, faultFile(faultReason)), nil)
+	r.wantsClose(t, event.StateCancelled, 1)
+	r.wantsReason(t, event.ReasonInterrupted)
+	fault, cut := strings.Index(r.out, "qory run: "+faultLine+faultDid+"\n"), strings.Index(r.out, "take the work item in again in Qory Apiary: qory pushed acme/site, and the push step was cut: qory run got a second signal; the code is used\n")
+	if fault < 0 || cut < fault {
+		t.Errorf("the fault is at %d and the cut line at %d, want the fault first\n%s", fault, cut, r.out)
+	}
+	if p.branchHead(t) == "" {
+		t.Errorf("the forge has no branch\n%s", r.out)
+	}
+	lacks(t, r.out, "delete", "version")
 }
 
 // TestAFaultFileAfterASessionThatFailedEndsTheRunHarnessInvalid is a session that fails with
 // exit 3 and leaves a fault file: the run closes failed with harness_invalid and the session's
-// exit code, and pushes nothing.
+// exit code, and pushes the work, with the session's end in the commit.
 func TestAFaultFileAfterASessionThatFailedEndsTheRunHarnessInvalid(t *testing.T) {
 	p := newPushRepo(t, "write")
 	r := p.run(t, leavesFault(t, faultFile(faultReason)), func() (*session.Result, error) {
@@ -113,12 +252,12 @@ func TestAFaultFileAfterASessionThatFailedEndsTheRunHarnessInvalid(t *testing.T)
 	if got := r.closes[0].ExitCode; got != 3 {
 		t.Errorf("the run closed with exit %d, want 3", got)
 	}
-	wantsNothingKept(t, p, r, faultLine+faultDid)
+	wantsPushedNoOutput(t, p, r, "The run ended failed: exit 3.", faultLine+faultDid)
 }
 
 // TestAFaultFileKeepsTheEndOfASessionThatTimedOutOrWasCancelled is a session that timed out or
-// was cancelled and left a fault file: the run closes as the session ended, and pushes and
-// stores nothing.
+// was cancelled and left a fault file: the run closes as the session ended, pushes the work and
+// stores no output.
 func TestAFaultFileKeepsTheEndOfASessionThatTimedOutOrWasCancelled(t *testing.T) {
 	for name, c := range map[string]struct {
 		result *session.Result
@@ -134,14 +273,14 @@ func TestAFaultFileKeepsTheEndOfASessionThatTimedOutOrWasCancelled(t *testing.T)
 			r.wantsClose(t, event.StateCancelled, c.code)
 			r.wantsReason(t, c.reason)
 			wantsFault(t, r, nil)
-			wantsNothingKept(t, p, r, faultLine+faultDid)
+			wantsPushedNoOutput(t, p, r, "The run ended cancelled: "+c.reason+".", faultLine+faultDid)
 		})
 	}
 }
 
 // TestAFaultFileThatQoryCannotReadEndsTheRunHarnessInvalid is a session that leaves a fault
 // file that breaks the contract, or that is no regular file: the run closes failed with
-// harness_invalid, and pushes and stores nothing, with the cause in the step's line.
+// harness_invalid, pushes the work and stores no output, with the cause in the step's line.
 func TestAFaultFileThatQoryCannotReadEndsTheRunHarnessInvalid(t *testing.T) {
 	outside := filepath.Join(tempDir(t), "fault.json")
 	writeFile(t, outside, faultFile("From the host."))
@@ -172,14 +311,13 @@ func TestAFaultFileThatQoryCannotReadEndsTheRunHarnessInvalid(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			p := newPushRepo(t, "write")
 			r := p.run(t, func(dir string) {
-				writeFile(t, filepath.Join(dir, "committed.txt"), "committed\n")
-				commitAll(t, dir, "Add a file")
+				writesAndCommits(t)(dir)
 				c.leave(t, filepath.Join(dir, ".qory", "outbox", "fault.json"))
 			}, nil)
 			r.wantsClose(t, event.StateFailed, 1)
 			r.wantsReason(t, string(contracts.EndCodeHarnessInvalid))
 			wantsFault(t, r, nil)
-			wantsNothingKept(t, p, r, unreadLine(c.cause)+faultDid)
+			wantsPushedNoOutput(t, p, r, endedInvalid, unreadLine(c.cause)+faultDid)
 			lacks(t, r.out, "From the host")
 		})
 	}
@@ -201,8 +339,8 @@ func TestTheReasonOfAFaultFileIsPrintable(t *testing.T) {
 }
 
 // TestAFaultFileStartsNoLaterSession is a run of several sessions whose session 1 leaves a
-// fault file: the run closes failed with harness_invalid after one join, with no next-session
-// request.
+// fault file: the run pushes the work, and closes failed with harness_invalid after one join,
+// with no next-session request.
 func TestAFaultFileStartsNoLaterSession(t *testing.T) {
 	p, requests := sharedPushRepo(t, laterAnswer(2, "claude", "example-provider-2", 30))
 	joins := 0
@@ -219,7 +357,9 @@ func TestAFaultFileStartsNoLaterSession(t *testing.T) {
 	if joins != 1 || requests() != 0 {
 		t.Errorf("%d joins and %d next-session requests, want 1 and 0", joins, requests())
 	}
-	notPushed(t, p, r)
+	if p.branchHead(t) == "" {
+		t.Errorf("the forge has no branch\n%s", r.out)
+	}
 }
 
 // TestAFaultFileSkipsTheFullSuite is a run with the full suite whose session leaves a fault
@@ -271,7 +411,7 @@ func TestAFaultFileSkipsTheFullSuite(t *testing.T) {
 
 // TestASuiteThatCannotRunUnderTheAgentsEscalateEndsTheRunHarnessInvalid is a session that
 // commits and escalates, whose after step did not run: qory posts no verdict for the suite,
-// pushes nothing, stores no version, and the run closes failed with harness_invalid, exit 1,
+// pushes the work, stores no version, and the run closes failed with harness_invalid, exit 1,
 // as after a fault file, with the suite's line in the push step's log and in qory run's
 // output.
 func TestASuiteThatCannotRunUnderTheAgentsEscalateEndsTheRunHarnessInvalid(t *testing.T) {
@@ -288,7 +428,7 @@ func TestASuiteThatCannotRunUnderTheAgentsEscalateEndsTheRunHarnessInvalid(t *te
 	if len(posted) != 0 {
 		t.Errorf("posted %q, want no verdict\n%s", posted, r.out)
 	}
-	wantsNothingKept(t, p, r, "The full suite did not run: the run closed before the after step.")
+	wantsPushedNoOutput(t, p, r, endedInvalid, "The full suite did not run: the run closed before the after step.")
 }
 
 // TestAFaultFileRunsNoHookAtTheSessionsEnd is a run with a hook at the end of its workflow
@@ -318,7 +458,7 @@ func TestAFaultFileRunsNoHookAtTheSessionsEnd(t *testing.T) {
 			if ran != 0 || posted != 0 || stepIndex(r.steps, event.StepHost) >= 0 {
 				t.Errorf("the hook ran %d times and %d verdicts were posted, want none\n%s", ran, posted, r.out)
 			}
-			wantsNothingKept(t, p, r, faultLine+faultDid)
+			wantsPushedNoOutput(t, p, r, endedInvalid, faultLine+faultDid)
 		})
 	}
 }

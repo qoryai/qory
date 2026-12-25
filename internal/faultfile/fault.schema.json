@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://qory.dev/contracts/harness/v1/fault.schema.json",
   "title": "The fault file, version 1",
-  "description": "The file fault.json in the outbox, which a session writes in place of a verdict when it stopped on a fault of the harness's setup. reason says what the person who runs the harness fixes, and module is the module whose code wrote the file. When the file is there, qory pushes no commit, stores no output, starts no later session of the run, and ends the run failed with the end code harness_invalid. No object has a member this schema does not define.",
+  "description": "The file fault.json in the outbox, which a session writes in place of a verdict when it stopped on a fault of the harness's setup. reason says what the person who runs the harness fixes, and module is the module whose code wrote the file. When the file is there, qory stores no output, starts no later session of the run, and ends the run failed with the end code harness_invalid. No object has a member this schema does not define.",
   "type": "object",
   "required": ["reason", "module"],
   "additionalProperties": false,

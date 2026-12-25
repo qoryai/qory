@@ -27,7 +27,7 @@ import (
 const (
 	textFault           = "Fix the fault that the harness's %s module reports: %s"
 	textFaultUnread     = "Fix the fault file of the harness to match contracts/harness/v1/fault.schema.json. The harness left a fault file that qory cannot read: %s."
-	textFaultPushed     = "\n  The harness left .qory/outbox/fault.json, so qory pushed nothing and stored no output."
+	textFaultPushed     = "\n  The harness left .qory/outbox/fault.json, so qory stored no output."
 	textFaultLocal      = "\n  The harness left .qory/outbox/fault.json, so qory pushed nothing."
 	textFaultFileTooBig = "the file has more than %d bytes"
 )
@@ -39,13 +39,31 @@ const textReadTooBig = "the output has more than %d bytes"
 // harnessFault is the error of a session that left a fault file in the outbox: its line, and
 // the end code harness_invalid. fault is the module that wrote a fault file that qory read,
 // with its from by [faultFrom], which the run's close gets; nil for a file that qory cannot
-// read and for a full suite that could not run.
+// read and for a full suite that could not run. push is the error of the push after the fault,
+// nil for none: Error has it after text, and no Unwrap has it, so the run ends with the fault
+// whatever the push did.
 type harnessFault struct {
 	text  string
 	fault *contracts.RunFault
+	push  error
 }
 
-func (e *harnessFault) Error() string { return e.text }
+func (e *harnessFault) Error() string {
+	if e.push == nil {
+		return e.text
+	}
+	return e.text + "\nqory run: " + strings.TrimPrefix(e.push.Error(), "qory run: ")
+}
+
+// withPush is fault, a [*harnessFault], with pushErr as the error of the push after it, nil for
+// a push that passed.
+func withPush(fault, pushErr error) error {
+	var f *harnessFault
+	if pushErr == nil || !errors.As(fault, &f) {
+		return fault
+	}
+	return &harnessFault{text: f.text, fault: f.fault, push: pushErr}
+}
 
 // EndCode is harness_invalid.
 func (e *harnessFault) EndCode() contracts.EndCode { return contracts.EndCodeHarnessInvalid }

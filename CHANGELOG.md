@@ -268,8 +268,8 @@ release may change what an existing document does, and states it under Upgrading
 - An artifact type in `process.yaml` can say who it is for with `audience`: `people`,
   the default, or `agents`. qory passes the key on unchanged.
 - A harness can end a run on a fault of its setup by leaving `fault.json` in the outbox;
-  qory then pushes nothing, stores no output and ends the run `failed` with
-  `harness_invalid`, with the harness's reason in the run's log. See [A fault file of the
+  qory then stores no output and ends the run `failed` with `harness_invalid`, with the
+  harness's reason in the run's log. See [A fault file of the
   harness](docs/run.md#a-fault-file-of-the-harness).
 - `fault.json` requires `module`, the name of the module whose code wrote the file, and
   the fault's line in the run's log shows that module before the reason. A session's
@@ -3326,6 +3326,10 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- After a run from Qory Apiary stops on a fault of the harness, or on a full suite that
+  could not run, qory now pushes the run's commits, with the same checks as after a time
+  limit. The run still ends `harness_invalid` and stores no output. Before, qory pushed
+  nothing, and the work was lost with the machine.
 - A locked check can now read the commit that the work item's branch was cut from, and its
   files, in both passes. Before, git in the check failed with `unknown revision`.
 - A locked check that exits with a status other than 0 in a pass whose app started now runs

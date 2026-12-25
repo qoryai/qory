@@ -4398,7 +4398,8 @@ the stack does not declare counts as `read`.
 A session that failed, timed out, was cancelled or ended `paused` gets the same step and
 the same checks as one that succeeded, and stores no output. The commit keeps its subject
 and gets the body line `The run ended <state>: <reason>.` `<reason>` is `exit <code>` for
-a session with no reason. A session that succeeded has no such line.
+a session with no reason. A session that succeeded has no such line, except after a fault:
+see [A fault file of the harness](#a-fault-file-of-the-harness).
 
 A run has no step in these cases, and what the agent left stays in the working folder only:
 
@@ -4409,8 +4410,8 @@ A run has no step in these cases, and what the agent left stays in the working f
   and is deleted with it, so nothing reaches the branch.
 - A run on a machine that is lost: nothing is left to run the step.
 
-When the session left a fault file in the outbox, the step stops before anything else: see [A
-fault file of the harness](#a-fault-file-of-the-harness).
+When the session left a fault file in the outbox, the step pushes and then fails with the
+fault: see [A fault file of the harness](#a-fault-file-of-the-harness).
 
 The step does this, in order, for the target, the one repository it pushes. The step leaves
 each read target's checkout as the agent left it: no check, commit or push.
@@ -4928,22 +4929,30 @@ session starts with an empty outbox.
 
 qory reads the file once the session ends, before the full suite and the hooks at the
 session's end. With the file there, qory reads no result of the full suite and posts no
-verdict for it, runs no hook at the session's end, and the push step fails first, before any
-check, commit, push or output: qory commits nothing, pushes nothing, stores no output and
-starts no later session of the run. What the agent left stays in the working folder. The step fails, and its log and
-qory's output get the module and the reason:
+verdict for it, runs no hook at the session's end, stores no output and starts no later
+session of the run. The push step commits what the agent left, runs the check for keys and
+the scope check, merges the base in a run that does so, and pushes, as after a session that
+timed out. After a session that succeeded, the commit's body line is `The run ended failed:
+harness_invalid.` The step then fails, and its log and qory's output get the module and the reason:
 
 ```text
 qory run: Fix the fault that the harness's <module> module reports: <reason>
-  The harness left .qory/outbox/fault.json, so qory pushed nothing and stored no output.
+  The harness left .qory/outbox/fault.json, so qory stored no output.
 ```
+
+When the push fails, or a check stops it, the lines of that error follow these two, and the
+run closes as after a push that passed. In a run that merges the base, the step of kind
+`push` fails with the fault, or the step of kind `commit` when a check stops the push.
 
 The run closes `failed` with the end code `harness_invalid`: exit 1 after a session that
 succeeded, and the session's exit code after one that failed. A session that timed out, was
 cancelled or ended `paused`, or failed with a reason such as `model_key_unauthorized`, keeps
 its close. A signal that cuts the step keeps the close that the step would have without
 the fault file: `cancelled` with `interrupted` after a session that succeeded, and the
-session's close after one that did not.
+session's close after one that did not. After a session that succeeded, the run's time limit
+that cuts the step closes the run `cancelled` with `timeout`; after one that failed, the run
+still closes `harness_invalid`. In qory's output, the fault's lines come before the line of
+the cut step. The log of a cut step has neither.
 
 A run that closes `harness_invalid` on a fault file that qory read has `fault` in its
 `dev.qory.run.exited`: `module`, the file's module, and `from`. `from` is `qory` when the
@@ -5317,6 +5326,8 @@ run got a second signal`, `qory run got <signal>, and the step reached its limit
   delete branch <write_place.ref> of <path> on <system>; then take the work item in
   again: qory pushed <branch>, and <cause>, so the versions may or may not be stored; the
   code is used`
+- after a fault of the harness, when the push landed: `take the work item in again in Qory
+  Apiary: qory pushed <path>, and the push step was cut: <cause>; the code is used`
 
 ### Runs of a node pool
 
