@@ -715,7 +715,7 @@ type_settings:                   # optional; the schema of a run's type settings
 | `description` | how such a workspace works, at most 1200 characters and at most 80 words |
 | `type` | the workspace type of a workspace made from the template: a workspace type key, such as `qory.software` |
 | `stack` | the stack the workspace's workflows run on, one that `exports.stacks` of the same repository lists |
-| `process` | the workspace's process document: a `qory.process/v2` document, as [The process document](#the-process-document) has it, or a `qory.process/v1` document, which qory reads as one process that starts at take in. A `qory.process/v1` document is an object with `schema: qory.process/v1` and a list of `stages`, and has no `processes`, `chain_limit` or `start_stage`; it may have `work_stage`, which qory checks is the `id` of one of its stages. In both, qory checks that each `workflow` of a stage's `sequence`, a loop's `body` included, is a non-empty string of one line of text that the stack's `qory-stack.yaml` declares under `workflows`; and that each stage `name` is one line of text. A stage may have an `id`, a stage id: `st_` and 10 characters of `0-9` and `a-z` but `i`, `l`, `o` and `u`, such as `st_0000000001`; qory checks that no other stage of the file has the same id. A stage may have `shared_run`, whether its workflows run as sessions of one run, `true` or `false`, and `false` when left out. A stage may have `hands_over`: whether the change is handed over for people to review from this stage on. The first stage with `true` hands it over, and every later stage keeps it handed over. It is `true` or `false`, and `false` when left out; qory refuses any other value. A stage may have `outputs`, a list of objects with `type`, the name of an entry of `artifact_types`, which qory checks with the stage and the type in the message, and that the stage lists each type once, and `required`, `true` or `false`, and `false` when left out. An output may also have `when` and `unless`, each a condition, and `check`, as [process.schema.json](process.schema.json) defines them after the process schema of Qory Apiary; qory checks no value of them, and an output has no other key. qory checks nothing else in it |
+| `process` | the workspace's process document: a `qory.process/v2` document, as [The process document](#the-process-document) has it, or a `qory.process/v1` document, which qory reads as one process that starts at take in. A `qory.process/v1` document is an object with `schema: qory.process/v1` and a list of `stages`, and has no `processes`, `chain_limit` or `start_stage`; it may have `work_stage`, which qory checks is the `id` of one of its stages. In both, qory checks that each `workflow` of a stage's `sequence`, a loop's `body` included, is a non-empty string of one line of text that the stack's `qory-stack.yaml` declares under `workflows`; and that each stage `name` is one line of text. A stage may have an `id`, a stage id: `st_` and 10 characters of `0-9` and `a-z` but `i`, `l`, `o` and `u`, such as `st_0000000001`; qory checks that no other stage of the file has the same id. A stage may have `shared_run`, whether its workflows run as sessions of one run, `true` or `false`, and `false` when left out. A stage may have `hands_over`: whether the change is handed over for people to review from this stage on. The first stage with `true` hands it over, and every later stage keeps it handed over. It is `true` or `false`, and `false` when left out; qory refuses any other value. On the last stage of a process, a `person` gate with `hands_over: true` also passes without a person: once at least one change request of the work item counts and every one that counts is accepted. Those count that a run of the current take in sent a version to, and the one that the work item was taken in from. A stage may have `outputs`, a list of objects with `type`, the name of an entry of `artifact_types`, which qory checks with the stage and the type in the message, and that the stage lists each type once, and `required`, `true` or `false`, and `false` when left out. An output may also have `when` and `unless`, each a condition, and `check`, as [process.schema.json](process.schema.json) defines them after the process schema of Qory Apiary; qory checks no value of them, and an output has no other key. qory checks nothing else in it |
 | `artifact_types` | optional; the list of the artifact types the workspaces use, as [Artifact types](#artifact-types) has it. A list with no entries is valid |
 | `type_settings` | optional; the JSON Schema of a run's type settings, as [Type settings](#type-settings) has it |
 
@@ -1561,7 +1561,11 @@ waits until a connection to `port` opens, within what the image resolver left of
 `minutes`.
 
 - When the app started, the command of each step of the pass gets `QORY_APP_ADDRESS`, the
-  app's URL: `http://qory-app:<port>/`. The app container goes after the pass's last step.
+  app's URL: `http://localhost:<port>/`. In the step's container, a relay of qory listens on
+  `port` of `127.0.0.1`, and of `::1` when the container has IPv6, and forwards each
+  connection to the app container. When the relay does not start, the command does not run:
+  the step has exit status 1, and its log has the relay's error. The app container goes
+  after the pass's last step.
 - When it did not, no step of the pass runs. Each step's `result.json` has `state`
   `stopped`, and `stop` has the cause, a line that starts with its fix.
 
@@ -1578,6 +1582,20 @@ waits until a connection to `port` opens, within what the image resolver left of
 | `pulled` | `[{"image", "digest"}]`: each image that the app container pulled, in the order of `images.json`; `[]` for none |
 
 The app's variables are in no file of the step results.
+
+### The app's port in a step
+
+The app's port on localhost is taken in the step's container. A check that starts a server
+on that port fails, because the port is in use. Let the check use the running app, or start
+its server on another port. For an app on port 8080, set `reuseExistingServer: true` in
+Playwright's `webServer`:
+
+```ts
+webServer: { command: 'npm start', url: 'http://localhost:8080/', reuseExistingServer: true }
+```
+
+With `true`, Playwright uses the running app and does not run `command`. With `false`, it
+fails before any test, with `is already used`.
 
 ### The image resolver
 
@@ -1646,6 +1664,7 @@ Besides its clone and its home folder, the command of each step gets:
 | `/run/qory/output` | `QORY_STEP_OUTPUT` | an empty folder, writable |
 | `/run/qory/inputs/<type>/` | `QORY_STEP_INPUTS`, set to `/run/qory/inputs` | the files of each type of `inputs`, read-only; with no `inputs`, neither the folder nor the variable |
 | `/opt/qory/harness` | | the composed harness home, read-only, for a step with `harness: true` |
+| `/opt/qory/qory` | | the program that forwards the app's port, read-only, in a pass whose app started |
 | `/dev/shm` | | 1 GiB, unless the session's limits set its size (`wall.shm_size` or `--shm-size`) |
 
 The installs and the image resolver get the same `/dev/shm`, and neither the output nor

@@ -113,12 +113,12 @@ type stepsSetup struct {
 
 // planSteps reads the step manifest of the session, see [readStepManifest], then makes the
 // private git source of each repository of s.branch, see [preparation.GitSource], with
-// the commit under review and the repository's put_back.base, and the clones of the
-// manifest's steps, see [stepclone.New]. Each source is made right after the fetch and the
-// branch's checkout, before the setup or a session can write a checkout's .git. A commit
-// that a checkout lacks is fetched by its id through the run's host proxy. Before each
-// source, the checkout gets the history down to its put_back.base and, in the run's
-// repository, the lock's commit, see [fetchBaseHistory].
+// the commit under review, the commit that its branch was cut from and the repository's
+// put_back.base, and the clones of the manifest's steps, see [stepclone.New]. Each source
+// is made right after the fetch and the branch's checkout, before the setup or a session
+// can write a checkout's .git. A commit that a checkout lacks is fetched by its id through
+// the run's host proxy. Before each source, the checkout gets the history down to its
+// put_back.base and, in the run's repository, the lock's commit, see [fetchBaseHistory].
 //
 // The plan is nil, and unlocked is the acceptance criteria that the run reads, for a work
 // item that needs no locked check: one with no acceptance criteria, see [noCriteria], such
@@ -170,10 +170,15 @@ func planSteps(ctx context.Context, s stepsSetup) (*stepsPlan, *criteriaVersion,
 			return nil, nil, err
 		}
 		source := filepath.Join(sources, strconv.Itoa(i))
-		if err := preparation.GitSource(ctx, s.cwd, os.Environ(), s.branch, r, h.proxy, source, putBackBases(m, r)...); err != nil {
+		repo, commits := stepCloneRepository(r, source), putBackBases(m, r)
+		if base := s.branch.BaseIn(i); base != nil {
+			repo.Base = base.Commit
+			commits = append(commits, base.Commit)
+		}
+		if err := preparation.GitSource(ctx, s.cwd, os.Environ(), s.branch, r, h.proxy, source, commits...); err != nil {
 			return nil, nil, fmt.Errorf("%w%s", err, codeUsed)
 		}
-		repos = append(repos, stepCloneRepository(r, source))
+		repos = append(repos, repo)
 	}
 	clones, err := newStepClones(m, repos)
 	if err != nil {
@@ -332,11 +337,15 @@ func runPlannedSteps(ctx context.Context, p *stepsPlan, run stepRunner, spec *ru
 			}
 		}
 	}
+	helper := ""
+	if d, ok := spec.Wall.(*wall.Docker); ok {
+		helper = d.Helper
+	}
 	folder, stops, err := runSteps(ctx, stepsRun{
 		run: run, clones: p.clones, manifest: p.manifest, repos: p.repos, source: p.source,
 		under: p.under, number: number, clonesDir: p.clonesDir,
 		foragerFiles: spec.ForagerFiles, written: spec.Written, limits: spec.Limits, spec: spec.SessionSpec,
-		snapshot: p.snapshot,
+		snapshot: p.snapshot, helper: helper,
 	})
 	if ctx.Err() != nil && !pastDeadline(ctx) {
 		if folder != "" {

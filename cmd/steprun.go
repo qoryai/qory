@@ -84,6 +84,9 @@ type stepsRun struct {
 	// Limits, which each step container gets as the setup container does.
 	foragerFiles, written []string
 	limits                wall.Limits
+	// helper is the wall's helper, qory's Linux build, which the steps of a manifest with
+	// start run as their relay, see [stepsRun.copyRelay].
+	helper string
 	// spec is the spec of the session after the steps. The image resolver and the command of
 	// each step with harness get its HarnessHome, and the command of each step with variables
 	// the listed variables of its SetupEnv. For a manifest with start, the app container gets
@@ -281,9 +284,9 @@ const textInstallLogCut = "[qory] The installs wrote more than 1 MiB of output: 
 // a stop line, and no further step runs.
 //
 // With the manifest's start, each pass first starts its app, see [stepsRun.startApp]. When
-// it started, the command of each step of the pass gets its address in QORY_APP_ADDRESS,
-// and the app container goes after the pass's last step. When it did not, each step of
-// the pass gets the start's stop line and does not run.
+// it started, the command of each step of the pass reaches it on localhost, at the address in
+// QORY_APP_ADDRESS, and the app container goes after the pass's last step. When it did not,
+// each step of the pass gets the start's stop line and does not run.
 //
 // In a pass whose app started, a locked check that failed, see [failedCheck], runs once
 // more on the same app, since the first request to an app that just started can be slow. The
@@ -326,6 +329,11 @@ func runSteps(ctx context.Context, s stepsRun) (folder string, stops []stepStop,
 			name string
 			ids  []string
 		}{passSecond, s.manifest.PutBack.Steps})
+	}
+	if s.manifest.Start != nil {
+		if err := s.copyRelay(clonesDir); err != nil {
+			return "", nil, err
+		}
 	}
 	timeUp := false
 	for _, p := range passes {
@@ -431,8 +439,8 @@ func (s stepsRun) step(id string) (stepmanifest.Step, bool) {
 // runOne runs step in pass, writes its log, its Result file and a copy of its output
 // folder to out, and returns its result.json. The clone, the step's home folder and its
 // output folder are made in clonesDir and removed before runOne returns. address is the
-// URL of the pass's app, which the step's command gets in QORY_APP_ADDRESS through
-// [appInFolder], "" for none.
+// address of the pass's app, see [passApp], which the step's command reaches on localhost
+// through [appInFolder], "" for none.
 func (s stepsRun) runOne(ctx context.Context, pass string, step stepmanifest.Step, out, clonesDir, address string) (rec stepRecord, err error) {
 	repo, ok := s.repoDir(step.Repository)
 	if !ok {
@@ -514,11 +522,14 @@ func (s stepsRun) runOne(ctx context.Context, pass string, step stepmanifest.Ste
 	if !failed {
 		command := inFolder(repo, step.Command)
 		if address != "" {
-			command = []string{"/bin/sh", "-c", appInFolder, "sh", stepHome, repo, step.Command, address}
+			command = s.appCommand(repo, step.Command, address)
 		}
 		command[2] = s.stepExports() + command[2]
 		spec := s.stepSpec(pass+"/"+step.ID, command, clone, home, step.Minutes)
 		spec.Mounts = append(append(spec.Mounts, wall.Mount{Path: output, Target: stepOutput}), inputs...)
+		if address != "" {
+			spec.Mounts = append(spec.Mounts, wall.Mount{Path: filepath.Join(clonesDir, stepRelayFile), Target: stepRelay, ReadOnly: true})
+		}
 		if step.Harness {
 			bindHarness(&spec, s.spec.HarnessHome)
 		}

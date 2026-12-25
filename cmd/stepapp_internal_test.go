@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -25,7 +26,7 @@ import (
 
 // newAppCase is a step case for m with start, whose app starts with "sh start.sh" on port
 // 8080 within 4 minutes, and whose session has a checkout, a harness home, a writable mount
-// and a read-only one.
+// and a read-only one, with a file that stands in for the wall's helper.
 func newAppCase(t *testing.T, m *stepmanifest.Manifest) *stepCase {
 	t.Helper()
 	m.Start = &stepmanifest.Start{Command: "sh start.sh", Port: 8080, Minutes: 4}
@@ -34,6 +35,10 @@ func newAppCase(t *testing.T, m *stepmanifest.Manifest) *stepCase {
 	c.s.spec = session.SessionSpec{Dir: t.TempDir(), HarnessHome: t.TempDir(),
 		Mounts: []wall.Mount{{Path: t.TempDir()}, {Path: t.TempDir(), ReadOnly: true}}}
 	c.run.env = []string{"APP_MODE=test"}
+	c.s.helper = filepath.Join(t.TempDir(), "qory-linux")
+	if err := os.WriteFile(c.s.helper, []byte("qory's Linux build"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	return c
 }
 
@@ -79,7 +84,8 @@ func TestTheStepsOfAPassReachTheAppThatStarted(t *testing.T) {
 	if _, err := os.Lstat(want.CopyDir); !copied || err == nil {
 		t.Errorf("the copy was there at the start: %t, and is gone after it: %v", copied, err)
 	}
-	wantCommand := []string{"/bin/sh", "-c", commandExports + appInFolder, "sh", stepHome, ".", "make test", "http://qory-app:8080/"}
+	wantCommand := []string{"/bin/sh", "-c", commandExports + appInFolder, "sh", stepHome, ".", "make test",
+		"http://localhost:8080/", "8080=qory-app:8080"}
 	if !slices.Equal(c.run.specs[0].Command, wantCommand) {
 		t.Errorf("the step's command %q, want %q", c.run.specs[0].Command, wantCommand)
 	}
@@ -102,6 +108,87 @@ func TestTheStepsOfAPassReachTheAppThatStarted(t *testing.T) {
 func startsApp(address string) func(context.Context, session.AppSpec) (*session.AppResult, error) {
 	return func(context.Context, session.AppSpec) (*session.AppResult, error) {
 		return &session.AppResult{Address: address}, nil
+	}
+}
+
+// TestOnlyACommandWithAnAppGetsTheRelay: in a pass whose app started, the command of a step
+// binds a copy of the wall's helper read-only, which any user can run and which lies outside
+// the helper's folder, whose files Forager refuses to mount. Its install gets none, and
+// neither does the command of a manifest with no start.
+func TestOnlyACommandWithAnAppGetsTheRelay(t *testing.T) {
+	for _, app := range []bool{true, false} {
+		t.Run(fmt.Sprintf("app %t", app), func(t *testing.T) {
+			m := oneStep()
+			m.Install = []stepmanifest.Install{{Command: "sh install.sh", Minutes: 1}}
+			c := newAppCase(t, m)
+			c.run.start = startsApp("qory-app:8080")
+			if !app {
+				m.Start = nil
+			}
+			c.run.do = func(_ context.Context, spec session.StepSpec) (*session.StepResult, error) {
+				i := slices.IndexFunc(spec.Mounts, func(m wall.Mount) bool { return m.Target == stepRelay })
+				if want := app && !isInstall(spec); (i >= 0) != want {
+					t.Errorf("%s has mounts %+v, want the relay: %t", spec.Name, spec.Mounts, want)
+				}
+				if i < 0 {
+					return exited(0, ""), nil
+				}
+				relay := spec.Mounts[i]
+				info, err := os.Stat(relay.Path)
+				if err != nil || info.Mode().Perm() != 0o555 || !relay.ReadOnly {
+					t.Errorf("the relay %+v is %v, %v, want a read-only mount of a file of mode 0555", relay, info, err)
+				}
+				if data, _ := os.ReadFile(relay.Path); string(data) != "qory's Linux build" {
+					t.Errorf("the relay is %q, want the helper", data)
+				}
+				if how := session.Overlap(relay.Path, filepath.Dir(c.s.helper)); how != "" {
+					t.Errorf("the relay %s %s the helper's folder", relay.Path, how)
+				}
+				return exited(0, ""), nil
+			}
+			if _, stops, err := runSteps(context.Background(), c.s); err != nil || len(stops) != 0 || len(c.run.specs) != 2 {
+				t.Errorf("runSteps: %v, stops %q, calls %q", err, stops, c.run.calls)
+			}
+		})
+	}
+}
+
+// TestTheStepWaitsForTheRelay runs the shell text of a step with an app on this machine, with
+// a script as the relay. Once the relay listens, the command runs with the app's address, and
+// its exit status is the step's. A relay that ends without its line ends the step with exit
+// status 1 and the relay's error, and the command does not run.
+func TestTheStepWaitsForTheRelay(t *testing.T) {
+	const listens = "echo 'relay: listening'\nexec sleep 2\n"
+	for name, tc := range map[string]struct {
+		relay, command string
+		exit           int
+		output         string
+	}{
+		"exit 0":        {listens, `echo "app at $QORY_APP_ADDRESS"`, 0, "app at http://localhost:8080/\n"},
+		"exit 7":        {listens, "exit 7", 7, ""},
+		"relay ends":    {"echo 'relay: no address' >&2\nexit 1\n", "echo ran", 1, "relay: no address\n"},
+		"relay exits 0": {"echo 'relay: ended' >&2\n", "echo ran", 1, "relay: ended\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			relay := filepath.Join(dir, "relay")
+			if err := os.WriteFile(relay, []byte("#!/bin/sh\n"+tc.relay), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			c := newAppCase(t, oneStep())
+			command := c.s.appCommand(".", tc.command, "qory-app:8080")
+			command[2], command[4] = strings.Replace(command[2], stepRelay, relay, 1), dir
+			// The limit ends a shell text that waits for a relay that has ended.
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, command[0], command[1:]...)
+			cmd.Dir = dir
+			cmd.WaitDelay = 5 * time.Second
+			out, _ := cmd.CombinedOutput()
+			if ctx.Err() != nil || cmd.ProcessState.ExitCode() != tc.exit || string(out) != tc.output {
+				t.Errorf("exit %d, output %q, %v, want exit %d and %q", cmd.ProcessState.ExitCode(), out, ctx.Err(), tc.exit, tc.output)
+			}
+		})
 	}
 }
 
@@ -142,7 +229,7 @@ func TestAFailedLockedCheckRunsOnceMoreOnItsApp(t *testing.T) {
 			if want := []string{"start app start/first", "step first/ac-1-1", "step first/ac-1-1", "remove app"}; !slices.Equal(c.run.calls, want) {
 				t.Fatalf("calls %q, want %q", c.run.calls, want)
 			}
-			if one, two := c.run.specs[0].Command, c.run.specs[1].Command; !slices.Equal(one, two) || two[len(two)-1] != "http://qory-app:8080/" {
+			if one, two := c.run.specs[0].Command, c.run.specs[1].Command; !slices.Equal(one, two) || two[len(two)-1] != "8080=qory-app:8080" {
 				t.Errorf("the commands are %q and %q, want one command with the app's address", one, two)
 			}
 			if rec, raw := record(t, folder, passFirst, "ac-1-1"); rec.Exit == nil || *rec.Exit != second {
@@ -298,7 +385,7 @@ func TestTheRunsTimeLimitEndsAFailedLockedCheck(t *testing.T) {
 
 // TestALockedCheckPassesOnAnAppWhoseFirstAnswerIsLate: the app is an HTTP server that gives
 // its first answer after the check's time limit for a request. The check requests it at the
-// address in its command, and ends green on its second run.
+// address that its relay forwards to, and ends green on its second run.
 func TestALockedCheckPassesOnAnAppWhoseFirstAnswerIsLate(t *testing.T) {
 	var requests atomic.Int32
 	app := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
@@ -311,7 +398,8 @@ func TestALockedCheckPassesOnAnAppWhoseFirstAnswerIsLate(t *testing.T) {
 	c.run.start = startsApp(app.Listener.Addr().String())
 	c.run.do = func(_ context.Context, spec session.StepSpec) (*session.StepResult, error) {
 		client := &http.Client{Timeout: 500 * time.Millisecond}
-		res, err := client.Get(spec.Command[len(spec.Command)-1])
+		_, address, _ := strings.Cut(spec.Command[len(spec.Command)-1], "=")
+		res, err := client.Get("http://" + address)
 		if err != nil {
 			return exited(1, err.Error()+"\n"), nil
 		}

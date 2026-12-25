@@ -118,10 +118,12 @@ release may change what an existing document does, and states it under Upgrading
 - A run whose step manifest has `start` starts the app before the steps of each pass, from
   a copy of what the pass runs on, with the run's variables and secrets and the images of
   `images.json`. Each step's command of the pass gets `QORY_APP_ADDRESS`,
-  `http://qory-app:<port>/`. The setup container goes before the first step. Each pass has
-  `start.json` and `start.log` in the step results. When the app does not start, no step of
-  the pass runs, and each step gets the start's line. When its container may still run,
-  the run stops with Forager's line.
+  `http://localhost:<port>/`, which qory forwards to the app. That port is taken in the
+  step's container: a check that starts a server on it fails, and Playwright's `webServer`
+  needs `reuseExistingServer: true`. The setup container goes before the first step. Each
+  pass has `start.json` and `start.log` in the step results. When the app does not start, no
+  step of the pass runs, and each step gets the start's line. When its container may still
+  run, the run stops with Forager's line.
 - Each step's command gets a writable folder at `/run/qory/output` (`QORY_STEP_OUTPUT`),
   which qory copies to `output/` in the step's results, at most 64 MiB a step and 256 MiB a
   run. A step manifest takes `inputs`, 1 to 10 artifact types, whose files each step's
@@ -3324,6 +3326,8 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- A locked check can now read the commit that the work item's branch was cut from, and its
+  files, in both passes. Before, git in the check failed with `unknown revision`.
 - A locked check that exits with a status other than 0 in a pass whose app started now runs
   once more on the same app, and the second result counts. Before, a first request that the
   new app was slow to answer failed the check, and the criterion was not met.
