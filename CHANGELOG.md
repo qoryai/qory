@@ -3326,6 +3326,9 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- A run whose step manifest has `inputs` now runs its locked checks. Before, the container of
+  the first check was refused with `mount_contains_forager_files`, and the run ended with no
+  session.
 - After a run from Qory Apiary stops on a fault of the harness, or on a full suite that
   could not run, qory now pushes the run's commits, with the same checks as after a time
   limit. The run still ends `harness_invalid` and stores no output. Before, qory pushed
