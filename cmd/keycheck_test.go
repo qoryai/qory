@@ -10,6 +10,8 @@ import (
 	"github.com/qoryai/forager/event"
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/integrations/contracts"
+
+	"github.com/qoryai/qory/internal/secretmask"
 )
 
 // anthropicKey is an invented key of the shape anthropic-key of Forager's masker.
@@ -341,4 +343,79 @@ func TestTheCommitsBeforeAKeyArePushedWithNoMerge(t *testing.T) {
 		t.Errorf("the branch is at %q, want %s\n%s", got, clean, r.out)
 	}
 	lacksObject(t, p, refused[1])
+}
+
+// siteURL is the value of an ordinary variable of a run.
+const siteURL = "https://shop.example.com"
+
+// fromEnv gives the next run of p the variable name with --env.
+func fromEnv(t *testing.T, p *pushRepo, name, value string) {
+	t.Helper()
+	t.Setenv(name, value)
+	p.flags = append(p.flags, "--env", name)
+}
+
+// fromTheServer adds the variable name to the masker of the next run of p, as Forager's
+// session adds the variables of the run answer.
+func fromTheServer(_ *testing.T, p *pushRepo, name, value string) {
+	p.onOpen = func(spec session.OpenSpec) { spec.Masker.AddVariable(name, []byte(value)) }
+}
+
+// TestAnOrdinaryVariableInAFileIsPushed is a test file with the address of
+// NEXT_PUBLIC_SITE_URL, a variable of --env and one of the run's server: the push lands, and
+// the address in a line that qory prints is ***.
+func TestAnOrdinaryVariableInAFileIsPushed(t *testing.T) {
+	for name, set := range map[string]func(t *testing.T, p *pushRepo, name, value string){"--env": fromEnv, "the server": fromTheServer} {
+		t.Run(name, func(t *testing.T) {
+			p := newPushRepo(t, "write")
+			set(t, p, "NEXT_PUBLIC_SITE_URL", siteURL)
+			r := p.run(t, func(dir string) {
+				writeFile(t, filepath.Join(dir, "site.test.js"), "expect(url).toBe('"+siteURL+"')\n")
+			}, nil)
+			r.wantsClose(t, event.StateSucceeded, 0)
+			if p.branchHead(t) == "" {
+				t.Errorf("the push did not land:\n%s", r.out)
+			}
+			if got := secretmask.Default().Replace("see " + siteURL); got != "see ***" {
+				t.Errorf("a line with the address prints as %q", got)
+			}
+			lacksValue(t, r, siteURL)
+		})
+	}
+}
+
+// TestATellingVariableInAFileStopsThePush is a test file with the value of SHOP_API_KEY, a
+// variable of --env and one of the run's server: the run ends push_key_found with the file
+// and the line, never the value.
+func TestATellingVariableInAFileStopsThePush(t *testing.T) {
+	const value = "example-shop-value-4821"
+	for name, set := range map[string]func(t *testing.T, p *pushRepo, name, value string){"--env": fromEnv, "the server": fromTheServer} {
+		t.Run(name, func(t *testing.T) {
+			p := newPushRepo(t, "write")
+			set(t, p, "SHOP_API_KEY", value)
+			r := p.run(t, func(dir string) {
+				writeFile(t, filepath.Join(dir, "shop.test.js"), "\nconst key = '"+value+"'\n")
+			}, nil)
+			head := gitOut(t, p.h.dir, "rev-parse", "HEAD")
+			p.wantsNoPush(t, r, contracts.EndCodePushKeyFound,
+				"qory run: Remove the secret of this run from shop.test.js, line 2, in commit "+head[:12]+". qory pushes no commit that contains a key.\n")
+			lacksValue(t, r, value)
+		})
+	}
+}
+
+// TestASecretWithAnOrdinaryVariablesValueStopsThePush is an address that is the value of
+// NEXT_PUBLIC_SITE_URL and a secret of the run: the run ends push_key_found with the file and
+// the line, never the address.
+func TestASecretWithAnOrdinaryVariablesValueStopsThePush(t *testing.T) {
+	p := newPushRepo(t, "write")
+	fromEnv(t, p, "NEXT_PUBLIC_SITE_URL", siteURL)
+	p.mask = siteURL
+	r := p.run(t, func(dir string) {
+		writeFile(t, filepath.Join(dir, "site.test.js"), "expect(url).toBe('"+siteURL+"')\n")
+	}, nil)
+	head := gitOut(t, p.h.dir, "rev-parse", "HEAD")
+	p.wantsNoPush(t, r, contracts.EndCodePushKeyFound,
+		"qory run: Remove the secret of this run from site.test.js, line 1, in commit "+head[:12]+". qory pushes no commit that contains a key.\n")
+	lacksValue(t, r, siteURL)
 }

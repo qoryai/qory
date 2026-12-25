@@ -17,11 +17,12 @@ import (
 const maxCredentialFile = 64 << 10
 
 // maskVariables adds the value of each of env, NAME=value, to the run's mask list: the
-// values of --env and wall.env.
+// values of --env and wall.env. The names tell which of them stop a push, see
+// [secretmask.Set.AddVariable].
 func maskVariables(env []string) {
 	for _, kv := range env {
-		if _, value, ok := strings.Cut(kv, "="); ok {
-			secretmask.Default().Add(value)
+		if name, value, ok := strings.Cut(kv, "="); ok {
+			secretmask.Default().AddVariable(name, value)
 		}
 	}
 }

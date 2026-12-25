@@ -2,9 +2,10 @@
 // GitHub Actions masks a workflow's secrets.
 //
 // A [Set] is the list of a run's known values. [Set.Add] adds a value, also each line of a
-// value that has several, and [Set.AddQuery] adds the query values of a URL. Forager's
-// mask package does the matching, with one [mask.Masker] per Set: each value is replaced
-// as it is, percent-encoded and JSON-escaped, with ***, and so is each key shape of
+// value that has several, [Set.AddVariable] adds a variable's value the same way, and
+// [Set.AddQuery] adds the query values of a URL. Forager's mask package does the
+// matching, with one [mask.Masker] per Set: each value is replaced as it is,
+// percent-encoded and JSON-escaped, with ***, and so is each key shape of
 // [mask.Shapes], and each key shape that [Set.UseShapes] adds. A value shorter than
 // [MinLength] is left out, since it would also replace ordinary text. [Set.Masker] is
 // that masker, which qory run gives Forager's session of the run, so the run's record
@@ -41,10 +42,10 @@ const Placeholder = "***"
 const MinLength = 8
 
 // Limits of the list: the most values, and the longest value, that qory adds with
-// [Set.Add]. Such a value past them is not added and not masked: a value longer than
-// MaxValueLength, and every value once the list has MaxValues. The values Forager adds
-// to the same masker, the server's variables and session secrets, are masked up to 16384
-// bytes.
+// [Set.Add] and [Set.AddVariable]. Such a value past them is not added and not masked: a
+// value longer than MaxValueLength, and every value once the list has MaxValues. The
+// values Forager adds to the same masker, the server's variables and session secrets, are
+// masked up to 16384 bytes.
 const (
 	// MaxValues is the most values the list contains.
 	MaxValues = 1024
@@ -68,10 +69,30 @@ type Set struct {
 	// list of [Set.UseShapes] that made m, nil for the default shapes alone.
 	shapes []shapeFind
 	added  []mask.Shape
-	values [][]byte
+	values []value
 	// handed is set once [Set.Masker] returned m: [Set.UseShapes] would leave out the
 	// values that the masker's user adds to it.
 	handed bool
+}
+
+// value is a value of the list. names are the variables that had it, and nil once the value
+// was added as a secret.
+type value struct {
+	text  []byte
+	names []string
+}
+
+// addTo adds v to m, as a secret or as the value of each of its variables.
+func (v value) addTo(m *mask.Masker) error {
+	if v.names == nil {
+		return m.AddSecret(v.text)
+	}
+	for _, name := range v.names {
+		if err := m.AddVariable(name, v.text); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // New returns an empty Set.
@@ -94,35 +115,49 @@ func SetDefault(s *Set) *Set { return process.Swap(s) }
 // Add adds value to the list, and each line of value, without the spaces around it,
 // since a program often prints a key file or a certificate line by line. A value or a
 // line shorter than [MinLength] bytes is left out.
-func (s *Set) Add(value string) {
+func (s *Set) Add(value string) { s.addLines(value, nil) }
+
+// AddVariable adds the value of the variable name as [Set.Add] adds a value, and masks it
+// alike. [Set.KeyKind] finds it only when the name tells of a key, see
+// [mask.Masker.AddVariable], or when the list has the value as a secret too.
+func (s *Set) AddVariable(name, value string) { s.addLines(value, []string{name}) }
+
+// addLines adds text and each of its lines, with the variables names, nil for a secret.
+func (s *Set) addLines(text string, names []string) {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.add(value)
-	if strings.ContainsAny(value, "\r\n") {
-		for _, line := range strings.FieldsFunc(value, func(r rune) bool { return r == '\n' || r == '\r' }) {
-			s.add(strings.TrimSpace(line))
+	s.add(text, names)
+	if strings.ContainsAny(text, "\r\n") {
+		for _, line := range strings.FieldsFunc(text, func(r rune) bool { return r == '\n' || r == '\r' }) {
+			s.add(strings.TrimSpace(line), names)
 		}
 	}
 }
 
-// add adds value in each form, unless it is shorter than [MinLength], longer than
-// [MaxValueLength], in the list already, or the list has [MaxValues] values. The caller
-// has taken the write lock.
-func (s *Set) add(value string) {
-	if len(value) < MinLength || len(value) > MaxValueLength || len(s.values) == MaxValues {
+// add adds text in each form, with the variables names, nil for a secret, unless it is
+// shorter than [MinLength] or longer than [MaxValueLength], or the list has [MaxValues]
+// other values. A text that the list has already stays or becomes a secret when either is
+// one. The caller has taken the write lock.
+func (s *Set) add(text string, names []string) {
+	if len(text) < MinLength || len(text) > MaxValueLength {
 		return
 	}
-	v := []byte(value)
-	for _, have := range s.values {
-		if bytes.Equal(have, v) {
-			return
-		}
+	i := slices.IndexFunc(s.values, func(v value) bool { return string(v.text) == text })
+	switch {
+	case i >= 0 && (names == nil || s.values[i].names == nil):
+		s.values[i].names = nil
+	case i >= 0:
+		s.values[i].names = slices.Concat(s.values[i].names, names)
+	case len(s.values) == MaxValues:
+		return
+	default:
+		i = len(s.values)
+		s.values = append(s.values, value{text: []byte(text), names: names})
 	}
-	s.m.AddSecret(v)
-	s.values = append(s.values, v)
+	s.values[i].addTo(s.m)
 }
 
 // Masker returns the Set's masker, for OpenSpec.Masker of Forager's session. Forager adds
@@ -164,7 +199,7 @@ func (s *Set) UseShapes(added []mask.Shape) error {
 	}
 	m := mask.NewWith(shapes)
 	for _, v := range s.values {
-		if err := m.AddSecret(v); err != nil {
+		if err := v.addTo(m); err != nil {
 			return err
 		}
 	}
@@ -214,7 +249,7 @@ func (s *Set) Values() []string {
 	defer s.mu.RUnlock()
 	out := make([]string, 0, len(s.values))
 	for _, v := range s.values {
-		out = append(out, string(v))
+		out = append(out, string(v.text))
 	}
 	return out
 }
@@ -527,7 +562,8 @@ func (q *queryWriter) flush() {
 const (
 	// KindPrivateKey is a PEM private key, by its first line.
 	KindPrivateKey = "private key"
-	// KindRunSecret is one of the Set's values.
+	// KindRunSecret is one of the Set's values, but for those of variables whose names do
+	// not tell of a key.
 	KindRunSecret = "secret of this run"
 )
 
@@ -582,9 +618,10 @@ var shapeMaskers = sync.OnceValue(func() []shapeMasker {
 
 // KeyKind is the kind of a key that text has, "" for none: the kind of the first shape of
 // [mask.Shapes] that text has, such as Anthropic key, the name of the first shape that
-// [Set.UseShapes] added that text has, [KindPrivateKey], or [KindRunSecret] for a text that
-// the Set's masker changes otherwise, a value in any form that the masker looks for. A nil
-// Set has no value.
+// [Set.UseShapes] added that text has, [KindPrivateKey], or [KindRunSecret] for a text with
+// a secret of the Set's masker, a value in any form that the masker looks for, see
+// [mask.Masker.HasSecret]. The value of a variable whose name does not tell of a key is
+// masked in what qory prints and has no kind. A nil Set has no value.
 func (s *Set) KeyKind(text string) string {
 	for _, shape := range shapeMaskers() {
 		if shape.m.Replace(text) != text {
@@ -604,7 +641,7 @@ func (s *Set) KeyKind(text string) string {
 	if privateKey.MatchString(text) {
 		return KindPrivateKey
 	}
-	if s != nil && s.Masker().Replace(text) != text {
+	if s != nil && s.Masker().HasSecret(text) {
 		return KindRunSecret
 	}
 	return ""

@@ -639,7 +639,8 @@ prints as `qory-proxy-password`.
 
 A value of 8 bytes or more is masked wherever it appears, also where it is not secret:
 with `--env DEPLOY_TARGET` set to `production`, the agent's line `deploying to
-production` prints as `deploying to ***`.
+production` prints as `deploying to ***`. Not every masked value stops a push, see [The
+check for keys before the push](#the-check-for-keys-before-the-push).
 
 These are not masked:
 
@@ -9492,8 +9493,25 @@ A text has a key when it has:
   `AWS access key id` or `bearer token`, or the shape's name for a shape with none;
 - the first line of a PEM private key, `-----BEGIN <words> PRIVATE KEY-----`; the kind is
   `private key`;
-- a value of the run's secrets that qory masks in what it prints, as it is,
-  percent-encoded or JSON-escaped; the kind is `secret of this run`.
+- a secret of the run that qory masks in what it prints, as it is, percent-encoded or
+  JSON-escaped; the kind is `secret of this run`.
+
+The value of a variable, from Qory Apiary, `--env` or `wall.env`, counts as a secret of the
+run when the variable's name has one of these words, in any case:
+
+- `KEY`, `KEYS`, `APIKEY`, `APIKEYS`, `PASS` or `PASSPHRASE`, as the whole word;
+- `TOKEN`, `SECRET`, `PASSWORD` or `CREDENTIAL`, or its plural, or `PASSWD`, also at the end
+  of a word, as in `PGPASSWORD`.
+
+A word ends at each character that is not a letter. So a value of `SHOP_API_KEY` or
+`OAUTH_TOKEN_URL` stops the push, and an address in `NEXT_PUBLIC_SITE_URL` does not. If the
+value of a variable with one of the words is not a key, have the code read it from the
+variable.
+
+A password or token under another name does not stop the push, such as a `DATABASE_URL` with a
+password in it, unless it has the shape of a known key. In Qory Apiary, store such a value as a
+secret, not as a variable. For `--env` and `wall.env`, give the variable a name with one of the
+words. qory masks the value in what it prints either way.
 
 The line has the kind, the file, the line and the commit, never the key:
 
