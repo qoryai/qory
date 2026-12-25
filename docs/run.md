@@ -9494,7 +9494,8 @@ A text has a key when it has:
 - the first line of a PEM private key, `-----BEGIN <words> PRIVATE KEY-----`; the kind is
   `private key`;
 - a secret of the run that qory masks in what it prints, as it is, percent-encoded or
-  JSON-escaped; the kind is `secret of this run`.
+  JSON-escaped; the kind is `secret of this run`. A secret saved with a line break at its end
+  is also masked and found without it, when 8 characters or more are left.
 
 The value of a variable, from Qory Apiary, `--env` or `wall.env`, counts as a secret of the
 run when the variable's name has one of these words, in any case:

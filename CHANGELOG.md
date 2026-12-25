@@ -176,8 +176,9 @@ release may change what an existing document does, and states it under Upgrading
   and of those after it, more than 500 commits stop all, and the run ends `push_key_found`; the
   line has the kind of key, the file, the line and the commit, never the key. The value of a
   variable counts as a secret when the variable's name has a word such as `KEY`, `TOKEN`,
-  `SECRET` or `PASSWORD`; a password under another name does not stop the push. See [The check for
-  keys before the push](docs/run.md#the-check-for-keys-before-the-push).
+  `SECRET` or `PASSWORD`; a password under another name does not stop the push. A secret saved with
+  a line break at its end is also masked and found without it, when 8 characters or more are
+  left. See [The check for keys before the push](docs/run.md#the-check-for-keys-before-the-push).
 - `process.yaml` takes a `qory.process/v2` document: every process of a workspace, each
   with a `pr_` id, its stages, what starts it (take in, an event, new feedback or a member),
   `start_stage`, `then`, `round_limit`, `access` and `machine`, and the document's
