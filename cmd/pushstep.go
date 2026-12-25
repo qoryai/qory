@@ -52,6 +52,7 @@ const (
 	textSetupStays      = "take the work item in again in Qory Apiary: the setup container of this run was not removed, so a process in it could write the working folder, and qory pushed nothing: %s" + codeUsed
 	textPushCut         = "take the work item in again in Qory Apiary: %s during the push step, and the run's commits may not have reached the branch" + codeUsed
 	textPushCutPushed   = "check the artifacts of the work item in Qory Apiary; with no version of this run, %s; then take the work item in again: qory pushed %s, and %s, so the versions may or may not be stored" + codeUsed
+	textPushCutFault    = "take the work item in again in Qory Apiary: qory pushed %s, and the push step was cut: %s" + codeUsed
 	textCutSecondSignal = "qory run got a second signal"
 	textCutTimeLimit    = "the run reached its time limit of %s"
 	textCutPushLimit    = "the step reached its limit of %s"
@@ -201,7 +202,7 @@ type sessionPush struct {
 	// outputs is what the step stores the session's outputs from, nil for none.
 	outputs *runOutputs
 	// fault is the fault file that the session left in its outbox, as [readFault] read it
-	// when the session ended; nil for none.
+	// when the session ended, or the error of a full suite that could not run; nil for none.
 	fault error
 	// merge is the merge of the base after the session's commit and checks, see
 	// [baseMerge.inPush]; nil for a run that merges no base.
@@ -285,10 +286,11 @@ func removeThenPush(ctx context.Context, run openedRun, stderr io.Writer, branch
 // the run over, Qory Apiary's run_ended or the gateway's 410, also when the push failed.
 // The step then stores no version, and ends with no error unless the push failed. A
 // session that did not succeed stores no version. fault, the fault file that the session left
-// in its outbox as [readFault] read it, fails the step before all of this, so it pushes and
-// stores nothing. With merge, the merge of the base after a session that pushes a branch,
-// the step is of kind [commitStepKind] up to the merge, which moves its lines to a merge
-// step and then a push step, see [baseMerge.inPush].
+// in its outbox as [readFault] read it or the error of a full suite that could not run, makes
+// the step push as after a session that did not succeed, and then fails the step, whatever the
+// push did, see [withPush]. With merge, the merge of the base after a session that pushes a
+// branch, the step is of kind [commitStepKind] up to the merge, which moves its lines to a
+// merge step and then a push step, see [baseMerge.inPush].
 func pushWork(ctx context.Context, run openedRun, stderr io.Writer, branch *preparation.WorkBranch, dir, runID string, runNumber int, out session.Outcome, agentStopped bool, checks *runPushChecks, ended *string, outputs *runOutputs, fault error, merge *baseMerge) error {
 	cut := func() bool { return ctx.Err() != nil }
 	name, kind, stepName := pushStepName(branch, run.System()), event.StepPush, pushStepName(branch, run.System())
@@ -300,11 +302,6 @@ func pushWork(ctx context.Context, run openedRun, stderr io.Writer, branch *prep
 	// the step: the push itself carries its result.
 	var mergeErr error
 	work := func(w io.Writer) error {
-		// A fault file comes before any git and any output: the step then pushes and stores
-		// nothing, and fails with the harness's reason, which the step's log gets.
-		if fault != nil {
-			return &runLineError{fault}
-		}
 		httpClient, base, err := run.RunAPI()
 		if err != nil {
 			return &runLineError{fmt.Errorf(textPushNoRunAPI, shownError(err))}
@@ -314,6 +311,10 @@ func pushWork(ctx context.Context, run openedRun, stderr io.Writer, branch *prep
 			return &runLineError{fmt.Errorf(textPushNoRunAPI, shownError(err))}
 		}
 		end := failedEnd(out)
+		if fault != nil && end == "" {
+			// The session succeeded, and the run ends with the fault.
+			end = failedEnd(faultOutcome(out))
+		}
 		store := func() error {
 			if end != "" {
 				return nil
@@ -360,6 +361,12 @@ func pushWork(ctx context.Context, run openedRun, stderr io.Writer, branch *prep
 	}
 	err := inStep(run, stderr, kind, stepName, cut, func(w io.Writer) error {
 		err := work(w)
+		if fault != nil {
+			if err == nil {
+				err = mergeErr
+			}
+			err = &runLineError{withPush(fault, err)}
+		}
 		// A commit step that failed aborts the merge with conflicts that is still in
 		// progress, and keeps its own failure.
 		if err != nil && merge != nil && branch != nil && !merge.committed && !cut() {
@@ -807,9 +814,9 @@ func (e *pushEnding) settle(now stopRead) {
 // session's exit code. The run's time limit that cuts the step after the refusal does not change
 // that close. A stop that landed after the refusal still wins, and a session that was
 // interrupted, cancelled or paused keeps its end. A fault file of the harness
-// ([*harnessFault]) closes the run as [faultOutcome] has it, unless a stop landed during the
-// step. Any other failure after a session that did not succeed keeps the session's end,
-// whatever the step did. After a session that succeeded, a cut
+// ([*harnessFault]) closes the run as [faultOutcome] has it, whatever error the push after it
+// had, unless a stop landed during the step. Any other failure after a session that did not
+// succeed keeps the session's end, whatever the step did. After a session that succeeded, a cut
 // step with no refusal closes the run as a stop does, and a failed one closes it failed with the
 // status of err, and with the end code of err as the reason when err has one:
 // push_credential_missing, push_refused, push_not_recorded, outputs_invalid, harness_invalid
@@ -865,16 +872,26 @@ func (e pushEnding) cutBy() string {
 // ended prints how a push step that failed with err ended, for a run on branch, and
 // returns qory run's exit status: ended, the session's, when the session did not succeed,
 // [exitTimeout] for a step cut at the run's time limit, and 1 otherwise. Each cut line
-// has the fix for a push that landed with no version stored. A step that a refusal because the
-// branch moved ended prints the refusal, not a cut line.
+// has the fix for a push that landed with no version stored. After a fault of the harness, which
+// stores no version, the fault's line comes before the cut line, and the cut line of a push that
+// landed is [textPushCutFault], which keeps the branch. A step that a refusal because the branch
+// moved ended prints the refusal, not a cut line.
 func (e pushEnding) ended(u *ui.UI, said func(string), err error, branch *preparation.WorkBranch, ended error) error {
 	out := e.outcome(err)
 	// A run that closes push_head_changed prints the refusal, also when the run's time limit cut the
 	// step after it: the cut line would say that the commits may have reached the branch.
 	if e.cut && !e.noStep && out.Reason != string(contracts.EndCodePushHeadChanged) {
-		if pushed := recordedPathsOf(branch); pushed != "" {
+		var fault *harnessFault
+		if errors.As(err, &fault) {
+			said((&runLineError{errors.New(fault.text)}).Error())
+		}
+		pushed := recordedPathsOf(branch)
+		switch {
+		case pushed != "" && fault != nil:
+			u.Fail(fmt.Errorf(textPushCutFault, pushed, e.cutBy()))
+		case pushed != "":
 			u.Fail(fmt.Errorf(textPushCutPushed, branch.DeleteBranch(), pushed, e.cutBy()))
-		} else {
+		default:
 			u.Fail(fmt.Errorf(textPushCut, e.cutBy()))
 		}
 	} else {

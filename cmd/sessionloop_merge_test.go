@@ -292,8 +292,8 @@ func TestAnAbortThatFailsClosesTheRunWithItsEndCode(t *testing.T) {
 }
 
 // TestAFailedCommitStepAbortsTheOpenMergeInItsStep is a run whose session 2, during a merge
-// with a conflict, leaves a fault file: its commit step fails with the fault, aborts the merge
-// in that same step, and no other step follows. The run closes with the fault's end code.
+// with a conflict, leaves a fault file and a file with a key: its commit step fails, aborts the
+// merge in that same step, and no other step follows. The run closes with the fault's end code.
 func TestAFailedCommitStepAbortsTheOpenMergeInItsStep(t *testing.T) {
 	p, _ := mergeRepo(t, laterAnswer(2, "claude", "example-provider-2", 30))
 	joins := 0
@@ -307,6 +307,7 @@ func TestAFailedCommitStepAbortsTheOpenMergeInItsStep(t *testing.T) {
 			moveMain(t, p, map[string]string{"README.md": "the base\n"})
 			return
 		}
+		writeFile(t, filepath.Join(d, "key.txt"), anthropicKey+"\n")
 		writeFile(t, filepath.Join(d, ".qory", "outbox", "fault.json"), faultFile(faultReason))
 	}, numbered())
 	r.wantsReason(t, "harness_invalid")
@@ -320,9 +321,9 @@ func TestAFailedCommitStepAbortsTheOpenMergeInItsStep(t *testing.T) {
 }
 
 // TestAFailedAbortInTheCommitStepAddsItsLineToTheStep is the run of
-// [TestAFailedCommitStepAbortsTheOpenMergeInItsStep] whose session 2 also leaves
-// .git/index.lock: the abort in the commit step fails, the step has its line and keeps the
-// fault's failure, and the close does not abort again.
+// [TestAFailedCommitStepAbortsTheOpenMergeInItsStep] whose session 2 leaves a folder at
+// .git/index.lock in place of the key: the commit and the abort in the commit step fail, the step
+// has the abort's line and keeps the fault's failure, and the close does not abort again.
 func TestAFailedAbortInTheCommitStepAddsItsLineToTheStep(t *testing.T) {
 	p, _ := mergeRepo(t, laterAnswer(2, "claude", "example-provider-2", 30))
 	histories := mergeHistories(t)
@@ -336,7 +337,9 @@ func TestAFailedAbortInTheCommitStepAddsItsLineToTheStep(t *testing.T) {
 			return
 		}
 		writeFile(t, filepath.Join(d, ".qory", "outbox", "fault.json"), faultFile(faultReason))
-		writeFile(t, filepath.Join(d, ".git", "index.lock"), "")
+		if err := os.Mkdir(filepath.Join(d, ".git", "index.lock"), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}, numbered())
 	r.wantsReason(t, "harness_invalid")
 	if got := stepLog(r, event.StepCommit, "commit "); strings.Count(got, "Aborting the merge of branch main") != 1 {
@@ -544,12 +547,7 @@ func TestAFailedMergeKeepsThePushOfTheSession(t *testing.T) {
 		writeFile(t, filepath.Join(d, "first.txt"), "first\n")
 		commitAll(t, d, "Add a first file")
 		session = gitHead(t, d)
-		other := tempDir(t)
-		proxygittest.Git(t, other, "init", "--quiet", "-b", "main")
-		writeFile(t, filepath.Join(other, "other.txt"), "other\n")
-		proxygittest.Git(t, other, "add", "-A")
-		proxygittest.Git(t, other, "-c", "user.name=Base", "-c", "user.email=base@example.com", "commit", "--quiet", "-m", "Start another history")
-		proxygittest.Git(t, other, "push", "--quiet", "--force", p.bare, "HEAD:main")
+		startsAnotherHistory(t, p)
 	}, numbered())
 	r.wantsReason(t, "repository_check_failed")
 	if got := hostSteps(r); len(got) != 4 || !strings.HasPrefix(got[2], "merge failed") || got[3] != "push succeeded 0" {
@@ -606,11 +604,82 @@ func TestAPlantedMergeHeadStopsTheCommitOfAnOpenMerge(t *testing.T) {
 	histories.gone(t)
 }
 
-// TestARefusedCommitStepRunsNoMergeOrPush is a run whose session leaves a fault file: the commit
-// step, which commits and checks, fails with the fault, and no merge step or push step follows.
+// TestAFaultMergesTheBaseAsAfterEverySession is a run whose session commits and leaves a fault
+// file while the base branch moves: the merge of the base and the push follow the commit step,
+// and the push step fails with the fault. A merge that stops on a conflict is aborted at the
+// close, and the error of a merge that fails comes after the fault's lines: the session's
+// commits are pushed in both.
+func TestAFaultMergesTheBaseAsAfterEverySession(t *testing.T) {
+	for name, c := range map[string]struct {
+		base   func(t *testing.T, p *pushRepo)
+		merge  string
+		merged bool
+		after  string
+	}{
+		"merged": {func(t *testing.T, p *pushRepo) { moveMain(t, p, map[string]string{"base.txt": "base\n"}) }, "merge succeeded 0", true, ""},
+		"a conflict": {func(t *testing.T, p *pushRepo) {
+			moveMain(t, p, map[string]string{"committed.txt": "the base\n"})
+		}, "merge succeeded 0", false, ""},
+		"a merge that fails": {startsAnotherHistory, "merge failed 1", false, "Merge branch main into the work branch of repository "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, bodies := mergeRepo(t)
+			proxygittest.Git(t, p.bare, "branch", "keep", p.first)
+			var dir string
+			r := p.run(t, func(d string) {
+				dir = d
+				leavesFault(t, faultFile(faultReason))(d)
+				c.base(t, p)
+			}, numbered())
+			r.wantsClose(t, event.StateFailed, 1)
+			r.wantsReason(t, "harness_invalid")
+			wantsFault(t, r, &session.Fault{Module: "core", From: "qory"})
+			if got, want := hostSteps(r), []string{"merge succeeded 0", "commit succeeded 0", c.merge, "push failed 1"}; !slices.Equal(got, want) {
+				t.Errorf("the steps are %q, want %q\n%s", got, want, r.out)
+			}
+			want := "qory run: " + faultLine + faultDid + "\n"
+			if c.after != "" {
+				want += "qory run: " + c.after
+			}
+			wants(t, r.log(), want)
+			wants(t, r.out, want)
+			head := p.branchHead(t)
+			if head == "" {
+				t.Fatalf("the forge has no branch\n%s", r.out)
+			}
+			if got := len(parentsOf(t, p, head)) == 2; got != c.merged {
+				t.Errorf("the branch's head is a merge: %v, want %v", got, c.merged)
+			}
+			if got := proxygittest.Git(t, p.bare, "show", head+":left.txt"); got != "left" {
+				t.Errorf("left.txt on the branch is %q", got)
+			}
+			if _, err := os.Stat(filepath.Join(dir, ".git", "MERGE_HEAD")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("a merge is still in progress: %v", err)
+			}
+			if len(bodies()) != 0 {
+				t.Errorf("%d requests after the session, want none", len(bodies()))
+			}
+		})
+	}
+}
+
+// startsAnotherHistory replaces the branch main of p's forge with a history that has no commit
+// in common with it.
+func startsAnotherHistory(t *testing.T, p *pushRepo) {
+	t.Helper()
+	other := tempDir(t)
+	proxygittest.Git(t, other, "init", "--quiet", "-b", "main")
+	writeFile(t, filepath.Join(other, "other.txt"), "other\n")
+	proxygittest.Git(t, other, "add", "-A")
+	proxygittest.Git(t, other, "-c", "user.name=Base", "-c", "user.email=base@example.com", "commit", "--quiet", "-m", "Start another history")
+	proxygittest.Git(t, other, "push", "--quiet", "--force", p.bare, "HEAD:main")
+}
+
+// TestARefusedCommitStepRunsNoMergeOrPush is a run whose session leaves a file with a key: the
+// commit step, which commits and checks, fails, and no merge step or push step follows.
 func TestARefusedCommitStepRunsNoMergeOrPush(t *testing.T) {
 	p, _ := mergeRepo(t)
-	r := p.run(t, leavesFault(t, faultFile(faultReason)), numbered())
+	r := p.run(t, func(d string) { writeFile(t, filepath.Join(d, "key.txt"), anthropicKey+"\n") }, numbered())
 	if got := hostSteps(r); len(got) != 2 || got[0] != "merge succeeded 0" || !strings.HasPrefix(got[1], "commit failed") {
 		t.Errorf("the steps are %q, want the merge before the session and one failed commit step\n%s", got, r.out)
 	}

@@ -949,14 +949,15 @@ code wrote the file, 1 to 64 characters: `core` for the core module's checks, an
 "The checks script exited 2: install the test runner in the stack's image.", "module":
 "core"}`. Its schema is [fault.schema.json](fault.schema.json). qory reads the file once the
 session ends, before the full suite and the hooks at the session's end. With the file there,
-qory posts no suite verdict, runs no hook at the session's end, pushes no commit, stores no
-output, starts no later session of the run, and writes the module and the reason to the
-run's log and to qory's output. The run closes `failed` with `harness_invalid` after a
+qory posts no suite verdict, runs no hook at the session's end, stores no output, starts no
+later session of the run, and writes the module and the reason to the run's log and to
+qory's output. It pushes the session's commits with the same checks as after a session that
+timed out. The run closes `failed` with `harness_invalid` after a
 session that succeeded or failed. A session that timed out, was cancelled or ended `paused`,
 or failed with a reason such as `model_key_unauthorized`, keeps its end. A file that breaks
 the schema, a link and a file that is not a regular file count as a fault too, with the
-cause in place of the reason. A local run with a submit program does the same: it pushes
-nothing and opens no pull request. A review session has no outbox, so qory reads no fault
+cause in place of the reason. A local run with a submit program ends the same way, but it
+pushes nothing and opens no pull request. A review session has no outbox, so qory reads no fault
 file after it. The outbox is out of every commit, and the next session starts with an empty
 outbox.
 

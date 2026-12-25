@@ -11,15 +11,18 @@ import (
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/integrations/contracts"
 
+	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/report"
 )
 
 // TestAFaultFileClosesHarnessInvalidAfterASessionThatSucceededOrFailed is [pushEnding.outcome]
 // for a push step that a fault file failed: harness_invalid after a session that succeeded,
 // with exit 1, and after one that failed with no end code, with its exit code. Any other end
-// of the session, and a stop during the step, keep their close.
+// of the session, and a stop during the step, keep their close. An error of the push after the
+// fault changes none of them.
 func TestAFaultFileClosesHarnessInvalidAfterASessionThatSucceededOrFailed(t *testing.T) {
-	fault := &runLineError{&harnessFault{text: "Fix the fault that the harness's core module reports: x"}}
+	fault := &harnessFault{text: "Fix the fault that the harness's core module reports: x"}
+	moved := &runLineError{&preparation.HeadChanged{Branch: "qory/w1", System: "git.example", Path: "acme/site"}}
 	invalid := string(contracts.EndCodeHarnessInvalid)
 	timedOut := session.Outcome{State: event.StateCancelled, Reason: event.ReasonTimeout, ExitCode: exitTimeout}
 	interrupted := session.Outcome{State: event.StateCancelled, Reason: event.ReasonInterrupted, ExitCode: 130}
@@ -38,9 +41,12 @@ func TestAFaultFileClosesHarnessInvalidAfterASessionThatSucceededOrFailed(t *tes
 		"interrupted":          {pushEnding{session: interrupted}, interrupted},
 		"paused":               {pushEnding{session: paused}, paused},
 		"succeeded, then stop": {pushEnding{session: session.Outcome{State: event.StateSucceeded}, cut: true, stopped: true}, session.Outcome{State: event.StateCancelled, Reason: event.ReasonInterrupted, ExitCode: -1}},
+		"past the time limit":  {pushEnding{session: session.Outcome{State: event.StateSucceeded}, cut: true}, timedOut},
 	} {
-		if got := c.ending.outcome(fault); got != c.want {
-			t.Errorf("%s: the run closes with %+v, want %+v", name, got, c.want)
+		for _, pushErr := range []error{nil, moved, &runLineError{&noPushCredential{errors.New("no push proxy")}}} {
+			if got := c.ending.outcome(&runLineError{withPush(fault, pushErr)}); got != c.want {
+				t.Errorf("%s, push error %v: the run closes with %+v, want %+v", name, pushErr, got, c.want)
+			}
 		}
 	}
 }
