@@ -26,6 +26,7 @@ import (
 	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/report"
 	"github.com/qoryai/qory/internal/runcopy"
+	"github.com/qoryai/qory/internal/runtimelist"
 	"github.com/qoryai/qory/internal/source"
 	"github.com/qoryai/qory/internal/stack"
 	"github.com/qoryai/qory/internal/ui"
@@ -925,12 +926,16 @@ func pushChecksWritable(o composeOptions, pr *prepared) error {
 
 // launchEnv is, per runtime with a launch template, the variables the harness sets when
 // its program starts, as the report records them, with launch the configuration's
-// harness.launch; nil when it sets none.
+// harness.launch; nil when it sets none. A module that sets the runtime's shell-call
+// cap is refused, see [capSetByModule].
 func launchEnv(res *compose.Result, runtimes []render.Runtime, launch map[string]config.Launch) (map[string][]report.Var, error) {
 	var out map[string][]report.Var
 	for _, rt := range runtimes {
 		vars, err := render.LaunchEnv(res, rt, launchOverride(launch, rt.Name()))
 		if err != nil {
+			return nil, err
+		}
+		if err := capSetByModule(vars, runtimeTitle(rt), limitsIn(foragerList, rt.Name())); err != nil {
 			return nil, err
 		}
 		if len(vars) == 0 {
@@ -942,6 +947,31 @@ func launchEnv(res *compose.Result, runtimes []render.Runtime, launch map[string
 		out[rt.Name()] = report.Vars(vars)
 	}
 	return out, nil
+}
+
+// capSetByModule refuses a variable of vars that a module sets, in its settings or its
+// env, whose name is limits.shell_call_setting of the runtime's descriptor, the runtime
+// whose title is title: the descriptor is the one source of the shell-call cap, see
+// [withShellCallCap]. A value in the configuration's env is not refused; the cap
+// replaces it. nil when the runtime has no cap or no module sets the name.
+func capSetByModule(vars []compose.Var, title string, limits *runtimelist.Limits) error {
+	if limits == nil || limits.ShellCallSetting == "" || limits.ShellCallMaxMS == nil {
+		return nil
+	}
+	for _, v := range vars {
+		from, ok := strings.CutPrefix(v.From, "module ")
+		if v.Name != limits.ShellCallSetting || !ok {
+			continue
+		}
+		module, file, inSettings := strings.Cut(from, ", ")
+		place := "env"
+		if inSettings {
+			place = file
+		}
+		return exports.Refuse(fmt.Sprintf("Remove %s from %s of module %s.", v.Name, place, accesskey.ShownName(module, false)),
+			fmt.Sprintf("%s's runtime descriptor sets it to %d.", title, *limits.ShellCallMaxMS))
+	}
+	return nil
 }
 
 // allRuntimes is every runtime the home holds after a compose for targets: the targets

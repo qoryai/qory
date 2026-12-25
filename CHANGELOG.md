@@ -52,8 +52,8 @@ release may change what an existing document does, and states it under Upgrading
   Forager descriptor, beside `inactivity_ms`. Claude Code has 3600000 and `true`, Codex
   `background_calls` `true` alone.
 - The launch of a runtime whose Forager descriptor has a shell-call cap sets the cap's
-  variable: Claude Code's `BASH_MAX_TIMEOUT_MS` is 3600000, in place of a value that a
-  module's settings set.
+  variable: Claude Code's `BASH_MAX_TIMEOUT_MS` is 3600000, in place of a value in the
+  configuration's `env`. A module that sets the variable fails the compose.
 - The agent image has the Node package `yaml` 2.9.1 in `/opt/qory/parsers`.
 - The agent image has `web-tree-sitter` 0.27.3 in `/opt/qory/parsers` and the grammars of
   Go, Rust, Java, C#, Ruby, PHP, Kotlin and Swift in `/opt/qory/parsers/grammars`, which a
@@ -1715,6 +1715,9 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
+- A module that sets `BASH_MAX_TIMEOUT_MS`, in its Claude Code settings or its `env`,
+  fails the compose: Claude Code's runtime descriptor sets the shell-call cap. Remove the
+  variable from the module.
 - `qory run` installs a runtime from the `install` block of its Forager descriptor: the npm
   package and dist-tag, each platform's package and version suffix, and where the program
   is in the tarball. qory names no runtime in its code, so a runtime with the block
