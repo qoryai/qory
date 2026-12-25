@@ -33,7 +33,8 @@ release may change what an existing document does, and states it under Upgrading
 - `contracts/harness/v1/verification.schema.json`: a matrix row may have the state
   `person`, for a criterion only a person can judge, and `proof`, the files that show the
   result, each a `type` and a `file`. A row has `proof`, `evidence`, or both. The document
-  may have `sensitive_areas`, each an `area` and the changed `files` in it. A criterion
+  may have `sensitive_areas`, each an `area` and the changed `files` in it, and `look_at`,
+  at most 5 sentences on what a person looks at before they accept the work. A criterion
   that could not be checked is `not_met`. The review after Verify raises no finding for a
   `person` row, and closes the open finding of its criterion.
 - A `qory-stack.yaml` may list `allowed_skills`, the harness skills a run may load on every

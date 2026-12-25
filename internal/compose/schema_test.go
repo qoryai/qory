@@ -1792,6 +1792,17 @@ func TestVerificationSchema(t *testing.T) {
 		{replace(families, families+`, "sensitive_areas": [{"area": "Payments", "files": ["`+strings.Repeat("a", 1025)+`"]}]`), false},
 		{replace(families, families+`, "sensitive_areas": [{"area": "Payments", "files": ["src/a\nb.go"]}]`), false},
 		{replace(families, families+`, "sensitive_areas": {}`), false},
+		// look_at: optional, at most 5 sentences of 1 to 200 characters on one line
+		{replace(families, families+`, "look_at": []`), true},
+		{replace(families, families+`, "look_at": ["The price now includes tax."]`), true},
+		{replace(families, families+`, "look_at": ["One.", "Two.", "Three.", "Four.", "Five."]`), true},
+		{replace(families, families+`, "look_at": ["One.", "Two.", "Three.", "Four.", "Five.", "Six."]`), false},
+		{replace(families, families+`, "look_at": ["`+strings.Repeat("a", 200)+`"]`), true},
+		{replace(families, families+`, "look_at": ["`+strings.Repeat("a", 201)+`"]`), false},
+		{replace(families, families+`, "look_at": [""]`), false},
+		{replace(families, families+`, "look_at": ["One.\nTwo."]`), false},
+		{replace(families, families+`, "look_at": [1]`), false},
+		{replace(families, families+`, "look_at": "The price now includes tax."`), false},
 	} {
 		var doc any
 		if err := json.Unmarshal([]byte(c.doc), &doc); err != nil {

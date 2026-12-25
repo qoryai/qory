@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://qory.dev/contracts/harness/v1/verification.schema.json",
   "title": "The verification format, version 1",
-  "description": "The result of checking a work item's acceptance criteria against one version of its work: the file of a version of a structured artifact type. matrix has one row for each criterion. A criterion that could not be checked is not_met, with what failed. failed_scenarios lists each demo scenario that failed, with the cause: empty when none failed. sensitive_areas lists each sensitive area that the work changes, with the changed files in it. The ids are the criterion ids of acceptance-criteria.schema.json, and each is one of the ids in the version criteria_version of the acceptance criteria, which a JSON Schema cannot check. The file's size limit is the artifact type's, which a JSON Schema cannot check either. No object has a member this schema does not define.",
+  "description": "The result of checking a work item's acceptance criteria against one version of its work: the file of a version of a structured artifact type. matrix has one row for each criterion. A criterion that could not be checked is not_met, with what failed. failed_scenarios lists each demo scenario that failed, with the cause: empty when none failed. sensitive_areas lists each sensitive area that the work changes, with the changed files in it. look_at lists what a person looks at before they accept the work. The ids are the criterion ids of acceptance-criteria.schema.json, and each is one of the ids in the version criteria_version of the acceptance criteria, which a JSON Schema cannot check. The file's size limit is the artifact type's, which a JSON Schema cannot check either. No object has a member this schema does not define.",
   "type": "object",
   "required": ["target_version", "matrix", "failed_scenarios", "model_families"],
   "additionalProperties": false,
@@ -30,6 +30,12 @@
       "description": "Each sensitive area that the work changes, with the changed files in it: absent or empty when the work changes none.",
       "type": "array",
       "items": {"$ref": "#/$defs/sensitive_area"}
+    },
+    "look_at": {
+      "description": "What a person looks at before they accept the work: at most 5 sentences, each 1 to 200 characters on one line, absent or empty when there is nothing to look at.",
+      "type": "array",
+      "maxItems": 5,
+      "items": {"$ref": "#/$defs/line", "minLength": 1, "maxLength": 200}
     }
   },
   "$defs": {
