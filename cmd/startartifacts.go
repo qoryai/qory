@@ -20,8 +20,9 @@ import (
 )
 
 // The folders of a session's launch snapshot: startArtifactsDir in the run directory,
-// which no mount reaches and which the push step's scope check reads, and the copy of the
-// same name in the run's inputs folder, which the agent reads read-only.
+// which the push step's scope check reads, and the copy of the same name in the run's inputs
+// folder, which the agent and the steps before session 1 read read-only. Forager refuses
+// each mount in the run directory, so only the copy is mounted.
 const startArtifactsDir = "start-artifacts"
 
 // textStartArtifacts is the error of a launch snapshot whose fetch failed, and

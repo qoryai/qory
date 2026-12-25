@@ -92,8 +92,8 @@ type stepsRun struct {
 	// the listed variables of its SetupEnv. For a manifest with start, the app container gets
 	// its SetupEnv, and the app copy lies outside its Dir and its writable mounts.
 	spec session.SessionSpec
-	// snapshot is session 1's launch snapshot, see [startArtifacts]: the command of each step
-	// reads the types of manifest.Inputs from it.
+	// snapshot is the copy of session 1's launch snapshot in the inputs folder, see
+	// [startArtifactsDir]: the command of each step reads the types of manifest.Inputs from it.
 	snapshot string
 	// outputBytes is how many bytes of the steps' output folders qory copied in the run, see
 	// [maxRunOutput]; of a check that ran twice, only the second run's. runSteps sets it.

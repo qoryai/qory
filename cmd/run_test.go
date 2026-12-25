@@ -811,7 +811,7 @@ func staticELF(t *testing.T) string {
 // reference, as an engine that has not pulled it, and for run logs the environment
 // file, prints a line and exits 4, as a container's runtime would. It runs the arms of
 // [agentImageAnswers] for the agent image and an agent's container with a transcript
-// bind. A container of a push check or a scope check exits 0 and prints nothing.
+// bind. A container of a push check, a scope check or a step exits 0 and prints nothing.
 func fakeDocker(t *testing.T) (string, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -831,6 +831,9 @@ case "$*" in
 	inspect) echo '{"Status":"exited","ExitCode":0,"Error":""}' ;;
 	esac
 	exit 0 ;;
+"info --format {{json .SecurityOptions}}"*) printf '["name=seccomp,profile=builtin"]\nrunc\n\n'; exit 0 ;;
+"start "*"-step") exit 0 ;;
+"inspect "*.State.Status*"-step") echo "exited 0 false"; exit 0 ;;
 `+agentImageAnswers(t, dir)+`
 esac
 case "$1 $2" in

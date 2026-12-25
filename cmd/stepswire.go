@@ -80,8 +80,8 @@ type stepsPlan struct {
 	clonesDir    string
 	done         func() error
 
-	// snapshot is session 1's launch snapshot, which the steps read the manifest's inputs
-	// from.
+	// snapshot is the copy of session 1's launch snapshot in the inputs folder, which the
+	// steps read the manifest's inputs from, see [startArtifactsDir].
 	snapshot string
 }
 
@@ -191,7 +191,7 @@ func planSteps(ctx context.Context, s stepsSetup) (*stepsPlan, *criteriaVersion,
 	// The one call, before the first clone: it may set the cause of each clone's stop. ctx
 	// has the setup's deadline, the only limit on hdiutil.
 	folder, done := stepClonesDirOf(ctx, clonesDir, clones)
-	return &stepsPlan{workflow: s.workflow, criteria: criteria, criteriaType: s.before.PinnedBy.Artifact, snapshot: s.snapshot, manifest: m, source: src, repos: repos, clones: clones,
+	return &stepsPlan{workflow: s.workflow, criteria: criteria, criteriaType: s.before.PinnedBy.Artifact, snapshot: filepath.Join(s.in, startArtifactsDir), manifest: m, source: src, repos: repos, clones: clones,
 		under: under, clonesDir: folder, done: done}, nil, nil
 }
 
