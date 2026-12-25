@@ -3320,6 +3320,9 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- A locked check that exits with a status other than 0 in a pass whose app started now runs
+  once more on the same app, and the second result counts. Before, a first request that the
+  new app was slow to answer failed the check, and the criterion was not met.
 - When the check for keys refuses a commit, qory now pushes the commits before it. Before, it
   pushed none, and the session's finished work stayed on the machine.
 - A run on a work branch now has every commit of the branch since its base. Before, it had

@@ -93,7 +93,7 @@ type stepsRun struct {
 	// reads the types of manifest.Inputs from it.
 	snapshot string
 	// outputBytes is how many bytes of the steps' output folders qory copied in the run, see
-	// [maxRunOutput]. runSteps sets it.
+	// [maxRunOutput]; of a check that ran twice, only the second run's. runSteps sets it.
 	outputBytes *int64
 }
 
@@ -285,6 +285,10 @@ const textInstallLogCut = "[qory] The installs wrote more than 1 MiB of output: 
 // and the app container goes after the pass's last step. When it did not, each step of
 // the pass gets the start's stop line and does not run.
 //
+// In a pass whose app started, a locked check that failed, see [failedCheck], runs once
+// more on the same app, since the first request to an app that just started can be slow. The
+// second run's result is the step's, and the step's folder has the second run's files alone.
+//
 // The results are written to a private folder beside the final one and renamed into place
 // once complete, files 0444 and folders 0555: a returned folder has source.json and a
 // result.json for every step of both passes. Any other error leaves no folder.
@@ -354,8 +358,19 @@ func runSteps(ctx context.Context, s stepsRun) (folder string, stops []stepStop,
 			case app.cause != "":
 				rec = stoppedRecord(id, p.name, app.cause)
 			default:
+				copied := *s.outputBytes
 				if rec, err = s.runOne(ctx, p.name, step, out, clonesDir, app.address); err != nil {
 					return "", nil, err
+				}
+				if app.address != "" && ctx.Err() == nil && failedCheck(rec) {
+					// Only the second run's files stay in out, and only they count in s.outputBytes.
+					*s.outputBytes = copied
+					if err := emptyStepResults(out); err != nil {
+						return "", nil, err
+					}
+					if rec, err = s.runOne(ctx, p.name, step, out, clonesDir, app.address); err != nil {
+						return "", nil, err
+					}
 				}
 			}
 			if rec.Stop != nil {
@@ -376,6 +391,25 @@ func runSteps(ctx context.Context, s stepsRun) (folder string, stops []stepStop,
 		return "", nil, err
 	}
 	return final, stops, nil
+}
+
+// failedCheck reports whether rec is of a locked check, see [stepOfCriterion], whose command
+// ran and ended with an exit status other than 0: not at its time limit, out of memory or
+// on a signal.
+func failedCheck(rec stepRecord) bool {
+	return stepOfCriterion.MatchString(rec.ID) && rec.Exit != nil && *rec.Exit != 0 && !*rec.TimedOut && !rec.OOMKilled
+}
+
+// emptyStepResults empties out, the folder of a step's results.
+func emptyStepResults(out string) error {
+	err := runcopy.RemoveFolder(out)
+	if err == nil {
+		err = os.Mkdir(out, 0o700)
+	}
+	if err != nil {
+		return fmt.Errorf(textStepDisk+"qory could not write the step results.\n%w", err)
+	}
+	return nil
 }
 
 // pastDeadline reports whether ctx ended because its deadline passed: the run's time

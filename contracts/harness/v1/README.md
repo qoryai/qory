@@ -1412,6 +1412,9 @@ read-only, with folders of mode 0555 and files of mode 0444:
 | `first/resolve.log`, `second/resolve.log` | the image resolver's output, at most 1 MiB, then a line from qory when it was cut, when the resolver ran |
 | `second/put-back.json` | the list of changed check files. qory writes it before a review session that follows Verify starts; an earlier session does not have it |
 
+The folder of a locked check that ran twice in a pass (docs/run.md, §The steps before the
+session) has only the second run.
+
 `second/put-back.json` lists what the change does to the check folders. It is
 `{"repositories": [...]}`, one object for each entry of `put_back.base`, in that order
 (docs/run.md, §The list of changed check files):

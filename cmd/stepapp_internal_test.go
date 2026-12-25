@@ -5,12 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/qoryai/forager/session"
@@ -91,6 +95,238 @@ func TestTheStepsOfAPassReachTheAppThatStarted(t *testing.T) {
 	}
 	if log, _ := os.ReadFile(filepath.Join(folder, passFirst, "start.log")); string(log) != "listening on 8080\n" {
 		t.Errorf("start.log %q", log)
+	}
+}
+
+// startsApp is the start of a [fakeStepRun] whose app starts at address.
+func startsApp(address string) func(context.Context, session.AppSpec) (*session.AppResult, error) {
+	return func(context.Context, session.AppSpec) (*session.AppResult, error) {
+		return &session.AppResult{Address: address}, nil
+	}
+}
+
+// lockedChecks is a manifest of one step, make test, for each of ids.
+func lockedChecks(ids ...string) *stepmanifest.Manifest {
+	m := &stepmanifest.Manifest{}
+	for _, id := range ids {
+		m.Steps = append(m.Steps, stepmanifest.Step{ID: id, Command: "make test", ResultFile: "out/r.xml", Minutes: 3,
+			ReadOnly: []stepmanifest.Place{}})
+	}
+	return m
+}
+
+// TestAFailedLockedCheckRunsOnceMoreOnItsApp: a locked check that exits 1 runs a second time
+// on the same app, in a new clone. The second run's result is the step's, green or red, and
+// the step's folder has the files of the second run alone.
+func TestAFailedLockedCheckRunsOnceMoreOnItsApp(t *testing.T) {
+	for second, wantNotMet := range map[int]int{0: 0, 1: 1} {
+		t.Run(fmt.Sprintf("the second run exits %d", second), func(t *testing.T) {
+			c := newAppCase(t, lockedChecks("ac-1-1"))
+			c.run.start = startsApp("qory-app:8080")
+			c.run.do = func(_ context.Context, spec session.StepSpec) (*session.StepResult, error) {
+				if len(c.run.specs) == 1 {
+					writeIn(t, spec.Dir, "out/r.xml", "<testsuite/>")
+					writeIn(t, outputOf(spec), "run-1.txt", "1")
+					return exited(1, "run 1\n"), nil
+				}
+				if _, err := os.Lstat(filepath.Join(spec.Dir, "out")); err == nil {
+					t.Error("the second run has a file that the first run wrote in its clone")
+				}
+				writeIn(t, outputOf(spec), "run-2.txt", "2")
+				return exited(second, "run 2\n"), nil
+			}
+			folder, stops, err := runSteps(context.Background(), c.s)
+			if err != nil || len(stops) != 0 {
+				t.Fatalf("runSteps: %v, stops %q", err, stops)
+			}
+			if want := []string{"start app start/first", "step first/ac-1-1", "step first/ac-1-1", "remove app"}; !slices.Equal(c.run.calls, want) {
+				t.Fatalf("calls %q, want %q", c.run.calls, want)
+			}
+			if one, two := c.run.specs[0].Command, c.run.specs[1].Command; !slices.Equal(one, two) || two[len(two)-1] != "http://qory-app:8080/" {
+				t.Errorf("the commands are %q and %q, want one command with the app's address", one, two)
+			}
+			if rec, raw := record(t, folder, passFirst, "ac-1-1"); rec.Exit == nil || *rec.Exit != second {
+				t.Errorf("result.json %s, want exit %d", raw, second)
+			}
+			dir := filepath.Join(folder, passFirst, "ac-1-1")
+			var files []string
+			err = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+				if err == nil && !d.IsDir() {
+					files = append(files, strings.TrimPrefix(p, dir+"/"))
+				}
+				return err
+			})
+			if want := []string{"log", "output/run-2.txt", "result.json"}; err != nil || !slices.Equal(files, want) {
+				t.Errorf("the step's folder has %q, %v, want %q", files, err, want)
+			}
+			if log, _ := os.ReadFile(filepath.Join(dir, "log")); string(log) != "run 2\n" {
+				t.Errorf("log %q, want the second run's", log)
+			}
+			if notMet := notMetCriteria(folder, c.s.manifest); len(notMet) != wantNotMet {
+				t.Errorf("not met %q, want %d", notMet, wantNotMet)
+			}
+		})
+	}
+}
+
+// TestAStepThatDoesNotRunASecondTime: a step runs once when it is no locked check, when its
+// pass has no app, and when its command timed out, ran out of memory, ended on a signal or did not run.
+func TestAStepThatDoesNotRunASecondTime(t *testing.T) {
+	timedOut, outOfMemory, signal := exited(1, ""), exited(1, ""), exited(137, "")
+	timedOut.TimedOut, outOfMemory.OOMKilled, signal.Signal = true, true, 9
+	install := []stepmanifest.Install{{Command: "sh install.sh", Minutes: 1}}
+	for name, tc := range map[string]struct {
+		id      string
+		install []stepmanifest.Install
+		noApp   bool
+		res     *session.StepResult
+	}{
+		"time limit":      {id: "ac-1-1", res: timedOut},
+		"out of memory":   {id: "ac-1-1", res: outOfMemory},
+		"signal":          {id: "ac-1-1", res: signal},
+		"failed install":  {id: "ac-1-1", install: install, res: exited(1, "")},
+		"no app":          {id: "ac-1-1", noApp: true, res: exited(1, "")},
+		"no locked check": {id: "film", res: exited(1, "")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := lockedChecks(tc.id)
+			m.Install = tc.install
+			c := newAppCase(t, m)
+			c.run.start = startsApp("qory-app:8080")
+			if tc.noApp {
+				m.Start = nil
+			}
+			c.run.do = func(context.Context, session.StepSpec) (*session.StepResult, error) { return tc.res, nil }
+			if _, _, err := runSteps(context.Background(), c.s); err != nil {
+				t.Fatal(err)
+			}
+			if len(c.run.specs) != 1 {
+				t.Errorf("calls %q, want one step container", c.run.calls)
+			}
+		})
+	}
+}
+
+// TestTheRunsOutputBoundCountsOnlyTheSecondRun: with a bound of 15 bytes for the run, a
+// check whose first run wrote 10 bytes and whose second wrote 8 leaves 7 for the next step.
+func TestTheRunsOutputBoundCountsOnlyTheSecondRun(t *testing.T) {
+	bound := maxRunOutput
+	t.Cleanup(func() { maxRunOutput = bound })
+	maxRunOutput = 15
+	c := newAppCase(t, lockedChecks("ac-1-1", "ac-1-2", "ac-1-3"))
+	c.run.start = startsApp("qory-app:8080")
+	sizes := []int{10, 8, 7, 1}
+	c.run.do = func(_ context.Context, spec session.StepSpec) (*session.StepResult, error) {
+		n := len(c.run.specs)
+		writeIn(t, outputOf(spec), "out", strings.Repeat("x", sizes[n-1]))
+		if n == 1 {
+			return exited(1, ""), nil
+		}
+		return exited(0, ""), nil
+	}
+	folder, _, err := runSteps(context.Background(), c.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, refused := range map[string]bool{"ac-1-1": false, "ac-1-2": false, "ac-1-3": true} {
+		if rec, raw := record(t, folder, passFirst, id); (rec.OutputRefused != nil) != refused {
+			t.Errorf("%s: result.json %s, want its output refused: %t", id, raw, refused)
+		}
+	}
+}
+
+// TestAFailedLockedCheckOfThePutBackCopyRunsOnceMore: the second pass runs a failed check
+// again on its app, and the criterion is met.
+func TestAFailedLockedCheckOfThePutBackCopyRunsOnceMore(t *testing.T) {
+	m := putBackManifest()
+	m.Steps[0].ID, m.Steps[1].ID, m.PutBack.Steps = "ac-1-1", "ac-2-1", []string{"ac-2-1"}
+	c := newAppCase(t, m)
+	c.run.start = startsApp("qory-app:8080")
+	c.run.do = func(context.Context, session.StepSpec) (*session.StepResult, error) {
+		if len(c.run.specs) == 3 {
+			return exited(1, ""), nil
+		}
+		return exited(0, ""), nil
+	}
+	folder, _, err := runSteps(context.Background(), c.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"start app start/first", "step first/ac-1-1", "step first/ac-2-1", "remove app",
+		"start app start/second", "step second/ac-2-1", "step second/ac-2-1", "remove app"}
+	if !slices.Equal(c.run.calls, want) {
+		t.Errorf("calls %q, want %q", c.run.calls, want)
+	}
+	if notMet := notMetCriteria(folder, m); len(notMet) != 0 {
+		t.Errorf("not met %q, want none", notMet)
+	}
+}
+
+// TestTheRunsTimeLimitEndsAFailedLockedCheck: when the run's time limit passes after the
+// first run, no second run starts and the first result stays; when it passes in the second
+// run, the step is stopped.
+func TestTheRunsTimeLimitEndsAFailedLockedCheck(t *testing.T) {
+	for run, state := range map[int]string{1: "ran", 2: "stopped"} {
+		t.Run(fmt.Sprintf("in run %d", run), func(t *testing.T) {
+			// The clock moves only while the check waits, so the limit passes in the wanted run.
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+				defer cancel()
+				c := newAppCase(t, lockedChecks("ac-1-1"))
+				c.run.start = startsApp("qory-app:8080")
+				c.run.do = func(ctx context.Context, _ session.StepSpec) (*session.StepResult, error) {
+					if len(c.run.specs) < run {
+						return exited(1, ""), nil
+					}
+					<-ctx.Done()
+					if run == 1 {
+						return exited(1, ""), nil
+					}
+					return exited(-1, ""), ctx.Err()
+				}
+				folder, _, err := runSteps(ctx, c.s)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if rec, raw := record(t, folder, passFirst, "ac-1-1"); len(c.run.specs) != run || rec.State != state {
+					t.Errorf("calls %q and result.json %s, want %d runs and state %s", c.run.calls, raw, run, state)
+				}
+			})
+		})
+	}
+}
+
+// TestALockedCheckPassesOnAnAppWhoseFirstAnswerIsLate: the app is an HTTP server that gives
+// its first answer after the check's time limit for a request. The check requests it at the
+// address in its command, and ends green on its second run.
+func TestALockedCheckPassesOnAnAppWhoseFirstAnswerIsLate(t *testing.T) {
+	var requests atomic.Int32
+	app := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) == 1 {
+			<-r.Context().Done() // The client's time limit passed.
+		}
+	}))
+	defer app.Close()
+	c := newAppCase(t, lockedChecks("ac-1-1"))
+	c.run.start = startsApp(app.Listener.Addr().String())
+	c.run.do = func(_ context.Context, spec session.StepSpec) (*session.StepResult, error) {
+		client := &http.Client{Timeout: 500 * time.Millisecond}
+		res, err := client.Get(spec.Command[len(spec.Command)-1])
+		if err != nil {
+			return exited(1, err.Error()+"\n"), nil
+		}
+		res.Body.Close()
+		return exited(0, res.Status+"\n"), nil
+	}
+	folder, _, err := runSteps(context.Background(), c.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec, raw := record(t, folder, passFirst, "ac-1-1"); rec.Exit == nil || *rec.Exit != 0 || requests.Load() != 2 {
+		t.Errorf("result.json %s after %d requests, want exit 0 after 2", raw, requests.Load())
+	}
+	if notMet := notMetCriteria(folder, c.s.manifest); len(notMet) != 0 {
+		t.Errorf("not met %q, want none", notMet)
 	}
 }
 
