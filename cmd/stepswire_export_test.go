@@ -62,6 +62,17 @@ func SetPlainStepClones() (restore func()) {
 	return func() { newStepClones = old }
 }
 
+// SetStepRepositories calls see with the repositories that the run gives the clones of the
+// steps, before it makes the clones, and returns what restores the clones that the test had.
+func SetStepRepositories(see func([]stepclone.Repository)) (restore func()) {
+	old := newStepClones
+	newStepClones = func(m *stepmanifest.Manifest, repos []stepclone.Repository) (stepClones, error) {
+		see(repos)
+		return old(m, repos)
+	}
+	return func() { newStepClones = old }
+}
+
 // SetStepcloneClones makes each step's clone with [stepclone.New], as qory run does, and
 // returns what restores the clones that the test had. Its temporary folder must be on a
 // disk that tells letter case apart, or stepclone makes no clone.

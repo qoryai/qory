@@ -869,6 +869,73 @@ func TestSHA256Repositories(t *testing.T) {
 	checkTree(t, second, files{"checks/a.txt": "a base\n", "checks/run.sh": "head\n"}, ".qory")
 }
 
+// TestEachCloneHasTheBranchsBase makes the clones of both runs with the commit that the
+// branch was cut from as [Repository.Base]: git archive reads its files, the log of HEAD
+// is HEAD alone, and each commit is in the clone once, also when the base is the commit
+// under review or the put_back.base commit. With no base, the clones have the commits
+// that they had before.
+func TestEachCloneHasTheBranchsBase(t *testing.T) {
+	repo := t.TempDir()
+	gitIn(t, repo, "init", "--quiet")
+	baseFiles := files{"checks/a.txt": "a base\n", "main.txt": "main\n"}
+	base := commitFiles(t, repo, baseFiles)
+	lock := commitFiles(t, repo, files{"checks/a.txt": "a lock\n", "main.txt": "main\n"})
+	head := commitFiles(t, repo, files{"checks/a.txt": "a head\n", "main.txt": "changed\n"})
+	source := filepath.Join(t.TempDir(), "source.git")
+	if err := reviewcopy.CopyObjects(t.Context(), filepath.Join(repo, ".git"), source, head, base, lock); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, base, putBack string
+		first, second       []string
+	}{
+		{"a base below the lock's commit", base, lock, []string{head, base}, []string{head, base, lock}},
+		{"the put_back.base commit", base, base, []string{head, base}, []string{head, base}},
+		{"the commit under review", head, lock, []string{head}, []string{head, lock}},
+		{"no base", "", lock, []string{head}, []string{head, lock}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			clones, err := New(manifest(nil, []stepmanifest.Base{{Commit: c.putBack}}, []stepmanifest.Place{{Path: "checks"}}, nil),
+				[]Repository{{Name: runName, Dir: ".", Commit: head, Base: c.base, Source: source}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, pass := range []struct {
+				name  string
+				clone func(context.Context, string, string) (*Clone, error)
+				want  []string
+			}{{"first", clones.First, c.first}, {"second", clones.Second, c.second}} {
+				dir := filepath.Join(t.TempDir(), pass.name)
+				if _, err := pass.clone(t.Context(), "build", dir); err != nil {
+					t.Fatalf("%s: %v", pass.name, err)
+				}
+				shallow, err := os.ReadFile(filepath.Join(dir, ".git", "shallow"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := strings.Fields(string(shallow)); !slices.Equal(got, pass.want) {
+					t.Errorf("%s: the clone has the commits %q, want %q", pass.name, got, pass.want)
+				}
+				if log := gitIn(t, dir, "log", "--format=%H"); log != head {
+					t.Errorf("%s: the log of HEAD is %q, want %s alone", pass.name, log, head)
+				}
+				if c.base == base {
+					out := t.TempDir()
+					gitIn(t, dir, "archive", "--output="+filepath.Join(out, "base.tar"), base)
+					tree := filepath.Join(out, "tree")
+					if err := os.Mkdir(tree, 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if text, err := exec.Command("tar", "-xf", filepath.Join(out, "base.tar"), "-C", tree).CombinedOutput(); err != nil {
+						t.Fatalf("%s: tar: %v\n%s", pass.name, err, text)
+					}
+					checkTree(t, tree, baseFiles)
+				}
+			}
+		})
+	}
+}
+
 // TestSecondStopsOnAKeepLink is a put_back.keep place that the commit under review adds as
 // a link to a changed file beside it, or to its folder: the put-back copy would keep the
 // changed files, so the second run stops and no copy is left.

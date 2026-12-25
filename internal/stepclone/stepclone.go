@@ -43,6 +43,9 @@ type Repository struct {
 	Dir string
 	// Commit is the commit under review, a full id.
 	Commit string
+	// Base is the commit that the repository's branch was cut from, a full id, "" for none:
+	// each clone has it with its files, beside Commit.
+	Base string
 	// Source is the repository's private git source, which preparation.GitSource made.
 	Source string
 }
@@ -410,9 +413,9 @@ func (c *Clones) step(id, dir string) (stepmanifest.Step, error) {
 	return c.m.Steps[i], nil
 }
 
-// clone makes the clone at dir, with each repository's base commit too when withBase is
-// set, opens a root for each repository, and returns what then returns. It removes dir
-// when it returns an error.
+// clone makes the clone at dir, with each repository's put_back.base commit too when
+// withBase is set, opens a root for each repository, and returns what then returns. It
+// removes dir when it returns an error.
 func (c *Clones) clone(ctx context.Context, dir string, withBase bool,
 	then func(roots map[string]*os.Root) (*Clone, error)) (out *Clone, err error) {
 	if err := os.Mkdir(dir, 0o755); err != nil {
@@ -457,7 +460,10 @@ func (c *Clones) clone(ctx context.Context, dir string, withBase bool,
 			}
 		}
 		ids := []string{r.Commit}
-		if b, ok := c.base[i]; withBase && ok && b != r.Commit {
+		if r.Base != "" && r.Base != r.Commit {
+			ids = append(ids, r.Base)
+		}
+		if b, ok := c.base[i]; withBase && ok && !slices.Contains(ids, b) {
 			ids = append(ids, b)
 		}
 		if err := checkout(ctx, filepath.Join(dir, filepath.FromSlash(r.Dir)), r, ids); err != nil {

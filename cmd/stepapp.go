@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,12 +19,57 @@ import (
 )
 
 // envAppAddress is the variable that the command of each step of a pass gets when the pass's
-// app started: the app's URL, http://qory-app:<port>/.
+// app started: the app's URL, http://localhost:<port>/. In the step's container qory's relay
+// listens there and forwards to the app container, see [appInFolder].
 const envAppAddress = "QORY_APP_ADDRESS"
 
+// stepRelay is where the command of a step in a pass whose app started has qory's Linux
+// build, read-only, which runs the relay. The wall keeps /qory for itself. stepRelayFile is
+// the name of the build's copy in the clones' folder, see [stepsRun.copyRelay]: a step id
+// has no dot, so no clone has it.
+const (
+	stepRelay     = "/opt/qory/qory"
+	stepRelayFile = "relay.qory"
+)
+
 // appInFolder is [installInFolder] for the command of a step in a pass whose app started: it
-// also sets QORY_APP_ADDRESS to $4. The shell sets it, as [installInFolder] sets HOME.
-const appInFolder = `export HOME="$1" ` + envAppAddress + `="$4" && cd -- "./$2" && exec /bin/sh -c "$3"`
+// also sets QORY_APP_ADDRESS to $4, and before the command it starts the relay with the
+// forward $5, <port>=<host>:<port>, on 127.0.0.1 and, where the container has it, on ::1.
+//
+// read ends with the relay's first line, once it listens, or when the relay ends, which
+// closes the pipe. A relay that ends with no line ends the step with exit status 1, and the
+// relay's error is in the step's output. The relay starts in a subshell that ends, so it is
+// no child of the step's command.
+const appInFolder = `export HOME="$1" ` + envAppAddress + `="$4" && cd -- "./$2" || exit
+qory_ready=$(mktemp -d) && mkfifo "$qory_ready/line" || exit 1
+qory_inside=127.0.0.0/8
+if grep -q '^0\{31\}1 ' /proc/net/if_inet6 2>/dev/null; then qory_inside=$qory_inside,::1/128; fi
+(` + wall.RelayInsideEnv + `="$qory_inside" ` + stepRelay + ` run relay "$5" >"$qory_ready/line" &)
+read -r qory_line <"$qory_ready/line" || exit 1
+rm -r "$qory_ready"
+exec /bin/sh -c "$3"`
+
+// appCommand is the command of a step container that runs command in repo as [inFolder]
+// does, with the app at address, <host>:<port>, on the same port of localhost.
+func (s stepsRun) appCommand(repo, command, address string) []string {
+	port := strconv.Itoa(s.manifest.Start.Port)
+	return []string{"/bin/sh", "-c", appInFolder, "sh", stepHome, repo, command, "http://localhost:" + port + "/", port + "=" + address}
+}
+
+// copyRelay copies the wall's helper to [stepRelayFile] in clonesDir, which each step of a
+// pass whose app started binds: Forager refuses a mount from the helper's folder.
+func (s stepsRun) copyRelay(clonesDir string) error {
+	file := filepath.Join(clonesDir, stepRelayFile)
+	err := copyFile(s.helper, file)
+	if err == nil {
+		// Run by the container's user, whoever that is.
+		err = os.Chmod(file, 0o555)
+	}
+	if err != nil {
+		return fmt.Errorf(textStepDisk+"qory could not copy its Linux build for the steps.\n%w", err)
+	}
+	return nil
+}
 
 // The results of an app's start in start.json.
 const (
@@ -57,8 +103,9 @@ type pulledImage struct {
 	Digest string `json:"digest"`
 }
 
-// passApp is the app of a pass: address, its URL, when it started; otherwise cause, the
-// stop line of each step of the pass, which starts with its fix.
+// passApp is the app of a pass: address, its <host>:<port> on the run's network, when it
+// started; otherwise cause, the stop line of each step of the pass, which starts with its
+// fix.
 type passApp struct{ address, cause string }
 
 // startApp starts the app of s.manifest's start for pass, whose steps are ids, and writes
@@ -162,7 +209,7 @@ func (s stepsRun) startApp(ctx context.Context, pass string, ids []string, out, 
 			return passApp{}, err
 		}
 		rec.Result, rec.Pulled = appStarted, pulledImages(res.Pulled)
-		return passApp{address: "http://" + res.Address + "/"}, nil
+		return passApp{address: res.Address}, nil
 	// Forager could not remove the failed app container, which may still run.
 	case errors.Is(startErr, wall.ErrContainerKept):
 		return passApp{}, startErr

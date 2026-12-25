@@ -296,7 +296,7 @@ func TestTheStepsRunBeforeTheSessionThatReadsTheirResults(t *testing.T) {
 
 // TestTheSetupGoesBeforeTheAppOfAManifestWithStart: with the manifest's start, the setup
 // container goes before the app's start, and so before the first step, which reaches the
-// app at its address; the app container goes before the session joins.
+// app on localhost; the app container goes before the session joins.
 func TestTheSetupGoesBeforeTheAppOfAManifestWithStart(t *testing.T) {
 	lock := `{"criteria": {"version": 3}, "step_manifest": {"steps": [{"id": "check", "command": "sh run.sh", ` +
 		`"result_file": "out/check.json", "minutes": 5, "read_only": []}], "start": {"command": "sh start.sh", "port": 8080, "minutes": 5}}}`
@@ -317,7 +317,7 @@ func TestTheSetupGoesBeforeTheAppOfAManifestWithStart(t *testing.T) {
 	if want := []string{"setup", "remove setup", "start app start/first", "run step first/check", "remove app"}; !slices.Equal(calls[:min(len(calls), 5)], want) {
 		t.Errorf("calls %q, want %q first", calls, want)
 	}
-	if len(s.specs) != 1 || !slices.Contains(s.specs[0].Command, "http://qory-app:8080/") {
+	if len(s.specs) != 1 || !slices.Contains(s.specs[0].Command, "http://localhost:8080/") {
 		t.Errorf("the steps %+v, want one with the app's address", s.specs)
 	}
 	if s.session == nil {

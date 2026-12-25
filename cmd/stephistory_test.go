@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -12,6 +13,7 @@ import (
 
 	"github.com/qoryai/qory/cmd"
 	"github.com/qoryai/qory/internal/proxygit/proxygittest"
+	"github.com/qoryai/qory/internal/stepclone"
 )
 
 // addCommits adds n commits to main of the bare repository bare and returns them, oldest
@@ -150,6 +152,35 @@ func TestARunWithNoPutBackBaseFetchesNoHistory(t *testing.T) {
 	}
 	if count != "1" {
 		t.Errorf("the checkout has %s commits, want the head alone", count)
+	}
+}
+
+// TestTheStepsGetTheCommitThatTheBranchWasCutFrom is a run on a branch with a commit above
+// main, and with acme/lib at its default branch: the steps' clone of the run's repository
+// gets the commit of main that the branch was cut from, which its git source has with its
+// files, and that of acme/lib gets no base. The step runs.
+func TestTheStepsGetTheCommitThatTheBranchWasCutFrom(t *testing.T) {
+	s, _, lib := historyRepo(t)
+	s.locks = []lockOf{{stepsLock(3, "check"), "write-checks"}}
+	head := s.earlierPush(t)
+	s.api.pushedCommits = fmt.Sprintf(`[{"system":%q,"path":"acme/site","collection":"R_1001","write_path":"qory/wi_8Kx2mQ4vT9","commit":%q,"run_id":"run_old","cancelled":false,"at":"2026-11-16T09:00:00Z"}]`, proxygittest.Host, head)
+	var got []string
+	files := ""
+	t.Cleanup(cmd.SetStepRepositories(func(repos []stepclone.Repository) {
+		for _, r := range repos {
+			got = append(got, r.Name+" "+r.Commit+" "+r.Base)
+		}
+		files = proxygittest.Git(t, repos[0].Source, "ls-tree", "--name-only", s.first, "count.txt", "earlier.txt")
+	}))
+	r := s.run(t, nil, nil)
+	if want := []string{"acme/site " + head + " " + s.first, "acme/lib " + lib[7] + " "}; !slices.Equal(got, want) {
+		t.Errorf("the clones get %q, want %q\n%s", got, want, r.out)
+	}
+	if files != "count.txt" {
+		t.Errorf("the base commit has the files %q in the git source, want count.txt alone", files)
+	}
+	if len(s.specs) != 1 {
+		t.Errorf("%d steps ran, want 1\n%s", len(s.specs), r.out)
 	}
 }
 

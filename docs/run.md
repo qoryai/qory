@@ -9566,10 +9566,14 @@ is the step manifest ([step-manifest.schema.json](../contracts/harness/v1/step-m
 
 1. Right after the fetch and the switch to the work item's branch, qory reads the manifest
    and copies the commits that the steps run on into a private git folder for each
-   repository of the run, and for each change request folder: the commit under work and
-   each `put_back.base` commit. A commit
-   that the checkout lacks is fetched by its id through the run's host proxy. Nothing that
-   runs later can write these folders.
+   repository of the run, and for each change request folder: the commit under work, the
+   branch's base commit (`branch_base` in `inputs.json`), and each `put_back.base` commit.
+   A commit that the checkout lacks is fetched by its id through the run's host proxy.
+   Nothing that runs later can write these folders.
+
+   Each step's clone has the branch's base commit with its files, in the first run and in
+   the second, without the history between it and the commit under work: `git archive
+   <commit>` works, and `git merge-base <commit> HEAD` finds no commit.
 
    When the manifest has a `put_back.base`, as in Verify's second run, qory first fetches
    history into each checkout that has a `put_back.base` commit, and into the run's
@@ -9678,7 +9682,16 @@ Before the steps of each pass, qory starts the app:
    until a connection to `start.port` opens, within what the resolver left of
    `start.minutes`, and removes the copy.
 4. When the app started, each step's command of the pass gets `QORY_APP_ADDRESS`,
-   `http://qory-app:<port>/`. The app container goes after the pass's last step.
+   `http://localhost:<port>/`: a relay of qory in the step's container forwards that port to
+   the app container. When the relay does not start, the command does not run, and the step
+   has exit status 1 and the relay's error in its log. The app container goes after the
+   pass's last step.
+
+The app's port on localhost is taken in the check's container. A check that starts a server
+on that port fails, because the port is in use. With Playwright's `webServer` on that port,
+`reuseExistingServer: true` uses the running app, and `false` fails with `is already used`
+(see [The app's port in a
+step](../contracts/harness/v1/README.md#the-apps-port-in-a-step)).
 
 When the app does not start, no step of the pass runs: each step gets the start's stop line,
 which starts with its fix, as a step that stops does (see **A step that stops** in this
