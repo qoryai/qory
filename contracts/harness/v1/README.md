@@ -1023,7 +1023,8 @@ format ([verification.schema.json](verification.schema.json)):
             {"criterion": "ac-4", "state": "person", "proof": [{"type": "screenshot", "file": "scenario-1-step-3.png"}]}],
  "failed_scenarios": [{"scenario": "scenario-2", "cause": "The checkout page showed an error."}],
  "model_families": ["anthropic", "openai"],
- "sensitive_areas": [{"area": "Payments", "files": ["src/pay.go"]}]}
+ "sensitive_areas": [{"area": "Payments", "files": ["src/pay.go"]}],
+ "look_at": ["The price now includes tax on every page."]}
 ```
 
 | Member | Meaning |
@@ -1038,6 +1039,7 @@ format ([verification.schema.json](verification.schema.json)):
 | `failed_scenarios` | each demo scenario that failed, empty when none failed; each has `scenario`, the id of the scenario, `scenario-` and a number from 1 to 99 with no leading zero, and `cause`, why it failed, 1 to 2000 characters |
 | `model_families` | the families of the models that checked the criteria, at least one, each 1 to 64 characters on one line, none twice |
 | `sensitive_areas` | each sensitive area that the work changes, absent or empty when it changes none: each has `area`, the area's name, 1 to 100 characters on one line, and `files`, the paths of the changed files in it, both paths of a renamed file, at least one, each 1 to 1024 characters on one line |
+| `look_at` | what a person looks at before they accept the work, at most 5 sentences, each 1 to 200 characters on one line; absent or empty when there is nothing to look at |
 
 A document has no member other than those in the table. A JSON Schema cannot check that
 each id is a criterion of version `criteria_version` of the acceptance criteria.
