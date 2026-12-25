@@ -601,3 +601,71 @@ func TestKeyKindNamesAnAddedShape(t *testing.T) {
 		t.Errorf("KeyKind of a key of an added shape = %q, want %q", got, addedShape.Name)
 	}
 }
+
+// TestKeyKindOfAVariable is the value of a variable: KeyKind has a kind only for a variable
+// whose name tells of a key and for a value that the list has as a secret too, added before
+// or after, also in a full list, each line of the value included. The Set masks every one of
+// them. UseShapes, which makes a new masker, changes none of it.
+func TestKeyKindOfAVariable(t *testing.T) {
+	const site = "https://shop.example.com"
+	full := func(s *secretmask.Set) {
+		for i := range secretmask.MaxValues {
+			s.Add(fmt.Sprintf("value-%06d", i))
+		}
+	}
+	for name, c := range map[string]struct {
+		add  func(s *secretmask.Set)
+		want string
+	}{
+		"an ordinary variable":     {func(s *secretmask.Set) { s.AddVariable("NEXT_PUBLIC_SITE_URL", site) }, ""},
+		"two ordinary variables":   {func(s *secretmask.Set) { s.AddVariable("SITE_URL", site); s.AddVariable("SHOP_URL", site) }, ""},
+		"a line of a variable":     {func(s *secretmask.Set) { s.AddVariable("SITES", "example\n"+site) }, ""},
+		"a telling variable":       {func(s *secretmask.Set) { s.AddVariable("SHOP_API_KEY", site) }, secretmask.KindRunSecret},
+		"a line of a telling one":  {func(s *secretmask.Set) { s.AddVariable("SHOP_API_KEYS", "example\n"+site) }, secretmask.KindRunSecret},
+		"ordinary, then telling":   {func(s *secretmask.Set) { s.AddVariable("SITE_URL", site); s.AddVariable("SHOP_API_KEY", site) }, secretmask.KindRunSecret},
+		"telling, then ordinary":   {func(s *secretmask.Set) { s.AddVariable("SHOP_API_KEY", site); s.AddVariable("SITE_URL", site) }, secretmask.KindRunSecret},
+		"ordinary, then a secret":  {func(s *secretmask.Set) { s.AddVariable("SITE_URL", site); s.Add(site) }, secretmask.KindRunSecret},
+		"a secret, then ordinary":  {func(s *secretmask.Set) { s.Add(site); s.AddVariable("SITE_URL", site) }, secretmask.KindRunSecret},
+		"a secret in a full list":  {func(s *secretmask.Set) { s.AddVariable("SITE_URL", site); full(s); s.Add(site) }, secretmask.KindRunSecret},
+		"a secret in the ordinary": {func(s *secretmask.Set) { s.AddVariable("SITE_URL", site); s.Add("shop.example") }, secretmask.KindRunSecret},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := secretmask.New()
+			c.add(s)
+			for _, shapes := range [][]mask.Shape{nil, {addedShape}} {
+				if err := s.UseShapes(shapes); err != nil {
+					t.Fatal(err)
+				}
+				if got := s.Replace("url: " + site); got != "url: ***" {
+					t.Errorf("Replace with the added shapes %v = %q", shapes, got)
+				}
+			}
+			// KeyKind comes last: it hands out the masker, and UseShapes then refuses a new list.
+			if got := s.KeyKind("url: " + site); got != c.want {
+				t.Errorf("KeyKind after UseShapes = %q, want %q", got, c.want)
+			}
+			s = secretmask.New()
+			c.add(s)
+			if got := s.KeyKind("url: " + site); got != c.want {
+				t.Errorf("KeyKind = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// TestKeyKindFindsASecretBesideAVariable is a line with a secret that contains the value of
+// an ordinary variable: it has the kind, and the variable's value alone has none.
+func TestKeyKindFindsASecretBesideAVariable(t *testing.T) {
+	s := secretmask.New()
+	s.AddVariable("SITE_HOST", "shop.example.com")
+	s.Add("app:pw@shop.example.com")
+	for line, want := range map[string]string{
+		"db: app:pw@shop.example.com":     secretmask.KindRunSecret,
+		"db: app%3Apw%40shop.example.com": secretmask.KindRunSecret,
+		"host: shop.example.com":          "",
+	} {
+		if got := s.KeyKind(line); got != want {
+			t.Errorf("KeyKind(%q) = %q, want %q", line, got, want)
+		}
+	}
+}

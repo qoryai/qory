@@ -207,7 +207,7 @@ func (s *runScope) clone(ctx context.Context, checker *pushcheck.Checker, folder
 }
 
 // keyCheck checks the commits of c for keys, see [preparation.FindKey], with the shapes and
-// the values of [secretmask.Default]: a find, or a limit that the commits pass, stops the push
+// the secrets of [secretmask.Default]: a find, or a limit that the commits pass, stops the push
 // with push_key_found, and a check that fails with repository_check_failed. The stop of one
 // commit is a [*preparation.RefusedCommit], so the commits before it are pushed. The line has
 // the kind of the key, never its value, and goes through [secretmask.Default], since a path can
