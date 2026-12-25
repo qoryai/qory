@@ -8861,7 +8861,9 @@ A locked check is a step that qory runs before session 1 of the run, from the st
 manifest of the approved lock, see [The steps before the
 session](#the-steps-before-the-session). Each runs in the first pass, on the commit under
 review; the steps that the manifest lists for the put-back copy run again in the second
-pass.
+pass. In either pass, a check that exits with a status other than 0 on the app that qory
+started runs once more, and the second result counts (see **A second run of a locked
+check** in that section).
 
 The review after Verify differs from the review of a write run in what it reads:
 
@@ -9686,6 +9688,16 @@ with 1 before port 8080 opened.` When Forager could not remove the app container
 not start, the run stops with Forager's line, as the container may still run. The run's
 image must allow Docker: on an image without Docker, the run stops at the app's start with
 Forager's line.
+
+**A second run of a locked check.** In a pass whose app started, a locked check whose
+command exits with a status other than 0 runs once more, on the same app: the first request
+to an app that just started can take longer than the check allows. A locked check is a step
+whose id names a criterion, such as `ac-3-1`. The second run gets a new clone, home folder
+and output folder, runs the installs again, and has the step's `minutes` again. Its result
+is the step's result, green or red. The step's folder in the results has only the second
+run, only its output counts in the 256 MiB of the run, and the run's log has both runs. A
+check that ran past its `minutes`, ran out of memory, ended on a signal or had a failed
+install runs once.
 
 **The home folder of a step.** A step's installs and its command share one home folder,
 `/home/qory-step`, which is `HOME` in each of their containers. The folder is empty at the
