@@ -2893,16 +2893,10 @@ version's commit, moves the run nowhere. With no version's commit, the run moves
 pushed commit even when it does not descend from `target_version`: a run that merges the base
 first brings main in (see [The merge of the base](#the-merge-of-the-base)).
 
-A run whose start version is the one that a gate approved (step 2) starts at that version's
-commit, and then moves only to the newest commit that a later stage pushed. A later stage
-comes after the stage that wrote the approved version: after Build's version is approved, a
-run at Release moves to the commit that Verify pushed. The run stays at the approved
-version's commit when the later stage's commit does not descend from it, or when the stage
-that wrote the version, or an earlier one, pushed a commit between the two, even in a run
-that a person cancelled: nobody approved that commit. The run never moves to a commit of a
-cancelled run. qory reads the stage of each commit from its `stage_id` in `pushed_commits`,
-and the order of the stages from `stages`, both in the response to `GET /work-item`. A commit
-whose stage is missing in either counts as an earlier stage's.
+The same rule holds for a run whose start version is the one that a gate approved (step 2),
+whatever the stage of the run that pushed the commit: after Build's version is approved, a
+run at Verify moves to a commit that an earlier run at Verify pushed, and to one that an
+update from the base pushed.
 
 Step 2 is for a run whose stage has no version that counts: a stage that wrote none, such as
 Verify, and a stage whose versions are all cancelled or followed by a withdrawal, even Build.
@@ -4384,8 +4378,8 @@ A write run of a work item ends with a push step: qory commits what the agent le
 it to the branch `<write_place.ref>`, and stores a version of each output that the
 session wrote (see [The outputs of a session](#the-outputs-of-a-session)). The next run
 of the work item starts at the newest commit that a run
-pushed and a person did not cancel, unless its start version is one that a gate approved: then
-it starts at that version's commit, or at a later stage's commit on top of it. See [What the run takes from the response](#what-the-run-takes-from-the-response). The step runs after each session of the run, once the agent exited, and before the
+pushed and a person did not cancel, when that commit descends from the commit of its start
+version. See [What the run takes from the response](#what-the-run-takes-from-the-response). The step runs after each session of the run, once the agent exited, and before the
 next session or the run's close. A setup container is gone by then: qory removes it before the step, in the wall step `remove the setup
 container`, so no process in it writes the working folder after the check. Its kind is `push` and its name is `push <write_place.ref> to <system>/<path>`. In a run that merges the base, a step of kind `commit` and a step
 of kind `merge` come first, see [The merge of the base](#the-merge-of-the-base). A read target of the documents is fetched and not pushed: the step

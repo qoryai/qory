@@ -101,6 +101,63 @@ func TestASecondRunAtALaterStagePushes(t *testing.T) {
 	}
 }
 
+// TestARunOfTheNextStageStartsAtTheNewestPush is an approved version of the stage st_build, and
+// three commits on top of its commit, each on the one before: one that a run of the next stage,
+// st_a, pushed, and two that later runs pushed in st_build, or in a stage of another process, as
+// an update from the base is, which `stages` does not list. A new run of st_a starts at the last
+// commit and pushes on top of it. A run that a person cancelled before it pushed has no entry in
+// the list. When a cancelled run did push on top, the run starts at the last commit of the others,
+// and its push replaces the cancelled run's.
+func TestARunOfTheNextStageStartsAtTheNewestPush(t *testing.T) {
+	for name, c := range map[string]struct {
+		stage     string
+		cancelled bool
+	}{
+		"pushes of the version's stage":     {stage: "st_build"},
+		"pushes of another process":         {stage: "st_update"},
+		"a cancelled run's push above them": {stage: "st_update", cancelled: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPushRepo(t, "write")
+			built := p.earlierPush(t)
+			p.api.addDeliveredBy("run_old", "pull-request", "pull-request.json", pullRequestOf(built, p.first))
+			p.api.versionStage, p.api.approved, p.api.stages = "st_build", "av_1", `["st_build","st_a"]`
+			row := func(run, stage, commit string, cancelled bool) string {
+				return fmt.Sprintf(`{"system":%q,"path":"acme/site","collection":"R_1001","write_path":"qory/wi_8Kx2mQ4vT9","commit":%q,"run_id":%q,"stage_id":%q,"cancelled":%v,"at":"2026-11-16T09:00:00Z"}`, proxygittest.Host, commit, run, stage, cancelled)
+			}
+			other := tempDir(t)
+			proxygittest.Git(t, other, "clone", "--quiet", p.bare, ".")
+			proxygittest.Git(t, other, "checkout", "--quiet", "qory/"+workItem)
+			push := func(name string) string {
+				writeFile(t, filepath.Join(other, name+".txt"), name+"\n")
+				commitAll(t, other, name)
+				proxygittest.Git(t, other, "push", "--quiet", "origin", "HEAD:refs/heads/qory/"+workItem)
+				return p.branchHead(t)
+			}
+			verified, one, two := push("verified"), push("one"), push("two")
+			rows := []string{row("run_old", "st_build", built, false), row("run_verify", "st_a", verified, false),
+				row("run_one", c.stage, one, false), row("run_two", c.stage, two, false)}
+			if c.cancelled {
+				rows = append(rows, row("run_cancelled", "st_build", push("cancelled"), true))
+			}
+			p.api.pushedCommits = "[" + strings.Join(rows, ",") + "]"
+
+			var startedAt string
+			r := p.run(t, func(dir string) {
+				startedAt = gitOut(t, dir, "rev-parse", "HEAD")
+				writeFile(t, filepath.Join(dir, "next.txt"), "next\n")
+			}, nil)
+			r.wantsClose(t, event.StateSucceeded, 0)
+			if startedAt != two {
+				t.Errorf("the run started at %s, want the newest pushed commit %s", startedAt, two)
+			}
+			if got := proxygittest.Git(t, p.bare, "rev-parse", p.branchHead(t)+"~1"); got != two {
+				t.Errorf("the run pushed on top of %s, want %s\n%s", got, two, r.out)
+			}
+		})
+	}
+}
+
 // TestALaterSessionWhoseHeadMovedAboveTheLastPushIsRefused is a run of two sessions where
 // another push put a commit above session 1's push before session 2's push: the second push
 // stops, the branch stays at the other push's commit, no second version is stored, and the run

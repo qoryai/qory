@@ -370,144 +370,65 @@ func TestARunStartsAtAPushedCommitThatMainMovedPast(t *testing.T) {
 	}
 }
 
-// TestAnApprovedStartMovesToNoPushedCommit is a version that an approval lists, with a newer
-// commit that descends from the version's commit, pushed by a later run of no later stage: the run starts at the
-// version's commit and the version stays. With Approved false the same input moves the run
-// to the pushed commit and sets it in the version.
-func TestAnApprovedStartMovesToNoPushedCommit(t *testing.T) {
+// TestAnApprovedStartMovesToTheNewestPushedCommit is a version that an approval lists, and the
+// commits of later runs: the run moves to the newest commit of a run that nobody cancelled, when
+// that commit descends from the version's commit, also over a commit of a cancelled run. A
+// repository with no commit in the version has no start.
+func TestAnApprovedStartMovesToTheNewestPushedCommit(t *testing.T) {
 	needGit(t)
-	for _, c := range []struct {
-		name     string
-		approved bool
-		moves    bool
-	}{
-		{"an approved version stays", true, false},
-		{"the stage's version moves", false, true},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			base, dir := t.TempDir(), emptyFolder(t)
-			remote(t, base, "acme/shop", "main", nil)
-			bare := filepath.Join(base, "acme", "shop.git")
-			target := run(t, bare, "rev-parse", "main")
-			pushed := bareCommit(t, bare, "qory/wi_1", target, "a later run")
-			b := &WorkBranch{
-				Ref:      testRef,
-				Approved: c.approved,
-				Version:  []Repository{{System: "git.example.com", Path: "acme/shop", Commit: target}},
-				Pushed:   []Landed{{System: "git.example.com", Path: "acme/shop", Commit: pushed}},
-			}
-			if _, err := fetchListAt(t, dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: target, Branch: b}); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := switchTo(dir, b); err != nil {
-				t.Fatal(err)
-			}
-			want := target
-			if c.moves {
-				want = pushed
-			}
-			if got := run(t, dir, "rev-parse", "HEAD"); got != want || b.Repositories[0].Start != want || b.CommitOf("git.example.com", "acme/shop") != want {
-				t.Errorf("HEAD is %s, the start %s, the version %s, want %s", got, b.Repositories[0].Start, b.CommitOf("git.example.com", "acme/shop"), want)
-			}
-		})
-	}
-}
-
-// TestAnApprovedStartMovesToALaterStagesCommit is a version that an approval lists, and the
-// commits of later runs: the run moves to the newest commit of a later stage's run, when that
-// commit descends from the version's commit and has no commit of another stage's run on the way
-// from it, cancelled or not. A commit that the forge does not have, and one that the head merged from beside the
-// version's commit, stops no move.
-func TestAnApprovedStartMovesToALaterStagesCommit(t *testing.T) {
-	needGit(t)
-	landed := func(commit string, later bool) Landed {
-		return Landed{System: "git.example.com", Path: "acme/shop", Commit: commit, Later: later}
-	}
 	for _, c := range []struct {
 		name string
 		// build makes the branch at the forge on s, the version's commit, whose parent is first. It
-		// returns the commits of Pushed and the start.
-		build func(t *testing.T, bare, s, first string) (pushed []Landed, want string)
+		// returns the commits of Pushed and of Cancelled, and the start.
+		build func(t *testing.T, bare, s, first string) (pushed, cancelled []string, want string)
 		// noVersion is a version with no commit for the repository.
 		noVersion bool
-		// cancelled has the second commit of Pushed in Cancelled instead.
-		cancelled bool
+		// path is the repository of the commits of Pushed above s, acme/shop for "".
+		path string
 	}{
-		{"a later stage's commit", func(t *testing.T, bare, s, first string) ([]Landed, string) {
-			v := bareCommit(t, bare, testRef, s, "a later stage")
-			return []Landed{landed(first, false), landed(s, false), landed(v, true)}, v
-		}, false, false},
-		{"the newest of two later stages' commits", func(t *testing.T, bare, s, first string) ([]Landed, string) {
-			v := bareCommit(t, bare, testRef, s, "a later stage")
-			w := bareCommit(t, bare, testRef, v, "a later stage again")
-			return []Landed{landed(s, false), landed(v, true), landed(w, true)}, w
-		}, false, false},
-		{"a commit of the version's stage", func(t *testing.T, bare, s, first string) ([]Landed, string) {
-			return []Landed{landed(s, false), landed(bareCommit(t, bare, testRef, s, "unapproved"), false)}, s
-		}, false, false},
-		{"a later stage's commit on one of the version's stage", func(t *testing.T, bare, s, first string) ([]Landed, string) {
-			x := bareCommit(t, bare, testRef, s, "unapproved")
-			return []Landed{landed(s, false), landed(x, false), landed(bareCommit(t, bare, testRef, x, "a later stage"), true)}, s
-		}, false, false},
-		{"a later stage's commit that the version's stage pushed too", func(t *testing.T, bare, s, first string) ([]Landed, string) {
-			x := bareCommit(t, bare, testRef, s, "unapproved")
-			return []Landed{landed(s, false), landed(x, false), landed(x, true)}, s
-		}, false, false},
-		{"a commit of the version's stage on a later stage's", func(t *testing.T, bare, s, first string) ([]Landed, string) {
-			v := bareCommit(t, bare, testRef, s, "a later stage")
-			return []Landed{landed(s, false), landed(v, true), landed(bareCommit(t, bare, testRef, v, "unapproved"), false)}, v
-		}, false, false},
-		{"a later stage's commit that does not descend", func(t *testing.T, bare, s, first string) ([]Landed, string) {
-			return []Landed{landed(s, false), landed(bareCommit(t, bare, testRef, first, "a later stage"), true)}, s
-		}, false, false},
-		{"a later stage's newest commit that does not descend, above one that does", func(t *testing.T, bare, s, first string) ([]Landed, string) {
-			v := bareCommit(t, bare, testRef, s, "a later stage")
-			return []Landed{landed(s, false), landed(v, true), landed(bareCommit(t, bare, "other", first, "beside"), true)}, s
-		}, false, false},
-		{"a commit of the version's stage that the forge does not have", func(t *testing.T, bare, s, first string) ([]Landed, string) {
-			v := bareCommit(t, bare, testRef, s, "a later stage")
-			return []Landed{landed(s, false), landed(strings.Repeat("a", 40), false), landed(v, true)}, v
-		}, false, false},
-		{"a later stage's merge of a commit beside the version's", func(t *testing.T, bare, s, first string) ([]Landed, string) {
+		{"the newest of two commits", func(t *testing.T, bare, s, first string) ([]string, []string, string) {
+			v := bareCommit(t, bare, testRef, s, "a later run")
+			w := bareCommit(t, bare, testRef, v, "a later run again")
+			return []string{first, s, v, w}, nil, w
+		}, false, ""},
+		{"a cancelled commit on a pushed one", func(t *testing.T, bare, s, first string) ([]string, []string, string) {
+			v := bareCommit(t, bare, testRef, s, "a later run")
+			return []string{s, v}, []string{bareCommit(t, bare, testRef, v, "cancelled")}, v
+		}, false, ""},
+		{"a pushed commit on a cancelled one", func(t *testing.T, bare, s, first string) ([]string, []string, string) {
+			x := bareCommit(t, bare, testRef, s, "cancelled")
+			v := bareCommit(t, bare, testRef, x, "a later run")
+			return []string{s, v}, []string{x}, v
+		}, false, ""},
+		{"a commit that does not descend", func(t *testing.T, bare, s, first string) ([]string, []string, string) {
+			return []string{s, bareCommit(t, bare, testRef, first, "a later run")}, nil, s
+		}, false, ""},
+		{"a merge of a commit beside the version's", func(t *testing.T, bare, s, first string) ([]string, []string, string) {
 			w := bareCommit(t, bare, "other", first, "beside")
-			merge := run(t, bare, "commit-tree", run(t, bare, "rev-parse", s+"^{tree}"), "-p", s, "-p", w, "-m", "a later stage's merge")
+			merge := run(t, bare, "commit-tree", run(t, bare, "rev-parse", s+"^{tree}"), "-p", s, "-p", w, "-m", "a later run's merge")
 			run(t, bare, "update-ref", "refs/heads/"+testRef, merge)
-			return []Landed{landed(s, false), landed(w, false), landed(merge, true)}, merge
-		}, false, false},
-		{"a version with no commit for the repository", func(t *testing.T, bare, s, first string) ([]Landed, string) {
-			return []Landed{landed(bareCommit(t, bare, testRef, s, "a later stage"), true)}, s
-		}, true, false},
-		{"a later stage's commit of another repository", func(t *testing.T, bare, s, first string) ([]Landed, string) {
-			v := landed(bareCommit(t, bare, testRef, s, "a later stage"), true)
-			v.Path = "acme/lib"
-			return []Landed{landed(s, false), v}, s
-		}, false, false},
-		{"a later stage's commit above another repository's", func(t *testing.T, bare, s, first string) ([]Landed, string) {
-			x := landed(bareCommit(t, bare, testRef, s, "unapproved"), false)
-			x.Path = "acme/lib"
-			v := bareCommit(t, bare, testRef, x.Commit, "a later stage")
-			return []Landed{landed(s, false), x, landed(v, true)}, v
-		}, false, false},
-		{"a later stage's commit on a cancelled one of the version's stage", func(t *testing.T, bare, s, first string) ([]Landed, string) {
-			x := bareCommit(t, bare, testRef, s, "cancelled")
-			return []Landed{landed(s, false), landed(x, false), landed(bareCommit(t, bare, testRef, x, "a later stage"), true)}, s
-		}, false, true},
-		{"a later stage's commit on a cancelled one of a later stage", func(t *testing.T, bare, s, first string) ([]Landed, string) {
-			x := bareCommit(t, bare, testRef, s, "cancelled")
-			v := bareCommit(t, bare, testRef, x, "a later stage")
-			return []Landed{landed(s, false), landed(x, true), landed(v, true)}, v
-		}, false, true},
+			return []string{s, merge}, nil, merge
+		}, false, ""},
+		{"a version with no commit for the repository", func(t *testing.T, bare, s, first string) ([]string, []string, string) {
+			return []string{bareCommit(t, bare, testRef, s, "a later run")}, nil, s
+		}, true, ""},
+		{"a commit of another repository", func(t *testing.T, bare, s, first string) ([]string, []string, string) {
+			return []string{bareCommit(t, bare, testRef, s, "a later run")}, nil, s
+		}, false, "acme/lib"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			base, dir := t.TempDir(), emptyFolder(t)
 			remote(t, base, "acme/shop", "main", nil)
 			bare := filepath.Join(base, "acme", "shop.git")
 			s, first := run(t, bare, "rev-parse", "main"), run(t, bare, "rev-parse", "main~1")
-			pushed, want := c.build(t, bare, s, first)
-			b := &WorkBranch{Ref: testRef, Approved: true, Pushed: pushed}
-			if c.cancelled {
-				b.Pushed, b.Cancelled = slices.Concat(pushed[:1], pushed[2:]), pushed[1:2]
+			pushed, cancelled, want := c.build(t, bare, s, first)
+			landed := func(commits []string) (out []Landed) {
+				for _, commit := range commits {
+					out = append(out, Landed{System: "git.example.com", Path: cmp.Or(c.path, "acme/shop"), Commit: commit})
+				}
+				return out
 			}
+			b := &WorkBranch{Ref: testRef, Approved: true, Pushed: landed(pushed), Cancelled: landed(cancelled)}
 			if !c.noVersion {
 				b.Version = versionOf("acme/shop", s)
 			}
@@ -524,72 +445,13 @@ func TestAnApprovedStartMovesToALaterStagesCommit(t *testing.T) {
 	}
 }
 
-// TestAnApprovedStartThatCommitsAfterALaterPushFailsAtPush is a version that an approval lists,
-// with a later run's commit that descends from it on the branch at the forge: the approved run
-// starts at the version's commit, commits, and its push stops with the head of the later run's
-// commit, [*HeadChanged], and leaves the branch as it is. With Approved false, and with a later
-// run of a later stage, the run starts at the later commit and its push lands on top of it.
-func TestAnApprovedStartThatCommitsAfterALaterPushFailsAtPush(t *testing.T) {
-	needGit(t)
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	for _, c := range []struct {
-		name     string
-		approved bool
-		later    bool
-	}{
-		{"an approved version", true, false},
-		{"an approved version, a later stage's push", true, true},
-		{"the stage's version", false, false},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			base, dir := t.TempDir(), emptyFolder(t)
-			remote(t, base, "acme/shop", "main", nil)
-			bare := filepath.Join(base, "acme", "shop.git")
-			run(t, bare, "config", "http.receivepack", "true")
-			target := run(t, bare, "rev-parse", "main")
-			later := bareCommit(t, bare, testRef, target, "a later run")
-			b := &WorkBranch{
-				Ref:      testRef,
-				Approved: c.approved,
-				Version:  versionOf("acme/shop", target),
-				Pushed:   []Landed{{System: "git.example.com", Path: "acme/shop", Commit: later, Later: c.later}},
-			}
-			if _, err := fetchListAt(t, dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: target, Branch: b}); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := switchTo(dir, b); err != nil {
-				t.Fatal(err)
-			}
-			leave(t, dir)
-			_, _, err := pushOf(dir, b)
-			if !c.approved || c.later {
-				if err != nil {
-					t.Fatalf("push: %v", err)
-				}
-				if got, mine := run(t, bare, "rev-parse", testRef), run(t, dir, "rev-parse", "HEAD"); got != mine || run(t, dir, "rev-parse", "HEAD~1") != later {
-					t.Errorf("the branch is at %s, want the run's commit %s on top of %s", got, mine, later)
-				}
-				return
-			}
-			changed := headError(t, err)
-			if changed.Head != later || changed.Expected != target || changed.LastPush {
-				t.Errorf("refusal %+v, want head %s expected %s, the start commit", changed, later, target)
-			}
-			if got := run(t, bare, "rev-parse", testRef); got != later {
-				t.Errorf("the branch is at %s, want %s", got, later)
-			}
-		})
-	}
-}
-
 // TestALeaseNeverDropsACommitOfARunNobodyCancelled is a run that starts at S, the commit of its
 // version, whose branch at the forge has a cancelled run's head Y. The push replaces Y with a lease
 // when only cancelled commits are between S and Y, also when a commit of [WorkBranch.Pushed] is
-// below S or is not at the forge, and when Y merged a side branch that no such commit is on. It
-// stops with [*HeadChanged] and leaves the branch when a commit X of a run that nobody cancelled
-// is Y or below it and is not S or below S: with one cancelled commit on X, with several, when a
-// later commit Z of another run that does not descend from S follows X in Pushed, and when X is on
-// a side branch that Y merged, with or without an approval.
+// below S, and when Y merged a side branch that no such commit is on. It stops with
+// [*HeadChanged] and leaves the branch when a commit X of a run that nobody cancelled is below Y
+// and is not S or below S: when a later commit Z of another run that does not descend from S
+// follows X in Pushed, and when X is on a side branch that Y merged.
 func TestALeaseNeverDropsACommitOfARunNobodyCancelled(t *testing.T) {
 	needGit(t)
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
@@ -602,101 +464,84 @@ func TestALeaseNeverDropsACommitOfARunNobodyCancelled(t *testing.T) {
 	}
 	for _, c := range []struct {
 		name      string
-		approved  []bool
 		build     shape
 		cancelled func(head string) []string
 		changed   bool
 		path      string // the repository of the commits of Pushed, acme/shop for ""
 	}{
-		{"a commit of a run nobody cancelled under a cancelled commit", []bool{true}, onTop, func(head string) []string { return []string{head} }, true, ""},
-		{"a commit of a run nobody cancelled under several cancelled commits", []bool{true}, func(t *testing.T, bare, s, first string) (string, []string, []string) {
-			x := bareCommit(t, bare, testRef, s, "a run that nobody cancelled")
-			one := bareCommit(t, bare, testRef, x, "cancelled one")
-			return bareCommit(t, bare, testRef, one, "cancelled two"), []string{x}, []string{one}
-		}, func(head string) []string { return []string{head} }, true, ""},
-		{"a later commit that does not descend from the start", []bool{true, false}, func(t *testing.T, bare, s, first string) (string, []string, []string) {
+		{"a later commit that does not descend from the start", func(t *testing.T, bare, s, first string) (string, []string, []string) {
 			z := bareCommit(t, bare, "other", first, "a later run")
 			x := bareCommit(t, bare, testRef, s, "a run that nobody cancelled")
 			return bareCommit(t, bare, testRef, x, "cancelled"), []string{x, z}, nil
 		}, func(head string) []string { return []string{head} }, true, ""},
-		{"cancelled commits on the start", []bool{true, false}, func(t *testing.T, bare, s, first string) (string, []string, []string) {
+		{"cancelled commits on the start", func(t *testing.T, bare, s, first string) (string, []string, []string) {
 			return bareCommit(t, bare, testRef, s, "cancelled"), nil, nil
 		}, func(head string) []string { return []string{head} }, false, ""},
-		{"the start is in Pushed", []bool{true, false}, func(t *testing.T, bare, s, first string) (string, []string, []string) {
+		{"the start is in Pushed", func(t *testing.T, bare, s, first string) (string, []string, []string) {
 			return bareCommit(t, bare, testRef, s, "cancelled"), []string{s}, nil
 		}, func(head string) []string { return []string{head} }, false, ""},
-		{"the head is in Pushed too", []bool{true}, func(t *testing.T, bare, s, first string) (string, []string, []string) {
-			one := bareCommit(t, bare, testRef, s, "cancelled one")
-			head := bareCommit(t, bare, testRef, one, "cancelled two")
-			return head, []string{head}, []string{one}
-		}, func(head string) []string { return []string{head} }, true, ""},
-		{"a commit of another repository above the start", []bool{true, false}, onTop,
+		{"a commit of another repository above the start", onTop,
 			func(head string) []string { return []string{head} }, false, "acme/lib"},
-		{"a commit of a side branch that the head merged", []bool{true, false}, func(t *testing.T, bare, s, first string) (string, []string, []string) {
+		{"a commit of a side branch that the head merged", func(t *testing.T, bare, s, first string) (string, []string, []string) {
 			w := bareCommit(t, bare, "other", first, "a side branch")
 			tree := run(t, bare, "rev-parse", s+"^{tree}")
 			merge := run(t, bare, "commit-tree", tree, "-p", s, "-p", w, "-m", "cancelled merge")
 			run(t, bare, "update-ref", "refs/heads/"+testRef, merge)
 			return merge, []string{w}, nil
 		}, func(head string) []string { return []string{head} }, true, ""},
-		{"a side branch that the head merged with no kept commit", []bool{true, false}, func(t *testing.T, bare, s, first string) (string, []string, []string) {
+		{"a side branch that the head merged with no kept commit", func(t *testing.T, bare, s, first string) (string, []string, []string) {
 			w := bareCommit(t, bare, "other", first, "a side branch")
 			tree := run(t, bare, "rev-parse", s+"^{tree}")
 			merge := run(t, bare, "commit-tree", tree, "-p", s, "-p", w, "-m", "cancelled merge")
 			run(t, bare, "update-ref", "refs/heads/"+testRef, merge)
 			return merge, nil, nil
 		}, func(head string) []string { return []string{head} }, false, ""},
-		{"a commit below the start", []bool{true, false}, func(t *testing.T, bare, s, first string) (string, []string, []string) {
+		{"a commit below the start", func(t *testing.T, bare, s, first string) (string, []string, []string) {
 			return bareCommit(t, bare, testRef, s, "cancelled"), []string{first}, nil
 		}, func(head string) []string { return []string{head} }, false, ""},
-		{"a commit that the forge does not have", []bool{true}, func(t *testing.T, bare, s, first string) (string, []string, []string) {
-			return bareCommit(t, bare, testRef, s, "cancelled"), []string{strings.Repeat("a", 40)}, nil
-		}, func(head string) []string { return []string{head} }, false, ""},
 	} {
-		for _, approved := range c.approved {
-			t.Run(fmt.Sprintf("%s, approved %v", c.name, approved), func(t *testing.T) {
-				base, dir := t.TempDir(), emptyFolder(t)
-				remote(t, base, "acme/shop", "main", nil)
-				bare := filepath.Join(base, "acme", "shop.git")
-				run(t, bare, "config", "http.receivepack", "true")
-				s := run(t, bare, "rev-parse", "main")
-				first := run(t, bare, "rev-parse", "main~1")
-				head, pushed, cancelled := c.build(t, bare, s, first)
-				b := &WorkBranch{Ref: testRef, Approved: approved, Version: versionOf("acme/shop", s)}
-				for _, p := range pushed {
-					b.Pushed = append(b.Pushed, Landed{System: "git.example.com", Path: cmp.Or(c.path, "acme/shop"), Commit: p})
+		t.Run(c.name, func(t *testing.T) {
+			base, dir := t.TempDir(), emptyFolder(t)
+			remote(t, base, "acme/shop", "main", nil)
+			bare := filepath.Join(base, "acme", "shop.git")
+			run(t, bare, "config", "http.receivepack", "true")
+			s := run(t, bare, "rev-parse", "main")
+			first := run(t, bare, "rev-parse", "main~1")
+			head, pushed, cancelled := c.build(t, bare, s, first)
+			b := &WorkBranch{Ref: testRef, Version: versionOf("acme/shop", s)}
+			for _, p := range pushed {
+				b.Pushed = append(b.Pushed, Landed{System: "git.example.com", Path: cmp.Or(c.path, "acme/shop"), Commit: p})
+			}
+			for _, cancelledCommit := range append(cancelled, c.cancelled(head)...) {
+				b.Cancelled = append(b.Cancelled, Landed{System: "git.example.com", Path: "acme/shop", Commit: cancelledCommit})
+			}
+			if _, err := fetchListAt(t, dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: s, Branch: b}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := switchTo(dir, b); err != nil {
+				t.Fatal(err)
+			}
+			if got := run(t, dir, "rev-parse", "HEAD"); got != s {
+				t.Fatalf("the run starts at %s, want %s", got, s)
+			}
+			leave(t, dir)
+			_, _, err := pushOf(dir, b)
+			if c.changed {
+				if changed := headError(t, err); changed.Head != head || changed.Expected != s {
+					t.Errorf("refusal %+v, want head %s expected %s", changed, head, s)
 				}
-				for _, cancelledCommit := range append(cancelled, c.cancelled(head)...) {
-					b.Cancelled = append(b.Cancelled, Landed{System: "git.example.com", Path: "acme/shop", Commit: cancelledCommit})
+				if got := run(t, bare, "rev-parse", testRef); got != head {
+					t.Errorf("the branch is at %s, want %s", got, head)
 				}
-				if _, err := fetchListAt(t, dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: s, Branch: b}); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := switchTo(dir, b); err != nil {
-					t.Fatal(err)
-				}
-				if got := run(t, dir, "rev-parse", "HEAD"); got != s {
-					t.Fatalf("the run starts at %s, want %s", got, s)
-				}
-				leave(t, dir)
-				_, _, err := pushOf(dir, b)
-				if c.changed {
-					if changed := headError(t, err); changed.Head != head || changed.Expected != s {
-						t.Errorf("refusal %+v, want head %s expected %s", changed, head, s)
-					}
-					if got := run(t, bare, "rev-parse", testRef); got != head {
-						t.Errorf("the branch is at %s, want %s", got, head)
-					}
-					return
-				}
-				if err != nil {
-					t.Fatalf("push: %v", err)
-				}
-				if got, mine := run(t, bare, "rev-parse", testRef), run(t, dir, "rev-parse", "HEAD"); got != mine || run(t, dir, "rev-parse", "HEAD~1") != s {
-					t.Errorf("the branch is at %s, want the run's commit %s on %s", got, mine, s)
-				}
-			})
-		}
+				return
+			}
+			if err != nil {
+				t.Fatalf("push: %v", err)
+			}
+			if got, mine := run(t, bare, "rev-parse", testRef), run(t, dir, "rev-parse", "HEAD"); got != mine || run(t, dir, "rev-parse", "HEAD~1") != s {
+				t.Errorf("the branch is at %s, want the run's commit %s on %s", got, mine, s)
+			}
+		})
 	}
 }
 

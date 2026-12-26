@@ -272,7 +272,7 @@ func TestStopsOnAPushedCommitTheRemoteLacks(t *testing.T) {
 			fetch := func(version string) (string, *WorkBranch, error) {
 				dir := emptyFolder(t)
 				b := &WorkBranch{Ref: testRef, Approved: approved, Version: versionOf("acme/shop", version),
-					Pushed: []Landed{{System: "git.example.com", Path: "acme/shop", Commit: pushed, Later: approved}}}
+					Pushed: []Landed{{System: "git.example.com", Path: "acme/shop", Commit: pushed}}}
 				_, err := fetchListAt(t, dir, "acme/shop", Target{System: "git.example.com", Path: "acme/shop", Version: start, Branch: b})
 				return dir, b, err
 			}
