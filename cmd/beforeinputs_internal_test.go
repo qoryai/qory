@@ -39,7 +39,7 @@ func TestADispatchedRunStoresNothingBeforeSession1sInputs(t *testing.T) {
 		}
 		p.setTypes(nil)
 		p.setLocks(nil, nil, "")
-		p.setWithheld(nil, "hello")
+		p.setWithheld(nil, "hello", nil, false)
 	}
 }
 

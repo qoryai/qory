@@ -35,26 +35,26 @@ func startsReviewers(workflows map[string]stack.Workflow, name string) bool {
 
 // joinsAsReview reports whether a later session of the workflow name joins a run at level
 // as a review join: the run is at level write or write-no-push, the session's level, got,
-// is read, and its entry in workflows declares access: read and a review_group. In a run
+// see [accessOf], is read, and its entry in workflows has a review_group. In a run
 // at write, the join reviews the pushed commit with its suite, see [planReviewJoin]. In a
 // run at write-no-push, it reviews the commit that the checkout is at, with the results
-// of the steps before the session and no suite, see [planVerifyReview]. Any other session
-// whose level differs from level stops the run, so no later session raises the access of
-// the run. A review join reads a read-only copy of the commit, not the checkout, and
-// pushes nothing, see [reviewJoinSpec].
+// of the steps before the session and no suite, see [planVerifyReview]. A review join reads
+// a read-only copy of the commit, not the checkout, and pushes nothing, see
+// [reviewJoinSpec].
 func joinsAsReview(workflows map[string]stack.Workflow, name, got, level string) bool {
 	return (level == stack.AccessWrite || level == stack.AccessWriteNoPush) && got == stack.AccessRead &&
-		workflowReadsOnly(workflows, name) && startsReviewers(workflows, name)
+		startsReviewers(workflows, name)
 }
 
-// verifiesAsReview reports whether a session of the workflow name, in a run at level,
-// would start reviewers in a session that writes the checkout: the run is at level
-// write-no-push, and the entry of the workflow in workflows, the composed stack's table,
-// declares access: write-no-push and a review_group. qory starts no such session, see
+// verifiesAsReview reports whether a session of the workflow name, whose level is got, see
+// [accessOf], in a run at level, would start reviewers in a session that writes the
+// checkout: the run and the session are at level write-no-push, and the entry of the
+// workflow in workflows, the composed stack's table, declares access: write-no-push and a
+// review_group. A session that is lowered to read does not count. qory starts no such session, see
 // [textReviewersWrite]: reviewers run in a review join, see [joinsAsReview], whose
 // reports folder no session that writes the checkout can reach.
-func verifiesAsReview(workflows map[string]stack.Workflow, name, level string) bool {
-	return level == stack.AccessWriteNoPush &&
+func verifiesAsReview(workflows map[string]stack.Workflow, name, got, level string) bool {
+	return level == stack.AccessWriteNoPush && got == stack.AccessWriteNoPush &&
 		(&stack.Stack{Workflows: workflows}).AccessOf(name) == stack.AccessWriteNoPush && startsReviewers(workflows, name)
 }
 

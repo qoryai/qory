@@ -61,6 +61,18 @@ func TestARunTakesTheLowerOfItsTwoLevels(t *testing.T) {
 			}
 		})
 	}
+	// session_access lowers the session below the two, and never raises it.
+	for _, c := range []struct{ declared, access, session, level string }{
+		{"declared write", stack.AccessWrite, stack.AccessRead, stack.AccessRead},
+		{"declared write", stack.AccessWrite, stack.AccessWriteNoPush, stack.AccessWriteNoPush},
+		{"declared write-no-push", stack.AccessWrite, stack.AccessWriteNoPush, stack.AccessWriteNoPush},
+		{"declared read", stack.AccessWrite, stack.AccessWriteNoPush, stack.AccessRead},
+		{"declared write", stack.AccessRead, stack.AccessWriteNoPush, stack.AccessRead},
+	} {
+		if got := accessOf(&codeRun{workflow: "hello", access: c.access, sessionAccess: c.session}, declared[c.declared]); got != c.level {
+			t.Errorf("%s, access %s, session_access %s: accessOf is %q, want %q", c.declared, c.access, c.session, got, c.level)
+		}
+	}
 	none := declared["declared read"]
 	if readsOnly(nil, none) || accessOf(nil, declared["declared write"]) != "" {
 		t.Error("a run not from a run code has a level")

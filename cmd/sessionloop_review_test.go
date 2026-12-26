@@ -655,21 +655,6 @@ func TestAReviewJoinWhoseSetupRemovalFailsStopsTheRun(t *testing.T) {
 	}
 }
 
-// TestAReadSessionWithNoReviewGroupStopsAWriteRun is a write run whose next session
-// is plain-read, read with no review_group: the run stops before session 2 with the line
-// about the access and the end code run_documents_invalid, and session 1's push stays.
-func TestAReadSessionWithNoReviewGroupStopsAWriteRun(t *testing.T) {
-	r, joins, p := reviewRun(t, nil, answerFor(2, "plain-read"))
-	if len(joins) != 1 {
-		t.Fatalf("%d joins, want 1\n%s", len(joins), r.out)
-	}
-	r.wantsReason(t, "run_documents_invalid")
-	wants(t, r.out, "Workflow plain-read needs read access; the run has write; the code is used\n")
-	if posts, _, stored := p.api.counts(); posts != 1 || stored != 1 {
-		t.Errorf("%d POST and %d versions, want session 1's alone", posts, stored)
-	}
-}
-
 // reviewSession is qory.review_session of join i, or fails the test.
 func reviewSessionOf(t *testing.T, joins []reviewJoined, i int) *reviewSeen {
 	t.Helper()

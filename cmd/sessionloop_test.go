@@ -443,13 +443,23 @@ func TestARunOfClaudeCodexAndClaudeInstallsEachRuntimeOnce(t *testing.T) {
 //     end line;
 //   - an answer of a runtime qory does not run: failed, exit 1, no second join;
 //   - documents of write access whose answer starts the workflow edit of write access
-//     after hello of read access: failed, exit 1, no second join.
+//     after hello of read access: hello is a reading session, so edit joins;
+//   - the same after hello of write-no-push access: failed, exit 1, no second join.
 func TestARunOfSeveralSessionsEndsAsItsAnswersAndSessionsSay(t *testing.T) {
 	refused := func(status int, code string) func(*cmd.Nowhere) {
 		return func(n *cmd.Nowhere) {
 			n.NextSession = func(context.Context, []byte) ([]byte, error) {
 				return nil, &accesskey.Refusal{Status: status, Code: code, From: accesskey.FromApiary, Text: "Example text."}
 			}
+		}
+	}
+	startsEdit := strings.Replace(laterAnswer(2, "claude", "example-provider-2", 30), `"hello"`, `"edit"`, 1)
+	// accesses gives the documents access write, hello the access first, and edit write.
+	accesses := func(first string) func(map[string]any) {
+		return func(d map[string]any) {
+			d["access"] = "write"
+			workflows := d["harness"].(map[string]any)["harness"].(map[string]any)["workflows"].(map[string]any)
+			workflows["hello"], workflows["edit"] = map[string]any{"access": first}, map[string]any{"access": "write"}
 		}
 	}
 	for name, c := range map[string]struct {
@@ -477,11 +487,10 @@ func TestARunOfSeveralSessionsEndsAsItsAnswersAndSessionsSay(t *testing.T) {
 			line: "qory run: Qory Apiary ended this run, so qory pushes nothing more and no later session starts.\n"},
 		"another runtime": {s: loopSetup{answers: []string{laterAnswer(2, "example-runtime", "example-provider-2", 30)}}, joins: 1, requests: 1, state: event.StateFailed, exit: 1,
 			line: "example-runtime"},
-		"another access": {s: loopSetup{answers: []string{strings.Replace(laterAnswer(2, "claude", "example-provider-2", 30), `"hello"`, `"edit"`, 1)}, change: func(d map[string]any) {
-			d["access"] = "write"
-			d["harness"].(map[string]any)["harness"].(map[string]any)["workflows"].(map[string]any)["edit"] = map[string]any{"access": "write"}
-		}}, joins: 1, requests: 1, state: event.StateFailed, exit: 1,
-			line: "qory run: Workflow edit needs write access; the run has read; the code is used\n"},
+		"write after read": {s: loopSetup{answers: []string{startsEdit}, change: accesses("read")}, joins: 2, requests: 2, state: event.StateSucceeded,
+			line: "qory run: session 2 starts the workflow edit on claude\n"},
+		"another access": {s: loopSetup{answers: []string{startsEdit}, change: accesses("write-no-push")}, joins: 1, requests: 1, state: event.StateFailed, exit: 1,
+			line: "qory run: Workflow edit needs write access; the run has write-no-push; the code is used\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := runLoop(t, c.s)

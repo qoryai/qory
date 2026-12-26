@@ -395,3 +395,44 @@ func withSetsid(t *testing.T) {
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
+
+// TestASessionWithNoCommitAfterAReadingSessionRunsTheSuiteOnTheMergeBeforeIt is a write run
+// whose session 1 commits while the base moves, so the push step after it merges the base.
+// Session 2 is a reading session, and session 3 makes no commit. Session 3 starts from session
+// 1's commit, as it does with no session between them, so its suite runs on qory's merge
+// commit, and the review in session 4 reads that result.
+func TestASessionWithNoCommitAfterAReadingSessionRunsTheSuiteOnTheMergeBeforeIt(t *testing.T) {
+	var p *pushRepo
+	var merged string
+	joined := 0
+	withSuite := strings.Replace(answerFor(3, "hello"), `"full_suite":false`, `"full_suite":true`, 1)
+	r, joins, p := reviewRunWith(t, reviewCfg{
+		writes: []int{1},
+		setup:  func(q *pushRepo) { p = q },
+		joined: func(session.SessionSpec) {
+			if joined++; joined == 1 {
+				moveMain(t, p, map[string]string{"base.txt": "base\n"})
+			}
+		},
+		next: func(q *pushRepo, n int) {
+			if n == 2 {
+				merged = q.branchHead(t)
+			}
+		},
+	}, answerFor(2, "plain-read"), withSuite, answerFor(4, "review-changes"))
+	r.wantsClose(t, event.StateSucceeded, 0)
+	if len(joins) != 4 {
+		t.Fatalf("%d joins, want 4\n%s", len(joins), r.out)
+	}
+	parents := parentsOf(t, p, merged)
+	if merged == "" || len(parents) != 2 {
+		t.Fatalf("the commit after the push step %q is no merge\n%s", merged, r.out)
+	}
+	if s := joins[2].spec; len(s.After) != 10 || s.After[5] != parents[0] || s.After[7] != merged || s.AfterResultExit != suite.ExitMergeRed {
+		t.Errorf("session 3 has the after step %.400q and AfterResultExit %d, want the start commit %s and the merge commit %s", s.After, s.AfterResultExit, parents[0], merged)
+	}
+	wants(t, r.out, "The checks ran on the merge of main, because the session made no commit: some failed.")
+	if seen := reviewSessionOf(t, joins, 3); seen.commit != merged || !seen.hasSuite || !strings.Contains(seen.suite, "qory-suite-head "+merged) {
+		t.Errorf("the review reads %s with the suite result %q, want the suite on %s", seen.commit, seen.suite, merged)
+	}
+}

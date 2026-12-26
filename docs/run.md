@@ -2483,13 +2483,15 @@ target, `build`, with the places of the images at a registry. qory runs the step
 what the run is for: its `kind`, such as `work_item` or `ticket`, its `id`, and, when
 Qory Apiary has them, its `url` and `title`. The documents may also contain a `trigger`,
 what started the run, such as `take_in`; qory reads it and changes nothing for it.
-The documents of the step `workflow` can also contain `shared_run`, `base_held` and `type_settings`, the
+The documents of the step `workflow` can also contain `shared_run`, `base_held`,
+`session_access` and `type_settings`, the
 settings of the workspace type, whose schema the workspace type's `process.yaml` registers.
 With `full_suite` true in `type_settings`, the session runs the full test suite when it
 ends, see [The full suite](#the-full-suite). With `shared_run` true, the run has more than
 one session, see [A run of several sessions](#a-run-of-several-sessions). With `base_held`
 true, qory merges no base before the first session, see [The merge of the
-base](#the-merge-of-the-base). qory checks no
+base](#the-merge-of-the-base). `session_access` lowers the first session alone, see [Read
+workflows](#read-workflows). qory checks no
 member of `type_settings`: Qory Apiary checks them against that schema when it writes the
 documents.
 qory checks the documents as the run contract's `documents.schema.json`, and, for a
@@ -2771,8 +2773,10 @@ or links to it also stops the run, later, and the agent does not start. qory rem
 setup container of such a run before the agent starts, and closes the run `failed` with
 `read_needs_setup_removed` when the removal fails. Any other run from a run code may write
 the checkout: with no wall it stops after the compose, exit 1, and qory closes it `failed`
-with `write_needs_wall`. A run takes the lower of the two accesses, in the order `read`,
-`write-no-push`, `write`. See [Read workflows](#read-workflows).
+with `write_needs_wall`. A session has the lower of the two accesses, in the order `read`,
+`write-no-push`, `write`, and `session_access` can lower it further. See [Read workflows](#read-workflows). In a run of several sessions
+that writes, one session can have `read` and the others can write (see [A reading session in a
+run that writes](#a-reading-session-in-a-run-that-writes)).
 
 A target in the documents is one of an adapter's collections, `collection`, and, when the
 place has one, its `address`: the host name, `system`, and the `path` on it. Of the
@@ -2826,8 +2830,8 @@ target's default branch, and has no work branch: it reads no commit of the work 
 branch. The exception is a work item taken in from a person's change request, which the
 documents list for the working folder: the run starts at the head of that change request's
 branch (see [Work on a person's change request](#work-on-a-persons-change-request)). The
-documents' access decides this, not the workflow's: a review session of a run that writes
-reads the work branch.
+documents' access decides this, not the workflow's: a review session or a reading session of
+a run that writes reads the work branch.
 
 Any other run of a work item at a `target_version` of a target on `QORY_RUN_SYSTEM` works on
 the branch `write_place.ref` of the documents. Such a run with no `write_place.ref`
@@ -3120,7 +3124,8 @@ These stop it after the redemption, exit 1. The code is used, so qory needs a ne
   workflows](#read-workflows)
 - `The workflow <workflow> only reads the checkout and wall.setup is inside, so the run
   did not start`, after the compose, for a read run with `wall.setup: inside`, which
-  closes the run with the reason `read_needs_setup_outside`
+  closes the run with the reason `read_needs_setup_outside`; it ends with `so the session
+  did not start` before a later session that only reads
 - `Allow Docker for the image <image>, or remove docker: true from the workflow
   <workflow> (image_without_docker)`, at the join, for a session whose workflow sets
   `docker: true` on an image with no Docker; a run from a run code ends it with `; the
@@ -3863,8 +3868,9 @@ in place of `the next-session request after session <n>`.
 
 The next-session answer is the end of the run or the next session: its workflow, its
 runtime and model settings, its model key (`model_provider_credential_name`), its time
-limit, its `type_settings`, whose `full_suite` sets the full suite, its inputs, and its
-`base_held` (see [The merge of the base](#the-merge-of-the-base)). qory does not read a member of the answer that `next-session-answer.schema.json` does not
+limit, its `type_settings`, whose `full_suite` sets the full suite, its inputs, its
+`base_held` (see [The merge of the base](#the-merge-of-the-base)) and its `session_access`
+(see [Read workflows](#read-workflows)). qory does not read a member of the answer that `next-session-answer.schema.json` does not
 define, and matches each member's name by exact case, so `Workflow` is not `workflow`. For
 the end, qory prints `qory run: Qory Apiary starts no session after session <n>, so the
 run ends` and closes the run as the last session ended. For a session, qory prints
@@ -3944,9 +3950,10 @@ that long, and doubles a wait only when a refusal has none. Then:
 - A stop while qory waits to send the request again, or during the steps before the next
   session: the run closes `cancelled` with the reason `interrupted`, exit 1, with `✗ the
   run was cancelled: qory run got <signal> before session <n> started`.
-- A runtime qory does not run, a workflow whose access differs from session 1's, except a
-  review join (see [A review session in a run that
-  writes](#a-review-session-in-a-run-that-writes)), or a step before the
+- A runtime qory does not run, a workflow whose access differs from the run's level, except a
+  reading session (see [A reading session in a run that
+  writes](#a-reading-session-in-a-run-that-writes)) and a review join (see [A review session in
+  a run that writes](#a-review-session-in-a-run-that-writes)), or a step before the
   session that fails, such as the runtime's install: the run closes `failed`, exit 1, with
   the step's line, and the session does not join. For the access, the reason is
   `run_documents_invalid`, and the line `Workflow <workflow> needs <access> access; the run
@@ -4048,8 +4055,8 @@ request](#work-on-a-persons-change-request)):
   step of a write run](#the-push-step-of-a-write-run), the commit and its checks, are then a
   step of kind `commit`, named `commit to <branch>`, and the step of kind `push` pushes the
   session's commits and qory's merge commit;
-- after a review join in a write run. The review pushes nothing, and a merge commit that qory
-  makes is pushed in a step of kind `push`.
+- after a review join or a reading session in a write run. Neither pushes anything, and a
+  merge commit that qory makes is pushed in a step of kind `push`.
 
 With `base_held` true, qory skips a merge: the value in the documents skips the merge before
 the first session, and the value in each next-session answer skips the merge after the
@@ -6215,7 +6222,9 @@ when HEAD is the commit that the run has a suite result for, or the session's st
 session that makes no commit runs no suite. The start commit is HEAD before qory's own commits
 since the session before: before the merge of the base before session 1, and as the session
 before ends, before its push step commits what the agent left and merges the base, and before
-the merge after a review join. A session that starts at such a commit of qory and makes none
+the merge after a review join. A [reading
+session](#a-reading-session-in-a-run-that-writes) does not change it: the session after it has
+the start commit of the reading session. A session that starts at such a commit of qory and makes none
 runs the suite on it, and its result is kept as any suite's. When that commit is qory's merge
 of the base, a red suite makes the script exit 3, and Forager ends the after step `succeeded`
 on 3, so the step is not shown as failed. qory still counts the suite red: it reads the exit
@@ -8399,7 +8408,12 @@ Two values set what a run of a workflow from a run code may do on the checkout:
 - `access` in the run's documents, from Qory Apiary: `read`, `write-no-push`, or `write`.
   Documents with no target have no `access`, and the workflow's access applies alone.
 
-A run takes the lower of the two, in the order `read`, `write-no-push`, `write`. A
+In a run whose documents set `shared_run`, a third value can lower one session:
+`session_access`, `read` or `write-no-push`. The documents have it for the first session, and
+each next-session answer for the session it starts. A session whose answer has none is not
+lowered, whatever the session before had. A value above the session's level changes nothing.
+
+A session takes the lowest of them, in the order `read`, `write-no-push`, `write`. A
 workflow declared `write` with `access: write-no-push` in the documents gives a
 `write-no-push` run, and so does a workflow declared `write-no-push` with `access: write`.
 A workflow declared `write-no-push` with `access: read` gives a read run.
@@ -8410,6 +8424,11 @@ also for a run whose documents have `access: write` and whose workflow is declar
 `write-no-push`. When such a run sets `shared_run`, qory merges the base into the work branch
 and pushes the merge commit before the first session (see [The merge of the
 base](#the-merge-of-the-base)). With no wall, such a run stops with `write_needs_wall`, as a write run does.
+
+A session below `write` cannot push a type that `deliver` of the documents lists. `qory
+artifact push` exits 4 with `Leave <type> to a session that may change the target.` and `This
+session may not change the target, and the run delivers <type> to it.` It can push every other
+type.
 
 On Claude Code, every walled session that may write runs with `permissions.defaultMode` set
 to `bypassPermissions`, over the mode of the composed settings, also when a person is at
@@ -8428,7 +8447,9 @@ nested Docker only when its entry of `wall.images_allow` sets `docker: true`.
 
 A read run is a run whose level is `read`: either value is `read`. A workflow declared
 `write` with `access: read` in the documents gives a read run, and so does a workflow
-declared `read` with `access: write`. A read run sees the checkout read-only:
+declared `read` with `access: write`, unless the documents set `shared_run` (see [A reading
+session in a run that writes](#a-reading-session-in-a-run-that-writes)). A read run sees the
+checkout read-only:
 
 - Forager binds the workspace read-only in the agent's container, and the checkout's
   mount is read-only. A write into the checkout inside fails with `Read-only file
@@ -8570,11 +8591,32 @@ The folder <folder> is your home folder, so the run did not start
   A write run from a run code binds the folder into the agent's container; the code is used
 ```
 
+#### A reading session in a run that writes
+
+In a run whose documents set `shared_run` and have `access: write` or `write-no-push`, a
+session is a reading session when its level is `read` and its workflow has no
+`review_group`. Its workflow declares `read`, or its `session_access` is `read`. It can be
+any session of the run, also the first:
+
+- It sees the run's checkout as the session before left it, read-only, with the rules of a
+  read run (see [Read workflows](#read-workflows)). It gets no Docker daemon and no outbox,
+  and qory removes the setup container before it starts.
+- qory commits, pushes and stores nothing for it, and runs no full suite after it. In a write
+  run, qory merges the base after it (see [The merge of the base](#the-merge-of-the-base)).
+- With no wall, with `wall.setup: inside`, or when the setup container is not removed, it
+  stops the run with the reason and the lines of a read run. Before a later session, the
+  first line ends with `so the session did not start`.
+- The session after it has the run's level and the writable checkout again.
+
+The run's level is the level of its first session above `read`. When session 1 is a reading
+session, the checkout, its branch and the setup are those of a run that writes.
+
 #### A review session in a run that writes
 
-A run of several sessions has the level of session 1 for every session, with one exception:
-a later session whose workflow declares `access: read` and a `review_group` joins as a
-review join, in a run whose level is `write` or `write-no-push`. A run at `write-no-push`
+Every session of a run has the run's level, with two exceptions: a reading session (see [A
+reading session in a run that writes](#a-reading-session-in-a-run-that-writes)) and a review
+join. A review join is a later session whose level is `read` and whose workflow has a
+`review_group`, after a session above `read`. A run at `write-no-push`
 pushes no commit of its sessions, so its review join reads the commit that the checkout is
 at and no suite, see [A review after Verify](#a-review-after-verify). The
 workflow of any other later session must have the run's level, or the run stops before the
@@ -8896,14 +8938,14 @@ verdict, see [The verdict of a session that does not
 judge](#the-verdict-of-a-session-that-does-not-judge). qory does not check this: a
 workflow at `write-no-push` that judges and has no `review_group` records any verdict.
 The review after Verify is a review join: a later
-session whose workflow declares `access: read` and a `review_group`, as the review of a
+session whose level is `read` and whose workflow has a `review_group`, as the review of a
 write run is, see [A review session in a run that
 writes](#a-review-session-in-a-run-that-writes). Its reviewers write their
 reports to a folder that the Verify session's agent cannot write, and qory sends the
 verdict.
 
-In a run at `write-no-push`, a workflow that declares `access: write-no-push` and a
-`review_group` stops the run before its session starts, `failed` with `harness_invalid`:
+In a run at `write-no-push`, a session at `write-no-push` whose workflow declares
+`access: write-no-push` and a `review_group` stops the run before it starts, `failed` with `harness_invalid`:
 `Remove review_group from this workflow, and start its reviewers from a later workflow
 at read.` on line 1 and `The workflow <name> starts reviewers in a write-no-push
 session, so the session did not start` on line 2. Give Verify's workflow `judges: false`
@@ -10263,8 +10305,8 @@ the policy selects one.
 An image with `docker: true` allows nested Docker: a Docker daemon inside the wall,
 separate from the machine's. A session gets one only when its workflow sets `docker: true`
 in the stack and the session writes, and so does the join that builds the target's
-image. Any other session gets none, a read run, a review join and a run with no workflow
-included. With the daemon, the agent's tests can start a database, and the agent can
+image. Any other session gets none, a read run, a reading session, a review join and a run with no
+workflow included. With the daemon, the agent's tests can start a database, and the agent can
 build and run images.
 
 A session whose workflow sets `docker: true` on an image without Docker stops before the

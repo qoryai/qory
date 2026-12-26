@@ -157,8 +157,12 @@ type codeRun struct {
 	// access is what the run may do on its target, from the documents' access: read,
 	// write, or write-no-push (a writable checkout with no push step). It is empty when
 	// the documents have no target.
-	access   string
-	workItem string
+	access string
+	// sessionAccess is the most that the session may do on the target, the session_access of
+	// the documents for session 1 and of the next-session answer for a later one: read or
+	// write-no-push, "" for no such limit. It only lowers the session, see [accessOf].
+	sessionAccess string
+	workItem      string
 	// deliver is the documents' deliver, the type and the send of each artifact the run
 	// delivers: the one place qory takes them from, never the composed harness's
 	// process.yaml, see [codeRun.deliveredTypes] and [codeRun.deliverLines]. nil when the
@@ -294,7 +298,7 @@ func codeRunOf(doc contracts.Documents) (*codeRun, error) {
 	}
 	listed, entries, reads, refused := changeRequestFolders(doc)
 	target.Reads, target.Listed = reads, listed
-	r := &codeRun{refused: refused, targetRef: doc.Target, runtime: runtime, settings: settings, harness: harness, harnessDoc: doc.Harness, runSettings: doc.RunSettings, shared: doc.SharedRun, baseHeld: doc.BaseHeld, workflow: doc.Workflow, inputs: doc.Inputs, minutes: doc.TimeLimitMinutes, fullSuite: fullSuiteIn(doc.TypeSettings), hidden: hidden, target: target, access: doc.Access}
+	r := &codeRun{refused: refused, targetRef: doc.Target, runtime: runtime, settings: settings, harness: harness, harnessDoc: doc.Harness, runSettings: doc.RunSettings, shared: doc.SharedRun, baseHeld: doc.BaseHeld, workflow: doc.Workflow, inputs: doc.Inputs, minutes: doc.TimeLimitMinutes, fullSuite: fullSuiteIn(doc.TypeSettings), hidden: hidden, target: target, access: doc.Access, sessionAccess: doc.SessionAccess}
 	if doc.Subject != nil {
 		r.subjectKind = doc.Subject.Kind
 	}
@@ -420,7 +424,8 @@ func harnessFor(h *contracts.HarnessDocument, runtime string) ([]byte, error) {
 // next makes r the run of the session that a, a next-session answer of Qory Apiary's,
 // starts: its runtime and compose flags, from a's model choice, else the runtime of the
 // documents' run settings, see [provisioner.SettingsOf]; its model key, workflow,
-// inputs, time limit and the full_suite of its type_settings; its process, trigger and
+// inputs, time limit, session_access, "" when a has none, and the full_suite of its
+// type_settings; its process, trigger and
 // started_by, when a has them, else those of the session before; and the harness document
 // written for its runtime. A runtime that a run code does not run on, inputs that
 // [checkInputs] stops, and inputs for another work item, see [codeRun.sameWorkItem], stop
@@ -442,6 +447,7 @@ func (r *codeRun) next(a contracts.NextSessionAnswer) error {
 	}
 	r.runtime, r.settings, r.harness, r.modelCredential = runtime, settings, harness, a.ModelProviderCredentialName
 	r.workflow, r.inputs, r.minutes, r.fullSuite = a.Workflow, a.Inputs, a.TimeLimitMinutes, fullSuiteIn(a.TypeSettings)
+	r.sessionAccess = a.SessionAccess
 	if a.Process != nil {
 		r.process = a.Process
 	}

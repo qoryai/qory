@@ -3,9 +3,11 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/qoryai/forager/accesskey"
 	"github.com/qoryai/forager/event"
+	"github.com/qoryai/forager/session"
 
 	"github.com/qoryai/qory/internal/config"
 	"github.com/qoryai/qory/internal/stack"
@@ -28,10 +30,12 @@ const (
 	textReadNeedsSetupRemovedDetail = "A process in the container could write the checkout: %s"
 )
 
-// The subjects of the stops of [readOnlyCheckout]: a read run, and a review join.
+// The subjects of the stops of [readOnlyCheckout]: a read run or a reading session 1, a
+// review join, and a later reading session, see [joinsReading].
 const (
-	startedRun    = "the run"
-	startedReview = "the review"
+	startedRun     = "the run"
+	startedReview  = "the review"
+	startedSession = "the session"
 )
 
 // The stop of a run from a run code that does not only read the checkout, [readsOnly],
@@ -41,10 +45,11 @@ const (
 	textWriteNeedsWallDetail = "A run with no wall runs the agent as this machine's user"
 )
 
-// accessOf is the access level of the run from the run code r: the lower of the access in
-// its documents and the access of its workflow in workflows, the composed stack's, in
-// the order [stack.AccessRead], [stack.AccessWriteNoPush], [stack.AccessWrite]. A
-// workflow the stack does not declare is read. Documents with no target have no access,
+// accessOf is the access level of the session that the run from the run code r is at: the
+// lowest of the access in its documents, the session's session_access and the access of its
+// workflow in workflows, the composed stack's, in the order [stack.AccessRead],
+// [stack.AccessWriteNoPush], [stack.AccessWrite]. A workflow the stack does not declare is
+// read, and a session with no session_access is not lowered by it. Documents with no target have no access,
 // and the workflow's access applies alone. A run with no run code has the level "", also
 // one whose prompt starts with the command of a workflow.
 func accessOf(r *codeRun, workflows map[string]stack.Workflow) string {
@@ -52,13 +57,37 @@ func accessOf(r *codeRun, workflows map[string]stack.Workflow) string {
 		return ""
 	}
 	declared := (&stack.Stack{Workflows: workflows}).AccessOf(r.workflow)
-	return stack.LowerAccess(declared, r.access)
+	return stack.LowerAccess(stack.LowerAccess(declared, r.access), r.sessionAccess)
 }
 
-// readsOnly reports whether the run from the run code r only reads the checkout: its
-// [accessOf] level is read, so either the documents or the workflow is read.
+// readsOnly reports whether the session that the run from the run code r is at only reads
+// the checkout: its [accessOf] level is read.
 func readsOnly(r *codeRun, workflows map[string]stack.Workflow) bool {
 	return accessOf(r, workflows) == stack.AccessRead
+}
+
+// joinsReading reports whether the session that the run from the run code r is at joins as
+// a reading session, in a run that is no read run: the documents set shared_run and an
+// access above read, the session's [accessOf] level is read, and its workflow has no
+// review_group. The session is one of a read run inside a run that writes: it reads the
+// run's checkout read-only, see [readingJoinSpec], and qory commits and pushes nothing for
+// it. It never sets the run's level: the first session above read does.
+func joinsReading(r *codeRun, workflows map[string]stack.Workflow) bool {
+	return r != nil && r.shared && (r.access == stack.AccessWrite || r.access == stack.AccessWriteNoPush) &&
+		readsOnly(r, workflows) && !startsReviewers(workflows, r.workflow)
+}
+
+// readingJoinSpec is the spec of the join of a reading session, see [joinsReading], from
+// spec, the spec of the run's sessions, which it leaves as it is: the next session joins
+// with spec, writable, at the checkout. The checkout at root is read-only, as
+// [readOnlyCheckout] makes it for a read run, with its stops. The places that the run may
+// write stay in the join's Written.
+func readingJoinSpec(spec runSpec, root, workflow, subject string) (session.SessionSpec, error) {
+	spec.Mounts = slices.Clone(spec.Mounts)
+	if err := readOnlyCheckout(&spec, root, workflow, subject); err != nil {
+		return session.SessionSpec{}, err
+	}
+	return spec.SessionSpec, nil
 }
 
 // readOnlyCheckout makes spec, a run that only reads the checkout at root, show the
@@ -70,7 +99,7 @@ func readsOnly(r *codeRun, workflows map[string]stack.Workflow) bool {
 // ending with [codeUsed]: one with no wall, read_needs_wall; and one with wall.setup
 // inside, read_needs_setup_outside. The session gets no Docker daemon, on any image. The
 // caller stops a run with any other writable mount, see [writableMount]. subject is
-// [startedRun] or [startedReview], as the two texts end.
+// [startedRun], [startedReview] or [startedSession], as the two texts end.
 func readOnlyCheckout(spec *runSpec, root, workflow string, subject string) error {
 	switch {
 	case spec.Wall == nil:
@@ -103,7 +132,7 @@ func writeNeedsWall(workflow string) error {
 	return refusedBeforeJoin(event.ReasonWriteNeedsWall, fmt.Sprintf(textWriteNeedsWall, workflow), textWriteNeedsWallDetail)
 }
 
-// removeSetup removes the setup container of a read run, after the setup and before the
+// removeSetup removes the setup container of a read run or before a reading session, after the setup and before the
 // join, so no process in that container writes the checkout while the agent reads it.
 // With no setup container, RemoveSetup returns nil, so the call has no condition. An
 // error stops the run before the join with [event.ReasonReadNeedsSetupRemoved]: the

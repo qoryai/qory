@@ -35,7 +35,7 @@ const (
 	textNextKey = "session %d stopped: %s, so session %d starts"
 	// textWorkflowAccess has the workflow of a session whose access is not the run's, that
 	// access, the run's and [codeUsed]: of the answer before the first session, or of a later
-	// session that is no review join. Only a dispatched run reaches it, so it is the cause
+	// session that is no review join and no reading session. Only a dispatched run reaches it, so it is the cause
 	// alone, and [codeUsed] takes the place of its full stop.
 	textWorkflowAccess = "Workflow %s needs %s access; the run has %s%s"
 	// textLaterNoCommit is the line of a later session, with its number and [codeUsed], of
