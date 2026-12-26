@@ -30,6 +30,10 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Added
 
+- An image with `docker: true` can have `runtime: runc` where qory and its Docker engine
+  themselves run in a pod with `hostUsers: false`. On any other machine, a run on such an
+  image is refused before any container starts. Use it for your own work only: whoever
+  writes the image can take the run's key. See Nested Docker in `docs/run.md`.
 - `images/machine`, the image of a machine that runs one run from a run code, on any host
   that starts containers. It has `qory`, Docker and the `agent-docker` and `prebuild`
   images, trusts the gateway's certificate that it is given, and ends with the exit status

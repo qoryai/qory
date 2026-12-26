@@ -492,12 +492,12 @@
                 "pattern": "^[A-Za-z0-9][A-Za-z0-9._/:@-]*$"
               },
               "runtime": {
-                "description": "The container runtime the wall starts the image under, one the engine has, such as sysbox-runc. Default the engine's.",
+                "description": "The container runtime the wall starts the image under, one the engine has, such as sysbox-runc or runc. Default the engine's.",
                 "type": "string",
                 "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
               },
               "docker": {
-                "description": "Experimental. Nested Docker, a Docker daemon inside the wall, separate from the machine's: qory's helper starts it before the agent of a session whose workflow sets docker: true; the image holds dockerd. Needs Docker Engine 28 or later and a runtime that runs a daemon without privileges: sysbox-runc. Any policy can select the image, so define one only where every such session may get a daemon. Default false.",
+                "description": "Experimental. Nested Docker, a Docker daemon inside the wall, separate from the machine's: qory's helper starts it before the agent of a session whose workflow sets docker: true; the image holds dockerd. Needs Docker Engine 28 or later and a runtime: sysbox-runc, or runc only where qory and its Docker engine themselves run in a pod with hostUsers: false. Any policy can select the image, so define one only where every such session may get a daemon. Default false.",
                 "type": "boolean"
               }
             },
@@ -519,7 +519,7 @@
           }
         },
         "prebuild_image": {
-          "description": "The name of the image of images that a run that builds its target's image opens in: one with docker true and a runtime, such as Qory's prebuild image under sysbox-runc. Default none: such a run stops with machine_setup_invalid before any container starts.",
+          "description": "The name of the image of images that a run that builds its target's image opens in: one with docker true and a runtime, such as Qory's prebuild image under sysbox-runc or runc. Default none: such a run stops with machine_setup_invalid before any container starts.",
           "type": "string",
           "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$"
         },
@@ -545,12 +545,12 @@
                     "pattern": "^[a-z0-9][a-z0-9._:/@-]*$"
                   },
                   "runtime": {
-                    "description": "The container runtime an image under the prefix starts under, one the engine has, such as sysbox-runc. Default the default image's.",
+                    "description": "The container runtime an image under the prefix starts under, one the engine has, such as sysbox-runc or runc. Default the default image's.",
                     "type": "string",
                     "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
                   },
                   "docker": {
-                    "description": "Experimental. Nested Docker for an image under the prefix, as an entry of images has it. Needs a runtime that runs a daemon without privileges: sysbox-runc. Default false.",
+                    "description": "Experimental. Nested Docker for an image under the prefix, as an entry of images has it. Needs a runtime, sysbox-runc or runc, as there. Default false.",
                     "type": "boolean"
                   }
                 },

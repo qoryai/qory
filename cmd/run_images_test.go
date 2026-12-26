@@ -53,7 +53,9 @@ func TestRunStartsTheImageTheMachineDefines(t *testing.T) {
 	nested := []string{
 		"--runtime sysbox-runc --user 0:0 --cap-drop ALL --security-opt no-new-privileges --init ",
 		"src=" + helper + ",dst=/qory/qory,readonly",
-		"--entrypoint /qory/qory example.com/agent-go-docker:1 run nest --no-daemon --user 1000:1000 -- /qory/qory run exec --unset ",
+		// On Linux, --outer-userns and an id are between the two.
+		"--entrypoint /qory/qory example.com/agent-go-docker:1 run nest --no-daemon ",
+		" --user 1000:1000 -- /qory/qory run exec --unset ",
 		" -- /qory/runtime/claude/bin/claude --settings " + runsDir(t, root),
 	}
 	for _, c := range []struct {
@@ -197,6 +199,50 @@ func TestRunRefusesAnImageSelectionItCannotStart(t *testing.T) {
 	}
 }
 
+// TestRunRefusesDockerUnderRuncOutsideAPod is a run whose image has docker: true under
+// runc, where root is the machine's root or, on a Mac, has no uid map: Forager refuses it
+// before any container starts, and the person reads Forager's text, the fix first. It
+// refuses a run with no workflow, whose session asks for no Docker, and a run from a run
+// code of a workflow with docker: true.
+func TestRunRefusesDockerUnderRuncOutsideAPod(t *testing.T) {
+	why := "/proc/self/uid_map does not show such a namespace here."
+	if b, err := os.ReadFile("/proc/self/uid_map"); err == nil {
+		if f := strings.Fields(string(b)); len(f) < 3 || f[0] != "0" || f[1] != "0" {
+			t.Skipf("root in this user namespace is not the machine's root, so Forager starts the run: uid_map %q", b)
+		}
+		why = "Root here is the machine's root."
+	}
+	want := "Set the image's runtime to sysbox-runc, or start the run in a pod with hostUsers: false.\n" +
+		"Docker inside a run under runc needs a user namespace whose root is not the machine's root. " + why
+	check := func(t *testing.T, out string, err error, log string) {
+		t.Helper()
+		if cmd.ExitCode(err) != 1 || err.Error() != want {
+			t.Errorf("%v (exit %d), want exit 1 and %q", err, cmd.ExitCode(err), want)
+		}
+		wants(t, out, "✗ "+strings.Replace(want, "\n", "\n  ", 1)+"\n")
+		for _, line := range strings.Split(readText(t, log), "\n") {
+			if strings.HasPrefix(line, "run ") || strings.HasPrefix(line, "create ") {
+				t.Errorf("docker started a container: %s", line)
+			}
+		}
+	}
+	t.Run("no session asks for Docker", func(t *testing.T) {
+		root := newCheckout(t)
+		copyFixture(t, "two-modules", root)
+		composedForFake(t, root, "claude")
+		docker, log := fakeDocker(t)
+		writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml"),
+			strings.Replace(imagesSection(docker, staticELF(t)), "sysbox-runc", "runc", 1))
+		out, err := run(t, "run", "claude", "--image", "go-docker")
+		check(t, out, err, log)
+	})
+	t.Run("the workflow has docker: true", func(t *testing.T) {
+		atGateway(t)
+		r, log := readRunDocuments(t, nil, declaresDocker, nil, "nested", strings.Replace(readImages, "sysbox-runc", "runc", 1))
+		check(t, r.out, r.err, log)
+	})
+}
+
 // TestConfigListsTheImages lists every image the machine defines under the default, with
 // its reference, its runtime and its daemon.
 func TestConfigListsTheImages(t *testing.T) {
@@ -235,7 +281,7 @@ func TestNestIsHiddenAndTakesItsArgumentsAsTheyAre(t *testing.T) {
 	}
 	lacks(t, out, "nest")
 	const unread = "nest: want --dir folder or --no-daemon, then --user uid:gid -- command [args]; " +
-		"--user uid:gid --hold file --own dir [--pull image]... -- command [args]; --env-lines file -- command [args]; " +
+		"[--dir folder] --user uid:gid --hold file --own dir [--pull image]... -- command [args], each with --outer-userns id before --; --env-lines file -- command [args]; " +
 		"--wait file; --dial host:port; --copy folder; or --pull image [--pull image]..."
 	for _, args := range [][]string{
 		{"--no-daemon", "--user", "1000:1000", "claude"},

@@ -5,7 +5,7 @@
 # target's development container in the nested Docker, pushes the images through the
 # run's proxy and writes the result for qory run on the machine.
 #
-# Defined in wall.images with docker: true, under sysbox-runc, and named by
+# Defined in wall.images with docker: true, under sysbox-runc or runc, and named by
 # wall.prebuild_image. No agent image has these programs: an agent with nested Docker
 # does not get them.
 #

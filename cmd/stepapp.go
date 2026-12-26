@@ -122,7 +122,8 @@ type passApp struct{ address, cause string }
 // returns.
 //
 // A stop of the copy, a failure of the resolver, or a [*session.AppError] gives the cause,
-// and no step of the pass runs; the cause of an AppError is its line, which Forager masked.
+// and no step of the pass runs; the cause of an AppError is its text, which Forager masked:
+// how the start ended, then, when the app's Docker refused a request, what the app asked for.
 // Once ctx's deadline, the run's time limit, has passed, the cause is the time stop. An
 // error of StartApp that matches [wall.ErrContainerKept], an app container that may still
 // run, is the error, also with an AppError, as is any other error of StartApp, of SetupEnv
