@@ -651,7 +651,7 @@
               "path": {
                 "description": "The file's absolute path in the image, outside /qory, with no comma, quote or line break.",
                 "type": "string",
-                "pattern": "^/[^,\"\r\n]+$"
+                "pattern": "^/[^,\"\\r\\n]+$"
               },
               "variable": {
                 "description": "The variable's name. In the container it is set to the bundle of the image's authorities and the run's.",
