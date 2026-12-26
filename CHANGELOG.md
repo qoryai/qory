@@ -3335,6 +3335,10 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Fixed
 
+- A reviewer that leaves no valid report in the review after Verify now ends the run
+  `harness_invalid`. When the reviewer's agent is from a module of the Qory harness, Qory
+  Apiary pauses the work item. Before, qory raised the finding `report-<role>`, and the work
+  item went back to Build, which had nothing to repair.
 - A locked check may name the base commit that the work branch had when the checks were
   locked: each step's clone has that commit too. Before, once qory had merged a newer base,
   the clone had the newer base commit alone, and the check failed with `unknown revision`.

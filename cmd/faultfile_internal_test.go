@@ -206,3 +206,34 @@ func TestASkipHoldsOnlyAtTheTestedOrStartCommitOrWithNoCommit(t *testing.T) {
 		})
 	}
 }
+
+// TestReportFaultNamesTheModuleOfTheReviewersAgent is [reportFault]: the module that
+// provides the agent of each reviewer, the module of the workflow for one that the report
+// does not list, one line for each, and the first one's module for the close.
+func TestReportFaultNamesTheModuleOfTheReviewersAgent(t *testing.T) {
+	rep := report.Report{
+		Modules: []report.Module{{Name: "reviews", Source: "./reviews"}, {Name: "factory", Source: "https://github.com/qoryai/harness#main"}},
+		Entries: []report.Entry{{Kind: "agents", Name: "code-reviewer", Module: "reviews"}, {Kind: "skills", Name: "workflow-review", Module: "factory"}},
+	}
+	if err := reportFault(nil, "review", rep); err != nil {
+		t.Errorf("no missing report gives the error %v, want none", err)
+	}
+	known, unknown := roleReport{Role: "code-reviewer", Why: "Reviewer code-reviewer wrote no report."}, roleReport{Role: "docs-reviewer"}
+	const (
+		knownLine   = "Fix the harness's reviews module: Reviewer code-reviewer wrote no report."
+		unknownLine = "Fix the harness's factory module: Reviewer docs-reviewer wrote no valid report."
+	)
+	for _, c := range []struct {
+		missing []roleReport
+		text    string
+		fault   contracts.RunFault
+	}{
+		{[]roleReport{known, unknown}, knownLine + "\nqory run: " + unknownLine, contracts.RunFault{Module: "reviews", From: faultFromWorkspace}},
+		{[]roleReport{unknown}, unknownLine, contracts.RunFault{Module: "factory", From: faultFromQory}},
+	} {
+		var fault *harnessFault
+		if err := reportFault(c.missing, "review", rep); !errors.As(err, &fault) || err.Error() != c.text || *fault.fault != c.fault {
+			t.Errorf("the fault is %v, want %q with %+v", err, c.text, c.fault)
+		}
+	}
+}

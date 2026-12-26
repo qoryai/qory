@@ -688,6 +688,120 @@ func TestAReviewAfterVerifyThatRecordsPassedAndLeavesNoReportGetsItsRound(t *tes
 	}
 }
 
+// TestAReviewAfterVerifyWithNoValidReportEndsTheRunHarnessInvalid is a review after Verify
+// that records no verdict and in which an expected reviewer leaves no valid report, beside
+// a locked check that failed: qory posts the findings of the locked check and of the other
+// reviewer, raises none for the report, sends no verdict and starts no later session. The
+// run closes as after a fault file of the harness, with the module of the reviewer's
+// agent, and the line is in qory run's output and in the log of a failed step.
+func TestAReviewAfterVerifyWithNoValidReportEndsTheRunHarnessInvalid(t *testing.T) {
+	const (
+		locked   = "locked-checks: A check failed with exit status 3."
+		security = `{"reviewer":"security-reviewer","findings":[{"severity":"blocking","quote":"earlier","file":"earlier.txt","line":1,` +
+			`"point":"The file has a key.","problem":"The key is readable.","fix":"Delete the key.","proof":"failing check: the file has a key."}]}`
+		none = "qory run: Fix the harness's hello module: Reviewer code-reviewer wrote no report.\n"
+	)
+	for _, c := range []struct {
+		name     string
+		v        verifyReview
+		security string
+		points   []string
+		line     string
+	}{
+		{"no report", verifyReview{noReport: true}, security, []string{"security-reviewer: The file has a key.", locked}, none},
+		{"a report that does not read", verifyReview{report: "[]"}, security, []string{"security-reviewer: The file has a key.", locked},
+			"qory run: Fix the harness's hello module: Reviewer code-reviewer wrote a report that "},
+		{"no report of two reviewers", verifyReview{noReport: true}, "", []string{locked},
+			none + "qory run: Fix the harness's hello module: Reviewer security-reviewer wrote no report.\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			withSecurityReviewer(t)
+			l := &liveLedger{}
+			c.v.verification, c.v.exit = allMet, 3
+			c.v.answers = []string{answerFor(2, "review-changes"), answerFor(3, "review-changes")}
+			c.v.review = func(_ *pushRepo, seen *reviewSeen) {
+				if c.security != "" {
+					writeReport(t, seen, "security-reviewer", c.security)
+				}
+			}
+			r, joins, p, _, _ := verifyReviewRun(t, l, c.v)
+			r.wantsClose(t, event.StateFailed, 1)
+			r.wantsReason(t, string(contracts.EndCodeHarnessInvalid))
+			wantsFault(t, r, &session.Fault{Module: "hello", From: "workspace"})
+			if len(joins) != 2 {
+				t.Errorf("%d joins, want 2\n%s", len(joins), r.out)
+			}
+			if got := l.points(); !slices.Equal(got, c.points) {
+				t.Errorf("the raises are %q, want %q", got, c.points)
+			}
+			if len(p.api.verdicts) != 0 {
+				t.Errorf("qory sent the verdicts %v, want none", p.api.verdicts)
+			}
+			wants(t, r.out, c.line)
+			var log, state string
+			for i, e := range r.steps {
+				if e.Type == "step_started" && e.Name == "start session 3" {
+					for _, of := range r.steps[i+1:] {
+						if of.Step == e.Step {
+							log, state = log+of.Line, of.State
+						}
+					}
+				}
+			}
+			if state != event.StateFailed || !strings.Contains(log, c.line) {
+				t.Errorf("the step ended %q with the log %q, want failed with %q", state, log, c.line)
+			}
+		})
+	}
+}
+
+// TestTheRunAfterAReviewWithNoValidReportEndsAsUsual is two Verify runs on one work item,
+// with no finding before them, and with the finding of a missing report open from an
+// earlier run. The review of the first run leaves no report: the run closes harness_invalid
+// and posts no event of the report. The review of the second run leaves its report: the
+// earlier finding closes, qory sends passed, and no finding is open.
+func TestTheRunAfterAReviewWithNoValidReportEndsAsUsual(t *testing.T) {
+	for name, before := range map[string][]contracts.Finding{
+		"no finding": nil,
+		"the finding of a missing report": {{ID: "f1", Stage: "st_a", State: "open", Severity: "blocking",
+			Source: contracts.FindingSource{Kind: "check", Name: "report-code-reviewer"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := &liveLedger{}
+			l.got.Findings = before
+			// Each run is a subtest, so each starts from the test's working folder.
+			t.Run("run 1", func(t *testing.T) {
+				r, _, p, _, _ := verifyReviewRun(t, l, verifyReview{verification: allMet, noReport: true})
+				r.wantsClose(t, event.StateFailed, 1)
+				r.wantsReason(t, string(contracts.EndCodeHarnessInvalid))
+				for _, post := range l.posts {
+					if len(post.Events) != 0 {
+						t.Errorf("the events are %v, want none", kindsOf(post.Events))
+					}
+				}
+				if len(p.api.verdicts) != 0 {
+					t.Errorf("the verdicts are %v, want none", p.api.verdicts)
+				}
+			})
+			t.Run("run 2", func(t *testing.T) {
+				r, _, p, _, _ := verifyReviewRun(t, l, verifyReview{verification: allMet})
+				r.wantsClose(t, event.StateSucceeded, 0)
+				if len(p.api.verdicts) != 1 || verdictOf(t, p.api.verdicts[0]) != "passed" {
+					t.Errorf("the verdicts are %v, want one passed", p.api.verdicts)
+				}
+				if len(l.got.Findings) != len(before) {
+					t.Errorf("the findings are %+v, want none beside the earlier ones", l.got.Findings)
+				}
+				for _, f := range l.got.Findings {
+					if f.State != "fixed" {
+						t.Errorf("the finding %s by %s is %s, want fixed", f.ID, f.Source.Name, f.State)
+					}
+				}
+			})
+		})
+	}
+}
+
 // TestALockedCheckWithNoResultFileGetsAFinding is a Verify run whose step results lose
 // the result.json of the locked check before the review: the round has the finding that
 // the check has no result, and qory sends changes-requested.

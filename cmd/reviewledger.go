@@ -343,6 +343,15 @@ type roleReport struct {
 	Why    string
 }
 
+// cause is why the role has no valid report, on one line: Why, masked, or a line with the
+// role for none.
+func (rr roleReport) cause() string {
+	if why := oneLine(maskText(rr.Why), maxPoint); why != "" {
+		return why
+	}
+	return "Reviewer " + rr.Role + " wrote no valid report."
+}
+
 // readRoleReport is the [roleReport] of the role, from the result of reviewround.Read: the
 // report is checked against the findings that the role has in the stage, so a report that
 // repeats or closes an id that is not the role's has no valid report.
@@ -445,10 +454,7 @@ func (w where) checkPassed(found contracts.Findings, name, reason string) []cont
 func (w where) reportEvents(r *refs, rr roleReport, found contracts.Findings) []contracts.FindingsPostEvent {
 	name := reportCheck + rr.Role
 	if rr.Report == nil {
-		why := oneLine(maskText(rr.Why), maxPoint)
-		if why == "" {
-			why = "Reviewer " + rr.Role + " wrote no valid report."
-		}
+		why := rr.cause()
 		return w.checkFailed(r, found, name, checkText{point: why, problem: why, proof: why,
 			fix: "Write report.json of " + rr.Role + " in the review report format, then run the review again."})
 	}
