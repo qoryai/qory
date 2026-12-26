@@ -78,6 +78,51 @@ func fetchHead(dir string) string {
 	return string(data)
 }
 
+// TestMergeBasesWithIsTheBaseOfAnEarlierCommit is a branch cut from main's second commit, whose
+// checks were locked at its first commit and which then merged main's head. The checkout has the
+// history down to the lock's commit, and not the commit that the branch was cut from: the merge
+// base of the lock's commit and main's head is that commit, and the checkout then has it. A
+// commit with no common history has none.
+func TestMergeBasesWithIsTheBaseOfAnEarlierCommit(t *testing.T) {
+	needGit(t)
+	base, added := longRemotes(t, "acme/shop", 10)
+	main := added["acme/shop"]
+	work := t.TempDir()
+	run(t, work, "clone", "--quiet", "--", filepath.Join(base, "acme", "shop.git"), ".")
+	run(t, work, "checkout", "--quiet", "--orphan", "other")
+	run(t, work, "commit", "--quiet", "-m", "other")
+	other := run(t, work, "rev-parse", "HEAD")
+	run(t, work, "checkout", "--quiet", "-b", "work", main[1])
+	write(t, filepath.Join(work, "check.txt"), "check\n")
+	run(t, work, "add", "-A")
+	run(t, work, "commit", "--quiet", "-m", "lock")
+	lock := run(t, work, "rev-parse", "HEAD")
+	run(t, work, "merge", "--quiet", "--no-ff", "-m", "merge", main[9])
+	run(t, work, "push", "--quiet", "origin", "work", "other")
+	head, forge := run(t, work, "rev-parse", "HEAD"), filepath.Join(base, "acme", "shop.git")
+	dir := t.TempDir()
+	run(t, dir, "init", "--quiet")
+	run(t, dir, "fetch", "--quiet", "--no-tags", "--depth=1", "--", "file://"+forge, head)
+	b, r := &WorkBranch{system: "git.example.com"}, WorkRepository{Path: "acme/shop", Dir: ".", Commit: head}
+	if missing, err := fetchHistory(dir, b, r, 1, 2000, lock); missing != "" || err != nil {
+		t.Fatalf("the history down to the lock's commit: %q, %v", missing, err)
+	}
+	if gitRuns(dir, "cat-file", "-e", main[1]) == nil {
+		t.Fatal("the checkout has the old base before; the test needs one that lacks it")
+	}
+	got, err := MergeBasesWith(t.Context(), dir, os.Environ(), b, r, testProxy, main[9], lock)
+	if err != nil || !slices.Equal(got, []string{main[1]}) {
+		t.Errorf("the bases are %q, %v, want the commit that the branch was cut from, %s", got, err, main[1])
+	}
+	if gitRuns(dir, "cat-file", "-e", main[1]) != nil {
+		t.Error("the checkout lacks the old base")
+	}
+	run(t, dir, "fetch", "--quiet", "--no-tags", "--", forge, other)
+	if got, err := MergeBasesWith(t.Context(), dir, os.Environ(), b, r, testProxy, main[9], other); err != nil || len(got) != 0 {
+		t.Errorf("the bases with no common history are %q, %v, want none", got, err)
+	}
+}
+
 // TestFetchHistoryReachesEachBaseAndStaysShallow is a run's checkout and a further
 // repository's, each fetched at depth one, with a commit six below the head as the base and,
 // in the run's checkout, a commit three below as the lock's commit. After the fetch of

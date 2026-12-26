@@ -18,7 +18,9 @@ import (
 	"github.com/qoryai/forager/wall"
 	"github.com/qoryai/integrations/contracts"
 
+	"github.com/qoryai/qory/cmd"
 	"github.com/qoryai/qory/internal/proxygit/proxygittest"
+	"github.com/qoryai/qory/internal/stepclone"
 )
 
 // pullRequestOf is the file of a pull-request version whose head is head and whose base is
@@ -54,7 +56,7 @@ func verifyWork(t *testing.T, p *pushRepo, based bool) (head string) {
 const verifyStack = "workflows:\n  hello:\n    name: Hello\n    access: write-no-push\n    judges: false\n" + stepsBefore +
 	"\n  review-changes:\n    name: Review changes\n    access: read\n    review_group: reviewers\n"
 
-// liveLedger keeps the findings of a work item as Qory Apiary does: a raise adds an open
+// liveLedger keeps the findings and the bases of a work item as Qory Apiary does: a raise adds an open
 // finding, a close_fixed or close_dismissed closes it, and the answer of a post counts the open blocking findings
 // of each stage.
 type liveLedger struct {
@@ -78,6 +80,7 @@ func (l *liveLedger) post(_ context.Context, body []byte) ([]byte, error) {
 		return nil, err
 	}
 	l.posts = append(l.posts, post)
+	l.got.Bases = append(l.got.Bases, post.Bases...)
 	var answer contracts.FindingsPostAnswer
 	for _, e := range post.Events {
 		actor := contracts.FindingActor{Kind: "qory", Name: e.By}
@@ -177,6 +180,8 @@ type verifyReview struct {
 	// work, when set, makes the work item's branch in place of [verifyWork] and returns the
 	// commit under review.
 	work func(p *pushRepo) string
+	// cloned, when set, gets the repositories that the run gives the clones of the steps.
+	cloned func(repos []stepclone.Repository)
 	// criteria, when above 3, is a newer version of the acceptance criteria than the
 	// approved version 3, which the run reads and the lock pins; criteriaDoc, when set, is
 	// the document of version 3.
@@ -225,6 +230,9 @@ func verifyReviewRun(t *testing.T, l *liveLedger, v verifyReview) (r pushed, joi
 				lock = v.lock(p)
 			}
 			s = stepsOn(t, p, lockOf{lock, "write-checks"})
+			if v.cloned != nil {
+				t.Cleanup(cmd.SetStepRepositories(v.cloned))
+			}
 			s.newer, s.approvedDoc, s.draft = v.criteria, v.criteriaDoc, v.draft
 			p.runStep = func(_ context.Context, spec session.StepSpec) (*session.StepResult, error) {
 				s.mu.Lock()
@@ -335,6 +343,81 @@ func TestTheReviewAfterVerifyJoinsReadOnlyWithTheVerificationAndTheStepResults(t
 	}
 }
 
+// TestVerifyMergesTheBaseOnceBeforeItsFirstSession is a Verify run on a branch that is behind
+// its base: qory merges the base and pushes the merge commit before the locked checks, and the
+// checks, Verify's session, the request after it and the review have that commit. The checks
+// have the merged base and the one that the branch had when they were locked. The base moves
+// again during Verify's session: nothing merges it, so the request after the session and the one
+// after the review have the draft version alone.
+func TestVerifyMergesTheBaseOnceBeforeItsFirstSession(t *testing.T) {
+	l := &liveLedger{}
+	var run *pushRepo
+	var base, merged string
+	var checked stepclone.Repository
+	var bodies []map[string]any
+	r, joins, p, head, _ := verifyReviewRun(t, l, verifyReview{
+		cloned: func(repos []stepclone.Repository) { checked = repos[0] },
+		lock:   func(p *pushRepo) string { return historyLock(p.branchHead(t), baseOf("", p.branchHead(t))) },
+		work: func(p *pushRepo) string {
+			run = p
+			head := verifyWork(t, p, true)
+			base = moveMain(t, p, map[string]string{"base.txt": "base\n"})
+			asked := p.nextSession
+			p.nextSession = func(ctx context.Context, body []byte) ([]byte, error) {
+				var b map[string]any
+				if err := json.Unmarshal(body, &b); err != nil {
+					return nil, err
+				}
+				bodies = append(bodies, b)
+				return asked(ctx, body)
+			}
+			return head
+		},
+		joined: func(session.SessionSpec) {
+			if merged != "" {
+				return
+			}
+			merged = run.branchHead(t)
+			run.api.addVersion("verification", "verification.json", allMet(merged))
+			moveMain(t, run, map[string]string{"later.txt": "later\n"})
+		},
+	})
+	r.wantsClose(t, event.StateSucceeded, 0)
+	if len(joins) != 2 || joins[1].seen == nil {
+		t.Fatalf("%d joins, want Verify's session and the review\n%s", len(joins), r.out)
+	}
+	if parents := parentsOf(t, p, merged); !slices.Equal(parents, []string{head, base}) {
+		t.Errorf("the branch's head at Verify's session has the parents %v, want %s %s", parents, head, base)
+	}
+	if got, want := hostSteps(r), []string{"merge succeeded 0", "push succeeded 0"}; !slices.Equal(got, want) || p.branchHead(t) != merged {
+		t.Errorf("the steps are %q and the branch is at %s, want %q and %s\n%s", got, p.branchHead(t), want, merged, r.out)
+	}
+	if checked.Commit != merged || joins[1].seen.commit != merged {
+		t.Errorf("the locked checks ran on %s and the review read %s, want the merge commit %s", checked.Commit, joins[1].seen.commit, merged)
+	}
+	if want := []string{base, p.first}; !slices.Equal(checked.Bases, want) {
+		t.Errorf("the locked checks have the bases %q, want the merged one and the one that the branch had when they were locked, %q", checked.Bases, want)
+	}
+	if !strings.Contains(joins[1].seen.diff, "+++ b/earlier.txt") || strings.Contains(joins[1].seen.diff, "base.txt") {
+		t.Errorf("the review's diff is %q, want the change from the merged base", joins[1].seen.diff)
+	}
+	if len(p.api.verdicts) != 1 || verdictOf(t, p.api.verdicts[0]) != "passed" {
+		t.Errorf("the verdicts are %v and the raises %q, want one passed", p.api.verdicts, l.points())
+	}
+	var zero map[string]any
+	if len(p.zeroBodies) != 1 || json.Unmarshal(p.zeroBodies[0], &zero) != nil || zero["base"] != "merged" || zero["base_version"] != base {
+		t.Errorf("the requests before the first session are %q, want one with the base merged at %s", p.zeroBodies, base)
+	}
+	if len(bodies) != 2 {
+		t.Fatalf("%d requests after a session, want 2", len(bodies))
+	}
+	for i, b := range bodies {
+		if b["draft_version"] != merged || b["base"] != nil || b["base_version"] != nil {
+			t.Errorf("the request after session %d is %v, want the draft version %s alone", i+1, b, merged)
+		}
+	}
+}
+
 // TestQorySendsTheVerdictOfTheReviewAfterVerify is the verdict that qory sends after the
 // review session, which records none: passed when the verification has every criterion
 // met or for a person to judge, the locked check exited with 0 and the reviewer raised
@@ -372,11 +455,11 @@ func TestQorySendsTheVerdictOfTheReviewAfterVerify(t *testing.T) {
 		}, 0, 0, "", "changes-requested", []string{"locked-checks: AC-2 is not met."}},
 		{"a failed scenario", func(head string) []byte {
 			return verificationFor(head, metRow, `{"scenario":"scenario-2","cause":"The page showed an error."}`)
-		}, 0, 0, "", "changes-requested", []string{"demo-evidence: Demo scenario-2 failed."}},
+		}, 0, 0, "", "changes-requested", []string{"demo-evidence: A demo failed."}},
 		{"no verification", nil, 0, 0, "", "changes-requested", []string{"verification: Verify stored no verification for this commit."}},
 		{"a verification of another commit", func(string) []byte { return allMet(strings.Repeat("9", 40)) }, 0, 0, "", "changes-requested",
 			[]string{"verification: The stage has no verification of this commit that qory can read."}},
-		{"a locked check that failed", allMet, 0, 3, "", "changes-requested", []string{"locked-checks: Locked check check failed with exit status 3."}},
+		{"a locked check that failed", allMet, 0, 3, "", "changes-requested", []string{"locked-checks: A check failed with exit status 3."}},
 		{"a finding of the reviewer", allMet, 0, 0, blocking, "changes-requested", []string{"code-reviewer: The check reads no result."}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -409,7 +492,8 @@ func TestQorySendsTheVerdictOfTheReviewAfterVerify(t *testing.T) {
 
 // TestTheFindingsOfAVerifyRoundCloseInTheNextRound is two Verify runs on one work item. The
 // first verification has ac-1 not met and scenario-1 failed: the round raises two
-// blocking findings, by locked-checks and demo-evidence, and sends changes-requested. They
+// blocking findings, by locked-checks and demo-evidence, the second with the title that the
+// stage's demo evidence has, and sends changes-requested. They
 // count only on Verify's stage, so Build's passed is accepted. The next verification has
 // both met: the round closes both, by the same names, and sends passed.
 func TestTheFindingsOfAVerifyRoundCloseInTheNextRound(t *testing.T) {
@@ -419,9 +503,13 @@ func TestTheFindingsOfAVerifyRoundCloseInTheNextRound(t *testing.T) {
 	}
 	// Each round is a subtest, so each run starts from the test's working folder.
 	t.Run("round 1", func(t *testing.T) {
-		r, _, p, _, _ := verifyReviewRun(t, l, verifyReview{verification: failing})
+		r, _, p, _, _ := verifyReviewRun(t, l, verifyReview{verification: failing, work: func(p *pushRepo) string {
+			head := verifyWork(t, p, true)
+			p.api.addDemoEvidence("scenario-1", "Read the new hours")
+			return head
+		}})
 		r.wantsClose(t, event.StateSucceeded, 0)
-		want := []string{"locked-checks: AC-1 is not met.", "demo-evidence: Demo scenario-1 failed."}
+		want := []string{"locked-checks: AC-1 is not met.", `demo-evidence: Demo "Read the new hours" failed.`}
 		if got := l.points(); !slices.Equal(got, want) {
 			t.Fatalf("the raises are %q, want %q", got, want)
 		}
@@ -540,7 +628,7 @@ func TestAReviewAfterVerifyThatRecordsChangesRequestedGetsItsRoundAndNoVerdict(t
 	if len(joins) != 2 {
 		t.Fatalf("%d joins, want 2\n%s", len(joins), r.out)
 	}
-	want := []string{"verification: Verify stored no verification for this commit.", "locked-checks: Locked check check failed with exit status 3."}
+	want := []string{"verification: Verify stored no verification for this commit.", "locked-checks: A check failed with exit status 3."}
 	if got := l.points(); !slices.Equal(got, want) {
 		t.Errorf("the raises are %q, want %q", got, want)
 	}
@@ -568,7 +656,7 @@ func TestAReviewAfterVerifyThatRecordsAVerdictAndLeavesNoReportGetsItsRound(t *t
 	if len(joins) != 2 {
 		t.Fatalf("%d joins, want 2\n%s", len(joins), r.out)
 	}
-	if want := []string{"locked-checks: Locked check check failed with exit status 3."}; !slices.Equal(l.points(), want) {
+	if want := []string{"locked-checks: A check failed with exit status 3."}; !slices.Equal(l.points(), want) {
 		t.Errorf("the raises are %q, want %q", l.points(), want)
 	}
 	if len(l.got.Findings) == 0 || l.got.Findings[0].State != "fixed" {
@@ -592,7 +680,7 @@ func TestAReviewAfterVerifyThatRecordsPassedAndLeavesNoReportGetsItsRound(t *tes
 	if len(joins) != 2 {
 		t.Fatalf("%d joins, want 2\n%s", len(joins), r.out)
 	}
-	if want := []string{"locked-checks: Locked check check failed with exit status 3."}; !slices.Equal(l.points(), want) {
+	if want := []string{"locked-checks: A check failed with exit status 3."}; !slices.Equal(l.points(), want) {
 		t.Errorf("the raises are %q, want %q", l.points(), want)
 	}
 	if len(p.api.verdicts) != 1 || verdictOf(t, p.api.verdicts[0]) != "changes-requested" {
@@ -631,7 +719,7 @@ func TestALockedCheckWithNoResultFileGetsAFinding(t *testing.T) {
 	if len(joins) != 2 {
 		t.Fatalf("%d joins, want 2\n%s", len(joins), r.out)
 	}
-	if got, want := l.points(), []string{"locked-checks: Locked check check has no result."}; !slices.Equal(got, want) {
+	if got, want := l.points(), []string{"locked-checks: A check has no result."}; !slices.Equal(got, want) {
 		t.Errorf("the raises are %q, want %q", got, want)
 	}
 	if len(p.api.verdicts) != 1 || verdictOf(t, p.api.verdicts[0]) != "changes-requested" {

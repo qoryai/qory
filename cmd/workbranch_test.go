@@ -229,10 +229,9 @@ func TestARunWithNoBranchVersionCreatesTheBranch(t *testing.T) {
 }
 
 // TestARunWorksOnTheBranchOfItsWritePlace is a write place whose ref is not qory/<work item
-// id>: the run creates and works on that branch, at any access, and reads no branch name of
-// its own.
+// id>: the run creates and works on that branch, and reads no branch name of its own.
 func TestARunWorksOnTheBranchOfItsWritePlace(t *testing.T) {
-	for _, access := range []string{"write", "write-no-push", "read"} {
+	for _, access := range []string{"write", "write-no-push"} {
 		t.Run(access, func(t *testing.T) {
 			h, first, _, _ := versionRepository(t)
 			ref := "qory/" + workItem + "-review"
@@ -248,6 +247,58 @@ func TestARunWorksOnTheBranchOfItsWritePlace(t *testing.T) {
 			}
 			if want := "fetch " + proxygittest.Host + "/acme/site at " + ref; !stepNamed(steps, "fetch", want) {
 				t.Errorf("no fetch step %q in %+v", want, steps)
+			}
+		})
+	}
+}
+
+// TestAReadRunStartsAtTheHeadOfTheBase is a run whose documents have access read, of a work
+// item whose branch has a version and a pushed commit: the run starts at target_version on the
+// default branch, whatever the branch has. A change request in the folder of a read target
+// changes nothing there, and its folder is at its branch's head. A change request in the
+// working folder is read at its branch's head.
+func TestAReadRunStartsAtTheHeadOfTheBase(t *testing.T) {
+	const atBase = "fetch " + proxygittest.Host + "/acme/site at its default branch"
+	for name, c := range map[string]struct {
+		collection, start, step string
+	}{
+		"no change request":              {"", "base", atBase},
+		"a change request of acme/lib":   {"R_2002", "base", atBase},
+		"a change request of the target": {"R_1001", "person", "fetch " + proxygittest.Host + "/acme/site at pr-34"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, first, head, _ := versionRepository(t)
+			lib := h.server.Repository(t, "acme/lib", "main", map[string]string{"lib.txt": "lib\n"})
+			proxygittest.Git(t, filepath.Join(h.server.Root, "acme", "lib.git"), "branch", "pr-34", "main")
+			work := tempDir(t)
+			proxygittest.Git(t, work, "clone", "--quiet", filepath.Join(h.server.Root, "acme", "site.git"), ".")
+			proxygittest.Git(t, work, "checkout", "--quiet", "-b", "pr-34", first)
+			writeFile(t, filepath.Join(work, "person.txt"), "person\n")
+			commitAll(t, work, "A person's commit")
+			proxygittest.Git(t, work, "push", "--quiet", "origin", "pr-34")
+			person := proxygittest.Git(t, work, "rev-parse", "HEAD")
+
+			out, err, n, steps := runOnBranchWith(t, h, first, branchAPI(t, branchDocument(t, head), head), func(d map[string]any) {
+				d["access"] = "read"
+				d["read_targets"] = []any{map[string]any{"collection": "R_2002", "address": map[string]any{"system": proxygittest.Host, "path": "acme/lib"}}}
+				if c.collection != "" {
+					d["change_requests"] = []any{map[string]any{"collection": c.collection, "ref": "#34", "write_path": "pr-34", "why": "source"}}
+					d["must_understand"] = []any{"/change_requests"}
+				}
+			})
+			if !n.joined {
+				t.Fatalf("%v (exit %d), want the join\n%s", err, cmd.ExitCode(err), out)
+			}
+			if want, got := map[string]string{"base": first, "person": person}[c.start], gitOut(t, h.dir, "rev-parse", "HEAD"); got != want {
+				t.Errorf("the working folder is at %s, want the %s's %s\n%s", got, c.start, want, out)
+			}
+			if !slices.ContainsFunc(steps, func(e cmd.StepEvent) bool { return e.Kind == "fetch" && strings.HasPrefix(e.Name, c.step) }) {
+				t.Errorf("no fetch step %q in %+v", c.step, steps)
+			}
+			if folders, _ := filepath.Glob(filepath.Join(h.dir, ".qory", "change-requests", "*")); (len(folders) == 1) != (c.collection == "R_2002") {
+				t.Errorf("the change requests' folders are %q", folders)
+			} else if len(folders) == 1 && gitOut(t, folders[0], "rev-parse", "HEAD") != lib {
+				t.Errorf("the folder of #34 is not at its branch's head\n%s", out)
 			}
 		})
 	}

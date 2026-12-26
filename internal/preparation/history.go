@@ -30,12 +30,7 @@ import (
 // to the checkout's .git.
 func FetchHistory(ctx context.Context, dir string, base []string, b *WorkBranch, r WorkRepository,
 	read proxygit.Proxy, step, limit int, commits ...string) (string, error) {
-	var ids []string
-	for _, id := range commits {
-		if CommitID(id) && strings.ToLower(id) == id && len(id) == len(r.Commit) && !slices.Contains(ids, id) {
-			ids = append(ids, id)
-		}
-	}
+	ids := fullIDs(r, commits)
 	if len(ids) == 0 {
 		return "", nil
 	}
@@ -97,7 +92,43 @@ func FetchHistory(ctx context.Context, dir string, base []string, b *WorkBranch,
 	return missing, nil
 }
 
-// historyFailed is the error of [FetchHistory] for the repository r, whose git command what
+// fullIDs is the commits that are a lowercase full id of the length of r.Commit, each once.
+func fullIDs(r WorkRepository, commits []string) []string {
+	var ids []string
+	for _, id := range commits {
+		if CommitID(id) && strings.ToLower(id) == id && len(id) == len(r.Commit) && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// MergeBasesWith is the merge bases of tip and each of commits in the checkout of the repository
+// r of b, in dir, the working folder: for a commit of the branch, each commit where the branch
+// met its base at that time, when tip is the branch's base now. The checkout must have tip and
+// commits, and r.Commit must have each of them as an ancestor. When the checkout lacks the
+// history between them, it is fetched as [MergeBase] fetches it, through read. A commit with no
+// common history with tip, or whose history does not reach it, adds none, and neither does one
+// that is no full id, as in [FetchHistory]. Call it when [FetchHistory] may be called.
+func MergeBasesWith(ctx context.Context, dir string, base []string, b *WorkBranch, r WorkRepository,
+	read proxygit.Proxy, tip string, commits ...string) ([]string, error) {
+	ctx = hostgit.WithBase(ctx, proxygit.Env(base, nil))
+	h := &mergeHistory{read: stepGit(&read, ""), dir: filepath.Join(dir, filepath.FromSlash(r.Dir), ".git"), url: repoURL(b.system, r.Path)}
+	var out []string
+	for _, commit := range fullIDs(r, commits) {
+		bases, err := h.deepen(ctx, r.Commit, commit, tip)
+		if se := (*shallowError)(nil); errors.As(err, &se) {
+			continue
+		}
+		if err != nil {
+			return nil, historyFailed(r, "git merge-base of commit "+shortCommit(commit)+" and commit "+shortCommit(tip), err)
+		}
+		out = append(out, bases...)
+	}
+	return out, nil
+}
+
+// historyFailed is the error of [FetchHistory] and [MergeBasesWith] for the repository r, whose git command what
 // failed with err.
 func historyFailed(r WorkRepository, what string, err error) error {
 	return fmt.Errorf("Take the work item in again: the fetch of the history of repository %s failed.\n  %s failed: %s",

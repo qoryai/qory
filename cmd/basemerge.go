@@ -52,9 +52,9 @@ const shownConflicts = 10
 var errNoSession = errors.New("the run ends before the first session")
 
 // baseMerge is the merge of the base branch of a run's target into its work branch: before
-// the first session and after each session, each in a step of kind merge, and its abort: in
-// the commit step that failed, or with no step at the run's end. A run merges when its documents set shared_run and it pushes a target that is a
-// repository with a default branch, see [mergesBase].
+// the first session, and after each session of a run that pushes, see [canPush], each in a step
+// of kind merge, and its abort: in the commit step that failed, or with no step at the run's
+// end. Which runs merge is [mergesBase].
 type baseMerge struct {
 	run    openedRun
 	stderr io.Writer
@@ -82,11 +82,12 @@ type baseMerge struct {
 	committed, abortTried bool
 }
 
-// mergesBase reports whether a run merges the base into its work branch: its documents set
-// shared_run, it pushes branch, see [canPush], and its target is a repository with a default
-// branch.
-func mergesBase(fromCode *codeRun, level string, branch *preparation.WorkBranch) bool {
-	return fromCode != nil && fromCode.shared && canPush(fromCode, level, branch) && len(mergedFolders(branch)) > 0
+// mergesBase reports whether a run merges the base into its work branch before the first
+// session, and pushes the merge: its documents set shared_run and have access write, and its
+// target is a repository with a default branch. A workflow at write-no-push does not change
+// that: its sessions push nothing, and qory pushes the merge before they start.
+func mergesBase(fromCode *codeRun, branch *preparation.WorkBranch) bool {
+	return fromCode.writes() && fromCode.shared && branch != nil && len(mergedFolders(branch)) > 0
 }
 
 // mergedFolders is the index in branch.Repositories of each folder that has a base to merge,
@@ -298,8 +299,8 @@ func abortFailed(out *session.Outcome, err error) {
 	}
 }
 
-// facts is the draft's facts of the next-session request after a session, of a run whose
-// target is a repository that it pushes: the head before the merge, the merge's state and the
+// facts is the draft's facts of the next-session request after a session, of a run that merges
+// the base, see [mergesBase]: the head before the merge, the merge's state and the
 // base version it merged or tried to merge; the head alone when no merge ran.
 func (m *baseMerge) facts() provisioner.DraftFacts {
 	r := m.result

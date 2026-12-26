@@ -24,17 +24,18 @@ import (
 )
 
 // findingsRun is what a run needs to read and post the findings of its work item: the
-// poster, the run's target, and the base that a Build run posts for the target.
+// poster, the run's target, and the base that the run posts for the target.
 type findingsRun struct {
 	poster *findingsPoster
 	run    openedRun
 	code   *codeRun
 	runID  string
 	target contracts.Target
-	// base is the commit of [preparation.WorkBranch.Base] of a run that pushes its target,
-	// a Build run, set by [findingsRun.begin]: "" for any other run, and for a branch with
-	// no base. named is the base of each folder of a change request other than the working
-	// folder that has one, by the folder's name: each such folder is its own target.
+	// base is the commit of [preparation.WorkBranch.Base] of a run that pushes its target or
+	// whose merge of the base qory pushes, set by [findingsRun.begin]: "" for any other run,
+	// and for a branch with no base. named is the base of each folder of a change request other
+	// than the working folder that has one, by the folder's name: each such folder is its own
+	// target.
 	base  string
 	named []contracts.FindingBase
 	// occasions is the number of occasions that [findingsRun.occasion] handed out.
@@ -78,8 +79,8 @@ func (f *findingsRun) active() bool {
 }
 
 // begin records the base of branch, the commit where the branch was cut from the target's
-// history, when pushes is true: the run pushes its target, so it is a Build run. Call it
-// once the branch is checked out.
+// history, when pushes is true: the run pushes its target, or qory pushes a merge commit of
+// the base in it. Call it once the branch is checked out.
 func (f *findingsRun) begin(branch *preparation.WorkBranch, pushes bool) {
 	if f == nil || branch == nil || !pushes {
 		return
@@ -730,7 +731,7 @@ func (f *findingsRun) roundEvents(p *reviewJoinPlan, found contracts.Findings, r
 		if p.steps != nil {
 			causes = criterionCauses(p.stepResults, p.steps.manifest)
 		}
-		events = append(events, w.verificationEvents(r, found, p.verification, p.commit, p.criteria, p.notMet, causes)...)
+		events = append(events, w.verificationEvents(r, found, p.verification, p.commit, p.criteria, p.titles, p.notMet, causes)...)
 		events = append(events, w.stepEvents(r, found, p.stepResults, p.stepIDs)...)
 	}
 	return events, nil

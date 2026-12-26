@@ -702,7 +702,9 @@ how it ended:
    `fetch github.com/example-org/shop`, with `and 1 further repository` when there are
    two. A run from a run code has `and 1 read-only repository` in its place, and with read
    targets and no target, the step is `fetch 2 read-only repositories`. A run on a work
-   branch adds the branch: `fetch github.com/example-org/shop at qory/wi_x`.
+   branch adds the branch: `fetch github.com/example-org/shop at qory/wi_x`. A run whose
+   documents have `access: read` starts at the head of the default branch, so its step is
+   `fetch github.com/example-org/shop at its default branch`.
 3. The compose, `compose the harness for claude`, or `compose the harness` when you name
    no runtime. The step ends once `qory run` has read the agent's launch from the
    composed home and, for Claude Code and Codex, installed the runtime's program (see
@@ -2819,8 +2821,16 @@ work item's branch lists for one.
 When the target has no address, its address is on another system than
 `QORY_RUN_SYSTEM`, or `QORY_RUN_SYSTEM` is not set, qory does not use `target_version`.
 
-A run of a work item at a `target_version` of a target on `QORY_RUN_SYSTEM` works on the
-branch `write_place.ref` of the documents, at any access. A run with no `write_place.ref`
+A run whose documents have `access: read` starts at `target_version`, the head of the
+target's default branch, and has no work branch: it reads no commit of the work item's
+branch. The exception is a work item taken in from a person's change request, which the
+documents list for the working folder: the run starts at the head of that change request's
+branch (see [Work on a person's change request](#work-on-a-persons-change-request)). The
+documents' access decides this, not the workflow's: a review session of a run that writes
+reads the work branch.
+
+Any other run of a work item at a `target_version` of a target on `QORY_RUN_SYSTEM` works on
+the branch `write_place.ref` of the documents. Such a run with no `write_place.ref`
 stops before the fetch. A ref that is no branch name, does not start with `qory/`, or is the
 default branch or a `base_ref` stops the fetch with `qory run: Ask the instance admin of Qory
 Apiary to fix write_place:`, then the cause. The start line of each session ends with its
@@ -4027,8 +4037,10 @@ within the session.
 #### The merge of the base
 
 A run whose documents set `shared_run` merges the head of the target's default branch, the
-base, into its work branch with `git merge --no-ff`, and never rebases. It does so when it
-pushes the work branch and the target is a repository with a default branch. Each merge is a
+base, into its work branch with `git merge --no-ff`, and never rebases. It does so when the
+documents have `access: write` and the target is a repository with a default branch. A
+workflow declared `write-no-push`, such as Verify's, does not change that: qory merges the
+base before the first session, and only then. Each merge is a
 step of kind `merge`, named `merge <base> into <branch>`. Each folder of a change request
 merges its own base in a step of its own, named `merge <base> into <branch> in <folder>`
 for a folder other than the working folder; a conflict there prints `qory run: Conflicts
@@ -4041,23 +4053,23 @@ request](#work-on-a-persons-change-request)):
   step of a write run](#the-push-step-of-a-write-run), the commit and its checks, are then a
   step of kind `commit`, named `commit to <branch>`, and the step of kind `push` pushes the
   session's commits and qory's merge commit;
-- after a review join, which pushes nothing. A merge commit that it makes is pushed in a
-  step of kind `push`.
+- after a review join in a write run. The review pushes nothing, and a merge commit that qory
+  makes is pushed in a step of kind `push`.
 
 With `base_held` true, qory skips a merge: the value in the documents skips the merge before
 the first session, and the value in each next-session answer skips the merge after the
 session that the answer starts. The step of kind `commit` still comes before the push.
 
-The next-session request of a run that pushes a repository has the facts of the work branch,
-each listed in its `must_understand`:
+The next-session request of a run that pushes a repository or merges the base has the facts of
+the work branch, each listed in its `must_understand`:
 
 - `draft_version`, in each request after a session: the work branch's head before the merge;
 - `base` and `base_version`, after a merge step: `current` when the work branch has the
   base's head already, `merged` after a merge with no conflict, or `conflicted` after a merge
   with conflicts, and the base's head that qory merged or tried to merge.
 
-With no merge, because `base_held` is true or the target has no default branch, a request
-after a session has `draft_version` alone, and the request before the first session has none
+With no merge, because `base_held` is true, the target has no default branch, or the session
+is one of a `write-no-push` run, a request after a session has `draft_version` alone, and the request before the first session has none
 of the three.
 
 A merge with conflicts ends its step succeeded, and prints `qory run: Conflicts with <base>
@@ -4266,8 +4278,8 @@ target version. The `.qory` of the working folder's branch must be the same:
 - A run that merges no base before its first session stops such a branch at the checkout,
   with `Commit <c> of <ref> has a .qory folder that differs from the one at target version
   <c>, so the run did not start; the code is used`: a run that does not set `shared_run`, one
-  whose documents set `base_held`, one that does not push, a working folder with no base,
-  and a branch whose base qory did not find.
+  whose documents set `base_held`, one whose documents do not have `access: write`, a working
+  folder with no base, and a branch whose base qory did not find.
 
 `inputs.json` has `qory.change_requests`, one entry per change request, in the documents'
 order: `{"name", "folder", "collection", "ref", "why", "write_path", "base_ref"}`. `folder`
@@ -4404,7 +4416,9 @@ see [A fault file of the harness](#a-fault-file-of-the-harness).
 A run has no step in these cases, and what the agent left stays in the working folder only:
 
 - A read run.
-- A `write-no-push` run.
+- A `write-no-push` run. When its documents have `access: write`, qory still pushes a merge
+  of the base before the first session (see [The merge of the
+  base](#the-merge-of-the-base)).
 - A run whose session did not start, or stopped with an error of the session itself.
 - A run that Qory Apiary ended during its session. What the agent left stays on the machine
   and is deleted with it, so nothing reaches the branch.
@@ -6316,9 +6330,9 @@ of qory:
    started at none), it writes `skipped` to `.git/qory-suite/status`
    and exits 0. The tested commit is the commit of the marker line of the run's last suite,
    when that suite has a suite result file, and no commit otherwise. The suite is `skipped`:
-   it runs no command, qory posts no verdict and no finding, only the base of a Build run
-   (see [The findings of a run](#the-findings-of-a-run)), and prints `the full suite did not
-   run: the run has a suite result for the commit of HEAD`, or, when HEAD is the start commit
+   it runs no command, qory posts no verdict and no finding, only the base of a run
+   that sends one (see [The findings of a run](#the-findings-of-a-run)), and prints
+   `the full suite did not run: the run has a suite result for the commit of HEAD`, or, when HEAD is the start commit
    and not the tested commit, `the full suite did not run: HEAD has no new commit`. A
    folder's suite prints `the full suite of <name> did not run: its HEAD has no new commit`.
    qory counts a `skipped` status only when HEAD, as qory reads it after the session, is the
@@ -8370,9 +8384,11 @@ workflow declared `write` with `access: write-no-push` in the documents gives a
 A workflow declared `write-no-push` with `access: read` gives a read run.
 
 A `write-no-push` run has a writable checkout, no push step, no outbox, and stores no
-output: qory pushes no commit and creates no branch on the forge. This holds also for a run
-whose documents have `access: write` and whose workflow is declared `write-no-push`. With no
-wall, such a run stops with `write_needs_wall`, as a write run does.
+output: qory pushes no commit of its sessions and creates no branch on the forge. This holds
+also for a run whose documents have `access: write` and whose workflow is declared
+`write-no-push`. When such a run sets `shared_run`, qory merges the base into the work branch
+and pushes the merge commit before the first session (see [The merge of the
+base](#the-merge-of-the-base)). With no wall, such a run stops with `write_needs_wall`, as a write run does.
 
 On Claude Code, every walled session that may write runs with `permissions.defaultMode` set
 to `bypassPermissions`, over the mode of the composed settings, also when a person is at
@@ -8538,8 +8554,8 @@ The folder <folder> is your home folder, so the run did not start
 A run of several sessions has the level of session 1 for every session, with one exception:
 a later session whose workflow declares `access: read` and a `review_group` joins as a
 review join, in a run whose level is `write` or `write-no-push`. A run at `write-no-push`
-pushes no commit, so its review join reads the commit that the checkout is at and no
-suite, see [A review after Verify](#a-review-after-verify). The
+pushes no commit of its sessions, so its review join reads the commit that the checkout is
+at and no suite, see [A review after Verify](#a-review-after-verify). The
 workflow of any other later session must have the run's level, or the run stops before the
 session as in [A run of several sessions](#a-run-of-several-sessions). A review join never
 raises the level, and the session after it is at the run's level again, so a session at
@@ -8771,13 +8787,14 @@ qory sends no verdict after a post that failed.
   cause shows `<value>` for the value that a pattern of the report format rejects.
 - qory posts the events in batches of at most 100 events and 8 MiB. A Build run, a run
   that pushes its target, sends the base of the target with the first batch of its first
-  post. The base is `qory.branch_base`, the commit where the run's work branch was cut
-  from the target's history, so the runs of one take in send the same base until a run
+  post. So does a `write-no-push` run whose merge of the base qory pushed (see [The merge of
+  the base](#the-merge-of-the-base)). The base is `qory.branch_base`, the commit where the
+  run's work branch was cut from the target's history, so the runs of one take in send the same base until a run
   cuts the branch again or merges the target into it. When a take in continues the branch
   of an earlier take in, the base is where that branch was cut, so the review after Verify
   shows the work of both take ins. When a step has no event, qory posts the base alone, with
-  `"events": []`: after the full suite of a session, a skipped suite included, after the
-  push step of a session, also with no suite and no review join, after the replies of the
+  `"events": []`: after the full suite of a session, a skipped suite included, after
+  a session and its push step when it has one, also with no suite and no review join, after the replies of the
   build ledger, and with the findings of a review join. The findings list
   the bases of the current take in, so the first run of a new take in sends its base
   again. qory sends no base when the findings list the same base for the target, and a
@@ -8847,7 +8864,10 @@ qory sends no verdict after a post that failed.
 
 ### A review after Verify
 
-Verify takes two sessions of one run at `write-no-push`. The Verify session writes its
+Verify takes two sessions of one run at `write-no-push`. Before them, qory merges the base
+into the work branch and pushes the merge commit (see [The merge of the
+base](#the-merge-of-the-base)), so the locked checks, the Verify session and the review have
+that commit. A base that moves during the run is not merged. The Verify session writes its
 checkout, pushes nothing, runs no full suite and starts no reviewer. Give Verify's
 workflow `judges: false` in the harness, so that its session records `escalate` or no
 verdict, see [The verdict of a session that does not
@@ -8878,8 +8898,8 @@ check** in that section).
 
 The review after Verify differs from the review of a write run in what it reads:
 
-- **The commit.** The run pushed nothing, so the review reads the commit that the branch
-  of the work item is at. The copy container compares it with the commit that it reads
+- **The commit.** The sessions pushed nothing, so the review reads the commit that the branch
+  of the work item is at, qory's merge of the base when there is one. The copy container compares it with the commit that it reads
   from the checkout's `HEAD` file, by the full id. The container reads the `HEAD` file and
   the file of the ref that it points to, and runs no git for it. When they differ, the
   run stops, `failed`, with `The checkout's HEAD is not the commit the review reads, so
@@ -9009,10 +9029,12 @@ them open:
 | A row of `matrix` has the state `not_met` | criterion `<id>` | `locked-checks` | `<ID> is not met.` |
 | qory cannot read the file of the acceptance criteria that the run reads, see the paragraph after the list | check `verification` | `verification` | `The acceptance criteria could not be read.` |
 | A criterion of the acceptance criteria that the run reads, not removed, is not in `matrix` | criterion `<id>` | `locked-checks` | `<ID> was not verified.` |
-| A scenario is in `failed_scenarios` | scenario `<id>` | `demo-evidence` | `Demo <id> failed.` |
+| A scenario is in `failed_scenarios` | scenario `<id>` | `demo-evidence` | `Demo "<title>" failed.` |
 | A locked check of the first pass did not succeed, see the second list | check `locked-check-<step id>` | `locked-checks` | see the list |
 
-`<ID>` is the criterion's id in upper case, such as `AC-1`.
+`<ID>` is the criterion's id in upper case, such as `AC-1`. `<title>` is the `title` in the
+newest `demo-evidence` of the scenario that the stage stored. With no title that qory can
+read, the point is `A demo failed.`
 
 A row of `matrix` with the state `person` raises no finding, as a person judges it.
 
@@ -9049,26 +9071,31 @@ criterion or has it removed. A criterion that this run's steps have as not met g
 `<ID> is not met.` whatever the verification records, also one of an earlier run
 (see **The judgement of the criteria** in [The steps before the
 session](#the-steps-before-the-session)). Its problem is the row's evidence when `matrix`
-lists it as `not_met`, and the point of the first step that did not succeed when `matrix`
-lists it otherwise. A criterion that `matrix` leaves out gets `<ID> was not verified.`
-instead. Either finding's proof has the step's cause, for Build, see
+lists it as `not_met`, and the line of the first step that did not succeed, such as `Locked
+check ac-2-1 failed with exit status 1.`, when `matrix` lists it otherwise. A
+criterion that `matrix` leaves out gets `<ID> was not verified.` instead. Either finding's
+proof has the step's cause, for Build, see
 [The cause of a criterion that is not met](#the-cause-of-a-criterion-that-is-not-met). While a later verification leaves
 another criterion out, qory repeats its finding. A finding of a scenario closes when
 `failed_scenarios` no longer has the scenario.
 
 A locked check of the first pass gets one finding, for the first cause in this order:
 
-1. `Locked check <id> has no result.`: qory found no `result.json` of the step, or could
+1. `A check of <ID> has no result.`: qory found no `result.json` of the step, or could
    not read it.
-2. `Locked check <id> did not run to its end.`: the step did not run, or qory stopped it.
+2. `A check of <ID> did not run to its end.`: the step did not run, or qory stopped it.
    The problem of the finding is the step's stop line, and the first sentence of that line
    is the fix.
-3. `An install before locked check <id> failed, so the check did not run.`
-4. `Locked check <id> was stopped at its time limit.`
-5. `Locked check <id> was stopped because it used more memory than the run allows.`
-6. `Locked check <id> was stopped by signal <name>.`
-7. `Locked check <id> failed with exit status <n>.`, or `failed with no exit status.` when
+3. `An install before a check of <ID> failed, so the check did not run.`
+4. `A check of <ID> was stopped at its time limit.`
+5. `A check of <ID> was stopped because it used more memory than the run allows.`
+6. `A check of <ID> was stopped by signal <name>.`
+7. `A check of <ID> failed with exit status <n>.`, or `failed with no exit status.` when
    the step's record has none.
+
+`<ID>` is the criterion that the step's id names, such as `AC-2` for `ac-2-1`. For an id of
+another form, the point has `A check` with no name. The source and the proof of the
+finding have the step's id, for Build.
 
 Such a finding closes as fixed when the check succeeds on a later commit, and with `The
 lock no longer has this check.` when the step manifest no longer has the step. The second
@@ -9090,9 +9117,10 @@ The proof of the finding of a criterion that this run's steps have as not met ha
 cause, one line each, for Build to act on:
 
 1. For each of the criterion's steps that did not succeed, first pass first, the point of
-   its locked check from the list after the table, with ` in the put-back copy` for the
-   second pass. A stopped step has its stop line after the point; a step with no result
-   has `qory found no result.json for this step.`.
+   its locked check from the list after the table, with `Locked check <step id>` in place of
+   `A check of <ID>`, and with ` in the put-back copy` for the second pass. A
+   stopped step has its stop line after the point; a step with no result has
+   `qory found no result.json for this step.`.
 2. When the app of that pass did not start, the line of `<pass>/start.json`: `The app did
    not start.`, with ` for the put-back copy` and ` within its time limit` when they apply,
    its exit status or signal, and its stop line. A step whose stop line is the app's does
@@ -9578,12 +9606,14 @@ is the step manifest ([step-manifest.schema.json](../contracts/harness/v1/step-m
 1. Right after the fetch and the switch to the work item's branch, qory reads the manifest
    and copies the commits that the steps run on into a private git folder for each
    repository of the run, and for each change request folder: the commit under work, the
-   branch's base commit (`branch_base` in `inputs.json`), and each `put_back.base` commit.
-   A commit that the checkout lacks is fetched by its id through the run's host proxy.
+   branch's base commit (`branch_base` in `inputs.json`), each `put_back.base` commit, and
+   the base commit that the branch had when the checks were locked, which differs from
+   `branch_base` after a merge of the base. A commit that the checkout lacks is fetched by its id through the run's host proxy.
    Nothing that runs later can write these folders.
 
-   Each step's clone has the branch's base commit with its files, in the first run and in
-   the second, without the history between it and the commit under work: `git archive
+   Each step's clone has the branch's base commit and the base commit of the lock's time with
+   their files, in the first run and in the second, without the history between them and the
+   commit under work. So a locked check may name the base commit of its time: `git archive
    <commit>` works, and `git merge-base <commit> HEAD` finds no commit.
 
    When the manifest has a `put_back.base`, as in Verify's second run, qory first fetches
@@ -9598,7 +9628,8 @@ is the step manifest ([step-manifest.schema.json](../contracts/harness/v1/step-m
    it writes no ref. Each fetch asks the forge for the checkout's head by its id. The
    checkout stays shallow: it has at most 100 generations below the deepest commit that
    git needed, on each shallow line. A further repository's checkout is the head of its
-   default branch. A run with no `put_back.base` fetches no history here: the run's
+   default branch. A run with no `put_back.base` fetches no history here, and its clones have
+   no base commit of the lock's time: the run's
    repository has its work branch's history back to its base, and each other checkout has
    its head commit alone.
 
@@ -9609,7 +9640,9 @@ is the step manifest ([step-manifest.schema.json](../contracts/harness/v1/step-m
    commit <head>, which this run checks out`. For a further repository, it is `Run the
    workflow <pushed_by> again, then take the work item in again.`, then the same sentences
    with `the head of the default branch of <path>` in place of `which this run checks
-   out`. A fetch that fails stops the run with `Take the work item in again: the fetch of
+   out`. The base commit of the lock's time is the merge base of the branch's base commit and
+   each of these commits; qory fetches more history when the checkout does not reach it. A
+   fetch that fails stops the run with `Take the work item in again: the fetch of
    the history of repository <path> failed.` and git's line. A forge that speaks only git
    protocol version 0, and serves a commit by its id only at a branch tip, refuses the
    fetch of a head that is no longer a tip: when a further repository's default branch
@@ -9671,7 +9704,7 @@ to `false`, and no `result_file`, and its folder has no `log` and no `result`. `
 in `result.json` lists each install that ran, the failed one last. In [the review after
 Verify](#a-review-after-verify), a locked check of the first pass whose install failed
 gets the finding
-`An install before locked check <id> failed, so the check did not run.`
+`An install before a check of <ID> failed, so the check did not run.`
 
 **The app start.** The manifest's optional `start` gives the app that the steps reach: its
 command, its port, its `minutes` and an optional image resolver (see [The app start of the
