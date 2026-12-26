@@ -30,6 +30,8 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Added
 
+- `contracts/harness/v1/verification.schema.json`: a file in `proof` may have `at`, where
+  the film shows the result, in seconds from the start of the film.
 - An image with `docker: true` can have `runtime: runc` where qory and its Docker engine
   themselves run in a pod with `hostUsers: false`. On any other machine, a run on such an
   image is refused before any container starts. Use it for your own work only: whoever

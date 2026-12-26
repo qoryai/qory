@@ -64,7 +64,8 @@
       "additionalProperties": false,
       "properties": {
         "type": {"description": "The artifact type's name, such as screenshot: lowercase letters and digits in groups joined by single hyphens, starting with a letter, 1 to 64 bytes.", "type": "string", "maxLength": 64, "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"},
-        "file": {"description": "The name of the file in the version, such as scenario-2.mp4: 1 to 255 characters on one line. The name has at most 255 bytes, which a JSON Schema cannot check.", "$ref": "#/$defs/line", "minLength": 1, "maxLength": 255}
+        "file": {"description": "The name of the file in the version, such as scenario-2.mp4: 1 to 255 characters on one line. The name has at most 255 bytes, which a JSON Schema cannot check.", "$ref": "#/$defs/line", "minLength": 1, "maxLength": 255},
+        "at": {"description": "Where the film in file shows the result: seconds from the start of the film, 0 or more, such as 42.5. Absent for a file that is not a film, or that is linked as a whole.", "type": "number", "minimum": 0}
       }
     },
     "sensitive_area": {

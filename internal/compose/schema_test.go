@@ -1759,7 +1759,14 @@ func TestVerificationSchema(t *testing.T) {
 		{replace(`"evidence": "The price page shows 12.50."`, `"proof": [{"type": "screenshot", "file": "a\nb.png"}]`), false},
 		{replace(`"evidence": "The price page shows 12.50."`, `"proof": [{"type": "screenshot"}]`), false},
 		{replace(`"evidence": "The price page shows 12.50."`, `"proof": [{"file": "a.png"}]`), false},
-		{replace(`"evidence": "The price page shows 12.50."`, `"proof": [{"type": "screenshot", "file": "a.png", "at": 3}]`), false},
+		{replace(`"evidence": "The price page shows 12.50."`, `"proof": [{"type": "screenshot", "file": "a.png", "size": 3}]`), false},
+		// at, optional: seconds from the start of the film, 0 or more
+		{replace(`"evidence": "The price page shows 12.50."`, `"proof": [{"type": "demo-video", "file": "demo.mp4", "at": 0}]`), true},
+		{replace(`"evidence": "The price page shows 12.50."`, `"proof": [{"type": "demo-video", "file": "demo.mp4", "at": 42}]`), true},
+		{replace(`"evidence": "The price page shows 12.50."`, `"proof": [{"type": "demo-video", "file": "demo.mp4", "at": 42.5}]`), true},
+		{replace(`"evidence": "The price page shows 12.50."`, `"proof": [{"type": "demo-video", "file": "demo.mp4", "at": 72.5}, {"type": "demo-video", "file": "demo.mp4", "at": 90}]`), true},
+		{replace(`"evidence": "The price page shows 12.50."`, `"proof": [{"type": "demo-video", "file": "demo.mp4", "at": -1}]`), false},
+		{replace(`"evidence": "The price page shows 12.50."`, `"proof": [{"type": "demo-video", "file": "demo.mp4", "at": "42"}]`), false},
 		// a criterion id in a row: ac- and a number from 1 to 9999
 		{replace(`"ac-1"`, `"ac-0"`), false},
 		{replace(`"ac-1"`, `"ac-01"`), false},
