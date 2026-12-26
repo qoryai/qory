@@ -13,6 +13,7 @@ import (
 
 	"github.com/qoryai/qory/internal/compose"
 	"github.com/qoryai/qory/internal/preparation"
+	"github.com/qoryai/qory/internal/report"
 	"github.com/qoryai/qory/internal/runapi"
 	"github.com/qoryai/qory/internal/stack"
 	"github.com/qoryai/qory/internal/suite"
@@ -338,11 +339,11 @@ func TestASuiteThatEndedIsPostedAsTheFindingSuite(t *testing.T) {
 // TestFinishReviewOfARunWithNoFindingsDoesNothing: a run with no findings, or a review
 // plan that has none, reads and posts nothing, and does not stop on the missing run.
 func TestFinishReviewOfARunWithNoFindingsDoesNothing(t *testing.T) {
-	if err := (*findingsRun)(nil).finishReview(t.Context(), &reviewJoinPlan{}); err != nil {
+	if err := (*findingsRun)(nil).finishReview(t.Context(), &reviewJoinPlan{}, report.Report{}); err != nil {
 		t.Errorf("a nil findings run returned %v", err)
 	}
 	fake := newFakeApiary()
-	if err := stagedRun(t, fake).finishReview(t.Context(), &reviewJoinPlan{}); err != nil {
+	if err := stagedRun(t, fake).finishReview(t.Context(), &reviewJoinPlan{}, report.Report{}); err != nil {
 		t.Errorf("a plan with no findings returned %v", err)
 	}
 	if fake.gets != 0 || fake.posts != 0 {

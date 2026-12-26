@@ -2833,6 +2833,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			var suiteErr, pushErr, sessionErr error
 			// sessionFault is the fault file that the last session left, see [readFault].
 			var sessionFault error
+			// reviewFault is the fault of a review after Verify with a reviewer that left no valid
+			// report, see [reportFault].
+			var reviewFault error
 			var ending pushEnding
 			var returns, afterClose, returnFailed bool
 			var backCtx context.Context
@@ -3130,7 +3133,12 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				// the verdict of a review round and the replies of a write session decide.
 				switch {
 				case reviewJoin && asked.State == event.StateSucceeded:
-					laterErr = findings.finishReview(ctx, review)
+					laterErr = findings.finishReview(ctx, review, sessionReport)
+					// A stop that landed by now ends the run as any stop between two sessions.
+					if errors.As(laterErr, new(*harnessFault)) && ctx.Err() == nil {
+						reviewFault, laterErr = laterErr, nil
+						break sessions
+					}
 				case push != nil && findings.active() && asked.State == event.StateSucceeded:
 					laterErr = findings.postReplies(ctx, stderr)
 				}
@@ -3281,15 +3289,21 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				return noJoin(laterErr, number)
 			}
 			// A local run whose harness left a fault file in the copy's outbox closes as
-			// [faultOutcome] has it, and pushes and submits nothing.
-			var fault error
-			if program != nil && copied != nil && copied.submits && !returnFailed && sessionErr == nil {
-				if fault = sessionFault; fault != nil {
-					out = faultOutcome(out)
-				}
+			// [faultOutcome] has it, and pushes and submits nothing. So does a review after
+			// Verify with a reviewer that left no valid report: its run has no push step, so the
+			// step of a stop has the fault's lines in the run's log, see [stopStep].
+			fault := reviewFault
+			if fault != nil {
+				stopStep(run, number, fault, []string{fault.Error()})
 			}
-			// The close gets the module of a fault file that the push step or the local run
-			// ended on, see [runFaultOf].
+			if program != nil && copied != nil && copied.submits && !returnFailed && sessionErr == nil {
+				fault = sessionFault
+			}
+			if fault != nil {
+				out = faultOutcome(out)
+			}
+			// The close gets the module of a fault that the push step, the local run or the
+			// review ended on, see [runFaultOf].
 			closed, closedAs := closeRunWith(out, runFaultOf(pushErr, fault), failedOutputs(pushErr))
 			// Nothing of the copy comes back when a process of the run could have written it past
 			// its session's end: a close that failed may leave a container, and with WallKept

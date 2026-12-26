@@ -32,16 +32,21 @@ const (
 	textFaultFileTooBig = "the file has more than %d bytes"
 )
 
+// textFaultReport is the line of a reviewer with no valid report in the review after Verify:
+// the module of the reviewer's agent, and the cause of [roleReport.cause].
+const textFaultReport = "Fix the harness's %s module: %s"
+
 // textReadTooBig is the error of [readRegular] for a file over its limit, which a test keeps
 // equal to that error.
 const textReadTooBig = "the output has more than %d bytes"
 
-// harnessFault is the error of a session that left a fault file in the outbox: its line, and
+// harnessFault is the error of a session that left a fault file in the outbox, or of a review
+// after Verify with a reviewer that left no valid report, see [reportFault]: its line, and
 // the end code harness_invalid. fault is the module that wrote a fault file that qory read,
-// with its from by [faultFrom], which the run's close gets; nil for a file that qory cannot
-// read and for a full suite that could not run. push is the error of the push after the fault,
-// nil for none: Error has it after text, and no Unwrap has it, so the run ends with the fault
-// whatever the push did.
+// or the module of the reviewer's agent, with its from by [faultFrom], which the run's close
+// gets; nil for a file that qory cannot read and for a full suite that could not run. push is
+// the error of the push after the fault, nil for none: Error has it after text, and no Unwrap
+// has it, so the run ends with the fault whatever the push did.
 type harnessFault struct {
 	text  string
 	fault *contracts.RunFault
@@ -123,6 +128,28 @@ func readFault(root, did string, rep report.Report) error {
 	return &harnessFault{text: text, fault: &contracts.RunFault{Module: fault.Module, From: faultFrom(fault.Module, rep)}}
 }
 
+// reportFault is the [*harnessFault] of missing, the expected reviewers of the workflow that
+// left no valid report in the review after Verify, nil for none: a line for each, with the
+// module that provides the reviewer's agent by rep, the report of the session's compose, or
+// the module of the workflow when rep has no such agent. The close gets the first one's
+// module.
+func reportFault(missing []roleReport, workflow string, rep report.Report) error {
+	if len(missing) == 0 {
+		return nil
+	}
+	var lines, modules []string
+	for _, rr := range missing {
+		module := workflowModule(rep, workflow)
+		for _, e := range rep.Entries {
+			if e.Kind == "agents" && e.Name == rr.Role {
+				module = e.Module
+			}
+		}
+		lines, modules = append(lines, fmt.Sprintf(textFaultReport, module, rr.cause())), append(modules, module)
+	}
+	return &harnessFault{text: strings.Join(lines, "\nqory run: "), fault: &contracts.RunFault{Module: modules[0], From: faultFrom(modules[0], rep)}}
+}
+
 // Where the module that wrote a fault file comes from, see [faultFrom].
 const (
 	faultFromQory      = "qory"
@@ -175,8 +202,8 @@ func gitOf(source string) string {
 }
 
 // runFaultOf is the module that wrote the fault file of the first of errs that is a
-// [*harnessFault], with its from, for the run's close: nil when none is, and for a fault
-// file that qory cannot read or a full suite that could not run.
+// [*harnessFault], or the module of [reportFault], with its from, for the run's close: nil
+// when none is, and for a fault file that qory cannot read or a full suite that could not run.
 func runFaultOf(errs ...error) *contracts.RunFault {
 	for _, err := range errs {
 		var fault *harnessFault
@@ -187,8 +214,8 @@ func runFaultOf(errs ...error) *contracts.RunFault {
 	return nil
 }
 
-// faultOutcome is the outcome a run closes with after its session ended with out and left a
-// fault file: failed with the end code harness_invalid after a session that succeeded, with
+// faultOutcome is the outcome a run closes with after its session ended with out and a
+// [*harnessFault]: failed with the end code harness_invalid after a session that succeeded, with
 // exit 1, or that failed with no end code as its reason, with the session's exit code. A session
 // that timed out, was cancelled or paused, or failed with an end code, keeps its end.
 func faultOutcome(out session.Outcome) session.Outcome {

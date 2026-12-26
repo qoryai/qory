@@ -4968,10 +4968,11 @@ that cuts the step closes the run `cancelled` with `timeout`; after one that fai
 still closes `harness_invalid`. In qory's output, the fault's lines come before the line of
 the cut step. The log of a cut step has neither.
 
-A run that closes `harness_invalid` on a fault file that qory read has `fault` in its
-`dev.qory.run.exited`: `module`, the file's module, and `from`. `from` is `qory` when the
-module's git source is the Qory harness, `github.com/qoryai/harness`, at any ref, and
-`workspace` for any other module, a path module included. `core` and the modules of the
+A run that closes `harness_invalid` on a fault file that qory read, or on a reviewer with no
+valid report in [the review after Verify](#a-review-after-verify), has `fault` in its
+`dev.qory.run.exited`: `module`, the file's module or the module of the reviewer's agent,
+and `from`. `from` is `qory` when the module's git source is the Qory harness,
+`github.com/qoryai/harness`, at any ref, and `workspace` for any other module, a path module included. `core` and the modules of the
 stack that `qory.yaml` extends count by the source of that stack. A module that the
 session's compose did not list is `qory`. Any other close has no `fault`.
 
@@ -8775,7 +8776,8 @@ qory sends no verdict after a post that failed.
   invalid when it has more than 100 findings or more than 100 closes, or an `id` twice in
   its findings or twice in its closes. A role with no valid report gets a blocking check
   finding `report-<role>`, raised, or repeated while it is open; a valid report closes
-  it. When the work item has a base for the target and qory read the list of changed
+  it. In the review after Verify, a role with no valid report ends the run instead, see [A
+  review after Verify](#a-review-after-verify). When the work item has a base for the target and qory read the list of changed
   files in full, the `report-<role>` finding of a role that is not expected is closed as
   fixed with the reason `No file of the change needs a report of <role>.`.
 - qory masks the point, the problem, the fix, the proof, the reason and the place of each
@@ -9110,6 +9112,22 @@ the stage is open, `changes-requested` otherwise, and none when the review sessi
 recorded `changes-requested` or `escalate`. A review session that recorded a verdict and
 left no report still gets the findings above, raised and closed, with no finding of a
 report.
+
+In any other review after Verify, an expected role with no valid report ends the run, since
+Build has nothing to repair. qory posts the findings of the round, with none for the report,
+sends no verdict and starts no later session. The run closes `failed` with `harness_invalid`
+and exit 1, and `fault` in its `dev.qory.run.exited` has the module that provides the role's
+agent, or the workflow's module when the compose lists no such agent (see [A fault file of
+the harness](#a-fault-file-of-the-harness)). With more than one such role, `fault` has the
+first one's module. When `from` in `fault` is `qory`, a module of the Qory harness, Qory
+Apiary pauses the work item. qory's output and the log of a failed step of kind
+`host`, `start session <n>`, have a line for each role:
+
+```text
+qory run: Fix the harness's <module> module: Reviewer <role> wrote no report.
+```
+
+For a report that qory cannot use, the part after the module has what is wrong with it.
 
 #### The cause of a criterion that is not met
 
