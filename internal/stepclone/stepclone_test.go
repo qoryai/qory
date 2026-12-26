@@ -870,10 +870,10 @@ func TestSHA256Repositories(t *testing.T) {
 }
 
 // TestEachCloneHasTheBranchsBase makes the clones of both runs with the commit that the
-// branch was cut from as [Repository.Base]: git archive reads its files, the log of HEAD
+// branch was cut from among [Repository.Bases]: git archive reads its files, the log of HEAD
 // is HEAD alone, and each commit is in the clone once, also when the base is the commit
-// under review or the put_back.base commit. With no base, the clones have the commits
-// that they had before.
+// under review or the put_back.base commit, and so is each of two bases. With no base, the
+// clones have the commits that they had before.
 func TestEachCloneHasTheBranchsBase(t *testing.T) {
 	repo := t.TempDir()
 	gitIn(t, repo, "init", "--quiet")
@@ -886,17 +886,20 @@ func TestEachCloneHasTheBranchsBase(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
-		name, base, putBack string
-		first, second       []string
+		name          string
+		bases         []string
+		putBack       string
+		first, second []string
 	}{
-		{"a base below the lock's commit", base, lock, []string{head, base}, []string{head, base, lock}},
-		{"the put_back.base commit", base, base, []string{head, base}, []string{head, base}},
-		{"the commit under review", head, lock, []string{head}, []string{head, lock}},
-		{"no base", "", lock, []string{head}, []string{head, lock}},
+		{"a base below the lock's commit", []string{base}, lock, []string{head, base}, []string{head, base, lock}},
+		{"the put_back.base commit", []string{base}, base, []string{head, base}, []string{head, base}},
+		{"two bases", []string{lock, base}, lock, []string{head, lock, base}, []string{head, lock, base}},
+		{"the commit under review", []string{head}, lock, []string{head}, []string{head, lock}},
+		{"no base", nil, lock, []string{head}, []string{head, lock}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			clones, err := New(manifest(nil, []stepmanifest.Base{{Commit: c.putBack}}, []stepmanifest.Place{{Path: "checks"}}, nil),
-				[]Repository{{Name: runName, Dir: ".", Commit: head, Base: c.base, Source: source}})
+				[]Repository{{Name: runName, Dir: ".", Commit: head, Bases: c.bases, Source: source}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -919,7 +922,7 @@ func TestEachCloneHasTheBranchsBase(t *testing.T) {
 				if log := gitIn(t, dir, "log", "--format=%H"); log != head {
 					t.Errorf("%s: the log of HEAD is %q, want %s alone", pass.name, log, head)
 				}
-				if c.base == base {
+				if slices.Contains(c.bases, base) {
 					out := t.TempDir()
 					gitIn(t, dir, "archive", "--output="+filepath.Join(out, "base.tar"), base)
 					tree := filepath.Join(out, "tree")

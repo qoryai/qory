@@ -242,6 +242,14 @@ func (a *pushAPI) addVersionBy(writer, typ, filename string, content []byte) {
 	a.kinds = append(a.kinds, storedKind{typ, "main", filename, writer})
 }
 
+// addDemoEvidence adds a version of the demo evidence of the scenario id, with title.
+func (a *pushAPI) addDemoEvidence(id, title string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.files = append(a.files, []byte(fmt.Sprintf(`{"scenario":%q,"title":%q,"verdict":"failed"}`, id, title)))
+	a.kinds = append(a.kinds, storedKind{"demo-evidence", id, id + ".json", a.runID})
+}
+
 // addDeliveredBy is addVersionBy for a version of the artifact that the delivered type of
 // the target has, the one that a run starts from.
 func (a *pushAPI) addDeliveredBy(writer, typ, filename string, content []byte) {

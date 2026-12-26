@@ -43,9 +43,9 @@ type Repository struct {
 	Dir string
 	// Commit is the commit under review, a full id.
 	Commit string
-	// Base is the commit that the repository's branch was cut from, a full id, "" for none:
-	// each clone has it with its files, beside Commit.
-	Base string
+	// Bases are the commits that the repository's branch met its base at, full ids: each clone
+	// has each of them with its files, beside Commit.
+	Bases []string
 	// Source is the repository's private git source, which preparation.GitSource made.
 	Source string
 }
@@ -460,8 +460,10 @@ func (c *Clones) clone(ctx context.Context, dir string, withBase bool,
 			}
 		}
 		ids := []string{r.Commit}
-		if r.Base != "" && r.Base != r.Commit {
-			ids = append(ids, r.Base)
+		for _, b := range r.Bases {
+			if !slices.Contains(ids, b) {
+				ids = append(ids, b)
+			}
 		}
 		if b, ok := c.base[i]; withBase && ok && !slices.Contains(ids, b) {
 			ids = append(ids, b)

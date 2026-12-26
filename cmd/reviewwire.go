@@ -201,6 +201,9 @@ type reviewJoinPlan struct {
 	stepIDs      []string
 	verification []byte
 	criteria     criteriaVersion
+	// titles is the titles of the failed scenarios of verification by id, see
+	// [reviewJoinPlan.scenarioTitles].
+	titles map[string]string
 	// notMet is qory's judgement of the criteria from the step results, see
 	// [where.verificationEvents].
 	notMet map[string]string
@@ -904,6 +907,7 @@ func (p *reviewJoinPlan) inputs(ctx context.Context, in string) (reviewSessionIn
 			// file that it cannot read counts as no verification.
 			if data, err := os.ReadFile(verification); err == nil {
 				p.verification = data
+				p.titles = p.scenarioTitles(ctx, index, failedScenarioIDs(data))
 			}
 		}
 		outputs, err := p.stageOutputs(ctx, index)
@@ -1041,6 +1045,28 @@ func (p *reviewJoinPlan) criteriaIDs(ctx context.Context, v runapi.Version) (ids
 		return nil, fmt.Sprintf("Version %d of the acceptance criteria is no document of acceptance criteria.", v.Number), nil
 	}
 	return ids, "", nil
+}
+
+// scenarioTitles is the title of each demo scenario of ids, by id, from the newest demo
+// evidence of the scenario that the stage wrote. The harness makes failed_scenarios from
+// that version, and Qory Apiary shows its title. A scenario whose evidence qory cannot
+// read has none.
+func (p *reviewJoinPlan) scenarioTitles(ctx context.Context, index *runapi.Index, ids []string) map[string]string {
+	titles := map[string]string{}
+	for _, id := range ids {
+		found := newestOfType(index, demoEvidenceType, id, p.stage)
+		if found == nil || len(found.Files) != 1 {
+			continue
+		}
+		var buf bytes.Buffer
+		var evidence struct {
+			Title string `json:"title"`
+		}
+		if p.client.Download(ctx, found.ID, found.Files[0], &buf) == nil && json.Unmarshal(buf.Bytes(), &evidence) == nil {
+			titles[id] = evidence.Title
+		}
+	}
+	return titles
 }
 
 // stageFile fetches the newest version of the artifact type typ that the stage wrote, of

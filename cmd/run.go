@@ -1795,7 +1795,8 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// run code fetches its documents' target and read targets, never the run
 			// configuration's list, and the target's repository at target_version when the
 			// documents set one. A run of a work item at that
-			// version reads the work item's branch first: the fetch takes its commit, the
+			// version reads the work item's branch first, unless it starts at the base, see
+			// [codeRun.startsAtBase]: the fetch takes its commit, the
 			// compose reads the target version, and the branch is checked out last, so no
 			// file of the branch reaches the harness. A read run whose documents contain a
 			// harness document and whose inputs list destinations, such as an Explore run,
@@ -1827,7 +1828,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					// the setup's limit does.
 					past := false
 					fetchStopped := func() bool { return past || stopped() }
-					stepName := fetchStepNameOn(branch, listed)
+					stepName := fetchStepNameOn(branch, fromCode.startsAtBase(), listed)
 					if !fetches {
 						stepName = building.fetchStepName()
 					}
@@ -1979,7 +1980,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					// A person's branch that is behind its base is checked out only when the merge
 					// before the first session follows, with the check of .qory after it:
 					// beforeFirstSession merges on this same value.
-					branch.MergesFirst = fromCode != nil && fromCode.shared && !fromCode.baseHeld && mergesBase(fromCode, level, branch)
+					branch.MergesFirst = fromCode != nil && fromCode.shared && !fromCode.baseHeld && mergesBase(fromCode, branch)
 					if err := preparation.Switch(setupCtx, cwd, os.Environ(), branch, stderr); err != nil {
 						return &runLineError{err}
 					}
@@ -2608,7 +2609,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					return nil
 				}
 				var facts provisioner.DraftFacts
-				if mergesBase(fromCode, level, branch) {
+				if mergesBase(fromCode, branch) {
 					merges = &baseMerge{run: run, stderr: streams.errOut, branch: branch, dir: cwd, held: fromCode.baseHeld}
 					// A merge with conflicts that is still in progress when the run ends goes
 					// before the close, even after a stop.
@@ -2627,7 +2628,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						if err := preparation.CheckQory(setupCtx, cwd, os.Environ(), branch); err != nil {
 							return &runLineError{err}
 						}
-						findings.begin(branch, true)
+						findings.begin(branch, merges.merged || canPush(fromCode, level, branch))
 						var ended string
 						if err := merges.pushMerge(setupCtx, fromCode.runNumber, true, &ended); err != nil {
 							return err
@@ -3104,7 +3105,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						findings.begin(branch, true)
 					}
 				}
-				// A Build run posts its base once its session ended, also when no step had a
+				// A run that sends its base posts it once its session ended, also when no step had a
 				// finding to post: a later post of the run sends it no more, see
 				// [findingsRun.postBases].
 				if !reviewJoin && suiteErr == nil && pushErr == nil && findings.active() && err == nil && res != nil && !res.RunClosed && ctx.Err() == nil {
@@ -3137,10 +3138,10 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					laterErr = &runLineError{laterErr}
 					break
 				}
-				// A review join pushes nothing, so the merge of the base after it runs here, and
-				// its push pushes qory's merge commit alone.
+				// A review join pushes nothing, so the merge of the base after it runs here, in a
+				// run that pushes, and its push pushes qory's merge commit alone.
 				// They run under [pushContext], as the push step after a session does.
-				if reviewJoin && merges != nil && !merges.held {
+				if reviewJoin && merges != nil && !merges.held && canPush(fromCode, level, branch) {
 					if laterErr = agentStopProof(walled, run.ContainerKept(), "qory merged nothing"); laterErr != nil {
 						break
 					}

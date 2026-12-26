@@ -535,10 +535,10 @@ release may change what an existing document does, and states it under Upgrading
   has one blocking finding for each cause in Verify's result: `Verify stored no
   verification for this commit.`, or `The stage has no verification of this commit that
   qory can read.` with the cause, `<ID> is not met.` or `<ID> was not verified.`
-  (`<ID>` is the criterion's id in upper case, such as `AC-1`), `Demo <id> failed.`, and
-  one for each locked check of the first pass that did not succeed, such as `Locked check
-  <id> failed with exit status <n>.` or `Locked check <id> was stopped by signal
-  <name>.`. A verification whose `matrix` is empty counts as one that qory cannot read. A
+  (`<ID>` is the criterion's id in upper case, such as `AC-1`), `Demo "<title>" failed.`,
+  and one for each locked check of the first pass that did not succeed, such as `A check of
+  <ID> failed with exit status <n>.` or `A check of <ID> was stopped by signal <name>.`. A
+  verification whose `matrix` is empty counts as one that qory cannot read. A
   finding of a criterion closes only when `matrix` has the criterion as `met` or `person`;
   the others close as fixed in a later round that no longer has their cause. A review
   session that recorded a verdict and left no report gets no round and none of these
@@ -1052,8 +1052,8 @@ release may change what an existing document does, and states it under Upgrading
 - A run takes the lower of its workflow's `access` and `access` in its documents, in
   the order `read`, `write-no-push`, `write`. A workflow's `access` in a stack takes
   `write-no-push` in both schemas and in the stack check, and documents may have it. A
-  `write-no-push` run has a writable checkout, no push step and no outbox, and stores no
-  output. With no wall, it stops with `write_needs_wall`. The error
+  `write-no-push` run has a writable checkout, no push step after a session and no
+  outbox, and stores no output. With no wall, it stops with `write_needs_wall`. The error
   for another workflow value now starts
   `Set workflows.<name>.access to a valid level.`
 - Every run of Codex installs Codex before its session, as a run of Claude Code installs
@@ -3323,9 +3323,25 @@ release may change what an existing document does, and states it under Upgrading
 - `qory run pool` sends the image of `wall.prebuild_image` in each claim, so Qory Apiary
   builds again a target's image that another prebuild image built. It exits 2 before its
   first claim when that image is not pinned by its digest.
+- A run whose documents have `access: read` starts at the head of the target's default
+  branch, and its fetch step is `fetch <repository> at its default branch`. Before, it
+  started at the last commit of the work item's branch, which can be behind the default
+  branch. A run of a work item taken in from a person's change request still reads that
+  change request.
+- A run whose documents set `shared_run` and have `access: write` merges the target's default
+  branch into its work branch before its first session, and pushes the merge commit, also when
+  its workflow is declared `write-no-push`. So Verify checks the merged commit. Before, only a
+  run whose workflow is declared `write` merged it.
 
 ### Fixed
 
+- A locked check may name the base commit that the work branch had when the checks were
+  locked: each step's clone has that commit too. Before, once qory had merged a newer base,
+  the clone had the newer base commit alone, and the check failed with `unknown revision`.
+- The finding of a failed demo now has the scenario's title, as the Verify page shows it:
+  `Demo "Read the new hours" failed.` Before, it had the scenario's id, such as `scenario-3`.
+- The finding of a locked check that did not succeed now has the criterion: `A check of AC-2
+  failed with exit status 1.` Before, it had the id of the check's step, such as `ac-2-1`.
 - A run whose step manifest has `inputs` now runs its locked checks. Before, the container of
   the first check was refused with `mount_contains_forager_files`, and the run ended with no
   session.

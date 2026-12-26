@@ -17,6 +17,7 @@ import (
 	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/provisioner"
 	"github.com/qoryai/qory/internal/runapi"
+	"github.com/qoryai/qory/internal/stack"
 )
 
 // maxStartFile is the largest file of the version that a run starts from, in bytes: the size
@@ -89,15 +90,20 @@ func setupClient(ctx context.Context, run openedRun, deadline time.Time) (*runap
 
 // readBranch reads the branch of the work item that r's run is for, on this machine and
 // before the fetch: where the run starts, per repository, and which pushed commits are a
-// cancelled run's. The branch is the ref of the documents' write place, at any access, and
-// documents with no write place stop the run with [textNoPlace]. With a listed change
-// request in the working folder, the branch is its write_path, and the fetch reads its start
-// at the forge. It is nil with no branch step, for a run that [codeRun.readWorkItem]
-// read no work item for, or that has no target version on the system of its repositories.
+// cancelled run's. The branch is the ref of the documents' write place, and documents with no
+// write place stop the run with [textNoPlace]. With a listed change request in the working
+// folder, the branch is its write_path, and the fetch reads its start at the forge. It is nil
+// with no branch step, for a run that [codeRun.readWorkItem] read no work item for, that has no
+// target version on the system of its repositories, or that starts at the head of the base, see
+// [codeRun.startsAtBase]. Such a run with change requests in other folders gets a branch for
+// those folders, with no start for the working folder, which stays at target_version.
 // Each error ends with [codeUsed]. The reads end at deadline, the end of the run's setup,
 // and have no such end when deadline is zero.
 func (r *codeRun) readBranch(ctx context.Context, run openedRun, deadline time.Time) (*preparation.WorkBranch, error) {
 	if r == nil || r.snapshot == nil || r.target.Version == "" || r.target.System != run.System() {
+		return nil, nil
+	}
+	if r.startsAtBase() && len(r.target.Listed) == 0 {
 		return nil, nil
 	}
 	client, ctx, cancel, err := setupClient(ctx, run, deadline)
@@ -125,9 +131,12 @@ func (r *codeRun) readBranch(ctx context.Context, run openedRun, deadline time.T
 	if len(r.target.Listed) > 0 {
 		branch.Fallback = branch.Ref
 	}
+	if r.startsAtBase() {
+		return branch, nil
+	}
 	// A change request in the working folder starts at the head of its branch at the forge:
 	// no version or pushed commit moves its start.
-	if i := slices.IndexFunc(r.target.Listed, func(l preparation.Listed) bool { return l.Dir == "." }); i >= 0 {
+	if i := slices.IndexFunc(r.target.Listed, inWorkingFolder); i >= 0 {
 		branch.Ref = r.target.Listed[i].WritePath
 		return branch, pushedStarts(branch, pushed, nil)
 	}
@@ -162,6 +171,18 @@ func (r *codeRun) readBranch(ctx context.Context, run openedRun, deadline time.T
 
 	return branch, nil
 }
+
+// startsAtBase reports whether the run of r starts at the documents' target_version, the head of
+// the target's default branch, whatever its work item's branch has: the documents' access is
+// read, and they list no change request for the working folder. A workflow that reads in a run
+// whose documents write, such as a review, does not count.
+func (r *codeRun) startsAtBase() bool {
+	return r != nil && r.access == stack.AccessRead && !slices.ContainsFunc(r.target.Listed, inWorkingFolder)
+}
+
+// inWorkingFolder reports whether l is the change request that the run has in the working
+// folder.
+func inWorkingFolder(l preparation.Listed) bool { return l.Dir == "." }
 
 // onPlace is the entries of pushed for place, its collection and branch, and the index in
 // pushed of each.
@@ -527,12 +548,20 @@ func lowerCommitID(v string) bool { return preparation.CommitID(v) && strings.To
 // shownCommitID is the first 12 characters of commit, a full commit id.
 func shownCommitID(commit string) string { return commit[:min(12, len(commit))] }
 
-// fetchStepNameOn is [fetchStepName] with the work branch of a run with branch set. The
-// name has no commit: the fetch line shows the commit the run starts on, once the fetch
-// knows it.
-func fetchStepNameOn(branch *preparation.WorkBranch, l runList) string {
+// textDefaultBranch is the branch in the fetch step's name of a run that starts at the head of
+// the base: qory knows the branch's name only after the fetch.
+const textDefaultBranch = "its default branch"
+
+// fetchStepNameOn is [fetchStepName] with the work branch of a run with branch set, and with
+// [textDefaultBranch] for a run with a repository of its target that starts at the base, atBase,
+// see [codeRun.startsAtBase]. The name has no commit: the fetch line shows the commit the run
+// starts on, once the fetch knows it.
+func fetchStepNameOn(branch *preparation.WorkBranch, atBase bool, l runList) string {
 	name := fetchStepName(l)
-	if branch == nil {
+	switch {
+	case atBase && l.working():
+		return fmt.Sprintf(textFetchStepBranch, name, textDefaultBranch)
+	case branch == nil:
 		return name
 	}
 	return fmt.Sprintf(textFetchStepBranch, name, branch.Ref)

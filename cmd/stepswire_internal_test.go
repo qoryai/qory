@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -251,7 +252,7 @@ func TestAStepCloneRepositoryIsByNameInAFolder(t *testing.T) {
 		{preparation.WorkRepository{Path: "acme/site", Dir: ".", Listed: true, Name: "r-34", Commit: "c4"},
 			stepclone.Repository{Name: "acme/site", Dir: ".", Commit: "c4", Source: "/s"}},
 	} {
-		if got := stepCloneRepository(c.r, "/s"); got != c.want {
+		if got := stepCloneRepository(c.r, "/s"); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%+v: %+v, want %+v", c.r, got, c.want)
 		}
 	}

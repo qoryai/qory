@@ -34,6 +34,9 @@ const (
 	// a criterion are by [byLockedChecks], and those of a scenario by byDemoEvidence.
 	byVerification = "verification"
 	byDemoEvidence = "demo-evidence"
+	// demoEvidenceType is the artifact type of the result of one demo scenario. The
+	// artifact's name is the scenario's id, and its file has the scenario's title.
+	demoEvidenceType = "demo-evidence"
 	// sourceCriterion and sourceScenario are the source kinds of the finding of an
 	// acceptance criterion and of a demo scenario, named by the criterion's or the
 	// scenario's id.
@@ -129,6 +132,20 @@ func liveCriterionIDs(data []byte) (ids []string, untested, ok bool) {
 	return ids, !slices.ContainsFunc(ids, func(id string) bool { return !untestedCheck(checks[id]) }), true
 }
 
+// failedScenarioIDs is the ids of the failed scenarios of data, the bytes of a
+// verification; nil when data does not read.
+func failedScenarioIDs(data []byte) []string {
+	var v verificationFile
+	if json.Unmarshal(data, &v) != nil || v.FailedScenarios == nil {
+		return nil
+	}
+	var ids []string
+	for _, f := range *v.FailedScenarios {
+		ids = append(ids, f.Scenario)
+	}
+	return ids
+}
+
 // readVerification is the failures that data, the bytes of a verification, records for
 // commit and criteria, the version of the acceptance criteria that the run reads: one for
 // each matrix row that is not_met, each criterion of criteria.ids that matrix does not
@@ -140,8 +157,10 @@ func liveCriterionIDs(data []byte) (ids []string, untested, ok bool) {
 // commit, or an empty matrix, which checked no criterion; a criteria_version other than
 // criteria's number; and criteria that qory cannot read. Such a verification counts as
 // none. With criteria.none, a verification needs no criterion and no criteria_version,
-// and qory does not use the one it has.
-func readVerification(data []byte, commit string, criteria criteriaVersion) (failures []verificationFailure, judged map[string]string, point, cause string) {
+// and qory does not use the one it has. titles is the titles of the failed scenarios by id,
+// see [reviewJoinPlan.scenarioTitles]. A member knows a scenario by its title, so the point
+// and the fix have the title, and never the id.
+func readVerification(data []byte, commit string, criteria criteriaVersion, titles map[string]string) (failures []verificationFailure, judged map[string]string, point, cause string) {
 	var v verificationFile
 	unread := func(cause string) ([]verificationFailure, map[string]string, string, string) {
 		return nil, nil, textVerificationUnread, cause
@@ -207,10 +226,15 @@ func readVerification(data []byte, commit string, criteria criteriaVersion) (fai
 		if !scenarioForm.MatchString(f.Scenario) {
 			return unread(otherID("scenario", f.Scenario))
 		}
+		point, demo := "A demo failed.", "the demo"
+		if title := titles[f.Scenario]; title != "" {
+			demo = `"` + title + `"`
+			point = fmt.Sprintf("Demo %s failed.", demo)
+		}
 		failures = append(failures, verificationFailure{sourceScenario, f.Scenario, checkText{
-			point:   fmt.Sprintf("Demo %s failed.", f.Scenario),
+			point:   point,
 			problem: f.Cause,
-			fix:     fmt.Sprintf("Fix the cause, then push the change so that %s runs on the new commit.", f.Scenario),
+			fix:     fmt.Sprintf("Fix the cause, then push the change so that %s runs on the new commit.", demo),
 		}})
 	}
 	return failures, judged, "", ""
@@ -307,8 +331,9 @@ const (
 // verification records, also one that qory cannot read: a verification of an earlier run
 // may have it as met. The raise of a criterion with a cause in causes, see
 // [criterionCauses], has that cause as its proof; its problem stays the row's evidence.
-func (w where) verificationEvents(r *refs, found contracts.Findings, data []byte, commit string, criteria criteriaVersion, notMet, causes map[string]string) []contracts.FindingsPostEvent {
-	failures, judged, point, cause := readVerification(data, commit, criteria)
+// titles is as [readVerification] takes it.
+func (w where) verificationEvents(r *refs, found contracts.Findings, data []byte, commit string, criteria criteriaVersion, titles, notMet, causes map[string]string) []contracts.FindingsPostEvent {
+	failures, judged, point, cause := readVerification(data, commit, criteria, titles)
 	for i, f := range failures {
 		if f.kind == sourceCriterion {
 			failures[i].text.proof = causes[f.name]
@@ -480,11 +505,23 @@ func lockedCheckFailure(results, pass, id string) (t checkText, ok bool) {
 	return checkText{}, false
 }
 
+// shownCheckPoint is point, a point of [lockedCheckFailure] for the step id, as a member
+// reads it: with the criterion that the id names, see [stepOfCriterion], in place of the id,
+// and with no name for an id of another form.
+func shownCheckPoint(point, id string) string {
+	name := "check"
+	if c := stepOfCriterion.FindStringSubmatch(id); c != nil {
+		name = "check of " + strings.ToUpper(c[1])
+	}
+	return strings.NewReplacer("Locked check "+id, "A "+name, "locked check "+id, "a "+name).Replace(point)
+}
+
 // stepEvents is the events of the findings from the step results in results, for the
 // steps ids of the first pass: one blocking check finding locked-check-<id> for each step
 // that [lockedCheckFailure] finds, raised or repeated, and a close of each open finding of a
 // locked check that has none now, and, with another reason, one of a step that the
-// manifest no longer has. The
+// manifest no longer has. The point is [shownCheckPoint]'s, and the other texts have the
+// step's id: with no problem in the result, the problem is the point with the id. The
 // second pass runs the checks again in the put-back copy and raises no finding here: the
 // reviewers judge its results, and the finding of the step's criterion has its cause, see
 // [criterionCauses].
@@ -497,6 +534,10 @@ func (w where) stepEvents(r *refs, found contracts.Findings, results string, ids
 			continue
 		}
 		failed[lockedCheck+id] = true
+		if t.problem == "" {
+			t.problem = t.point
+		}
+		t.point = shownCheckPoint(t.point, id)
 		t.proof = fmt.Sprintf("The step's record is first/%s/result.json in the step results, and its output is first/%s/log.", id, id)
 		events = append(events, w.sourceFailed(r, found, byLockedChecks, sourceCheck, lockedCheck+id, t)...)
 	}

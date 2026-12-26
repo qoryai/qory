@@ -113,8 +113,8 @@ type stepsSetup struct {
 
 // planSteps reads the step manifest of the session, see [readStepManifest], then makes the
 // private git source of each repository of s.branch, see [preparation.GitSource], with
-// the commit under review, the commit that its branch was cut from and the repository's
-// put_back.base, and the clones of the manifest's steps, see [stepclone.New]. Each source
+// the commit under review, the commit that its branch was cut from, the one it was cut from
+// when the checks were locked, and the repository's put_back.base, and the clones of the manifest's steps, see [stepclone.New]. Each source
 // is made right after the fetch and the branch's checkout, before the setup or a session
 // can write a checkout's .git. A commit that a checkout lacks is fetched by its id through
 // the run's host proxy. Before each source, the checkout gets the history down to its
@@ -166,14 +166,21 @@ func planSteps(ctx context.Context, s stepsSetup) (*stepsPlan, *criteriaVersion,
 	defer h.close()
 	var repos []stepclone.Repository
 	for i, r := range s.branch.Repositories {
-		if err := fetchBaseHistory(ctx, s, m, src, r, h.proxy); err != nil {
+		locked := lockCommits(m, src, r)
+		if err := fetchBaseHistory(ctx, s, src, r, h.proxy, locked); err != nil {
 			return nil, nil, err
 		}
 		source := filepath.Join(sources, strconv.Itoa(i))
 		repo, commits := stepCloneRepository(r, source), putBackBases(m, r)
 		if base := s.branch.BaseIn(i); base != nil {
-			repo.Base = base.Commit
-			commits = append(commits, base.Commit)
+			// A merge of the base moves the branch's base, and a locked check may name the
+			// one that the branch had when the checks were locked.
+			before, err := preparation.MergeBasesWith(ctx, s.cwd, os.Environ(), s.branch, r, h.proxy, base.Commit, locked...)
+			if err != nil {
+				return nil, nil, fmt.Errorf("%w%s", err, codeUsed)
+			}
+			repo.Bases = append([]string{base.Commit}, before...)
+			commits = append(commits, repo.Bases...)
 		}
 		if err := preparation.GitSource(ctx, s.cwd, os.Environ(), s.branch, r, h.proxy, source, commits...); err != nil {
 			return nil, nil, fmt.Errorf("%w%s", err, codeUsed)
@@ -236,16 +243,11 @@ const (
 		"the head of the default branch of %s" + codeUsed
 )
 
-// fetchBaseHistory fetches into the checkout of r, through read, the history from its head
-// down to each of its put_back.base commits of m, see [preparation.FetchHistory]. When m has
-// any put_back.base, the run's repository also gets the history down to the member commit
-// of the lock document src, which the harness's checks look for there whichever repository
-// the bases are of. The checks find each commit as an ancestor of the head with git. A
-// checkout with none of these commits fetches nothing. A commit that is no ancestor within
-// [historyLimit] commits stops the run with [textNotOnBranch] or, in a further repository,
-// whose checkout is its default branch's head, [textNotOnDefault].
-func fetchBaseHistory(ctx context.Context, s stepsSetup, m *stepmanifest.Manifest, src stepSource,
-	r preparation.WorkRepository, read proxygit.Proxy) error {
+// lockCommits are the commits of the repository r that the checks were locked at: its
+// put_back.base commits of m and, for the run's repository when m has any put_back.base, the
+// member commit of the lock document src, which the harness's checks look for there whichever
+// repository the bases are of.
+func lockCommits(m *stepmanifest.Manifest, src stepSource, r preparation.WorkRepository) []string {
 	commits := putBackBases(m, r)
 	if r.Dir == "." && m.PutBack != nil && len(m.PutBack.Base) > 0 {
 		var doc struct {
@@ -255,6 +257,16 @@ func fetchBaseHistory(ctx context.Context, s stepsSetup, m *stepmanifest.Manifes
 			commits = append(commits, doc.Commit)
 		}
 	}
+	return commits
+}
+
+// fetchBaseHistory fetches into the checkout of r, through read, the history from its head
+// down to each of commits, its [lockCommits], see [preparation.FetchHistory]. The checks find
+// each commit as an ancestor of the head with git. A checkout with none of these commits
+// fetches nothing. A commit that is no ancestor within [historyLimit] commits stops the run with [textNotOnBranch] or, in a further repository,
+// whose checkout is its default branch's head, [textNotOnDefault].
+func fetchBaseHistory(ctx context.Context, s stepsSetup, src stepSource,
+	r preparation.WorkRepository, read proxygit.Proxy, commits []string) error {
 	if len(commits) == 0 {
 		return nil
 	}

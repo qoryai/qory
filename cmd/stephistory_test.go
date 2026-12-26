@@ -168,7 +168,7 @@ func TestTheStepsGetTheCommitThatTheBranchWasCutFrom(t *testing.T) {
 	files := ""
 	t.Cleanup(cmd.SetStepRepositories(func(repos []stepclone.Repository) {
 		for _, r := range repos {
-			got = append(got, r.Name+" "+r.Commit+" "+r.Base)
+			got = append(got, r.Name+" "+r.Commit+" "+strings.Join(r.Bases, " "))
 		}
 		files = proxygittest.Git(t, repos[0].Source, "ls-tree", "--name-only", s.first, "count.txt", "earlier.txt")
 	}))
@@ -181,6 +181,34 @@ func TestTheStepsGetTheCommitThatTheBranchWasCutFrom(t *testing.T) {
 	}
 	if len(s.specs) != 1 {
 		t.Errorf("%d steps ran, want 1\n%s", len(s.specs), r.out)
+	}
+}
+
+// TestTheStepsGetTheBaseThatTheBranchHadAtTheLock is a run on a branch that was cut from main's
+// first commit, whose checks were locked at its one commit, and that an earlier run then merged
+// main's head into: the steps' clone gets main's head and the commit that the branch was cut
+// from, which the git source has with its files.
+func TestTheStepsGetTheBaseThatTheBranchHadAtTheLock(t *testing.T) {
+	s, site, _ := historyRepo(t)
+	work := tempDir(t)
+	proxygittest.Git(t, work, "clone", "--quiet", s.bare, ".")
+	proxygittest.Git(t, work, "checkout", "--quiet", "--detach", site[0])
+	writeFile(t, filepath.Join(work, "check.txt"), "check\n")
+	commitAll(t, work, "Lock the checks")
+	lock := gitHead(t, work)
+	proxygittest.Git(t, work, "-c", "user.name=Example", "-c", "user.email=example@example.com", "merge", "--quiet", "--no-ff", "-m", "Merge main", site[7])
+	proxygittest.Git(t, work, "push", "--quiet", "origin", "HEAD:refs/heads/qory/"+workItem)
+	s.api.pushedCommits = fmt.Sprintf(`[{"system":%q,"path":"acme/site","collection":"R_1001","write_path":"qory/wi_8Kx2mQ4vT9","commit":%q,"run_id":"run_old","cancelled":false,"at":"2026-11-16T09:00:00Z"}]`, proxygittest.Host, gitHead(t, work))
+	s.locks = []lockOf{{historyLock(lock, baseOf("", lock)), "write-checks"}}
+	var bases []string
+	count := ""
+	t.Cleanup(cmd.SetStepRepositories(func(repos []stepclone.Repository) {
+		bases = repos[0].Bases
+		count = proxygittest.Git(t, repos[0].Source, "show", site[0]+":count.txt")
+	}))
+	r := s.run(t, nil, nil)
+	if want := []string{site[7], site[0]}; !slices.Equal(bases, want) || count != "0" {
+		t.Errorf("the clones get the bases %q, and the old one has count.txt %q, want %q and 0\n%s", bases, count, want, r.out)
 	}
 }
 
