@@ -9967,10 +9967,11 @@ see [A review after Verify](#a-review-after-verify).
 ### Qory's images
 
 `qory`'s repository defines two images for the agent under `images/`, and one a run
-builds its target's image in, for `linux/amd64` and `linux/arm64`. They are not published for you to pull: you build them, by hand as
-below, and a workflow of the repository builds and checks them on a change. Build them
-from a checkout of `qory` at the commit `qory version` prints, since each commit pins the
-versions of the images' tools:
+builds its target's image in, for `linux/amd64` and `linux/arm64`. A fourth, for a machine
+that runs one run, is built from them: see [The machine image](#the-machine-image). They
+are not published for you to pull: you build them, by hand as below, and a workflow of the
+repository builds and checks them on a change. Build them from a checkout of `qory` at the
+commit `qory version` prints, since each commit pins the versions of the images' tools:
 
 ```sh
 git clone https://github.com/qoryai/qory && cd qory
@@ -10087,6 +10088,90 @@ no image contains a runtime. The machine installs the runtime, and Forager mount
 
 The Linux build is the one the wall uses: `wall.helper`, for your engine's architecture,
 or on Linux the `qory` you run when `wall.helper` is not set.
+
+### The machine image
+
+`images/machine` is the image of a machine that runs one run from a run code. It is
+`agent-docker` with `qory`, a user `qory`, and an archive of the `agent-docker` and
+`prebuild` images. Any host that starts containers can use it: start one container for
+each run, and delete it after the run. Do not restart it, since a run code works once.
+
+Build it after the three images of [Qory's images](#qorys-images), from the same checkout.
+The archive comes from a folder outside the checkout:
+
+```sh
+mkdir ../machine-images
+docker build -t qory .
+docker save --output ../machine-images/images.tar qory-agent-docker qory-prebuild
+docker build -t qory-machine --build-context images=../machine-images images/machine
+```
+
+The container starts as root, and needs:
+
+- A sandbox of its own that may run a Docker daemon, such as a virtual machine or Sysbox.
+  A user namespace alone shares the host's kernel, so use it only for your own work. On a
+  host that it shares, never start it with `--privileged`: a run could take over the host.
+- A network that reaches the gateway's address. It needs no other, so block the rest,
+  above all a cloud's metadata address.
+- A volume at `/var/lib/docker`, for the images and the containers, and one at
+  `/var/lib/qory-machine`, for the run's working folder and the logs. The loaded images
+  take about 3 GB of the first.
+- More than 30 seconds between SIGTERM and SIGKILL. After SIGTERM, `qory run` pushes the
+  agent's work and ends.
+- These files in `/run/qory-machine-start`. They may be links, and the folder may be
+  read-only. Let only root read them: `start-data` contains the run code.
+
+| File | Contents |
+|---|---|
+| `start-data` | `{"version": 1, "run_code": "qecr_…", "gateway": {"url": "https://gateway.example:8443", "address": "192.0.2.7"}, "max_lifetime_minutes": 60}`. The container reaches the gateway's name at `address`. After `max_lifetime_minutes`, from 15 to 10080, the run is stopped as by SIGTERM |
+| `forager.yaml` | `qory`'s machine settings, the whole file: see [forager.yaml](#forageryaml) |
+| `gateway-ca.pem` | Optional: the certificate of the gateway or of its authority, in PEM, when no public authority signed it. It is added to the system's list |
+| `run-code-lines` | Optional: the lines `registry`, `apiary` and `runtimes` of [the run code's file](#the-run-key-from-a-run-code) |
+| `daemon.json` | Optional: Docker's settings, such as `default-address-pools` and `runtimes`. `proxies` is replaced |
+
+A `forager.yaml` for this image, for a pool whose registry is `registry.example`:
+
+```yaml
+apiVersion: qory.dev/v1alpha1
+wall:
+  adapter: docker
+  image: agent-docker
+  images:
+    agent-docker:
+      ref: qory-agent-docker
+      runtime: <runtime>
+      docker: true
+    prebuild:
+      ref: qory-prebuild
+      runtime: <runtime>
+      docker: true
+  images_allow:
+    - prefix: registry.example/
+      runtime: <runtime>
+      docker: true
+  prebuild_image: prebuild
+  user: "1001:1001"
+  engine_proxy_file: /etc/qory/engine-proxy.json
+```
+
+- `ref`: the two images have these names in the container's Docker.
+- `<runtime>`: the name of a container runtime that runs a Docker daemon without
+  privileges, see [Nested Docker](#nested-docker). The image contains none. Add it to the
+  container, and to `runtimes` in `daemon.json`.
+- `images_allow`, `prebuild_image` and `user`: a run that builds its target's image stops
+  without them. The user `qory` of the image has the uid and the gid 1001.
+- `engine_proxy_file`: the start writes this file, with the password of Docker's proxy.
+
+The container's log has a line for each stage of the start, `qory run`'s status lines, and
+a line `qory-machine-usage` with memory and disk use, at the start and when a figure
+changed. The agent's output is not in it: `/var/lib/qory-machine/qory-run.log` has that,
+and `dockerd.log` beside it has Docker's log.
+
+| Exit status | Meaning |
+|---|---|
+| that of `qory run` | `qory run` started |
+| 1 | The start failed. The log ends with the fix, or with the fix and one `qory-machine-usage` line |
+| 143 | The container was stopped, or its time ended, before `qory run` started |
 
 ## The agent's images
 

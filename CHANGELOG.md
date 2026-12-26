@@ -30,6 +30,10 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Added
 
+- `images/machine`, the image of a machine that runs one run from a run code, on any host
+  that starts containers. It has `qory`, Docker and the `agent-docker` and `prebuild`
+  images, trusts the gateway's certificate that it is given, and ends with the exit status
+  of `qory run`. See The machine image in `docs/run.md`.
 - `wall.ca_trust` in `forager.yaml` adds a file or a variable that a program of the image
   reads its trusted authorities from, such as
   `ca_trust: [{encoding: pem, path: /opt/tool/certs.pem}]`. A walled run adds its

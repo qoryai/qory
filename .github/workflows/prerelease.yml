@@ -26,7 +26,7 @@ concurrency:
 # image takes it by that digest, as ghcr.io/qoryai/qory-prerelease@sha256:<digest>; the
 # tag is for people to read.
 #
-# It then builds four more images of the same commit, each published and tagged the same
+# It then builds five more images of the same commit, each published and tagged the same
 # way, with its index digest in the summary:
 #
 # - images/agent, the image a walled run's agent runs in, to
@@ -43,10 +43,15 @@ concurrency:
 # - images/prebuild, the image a run builds its target's image in, to
 #   ghcr.io/qoryai/qory-prebuild-prerelease: FROM the agent-docker image of this run by
 #   its digest, so the two hold the same agent-docker.
+# - images/machine, the image of a machine that runs one run, to
+#   ghcr.io/qoryai/qory-machine-prerelease: FROM the agent-docker image of this run by its
+#   digest, with qory from the first image and an archive of this run's agent-docker and
+#   prebuild images.
 #
 # agent-docker and prebuild build in one job per platform, on a runner of that platform,
 # and qory image check checks each platform's images before one index joins the two of
-# each, as for the agent image.
+# each, as for the agent image. The machine image builds in one job per platform too, whose
+# build runs its checks.
 #
 # The build reads only the pushed sources: a go.mod that replaces a module with a local
 # path fails it, as that path is not in the checkout.
@@ -59,6 +64,7 @@ env:
   GATEWAY_IMAGE: ghcr.io/qoryai/qory-gateway-prerelease
   PREBUILD_IMAGE: ghcr.io/qoryai/qory-prebuild-prerelease
   AGENT_DOCKER_IMAGE: ghcr.io/qoryai/qory-agent-docker-prerelease
+  MACHINE_IMAGE: ghcr.io/qoryai/qory-machine-prerelease
   # Docker Hub's official golang:1.27.4 under the same digest as the Dockerfile's default,
   # copied to qoryai's public package and pulled with the job's token.
   GO_IMAGE: ghcr.io/qoryai/ci-images:golang-1.27.4@sha256:fe517acaa580cc7915457080f850c37e618b3c1e750f98b58fc6429b605147a1
@@ -470,6 +476,123 @@ jobs:
             echo "Tagged \`${PREBUILD_IMAGE}:sha-${SHORT}\`, for people to read."
           } >> "$GITHUB_STEP_SUMMARY"
           echo "::notice::Published ${PREBUILD_IMAGE}:sha-${SHORT}, ${PREBUILD_IMAGE}@${digest}"
+
+  # One job per platform, as for the agent image, on the agent-docker image that platform's
+  # job pushed.
+  machine-amd64:
+    name: Build the machine image for amd64
+    needs: [image, prebuild-amd64]
+    runs-on: ubuntu-latest
+    permissions: &machine-permissions
+      contents: read
+      packages: write
+    env:
+      PLATFORM: linux/amd64
+      AGENT_DOCKER_DIGEST: ${{ needs.prebuild-amd64.outputs.agent-docker }}
+      PREBUILD_DIGEST: ${{ needs.prebuild-amd64.outputs.digest }}
+    outputs: &machine-outputs
+      digest: ${{ steps.build.outputs.digest }}
+    steps: &machine-steps
+      # images/machine is the build's context.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=ghcr.io/qoryai/ci-images:buildkit-buildx-stable-1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+
+      # Both images under the names that the machine's Docker has them by, in one archive.
+      # The archive is all the build needs of them, so they leave the runner's disk.
+      - name: Save the agent-docker and prebuild images
+        run: |
+          set -euo pipefail
+          docker pull --platform "$PLATFORM" "${AGENT_DOCKER_IMAGE}@${AGENT_DOCKER_DIGEST}"
+          docker pull --platform "$PLATFORM" "${PREBUILD_IMAGE}@${PREBUILD_DIGEST}"
+          docker tag "${AGENT_DOCKER_IMAGE}@${AGENT_DOCKER_DIGEST}" qory-agent-docker
+          docker tag "${PREBUILD_IMAGE}@${PREBUILD_DIGEST}" qory-prebuild
+          mkdir "$RUNNER_TEMP/images"
+          docker save --output "$RUNNER_TEMP/images/images.tar" qory-agent-docker qory-prebuild
+          docker image rm --force "$(docker image inspect --format '{{.Id}}' qory-agent-docker)" "$(docker image inspect --format '{{.Id}}' qory-prebuild)"
+
+      # This platform's image, pushed by digest alone, as the others are.
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: images/machine
+          build-contexts: images=${{ runner.temp }}/images
+          platforms: ${{ env.PLATFORM }}
+          outputs: type=image,name=${{ env.MACHINE_IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          provenance: false
+          sbom: false
+          build-args: |
+            QORY_IMAGE=${{ env.IMAGE }}@${{ needs.image.outputs.digest }}
+            BASE=${{ env.AGENT_DOCKER_IMAGE }}@${{ env.AGENT_DOCKER_DIGEST }}
+          labels: |
+            org.opencontainers.image.revision=${{ needs.image.outputs.sha }}
+
+  machine-arm64:
+    name: Build the machine image for arm64
+    needs: [image, prebuild-arm64]
+    runs-on: ubuntu-24.04-arm
+    permissions: *machine-permissions
+    env:
+      PLATFORM: linux/arm64
+      AGENT_DOCKER_DIGEST: ${{ needs.prebuild-arm64.outputs.agent-docker }}
+      PREBUILD_DIGEST: ${{ needs.prebuild-arm64.outputs.digest }}
+    outputs: *machine-outputs
+    steps: *machine-steps
+
+  machine:
+    name: Publish the machine image
+    needs: [image, machine-amd64, machine-arm64]
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # One index of the two images checked, tagged sha-<7>, as for the agent image.
+      - name: Tag the machine image
+        env:
+          AMD64: ${{ needs.machine-amd64.outputs.digest }}
+          ARM64: ${{ needs.machine-arm64.outputs.digest }}
+          SHA: ${{ needs.image.outputs.sha }}
+          SHORT: ${{ needs.image.outputs.short }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create --tag "${MACHINE_IMAGE}:sha-${SHORT}" "${MACHINE_IMAGE}@${AMD64}" "${MACHINE_IMAGE}@${ARM64}"
+          docker buildx imagetools inspect --raw "${MACHINE_IMAGE}:sha-${SHORT}" > index.json
+          listed="$(jq -r '[.manifests[].digest] | sort | join(" ")' index.json)"
+          checked="$(printf '%s\n' "$AMD64" "$ARM64" | sort | paste -sd ' ')"
+          [ "$listed" = "$checked" ] || {
+            echo "${MACHINE_IMAGE}:sha-${SHORT} lists ${listed:-no image}, not the images checked, ${checked}" >&2; exit 1; }
+          docker buildx imagetools inspect "${MACHINE_IMAGE}:sha-${SHORT}" | tee inspect.txt
+          digest="$(awk '/^Digest:/ { print $2; exit }' inspect.txt)"
+          [ -n "$digest" ] || { echo "${MACHINE_IMAGE}:sha-${SHORT} has no digest" >&2; exit 1; }
+          {
+            echo "## Pre-release machine image"
+            echo
+            echo "Built from \`${SHA}\` for linux/amd64 and linux/arm64, with the agent-docker and prebuild images of this run in it. Start a machine from it by the index digest:"
+            echo
+            echo '```'
+            echo "${MACHINE_IMAGE}@${digest}"
+            echo '```'
+            echo
+            echo "Tagged \`${MACHINE_IMAGE}:sha-${SHORT}\`, for people to read."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice::Published ${MACHINE_IMAGE}:sha-${SHORT}, ${MACHINE_IMAGE}@${digest}"
 
   gateway:
     name: Build and publish the gateway image
