@@ -2248,7 +2248,8 @@ release may change what an existing document does, and states it under Upgrading
   that with one `git rev-list` on the fetched history. A span of more than 10000
   commits stops the push the same way. qory stops on a head below, above or beside a
   recorded head, with no fetch. A run starts at the newest commit that an earlier run pushed
-  and a person did not cancel, unless its start version is one that a gate approved.
+  and a person did not cancel, when that commit descends from the commit of its start
+  version.
 - A delivered output's member that `pushed-base-branch` marks has the name of the target
   repository's default branch, read when the run fetched it. A name of more than 255
   characters gives an empty string.
@@ -2342,8 +2343,8 @@ release may change what an existing document does, and states it under Upgrading
   a commit that is no commit, differs in `.qory` or fails to check out state the fact first:
   `The version that the run starts from has commit <c>, which is not a commit on <path> on
   <system>, so the run did not start; the code is used`.
-- A run whose start version is the one that a gate approved starts at that version's commit.
-  It moves only to a commit that a run of a later stage pushed. That is the case for a run
+- A run whose start version is the one that a gate approved starts at that version's commit
+  and moves to the newest pushed commit that descends from it. That is the case for a run
   whose stage has no version that counts: a stage that wrote none, such as Verify, and a
   stage whose versions are all cancelled or followed by a withdrawal, even Build. With no
   approved version, or one that does not count, the run starts at what the run documents
@@ -3480,9 +3481,10 @@ release may change what an existing document does, and states it under Upgrading
   denies in don't-ask mode, so the grep did not run.
 - The session that writes the locked checks may run `<checks> diff --from <commit>
   --uncommitted`. No rule allowed it.
-- A second run at a stage after the approved version's, such as Verify or Release, starts at
-  the commit that the first run pushed. It started below that commit, so its push failed
-  with `push_head_changed`.
+- A run that starts from an approved version, such as one at Verify or Release, starts at the
+  newest commit on top of it that a run nobody cancelled pushed, whatever that run's stage.
+  Before, it left out the commit of an update from the base, so its push failed with
+  `push_head_changed`.
 - A verification counts only for the version of the acceptance criteria that the run
   reads, the one the lock is pinned to. A verification now has the required member
   `criteria_version`, the version of the criteria that Verify checked. An earlier round's

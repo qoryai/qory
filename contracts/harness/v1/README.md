@@ -964,7 +964,9 @@ outbox.
 The next run of the work item starts at the head of the version of the target's artifact
 that the stage wrote last, or the version that a gate approved: the newest commit that
 the run which wrote the version pushed to the target, which the version's file has as its
-one top-level `reference` to that commit.
+one top-level `reference` to that commit. Then the run moves to the newest commit that an
+earlier run pushed there, when a person did not cancel that run and the commit descends from
+the start commit.
 
 ## Hidden characters
 

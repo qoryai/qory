@@ -379,72 +379,24 @@ func TestARunStartsAtAVersionOfADeliveredTypeAlone(t *testing.T) {
 	}
 }
 
-// TestARunThatStartsAtAnApprovedVersionMovesToALaterStagesPushAlone is a version from run r, with
-// its commit head, and a later run's commit that descends from head, on the default branch: a
-// run of a stage that wrote no version, whose start is the approved version, as Verify, starts
-// at head, or at the later commit when the later run is known to be of a later stage than the
-// version's and nobody cancelled it. A run of the stage that wrote the version, as Build, starts at the later commit,
-// whether the version is the newest or a version of another stage is newer than it.
-func TestARunThatStartsAtAnApprovedVersionMovesToALaterStagesPushAlone(t *testing.T) {
+// TestARunMovesToALaterRunsPush is a version from run r, with its commit head, and a later run's
+// commit that descends from head, on the default branch: a run of the stage that wrote the
+// version, as Build, and a run of another stage, whose start is the approved version, as Verify,
+// both start at the later commit, whatever the stage of the run that pushed it. A commit of a
+// cancelled run moves no run.
+func TestARunMovesToALaterRunsPush(t *testing.T) {
 	stages := []string{"st_a", "st_b", "st_c"}
 	for name, c := range map[string]struct {
-		api  func(file, head, later string) startAPI
-		want func(head, later string) string
+		api startAPI
+		// stays is a run that starts at head.
+		stays bool
 	}{
-		"a later stage's push": {
-			func(file, head, later string) startAPI {
-				return startAPI{file: file, pushed: []string{head}, later: []string{later}, stage: "st_b", approved: true, laterStage: "st_b", stages: stages}
-			},
-			func(_, later string) string { return later },
-		},
-		"a later stage's push of a cancelled run": {
-			func(file, head, later string) startAPI {
-				return startAPI{file: file, pushed: []string{head}, later: []string{later}, stage: "st_b", approved: true, laterStage: "st_b", laterCancelled: true, stages: stages}
-			},
-			func(head, _ string) string { return head },
-		},
-		"a push of the version's stage": {
-			func(file, head, later string) startAPI {
-				return startAPI{file: file, pushed: []string{head}, later: []string{later}, stage: "st_b", approved: true, laterStage: "st_a", stages: stages}
-			},
-			func(head, _ string) string { return head },
-		},
-		"a push with no stage": {
-			func(file, head, later string) startAPI {
-				return startAPI{file: file, pushed: []string{head}, later: []string{later}, stage: "st_b", approved: true, stages: stages}
-			},
-			func(head, _ string) string { return head },
-		},
-		"a later stage's push with no list of stages": {
-			func(file, head, later string) startAPI {
-				return startAPI{file: file, pushed: []string{head}, later: []string{later}, stage: "st_b", approved: true, laterStage: "st_b"}
-			},
-			func(head, _ string) string { return head },
-		},
-		"the stage's newest version moves to a push of the same stage": {
-			func(file, head, later string) startAPI {
-				return startAPI{file: file, pushed: []string{head}, later: []string{later}, laterStage: "st_a", stages: stages}
-			},
-			func(_, later string) string { return later },
-		},
-		"a stage that wrote no version stays at the approved commit": {
-			func(file, head, later string) startAPI {
-				return startAPI{file: file, pushed: []string{head}, later: []string{later}, stage: "st_b", approved: true}
-			},
-			func(head, _ string) string { return head },
-		},
-		"the stage's version, under a newer version of another stage, moves to the later commit": {
-			func(file, head, later string) startAPI {
-				return startAPI{file: file, pushed: []string{head}, later: []string{later}, newer: "st_b", approved: true}
-			},
-			func(_, later string) string { return later },
-		},
-		"the stage's newest version moves to the later commit": {
-			func(file, head, later string) startAPI {
-				return startAPI{file: file, pushed: []string{head}, later: []string{later}}
-			},
-			func(_, later string) string { return later },
-		},
+		"approved, a push of a later stage":                       {api: startAPI{stage: "st_b", approved: true, laterStage: "st_b"}},
+		"approved, a push of the version's stage":                 {api: startAPI{stage: "st_b", approved: true, laterStage: "st_a"}},
+		"approved, a push of a stage of another process":          {api: startAPI{stage: "st_b", approved: true, laterStage: "st_x"}},
+		"approved, a push of a cancelled run":                     {api: startAPI{stage: "st_b", approved: true, laterStage: "st_b", laterCancelled: true}, stays: true},
+		"the stage's newest version":                              {api: startAPI{laterStage: "st_a"}},
+		"the stage's version, under a newer one of another stage": {api: startAPI{newer: "st_b", approved: true}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, first, head, _ := versionRepository(t)
@@ -455,39 +407,20 @@ func TestARunThatStartsAtAnApprovedVersionMovesToALaterStagesPushAlone(t *testin
 			proxygittest.Git(t, work, "push", "--quiet", "origin", "main")
 			later := proxygittest.Git(t, work, "rev-parse", "HEAD")
 
-			out, err, n, _ := runOnBranch(t, h, first, c.api(branchDocument(t, head), head, later).serve(t))
+			api := c.api
+			api.file, api.pushed, api.later, api.stages = branchDocument(t, head), []string{head}, []string{later}, stages
+			out, err, n, _ := runOnBranch(t, h, first, api.serve(t))
 			if !n.joined {
 				t.Fatalf("%v (exit %d), want the join\n%s", err, cmd.ExitCode(err), out)
 			}
-			if want, got := c.want(head, later), gitOut(t, h.dir, "rev-parse", "HEAD"); got != want {
+			want := later
+			if c.stays {
+				want = head
+			}
+			if got := gitOut(t, h.dir, "rev-parse", "HEAD"); got != want {
 				t.Errorf("the working folder is at %s, want %s", got, want)
 			}
 		})
-	}
-}
-
-// TestALaterStagesPushOnUnconfirmedWorkMovesNoRun is an approved version of run r, which pushed
-// its commit and then one that no version confirms, and a later stage's commit on top of that: a
-// run of the later stage starts at the version's commit.
-func TestALaterStagesPushOnUnconfirmedWorkMovesNoRun(t *testing.T) {
-	h, first, head, _ := versionRepository(t)
-	work := tempDir(t)
-	proxygittest.Git(t, work, "clone", "--quiet", filepath.Join(h.server.Root, "acme", "site.git"), ".")
-	var commits []string
-	for _, name := range []string{"unconfirmed", "later"} {
-		writeFile(t, filepath.Join(work, name+".txt"), name+"\n")
-		commitAll(t, work, name)
-		commits = append(commits, proxygittest.Git(t, work, "rev-parse", "HEAD"))
-	}
-	proxygittest.Git(t, work, "push", "--quiet", "origin", "main")
-
-	api := startAPI{file: branchDocument(t, head), pushed: []string{head, commits[0]}, later: commits[1:], stage: "st_b", approved: true, laterStage: "st_b", stages: []string{"st_a", "st_b"}}
-	out, err, n, _ := runOnBranch(t, h, first, api.serve(t))
-	if !n.joined {
-		t.Fatalf("%v (exit %d), want the join\n%s", err, cmd.ExitCode(err), out)
-	}
-	if got := gitOut(t, h.dir, "rev-parse", "HEAD"); got != head {
-		t.Errorf("the working folder is at %s, want the approved commit %s", got, head)
 	}
 }
 

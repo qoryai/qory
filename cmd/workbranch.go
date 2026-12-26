@@ -127,7 +127,6 @@ func (r *codeRun) readBranch(ctx context.Context, run openedRun, deadline time.T
 	}
 	branch := &preparation.WorkBranch{Ref: r.writePlace.Ref, Place: r.writePlace.Ref, Collection: r.writePlace.Collection}
 	pushed := snapshot.PushedCommits
-	var later []string
 	if len(r.target.Listed) > 0 {
 		branch.Fallback = branch.Ref
 	}
@@ -138,7 +137,7 @@ func (r *codeRun) readBranch(ctx context.Context, run openedRun, deadline time.T
 	// no version or pushed commit moves its start.
 	if i := slices.IndexFunc(r.target.Listed, inWorkingFolder); i >= 0 {
 		branch.Ref = r.target.Listed[i].WritePath
-		return branch, pushedStarts(branch, pushed, nil)
+		return branch, pushedStarts(branch, pushed)
 	}
 
 	version, artifact, approved := startVersion(snapshot, index, r.targetRef)
@@ -155,7 +154,6 @@ func (r *codeRun) readBranch(ctx context.Context, run openedRun, deadline time.T
 		}
 		branch.Version = []preparation.Repository{{System: r.targetRef.Address.System, Path: r.targetRef.Address.Path, Commit: commit}}
 		branch.Approved = approved
-		later = laterStages(snapshot.Stages, version.StageID)
 		// A commit that the start's run pushed after the start, which no version of the run
 		// confirms, counts as a cancelled run's: the run does not move there, and its push
 		// replaces it.
@@ -165,7 +163,7 @@ func (r *codeRun) readBranch(ctx context.Context, run openedRun, deadline time.T
 		}
 	}
 
-	if err := pushedStarts(branch, pushed, later); err != nil {
+	if err := pushedStarts(branch, pushed); err != nil {
 		return nil, err
 	}
 
@@ -198,19 +196,17 @@ func onPlace(pushed []runapi.PushedEntry, place contracts.WritePlace) (placed []
 // pushedStarts sets what the work item's record of pushed commits gives branch: Pushed, every
 // commit of a run that a person did not cancel, and Cancelled, every commit of a cancelled run.
 // The entries come ordered by run number and then by push order, and Pushed keeps that order, so
-// the last entry of a repository is its newest. An entry of either is Later when later, the ids
-// of the stages after the start version's, has the stage of the run that pushed it. A commit
-// that is not a full commit id ends the read before git gets it: the run API returns these
-// values, and none of them may be a ref name or an option.
-func pushedStarts(branch *preparation.WorkBranch, pushed []runapi.PushedEntry, later []string) error {
+// the last entry of a repository is its newest. A commit that is not a full commit id ends the
+// read before git gets it: the run API returns these values, and none of them may be a ref
+// name or an option.
+func pushedStarts(branch *preparation.WorkBranch, pushed []runapi.PushedEntry) error {
 	for _, entry := range pushed {
 		if !lowerCommitID(entry.Commit) {
 			return fmt.Errorf("Report this run to the instance admin of Qory Apiary.\n"+
 				"  The list of pushed commits has %s, which is not a full commit id, so the run did not start%s", shownText(entry.Commit), codeUsed)
 		}
 
-		landed := preparation.Landed{System: entry.System, Path: entry.Path, Commit: entry.Commit, Collection: entry.Collection, WritePath: entry.WritePath,
-			Later: entry.StageID != nil && slices.Contains(later, *entry.StageID)}
+		landed := preparation.Landed{System: entry.System, Path: entry.Path, Commit: entry.Commit, Collection: entry.Collection, WritePath: entry.WritePath}
 		if entry.Cancelled {
 			branch.Cancelled = append(branch.Cancelled, landed)
 		} else {
@@ -219,19 +215,6 @@ func pushedStarts(branch *preparation.WorkBranch, pushed []runapi.PushedEntry, l
 	}
 
 	return nil
-}
-
-// laterStages is the ids of the stages in stages, a process's stages in its order, that
-// come after stage: nil when stage is nil or stages does not have it.
-func laterStages(stages []string, stage *string) []string {
-	if stage == nil {
-		return nil
-	}
-	i := slices.Index(stages, *stage)
-	if i < 0 {
-		return nil
-	}
-	return stages[i+1:]
 }
 
 // deliveredIndex is index with the artifacts of the types that deliver lists alone, where
@@ -272,8 +255,7 @@ func featureOff(err error) bool {
 // withdrawal as the newest version leaves no version of its artifact. artifact is the type of
 // the version's artifact; with a nil version it is set only when the approved version is not
 // in the index. approved is true when the version is the one that a gate approved, not one that
-// the stage wrote: the run moves from its commit to a later stage's push alone, see
-// [preparation.WorkBranch.Approved]. A run has the approved version when no
+// the stage wrote, see [preparation.WorkBranch.Approved]. A run has the approved version when no
 // artifact has a counting version of its stage (the stage wrote none, every version of its
 // stage is cancelled, or a withdrawal follows each), and a work item in no stage has it too.
 // When several types have such versions, the one with the latest time of all wins.
