@@ -625,6 +625,19 @@ type AgentHomer interface {
 	AgentHomeVariable() string
 }
 
+// HomePreparer is an [AgentHomer] whose program reads a file of its configuration
+// directory at its start that a walled run writes, such as an approval that the program
+// would ask the person for. A runtime that does not implement it starts on an empty
+// directory.
+type HomePreparer interface {
+	AgentHomer
+	// PrepareHome writes the file into home, the new, empty configuration directory in the
+	// agent's container, right before the program starts. getenv reads the environment of
+	// the agent's container. An error that is [fs.ErrExist] is for something in home that
+	// PrepareHome did not write.
+	PrepareHome(home string, getenv func(string) string) error
+}
+
 // TranscriptLinker is an [AgentHomer] whose program writes the transcripts of its
 // sessions in a folder of its configuration directory. On a walled run, qory links that
 // folder to the place where Forager binds the run's transcript folder, the runtime

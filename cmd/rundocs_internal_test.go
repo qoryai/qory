@@ -38,6 +38,14 @@ func TestASetupPastItsLimitNamesItsStep(t *testing.T) {
 		if !ok {
 			t.Fatalf("step %d has no name", step)
 		}
+		if step == stepWalledHome {
+			// Its texts have the title of the runtime, and only a run of such a runtime has it.
+			got, want := setupPassed(step, "codex", 30*time.Minute, false).Error(), "check your cache directory's disk, or use fewer or smaller Codex skills, rules and agents\nthe run was cancelled during the write of the Codex home:\nthe steps before codex starts may take at most 30 minutes"
+			if got != want {
+				t.Errorf("step %d:\ngot  %q\nwant %q", step, got, want)
+			}
+			continue
+		}
 		for runtime, shown := range runtimes {
 			cause := "the run was cancelled during " + s.name + ":\nthe steps before " + shown + " starts may take at most 30 minutes"
 			if s.limited != "" {

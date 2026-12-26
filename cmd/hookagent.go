@@ -20,7 +20,6 @@ import (
 	"github.com/qoryai/qory/internal/compose"
 	"github.com/qoryai/qory/internal/hookrun"
 	"github.com/qoryai/qory/internal/render"
-	"github.com/qoryai/qory/internal/render/codex"
 	"github.com/qoryai/qory/internal/reviewround"
 	"github.com/qoryai/qory/internal/stack"
 )
@@ -263,13 +262,20 @@ func (h *sessionHooks) qoryRed(hook compose.Hook, cause, line string) hookrun.Re
 	return r
 }
 
-// reportMounts are mounts without the writable Codex home of a walled Codex session, see
-// [walledCodexHome], for [checkReviewReports]: that check takes the reports folder as the
-// only writable mount, and the Codex home is a new folder outside it, bound at
-// [codex.HomeInWall].
+// reportMounts are mounts without the writable home of a walled session, see
+// [walledHome], for [checkReviewReports]: that check takes the reports folder as the
+// only writable mount, and the home is a new folder outside it, bound at the folder of the
+// runtime's [render.WalledPreparer.WalledHome].
 func reportMounts(mounts []wall.Mount) []wall.Mount {
+	var homes []string
+	for _, name := range render.Names() {
+		if p, ok := walledPreparer(name, true); ok {
+			_, folder := p.WalledHome()
+			homes = append(homes, folder)
+		}
+	}
 	return slices.DeleteFunc(slices.Clone(mounts), func(m wall.Mount) bool {
-		return !m.ReadOnly && m.Target == codex.HomeInWall
+		return !m.ReadOnly && slices.Contains(homes, m.Target)
 	})
 }
 
@@ -311,7 +317,7 @@ func hookJoinSpec(p hookSpecParts, home hookHome, limit time.Duration) (runSpec,
 	s.LaunchFixed, s.LaunchDefaults, s.HarnessHome = p.launch.Fixed, p.launch.Defaults, p.launch.HarnessHome
 	s.OnVariables = p.onVariables
 	// The model key comes through the gateway's credential, which no variable carries. A
-	// deny list of * would also drop the launch's defaults, such as the Codex home.
+	// deny list of * would also drop the launch's defaults, such as a walled home.
 	s.Variables.Run, s.Variables.Machine = nil, nil
 	s.Variables.Deny = append(slices.Clone(s.Variables.Deny), p.deny...)
 	s.After, s.AfterTimeout, s.AfterResultExit = nil, 0, 0

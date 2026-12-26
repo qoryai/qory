@@ -38,8 +38,7 @@ func walledArgs(rt render.Runtime, args []string, home string) ([]string, error)
 
 // withAgentHome is the fixed variables of a walled run of a runtime that is a
 // [render.AgentHomer], with its variable, name, pointing at [preparation.AgentHome],
-// which qory run agent-env makes new and empty as the last step before the agent starts
-// when name is [preparation.EnvAgentHome], Claude Code's.
+// which qory run agent-env makes new and empty as the last step before the agent starts.
 // A fixed value wins over every other source, and the runtime's deny list leaves it in.
 func withAgentHome(fixed []string, name string) []string {
 	out := slices.DeleteFunc(slices.Clone(fixed), func(kv string) bool {

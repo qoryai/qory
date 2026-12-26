@@ -44,7 +44,7 @@ func agentHomeFree(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	t.Setenv(preparation.EnvAgentHome, preparation.AgentHome)
+	t.Setenv("CLAUDE_CONFIG_DIR", preparation.AgentHome)
 }
 
 // TestRunPrepareLeavesTheAgentHome is a dispatched walled run of Claude Code whose
@@ -85,14 +85,14 @@ func agentEnv(t *testing.T) (string, string, error) {
 func agentEnvLinking(t *testing.T, link []string, env ...string) (string, string, error) {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "kept")
-	if err := os.WriteFile(file, preparation.Kept{Always: []string{preparation.EnvAgentHome}}.File(), 0o644); err != nil {
+	if err := os.WriteFile(file, preparation.Kept{Always: []string{"CLAUDE_CONFIG_DIR"}, Runtime: preparation.Runtime{Name: "claude"}}.File(), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
 	args := slices.Concat([]string{"-test.run=^$", "--", file}, link, []string{"--", "ls", "-A", preparation.AgentHome})
 	c := exec.Command(os.Args[0], args...)
 	c.Stdout, c.Stderr, c.Dir = &stdout, &stderr, t.TempDir()
-	c.Env = append([]string{"QORY_TEST_AGENT_ENV=1", "PATH=" + os.Getenv("PATH"), preparation.EnvAgentHome + "=" + preparation.AgentHome}, env...)
+	c.Env = append([]string{"QORY_TEST_AGENT_ENV=1", "PATH=" + os.Getenv("PATH"), "CLAUDE_CONFIG_DIR=" + preparation.AgentHome}, env...)
 	err := c.Run()
 	return stdout.String(), stderr.String(), err
 }

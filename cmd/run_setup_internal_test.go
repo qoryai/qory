@@ -17,7 +17,6 @@ import (
 
 	"github.com/qoryai/qory/internal/config"
 	"github.com/qoryai/qory/internal/image"
-	"github.com/qoryai/qory/internal/preparation"
 )
 
 // TestRunStartedHasSetupForARunFromApiary holds enclose to setting
@@ -70,7 +69,7 @@ func setupSpecCut(t *testing.T, where string, wallEnv, flagEnv []string, harness
 	if err := enclose(&spec, r, wallOptions{env: flagEnv}, "", true, "/usr/local/bin/qory", t.TempDir(), t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
-	spec.Runtime, spec.LaunchFixed = rt, withAgentHome(nil, preparation.EnvAgentHome)
+	spec.Runtime, spec.LaunchFixed = rt, withAgentHome(nil, "CLAUDE_CONFIG_DIR")
 	if harness != nil {
 		harness(&spec)
 	}

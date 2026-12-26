@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/runtimeinstall"
 )
 
@@ -36,7 +38,7 @@ const (
 	stepPushChecks
 	stepSwitch
 	stepCopy
-	stepCodexHome
+	stepWalledHome
 	stepImage
 	stepStartHooks
 	stepSetupCommands
@@ -50,6 +52,7 @@ const (
 // is line 1 of that line for a run that is not dispatched. Line 1 has at most 100
 // characters with "✗ " or "qory run: ". limited is set for a step that has a separate
 // limit and does not count in [setupLimit]: what the line says may take that limit.
+// {runtime} stands for the title of the session's runtime, such as Codex.
 var setupSteps = map[prepStep]struct{ name, fix, limited string }{
 	stepNone:          {name: "the start of its setup", fix: "start the run again"},
 	stepBranchRead:    {name: "the read of the work item", fix: "check this machine's connection to the gateway, then start the run again"},
@@ -61,7 +64,7 @@ var setupSteps = map[prepStep]struct{ name, fix, limited string }{
 	stepPushChecks:    {name: "the load of the push checks", fix: "check that this machine's container engine responds, then start the run again"},
 	stepSwitch:        {name: "the switch to the work item's branch", fix: "check the disk that holds the checkout, then start the run again"},
 	stepCopy:          {name: "the copy of the checkout", fix: "make the checkout smaller, with less history, Git LFS content and .qory/artifacts"},
-	stepCodexHome:     {name: "the write of the Codex home", fix: "check your cache directory's disk, or use fewer or smaller Codex skills, rules and agents"},
+	stepWalledHome:    {name: "the write of the {runtime} home", fix: "check your cache directory's disk, or use fewer or smaller {runtime} skills, rules and agents"},
 	stepImage:         {name: "the fetch of the run's image", fix: "pull the run's image on this machine before the run, or start fewer runs at once"},
 	stepStartHooks:    {name: "the hooks at session 1's start", fix: "give the hooks at the start of session 1 shorter limits, then start the run again"},
 	stepSetupCommands: {name: "the setup commands", fix: "move slow work of the lifecycle commands in devcontainer.json into the run's image"},
@@ -91,6 +94,10 @@ func setupPassed(step prepStep, runtime string, limit time.Duration, dispatched 
 // may take limit in place of the step's.
 func setupPassedAs(step prepStep, limited, runtime string, limit time.Duration, dispatched bool) error {
 	s := setupSteps[step]
+	if rt, err := render.Lookup(runtime); err == nil {
+		title := strings.NewReplacer("{runtime}", runtimeTitle(rt))
+		s.name, s.fix = title.Replace(s.name), title.Replace(s.fix)
+	}
 	cause := fmt.Sprintf("the run was cancelled during %s:\nthe steps before %s starts may take at most %s", s.name, agentName(runtime), limitText(limit))
 	if limited != "" {
 		cause = fmt.Sprintf("the run was cancelled during %s:\n%s may take at most %s", s.name, limited, limitText(limit))

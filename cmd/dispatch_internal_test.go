@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/qoryai/qory/internal/config"
-	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/render/claude"
 )
@@ -171,7 +170,7 @@ func TestAWalledLaunchOfCodexHasNoSandboxOfItsOwn(t *testing.T) {
 // the launch's list of fixed variables unchanged.
 func TestTheAgentHomeIsAFixedVariable(t *testing.T) {
 	fixed := []string{"CODEX_HOME=/h/codex", "CLAUDE_CONFIG_DIR=/elsewhere"}
-	got := withAgentHome(fixed, preparation.EnvAgentHome)
+	got := withAgentHome(fixed, "CLAUDE_CONFIG_DIR")
 	want := []string{"CLAUDE_CONFIG_DIR=/tmp/qory-agent-home", "CODEX_HOME=/h/codex"}
 	if !slices.Equal(got, want) {
 		t.Errorf("got %q, want %q", got, want)
@@ -179,7 +178,7 @@ func TestTheAgentHomeIsAFixedVariable(t *testing.T) {
 	if fixed[1] != "CLAUDE_CONFIG_DIR=/elsewhere" {
 		t.Error("the launch's list changed")
 	}
-	if got := withAgentHome(nil, preparation.EnvAgentHome); len(got) != 1 || !strings.HasPrefix(got[0], "CLAUDE_CONFIG_DIR=") {
+	if got := withAgentHome(nil, "CLAUDE_CONFIG_DIR"); len(got) != 1 || !strings.HasPrefix(got[0], "CLAUDE_CONFIG_DIR=") {
 		t.Errorf("with no fixed variable: %q", got)
 	}
 }

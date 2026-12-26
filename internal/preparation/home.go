@@ -11,14 +11,12 @@ import (
 	"syscall"
 
 	"github.com/qoryai/qory/internal/integration"
+	"github.com/qoryai/qory/internal/render"
 )
 
-// EnvAgentHome is the variable Claude Code reads its configuration directory from: its
-// settings, CLAUDE.md, plugins, memory, .claude.json and transcripts.
-const EnvAgentHome = "CLAUDE_CONFIG_DIR"
-
-// AgentHome is the agent's configuration directory on a walled run of Claude Code, a
-// fixed path inside the container that qory owns. It is under /tmp, which an image
+// AgentHome is the agent's configuration directory on a walled run of a runtime that is a
+// [render.AgentHomer], such as Claude Code: a fixed path inside the container, which qory
+// run agent-env makes. It is under /tmp, which an image
 // usually has and any user may write, so it does not depend on the image's HOME or user;
 // it is in the container alone, so nothing of it reaches the machine or the checkout, and
 // it goes with the container.
@@ -74,12 +72,13 @@ var (
 	clonesWords = freshWords{textClonesExists, textClonesNotEmpty, textClonesParentLink, textClonesNotMade}
 )
 
-// FreshHome makes the agent's home, [AgentHome], new and empty when getenv sets
-// [EnvAgentHome] to it, as qory run does for a walled run of Claude Code, and
-// does nothing otherwise. qory run agent-env calls it last before the agent starts, after
+// FreshHome makes the agent's home, [AgentHome], new and empty when getenv sets the
+// home variable of rt, the session's runtime, to it, as qory run does for a walled run
+// of a runtime that is a [render.AgentHomer], and does nothing otherwise. qory run
+// agent-env calls it last before the agent starts, after
 // the setup commands, and it refuses anything at the home when it runs, such as a home
 // the image holds or the setup commands made. It refuses first an image with anything at a
-// system_config folder of rt, the session's runtime, whose settings there no configuration
+// system_config folder of rt, whose settings there no configuration
 // directory replaces. These checks guard against what the image and the
 // repository's files leave in place, not against a repository that acts against them:
 // the image's programs and the repository's commands run as the agent's user in the
@@ -90,15 +89,27 @@ var (
 // rules: Claude Code reads permissions.additionalDirectories when it starts, and leaves
 // out a folder that does not exist then.
 func FreshHome(getenv func(string) string, store bool, rt Runtime) error {
-	if getenv(EnvAgentHome) != AgentHome {
-		return nil
+	return freshHomeAt(getenv, AgentHome, store, TempStore, Destinations, rt)
+}
+
+// homeIsAt reports whether getenv sets the variable that rt's program reads its
+// configuration directory from, its renderer's [render.AgentHomer.AgentHomeVariable], to
+// home. It is false for a runtime whose renderer is no [render.AgentHomer].
+func homeIsAt(getenv func(string) string, rt Runtime, home string) bool {
+	r, err := render.Lookup(rt.Name)
+	if err != nil {
+		return false
 	}
-	return freshHomeAt(AgentHome, store, TempStore, Destinations, rt)
+	h, ok := r.(render.AgentHomer)
+	return ok && getenv(h.AgentHomeVariable()) == home
 }
 
 // freshHomeAt is [FreshHome] with the agent's home at home, and with store, the folders of
 // a read run at storeDir and clones.
-func freshHomeAt(home string, store bool, storeDir, clones string, rt Runtime) error {
+func freshHomeAt(getenv func(string) string, home string, store bool, storeDir, clones string, rt Runtime) error {
+	if !homeIsAt(getenv, rt, home) {
+		return nil
+	}
 	if err := agentHome(home, rt); err != nil {
 		return err
 	}
@@ -182,6 +193,36 @@ func freshFolder(path string, words freshWords) error {
 	return nil
 }
 
+// PrepareHome writes what the program of rt, the session's runtime, reads in the agent's
+// home, [AgentHome], at its start, as its renderer's [render.HomePreparer.PrepareHome]
+// writes it, and does nothing for a renderer that is none or when getenv does not set the
+// home variable of rt to the agent's home. qory run agent-env calls it after [FreshHome],
+// so the home is empty. A file already there, which a program of the image or the setup
+// commands left running wrote, stops the run, as in [FreshHome].
+func PrepareHome(getenv func(string) string, rt Runtime) error {
+	return prepareHomeAt(getenv, AgentHome, rt)
+}
+
+// prepareHomeAt is [PrepareHome] with the agent's home at home.
+func prepareHomeAt(getenv func(string) string, home string, rt Runtime) error {
+	if !homeIsAt(getenv, rt, home) {
+		return nil
+	}
+	r, err := render.Lookup(rt.Name)
+	if err != nil {
+		return err
+	}
+	p, ok := r.(render.HomePreparer)
+	if !ok {
+		return nil
+	}
+	err = p.PrepareHome(home, getenv)
+	if errors.Is(err, os.ErrExist) {
+		return fmt.Errorf(textHomeNotEmpty, integration.Printable(home))
+	}
+	return err
+}
+
 // The words of [LinkTranscripts], which qory run agent-env prints after its name. Each is
 // one format string, with the fix first.
 const (
@@ -194,13 +235,13 @@ const (
 // below HOME, the place inside where Forager binds the run's transcript folder, so the
 // program writes its transcripts into that folder of the machine. qory run agent-env
 // calls it after [FreshHome], so the check of the home finds it empty. It does nothing
-// when getenv does not set [EnvAgentHome] to the agent's home, when folder is empty, when
-// getenv sets no HOME, and when no mount is at the place or the read of the mounts
-// failed. Without a mount there, Forager binds no transcript folder for the run: the
-// program then writes its transcripts in the agent's home, and nothing the image has at
-// the place reaches the agent.
-func LinkTranscripts(getenv func(string) string, folder, under string) error {
-	if getenv(EnvAgentHome) != AgentHome {
+// when getenv does not set the home variable of rt, the session's runtime, to the agent's
+// home, when folder is empty, when getenv sets no HOME, and when no mount is at the place
+// or the read of the mounts failed. Without a mount there, Forager binds no transcript
+// folder for the run: the program then writes its transcripts in the agent's home, and
+// nothing the image has at the place reaches the agent.
+func LinkTranscripts(getenv func(string) string, folder, under string, rt Runtime) error {
+	if !homeIsAt(getenv, rt, AgentHome) {
 		return nil
 	}
 	return linkTranscripts(AgentHome, getenv("HOME"), folder, under)

@@ -10,29 +10,38 @@ import (
 
 	"github.com/qoryai/forager/session/runtimes"
 	"github.com/qoryai/forager/wall"
-	"github.com/qoryai/qory/internal/config"
 
+	"github.com/qoryai/qory/internal/config"
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/hostgit"
 	"github.com/qoryai/qory/internal/render"
-	"github.com/qoryai/qory/internal/render/codex"
 	"github.com/qoryai/qory/internal/runcopy"
 	"github.com/qoryai/qory/internal/stack"
 	"github.com/qoryai/qory/internal/ui"
 )
 
-// The folders of a walled Codex run in the run's folder, <user cache>/qory/runs/<run id>:
-// the writable Codex home, and the files and folders the run binds read-only over it.
+// walledHomeNames are the folders of the walled home of the runtime name in the run's
+// folder, <user cache>/qory/runs/<run id>: home, the writable home, such as codex-home, and
+// fixed, the files and folders the run binds read-only over it, such as codex-fixed.
 // They share no path with each other or with the copy, as Forager asks of a mount with a
 // target.
-const (
-	codexHomeName  = "codex-home"
-	codexFixedName = "codex-fixed"
-)
+func walledHomeNames(name string) (home, fixed string) { return name + "-home", name + "-fixed" }
 
-// writeWalledHome writes the read-only parts of a walled Codex run's home; a test
-// replaces it to fail partway.
-var writeWalledHome = codex.WriteWalledHome
+// writeWalledHome writes the read-only parts of a walled run's home; a test replaces it to
+// fail partway.
+var writeWalledHome = render.WalledPreparer.WriteWalledHome
+
+// walledPreparer is the renderer of a session of the runtime name that starts on a home
+// that qory writes on this machine, a [render.WalledPreparer] behind a wall, and false for
+// any other session.
+func walledPreparer(name string, walled bool) (render.WalledPreparer, bool) {
+	rt, err := render.Lookup(name)
+	if err != nil || !walled {
+		return nil, false
+	}
+	p, ok := rt.(render.WalledPreparer)
+	return p, ok
+}
 
 // systemConfig is the system_config of rt's descriptor: the folders in the wall where
 // the runtime reads its system settings, such as /etc/codex. It is none for a runtime
@@ -44,10 +53,10 @@ func systemConfig(rt runtimes.Runtime) []string {
 	return nil
 }
 
-// codexDescriptorShown is the path of this machine's descriptor of Codex, which qory
+// descriptorShown is the path of this machine's descriptor of the runtime, which qory
 // reads in place of Forager's, as a person reads it, with the home directory as ~.
-func codexDescriptorShown() string {
-	name := codex.Runtime + ".yaml"
+func descriptorShown(runtime string) string {
+	name := runtime + ".yaml"
 	dir, err := config.UserDir()
 	if err != nil || dir == "" {
 		return "~/.config/qory/" + DescriptorsDir + "/" + name
@@ -55,38 +64,39 @@ func codexDescriptorShown() string {
 	return ui.Short(filepath.Join(dir, DescriptorsDir, name), "")
 }
 
-// withCodexHome is the fixed variables and the defaults of a walled Codex run, with
-// CODEX_HOME at [codex.HomeInWall] among the fixed ones and in neither set otherwise. A
-// fixed value wins over every other source, and the runtime's deny list leaves it in.
-func withCodexHome(fixed, defaults []string) ([]string, []string) {
-	other := func(kv string) bool { return strings.HasPrefix(kv, codex.HomeVariable+"=") }
+// withWalledHome is the fixed variables and the defaults of a walled run of p, with the
+// variable of [render.WalledPreparer.WalledHome] at its folder among the fixed ones and in
+// neither set otherwise. A fixed value wins over every other source, and the runtime's
+// deny list leaves it in.
+func withWalledHome(p render.WalledPreparer, fixed, defaults []string) ([]string, []string) {
+	variable, folder := p.WalledHome()
+	other := func(kv string) bool { return strings.HasPrefix(kv, variable+"=") }
 	fixed = slices.DeleteFunc(slices.Clone(fixed), other)
 	defaults = slices.DeleteFunc(slices.Clone(defaults), other)
-	fixed = append(fixed, codex.HomeVariable+"="+codex.HomeInWall)
+	fixed = append(fixed, variable+"="+folder)
 	slices.Sort(fixed)
 	return fixed, defaults
 }
 
-// walledCodexHome makes the Codex home of a walled Codex run in root, the run's folder,
-// and returns its mounts. The writable home is the new folder codex-home, bound at
-// [codex.HomeInWall]: Codex writes its sessions, its temporary files and its state
-// database there. [codex.WriteWalledHome] writes the rest into the new folder codex-fixed,
-// from the runtime's directory of the composed home under harnessHome, and each part is
-// bound read-only at its target, one name below [codex.HomeInWall], and its folder of
-// system settings at each folder of system, the runtime's system_config, see
-// [systemConfig]. codex-fixed gets the
+// walledHome makes the home of a walled run of p in root, the run's folder, and returns its
+// mounts. The writable home is a new folder, bound at the folder of
+// [render.WalledPreparer.WalledHome]: Codex, for one, writes its sessions, its temporary
+// files and its state database there. [render.WalledPreparer.WriteWalledHome] writes the
+// rest into another new folder, see [walledHomeNames], from the runtime's directory of the
+// composed home under harnessHome. Each part is bound read-only at its target, one name
+// below the home, and its folder of system settings at each folder of system, the runtime's
+// system_config, see [systemConfig]. The folder of the read-only parts gets the
 // modes of [render.SetModes], whatever the umask was. checkout is the folder
 // the run binds as its checkout, the copy or the person's checkout, at its path; the
 // trust entries and the disabled skills of the checkout are written for that path and for
 // /workspace, where a run whose policy names its image by its reference sees it. workDir
-// is the run's working folder, at or below checkout, and each folder that a -C or --cd
-// argument in args, the run's Codex arguments, names: each gets untrusted entries at its
-// path and under /workspace, as given and with its links resolved, see
-// [startDirsInWall] and [codex.WalledRun.WorkDirs]. A run whose
-// access is read, readOnly, gets the rules of [readPlaces] of checkout and
-// parts.readDenied in rules/read-access.rules.
+// is the run's working folder, at or below checkout. It and each folder that args, the
+// run's arguments, start the program in, such as Codex's -C or --cd, get untrusted
+// entries at the folder's path and under /workspace, as given and with its links resolved,
+// see [startDirsInWall] and [render.WalledRun.WorkDirs]. A run whose access is read,
+// readOnly, gets the limits of [readPlaces] of checkout and parts.readDenied.
 //
-// The path in qory-harness-home, see [codex.WalledRun.HarnessHome], is harnessHome as it
+// The path in qory-harness-home, see [render.WalledRun.HarnessHome], is harnessHome as it
 // is: the session sees the home at that path and gets it as QORY_HARNESS_HOME. A walled
 // run binds its home at the home's path on this machine, see [enclose]. Forager gives
 // the session another path for two folders only, and no walled run has its home in
@@ -106,8 +116,9 @@ func withCodexHome(fixed, defaults []string) ([]string, []string) {
 // The second is the folder of the installed runtime, see [useInstalledRuntime]. The
 // home is one of the run's mounts, and Forager refuses a mount that is, contains or
 // lies inside that folder.
-func walledCodexHome(root, harnessHome, checkout, workDir string, args []string, readOnly bool, parts codexParts, system []string) ([]wall.Mount, error) {
-	home := filepath.Join(root, codexHomeName)
+func walledHome(p render.WalledPreparer, root, harnessHome, checkout, workDir string, args []string, readOnly bool, parts walledParts, system []string) ([]wall.Mount, error) {
+	homeName, fixedName := walledHomeNames(p.Name())
+	home := filepath.Join(root, homeName)
 	if err := os.Mkdir(home, 0o700); err != nil {
 		return nil, err
 	}
@@ -120,19 +131,19 @@ func walledCodexHome(root, harnessHome, checkout, workDir string, args []string,
 		projects = append(projects, workspaceInWall)
 	}
 	// The working folder gets the entries of -C . beside those of the arguments.
-	workDirs := startDirsInWall(checkout, workDir, append([]string{"."}, codex.StartDirs(args)...))
-	fixed := filepath.Join(root, codexFixedName)
-	binds, err := writeWalledHome(filepath.Join(harnessHome, codex.Runtime), fixed, codex.WalledRun{
+	workDirs := startDirsInWall(checkout, workDir, append([]string{"."}, p.StartDirs(args)...))
+	fixed := filepath.Join(root, fixedName)
+	binds, err := writeWalledHome(p, filepath.Join(harnessHome, p.Name()), fixed, render.WalledRun{
 		Projects:    projects,
 		Checkouts:   []string{checkout},
 		WorkDirs:    workDirs,
-		Skills:      parts.skills,
+		Skills:      parts.skills[p.Name()],
 		Access:      access,
 		Read:        readPlaces(checkout, parts.readDenied),
 		LinkRoots:   parts.sourceDirs,
 		HarnessHome: harnessHome,
 		System:      system,
-		Descriptor:  codexDescriptorShown(),
+		Descriptor:  descriptorShown(p.Name()),
 	})
 	if err != nil {
 		return nil, err
@@ -141,7 +152,8 @@ func walledCodexHome(root, harnessHome, checkout, workDir string, args []string,
 	if err := exports.HideError(render.SetModes(fixed)); err != nil {
 		return nil, err
 	}
-	mounts := []wall.Mount{{Path: home, Target: codex.HomeInWall}}
+	_, folder := p.WalledHome()
+	mounts := []wall.Mount{{Path: home, Target: folder}}
 	for _, b := range binds {
 		mounts = append(mounts, wall.Mount{Path: b.Source, ReadOnly: true, Target: b.Target})
 	}
@@ -249,15 +261,16 @@ func belowInWall(dir, p string) (string, bool) {
 	return r, ok
 }
 
-// removeCodexHome removes the folders of [walledCodexHome] from root, the folder of a
-// run's copy, when the run ends, also when the copy stays, and before each later Codex
-// session of a run. report prints a line of qory run for each folder it could not remove;
+// removeWalledHome removes the folders of [walledHome] of the runtime name from root, the
+// folder of a run's copy, when the run ends, also when the copy stays, and before each
+// later session of a run. report prints a line of qory run for each folder it could not remove;
 // stayed and err are the first such folder and its error, "" and nil when every folder went.
 // The error can name a file inside the folder, which an agent could write, so the line has
 // it quoted, see [shownRemoval].
-func removeCodexHome(root string, report func(string)) (stayed string, err error) {
-	for _, name := range []string{codexHomeName, codexFixedName} {
-		path := filepath.Join(root, name)
+func removeWalledHome(name, root string, report func(string)) (stayed string, err error) {
+	home, fixed := walledHomeNames(name)
+	for _, folder := range []string{home, fixed} {
+		path := filepath.Join(root, folder)
 		if _, err := os.Lstat(path); err != nil {
 			continue
 		}
@@ -282,8 +295,8 @@ func removalLine(path string, err error) string {
 	return fmt.Sprintf(textCopyNoRemove, exports.Value(path, false), shownRemoval(err))
 }
 
-// laterCodexHomeStop is the stop of session n of a run whose Codex home of the session
-// before, the folder stayed, could not be removed, with the removal's error err.
-func laterCodexHomeStop(n int, stayed string, err error) error {
-	return &runLineError{fmt.Errorf(textLaterCodexHome, n-1, hostgit.Shown(exports.Value(stayed, false)), n, shownRemoval(err), codeUsed)}
+// laterHomeStop is the stop of session n of a run whose walled home of the session before,
+// of p and in the folder stayed, could not be removed, with the removal's error err.
+func laterHomeStop(p render.WalledPreparer, n int, stayed string, err error) error {
+	return &runLineError{fmt.Errorf(textLaterHome, runtimeTitle(p), n-1, hostgit.Shown(exports.Value(stayed, false)), n, shownRemoval(err), codeUsed)}
 }

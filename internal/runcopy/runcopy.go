@@ -31,6 +31,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/qoryai/forager/session"
 
@@ -69,21 +70,20 @@ func New(runID string, keepOut ...string) (Dir, error) {
 	return makeDir(runID, copyTexts, keepOut)
 }
 
-// NewCodexHome makes the folder of the run with id runID as [New] does, for a walled
-// Codex run with no copy, which writes only its Codex home there; its errors name the
-// Codex home in place of the copy.
-func NewCodexHome(runID string, keepOut ...string) (Dir, error) {
-	return makeDir(runID, codexHomeTexts, keepOut)
+// NewHome makes the folder of the run with id runID as [New] does, for a walled run with no
+// copy, which writes only the home of its runtime there, as a walled Codex run does; its
+// errors name that home in place of the copy, with title, the runtime's title.
+func NewHome(runID, title string, keepOut ...string) (Dir, error) {
+	of := func(text string) string { return strings.ReplaceAll(text, "{runtime}", title) }
+	return makeDir(runID, dirTexts{of(textWalledHomeRunID), of(textWalledHomeNoCache), of(textWalledHomeOverlap), of(textWalledHomeExists)}, keepOut)
 }
 
 // dirTexts are the errors of [makeDir]: a run id that is no folder name, a failed lookup
 // of the cache folder, a folder that overlaps one of keepOut, and a folder that exists.
 type dirTexts struct{ runID, noCache, overlap, exists string }
 
-var (
-	copyTexts      = dirTexts{textRunID, textNoCache, textOverlap, textRunExists}
-	codexHomeTexts = dirTexts{textCodexHomeRunID, textCodexHomeNoCache, textCodexHomeOverlap, textCodexHomeExists}
-)
+// copyTexts are the errors of [New].
+var copyTexts = dirTexts{textRunID, textNoCache, textOverlap, textRunExists}
 
 // makeDir is [New] with the errors of texts.
 func makeDir(runID string, texts dirTexts, keepOut []string) (Dir, error) {

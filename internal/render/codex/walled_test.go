@@ -10,6 +10,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/render/codex"
 )
 
@@ -18,7 +19,7 @@ import (
 const endCheck = `/srv/harness/modules/core/hooks/end-check.sh --run "$QORY_RUN_ID" <a&b> é`
 
 // harnessHome is the path of a harness home as a session sees it, for
-// [codex.WalledRun.HarnessHome]: WriteWalledHome writes the path and reads nothing there.
+// [render.WalledRun.HarnessHome]: WriteWalledHome writes the path and reads nothing there.
 const harnessHome = "/srv/harness"
 
 // composed is a config.toml as the compose renders it: the model, a server and the
@@ -376,16 +377,16 @@ func TestWriteWalledHome(t *testing.T) {
 	if err := os.Symlink("review/SKILL.md", filepath.Join(dir, "skills", "linked.md")); err != nil {
 		t.Fatal(err)
 	}
-	binds, err := codex.WriteWalledHome(dir, files, codex.WalledRun{Projects: []string{"/workspace"}, HarnessHome: harnessHome, System: []string{"/etc/codex", "/opt/codex-system"}})
+	binds, err := codex.WriteWalledHome(dir, files, render.WalledRun{Projects: []string{"/workspace"}, HarnessHome: harnessHome, System: []string{"/etc/codex", "/opt/codex-system"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var want []codex.Bound
+	var want []render.Bound
 	for _, name := range []string{"config.toml", "hooks.json", ".env", "environments.toml", "AGENTS.override.md", "AGENTS.md", "qory-harness-home", "rules", "skills", "agents"} {
-		want = append(want, codex.Bound{Path: name, Source: filepath.Join(files, name), Target: "/var/lib/qory-codex-home/" + name, Dir: name == "rules" || name == "skills" || name == "agents"})
+		want = append(want, render.Bound{Path: name, Source: filepath.Join(files, name), Target: "/var/lib/qory-codex-home/" + name, Dir: name == "rules" || name == "skills" || name == "agents"})
 	}
-	want = append(want, codex.Bound{Path: "etc-codex", Source: filepath.Join(files, "etc-codex"), Target: "/etc/codex", Dir: true},
-		codex.Bound{Path: "etc-codex-2", Source: filepath.Join(files, "etc-codex-2"), Target: "/opt/codex-system", Dir: true})
+	want = append(want, render.Bound{Path: "etc-codex", Source: filepath.Join(files, "etc-codex"), Target: "/etc/codex", Dir: true},
+		render.Bound{Path: "etc-codex-2", Source: filepath.Join(files, "etc-codex-2"), Target: "/opt/codex-system", Dir: true})
 	if !reflect.DeepEqual(binds, want) {
 		t.Errorf("binds:\n%+v\nwant:\n%+v", binds, want)
 	}
@@ -466,7 +467,7 @@ func TestWriteWalledHomeReadsNoPlantedLogin(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := codex.WriteWalledHome(dir, files, codex.WalledRun{HarnessHome: harnessHome, System: []string{"/etc/codex"}}); err != nil {
+	if _, err := codex.WriteWalledHome(dir, files, render.WalledRun{HarnessHome: harnessHome, System: []string{"/etc/codex"}}); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"auth.json", "cloud-config-bundle-cache.json"} {
@@ -497,7 +498,7 @@ func TestWriteWalledHomeWritesThroughNoLink(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(files, "hooks.json")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := codex.WriteWalledHome(dir, files, codex.WalledRun{System: []string{"/etc/codex"}}); err == nil {
+	if _, err := codex.WriteWalledHome(dir, files, render.WalledRun{System: []string{"/etc/codex"}}); err == nil {
 		t.Fatal("WriteWalledHome wrote through a link")
 	}
 	if b, err := os.ReadFile(outside); err != nil || string(b) != "theirs\n" {
@@ -510,7 +511,7 @@ func TestWriteWalledHomeWritesThroughNoLink(t *testing.T) {
 // fix first and returns no bind, so no run starts without qory-harness-home.
 func TestWriteWalledHomeStopsWithoutThePathOfTheHarnessHome(t *testing.T) {
 	for _, home := range []string{"", "srv/harness", "/srv/harness\n/srv/other"} {
-		binds, err := codex.WriteWalledHome(t.TempDir(), filepath.Join(t.TempDir(), "fixed"), codex.WalledRun{HarnessHome: home, System: []string{"/etc/codex"}})
+		binds, err := codex.WriteWalledHome(t.TempDir(), filepath.Join(t.TempDir(), "fixed"), render.WalledRun{HarnessHome: home, System: []string{"/etc/codex"}})
 		if err == nil || !strings.HasPrefix(err.Error(), "Give --home an absolute path, with no line break in it or in the checkout folder's name.\n  ") || binds != nil {
 			t.Errorf("the home %q: %v, %v, want the refusal and no bind", home, binds, err)
 		}
@@ -523,7 +524,7 @@ func TestWriteWalledHomeStopsWithoutThePathOfTheHarnessHome(t *testing.T) {
 // the harness's hooks.
 func TestWriteWalledHomeStopsWithoutASystemFolder(t *testing.T) {
 	files := filepath.Join(t.TempDir(), "fixed")
-	binds, err := codex.WriteWalledHome(t.TempDir(), files, codex.WalledRun{HarnessHome: harnessHome, Descriptor: "~/.config/qory/runtimes/codex.yaml"})
+	binds, err := codex.WriteWalledHome(t.TempDir(), files, render.WalledRun{HarnessHome: harnessHome, Descriptor: "~/.config/qory/runtimes/codex.yaml"})
 	want := "Add a system_config folder, such as /etc/codex, to ~/.config/qory/runtimes/codex.yaml.\n  A walled Codex run puts the harness's hooks there, and the descriptor lists none."
 	if err == nil || err.Error() != want || binds != nil {
 		t.Errorf("no system folder: %v, %v, want %q and no bind", binds, err, want)
@@ -607,7 +608,7 @@ func TestWriteWalledHomeLeavesNoCwdTrusted(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			files := filepath.Join(t.TempDir(), "fixed")
-			run := codex.WalledRun{Projects: []string{c.checkout, "/workspace"}, Checkouts: []string{c.checkout}, WorkDirs: c.workDirs, HarnessHome: harnessHome, System: []string{"/etc/codex"}}
+			run := render.WalledRun{Projects: []string{c.checkout, "/workspace"}, Checkouts: []string{c.checkout}, WorkDirs: c.workDirs, HarnessHome: harnessHome, System: []string{"/etc/codex"}}
 			if _, err := codex.WriteWalledHome(t.TempDir(), files, run); err != nil {
 				t.Fatal(err)
 			}
@@ -652,7 +653,7 @@ func TestWriteWalledHomeCopiesALinkedSkillFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	files := filepath.Join(t.TempDir(), "fixed")
-	if _, err := codex.WriteWalledHome(dir, files, codex.WalledRun{LinkRoots: []string{module}, HarnessHome: harnessHome, System: []string{"/etc/codex"}}); err != nil {
+	if _, err := codex.WriteWalledHome(dir, files, render.WalledRun{LinkRoots: []string{module}, HarnessHome: harnessHome, System: []string{"/etc/codex"}}); err != nil {
 		t.Fatal(err)
 	}
 	p := filepath.Join(files, "skills", "review", "SKILL.md")
@@ -662,7 +663,7 @@ func TestWriteWalledHomeCopiesALinkedSkillFile(t *testing.T) {
 	if b, err := os.ReadFile(p); err != nil || string(b) != "module text\n" {
 		t.Errorf("SKILL.md %q %v, want the module's text", b, err)
 	}
-	_, err := codex.WriteWalledHome(dir, filepath.Join(t.TempDir(), "fixed"), codex.WalledRun{System: []string{"/etc/codex"}})
+	_, err := codex.WriteWalledHome(dir, filepath.Join(t.TempDir(), "fixed"), render.WalledRun{System: []string{"/etc/codex"}})
 	if err == nil || !strings.HasPrefix(err.Error(), "Remove the link `skills/review/SKILL.md` from the harness.\n  It leads to `") {
 		t.Errorf("WriteWalledHome with no link root: %v, want the refusal of the link", err)
 	}

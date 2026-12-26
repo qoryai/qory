@@ -21,7 +21,7 @@ import (
 func TestALaterCodexHomeStopQuotesTheRemovalError(t *testing.T) {
 	const home = "/runs/r1/codex-home"
 	inner := &fs.PathError{Op: "unlinkat", Path: home + "/odd\n\x1b[31mname", Err: syscall.EACCES}
-	err := laterCodexHomeStop(2, home, fmt.Errorf("check that you can read and write %s: %w", home, inner))
+	err := laterHomeStop(codexPreparer(t), 2, home, fmt.Errorf("check that you can read and write %s: %w", home, inner))
 	want := "Remove the Codex home of session 1 by hand, then take the work item in again.\n" +
 		"  qory could not remove " + home + " before session 2: " +
 		strconv.Quote("check that you can read and write "+home+": unlinkat "+home+"/odd\n\x1b[31mname: permission denied") + codeUsed
@@ -66,7 +66,7 @@ func TestWalledCodexHomeLeavesTheWorkingFolderUntrusted(t *testing.T) {
 		t.Fatal(err)
 	}
 	work := filepath.Join(checkout, "sub")
-	if _, err := walledCodexHome(root, filepath.Join(base, "home"), checkout, work, nil, false, codexParts{}, []string{"/etc/codex"}); err != nil {
+	if _, err := walledHome(codexPreparer(t), root, filepath.Join(base, "home"), checkout, work, nil, false, walledParts{}, []string{"/etc/codex"}); err != nil {
 		t.Fatal(err)
 	}
 	var config struct {
@@ -74,7 +74,7 @@ func TestWalledCodexHomeLeavesTheWorkingFolderUntrusted(t *testing.T) {
 			TrustLevel string `toml:"trust_level"`
 		}
 	}
-	if _, err := toml.DecodeFile(filepath.Join(root, codexFixedName, "config.toml"), &config); err != nil {
+	if _, err := toml.DecodeFile(filepath.Join(root, "codex-fixed", "config.toml"), &config); err != nil {
 		t.Fatal(err)
 	}
 	for _, p := range []string{checkout, workspaceInWall, work, workspaceInWall + "/sub"} {
@@ -155,7 +155,7 @@ func TestWalledCodexHomeLeavesStartDirsUntrusted(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := []string{"exec", "-C", "a", "--cd=../other", "--", "-C", "never", "$explore x"}
-	if _, err := walledCodexHome(root, filepath.Join(base, "home"), checkout, checkout, args, false, codexParts{}, []string{"/etc/codex"}); err != nil {
+	if _, err := walledHome(codexPreparer(t), root, filepath.Join(base, "home"), checkout, checkout, args, false, walledParts{}, []string{"/etc/codex"}); err != nil {
 		t.Fatal(err)
 	}
 	var config struct {
@@ -163,7 +163,7 @@ func TestWalledCodexHomeLeavesStartDirsUntrusted(t *testing.T) {
 			TrustLevel string `toml:"trust_level"`
 		}
 	}
-	if _, err := toml.DecodeFile(filepath.Join(root, codexFixedName, "config.toml"), &config); err != nil {
+	if _, err := toml.DecodeFile(filepath.Join(root, "codex-fixed", "config.toml"), &config); err != nil {
 		t.Fatal(err)
 	}
 	for _, p := range []string{filepath.Join(checkout, "a"), "/workspace/a", filepath.Join(base, "other"), "/other"} {
@@ -196,7 +196,7 @@ func TestWalledCodexHomeLeavesALinkedWorkingFolderUntrusted(t *testing.T) {
 		t.Fatal(err)
 	}
 	work := filepath.Join(checkout, "ln", "inner")
-	if _, err := walledCodexHome(root, filepath.Join(base, "home"), checkout, work, nil, false, codexParts{}, []string{"/etc/codex"}); err != nil {
+	if _, err := walledHome(codexPreparer(t), root, filepath.Join(base, "home"), checkout, work, nil, false, walledParts{}, []string{"/etc/codex"}); err != nil {
 		t.Fatal(err)
 	}
 	var config struct {
@@ -204,7 +204,7 @@ func TestWalledCodexHomeLeavesALinkedWorkingFolderUntrusted(t *testing.T) {
 			TrustLevel string `toml:"trust_level"`
 		}
 	}
-	if _, err := toml.DecodeFile(filepath.Join(root, codexFixedName, "config.toml"), &config); err != nil {
+	if _, err := toml.DecodeFile(filepath.Join(root, "codex-fixed", "config.toml"), &config); err != nil {
 		t.Fatal(err)
 	}
 	for _, p := range []string{work, filepath.Join(checkout, "pkg", "inner"), "/workspace/ln/inner", "/workspace/pkg/inner"} {

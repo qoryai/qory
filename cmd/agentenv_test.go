@@ -60,7 +60,8 @@ func TestAgentEnvStartsTheLaunchAsGiven(t *testing.T) {
 // hooks, in place of the launch's --settings; the file's folder is mounted read-only
 // and holds the names Forager sets and the run's --env, and goes once the run is over.
 // The run is not from Qory Apiary, so the file does not keep QORY_RUN_API, and the image's
-// value of it does not reach the agent.
+// value of it does not reach the agent, nor does its value of a variable that wall.ca_trust
+// lists, since the run has no authority.
 func TestAWalledRunThroughAgentEnv(t *testing.T) {
 	defer cmd.StartThroughAgentEnv()()
 	root := newCheckout(t)
@@ -82,7 +83,7 @@ exec `+docker+` "$@"
 	if err := os.Chmod(logging, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml"), "wall:\n  adapter: docker\n  image: example.com/agent:1\n  command: "+logging+"\n  helper: "+staticELF(t)+"\n  user: \"1000:1000\"\n")
+	writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml"), "wall:\n  adapter: docker\n  image: example.com/agent:1\n  command: "+logging+"\n  helper: "+staticELF(t)+"\n  user: \"1000:1000\"\n  ca_trust: [{encoding: pem, variable: TOOL_CA_FILE}]\n")
 	t.Setenv("QORY_RUN_KEY", "")
 	// The agent gets AGENT_FLAG_NAMED as FLAG_NAMED, the name the file keeps.
 	t.Setenv("AGENT_FLAG_NAMED", "goes in")
@@ -102,7 +103,7 @@ exec `+docker+` "$@"
 		"/qory/runtime/claude/bin/claude --settings "+runs,
 		"/settings.json -p hi",
 		"kept: HTTP_PROXY\n", "kept: QORY_RUN_ID\n", "kept: QORY_RUN_SOCKET\n", "kept: ANTHROPIC_API_KEY\n",
-		"kept: FLAG_NAMED\n", "kept: ca SSL_CERT_FILE\n",
+		"kept: FLAG_NAMED\n", "kept: ca SSL_CERT_FILE\n", "kept: ca TOOL_CA_FILE\n",
 		"kept: CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC\n", "kept: CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL\n",
 	)
 	lacks(t, lines, "kept: AGENT_")
@@ -124,7 +125,7 @@ exec `+docker+` "$@"
 	if err != nil {
 		t.Fatal(err)
 	}
-	lacks(t, agentEnvSees(t, kept, "QORY_RUN_API=http://image.example/v1/runs/1"), "QORY_RUN_API")
+	lacks(t, agentEnvSees(t, kept, "QORY_RUN_API=http://image.example/v1/runs/1", "TOOL_CA_FILE=/etc/image.pem"), "QORY_RUN_API", "TOOL_CA_FILE")
 }
 
 // TestAWalledRunWithARunAPIKeepsItForTheAgent is a walled run with a run API, started

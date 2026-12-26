@@ -20,10 +20,11 @@ import (
 // mountFlags are the flags each RUN gets with env= on a secret mount, as one text.
 const mountFlags = "--mount=type=secret,id=qory_ca,target=/run/qory/ca.pem,mode=0444" +
 	" --mount=type=secret,id=qory_ca_path_1,env=SSL_CERT_FILE" +
-	" --mount=type=secret,id=qory_ca_path_2,env=CURL_CA_BUNDLE" +
-	" --mount=type=secret,id=qory_ca_path_3,env=REQUESTS_CA_BUNDLE" +
-	" --mount=type=secret,id=qory_ca_path_4,env=NODE_EXTRA_CA_CERTS" +
-	" --mount=type=secret,id=qory_ca_path_5,env=GIT_SSL_CAINFO"
+	" --mount=type=secret,id=qory_ca_path_2,env=GIT_SSL_CAINFO" +
+	" --mount=type=secret,id=qory_ca_path_3,env=NODE_EXTRA_CA_CERTS" +
+	" --mount=type=secret,id=qory_ca_path_4,env=REQUESTS_CA_BUNDLE" +
+	" --mount=type=secret,id=qory_ca_path_5,env=CURL_CA_BUNDLE" +
+	" --mount=type=secret,id=qory_ca_path_6,env=AWS_CA_BUNDLE"
 
 // shimBuild is the build.sh of the fake devcontainer: as devcontainer build 0.89.0 does,
 // it runs each docker command through --docker-path, docker when it has none, and writes
@@ -120,7 +121,7 @@ readlink "$certs/docker" > `+f.dir+`/link
 		}
 	}
 	secrets := "--secret id=qory_ca,src=" + certs + "/ca.pem"
-	for i := 1; i <= 5; i++ {
+	for i := 1; i <= 6; i++ {
 		secrets += " --secret id=qory_ca_path_" + string(rune('0'+i)) + ",src=" + certs + "/ca-path"
 	}
 	if len(buildx) != 3 || buildx[0] != "buildx version" || buildx[1] != "-v" ||
@@ -131,7 +132,7 @@ readlink "$certs/docker" > `+f.dir+`/link
 	if got := f.read("buildx-dockerfile"); got != want {
 		t.Errorf("buildx build read\n%s\nwant\n%s", got, want)
 	}
-	if f.read("secret-qory_ca") != pem || f.read("secret-qory_ca_path_1") != "/run/qory/ca.pem" || f.read("secret-qory_ca_path_5") != "/run/qory/ca.pem" {
+	if f.read("secret-qory_ca") != pem || f.read("secret-qory_ca_path_1") != "/run/qory/ca.pem" || f.read("secret-qory_ca_path_6") != "/run/qory/ca.pem" {
 		t.Errorf("the secrets are %q and %q", f.read("secret-qory_ca"), f.read("secret-qory_ca_path_1"))
 	}
 	tools := ""
@@ -236,6 +237,25 @@ func TestBuildRefusesAFrontendWithoutSecretMounts(t *testing.T) {
 	}
 	if got := f.read("buildx-dockerfile"); !strings.Contains(got, "\nARG SSL_CERT_FILE\n") || !strings.Contains(got, "RUN --mount=type=secret,id=qory_ca,target=/run/qory/ca.pem,mode=0444 echo one") {
 		t.Errorf("buildx build read\n%s", got)
+	}
+}
+
+// TestBuildSetsAnAddedCertificateVariable is a deployment's variable that the wall set to
+// the run's bundle: each RUN step gets it beside Forager's, and an image that keeps the
+// mount's path in it is refused. A variable set to another path is none of them.
+func TestBuildSetsAnAddedCertificateVariable(t *testing.T) {
+	o, _, f := certsBuild(t, dockerfileConfig, "FROM example.com/acme/base:1\nRUN echo one\n", io.Discard)
+	o.Env = append(o.Env, "MY_TOOLS_CA="+o.CABundle, "OTHER_TOOLS_CA=/etc/other.pem")
+	if _, err := prebuild.Build(t.Context(), o); err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	want := "RUN " + mountFlags + " --mount=type=secret,id=qory_ca_path_7,env=MY_TOOLS_CA echo one\n"
+	if got := f.read("buildx-dockerfile"); !strings.Contains(got, want) {
+		t.Errorf("buildx build read\n%s\nwant\n%s", got, want)
+	}
+	f.set(t, "config", `{"Entrypoint":null,"Cmd":["/bin/sh"],"Env":["PATH=/usr/bin","MY_TOOLS_CA=/run/qory/ca.pem"]}`)
+	if _, err := prebuild.Build(t.Context(), o); err == nil || !strings.HasPrefix(err.Error(), "remove the ENV lines that set MY_TOOLS_CA to a path under /run/qory/") {
+		t.Errorf("Build of an image that keeps the path: %v", err)
 	}
 }
 

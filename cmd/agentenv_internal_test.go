@@ -42,7 +42,7 @@ func TestTheAgentEnvKeepsTheNamesForagerSets(t *testing.T) {
 		t.Fatal(err)
 	}
 	var said []string
-	spec := runSpec{OpenSpec: session.OpenSpec{Wall: &wall.Docker{}}, SessionSpec: session.SessionSpec{Runtime: rt, Command: "sh", Args: []string{"--settings", "/h/claude/settings.json", "-p", "two words"}, HarnessHome: "/h", LaunchFixed: withAgentHome(nil, preparation.EnvAgentHome), Mounts: []wall.Mount{{Path: "/work"}}}}
+	spec := runSpec{OpenSpec: session.OpenSpec{Wall: &wall.Docker{}}, SessionSpec: session.SessionSpec{Runtime: rt, Command: "sh", Args: []string{"--settings", "/h/claude/settings.json", "-p", "two words"}, HarnessHome: "/h", LaunchFixed: withAgentHome(nil, "CLAUDE_CONFIG_DIR"), Mounts: []wall.Mount{{Path: "/work"}}}}
 	done, err := wrapAgentEnv(&spec, false, transcriptLink{}, func(line string) { said = append(said, line) })
 	if err != nil {
 		t.Fatal(err)
@@ -74,7 +74,7 @@ func TestTheAgentEnvKeepsTheNamesForagerSets(t *testing.T) {
 	if strings.Contains(string(data), "QORY_RUN_SYSTEM") || strings.Contains(string(data), "ALL_PROXY") {
 		t.Errorf("the file keeps a name nothing set yet:\n%s", data)
 	}
-	for _, line := range []string{"prefix CLAUDE_", "prefix ANTHROPIC_", "deny BUN_OPTIONS", "system /etc/claude-code", "title Claude Code"} {
+	for _, line := range []string{"prefix CLAUDE_", "prefix ANTHROPIC_", "deny BUN_OPTIONS", "system /etc/claude-code", "runtime claude", "title Claude Code"} {
 		if !strings.Contains("\n"+string(data), "\n"+line+"\n") {
 			t.Errorf("the file lacks Claude Code's %s:\n%s", line, data)
 		}
@@ -123,7 +123,7 @@ func TestTheAgentEnvKeepsTheNameTheAgentGets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec := runSpec{OpenSpec: session.OpenSpec{Wall: &wall.Docker{}}, SessionSpec: session.SessionSpec{Runtime: rt, Command: "sh", HarnessHome: "/h", LaunchFixed: withAgentHome(nil, preparation.EnvAgentHome), Mounts: []wall.Mount{{Path: "/work"}}}}
+	spec := runSpec{OpenSpec: session.OpenSpec{Wall: &wall.Docker{}}, SessionSpec: session.SessionSpec{Runtime: rt, Command: "sh", HarnessHome: "/h", LaunchFixed: withAgentHome(nil, "CLAUDE_CONFIG_DIR"), Mounts: []wall.Mount{{Path: "/work"}}}}
 	done, err := wrapAgentEnv(&spec, false, transcriptLink{}, func(line string) { t.Errorf("said %q", line) })
 	if err != nil {
 		t.Fatal(err)
@@ -171,7 +171,7 @@ func TestTheAgentEnvKeepsTheDefaultModelProviderCredentialsEndpoint(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec := runSpec{OpenSpec: session.OpenSpec{Wall: &wall.Docker{}}, SessionSpec: session.SessionSpec{Runtime: rt, Command: "sh", Args: []string{"-p", "two words"}, HarnessHome: "/h", LaunchFixed: withAgentHome(nil, preparation.EnvAgentHome)}}
+	spec := runSpec{OpenSpec: session.OpenSpec{Wall: &wall.Docker{}}, SessionSpec: session.SessionSpec{Runtime: rt, Command: "sh", Args: []string{"-p", "two words"}, HarnessHome: "/h", LaunchFixed: withAgentHome(nil, "CLAUDE_CONFIG_DIR")}}
 	done, err := wrapAgentEnv(&spec, false, transcriptLink{}, func(line string) { t.Errorf("said %q", line) })
 	if err != nil {
 		t.Fatal(err)
@@ -217,7 +217,7 @@ func TestTheAgentEnvLinksClaudeCodesTranscripts(t *testing.T) {
 		t.Errorf("a renderer with no transcript folder gets %+v", got)
 	}
 
-	spec := runSpec{OpenSpec: session.OpenSpec{Wall: &wall.Docker{}}, SessionSpec: session.SessionSpec{Runtime: rt, Command: "sh", Args: []string{"-p", "two words"}, LaunchFixed: withAgentHome(nil, preparation.EnvAgentHome)}}
+	spec := runSpec{OpenSpec: session.OpenSpec{Wall: &wall.Docker{}}, SessionSpec: session.SessionSpec{Runtime: rt, Command: "sh", Args: []string{"-p", "two words"}, LaunchFixed: withAgentHome(nil, "CLAUDE_CONFIG_DIR")}}
 	done, err := wrapAgentEnv(&spec, false, link, func(line string) { t.Errorf("said %q", line) })
 	if err != nil {
 		t.Fatal(err)
@@ -326,7 +326,7 @@ rules:
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := preparation.Runtime{Title: "Gemini CLI", SystemConfig: []string{"/etc/gemini-cli"}}
+	want := preparation.Runtime{Name: "gemini", Title: "Gemini CLI", SystemConfig: []string{"/etc/gemini-cli"}}
 	want.Env.Prefixes, want.Env.Denies = []string{"GEMINI_"}, []string{"GOOGLE_GEMINI_BASE_URL"}
 	if !reflect.DeepEqual(kept.Runtime, want) {
 		t.Errorf("the verb reads the runtime %+v, want %+v", kept.Runtime, want)

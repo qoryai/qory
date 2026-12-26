@@ -462,6 +462,7 @@ wall:
   images: {qak_img: {ref: "example/img:1"}}
   env: [QAK_E, PLAIN_E]
   ca_env: [QRK_CA]
+  ca_trust: [{encoding: pem, variable: QRK_TRUST}, {encoding: pem, path: /opt/plain.pem}]
   step_file_env: [QRK_STEP, PLAIN_STEP]
 `)
 	r, err := config.LoadForager()
@@ -483,6 +484,7 @@ wall:
 		"wall.image":                              accessKeyPhrase + " (wall.images." + accessKeyPhrase + ")",
 		"wall.env":                                accessKeyPhrase + ", PLAIN_E",
 		"wall.ca_env":                             runKeyPhrase,
+		"wall.ca_trust":                           "pem " + runKeyPhrase + ", pem /opt/plain.pem",
 		"wall.step_file_env":                      runKeyPhrase + ", PLAIN_STEP",
 	} {
 		if got[key] != value {

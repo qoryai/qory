@@ -71,11 +71,12 @@ const (
 var cliDockerfiles = []string{"Dockerfile-with-features", "Dockerfile.extended"}
 
 // shimFile is what [shimSettings] holds: the docker program the shim runs, the path the
-// build would have run, and the files of [certsArgs].
+// build would have run, and the files and the variables of [certsArgs].
 type shimFile struct {
-	Docker string `json:"docker"`
-	Bundle string `json:"bundle"`
-	Path   string `json:"path"`
+	Docker string   `json:"docker"`
+	Bundle string   `json:"bundle"`
+	Path   string   `json:"path"`
+	Names  []string `json:"names"`
 }
 
 // Shim runs the docker shim when argv, a process's arguments, starts a program by an
@@ -194,7 +195,7 @@ func shimArgs(args []string, s shimFile, dir, tmp string) ([]string, error) {
 	if form == formNone {
 		return nil, configRefused(oldFrontend(where, integration.Printable(ref)))
 	}
-	rewritten, err := addMounts(data, form)
+	rewritten, err := addMounts(data, form, s.Names)
 	if errors.Is(err, errUnmounted) {
 		return nil, configRefused(err)
 	}
@@ -206,7 +207,7 @@ func shimArgs(args []string, s shimFile, dir, tmp string) ([]string, error) {
 		return nil, fmt.Errorf(textShimWrite, integration.Printable(reason(err)))
 	}
 	rest[at] = prefix + out
-	next := append([]string{"buildx", "build"}, certsArgs(form, s.Bundle, s.Path)...)
+	next := append([]string{"buildx", "build"}, certsArgs(form, s.Names, s.Bundle, s.Path)...)
 	return append(next, rest...), nil
 }
 

@@ -26,6 +26,7 @@ import (
 	"github.com/qoryai/forager/mask"
 	"github.com/qoryai/forager/policy"
 	"github.com/qoryai/forager/session"
+	"github.com/qoryai/forager/wall"
 	"gopkg.in/yaml.v3"
 
 	"github.com/qoryai/qory/internal/exports"
@@ -395,6 +396,10 @@ type ForagerWall struct {
 	// the gateway makes an authority for the run: in the container, or on this machine
 	// for a run without a wall. Nil means Forager's defaults.
 	CAEnv []string
+	// CATrust are the trust stores this machine adds to Forager's for a walled run, as
+	// the file writes them: a file of the image, or a variable beside CAEnv's. The wall
+	// checks them as a run starts.
+	CATrust []wall.TrustStore
 	// StepFileEnv lists the variables that point at a CI job's step files, which a CI
 	// step writes to pass values to the job's next steps or to its summary, beside
 	// GitHub Actions' five that qory run always protects. Nil adds none.
@@ -528,6 +533,9 @@ type foragerFile struct {
 		// ImagesAllow is read as a node, so an entry that is neither a string nor a
 		// mapping is refused by its index.
 		ImagesAllow yaml.Node `yaml:"images_allow,omitempty"`
+
+		// CATrust is read into Forager's type, whose fields are the keys in lower case.
+		CATrust []wall.TrustStore `yaml:"ca_trust,omitempty"`
 	} `yaml:"wall,omitempty"`
 	Pool *poolSection `yaml:"pool,omitempty"`
 	// Mask is the mask section. Shapes is read as a node, so each key shape is read
@@ -915,6 +923,7 @@ func LoadForagerIn(dir string) (*Forager, error) {
 			}
 			r.Wall.CAEnv = append(r.Wall.CAEnv, name)
 		}
+		r.Wall.CATrust = w.CATrust
 		notStepFileEnv := func(i, _ int) error {
 			return exports.Refuse(fmt.Sprintf("Set wall.step_file_env[%d] to a variable's name.", i), "The entry is not one.", "wall.step_file_env is in "+exports.HidePath(path)+".")
 		}
@@ -2089,6 +2098,17 @@ func (r *Forager) Rows() []Row {
 		}
 		if len(r.Wall.CAEnv) > 0 {
 			rows = append(rows, Row{"wall.ca_env", strings.Join(shownNames(r.Wall.CAEnv), ", "), origin})
+		}
+		if len(r.Wall.CATrust) > 0 {
+			var stores []string
+			for _, s := range r.Wall.CATrust {
+				at := exports.Value(s.Path, false)
+				if s.Path == "" {
+					at = accesskey.ShownName(s.Variable, false)
+				}
+				stores = append(stores, exports.Value(s.Encoding, false)+" "+at)
+			}
+			rows = append(rows, Row{"wall.ca_trust", strings.Join(stores, ", "), origin})
 		}
 		if len(r.Wall.StepFileEnv) > 0 {
 			rows = append(rows, Row{"wall.step_file_env", strings.Join(shownNames(r.Wall.StepFileEnv), ", "), origin})

@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/qoryai/forager/wall"
+
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/integration"
 )
@@ -52,19 +54,21 @@ var ProxyEnv = []string{
 	"http_proxy", "https_proxy", "no_proxy", "all_proxy",
 }
 
-// CAEnv are the variables that name the certificate authorities a program trusts.
-var CAEnv = []string{"SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"}
+// CAEnv are the variables that name the certificate authorities a program trusts:
+// Forager's [wall.DefaultCAEnv], and SSL_CERT_DIR, which names a folder and so is not
+// among them.
+var CAEnv = append([]string{"SSL_CERT_DIR"}, wall.DefaultCAEnv...)
 
-// allowed is the entries of env [AllowedEnv] names, in the order of env; a variable env
-// sets twice keeps its last value, as a process reads it. Behind a wall, a proxy
-// variable's value is as [ProxyValue] has it, so no program gets a proxy's user name or
-// password. Elsewhere a proxy variable whose value may carry user information, as
-// [carriesUser] has it, holds a secret of the machine's proxy, which the build does not
-// pass on. A value left out is left out, and its name is in withheld, once.
-func allowed(env []string, walled bool) (out, withheld []string) {
+// allowed is the entries of env [AllowedEnv] or ca, the names of [caNames], has, in the
+// order of env; a variable env sets twice keeps its last value, as a process reads it.
+// Behind a wall, a proxy variable's value is as [ProxyValue] has it, so no program gets a
+// proxy's user name or password. Elsewhere a proxy variable whose value may carry user
+// information, as [carriesUser] has it, holds a secret of the machine's proxy, which the
+// build does not pass on. A value left out is left out, and its name is in withheld, once.
+func allowed(env []string, walled bool, ca []string) (out, withheld []string) {
 	for _, kv := range env {
 		name, value, ok := strings.Cut(kv, "=")
-		if !ok || !slices.Contains(AllowedEnv, name) {
+		if !ok || !slices.Contains(AllowedEnv, name) && !slices.Contains(ca, name) {
 			continue
 		}
 		if slices.Contains(ProxyEnv, name) {

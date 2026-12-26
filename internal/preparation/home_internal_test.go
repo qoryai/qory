@@ -6,7 +6,68 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/qoryai/forager/session/runtimes"
+
+	"github.com/qoryai/qory/internal/render"
+	_ "github.com/qoryai/qory/internal/render/claude"
 )
+
+// claudeRuntime is the session's runtime of a run of Claude Code, whose renderer reads
+// its configuration directory from CLAUDE_CONFIG_DIR.
+var claudeRuntime = Runtime{Name: "claude", Title: "Claude Code"}
+
+// otherHomer is a runtime that reads its configuration directory from OTHER_HOME.
+type otherHomer struct{ render.Runtime }
+
+// Name is other.
+func (otherHomer) Name() string { return "other" }
+
+// AgentHomeVariable is OTHER_HOME.
+func (otherHomer) AgentHomeVariable() string { return "OTHER_HOME" }
+
+// TestFreshHomeReadsTheVariableOfTheRuntime is the agent's home of a runtime other than
+// Claude Code: made when the variable of that runtime's renderer is at the home, and not
+// for a value of CLAUDE_CONFIG_DIR.
+func TestFreshHomeReadsTheVariableOfTheRuntime(t *testing.T) {
+	render.Register(otherHomer{})
+	for _, c := range []struct {
+		runtime, variable string
+		made              bool
+	}{
+		{"other", "OTHER_HOME", true},
+		{"other", "CLAUDE_CONFIG_DIR", false},
+		{"claude", "CLAUDE_CONFIG_DIR", true},
+	} {
+		home := filepath.Join(realTemp(t), "qory-agent-home")
+		getenv := func(name string) string {
+			if name == c.variable {
+				return home
+			}
+			return ""
+		}
+		if err := freshHomeAt(getenv, home, false, "", "", Runtime{Name: c.runtime}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Lstat(home); (err == nil) != c.made {
+			t.Errorf("%s with %s at the home: made %v, want %v", c.runtime, c.variable, err == nil, c.made)
+		}
+	}
+}
+
+// envFor is a getenv with CLAUDE_CONFIG_DIR at home and ANTHROPIC_API_KEY at key, or
+// unset when key is empty.
+func envFor(home, key string) func(string) string {
+	return func(name string) string {
+		switch name {
+		case "CLAUDE_CONFIG_DIR":
+			return home
+		case "ANTHROPIC_API_KEY":
+			return key
+		}
+		return ""
+	}
+}
 
 // realTemp is a temporary directory by its real path, so no folder above it is a link,
 // as on a machine whose temporary directory is under one.
@@ -134,17 +195,69 @@ func TestFreshHomeIsOnlyForTheAgentHome(t *testing.T) {
 	other := filepath.Join(realTemp(t), "home")
 	for _, v := range []string{"", other, AgentHome + "/"} {
 		getenv := func(name string) string {
-			if name == EnvAgentHome {
+			if name == "CLAUDE_CONFIG_DIR" {
 				return v
 			}
 			return ""
 		}
-		if err := FreshHome(getenv, true, Runtime{}); err != nil {
+		if err := FreshHome(getenv, true, claudeRuntime); err != nil {
 			t.Errorf("CLAUDE_CONFIG_DIR=%q: %v", v, err)
 		}
 	}
 	if _, err := os.Lstat(other); !os.IsNotExist(err) {
 		t.Errorf("another CLAUDE_CONFIG_DIR was made: %v", err)
+	}
+}
+
+// TestPrepareHomeIsTheRenderers is the agent's home after the renderer of the session's
+// runtime prepared it: Claude Code's has .claude.json, and the home of a runtime whose
+// renderer prepares none, or of a run whose CLAUDE_CONFIG_DIR is elsewhere, stays empty.
+func TestPrepareHomeIsTheRenderers(t *testing.T) {
+	render.Register(otherHomer{})
+	for name, c := range map[string]struct {
+		rt    Runtime
+		at    string
+		wrote bool
+	}{
+		"Claude Code":       {claudeRuntime, "", true},
+		"another runtime":   {Runtime{Name: "other"}, "", false},
+		"another directory": {claudeRuntime, "-other", false},
+	} {
+		home := filepath.Join(realTemp(t), "qory-agent-home")
+		if err := freshHome(home); err != nil {
+			t.Fatal(err)
+		}
+		env := envFor(home+c.at, runtimes.Placeholder)
+		getenv := func(name string) string {
+			if name == "OTHER_HOME" {
+				return home
+			}
+			return env(name)
+		}
+		if err := prepareHomeAt(getenv, home, c.rt); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if _, err := os.Lstat(filepath.Join(home, ".claude.json")); (err == nil) != c.wrote {
+			t.Errorf("%s: .claude.json written %v, want %v", name, err == nil, c.wrote)
+		}
+	}
+}
+
+// TestPrepareHomeRefusesAFileThere is .claude.json in the home before it is prepared, as
+// a program the image or the setup commands left running may write it: the run stops with
+// the line of a home that held something.
+func TestPrepareHomeRefusesAFileThere(t *testing.T) {
+	home := filepath.Join(realTemp(t), "qory-agent-home")
+	if err := freshHome(home); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := prepareHomeAt(envFor(home, runtimes.Placeholder), home, claudeRuntime)
+	want := "leave no program running that writes into " + home + "\n  The agent's home held something once qory made it, so the run does not start; a program that the image or the setup commands started can write there"
+	if err == nil || err.Error() != want {
+		t.Errorf("err %v\nwant %s", err, want)
 	}
 }
 
@@ -219,12 +332,12 @@ func TestReadFoldersMakesTheStoreAndTheClones(t *testing.T) {
 // files and the folder of the clones are each new, empty and of mode 0700; without it,
 // only the home is made.
 func TestFreshHomeMakesTheReadFoldersWithStore(t *testing.T) {
-	rt := Runtime{Title: "Claude Code", SystemConfig: []string{filepath.Join(realTemp(t), "claude-code")}}
+	rt := Runtime{Name: "claude", Title: "Claude Code", SystemConfig: []string{filepath.Join(realTemp(t), "claude-code")}}
 	for _, store := range []bool{true, false} {
 		t.Run(fmt.Sprint("store ", store), func(t *testing.T) {
 			dir := realTemp(t)
 			home, artifacts, clones := filepath.Join(dir, "home"), filepath.Join(dir, "qory-artifacts"), filepath.Join(dir, "qory-destinations")
-			if err := freshHomeAt(home, store, artifacts, clones, rt); err != nil {
+			if err := freshHomeAt(envFor(home, ""), home, store, artifacts, clones, rt); err != nil {
 				t.Fatal(err)
 			}
 			wantFreshHome(t, home)
@@ -483,7 +596,7 @@ func TestLinkTranscriptsNeedsTheAgentHome(t *testing.T) {
 		}
 		return ""
 	}
-	if err := LinkTranscripts(getenv, "../x", "/y"); err != nil {
+	if err := LinkTranscripts(getenv, "../x", "/y", claudeRuntime); err != nil {
 		t.Error(err)
 	}
 }

@@ -30,6 +30,10 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Added
 
+- `wall.ca_trust` in `forager.yaml` adds a file or a variable that a program of the image
+  reads its trusted authorities from, such as
+  `ca_trust: [{encoding: pem, path: /opt/tool/certs.pem}]`. A walled run adds its
+  certificate there, beside the places it always does.
 - `contracts/harness/v1/verification.schema.json`: a matrix row may have the state
   `person`, for a criterion only a person can judge, and `proof`, the files that show the
   result, each a `type` and a `file`. A row has `proof`, `evidence`, or both. The document
@@ -1717,6 +1721,15 @@ release may change what an existing document does, and states it under Upgrading
 
 ### Changed
 
+- A walled run of Claude Code also removes the image's values of `GIT_SSL_CAINFO`,
+  `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` and `AWS_CA_BUNDLE`, and of the variables that
+  `wall.ca_env` and `wall.ca_trust` list. The values the wall sets stay. Before, the image's
+  value stayed in a run with no credential and no path rules, and in any run whose
+  `wall.ca_env` leaves the variable out. If your image names a private authority only
+  through such a variable, add the authority to the image's system store, such as
+  `/etc/ssl/certs/ca-certificates.crt`, and to the file the program reads by default when
+  that is another one, such as `certifi`'s for Python's `requests`. `wall.ca_trust` does not
+  replace this: it adds the run's certificate, not an authority of the image.
 - A module that sets `BASH_MAX_TIMEOUT_MS`, in its Claude Code settings or its `env`,
   fails the compose: Claude Code's runtime descriptor sets the shell-call cap. Remove the
   variable from the module.
@@ -3557,10 +3570,11 @@ release may change what an existing document does, and states it under Upgrading
   feature's install script or a Dockerfile's `RUN` that fetched over HTTPS from a host
   the run holds a credential for failed with curl's exit 60. Each step gets the base
   image's authorities and the run's as a secret mount at `/run/qory/ca.pem`, and
-  `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS` and
-  `GIT_SSL_CAINFO` set to it, for that step only; nothing stays in the image. `apt-get`
-  over `https`, GnuTLS `wget` and Java do not read these variables. Each `RUN` step's
-  cache key changes once. New lines:
+  `SSL_CERT_FILE`, `GIT_SSL_CAINFO`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`,
+  `CURL_CA_BUNDLE`, `AWS_CA_BUNDLE` and the variables that `wall.ca_env` and
+  `wall.ca_trust` list set to it, for that step only; nothing stays in the image.
+  `apt-get` over `https`, GnuTLS `wget` and Java do not read these variables. Each `RUN`
+  step's cache key changes once. New lines:
   - `build: raise the syntax line of <Dockerfile> to docker/dockerfile:1 or later: the
     build gives each RUN step the run's certificates through a secret mount, which
     <frontend> does not have`, for a frontend pinned before 1.2;

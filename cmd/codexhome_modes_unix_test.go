@@ -49,10 +49,10 @@ func TestCodexFixedHasModesUnderAnyUmask(t *testing.T) {
 	}
 	old := syscall.Umask(0o077)
 	t.Cleanup(func() { syscall.Umask(old) })
-	if _, err := walledCodexHome(root, filepath.Join(base, "home"), checkout, checkout, nil, false, codexParts{}, []string{"/etc/codex"}); err != nil {
+	if _, err := walledHome(codexPreparer(t), root, filepath.Join(base, "home"), checkout, checkout, nil, false, walledParts{}, []string{"/etc/codex"}); err != nil {
 		t.Fatal(err)
 	}
-	fixed := filepath.Join(root, codexFixedName)
+	fixed := filepath.Join(root, "codex-fixed")
 	seen := 0
 	err := filepath.WalkDir(fixed, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -82,7 +82,7 @@ func TestCodexFixedHasModesUnderAnyUmask(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(fixed, "skills", "check", "scripts", "run.sh")); err != nil || seen < len(files) {
 		t.Fatalf("codex-fixed has %d entries and no copied script: %v", seen, err)
 	}
-	info, err := os.Lstat(filepath.Join(root, codexHomeName))
+	info, err := os.Lstat(filepath.Join(root, "codex-home"))
 	if err != nil || info.Mode() != 0o700|fs.ModeDir {
 		t.Errorf("codex-home has mode %v, %v, want %v", info.Mode(), err, 0o700|fs.ModeDir)
 	}

@@ -24,6 +24,7 @@ import (
 	"github.com/qoryai/qory/internal/compose"
 	"github.com/qoryai/qory/internal/config"
 	"github.com/qoryai/qory/internal/proxygit/proxygittest"
+	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/render/codex"
 	rt "github.com/qoryai/qory/internal/runtimeinstall/runtimeinstalltest"
 )
@@ -756,7 +757,7 @@ func TestAStepThatRunsPastTheSetupLimitIsTheOneNamed(t *testing.T) {
 func TestACodexHomeWritePastTheSetupLimitIsTheOneNamed(t *testing.T) {
 	const limit = 5 * time.Second
 	defer cmd.SetSetupLimit(limit)()
-	defer cmd.SetWriteWalledHome(func(dir, files string, run codex.WalledRun) ([]codex.Bound, error) {
+	defer cmd.SetWriteWalledHome(func(dir, files string, run render.WalledRun) ([]render.Bound, error) {
 		time.Sleep(limit + 200*time.Millisecond)
 		return codex.WriteWalledHome(dir, files, run)
 	})()
