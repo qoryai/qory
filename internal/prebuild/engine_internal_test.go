@@ -70,7 +70,8 @@ func TestWithoutUser(t *testing.T) {
 }
 
 // TestAllowedStripsAProxysUser is the environment the programs get: the allowed
-// variables, the proxies and authorities among them. Behind a wall, a proxy with a user
+// variables, the proxies and authorities among them, and a certificate variable the
+// deployment adds. Behind a wall, a proxy with a user
 // comes without it, and a proxy that does not read as a URL with a user, or a NO_PROXY
 // with an @, is left out and named once. Without a wall, every proxy with an @ is left
 // out and named once.
@@ -80,18 +81,19 @@ func TestAllowedStripsAProxysUser(t *testing.T) {
 		"http_proxy=http://user:pw@proxy.example.com", "NO_PROXY=localhost,.example.com",
 		"http_proxy=http://user:pw2@proxy.example.com:3128", "all_proxy=user:pw@proxy.example.com:1080",
 		"all_proxy=http:/user:pw@proxy.example.com", "no_proxy=user@example.com", "SSL_CERT_FILE=/etc/ssl/ca.pem",
-		"BUILDX_BUILDER=remote", "BUILDX_CONFIG=/etc/buildx",
+		"BUILDX_BUILDER=remote", "BUILDX_CONFIG=/etc/buildx", "MY_TOOLS_CA=/etc/ssl/ca.pem", "GIT_SSL_CAINFO=/etc/ssl/ca.pem",
 	}
-	out, withheld := allowed(env, true)
+	out, withheld := allowed(env, true, []string{"MY_TOOLS_CA"})
 	want := []string{
 		"PATH=/usr/bin", "HTTPS_PROXY=http://proxy.example.com:3128", "http_proxy=http://proxy.example.com",
 		"NO_PROXY=localhost,.example.com", "http_proxy=http://proxy.example.com:3128", "SSL_CERT_FILE=/etc/ssl/ca.pem",
+		"MY_TOOLS_CA=/etc/ssl/ca.pem", "GIT_SSL_CAINFO=/etc/ssl/ca.pem",
 	}
 	if !reflect.DeepEqual(out, want) || !reflect.DeepEqual(withheld, []string{"all_proxy", "no_proxy"}) {
 		t.Errorf("behind a wall, allowed is %v, withheld %v; want %v", out, withheld, want)
 	}
-	out, withheld = allowed(env, false)
-	want = []string{"PATH=/usr/bin", "HTTPS_PROXY=http://proxy.example.com:3128", "NO_PROXY=localhost,.example.com", "SSL_CERT_FILE=/etc/ssl/ca.pem"}
+	out, withheld = allowed(env, false, nil)
+	want = []string{"PATH=/usr/bin", "HTTPS_PROXY=http://proxy.example.com:3128", "NO_PROXY=localhost,.example.com", "SSL_CERT_FILE=/etc/ssl/ca.pem", "GIT_SSL_CAINFO=/etc/ssl/ca.pem"}
 	if !reflect.DeepEqual(out, want) || !reflect.DeepEqual(withheld, []string{"http_proxy", "all_proxy", "no_proxy"}) {
 		t.Errorf("without a wall, allowed is %v, withheld %v; want %v", out, withheld, want)
 	}

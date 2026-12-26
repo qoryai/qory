@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/qoryai/forager/wall"
 )
 
 // TestQoryRunsAsTheDockerShim builds qory and runs it through a link named docker in a
@@ -37,7 +39,7 @@ func TestQoryRunsAsTheDockerShim(t *testing.T) {
 	if err := os.WriteFile(fake, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	settings, _ := json.Marshal(map[string]string{"docker": fake, "bundle": certs + "/ca.pem", "path": certs + "/ca-path"})
+	settings, _ := json.Marshal(map[string]any{"docker": fake, "bundle": certs + "/ca.pem", "path": certs + "/ca-path", "names": wall.DefaultCAEnv})
 	if err := os.WriteFile(filepath.Join(certs, "shim.json"), settings, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +79,9 @@ func TestQoryRunsAsTheDockerShim(t *testing.T) {
 	}
 	code, _ := shim("buildx", "build", "-f", file, "ctx")
 	args := strings.Split(strings.TrimSpace(read("args")), "\n")
-	if code != 7 || len(args) != 17 || strings.Join(args[:4], " ") != "buildx build --secret id=qory_ca,src="+certs+"/ca.pem" ||
+	// buildx build, the bundle's secret, one secret for each variable, then -f, file and ctx.
+	count := 2 + 2 + 2*len(wall.DefaultCAEnv) + 3
+	if code != 7 || len(args) != count || strings.Join(args[:4], " ") != "buildx build --secret id=qory_ca,src="+certs+"/ca.pem" ||
 		args[len(args)-3] != "-f" || filepath.Dir(args[len(args)-2]) != certs || !strings.HasSuffix(args[len(args)-2], ".qory") || args[len(args)-1] != "ctx" {
 		t.Errorf("buildx build: status %d, the fake got %q", code, args)
 	}

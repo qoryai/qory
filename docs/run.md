@@ -3346,9 +3346,10 @@ repositories, with a certificate of the run's authority. So each `RUN` step of t
 gets the run's bundle of authorities, for that step only:
 
 - The bundle is a secret mount at `/run/qory/ca.pem`, which every user of the step can
-  read, and `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`,
-  `NODE_EXTRA_CA_CERTS` and `GIT_SSL_CAINFO` are set to that path. curl, git, Node,
-  Python's `requests` and the other programs that read these variables trust the run's
+  read, and `SSL_CERT_FILE`, `GIT_SSL_CAINFO`, `NODE_EXTRA_CA_CERTS`,
+  `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `AWS_CA_BUNDLE` and the variables that
+  `wall.ca_env` and `wall.ca_trust` list are set to that path. curl, git, Node, Python's
+  `requests` and the other programs that read these variables trust the run's
   certificates.
 - Every `RUN` of the Dockerfile gets them, in every stage, `ONBUILD RUN` included, and so
   do the features' install scripts and the tools step. qory runs `devcontainer build`
@@ -7058,9 +7059,32 @@ certificate. The bundle goes in through these variables:
 - `CURL_CA_BUNDLE`
 - `AWS_CA_BUNDLE`
 
-Or through the variables `wall.ca_env` lists.
+Or through the variables `wall.ca_env` lists, in place of these.
 
-A run without a wall gets the same variables, `wall.ca_env` included. They point at
+The certificate also goes into the files of the image that hold its authorities, such as
+`/etc/ssl/certs/ca-certificates.crt`, for a program that reads a fixed file. If a program
+of your image reads another file or variable, add it to `wall.ca_trust`:
+
+```yaml
+wall:
+  ca_trust:
+    - {encoding: pem, path: /opt/tool/certs.pem}   # a file of the image
+    - {encoding: pem, variable: TOOL_CA_FILE}      # a variable that names a file
+```
+
+`wall.ca_trust` adds to the variables and files, and `wall.ca_env` replaces the six
+variables. An entry has a `path` or a `variable`, and `pem` is the only `encoding`. A file
+that the image does not have, or that the container's user can write, stays as it is.
+
+If your image needs a private authority, add it to the image's system store, such as
+`/etc/ssl/certs/ca-certificates.crt`: the bundle's authorities come from there. A run with
+no credential and no path rules has no bundle, and each program reads its default file. So
+add the authority to that file too when it is another one, such as `certifi`'s for
+Python's `requests`. `wall.ca_trust` adds the run's certificate, not an authority of the
+image.
+
+A run without a wall gets the same variables, `wall.ca_env` included, and none of
+`wall.ca_trust`. They point at
 `ca-bundle.pem` in the run's directory: this machine's authorities and the run's
 certificate. Forager reads the authorities from the first of
 `/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt`,
@@ -7681,13 +7705,15 @@ prefix of the descriptor of the session's runtime, its `env_prefixes`: `ANTHROPI
 `CLAUDE_*` for Claude Code. It also removes the values of the variables that descriptor
 denies, its `secrets.denies`, such as `BUN_OPTIONS`, of `NODE_OPTIONS`, `NODE_PATH`,
 `LD_PRELOAD`, `LD_AUDIT`, `BASH_ENV` and `ENV`, of `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`
-and `ALL_PROXY` in either case, and of `SSL_CERT_FILE`, `SSL_CERT_DIR` and
-`NODE_EXTRA_CA_CERTS`. The values Forager, the wall and the server set for the run stay, and
-so does a value of a variable with one of those prefixes that is the gateway's placeholder.
-A machine's descriptor of the runtime, `~/.config/qory/runtimes/<runtime>.yaml`, counts in
-place of Forager's. The run also stops when the image has a folder of that descriptor's
-`system_config`, `/etc/claude-code` for Claude Code, where Claude Code reads settings that
-apply over a user's.
+and `ALL_PROXY` in either case, of `SSL_CERT_DIR`, and of each variable that points a
+program at the authorities it trusts, those of `wall.ca_env` and `wall.ca_trust`
+included: see [TLS on credential hosts](#tls-on-credential-hosts). The values Forager,
+the wall and the server set for the run stay, and so does a value of a variable with one
+of those prefixes that is the gateway's placeholder. A machine's descriptor of the
+runtime, `~/.config/qory/runtimes/<runtime>.yaml`, counts in place of Forager's. The run
+also stops when the image has a folder of that descriptor's `system_config`,
+`/etc/claude-code` for Claude Code, where Claude Code reads settings that apply over a
+user's.
 
 [The build of the target's image](#the-build-of-the-targets-image) checks the image for the
 runtime of the run's first session, by the same descriptor. It stops on an image or a

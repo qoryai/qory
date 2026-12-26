@@ -730,6 +730,8 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					err = m
 				} else if used := runIDUsed(err, spec.RunID); used != nil {
 					err = used
+				} else if store := trustStoreRefused(err); store != nil {
+					err = store
 				} else {
 					err = explain(err, id)
 				}
@@ -928,9 +930,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// program the composed harness's submit program, nil for none.
 			var outputs *runOutputs
 			var program *submitProgram
-			// codexFrom is what a walled Codex run writes its Codex home from, set by the
-			// compose, see [walledCodexHome].
-			var codexFrom codexParts
+			// walledFrom is what a walled run writes its home from, set by the compose, see
+			// [walledHome].
+			var walledFrom walledParts
 			// hookHomes are the homes of the agent hooks of the session composed last, see
 			// [buildHookHomes]; hookLaunchOf makes the launch of such a hook's session against
 			// its home, set by prepareLaunch; sessionAgent is the member qory of the inputs.json
@@ -1546,10 +1548,11 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					spec.LaunchFixed, freshHome = withAgentHome(spec.LaunchFixed, h.AgentHomeVariable()), true
 					link = transcriptLinkFor(renderer, rt)
 				}
-				// A walled Codex run starts Codex on the home that codexHomeWork writes.
-				if walled && name == codex.Runtime {
-					spec.LaunchFixed, spec.LaunchDefaults = withCodexHome(spec.LaunchFixed, spec.LaunchDefaults)
-					codexFrom = c.codex
+				// The walled run of a [render.WalledPreparer] starts on the home that
+				// walledHomeWork writes.
+				if p, ok := walledPreparer(name, walled); ok {
+					spec.LaunchFixed, spec.LaunchDefaults = withWalledHome(p, spec.LaunchFixed, spec.LaunchDefaults)
+					walledFrom = c.walled
 				}
 				// The session of an agent hook after this session starts the hook's agent with the
 				// hook's prompt, from the hook's home, with the settings of the runtime's review
@@ -1589,7 +1592,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			}
 			// prepareSession makes the rest of the session's spec once its launch is made:
 			// for a walled run the places the container may write.
-			// sessionMounts are the mounts that prepareSession and codexHomeWork added for the
+			// sessionMounts are the mounts that prepareSession and walledHomeWork added for the
 			// session that joins next, which a later session takes out again, and
 			// onVariablesBase is spec's OnVariables before prepareSession wrapped it.
 			var sessionMounts []wall.Mount
@@ -1618,7 +1621,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				return nil
 			}
 			// hookSpecOf is the spec of the join of the agent hook whose home is home, after the
-			// session that joined last, see [hookJoinSpec], with the agent-env wrap and the Codex
+			// session that joined last, see [hookJoinSpec], with the agent-env wrap and the walled
 			// home of a session of the runtime, and the writable mount of reports, the hook's
 			// reports folder. number is the hook session's number, and limit its time limit. done
 			// removes the folders it made.
@@ -1652,19 +1655,19 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					}
 					dones = append(dones, d)
 				}
-				// The hook's Codex home is new, beside the inputs folder, as its reports folder is.
-				if walled && name == codex.Runtime {
-					s.LaunchFixed, s.LaunchDefaults = withCodexHome(s.LaunchFixed, s.LaunchDefaults)
-					root := filepath.Join(filepath.Dir(in), fmt.Sprintf("hook-codex-%d", number))
+				// The hook's walled home is new, beside the inputs folder, as its reports folder is.
+				if p, ok := walledPreparer(name, walled); ok {
+					s.LaunchFixed, s.LaunchDefaults = withWalledHome(p, s.LaunchFixed, s.LaunchDefaults)
+					root := filepath.Join(filepath.Dir(in), fmt.Sprintf("hook-%s-%d", name, number))
 					if err := os.Mkdir(root, 0o700); err != nil {
 						return session.SessionSpec{}, done, err
 					}
 					dones = append(dones, func() {
-						if _, err := removeCodexHome(root, said); err == nil {
+						if _, err := removeWalledHome(p.Name(), root, said); err == nil {
 							_ = os.Remove(root)
 						}
 					})
-					mounts, err := walledCodexHome(root, home.dir, at.root, s.Dir, s.Args, true, codexFrom, systemConfig(s.Runtime))
+					mounts, err := walledHome(p, root, home.dir, at.root, s.Dir, s.Args, true, walledFrom, systemConfig(s.Runtime))
 					if err != nil {
 						return session.SessionSpec{}, done, err
 					}
@@ -2043,33 +2046,36 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				}
 				return nil
 			}
-			// codexHomeWork writes the Codex home of a walled Codex run, see [walledCodexHome],
+			// walledHomeWork writes the home of a walled session of p, see [walledHome],
 			// within the run's setup, once hostWork has bound the checkout or its copy, and
 			// mounts it. No call in it takes setupCtx: a write that passes setupDeadline runs
 			// to its end, and the check after the steps names it. The home goes in the copy's
 			// folder, <user cache>/qory/runs/<run id>, or, for a run with no copy, in a new
 			// folder at that path. Both go when the run ends, as the copy does; the home goes
 			// also when the copy stays.
-			// codexRoot is the folder of the run's Codex homes, "" until a Codex session made it.
-			// Each Codex session of the run gets a new home there: prepareLater removes the
-			// home of the session before.
-			codexRoot := ""
-			// codexMounts are the mounts of the Codex home that codexHomeWork made last.
-			var codexMounts []wall.Mount
-			codexHomeWork := func() error {
-				enter(stepCodexHome)
+			// walledRoot is the folder of the run's walled homes, "" until a session made it.
+			// Each session of a [render.WalledPreparer] gets a new home there: prepareLater
+			// removes the home of the session before.
+			walledRoot := ""
+			// walledHomeOf is the runtime of the home that walledHomeWork made last, and
+			// walledMounts are that home's mounts.
+			var walledHomeOf render.WalledPreparer
+			var walledMounts []wall.Mount
+			walledHomeWork := func(p render.WalledPreparer) error {
+				enter(stepWalledHome)
+				walledHomeOf = p
 				checkout := at.root
 				if copied != nil {
 					checkout = copied.dir.Work()
 				}
 				switch {
-				case codexRoot != "":
+				case walledRoot != "":
 				case copied != nil:
 					root := copied.dir.Root()
-					codexRoot = root
-					cleanups = append(cleanups, func() { _, _ = removeCodexHome(root, said) })
+					walledRoot = root
+					cleanups = append(cleanups, func() { _, _ = removeWalledHome(walledHomeOf.Name(), root, said) })
 				default:
-					d, err := runcopy.NewCodexHome(spec.RunID, state, spec.RunsDir)
+					d, err := runcopy.NewHome(spec.RunID, runtimeTitle(p), state, spec.RunsDir)
 					if err != nil {
 						return &runLineError{codeLine(err)}
 					}
@@ -2078,15 +2084,15 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 							said(removalLine(d.Root(), err))
 						}
 					})
-					codexRoot = d.Root()
+					walledRoot = d.Root()
 				}
-				mounts, err := walledCodexHome(codexRoot, at.home, checkout, spec.Dir, spec.Args, readOnly, codexFrom, systemConfig(spec.Runtime))
+				mounts, err := walledHome(p, walledRoot, at.home, checkout, spec.Dir, spec.Args, readOnly, walledFrom, systemConfig(spec.Runtime))
 				if err != nil {
 					return &runLineError{codeLine(err)}
 				}
 				spec.Mounts = append(spec.Mounts, mounts...)
 				sessionMounts = append(sessionMounts, mounts...)
-				codexMounts = mounts
+				walledMounts = mounts
 				spec.Written = writtenPlaces(checkout, spec.Mounts)
 				return nil
 			}
@@ -2358,7 +2364,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// run's open: setupCtx and setupDeadline are the later session's from here on.
 			// Session 1 comes here when the answer before it sets another workflow than the
 			// documents' one, see beforeFirstSession: its steps keep session 1's limit, and the
-			// steps after hostWork write its Codex home.
+			// steps after hostWork write its walled home.
 			prepareLater := func(n int) error {
 				if n > 1 {
 					cancelSetup()
@@ -2368,15 +2374,15 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				laterCtx := setupCtx
 				// A later session of a run with no run code, see keyedLater, composes no harness:
 				// the harness does not change within a run, and the stack proxy closed at the first
-				// join. It keeps session 1's home, install and wrap, and gets a new Codex home, its
+				// join. It keeps session 1's home, install and wrap, and gets a new walled home, its
 				// inputs.json again, the push checks of the home and, with a submit program, an
 				// empty outbox, so only the last session's fault file counts.
 				if fromCode == nil {
-					fromSession := func(m wall.Mount) bool { return slices.Contains(codexMounts, m) }
+					fromSession := func(m wall.Mount) bool { return slices.Contains(walledMounts, m) }
 					spec.Mounts = slices.DeleteFunc(spec.Mounts, fromSession)
 					sessionMounts = slices.DeleteFunc(sessionMounts, fromSession)
-					if codexRoot != "" {
-						if stayed, err := removeCodexHome(codexRoot, func(string) {}); err != nil {
+					if walledRoot != "" {
+						if stayed, err := removeWalledHome(walledHomeOf.Name(), walledRoot, func(string) {}); err != nil {
 							return &runLineError{errors.New(removalLine(stayed, err))}
 						}
 					}
@@ -2390,8 +2396,8 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 							return &runLineError{err}
 						}
 					}
-					if walled && name == codex.Runtime {
-						if err := codexHomeWork(); err != nil {
+					if p, ok := walledPreparer(name, walled); ok {
+						if err := walledHomeWork(p); err != nil {
 							return err
 						}
 					}
@@ -2422,11 +2428,11 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				sessionMounts = nil
 				spec.OnVariables = onVariablesBase
 				spec.installed, spec.RuntimeInstall = nil, nil
-				// The Codex home of an earlier session goes, with its sessions' files, before
+				// The walled home of an earlier session goes, with its sessions' files, before
 				// the next join.
-				if codexRoot != "" {
-					if stayed, err := removeCodexHome(codexRoot, func(string) {}); err != nil {
-						return laterCodexHomeStop(n, stayed, err)
+				if walledRoot != "" {
+					if stayed, err := removeWalledHome(walledHomeOf.Name(), walledRoot, func(string) {}); err != nil {
+						return laterHomeStop(walledHomeOf, n, stayed, err)
 					}
 				}
 				// The session's inputs.json and outputs.json replace the ones before, in the
@@ -2568,8 +2574,8 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if err := prepareSession(freshHome); err != nil {
 					return err
 				}
-				if walled && name == codex.Runtime && n > 1 {
-					return codexHomeWork()
+				if p, ok := walledPreparer(name, walled); ok && n > 1 {
+					return walledHomeWork(p)
 				}
 				if walled {
 					checkout := at.root
@@ -2715,8 +2721,8 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if prepErr == nil {
 					prepErr = afterSwitch()
 				}
-				if prepErr == nil && walled && name == codex.Runtime {
-					prepErr = codexHomeWork()
+				if p, ok := walledPreparer(name, walled); ok && prepErr == nil {
+					prepErr = walledHomeWork(p)
 				}
 				if prepErr == nil && walled {
 					prepErr = imageWork()
@@ -4015,6 +4021,17 @@ func runIDUsed(err error, runID string) error {
 	return &saidError{text: runIDUsedText(runID), err: err}
 }
 
+// trustStoreRefused is the wall's refusal of an entry of wall.ca_trust, with that key in
+// place of CATrust, the name of Forager's field; nil for any other error. It unwraps to
+// the wall's error.
+func trustStoreRefused(err error) error {
+	text, ok := strings.CutPrefix(err.Error(), "wall docker: ")
+	if !ok || !strings.Contains(text, " of CATrust ") {
+		return nil
+	}
+	return &saidError{text: strings.Replace(text, " of CATrust ", " of wall.ca_trust in "+config.ForagerFileName+" ", 1), err: err}
+}
+
 // runIDReused is the session's refusal of a run whose record, record, holds the
 // events of another run already: the open of record/events.jsonl that exists, said as
 // the gateway's run_id_used is; nil for any other error. It unwraps to the session's
@@ -4285,7 +4302,8 @@ const wallOff = "none"
 // checkout, the composed home, which is all a launch template's paths point into, and
 // the mounts keep their paths inside the container. home is the one qory computes for
 // the checkout, see [ownHome], never one a report names. wall.ca_env goes to Forager
-// with a wall or without.
+// with a wall or without, and wall.ca_trust, whose entries are places in the image, to the
+// wall alone.
 //
 // The images wall.images defines go to Forager, which reads the default, --image or
 // wall.image, as the name of one of them first and as a reference otherwise, and
@@ -4383,7 +4401,7 @@ func enclose(spec *runSpec, r *config.Forager, o wallOptions, selected string, f
 	}
 	spec.Env = []string{}
 	spec.Variables.Machine = machine
-	spec.Wall = &wall.Docker{Command: section.Command, Helper: helper, RelayArgs: relayArgs, NestArgs: nestArgs, HoldArgs: holdArgs, User: section.User, CAEnv: section.CAEnv}
+	spec.Wall = &wall.Docker{Command: section.Command, Helper: helper, RelayArgs: relayArgs, NestArgs: nestArgs, HoldArgs: holdArgs, User: section.User, CAEnv: section.CAEnv, CATrust: section.CATrust}
 	spec.Forwarder = append([]string{wall.HelperPath}, forwardArgs...)
 	// Forager starts the launch through the exec verb, which unsets the names nothing
 	// sets for the run before the launch starts; a walled run without it is refused.

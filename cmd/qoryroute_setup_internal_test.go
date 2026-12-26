@@ -10,8 +10,6 @@ import (
 	"github.com/qoryai/forager/session"
 	"github.com/qoryai/forager/session/runtimes/catalog"
 	"github.com/qoryai/forager/wall"
-
-	"github.com/qoryai/qory/internal/preparation"
 )
 
 // TestTheSetupGetsNoRouteToQory is a run with a route that Forager opens at a gateway in
@@ -60,7 +58,7 @@ func TestTheAgentEnvKeepsTheRoutesVariable(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, withRoute := range []bool{true, false} {
-		spec := runSpec{OpenSpec: session.OpenSpec{Wall: &wall.Docker{}}, SessionSpec: session.SessionSpec{Runtime: rt, Command: "sh", HarnessHome: "/h", LaunchFixed: withAgentHome(nil, preparation.EnvAgentHome), Mounts: []wall.Mount{{Path: "/work"}}}}
+		spec := runSpec{OpenSpec: session.OpenSpec{Wall: &wall.Docker{}}, SessionSpec: session.SessionSpec{Runtime: rt, Command: "sh", HarnessHome: "/h", LaunchFixed: withAgentHome(nil, "CLAUDE_CONFIG_DIR"), Mounts: []wall.Mount{{Path: "/work"}}}}
 		if withRoute {
 			spec.QoryRoute = newQoryRoute()
 		}

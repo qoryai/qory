@@ -25,6 +25,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/qoryai/forager/wall"
+
 	"github.com/qoryai/qory/internal/prebuild"
 )
 
@@ -410,7 +412,7 @@ func TestBuildTrustsTheRunsCertificatesBehindAnInterceptingProxy(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, kv := range cfg.Env {
-		for _, v := range []string{"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "GIT_SSL_CAINFO"} {
+		for _, v := range wall.DefaultCAEnv {
 			if strings.HasPrefix(kv, v+"=") {
 				t.Errorf("the image's environment sets %s", kv)
 			}

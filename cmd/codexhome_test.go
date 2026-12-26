@@ -13,6 +13,7 @@ import (
 	"github.com/qoryai/forager/wall"
 
 	"github.com/qoryai/qory/cmd"
+	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/render/codex"
 )
 
@@ -412,7 +413,7 @@ func runsLeft(t *testing.T) {
 // the run stops before the join, and nothing is left in the folder of the runs' copies.
 func TestAWalledCodexRunThatFailsPartwayLeavesNoRunFolder(t *testing.T) {
 	failing := func(t *testing.T) {
-		t.Cleanup(cmd.SetWriteWalledHome(func(dir, files string, run codex.WalledRun) ([]codex.Bound, error) {
+		t.Cleanup(cmd.SetWriteWalledHome(func(dir, files string, run render.WalledRun) ([]render.Bound, error) {
 			if _, err := codex.WriteWalledHome(dir, files, run); err != nil {
 				t.Errorf("the home's parts: %v", err)
 			}
@@ -454,7 +455,7 @@ func TestAWalledCodexRunStopsWithoutTheHarnessHomeFile(t *testing.T) {
 	t.Setenv("QORY_RUN_KEY", "")
 	var seen []seenHome
 	joinsSeeingHome(t, &seen)
-	t.Cleanup(cmd.SetWriteWalledHome(func(dir, files string, run codex.WalledRun) ([]codex.Bound, error) {
+	t.Cleanup(cmd.SetWriteWalledHome(func(dir, files string, run render.WalledRun) ([]render.Bound, error) {
 		run.HarnessHome = "harness"
 		return codex.WriteWalledHome(dir, files, run)
 	}))

@@ -134,10 +134,7 @@ func (l transcriptLink) args() []string {
 // sets in every launch, read from runtimes.json, and the harness's fixed values; and ca,
 // the names the wall sets only when the run has an authority.
 func keptNames(spec *runSpec, d *wall.Docker, runAPI bool) (always, ca []string, err error) {
-	ca = d.CAEnv
-	if ca == nil {
-		ca = wall.DefaultCAEnv
-	}
+	ca = d.SetsWithAuthority()
 	for _, n := range d.Sets() {
 		if !slices.Contains(ca, n) {
 			always = append(always, n)
@@ -170,7 +167,7 @@ func keptNames(spec *runSpec, d *wall.Docker, runAPI bool) (always, ca []string,
 		name, _, _ := strings.Cut(kv, "=")
 		always = append(always, name)
 	}
-	return always, slices.Clone(ca), nil
+	return always, ca, nil
 }
 
 // hasRunAPI reports whether run has a run API: Forager sets QORY_RUN_API in each
@@ -182,11 +179,11 @@ func hasRunAPI(run openedRun) bool {
 	return err == nil && base != ""
 }
 
-// agentEnvRuntime is what the agent-env verb reads of rt, the session's runtime, from
-// its descriptor: its title, its env_prefixes and secrets.denies, whose image values the
-// verb drops, and its system_config, where the image may have nothing.
+// agentEnvRuntime is what the agent-env verb reads of rt, the session's runtime: its
+// name, and from its descriptor, its title, its env_prefixes and secrets.denies, whose
+// image values the verb drops, and its system_config, where the image may have nothing.
 func agentEnvRuntime(rt runtimes.Runtime) preparation.Runtime {
-	out := preparation.Runtime{Title: rt.Name(), SystemConfig: systemConfig(rt)}
+	out := preparation.Runtime{Name: rt.Name(), Title: rt.Name(), SystemConfig: systemConfig(rt)}
 	if r, err := render.Lookup(rt.Name()); err == nil {
 		out.Title = runtimeTitle(r)
 	}
@@ -213,19 +210,18 @@ func writeKept(file string, k preparation.Kept) error {
 }
 
 // newAgentEnv builds the hidden agent-env verb, what a walled run of Claude Code starts
-// the agent through, after the setup commands when they run inside the wall:
-// it first makes the agent's home fresh, [preparation.FreshHome], and fails on anything
-// the image or the setup commands put there, and makes the store's folder for a run that
-// cannot write its checkout, which is the verb's working folder; with a folder and a
-// place between the file and --, it then links that folder of the home to that place
-// below HOME, [preparation.LinkTranscripts]; it then writes the approval of Forager's
-// stand-in for the API key into the home, [preparation.ApproveStandIn], when
-// ANTHROPIC_API_KEY is the stand-in; it then reads the kept names from the file
-// its first argument names, removes from its environment every [preparation.Dropped] name the file
-// does not keep, but a prefixed name holding the gateway's placeholder, and executes the
-// launch after -- with its arguments unchanged. It parses no flag. It prints nothing; on
-// a failure it prints the fix first, then any cause on the next line, naming no value, and
-// the agent does not start.
+// the agent through, after the setup commands when they run inside the wall: it first
+// makes the agent's home fresh, [preparation.FreshHome], and fails on anything the image
+// or the setup commands put there, and makes the store's folder for a run that cannot
+// write its checkout, which is the verb's working folder; with a folder and a place
+// between the file and --, it then links that folder of the home to that place below
+// HOME, [preparation.LinkTranscripts]; it then writes into the home what the session's
+// runtime reads there at its start, [preparation.PrepareHome]; it then reads the kept
+// names from the file its first argument names, removes from its environment every
+// [preparation.Dropped] name the file does not keep, but a prefixed name holding the
+// gateway's placeholder, and executes the launch after -- with its arguments unchanged.
+// It parses no flag. It prints nothing; on a failure it prints the fix first, then any
+// cause on the next line, naming no value, and the agent does not start.
 func newAgentEnv() *cobra.Command {
 	return &cobra.Command{
 		Use:                "agent-env file [folder place] -- command [argument...]",
@@ -243,10 +239,10 @@ func newAgentEnv() *cobra.Command {
 			var path string
 			var argv, env []string
 			if err == nil {
-				err = agentEnvLink(args)
+				err = agentEnvLink(args, kept.Runtime)
 			}
 			if err == nil {
-				err = preparation.ApproveStandIn(os.Getenv)
+				err = preparation.PrepareHome(os.Getenv, kept.Runtime)
 			}
 			if err == nil {
 				path, argv, env, err = agentEnvLaunch(args, kept, os.Environ())
@@ -276,13 +272,14 @@ func agentEnvParts(args []string) (file string, link transcriptLink, launch []st
 }
 
 // agentEnvLink makes the link of the transcripts that the agent-env verb's arguments
-// have, see [preparation.LinkTranscripts], and nothing for arguments with none.
-func agentEnvLink(args []string) error {
+// have, for a session of rt, see [preparation.LinkTranscripts], and nothing for arguments
+// with none.
+func agentEnvLink(args []string, rt preparation.Runtime) error {
 	_, link, _, err := agentEnvParts(args)
 	if err != nil {
 		return err
 	}
-	return preparation.LinkTranscripts(os.Getenv, link.folder, link.under)
+	return preparation.LinkTranscripts(os.Getenv, link.folder, link.under, rt)
 }
 
 // agentEnvKept reads the file of the agent-env verb's arguments, see [preparation.Kept].
@@ -319,5 +316,5 @@ func agentEnvLaunch(args []string, kept preparation.Kept, env []string) (string,
 	if err != nil {
 		return "", nil, nil, err
 	}
-	return path, argv, preparation.AgentEnv(env, keep, kept.Runtime.Env), nil
+	return path, argv, preparation.AgentEnv(env, keep, kept.CA, kept.Runtime.Env), nil
 }

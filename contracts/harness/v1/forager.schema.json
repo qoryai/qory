@@ -635,6 +635,32 @@
             "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
           }
         },
+        "ca_trust": {
+          "description": "The trust stores of the image that a walled run adds its authority to, beside Forager's: a file with the authorities a program trusts, or a variable that points a program at one, beside those of ca_env. A run without a wall reads none. Default none.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["encoding"],
+            "oneOf": [{"required": ["path"]}, {"required": ["variable"]}],
+            "properties": {
+              "encoding": {
+                "description": "How the store holds the authorities. pem is the only one.",
+                "const": "pem"
+              },
+              "path": {
+                "description": "The file's absolute path in the image, outside /qory, with no comma, quote or line break.",
+                "type": "string",
+                "pattern": "^/[^,\"\\r\\n]+$"
+              },
+              "variable": {
+                "description": "The variable's name. In the container it is set to the bundle of the image's authorities and the run's.",
+                "type": "string",
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+              }
+            }
+          }
+        },
         "step_file_env": {
           "description": "The variables of a CI job that point at its step files, which a CI step writes to pass values to the job's next steps or to its summary. qory run counts such a file as one of Forager's files and stops a walled run before the agent starts when a mount is or contains it. The list adds to GITHUB_ENV, GITHUB_PATH, GITHUB_OUTPUT, GITHUB_STATE and GITHUB_STEP_SUMMARY, which qory run always protects. Default none.",
           "type": "array",

@@ -38,7 +38,7 @@ import (
 	_ "github.com/qoryai/qory/internal/render/amp"
 	_ "github.com/qoryai/qory/internal/render/any"
 	_ "github.com/qoryai/qory/internal/render/claude"
-	"github.com/qoryai/qory/internal/render/codex"
+	_ "github.com/qoryai/qory/internal/render/codex"
 	_ "github.com/qoryai/qory/internal/render/copilot"
 	_ "github.com/qoryai/qory/internal/render/cursor"
 	_ "github.com/qoryai/qory/internal/render/gemini"
@@ -787,8 +787,8 @@ type composed struct {
 	// submitProgram is the composed harness's submit program, its command with the home's
 	// path in it; nil when no module declares one.
 	submitProgram *compose.SubmitProgram
-	// codex is what a walled Codex run writes its Codex home from, see [codexParts].
-	codex codexParts
+	// walled is what a walled run writes its home from, see [walledParts].
+	walled walledParts
 	// res is the compose's result, which lists the members of each group role.
 	res *compose.Result
 	// conf is the configuration that the compose read, see [composeOptions.launchedConf].
@@ -798,12 +798,13 @@ type composed struct {
 	hookHomes []hookHome
 }
 
-// codexParts are the parts of a compose that [codex.WriteWalledHome] reads besides the
-// composed home: the skills the run may load, [codex.AllowedSkills], the folders the
+// walledParts are the parts of a compose that [render.WalledPreparer.WriteWalledHome]
+// reads besides the composed home: the skills the run may load,
+// [render.WalledPreparer.AllowedSkills], by the runtime's name, the folders the
 // compose read its modules from, compose.Result.SourceDirs, and the commands that a read
 // run may not run, compose.Result.ReadDeniedCommands.
-type codexParts struct {
-	skills     []string
+type walledParts struct {
+	skills     map[string][]string
 	sourceDirs []string
 	readDenied [][]string
 }
@@ -889,12 +890,15 @@ func composeHome(out, errOut io.Writer, o composeOptions) (*composed, error) {
 			pinFile = res.Stack.ConfigFile()
 		}
 	}
-	checkoutOnly := map[string][]string{}
+	checkoutOnly, skills := map[string][]string{}, map[string][]string{}
 	for _, rt := range targets {
 		checkoutOnly[rt.Name()] = render.CheckoutOnly(rt, res)
+		if p, ok := rt.(render.WalledPreparer); ok {
+			skills[rt.Name()] = p.AllowedSkills(res)
+		}
 	}
-	parts := codexParts{skills: codex.AllowedSkills(res), sourceDirs: res.SourceDirs(), readDenied: res.ReadDeniedCommands}
-	return &composed{rep: rep, targets: targets, warnings: pr.warnings, harness: harnessSources(res, o.named()), workflows: workflows, runtimes: runtimes, pinFile: pinFile, checkoutOnly: checkoutOnly, submitProgram: res.SubmitProgramFor(at.home), codex: parts, res: res, conf: pr.conf, hookHomes: hookHomes}, nil
+	parts := walledParts{skills: skills, sourceDirs: res.SourceDirs(), readDenied: res.ReadDeniedCommands}
+	return &composed{rep: rep, targets: targets, warnings: pr.warnings, harness: harnessSources(res, o.named()), workflows: workflows, runtimes: runtimes, pinFile: pinFile, checkoutOnly: checkoutOnly, submitProgram: res.SubmitProgramFor(at.home), walled: parts, res: res, conf: pr.conf, hookHomes: hookHomes}, nil
 }
 
 // pushChecksWritable stops a walled run before the home is written when a module

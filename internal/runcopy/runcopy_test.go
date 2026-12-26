@@ -392,11 +392,11 @@ func TestNewStaysOutOfKeptFolders(t *testing.T) {
 	}
 }
 
-// TestNewCodexHomeNamesTheCodexHome is each error of NewCodexHome: a run id that is no
+// TestNewHomeNamesTheRuntimesHome is each error of NewHome for a run of Codex: a run id that is no
 // folder name, a failed lookup of the cache folder, a folder that overlaps a kept folder,
 // and a folder that exists. Each starts with its fix and names the Codex home, not a
 // copy.
-func TestNewCodexHomeNamesTheCodexHome(t *testing.T) {
+func TestNewHomeNamesTheRuntimesHome(t *testing.T) {
 	isolate(t)
 	cache, err := os.UserCacheDir()
 	if err != nil {
@@ -404,21 +404,21 @@ func TestNewCodexHomeNamesTheCodexHome(t *testing.T) {
 	}
 	root := filepath.Join(cache, "qory", "runs", "run-1")
 	keep := filepath.Join(root, "state")
-	_, err = NewCodexHome("a b")
+	_, err = NewHome("a b", "Codex")
 	want := "give a run id of letters, digits, . - and _ that starts with a letter or a digit\n  A walled Codex run writes its Codex home in a folder named after the id, and " + shown("a b") + " is not such a name"
 	if err == nil || err.Error() != want {
 		t.Errorf("run id: %v, want %q", err, want)
 	}
-	_, err = NewCodexHome("run-1", keep)
+	_, err = NewHome("run-1", "Codex", keep)
 	want = "set XDG_STATE_HOME to a folder outside the user's cache folder\n  A walled Codex run writes its Codex home in " + shown(root) + ", in the cache folder " + shown(cache) + ", and that folder overlaps " + shown(keep) + ", which no walled run may write"
 	if err == nil || err.Error() != want {
 		t.Errorf("overlap: %v, want %q", err, want)
 	}
-	d, err := NewCodexHome("run-1")
+	d, err := NewHome("run-1", "Codex")
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = NewCodexHome("run-1")
+	_, err = NewHome("run-1", "Codex")
 	want = "remove the run's folder, or start the run again with another id\n  A walled Codex run writes its Codex home in a new folder, " + shown(root) + ", and that folder exists"
 	if err == nil || err.Error() != want {
 		t.Errorf("a folder that exists: %v, want %q", err, want)
@@ -428,7 +428,7 @@ func TestNewCodexHomeNamesTheCodexHome(t *testing.T) {
 	}
 	t.Setenv("HOME", "")
 	t.Setenv("XDG_CACHE_HOME", "")
-	_, err = NewCodexHome("run-1")
+	_, err = NewHome("run-1", "Codex")
 	hasPrefix(t, "no cache folder", err, "set HOME\n  A walled Codex run writes its Codex home under the user's cache folder, and the lookup of that folder failed: ")
 }
 

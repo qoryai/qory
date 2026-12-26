@@ -16,6 +16,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/qoryai/qory/internal/compose"
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/stack"
@@ -29,8 +30,8 @@ import (
 const HomeInWall = "/var/lib/qory-codex-home"
 
 // SystemDir is the folder of [WriteWalledHome] that a walled run binds read-only at the
-// first folder of [WalledRun.System], in place of a file or a folder the image has at
-// that path; SystemDir-2 is bound at the second, and so on. Each contains hooks.json
+// first folder of [render.WalledRun.System], in place of a file or a folder the image has
+// at that path; SystemDir-2 is bound at the second, and so on. Each contains hooks.json
 // alone, see [WalledHooks]. Codex 0.170.0 on Linux reads its
 // system settings, config.toml and hooks.json, in /etc/codex
 // (codex-rs/config/src/loader/mod.rs, SYSTEM_CONFIG_TOML_FILE_UNIX;
@@ -40,22 +41,6 @@ const HomeInWall = "/var/lib/qory-codex-home"
 // goes to a link's target, so Forager stops a run whose image has a link there before
 // the agent's container starts.
 const SystemDir = "etc-codex"
-
-// Bound is one file or folder that a walled Codex run binds read-only at Target: a part
-// of the run's Codex home, or the folder of Codex's system settings.
-type Bound struct {
-	// Path is the path under the home, such as config.toml, [render.HarnessHomeFile] or
-	// rules, or [SystemDir] or another folder of system settings.
-	Path string
-	// Source is the file or folder on this machine, in the folder [WriteWalledHome]
-	// writes, which shares no path with any other mount of the run.
-	Source string
-	// Target is the path in the wall: Path under [HomeInWall], or a folder of
-	// [WalledRun.System] for [SystemDir].
-	Target string
-	// Dir marks a folder.
-	Dir bool
-}
 
 // boundFiles are the files of a walled run's home that [WriteWalledHome] writes, and
 // boundDirs the folders it binds. Codex reads hooks from config.toml and hooks.json of
@@ -74,63 +59,31 @@ var (
 // hooks are in the hooks.json of [SystemDir].
 const noHooks = "{\"hooks\": {}}\n"
 
-// WalledRun is what [WriteWalledHome] needs to know of the run.
-type WalledRun struct {
-	// Projects are the paths where the run's checkout is in the wall.
-	Projects []string
-	// Checkouts are the folders on this machine that the wall shows at Projects. qory
-	// reads the skills of each one's .codex/skills and .agents/skills.
-	Checkouts []string
-	// WorkDirs are the paths in the wall of the folder Codex starts in, the run's working
-	// folder, at each path where the wall shows it, as given and with its links resolved,
-	// since Codex looks up both. Codex trusts that folder for the
-	// process when neither it nor its git root has a trust entry, a .git is at or above
-	// it and the sandbox gives full access. Its lookup of the git root finds none for a
-	// submodule's .git file, and for a worktree whose main .git the wall does not show
-	// or shows at another path, as at /workspace (codex-rs/config/src/config_toml.rs,
-	// get_active_project). Each one gets an untrusted entry. WorkDirs also has the paths
-	// in the wall of each folder that a -C or --cd argument of the run names, see
-	// [StartDirs], since Codex starts in such a folder.
-	WorkDirs []string
-	// Skills are the skills the run may load, from [AllowedSkills]. With [AllSkills],
-	// the run may load every skill of the home's skills folder.
-	Skills []string
-	// Access is what the run may do on its target, stack.AccessRead or
-	// stack.AccessWrite.
-	Access string
-	// Read are the places of a run whose access is read, which [WriteWalledHome] writes
-	// as Codex rules in [ReadRulesName].
-	Read render.ReadPlaces
-	// LinkRoots are the folders, besides the composed home, that a link in the composed
-	// home may lead into for the copy of its skills, rules and agents: every folder the
-	// compose read a module from and qory's module cache, compose.Result.SourceDirs. A
-	// link to anywhere else fails [WriteWalledHome].
-	LinkRoots []string
-	// HarnessHome is the path of the harness home as the session sees it, the value the
-	// session gets as QORY_HARNESS_HOME, for [render.HarnessHomeFile]. With none,
-	// [WriteWalledHome] fails.
-	HarnessHome string
-	// System are the folders in the wall where the runtime reads its system settings,
-	// the system_config of its descriptor, /etc/codex for Codex. The run binds a folder
-	// with the hooks at each, see [SystemDir]. With none, [WriteWalledHome] fails, and
-	// writes nothing.
-	System []string
-	// Descriptor is the path of this machine's descriptor of Codex as a person reads
-	// it, which the refusal of a run with no System names: only such a descriptor can
-	// leave system_config out.
-	Descriptor string
-}
-
-// textNoSystem is the refusal of a walled run with no folder in [WalledRun.System]: its
-// fix, with [WalledRun.Descriptor], then its cause.
+// textNoSystem is the refusal of a walled run with no folder in
+// [render.WalledRun.System], which only a machine's descriptor can leave out: its fix, with
+// [render.WalledRun.Descriptor], then its cause.
 var textNoSystem = [2]string{
 	"Add a system_config folder, such as /etc/codex, to %s.",
 	"A walled Codex run puts the harness's hooks there, and the descriptor lists none.",
 }
 
 // ReadRulesName is the file in the rules folder of a walled read run's home that
-// contains the rules of [WalledRun.Read].
+// contains the rules of [render.WalledRun.Read].
 const ReadRulesName = "read-access.rules"
+
+// WalledHome is [HomeVariable] and [HomeInWall].
+func (codex) WalledHome() (variable, folder string) { return HomeVariable, HomeInWall }
+
+// StartDirs is [StartDirs].
+func (codex) StartDirs(args []string) []string { return StartDirs(args) }
+
+// AllowedSkills is [AllowedSkills].
+func (codex) AllowedSkills(res *compose.Result) []string { return AllowedSkills(res) }
+
+// WriteWalledHome is [WriteWalledHome].
+func (codex) WriteWalledHome(dir, files string, run render.WalledRun) ([]render.Bound, error) {
+	return WriteWalledHome(dir, files, run)
+}
 
 // WriteWalledHome makes the folder files, which must not exist, on this machine apart
 // from the writable home and from every other mount of the run, such as
@@ -164,7 +117,14 @@ const ReadRulesName = "read-access.rules"
 // A skill that is not there when WriteWalledHome runs keeps its name enabled: one the
 // agent writes during the run, and one in ~/.agents/skills of the image. The bind at
 // /etc/codex hides any /etc/codex/skills of the image.
-func WriteWalledHome(dir, files string, run WalledRun) ([]Bound, error) {
+//
+// run.WorkDirs get untrusted entries since Codex looks up the trust of the folder it
+// starts in, as given and with its links resolved, and trusts that folder for the process
+// when neither it nor its git root has a trust entry, a .git is at or above it and the
+// sandbox gives full access. Its lookup of the git root finds none for a submodule's .git
+// file, and for a worktree whose main .git the wall does not show or shows at another
+// path, as at /workspace (codex-rs/config/src/config_toml.rs, get_active_project).
+func WriteWalledHome(dir, files string, run render.WalledRun) ([]render.Bound, error) {
 	// Codex reads the harness's hooks only from a folder of run.System.
 	if len(run.System) == 0 {
 		return nil, exports.Refuse(fmt.Sprintf(textNoSystem[0], run.Descriptor), textNoSystem[1])
@@ -173,7 +133,7 @@ func WriteWalledHome(dir, files string, run WalledRun) ([]Bound, error) {
 	if err := os.Mkdir(files, 0o755); err != nil {
 		return nil, err
 	}
-	var dirs []Bound
+	var dirs []render.Bound
 	for _, name := range boundDirs {
 		dst := filepath.Join(files, name)
 		if err := os.Mkdir(dst, 0o755); err != nil {
@@ -188,7 +148,7 @@ func WriteWalledHome(dir, files string, run WalledRun) ([]Bound, error) {
 				return nil, err
 			}
 		}
-		dirs = append(dirs, Bound{Path: name, Source: dst, Target: path.Join(HomeInWall, name), Dir: true})
+		dirs = append(dirs, render.Bound{Path: name, Source: dst, Target: path.Join(HomeInWall, name), Dir: true})
 	}
 	if run.Access == stack.AccessRead {
 		rules, err := codex{}.ReadSettings(nil, "", run.Read)
@@ -259,7 +219,7 @@ func WriteWalledHome(dir, files string, run WalledRun) ([]Bound, error) {
 		return nil, err
 	}
 	content := map[string][]byte{"config.toml": config, "hooks.json": []byte(noHooks), "AGENTS.md": agents}
-	var out []Bound
+	var out []render.Bound
 	for _, name := range boundFiles {
 		p := filepath.Join(files, name)
 		// A bind pins the file's inode, so the file is written once, in place, and never
@@ -267,7 +227,7 @@ func WriteWalledHome(dir, files string, run WalledRun) ([]Bound, error) {
 		if err := writeNew(p, content[name], 0o644); err != nil {
 			return nil, err
 		}
-		out = append(out, Bound{Path: name, Source: p, Target: path.Join(HomeInWall, name)})
+		out = append(out, render.Bound{Path: name, Source: p, Target: path.Join(HomeInWall, name)})
 	}
 	// The file is bound alone, as each file of boundFiles is: the session writes the home
 	// around it, and can neither change the file nor put another in its place.
@@ -275,7 +235,7 @@ func WriteWalledHome(dir, files string, run WalledRun) ([]Bound, error) {
 	if err != nil {
 		return nil, err
 	}
-	out = append(out, Bound{Path: render.HarnessHomeFile, Source: homeFile, Target: path.Join(HomeInWall, render.HarnessHomeFile)})
+	out = append(out, render.Bound{Path: render.HarnessHomeFile, Source: homeFile, Target: path.Join(HomeInWall, render.HarnessHomeFile)})
 	// Forager refuses two mounts with a target that share a path on this machine, so each
 	// folder of run.System gets a separate folder: etc-codex, etc-codex-2 and so on.
 	for i, dir := range run.System {
@@ -298,7 +258,7 @@ func WriteWalledHome(dir, files string, run WalledRun) ([]Bound, error) {
 		if err := os.Chmod(p, 0o644); err != nil {
 			return nil, err
 		}
-		dirs = append(dirs, Bound{Path: name, Source: system, Target: dir, Dir: true})
+		dirs = append(dirs, render.Bound{Path: name, Source: system, Target: dir, Dir: true})
 	}
 	return append(out, dirs...), nil
 }
@@ -540,7 +500,7 @@ var walledLimit = func(name string) *render.CopyLimit {
 const maxCopiedFile = maxSkillSize
 
 // textOutsideLink is the refusal of a link whose target lies outside the composed home
-// and every module folder, [WalledRun.LinkRoots] for [WriteWalledHome] and
+// and every module folder, [render.WalledRun.LinkRoots] for [WriteWalledHome] and
 // compose.Result.SourceDirs for [placeSkills], with the link's path and its target.
 const textOutsideLink = "Remove the link `%s` from the harness.\n  It leads to `%s`, outside the harness's modules, and a Codex run copies only files inside them."
 

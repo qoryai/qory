@@ -90,3 +90,24 @@ func TestAnUnwalledRunWithCredentialsGetsTheCAVariables(t *testing.T) {
 		lacks(t, out, value)
 	}
 }
+
+// TestAWalledRunStopsAtATrustStoreTheWallRefuses is a wall.ca_trust with an entry the wall
+// cannot use: the run does not start, and the error starts with the fix and has the key of
+// forager.yaml.
+func TestAWalledRunStopsAtATrustStoreTheWallRefuses(t *testing.T) {
+	root := newCheckout(t)
+	copyFixture(t, "two-modules", root)
+	composedForFake(t, root, fakeRuntime(t))
+	docker, _ := fakeDocker(t)
+	t.Setenv("QORY_RUN_KEY", "")
+	for entry, want := range map[string]string{
+		"{encoding: pem}":                          "give trust store 2 of wall.ca_trust in forager.yaml a path or a variable, not both",
+		"{encoding: jks, path: /etc/java/cacerts}": "set the encoding of trust store 2 of wall.ca_trust in forager.yaml to one the wall writes, pem: ",
+	} {
+		writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "qory", "forager.yaml"), "wall:\n  adapter: docker\n  image: example.com/agent:1\n  command: "+docker+"\n  helper: "+staticELF(t)+"\n  user: \"1000:1000\"\n  ca_trust: [{encoding: pem, path: /opt/a.pem}, "+entry+"]\n")
+		out, err := run(t, "run", "claude", "--", "-p", "hi")
+		if err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("%s: %v\n%s\nwant %q", entry, err, out, want)
+		}
+	}
+}

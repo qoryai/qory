@@ -9,18 +9,21 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/qoryai/forager/wall"
 )
 
 // envMounts and argMounts are the flags each RUN gets in each form, as one text.
 var (
 	envMounts = "--mount=type=secret,id=qory_ca,target=/run/qory/ca.pem,mode=0444" +
 		" --mount=type=secret,id=qory_ca_path_1,env=SSL_CERT_FILE" +
-		" --mount=type=secret,id=qory_ca_path_2,env=CURL_CA_BUNDLE" +
-		" --mount=type=secret,id=qory_ca_path_3,env=REQUESTS_CA_BUNDLE" +
-		" --mount=type=secret,id=qory_ca_path_4,env=NODE_EXTRA_CA_CERTS" +
-		" --mount=type=secret,id=qory_ca_path_5,env=GIT_SSL_CAINFO"
+		" --mount=type=secret,id=qory_ca_path_2,env=GIT_SSL_CAINFO" +
+		" --mount=type=secret,id=qory_ca_path_3,env=NODE_EXTRA_CA_CERTS" +
+		" --mount=type=secret,id=qory_ca_path_4,env=REQUESTS_CA_BUNDLE" +
+		" --mount=type=secret,id=qory_ca_path_5,env=CURL_CA_BUNDLE" +
+		" --mount=type=secret,id=qory_ca_path_6,env=AWS_CA_BUNDLE"
 	argMounts = "--mount=type=secret,id=qory_ca,target=/run/qory/ca.pem,mode=0444"
-	argLines  = "ARG SSL_CERT_FILE\nARG CURL_CA_BUNDLE\nARG REQUESTS_CA_BUNDLE\nARG NODE_EXTRA_CA_CERTS\nARG GIT_SSL_CAINFO\n"
+	argLines  = "ARG SSL_CERT_FILE\nARG GIT_SSL_CAINFO\nARG NODE_EXTRA_CA_CERTS\nARG REQUESTS_CA_BUNDLE\nARG CURL_CA_BUNDLE\nARG AWS_CA_BUNDLE\n"
 )
 
 // unmounted is a Dockerfile without the flags addMounts adds.
@@ -35,15 +38,14 @@ func unmounted(text string) string {
 // feature, whose Dockerfile has two stages, exec form, a here-document, a lower-case run
 // with a continued line, ONBUILD RUN and an escape directive the command turned into a
 // comment; and Dockerfile.extended, of an image configuration. The first is mounted as
-// the build that passed with it, and in each every RUN gets the flags and nothing else
-// changes.
+// its .mounted file, and in each every RUN gets the flags and nothing else changes.
 func TestAddMountsToTheCLIsDockerfiles(t *testing.T) {
 	for name, runs := range map[string]int{"cli-Dockerfile-with-features": 9, "cli-Dockerfile.extended": 4} {
 		data, err := os.ReadFile(filepath.Join("testdata", name))
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := addMounts(data, formEnv)
+		got, err := addMounts(data, formEnv, wall.DefaultCAEnv)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -100,7 +102,7 @@ func TestAddMountsToEachForm(t *testing.T) {
 		{"no line break at the end", "FROM a\nRUN echo hi", "FROM a\nRUN " + m + " echo hi"},
 		{"no RUN", "FROM a\nCOPY x /x\n", "FROM a\nCOPY x /x\n"},
 	} {
-		got, err := addMounts([]byte(c.in), formEnv)
+		got, err := addMounts([]byte(c.in), formEnv, wall.DefaultCAEnv)
 		if err != nil || string(got) != c.want {
 			t.Errorf("%s: %v\n%s\nwant\n%s", c.name, err, got, c.want)
 		}
@@ -115,7 +117,7 @@ func TestAddMountsForAFrontendWithoutEnv(t *testing.T) {
 			"# syntax=docker/dockerfile:1.4\nFROM a AS one\n" + argLines + "RUN " + argMounts + " one\nfrom \\\n b\n" + argLines + "RUN " + argMounts + " two\n"},
 		{"FROM last, with no line break", "FROM a", "FROM a\n" + argLines},
 	} {
-		got, err := addMounts([]byte(c.in), formArg)
+		got, err := addMounts([]byte(c.in), formArg, wall.DefaultCAEnv)
 		if err != nil || string(got) != c.want {
 			t.Errorf("%s: %v\n%s\nwant\n%s", c.name, err, got, c.want)
 		}
@@ -132,12 +134,12 @@ func TestAddMountsStopsWhenARunIsLeftWithout(t *testing.T) {
 		"FROM a\nRUN cat <<E\"O\"F\nx\nEOF\n", "FROM a\nCOPY <<$NAME /f\nx\n",
 		"FROM a\nONBUILD ADD <<EOF; /f\nx\n", "FROM a\nRUN cat <<- EOF\nRUN x\n-\nEOF\n",
 	} {
-		if got, err := addMounts([]byte(in), formEnv); !errors.Is(err, errUnmounted) {
+		if got, err := addMounts([]byte(in), formEnv, wall.DefaultCAEnv); !errors.Is(err, errUnmounted) {
 			t.Errorf("%q: %v\n%s", in, err, got)
 		}
 	}
-	if !mounted([]byte("FROM a\nRUN "+envMounts+" x\n"), formEnv, 1) || mounted([]byte("FROM a\nRUN "+envMounts+" x\nRUN y\n"), formEnv, 2) ||
-		mounted([]byte("FROM a\nRUN "+envMounts+" x\n"), formEnv, 2) || mounted([]byte("FROM a\nRUN "+argMounts+" x\n"), formArg, 1) {
+	if !mounted([]byte("FROM a\nRUN "+envMounts+" x\n"), formEnv, wall.DefaultCAEnv, 1) || mounted([]byte("FROM a\nRUN "+envMounts+" x\nRUN y\n"), formEnv, wall.DefaultCAEnv, 2) ||
+		mounted([]byte("FROM a\nRUN "+envMounts+" x\n"), formEnv, wall.DefaultCAEnv, 2) || mounted([]byte("FROM a\nRUN "+argMounts+" x\n"), formArg, wall.DefaultCAEnv, 1) {
 		t.Error("mounted does not check each RUN, the count and the ARGs")
 	}
 	if errUnmounted.Error() != "keep RUN keywords on one line and heredocs as <<NAME: qory could not mount the run's certificates" {
@@ -225,12 +227,12 @@ func TestShimArgsPassOtherCommandsOn(t *testing.T) {
 // gets the ARG form.
 func TestShimArgsMountABuildxBuild(t *testing.T) {
 	tmp, dir := t.TempDir(), t.TempDir()
-	s := shimFile{Docker: "/usr/bin/docker", Bundle: "/b/ca.pem", Path: "/b/ca-path"}
+	s := shimFile{Docker: "/usr/bin/docker", Bundle: "/b/ca.pem", Path: "/b/ca-path", Names: wall.DefaultCAEnv}
 	original := "FROM a\nRUN echo hi\n"
 	file := cliFile(t, tmp, "Dockerfile-with-features", original)
 	extended := cliFile(t, tmp, "Dockerfile.extended", original)
 	envSecrets := "--secret id=qory_ca,src=/b/ca.pem --secret id=qory_ca_path_1,src=/b/ca-path --secret id=qory_ca_path_2,src=/b/ca-path " +
-		"--secret id=qory_ca_path_3,src=/b/ca-path --secret id=qory_ca_path_4,src=/b/ca-path --secret id=qory_ca_path_5,src=/b/ca-path"
+		"--secret id=qory_ca_path_3,src=/b/ca-path --secret id=qory_ca_path_4,src=/b/ca-path --secret id=qory_ca_path_5,src=/b/ca-path --secret id=qory_ca_path_6,src=/b/ca-path"
 	written := regexp.MustCompile(regexp.QuoteMeta(dir) + `/Dockerfile-[0-9a-f]{16}\.qory`)
 	for _, c := range []struct{ args, want string }{
 		{"buildx build --load -f " + file + " -t x ctx", "buildx build " + envSecrets + " --load -f W -t x ctx"},
@@ -256,8 +258,8 @@ func TestShimArgsMountABuildxBuild(t *testing.T) {
 	if data, _ := os.ReadFile(file); string(data) != original {
 		t.Errorf("the original changed: %q", data)
 	}
-	argSecrets := "--secret id=qory_ca,src=/b/ca.pem --build-arg SSL_CERT_FILE=/run/qory/ca.pem --build-arg CURL_CA_BUNDLE=/run/qory/ca.pem " +
-		"--build-arg REQUESTS_CA_BUNDLE=/run/qory/ca.pem --build-arg NODE_EXTRA_CA_CERTS=/run/qory/ca.pem --build-arg GIT_SSL_CAINFO=/run/qory/ca.pem"
+	argSecrets := "--secret id=qory_ca,src=/b/ca.pem --build-arg SSL_CERT_FILE=/run/qory/ca.pem --build-arg GIT_SSL_CAINFO=/run/qory/ca.pem " +
+		"--build-arg NODE_EXTRA_CA_CERTS=/run/qory/ca.pem --build-arg REQUESTS_CA_BUNDLE=/run/qory/ca.pem --build-arg CURL_CA_BUNDLE=/run/qory/ca.pem --build-arg AWS_CA_BUNDLE=/run/qory/ca.pem"
 	got, err := shimArgs(strings.Fields("buildx build --build-arg buildkit_syntax=docker/dockerfile:1.4 -f "+file+" ctx"), s, dir, tmp)
 	if err != nil || !strings.HasPrefix(strings.Join(got, " "), "buildx build "+argSecrets+" --build-arg buildkit_syntax=docker/dockerfile:1.4 -f ") {
 		t.Errorf("%q, %v", got, err)
@@ -396,10 +398,10 @@ func TestCertsArgsMatchTheMounts(t *testing.T) {
 	id := regexp.MustCompile(`id=([a-z0-9_]+)`)
 	for _, form := range []certsForm{formEnv, formArg} {
 		var mounts, secrets []string
-		for _, m := range certsMounts(form) {
+		for _, m := range certsMounts(form, wall.DefaultCAEnv) {
 			mounts = append(mounts, id.FindStringSubmatch(m)[1])
 		}
-		args := certsArgs(form, "/b", "/p")
+		args := certsArgs(form, wall.DefaultCAEnv, "/b", "/p")
 		for i := 0; i < len(args); i += 2 {
 			if args[i] == "--secret" {
 				secrets = append(secrets, id.FindStringSubmatch(args[i+1])[1])

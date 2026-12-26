@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/qoryai/qory/cmd"
+	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/render/codex"
 )
 
@@ -115,7 +116,7 @@ func TestARealWalledCodexRunsAHookOfEtcCodexTurnedOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stateWritten bool
-	t.Cleanup(cmd.SetWriteWalledHome(func(dir, files string, run codex.WalledRun) ([]codex.Bound, error) {
+	t.Cleanup(cmd.SetWriteWalledHome(func(dir, files string, run render.WalledRun) ([]render.Bound, error) {
 		binds, err := codex.WriteWalledHome(dir, files, run)
 		if err != nil {
 			return nil, err

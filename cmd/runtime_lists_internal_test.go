@@ -4,7 +4,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/runtimeinstall"
 )
@@ -104,16 +103,5 @@ func TestTheRuntimeListsDifferInEitherDirection(t *testing.T) {
 	}
 	if got := listsDiffer([]string{"claude"}, []string{"claude", "codex"}, []string{"codex"}); got != nil {
 		t.Errorf("lists that agree: %q", got)
-	}
-}
-
-// TestEveryAgentHomeIsTheOneAgentEnvMakes is each [render.AgentHomer]'s variable:
-// qory run agent-env makes the agent's home fresh for [preparation.EnvAgentHome] alone.
-func TestEveryAgentHomeIsTheOneAgentEnvMakes(t *testing.T) {
-	for _, name := range render.Names() {
-		rt, _ := render.Lookup(name)
-		if h, ok := rt.(render.AgentHomer); ok && h.AgentHomeVariable() != preparation.EnvAgentHome {
-			t.Errorf("%s reads its configuration directory from %s, and qory run agent-env makes the agent's home for %s alone", name, h.AgentHomeVariable(), preparation.EnvAgentHome)
-		}
 	}
 }

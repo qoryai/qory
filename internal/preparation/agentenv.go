@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/qoryai/forager/link"
+	"github.com/qoryai/forager/wall"
 
 	"github.com/qoryai/qory/internal/agentenv"
 )
@@ -18,19 +19,21 @@ import (
 // proxyVariables are the proxy variables, in upper case: each is dropped in either case.
 var proxyVariables = []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY"}
 
-// caVariables are the variables that point a program at authorities.
-var caVariables = []string{"SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS"}
+// caVariables are the variables that point a program at authorities on every machine:
+// Forager's [wall.DefaultCAEnv], and SSL_CERT_DIR, which names a folder and so is not
+// among them.
+var caVariables = append([]string{"SSL_CERT_DIR"}, wall.DefaultCAEnv...)
 
 // Dropped reports whether name is one whose image value the agent of a walled run of
 // Claude Code does not get, unless it starts with one of [agentenv.Prefixes] of rt and
 // holds the gateway's placeholder, see [AgentEnv]: a name [agentenv.Widens] reports for
 // rt, the session's runtime, a proxy variable in upper or lower case, or a variable that
-// points at authorities. The agent keeps the values Forager, the wall and the server
-// set. Dropping them guards against the values the image's environment leaves in place,
-// not against a program of the image or a command of the repository, which runs as the
-// agent's user in the agent's container.
-func Dropped(name string, rt agentenv.Runtime) bool {
-	if agentenv.Widens(name, rt) || slices.Contains(caVariables, name) {
+// points at authorities, one of [caVariables] or of ca, [Kept.CA]. The agent keeps the
+// values Forager, the wall and the server set. Dropping them guards against the values
+// the image's environment leaves in place, not against a program of the image or a
+// command of the repository, which runs as the agent's user in the agent's container.
+func Dropped(name string, ca []string, rt agentenv.Runtime) bool {
+	if agentenv.Widens(name, rt) || slices.Contains(caVariables, name) || slices.Contains(ca, name) {
 		return true
 	}
 	upper := strings.ToUpper(name)
@@ -45,20 +48,23 @@ func prefixed(name string, rt agentenv.Runtime) bool {
 // The kept names' file holds one entry a line: a name Forager sets for the run; a name
 // after [keptIfCA], which the wall sets only when the run has an authority; and what the
 // verb knows of the session's runtime, each entry after its word: [keptPrefix],
-// [keptDeny], [keptSystem] and [keptTitle].
+// [keptDeny], [keptSystem], [keptRuntime] and [keptTitle].
 const (
-	keptIfCA   = "ca "
-	keptPrefix = "prefix "
-	keptDeny   = "deny "
-	keptSystem = "system "
-	keptTitle  = "title "
+	keptIfCA    = "ca "
+	keptPrefix  = "prefix "
+	keptDeny    = "deny "
+	keptSystem  = "system "
+	keptRuntime = "runtime "
+	keptTitle   = "title "
 )
 
-// Runtime is what the agent-env verb knows of the session's runtime, from its
-// descriptor: Title, the program's name as a person reads it, such as Claude Code; Env,
+// Runtime is what the agent-env verb knows of the session's runtime: Name, the name its
+// renderer is registered under, such as claude, see [render.Lookup]; and from its
+// descriptor, Title, the program's name as a person reads it, such as Claude Code; Env,
 // its env_prefixes and secrets.denies; and SystemConfig, the folders where it reads
 // settings that apply over a user's, its system_config, such as /etc/claude-code.
 type Runtime struct {
+	Name         string
 	Title        string
 	Env          agentenv.Runtime
 	SystemConfig []string
@@ -90,6 +96,9 @@ func (k Kept) File() []byte {
 			b.WriteString(list.word + v + "\n")
 		}
 	}
+	if k.Runtime.Name != "" {
+		b.WriteString(keptRuntime + k.Runtime.Name + "\n")
+	}
 	if k.Runtime.Title != "" {
 		b.WriteString(keptTitle + k.Runtime.Title + "\n")
 	}
@@ -111,6 +120,10 @@ func ReadKept(data []byte) (Kept, error) {
 	sc := bufio.NewScanner(bytes.NewReader(data))
 	for i := 1; sc.Scan(); i++ {
 		line := sc.Text()
+		if v, ok := strings.CutPrefix(line, keptRuntime); ok {
+			k.Runtime.Name = v
+			continue
+		}
 		if v, ok := strings.CutPrefix(line, keptTitle); ok {
 			k.Runtime.Title = v
 			continue
@@ -155,17 +168,18 @@ func variableName(s string) bool {
 	return true
 }
 
-// AgentEnv is env without each name [Dropped] for rt, the session's runtime, that keep
-// does not hold, except a name of [agentenv.Prefixes] of rt whose value is exactly
-// [link.Placeholder]: the gateway's placeholders are not among the names qory knows
-// before the run. A name of [agentenv.Names], a name rt denies, a proxy variable and a
-// variable that points at authorities are dropped whatever their value, since a value
-// without a slash still names a file to source or a library to load.
-func AgentEnv(env []string, keep map[string]bool, rt agentenv.Runtime) []string {
+// AgentEnv is env without each name [Dropped] for ca, the names the wall sets when the
+// run has an authority, and rt, the session's runtime, that keep does not hold, except a
+// name of [agentenv.Prefixes] of rt whose value is exactly [link.Placeholder]: the
+// gateway's placeholders are not among the names qory knows before the run. A name of
+// [agentenv.Names], a name rt denies, a proxy variable and a variable that points at
+// authorities are dropped whatever their value, since a value without a slash still names
+// a file to source or a library to load.
+func AgentEnv(env []string, keep map[string]bool, ca []string, rt agentenv.Runtime) []string {
 	out := make([]string, 0, len(env))
 	for _, kv := range env {
 		name, value, _ := strings.Cut(kv, "=")
-		if Dropped(name, rt) && !keep[name] && !(prefixed(name, rt) && value == link.Placeholder) {
+		if Dropped(name, ca, rt) && !keep[name] && !(prefixed(name, rt) && value == link.Placeholder) {
 			continue
 		}
 		out = append(out, kv)

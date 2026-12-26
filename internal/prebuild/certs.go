@@ -26,21 +26,32 @@ import (
 
 // How each RUN step of a build behind a wall gets the run's bundle of authorities: a
 // secret mount at certsTarget, never in a layer, and, for that step only, the variables
-// [certsEnv] set to that path. Behind the wall the run's proxy ends TLS for the hosts it
+// of [caNames] set to that path. Behind the wall the run's proxy ends TLS for the hosts it
 // holds a credential for, so a step that fetches from one of them over HTTPS trusts the
 // proxy's certificate only with the bundle.
 const (
 	// certsTarget is where a step has the bundle.
 	certsTarget = "/run/qory/ca.pem"
 	// certsID is the secret of the bundle, and certsPathID the start of the secrets
-	// whose content is certsTarget, one for each of [certsEnv], numbered from 1.
+	// whose content is certsTarget, one for each of [caNames], numbered from 1.
 	certsID     = "qory_ca"
 	certsPathID = "qory_ca_path_"
 )
 
-// certsEnv are the variables a step gets set to [certsTarget]: those that curl, git,
-// Node, Python's requests and OpenSSL read for the authorities they trust.
-var certsEnv = []string{"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "GIT_SSL_CAINFO"}
+// caNames are the variables a step gets set to [certsTarget], those that programs read
+// for the authorities they trust: Forager's [wall.DefaultCAEnv], then each other variable
+// of env, the build's environment, whose value is bundle, the path of the run's bundle.
+// The wall sets those the deployment adds, wall.ca_env's and wall.ca_trust's, to that
+// path. bundle is "" for a run with none.
+func caNames(env []string, bundle string) []string {
+	names := slices.Clone(wall.DefaultCAEnv)
+	for _, kv := range env {
+		if name, value, _ := strings.Cut(kv, "="); bundle != "" && value == bundle && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
 
 // certsForm is how a Dockerfile's steps get the bundle, which depends on the Dockerfile
 // frontend that builds it.
@@ -128,11 +139,12 @@ func weakestForm(refs []string) (certsForm, string) {
 	return form, at
 }
 
-// certsMounts are the flags each RUN instruction gets in form.
-func certsMounts(form certsForm) []string {
+// certsMounts are the flags each RUN instruction gets in form, for names, the variables
+// of [caNames].
+func certsMounts(form certsForm, names []string) []string {
 	out := []string{"--mount=type=secret,id=" + certsID + ",target=" + certsTarget + ",mode=0444"}
 	if form == formEnv {
-		for i, name := range certsEnv {
+		for i, name := range names {
 			out = append(out, "--mount=type=secret,id="+certsPathID+strconv.Itoa(i+1)+",env="+name)
 		}
 	}
@@ -140,11 +152,12 @@ func certsMounts(form certsForm) []string {
 }
 
 // certsArgs are the arguments of docker build that the steps of form take the bundle
-// from: the bundle's file, and, for [formEnv], a file holding [certsTarget] with no line
-// break, or, for [formArg], the build arguments that set the variables.
-func certsArgs(form certsForm, bundle, path string) []string {
+// from, for names as in [certsMounts]: the bundle's file, and, for [formEnv], a file
+// holding [certsTarget] with no line break, or, for [formArg], the build arguments that
+// set the variables.
+func certsArgs(form certsForm, names []string, bundle, path string) []string {
 	out := []string{"--secret", "id=" + certsID + ",src=" + bundle}
-	for i, name := range certsEnv {
+	for i, name := range names {
 		if form == formEnv {
 			out = append(out, "--secret", "id="+certsPathID+strconv.Itoa(i+1)+",src="+path)
 		} else {
@@ -159,14 +172,14 @@ var errUnmounted = errors.New(textUnmounted)
 
 // addMounts is data, a Dockerfile, with the flags of [certsMounts] after the keyword of
 // each RUN instruction, ONBUILD RUN included, in every stage and in any case, and, for
-// [formArg], an ARG of each of [certsEnv] after each FROM. Only the line of each keyword
+// [formArg], an ARG of each of names after each FROM. Only the line of each keyword
 // changes; exec form, here-documents and continued lines read as before. It returns
 // [errUnmounted] for data with a here-document whose end the scan cannot find. It then
 // reads the result again, and returns [errUnmounted] unless each RUN instruction starts
 // with the flags, each FROM has the ARGs after it, and the result has as many RUN
 // instructions as data.
-func addMounts(data []byte, form certsForm) ([]byte, error) {
-	flags := " " + strings.Join(certsMounts(form), " ")
+func addMounts(data []byte, form certsForm, names []string) ([]byte, error) {
+	flags := " " + strings.Join(certsMounts(form, names), " ")
 	type insert struct {
 		at   int
 		text string
@@ -188,7 +201,7 @@ func addMounts(data []byte, form certsForm) ([]byte, error) {
 			if in.end == len(data) && (len(data) == 0 || data[len(data)-1] != '\n') {
 				text = "\n"
 			}
-			for _, name := range certsEnv {
+			for _, name := range names {
 				text += "ARG " + name + "\n"
 			}
 			inserts = append(inserts, insert{in.end, text})
@@ -202,7 +215,7 @@ func addMounts(data []byte, form certsForm) ([]byte, error) {
 		last = ins.at
 	}
 	out = append(out, data[last:]...)
-	if !mounted(out, form, runs) {
+	if !mounted(out, form, names, runs) {
 		return nil, errUnmounted
 	}
 	return out, nil
@@ -221,10 +234,10 @@ func runKeyword(words []string) int {
 }
 
 // mounted reports whether data, a Dockerfile, has runs RUN instructions, each with the
-// flags of form right after its keyword, and, for [formArg], the ARGs of [certsEnv] right
+// flags of form right after its keyword, and, for [formArg], the ARGs of names right
 // after each FROM.
-func mounted(data []byte, form certsForm, runs int) bool {
-	flags := certsMounts(form)
+func mounted(data []byte, form certsForm, names []string, runs int) bool {
+	flags := certsMounts(form, names)
 	ins := scanDockerfile(data)
 	n := 0
 	for k, in := range ins {
@@ -235,7 +248,7 @@ func mounted(data []byte, form certsForm, runs int) bool {
 			}
 		}
 		if form == formArg && strings.EqualFold(in.words[0], "FROM") {
-			for j, name := range certsEnv {
+			for j, name := range names {
 				if k+1+j >= len(ins) || !slices.Equal(ins[k+1+j].words, []string{"ARG", name}) {
 					return false
 				}
@@ -266,22 +279,23 @@ func oldFrontend(where, ref string) error {
 }
 
 // certsLeftInEnv are the variables of env, an image's environment, that keep a path
-// the mounts gave a step: those of [certsEnv] whose value is under the folder of
-// [certsTarget]. Any other value, such as the path of the system's bundle, is kept.
+// the mounts gave a step: those of names, the variables of [caNames], whose value is
+// under the folder of [certsTarget]. Any other value, such as the path of the system's
+// bundle, is kept.
 //
 // Only [formArg] can leave one: its ARGs set the variables during the build, and an ENV
 // line that reads them, such as ENV SSL_CERT_FILE=$SSL_CERT_FILE, writes the path into
 // the image. [formEnv] gives the variables to the RUN step's process alone, where no
 // ENV line reads them, and no form adds an ENV line.
-func certsLeftInEnv(env []string) []string {
-	var names []string
+func certsLeftInEnv(env, names []string) []string {
+	var left []string
 	for _, kv := range env {
 		name, value, _ := strings.Cut(kv, "=")
-		if slices.Contains(certsEnv, name) && !slices.Contains(names, name) && strings.HasPrefix(path.Clean(value)+"/", path.Dir(certsTarget)+"/") {
-			names = append(names, name)
+		if slices.Contains(names, name) && !slices.Contains(left, name) && strings.HasPrefix(path.Clean(value)+"/", path.Dir(certsTarget)+"/") {
+			left = append(left, name)
 		}
 	}
-	return names
+	return left
 }
 
 // bundleLimit is the most bytes of a base image's bundle the build reads, as the wall
@@ -504,7 +518,7 @@ func (b *build) writeShim() error {
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		return err
 	}
-	s := shimFile{Docker: docker, Bundle: filepath.Join(dir, shimBundle), Path: filepath.Join(dir, shimPath)}
+	s := shimFile{Docker: docker, Bundle: filepath.Join(dir, shimBundle), Path: filepath.Join(dir, shimPath), Names: b.caNames}
 	settings, err := json.Marshal(s)
 	if err != nil {
 		return err

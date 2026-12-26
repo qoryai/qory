@@ -391,7 +391,7 @@ func (b *build) addTools(ctx context.Context, base, tools string) error {
 		if err := b.mountTools(dockerfile); err != nil {
 			return err
 		}
-		args = append(args, certsArgs(formEnv, filepath.Join(b.certs, shimBundle), filepath.Join(b.certs, shimPath))...)
+		args = append(args, certsArgs(formEnv, b.caNames, filepath.Join(b.certs, shimBundle), filepath.Join(b.certs, shimPath))...)
 	}
 	b.images = append(b.images, tools)
 	// The environment of the step that builds the base: its docker configuration has the
@@ -418,7 +418,7 @@ func (b *build) mountTools(dockerfile string) error {
 	if err != nil {
 		return err
 	}
-	mounted, err := addMounts(data, formEnv)
+	mounted, err := addMounts(data, formEnv, b.caNames)
 	if err != nil {
 		return err
 	}

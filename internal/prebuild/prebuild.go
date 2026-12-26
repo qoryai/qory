@@ -377,8 +377,10 @@ type build struct {
 	// the helper and the proxy's folder from, "" until [build.writeRunFiles] makes it.
 	runFiles string
 	// certs is the folder of the docker shim, which gives each RUN step of the build the
-	// run's bundle, [build.writeShim]; "" for a build without one.
-	certs string
+	// run's bundle, [build.writeShim]; "" for a build without one. caNames are the
+	// variables each step gets set to it, [caNames].
+	certs   string
+	caNames []string
 
 	// source is what the target step starts from.
 	source source
@@ -412,10 +414,11 @@ func Build(ctx context.Context, o Options) (Result, error) {
 	}
 	ctx, cancel := context.WithTimeoutCause(ctx, limit, ErrLimit)
 	defer cancel()
-	env, withheld := allowed(o.Env, o.Walled)
+	names := caNames(o.Env, o.CABundle)
+	env, withheld := allowed(o.Env, o.Walled, names)
 	name, value, _ := strings.Cut(BuildKit, "=")
 	env = withValue(env, name, value)
-	b := &build{o: o, e: engine{env: env, log: o.Log}}
+	b := &build{o: o, e: engine{env: env, log: o.Log}, caNames: names}
 	for _, name := range withheld {
 		b.withheldLine(name)
 	}
@@ -1016,7 +1019,7 @@ func (b *build) checkEnv(c imageConfig) error {
 	if b.certs == "" {
 		return nil
 	}
-	if names := certsLeftInEnv(c.Env); len(names) > 0 {
+	if names := certsLeftInEnv(c.Env, b.caNames); len(names) > 0 {
 		return configRefused(fmt.Errorf(textCertsEnv, printables(names)))
 	}
 	return nil

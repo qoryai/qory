@@ -36,7 +36,7 @@ import (
 	devimage "github.com/qoryai/qory/internal/prebuild"
 	"github.com/qoryai/qory/internal/preparation"
 	"github.com/qoryai/qory/internal/proxygit"
-	"github.com/qoryai/qory/internal/render/codex"
+	"github.com/qoryai/qory/internal/render"
 	"github.com/qoryai/qory/internal/runapi"
 	"github.com/qoryai/qory/internal/runcopy"
 	"github.com/qoryai/qory/internal/runtimeinstall"
@@ -369,9 +369,11 @@ func ArtifactsForCheck(base string) (func(ctx context.Context, dir string, types
 
 // SetWriteWalledHome makes a walled Codex run write the read-only parts of its Codex home
 // with f, and returns what restores the writer.
-func SetWriteWalledHome(f func(dir, files string, run codex.WalledRun) ([]codex.Bound, error)) func() {
+func SetWriteWalledHome(f func(dir, files string, run render.WalledRun) ([]render.Bound, error)) func() {
 	before := writeWalledHome
-	writeWalledHome = f
+	writeWalledHome = func(_ render.WalledPreparer, dir, files string, run render.WalledRun) ([]render.Bound, error) {
+		return f(dir, files, run)
+	}
 	return func() { writeWalledHome = before }
 }
 

@@ -52,9 +52,10 @@ const (
 	// textSessionNumber has the gateway's number of the session, the number qory served on
 	// the session's route, and [codeUsed].
 	textSessionNumber = "Update qory or Forager.\n  The gateway numbered the session %d, and qory served session %d on its route%s"
-	// textLaterCodexHome has the number of the session before, the folder of its Codex home
-	// that stayed, the number of the next session, the removal's error, and [codeUsed].
-	textLaterCodexHome = "Remove the Codex home of session %d by hand, then take the work item in again.\n  qory could not remove %s before session %d: %s%s"
+	// textLaterHome has the title of the runtime of the session before, that session's
+	// number, the folder of its walled home that stayed, the number of the next session,
+	// the removal's error, and [codeUsed].
+	textLaterHome = "Remove the %s home of session %d by hand, then take the work item in again.\n  qory could not remove %s before session %d: %s%s"
 	// textNoStopProof and textContainerKept have what qory did not do, such as "qory pushed
 	// nothing", and [codeUsed].
 	textNoStopProof   = "Run the stage behind a wall.\n  Without one, a process of the session could still write .git/config, so %s%s"
