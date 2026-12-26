@@ -728,3 +728,38 @@ func TestTheDocsExampleServerReads(t *testing.T) {
 		t.Errorf("the docs' gateway.server: %+v", s)
 	}
 }
+
+// TestTheDocsMachineImageForagerLoads is the forager.yaml that docs/run.md shows for
+// images/machine: with a runtime in place of <runtime>, qory reads it, it has what a run
+// that builds its target's image needs, and its user is the uid and gid that the
+// Dockerfile gives qory.
+func TestTheDocsMachineImageForagerLoads(t *testing.T) {
+	hermetic(t)
+	docs, err := os.ReadFile(filepath.Join("..", "..", "docs", "run.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, _ := strings.Cut(string(docs), "\n### The machine image\n")
+	_, example, _ := strings.Cut(section, "```yaml\n")
+	example, _, ok := strings.Cut(example, "```\n")
+	if !ok {
+		t.Fatal("The machine image in docs/run.md shows no forager.yaml")
+	}
+	foragerFile(t, strings.ReplaceAll(example, "<runtime>", "example-runtime"))
+	f, err := config.LoadForager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := f.Wall
+	if w == nil || w.Image != "agent-docker" || w.PrebuildImage != "prebuild" || len(w.AllowedPrefixes()) != 1 {
+		t.Fatalf("the wall is %+v", w)
+	}
+	dockerfile, err := os.ReadFile(filepath.Join("..", "..", "images", "machine", "Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	uid, gid, _ := strings.Cut(w.User, ":")
+	if want := "useradd --uid " + uid + " --gid " + gid + " "; !strings.Contains(string(dockerfile), want) {
+		t.Errorf("wall.user is %q, and images/machine/Dockerfile has no %q", w.User, want)
+	}
+}

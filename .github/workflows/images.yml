@@ -1,9 +1,9 @@
 name: Images
 
-# The agent's images and the prebuild's are built here; this workflow publishes none of
-# them, and prerelease.yml publishes agent, agent-docker and prebuild. A change to them, or
-# to the check and what it reads, builds all three and checks them with the qory of the
-# same commit.
+# The agent's images, the prebuild's and the machine's are built here; this workflow
+# publishes none of them, and prerelease.yml publishes all four. A change to them, or to the
+# check and what it reads, builds the four and checks the first three with the qory of the
+# same commit. The machine's start script has tests, and its image starts once.
 on:
   push:
     branches: [main]
@@ -75,6 +75,53 @@ jobs:
         # with no entry in the image and with no network.
         run: docker run --rm --network none --user 12345:12345 -v "$PWD/images/agent/parsers:/t:ro" qory-agent node /t/smoke.js /opt/qory/parsers
 
+      - name: Test the machine's start script
+        # With programs in place of Docker and qory. The Go tests' container of ci.yml has
+        # no jq, so these tests skip there. A skipped test passes too, so the step looks for
+        # a PASS line.
+        run: |
+          set -o pipefail
+          go test -count=1 -v -run '^TestMachineStart' ./internal/image/ | tee "$RUNNER_TEMP/machine.log"
+          grep -q '^--- PASS: TestMachineStartRunsQory ' "$RUNNER_TEMP/machine.log"
+
+      - &build-machine
+        name: Build machine
+        # On agent-docker, with the archive of agent-docker and prebuild, and with the qory
+        # built above in place of qory's image. The archive takes up to 2.3 GB, once in the
+        # folder, once in the build cache and once in the image, so the build cache goes
+        # before the save and after the build, and the folder's archive after the build.
+        run: |
+          set -euo pipefail
+          docker builder prune --all --force
+          mkdir -p "$RUNNER_TEMP/machine/images" "$RUNNER_TEMP/machine/build/qory"
+          docker save --output "$RUNNER_TEMP/machine/images/images.tar" qory-agent-docker qory-prebuild
+          install -m 0555 "$RUNNER_TEMP/qory" "$RUNNER_TEMP/machine/build/qory/qory"
+          docker build -t qory-machine --build-context qory="$RUNNER_TEMP/machine/build" --build-context images="$RUNNER_TEMP/machine/images" images/machine
+          rm "$RUNNER_TEMP/machine/images/images.tar"
+          docker builder prune --all --force
+
+      - &start-machine
+        name: Start the machine
+        # With a program in place of qory, which has no gateway here: it runs as the user
+        # qory, finds both images in the container's Docker, and its exit status is the
+        # container's. The container is not privileged.
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/machine"
+          mkdir input
+          printf '%s\n' '#!/bin/sh' 'echo "user $(id -u):$(id -g)" >&3' 'docker image inspect --format "{{.RepoTags}}" qory-agent-docker qory-prebuild >&3 || exit 1' 'exit 3' > fake-qory
+          chmod 0755 fake-qory
+          echo '{"version":1,"run_code":"qecr_00000000000000000000000001.AAAAAAAAAAAAAAAAAAAAAA","gateway":{"url":"https://gateway.example","address":"192.0.2.7"},"max_lifetime_minutes":15}' > input/start-data
+          echo '{}' > input/forager.yaml
+          status=0
+          docker run --rm --network none --cap-add NET_ADMIN --cap-add SYS_ADMIN \
+            --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
+            -v "$PWD/fake-qory:/usr/local/bin/qory:ro" -v "$PWD/input:/run/qory-machine-start:ro" \
+            -v /var/lib/docker -v /var/lib/qory-machine qory-machine 2> start.log || status=$?
+          cat start.log
+          [ "$status" = 3 ] || { echo "the container's exit status is $status, not 3" >&2; exit 1; }
+          grep -qx 'user 1001:1001' start.log
+
   arm64:
     name: Build the images for arm64
     # Built, with no qory image check and with the parsers' check: what goes wrong for one
@@ -86,6 +133,13 @@ jobs:
       packages: read
     steps:
       - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Build qory for Linux
+        run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/qory" .
 
       - name: Log in to ghcr.io
         env:
@@ -105,3 +159,7 @@ jobs:
 
       - name: Build prebuild
         run: docker build --platform linux/arm64 -t qory-prebuild --build-arg BASE=qory-agent-docker --build-arg FETCH_IMAGE="$FETCH_IMAGE" images/prebuild
+
+      - *build-machine
+
+      - *start-machine

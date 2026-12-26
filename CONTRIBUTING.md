@@ -161,7 +161,7 @@ id=$(docker create --platform linux/arm64 ghcr.io/qoryai/qory-prerelease@sha256:
 docker cp "$id:/qory/qory" ./qory
 ```
 
-The same run publishes four more images of the pushed commit, each tagged
+The same run publishes five more images of the pushed commit, each tagged
 `sha-<the commit's first 7 characters>`, with its index digest in the run's summary:
 
 - `images/agent`, the image a walled run of Claude Code runs in, to the public package
@@ -177,11 +177,15 @@ The same run publishes four more images of the pushed commit, each tagged
 - `images/prebuild`, the image a run builds its target's image in, to the public package
   `ghcr.io/qoryai/qory-prebuild-prerelease`. It is built FROM the agent-docker image of
   the same run, by digest.
+- `images/machine`, the image of a machine that runs one run, to the public package
+  `ghcr.io/qoryai/qory-machine-prerelease`. It is built FROM the agent-docker image of the
+  same run, by digest, and contains the agent-docker and prebuild images and the qory of
+  the same run.
 
 Each platform's agent-docker and prebuild image is built on a runner of that platform and
 passes `qory image check`, with the qory of the same commit, before the tag.
 
-The five packages are public, so `docker pull` and `docker create` need no login or token.
+The six packages are public, so `docker pull` and `docker create` need no login or token.
 A new package starts private: after its first push, set it to public in its package
 settings on GitHub. Pull any by its index digest:
 
@@ -190,6 +194,7 @@ docker pull ghcr.io/qoryai/qory-agent-prerelease@sha256:<digest>
 docker pull ghcr.io/qoryai/qory-gateway-prerelease@sha256:<digest>
 docker pull ghcr.io/qoryai/qory-agent-docker-prerelease@sha256:<digest>
 docker pull ghcr.io/qoryai/qory-prebuild-prerelease@sha256:<digest>
+docker pull ghcr.io/qoryai/qory-machine-prerelease@sha256:<digest>
 ```
 
 Commit messages state what changed and why it was needed, in the imperative.
