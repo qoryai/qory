@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/qoryai/integrations/contracts"
+
 	"github.com/qoryai/qory/internal/exports"
 	"github.com/qoryai/qory/internal/provisioner"
 	"github.com/qoryai/qory/internal/pushcheck"
@@ -20,6 +22,13 @@ const (
 	textPushedByFix     = "Leave %s to a session of %s"
 	textPushedByCause   = "This session runs %s, and no other workflow pushes %s."
 	textNoWorkflowCause = "This run has no workflow, and no other workflow pushes %s."
+)
+
+// The refusal of a push of a type that the run delivers to the target, for a session whose
+// level is below write: the fix, then the cause, each with the type.
+const (
+	textDeliveredFix   = "Leave %s to a session that may change the target"
+	textDeliveredCause = "This session may not change the target, and the run delivers %s to it."
 )
 
 // withheldRules are the rules of the composed stack that keep a type from the sessions of
@@ -86,18 +95,36 @@ func withheldByPushedBy(workflows map[string]stack.Workflow, workflow string) []
 	return out
 }
 
+// withheldDelivery are the types of deliver, the documents' deliver, for a session whose level
+// is below write. Qory Apiary sends a stored version of such a type to the target by the
+// access of the documents, which is write when they have a deliver, so the session may push
+// none.
+func withheldDelivery(deliver []contracts.Deliver) []pushcheck.Withheld {
+	var out []pushcheck.Withheld
+	for _, d := range deliver {
+		shown := provisioner.ShownType(d.Type)
+		out = append(out, pushcheck.Withheld{Type: d.Type, Fix: fmt.Sprintf(textDeliveredFix, shown), Cause: fmt.Sprintf(textDeliveredCause, shown)})
+	}
+	return out
+}
+
 // setWithheld sets the types that the session of workflow that joins next may not push,
-// with workflows the table of its composed stack, see [runPushChecks.runAPICheck] and
-// [runPushChecks.check], and records whether the stack withholds a type from any session,
-// see [runPushChecks.withholds].
-func (p *runPushChecks) setWithheld(workflows map[string]stack.Workflow, workflow string) {
+// with workflows the table of its composed stack, deliver the documents' deliver, and
+// belowWrite whether the session's level is below write, see [accessOf],
+// [runPushChecks.runAPICheck] and [runPushChecks.check]. It records whether the run
+// withholds a type from any session, see [runPushChecks.withholds]: with a deliver it does,
+// since a later session may be below write.
+func (p *runPushChecks) setWithheld(workflows map[string]stack.Workflow, workflow string, deliver []contracts.Deliver, belowWrite bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.withheld, p.withholdsAny = withheldTypes(workflows, workflow), withholdsAny(workflows)
+	p.withheld, p.withholdsAny = withheldTypes(workflows, workflow), withholdsAny(workflows) || len(deliver) > 0
+	if belowWrite {
+		p.withheld = append(p.withheld, withheldDelivery(deliver)...)
+	}
 }
 
 // withholds reports whether the stack of the latest session withholds a type from a
-// session of some workflow, so the run checks each POST.
+// session of some workflow, or the run delivers a type, so the run checks each POST.
 func (p *runPushChecks) withholds() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()

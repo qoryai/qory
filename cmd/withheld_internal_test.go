@@ -59,7 +59,7 @@ func TestOnlyThePushedByWorkflowPushesTheTypeOfABeforeSession(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := &runPushChecks{}
-			p.setWithheld(lockedStack(), c.workflow)
+			p.setWithheld(lockedStack(), c.workflow, nil, false)
 			r, err := p.runAPICheck(context.Background(), session.RunAPIRequest{Path: "/artifacts", Body: pushOf(c.typ, c.withdraw)})
 			if err != nil {
 				t.Fatal(err)
@@ -87,7 +87,7 @@ func TestOnlyThePushedByWorkflowPushesTheTypeOfABeforeSession(t *testing.T) {
 // the check cannot read in one way is refused, and that a GET path and a verdict pass.
 func TestTheRuleOfBeforeSessionReadsNoPushItCannotRead(t *testing.T) {
 	p := &runPushChecks{}
-	p.setWithheld(lockedStack(), "implement-changes")
+	p.setWithheld(lockedStack(), "implement-changes", nil, false)
 	twice := []byte(`{"type":"note","type":"acceptance-lock","files":[{"filename":"a.json","content_base64":"e30="}]}`)
 	if r, _ := p.runAPICheck(context.Background(), session.RunAPIRequest{Path: "/artifacts", Body: twice}); r == nil {
 		t.Error("a push with its type twice passed")
@@ -106,7 +106,7 @@ func TestTheRuleOfBeforeSessionReadsNoPushItCannotRead(t *testing.T) {
 // lock, from a session of another workflow, fails with the same line, with no checker.
 func TestThePushStepKeepsTheRuleOfBeforeSession(t *testing.T) {
 	p := &runPushChecks{}
-	p.setWithheld(lockedStack(), "implement-changes")
+	p.setWithheld(lockedStack(), "implement-changes", nil, false)
 	f, err := p.check(context.Background(), "acceptance-lock", []pushcheck.File{{Name: "a.json", Content: []byte("{}")}})
 	if err != nil || f == nil {
 		t.Fatalf("got %+v, %v, want a failure", f, err)
@@ -114,7 +114,7 @@ func TestThePushStepKeepsTheRuleOfBeforeSession(t *testing.T) {
 	if want := "Leave acceptance-lock to a session of write-acceptance-checks.\n  This session runs implement-changes, and no other workflow pushes acceptance-lock."; f.Step != want {
 		t.Errorf("the step's line is %q, want %q", f.Step, want)
 	}
-	p.setWithheld(lockedStack(), "write-acceptance-checks")
+	p.setWithheld(lockedStack(), "write-acceptance-checks", nil, false)
 	if f, err := p.check(context.Background(), "acceptance-lock", nil); f != nil || err != nil {
 		t.Errorf("the check writer's version got %+v, %v", f, err)
 	}

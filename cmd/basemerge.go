@@ -73,8 +73,9 @@ type baseMerge struct {
 	// results is what the last merges did in the folder of each change request other than the
 	// working folder, by its index in branch's repositories.
 	results map[int]preparation.MergeResult
-	// commits is the merge commit that the last merges made in each folder, by its folder
-	// relative to the working folder: the full suite of a session that starts there and
+	// commits is the merge commit that the last merges made in each folder, or the ones before
+	// a reading session, see [baseMerge.keepCommits], by its folder relative to the working
+	// folder: the full suite of a session that starts there and
 	// makes no commit still runs, see [suite.ExitMergeRed].
 	commits map[string]string
 	// committed is whether the hook of the last push ran, so the commit step had ended; and
@@ -205,7 +206,7 @@ func (m *baseMerge) inPush(w *stepLines, stopped func() bool, pushName string) f
 }
 
 // step merges the base in a step of kind merge, with the run's host proxy, outside any push:
-// before the first session, and after a review join. A failure is the step's error; a host
+// before the first session, and after a review join or a reading session. A failure is the step's error; a host
 // proxy that did not open ends the run with forge_unreachable.
 func (m *baseMerge) step(ctx context.Context, stopped func() bool) error {
 	m.merged, m.commits = false, nil
@@ -227,6 +228,20 @@ func (m *baseMerge) step(ctx context.Context, stopped func() bool) error {
 		}
 	}
 	return nil
+}
+
+// keepCommits adds before, the merge commits of the merges before the last ones, to m.commits
+// in each folder that the last merges made none in: after a reading session, whose next
+// session still has them to run the suite on.
+func (m *baseMerge) keepCommits(before map[string]string) {
+	for dir, commit := range before {
+		if m.commits == nil {
+			m.commits = map[string]string{}
+		}
+		if m.commits[dir] == "" {
+			m.commits[dir] = commit
+		}
+	}
 }
 
 // mergeCommits is m.commits, nil for a nil m: a run that merges no base.

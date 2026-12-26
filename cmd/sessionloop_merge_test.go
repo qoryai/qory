@@ -755,15 +755,16 @@ func TestAMergeAfterAReviewJoinPushesQorysMergeCommitAlone(t *testing.T) {
 }
 
 // TestAnAnswerBeforeTheFirstSessionKeepsTheRunsAccess is a write run whose answer before the
-// first session names a read workflow with a review group, and a read run whose answer names
-// a write workflow: neither starts a session, and each closes failed with
-// run_documents_invalid and the line of the two accesses.
+// first session names a read workflow with a review group: it starts no session and closes
+// failed with run_documents_invalid and the line of the two accesses. A run whose documents'
+// workflow only reads starts the write workflow of the answer, since a reading session does not
+// set the run's level.
 func TestAnAnswerBeforeTheFirstSessionKeepsTheRunsAccess(t *testing.T) {
 	for _, c := range []struct {
 		name, documents, answer, line string
 	}{
 		{"write, then read", "hello", "review-changes", "Workflow review-changes needs read access; the run has write; the code is used"},
-		{"read, then write", "plain-read", "hello", "Workflow hello needs write access; the run has read; the code is used"},
+		{"read, then write", "plain-read", "hello", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p, _ := sharedPushRepoWith(t, reviewFiles, reviewWorkflows)
@@ -778,6 +779,13 @@ func TestAnAnswerBeforeTheFirstSessionKeepsTheRunsAccess(t *testing.T) {
 			joined := false
 			p.mountsOf = func(session.SessionSpec) { joined = true }
 			r := p.run(t, func(string) {}, numbered())
+			if c.line == "" {
+				r.wantsClose(t, event.StateSucceeded, 0)
+				if !joined {
+					t.Errorf("no session joined\n%s", r.out)
+				}
+				return
+			}
 			r.wantsReason(t, "run_documents_invalid")
 			if joined {
 				t.Errorf("a session joined\n%s", r.out)

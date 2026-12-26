@@ -857,17 +857,21 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// [render.AgentHomer], whose agent starts on a new, empty configuration
 			// directory.
 			// readOnly and level are set once session 1's compose has the workflows: readOnly is
-			// whether the run only reads the checkout, see [readsOnly], and level is its [accessOf]
-			// level. A later session never changes them. reviewJoin is whether the session that
-			// joins next is a review join, see [joinsAsReview]: it reads a read-only copy of the
-			// commit in place of the checkout and has no push step, and the session after it
-			// is back at the run's level.
-			var readOnly, reviewJoin bool
+			// whether the run only reads the checkout, see [readsOnly], and level is the run's
+			// level, the [accessOf] of session 1. reviewJoin is whether the session that joins next
+			// is a review join, see [joinsAsReview]: it reads a read-only copy of the commit in
+			// place of the checkout. reading is whether it is a reading session, see
+			// [joinsReading], which reads the checkout itself, read-only. Neither has a push step,
+			// and the session after it is back at the run's level. A reading session does not set
+			// the run's level: until a session above read does, leveled is false, and level is the
+			// documents' access, so the branch and the setup are those of a run that writes. Once
+			// leveled, a later session never changes level.
+			var readOnly, reviewJoin, reading, leveled bool
 			var level string
 			// answeredFirst is whether the answer before the first session changed the workflow,
-			// runtime, settings or full suite of the documents, which session 1 composes again:
-			// that workflow keeps the run's access, level and readOnly, and its full_suite is
-			// the answer's.
+			// runtime, settings, full suite or session_access of the documents, which session 1 composes again:
+			// that workflow keeps the level of the documents' one, unless either is a reading
+			// session, and its full_suite is the answer's.
 			var answeredFirst bool
 			// lastSuite is the suite of the last session of the run that ran one, or that qory
 			// could not start: the suite result file's path, the commit the suite ran on and how it
@@ -882,8 +886,8 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 			// result reads no suite.
 			var lastStarts map[string]string
 			// heads is the commit that the next session starts from in each folder, see
-			// [headsOf]: HEAD before qory's commits and merges since the session before, nil
-			// before the first merge or session.
+			// [headsOf]: HEAD before qory's commits and merges since the session before that is
+			// no reading session, nil before the first merge or session.
 			var heads map[string]string
 			// review is the plan of the review join that joins next, nil for any other session:
 			// the fresh copy of the pushed commit, the round's reports folder and the files of
@@ -1185,6 +1189,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				extensions, commands, fetch, pins, pinFile = rep.Extensions, c.conf.Commands, c.res.Fetch, c.runtimes, c.pinFile
 				generatedFolders = c.res.GeneratedFolders
 				planWorkflow, planType = planOf(fromCode, workflows)
+				// A read run stays one: its later sessions that read are at the run's level.
+				reading = !readOnly && joinsReading(fromCode, workflows)
+				reviewNext := later && leveled && fromCode != nil && joinsAsReview(workflows, fromCode.workflow, accessOf(fromCode, workflows), level)
 				// A session gets a Docker daemon only when its workflow sets docker: true and
 				// the session writes. Forager reads it from here on, the session's inputs too.
 				spec.Docker = fromCode != nil && !readsOnly(fromCode, workflows) && (&stack.Stack{Workflows: workflows}).DockerOf(fromCode.workflow)
@@ -1195,8 +1202,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					if err := beforeSessionLater(workflows, fromCode.workflow, n, stepsRan{stepsBefore, stepResults, commitsOf(steps), unlocked != nil}, branch); err != nil {
 						return false, err
 					}
-					laterSteps = later && unlocked == nil && workflows[fromCode.workflow].BeforeSession != nil &&
-						!joinsAsReview(workflows, fromCode.workflow, accessOf(fromCode, workflows), level)
+					laterSteps = later && unlocked == nil && workflows[fromCode.workflow].BeforeSession != nil && !reviewNext
 					if !later {
 						if err := beforeSessionWall(&spec, workflows, fromCode.workflow, true); err != nil {
 							return false, err
@@ -1273,8 +1279,9 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				// The documents' deliver is the run's at level write, and a different one in the
 				// harness gets a line.
 				submitLevel := accessOf(fromCode, workflows)
-				// Only a run at level write stores its outputs: a run at write-no-push or read
-				// has no submit program and no outbox.
+				// Only a session at level write stores its outputs: a session at write-no-push or
+				// read has no submit program and no outbox.
+				outputs = nil
 				if findings.active() {
 					if err := findings.clearOpen(in); err != nil {
 						return false, &runLineError{err}
@@ -1344,7 +1351,6 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				}
 				// A review join writes its inputs.json once its copy exists, see
 				// [reviewJoinPlan], after the setup container is removed.
-				reviewNext := later && fromCode != nil && joinsAsReview(workflows, fromCode.workflow, accessOf(fromCode, workflows), level)
 				if dispatched && later && !reviewNext {
 					if err := writeSessionInputs(spec.SessionSpec); err != nil {
 						return false, err
@@ -1353,20 +1359,27 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				for _, line := range fromCode.deliverLines(rep, submitLevel) {
 					fmt.Fprintln(w, "qory run:", line)
 				}
-				// A later session binds the checkout as session 1 did, so its workflow has
-				// the run's access, level, or the session stops before it starts. A review join is
-				// the one session that has less: read, in a run above read.
+				// A later session has the run's level, or it stops before it starts. A review join
+				// and a reading session are the ones that have less: read, in a run above read. The
+				// first session above read after reading sessions sets the run's level.
 				reviewJoin, review = false, nil
 				if later {
 					got := accessOf(fromCode, workflows)
+					if !leveled && got != stack.AccessRead {
+						level, leveled = got, true
+						if err := fromCode.writesOnWorkItem(level); err != nil {
+							return false, &runLineError{err}
+						}
+					}
 					switch {
-					case verifiesAsReview(workflows, fromCode.workflow, level):
+					case reading:
+					case verifiesAsReview(workflows, fromCode.workflow, got, level):
 						// Reviewers that start in a session that writes the checkout would write
 						// their reports where that session's agent can write, so no such session
 						// starts.
 						return false, &runLineError{&reasonError{code: string(contracts.EndCodeHarnessInvalid), text: fmt.Sprintf(textReviewersWrite, fromCode.workflow)}}
 					case got == level && readsOnly(fromCode, workflows) == readOnly:
-					case joinsAsReview(workflows, fromCode.workflow, got, level):
+					case reviewNext:
 						reviewJoin = true
 					default:
 						return false, &runLineError{&reasonError{code: string(contracts.EndCodeRunDocumentsInvalid), text: fmt.Sprintf(textWorkflowAccess, fromCode.workflow, got, level, codeUsed)}}
@@ -1378,17 +1391,24 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					// A run that only reads the checkout sees it read-only, or stops here, before
 					// the image's fetch and the setup.
 					got := accessOf(fromCode, workflows)
-					if answeredFirst && (got != level || readsOnly(fromCode, workflows) != readOnly) {
+					if answeredFirst && leveled && !reading && (got != level || readsOnly(fromCode, workflows) != readOnly) {
 						return false, &runLineError{&reasonError{code: string(contracts.EndCodeRunDocumentsInvalid), text: fmt.Sprintf(textWorkflowAccess, fromCode.workflow, got, level, codeUsed)}}
 					}
-					level = got
-					readOnly = readsOnly(fromCode, workflows)
-					if fromCode != nil && verifiesAsReview(workflows, fromCode.workflow, level) {
+					if leveled = !reading; leveled {
+						level = got
+					} else {
+						level = fromCode.access
+					}
+					readOnly = leveled && readsOnly(fromCode, workflows)
+					if fromCode != nil && verifiesAsReview(workflows, fromCode.workflow, got, level) {
 						return false, &runLineError{&reasonError{code: string(contracts.EndCodeHarnessInvalid), text: fmt.Sprintf(textReviewersWrite, fromCode.workflow)}}
 					}
-					// A run that writes is for a work item, or stops here too.
-					if err := fromCode.writesOnWorkItem(level); err != nil {
-						return false, &runLineError{err}
+					// A run that writes is for a work item, or stops here too, with the workflow
+					// of its first session above read.
+					if leveled {
+						if err := fromCode.writesOnWorkItem(level); err != nil {
+							return false, &runLineError{err}
+						}
 					}
 				}
 				switch {
@@ -1431,6 +1451,28 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					}
 					review = plan
 					cleanups = append(cleanups, plan.remove)
+				case reading:
+					// The checks of a read run are made here, on the mounts of a run that writes. The
+					// read-only checkout is in the join, see [readingJoinSpec].
+					subject := startedRun
+					if later {
+						subject = startedSession
+					}
+					if _, err := readingJoinSpec(spec, at.root, fromCode.workflow, subject); err != nil {
+						return false, err
+					}
+					if err := writableMount(at.root, spec.Mounts, true); err != nil {
+						return false, err
+					}
+					// Session 1 checks the folders for the sessions that write them.
+					if !later {
+						if err := bindsReserved(textCodeWriteBindsReservedDetail, at.root, cwd, reserved); err != nil {
+							return false, err
+						}
+					}
+					if err := fromCode.readExposed(at.root, cwd, at.report); err != nil {
+						return false, err
+					}
 				case later:
 					// Session 1 made the checkout's mounts, and checked them.
 				case readOnly:
@@ -1486,22 +1528,23 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					locks = lockTypes(workflows, fromCode.workflow)
 				}
 				if len(locks) > 0 {
-					if folders, err = checkWriterFoldersOf(renderer, name, locks, at.root, in, fromCode.workflow, readOnly,
+					if folders, err = checkWriterFoldersOf(renderer, name, locks, at.root, in, fromCode.workflow, readOnly || reading,
 						requestFolderNames(fromCode.changeRequests)); err != nil {
 						return false, err
 					}
 				}
 				checks.setLocks(locks, branch, cwd)
 				// Every session, a review session too, may push only the types that no
-				// rule of the stack keeps from its workflow; a run with no run code has none.
-				sessionWorkflow := ""
+				// rule of the stack keeps from its workflow; a run with no run code has none. A
+				// session below write may push no type that the run delivers.
+				sessionWorkflow, deliver := "", []contracts.Deliver(nil)
 				if fromCode != nil {
-					sessionWorkflow = fromCode.workflow
+					sessionWorkflow, deliver = fromCode.workflow, fromCode.deliver
 				}
-				checks.setWithheld(workflows, sessionWorkflow)
+				checks.setWithheld(workflows, sessionWorkflow, deliver, accessOf(fromCode, workflows) != stack.AccessWrite)
 				if s, ok := renderer.(render.SettingsInliner); ok {
 					readRoot := ""
-					if readOnly || reviewJoin {
+					if readOnly || reviewJoin || reading {
 						readRoot = at.root
 					}
 					if review != nil {
@@ -1962,7 +2005,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					}
 					// A harness whose types mark a member that qory fills gets the check in every
 					// run with a run API: a session may not set that member in a push. So does a
-					// stack with a rule that keeps a type from some session, see [withholdsAny], and
+					// run that keeps a type from some session, see [runPushChecks.withholds], and
 					// a dispatched run, which stores nothing from behind the wall before session 1's
 					// inputs, see [runPushChecks.runAPICheck]. A person's run through via is not
 					// dispatched.
@@ -2086,7 +2129,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					})
 					walledRoot = d.Root()
 				}
-				mounts, err := walledHome(p, walledRoot, at.home, checkout, spec.Dir, spec.Args, readOnly, walledFrom, systemConfig(spec.Runtime))
+				mounts, err := walledHome(p, walledRoot, at.home, checkout, spec.Dir, spec.Args, readOnly || reading, walledFrom, systemConfig(spec.Runtime))
 				if err != nil {
 					return &runLineError{codeLine(err)}
 				}
@@ -2516,13 +2559,15 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					spec.Mounts = append(spec.Mounts, m)
 					sessionMounts = append(sessionMounts, m)
 				}
-				// A review join reaches no service or process that the setup started, see
-				// [removeSetup]. The push step of the session before removed the container
-				// of a run that pushes, so this call has nothing to remove for most runs.
-				if reviewJoin {
+				// A review join and a later reading session reach no service or process that the
+				// setup started, see [removeSetup]. The push step of the session before removed the
+				// container of a run that pushes, so this call has nothing to remove for most runs.
+				if reviewJoin || reading && n > 1 {
 					if err := removeSetupWork(); err != nil {
 						return err
 					}
+				}
+				if reviewJoin {
 					// With no process of the run left that writes the checkout, the copy of
 					// the pushed commit is made, and inputs.json, which has its paths, is written. A
 					// base that Qory Apiary stores comes first, since the copy step has no host proxy.
@@ -2663,13 +2708,13 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				// Session 1 takes the answer's workflow, runtime, model key, inputs, time limit
 				// and full suite, also when the workflow is the documents' one. It composes again
 				// only when what the compose read changed: the workflow, the runtime, its
-				// settings or the full suite.
-				workflow, runtime, settings, fullSuite := fromCode.workflow, fromCode.runtime, fromCode.settings, fromCode.fullSuite
+				// settings, the full suite or the session's access.
+				workflow, runtime, settings, fullSuite, access := fromCode.workflow, fromCode.runtime, fromCode.settings, fromCode.fullSuite, fromCode.sessionAccess
 				if err := fromCode.next(a); err != nil {
 					return &runLineError{err}
 				}
 				timeout = fromCode.sessionLimit()
-				if fromCode.workflow == workflow && fromCode.runtime == runtime && slices.Equal(fromCode.settings, settings) && fromCode.fullSuite == fullSuite {
+				if fromCode.workflow == workflow && fromCode.runtime == runtime && slices.Equal(fromCode.settings, settings) && fromCode.fullSuite == fullSuite && fromCode.sessionAccess == access {
 					return nil
 				}
 				said(fmt.Sprintf(textLaterStarts, 1, fromCode.workflow, fromCode.runtime) + fromCode.processText())
@@ -2749,7 +2794,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				if prepErr == nil && steps != nil {
 					prepErr = stepsWork()
 				}
-				if prepErr == nil && readOnly && stepsBefore == nil {
+				if prepErr == nil && (readOnly || reading) && stepsBefore == nil {
 					prepErr = removeSetupWork()
 				}
 				if prepErr == nil {
@@ -2893,12 +2938,16 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 						break
 					}
 				}
-				suites := openSuites(ctx, suiteSetup{findings: findings, judges: sessionJudges, branch: branch, run: run, spec: &spec, runID: spec.RunID, walled: walled, readOnly: readOnly || reviewJoin, fullSuite: fullSuiteOf(fromCode), commands: commands, fetch: fetch, folderCommands: fromCode.folderCommands(), extensions: extensions, said: said, last: lastSuite, heads: heads, merges: merges.mergeCommits(), session: number, readsFault: outputs != nil || copied != nil && copied.submits})
+				suites := openSuites(ctx, suiteSetup{findings: findings, judges: sessionJudges, branch: branch, run: run, spec: &spec, runID: spec.RunID, walled: walled, readOnly: readOnly || reviewJoin || reading, fullSuite: fullSuiteOf(fromCode), commands: commands, fetch: fetch, folderCommands: fromCode.folderCommands(), extensions: extensions, said: said, last: lastSuite, heads: heads, merges: merges.mergeCommits(), session: number, readsFault: outputs != nil || copied != nil && copied.submits})
 				closeRoute := route.open(number)
 				// The session's time limit counts from the agent's start, here, see [sessionDeadline].
 				deadline := sessionDeadline(time.Now(), left)
-				// A review join gets the read-only spec, and the session after it gets spec again.
+				// A review join and a reading session get a read-only spec, and the session after
+				// them gets spec again.
 				joinSpec, joinErr := spec.SessionSpec, error(nil)
+				if reading {
+					joinSpec, joinErr = readingJoinSpec(spec, at.root, fromCode.workflow, startedSession)
+				}
 				if reviewJoin {
 					joinSpec, joinErr = reviewJoinSpec(spec, at.root, fromCode.workflow, name, review.workspace())
 					// The last checks, on the final bind list and the places the join may write.
@@ -2946,7 +2995,12 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					break
 				}
 				out = sessionOutcome(res, err)
-				heads = headsOf(ctx, spec.Dir, branch)
+				// A reading session makes no commit and runs no suite, so the next session starts
+				// from the commits that the reading session had, and its suite runs on a commit that
+				// qory made since the session before both.
+				if !reading || heads == nil {
+					heads = headsOf(ctx, spec.Dir, branch)
+				}
 				// asked is how the session ended, as the next-session request sends it.
 				asked := out
 				var suiteLimit time.Time
@@ -2987,7 +3041,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					keptOutputs = outputs
 				}
 				if sessionFault == nil {
-					hookOut, hookErr := hooks.after(ctx, again, suiteLimit, out, !reviewJoin && keepsWork(fromCode, level, branch, keptOutputs, res, err))
+					hookOut, hookErr := hooks.after(ctx, again, suiteLimit, out, !reviewJoin && !reading && keepsWork(fromCode, level, branch, keptOutputs, res, err))
 					if suiteErr == nil {
 						out, suiteErr = hookOut, hookErr
 					}
@@ -3055,7 +3109,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					goesOn()
 				}
 				ending = pushEnding{session: out, limit: timeout}
-				pushes := !reviewJoin && keepsWork(fromCode, level, branch, outputs, res, err) && hooks.restored() && hooks.endedBy() == nil
+				pushes := !reviewJoin && !reading && keepsWork(fromCode, level, branch, outputs, res, err) && hooks.restored() && hooks.endedBy() == nil
 				returns = copied != nil && !copied.readOnly && (err == nil && res != nil || joined)
 				if copied != nil {
 					copied.cutBy = func() string { return ending.cutLine(stopNow(), returnAfterSignal) }
@@ -3117,7 +3171,7 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 				// A run that sends its base posts it once its session ended, also when no step had a
 				// finding to post: a later post of the run sends it no more, see
 				// [findingsRun.postBases].
-				if !reviewJoin && suiteErr == nil && pushErr == nil && findings.active() && err == nil && res != nil && !res.RunClosed && ctx.Err() == nil {
+				if !reviewJoin && !reading && suiteErr == nil && pushErr == nil && findings.active() && err == nil && res != nil && !res.RunClosed && ctx.Err() == nil {
 					if laterErr = findings.postBases(ctx, "the stage did not end"); laterErr != nil {
 						laterErr = &runLineError{laterErr}
 						break
@@ -3152,10 +3206,10 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					laterErr = &runLineError{laterErr}
 					break
 				}
-				// A review join pushes nothing, so the merge of the base after it runs here, in a
-				// run that pushes, and its push pushes qory's merge commit alone.
+				// A review join and a reading session push nothing, so the merge of the base after
+				// them runs here, in a run that pushes, and its push pushes qory's merge commit alone.
 				// They run under [pushContext], as the push step after a session does.
-				if reviewJoin && merges != nil && !merges.held && canPush(fromCode, level, branch) {
+				if (reviewJoin || reading) && merges != nil && !merges.held && canPush(fromCode, level, branch) {
 					if laterErr = agentStopProof(walled, run.ContainerKept(), "qory merged nothing"); laterErr != nil {
 						break
 					}
@@ -3167,8 +3221,12 @@ More: https://github.com/qoryai/qory/blob/main/docs/run.md`,
 					laterErr = func() error {
 						mergeCtx, cancel := pushContext(ctx, again, limit, pushTimes.limit, pushTimes.signal)
 						defer cancel()
+						before := merges.mergeCommits()
 						if err := merges.step(mergeCtx, func() bool { return mergeCtx.Err() != nil }); err != nil {
 							return err
+						}
+						if reading {
+							merges.keepCommits(before)
 						}
 						if merges.result.State != "" {
 							findings.begin(branch, true)

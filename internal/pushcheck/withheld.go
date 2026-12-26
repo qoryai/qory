@@ -7,8 +7,8 @@ import (
 )
 
 // Withheld is an artifact type that a session may not push, from a rule of the composed
-// stack: Type, the type; Fix, the first line of the refusal, the fix, with no full stop;
-// and Cause, the line under it.
+// stack or the documents' deliver: Type, the type; Fix, the first line of the refusal, the
+// fix, with no full stop; and Cause, the line under it.
 type Withheld struct {
 	Type, Fix, Cause string
 }

@@ -434,8 +434,8 @@ func noNewCommit(ctx context.Context, dir, start, tested string) bool {
 
 // headsOf is HEAD of the working folder dir, as ".", and of the folder of each other
 // repository of branch, by its folder relative to dir. qory reads it before session 1's merge
-// of the base and as each session ends, before the push step's commits and merges and the
-// merge after a review join, so a session that only starts at qory's commit has a new commit
+// of the base and as each session ends that is no reading session, before the push step's
+// commits and merges and the merge after a review join, so a session that only starts at qory's commit has a new commit
 // and runs the suite on it.
 func headsOf(ctx context.Context, dir string, branch *preparation.WorkBranch) map[string]string {
 	out := map[string]string{".": headCommit(ctx, dir)}

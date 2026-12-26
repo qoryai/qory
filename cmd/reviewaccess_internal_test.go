@@ -82,9 +82,10 @@ func TestStartsReviewers(t *testing.T) {
 // level does.
 func TestJoinsAsReview(t *testing.T) {
 	table := map[string]stack.Workflow{
-		"review": {Access: stack.AccessRead, ReviewGroup: "reviewers"},
-		"plain":  {Access: stack.AccessRead},
-		"fix":    {Access: stack.AccessWrite, ReviewGroup: "reviewers"},
+		"review":  {Access: stack.AccessRead, ReviewGroup: "reviewers"},
+		"plain":   {Access: stack.AccessRead},
+		"fix":     {Access: stack.AccessWrite, ReviewGroup: "reviewers"},
+		"lowered": {Access: stack.AccessWriteNoPush, ReviewGroup: "reviewers"},
 	}
 	for _, c := range []struct {
 		name, got, level string
@@ -99,6 +100,9 @@ func TestJoinsAsReview(t *testing.T) {
 		{"fix", stack.AccessWrite, stack.AccessWriteNoPush, false},
 		{"review", stack.AccessWrite, stack.AccessRead, false},
 		{"missing", stack.AccessRead, stack.AccessWrite, false},
+		{"lowered", stack.AccessRead, stack.AccessWrite, true}, // the level counts, not the entry's access
+		{"lowered", stack.AccessRead, stack.AccessWriteNoPush, true},
+		{"lowered", stack.AccessWriteNoPush, stack.AccessWriteNoPush, false},
 	} {
 		if got := joinsAsReview(table, c.name, c.got, c.level); got != c.want {
 			t.Errorf("joinsAsReview(%q, %s, %s) = %t, want %t", c.name, c.got, c.level, got, c.want)
@@ -108,7 +112,8 @@ func TestJoinsAsReview(t *testing.T) {
 
 // A session would start reviewers where its agent writes only when the run is at
 // write-no-push, the entry of its workflow declares write-no-push too, and the entry has
-// a review_group: the run stops such a session.
+// a review_group: the run stops such a session. A session that is lowered to read does not
+// count.
 func TestVerifiesAsReview(t *testing.T) {
 	workflows := map[string]stack.Workflow{
 		"verify-a-ticket":   {Access: stack.AccessWriteNoPush, ReviewGroup: "verify-reviewers"},
@@ -117,22 +122,23 @@ func TestVerifiesAsReview(t *testing.T) {
 		"implement-changes": {Access: stack.AccessWrite, ReviewGroup: "reviewers"},
 	}
 	for _, c := range []struct {
-		name, workflow, level string
-		want                  bool
+		name, workflow, got, level string
+		want                       bool
 	}{
-		{"reviewers in a session that writes", "verify-a-ticket", stack.AccessWriteNoPush, true},
-		{"no review group", "plan", stack.AccessWriteNoPush, false},
-		{"a read entry in a run at write-no-push", "review-changes", stack.AccessWriteNoPush, false},
-		{"a write entry in a run at write-no-push", "implement-changes", stack.AccessWriteNoPush, false},
-		{"a write-no-push entry in a run at write", "verify-a-ticket", stack.AccessWrite, false},
-		{"a write-no-push entry in a run at read", "verify-a-ticket", stack.AccessRead, false},
-		{"a workflow the table lacks", "missing", stack.AccessWriteNoPush, false},
+		{"reviewers in a session that writes", "verify-a-ticket", stack.AccessWriteNoPush, stack.AccessWriteNoPush, true},
+		{"lowered to read", "verify-a-ticket", stack.AccessRead, stack.AccessWriteNoPush, false},
+		{"no review group", "plan", stack.AccessWriteNoPush, stack.AccessWriteNoPush, false},
+		{"a read entry in a run at write-no-push", "review-changes", stack.AccessRead, stack.AccessWriteNoPush, false},
+		{"a write entry in a run at write-no-push", "implement-changes", stack.AccessWriteNoPush, stack.AccessWriteNoPush, false},
+		{"a write-no-push entry in a run at write", "verify-a-ticket", stack.AccessWriteNoPush, stack.AccessWrite, false},
+		{"a write-no-push entry in a run at read", "verify-a-ticket", stack.AccessRead, stack.AccessRead, false},
+		{"a workflow the table lacks", "missing", stack.AccessRead, stack.AccessWriteNoPush, false},
 	} {
-		if got := verifiesAsReview(workflows, c.workflow, c.level); got != c.want {
+		if got := verifiesAsReview(workflows, c.workflow, c.got, c.level); got != c.want {
 			t.Errorf("%s: verifiesAsReview is %t, want %t", c.name, got, c.want)
 		}
 	}
-	if verifiesAsReview(nil, "verify-a-ticket", stack.AccessWriteNoPush) {
+	if verifiesAsReview(nil, "verify-a-ticket", stack.AccessRead, stack.AccessWriteNoPush) {
 		t.Error("a nil table starts reviewers in a session that writes")
 	}
 }

@@ -256,6 +256,14 @@ release may change what an existing document does, and states it under Upgrading
 - A decided question's `decision` may have `changed`: the kind of change the agent made to
   something a person approved or answered, as the module names it, such as `criterion` or
   `already_met`. See [the questions format](contracts/harness/v1/README.md#the-questions-format).
+- In a run whose documents set `shared_run`, one session can only read while the others
+  write. A session at `read` whose workflow has no `review_group` sees the checkout read-only,
+  and qory commits and pushes nothing for it. The next session can write and push again. A
+  session is at `read` when its workflow declares it, or when the documents or the
+  next-session answer set `session_access: read` for it. See [A
+  reading session in a run that writes](docs/run.md#a-reading-session-in-a-run-that-writes).
+- A session at `read` or `write-no-push` cannot push an artifact type that `deliver` of the run
+  documents lists. See [Read workflows](docs/run.md#read-workflows).
 - A run whose documents set `shared_run` and that pushes a work branch merges the target's
   default branch into it before the first session and after each session, in a step of
   kind `merge`, unless `base_held` is true. A conflict prints `qory run: Conflicts with <base> in:
