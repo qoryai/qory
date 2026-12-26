@@ -5724,20 +5724,22 @@ func newRelay() *cobra.Command {
 
 // newNest builds the hidden nest verb, what the wall starts from the qory binary as the
 // entry point of a session's container with a Docker daemon, and of every container
-// under sysbox-runc: it runs as the container's root, which the runtime maps to a user
-// of the machine's that is not root. With --dir and the working folder, which the wall
+// under sysbox-runc: it runs as the container's root, which is not the host's root.
+// sysbox-runc maps it to another user, and under runc the user namespace of the pod that
+// qory and its Docker engine run in does. With --dir and the working folder, which the wall
 // passes, it starts dockerd and the filter on the daemon's socket, then starts the launch
 // as the agent's user and stays its parent; with --no-daemon it drops every capability
 // and executes the launch as the agent's user. Its arguments, --dir folder or
-// --no-daemon, --user uid:gid, -- and the launch, go to [wall.Nest] as they are, so it
-// parses no flag of its own. They are the last of the command line, as [wall.Nest] needs
-// to start the filter by running the same binary with --filter in their place. It returns
-// only on an error. Forager's app container runs it in the other modes of [wall.Nest],
-// such as --copy for the app's files, and the wall starts a launch whose values have a
-// line break through its --env-lines form.
+// --no-daemon, under sysbox-runc on Linux --outer-userns with the id of the user namespace
+// that the container must not have, --user uid:gid, -- and the launch, go to [wall.Nest]
+// as they are, so it parses no flag of its own. They are the last of the command line, as
+// [wall.Nest] needs to start the filter by running the same binary with --filter in their
+// place. It returns only on an error. Forager's app container runs it with --hold, and in
+// the other modes of [wall.Nest], such as --copy for the app's files, and the wall starts a
+// launch whose values have a line break through its --env-lines form.
 func newNest() *cobra.Command {
 	return &cobra.Command{
-		Use:                "nest (--dir folder | --no-daemon) --user uid:gid -- command [argument...]",
+		Use:                "nest (--dir folder | --no-daemon) [--outer-userns id] --user uid:gid -- command [argument...]",
 		Short:              "Start the agent as its user, with nested Docker for --dir",
 		Hidden:             true,
 		Annotations:        map[string]string{inWall: "nest"},

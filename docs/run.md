@@ -3232,8 +3232,8 @@ the built image.
 
 **What the instance admin installs.** A machine that runs builds needs:
 
-- Linux, with Sysbox and Docker Engine 28 or later, as [Nested Docker](#nested-docker)
-  describes;
+- Linux, with Docker Engine 28 or later and a runtime for nested Docker, as [Nested
+  Docker](#nested-docker) describes;
 - Qory's `prebuild` image, or an image built FROM it, as [Qory's images](#qorys-images)
   shows, defined in `wall.images` and set in `wall.prebuild_image` as step 1 describes;
 - a CA bundle at `/etc/ssl/certs/ca-certificates.crt`, or at another path that [TLS on
@@ -5545,10 +5545,12 @@ The runs of a pool share none of these:
 - **A run's nested Docker**: its images, its build cache and its containers. They go with
   the wall when the run closes, and this machine's Docker engine holds none of them.
 
-[Sysbox](https://github.com/nestybox/sysbox) runs on Linux only, and nested Docker needs
-Docker Engine 28 or later. A pool needs Sysbox for a run whose image sets `docker: true`,
-and for a run that builds its target's image, which opens in the image of
-`wall.prebuild_image`. A pool whose runs use no such image needs no Sysbox.
+A run whose image sets `docker: true`, or that builds its target's image and so opens in
+the image of `wall.prebuild_image`, needs Docker Engine 28 or later and a runtime for
+nested Docker: [Sysbox](https://github.com/nestybox/sysbox), which runs on Linux only, or
+`runc` where the pool and its Docker engine run in a pod with `hostUsers: false` (see
+[Nested Docker](#nested-docker)). Under `runc`, whoever writes an image can take the keys
+of the pool's other runs too. A pool whose runs use no such image needs no Sysbox.
 
 ### A machine with a separate access key, behind a gateway
 
@@ -6005,9 +6007,10 @@ In a run that cannot write its checkout, such as a [read run](#read-workflows), 
 `/tmp/qory-artifacts` in the agent's container, and it ends with the container. `qory
 artifact pull` and `qory artifact push` check whether they can write the checkout, so no
 setting is needed. In a wall they find the checkout from the folder the run started in, so
-a `cd` does not change the store. Under `sysbox-runc`, and with no wall, they find it
-from the working folder. In a run, read the files from the directory that `qory
-artifact pull` prints, which is a whole path. Outside a run the store is `.qory/artifacts`.
+a `cd` does not change the store. Under `sysbox-runc`, in a session with nested Docker,
+and with no wall, they find it from the working folder. In a run, read the files from the
+directory that `qory artifact pull` prints, which is a whole path. Outside a run the store
+is `.qory/artifacts`.
 
 `qory artifact pull` fetches the newest version of each output of the stage, and the
 version of each input that its gate approved. A type that is both counts as an output. For
@@ -9821,10 +9824,12 @@ When the app does not start, no step of the pass runs: each step gets the start'
 which starts with its fix, as a step that stops does (see **A step that stops** in this
 section). A failed pull, a start command that exits before its port opens, or a start past
 `start.minutes` gives Forager's line, such as `Fix the app's start command: app step 4 exited
-with 1 before port 8080 opened.` When Forager could not remove the app container that did
-not start, the run stops with Forager's line, as the container may still run. The run's
-image must allow Docker: on an image without Docker, the run stops at the app's start with
-Forager's line.
+with 1 before port 8080 opened.` When the app's Docker refused a request, which happens
+under `runc` (see [Nested Docker](#nested-docker)), the line also says what the app asked
+for, such as `The app asked for --privileged, and apps can't have that on this machine.`
+When Forager could not remove the app container that did not start, the run stops with
+Forager's line, as the container may still run. The run's image must allow Docker: on an
+image without Docker, the run stops at the app's start with Forager's line.
 
 **A second run of a locked check.** In a pass whose app started, a locked check whose
 command exits with a status other than 0 runs once more, on the same app: the first request
@@ -10048,10 +10053,10 @@ What each of them does:
 - **Nothing runs by itself.** It has no entry point. `gh`, `git` and `npm` neither check
   for updates nor ask for input, which a run under `enforce` would otherwise show as
   denied connections.
-- **Docker.** `agent-docker` holds the daemon for nested Docker, under a
-  runtime such as Sysbox. The image starts nothing: define it in `wall.images` with
-  `runtime: sysbox-runc` and `docker: true`, and `qory run nest` starts the daemon for a
-  session whose workflow sets `docker: true`. See [Nested Docker](#nested-docker).
+- **Docker.** `agent-docker` holds the daemon for nested Docker. The image starts
+  nothing: define it in `wall.images` with `docker: true` and the `runtime` that fits your
+  machine, `sysbox-runc` or `runc`, and `qory run nest` starts the daemon for a session
+  whose workflow sets `docker: true`. See [Nested Docker](#nested-docker).
 - **Browser.** `agent` has Chromium at `/usr/bin/chromium` and the packages Chromium
   depends on, with no recommended packages, and Noto's fonts for Latin and other
   scripts, CJK and color emoji. It has no sandbox helper, so start Chromium with
@@ -10197,9 +10202,10 @@ wall:
 ```
 
 - `ref`: the two images have these names in the container's Docker.
-- `<runtime>`: the name of a container runtime that runs a Docker daemon without
-  privileges, see [Nested Docker](#nested-docker). The image contains none. Add it to the
-  container, and to `runtimes` in `daemon.json`.
+- `<runtime>`: `sysbox-runc` or `runc`. [Nested Docker](#nested-docker) describes which one
+  fits. The image contains `runc`, which needs no entry under `runtimes` in `daemon.json`.
+  It does not contain `sysbox-runc`: add it to the container, and to `runtimes` in
+  `daemon.json`.
 - `images_allow`, `prebuild_image` and `user`: a run that builds its target's image stops
   without them. The user `qory` of the image has the uid and the gid 1001.
 - `engine_proxy_file`: the start writes this file, with the password of Docker's proxy.
@@ -10246,8 +10252,9 @@ image: go-docker
 
 - `ref` is the image. Pin it by digest to run the same image every time.
 - `runtime` is the container runtime the wall starts the image under. Your engine must
-  have it. Without it, the engine's default runs the image. The push checks' container
-  runs under the `runtime` of the entry that the run's policy selects, or of the
+  have it. Without it, the engine's default runs the image. An image with `docker: true`
+  needs one: see [Nested Docker](#nested-docker). The push checks' container runs under
+  the `runtime` of the entry that the run's policy selects, or of the
   `wall.images_allow` entry of a reference, when it has one, and otherwise under the
   `runtime` of the default image's entry, or the engine's default for an entry with none
   and for a default that is a reference.
@@ -10322,11 +10329,33 @@ ends the line with `; the code is used`.
 Define an image with `docker: true` only where every such session may get one: any
 policy can select it.
 
-It needs Docker Engine 28 or later, with [Sysbox](https://github.com/nestybox/sysbox)
-registered as `sysbox-runc`, and `runtime: sysbox-runc` on the image; with an older
-engine, the run is refused before it starts. Sysbox gives the container a separate root,
-a user of your machine that is not root. A Mac's engine has no Sysbox: run these
-images on a Linux machine that has it.
+It needs Docker Engine 28 or later; with an older engine, the run is refused before it
+starts. It also needs a `runtime` on the image, and your machine decides which:
+
+- **`sysbox-runc`**, on a Linux machine that has
+  [Sysbox](https://github.com/nestybox/sysbox) registered as `sysbox-runc`. Sysbox gives
+  the container a separate root, a user of your machine that is not root. A Mac's engine
+  has no Sysbox: run these images on a Linux machine that has it.
+- **`runc`**, only where `qory` and its Docker engine themselves run in a pod with
+  `hostUsers: false`, whose root is not the host's root. Docker includes `runc`. On any
+  other machine, a run whose image has `runc` and `docker: true` is refused before any
+  container starts, also when none of its sessions asks for Docker.
+
+Such a pod also needs `binfmt_misc` blocked on its node, and DNS settings when a network
+policy blocks the cluster's DNS. Forager's [Docker under runc in a
+pod](https://github.com/qoryai/forager/blob/main/docs/wall.md#docker-under-runc-in-a-pod)
+has the steps.
+
+Use `runc` for your own work only. Whoever writes the image, its base image or the dev
+container features in it is root in the agent's container and the app's, and can take the
+run's key with no fault needed. The agent and the app that a run starts are not root there:
+they need a security fault first. The limit holds for a run that builds its target's image
+too: the steps of that build are root only inside their containers, and need a security
+fault first.
+
+Under `runc`, the app that a run starts has the limits of the agent's Docker: no added
+rights, no network of the machine, and no bind outside its working folder. When the app
+does not start after a refusal, its stop line says what it asked for.
 
 What the image holds:
 
